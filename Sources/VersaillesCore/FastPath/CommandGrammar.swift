@@ -376,6 +376,7 @@ public struct CommandGrammar: Sendable {
             ("go forward", "right-bracket", [.command]),
             ("avanca", "right-bracket", [.command]),
             ("recarrega a pagina", "r", [.command]),
+            ("atualiza a pagina", "r", [.command]),
             ("reload the page", "r", [.command]),
             ("reload page", "r", [.command]),
             ("aumenta o zoom", "equal", [.command]),
@@ -550,10 +551,16 @@ public struct CommandGrammar: Sendable {
 
         // An injected installed-app catalog resolves locally. The display name
         // stays in the action so RiskClassifier sees installers/password managers.
+        let isCommonWord = Self.isCommonWord(object)
         if let appResolver {
-            if let app = appResolver.resolveApplication(named: object) {
+            let whole = appResolver.application(wholeNamed: object)
+            // "Gmail" is no spelling of Mail.
+            if whole == nil, let service = SearchSites.service(named: rest) { return .local([.openURL(service)]) }
+            if let app = isCommonWord ? whole : appResolver.resolveApplication(named: object) {
                 return .local([.openApplication(name: app.displayName)])
             }
+            // "Vai para o meio", "abre um app": no app is meant by a word that only resembles its name.
+            if isCommonWord { return .decision(.unresolvedTarget) }
             // A legacy alias is only a fallback for spellings absent from the
             // catalog's own alias table; an explicit catalog rejection is final.
             if !appResolver.hasApplicationAlias(object) {
@@ -595,7 +602,8 @@ public struct CommandGrammar: Sendable {
         if let canonical = config.appAliases[object] {
             return .local([.openApplication(name: canonical)])
         }
-        if let canonical = fuzzyAlias(object) {
+        if let service = SearchSites.service(named: rest) { return .local([.openURL(service)]) }
+        if !isCommonWord, let canonical = fuzzyAlias(object) {
             return .local([.openApplication(name: canonical)])
         }
 
@@ -658,12 +666,14 @@ public struct CommandGrammar: Sendable {
         if let app = appResolver?.resolveExactApplication(named: name.joined(separator: " ")) {
             return .openApplication(name: app.displayName)
         }
-        return (SearchSites.site(named: name)?.home ?? historySite(named: name)).map(Action.openURL)
+        // "Chrome", "calendario".
+        if let app = appResolver?.application(wholeNamed: name.joined(separator: " ")) { return .openApplication(name: app.displayName) }
+        return tabSite(name).map(Action.openURL)
     }
 
     /// The home page of the site a tab's asked name is, by the table or the browser's history; nil when it is none.
     func tabSite(_ words: [String]) -> URL? {
-        SearchSites.site(named: words)?.home ?? historySite(named: words)
+        SearchSites.site(named: words)?.home ?? SearchSites.service(named: words) ?? historySite(named: words)
     }
 
     /// Whether `words` could be a site's name in the browser's history, once it is read: "o X", "o site do X".
@@ -703,6 +713,16 @@ public struct CommandGrammar: Sendable {
         "proximo", "proxima", "anterior", "seguinte", "outro", "outra", "mesmo", "mesma", "novo", "nova",
         "first", "second", "third", "fourth", "fifth", "last", "next", "previous", "other", "same", "new",
     ]
+
+    /// Ordinary words of the language that sound like an app's name ("meio" and Mail): only an app really called so opens.
+    static let commonWords: Set<String> = [
+        "meio", "app", "aplicativo", "programa", "site", "pagina", "inicio", "comeco", "fim", "final", "topo", "coisa", "negocio", "lugar", "casa",
+        "aula", "aulas", "trabalho", "rua",
+        "middle", "application", "program", "website", "page", "start", "beginning", "end", "top", "bottom", "thing", "class", "work", "street",
+    ]
+    static func isCommonWord(_ word: String) -> Bool {
+        commonWords.contains(word) || OpenMicrophoneFilter.house.contains(word) || OpenMicrophoneFilter.family.contains(word)
+    }
 
     /// The installed app whose name sounds most like `object` when it is none for sure, or nil.
     private func similarApplication(to object: String) -> FastPathApplication? {

@@ -30,6 +30,41 @@ public enum NextOrder {
         return nil
     }
 
+    /// What is asked of the Mac after a first part of the request, as written from its verb on: "toca Queen | e abre o Notas",
+    /// "play Queen, | then skip 30 seconds". Unlike `split`, any order counts, on the screen or not. `isFirstPart` says whether
+    /// the words before a joining word or a stop are that part already: "abre o YouTube e toca Queen" has nothing after it, and
+    /// "toca Simon e Garfunkel" is a name. So is a single word after "e", verb or not ("toca Vai e Volta"), but for the few that
+    /// are said of what plays.
+    public static func after(_ text: String, firstPart isFirstPart: (String) -> Bool) -> String? {
+        let words = TextNormalizer.words(TextNormalizer.normalize(text))
+        let alignment = OriginalAlignment(words: words, original: text)
+        let breaks = alignment.clauseStarts()
+        func written(_ range: Range<Int>) -> String { alignment.originalText(wordRange: range) ?? words[range].joined(separator: " ") }
+        for index in words.indices.dropFirst() where joiners.contains(words[index]) || breaks.contains(index) {
+            guard let verb = words[index...].firstIndex(where: { !joiners.contains($0) && !softeners.contains($0) }) else { return nil }
+            if verb == words.count - 1, !saidOfWhatPlays.contains(words[verb]), words[index..<verb].allSatisfy({ ["e", "and"].contains($0) }) { continue }
+            let order = written(verb..<words.count)
+            if isAnyOrder(Array(words[verb...]), order), isFirstPart(written(0..<index)) { return order }
+        }
+        return nil
+    }
+
+    private static let saidOfWhatPlays: Set<String> = ["pausa", "pause", "repete", "repita", "repeat", "minimiza", "minimize"]
+
+    /// The verb of an order, or whatever the grammar does by itself. Not "dá o play": what comes before
+    /// it is still being asked for.
+    private static func isAnyOrder(_ words: [String], _ written: String) -> Bool {
+        let now = Date(timeIntervalSince1970: 0)
+        let decision = FastPathEngine().evaluate(
+            transcript: Transcript(id: UUID(), text: written, isFinal: true, locale: "", startedAt: now, updatedAt: now,
+                                   providerID: FastPathEngine.typedProviderID),
+            sessionOpen: true, snapshot: nil, lastActionLine: nil)
+        if case let .media(command)? = decision.intent, command == .play || command == .playPause { return false }
+        // "Para" is "stop" or "to": the grammar knows which.
+        return decision.intent != nil || !decision.actions.isEmpty
+            || words[0] != "para" && CalledByName.imperatives.contains(words[0])
+    }
+
     /// Whether the words from a verb on act on something on the screen. Infinitives are not orders.
     private static func isOrder(_ words: ArraySlice<String>) -> Bool {
         guard let verb = words.first else { return false }
@@ -86,6 +121,10 @@ public enum NextOrder {
         return ["º", "ª", "o", "a", "st", "nd", "rd", "th"].contains(String(word.dropFirst()))
     }
 
+    /// What may stand between the joining word and the verb: "e em seguida abre", "and after that open", "e me avisa".
+    private static let softeners: Set<String> = [
+        "agora", "now", "em", "seguida", "logo", "tambem", "after", "that", "also", "me", "por", "favor", "please", "pode",
+    ]
     private static let joiners: Set<String> = ["e", "depois", "ai", "entao", "and", "then"]
     private static let choosing: Set<String> = [
         "clica", "clique", "abre", "abra", "toca", "toque", "entra", "entre", "seleciona", "selecione", "escolhe",

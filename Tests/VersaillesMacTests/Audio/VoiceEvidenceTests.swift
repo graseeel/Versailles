@@ -127,6 +127,33 @@ struct VoiceEvidenceTests {
         #expect(evidence(rest: rest).reading(ofWordsAt: words).origin == .loudspeaker)
     }
 
+    @Test("what the Mac played around the words is there to be read, in a room not known yet too", arguments: [true, false])
+    func whatWasPlayed(isKnown: Bool) throws {
+        let played = try #require(evidence(isKnown: isKnown).played(around: words, lead: 0.32, trail: 0.16))
+        let start = (played.start * 1e9 - Double(Self.first)) / 16e6
+        #expect(abs(start - 40) <= 1)
+        #expect(abs(played.samples.count / Self.block - 86) <= 2)
+        let from = Int(start.rounded()) * Self.block
+        #expect(Array(played.samples.prefix(1_000)) == Array(reference[from..<from + 1_000]), "the same on both sides: their mean")
+        let edge = try #require(evidence().played(around: [3, 20].map(Self.word), lead: 5, trail: 0))
+        #expect(abs(edge.start * 1e9 - Double(Self.first)) < 16e6, "from the first one there is")
+    }
+
+    @Test func whatDidNotComeIsNotRead() {
+        #expect(evidence().played(around: [], lead: 1, trail: 1) == nil)
+        #expect(evidence(hasReference: { $0 % 5 != 0 }).played(around: words, lead: 1, trail: 1) == nil)
+        #expect(evidence(hasReference: { !(70..<100).contains($0) }).played(around: words, lead: 1, trail: 1) == nil, "the output changed")
+        #expect(evidence(sent: 95).played(around: words, lead: 1, trail: 1) == nil)
+        #expect(evidence(gapAt: 85).played(around: words, lead: 1, trail: 1) == nil)
+        #expect(evidence().played(around: [Self.first - 1_000_000_000] + words, lead: 1, trail: 1) == nil)
+        let zeros = VoiceEvidence(), silence = [Float](repeating: 0, count: Self.block)
+        for index in 0..<200 {
+            zeros.add(rest: silence, reference: (silence, silence), voice: .init(), isKnown: true, playsNothing: false)
+            zeros.sent(1, endingAt: Double(Self.first) + Double(index + 1) * 16e6)
+        }
+        #expect(zeros.played(around: words, lead: 1, trail: 1) == nil, "a capture nobody allowed gives zeros")
+    }
+
     @Test("without what it takes to tell, it does not tell")
     func unknown() {
         #expect(evidence().reading(ofWordsAt: []) == .unknown)
@@ -257,5 +284,64 @@ struct VoiceEvidenceTests {
     @Test("the loudspeaker speaks, in a room the canceller knows and in one that just changed", arguments: [false, true])
     func theLoudspeakerSpeaks(roomChanges: Bool) {
         #expect(heard(inTheRoom: false, roomChanges: roomChanges).origin == .loudspeaker)
+    }
+
+    /// Left and right opposite: the middle of the two is silence.
+    @Test func aVoiceInOppositeChannelsIsStillRead() throws {
+        let evidence = VoiceEvidence(), block = EchoCanceller.blockSize
+        for index in 0..<200 {
+            let left = (0..<block).map { FakeMusicMac.music(index * block + $0) }
+            evidence.add(rest: left, reference: (left, left.map { -$0 }), voice: .init(), isKnown: true)
+            evidence.sent(1, endingAt: 1e12 + Double(index + 1) * 16e6)
+        }
+        let times = [80, 100, 120].map { UInt64(1e12 + Double($0) * 16e6) }
+        let played = try #require(evidence.played(around: times, lead: 0.3, trail: 0.3))
+        #expect(played.samples.contains { abs($0) > 0.2 })
+    }
+
+    /// The video stopped 1 s ago: AirPlay is still playing it.
+    @Test("silence is only known once the late sound is over", arguments: [(true, 1.0, VoiceOrigin.silence), (false, 1, .unknown), (false, 3.2, .silence)])
+    func silenceAfterLateSound(knowsTheDelay: Bool, silence: Double, origin: VoiceOrigin) {
+        let evidence = VoiceEvidence(), block = EchoCanceller.blockSize, played = (0..<block).map { FakeMusicMac.music($0) }
+        let nothing = [Float](repeating: 0, count: block), quiet = Int(silence / 0.016), words = 60
+        for index in 0..<(100 + quiet + words) {
+            let plays = index < 100
+            evidence.add(rest: played, reference: plays ? (played, played) : (nothing, nothing), voice: .init(), isKnown: false,
+                         playsNothing: !plays, knowsTheDelay: knowsTheDelay)
+            evidence.sent(1, endingAt: 1e12 + Double(index + 1) * 16e6)
+        }
+        let times = [0, 20, 40].map { UInt64(1e12 + Double(100 + quiet + $0) * 16e6) }
+        #expect(evidence.reading(ofWordsAt: times).origin == origin)
+    }
+
+    /// The echo of what was played, under a voice of somebody near.
+    @Test("how late the sound comes out is found in the words themselves", arguments: [0.4, 0.8, 1.5, 2, 3], [true, false])
+    func theDelay(seconds: Double, knowsTheRoom: Bool) throws {
+        let block = EchoCanceller.blockSize, late = Int(seconds * 16_000)
+        func evidence(echo: Float) -> VoiceEvidence {
+            let evidence = VoiceEvidence()
+            for index in 0..<300 {
+                let samples = index * block..<(index + 1) * block, played = samples.map { FakeMusicMac.music($0) }
+                let rest = samples.map { echo * FakeMusicMac.music($0 - late) + 0.5 * FakeMusicMac.music($0 + 9_000_000) }
+                evidence.add(rest: rest, reference: (played, played), voice: .init(), isKnown: knowsTheRoom, knowsTheDelay: false)
+                evidence.sent(1, endingAt: 1e12 + Double(index + 1) * 16e6)
+            }
+            return evidence
+        }
+        let times = [220, 240, 260].map { UInt64(1e12 + Double($0) * 16e6) }
+        let found = try #require(evidence(echo: 0.3).delay(ofWordsAt: times))
+        #expect(abs(try #require(found.seconds) - seconds) < 0.001)
+        #expect(abs(found.rhythm) < 0.4, "noise of the same level all along has no rhythm")
+        let notHeard = try #require(evidence(echo: 0).delay(ofWordsAt: times))
+        #expect(notHeard.seconds == nil && notHeard.rhythm == 0)
+        #expect(VoiceEvidence().delay(ofWordsAt: times) == nil, "there is nothing to look in")
+    }
+
+    @Test("words nobody played are of somebody only when they do not follow what played, one word less than a sentence", arguments: [
+        (0.3 as Float?, true, 3, true), (0.5, true, 3, false), (0.5, false, 3, true), (0.8, false, 3, false),
+        (0.3, false, 1, true), (0.5, false, 1, false), (0.5, true, 1, false), (nil, true, 3, false), (nil, false, 1, false),
+    ])
+    func whoFollowsWhatPlayed(rhythm: Float?, knowsTheDelay: Bool, words: Int, isSomebody: Bool) {
+        #expect(VoiceEvidence.isSomebody(rhythm: rhythm, knowsTheDelay: knowsTheDelay, words: words) == isSomebody)
     }
 }

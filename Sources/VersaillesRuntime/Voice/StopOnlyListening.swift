@@ -204,8 +204,8 @@ enum RequestStopSpotter {
         for first in (start..<tokens.count).reversed() {
             let words = String(text[tokens[first].range.lowerBound..<tokens[tokens.count - 1].range.upperBound])
             let before = tokens[start..<first].map(\.normalized)
-            // "Pare" stops the request, as without a question.
-            guard ConfirmationMatcher.isAnswerAlone(words), !stopsTheRequest(words),
+            // "Pare" stops the request, as without a question. The mark that makes it a question comes after the last word.
+            guard ConfirmationMatcher.isAnswerAlone(String(text[tokens[first].range.lowerBound...])), !stopsTheRequest(words),
                   before.allSatisfy(openers.contains) || isRead(before, from: aloud, toApprove: !ConfirmationMatcher.isRefusal(words)) else { continue }
             return .init(words: words, isByName: false, first: first)
         }
@@ -374,6 +374,8 @@ public actor StopOnlyListener: StopOnlyListening {
     /// Counts connections, so what an old one reports late is not taken for the current one's.
     private var connection: UInt64 = 0
     private var microphoneOpen = false
+    /// When it was asked to open, if it also gives what another one heard before: that may only stop the request.
+    private var openedAt: ContinuousClock.Instant?
     private var feedTask: Task<Void, Never>?
     private var readTask: Task<Void, Never>?
     private var continuation: AsyncStream<ContinuousVoiceCommand>.Continuation?
@@ -550,8 +552,14 @@ public actor StopOnlyListener: StopOnlyListening {
         self.session = session
 
         let chunks: AsyncThrowingStream<AudioChunk, Error>
+        let asked = hostTime?()
         do {
-            chunks = try await audioInput.start(configuration)
+            openedAt = nil
+            if activity == .request, !reopened, let shared = audioInput as? any HandsOverAudioInput {
+                chunks = try await shared.startToStop(configuration)
+            } else {
+                chunks = try await audioInput.start(configuration)
+            }
         } catch {
             diagnostics?("stop listening unavailable reason=microphone")
             if generation == opening { self.session = nil }
@@ -565,6 +573,7 @@ public actor StopOnlyListener: StopOnlyListening {
             return false
         }
         microphoneOpen = true
+        let openedHere = (asked, clock.now())
         words = []
         arrivals = []
         times = nil
@@ -587,7 +596,7 @@ public actor StopOnlyListener: StopOnlyListening {
                     try Task.checkCancellation()
                     if !gaveAudio {
                         gaveAudio = true
-                        await self?.gaveAudio(current)
+                        await self?.gaveAudio(current, from: chunk.hostTimeNanos, openedAt: openedHere)
                     }
                     try await session.append(chunk)
                     if await self?.wantsTheFinal(after: chunk, in: opening) == true { try await session.finishInput() }
@@ -658,8 +667,9 @@ public actor StopOnlyListener: StopOnlyListening {
     }
 
     /// The microphone of connection `current` works.
-    private func gaveAudio(_ current: UInt64) {
+    private func gaveAudio(_ current: UInt64, from first: UInt64, openedAt opened: (host: UInt64?, instant: ContinuousClock.Instant)) {
         guard current == connection else { return }
+        if activity == .request, let host = opened.host, first < host { openedAt = opened.instant }
         silenceTask?.cancel()
         silenceTask = nil
     }
@@ -712,7 +722,30 @@ public actor StopOnlyListener: StopOnlyListening {
     private func read(_ transcript: Transcript, names: WakePhraseDetector?) -> ContinuousCommandSpotter.Reading {
         note(WakeText.tokens(in: transcript.text).map(\.normalized), said: transcript.wordTimes)
         isSentence = !RequestStopSpotter.leadsToAnAnswer(transcript.text, names: names, question: question)
-        return RequestStopSpotter.reading(of: transcript.text, isFinal: transcript.isFinal, names: names, pauses: pauses, question: question)
+        func reading(_ question: ExpectedAnswer?) -> ContinuousCommandSpotter.Reading {
+            RequestStopSpotter.reading(of: transcript.text, isFinal: transcript.isFinal, names: names, pauses: pauses, question: question)
+        }
+        let heard = reading(question)
+        guard activity == .request else { return heard }
+        switch heard {
+        case let .answer(answer, isOver) where isEarly(answer): return stopOnly(answer, isOver: isOver)
+        case .nothing where question == nil:
+            // "Não" as the request starts is about the request.
+            guard case let .answer(answer, isOver) = reading(ExpectedAnswer()), isEarly(answer) else { return heard }
+            return stopOnly(answer, isOver: isOver)
+        default: return heard
+        }
+    }
+
+    /// Whether it may have been said before this microphone opened.
+    private func isEarly(_ answer: ContinuousCommandSpotter.HeardAnswer) -> Bool {
+        guard let openedAt, let (said, _) = spoken(answer) else { return false }
+        return said.began < openedAt
+    }
+
+    private func stopOnly(_ answer: ContinuousCommandSpotter.HeardAnswer, isOver: Bool) -> ContinuousCommandSpotter.Reading {
+        guard ConfirmationMatcher.isRefusal(answer.words) else { return .nothing }
+        return isOver ? .command(.stop) : .unfinished
     }
 
     /// Rewriting words, or adding a mark to them, makes none of them new: one that is still there keeps the moment it

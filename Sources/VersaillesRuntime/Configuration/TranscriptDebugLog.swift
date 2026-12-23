@@ -32,14 +32,20 @@ public struct TranscriptDebugLog: Sendable {
     }
 
     private let isEnabled: @Sendable () -> Bool
-    private let write: @Sendable (String) -> Void
+    private let write: @Sendable (Stage, _ text: String, _ reason: String?) -> Void
 
     /// - Parameters:
     ///   - isEnabled: read at every line, so turning the key on or off applies to the next utterance.
     ///   - write: the app's local log.
     public init(isEnabled: @escaping @Sendable () -> Bool, write: @escaping @Sendable (String) -> Void) {
         self.isEnabled = isEnabled
-        self.write = write
+        self.write = { write(Self.line($0, $1, reason: $2)) }
+    }
+
+    /// Hands each text over instead of writing it (the agent test mode, with a recording for a microphone).
+    public init(handingOver: @escaping @Sendable (Stage, _ text: String, _ reason: String?) -> Void) {
+        isEnabled = { true }
+        write = handingOver
     }
 
     /// Reads the switch from `defaults` and writes to `sink` under `category`.
@@ -59,7 +65,7 @@ public struct TranscriptDebugLog: Sendable {
     /// `reason`: why it went there, a word of the code and never of the person.
     public func record(_ stage: Stage, _ text: String, reason: String? = nil) {
         guard isEnabled() else { return }
-        write(Self.line(stage, text, reason: reason))
+        write(stage, text, reason)
     }
 
     /// `transcript stage=planner chars=24 text="abre as notas no meu Mac"`: the text on one line, quotes and line

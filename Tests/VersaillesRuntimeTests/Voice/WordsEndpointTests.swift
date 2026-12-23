@@ -29,7 +29,7 @@ struct WordsEndpointTests {
     func marked(background: WordsEndpoint.Background, text: String, expected: Int?) {
         var words = WordsEndpoint(marksPauses: true)
         words.hear(heard(text))
-        do { let ended = tenths(&words, in: background); #expect(ended == nil, "no pause was marked") }
+        do { let ended = tenths(&words, in: background); #expect(ended == (background == .silence ? nil : SpokenSentence.isComplete(text) ? 15 : 25), "no pause was marked") }
         words.hear(heard(text, pause: true))
         do { let ended = tenths(&words, in: background); #expect(ended == expected) }
     }
@@ -39,7 +39,7 @@ struct WordsEndpointTests {
         words.hear(heard("abre as notas", pause: true))
         for _ in 0..<3 { do { let ended = words.ends(after: Self.step, in: .sound); #expect(!ended) } }
         words.hear(heard("abre as notas"))
-        do { let ended = tenths(&words, in: .sound); #expect(ended == nil) }
+        do { let ended = tenths(&words, in: .sound); #expect(ended == 15) }
         words.hear(heard("abre as notas e cria uma nota", pause: true))
         do { let ended = tenths(&words, in: .sound); #expect(ended == 4) }
     }
@@ -59,6 +59,35 @@ struct WordsEndpointTests {
         do { let ended = tenths(&words, in: .sound); #expect(ended == 15) }
         words.hear(heard("manda um e-mail para"))
         do { let ended = tenths(&words, in: .sound); #expect(ended == 25) }
+    }
+
+    @Test("somebody typing, or a television with its pauses, does not hold the words back", arguments: [false, true])
+    func soundThatComesAndGoes(marksPauses: Bool) {
+        var words = WordsEndpoint(marksPauses: marksPauses)
+        words.hear(heard("abre as notas"))
+        var ended: Int?
+        for tenth in 1...50 where ended == nil && words.ends(after: Self.step, in: tenth % 4 == 0 ? .silence : .sound) { ended = tenth }
+        #expect(ended == 15)
+    }
+
+    @Test("the person who goes on after a pause has time for the next words", arguments: [false, true])
+    func theFirstWordsAfterAPause(marksPauses: Bool) {
+        var words = WordsEndpoint(marksPauses: marksPauses)
+        words.hear(heard("abre as notas"))
+        for _ in 0..<6 { do { let ended = words.ends(after: Self.step, in: .silence); #expect(!ended) } }
+        do { let ended = tenths(&words, in: .sound); #expect(ended == 11) }
+    }
+
+    @Test("a silence that comes late is a pause only if the voice comes back", arguments: [false, true])
+    func theVoiceAfterALatePause(marksPauses: Bool) {
+        for (background, expected) in [(WordsEndpoint.Background.voiceAgain, 11), (.sound, 2)] {
+            var words = WordsEndpoint(marksPauses: marksPauses)
+            words.hear(heard("abre as notas"))
+            for _ in 0..<11 { do { let ended = words.ends(after: Self.step, in: .sound); #expect(!ended) } }
+            for _ in 0..<4 { do { let ended = words.ends(after: Self.step, in: .silence); #expect(!ended) } }
+            do { let ended = words.ends(after: Self.step, in: .sound); #expect(!ended, "too soon to tell") }
+            do { let ended = tenths(&words, in: background); #expect(ended == expected) }
+        }
     }
 
     @Test func aSilenceInTheMiddleOfASentenceIsTakenBackOnce() {

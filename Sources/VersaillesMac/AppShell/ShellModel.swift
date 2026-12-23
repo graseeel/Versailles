@@ -12,6 +12,9 @@ public final class ShellModel {
     let parakeet: ParakeetControl
     /// "Acionar pela voz": what Ajustes changed, and why the listening cannot run.
     public let wake = WakeStatusModel()
+    /// The final test of the setup, said with the shortcut held.
+    public let spokenTest = SpokenTest()
+    @ObservationIgnored private var demoPageShown = false
     @ObservationIgnored public var updates: UpdateModel?
     private let permissions: any PermissionsProvider
     private let store: ConfigurationStore
@@ -40,6 +43,10 @@ public final class ShellModel {
     private(set) var askedPermissions: Set<Permission> = []
     @ObservationIgnored var systemAudio = SystemAudioTapPermission.shared
     private var isAskingSystemAudio = false
+    /// Takes a picture of the screen and throws it away. With Screen Recording allowed, macOS still asks once more at the
+    /// first picture: asked for on the page of the permissions, the question comes beside what explains it.
+    @ObservationIgnored public var firstPicture: (@Sendable () async -> Void)?
+    @ObservationIgnored private var permissionsPageShown = false
     /// Called once, when the setup is over: at launch if it already was.
     @ObservationIgnored public var setupFinished: (@MainActor () -> Void)?
     @ObservationIgnored private let reopen: @MainActor () -> Bool
@@ -119,6 +126,7 @@ public final class ShellModel {
             configurationStore: store, transport: transport, platformFactories: factories, stateStore: progress,
             parakeetModelProvider: parakeet.service,
             parakeetModelDirectory: parakeetManager.modelDirectory)
+        spokenTest.succeeded = { [weak self] in await self?.demoWasSpoken() }
     }
 
     public func load() async {
@@ -164,10 +172,21 @@ public final class ShellModel {
         }
     }
 
+    /// The voice of an agent test run, in place of the chosen one. Only here: the flow, which is what gets saved, keeps
+    /// the person's.
+    @ObservationIgnored public var voiceForThisRun: SpeechEngineOption?
+
     private func update() async {
-        state = await flow.currentState()
+        var current = await flow.currentState()
+        if let voiceForThisRun {
+            current.selectedSpeechEngine = voiceForThisRun
+            current.skippedSteps.remove(.voice)
+        }
+        state = current
         descriptor = await flow.currentDescriptor()
         checkSeparation()
+        followSpokenTest()
+        takeFirstPicture()
         if state.currentStep == .completed, let finished = setupFinished {
             setupFinished = nil
             finished()
@@ -177,6 +196,20 @@ public final class ShellModel {
     public func refreshPermissions() async {
         rows = await flow.refreshPermissions()
         await update()
+    }
+
+    /// The page of the permissions came or went, in the setup.
+    func permissionsPageChanged(shown: Bool) {
+        permissionsPageShown = shown
+        takeFirstPicture()
+    }
+
+    /// Once per launch, and nobody waits for it: macOS may answer only after the person does.
+    private func takeFirstPicture() {
+        guard permissionsPageShown, state.currentStep == .permissions,
+              state.permissionStatuses[.screenRecording] == .granted, let picture = firstPicture else { return }
+        firstPicture = nil
+        Task.detached(priority: .utility) { await picture() }
     }
 
     public func hasAccess(voice: Bool) async -> Bool {
@@ -424,6 +457,48 @@ public final class ShellModel {
         try await flow.markDemoCompleted()
         await update()
         notice = appText("A Calculadora foi aberta pelo Versailles.", "Versailles opened Calculator.")
+    }
+
+    /// The person chose a voice and gave it the microphone: the final test can be spoken.
+    var canTestBySpeaking: Bool {
+        guard let voice = state.selectedSpeechEngine, !state.skippedSteps.contains(.voice),
+              state.permissionStatuses[.microphone] == .granted else { return false }
+        return voice != .appleSpeech || state.permissionStatuses[.speechRecognition] == .granted
+    }
+
+    func demoPageChanged(shown: Bool) {
+        demoPageShown = shown
+        followSpokenTest()
+    }
+
+    /// The spoken test has the shortcut only while its page is on screen, whatever takes the person out of it.
+    private func followSpokenTest() {
+        guard demoPageShown, state.currentStep == .shortcutAndDemo, canTestBySpeaking, shortcutRegistered else {
+            spokenTest.end()
+            return
+        }
+        spokenTest.begin { [weak self] in await self?.prepareVoiceForTest() }
+    }
+
+    private func prepareVoiceForTest() async -> String? {
+        do {
+            let speech = try await voiceProviders().0
+            await (speech as? any SpeechPrewarming)?.prepareForListening(locale: voiceLanguage)
+            return nil
+        } catch {
+            return VoiceProblem.describing(error).message()
+        }
+    }
+
+    private func demoWasSpoken() async {
+        guard state.currentStep == .shortcutAndDemo else { return }
+        do {
+            try await flow.markDemoCompleted()
+            try await flow.persist()
+        } catch {
+            notice = appText("Não foi possível salvar. Tente de novo.", "Couldn't save. Try again.")
+        }
+        await update()
     }
 
     func skipDemo() async throws {

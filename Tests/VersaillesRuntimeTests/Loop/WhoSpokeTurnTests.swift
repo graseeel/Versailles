@@ -15,7 +15,7 @@ private final class CountingPlayback: MediaPlaybackProbing, @unchecked Sendable 
 }
 
 /// Where a request came from, from its arrival to the gate, the answer and the stop.
-@Suite("A turn knows who may have spoken", .timeLimit(.minutes(1)))
+@Suite("A turn knows who may have spoken", .timeLimit(.minutes(5)))
 struct WhoSpokeTurnTests {
     private struct Bench {
         let coordinator: SessionCoordinator

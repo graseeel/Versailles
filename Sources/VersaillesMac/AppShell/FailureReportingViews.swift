@@ -205,6 +205,7 @@ struct FailureReportView: View {
         .disabled(sending)
         .padding(24).frame(minWidth: 620, minHeight: 480)
         .task(id: model.revision) { await loadLog() }
+        .task { if let voice = model.voice { draft.voice = await voice() } }
     }
 
     private func loadLog() async {

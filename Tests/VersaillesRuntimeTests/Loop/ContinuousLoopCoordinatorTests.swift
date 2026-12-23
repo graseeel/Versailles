@@ -104,7 +104,7 @@ struct ContinuousLoopHarness {
                 transcript: LoopTestFixtures.transcript("continua rolando pra baixo até eu falar pare")
             )
         }
-        let started = await ContinuousTestTime.pump(time, realTimeout: .seconds(30).ceilingOnCI) {
+        let started = await ContinuousTestTime.pump(time, realTimeout: SignalWait.limit) {
             await self.scrollCount() >= steps
         }
         #expect(started)
@@ -114,7 +114,7 @@ struct ContinuousLoopHarness {
     /// Whether the loop's status is cleared. A cancelled turn answers before its abandoned body has finished
     /// cleaning up (the watchdog race of `SessionCoordinator`), so this waits for it.
     func runCleared() async -> Bool {
-        let deadline = ContinuousClock.now.advanced(by: .seconds(10))
+        let deadline = ContinuousClock.now.advanced(by: SignalWait.limit)
         while await coordinator.continuousRun != nil, ContinuousClock.now < deadline {
             try? await Task.sleep(for: .milliseconds(1))
         }
@@ -122,7 +122,7 @@ struct ContinuousLoopHarness {
     }
 
     /// Lets the loop run on until the turn ends; false if it did not within `realTimeout`.
-    func runUntilDone(_ turn: Task<Void, Never>, realTimeout: Duration = .seconds(30).ceilingOnCI) async -> Bool {
+    func runUntilDone(_ turn: Task<Void, Never>, realTimeout: Duration = SignalWait.limit) async -> Bool {
         let finished = Finished()
         Task {
             await turn.value
@@ -154,7 +154,7 @@ private final class Finished: @unchecked Sendable {
     func set() { lock.withLock { value = true } }
 }
 
-@Suite("SessionCoordinator: continuous scroll loop")
+@Suite("SessionCoordinator: continuous scroll loop", .timeLimit(.minutes(15)))
 struct ContinuousLoopCoordinatorTests {
     @Test("'pare' heard by the stop-only microphone ends the loop; the microphone closes; the pill said so")
     func stopPhraseStopsAndClosesTheMicrophone() async throws {
@@ -195,15 +195,15 @@ struct ContinuousLoopCoordinatorTests {
         let up = Action.scroll(target: .focused, dx: 0, dy: 300)
         #expect(await ContinuousScrollRequestTests.scrolls(harness.executor).allSatisfy { $0 == down })
 
-        await harness.listener.hearDirection(up: true)
         let before = await harness.scrollCount()
-        let turned = await ContinuousTestTime.pump(harness.time, realTimeout: .seconds(30).ceilingOnCI) {
+        await harness.listener.hearDirection(up: true)
+        // The loop has the direction before time moves again, or a busy machine lets it scroll down to its 60 s.
+        #expect(await waitUntil { await harness.coordinator.continuousRun?.action == up })
+        let turned = await ContinuousTestTime.pump(harness.time, realTimeout: SignalWait.limit) {
             let scrolls = await ContinuousScrollRequestTests.scrolls(harness.executor)
             return scrolls.count >= before + 2 && scrolls.last == up
         }
         #expect(turned)
-        // The status follows the loop in a task of its own.
-        #expect(await waitUntil { await harness.coordinator.continuousRun?.action == up })
         #expect(await harness.listener.isOpen)
 
         await harness.listener.hearStop()
@@ -291,7 +291,7 @@ struct ContinuousLoopCoordinatorTests {
             )
         }
         await first.value
-        let upScrolled = await ContinuousTestTime.pump(harness.time, realTimeout: .seconds(30).ceilingOnCI) {
+        let upScrolled = await ContinuousTestTime.pump(harness.time, realTimeout: SignalWait.limit) {
             await ContinuousScrollRequestTests.scrolls(harness.executor).contains {
                 if case let .scroll(_, _, dy) = $0 { return dy > 0 }
                 return false

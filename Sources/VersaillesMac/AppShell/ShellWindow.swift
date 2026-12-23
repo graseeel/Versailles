@@ -74,12 +74,20 @@ public final class ShellWindow: NSObject, NSWindowDelegate {
                 clear()
             } else { dismiss() }
         }
+        if onboarding { scene.demoShown = { [weak model] in model?.demoPageChanged(shown: $0) } }
         (window as? SetupWindow)?.optionChanged = { [weak scene] in scene?.optionDown = $0 }
     }
 
     /// The version and its updates.
     public func showGeneral() {
         scene.tab = .general
+        show()
+    }
+
+    /// "Acionar pela voz", at the end of Ajustes › Voz.
+    public func showWake() {
+        scene.tab = .voice
+        scene.showsWake = true
         show()
     }
 
@@ -210,7 +218,12 @@ public final class ShellWindow: NSObject, NSWindowDelegate {
 
     public func windowWillClose(_ notification: Notification) {
         scene.visible = false
+        scene.showsWake = false
+        scene.showingDemo = false
+        if !onboarding { model.wake.isTesting = false }
         window.contentView = nil
+        // The page is taken down at once, and its own `onChange` does not run.
+        if onboarding { model.permissionsPageChanged(shown: false) }
         resetStage()
     }
 }

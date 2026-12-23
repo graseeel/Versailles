@@ -90,17 +90,28 @@ struct ClickPacingAndDragEventTests {
     /// The real wait, measured with the system clock, so a regression to a long sleep shows. Its events are
     /// built by a real `CGEventSource`: on the CI runner that alone took over 7 s, so the measure only means
     /// something on a real desktop.
-    @Test(.enabled(if: TestEnvironment.realDesktop, TestEnvironment.realDesktopOnly))
+    @Test(.enabled(if: TestEnvironment.realDesktop, TestEnvironment.realDesktopOnly), .timeLimit(.minutes(2)))
     func aRealClickTakesAboutTheHoldTime() async throws {
+        let clock = ContinuousClock()
+        /// What this machine takes now for the same click without the driver's wait: its events, and a 28 ms sleep.
+        func yardstick() async throws -> Duration {
+            let start = clock.now
+            try await driver(Recorder()).execute(.click(button: .left, at: point, count: 1))
+            try await clock.sleep(for: ClickPacing.pressHold, tolerance: ClickPacing.tolerance)
+            return start.duration(to: clock.now)
+        }
+        let before = try await yardstick()
         let sink = Recorder()
         let real = CGEventInputDriver(canPost: { true }, modifierState: { [] }, sink: { sink.post($0) })
-        let clock = ContinuousClock()
         let start = clock.now
         try await real.execute(.click(button: .left, at: point, count: 1))
         let elapsed = start.duration(to: clock.now)
+        let after = try await yardstick()
         #expect(elapsed >= .milliseconds(28))
-        // Loose on purpose: the machine may be busy with other tests. A regression to a long sleep still shows.
-        #expect(elapsed < .seconds(2), "took \(elapsed)")
+        // A regression to a long sleep shows: half a second past the same work measured here and now.
+        let now = max(before, after)
+        try expectWithin(elapsed, now + .milliseconds(500), machineWasLate: now - ClickPacing.pressHold,
+                         lateLimit: .milliseconds(100), "a real click")
     }
 
     @Test func otherPrimitivesDoNotWait() async throws {

@@ -17,7 +17,7 @@ public final class InvocationPanelWindow {
     private var localMonitor: Any?
     private var globalMonitor: Any?
     private var onKey: (() -> Void)?
-    private(set) var onCancel: (() -> Void)?
+    var onCancel: (() -> Void)?
     /// How long the typing-focus line waits for the pill to become key before it says what kept it from that.
     static let typingFocusWait: Duration = .milliseconds(500)
     private var typingFocusObserver: (any NSObjectProtocol)?
@@ -56,6 +56,8 @@ public final class InvocationPanelWindow {
     /// An open conversation (`InvocationPanelController.isConversing`): the pill has no keyboard, so Escape is
     /// watched everywhere, and a click elsewhere is the person working, not dismissing it.
     public var isConversing: @MainActor () -> Bool = { false }
+    /// The words said with the shortcut become text: the pill has no keyboard then either, and says that Escape cancels.
+    public var isWaitingForWords: @MainActor () -> Bool = { false }
     private var globalKeyMonitor: Any?
 
     /// Already on screen, the pill stays as it is and answers to whoever shows it now.
@@ -89,10 +91,13 @@ public final class InvocationPanelWindow {
             guard event.keyCode == 53,
                   event.cgEvent?.getIntegerValueField(.eventSourceUserData) != CGInputMapping.defaultAgentEventTag
             else { return }
-            Task { @MainActor in
-                if self?.isConversing() == true { self?.onCancel?() }
-            }
+            Task { @MainActor in self?.escapePressedElsewhere() }
         }
+    }
+
+    /// Escape in another app, while the pill has no keyboard of its own.
+    func escapePressedElsewhere() {
+        if isConversing() || isWaitingForWords() { onCancel?() }
     }
 
     /// Why no request could be opened, on the pill. Called by voice, the hands are on another app: it keeps its keys.

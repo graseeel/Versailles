@@ -1,0 +1,17 @@
+name: "Ideia / Idea"
+description: "Algo que você gostaria de fazer com o app. / Something you would like to do with the app."
+body:
+  - type: textarea
+    id: goal
+    attributes:
+      label: "O que você quer fazer / What you want to do"
+      description: "Português ou inglês. / Portuguese or English."
+    validations:
+      required: true
+  - type: textarea
+    id: reason
+    attributes:
+      label: "Por quê / Why"
+      description: "Em que situação isso ajudaria. / When this would help."
+    validations:
+      required: true

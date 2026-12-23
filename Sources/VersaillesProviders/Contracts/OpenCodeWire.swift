@@ -25,7 +25,7 @@ public enum OpenCodeRefusal: String, CaseIterable, Sendable {
 
     public init?(status: Int, body: String, url: URL) {
         guard Self.isOpenCode(url) else { return nil }
-        let isGo = url.path.hasPrefix("/inference/go/")
+        let isGo = url.path.lowercased().hasPrefix("/inference/go/")
         switch status {
         case 402: self = isGo ? .goLimit : .noBalance
         case 429 where isGo: self = .goLimit

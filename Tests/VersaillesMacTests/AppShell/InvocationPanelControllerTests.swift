@@ -164,7 +164,8 @@ struct InvocationPanelControllerTests {
             model: model, voice: await InvocationVoiceAdapter(pipeline: pipeline),
             coordinator: InvocationCoordinatorAdapter(session: session),
             idleTimeout: UnexercisedClocks.idleTimeout, watchdogSleep: UnexercisedClocks.watchdogSleep,
-            present: {}, dismiss: {}, announce: { _ in })
+            // The app in front is the test's, not the one somebody is using on this Mac.
+            present: {}, dismiss: {}, announce: { _ in }, frontmostApplication: { "com.apple.finder" })
         controller.configureLiveSpeech(fastPath: RoutingServices(registry: ProviderRegistry(), applications: catalog).fastPath)
         controller.open(hold: true)
         await pipeline.emitForInvocationTest(.transcript(transcript("abre o Notas e cria uma nova nota", final: false)))

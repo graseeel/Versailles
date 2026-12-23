@@ -3,7 +3,7 @@ import Foundation
 import Testing
 import VersaillesCore
 import VersaillesProviders
-import VersaillesRuntime
+@testable import VersaillesRuntime
 @testable import VersaillesMac
 
 @Suite("Wake: life cycle in the app", .serialized, .timeLimit(.minutes(3)))
@@ -20,6 +20,7 @@ struct WakeControllerTests {
         let speaking = Locked(false)
         let playing = Locked<Bool?>(false)
         let playbackReads = Locked(0)
+        let downloads = Locked<[AsyncThrowingStream<Double, any Error>.Continuation]>([])
         var whileReadingPlayback: () -> Void = {}
         let requestMicrophone = AsyncStream<Void>.makeStream()
         var opened: [WakeActivation] = []
@@ -40,7 +41,12 @@ struct WakeControllerTests {
                     await MainActor.run { whileReadingPlayback() }
                     return playing.value
                 },
-                clock: clock, tail: tail), presence: session.presence)
+                clock: clock, tail: tail,
+                download: { [downloads] _, progress in
+                    let (parts, next) = AsyncThrowingStream<Double, any Error>.makeStream()
+                    downloads.update { $0.append(next) }
+                    for try await part in parts { progress(part) }
+                }), presence: session.presence)
             controller.open = { [unowned self] in
                 guard accepts else { return false }
                 opened.append($0)
@@ -162,6 +168,264 @@ struct WakeControllerTests {
         await controller.settleForTesting()
     }
 
+    // MARK: The speech model
+
+    @Test func turningItOnDownloadsTheMissingModelAndThenListens() async throws {
+        bench.reason.value = .speechModelNotInstalled
+        await bench.turnOn()
+        await waitWhile { bench.downloads.value.isEmpty }
+        #expect(bench.status.downloadProgress == 0 && bench.status.unavailability == .speechModelNotInstalled)
+        let download = try #require(bench.downloads.value.first)
+        download.yield(0.5)
+        await waitWhile { bench.status.downloadProgress != 0.5 }
+        #expect(bench.status.downloadProgress == 0.5)
+        bench.reason.value = nil
+        download.finish()
+        await waitWhile { !bench.audio.isOpen }
+        #expect(bench.audio.isOpen)
+        #expect(bench.status.unavailability == nil && bench.status.downloadProgress == nil && bench.status.downloadProblem == nil)
+        controller.shutdown()
+        await controller.settleForTesting()
+        #expect(controller.isIdle)
+    }
+
+    @Test func aDownloadThatFailsSaysWhyAndIsNotRepeatedByItself() async throws {
+        bench.reason.value = .speechModelNotInstalled
+        await bench.turnOn()
+        await waitWhile { bench.downloads.value.isEmpty }
+        try #require(bench.downloads.value.first).finish(throwing: URLError(.notConnectedToInternet))
+        await waitWhile { bench.status.downloadProblem == nil }
+        #expect(bench.status.downloadProblem == .offline && bench.status.downloadProgress == nil)
+        // The app in front again, the screen locked and back: nobody asked.
+        controller.refresh()
+        bench.status.settingsChanged(Self.on)
+        await controller.settleForTesting()
+        #expect(bench.downloads.value.count == 1 && bench.clock.pending() == 0)
+        bench.status.tryAgain()
+        await waitWhile { bench.downloads.value.count < 2 }
+        #expect(bench.downloads.value.count == 2 && bench.status.downloadProblem == nil)
+        // Turned off: the download stops, and nothing is left of it.
+        controller.apply(WakeSettings(isEnabled: false))
+        await controller.settleForTesting()
+        #expect(bench.status.downloadProgress == nil && controller.isIdle)
+    }
+
+    @Test func offNeverAsksForTheModel() async {
+        bench.reason.value = .speechModelNotInstalled
+        controller.apply(WakeSettings(isEnabled: false))
+        bench.status.tryAgain()
+        bench.status.refresh()
+        bench.status.speechLanguageChanged()
+        await controller.settleForTesting()
+        #expect(bench.downloads.value.isEmpty && controller.isIdle)
+    }
+
+    @Test(arguments: [(URLError(.timedOut) as NSError, WakeDownloadProblem.offline),
+                      (NSError(domain: NSCocoaErrorDomain, code: NSFileWriteOutOfSpaceError), .noSpace),
+                      (NSError(domain: "Speech", code: 1, userInfo: [NSUnderlyingErrorKey: URLError(.cannotFindHost) as NSError]), .offline),
+                      (NSError(domain: "Speech", code: 1), .failed)])
+    func whyADownloadFailed(error: NSError, problem: WakeDownloadProblem) {
+        #expect(WakeController.problem(of: error) == problem)
+    }
+
+    // MARK: A recognizer that fails
+
+    /// After a silence, speaks until the recognizer was started once more.
+    private func speakAgain() async {
+        let before = bench.recognizer.sessions.value.count
+        for _ in 0..<2_000 where await controller.listenerForTesting?.state != .dormant {
+            bench.audio.say(level: 0.001)
+            bench.clock.advance(by: .milliseconds(20))
+            try? await Task.sleep(for: .milliseconds(1))
+        }
+        for _ in 0..<2_000 where bench.recognizer.sessions.value.count == before {
+            bench.audio.say(level: 0.3)
+            bench.clock.advance(by: .milliseconds(20))
+            try? await Task.sleep(for: .milliseconds(1))
+        }
+    }
+
+    private func failOnce() async {
+        let failures = controller.recognizerFailures
+        await speakAgain()
+        bench.recognizer.sessions.value.last?.fail()
+        await waitWhile { controller.recognizerFailures == failures }
+    }
+
+    @Test func aRecognizerThatFailsTwiceIsShownAndTriedAgainLaterAndLater() async throws {
+        await bench.turnOn()
+        await failOnce()
+        #expect(bench.status.unavailability == nil, "once may be chance")
+        await failOnce()
+        #expect(bench.status.unavailability == .recognizerFailed)
+        await waitWhile { bench.clock.pending(atLeast: .seconds(4)) == 0 }
+        let made = bench.made.value
+        bench.clock.advance(by: .seconds(5))
+        await waitWhile { bench.made.value == made }
+        await controller.settleForTesting()
+        #expect(bench.audio.isOpen && bench.status.unavailability == .recognizerFailed, "still failing until it writes something")
+        await failOnce()
+        await waitWhile { bench.clock.pending(atLeast: .seconds(29)) == 0 }
+        #expect(bench.clock.pending(atLeast: .seconds(29)) == 1, "waits longer each time")
+        bench.clock.advance(by: .seconds(30))
+        await controller.settleForTesting()
+        await speakAgain()
+        bench.recognizer.sessions.value.last?.hear("oi", isFinal: false)
+        await waitWhile { bench.status.unavailability != nil }
+        #expect(bench.status.unavailability == nil && controller.recognizerFailures == 0)
+        controller.shutdown()
+        await controller.settleForTesting()
+        #expect(controller.isIdle)
+    }
+
+    @Test func whileItWaitsNoVoiceReachesTheRecognizerWhateverHappens() async {
+        await bench.turnOn()
+        await failOnce()
+        await failOnce()
+        await waitWhile { bench.audio.isOpen }
+        let tries = bench.recognizer.sessions.value.count, made = bench.made.value
+        // The app in front again, another setting, the screen locked and unlocked.
+        controller.refresh()
+        controller.apply(WakeSettings(isEnabled: true, phrases: ["Versailles"], preferredLanguages: ["pt-BR"]))
+        bench.clock.advance(by: .seconds(3))
+        controller.refresh()
+        for _ in 0..<50 {
+            bench.audio.say(level: 0.001)
+            bench.audio.say(level: 0.3)
+            await controller.settleForTesting()
+        }
+        #expect(bench.recognizer.sessions.value.count == tries && bench.made.value == made && !bench.audio.isOpen)
+        #expect(bench.status.unavailability == .recognizerFailed)
+        // What was left of the 5 s, not 5 s more.
+        await waitWhile { bench.clock.pending() == 0 }
+        bench.clock.advance(by: .seconds(2))
+        await waitWhile { !bench.audio.isOpen }
+        await failOnce()
+        await waitWhile { bench.audio.isOpen }
+        bench.status.tryAgain()
+        await controller.settleForTesting()
+        await waitWhile { !bench.audio.isOpen }
+        #expect(bench.audio.isOpen, "whoever asks does not wait")
+        controller.shutdown()
+        await controller.settleForTesting()
+        #expect(controller.isIdle)
+    }
+
+    @Test func lookingAgainAtAMicrophoneThatFailedOpensIt() async {
+        bench.audio.fails.value = true
+        await bench.turnOn()
+        await waitWhile { bench.status.unavailability == nil }
+        bench.audio.fails.value = false
+        bench.status.refresh()
+        await controller.settleForTesting()
+        await waitWhile { !bench.audio.isOpen }
+        #expect(bench.audio.isOpen, "the warning never goes away with the microphone still closed")
+        controller.shutdown()
+        await controller.settleForTesting()
+    }
+
+    // MARK: What the screen is told
+
+    @Test func whatTheWindowSetsAsideSaysWhy() async {
+        controller.isForTheAssistant = { _, _ in false }
+        await bench.turnOn()
+        await controller.called(WakeActivation(source: .followUp, phrase: nil, request: "o jogo de ontem foi bom"))
+        #expect(bench.status.hearing == .setAside("o jogo de ontem foi bom", .notARequest))
+        bench.playing.value = true
+        await controller.called(WakeActivation(source: .followUp, phrase: nil, request: "abre as Notas"))
+        #expect(bench.status.hearing == .setAside("abre as Notas", .soundPlaying))
+        controller.shutdown()
+        await controller.settleForTesting()
+    }
+
+    @Test func theTestHearsAndDoesNothing() async {
+        var shown = 0
+        controller.callHeard = { _ in shown += 1 }
+        bench.status.isTesting = true
+        await bench.turnOn()
+        let call = WakeActivation(source: .wakePhrase, phrase: "Versailles", request: "abre o YouTube", soundWhileSaid: false)
+        controller.calling(call)
+        await controller.called(call)
+        #expect(bench.opened.isEmpty && shown == 0)
+        await controller.settleForTesting()
+        #expect(!controller.requestRunning)
+        bench.status.isTesting = false
+        await controller.called(call)
+        #expect(bench.opened.count == 1)
+        controller.shutdown()
+        await controller.settleForTesting()
+    }
+
+    /// The window closed, "Encerrar" or the end of the minute, before the last words are written.
+    @Test("what was being said when the test ended is still of the test", arguments: [false, true])
+    func theTestEndsInTheMiddleOfASentence(listenerKnew: Bool) async throws {
+        await bench.turnOn()
+        bench.status.isTesting = true
+        if listenerKnew { await controller.settleForTesting() }
+        await speakAgain()
+        let session = try #require(bench.recognizer.sessions.value.last)
+        bench.status.isTesting = false
+        var shown = 0
+        controller.callHeard = { _ in shown += 1 }
+        session.hear("Versailles, apaga", isFinal: false)
+        session.hear("Versailles, apaga tudo.")
+        await waitWhile { await controller.listenerForTesting?.state == .recognizing }
+        await controller.settleForTesting()
+        #expect(bench.opened.isEmpty && shown == 0)
+        #expect(!controller.requestRunning && bench.status.hearing == .quiet)
+        // The next sentence is a call as always, and says how loud it was.
+        await speakAgain()
+        for _ in 0..<40 { bench.audio.say(level: 0.3) }
+        await waitWhile { await controller.listenerForTesting?.levels.loudestVoice != 0.3 }
+        try #require(bench.recognizer.sessions.value.last).hear("Versailles, abre o Safari.")
+        await waitWhile { bench.opened.isEmpty }
+        #expect(bench.opened.first?.request?.hasPrefix("abre o Safari") == true)
+        controller.shutdown()
+        await controller.settleForTesting()
+    }
+
+    /// The window is closed, and something is heard before the final text.
+    @Test("a noise after the test does not make its sentence a request", arguments: [(Float(0.3), 10), (0.03, 7), (0.015, 10)])
+    func aNoiseAfterTheTest(level: Float, steps: Int) async throws {
+        func hear(_ level: Float, for steps: Int) async {
+            for _ in 0..<steps {
+                bench.audio.say(level: level)
+                try? await Task.sleep(for: .milliseconds(1))
+                bench.clock.advance(by: .milliseconds(20))
+            }
+        }
+        await bench.turnOn()
+        bench.status.isTesting = true
+        await controller.settleForTesting()
+        await waitWhile {
+            bench.audio.say(level: 0.3)
+            bench.clock.advance(by: .milliseconds(20))
+            return bench.recognizer.sessions.value.isEmpty
+        }
+        let session = try #require(bench.recognizer.sessions.value.last)
+        session.hear("Versailles, apaga", isFinal: false)
+        await waitWhile { bench.status.hearing != .words("Versailles, apaga") }
+        await hear(0.001, for: 30)
+        bench.status.isTesting = false
+        await controller.settleForTesting()
+        await hear(level, for: steps)
+        session.hear("Versailles, apaga tudo.")
+        await waitWhile { await controller.listenerForTesting?.state == .recognizing }
+        await controller.settleForTesting()
+        #expect(bench.opened.isEmpty)
+        controller.shutdown()
+        await controller.settleForTesting()
+    }
+
+    @Test func theShortcutBelongsToTheTestWhileItIsOn() {
+        #expect(!bench.status.takesTheShortcut() && bench.status.shortcutPresses == 0)
+        bench.status.isTesting = true
+        #expect(bench.status.takesTheShortcut() && bench.status.takesTheShortcut())
+        #expect(bench.status.shortcutPresses == 2)
+        bench.status.isTesting = false
+        #expect(bench.status.shortcutPresses == 0 && !bench.status.takesTheShortcut())
+    }
+
     // MARK: The call
 
     @Test func callingByNameOpensWithTheRestOfTheSentence() async throws {
@@ -216,7 +480,7 @@ struct WakeControllerTests {
             bench.playing.value = playing
             await controller.called(WakeActivation(source: .followUp, phrase: nil, request: "abre as Notas"))
         }
-        #expect(asked == [true, nil, false])
+        #expect(asked == [false, true, false, nil, false], "over sound, first whether it would be a request in silence")
         #expect(bench.playbackReads.value == 3)
         #expect(bench.opened.count == 2, "only the one said in silence")
         #expect(bench.opened.map(\.isJudgedRequest) == [false, true])
@@ -247,6 +511,40 @@ struct WakeControllerTests {
         call.request = "o jogo de ontem foi bom"
         await controller.called(call)
         #expect(bench.opened.count == (measured == nil ? 0 : 1), "talk is nobody's request, whoever says it")
+        #expect(times.count == 1, "and is not worth writing down what this Mac played")
+        controller.shutdown()
+        await controller.settleForTesting()
+    }
+
+    @Test("what this Mac said in the open window is ignored, media included, and a stop waits for no proof", arguments: [
+        ("pausa a música", MeasuredVoice.loudspeaker as MeasuredVoice?, false, 1), ("pausa a música", .partly, true, 1), ("pausa a música", nil, true, 1),
+        ("abre o Notas", .loudspeaker, false, 1), ("abre o Notas", .partly, false, 1), ("abre o Notas", nil, true, 1),
+        ("fecha a janela", nil, false, 1), ("pare", .loudspeaker, true, 0),
+    ])
+    func whatThisMacSaidInTheWindow(request: String, measured: MeasuredVoice?, opens: Bool, asked: Int) async {
+        let fast = RoutingServices(registry: ProviderRegistry(), applications: InstalledAppsCatalog(initialApps: [
+            InstalledApp(displayName: "Notas", bundleID: "com.apple.Notes", path: "/System/Applications/Notes.app")
+        ])).fastPath
+        controller.isForTheAssistant = { HeardVoice.isForTheAssistant($0, fastPath: fast, locale: "pt-BR", soundPlaying: $1) }
+        controller.passesWhenNobodyCanTell = { HeardVoice.opensOrClosesByName($0, fastPath: fast, locale: "pt-BR") }
+        var measures = 0
+        controller.measure = { _ in measures += 1; return measured }
+        await bench.turnOn()
+        await controller.called(WakeActivation(source: .followUp, phrase: nil, request: request, soundWhileSaid: true))
+        #expect(bench.opened.count == (opens ? 1 : 0))
+        #expect(bench.opened.allSatisfy { !$0.isJudgedRequest })
+        #expect(measures == asked)
+        controller.shutdown()
+        await controller.settleForTesting()
+    }
+
+    @Test func aCallThisMacPlayedWholeIsNoCall() async {
+        controller.measure = { _ in .loudspeaker }
+        await bench.turnOn()
+        await controller.called(WakeActivation(source: .wakePhrase, phrase: "Versailles", request: "abre as Notas", soundWhileSaid: true))
+        #expect(bench.opened.isEmpty)
+        await controller.called(WakeActivation(source: .wakePhrase, phrase: "Versailles", request: "pare", soundWhileSaid: true))
+        #expect(bench.opened.count == 1)
         controller.shutdown()
         await controller.settleForTesting()
     }
@@ -258,6 +556,45 @@ struct WakeControllerTests {
         await controller.called(WakeActivation(source: .wakePhrase, phrase: "Versailles", request: "abre as Notas", soundWhileSaid: false))
         #expect(bench.opened.map(\.measured) == [.room, nil], "in silence there is nothing to tell apart")
         #expect(bench.opened.allSatisfy { !$0.isJudgedRequest })
+        controller.shutdown()
+        await controller.settleForTesting()
+    }
+
+    /// The final text comes in the recognizer's own task, over by then: there, reading what this Mac played ended at once, and
+    /// nobody could tell who spoke.
+    @Test("from the final text on, what this Mac played is read to the end, by name and in the open window", arguments: [false, true])
+    func theFinalTextWaitsForTheComparison(inTheWindow: Bool) async throws {
+        controller.isForTheAssistant = { _, playing in playing == false }
+        let ended = Locked<[Bool]>([])
+        controller.measure = { _ in
+            var player = PlayedSpeech { _ in
+                try? await Task.sleep(for: .milliseconds(300))
+                return .init(text: "o preço subiu", times: [0, 0.2, 0.4, 0.6])
+            }
+            player.limit = .seconds(30)
+            let words = await player.words(in: [], startingAt: 0)
+            ended.update { $0.append(words?.count == 3) }
+            return words == nil ? nil : .room
+        }
+        bench.playing.value = true
+        await bench.turnOn()
+        if inTheWindow {
+            controller.requestStarted(opensMicrophone: false)
+            controller.requestEnded(madeRequest: true)
+            await bench.afterSpeech()
+            await waitWhile { bench.windows != [true] || !bench.audio.isOpen }
+        }
+        let before = bench.recognizer.sessions.value.count
+        await waitWhile {
+            bench.audio.say(level: 0.3)
+            bench.clock.advance(by: .milliseconds(20))
+            return bench.recognizer.sessions.value.count == before
+        }
+        try #require(bench.recognizer.sessions.value.last).hear(inTheWindow ? "fecha o YouTube" : "Versailles, fecha o YouTube.")
+        await waitWhile { ended.value.isEmpty }
+        try #require(ended.value == [true], "cut short")
+        await waitWhile { bench.opened.isEmpty }
+        #expect(bench.opened.map(\.measured) == [.room] && bench.opened.first?.source == (inTheWindow ? .followUp : .wakePhrase))
         controller.shutdown()
         await controller.settleForTesting()
     }
@@ -549,6 +886,51 @@ struct WakeControllerTests {
         #expect(heard <= 250, "0.15 s before the key, and on")
         controller.shutdown()
         await controller.settleForTesting()
+    }
+
+    /// Only the name was written, and the person went on: 1 s of quiet and 2 s of the call.
+    @Test("only a recognizer that writes the whole request hears the call again", arguments: [(true, 1.0), (false, 3.0)])
+    func aCallHeardAgain(hearsAgain: Bool, from: Double) async throws {
+        let tail = bench.joinMicrophones()
+        await bench.turnOn()
+        controller.hearsCallsAgain = { hearsAgain }
+        let call = try callInTheLine(of: tail)
+        await controller.called(call)
+        #expect(bench.opened.first?.isUnfinished == hearsAgain)
+        #expect(firstHeard(by: .request, of: tail) == from)
+        controller.shutdown()
+        await controller.settleForTesting()
+    }
+
+    @Test func aCallThatCouldNotOpenGivesNothingToTheRequestThatDid() async throws {
+        let tail = bench.joinMicrophones()
+        await bench.turnOn()
+        controller.hearsCallsAgain = { true }
+        bench.accepts = false
+        await controller.called(try callInTheLine(of: tail))
+        #expect(firstHeard(by: .request, of: tail) == 3)
+        controller.shutdown()
+        await controller.settleForTesting()
+    }
+
+    private static let format = AudioFormat(sampleRate: 16_000, channelCount: 1, encoding: .pcmInt16)
+    private func sound(endingAt tenths: UInt64) -> AudioChunk {
+        AudioChunk(format: Self.format, data: Data(count: 3_200), hostTimeNanos: tenths * 100_000_000)
+    }
+
+    private func callInTheLine(of tail: MicrophoneTail) throws -> WakeActivation {
+        tail.keep(true)
+        for tenths in UInt64(1)...30 { _ = tail.take(sound(endingAt: tenths), level: 0.1, from: .wake, keeps: true) }
+        let isKept = tail.begin(at: 3_000_000_000, offering: 1_000_000_000)
+        #expect(isKept)
+        var call = WakeActivation(source: .wakePhrase, phrase: "Versailles", request: nil, soundWhileSaid: false)
+        call.isUnfinished = isKept
+        return call
+    }
+
+    private func firstHeard(by microphone: MicrophoneTail.Microphone, of tail: MicrophoneTail) -> Double? {
+        tail.opening(microphone)
+        return tail.take(sound(endingAt: 31), level: 0.1, from: microphone, keeps: false).first.map { Double($0.start) / 1e9 }
     }
 
     /// Called by name with no recognizer chosen for requests: the person types, and no microphone comes.

@@ -52,6 +52,23 @@ enum MisheardVerb {
         return isTied ? decision : best.decision
     }
 
+    /// The one verb that goes before a time of the media and sounds like the first of `words`: "sip 10 seconds". Nothing else is
+    /// in the sentence.
+    static func jump(_ words: [String]) -> String? {
+        guard words.count == 3, let heard = words.first, Int(words[1]) != nil, ["segundos", "seconds"].contains(words[2]),
+              !goBeforeATime.contains(heard), mayBeMisheard(heard) else { return nil }
+        let sound = Sound.key(heard)
+        let near = verbs.compactMap { verb, key -> (distance: Double, verb: String, seconds: ScreenIntent)? in
+            let distance = Sound.distance(sound, key)
+            guard distance <= 0.34, Sound.opensAlike(sound, key), let intent = MediaCommands.intent(words: [verb] + words.dropFirst()),
+                  case .skip = intent else { return nil }
+            return (distance, verb, intent)
+        }
+        guard let best = near.min(by: { $0.distance < $1.distance }),
+              !near.contains(where: { $0.distance - best.distance < 0.08 && $0.seconds != best.seconds }) else { return nil }
+        return best.verb
+    }
+
     /// The verbs of the grammar that only move what is on screen, by their sound.
     static let verbs: [(verb: String, key: [Character])] = CommandGrammar.scrollEitherWayVerbs
         .union(CommandGrammar.scrollDownVerbs).union(CommandGrammar.scrollUpVerbs)
@@ -106,7 +123,7 @@ private extension Transcript {
 }
 
 /// How far two words are by ear, in Portuguese and English, roughly.
-private enum Sound {
+enum Sound {
     /// The sounds of a normalized word, one character each: "olhe" is o-L-i, "role" is r-o-l-i.
     static func key(_ word: String) -> [Character] {
         var text = word

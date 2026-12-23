@@ -111,6 +111,17 @@ struct SimpleRequestsTests {
         #expect(evaluate(text, typed: false).onlyMovesTheScreen(saying: text), "\(text)")
     }
 
+    @Test("when nobody can tell who spoke, what exists still opens and closes by its name", arguments: [
+        ("fecha o X", true), ("Fecha o X?", true), ("fecha a aba do X", true), ("fecha o Notas", true), ("abre o Safari", true),
+        ("abre o X", true), ("open Safari", true), ("fecha a janela", false), ("fecha a aba", false), ("close the window", false),
+        ("fecha o carrinho", false), ("abre o link", false), ("abre a porta", false), ("abre o Safari e pesquisa pão", false),
+        ("manda para a Ana", false), ("clica no botão", false), ("crie uma nota", false), ("para", false),
+    ])
+    func byNameOverSound(text: String, passes: Bool) {
+        let heard = Transcript(id: UUID(), text: text, isFinal: true, locale: "pt-BR", startedAt: Date(), updatedAt: Date(), providerID: "voice")
+        #expect(FastPathEngine(appResolver: Catalog()).opensOrClosesByName(evaluate(text, typed: false), in: heard) == passes)
+    }
+
     @Test("a common noun is no name, and things of the screen are read as before")
     func notNames() {
         #expect(close(evaluate("fecha o carrinho", screen("Loja - Google Chrome")))?.isName == false)

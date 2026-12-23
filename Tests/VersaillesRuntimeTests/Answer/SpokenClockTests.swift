@@ -80,7 +80,7 @@ struct ClockQuestionTests {
         ("que horas são", ClockQuestion.Kind.time, nil), ("Que horas são agora?", .time, nil),
         ("Versailles, que horas são?", .time, nil), ("me diz que horas são, por favor", .time, nil),
         ("que horas são, Versailles", .time, nil), ("que horas são em Tóquio?", .time, "toquio"),
-        ("que horas", .time, nil),
+        ("que horas", .time, nil), ("Que hora são em Tóquio?", .time, "toquio"), ("que hora são", .time, nil),
         ("Versailles, me diz que horas são agora em Nova York, por favor", .time, "nova york"),
         ("que horas são no Japão", .time, "japao"), ("que horas são na Austrália", .time, "australia"),
         ("que horas são lá em Londres agora", .time, "londres"), ("qual é o horário em Lisboa", .time, "lisboa"),

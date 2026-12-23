@@ -135,6 +135,7 @@ struct HeldPillTests {
         #expect(f.controller.isHolding)
         #expect(!f.controller.absorbSessionState(.awaitingConfirmation, detail: nil), "a confirmation must be seen")
         f.controller.endHold(.talk)
+        #expect(f.model.phase == .submitting, "it thinks at once, before the last syllable is heard")
         #expect(!f.controller.absorbSessionState(.idle, detail: nil), "after the release the session's pill is back")
         await f.controller.shutdown()
     }
@@ -194,7 +195,8 @@ struct HeldPillTests {
             coordinator: InvocationCoordinatorAdapter(session: session),
             idleTimeout: UnexercisedClocks.idleTimeout,
             audioLimit: .seconds(60), watchdogSleep: UnexercisedClocks.watchdogSleep,
-            present: {}, dismiss: {}, announce: { _ in })
+            // The app in front is the test's, not the one somebody is using on this Mac.
+            present: {}, dismiss: {}, announce: { _ in }, frontmostApplication: { "com.apple.finder" })
         box.controller = controller
         controller.configureLiveSpeech(fastPath: RoutingServices(registry: ProviderRegistry(), applications: catalog).fastPath)
         controller.open(hold: true)

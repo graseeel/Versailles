@@ -52,10 +52,25 @@ struct CaptionsTests {
     }
 
     @Test("another name is no button of captions", arguments: [
-        "Legendas (comprar)", "Áudio e legendas", "Legendas indisponíveis", "Ativar som das legendas", "Baixar legendas", "Enviar legenda", "Mais legendas",
+        "Legendas (comprar)", "Áudio e legendas", "Ativar som das legendas", "Baixar legendas", "Enviar legenda", "Mais legendas",
     ])
     func otherNamesAreTheModels(name: String) {
         #expect(Self.resolve(true, [Self.control("c", name)]) == .notScreenResolvable)
+    }
+
+    @Test("a player that says it has none is believed, on or off, enabled or not", arguments: [
+        "Legendas/legendas ocultas indisponíveis", "Legendas indisponíveis", "Subtitles/closed captions unavailable", "Captions not available",
+        "No subtitles available", "Legendas não disponíveis para este vídeo",
+    ], [true, false])
+    func noneAreSaidToBeNone(name: String, enabled: Bool) {
+        #expect(Self.resolve(true, [Self.control("c", name, enabled: enabled)]) == .noCaptions)
+        #expect(Self.resolve(true, [Self.control("c", name, enabled: enabled)], playing: false) == .notScreenResolvable)
+        #expect(Self.resolve(true, [Self.control("c", name, enabled: enabled), Self.control("d", "CC")]) != .noCaptions, "there is a button")
+    }
+
+    @Test("other names do not say so", arguments: ["Legendas", "Tradução indisponível", "Baixar legendas indisponível", "Vídeo indisponível"])
+    func otherNamesDoNotSayNone(name: String) {
+        #expect(Self.resolve(true, [Self.control("c", name, enabled: false)]) == .notScreenResolvable)
     }
 
     @Test func withNoButtonInSightTheModelDecides() {

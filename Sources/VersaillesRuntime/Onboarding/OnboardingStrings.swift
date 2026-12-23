@@ -251,44 +251,44 @@ public enum OnboardingStrings: Sendable {
             if let formattedInstalledSize {
                 if supportsAppleSpeech {
                     return locale == .ptBR
-                        ? "Seu \(chip) com \(roundedGB) GB roda o Parakeet local com folga, e o modelo já está neste Mac (\(formattedInstalledSize))."
-                        : "Your \(chip) with \(roundedGB) GB runs Parakeet locally with headroom, and the model is already on this Mac (\(formattedInstalledSize))."
+                        ? "Seu \(chip) com \(roundedGB) GB roda “Apple + Parakeet” com folga, e o modelo já está neste Mac (\(formattedInstalledSize))."
+                        : "Your \(chip) with \(roundedGB) GB runs “Apple + Parakeet” with headroom, and the model is already on this Mac (\(formattedInstalledSize))."
                 }
                 return locale == .ptBR
-                    ? "O Apple Speech exige macOS 26+. Seu \(chip) (\(roundedGB) GB) roda o Parakeet local, que já está neste Mac (\(formattedInstalledSize))."
-                    : "Apple Speech requires macOS 26+. Your \(chip) (\(roundedGB) GB) runs Parakeet locally, already on this Mac (\(formattedInstalledSize))."
+                    ? "A voz da Apple exige macOS 26+. Seu \(chip) (\(roundedGB) GB) roda o Parakeet local, que já está neste Mac (\(formattedInstalledSize))."
+                    : "The Apple voice requires macOS 26+. Your \(chip) (\(roundedGB) GB) runs Parakeet locally, already on this Mac (\(formattedInstalledSize))."
             }
             if supportsAppleSpeech {
                 return locale == .ptBR
-                    ? "Seu \(chip) com \(roundedGB) GB roda o Parakeet local com folga no Neural Engine, sem chave de API (download único)."
-                    : "Your \(chip) with \(roundedGB) GB runs Parakeet locally with headroom on the Neural Engine, with no API key (one-time download)."
+                    ? "Seu \(chip) com \(roundedGB) GB roda “Apple + Parakeet” com folga, sem chave de API (download único)."
+                    : "Your \(chip) with \(roundedGB) GB runs “Apple + Parakeet” with headroom, with no API key (one-time download)."
             }
             return locale == .ptBR
-                ? "O Apple Speech exige macOS 26+. Seu \(chip) (\(roundedGB) GB) roda o Parakeet local no Neural Engine, sem chave de API."
-                : "Apple Speech requires macOS 26+. Your \(chip) (\(roundedGB) GB) runs Parakeet locally on the Neural Engine, with no API key."
+                ? "A voz da Apple exige macOS 26+. Seu \(chip) (\(roundedGB) GB) roda o Parakeet local no Neural Engine, sem chave de API."
+                : "The Apple voice requires macOS 26+. Your \(chip) (\(roundedGB) GB) runs Parakeet locally on the Neural Engine, with no API key."
         case .appleSpeech:
             if supportsParakeet {
                 return locale == .ptBR
-                    ? "Seu Mac tem macOS \(osVersion.major).\(osVersion.minor) e \(roundedGB) GB de memória: o Apple Speech já vem no sistema e pesa pouco na memória."
-                    : "Your Mac runs macOS \(osVersion.major).\(osVersion.minor) with \(roundedGB) GB of memory: Apple Speech is built in and light on memory."
+                    ? "Seu Mac tem macOS \(osVersion.major).\(osVersion.minor) e \(roundedGB) GB de memória: a voz da Apple já vem no sistema e pesa pouco na memória."
+                    : "Your Mac runs macOS \(osVersion.major).\(osVersion.minor) with \(roundedGB) GB of memory: the Apple voice is built in and light on memory."
             }
             if !isAppleSiliconWithANE {
                 return locale == .ptBR
-                    ? "Seu macOS \(osVersion.major).\(osVersion.minor) já traz o Apple Speech, sem chave. O Parakeet exige Apple Silicon com Neural Engine."
-                    : "macOS \(osVersion.major).\(osVersion.minor) includes Apple Speech, with no key. Parakeet requires Apple Silicon with Neural Engine."
+                    ? "Seu macOS \(osVersion.major).\(osVersion.minor) já traz a voz da Apple, sem chave. O Parakeet exige Apple Silicon com Neural Engine."
+                    : "macOS \(osVersion.major).\(osVersion.minor) includes the Apple voice, with no key. Parakeet requires Apple Silicon with Neural Engine."
             }
             return locale == .ptBR
-                ? "Seu macOS \(osVersion.major).\(osVersion.minor) já traz o Apple Speech, sem chave. O Parakeet exige pelo menos 8 GB de memória."
-                : "macOS \(osVersion.major).\(osVersion.minor) includes Apple Speech, with no key. Parakeet requires at least 8 GB of memory."
+                ? "Seu macOS \(osVersion.major).\(osVersion.minor) já traz a voz da Apple, sem chave. O Parakeet exige pelo menos 8 GB de memória."
+                : "macOS \(osVersion.major).\(osVersion.minor) includes the Apple voice, with no key. Parakeet requires at least 8 GB of memory."
         case .cloudBYOK:
             if !isAppleSiliconWithANE {
                 return locale == .ptBR
-                    ? "O Apple Speech exige macOS 26+ e o Parakeet exige Apple Silicon com Neural Engine. Por enquanto, recomendamos nuvem com sua própria chave."
-                    : "Apple Speech requires macOS 26+ and Parakeet requires Apple Silicon with Neural Engine. For now, cloud with your own key is recommended."
+                    ? "A voz da Apple exige macOS 26+ e o Parakeet exige Apple Silicon com Neural Engine. Por enquanto, recomendamos nuvem com sua própria chave."
+                    : "The Apple voice requires macOS 26+ and Parakeet requires Apple Silicon with Neural Engine. For now, cloud with your own key is recommended."
             }
             return locale == .ptBR
-                ? "O Apple Speech exige macOS 26+ e o Parakeet exige pelo menos 8 GB de memória. Por enquanto, recomendamos nuvem com sua própria chave."
-                : "Apple Speech requires macOS 26+ and Parakeet requires at least 8 GB of memory. For now, cloud with your own key is recommended."
+                ? "A voz da Apple exige macOS 26+ e o Parakeet exige pelo menos 8 GB de memória. Por enquanto, recomendamos nuvem com sua própria chave."
+                : "The Apple voice requires macOS 26+ and Parakeet requires at least 8 GB of memory. For now, cloud with your own key is recommended."
         }
     }
 
@@ -331,19 +331,44 @@ public enum OnboardingStrings: Sendable {
             : "Works on \(roundedGB) GB, though the model uses up to about 1.3 GB of memory.") + sizeSuffix
     }
 
-    public static func speechOptionTitle(_ option: SpeechEngineOption, locale: OnboardingLocale) -> String {
+    /// `appleVoice`: this macOS has the Apple voice. Then `parakeetLocal` listens with both, and its name says so.
+    public static func speechOptionTitle(_ option: SpeechEngineOption, appleVoice: Bool, locale: OnboardingLocale) -> String {
         switch (option, locale) {
-        case (.appleSpeech, .ptBR): return "Apple Speech (no Mac)"
-        case (.appleSpeech, .en): return "Apple Speech (on-device)"
-        case (.parakeetLocal, .ptBR): return "Parakeet local"
-        case (.parakeetLocal, .en): return "Parakeet local"
+        case (.appleSpeech, _): return "Apple"
+        case (.parakeetLocal, _): return appleVoice ? "Apple + Parakeet" : "Parakeet"
         case (.cloudBYOK, .ptBR): return "Nuvem (sua chave)"
         case (.cloudBYOK, .en): return "Cloud (your key)"
         }
     }
 
-    public static func speechOptionSummary(_ option: SpeechEngineOption, locale: OnboardingLocale) -> String {
+    /// What the two voices do together.
+    public static func bothVoicesBenefit(locale: OnboardingLocale) -> String {
+        switch locale {
+        case .ptBR: return "As duas conferem uma à outra e entendem mais pedidos, principalmente pelo nome."
+        case .en: return "The two check each other and understand more requests, especially by name."
+        }
+    }
+
+    /// What the second voice takes from this Mac.
+    public static func bothVoicesMemory(locale: OnboardingLocale) -> String {
+        switch locale {
+        case .ptBR: return "Usa até 1,3 GB de memória ao falar; solta em ~1 minuto."
+        case .en: return "Uses up to 1.3 GB of memory as you speak, freed in ~1 minute."
+        }
+    }
+
+    public static func bothVoicesCost(locale: OnboardingLocale) -> String {
+        (locale == .ptBR ? "Baixa o Parakeet uma vez. " : "Downloads Parakeet once. ") + bothVoicesMemory(locale: locale)
+    }
+
+    public static func speechOptionSummary(_ option: SpeechEngineOption, appleVoice: Bool, locale: OnboardingLocale) -> String {
         switch (option, locale) {
+        case (.appleSpeech, .ptBR) where appleVoice:
+            return "Já vem no Mac: leve e sem chave. Pode baixar o idioma uma vez."
+        case (.appleSpeech, .en) where appleVoice:
+            return "Built into your Mac: light, no key. May download the language once."
+        case (.parakeetLocal, _) where appleVoice:
+            return bothVoicesBenefit(locale: locale) + " " + bothVoicesCost(locale: locale)
         case (.appleSpeech, .ptBR):
             return "Já vem no macOS 26+, sem chave e sem servidor. O macOS pode baixar o idioma uma vez."
         case (.appleSpeech, .en):

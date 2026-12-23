@@ -10,6 +10,8 @@ public enum ScreenIntentResolution: Hashable, Sendable {
     case menu(titles: [String], fallback: [Action])
     /// The screen already shows the asked state (asked to pause, and the player offers Play): nothing to do.
     case alreadyDone
+    /// The player says its media has no captions ("Legendas indisponíveis"): the person is told, and nothing is pressed.
+    case noCaptions
     /// More than one control fits as well as the other, or none fits where guessing would be wrong (a seek with no
     /// progress slider): the decision model chooses. `candidates` are the controls that fit, in snapshot order.
     case needsDecision(candidates: [ElementID])
@@ -162,7 +164,16 @@ public struct ScreenIntentResolver: Sendable {
             else { return nil }
             return (element, name.isOn ?? Self.isPressed(element))
         }
-        guard let first = buttons.first else { return .notScreenResolvable }
+        guard let first = buttons.first else {
+            // Often a disabled button: its name is all it is read for. Outside of the player, it speaks of another video.
+            let player = PlayerControls.player(among: elements)?.frame
+            let saysNone = elements.contains { element in
+                (element.role == .button || element.role == .checkbox) && PlayerControls.isOnThePlayer(element, player)
+                    && [element.label, element.title, element.help].compactMap { $0 }
+                        .contains { ScreenControlVocabulary.saysNoCaptions(ScreenControlVocabulary.nameWithoutKey($0)) }
+            }
+            return saysNone ? .noCaptions : .notScreenResolvable
+        }
         guard buttons.count == 1 else { return .needsDecision(candidates: buttons.map(\.element.id)) }
         return first.isOn == on ? .alreadyDone : .actions([Self.press(first.element)])
     }
@@ -666,6 +677,21 @@ enum ScreenControlVocabulary {
         guard words.contains(where: captionWords.contains),
               words.allSatisfy({ captionWords.contains($0) || ["ocultas", "closed", "as", "the"].contains($0) }) else { return nil }
         return CaptionsButton(isOn: isOn)
+    }
+
+    /// The captions button of a media that has none: "legendas legendas ocultas indisponiveis", "subtitles closed captions
+    /// unavailable", "no captions available". Any other word, and it is about something else.
+    static func saysNoCaptions(_ name: String) -> Bool {
+        let words = name.split(separator: " ").map(String.init)
+        guard words.contains(where: captionWords.contains) else { return false }
+        let saysNot = words.contains { ["indisponivel", "indisponiveis", "unavailable"].contains($0) }
+            || words.contains { ["nao", "not", "no", "sem", "nenhuma"].contains($0) }
+                && words.contains { ["disponivel", "disponiveis", "available"].contains($0) }
+        let filler: Set<String> = [
+            "indisponivel", "indisponiveis", "unavailable", "nao", "not", "no", "sem", "nenhuma", "disponivel", "disponiveis", "available",
+            "ocultas", "closed", "as", "the", "are", "is", "estao", "esta", "para", "for", "este", "this", "video", "ou", "or",
+        ]
+        return saysNot && words.allSatisfy { captionWords.contains($0) || filler.contains($0) }
     }
 
     /// What a button offers to do says how things are now: with "Desativar legendas" they show.

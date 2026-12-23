@@ -163,12 +163,12 @@ struct SharedKeyEditor: View {
                     }
                     Spacer()
                     Text(appText("A chave só vai para \(service.host).", "The key only goes to \(service.host)."))
-                        .font(.caption).foregroundStyle(.secondary)
+                        .font(.caption).foregroundStyle(Color.setupSecondary)
                 }
             } else {
                 HStack {
                     Text(appText("Usa a chave do \(service.displayName) que já está salva.", "Uses the \(service.displayName) key that is already saved."))
-                        .font(.callout).foregroundStyle(.secondary)
+                        .font(.callout).foregroundStyle(Color.setupSecondary)
                     Spacer()
                     Button(appText("Usar outra chave", "Use Another Key")) { draft.useAnotherKey(true) }.disabled(model.busy)
                 }
@@ -240,7 +240,7 @@ struct OpenCodePlanField: View {
                 ForEach([OpenCodePlan.balance, .go], id: \.self) { Text($0.title).tag($0) }
             }
             .pickerStyle(.segmented).fixedSize()
-            if let note { Text(note).font(.caption).foregroundStyle(.secondary) }
+            if let note { Text(note).font(.caption).foregroundStyle(Color.setupSecondary) }
         }
     }
 }
@@ -261,7 +261,7 @@ struct SharedKeyNotes: View {
             } else {
                 Text(other == .decision ? appText("A mesma chave também serve para decidir.", "The same key also works for deciding.")
                     : appText("A mesma chave também serve para escrever.", "The same key also works for writing."))
-                    .font(.caption).foregroundStyle(.secondary)
+                    .font(.caption).foregroundStyle(Color.setupSecondary)
             }
         }
     }

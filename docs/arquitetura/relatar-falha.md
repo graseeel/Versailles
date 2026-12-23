@@ -13,6 +13,7 @@ A parte portátil fica em `Sources/VersaillesRuntime/FailureReporting/`:
 - há no máximo três arquivos de 512 KB, com rotação; desligar a opção apaga esses arquivos;
 - cada registro tem data, versão, área, código e mensagem curta, já sem dados pessoais;
 - o pacote junta versão do app e do sistema, idioma, modelo do Mac (nunca número de série), últimos erros, comentário opcional limpo e anexo de log limitado;
+- o pacote também diz como está a escuta (`voice`): modelo da Apple (`reserved`, `ready`, `missing`, `unsupported`), falhas seguidas do reconhecedor, os níveis do filtro (ruído, mínimo, maior voz ouvida) e o microfone (tipo, taxa e canais). Nunca o nome do aparelho nem o que foi dito;
 - `PreparedFailureReport.preview()` mostra exatamente os bytes JSON que serão enviados;
 - `FailureReportSending` e `HTTPFailureReportSender` enviam somente depois dessa confirmação, para um endereço configurável, com limite de 256 KB e **nenhum token no app**. A sessão HTTP é efêmera, sem cache ou cookies, e recusa autenticação e redirecionamentos.
 

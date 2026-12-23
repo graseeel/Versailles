@@ -86,7 +86,7 @@ public enum Addressing: Sendable {
             "scroll", "scrowl", "clica", "clique", "click", "clik", "digita", "digite", "escreve",
             "escreva", "type", "write", "pressiona", "aperta", "press", "salva", "imprime", "minimiza",
             "maximiza", "minimize", "maximize", "seleciona", "select", "desfaz", "desfazer", "undo",
-            "refaz", "redo", "volta", "voltar", "avanca", "recarrega", "reload", "aumenta", "diminui",
+            "refaz", "redo", "volta", "voltar", "avanca", "recarrega", "atualiza", "reload", "aumenta", "diminui",
             "zoom", "pajina", "pagina", "go", "turn", "mute", "save", "print", "abaixa", "tira",
             "forca", "cola", "copia", "manda", "lembra", "cria", "crie", "criar", "liga", "call", "send", "remind",
             "create", "reinicia", "desliga", "ativa", "organiza", "resume", "conta", "arrasta", "procura",

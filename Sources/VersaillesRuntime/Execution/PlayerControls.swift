@@ -67,9 +67,58 @@ enum PlayerControls {
     private static let minimumWidth: Double = 320
     private static let minimumHeight: Double = 180
 
+    /// How sure the screen makes it that a player is there.
+    enum Presence: Equatable {
+        case none
+        /// Only a surface with the shape of a video, which may be a picture: its controls have to show up first.
+        case shapeOfOne
+        case player
+    }
+
+    static func presence(in snapshot: AccessibilitySnapshot) -> Presence {
+        if ScreenIntentResolver.showsAPlayer(snapshot.elements) { return .player }
+        guard let surface = player(in: snapshot) else { return .none }
+        return isNamedLikeOne(surface) ? .player : .shapeOfOne
+    }
+
+    /// Whether the player is all there is to see: in full screen, "vai pro final" has no page to be about. Its button says
+    /// so, or, with the controls hidden, it covers the whole window.
+    static func fillsTheWindow(_ snapshot: AccessibilitySnapshot) -> Bool {
+        if !ScreenIntentResolver.buttons(in: snapshot.elements, named: ScreenControlVocabulary.exitFullScreen).isEmpty { return true }
+        guard presence(in: snapshot) == .player, let player = player(in: snapshot)?.frame,
+              let window = snapshot.elements.first(where: { $0.role == .window || $0.rawRole == "AXWindow" })?.frame,
+              let seen = player.intersection(window) else { return false }
+        return seen.size.width >= window.size.width * 0.97 && seen.size.height >= window.size.height * 0.97
+    }
+
+    /// A page with the browser's bars over it, or a window that touches no edge of a screen: nothing is in full screen there.
+    static func isAPageInAWindow(_ snapshot: AccessibilitySnapshot) -> Bool {
+        guard let window = snapshot.elements.first(where: { $0.role == .window || $0.rawRole == "AXWindow" })?.frame else { return false }
+        if let page = snapshot.elements.first(where: { $0.rawRole == "AXWebArea" })?.frame {
+            return page.size.height < window.size.height * 0.97
+        }
+        let shape = window.size.height > 0 ? window.size.width / window.size.height : 0
+        let hasTheShapeOfAScreen = [16.0 / 9, 16.0 / 10].contains { abs(shape - $0) < 0.02 }
+        return window.minX != 0 && window.minY > 0 && !hasTheShapeOfAScreen
+    }
+
+    private static func isNamedLikeOne(_ element: ScreenElement) -> Bool {
+        ScreenControlVocabulary.mentions(playerNames, in: ScreenIntentResolver.names(of: element))
+    }
+
     /// The player on screen: the largest passive surface named like one and wide like one, or else the largest
     /// with the shape of a 16:9 video.
-    static func player(in snapshot: AccessibilitySnapshot) -> ScreenElement? {
+    static func player(in snapshot: AccessibilitySnapshot) -> ScreenElement? { player(among: snapshot.elements) }
+
+    /// Whether `element` is one of the controls drawn on the player at `frame`, or right under it. With no player found, any is.
+    static func isOnThePlayer(_ element: ScreenElement, _ frame: Rect?) -> Bool {
+        guard let frame, let center = element.frame?.center else { return true }
+        return center.x >= frame.minX && center.x <= frame.maxX && center.y >= frame.minY && center.y <= frame.maxY + barUnderThePlayer
+    }
+
+    private static let barUnderThePlayer: Double = 48
+
+    static func player(among elements: [ScreenElement]) -> ScreenElement? {
         func shape(_ element: ScreenElement) -> Double {
             guard let size = element.frame?.size, size.height > 0 else { return 0 }
             return size.width / size.height
@@ -77,15 +126,14 @@ enum PlayerControls {
         func area(_ element: ScreenElement) -> Double {
             (element.frame?.size.width ?? 0) * (element.frame?.size.height ?? 0)
         }
-        let surfaces = snapshot.elements.filter { element in
+        let surfaces = elements.filter { element in
             guard [.group, .image, .other].contains(element.role), element.rawRole != "AXWebArea",
                   let size = element.frame?.size else { return false }
             return size.width >= minimumWidth && size.height >= minimumHeight
         }
         // A column or a whole page may carry "video" in its name too: a player is wider than it is tall.
         let named = surfaces.filter {
-            (1.2...2.6).contains(shape($0))
-                && ScreenControlVocabulary.mentions(playerNames, in: ScreenIntentResolver.names(of: $0))
+            (1.2...2.6).contains(shape($0)) && isNamedLikeOne($0)
         }
         if let player = named.max(by: { area($0) < area($1) }) { return player }
         return surfaces.filter { (1.70...1.85).contains(shape($0)) }.max { area($0) < area($1) }

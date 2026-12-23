@@ -32,6 +32,20 @@ public enum ConfirmationQuestion {
         let inPlace = place.map { " em \($0)" } ?? ""
         let showsValue = !SafetyTextAnalysis.isSecureTextField(target) && !target.isFocusedElementSecure
 
+        if let effect = KeyEffect(action, context: context) {
+            let app = target.app.flatMap { cut($0.name, limit: nameLimit) }
+            let here = item.impliesApplication ? "" : place.map { " em \($0)" } ?? (item.named == nil ? " no app da frente" : "")
+            let from = target.element == nil ? " de um campo desconhecido" : item.named.map { " \(origin(for: item))\($0)" } ?? ""
+            switch effect {
+            case .quit: return "Encerrar o app \(app ?? "da frente")?"
+            case .closeTab: return "Fechar a aba\(place.map { " em \($0)" } ?? " da frente")?"
+            case .closeWindow: return "Fechar a janela\(place.map { " em \($0)" } ?? " da frente")?"
+            case .moveToTrash: return "Mover \(trashedName(target) ?? "os itens selecionados") para o Lixo?"
+            case .copy: return "Copiar\(from)\(here)?"
+            case .cut: return "Recortar\(from)\(here)?"
+            case .paste: return "Colar\(item.named.map { " \(preposition(for: item))\($0)" } ?? "")\(here)?"
+            }
+        }
         switch action {
         case let .press(combo) where combo.key == "delete" || combo.key == "forward-delete":
             if let named = item.named { return "Apagar \(named)\(item.impliesApplication ? "" : inPlace)?" }
@@ -99,6 +113,40 @@ public enum ConfirmationQuestion {
         }
     }
 
+    /// What a key everybody knows does: the question says it instead of the key. Only the words change. What a spoken yes
+    /// needs comes from the action (`VoiceApproval`, `SpokenApproval.terms`).
+    private enum KeyEffect {
+        case quit, closeTab, closeWindow, moveToTrash, copy, cut, paste
+
+        init?(_ action: Action, context: SafetyContext) {
+            guard case let .press(combo) = action, combo.modifiers == [.command] else { return nil }
+            let app = context.target.app?.bundleID
+            switch combo.key {
+            case "q": self = .quit
+            case "w": self = KnownApplications.isBrowser(app) ? .closeTab : .closeWindow
+            case "c": self = .copy
+            case "x": self = .cut
+            case "v": self = .paste
+            case "delete":
+                // In a name being edited it erases the text; in the Trash it puts back.
+                guard app?.lowercased() == "com.apple.finder", !RiskClassifier.isTextInput(context.target.element),
+                      !RiskClassifier.saysForGood(context), !Self.isTrash(context.target.windowTitle) else { return nil }
+                self = .moveToTrash
+            default: return nil
+            }
+        }
+
+        private static func isTrash(_ title: String?) -> Bool {
+            title.map { ["lixo", "lixeira", "trash", "bin"].contains(TextNormalizer.normalize($0)) } ?? false
+        }
+    }
+
+    /// The name of what goes to the Trash. With the focus on anything but an item, what goes is the selection.
+    private static func trashedName(_ target: TargetContext) -> String? {
+        guard let element = target.element, [.row, .cell, .image, .staticText].contains(element.role) else { return nil }
+        return quoted(cut(name(of: element), limit: nameLimit))
+    }
+
     /// What the click answers, when the button does not say it: ", em resposta a “Excluir permanentemente 340 itens?”".
     private static func answered(_ action: Action, _ target: TargetContext) -> String {
         guard DialogPurpose.of(action, target: target) != nil, let text = cut(target.dialogText, limit: dialogLimit) else { return "" }
@@ -114,6 +162,21 @@ public enum ConfirmationQuestion {
         let place = item.impliesApplication ? "" : anyPlace
         let showsValue = !SafetyTextAnalysis.isSecureTextField(target) && !target.isFocusedElementSecure
 
+        if let effect = KeyEffect(action, context: context) {
+            let app = target.app.flatMap { cut($0.name, limit: nameLimit) }
+            let here = place.isEmpty && named == nil ? " in the app in front" : place
+            let from = target.element == nil ? " from an unknown field" : named.map { " from \($0)" } ?? ""
+            switch effect {
+            // Not "Quit Calculator?": of a question read aloud, two words would be enough to be taken for its echo.
+            case .quit: return "Quit the app \(app ?? "in front")?"
+            case .closeTab: return "Close the tab\(anyPlace.isEmpty ? " in front" : anyPlace)?"
+            case .closeWindow: return "Close the window\(anyPlace.isEmpty ? " in front" : anyPlace)?"
+            case .moveToTrash: return "Move \(trashedName(target) ?? "the selected items") to the Trash?"
+            case .copy: return "Copy\(from)\(here)?"
+            case .cut: return "Cut\(from)\(here)?"
+            case .paste: return "Paste\(named.map { " in \($0)" } ?? "")\(here)?"
+            }
+        }
         switch action {
         case let .press(combo) where combo.key == "delete" || combo.key == "forward-delete":
             if let named { return "Delete \(named)\(place)?" }
@@ -250,6 +313,12 @@ public enum ConfirmationQuestion {
         if named.hasPrefix("o ") || named.hasPrefix("a ") { return "n" }
         if named.hasPrefix("um ") { return "n" }
         return "em "
+    }
+
+    /// "do campo", "da nota", "de “Enviar”".
+    private static func origin(for item: Item) -> String {
+        guard let named = item.named else { return "" }
+        return named.hasPrefix("o ") || named.hasPrefix("a ") ? "d" : "de "
     }
 
     /// What names an element on screen, in the order a person reads it.

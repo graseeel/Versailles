@@ -97,7 +97,7 @@ public actor ListeningVolume {
     private var movement: Task<Void, Never>?
 
     public init(output: any SoundOutput = SystemSoundOutput(),
-                anotherAppIsAudible: @escaping @Sendable () -> Bool? = { CoreAudioPlaybackProbe.anotherProcessIsAudible() }) {
+                anotherAppIsAudible: @escaping @Sendable () -> Bool? = { CoreAudioPlaybackProbe.anotherProcessIsPlaying() }) {
         self.init(output: output, anotherAppIsAudible: anotherAppIsAudible, isEnabled: Self.rule(), record: .standard)
     }
 

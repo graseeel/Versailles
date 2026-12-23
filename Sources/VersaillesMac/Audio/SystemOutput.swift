@@ -13,12 +13,25 @@ struct SystemOutput: Equatable, Sendable {
     var gain: Float?
     /// Some process, perhaps this one, sends sound to it.
     var isRunning = true
+    /// It may hold the sound back for longer than an echo canceller follows, 2 s with AirPlay.
+    var mayBeLate = false
 
     static func current() -> SystemOutput? {
         guard let device = device(kAudioHardwarePropertyDefaultOutputDevice) else { return nil }
         return SystemOutput(device: device, input: self.device(kAudioHardwarePropertyDefaultInputDevice),
                             isHeadphones: isHeadphones(device), gain: gain(of: device),
-                            isRunning: isRunning(device))
+                            isRunning: isRunning(device), mayBeLate: mayBeLate(transport: transport(of: device)))
+    }
+
+    /// Of an aggregate nobody knows what is in it.
+    static func mayBeLate(transport: UInt32?) -> Bool {
+        [kAudioDeviceTransportTypeAirPlay, kAudioDeviceTransportTypeBluetooth, kAudioDeviceTransportTypeBluetoothLE,
+         kAudioDeviceTransportTypeAggregate, kAudioDeviceTransportTypeAutoAggregate, kAudioDeviceTransportTypeVirtual]
+            .contains(transport)
+    }
+
+    private static func transport(of device: AudioObjectID) -> UInt32? {
+        number(device, kAudioDevicePropertyTransportType, kAudioObjectPropertyScopeGlobal, UInt32(0))
     }
 
     /// A device that cannot say counts as running: the processes are asked then.
@@ -27,16 +40,27 @@ struct SystemOutput: Equatable, Sendable {
     }
 
     /// What the device says of itself. USB devices give the USB terminal types; Bluetooth that says nothing counts as
-    /// headphones: at worst the microphone stays as it was.
-    static func isHeadphones(terminal: UInt32?, source: UInt32?, transport: UInt32?) -> Bool {
+    /// headphones, unless `evenIfNotSaid` is false: at worst the microphone stays as it was. The jack of the Mac ('hdpn')
+    /// says the same with loudspeakers in it: it never counts.
+    static func isHeadphones(terminal: UInt32?, source: UInt32?, transport: UInt32?, evenIfNotSaid: Bool = true) -> Bool {
+        if source == 0x6864_706E || transport == kAudioDeviceTransportTypeBuiltIn { return false }
         let headphones: [UInt32] = [kAudioStreamTerminalTypeHeadphones, 0x0302, 0x0402]
         if let terminal, headphones.contains(terminal) { return true }
-        if source == 0x6864_706E { return true } // 'hdpn'
         if terminal == kAudioStreamTerminalTypeSpeaker || terminal == 0x0301 { return false }
-        return transport == kAudioDeviceTransportTypeBluetooth || transport == kAudioDeviceTransportTypeBluetoothLE
+        return evenIfNotSaid && isBluetooth(transport)
     }
 
-    private static func isHeadphones(_ device: AudioObjectID) -> Bool {
+    private static func isBluetooth(_ transport: UInt32?) -> Bool {
+        transport == kAudioDeviceTransportTypeBluetooth || transport == kAudioDeviceTransportTypeBluetoothLE
+    }
+
+    /// Whether this Mac's sound comes out in the person's ears, for whoever takes that for silence: only when the output
+    /// says so. A Bluetooth one that says nothing may be a loudspeaker across the room.
+    static func isInTheEars() -> Bool {
+        device(kAudioHardwarePropertyDefaultOutputDevice).map { isHeadphones($0, evenIfNotSaid: false) } == true
+    }
+
+    private static func isHeadphones(_ device: AudioObjectID, evenIfNotSaid: Bool = true) -> Bool {
         let output = kAudioObjectPropertyScopeOutput
         var property = address(kAudioDevicePropertyStreams, output)
         var stream = AudioObjectID(kAudioObjectUnknown)
@@ -48,7 +72,7 @@ struct SystemOutput: Equatable, Sendable {
             terminal: found
                 ? number(stream, kAudioStreamPropertyTerminalType, kAudioObjectPropertyScopeGlobal, UInt32(0)) : nil,
             source: number(device, kAudioDevicePropertyDataSource, output, UInt32(0)),
-            transport: number(device, kAudioDevicePropertyTransportType, kAudioObjectPropertyScopeGlobal, UInt32(0)))
+            transport: transport(of: device), evenIfNotSaid: evenIfNotSaid)
     }
 
     /// The volume in decibels is what the loudspeaker does. The 0...1 of the slider is not linear (from 0.5625 to 0.1125
@@ -58,6 +82,30 @@ struct SystemOutput: Equatable, Sendable {
         if number(device, kAudioDevicePropertyMute, output, UInt32(0)) == 1
             || number(device, kAudioDevicePropertyVolumeScalar, output, Float32(0)) == 0 { return 0 }
         return number(device, kAudioDevicePropertyVolumeDecibels, output, Float32(0)).map { pow(10, $0 / 20) }
+    }
+
+    /// How long the default microphone says a sound takes to come out of it: the device and its stream.
+    static func inputLatency() -> Duration {
+        let input = kAudioObjectPropertyScopeInput
+        guard let device = device(kAudioHardwarePropertyDefaultInputDevice) else { return .zero }
+        var frames = number(device, kAudioDevicePropertyLatency, input, UInt32(0)) ?? 0
+        frames &+= number(device, kAudioDevicePropertySafetyOffset, input, UInt32(0)) ?? 0
+        var property = address(kAudioDevicePropertyStreams, input)
+        var stream = AudioObjectID(kAudioObjectUnknown)
+        var size = UInt32(MemoryLayout<AudioObjectID>.size)
+        if AudioObjectGetPropertyData(device, &property, 0, nil, &size, &stream) == noErr, stream != kAudioObjectUnknown {
+            frames &+= number(stream, kAudioStreamPropertyLatency, kAudioObjectPropertyScopeGlobal, UInt32(0)) ?? 0
+        }
+        return latency(frames: frames, rate: number(device, kAudioDevicePropertyNominalSampleRate, kAudioObjectPropertyScopeGlobal, 0.0),
+                       transport: number(device, kAudioDevicePropertyTransportType, kAudioObjectPropertyScopeGlobal, UInt32(0)))
+    }
+
+    /// At most half a second: a device may say anything. A Bluetooth one often says as little as the microphone of the Mac
+    /// and takes 200 ms: less than that is not believed.
+    static func latency(frames: UInt32, rate: Double?, transport: UInt32? = nil) -> Duration {
+        let least = isBluetooth(transport) ? 0.2 : 0
+        guard let rate, rate >= 1_000 else { return .seconds(least) }
+        return .seconds(min(0.5, max(least, Double(frames) / rate)))
     }
 
     private static func device(_ selector: AudioObjectPropertySelector) -> AudioObjectID? {

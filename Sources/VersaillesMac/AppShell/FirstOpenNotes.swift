@@ -16,7 +16,24 @@ struct BrowserHistorySetupRow: View {
                 .toggleStyle(SetupSwitch()).font(.system(size: 13.5, weight: .semibold))
             Text(appText("Para abrir sites pelo nome. A leitura é só neste Mac e nada sai dele.",
                          "To open sites by name. It is read only on this Mac, and nothing leaves it."))
-                .font(.caption).foregroundStyle(.secondary)
+                .font(.caption).foregroundStyle(Color.setupSecondary)
+        }
+    }
+}
+
+/// The error log switch, off until the person turns it on; the same one as in Settings › Privacy.
+struct FailureLogSetupRow: View {
+    var model = FailureReportingModel.shared
+    var words = FailureCopy()
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 4) {
+            Toggle(FailureReportStrings.consentTitle(), isOn: Binding(get: { model.enabled }, set: { value in
+                Task { await model.update(enabled: value) }
+            }))
+            .toggleStyle(SetupSwitch()).font(.system(size: 13.5, weight: .semibold)).disabled(model.busy)
+            Text(model.failed ? words.error : FailureReportStrings.consentBody())
+                .font(.caption).foregroundStyle(model.failed ? Color.setupError : .setupSecondary)
         }
     }
 }
@@ -62,7 +79,7 @@ struct SharedShortcutNote: View {
 
     var body: some View {
         if let text = ShortcutHelp.sharedWithOtherApps(current) {
-            Text(text).font(.callout).foregroundStyle(.secondary)
+            Text(text).font(.callout).foregroundStyle(Color.setupSecondary)
         }
     }
 }

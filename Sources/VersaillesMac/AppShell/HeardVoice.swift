@@ -50,8 +50,32 @@ public struct HeardVoice: InvocationVoiceControlling {
                                startedAt: now, updatedAt: now, providerID: "apple-speech", origin: .openMicrophone,
                                soundWhileSaid: soundPlaying != false)
         let decision = fastPath.evaluate(transcript: heard, sessionOpen: true, snapshot: nil, lastActionLine: lastActionLine)
-        guard soundPlaying == false else { return decision.onlyMovesTheScreen(saying: request, after: lastActionLine) }
-        return OpenMicrophoneFilter.isForTheAssistant(request, route: decision.route)
+        guard soundPlaying == false else {
+            // "Vai pro meio", "pula 10": the session drops them when the screen has no player.
+            return decision.onlyMovesTheScreen(saying: request, after: lastActionLine) || fastPath.playerRequest(heard) != nil
+        }
+        // "Ela é cheia": the same.
+        return OpenMicrophoneFilter.isForTheAssistant(request, route: decision.route) || fastPath.playerRequest(heard)?.isHeardWrong == true
+    }
+
+    /// Whether the grammar does these words now, without a model and without a question.
+    public static func actsAtOnce(_ request: String, calledByName: Bool, fastPath: FastPathEngine, locale: String,
+                                  lastActionLine: String? = nil) -> Bool {
+        let now = Date()
+        let heard = Transcript(id: UUID(), text: request, isFinal: true, locale: locale, startedAt: now, updatedAt: now,
+                               providerID: "apple-speech", origin: calledByName ? .wakePhrase : .openMicrophone, soundWhileSaid: false)
+        let decision = fastPath.evaluate(transcript: heard, sessionOpen: true, snapshot: nil, lastActionLine: lastActionLine)
+        return decision.isDoneAtOnce
+    }
+
+    /// What also passes over sound when nobody can tell who spoke: opening or closing, by its name, something that exists.
+    /// Not for words this Mac was playing, nor for some that it was.
+    public static func opensOrClosesByName(_ request: String, fastPath: FastPathEngine, locale: String, lastActionLine: String? = nil) -> Bool {
+        let now = Date()
+        let heard = Transcript(id: UUID(), text: request, isFinal: true, locale: locale,
+                               startedAt: now, updatedAt: now, providerID: "apple-speech", origin: .openMicrophone, soundWhileSaid: true)
+        let decision = fastPath.evaluate(transcript: heard, sessionOpen: true, snapshot: nil, lastActionLine: lastActionLine)
+        return fastPath.opensOrClosesByName(decision, in: heard)
     }
 
     /// The same for a conversation the person opened, where the name is heard with the request: called by `names`, the
@@ -77,7 +101,7 @@ public struct HeardVoice: InvocationVoiceControlling {
                                startedAt: now, updatedAt: now, providerID: "apple-speech", origin: .openMicrophone)
         let decision = fastPath.evaluate(transcript: heard, sessionOpen: true, snapshot: nil, lastActionLine: lastActionLine)
         let isWholeCommand = decision.route == .local && !decision.stop && decision.clarification == nil && decision.remainder == nil
-        guard isWholeCommand || CalledByName.opensWithAnOrder(request) else { return nil }
+        guard isWholeCommand || CalledByName.opensWithAnOrder(request) || fastPath.playerRequest(heard)?.isHeardWrong == false else { return nil }
         return SpokenMessages.isPortuguese(preferredLanguages)
             ? "Com som tocando, diga \(name) antes" : "While sound is playing, say \(name) first"
     }

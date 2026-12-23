@@ -121,6 +121,30 @@ struct VoiceAlwaysReadyTests {
         #expect(control.keepVoiceModelLoaded == false)
     }
 
+    /// The setup has no room for one more line: the badge is drawn, and the card is as tall as without it.
+    @Test(arguments: [OnboardingLocale.ptBR, .en])
+    func theRecommendedCardShowsItsBadgeAndGrowsNoTaller(locale: OnboardingLocale) throws {
+        func option(memoryGB: UInt64) throws -> SpeechOptionDescriptor {
+            let mac = HardwareInfo(chip: "Test", architecture: "arm64", physicalMemoryBytes: memoryGB << 30, hasNeuralEngine: true,
+                                   osName: "macOS", osVersion: OSVersion(major: 27, minor: 0, patch: 0))
+            return try #require(SpeechRecommendation.recommend(for: mac, locale: locale).options.first { $0.option == .parakeetLocal })
+        }
+        func card(_ option: SpeechOptionDescriptor) throws -> (height: CGFloat, picture: Data) {
+            let host = NSHostingView(rootView: ParakeetCard(
+                title: option.title, badge: option.badge, appleVoice: true, locale: locale, status: .missing, attribution: "CC BY 4.0",
+                size: 630_000_000, preparing: false, settings: false, selected: false,
+                download: {}, cancel: {}, use: {}, remove: {}).frame(width: 470))
+            host.frame = CGRect(origin: .zero, size: host.fittingSize)
+            let image = try SetupContrastTests.draw(host, size: host.bounds.size, scale: 1)
+            return (host.bounds.height, try #require(image.representation(using: .png, properties: [:])))
+        }
+        let recommended = try option(memoryGB: 16), other = try option(memoryGB: 8)
+        #expect(recommended.badge == OnboardingStrings.recommendedBadge(locale: locale) && other.badge == nil)
+        let badged = try card(recommended), plain = try card(other)
+        #expect(badged.picture != plain.picture)
+        #expect(badged.height == plain.height)
+    }
+
     @Test func visibleOnlyInSettingsWhenParakeetIsSelected() {
         #expect(VoiceAlwaysReadyRow.isVisible(onboarding: false, selectedEngine: .parakeetLocal, skippedSteps: []) == true)
 
@@ -135,14 +159,14 @@ struct VoiceAlwaysReadyTests {
         for languages in [["pt-BR"], ["pt-PT", "en-US"], ["pt"]] {
             let pt = VoiceAlwaysReadyCopy(preferredLanguages: languages)
             #expect(pt.title == "Manter a voz sempre pronta")
-            #expect(pt.detail.contains("1,3 GB"))
+            #expect(pt.detail.contains("pode ocupar até 1,3 GB"))
             #expect(pt.detail.localizedCaseInsensitiveContains("atalho"))
         }
 
         for languages in [["en-US"], ["en-GB", "pt-BR"], ["fr-FR"], []] {
             let en = VoiceAlwaysReadyCopy(preferredLanguages: languages)
             #expect(en.title == "Keep voice always ready")
-            #expect(en.detail.contains("1.3 GB"))
+            #expect(en.detail.contains("can take up to 1.3 GB"))
             #expect(en.detail.localizedCaseInsensitiveContains("shortcut"))
         }
     }

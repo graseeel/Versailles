@@ -45,18 +45,28 @@ struct DobraMicrophone: View {
     }
 }
 
-/// The capsule while the microphone stays open after a request: how long it still listens, and that a click ends it.
+/// The capsule while the microphone stays open after a request: that it hears, how long it still listens, and that a click
+/// ends it. Words and reasons need more room than "Pode falar": it widens for them.
 struct OpenMicrophonePill: View {
     static let size = CGSize(width: 246, height: 48)
+    static let wideSize = CGSize(width: 380, height: 48)
+    /// What the paddings, the ring and the button leave.
+    private static let lineWidth = wideSize.width - 16 - 32 - 11 - 32 - 6
+
+    static func size(for face: OpenWindowHearing.Face) -> CGSize { face == .ready ? size : wideSize }
 
     let remaining: Int
     let total: Int
     var hovered = false
+    var face = OpenWindowHearing.Face.ready
+    /// How much the microphone moves with the voice, 0...1.
+    var level = 0.0
     var preferredLanguages = Locale.preferredLanguages
 
     @AppStorage(PillThemeSettings.themeKey) private var storedTheme = PillThemeSettings.defaultTheme.rawValue
     @Environment(\.pillThemeOverride) private var themeOverride
     @Environment(\.colorScheme) private var colorScheme
+    @Environment(\.accessibilityReduceMotion) private var reduced
     @Environment(\.accessibilityReduceTransparency) private var systemOpaque
     @Environment(\.pillReduceTransparencyOverride) private var opaqueOverride
     @Environment(\.colorSchemeContrast) private var contrast
@@ -66,6 +76,7 @@ struct OpenMicrophonePill: View {
         let theme = themeOverride ?? PillThemeSettings.resolve(storedRawValue: storedTheme)
         let palette = DobraPalette(theme: theme, colorScheme: colorScheme, opaque: opaqueOverride ?? systemOpaque,
                                    increasedContrast: contrastOverride ?? (contrast == .increased))
+        let size = Self.size(for: face)
         ZStack {
             DobraSurface(shape: Capsule(), theme: theme)
             HStack(spacing: 0) {
@@ -74,18 +85,32 @@ struct OpenMicrophonePill: View {
                     Circle().trim(from: 0, to: min(1, Double(remaining) / Double(max(1, total))))
                         .stroke(palette.meterGradient, style: StrokeStyle(lineWidth: 2.5, lineCap: .round))
                         .rotationEffect(.degrees(-90))
+                    // The voice: a light that fills the ring, and the microphone growing with it. Nothing in silence.
+                    Circle().fill(palette.meterAccent.opacity(0.42 * level))
+                        .scaleEffect(reduced ? 1 : 0.62 + 0.38 * level)
                     DobraMicrophone()
                         .shadow(color: palette.markShadowColor, radius: palette.markShadowRadius / 2)
+                        .scaleEffect(reduced ? 1 : 1 + 0.16 * level)
                 }
+                .animation(.easeOut(duration: 0.12), value: level)
                 .frame(width: 32, height: 32)
                 .padding(.trailing, 11)
-                VStack(alignment: .leading, spacing: 0) {
-                    Text(verbatim: WakeSettingsText.followUpTitle(preferredLanguages: preferredLanguages))
-                        .font(.system(size: 14, weight: .semibold)).foregroundStyle(palette.primaryText)
-                    Text(verbatim: WakeSettingsText.followUpDetail(seconds: remaining, preferredLanguages: preferredLanguages))
-                        .font(.system(size: 12)).monospacedDigit().foregroundStyle(palette.detailText)
+                ZStack(alignment: .leading) {
+                    switch face {
+                    case .ready:
+                        VStack(alignment: .leading, spacing: 0) {
+                            Text(verbatim: WakeSettingsText.followUpTitle(preferredLanguages: preferredLanguages))
+                                .font(.system(size: 14, weight: .semibold)).foregroundStyle(palette.primaryText)
+                            Text(verbatim: WakeSettingsText.followUpDetail(seconds: remaining, preferredLanguages: preferredLanguages))
+                                .font(.system(size: 12)).monospacedDigit().foregroundStyle(palette.detailText)
+                        }
+                        .lineLimit(1)
+                        .transition(LiveWordsLine.oneAfterTheOther)
+                    case .words, .explanation:
+                        LiveWordsLine(words: words, note: explanation, width: Self.lineWidth, palette: palette, reduced: reduced)
+                            .transition(LiveWordsLine.oneAfterTheOther)
+                    }
                 }
-                .lineLimit(1)
                 Spacer(minLength: 6)
                 RoundedRectangle(cornerRadius: 3).fill(palette.primaryText).frame(width: 10, height: 10)
                     .frame(width: 32, height: 32)
@@ -94,31 +119,45 @@ struct OpenMicrophonePill: View {
             }
             .padding(.horizontal, 8)
         }
-        .frame(width: Self.size.width, height: Self.size.height)
+        .frame(width: size.width, height: size.height)
         .clipShape(Capsule())
         .overlay(Capsule().strokeBorder(palette.borderGradient, lineWidth: palette.borderWidth))
         .shadow(color: palette.primaryShadowColor, radius: 14, y: 9)
         .shadow(color: palette.secondaryShadowColor, radius: 4, y: 3)
+        .animation(reduced ? nil : .spring(duration: 0.32, bounce: 0.1), value: size)
     }
+
+    private var words: String { if case .words(let words) = face { words } else { "" } }
+    private var explanation: String? { if case .explanation(let line) = face { line } else { nil } }
 }
 
 /// Shows ``OpenMicrophonePill`` under the notch for as long as the window is open. Nothing exists while it is not:
-/// no panel content, and the once-a-second redraw goes with it.
+/// no panel content, and the once-a-second redraw goes with it. In silence nothing else redraws: the rest waits for
+/// `WakeStatusModel.hearing` to change.
 @MainActor
 public final class OpenMicrophoneIndicator {
     @Observable @MainActor
     final class Pointer { var over = false }
 
-    private struct Countdown: View {
+    @Observable @MainActor
+    final class Shown {
+        var hearing = OpenWindowHearing()
+    }
+
+    struct Countdown: View {
         let until: ContinuousClock.Instant
         let total: Int
         let pointer: Pointer
+        let shown: Shown
+        /// Told of each redraw, to measure what the pill costs in silence.
+        var redrawn: () -> Void = {}
         @State private var visible = false
 
         var body: some View {
             TimelineView(.periodic(from: .now, by: 1)) { _ in
+                let _ = redrawn()
                 OpenMicrophonePill(remaining: OpenMicrophoneIndicator.seconds(until: until), total: total,
-                                   hovered: pointer.over)
+                                   hovered: pointer.over, face: shown.hearing.face, level: shown.hearing.level)
             }
             .opacity(visible ? 1 : 0)
             .frame(maxWidth: .infinity, maxHeight: .infinity)
@@ -149,23 +188,83 @@ public final class OpenMicrophoneIndicator {
     private let clicks = OverlayPanel(interactive: true)
     private let end: () -> Void
     private var shown: (until: ContinuousClock.Instant, total: Int)?
+    private let status: WakeStatusModel
+    /// The phrase that calls, said in the reason that asks for it.
+    private let name: () -> String?
+    private let sleep: @Sendable (Duration) async throws -> Void
+    private(set) var content = Shown()
+    private var isFollowing = false
+    private var reading: Task<Void, Never>?
+    private var isBelowPill = false, pillHeight: CGFloat = 56
 
-    public init(end: @escaping () -> Void) { self.end = end }
+    /// `status`: what the microphone hears.
+    public init(status: WakeStatusModel = WakeStatusModel(), name: @escaping () -> String? = { nil },
+                sleep: @escaping @Sendable (Duration) async throws -> Void = { try await Task.sleep(for: $0) },
+                end: @escaping () -> Void) {
+        self.status = status
+        self.name = name
+        self.sleep = sleep
+        self.end = end
+    }
 
     public var isVisible: Bool { shown != nil }
 
     /// `total`: the whole window in seconds, for the ring.
     public func show(until: ContinuousClock.Instant, total: Int, belowPill: Bool, pillHeight: CGFloat = 56) {
         shown = (until, total)
+        (isBelowPill, self.pillHeight) = (belowPill, pillHeight)
+        content.hearing.windowOpened(until: until)
+        follow()
         guard let layout = DobraLayout.current else { return }
         let pointer = Pointer()
-        let frame = Self.frame(in: layout, belowPill: belowPill, pillHeight: pillHeight)
-        drawing.display(Countdown(until: until, total: total, pointer: pointer),
-                        in: frame.insetBy(dx: -Self.shadowMargin, dy: -Self.shadowMargin))
+        // The drawing has room for the wide pill from the start: only the pill itself moves.
+        let room = Self.frame(in: layout, belowPill: belowPill, pillHeight: pillHeight, size: OpenMicrophonePill.wideSize)
+        drawing.display(Countdown(until: until, total: total, pointer: pointer, shown: content),
+                        in: room.insetBy(dx: -Self.shadowMargin, dy: -Self.shadowMargin))
         clicks.display(ClickArea(pointer: pointer) { [weak self] in
             self?.hide()
             self?.end()
-        }, in: frame)
+        }, in: Self.frame(in: layout, belowPill: belowPill, pillHeight: pillHeight, size: OpenMicrophonePill.size(for: content.hearing.face)))
+    }
+
+    /// Follows what is heard, from the first window on. It costs nothing at rest: nothing is said with no window open. Words
+    /// may be judged, and refused, with the pill out of sight, so hiding does not end it.
+    private func follow() {
+        guard !isFollowing else { return }
+        isFollowing = true
+        withObservationTracking { _ = status.hearing } onChange: { [weak self] in
+            Task { @MainActor in
+                guard let self else { return }
+                self.isFollowing = false
+                self.follow()
+                self.heard(self.status.hearing)
+            }
+        }
+    }
+
+    private func heard(_ hearing: WakeHearing) {
+        // The test of Ajustes says what it hears itself.
+        guard !status.isTesting else { return }
+        let before = content.hearing.face
+        let explains = content.hearing.hear(hearing, name: name())
+        faceChanged(from: before)
+        guard explains, case .explanation(let line) = content.hearing.face else { return }
+        AccessibilityNotification.Announcement(line).post()
+        reading?.cancel()
+        reading = Task { [weak self, sleep] in
+            do { try await sleep(OpenWindowHearing.readingTime) } catch { return }
+            guard let self, !Task.isCancelled else { return }
+            let before = content.hearing.face
+            content.hearing.explanationRead()
+            faceChanged(from: before)
+        }
+    }
+
+    /// The click takes the pill as it is drawn now, and nothing beside it.
+    private func faceChanged(from before: OpenWindowHearing.Face) {
+        let size = OpenMicrophonePill.size(for: content.hearing.face)
+        guard clicks.isVisible, OpenMicrophonePill.size(for: before) != size, let layout = DobraLayout.current else { return }
+        clicks.setFrame(Self.frame(in: layout, belowPill: isBelowPill, pillHeight: pillHeight, size: size), display: true)
     }
 
     /// The window opened, or came back: under the session's pill or an error that shows now.
@@ -200,9 +299,9 @@ public final class OpenMicrophoneIndicator {
     /// Where it is drawn now; nil out of sight (tests).
     var frameOnScreen: CGRect? { clicks.isVisible ? clicks.frame : nil }
 
-    static func frame(in layout: DobraLayout, belowPill: Bool, pillHeight: CGFloat = 56) -> CGRect {
-        let size = OpenMicrophonePill.size
-        return CGRect(x: layout.anchor.x - size.width / 2,
+    static func frame(in layout: DobraLayout, belowPill: Bool, pillHeight: CGFloat = 56,
+                      size: CGSize = OpenMicrophonePill.size) -> CGRect {
+        CGRect(x: layout.anchor.x - size.width / 2,
                       y: layout.anchor.y - (belowPill ? top + pillHeight + gapUnderPill : top) - size.height,
                       width: size.width, height: size.height)
     }

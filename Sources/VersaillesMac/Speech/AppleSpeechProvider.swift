@@ -77,38 +77,34 @@ public final class AppleSpeechProvider: SpeechToTextProvider, SpeechPrewarming, 
         return supported.contains { $0.identifier == identifier }
     }
 
-    /// Returns the asset status for a locale (`installed` / `needsDownload` / `unsupported`).
+    /// Returns the asset status for a locale (`installed` / `needsDownload` / `unsupported`). A model that is on this Mac
+    /// is reserved for the app, without which the system says it is missing (`AppleSpeechInventory`).
     @available(macOS 26, *)
     public static func assetStatus(forBCP47 locale: String) async -> AppleSpeechAssetStatus {
-        let speechLocale = Locale(identifier: AppleSpeechLocales.speechIdentifier(forBCP47: locale))
-        let transcriber = SpeechTranscriber(locale: speechLocale, preset: .progressiveTranscription)
-        let supported = await SpeechTranscriber.supportedLocales
-        guard supported.contains(where: { $0.identifier == speechLocale.identifier }) else {
-            return .unsupported
-        }
-        let status = await AssetInventory.status(forModules: [transcriber])
-        return AppleSpeechAssetStatus.map(status)
+        await AppleSpeechInventory.system.state(ofBCP47: locale)
     }
 
     /// Installs the language assets for a locale so the first session is not blocked.
     ///
     /// Downloads only happen when this is called explicitly (onboarding policy
-    /// from the spike: never download silently on first use).
+    /// from the spike: never download silently on first use). `progress`: how much of it, 0...1.
     @discardableResult
     @available(macOS 26, *)
-    public static func installAssets(forBCP47 locale: String) async throws -> AppleSpeechAssetStatus {
+    public static func installAssets(
+        forBCP47 locale: String, progress: (@Sendable (Double) -> Void)? = nil
+    ) async throws -> AppleSpeechAssetStatus {
         let speechLocale = Locale(identifier: AppleSpeechLocales.speechIdentifier(forBCP47: locale))
         let transcriber = SpeechTranscriber(locale: speechLocale, preset: .progressiveTranscription)
         let current = await assetStatus(forBCP47: locale)
         guard current == .needsDownload else { return current }
-        guard let request = try? await AssetInventory.assetInstallationRequest(supporting: [transcriber]) else {
+        guard let request = try await AssetInventory.assetInstallationRequest(supporting: [transcriber]) else {
             return await assetStatus(forBCP47: locale)
         }
-        do {
-            try await request.downloadAndInstall()
-        } catch {
-            throw VersaillesError.providerUnavailable("Asset installation failed for \(locale): \(error.localizedDescription)")
-        }
+        let download = request.progress
+        let watching = progress.map { told in download.observe(\.fractionCompleted) { now, _ in told(now.fractionCompleted) } }
+        defer { watching?.invalidate() }
+        // The error goes up as it is: whoever asked says why (no network, no space).
+        try await withTaskCancellationHandler { try await request.downloadAndInstall() } onCancel: { download.cancel() }
         return await assetStatus(forBCP47: locale)
     }
 }

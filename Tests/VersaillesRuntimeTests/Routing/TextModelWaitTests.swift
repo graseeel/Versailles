@@ -178,8 +178,12 @@ final class PlannerCallLog: @unchecked Sendable {
 }
 
 /// Every wait for the text model has a limit, and the limit names the reason.
-@Suite("TextModelWait", .timeLimit(.minutes(2)))
+@Suite("TextModelWait", .timeLimit(.minutes(5)))
 struct TextModelWaitTests {
+    /// For what runs on the real clock and is not about a limit: the default 15 s ran out on a busy machine.
+    private static let patient = TextModelWaitLimits(firstText: .seconds(600), betweenText: .seconds(600),
+                                                     firstTextBeforeNewTry: .seconds(600))
+
     private func drain(
         _ model: ScriptedTextModel,
         limits: TextModelWaitLimits,
@@ -299,7 +303,7 @@ struct TextModelWaitTests {
     @Test func aFailureKeepsItsErrorAndIsReportedByKind() async {
         let model = ScriptedTextModel(rounds: [[.wait(.milliseconds(30)), .fail(.http(status: 503, bodyPreview: "all combo targets unavailable"))]])
         let log = PlannerCallLog()
-        let result = await drain(model, limits: .default, log: log)
+        let result = await drain(model, limits: Self.patient, log: log)
 
         guard case let .http(status, _)? = result.error as? VersaillesError else {
             Issue.record("expected the HTTP error, got \(String(describing: result.error))")
@@ -320,7 +324,7 @@ struct TextModelWaitTests {
         let consumer = Task {
             let stream = TextModelWait.guarding(
                 model.generate(GenerationRequest(messages: [])),
-                limits: .default, providerID: "quebragalho", providerName: "QuebraGalho", round: 1,
+                limits: Self.patient, providerID: "quebragalho", providerName: "QuebraGalho", round: 1,
                 report: { log.append($0) }
             )
             for try await event in stream {
@@ -368,7 +372,7 @@ struct TextModelWaitTests {
             continuation.finish()
         }
         let log = PlannerCallLog()
-        let stream = TextModelWait.guarding(upstream, limits: .init(firstText: .seconds(30), betweenText: .seconds(30)),
+        let stream = TextModelWait.guarding(upstream, limits: Self.patient,
                                             providerID: "quebragalho", providerName: "QuebraGalho", round: 0,
                                             report: { log.append($0) })
         for try await _ in stream {}

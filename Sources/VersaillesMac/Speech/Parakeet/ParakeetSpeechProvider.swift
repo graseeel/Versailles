@@ -85,6 +85,27 @@ public final class ParakeetSpeechToTextProvider: SpeechToTextProvider, SpeechPre
         await inference.listeningAbandoned()
     }
 
+    /// Reads 16 kHz audio only if the model is in memory: nil if it is not, or on a failure.
+    func readNow(_ samples: [Float]) async -> PlayedSpeech.Reading? {
+        guard await inference.isLoaded, let reading = try? await inference.read(samples) else { return nil }
+        return .init(text: reading.text, times: reading.wordMarks.map { Double($0) / 16_000 })
+    }
+
+    /// Reads a whole sentence, in one format, with the person's words. Waits for the model if it is not in memory.
+    func read(_ sound: [AudioChunk]) async -> SecondReader.Reading? {
+        guard let first = sound.first else { return nil }
+        let whole = AudioChunk(format: first.format, data: sound.reduce(into: Data()) { $0.append($1.data) }, hostTimeNanos: first.hostTimeNanos)
+        guard let samples = try? ParakeetSpeechSession.convert(whole), !samples.isEmpty else { return nil }
+        guard let reading = try? await inference.read(samples, words: personalWords()) else { return nil }
+        var heardAt = UtteranceClock(rate: 16_000), bytes = 0
+        for chunk in sound {
+            let before = samples.count * bytes / whole.data.count
+            bytes += chunk.data.count
+            heardAt.append(samples.count * bytes / whole.data.count - before, endingAt: chunk.hostTimeNanos)
+        }
+        return .init(text: reading.text, wordTimes: heardAt.times(ofSamples: reading.wordMarks))
+    }
+
     public func makeSession(locale: String, format: AudioFormat) async throws -> any SpeechToTextSession {
         guard await modelManager.state == .ready else {
             throw VersaillesError.providerUnavailable("Download Parakeet Ultra explicitly before using it")
@@ -401,7 +422,7 @@ actor ParakeetSpeechSession: SpeechToTextSession {
         pair.continuation.finish()
     }
 
-    private static func convert(_ chunk: AudioChunk) throws -> [Float] {
+    fileprivate static func convert(_ chunk: AudioChunk) throws -> [Float] {
         let sourceFormat: AVAudioCommonFormat = chunk.format.encoding == .pcmInt16 ? .pcmFormatInt16 : .pcmFormatFloat32
         let bytesPerSample = chunk.format.encoding == .pcmInt16 ? 2 : 4
         let frames = chunk.data.count / (bytesPerSample * chunk.format.channelCount)

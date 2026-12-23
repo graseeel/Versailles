@@ -433,6 +433,14 @@ public enum SpokenMessages: Sendable {
         isPortuguese(preferredLanguages) ? "Já está assim." : "It is already like that."
     }
 
+    public static func noCaptions(preferredLanguages: [String] = Locale.preferredLanguages) -> String {
+        isPortuguese(preferredLanguages) ? "Este vídeo não tem legenda." : "This video has no captions."
+    }
+
+    public static func captionsButtonNotFound(preferredLanguages: [String] = Locale.preferredLanguages) -> String {
+        isPortuguese(preferredLanguages) ? "Não achei o botão de legenda." : "I could not find the captions button."
+    }
+
     public static func searchedInBrowser(preferredLanguages: [String] = Locale.preferredLanguages) -> String {
         isPortuguese(preferredLanguages) ? "Pesquisei no navegador" : "Searched in the browser"
     }

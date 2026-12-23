@@ -76,13 +76,13 @@ struct DecisionKeyNote: View {
                     }.buttonStyle(SetupButtonStyle(prominent: true))
                 } else if missing == .key {
                     HStack(spacing: 14) {
-                        Text(appText("Conseguir uma chave:", "Get a key:")).font(.callout).foregroundStyle(.secondary)
+                        Text(appText("Conseguir uma chave:", "Get a key:")).font(.callout).foregroundStyle(Color.setupSecondary)
                         ForEach(DecisionKeyHelp.sources, id: \.name) { source in
                             ProviderKeyLink(entry: source.entry, title: source.name,
                                             spokenTitle: appText("Conseguir uma chave do \(source.name)", "Get a \(source.name) key"))
                         }
                     }
-                    Text(DecisionKeyHelp.geminiFreeTier()).font(.caption).foregroundStyle(.secondary)
+                    Text(DecisionKeyHelp.geminiFreeTier()).font(.caption).foregroundStyle(Color.setupSecondary)
                 } else {
                     Button(appText("Ver provedores de decisão", "See decision providers")) { selection.group = .decision }
                 }
@@ -98,13 +98,13 @@ struct GeminiKeyNotes: View {
 
     var body: some View {
         if entry.type == .geminiDecision || entry.type == .gemini {
-            Text(DecisionKeyHelp.geminiFreeTier()).font(.caption).foregroundStyle(.secondary)
+            Text(DecisionKeyHelp.geminiFreeTier()).font(.caption).foregroundStyle(Color.setupSecondary)
                 .fixedSize(horizontal: false, vertical: true)
         }
         if entry.type == .geminiDecision {
             if model.geminiAlsoWrites {
                 Text(appText("A mesma chave também serve para escrever.", "The same key also works for writing."))
-                    .font(.caption).foregroundStyle(.secondary)
+                    .font(.caption).foregroundStyle(Color.setupSecondary)
             } else {
                 Button(appText("Usar esta chave também para escrever", "Use this key for writing too")) {
                     model.perform { try await model.useGeminiForWriting() }

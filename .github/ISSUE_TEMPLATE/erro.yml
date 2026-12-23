@@ -1,0 +1,41 @@
+name: "Erro / Bug"
+description: "Algo não funcionou. / Something did not work."
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Português ou inglês. Esta página é pública: não mande chaves, senhas nem dados pessoais.
+        Portuguese or English. This page is public: don't send keys, passwords or personal data.
+  - type: textarea
+    id: request
+    attributes:
+      label: "O que você pediu ou fez / What you asked for or did"
+      description: "Se foi um pedido, as palavras que usou. / If it was a request, the words you used."
+    validations:
+      required: true
+  - type: textarea
+    id: result
+    attributes:
+      label: "O que aconteceu / What happened"
+      description: "E o que você esperava. / And what you expected."
+    validations:
+      required: true
+  - type: input
+    id: app-version
+    attributes:
+      label: "Versão do app / App version"
+      description: "Está no menu do Versailles, na barra de menus. Se compilou do código, diga o commit. / It is in the Versailles menu, in the menu bar. If you built from source, give the commit."
+    validations:
+      required: true
+  - type: input
+    id: macos-version
+    attributes:
+      label: "Versão do macOS / macOS version"
+      description: "Menu Apple › Sobre Este Mac. / Apple menu › About This Mac."
+    validations:
+      required: true
+  - type: input
+    id: voice
+    attributes:
+      label: "Se foi por voz / If you used your voice"
+      description: "Em que língua, e se tinha som tocando. / Which language, and whether sound was playing."

@@ -102,8 +102,14 @@ struct ClockQuestion: Equatable {
         while let filler = after.first(where: { words.reversed().starts(with: $0.reversed()) }) { words.removeLast(filler.count) }
 
         // The longest opening that fits, so that "que dia da semana" is not read as "que dia".
-        guard let core = cores.filter({ words.starts(with: $0.words) }).max(by: { $0.words.count < $1.words.count })
-        else { return nil }
+        func opening() -> Core? { cores.filter { words.starts(with: $0.words) }.max { $0.words.count < $1.words.count } }
+        var opened = opening()
+        // "Que hora são": the "s" is one with the next word's.
+        if opened == nil, let hour = words.prefix(3).firstIndex(of: "hora") {
+            words[hour] = "horas"
+            opened = opening()
+        }
+        guard let core = opened else { return nil }
         var rest = Array(words.dropFirst(core.words.count))
         func drop(_ phrases: [[String]]) {
             while let phrase = phrases.first(where: { rest.starts(with: $0) }) { rest.removeFirst(phrase.count) }

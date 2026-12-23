@@ -180,6 +180,9 @@ public enum WakeDetection: Hashable, Sendable {
 ///   match by sound and spelling distance, bounded by ``WakeSensitivity``, and a name the
 ///   recognizer split in two ("Ver sailles") is tried joined. Short words ("oi", "hey") must
 ///   match exactly (accents ignored).
+/// - **The name as it is said.** "Versailles" is also known by the sound it has in French and in English (`SpokenName`):
+///   "Versai" is the name. A form that could be something else ("Vereci", "There's I") calls only before a clear order, and
+///   one that ends in "I" only when the order comes after a pause.
 public struct WakePhraseDetector: Sendable {
     struct CompiledPhrase: Sendable {
         var original: String
@@ -189,8 +192,15 @@ public struct WakePhraseDetector: Sendable {
     public let sensitivity: WakeSensitivity
     public let lexicon: WakeLexicon
     let phrases: [CompiledPhrase]
+    /// Whether the words after the name are an order that was only written wrong ("abriu notas", with an app called so); nil
+    /// when nobody can tell which apps there are. A comma opens them when there was a pause after the name.
+    private let isOrder: (@Sendable (String) -> Bool)?
 
-    public init(phrases: [String], sensitivity: WakeSensitivity = .balanced, lexicon: WakeLexicon = .standard) {
+    public init(
+        phrases: [String], sensitivity: WakeSensitivity = .balanced, lexicon: WakeLexicon = .standard,
+        isOrder: (@Sendable (String) -> Bool)? = nil
+    ) {
+        self.isOrder = isOrder
         self.sensitivity = sensitivity
         self.lexicon = lexicon
         // Longest first, so "Oi Versailles" wins over "Versailles" on "Oi Versailles, …".
@@ -202,8 +212,8 @@ public struct WakePhraseDetector: Sendable {
             .map(\.element)
     }
 
-    public init(settings: WakeSettings, lexicon: WakeLexicon = .standard) {
-        self.init(phrases: settings.phrases, sensitivity: settings.sensitivity, lexicon: lexicon)
+    public init(settings: WakeSettings, lexicon: WakeLexicon = .standard, isOrder: (@Sendable (String) -> Bool)? = nil) {
+        self.init(phrases: settings.phrases, sensitivity: settings.sensitivity, lexicon: lexicon, isOrder: isOrder)
     }
 
     /// Checks a transcript. With `isFinal` false the text may still grow, so an undecided
@@ -217,11 +227,22 @@ public struct WakePhraseDetector: Sendable {
         var start = 0
         while true {
             for phrase in phrases {
-                switch matchPhrase(phrase, in: tokens, at: start, isFinal: isFinal) {
+                switch matchPhrase(phrase, in: tokens, text: text, at: start, isFinal: isFinal) {
+                case .loose(let end, let likeness):
+                    switch looseReading(after: end, as: likeness, in: tokens, text: text, isFinal: isFinal) {
+                    case .request: return .match(phrase: phrase.original, request: request(after: end, in: tokens, text: text))
+                    case .unclear: couldStillMatch = true
+                    case .about: break
+                    }
                 case .matched(let first):
-                    let end = endOfRepeatedName(after: first, in: tokens, isFinal: isFinal)
+                    let end = endOfRepeatedName(after: first, in: tokens, text: text, isFinal: isFinal)
                     let request = request(after: end, in: tokens, text: text)
-                    switch reading(of: request, tokens: tokens, phraseEnd: end, text: text) {
+                    var reading = reading(of: request, tokens: tokens, phraseEnd: end, text: text)
+                    if reading != .request, let request, let isOrder {
+                        let isPaused = Self.isPaused(text[tokens[end - 1].range.upperBound..<tokens[end].range.lowerBound])
+                        if isOrder(isPaused ? ", " + request : request) { reading = .request } else if !isFinal, tokens.count - end <= Self.wordsOfAnOrder { reading = .unclear }
+                    }
+                    switch reading {
                     case .request:
                         return .match(phrase: phrase.original, request: request)
                     case .about:
@@ -247,6 +268,9 @@ public struct WakePhraseDetector: Sendable {
         }
         return couldStillMatch && !isFinal ? .pending : .noMatch
     }
+
+    /// "Abriu o" may still be "abriu o Notas": how many words after the name are waited for before it counts as a mention.
+    private static let wordsOfAnOrder = 3
 
     /// The words after a wake phrase that opens `text`, whatever they are; nil without one, or with nothing after it. For
     /// an answer to a question on the screen, which is no request ("Versailles, sim").
@@ -286,8 +310,8 @@ public struct WakePhraseDetector: Sendable {
 
     private func words(afterPhraseAt start: Int, in tokens: [WakeToken], text: String) -> String? {
         for phrase in phrases {
-            if case let .matched(first) = matchPhrase(phrase, in: tokens, at: start, isFinal: true) {
-                let end = endOfRepeatedName(after: first, in: tokens, isFinal: true)
+            if case let .matched(first) = matchPhrase(phrase, in: tokens, text: text, at: start, isFinal: true) {
+                let end = endOfRepeatedName(after: first, in: tokens, text: text, isFinal: true)
                 return request(after: end, in: tokens, text: text)
             }
         }
@@ -308,13 +332,15 @@ public struct WakePhraseDetector: Sendable {
     private enum PhraseMatch {
         /// Matched; the index after the last token used.
         case matched(end: Int)
+        /// Matched by a form that could be something else: it is a call only before a clear order.
+        case loose(end: Int, as: SpokenName.Likeness)
         /// The text ran out (or ends in a cut word) before the phrase was complete.
         case incomplete
         case failed
     }
 
-    private func matchPhrase(_ phrase: CompiledPhrase, in tokens: [WakeToken], at start: Int, isFinal: Bool) -> PhraseMatch {
-        var position = start
+    private func matchPhrase(_ phrase: CompiledPhrase, in tokens: [WakeToken], text: String, at start: Int, isFinal: Bool) -> PhraseMatch {
+        var position = start, loose: SpokenName.Likeness?
         for word in phrase.words {
             guard position < tokens.count else { return .incomplete }
             let candidate = tokens[position].normalized
@@ -328,25 +354,63 @@ public struct WakePhraseDetector: Sendable {
                 position += 2
                 continue
             }
+            // The name as it is said: "Versai", "Vereci", "there's I".
+            if word == SpokenName.written, sensitivity != .strict {
+                if let likeness = SpokenName.likeness(of: candidate) {
+                    if likeness != .whole { loose = likeness }
+                    position += 1
+                    continue
+                }
+                if let (count, likeness) = splitName(in: tokens[position...], text: text) {
+                    loose = likeness
+                    position += count
+                    continue
+                }
+                if !isFinal, SpokenName.maySplit(tokens[position...].map(\.normalized)) { return .incomplete }
+            }
             // The last word heard may be cut short in a partial ("versa…").
             if !isFinal, position == tokens.count - 1, couldGrowInto(candidate, word) {
                 return .incomplete
             }
             return .failed
         }
-        return .matched(end: position)
+        return loose.map { .loose(end: position, as: $0) } ?? .matched(end: position)
+    }
+
+    /// The name in two or three words, said with no pause: "There's. I open the door" is somebody's sentence.
+    private func splitName(in tokens: ArraySlice<WakeToken>, text: String) -> (count: Int, likeness: SpokenName.Likeness)? {
+        for count in [2, 3] where tokens.count >= count {
+            let words = tokens.prefix(count)
+            guard let likeness = SpokenName.likeness(ofSplit: words.map(\.normalized)) else { continue }
+            let isWhole = zip(words, words.dropFirst()).allSatisfy { !Self.isPaused(text[$0.range.upperBound..<$1.range.lowerBound]) }
+            return isWhole ? (count, likeness) : nil
+        }
+        return nil
+    }
+
+    /// Whether what follows a loose form is a clear order. The words of a partial may still become one.
+    private func looseReading(after end: Int, as likeness: SpokenName.Likeness, in tokens: [WakeToken], text: String, isFinal: Bool) -> CalledByName.Reading {
+        guard let request = request(after: end, in: tokens, text: text) else { return isFinal ? .about : .unclear }
+        let isPaused = Self.isPaused(text[tokens[end - 1].range.upperBound..<tokens[end].range.lowerBound])
+        // One word of a partial may be the first of anything: "next" song, "next" year.
+        if isFinal || tokens.count - end > 1 {
+            if CalledByName.isClearOrder(request, after: likeness, paused: isPaused) { return .request }
+            // The mark that makes it an order may come only with the final.
+            if !isFinal, !isPaused, CalledByName.isClearOrder(request, after: likeness, paused: true) { return .unclear }
+        }
+        return !isFinal && tokens.count - end <= Self.wordsOfAnOrder ? .unclear : .about
     }
 
     /// Somebody who got no answer calls again: "Versailles, Versailles", "Versailles… oi Versailles". Returns where the last
     /// of the names said in a row ends; what follows it is the request.
-    private func endOfRepeatedName(after first: Int, in tokens: [WakeToken], isFinal: Bool) -> Int {
+    private func endOfRepeatedName(after first: Int, in tokens: [WakeToken], text: String, isFinal: Bool) -> Int {
         var end = first
         while end < tokens.count {
             let starts = lexicon.greetings.contains(tokens[end].normalized) ? [end, end + 1] : [end]
             var next = end
             for start in starts {
                 for phrase in phrases {
-                    if case .matched(let last) = matchPhrase(phrase, in: tokens, at: start, isFinal: isFinal) { next = max(next, last) }
+                    if case .matched(let last) = matchPhrase(phrase, in: tokens, text: text, at: start, isFinal: isFinal) { next = max(next, last) }
                 }
             }
             guard next > end else { break }
@@ -404,9 +468,10 @@ public struct WakePhraseDetector: Sendable {
         let previous = tokens[phraseEnd - 1].range.upperBound
         let next = tokens[phraseEnd]
         let gap = text[previous..<next.range.lowerBound]
-        let paused = gap.contains { ",:;.!?—–-".contains($0) }
-        return CalledByName.reading(of: request, paused: paused)
+        return CalledByName.reading(of: request, paused: Self.isPaused(gap))
     }
+
+    private static func isPaused(_ gap: Substring) -> Bool { gap.contains { ",:;.!?—–-".contains($0) } }
 
     /// Whether `text` opens with the name and only talks about it ("Versailles é lindo"). For the open window, where a
     /// request needs no name but a sentence about it is still none.
@@ -414,7 +479,7 @@ public struct WakePhraseDetector: Sendable {
         let tokens = WakeText.tokens(in: text)
         guard evaluate(text, isFinal: true) == .noMatch else { return false }
         return phrases.contains { phrase in
-            if case .matched = matchPhrase(phrase, in: tokens, at: 0, isFinal: true) { return true }
+            if case .matched = matchPhrase(phrase, in: tokens, text: text, at: 0, isFinal: true) { return true }
             return false
         }
     }

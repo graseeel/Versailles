@@ -208,11 +208,29 @@ struct MicrophoneTailTests {
         time.value = moment(1_500)
         tail.endAtTheRelease()
         tail.opening(.request)
-        #expect(samples(request(2_000, 2_080)) == all(850, 1_500))
+        #expect(samples(request(2_000, 2_080)) == all(850, 1_750), "with the end of the last word")
         // Ready in time: whoever listens stops by itself, and nothing is left for the next one.
         tail.endAtTheRelease()
         tail.opening(.wake)
         #expect(samples(tail.take(room(2_080, 2_160), level: 0.1, from: .wake, keeps: true).map(\.chunk)) == all(2_080, 2_160).map { $0 % 30_000 })
+    }
+
+    /// A Bluetooth headset: what was said at the release comes out of it 0.2 s later.
+    @Test func whatALateMicrophoneStillBringsAtTheReleaseWasSaidWithTheKey() {
+        let time = time, tail = MicrophoneTail(now: { time.value }, latency: { .milliseconds(200) })
+        tail.keep(true)
+        time.value = moment(1_000)
+        tail.beginAtThePress()
+        #expect(tail.releasedAt == nil)
+        tail.opening(.request)
+        _ = tail.take(room(1_000, 1_400), level: 0.1, from: .request, keeps: true, isRead: false)
+        time.value = moment(1_400)
+        tail.endAtTheRelease()
+        #expect(tail.releasedAt == moment(1_400))
+        tail.opening(.request)
+        let heard = tail.take(room(1_400, 2_400), level: 0.1, from: .request, keeps: false).map(\.chunk)
+        #expect(samples(heard) == all(1_000, 1_850), "0.2 s on the way and 0.25 s more")
+        #expect(SharedMicrophone(LateMicrophone(), tail: tail).requests.latency == .milliseconds(200))
     }
 
     /// A video of half a second, between two of the readings made in a quiet room.
@@ -565,4 +583,11 @@ struct SharedMicrophoneTests {
         #expect(device.opens == device.opens.filter { $0 == "open" }.flatMap { [$0, "close"] })
         await listener.close()
     }
+}
+
+private struct LateMicrophone: AudioInput {
+    let latency = Duration.milliseconds(200)
+    let level = AsyncStream<Float> { _ in }
+    func start(_ config: AudioInputConfiguration) async throws -> AsyncThrowingStream<AudioChunk, Error> { AsyncThrowingStream { _ in } }
+    func stop() async {}
 }

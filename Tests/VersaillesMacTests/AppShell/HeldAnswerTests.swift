@@ -20,10 +20,12 @@ struct HeldAnswerTests {
         var microphoneIsClosed: Bool { stops >= starts }
         var isListeningNow: Bool { starts > stops }
         private let said: String?
-        private let fails: Bool
+        private let fails: Bool, isSlow: Bool
 
         /// `said`: what the recognizer has ready when the speech is finished.
-        init(_ said: String?, fails: Bool = false) {
+        /// `isSlow`: the text comes later, with `write`.
+        init(_ said: String?, fails: Bool = false, isSlow: Bool = false) {
+            self.isSlow = isSlow
             self.said = said
             self.fails = fails
             (events, continuation) = AsyncStream.makeStream(of: VoiceEvent.self)
@@ -35,6 +37,10 @@ struct HeldAnswerTests {
         func stopListening() async { stops += 1 }
         func finishUtterance() async {
             finishes += 1
+            guard !isSlow else { return }
+            write(said)
+        }
+        nonisolated func write(_ said: String?) {
             if let said { hear(said, final: true) }
             continuation.yield(.endpointReached)
         }
@@ -74,12 +80,14 @@ struct HeldAnswerTests {
     }
 
     private actor Router: TurnRouter {
+        private let steps: Int
+        init(steps: Int = 1) { self.steps = steps }
         private(set) var requests: [String] = []
         func route(transcript: Transcript, context: RoutingContext) async throws -> TurnRoute {
             requests.append(transcript.text)
             let first = requests.count == 1
-            return .planner(stream: AsyncThrowingStream { steps in
-                if first {
+            return .planner(stream: AsyncThrowingStream { [count = steps] steps in
+                for _ in 0..<(first ? count : 0) {
                     steps.yield(.action(ActionStep(id: UUID(), action: .openApplication(name: "Notas"), risk: .low, origin: .planner)))
                 }
                 steps.yield(.control(.done))
@@ -117,7 +125,8 @@ struct HeldAnswerTests {
 
     private final class Seen {
         var lines: [String?] = []
-        var ending: HeldAnswer.Ending?
+        var ending: HeldAnswer.Ending? { didSet { if let ending { endings.append(ending) } } }
+        var endings: [HeldAnswer.Ending] = []
         var closed = 0
         /// Kept until it ends, as the app does.
         var answer: HeldAnswer?
@@ -129,9 +138,10 @@ struct HeldAnswerTests {
         let controller: InvocationPanelController
         let model = InvocationPanelModel()
         let overlay = NotchOverlay(reduceMotion: { true })
-        let executor = Executor(), router = Router(), seen = Seen(), time = SessionTime()
+        let executor = Executor(), router: Router, seen = Seen(), time = SessionTime()
 
-        init(_ reason: SafetyReason = .send, playing: Bool = false, asks: Bool = true) async {
+        init(_ reason: SafetyReason = .send, playing: Bool = false, asks: Bool = true, questions: Int = 1) async {
+            router = Router(steps: questions)
             let pipeline = VoicePipeline(dependencies: .init(audioInput: FakeAudioInput(), speechToText: FakeSpeechToText()))
             session = SessionCoordinator(
                 dependencies: .init(router: router, gate: Gate(reason: reason), executor: executor, observer: Screen(),
@@ -276,6 +286,103 @@ struct HeldAnswerTests {
         await bench.end()
     }
 
+    // MARK: Pressed again before the first answer is text
+
+    /// An answer let go, still becoming text.
+    private func letGo(_ bench: Bench, _ voice: Voice) async -> HeldAnswer {
+        let answer = bench.press(voice)
+        await Self.until { await voice.starts == 1 }
+        answer.release()
+        await Self.until { await voice.finishes == 1 }
+        #expect(answer.isBecomingWords)
+        return answer
+    }
+
+    @Test("the first answer is handed over, and the second has no question left")
+    func theFirstAnswerIsNotLost() async {
+        let bench = await Bench()
+        let first = Voice(nil, isSlow: true), second = Voice("não")
+        let answer = await letGo(bench, first)
+        let next = bench.press(second, after: answer)
+        #expect(next.isWaiting && next.isBecomingWords)
+        first.write("pode mandar")
+        await Self.until { bench.seen.endings.count == 2 }
+        #expect(bench.seen.endings == [.taken, .dropped])
+        #expect(await second.starts == 0)
+        await Self.until { await bench.executor.steps == 1 && bench.seen.closed == 1 }
+        #expect(await bench.executor.steps == 1)
+        await bench.end()
+    }
+
+    @Test("a first answer that is not enough, or has no word, leaves the question to the second", arguments: ["sim", nil])
+    func theSecondOpensAfterTheFirst(words: String?) async {
+        let bench = await Bench()
+        let first = Voice(nil, isSlow: true), second = Voice("pode mandar")
+        let answer = await letGo(bench, first)
+        let next = bench.press(second, after: answer)
+        try? await Task.sleep(for: .milliseconds(100))
+        #expect(await second.starts == 0, "one microphone at a time")
+        first.write(words)
+        await Self.until { await second.starts == 1 }
+        #expect(await first.microphoneIsClosed)
+        #expect(bench.seen.endings == [.taken] && !next.isWaiting)
+        next.release()
+        await Self.until { await bench.executor.steps == 1 }
+        #expect(await bench.executor.steps == 1)
+        await bench.end()
+    }
+
+    @Test("pressed three times, the first is handed over and only the one still held opens")
+    func threePresses() async {
+        let bench = await Bench()
+        let first = Voice(nil, isSlow: true), second = Voice("não"), third = Voice("pode mandar")
+        let answer = await letGo(bench, first)
+        let next = bench.press(second, after: answer)
+        next.release()
+        #expect(next.isBecomingWords, "the first still is")
+        let last = bench.press(third, after: next)
+        #expect(last.isWaiting)
+        first.write("sim")
+        await Self.until { await third.starts == 1 }
+        #expect(await second.starts == 0, "let go before it could open")
+        #expect(bench.seen.endings == [.taken, .dropped])
+        last.release()
+        await Self.until { await bench.executor.steps == 1 }
+        #expect(await bench.executor.steps == 1)
+        await bench.end()
+    }
+
+    @Test("pressed over one question, it never answers the next")
+    func neverForAnotherQuestion() async {
+        let bench = await Bench(questions: 2)
+        let first = Voice(nil, isSlow: true), second = Voice("pode mandar")
+        let answer = await letGo(bench, first)
+        bench.press(second, after: answer)
+        first.write("pode mandar")
+        await Self.until { bench.seen.endings.count == 2 }
+        await Self.until { await bench.executor.steps == 1 && bench.overlay.isAsking }
+        #expect(bench.seen.endings == [.taken, .dropped])
+        #expect(await second.starts == 0)
+        #expect(await bench.executor.steps == 1 && bench.overlay.isAsking, "the second question waits for its own answer")
+        #expect(await bench.session.beginHeldAnswer(for: UUID()) == nil)
+        await bench.end()
+    }
+
+    @Test("Escape while the second waits ends both, and leaves no microphone open")
+    func escapeWhileTheSecondWaits() async {
+        let bench = await Bench()
+        let first = Voice(nil, isSlow: true), second = Voice("pode mandar")
+        let next = bench.press(second, after: await letGo(bench, first))
+        bench.controller.cancel()
+        await bench.session.interrupt(source: .escapeKey)
+        await next.settle()
+        #expect(bench.seen.endings == [.dropped, .dropped])
+        #expect(await first.microphoneIsClosed)
+        #expect(await second.starts == 0)
+        #expect(await bench.executor.steps == 0)
+        await bench.end()
+    }
+
     @Test("other words are a request, and the question closes")
     func anotherRequest() async {
         let bench = await Bench()
@@ -378,8 +485,11 @@ struct HeldAnswerTests {
         let controller = InvocationPanelController(
             model: InvocationPanelModel(), voice: voice, coordinator: InvocationCoordinatorAdapter(session: bench.session),
             // On the real clock a stalled machine took longer than the microphone's limit: the pill failed, and no words were taken.
-            idleTimeout: UnexercisedClocks.idleTimeout, watchdogSleep: UnexercisedClocks.watchdogSleep,
-            present: {}, dismiss: {}, announce: { _ in })
+            idleTimeout: UnexercisedClocks.idleTimeout, voiceLimit: UnexercisedClocks.voiceLimit,
+            watchdogSleep: UnexercisedClocks.watchdogSleep,
+            // The app in front is the test's, not the one somebody is using on this Mac.
+            present: {}, dismiss: {}, announce: { _ in }, frontmostApplication: { "com.apple.finder" },
+            frontmostLimit: UnexercisedClocks.frontmostLimit)
         let fastPath = RoutingServices(registry: ProviderRegistry(), applications: InstalledAppsCatalog(initialApps: [])).fastPath
         controller.configureLiveSpeech(fastPath: fastPath)
         controller.configureConversation(window: .seconds(600), soundPlaying: { playing }, isRequest: { _, _ in true }, measure: { _ in measured })
@@ -434,9 +544,11 @@ struct HeldAnswerTests {
         controller.answerBegan()
         // As the session does with the microphone both share.
         await voice.stopListening()
+        #expect(await voice.starts == 1, "while the answer has the microphone, the conversation does not take it")
         controller.answerEnded()
-        await Self.until { await voice.starts == 2 }
-        #expect(await voice.starts == 2)
+        // At least once more: the end of the request may open it too, when it comes this late.
+        await Self.until { await voice.starts >= 2 }
+        #expect(await voice.isListeningNow)
         controller.cancel()
         await bench.session.stop()
     }
@@ -458,6 +570,11 @@ struct HeldAnswerTests {
         #expect(hold.release(at: at(1_500)) == .none)
         #expect(hold.press(at: at(1_600), canHold: false) == .none)
         #expect(hold.release(at: at(3_000)) == .passThrough, "with no question, a busy press is what it was")
+        // The answer before it still becomes text: a tap must not close the request.
+        #expect(hold.press(at: at(4_000), canHold: false, canAnswer: true, answerWaits: true) == .answer)
+        #expect(hold.release(at: at(4_100)) == .dropAnswer)
+        #expect(hold.press(at: at(5_000), canHold: false, canAnswer: true, answerWaits: true) == .answer)
+        #expect(hold.release(at: at(6_000)) == .endAnswer)
     }
 
     @Test(arguments: [("Fn+Control", "Fn+Control"), ("Option+Space", "Option+\(ShortcutRules.space)"), ("Ctrl+Cmd+k", "⌃⌘K"), ("Control+Option+Space", "⌃⌥\(ShortcutRules.space)")])

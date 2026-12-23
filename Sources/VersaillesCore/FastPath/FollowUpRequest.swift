@@ -39,6 +39,12 @@ public enum FollowUpRequest {
             || [skipMark, volumeMark, trackMark].contains(where: line.hasPrefix)
     }
 
+    /// Whether `line` is of the media or of a change of tab: what a bare "próxima" goes on with.
+    static func isOfMediaOrTab(_ line: String?) -> Bool {
+        guard let line else { return false }
+        return TabCommands.isSwitchLine(line) || [skipMark, trackMark].contains(where: line.hasPrefix) || line.contains("media-") || line.contains("play")
+    }
+
     private static let skipMark = "skip "
     private static let volumeMark = "volume "
     private static let trackMark = "track "
@@ -170,7 +176,7 @@ public enum FollowUpRequest {
     /// Without "passa" and "fast", which need the time said whole.
     private static let forwardVerbs = MediaCommands.forwardVerbs.subtracting(["passa", "passar", "fast"])
 
-    private static func said(_ seconds: Int, portuguese: Bool) -> String {
+    static func said(_ seconds: Int, portuguese: Bool) -> String {
         let total = abs(seconds)
         let units = portuguese ? ["hora", "minuto", "segundo"] : ["hour", "minute", "second"]
         let parts = zip([total / 3600, total % 3600 / 60, total % 60], units).filter { $0.0 > 0 }

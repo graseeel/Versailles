@@ -85,7 +85,7 @@ struct EarlyCallPillTests {
                 makeAudio: { [audio] in audio }, makeRecognizer: { [recognizer] in recognizer }, unavailability: { _ in nil },
                 requestMicrophoneOpened: {}, assistantIsSpeaking: { false }, soundPlaying: { [playing] in playing.value },
                 clock: clock), presence: session.presence)
-            controller.measure = { [measured] _ in measured.value }
+            controller.measureBySound = { [measured] _ in measured.value }
             controller.callHeard = { [unowned self] in pill.hear($0) }
             controller.callLevel = { [unowned self] in pill.level($0) }
             controller.callEnded = { [unowned self] in pill.end() }
@@ -363,11 +363,11 @@ struct EarlyCallPillTests {
             session.hear("Versailles, \(language.short)", isFinal: false)
             await waitWhile { !bench.screen.isVisible }
             if closes { bench.model.cancel() }
-            session.hear("Ver sigh \(language.short)", isFinal: false)
+            session.hear("For sales \(language.short)", isFinal: false)
             await waitWhile { !bench.model.isLeaving }
             await bench.leave()
             let calls = bench.answered
-            session.hear("Ver sigh \(language.short)")
+            session.hear("For sales \(language.short)")
             await waitWhile { bench.answered == calls }
             #expect(bench.opened.isEmpty == closes)
         }

@@ -18,6 +18,22 @@ public struct AgentTestAudioReport: Hashable, Codable, Sendable {
         public var finalMs: Int?
         public var routeMs: Int?
         public var firstActionMs: Int?
+        // Only in a run called by name (`AgentTestCallTimeline`).
+        /// The words, the name included. They stay in this local file and never go to the log.
+        public var heard: String?
+        /// Whether these words opened the pill. False too for those said to a pill that was open already.
+        public var openedPill: Bool?
+        /// The first action's line in the journal, or ``answer``.
+        public var action: String?
+        /// Every action, in order: closing an app, for one, is bringing it to the front and then its shortcut.
+        public var actions: [String]?
+        /// The confirmation it stopped at. Never approved.
+        public var question: String?
+        /// Why nothing was done, or why the action failed.
+        public var reason: String?
+
+        /// ``action`` when the pill answered and nothing had to be done.
+        public static let answer = "answer"
     }
 
     /// The shortcut coming up, in a run that held it, with the time from there to what followed. The request ends at the
@@ -28,6 +44,22 @@ public struct AgentTestAudioReport: Hashable, Codable, Sendable {
         public var finalMs: Int?
         public var routeMs: Int?
         public var firstActionMs: Int?
+    }
+
+    /// A sentence the chosen recognizer and Apple's both heard (`BackedSpeechToText`), and whose words stood. Like every
+    /// word heard, these stay in this local file and never go to the log.
+    public struct Hearing: Hashable, Codable, Sendable {
+        public enum Stood: String, Hashable, Codable, Sendable { case chosen, apple }
+
+        public var atMs: Int
+        public var stood: Stood
+        /// How long the chosen one's words waited for the other's.
+        public var waitedMs: Int
+        /// The sound handed to Apple's since the microphone opened. Zero: it was not there.
+        public var appleSoundMs: Int
+        public var chosen: String
+        /// Nil: not waited for, or not in time.
+        public var apple: String?
     }
 
     /// An interruption, with the time from the end of the latest utterance to it.
@@ -47,6 +79,8 @@ public struct AgentTestAudioReport: Hashable, Codable, Sendable {
     public var microphone: [AgentTestSpeechSpan]
     /// Nil when the shortcut was not held.
     public var release: Release?
+    /// Nil when only one recognizer listened.
+    public var hearings: [Hearing]? = nil
 
     /// The last utterance goes on to the end of the file: a sound as loud as a voice (music) may hide where it stopped,
     /// and a time counted from there says little.
@@ -60,10 +94,17 @@ public struct AgentTestAudioReport: Hashable, Codable, Sendable {
                 + " firstPartial=+\(text(item.firstPartialMs))(from start)"
                 + " final=\(text(item.finalMs)) route=\(text(item.routeMs))"
                 + " firstAction=\(text(item.firstActionMs)) (from end)"
+                + (item.openedPill.map { " pill=\($0 ? "opened" : "-")"
+                    // The verb alone: the rest may repeat what was said.
+                    + " action=\(item.action?.split(separator: " ").first ?? "-") asked=\(item.question != nil)" } ?? "")
         }
         if let release {
             lines.append("audio release: \(release.atMs) ms final=\(text(release.finalMs)) route=\(text(release.routeMs))"
                 + " firstAction=\(text(release.firstActionMs)) (from release)")
+        }
+        lines += (hearings ?? []).map {
+            "audio two hearings: \($0.atMs) ms stood=\($0.stood.rawValue) waited=\($0.waitedMs) ms apple read=\($0.apple != nil)"
+                + " sound=\($0.appleSoundMs) ms"
         }
         if endOfSpeechMayBeHidden { lines.append("audio end of speech: the sound goes on to the end of the file and may hide it") }
         return lines
@@ -77,6 +118,7 @@ public struct AgentTestVoiceTimeline: Sendable {
     private var routes: [Int] = []
     private var actions: [Int] = []
     private var interruptions: [(atMs: Int, source: String)] = []
+    private var hearings: [AgentTestAudioReport.Hearing] = []
 
     public init() {}
 
@@ -84,6 +126,13 @@ public struct AgentTestVoiceTimeline: Sendable {
 
     public mutating func heard(_ text: String, isFinal: Bool, atMs: Int) {
         transcripts.append(.init(atMs: atMs, isFinal: isFinal, text: text))
+    }
+
+    public mutating func decided(_ outcome: BackedSpeechToText.Outcome, atMs: Int) {
+        hearings.append(.init(atMs: atMs, stood: outcome.stood == .first ? .chosen : .apple,
+                              waitedMs: AgentTestAudioInput.milliseconds(outcome.waited),
+                              appleSoundMs: AgentTestAudioInput.milliseconds(outcome.secondSound),
+                              chosen: outcome.first, apple: outcome.second))
     }
 
     public mutating func record(_ timing: LoopTimingEvent, atMs: Int) {
@@ -128,7 +177,7 @@ public struct AgentTestVoiceTimeline: Sendable {
             file: options.file.lastPathComponent, mode: options.mode,
             releaseAfterMs: AgentTestAudioInput.milliseconds(options.releaseAfter),
             durationMs: recording.durationMs, utterances: utterances, transcripts: transcripts,
-            stops: stops, microphone: microphone, release: release)
+            stops: stops, microphone: microphone, release: release, hearings: hearings.isEmpty ? nil : hearings)
     }
 }
 
@@ -139,6 +188,12 @@ public protocol AgentTestVoiceSurface: AnyObject {
     func releaseShortcut()
     /// The menu's "Ativar escuta": listening with no key held.
     func activateListening()
+    /// Turns on the listening for the name, for this run.
+    func listenForTheName()
+    /// Why the listening for the name cannot run, once it is known; nil while it may.
+    var listeningProblem: String? { get }
+    /// Nothing open, and the listening for the name is back from the last request.
+    func isAtRest() async -> Bool
     /// Nothing open and nothing being prepared.
     var isIdle: Bool { get }
     /// Open but with no request running.
@@ -146,11 +201,19 @@ public protocol AgentTestVoiceSurface: AnyObject {
     func close()
 }
 
+public extension AgentTestVoiceSurface {
+    func listenForTheName() {}
+    var listeningProblem: String? { nil }
+    func isAtRest() async -> Bool { isIdle }
+}
+
 /// Presses, waits and releases around the recording, as a person would.
 @MainActor
 public struct AgentTestVoiceScript {
     /// Quiet time after the end of the file before a pill that is still only listening is closed.
     static let settle = Duration.seconds(4)
+    /// The listening for the name opens its microphone within this, or it is not going to.
+    static let listeningLimit = Duration.seconds(15)
     private static let poll = Duration.milliseconds(20)
 
     private let options: AgentTestAudioOptions
@@ -183,8 +246,41 @@ public struct AgentTestVoiceScript {
             surface.activateListening()
             try await waitUntilIdle(surface, end: end)
             if !input.hasStarted { return false }
+        case .wake:
+            surface.listenForTheName()
+            var waited = Duration.zero
+            while !input.hasStarted {
+                if surface.listeningProblem != nil || waited >= Self.listeningLimit { return false }
+                try await pause(Self.poll)
+                waited += Self.poll
+            }
+            try await waitUntilAtRest(surface, end: end)
         }
         return true
+    }
+
+    /// The file ended and the app stopped: nothing on the screen, no call being heard. The window that stays open after a
+    /// request is no reason to wait: nobody speaks any more.
+    private func waitUntilAtRest(_ surface: any AgentTestVoiceSurface, end: Duration) async throws {
+        var since: Duration?
+        while true {
+            let now = input.position
+            let atRest = now >= end ? await surface.isAtRest() : false
+            let onlyListens = now >= end && !atRest ? await surface.isQuiet() : false
+            guard atRest || onlyListens else {
+                since = nil
+                try await pause(Self.poll)
+                continue
+            }
+            let began = since ?? now
+            since = began
+            if now - began >= Self.settle {
+                if atRest { return }
+                surface.close()
+                since = nil
+            }
+            try await pause(Self.poll)
+        }
     }
 
     private func waitUntilIdle(_ surface: any AgentTestVoiceSurface, end: Duration) async throws {

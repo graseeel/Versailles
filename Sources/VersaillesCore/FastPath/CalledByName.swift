@@ -148,6 +148,35 @@ public enum CalledByName {
         return !tells(words)
     }
 
+    /// Whether `text` is an order and could be nothing else, for words after something that may not be the name: an
+    /// order to do something, one with no verb ("next song", "nova aba"), a place to go to, the person's own wish, or a
+    /// question that ends as one.
+    public static func isClearOrder(_ text: String) -> Bool {
+        if opensWithAnOrder(text) { return true }
+        let words = Array(Self.words(text).drop(while: courtesy.contains))
+        guard !words.isEmpty else { return false }
+        if [["go", "to"], ["go", "back"], ["take", "me", "to"], ["take", "a", "screenshot"]].contains(where: { words.starts(with: $0) }) { return true }
+        if opensWish(words) || text.contains("?") && opensQuestion(words, paused: false, asks: true) { return true }
+        return opensCommandWithoutVerb(words, paused: false)
+    }
+
+    /// Whether `text` is a clear order after the name heard as `name`. `paused`: a mark or a silence stands between them.
+    public static func isClearOrder(_ text: String, after name: SpokenName.Likeness, paused: Bool) -> Bool {
+        let words = Array(Self.words(text).drop(while: courtesy.contains))
+        guard let first = words.first else { return false }
+        switch name {
+        case .subject where !paused:
+            // "There's I open the door": whatever "I" can do goes on with the sentence. "Next song" and a question do not.
+            return ["next", "previous", "last", "full", "new"].contains(first) && opensCommandWithoutVerb(words, paused: false)
+                || text.contains("?") && opensQuestion(words, paused: false, asks: true)
+        case .thing where words.count > 1 && ["it", "its", "them", "your"].contains(words[1]):
+            // "First eye, close it slowly", "first sigh, close your eyes": it goes on about the eye.
+            return false
+        default:
+            return isClearOrder(text)
+        }
+    }
+
     /// Verbs that ask for attention or time, or keep a conversation going, more often than for something to be done.
     private static let attention: Set<String> = [
         "olha", "olhe", "ve", "veja", "vai", "va", "diz", "diga", "fala", "fale", "conta", "conte", "espera", "espere", "chega", "segue",
@@ -210,6 +239,7 @@ public enum CalledByName {
     /// Requests with no verb: "nova aba", "tela cheia", "de novo", "próxima", "para".
     private static func opensCommandWithoutVerb(_ words: [String], paused: Bool) -> Bool {
         let joined = words.joined(separator: " ")
+        if TabCommands.choosesByPlace(words: words) { return true }
         if words.count <= 3, let first = words.first, bareCommands.contains(first) { return true }
         if joined == "de novo" || joined == "mais uma vez" || joined == "outra vez" { return true }
         return NewItemRequest.match(ArraySlice(words)) != nil || MediaCommands.startsWithIntent(words: words)
@@ -283,7 +313,7 @@ public enum CalledByName {
     }
 
     /// A verb in the past or the imperfect, third person: "recebeu", "virou", "custaram", "abrigava", "opened".
-    private static func isPast(_ word: String) -> Bool {
+    static func isPast(_ word: String) -> Bool {
         if irregularPast.contains(word) { return true }
         guard word.count >= 4, !notPast.contains(word) else { return false }
         return ["ou", "eu", "iu", "aram", "eram", "iram", "ava", "avam"].contains(where: word.hasSuffix)
@@ -294,7 +324,14 @@ public enum CalledByName {
     static func words(_ text: String) -> [String] {
         text.replacingOccurrences(of: "\u{2019}", with: "'")
             .split(whereSeparator: { !$0.isLetter && !$0.isNumber && $0 != "'" && $0 != "-" })
-            .map { $0.folding(options: [.caseInsensitive, .diacriticInsensitive], locale: nil) }
+            .flatMap { word -> [String] in
+                let word = word.folding(options: [.caseInsensitive, .diacriticInsensitive], locale: nil)
+                // "Fecha-o notas" is "fecha o Notas".
+                for article in ["-o", "-a", "-os", "-as"] where word.count > article.count + 3 && word.hasSuffix(article) {
+                    return [String(word.dropLast(article.count)), String(article.dropFirst())]
+                }
+                return [word]
+            }
     }
 
     // MARK: - Words
@@ -340,25 +377,66 @@ public enum CalledByName {
         "feriados", "semana", "semanas", "manhas", "tardes", "noites", "fins",
     ]
 
+    /// Whether `word`, normalized, is a verb that asks for something, however much of the order is still to be said.
+    public static func isVerbOfAnOrder(_ word: String) -> Bool { orderVerbs.contains(word) }
+    /// Whether `word` opens an order that has no verb: "nova aba", "next song".
+    public static func opensWithoutVerb(_ word: String) -> Bool { openersWithoutVerb.contains(word) }
+    /// Whether `piece`, the last thing written so far, may be the start of either: "fec" of "fecha".
+    public static func mayBecomeAnOrder(_ piece: String) -> Bool {
+        orderVerbs.contains { $0.hasPrefix(piece) } || openersWithoutVerb.contains { $0.hasPrefix(piece) }
+    }
+    private static let orderVerbs = imperatives.union(["reabre", "reabra", "reopen"])
+    private static let openersWithoutVerb: Set<String> = [
+        "proxima", "proximo", "anterior", "nova", "novo", "uma", "tela", "next", "previous", "last", "new", "full",
+    ]
+
+    static let regularOrders = [
+        "abrir", "fechar", "rolar", "clicar", "digitar", "escrever", "pressionar", "apertar", "salvar", "imprimir",
+        "minimizar", "maximizar", "selecionar", "voltar", "avancar", "recarregar", "atualizar", "aumentar", "diminuir",
+        "abaixar", "baixar", "tirar", "colar", "copiar", "recortar", "mandar", "enviar", "encaminhar", "responder",
+        "lembrar", "criar", "ligar", "desligar", "ativar", "desativar", "reiniciar", "organizar", "resumir", "contar",
+        "arrastar", "procurar", "falar", "repetir", "achar", "encontrar", "pesquisar", "buscar", "tocar", "colocar",
+        "botar", "entrar", "acessar", "mostrar", "pular", "pausar", "despausar", "continuar", "parar", "cancelar",
+        "apagar", "excluir", "eliminar", "deletar", "remover", "arquivar", "mover", "renomear", "traduzir", "corrigir", "marcar",
+        "desmarcar", "agendar", "adicionar", "anotar", "ajudar", "explicar", "verificar", "checar", "calcular",
+        "converter", "comparar", "comprar", "pagar", "reservar", "publicar", "postar", "comentar", "compartilhar",
+        "anexar", "trocar", "mudar", "passar", "deixar", "esperar", "olhar", "virar", "conectar", "desconectar",
+        "instalar", "encerrar", "iniciar", "comecar", "terminar", "completar", "preencher", "esvaziar", "limpar",
+        "ordenar", "filtrar", "listar", "gravar", "tentar", "chamar", "avisar", "escutar", "silenciar", "alternar",
+        "travar", "destravar", "bloquear", "puxar", "levar", "guardar", "juntar", "girar", "ampliar", "reduzir", "navegar", "visitar", "assistir",
+        "acordar", "destacar", "sublinhar", "realcar", "esconder", "ocultar", "duplicar", "agrupar", "inserir", "conectar", "emparelhar",
+        "soletrar", "formatar", "alinhar", "centralizar", "cronometrar", "descartar",
+    ]
+    private static let irregularOrders = [
+        ["sobe", "suba", "subir"], ["desce", "desca", "descer"], ["le", "leia", "ler"], ["ve", "veja", "ver"], ["vai", "va", "ir"],
+        ["faz", "faca", "fazer"], ["diz", "diga", "dizer"], ["poe", "ponha"], ["sai", "saia", "sair"], ["desfaz", "desfaca", "desfazer"],
+        ["refaz", "refaca", "refazer"], ["ouve", "ouca", "ouvir"], ["traz", "traga", "trazer"], ["mantem", "mantenha"], ["segue", "siga", "seguir"],
+        ["sugere", "sugira"], ["traduz", "traduza", "traduzir"], ["reduz", "reduza", "reduzir"], ["pede", "peca", "pedir"], ["renomeia", "renomeie", "renomear"],
+        ["bloqueia", "bloqueie", "bloquear"], ["confere", "confira", "conferir"], ["repete", "repita", "repetir"],
+    ]
+    /// The verbs each form is of.
+    private static let verbs: [String: Set<Int>] = {
+        var verbs: [String: Set<Int>] = [:]
+        for (number, forms) in (regularOrders.map { Array(ActionVerbs.forms([$0])) } + irregularOrders).enumerated() {
+            for form in forms { verbs[form, default: []].insert(number) }
+        }
+        return verbs
+    }()
+
+    /// The first verb of an order in `text`, wherever it is. "Para" is one only where it opens: anywhere else it is where to.
+    static func order(in text: String) -> String? {
+        let words = words(text)
+        return words.indices.first { imperatives.contains(words[$0]) && ($0 == 0 || words[$0] != "para") }.map { words[$0] }
+    }
+
+    /// "Fecha" and "feche".
+    static func isSameVerb(_ one: String, _ other: String) -> Bool {
+        one == other || !(verbs[one] ?? []).isDisjoint(with: verbs[other] ?? [])
+    }
+
     /// Verbs the assistant is asked for, in every form of the order. A form of a verb, never a sentence.
     static let imperatives: Set<String> = {
-        let regular = ActionVerbs.forms([
-            "abrir", "fechar", "rolar", "clicar", "digitar", "escrever", "pressionar", "apertar", "salvar", "imprimir",
-            "minimizar", "maximizar", "selecionar", "voltar", "avancar", "recarregar", "atualizar", "aumentar", "diminuir",
-            "abaixar", "baixar", "tirar", "colar", "copiar", "recortar", "mandar", "enviar", "encaminhar", "responder",
-            "lembrar", "criar", "ligar", "desligar", "ativar", "desativar", "reiniciar", "organizar", "resumir", "contar",
-            "arrastar", "procurar", "falar", "repetir", "achar", "encontrar", "pesquisar", "buscar", "tocar", "colocar",
-            "botar", "entrar", "acessar", "mostrar", "pular", "pausar", "despausar", "continuar", "parar", "cancelar",
-            "apagar", "excluir", "eliminar", "deletar", "remover", "arquivar", "mover", "renomear", "traduzir", "corrigir", "marcar",
-            "desmarcar", "agendar", "adicionar", "anotar", "ajudar", "explicar", "verificar", "checar", "calcular",
-            "converter", "comparar", "comprar", "pagar", "reservar", "publicar", "postar", "comentar", "compartilhar",
-            "anexar", "trocar", "mudar", "passar", "deixar", "esperar", "olhar", "virar", "conectar", "desconectar",
-            "instalar", "encerrar", "iniciar", "comecar", "terminar", "completar", "preencher", "esvaziar", "limpar",
-            "ordenar", "filtrar", "listar", "gravar", "tentar", "chamar", "avisar", "escutar", "silenciar", "alternar",
-            "travar", "destravar", "bloquear", "puxar", "levar", "guardar", "juntar", "girar", "ampliar", "reduzir", "navegar", "visitar", "assistir",
-            "acordar", "destacar", "sublinhar", "realcar", "esconder", "ocultar", "duplicar", "agrupar", "inserir", "conectar", "emparelhar",
-            "soletrar", "formatar", "alinhar", "centralizar", "cronometrar", "descartar",
-        ])
+        let regular = ActionVerbs.forms(regularOrders)
         let irregular: Set<String> = [
             "sobe", "suba", "subir", "desce", "desca", "descer", "le", "leia", "ler", "ve", "veja", "ver", "vai", "va", "ir",
             "faz", "faca", "fazer", "diz", "diga", "dizer", "poe", "ponha", "por", "sai", "saia", "sair", "desfaz", "desfaca",

@@ -172,6 +172,8 @@ public final class EngineAudioInput: AudioInput, @unchecked Sendable {
         /// The capture's way through the music filter, closed before its stream ends.
         var lane: MicrophoneLane?
         var generation: UInt64 = 0
+        /// What the microphone of the capture says of its delay.
+        var latency = Duration.zero
         /// Generation that owns the in-flight `start` slot, while a `start`
         /// is between claiming the slot and publishing the engine. Guards
         /// double-start and stop-during-start: `stop()`
@@ -1225,6 +1227,7 @@ public final class EngineAudioInput: AudioInput, @unchecked Sendable {
                 state.startingGeneration = nil
             }
         }
+        noteLatency(generation)
 
         return stream
     }
@@ -1375,6 +1378,18 @@ public final class EngineAudioInput: AudioInput, @unchecked Sendable {
         ShortcutTrace.log("restart: engine running after \(ContinuousClock.now - began) "
             + "voiceProcessing=\(fresh.voiceProcessing) rate=\(Int(format.sampleRate)) channels=\(format.channelCount)",
             category: "audio")
+        noteLatency(generation)
+    }
+
+    public var latency: Duration { withState { $0.latency } }
+
+    /// After the start, which waits for nothing: the device is asked beside it.
+    private func noteLatency(_ generation: UInt64) {
+        Task.detached(priority: .userInitiated) { [weak self] in
+            let latency = SystemOutput.inputLatency()
+            self?.withState { if $0.generation == generation { $0.latency = latency } }
+            ShortcutTrace.log("microphone latency=\(latency)", category: "audio")
+        }
     }
 
     static func hostTimeNanos() -> UInt64 {

@@ -14,6 +14,9 @@ final class MenuController: NSObject, NSApplicationDelegate, NSMenuDelegate {
     private let item = NSStatusBar.system.statusItem(withLength: NSStatusItem.squareLength)
     private let activate = NSMenuItem(title: appText("Ativar demonstração", "Start Demo"), action: #selector(toggle), keyEquivalent: "")
     private let listen = NSMenuItem(title: appText("Ativar escuta", "Start Listening"), action: #selector(toggleListening), keyEquivalent: "")
+    /// Calling by voice is on and cannot work: what is missing. The click shows it in Ajustes.
+    private let notListening = NSMenuItem(title: "", action: #selector(voiceSettings), keyEquivalent: "")
+    private let notListeningLine = NSMenuItem.separator()
     /// Only in an ordinary start: tests and demonstrations look for nothing.
     private var updates: UpdateModel?
     private let update = NSMenuItem(title: UpdateText().look, action: #selector(updateItem), keyEquivalent: "")
@@ -64,6 +67,12 @@ final class MenuController: NSObject, NSApplicationDelegate, NSMenuDelegate {
         Task { await app.startInstalledApplications() }
         Task(priority: .utility) { await app.warmSpeechCacheIfNeeded() }
         let menu = NSMenu()
+        notListening.target = self
+        notListening.image = NSImage(systemSymbolName: "exclamationmark.triangle", accessibilityDescription: nil)
+        for item in [notListening, notListeningLine] {
+            item.isHidden = true
+            menu.addItem(item)
+        }
         listen.target = self
         activate.target = self
         menu.addItem(listen)
@@ -221,6 +230,13 @@ final class MenuController: NSObject, NSApplicationDelegate, NSMenuDelegate {
         show(configured ? .settings : .setup)
     }
 
+    @objc private func voiceSettings() {
+        guard demo == nil else { return }
+        guard configured else { return show(.setup) }
+        app.setup.window.close()
+        app.settings.showWake()
+    }
+
     private func show(_ window: ReopenedApp) {
         switch window {
         case .settings:
@@ -271,6 +287,13 @@ final class MenuController: NSObject, NSApplicationDelegate, NSMenuDelegate {
 
     func menuNeedsUpdate(_ menu: NSMenu) {
         showUpdate()
+        let wake = app.model.wake
+        let missing = wake.unavailability ?? (wake.downloadProgress == nil ? nil : .speechModelNotInstalled)
+        notListening.isHidden = missing == nil
+        notListeningLine.isHidden = notListening.isHidden
+        if let reason = missing {
+            notListening.title = WakeSettingsText.notListening(reason, downloading: wake.downloadProgress)
+        }
         let version = updates?.updatedTo
         updated.isHidden = version == nil
         updated.representedObject = version

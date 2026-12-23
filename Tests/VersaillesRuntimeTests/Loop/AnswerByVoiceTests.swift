@@ -75,7 +75,7 @@ struct AnswerByVoiceTests {
                     gate: SafetyStepGate(preferencesStore: InMemoryConfirmationPreferencesStore()), executor: executor,
                     observer: observer, voice: voice, overlay: overlay, journal: ActionJournal(), eventBus: EventBus(),
                     gateContextEnrichmentProvider: injection.map(Enrichment.init), stopListener: listener, mediaPlayback: playback, measureVoice: {
-                        $0.allSatisfy { $0 == Bench.room } ? .room : $0.allSatisfy { $0 == Bench.nothing } ? .silence : nil
+                        $1.allSatisfy { $0 == Bench.room } ? .room : $1.allSatisfy { $0 == Bench.nothing } ? .silence : nil
                     }),
                 configuration: SessionCoordinatorConfiguration(speakReplies: reading != nil, answerShortcut: shortcut), timeSource: time.source)
         }
@@ -587,6 +587,65 @@ struct AnswerByVoiceTests {
         await video.coordinator.handleTranscript(Self.said("confirmar", .openMicrophone, measured: .room))
         #expect(await video.runs())
         await video.end(asked)
+    }
+
+    @Test("what this Mac itself said answers nothing, not even no")
+    func theLoudspeakerDoesNotAnswer() async {
+        let bench = Bench()
+        let turn = await bench.ask()
+        for words in ["não", "confirmar", "abre o Safari"] {
+            await bench.coordinator.handleTranscript(Self.said(words, .openMicrophone, measured: .loudspeaker))
+            await bench.staysAsking()
+        }
+        await bench.coordinator.handleTranscript(Self.said("não", .openMicrophone, measured: .room))
+        #expect(await waitUntil { await bench.coordinator.hasPendingConfirmation == false })
+        await bench.end(turn)
+    }
+
+    /// The words took a moment to be compared, and the person clicked meanwhile.
+    @Test func anAnswerThatComesAfterTheClickIsNoRequest() async throws {
+        let bench = Bench()
+        let turn = await bench.ask(.shortcut, conversation: .playing)
+        let question = try #require(await bench.coordinator.pendingQuestion)
+        await bench.coordinator.resolveConfirmation(id: question, approved: true)
+        #expect(await bench.runs())
+        var late = Self.said("confirmar", .openMicrophone, measured: .room)
+        late.conversation = .playing
+        await bench.coordinator.handleAnswer(late, to: question)
+        // Far longer than a request takes to ask its own.
+        try await Task.sleep(for: .milliseconds(400))
+        #expect(await bench.coordinator.pendingQuestion == nil)
+        #expect(await bench.overlay.confirmationRequests.count == 1)
+        await bench.end(turn)
+    }
+
+    @Test("a sentence of a video that starts as a stop does stops nothing", arguments: [
+        "Para quem não me conhece, eu sou o apresentador", "Para começar, abra o aplicativo", "Espera que eu vou te mostrar",
+        "Segura essa informação", "cancela",
+    ], [MeasuredVoice.loudspeaker, nil] as [MeasuredVoice?])
+    func aVideoStopsNothing(words: String, measured: MeasuredVoice?) async {
+        // Nobody can tell who said "cancela": it is a no, which does no harm.
+        guard measured != nil || words != "cancela" else { return }
+        let bench = Bench()
+        let turn = await bench.ask(.shortcut, conversation: .playing)
+        var said = Self.said(words, .openMicrophone, measured: measured)
+        said.conversation = .playing
+        await bench.coordinator.handleTranscript(said)
+        await bench.staysAsking()
+        await bench.end(turn)
+    }
+
+    @Test("somebody near stops it, and \"pare\" alone does whoever says it", arguments: [
+        ("para de rolar", MeasuredVoice.room as MeasuredVoice?), ("pare", nil), ("pare", .loudspeaker),
+    ])
+    func aPersonStopsIt(words: String, measured: MeasuredVoice?) async {
+        let bench = Bench()
+        let turn = await bench.ask(.shortcut, conversation: .playing)
+        var said = Self.said(words, .openMicrophone, measured: measured)
+        said.conversation = .playing
+        await bench.coordinator.handleTranscript(said)
+        #expect(await waitUntil { await !bench.coordinator.hasPendingConfirmation })
+        await bench.end(turn)
     }
 
     private static func said(

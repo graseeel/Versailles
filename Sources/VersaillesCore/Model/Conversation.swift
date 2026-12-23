@@ -47,8 +47,9 @@ public struct Transcript: Hashable, Codable, Sendable {
     /// recognizer does not say. A word's time may have the pause before it. Only good while the audio is fresh: never
     /// written down.
     public var wordTimes: [UInt64]?
-    /// Set only by who measured these words, and never written down: they are then read as words said in silence, by
-    /// whoever decides whether they are for the assistant and by the safety gate. Nil: nobody can tell.
+    /// Set only by who measured these words, and never written down. Of somebody near this Mac
+    /// (`MeasuredVoice.isSomebodyNear`), they are read as words said in silence, by whoever decides whether they are for the
+    /// assistant and by the safety gate. Nil: nobody can tell.
     public var measured: MeasuredVoice?
 
     /// `origin`: when not given, the keyboard provider's text is typed and anything else is overheard speech.
@@ -91,11 +92,9 @@ public struct Transcript: Hashable, Codable, Sendable {
     public var isDeliberate: Bool { origin.isDeliberate || conversation == .silence || isJudgedRequest }
 
     /// They were said over sound, and nobody measured that they did not come from it.
-    public var mayBeTheLoudspeaker: Bool {
-        if measured != nil { return false }
-        if conversation == .playing { return true }
-        return soundWhileSaid == true
-    }
+    public var mayBeTheLoudspeaker: Bool { !isMeasuredNear && (conversation == .playing || soundWhileSaid == true) }
+
+    private var isMeasuredNear: Bool { measured?.isSomebodyNear == true }
 
     /// Who may have said the words, for the safety gate. A conversation the person opened knows what it heard them
     /// over; for the rest, `soundPlaying` as in `RequestOrigin.speaker(soundPlaying:)`. Sound heard while they were said
@@ -105,9 +104,9 @@ public struct Transcript: Hashable, Codable, Sendable {
         switch (conversation, measured) {
         case (.silence, _), (.playing, .silence): .person
         case (.playing, .room): .anyone
-        case (.playing, nil): .loudspeaker
-        case (nil, nil): origin.speaker(soundPlaying: soundWhileSaid == true ? true : soundPlaying)
-        case (nil, _): origin.speaker(soundPlaying: false)
+        case (.playing, _): .loudspeaker
+        case (nil, _) where isMeasuredNear: origin.speaker(soundPlaying: false)
+        case (nil, _): origin.speaker(soundPlaying: soundWhileSaid == true ? true : soundPlaying)
         }
     }
 

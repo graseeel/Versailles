@@ -17,7 +17,7 @@ private func screen(_ label: String, title: String = "Tudo") -> AccessibilitySna
 }
 
 /// The screen read while the person speaks serves the request only while nothing says that it changed.
-@Suite("Screen read while the person speaks", .timeLimit(.minutes(2)))
+@Suite("Screen read while the person speaks", .timeLimit(.minutes(5)))
 struct SpeechReadingTests {
     private struct Stage {
         let reader: FakeAccessibilityReader
@@ -175,5 +175,7 @@ private final class TickingClock: ObservationClock, @unchecked Sendable {
         }
     }
 
-    func sleep(for duration: Duration) async throws { try await Task.sleep(for: duration) }
+    /// Every sleep here is a guard against something stuck, the lookup of the application in front among them: on a
+    /// busy machine one ran out, and the screen was read again with nothing changed.
+    func sleep(for duration: Duration) async throws { try await Task.sleep(for: max(duration, .seconds(60))) }
 }

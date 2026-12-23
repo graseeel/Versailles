@@ -28,13 +28,23 @@ enum PermanentErasure {
         }
     }
 
-    /// Whether the label of `element` clears what somebody keeps: "Limpar tudo", "Clear all messages".
+    /// Whether the label of `element` clears what somebody keeps: "Limpar tudo", "Clear all messages", "Empty cart".
     static func clears(_ element: ScreenElement?) -> Bool {
-        ActionVerbs.opens(element, with: .clear) && [element?.title, element?.label].contains { text in
+        // "Empty cart" in a plain text says how the cart is.
+        let empties = element?.role != .staticText && ActionVerbs.opens(element, with: .empty)
+        return (empties || ActionVerbs.opens(element, with: .clear)) && [element?.title, element?.label].contains { text in
             let words = labelWords(text)
-            guard let first = words.first, ActionVerbs.clear.contains(first) else { return false }
-            return clearsThings(words.dropFirst(), verb: first)
+            guard let first = words.first else { return false }
+            if ActionVerbs.empty.contains(first) { return empties && emptiesThings(words.dropFirst()) }
+            return ActionVerbs.clear.contains(first) && clearsThings(words.dropFirst(), verb: first)
         }
+    }
+
+    /// What is said after "esvaziar" or "empty": a cart, or anything kept with an article before it. Without one, "Empty
+    /// document" is a kind of document.
+    static func emptiesThings(_ rest: ArraySlice<String>) -> Bool {
+        if rest.contains(where: carts.contains) { return true }
+        return rest.first.map(determiners.contains) == true && rest.contains { kept.contains($0) && !determiners.contains($0) }
     }
 
     private static func isPlainlyErased(_ word: String) -> Bool {
@@ -53,6 +63,10 @@ enum PermanentErasure {
         // What is cleared decides, not what is said of it: "mensagens de texto", "text messages", "caixa de entrada".
         if let thing = thing(cleared: rest, verb: verb), kept.contains(thing), !["lista", "list"].contains(thing) { return true }
         if rest.drop(while: determiners.contains).starts(with: ["caixa", "de", "entrada"]) { return true }
+        // The person is signed out everywhere, whatever else is cleared.
+        if rest.contains("cookies") { return true }
+        // "Clear site data", not "Clear form data" nor "Limpar validação de dados". In Portuguese "data" is a date.
+        if let thing = thing(cleared: rest, verb: verb), thing == "dados" || thing == "data" && verb == "clear", emptied.isDisjoint(with: rest) { return true }
         let rest = Set(rest)
         return rest.isDisjoint(with: emptied) && !rest.isDisjoint(with: kept)
     }
@@ -125,7 +139,7 @@ enum PermanentErasure {
         if ActionVerbs.clear.contains(verb),
            !after.isDisjoint(with: trash) || thing(cleared: rest[...], verb: verb).map(history.contains) == true { return true }
         guard erasing.contains(verb) || resetting.contains(verb) else { return false }
-        if ActionVerbs.delete.contains(verb), !after.isDisjoint(with: atOnce) || zip(rest, rest.dropFirst()).contains(where: {
+        if deleting.contains(verb), !after.isDisjoint(with: atOnce) || zip(rest, rest.dropFirst()).contains(where: {
             ["para sempre", "pra sempre", "for good"].contains("\($0) \($1)")
         }) { return true }
         if !after.isDisjoint(with: contents), !after.isDisjoint(with: settings) { return true }
@@ -151,7 +165,9 @@ enum PermanentErasure {
     /// Longest label of a button that goes on ("Sim, apagar agora").
     private static let confirmingWords = 4
     private static let textRoles: Set<ElementRole> = [.textField, .textArea, .comboBox]
-    private static let erasing: Set<String> = ActionVerbs.delete.subtracting(ActionVerbs.discard).subtracting(["trash"])
+    /// "Uninstall from this device" erases no device.
+    private static let deleting: Set<String> = ActionVerbs.delete.subtracting(ActionVerbs.uninstall)
+    private static let erasing: Set<String> = deleting.subtracting(ActionVerbs.discard).subtracting(["trash"])
         .union(ActionVerbs.forms(["formatar"])).union(["format", "reformat"]).union(ActionVerbs.clear).union(ActionVerbs.destroy)
     private static let resetting: Set<String> = ActionVerbs.forms(["restaurar", "resetar", "voltar"])
         .union(["redefinir", "redefine", "redefina", "restauracao", "redefinicao", "reset", "restore", "zerar", "zera", "zere"])
@@ -171,19 +187,21 @@ enum PermanentErasure {
         "mac", "macbook", "imac", "computador", "computer", "pc", "notebook", "laptop", "iphone", "ipad", "celular", "phone",
         "aparelho", "dispositivo", "device",
     ]
-    private static let kept: Set<String> = [
+    static let kept: Set<String> = carts.union([
         "tudo", "todos", "todas", "all", "everything", "conversa", "conversas", "chat", "chats", "conversation", "conversations", "mensagem",
         "mensagens", "message", "messages", "email", "emails", "inbox", "nota", "notas", "note", "notes", "arquivo", "arquivos", "file", "files",
         "pasta", "pastas", "folder", "folders", "documento", "documentos", "document", "documents", "download", "downloads", "foto", "fotos",
         "photo", "photos", "video", "videos", "lista", "list", "tabela", "table", "planilha", "registro", "registros", "record", "records",
         "log", "logs", "backup", "backups", "favoritos", "bookmarks", "notificacoes", "notifications", "rascunho",
-        "rascunhos", "drafts", "contatos", "contacts", "agenda", "calendario", "calendar", "carrinho", "cart", "gravacoes", "recordings",
-        "tarefas", "tasks", "lembretes", "reminders",
-    ]
+        "rascunhos", "drafts", "contatos", "contacts", "agenda", "calendario", "calendar", "gravacoes", "recordings",
+        "tarefas", "tasks", "lembretes", "reminders", "senhas", "passwords",
+    ])
+    /// Losing what is in one is losing the purchase.
+    private static let carts: Set<String> = ["carrinho", "sacola", "cesta", "cart", "basket", "bag", "trolley"]
     private static let emptied: Set<String> = [
         "busca", "buscas", "pesquisa", "search", "searches", "filtro", "filtros", "filter", "filters", "formatacao", "formatacoes", "formato",
         "formatos", "formatting", "format", "formats", "estilo", "estilos", "style", "styles", "campo", "campos", "field", "fields", "selecao", "selecoes",
-        "selection", "selections", "formulario", "form", "texto", "text", "tela", "screen", "console", "cache", "entrada", "input", "query", "marcacoes",
+        "selection", "selections", "formulario", "form", "texto", "text", "tela", "screen", "console", "cache", "cached", "entrada", "input", "query", "marcacoes",
         "highlights", "calculadora", "calculator",
     ]
     /// "Remover cartão SD" also ejects it.
@@ -212,7 +230,7 @@ enum PermanentErasure {
     ]
     private static let cancelling: Set<String> = ActionVerbs.forms(["cancelar"]).union(["cancel"])
     /// Verbs that end what cannot be opened again.
-    private static let ending: Set<String> = ActionVerbs.delete.subtracting(ActionVerbs.discard).union(ActionVerbs.destroy).union(cancelling)
+    private static let ending: Set<String> = deleting.subtracting(ActionVerbs.discard).union(ActionVerbs.destroy).union(cancelling)
         .union(ActionVerbs.forms(["encerrar", "fechar", "desativar"])).union(["close", "deactivate", "terminate", "disable"])
     private static let closing: Set<String> = ActionVerbs.forms(["fechar"]).union(["close"])
     static let accounts: Set<String> = ["conta", "contas", "perfil", "account", "accounts", "profile"]

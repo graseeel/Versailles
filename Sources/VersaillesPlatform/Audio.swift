@@ -23,6 +23,13 @@ public protocol AudioInput: Sendable {
     /// Every access returns a new independent broadcast stream. Implementations must not treat
     /// this property as a single-shot stream consumed by the first observer.
     var level: AsyncStream<Float> { get }
+    /// How long after it was said a sound comes out of the open microphone, as the device tells it: a Bluetooth headset
+    /// takes much longer than the microphone of the Mac. `AudioChunk.hostTimeNanos` is when it came out.
+    var latency: Duration { get }
+}
+
+public extension AudioInput {
+    var latency: Duration { .zero }
 }
 
 /// Plays streamed assistant audio.

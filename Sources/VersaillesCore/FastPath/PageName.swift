@@ -49,6 +49,13 @@ public enum PageName {
         return address(on: screen).map { isAddress($0, of: name, site: site) } ?? false
     }
 
+    /// Whether the browser of `screen` shows a document with pages of its own: a PDF, or a text in an editor.
+    static func isADocument(_ screen: AccessibilitySnapshot) -> Bool {
+        if screen.windowTitle?.lowercased().contains(".pdf") == true { return true }
+        guard let address = address(on: screen) else { return false }
+        return address.pathExtension.lowercased() == "pdf" || address.host() == "docs.google.com"
+    }
+
     /// The names the page in front goes by, each as a set of words: what "fecha o <name>" has to match for the gate.
     static func names(title: String?, address: URL?, app: AppRef?) -> Set<Set<String>> {
         var names: Set<Set<String>> = []

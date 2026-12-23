@@ -3,8 +3,8 @@ import Observation
 import VersaillesRuntime
 
 @MainActor @Observable
-final class FailureReportingModel {
-    static let shared = FailureReportingModel(
+public final class FailureReportingModel {
+    public static let shared = FailureReportingModel(
         directory: URL.homeDirectory.appending(path: "Library/Logs/Versailles"),
         defaults: .standard,
         version: Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String ?? "dev"
@@ -14,6 +14,8 @@ final class FailureReportingModel {
     private let defaults: UserDefaults
     let store: FailureLogStore
     let environment: FailureReportEnvironment
+    /// How the listening is now, read when a report opens. Nil until the app starts it.
+    @ObservationIgnored public var voice: (@MainActor () async -> FailureReportVoice?)?
     private(set) var enabled: Bool
     private(set) var busy = false
     private(set) var failed = false
@@ -59,12 +61,13 @@ struct FailureDraft {
     var comment = ""
     var includeLog = false
     var snapshot: FailureReportPackage?
+    var voice: FailureReportVoice?
 
     func prepare() throws -> PreparedFailureReport {
         let log = includeLog ? snapshot : nil
         return try PreparedFailureReport(package: FailureReportPackage(
             createdAt: date, environment: environment, errors: log?.errors ?? [],
-            comment: comment.isEmpty ? nil : comment, logAttachment: log?.logAttachment
+            comment: comment.isEmpty ? nil : comment, logAttachment: log?.logAttachment, voice: voice
         ))
     }
 

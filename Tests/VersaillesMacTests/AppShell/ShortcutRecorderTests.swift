@@ -697,12 +697,16 @@ struct AppShellGlobalShortcutSuspensionTests {
 
     @Test func modifierMonitorIgnoresTheAgentAndOtherInput() throws {
         var signals: [ModifierChord.Signal] = []
-        let monitor = try #require(ModifierChordMonitor(target: [.function, .control]) { signals.append($0) })
+        // Without the system's tap: the keys and clicks of somebody using this Mac would come in between.
+        var held: NSEvent.ModifierFlags = []
+        let monitor = ModifierChordMonitor(target: [.function, .control], systemModifiers: { held },
+                                           pressedMouseButtons: { 0 }) { signals.append($0) }
         func send(_ type: CGEventType, _ code: CGKeyCode, _ flags: CGEventFlags, agent: Bool = false) throws {
             let event = try #require(CGEvent(keyboardEventSource: nil, virtualKey: code, keyDown: true))
             event.type = type
             event.flags = flags
             if agent { event.setIntegerValueField(.eventSourceUserData, value: CGInputMapping.defaultAgentEventTag) }
+            if type == .flagsChanged { held = NSEvent.ModifierFlags(rawValue: UInt(flags.rawValue)) }
             monitor.receive(type, event)
         }
         func tap(agent: Bool = false, typing: Bool? = nil) throws {

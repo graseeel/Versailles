@@ -18,6 +18,8 @@ public struct AgentTestOptions: Hashable, Sendable {
     public static let audioFlag = "--agent-test-audio"
     public static let audioModeFlag = "--agent-test-audio-mode"
     public static let releaseAfterFlag = "--agent-test-release-after"
+    public static let voiceFlag = "--agent-test-voice"
+    static let voices: [String: SpeechEngineOption] = ["apple": .appleSpeech, "parakeet": .parakeetLocal]
     public static let maximumReleaseAfterMs = 60_000
     public static let defaultTimeout: Duration = .seconds(60)
     public static let maximumTimeout: Duration = .seconds(600)
@@ -62,7 +64,7 @@ public struct AgentTestOptions: Hashable, Sendable {
         var report: String?
         var loadKeys = false
         var audioValues: [String: String] = [:]
-        let audioFlags = [audioFlag, audioModeFlag, releaseAfterFlag]
+        let audioFlags = [audioFlag, audioModeFlag, releaseAfterFlag, voiceFlag]
         var index = 1
         while index < arguments.count {
             let argument = arguments[index]
@@ -96,7 +98,7 @@ public struct AgentTestOptions: Hashable, Sendable {
             return .invalid("give \(commandFlag) or \(audioFlag), not both")
         }
         guard audioPath != nil || audioValues.isEmpty else {
-            return .invalid("\(audioModeFlag) and \(releaseAfterFlag) need \(audioFlag)")
+            return .invalid("\(audioModeFlag), \(releaseAfterFlag) and \(voiceFlag) need \(audioFlag)")
         }
 
         let trimmed = (command ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
@@ -107,7 +109,7 @@ public struct AgentTestOptions: Hashable, Sendable {
             guard audioPath.hasPrefix("/") else { return .invalid("\(audioFlag) must be an absolute path") }
             let rawMode = audioValues[audioModeFlag] ?? AgentTestAudioMode.hold.rawValue
             guard let mode = AgentTestAudioMode(rawValue: rawMode) else {
-                return .invalid("\(audioModeFlag) must be hold or open")
+                return .invalid("\(audioModeFlag) must be hold, open or wake")
             }
             var releaseAfter = 0
             if let raw = audioValues[releaseAfterFlag] {
@@ -117,8 +119,11 @@ public struct AgentTestOptions: Hashable, Sendable {
                 }
                 releaseAfter = value
             }
+            let rawVoice = audioValues[voiceFlag]
+            let voice = rawVoice.flatMap { voices[$0] }
+            guard rawVoice == nil || voice != nil else { return .invalid("\(voiceFlag) must be apple or parakeet") }
             audio = AgentTestAudioOptions(file: URL(fileURLWithPath: audioPath), mode: mode,
-                                          releaseAfter: .milliseconds(releaseAfter))
+                                          releaseAfter: .milliseconds(releaseAfter), voice: voice)
         }
         let reportURL: URL
         do {

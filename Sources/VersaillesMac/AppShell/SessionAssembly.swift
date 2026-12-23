@@ -35,13 +35,18 @@ public struct RoutingServices: Sendable {
         if applications != nil { sites.refreshIfStale() }
         fastPath = FastPathEngine(
             config: config,
-            appResolver: applications.map {
-                DefaultBrowserApplicationResolver(base: $0, defaultBrowser: DefaultBrowser.current,
-                                                  knownSite: { sites.site(named: $0) },
-                                                  firstKnownSitesArrived: { await sites.firstIndexArrived() },
-                                                  isRunning: RunningApplication.isRunning)
-            }
+            appResolver: applications.map(Self.resolver)
         )
+    }
+
+    /// The installed apps, with what only the system knows of them.
+    static func resolver(over applications: any FastPathApplicationResolving) -> any FastPathApplicationResolving {
+        let sites = BrowserHistorySites.shared
+        return DefaultBrowserApplicationResolver(base: applications, defaultBrowser: DefaultBrowser.current,
+                                                 knownSite: { sites.site(named: $0) },
+                                                 firstKnownSitesArrived: { await sites.firstIndexArrived() },
+                                                 isRunning: RunningApplication.isRunning,
+                                                 frontBundleID: { NSWorkspace.shared.frontmostApplication?.bundleIdentifier })
     }
 
     public func makeRouter() async -> any TurnRouter {
@@ -369,7 +374,8 @@ public struct SessionAssembly: Sendable {
         self.input = input
         self.applications = applications
         self.microphone = microphone
-        let tail = MicrophoneTail(now: { EngineAudioInput.hostTimeNanos() }, soundPlaying: { await mediaPlayback.isAnySoundPlaying() })
+        let tail = MicrophoneTail(now: { EngineAudioInput.hostTimeNanos() }, latency: { microphone.latency },
+                                  soundPlaying: { await mediaPlayback.isAnySoundPlaying() })
         self.tail = tail
         listening = SharedMicrophone(microphone, tail: tail, mayOpen: mayOpenStopMicrophone ?? Self.microphoneIsAllowed)
         self.speakers = AssistantSpeakers(speakers, tail: tail)
@@ -398,20 +404,29 @@ public struct SessionAssembly: Sendable {
     }
 
     /// Create a fresh stream subscription only for an explicitly invoked, authorized session.
+    /// `listener`: what the request's microphone is read with, when it is more than `speech` alone (`HeldSecondHearing`).
     @MainActor
     public func makeSession(router: any TurnRouter, speech: any SpeechToTextProvider,
+                            listener: (any SpeechToTextProvider)? = nil,
                             synthesis: (any TextToSpeechProvider)?, silent: Bool,
                             events: EventBus, reopenListeningOnAsk: Bool = false,
                             answerShortcut: String? = nil) throws -> SessionCoordinator {
         let filtered = try filteredActivity()
+        VoiceInTheRoom.compareWords(with: speech)
         let executor = ActionExecutor(input: input, applications: applications,
                                       accessibility: accessibility, eventBus: events,
                                       applicationResolver: installedApplications,
                                       textInserter: AXTextInserter(),
                                       pointerGuide: AzougueCursorGuide(),
                                       logSink: StderrLogSink())
-        let voice = VoicePipeline(dependencies: .init(audioInput: listening.requests, speechToText: speech,
-                                                      textToSpeech: synthesis, audioOutput: speakers))
+        // A recording says nothing of the microphone of this Mac.
+        let isRecording = mayOpenStopMicrophone != nil
+        let voiceHeard: @Sendable (Float) -> Void = { if !isRecording { MicrophoneVoiceMemory().learn($0) } }
+        let voice = VoicePipeline(dependencies: .init(audioInput: listening.requests, speechToText: listener ?? speech,
+                                                      textToSpeech: synthesis, audioOutput: speakers,
+                                                      hostTime: { EngineAudioInput.hostTimeNanos() },
+                                                      releasedAt: { [tail] in tail.releasedAt },
+                                                      voiceHeard: voiceHeard))
         // While a continuous scroll runs, the same microphone hears only stop phrases, and over a question its answer,
         // recognized on this Mac whatever recognizer the person chose for requests. It never asks for the microphone
         // permission.
@@ -426,10 +441,10 @@ public struct SessionAssembly: Sendable {
             diagnostics: { ShortcutTrace.log($0) }, frontWaiter: WorkspaceFrontApplicationWaiter(),
             newItemMenuProbe: AXNewItemMenuProbe(), stopListener: stopListener,
             mediaPlayback: mediaPlayback, recentRequest: recentRequest,
-            measureVoice: { VoiceInTheRoom.measure(wordsAt: $0) }),
+            measureVoice: { await VoiceInTheRoom.measure($0, at: $1) }),
             configuration: .init(silentMode: silent, reopenListeningOnAsk: reopenListeningOnAsk,
                                  answerShortcut: answerShortcut),
-            applicationResolver: installedApplications)
+            applicationResolver: installedApplications.map(RoutingServices.resolver))
     }
 
     /// Opens the microphone at the press, while the recognizer and the pill get ready; whoever listens first starts from
@@ -442,7 +457,9 @@ public struct SessionAssembly: Sendable {
     /// The microphone of an answer said with the shortcut held (`HeldAnswer`), beside a session whose own may be closed.
     @MainActor
     public func makeAnswerVoice(speech: any SpeechToTextProvider) async -> any InvocationVoiceControlling {
-        await InvocationVoiceAdapter(pipeline: VoicePipeline(dependencies: .init(audioInput: listening.requests, speechToText: speech)))
+        await InvocationVoiceAdapter(pipeline: VoicePipeline(dependencies: .init(
+            audioInput: listening.requests, speechToText: speech, hostTime: { EngineAudioInput.hostTimeNanos() },
+            releasedAt: { [tail] in tail.releasedAt })))
     }
 
     /// A dedicated, text-only turn. A skipped or interrupted action cannot complete onboarding.

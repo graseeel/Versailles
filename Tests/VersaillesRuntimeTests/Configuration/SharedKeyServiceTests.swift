@@ -77,6 +77,49 @@ struct SharedKeyServiceTests {
         #expect(!report.messagePtBR.isEmpty)
     }
 
+    // MARK: An address typed by hand
+
+    private static func typed(_ address: String, _ type: ConfiguredProviderType) -> ConfiguredProvider {
+        ConfiguredProvider(
+            id: ProviderID(rawValue: "typed"), type: type, displayName: "Meu", capabilities: [.textInput, .textGeneration, .streamingOutput],
+            priority: 1, baseURL: URL(string: address), model: "m", secretRef: SecretRef(name: "provider.typed.apiKey"))
+    }
+
+    @Test("OpenCode is known by its address, however it was typed", arguments: [
+        ("https://opencode.ai/inference/anthropic/v1", ConfiguredProviderType.anthropic, OpenCodePlan.balance), ("https://opencode.ai/inference/anthropic/v1/", .anthropic, .balance),
+        ("https://opencode.ai/inference/go/anthropic/v1", .anthropic, .go), ("https://OpenCode.ai/Inference/Anthropic/V1", .anthropic, .balance),
+        ("HTTPS://OPENCODE.AI/INFERENCE/GO/ANTHROPIC", .anthropic, .go), ("https://opencode.ai/inference/openai/v1/", .openAICompatible, .balance),
+        ("https://opencode.ai/inference/go/OpenAI/V1", .openAICompatible, .go), ("https://opencode.ai/Inference/SystemOne/V1/", .jev, .balance),
+        ("https://opencode.ai/inference/openai/v1", .openAICompatible, .balance), ("https://opencode.ai/inference/anthropic", .anthropic, .balance),
+    ])
+    func typedByHand(_ address: String, _ type: ConfiguredProviderType, _ plan: OpenCodePlan) async throws {
+        let entry = Self.typed(address, type)
+        #expect(entry.sharedKeyService == .openCode && entry.openCodePlan == plan)
+        #expect(!entry.needsPaidTest)
+        // The test proves the key and says what OpenCode's refusal means.
+        let (tester, _) = try await tester("{}", status: 402, savedFor: entry)
+        let report = await tester.test(entry)
+        #expect(report.failure == .insufficientBalance, "\(report.messagePtBR)")
+    }
+
+    @Test("another address is not OpenCode", arguments: [
+        "https://opencode.ai/v1", "https://opencode.ai/inference/anthropic/v2", "https://opencode.ai/inference/anthropic/v1/v1",
+        "https://opencode.ai.example.com/inference/anthropic/v1", "https://example.com/inference/anthropic/v1", "https://opencode.ai/inference/openai",
+    ])
+    func notOpenCode(_ address: String) {
+        #expect(Self.typed(address, .anthropic).sharedKeyService == nil)
+    }
+
+    @Test("only OpenCode's path loses its capitals")
+    func capitals() throws {
+        func normalized(_ address: String) throws -> String? {
+            try ConfigurationValidator.normalizeBaseURL(#require(URL(string: address)))?.absoluteString
+        }
+        #expect(try normalized("https://OpenCode.ai/Inference/Go/Anthropic/V1/") == "https://opencode.ai/inference/go/anthropic/v1")
+        #expect(try normalized("https://example.com/Inference/V1/") == "https://example.com/Inference/V1")
+        #expect(try normalized("https://api.quebragalho.dev/V1") == "https://api.quebragalho.dev/V1")
+    }
+
     // MARK: Route and capabilities
 
     @Test func theListChoosesTheRouteAndTheNameDoesWithoutIt() throws {

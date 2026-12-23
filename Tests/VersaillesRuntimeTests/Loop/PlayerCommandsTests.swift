@@ -97,7 +97,7 @@ private func moves(_ actions: [Action]) -> Int {
     actions.count { if case .moveMouse = $0 { true } else { false } }
 }
 
-@Suite("Music commands: the field test's table", .timeLimit(.minutes(1)))
+@Suite("Music commands: the field test's table", .timeLimit(.minutes(5)))
 struct PlayerCommandsTableTests {
     // Rows 1 and 2.
 

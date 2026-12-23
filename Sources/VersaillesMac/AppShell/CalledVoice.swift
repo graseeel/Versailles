@@ -12,16 +12,19 @@ public struct CalledVoice: InvocationVoiceControlling {
     private let base: any InvocationVoiceControlling
     private let origin: RequestOrigin
     private let sound: SoundWatch?
-    private let measure: @Sendable (Transcript) -> MeasuredVoice?
+    private let measure: @Sendable (Transcript) async -> MeasuredVoice?
+    private let call: UnwrittenCall?
 
     /// `soundPlaying`: read the whole time the microphone is open, for words nobody held a key for; every transcript says
     /// whether it was true at any moment. `soundBefore`: the same for the call that opened it. `measure`: what the microphone
-    /// says of a final heard over sound (`Transcript.measured`).
+    /// says of a final heard over sound (`Transcript.measured`). A final the loudspeaker said has no words here, unless they
+    /// stop the assistant. `call`: the microphone starts with a call whose request nobody wrote yet.
     public init(
         _ base: any InvocationVoiceControlling, origin: RequestOrigin,
         soundPlaying: (@Sendable () async -> Bool?)? = nil, soundBefore: Bool? = nil,
-        measure: @escaping @Sendable (Transcript) -> MeasuredVoice? = { _ in nil }
+        measure: @escaping @Sendable (Transcript) async -> MeasuredVoice? = { _ in nil }, call: UnwrittenCall? = nil
     ) {
+        self.call = call
         self.measure = measure
         self.base = base
         self.origin = origin
@@ -31,15 +34,20 @@ public struct CalledVoice: InvocationVoiceControlling {
     /// Single consumer, like the stream it wraps: when the reader stops, the source is released too.
     public var events: AsyncStream<VoiceEvent> {
         let (events, marked) = AsyncStream<VoiceEvent>.makeStream()
-        let forwarding = Task { [source = base.events, origin, sound, measure] in
+        let forwarding = Task { [source = base.events, origin, sound, measure, call] in
+            var call = call
             for await event in source {
                 var event = Self.mark(event, origin: origin)
                 if let sound, case var .transcript(transcript) = event {
                     transcript.soundWhileSaid = await sound.heardSoFar()
-                    if transcript.isFinal, transcript.soundWhileSaid == true { transcript.measured = measure(transcript) }
+                    // Of all the words, the name too, as when the call brings its request.
+                    if transcript.isFinal, transcript.soundWhileSaid == true, !StopPhrases.stopsTheAssistant(transcript.text) {
+                        transcript.measured = await measure(transcript)
+                        if transcript.measured == .loudspeaker { transcript.text = "" }
+                    }
                     event = .transcript(transcript)
                 }
-                marked.yield(event)
+                for event in call?.take(event) ?? [event] { marked.yield(event) }
             }
             marked.finish()
         }
@@ -66,8 +74,75 @@ public struct CalledVoice: InvocationVoiceControlling {
         await sound?.stop()
         await base.stopListening()
     }
+
+    public func stopListeningAfterTheRequest() async {
+        await sound?.stop()
+        await base.stopListeningAfterTheRequest()
+    }
+
     public func setManualEndpointing(_ manual: Bool) async { await base.setManualEndpointing(manual) }
     public func finishUtterance() async { await base.finishUtterance() }
+}
+
+/// What the request's microphone hears of a call whose request the wake listening did not write: all of it, from the name on.
+/// The words are read as that listening reads them (`WakePhraseDetector.evaluate`), so the same sentence is a request, or a
+/// mention, whoever wrote it. Without a request in them nothing is said and the pill goes on waiting; what is said next is
+/// heard as always. When the sound of the call did not reach this microphone, everything is.
+public struct UnwrittenCall: Sendable {
+    private enum Stage { case call, request, late, over }
+    private let names: WakePhraseDetector
+    private let isInTheSound: @Sendable () -> Bool
+    private var stage: Stage?
+
+    /// `isInTheSound`: whether the microphone started inside the call (`MicrophoneTail.gaveTheCall`); asked at the first words.
+    public init(names: WakePhraseDetector, isInTheSound: @escaping @Sendable () -> Bool) {
+        self.names = names
+        self.isInTheSound = isInTheSound
+    }
+
+    mutating func take(_ event: VoiceEvent) -> [VoiceEvent] {
+        switch event {
+        case .transcript, .userSpeechStarted, .endpointReached: if stage == nil { stage = isInTheSound() ? .call : .over }
+        default: return [event]
+        }
+        guard stage != .over else { return [event] }
+        switch event {
+        case let .transcript(transcript):
+            guard transcript.isFinal || stage != .late else { return [] }
+            guard let request = request(in: transcript) else { return [] }
+            let before = stage
+            // The recognizer closed the utterance first, and its final text came after.
+            stage = before == .late ? .over : .request
+            return (before == .request ? [] : [.userSpeechStarted]) + [.transcript(request)] + (before == .late ? [.endpointReached] : [])
+        case .userSpeechStarted:
+            // The name is no request yet. After the end of the call, somebody speaks.
+            guard stage == .late else { return [] }
+            stage = .over
+            return [event]
+        case .endpointReached:
+            defer { stage = stage == .request ? .over : .late }
+            return stage == .request ? [event] : []
+        default:
+            return [event]
+        }
+    }
+
+    private func request(in transcript: Transcript) -> Transcript? {
+        guard case .match(_, let request?) = names.evaluate(transcript.text, isFinal: transcript.isFinal) else { return nil }
+        var said = transcript
+        said.text = withoutTheName(transcript.text) ?? request
+        // Of the words that are left, and the end of the last.
+        let left = said.text.split(whereSeparator: \.isWhitespace).count
+        if let times = said.wordTimes, times.count > left + 1 { said.wordTimes = times.suffix(left + 1) }
+        return said
+    }
+
+    /// The name goes as it does from any request; nil for one said twice, or that only the settings know.
+    private func withoutTheName(_ text: String) -> String? {
+        let stripped = Addressing.stripWake(normalized: TextNormalizer.normalize(text), original: text, config: .default)
+        guard stripped.hasWakeWord, let rest = stripped.originalRemainder, names.evaluate(rest, isFinal: true) == .noMatch else { return nil }
+        return rest
+    }
 }
 
 /// Remembers whether this Mac played sound at any moment since it began to watch.

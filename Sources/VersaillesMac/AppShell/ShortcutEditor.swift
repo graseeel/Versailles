@@ -31,11 +31,11 @@ struct ShortcutEditor: View {
     var body: some View {
         let live = recorder.isRecording
         let current = model.state.globalShortcut
-        ShortcutKeyRow(recorder: recorder, current: current, pressed: model.shortcutPressed,
-                       optionDown: scene.optionDown, reduced: reduced)
+        ShortcutKeyRow(keys: live ? recorder.liveKeys : current.components(separatedBy: "+"), live: live,
+                       pressed: model.shortcutPressed, optionDown: scene.optionDown, reduced: reduced)
         VStack(alignment: .leading, spacing: 10) {
             HStack {
-                Text(appText("Ativar ou parar a escuta", "Start or stop listening")).font(.headline)
+                Text(ShortcutStrings.howToUse).font(.headline)
                 Spacer(minLength: 4)
                 if model.shortcutRegistered {
                     Label(current.components(separatedBy: "+").map(keyLegend).joined(separator: " "),
@@ -134,15 +134,16 @@ private struct RecorderButtonStyle: ButtonStyle {
 }
 
 struct ShortcutKeyRow: View {
-    let recorder: ShortcutRecorder
-    let current: String
+    let keys: [String]
+    /// Being recorded: every key shown is down.
+    var live = false
+    var minHeight: CGFloat = 156
     let pressed: Bool
     let optionDown: Bool
     let reduced: Bool
 
     var body: some View {
-        let live = recorder.isRecording
-        let parts = (live ? recorder.liveKeys : current.components(separatedBy: "+")).map(keyLegend)
+        let parts = keys.map(keyLegend)
         let compact = parts.count >= 4 || (parts.count == 3 && parts.last == ShortcutRules.space)
         HStack(spacing: compact ? 8 : 14) {
             if parts.isEmpty {
@@ -150,19 +151,19 @@ struct ShortcutKeyRow: View {
                     .frame(width: 118, height: 84)
                     .overlay(RoundedRectangle(cornerRadius: 18)
                         .strokeBorder(style: StrokeStyle(lineWidth: 2, dash: [5, 5])))
-                    .foregroundStyle(.secondary)
+                    .foregroundStyle(Color.setupSecondary)
             }
             ForEach(parts, id: \.self) { part in
                 ShortcutKeycap(legend: part, compact: compact, reduced: reduced,
                                down: live || pressed || (part == "⌥" && optionDown))
             }
         }
-        .frame(maxWidth: .infinity, minHeight: 156)
+        .frame(maxWidth: .infinity, minHeight: minHeight)
         .accessibilityHidden(true)
     }
 }
 
-private func keyLegend(_ value: String) -> String {
+func keyLegend(_ value: String) -> String {
     switch value.lowercased() {
     case "option", "opt", "alt": "⌥"
     case "command", "cmd": "⌘"

@@ -50,7 +50,7 @@ You add them in Settings. Keys are stored in the macOS Keychain.
 |---|---|
 | Decisions (what to do next) | TypeSafe Jev, Google Gemini Decisions, OpenCode, QuebraGalho, or none (local commands only) |
 | Text (multi-step requests, writing, answers) | OpenAI, Anthropic, Google Gemini, OpenRouter, Ollama, LM Studio, OpenCode, QuebraGalho, any OpenAI- or Anthropic-compatible endpoint, your ChatGPT plan, or your Claude subscription through an installed Claude Code (after a risk notice) |
-| Speech to text | Apple Speech (on the Mac, macOS 26+), Parakeet Ultra (on the Mac, Apple Silicon, 25 languages including English and Portuguese, downloaded on request), or OpenAI (cloud) |
+| Speech to text | Apple (on the Mac, macOS 26+), Apple + Parakeet (both on the Mac, checking each other; Apple Silicon; Parakeet Ultra, with 25 languages including English and Portuguese, is downloaded on request and works alone before macOS 26), or OpenAI (cloud) |
 | Spoken replies | Off until you turn them on in Settings; the macOS voices or OpenAI |
 
 ## Download
@@ -219,8 +219,8 @@ cannot be read, and ChatGPT sign-in.
 
 - **No telemetry.** The app sends no usage data or error reports on its own.
   The local error log is off until you turn it on.
-- **Voice is transcribed on your Mac** with Apple Speech or Parakeet. If you
-  choose cloud transcription, your audio goes to that provider.
+- **Voice is transcribed on your Mac** with the Apple voice, Parakeet or
+  both. If you choose cloud transcription, your audio goes to that provider.
 - **Models see what they need.** Your decision and text providers can receive
   your request, text from the screen and screenshots.
 - **Listening for the name is off by default.** When on, the microphone stays
@@ -249,6 +249,11 @@ cannot be read, and ChatGPT sign-in.
 
 Design notes, measurements and the security model are in [`docs/`](docs/), in
 Portuguese. Start with [`docs/PLANO.md`](docs/PLANO.md).
+
+## Contributing
+
+Read [CONTRIBUTING.md](CONTRIBUTING.md), in Portuguese and English, before you
+open an issue or a pull request.
 
 ## License
 

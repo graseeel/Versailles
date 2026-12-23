@@ -72,6 +72,14 @@ struct HoldToTalkTests {
         #expect(hold.release(at: t0 + .seconds(1)) == .passThrough)
     }
 
+    @Test func aPressSomebodyElseTookDoesNothingAndNeitherDoesItsRelease() {
+        var hold = ShortcutHold()
+        let now = ContinuousClock.now
+        hold.pressedForNothing()
+        #expect(hold.release(at: now + .seconds(1)) == .none)
+        #expect(hold.press(at: now + .seconds(2), canHold: true) == .open)
+    }
+
     @Test func aPillThatNeverOpenedAfterTheReleaseLeavesNothingBehind() {
         var hold = ShortcutHold()
         _ = hold.press(at: t0, canHold: true)

@@ -3,8 +3,16 @@ import VersaillesCore
 
 /// Settings of the cheap voice gate that runs while the app waits for its name.
 public struct WakeVoiceGateConfiguration: Hashable, Sendable {
-    /// Lowest RMS (0...1) that can start voice, whatever the measured room noise.
+    /// RMS (0...1) that starts voice in an ordinary room. A quieter one, or a voice known to arrive lower, starts it below.
     public var minimumOnsetLevel: Float
+    /// In a room quieter than `minimumOnsetLevel / quietRoomFactor`, voice starts at `quietRoomFactor ×` its noise: a
+    /// microphone with little gain, or somebody who speaks low, never reaches a fixed level. Lower than 4 the talk of
+    /// another room is checked much more often where the noise is ordinary (0.003 to 0.007).
+    public var quietRoomFactor: Float
+    /// Nothing below this starts voice.
+    public var lowestOnsetLevel: Float
+    /// Voice starts at most at this part of ``WakeVoiceGate/knownVoiceLevel``.
+    public var knownVoiceFactor: Float
     /// Voice starts above `onsetFactor ×` the room noise floor.
     public var onsetFactor: Float
     /// Voice continues above `holdFactor ×` the noise floor (lower than onset, so it does not
@@ -28,6 +36,9 @@ public struct WakeVoiceGateConfiguration: Hashable, Sendable {
 
     public init(
         minimumOnsetLevel: Float = 0.012,
+        quietRoomFactor: Float = 4,
+        lowestOnsetLevel: Float = 0.003,
+        knownVoiceFactor: Float = 0.4,
         onsetFactor: Float = 2,
         holdFactor: Float = 1.6,
         minimumVoiceDuration: Duration = .milliseconds(120),
@@ -39,6 +50,9 @@ public struct WakeVoiceGateConfiguration: Hashable, Sendable {
         shortPause: Duration = .milliseconds(250)
     ) {
         self.minimumOnsetLevel = minimumOnsetLevel
+        self.quietRoomFactor = quietRoomFactor
+        self.lowestOnsetLevel = lowestOnsetLevel
+        self.knownVoiceFactor = knownVoiceFactor
         self.onsetFactor = onsetFactor
         self.holdFactor = holdFactor
         self.minimumVoiceDuration = minimumVoiceDuration
@@ -98,6 +112,8 @@ public struct WakeVoiceGate: Sendable {
     public let configuration: WakeVoiceGateConfiguration
     public private(set) var noiseFloor: Float
     public private(set) var isVoiceActive = false
+    /// How loud this person's voice arrives at this microphone, when requests with the shortcut told. Nil until one did.
+    public var knownVoiceLevel: Float?
     private var aboveOnsetSince: ContinuousClock.Instant?
     private var belowHoldSince: ContinuousClock.Instant?
 
@@ -126,12 +142,17 @@ public struct WakeVoiceGate: Sendable {
         self.noiseFloor = min(configuration.maximumNoiseFloor, configuration.initialNoiseFloor)
     }
 
-    public var onsetLevel: Float {
-        max(configuration.minimumOnsetLevel, noiseFloor * configuration.onsetFactor)
+    /// The onset level that does not come from ``WakeVoiceGateConfiguration/onsetFactor``.
+    private var leastOnset: Float {
+        let known = knownVoiceLevel.map { $0 * configuration.knownVoiceFactor } ?? .infinity
+        let least = min(configuration.minimumOnsetLevel, noiseFloor * configuration.quietRoomFactor, known)
+        return max(configuration.lowestOnsetLevel, least)
     }
 
+    public var onsetLevel: Float { max(leastOnset, noiseFloor * configuration.onsetFactor) }
+
     public var holdLevel: Float {
-        max(configuration.minimumOnsetLevel * configuration.holdFactor / configuration.onsetFactor,
+        max(leastOnset * configuration.holdFactor / configuration.onsetFactor,
             noiseFloor * configuration.holdFactor)
     }
 
@@ -284,6 +305,7 @@ public struct WakePreRollBuffer: Sendable {
     public var duration: Duration { .milliseconds(Int((bufferedSeconds * 1_000).rounded())) }
     public var byteCount: Int { chunks.reduce(0) { $0 + $1.data.count } }
     public var isEmpty: Bool { chunks.isEmpty }
+    var all: [AudioChunk] { chunks }
 
     public mutating func append(_ chunk: AudioChunk) {
         let seconds = Self.seconds(of: chunk)

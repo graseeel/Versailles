@@ -1151,6 +1151,8 @@ public enum ConfigurationValidator: Sendable {
                 components.percentEncodedPath = "/" + segments.joined(separator: "/")
             }
         }
+        // OpenCode's addresses have no capitals, and one typed with them would be no address of its own.
+        if host == SharedKeyService.openCode.host { components.percentEncodedPath = components.percentEncodedPath.lowercased() }
         return components.url
     }
 

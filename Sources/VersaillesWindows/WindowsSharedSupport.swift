@@ -108,6 +108,9 @@ public struct CoreAudioPlaybackProbe: MediaPlaybackProbing {
     /// Discord and live wallpapers keep a stream open that sends nothing anyone can hear: that is no sound.
     public static func anotherProcessIsAudible() -> Bool? { processes(capturing: false, audibleOnly: true).map { !$0.isEmpty } }
 
+    /// The same answer: whether the sound goes to headphones is not looked at here.
+    public static func anotherProcessIsPlaying() -> Bool? { anotherProcessIsAudible() }
+
     private static let callApps: Set<String> = [
         "zoom", "teams", "ms-teams", "discord", "slack", "whatsapp", "whatsapp.root", "skype", "ciscocollabhost", "webex", "signal",
     ]

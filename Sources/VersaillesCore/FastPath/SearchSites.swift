@@ -94,6 +94,38 @@ public enum SearchSites {
     ]
 }
 
+extension SearchSites {
+    /// Services that are pages, by names that sound like an app of the Mac or hold its name ("Gmail" and Mail, "Google Fotos"
+    /// and Fotos): the page opens, unless an app of that whole name is installed.
+    private static let services: [(names: [String], home: String)] = [
+        (["gmail", "g mail"], "https://mail.google.com"),
+        (["google maps", "google mapas"], "https://maps.google.com"),
+        (["google fotos", "google photos"], "https://photos.google.com"),
+        (["google agenda", "google calendar", "google calendario"], "https://calendar.google.com"),
+    ]
+
+    static func service(named words: [String]) -> URL? {
+        let name = words.joined(separator: " ")
+        return services.first { $0.names.contains(name) }.flatMap { URL(string: $0.home) }
+    }
+
+    /// "Pesquisa receita de pão de queijo", "pesquisa a receita de…": the order and what to look for. Not the noun: "pesquisa
+    /// de satisfação", "pesquisa eleitoral saiu hoje", "a pesquisa mostrou…". A verb said of it tells about it.
+    static func isASearchOrder(_ text: String) -> Bool {
+        let words = CalledByName.words(text)
+        guard let verb = words.first, ["pesquisa", "pesquise", "pesquisar"].contains(verb), words.count > 1, !text.contains("?"),
+              !isAStudy(text), !nonQueryStarts.contains(words[1]), !judged.contains(words[1]) else { return false }
+        // "Pesquisa como se faz pão": the question is what to look for.
+        if ["como", "quem", "qual", "quais", "quando", "onde", "quanto", "quantos", "quantas", "por"].contains(words[1]) { return true }
+        return !words.dropFirst().contains { CalledByName.isPast($0) || saidOfAStudy.contains($0) } && !text.lowercased().contains(" é ")
+    }
+    private static let judged: Set<String> = ["nova", "boa", "ruim", "boba", "seria", "falsa", "longa", "dificil", "legal", "interessante", "nenhuma", "e", "que"]
+    private static let saidOfAStudy: Set<String> = [
+        "mostra", "aponta", "indica", "revela", "diz", "sugere", "conclui", "sai", "saem", "vai", "vao", "tem", "sao", "esta", "estao", "fica", "faz",
+        "da", "leva", "demora", "ajuda", "precisa", "pode", "deve", "serve", "comeca", "termina", "gente", "ele", "ela", "eles", "elas", "eu", "voce",
+    ]
+}
+
 // MARK: - Reading a request
 
 /// What a request that names a site comes to.
@@ -511,7 +543,7 @@ extension SearchSites {
     ]
     private static let articles: Set<String> = ["o", "a", "os", "as", "um", "uma", "uns", "umas", "the", "an"]
     /// Words that point at something said or shown, or that make a noun of the verb ("pesquisa de satisfação").
-    private static let nonQueryStarts: Set<String> = [
+    static let nonQueryStarts: Set<String> = [
         "isso", "isto", "aquilo", "esse", "essa", "esses", "essas", "este", "esta", "estes", "estas", "aquele", "aquela",
         "ele", "ela", "meu", "minha", "meus", "minhas", "this", "that", "these", "those", "it", "my", "de", "da", "do",
     ]

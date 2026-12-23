@@ -78,14 +78,14 @@ struct NewProviderEditor: View {
                 ChatGPTSignInControl(model: model.chatGPT)
             } else {
                 if let endpoint = kind.preset?.baseURL?.absoluteString {
-                    Text(verbatim: endpoint).foregroundStyle(.secondary)
+                    Text(verbatim: endpoint).foregroundStyle(Color.setupSecondary)
                 } else {
                     TextField(appText("Nome do provedor", "Provider name"), text: $title)
                     TextField(appText("Endereço da API", "API address"), text: $address)
                 }
                 SecureField(appText("Chave de API", "API key"), text: $key).privacySensitive().onSubmit(save)
                 Text(appText("Ao listar modelos, a chave é enviada ao endereço acima. Confira o endereço antes de continuar.", "Listing models sends the key to the address above. Check the address before you continue."))
-                    .font(.caption).foregroundStyle(.secondary)
+                    .font(.caption).foregroundStyle(Color.setupSecondary)
                 if let preset = kind.preset { ProviderKeyLink(entry: preset) }
             }
             ProviderModelField(model: model, name: $selected, canList: true,

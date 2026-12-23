@@ -41,11 +41,11 @@ final class FakeWakeAudio: WakeAudioSource, @unchecked Sendable {
 
     var isOpen: Bool { continuation.value != nil }
 
-    /// 20 ms of audio at `level`; the first byte marks the buffer.
+    /// 20 ms of audio at `level`, which ended at `time`; the first byte marks the buffer.
     @discardableResult
-    func send(level: Float, marker: UInt8 = 0) -> Bool {
+    func send(level: Float, marker: UInt8 = 0, at time: UInt64 = 0) -> Bool {
         guard let continuation = continuation.value else { return false }
-        let chunk = AudioChunk(format: format16k, data: Data(repeating: marker, count: 640), hostTimeNanos: 0)
+        let chunk = AudioChunk(format: format16k, data: Data(repeating: marker, count: 640), hostTimeNanos: time)
         continuation.yield(WakeAudioFrame(chunk: chunk, level: level))
         return true
     }
@@ -280,7 +280,11 @@ struct WakeListenerTests {
         #expect(await eventually { handler.prepared.value.count == 1 })
         session.say("Versailles, abre o YouTube", isFinal: true)
         #expect(await eventually { handler.activations.value.count == 1 })
-        #expect(handler.activations.value.first == WakeActivation(source: .wakePhrase, phrase: "Versailles", request: "abre o YouTube"))
+        var call = handler.activations.value.first
+        #expect(call?.voiceSince != nil)
+        call?.voiceSince = nil
+        call?.voiceLevel = nil
+        #expect(call == WakeActivation(source: .wakePhrase, phrase: "Versailles", request: "abre o YouTube"))
         await listener.settle()
         #expect(session.cancelled.value)
         #expect(!audio.isOpen)

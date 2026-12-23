@@ -39,6 +39,19 @@ struct VoiceProblemTests {
         #expect(message.contains("chave"))
     }
 
+    @Test func theMissingModelIsNamedWithTheChoiceThatNeedsIt() {
+        let problem = VoiceProblem.parakeetNotReady
+        for (language, both, alone) in [
+            ("pt-BR", "“Apple + Parakeet” precisa do modelo Parakeet. Baixe-o em Ajustes ou escolha outra voz.",
+             "O modelo Parakeet não está pronto neste Mac. Baixe-o em Ajustes ou escolha outra voz."),
+            ("en-US", "“Apple + Parakeet” needs the Parakeet model. Download it in Settings or pick another voice.",
+             "The Parakeet model is not ready on this Mac. Download it in Settings or pick another voice."),
+        ] {
+            #expect(problem.message(preferredLanguages: [language], appleVoice: true) == both)
+            #expect(problem.message(preferredLanguages: [language], appleVoice: false) == alone)
+        }
+    }
+
     @Test func otherErrorsBecomeTheNeutralProblemAndLogReasonsAreFixedTokens() {
         #expect(VoiceProblem.describing(VersaillesError.timeout) == .preparationFailed)
         #expect(VoiceProblem.describing(VoiceProblem.parakeetNotReady) == .parakeetNotReady)

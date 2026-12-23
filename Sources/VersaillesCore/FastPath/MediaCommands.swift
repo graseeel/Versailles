@@ -152,7 +152,7 @@ enum MediaCommands {
     // MARK: Captions
 
     private static let captionNouns: Set<String> = ["legenda", "legendas", "caption", "captions", "subtitle", "subtitles"]
-    private static let putVerbs = ActionVerbs.forms(["colocar", "botar"]).union(["poe", "ponha", "deixa", "deixe"])
+    static let putVerbs = ActionVerbs.forms(["colocar", "botar"]).union(["poe", "ponha", "deixa", "deixe"])
     private static let captionsOnVerbs = ActionVerbs.forms(["colocar", "botar", "ativar", "ligar", "habilitar", "mostrar", "exibir"])
         .union(["poe", "ponha", "show", "enable", "activate", "display"])
     private static let captionsOffVerbs = ActionVerbs.forms(["tirar", "desativar", "desligar", "desabilitar", "ocultar", "esconder", "remover"])
@@ -245,6 +245,8 @@ enum MediaCommands {
         }
         guard only(Array(words.dropFirst().dropLast()), determiners) else { return nil }
         if pauseVerbs.contains(verb) { return .media(.pause) }
+        // "Resume o vídeo" is Portuguese for what it says, told short; only "resume the video" plays it.
+        if verb == "resume", ["o", "a", "os", "as", "esse", "essa", "este", "esta"].contains(words[1]) { return nil }
         if playVerbs.contains(verb) { return .media(.play) }
         return nil
     }

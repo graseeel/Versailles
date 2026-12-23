@@ -6,6 +6,21 @@ import VersaillesTestSupport
 
 @Suite("AnthropicGenerator")
 struct AnthropicGeneratorTests {
+    @Test func openCodeGetsTheBearerFormTooAndNobodyElseDoes() throws {
+        let request = RichGenerationRequest(base: GenerationRequest(messages: [ChatMessage(role: .user, content: [.text("oi")])]))
+        func sent(to address: String) throws -> HTTPRequest {
+            try AnthropicGenerator.makeHTTPRequest(for: request, configuration: .init(
+                baseURL: #require(URL(string: address)), model: "claude-haiku-5-5", apiKey: Secret("fake-key-for-tests")))
+        }
+        let openCode = try sent(to: "https://opencode.ai/inference/anthropic")
+        #expect(openCode.url.absoluteString == "https://opencode.ai/inference/anthropic/v1/messages")
+        #expect(openCode.headers["Authorization"] == "Bearer fake-key-for-tests")
+        #expect(openCode.headers["x-api-key"] == "fake-key-for-tests")
+        for other in ["https://api.anthropic.com", "https://api.quebragalho.dev", "https://opencode.ai.example.com"] {
+            #expect(try sent(to: other).headers["Authorization"] == nil)
+        }
+    }
+
     @Test func buildsMessagesRequestWithBaseURLDeduplication() throws {
         let imageBytes = Data([0x89, 0x50, 0x4E, 0x47])
         let request = RichGenerationRequest(

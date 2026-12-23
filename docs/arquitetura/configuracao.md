@@ -61,7 +61,14 @@ Fora dos padrões, a tela de adicionar provedor também oferece:
 | Preset | `id` | `type` | Modelo padrão | `secretRef` | Prioridade |
 |---|---|---|---|---|---|
 | `ConfiguredProvider.quebraGalho()` | `quebragalho` | `openAICompatible` | `muse-ember-1.1` | `provider.quebragalho.apiKey` | 85 |
+| `ConfiguredProvider.quebraGalhoDecision()` | `quebragalho-decision` | `jev` | `jev-1.14` | `provider.quebragalho.apiKey` | última reserva |
+| `ConfiguredProvider.openCodeDecision()` | `opencode-decision` | `jev` | `jev-1.16` | `provider.opencode.apiKey` | última reserva |
+| `ConfiguredProvider.openCode()` | `opencode` | `anthropic` ou `openAICompatible`, conforme o modelo | `claude-haiku-5-5` | `provider.opencode.apiKey` | última reserva |
 | `ConfiguredProvider.quebraGalhoAnthropic()` | `quebragalho-anthropic` | `anthropic` | `muse-ember-1.1` | `provider.quebragalho-anthropic.apiKey` | 84 |
+
+OpenCode e QuebraGalho usam uma chave só para decidir e escrever (`SharedKeyService`): duas entradas, uma por grupo, com a mesma `secretRef`. Uma entrada só reaproveita uma chave guardada quando o host é o mesmo. A lista de modelos mostra só o que serve ao grupo, pelo que a API declara de cada modelo (`ProviderModelInfo.serves`), e num modelo de texto do OpenCode ela também escolhe o formato (`messages` ou `chat-completions`).
+
+A mesma chave do OpenCode pode ser paga pelo saldo da API ou pela assinatura Go (`OpenCodePlan`). Quem diz qual é usado é o endereço da entrada: o do Go tem `/inference/go/`. O app pergunta o uso do Go com a chave; um 200 é Go, qualquer outra resposta é saldo. A lista é pedida com a chave, porque no Go ela traz só os modelos ligados na conta. O teste da chave é uma decisão no modelo grátis `jev-1.13-free`. Pedidos de texto levam `x-opencode-session`, um UUID novo a cada abertura do app. "Usar outra chave" dá às entradas novas uma `secretRef` própria e não mexe na que já existe.
 
 `ProvidersConfiguration.defaults` reúne Jev 1.16 (decisão padrão), Gemini Decision 2, Anthropic, OpenAI, Gemini, OpenRouter, Ollama, LM Studio e Apple Speech.
 

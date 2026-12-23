@@ -253,6 +253,7 @@ public struct OpenAICompatibleGenerator: GeneratorProvider, Sendable {
         var headers = configuration.extraHeaders
         headers["Content-Type"] = "application/json"
         headers["Accept"] = "text/event-stream"
+        headers.merge(OpenCodeSession.headers(for: configuration.baseURL)) { _, new in new }
         if let apiKey = configuration.apiKey {
             let revealed = apiKey.reveal()
             if !revealed.isEmpty {

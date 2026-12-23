@@ -9,6 +9,16 @@ final class ProviderSelection {
     var editing: ProviderID?
     var custom: NewProvider?
     var isEditing: Bool { editing != nil || custom != nil }
+    /// The tab the new provider's form was opened in; another tab closes it.
+    private(set) var customGroup: ProviderFunctionGroup = .text
+
+    func add(_ kind: NewProvider) {
+        // A service that decides and writes opens where the person is.
+        customGroup = kind.sharedKeyService == nil ? .text : group == .voice ? .decision : group
+        group = customGroup
+        editing = nil
+        custom = kind
+    }
 
     func open(_ entry: ConfiguredProvider) {
         group = entry.functionGroup
@@ -454,25 +464,7 @@ struct ProviderList: View {
             Button { adding = true } label: {
                 DobraIcon(systemName: "plus").font(.system(size: 17)).frame(height: 36)
             }.accessibilityLabel(addTitle).help(addTitle).fixedSize().popover(isPresented: $adding) {
-                VStack(alignment: .leading, spacing: 6) {
-                    ForEach(model.newProviderChoices, id: \.self) { kind in
-                        Button(kind.title) {
-                            adding = false
-                            selection.group = .text
-                            selection.editing = nil
-                            selection.custom = kind
-                        }
-                    }
-                    ForEach(model.remainingPresets, id: \.id) { entry in
-                        Button(entry.displayName ?? entry.type.defaultDisplayName) {
-                            adding = false
-                            model.perform {
-                                try await model.save(entry)
-                                selection.open(entry)
-                            }
-                        }
-                    }
-                }.padding().buttonStyle(SetupButtonStyle())
+                NewProviderMenu(model: model, selection: selection) { adding = false }
             }
         }
         .task(id: checkClaude) {
@@ -480,7 +472,7 @@ struct ProviderList: View {
         }
         .onChange(of: selection.group) { _, new in
             reorder.resetVisualState()
-            if new != .text { selection.custom = nil }
+            if new != selection.customGroup { selection.custom = nil }
             if let editing = selection.editing, !sections.contains(where: {
                 $0.group == new && $0.entries.contains(where: { $0.provider.id == editing })
             }) { selection.editing = nil }
@@ -490,7 +482,10 @@ struct ProviderList: View {
         }
         .onDisappear { reorder.resetVisualState() }
         if let section = sections.first(where: { $0.group == selection.group }) {
-            Text(section.localizedExplanation).font(.callout).foregroundStyle(.secondary)
+            // The form of a service covers two tabs and needs the room to show its button.
+            if selection.custom?.sharedKeyService == nil {
+                Text(section.localizedExplanation).font(.callout).foregroundStyle(.secondary)
+            }
             DecisionKeyNote(model: model, selection: selection)
             if model.state.currentStep == .completed && selection.group == .decision {
                 Toggle(appText("Usar apenas o FastPath para decidir", "Use only FastPath to decide"), isOn: Binding(
@@ -547,6 +542,33 @@ struct ProviderList: View {
                     .font(.callout).foregroundStyle(.secondary)
             }
         }
+    }
+}
+
+/// What the "+" offers.
+struct NewProviderMenu: View {
+    let model: ShellModel
+    let selection: ProviderSelection
+    let close: () -> Void
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 6) {
+            ForEach(model.newProviderChoices, id: \.self) { kind in
+                Button(kind.title) {
+                    close()
+                    selection.add(kind)
+                }
+            }
+            ForEach(model.remainingPresets, id: \.id) { entry in
+                Button(entry.displayName ?? entry.type.defaultDisplayName) {
+                    close()
+                    model.perform {
+                        try await model.save(entry)
+                        selection.open(entry)
+                    }
+                }
+            }
+        }.padding().buttonStyle(SetupButtonStyle())
     }
 }
 
@@ -862,24 +884,34 @@ private struct ProviderEditor: View {
                         .font(.caption).foregroundStyle(.secondary)
                     ProviderKeyLink(entry: entry)
                     GeminiKeyNotes(model: model, entry: entry)
+                    if fields.key.isEmpty { SharedKeyNotes(model: model, entry: fields.original) }
                 }
             }
-            ProviderModelField(model: model, name: $fields.entry.model, canList: entry.type != .jev && entry.type != .apple,
+            if let plan = entry.openCodePlan {
+                OpenCodePlanField(plan: plan) { draft.entry = draft.entry.paid(by: $0) }
+            }
+            ProviderModelField(model: model, name: $fields.entry.model, canList: entry.type != .apple && (entry.type != .jev || entry.sharedKeyService != nil),
                                listingEnabled: canConnect, providerID: entry.id) {
                 (fields.entry, draft.draftKey)
             }
             HStack {
                 Button(appText("Salvar", "Save")) { submit(.save) }.buttonStyle(SetupButtonStyle(prominent: true))
-                Button(entry.type == .jev ? appText("Testar localmente", "Test Locally") : OnboardingStrings.testConnectionLabel(locale: model.state.locale)) {
+                Button(entry.needsPaidTest ? appText("Testar localmente", "Test Locally") : OnboardingStrings.testConnectionLabel(locale: model.state.locale)) {
                     submit(.test)
                 }.disabled(!entry.enabled || !canConnect)
-                if !fields.key.isEmpty || fields.original != entry { Text(appText("O teste salva as alterações.", "Testing saves your changes.")).font(.caption) }
+                if changed { Text(testSaves).font(.caption) }
             }
-            if entry.type == .jev {
-                Button(ProviderConnectionTester.realCallActionTitlePtBR()) { submit(.paidJev) }
-                    .disabled(!entry.enabled)
+            if entry.needsPaidTest {
+                realCall(entry)
             }
         }.dobraSurface().onDisappear { draft.key = "" }
+    }
+
+    private var changed: Bool { !draft.key.isEmpty || draft.original != draft.entry }
+    private var testSaves: String { appText("O teste salva as alterações.", "Testing saves your changes.") }
+
+    private func realCall(_ entry: ConfiguredProvider) -> some View {
+        Button(ProviderConnectionTester.realCallActionTitlePtBR()) { submit(.paidJev) }.disabled(!entry.enabled)
     }
 
     private func submit(_ operation: ProviderDraft.Operation) {
@@ -911,15 +943,27 @@ final class ProviderDraft {
             model.notice = appText("A chave é curta demais. Confira e tente novamente.", "The key is too short. Check it and try again.")
             return
         }
+        let typed = key
         key = ""
         let entry = self.entry
         let changed = entry != original
-        model.perform {
-            if operation == .save || secret != nil || changed { try await model.save(entry, key: secret) }
+        // A new key may be of an account that pays another way, unless the person has just chosen one.
+        let asksPlan = secret != nil && entry.openCodePlan != nil && entry.openCodePlan == original.openCodePlan
+        model.perform { [self] in
+            var saved = entry
+            if let secret, asksPlan {
+                let entries = await model.following(secret, in: entry)
+                saved = entries[0]
+                self.entry = saved
+                do { try await model.save(entries, key: secret) } catch let error as UnsuitableModel {
+                    key = typed
+                    throw error
+                }
+            } else if operation == .save || secret != nil || changed { try await model.save(entry, key: secret) }
             switch operation {
             case .save: done()
-            case .test: await model.checkProvider(entry)
-            case .paidJev: await model.checkJevWithRealCall(entry)
+            case .test: await model.checkProvider(saved)
+            case .paidJev: await model.checkJevWithRealCall(saved)
             }
         }
     }

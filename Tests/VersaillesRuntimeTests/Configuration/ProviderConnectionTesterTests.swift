@@ -407,13 +407,11 @@ struct ProviderConnectionTesterTests {
             Issue.record("Expected loaded models, got \(result)")
             return
         }
-        #expect(models.count == 3)
-        // Sorted by id: kimi-k3.1-pro, muse-ember-1.1, qg-image-1.
-        #expect(models.map(\.id) == ["kimi-k3.1-pro", "muse-ember-1.1", "qg-image-1"])
+        // Sorted by id, and without the one that only draws.
+        try #require(models.map(\.id) == ["kimi-k3.1-pro", "muse-ember-1.1"])
         #expect(models[1].supportsImageInput == true)
         #expect(models[1].supportsTools == true)
         #expect(models[1].contextWindowTokens == 1048576)
-        #expect(models[2].kind == "image")
         #expect(models[0].supportsImageInput == true)
         #expect(models[0].supportsTools == true)
     }

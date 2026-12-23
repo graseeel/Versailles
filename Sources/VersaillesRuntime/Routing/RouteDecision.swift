@@ -111,6 +111,7 @@ public struct TurnRouterConfiguration: Hashable, Sendable {
     /// 825.2 ms — 3/75 (4%) exceeded 600 ms. A single 1000 ms limit keeps the
     /// timeout simple across all image sizes with ~2× p95 headroom at 1568 px
     /// (0/40 live and 0/75 historical image calls > 1000 ms).
+    /// All of this is TypeSafe's own address; a provider that is slower says so (`DecisionProvider.answerTimeout`).
     public var decisionTimeout: Duration
     /// Probability threshold for the speculative "is it addressed to me?" gate
     /// (a probability default of 0.5 — not an utterance fraction; see below).

@@ -786,6 +786,43 @@ struct TurnRouterDecisionTests {
         #expect(TurnRouterConfiguration.default.decisionTimeout == .milliseconds(1000))
     }
 
+    /// Fake clock: nothing answers, and the text model takes over when the wait of that provider ends.
+    @Test(.timeLimit(.minutes(1)), arguments: [
+        ("https://api.typesafe.ai/v1", 1000), ("https://api.quebragalho.dev/v1", 2500),
+        ("https://opencode.ai/inference/systemone/v1", 2500), ("gemini", 2500),
+    ])
+    func theDecisionWaitDependsOnWhoAnswers(address: String, milliseconds: Int) async throws {
+        let transport = StubTransport { _ in
+            try await Task.sleep(for: .seconds(60))
+            throw VersaillesError.timeout
+        }
+        let provider: any DecisionProvider = address == "gemini"
+            ? GeminiDecisionProvider(configuration: .init(apiKey: Secret("fake-key-for-tests")), transport: transport)
+            : JevDecisionProvider(configuration: .init(
+                baseURL: try #require(URL(string: address)), apiKey: Secret("fake-key-for-tests")), transport: transport)
+        let clock = ManualDecisionClock()
+        var router = TurnRouterEngine(decisionProvider: provider, generator: FakeGeneratorProvider(events: [
+            .textDelta("done\n"), .finished(GenerationUsage(model: "fake", total: .zero)),
+        ]))
+        router.decisionClock = clock.routerClock
+        let engine = router
+        let snapshot = snapshotWithButton()
+        let turn = Task {
+            try await engine.route(transcript: RoutingFixtures.transcript("acha o botão de enviar"), snapshot: snapshot,
+                                   context: RouterSessionContext(sessionOpen: true))
+        }
+        #expect(await clock.waitUntilSleeping() == .milliseconds(milliseconds))
+        clock.advance(by: .milliseconds(milliseconds - 1))
+        #expect(clock.pendingSleeperCount() == 1)
+        clock.advance(by: .milliseconds(1))
+        guard case let .planned(_, metrics) = try await turn.value else {
+            Issue.record("expected the text model")
+            return
+        }
+        #expect(metrics.decisionTimedOut)
+        #expect(metrics.decisionDuration == .milliseconds(milliseconds))
+    }
+
     @Test(.timeLimit(.minutes(1)))
     func defaultDecisionTimeoutAllowsSlowImageDecisionAboveLegacy600ms() async throws {
         // Zero-network, injectable-clock proof that a screenshot decision taking

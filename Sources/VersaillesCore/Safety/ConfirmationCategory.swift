@@ -182,9 +182,11 @@ public enum ConfirmationCategoryPolicy {
     /// Whether a step that would run waits for a question because of who may have asked for it.
     static func asks(
         _ step: ActionStep, askedBy speaker: RequestSpeaker, reasons: [SafetyReason], context: SafetyContext,
-        calledInSilence: Set<SafetyReason> = asksWhenCalledInSilence
+        requestText: String? = nil, calledInSilence: Set<SafetyReason> = asksWhenCalledInSilence
     ) -> Bool {
-        switch speaker {
+        // With something playing, the name of the button may be an advertisement's.
+        if speaker != .loudspeaker, SubscriptionButton.onlyOpensThePlan(step, reasons: reasons, context: context, requestText: requestText) { return false }
+        return switch speaker {
         case .person: false
         case .caller: !calledInSilence.isDisjoint(with: reasons)
         case .anyone: asksWhenAnyoneMayHaveSpoken(step, reasons: reasons, context: context)
@@ -459,7 +461,7 @@ public enum ConfirmationCategoryPolicy {
         return (emails, numbers)
     }
 
-    private static func isClickLike(_ action: Action) -> Bool {
+    static func isClickLike(_ action: Action) -> Bool {
         switch action {
         case .click: return true
         case let .performElementAction(_, name): return SafetyTextAnalysis.normalized(name) == "axpress"

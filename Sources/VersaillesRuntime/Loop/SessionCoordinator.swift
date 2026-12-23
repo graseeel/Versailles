@@ -144,7 +144,7 @@ public actor SessionCoordinator {
         public var recentRequest: RecentRequest
         /// What the microphone says of words heard while this Mac had an output open, by when each one was said
         /// (`Transcript.wordTimes`). Only asked of words nobody measured yet. Nil: nobody can tell.
-        public var measureVoice: (@Sendable ([UInt64]) -> MeasuredVoice?)?
+        public var measureVoice: (@Sendable (_ words: String, _ times: [UInt64]) async -> MeasuredVoice?)?
 
         public init(
             router: any TurnRouter,
@@ -163,7 +163,7 @@ public actor SessionCoordinator {
             stopListener: (any StopOnlyListening)? = nil,
             mediaPlayback: (any MediaPlaybackProbing)? = nil,
             recentRequest: RecentRequest = RecentRequest(),
-            measureVoice: (@Sendable ([UInt64]) -> MeasuredVoice?)? = nil
+            measureVoice: (@Sendable (_ words: String, _ times: [UInt64]) async -> MeasuredVoice?)? = nil
         ) {
             self.router = router
             self.recentRequest = recentRequest
@@ -999,6 +999,18 @@ public actor SessionCoordinator {
         pendingConfirmation != nil
     }
 
+    /// The question on the screen, for whoever takes a moment to read an answer to it (``handleAnswer(_:to:)``).
+    public var pendingQuestion: UUID? { pendingConfirmation?.id }
+
+    /// Words said to the question `id`. It may be gone when they get here: an answer is then nobody's, and no request.
+    public func handleAnswer(_ transcript: Transcript, to id: UUID) async {
+        guard pendingConfirmation?.id == id || !ConfirmationMatcher.isAnswer(transcript.text)
+            || StopPhrases.stopsTheAssistant(transcript.text) else {
+            return diagnose("confirmation answer ignored reason=theQuestionIsGone")
+        }
+        await handleTranscript(transcript)
+    }
+
     /// Resolves the currently pending confirmation from a physical/UI action if one is active.
     public func resolveConfirmation(id: UUID, approved: Bool) {
         guard pendingConfirmation?.id == id else { return }
@@ -1179,9 +1191,19 @@ public actor SessionCoordinator {
             }
         }
 
+        // A sentence of a video that starts as a stop does ("espera que eu vou te mostrar") stops nothing.
+        let isBareStop = StopPhrases.stopsTheAssistant(transcript.text)
+        if transcript.measured == .loudspeaker, !isBareStop, StopPhrases.isStop(normalized: normalized, config: .default) {
+            diagnose("stop ignored reason=loudspeaker")
+            return
+        }
+
         // 1. Unambiguous stop commands ("para", "pare", "interrompe", "stop", "halt", "abort")
-        // always interrupt immediately, even while confirmation is pending.
-        if !pausesPlayer, Self.isImmediateStopCommand(normalized: normalized) {
+        // always interrupt immediately, even while confirmation is pending: there, a longer one that a video may have said
+        // does not.
+        var stopsNow = !pausesPlayer && Self.isImmediateStopCommand(normalized: normalized)
+        if stopsNow, !isBareStop, pendingConfirmation != nil { stopsNow = await !mayBeThisMacsOwnSound(transcript) }
+        if stopsNow {
             openQuestion = nil
             await dependencies.eventBus.publish(.transcript(transcript))
             if isInterruptibleState || activeTurnTask != nil {
@@ -1210,6 +1232,11 @@ public actor SessionCoordinator {
             if classification == .approve || classification == .reject, transcript.origin != .shortcut, transcript.origin != .typed,
                isOwnVoice(transcript.text, began: saidSince, over: pending) {
                 diagnose("confirmation answer ignored reason=ownVoice")
+                return
+            }
+            // What this Mac said answers nothing, not even no.
+            if transcript.measured == .loudspeaker {
+                diagnose("confirmation answer ignored reason=loudspeaker")
                 return
             }
             // A request that a video may have made does not take the place of the question.
@@ -1377,7 +1404,7 @@ public actor SessionCoordinator {
             case (.playing, _), (nil, true): false
             case (nil, nil): await pending.quiet?.wasQuiet() ?? false
             }
-            measured = quiet ? .silence : measure(transcript.wordTimes)
+            measured = quiet ? .silence : await measure(transcript.text, transcript.wordTimes)
         }
         return missing(transcript.origin, transcript.text, measured: measured, pending)
     }
@@ -1392,9 +1419,9 @@ public actor SessionCoordinator {
     }
 
     /// An output left open that plays nothing, as a paused video's, is silence.
-    private func measure(_ times: [UInt64]?) -> MeasuredVoice? {
+    private func measure(_ words: String, _ times: [UInt64]?) async -> MeasuredVoice? {
         guard let times, !times.isEmpty else { return nil }
-        return dependencies.measureVoice?(times)
+        return await dependencies.measureVoice?(words, times)
     }
 
     /// The loudspeaker's last word is still in the room this long after it.
@@ -1524,7 +1551,7 @@ public actor SessionCoordinator {
     /// Whether words said without the name, in an open microphone, may be what this Mac is playing. Only read when an
     /// answer arrives; a Mac that cannot tell counts as playing.
     private func mayBeThisMacsOwnSound(_ transcript: Transcript) async -> Bool {
-        guard transcript.origin == .openMicrophone, transcript.measured == nil else { return false }
+        guard transcript.origin == .openMicrophone, transcript.measured?.isSomebodyNear != true else { return false }
         if let conversation = transcript.conversation { return conversation == .playing }
         if transcript.soundWhileSaid == true { return true }
         guard let playback = dependencies.mediaPlayback else { return false }
@@ -4905,7 +4932,9 @@ public actor SessionCoordinator {
             }
             let quiet = await pending.quiet?.wasQuiet(since: answer.began) ?? false
             guard activeTurnGeneration == generation, pendingConfirmation?.id == pending.id else { return }
-            let measured = quiet ? .silence : measure(answer.wordTimes)
+            let measured = quiet ? .silence : await measure(answer.words, answer.wordTimes)
+            // Answered, or gone, while the words were being compared.
+            guard activeTurnGeneration == generation, pendingConfirmation?.id == pending.id else { return }
             if let missing = missing(answer.isByName ? .wakePhrase : .openMicrophone, answer.words, measured: measured, pending) {
                 return await sayHowToAnswer(pending.id, reason: missing.rawValue)
             }
@@ -4915,6 +4944,10 @@ public actor SessionCoordinator {
             guard answer.isByName || answer.began >= pending.since else {
                 return diagnose("confirmation answer ignored reason=saidBeforeTheQuestion")
             }
+            if !StopPhrases.stopsTheAssistant(answer.words), await measure(answer.words, answer.wordTimes) == .loudspeaker {
+                return diagnose("confirmation answer ignored reason=loudspeaker")
+            }
+            guard activeTurnGeneration == generation, pendingConfirmation?.id == pending.id else { return }
             resolvePendingConfirmation(.declined)
         case .nonAuthorizingAffirmative: await sayHowToAnswer(pending.id, reason: "notByVoice")
         case .bargeIn: diagnose("confirmation answer ignored reason=noAnswer")

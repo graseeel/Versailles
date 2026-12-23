@@ -106,7 +106,7 @@ private extension Transcript {
 }
 
 /// How far two words are by ear, in Portuguese and English, roughly.
-private enum Sound {
+enum Sound {
     /// The sounds of a normalized word, one character each: "olhe" is o-L-i, "role" is r-o-l-i.
     static func key(_ word: String) -> [Character] {
         var text = word

@@ -251,6 +251,39 @@ struct WakeControllerTests {
         await controller.settleForTesting()
     }
 
+    @Test("what this Mac said in the open window is ignored, media included, and a stop waits for no proof", arguments: [
+        ("pausa a música", MeasuredVoice.loudspeaker as MeasuredVoice?, false, 1), ("pausa a música", .partly, true, 1), ("pausa a música", nil, true, 1),
+        ("abre o Notas", .loudspeaker, false, 1), ("abre o Notas", .partly, false, 1), ("abre o Notas", nil, true, 1),
+        ("fecha a janela", nil, false, 1), ("pare", .loudspeaker, true, 0),
+    ])
+    func whatThisMacSaidInTheWindow(request: String, measured: MeasuredVoice?, opens: Bool, asked: Int) async {
+        let fast = RoutingServices(registry: ProviderRegistry(), applications: InstalledAppsCatalog(initialApps: [
+            InstalledApp(displayName: "Notas", bundleID: "com.apple.Notes", path: "/System/Applications/Notes.app")
+        ])).fastPath
+        controller.isForTheAssistant = { HeardVoice.isForTheAssistant($0, fastPath: fast, locale: "pt-BR", soundPlaying: $1) }
+        controller.passesWhenNobodyCanTell = { HeardVoice.opensOrClosesByName($0, fastPath: fast, locale: "pt-BR") }
+        var measures = 0
+        controller.measure = { _ in measures += 1; return measured }
+        await bench.turnOn()
+        await controller.called(WakeActivation(source: .followUp, phrase: nil, request: request, soundWhileSaid: true))
+        #expect(bench.opened.count == (opens ? 1 : 0))
+        #expect(bench.opened.allSatisfy { !$0.isJudgedRequest })
+        #expect(measures == asked)
+        controller.shutdown()
+        await controller.settleForTesting()
+    }
+
+    @Test func aCallThisMacPlayedWholeIsNoCall() async {
+        controller.measure = { _ in .loudspeaker }
+        await bench.turnOn()
+        await controller.called(WakeActivation(source: .wakePhrase, phrase: "Versailles", request: "abre as Notas", soundWhileSaid: true))
+        #expect(bench.opened.isEmpty)
+        await controller.called(WakeActivation(source: .wakePhrase, phrase: "Versailles", request: "pare", soundWhileSaid: true))
+        #expect(bench.opened.count == 1)
+        controller.shutdown()
+        await controller.settleForTesting()
+    }
+
     @Test func aCallByNameIsMeasuredToo() async {
         controller.measure = { _ in .room }
         await bench.turnOn()

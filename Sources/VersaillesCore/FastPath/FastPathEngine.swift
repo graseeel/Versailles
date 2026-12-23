@@ -10,7 +10,7 @@ public struct FastPathEngine: Sendable {
     public var config: FastPathConfig
     private let appResolver: (any FastPathApplicationResolving)?
 
-    private var grammar: CommandGrammar {
+    var grammar: CommandGrammar {
         CommandGrammar(config: config, appResolver: appResolver)
     }
 

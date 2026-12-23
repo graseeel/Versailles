@@ -340,7 +340,12 @@ final class AppComposition {
                                              soundPlaying: playing, lastActionLine: $0)
             }
         }
-        controller.measure = { VoiceInTheRoom.measure(inTheWindow: $0) }
+        controller.passesWhenNobodyCanTell = { [installedApplications] in
+            let local = RoutingServices(registry: ProviderRegistry(), applications: installedApplications).fastPath
+            return HeardVoice.opensOrClosesByName($0, fastPath: local, locale: WakeSettings.recognizerLocale())
+        }
+        controller.measure = { await VoiceInTheRoom.measure(inTheWindow: $0) }
+        controller.measureBySound = { VoiceInTheRoom.measureBySound(inTheWindow: $0) }
         // Measured: only the local model writes the whole request then. Apple's writes half of it, and half a request done is
         // worse than one said again.
         controller.hearsCallsAgain = { [weak self] in self?.model.state.selectedSpeechEngine == .parakeetLocal }
@@ -513,7 +518,7 @@ final class AppComposition {
                     CalledVoice(await InvocationVoiceAdapter(pipeline: pipeline),
                                 origin: activation == nil ? .shortcut : .wakePhrase,
                                 soundPlaying: activation == nil ? nil : { @Sendable in CoreAudioPlaybackProbe.anotherProcessIsAudible() },
-                                soundBefore: activation?.soundWhileSaid, measure: { VoiceInTheRoom.measure($0) },
+                                soundBefore: activation?.soundWhileSaid, measure: { await VoiceInTheRoom.measure($0) },
                                 call: activation?.isUnfinished != true ? nil
                                     : UnwrittenCall(names: WakePhraseDetector(settings: .load())))
                 }
@@ -591,7 +596,12 @@ final class AppComposition {
                                                      lastActionLine: recent.line())
                         },
                         saidByName: { names.wordsAfterTheName(in: $0) },
-                        measure: { VoiceInTheRoom.measure($0) })
+                        passesWhenNobodyCanTell: {
+                            HeardVoice.opensOrClosesByName($0, fastPath: invoked.invocationFastPath,
+                                                           locale: WakeSettings.recognizerLocale(), lastActionLine: recent.line())
+                        },
+                        measure: { await VoiceInTheRoom.measure($0) },
+                        measureBySound: { VoiceInTheRoom.measureBySound($0) })
                 }
                 await controller.prepareVoice()
                 let stream = await events.subscribe()

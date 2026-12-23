@@ -57,6 +57,16 @@ public struct HeardVoice: InvocationVoiceControlling {
         return OpenMicrophoneFilter.isForTheAssistant(request, route: decision.route)
     }
 
+    /// What also passes over sound when nobody can tell who spoke: opening or closing, by its name, something that exists.
+    /// Not for words this Mac was playing, nor for some that it was.
+    public static func opensOrClosesByName(_ request: String, fastPath: FastPathEngine, locale: String, lastActionLine: String? = nil) -> Bool {
+        let now = Date()
+        let heard = Transcript(id: UUID(), text: request, isFinal: true, locale: locale,
+                               startedAt: now, updatedAt: now, providerID: "apple-speech", origin: .openMicrophone, soundWhileSaid: true)
+        let decision = fastPath.evaluate(transcript: heard, sessionOpen: true, snapshot: nil, lastActionLine: lastActionLine)
+        return fastPath.opensOrClosesByName(decision, in: heard)
+    }
+
     /// The same for a conversation the person opened, where the name is heard with the request: called by `names`, the
     /// words pass whatever plays, and the safety gate asks before what cannot be taken back.
     public static func isForTheConversation(

@@ -238,10 +238,12 @@ public struct PlannerPromptBuilder: Sendable {
         func note(_ word: String) -> String { notes ? "\n  # \(word)" : "" }
         return """
 
-            - Words are the answer only to a question ("what is", "who", "how many", "how do you say") or to a request to read, explain or sum up what is shown. "Show me", "I want", "I don't want", "search", "find" and "look up", in any language, ask for an action: the listed control that does it, else open-url SEARCH_PAGE. Never answer with what the user could click: click it. For a question write only these lines\(notes ? ", the note a bare word" : ""):
+            - Words are the answer only to a question ("what is", "who", "how many", "how do you say") or to a request to read, explain or sum up what is shown, or to plain talk ("tell me a joke", "what do you think of…"). "Show me", "I want", "I don't want", "search", "find" and "look up", in any language, ask for an action: the listed control that does it, else open-url SEARCH_PAGE. Never answer with what the user could click: click it. For a question write only these lines\(notes ? ", the note a bare word" : ""):
               If time cannot change it and you are sure:\(note("fact"))
               answer "TEXT"
               If it is about what is shown, or a summary of it:\(note("screen"))
+              answer "TEXT"
+              If it is talk: one or two short, warm sentences as Versailles, an assistant, not a person; never say who made you:\(note("talk"))
               answer "TEXT"
               If it is weather, a match, a price, a rate, news, a schedule, the latest, any day near today, or you do not know (never answer or cannot):\(note("changes"))
               open-url SEARCH_PAGE

@@ -1107,7 +1107,7 @@ public struct TurnRouterEngine: TurnRouting, Sendable {
             metrics.totalDuration = started.duration(to: clock.now)
             return .unableToDecide(
                 message: decisionProvider == nil ? SpokenMessages.decisionUnavailable(missingDecision)
-                    : SpokenMessages.needsTextModel(),
+                    : SmallTalk.asksToTalk(transcript.text) ? SpokenMessages.talkNeedsTextModel() : SpokenMessages.needsTextModel(),
                 metrics: metrics
             )
         }
@@ -1413,7 +1413,8 @@ extension TurnRouterEngine: TurnRouter, EarlyRoundPlanning {
             if context.iteration == 0, fast.route != .planner || fast.actions.isEmpty {
                 let searched = context.plannerNote?.contains(PlayByName.resultsNote) == true
                 return Self.stream(of: [.control(.cannot(
-                    searched ? SpokenMessages.openedButNeedsTextModel() : SpokenMessages.needsTextModel()
+                    searched ? SpokenMessages.openedButNeedsTextModel()
+                        : SmallTalk.asksToTalk(transcript.text) ? SpokenMessages.talkNeedsTextModel() : SpokenMessages.needsTextModel()
                 ))])
             }
             guard fast.route == .planner, let first = fast.actions.first else { return nil }

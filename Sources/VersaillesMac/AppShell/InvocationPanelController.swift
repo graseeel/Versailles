@@ -2111,6 +2111,14 @@ public struct HeldSpeechOverlay: Overlay {
         await base.showAnswer(text, isComplete: isComplete)
     }
 
+    public func showCourtesy(_ text: String) async {
+        if await !answerTakesThePlace(), await absorb(.thinking, nil) {
+            _ = await absorb(.interrupted, text)
+            return
+        }
+        await base.showCourtesy(text)
+    }
+
     public func hide() async {
         await base.hide()
     }

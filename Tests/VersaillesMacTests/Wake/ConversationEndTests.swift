@@ -52,4 +52,21 @@ struct ConversationEndTests {
         #expect(!passes("-200.", true) && !passes("-200.", nil))
         #expect(!passes("e o cachorro?", false) && !passes("e aí, vamos?", false))
     }
+
+    /// "De nada!" leaves the pill in a moment; an answer stays to be read.
+    @Test func aWordBackIsGoneInAMoment() {
+        let now = ContinuousClock.now
+        #expect(AnswerReadingTime(lasting: AnswerReadingTime.courtesy, now: now).remaining(now: now) == .milliseconds(1500))
+        #expect(AnswerReadingTime(characters: 8, now: now).remaining(now: now) == .milliseconds(3480))
+    }
+
+    @Test func smallTalkPassesInSilenceOnly() {
+        let conversation = conversation(), fast = FastPathEngine()
+        func passes(_ text: String, _ playing: Bool?) -> Bool {
+            HeardVoice.isForTheAssistant(text, fastPath: fast, locale: "pt-BR", soundPlaying: playing, conversation: conversation)
+        }
+        #expect(passes("Muito obrigado.", false) && passes("me conta uma piada", false) && passes("quem é você?", false))
+        #expect(!passes("Muito obrigado.", true) && !passes("me conta uma piada", nil) && !passes("quem é você?", true))
+        #expect(!passes("obrigado por ter vindo, viu", false) && !passes("me conta como foi na escola", false))
+    }
 }

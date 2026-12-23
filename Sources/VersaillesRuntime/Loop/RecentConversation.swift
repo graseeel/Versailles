@@ -15,6 +15,8 @@ public final class RecentConversation: Sendable {
     public static let window: Duration = .seconds(120)
     /// With no name, how long after an answer a short question is still about it.
     static let questionWindow: Duration = .seconds(20)
+    /// With no name, how long after an exchange "valeu" and "muito bom" are still said to the assistant.
+    static let courtesyWindow: Duration = .seconds(15)
     static let kept = 3
 
     /// What this Mac can go on from by itself.
@@ -45,6 +47,8 @@ public final class RecentConversation: Sendable {
     private struct Kept {
         var exchanges: [Exchange] = []
         var at: ContinuousClock.Instant?
+        /// How many times small talk was answered, for the next reply to be another.
+        var replies = 0
     }
 
     private final class Box: @unchecked Sendable {
@@ -63,7 +67,7 @@ public final class RecentConversation: Sendable {
     func exchanges(now: ContinuousClock.Instant = .now) -> [Exchange] {
         box.with { kept in
             guard Self.isRecent(kept.at, now, Self.window) else {
-                kept = Kept()
+                kept = Kept(replies: kept.replies)
                 return []
             }
             return kept.exchanges
@@ -73,13 +77,21 @@ public final class RecentConversation: Sendable {
     func note(_ exchange: Exchange, at now: ContinuousClock.Instant) {
         guard !Self.isSensitive(exchange) else { return forget() }
         box.with { kept in
-            if !Self.isRecent(kept.at, now, Self.window) { kept = Kept() }
+            if !Self.isRecent(kept.at, now, Self.window) { kept = Kept(replies: kept.replies) }
             kept.exchanges = (kept.exchanges + [exchange]).suffix(Self.kept)
             kept.at = now
         }
     }
 
-    public func forget() { box.with { $0 = Kept() } }
+    public func forget() { box.with { $0 = Kept(replies: $0.replies) } }
+
+    /// Small talk is no exchange: "menos 200", after "muito bom", still goes on with the sum.
+    func reply(to talk: SmallTalk) -> String {
+        talk.reply(box.with { kept in
+            defer { kept.replies &+= 1 }
+            return kept.replies
+        })
+    }
 
     // MARK: - Going on, with no model
 
@@ -122,9 +134,16 @@ public final class RecentConversation: Sendable {
     /// and they are judged as any others.
     public func goesOn(_ request: String, locale: String, now: ContinuousClock.Instant = .now) -> Bool? {
         guard let last = exchanges(now: now).last else { return nil }
+        func isWithin(_ window: Duration) -> Bool { box.with { Self.isRecent($0.at, now, window) } }
+        // Said to it, and only for a moment after it did or said something. A greeting needs its name: anybody may come in.
+        if let talk = SmallTalk.read(request)?.kind {
+            if talk.isCourtesy, isWithin(Self.courtesyWindow) { return true }
+            if talk.isAboutIt, isWithin(Self.questionWindow) { return true }
+        }
+        if isWithin(Self.questionWindow), SmallTalk.asksToTalk(request) { return true }
         if mayAnswer(request, locale: locale, now: now) { return !SpokenArithmetic.isOffered(request) }
         if case let .clock(question, _)? = last.thread, let place = question.goOn(request)?.place, StandaloneQuestion.isAroundHere(place) { return false }
-        guard last.isAnswer, box.with({ Self.isRecent($0.at, now, Self.questionWindow) }),
+        guard last.isAnswer, isWithin(Self.questionWindow),
               StandaloneQuestion.goesOnWithAnAnswer(request, needsQuestionWord: last.thread != nil) else { return nil }
         return true
     }

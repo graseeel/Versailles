@@ -344,7 +344,7 @@ struct PlannerStreamCore {
     /// an unreadable answer, not an empty one.
     private var unansweredCommentary: String?
     private(set) var isTerminal = false
-    /// The note said "fact": what is answered does not come from the screen.
+    /// The note said "fact", or "talk": what is answered does not come from the screen.
     private var notedFact = false
     /// The part of the open answer already handed over.
     private var answeredSoFar = ""
@@ -634,7 +634,7 @@ struct PlannerStreamCore {
         if isIgnoredNoise(line) {
             consecutiveInvalidLines = 0
             // The bare word: "# fact: the box shows …" is a note about the screen, whatever it calls itself.
-            if line.hasPrefix("#") { notedFact = line.drop(while: { $0 == "#" || $0 == " " }).lowercased() == "fact" }
+            if line.hasPrefix("#") { notedFact = ["fact", "talk"].contains(line.drop(while: { $0 == "#" || $0 == " " }).lowercased()) }
             if Self.opensQuotation(line) { endAtQuotation(line, into: &batch) }
             return
         }

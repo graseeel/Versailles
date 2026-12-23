@@ -514,7 +514,7 @@ struct AppShellTests {
         let session = try assembly.makeSession(router: await RoutingServices(registry: ProviderRegistry()).makeRouter(),
             speech: FakeSpeechToText(), synthesis: nil, silent: true, events: EventBus())
         await session.start()
-        for text in ["obrigado", "para", "organiza os arquivos"] {
+        for text in ["tá bom", "para", "organiza os arquivos"] {
             #expect(!(await TurnCompletion.run(transcript(text), using: session)))
             #expect(await session.state == .idle)
         }

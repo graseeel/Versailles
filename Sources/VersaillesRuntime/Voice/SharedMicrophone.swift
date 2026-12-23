@@ -155,6 +155,7 @@ public actor SharedMicrophone {
         let base: any AudioInput
 
         var level: AsyncStream<Float> { base.level }
+        var latency: Duration { base.latency }
         func start(_ config: AudioInputConfiguration) async throws -> AsyncThrowingStream<AudioChunk, Error> {
             try await microphone.start(config, for: listener, hearsBefore: listener == .requests)
         }

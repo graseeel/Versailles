@@ -369,7 +369,8 @@ public struct SessionAssembly: Sendable {
         self.input = input
         self.applications = applications
         self.microphone = microphone
-        let tail = MicrophoneTail(now: { EngineAudioInput.hostTimeNanos() }, soundPlaying: { await mediaPlayback.isAnySoundPlaying() })
+        let tail = MicrophoneTail(now: { EngineAudioInput.hostTimeNanos() }, latency: { microphone.latency },
+                                  soundPlaying: { await mediaPlayback.isAnySoundPlaying() })
         self.tail = tail
         listening = SharedMicrophone(microphone, tail: tail, mayOpen: mayOpenStopMicrophone ?? Self.microphoneIsAllowed)
         self.speakers = AssistantSpeakers(speakers, tail: tail)
@@ -411,7 +412,9 @@ public struct SessionAssembly: Sendable {
                                       pointerGuide: AzougueCursorGuide(),
                                       logSink: StderrLogSink())
         let voice = VoicePipeline(dependencies: .init(audioInput: listening.requests, speechToText: speech,
-                                                      textToSpeech: synthesis, audioOutput: speakers))
+                                                      textToSpeech: synthesis, audioOutput: speakers,
+                                                      hostTime: { EngineAudioInput.hostTimeNanos() },
+                                                      releasedAt: { [tail] in tail.releasedAt }))
         // While a continuous scroll runs, the same microphone hears only stop phrases, and over a question its answer,
         // recognized on this Mac whatever recognizer the person chose for requests. It never asks for the microphone
         // permission.
@@ -442,7 +445,9 @@ public struct SessionAssembly: Sendable {
     /// The microphone of an answer said with the shortcut held (`HeldAnswer`), beside a session whose own may be closed.
     @MainActor
     public func makeAnswerVoice(speech: any SpeechToTextProvider) async -> any InvocationVoiceControlling {
-        await InvocationVoiceAdapter(pipeline: VoicePipeline(dependencies: .init(audioInput: listening.requests, speechToText: speech)))
+        await InvocationVoiceAdapter(pipeline: VoicePipeline(dependencies: .init(
+            audioInput: listening.requests, speechToText: speech, hostTime: { EngineAudioInput.hostTimeNanos() },
+            releasedAt: { [tail] in tail.releasedAt })))
     }
 
     /// A dedicated, text-only turn. A skipped or interrupted action cannot complete onboarding.

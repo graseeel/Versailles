@@ -31,6 +31,9 @@ private final class HeldMicrophone: AudioInput, @unchecked Sendable {
     private(set) var stops = 0
     private(set) var starts = 0
     let level = AsyncStream<Float> { _ in }
+    let latency: Duration
+
+    init(latency: Duration = .zero) { self.latency = latency }
 
     func start(_ config: AudioInputConfiguration) async throws -> AsyncThrowingStream<AudioChunk, Error> {
         let (stream, continuation) = AsyncThrowingStream<AudioChunk, Error>.makeStream()
@@ -178,6 +181,141 @@ struct VoicePipelineHoldTests {
         #expect(microphone.stops == 1)
         await pipeline.stop()
         #expect(microphone.stops == 1, "the microphone was already closed by the release")
+    }
+
+    // MARK: Let go with the last syllable
+
+    /// Time that does not go on: only what is heard ends the release.
+    private struct StillClock: VoicePipelineClock {
+        var now: ContinuousClock.Instant { .now }
+        func sleep(for duration: Duration) async throws { try await Task.sleep(for: .seconds(600)) }
+    }
+
+    private func held(_ microphone: HeldMicrophone, _ stt: CountingSTT, clock: (any VoicePipelineClock)? = StillClock(),
+                      now: UInt64? = nil, releasedAt: UInt64? = nil, hears speech: [AudioChunk]) async throws -> (VoicePipeline, CountingSession) {
+        var dependencies = VoicePipeline.Dependencies(audioInput: microphone, speechToText: stt, releasedAt: { releasedAt })
+        if let now { dependencies.hostTime = { now } }
+        let pipeline = clock.map { VoicePipeline(dependencies: dependencies, configuration: .default, clock: $0) }
+            ?? VoicePipeline(dependencies: dependencies)
+        await pipeline.setManualEndpointing(true)
+        try await pipeline.start(locale: "pt-BR", format: holdFormat)
+        microphone.emit(speech)
+        let session = try #require(await waitForSession(stt))
+        #expect(await waitUntil { await session.appended == speech.count })
+        return (pipeline, session)
+    }
+
+    @Test(.timeLimit(.minutes(1)))
+    func whoLetsGoWithTheLastSyllableIsHeardUntilTheFirstPause() async throws {
+        let microphone = HeldMicrophone(), stt = CountingSTT()
+        let (pipeline, session) = try await held(microphone, stt, hears: run(loud: true, from: 10_000_000, for: 300_000_000))
+        await pipeline.finishUtterance()
+        #expect(microphone.stops == 0, "still talking")
+        // 60 ms before the "t" of "YouTube", 60 ms more of it, and then nothing.
+        microphone.emit(run(loud: false, from: 310_000_000, for: 60_000_000) + run(loud: true, from: 370_000_000, for: 60_000_000)
+            + run(loud: false, from: 430_000_000, for: 100_000_000))
+        #expect(await waitUntil { await session.finishes == [52] }, "all of it, and one finish")
+        #expect(microphone.stops == 1)
+        await pipeline.stop()
+    }
+
+    @Test("who had stopped talking waits for nothing", .timeLimit(.minutes(1)), arguments: [100, 400, 900])
+    func inSilenceTheMicrophoneClosesAtOnce(quiet: UInt64) async throws {
+        let microphone = HeldMicrophone(), stt = CountingSTT()
+        let (pipeline, _) = try await held(microphone, stt, hears: run(loud: true, from: 10_000_000, for: 300_000_000)
+            + run(loud: false, from: 310_000_000, for: quiet * 1_000_000))
+        await pipeline.finishUtterance()
+        #expect(microphone.stops == 1)
+        await pipeline.stop()
+    }
+
+    @Test(.timeLimit(.minutes(1)))
+    func nothingSaidAfterTheLimitIsHeard() async throws {
+        let microphone = HeldMicrophone(), stt = CountingSTT()
+        let (pipeline, session) = try await held(microphone, stt, clock: nil, hears: run(loud: true, from: 10_000_000, for: 300_000_000))
+        await pipeline.finishUtterance()
+        // Somebody talks on, or music plays.
+        microphone.emit(run(loud: true, from: 310_000_000, for: 1_000_000_000))
+        #expect(await waitUntil { await session.finishes == [30 + 25] }, "0.25 s of it")
+        #expect(microphone.stops == 1)
+        await pipeline.stop()
+    }
+
+    /// The recognizer got ready 40 ms after the release: nothing was heard yet, which is not silence.
+    @Test(.timeLimit(.minutes(1)))
+    func whoLetsGoBeforeTheRecognizerIsReadyIsHeardUntilTheFirstPause() async throws {
+        let microphone = HeldMicrophone(), stt = CountingSTT()
+        let (pipeline, session) = try await held(microphone, stt, now: 940_000_000, releasedAt: 900_000_000, hears: [])
+        await pipeline.finishUtterance()
+        #expect(microphone.stops == 0, "nothing was heard yet")
+        // All of it comes at once, with a pause between two words, which ends nothing: the shortcut was still down.
+        microphone.emit(run(loud: true, from: 10_000_000, for: 400_000_000) + run(loud: false, from: 410_000_000, for: 200_000_000)
+            + run(loud: true, from: 610_000_000, for: 350_000_000))
+        #expect(await waitUntil { await session.appended == 95 })
+        #expect(microphone.stops == 0, "still talking")
+        microphone.emit(run(loud: false, from: 960_000_000, for: 100_000_000))
+        #expect(await waitUntil { await session.finishes == [105] })
+        #expect(microphone.stops == 1)
+        await pipeline.stop()
+    }
+
+    @Test("a recognizer ready after the limit closes at once: the microphone kept it all", .timeLimit(.minutes(1)))
+    func pastTheLimitNothingIsWaitedFor() async throws {
+        let microphone = HeldMicrophone(), stt = CountingSTT()
+        let (pipeline, _) = try await held(microphone, stt, now: 1_200_000_000, releasedAt: 900_000_000, hears: [])
+        await pipeline.finishUtterance()
+        #expect(microphone.stops == 1)
+        await pipeline.stop()
+    }
+
+    /// A Bluetooth headset: when the shortcut comes up only the pause before the last word came out of it.
+    @Test(.timeLimit(.minutes(1)))
+    func aLateMicrophoneIsHeardUntilWhatWasSaidAtTheRelease() async throws {
+        let microphone = HeldMicrophone(latency: .milliseconds(200)), stt = CountingSTT()
+        let (pipeline, session) = try await held(microphone, stt, hears: run(loud: true, from: 10_000_000, for: 300_000_000)
+            + run(loud: false, from: 310_000_000, for: 150_000_000))
+        await pipeline.finishUtterance()
+        #expect(microphone.stops == 0, "the last word is on the way")
+        microphone.emit(run(loud: false, from: 460_000_000, for: 50_000_000) + run(loud: true, from: 510_000_000, for: 150_000_000)
+            + run(loud: false, from: 660_000_000, for: 100_000_000))
+        #expect(await waitUntil { await session.finishes == [75] }, "the word, and one finish")
+        #expect(microphone.stops == 1)
+        await pipeline.stop()
+    }
+
+    @Test(.timeLimit(.minutes(1)))
+    func theLimitOfALateMicrophoneCountsFromWhatWasSaid() async throws {
+        let microphone = HeldMicrophone(latency: .milliseconds(200)), stt = CountingSTT()
+        let (pipeline, session) = try await held(microphone, stt, clock: nil, hears: run(loud: true, from: 10_000_000, for: 300_000_000))
+        await pipeline.finishUtterance()
+        microphone.emit(run(loud: true, from: 310_000_000, for: 1_000_000_000))
+        #expect(await waitUntil { await session.finishes == [30 + 20 + 25] }, "0.2 s on the way and 0.25 s more")
+        await pipeline.stop()
+    }
+
+    @Test("the microphone of the Mac is not late: in silence nothing is waited for", .timeLimit(.minutes(1)))
+    func theMicrophoneOfTheMacClosesAtOnceInSilence() async throws {
+        let microphone = HeldMicrophone(latency: .milliseconds(32)), stt = CountingSTT()
+        let (pipeline, _) = try await held(microphone, stt, hears: run(loud: true, from: 10_000_000, for: 300_000_000)
+            + run(loud: false, from: 310_000_000, for: 100_000_000))
+        await pipeline.finishUtterance()
+        #expect(microphone.stops == 1)
+        await pipeline.stop()
+    }
+
+    @Test(.timeLimit(.minutes(1)))
+    func givingUpClosesTheMicrophoneAtOnce() async throws {
+        let microphone = HeldMicrophone(), stt = CountingSTT()
+        let (pipeline, session) = try await held(microphone, stt, hears: run(loud: true, from: 10_000_000, for: 300_000_000))
+        await pipeline.finishUtterance()
+        await pipeline.stop()
+        #expect(microphone.stops == 1)
+        #expect(await session.finishes.isEmpty, "no request comes of it")
+        // And the next one starts clean.
+        try await pipeline.start(locale: "pt-BR", format: holdFormat)
+        #expect(await pipeline.isListeningNow)
+        #expect(microphone.starts == 2)
+        await pipeline.stop()
     }
 
     @Test(.timeLimit(.minutes(1)))

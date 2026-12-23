@@ -14,9 +14,13 @@ enum ActionVerbs {
     static let pay = forms(["pagar", "comprar", "assinar", "reservar", "doar", "transferir", "adquirir", "contratar",
                             "renovar", "encomendar", "inscrever"])
         .union(["pay", "buy", "purchase", "order", "subscribe", "checkout", "book", "donate", "transfer", "renew"])
-    static let delete = forms(["apagar", "excluir", "deletar", "remover", "descartar"])
+    static let delete = forms(["apagar", "excluir", "deletar", "remover", "descartar", "eliminar"])
         .union(["delete", "remove", "erase", "trash", "discard"])
     static let empty = forms(["esvaziar"]).union(["empty"])
+    /// Nothing they are said of comes back.
+    static let destroy = forms(["destruir", "expurgar"]).union(["wipe", "purge", "shred", "destroy"])
+    /// They delete or only tidy up, by what is said after them (`PermanentErasure.clearsThings`).
+    static let clear = forms(["limpar", "zerar"]).union(["clear"])
     static let close = forms(["fechar", "dispensar"]).union(["close", "dismiss", "shut"])
     static let quit = forms(["sair", "encerrar"]).union(["quit", "exit", "terminate"])
     static let signOut = forms(["deslogar", "desconectar"]).union(["logout", "signout"])
@@ -62,7 +66,7 @@ enum ActionVerbs {
 
     /// The kinds of verb a label can open with.
     enum LabelKind {
-        case send, pay, delete, close, install, copy, confirm, download, commit
+        case send, pay, delete, destroy, clear, close, install, copy, confirm, download, commit
 
         fileprivate var words: Set<String> {
             switch self {
@@ -70,6 +74,8 @@ enum ActionVerbs {
             case .send: return ActionVerbs.labelSend
             case .pay: return ActionVerbs.labelPay
             case .delete: return ActionVerbs.labelDelete
+            case .destroy: return ActionVerbs.destroy
+            case .clear: return ActionVerbs.clear
             case .close: return ActionVerbs.labelClose
             case .install: return ActionVerbs.labelInstall
             case .copy: return ActionVerbs.copy
@@ -103,12 +109,16 @@ enum ActionVerbs {
         let isItem = [.row, .cell, .list].contains(element.role) && ItemName.isName(element)
         return [element.title, element.label].contains { text in
             guard let text else { return false }
-            let words = text.split(whereSeparator: { !$0.isLetter && !$0.isNumber }).map(String.init)
+            var words = text.split(whereSeparator: { !$0.isLetter && !$0.isNumber }).map(String.init)
+            // "Sim, eliminar", "Yes, clear all".
+            if words.count > 1, agreeing.contains(SafetyTextAnalysis.normalized(words[0])) { words.removeFirst() }
             guard let first = words.first, !isContent || words.count <= commandWordLimit, !isItem,
                   !hasStressMark(first) else { return false }
             return kind.words.contains(SafetyTextAnalysis.normalized(first))
         }
     }
+
+    static let agreeing: Set<String> = ["sim", "yes", "ok"]
 
     /// An accent that no form above has: "Pública" is an adjective, "publica" is the verb.
     private static func hasStressMark(_ word: String) -> Bool {

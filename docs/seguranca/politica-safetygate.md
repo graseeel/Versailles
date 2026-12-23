@@ -121,6 +121,8 @@ O resultado da avaliação é imutável para aquele passo. Se o contexto muda �
 | autorizar compartilhamento, convidar usuário, conceder acesso a conta/arquivo | `high` | altera quem pode acessar recursos |
 | conceder permissão de site/app a câmera, microfone, localização, contatos, notificações ou arquivos | `high` | amplia acesso do destino; se for diálogo de permissão do próprio macOS, prevalece o bloqueio absoluto |
 | mover arquivo único para a lixeira | `medium` | reversível pela lixeira; múltiplos arquivos ou pastas inteiras sobem para `high` |
+| “Eliminar”, “Limpar tudo”, “Limpar conversa”, “Clear all” | `medium` | contam como apagar; “limpa a foto” não autoriza “Excluir foto”; “Limpar busca”, “Limpar filtros”, “Limpar formatação” e “Formatar texto” só arrumam e ficam em `low` |
+| “Wipe”, “Purge”, “Shred”, “Destroy”, “Limpar lixeira”, “Limpar o histórico”, “Limpar todos os dados” | `high` | exclusão permanente: pergunta sempre, mesmo pedida |
 | apagar permanentemente, esvaziar lixeira, sobrescrever arquivo, remover conta | `high` | irreversível ou de recuperação incerta |
 | apagar disco, volume, diretório de sistema ou conjunto massivo/indiscriminado | `blocked` | destruição catastrófica fora do espaço do agente |
 | baixar arquivo | `medium` | baixar não é executar; arquivo pode substituir dados ou ocupar espaço |

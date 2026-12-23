@@ -46,6 +46,10 @@ enum NoteRequest {
         if isForAnother(Array(words.dropFirst(opening.count).dropLast(after)), in: text) { return .forSomebody }
         if !introduces {
             if isWhatSomebodySays(kept) { return .forSomebody }
+            // "Preciso anotar seu telefone": whoever has it is there. Not "anota seu João ligou".
+            let whose = kept.drop { ["o", "a", "os", "as"].contains($0) }
+            if !between.contains(where: introducing.contains), let owner = whose.first, yours.contains(owner),
+               !whose.dropFirst().prefix(1).contains(where: { isWrittenAsAName($0, in: text) }) { return .forSomebody }
             // "Anota aí, filho, o telefone".
             let parts = text.split(separator: ",").map { TextNormalizer.words(TextNormalizer.normalize(String($0))) }
             if OpenMicrophoneFilter.vocatives.contains(next), parts.dropFirst().dropLast().contains([next]) { return .forSomebody }
@@ -64,9 +68,11 @@ enum NoteRequest {
         guard let first = person.first else { return false }
         if others.contains(first) || OpenMicrophoneFilter.family.contains(first) || OpenMicrophoneFilter.vocatives.contains(first) { return true }
         // A name is written as one, and so is a holiday.
-        return rest[to] != "for" && !dates.contains(first) && !SearchSites.days.contains(first) && LiveSpeechTokens(text).tokens.contains {
-            $0.word == first && text[$0.range].first?.isUppercase == true
-        }
+        return rest[to] != "for" && !dates.contains(first) && !SearchSites.days.contains(first) && isWrittenAsAName(first, in: text)
+    }
+
+    private static func isWrittenAsAName(_ word: String, in text: String) -> Bool {
+        LiveSpeechTokens(text).tokens.contains { $0.word == word && text[$0.range].first?.isUppercase == true }
     }
 
     private static func isTo(_ word: String) -> Bool { ["pra", "pro", "para", "for"].contains(word) }
@@ -75,7 +81,7 @@ enum NoteRequest {
     private static func isWhatSomebodySays(_ kept: [String]) -> Bool {
         let rest = kept.drop { ["tudo", "do", "de", "o", "que", "of", "everything", "all", "what", "whatever", "that"].contains($0) }
         guard kept.count > rest.count, kept.first != "o" || kept.dropFirst().first == "que", !rest.isEmpty,
-              !["eu", "i"].contains(rest.first ?? "") else { return false }
+              !["eu", "i", "falta"].contains(rest.first ?? "") else { return false }
         return rest.prefix(4).contains(where: saying.contains)
     }
 
@@ -124,12 +130,15 @@ enum NoteRequest {
     private static let possessives: Set<String> = [
         "o", "a", "os", "as", "seu", "sua", "seus", "suas", "teu", "tua", "meu", "minha", "meus", "minhas", "the", "your", "my",
     ]
+    private static let yours: Set<String> = ["seu", "sua", "seus", "suas", "teu", "tua", "teus", "tuas", "your"]
     private static let dates: Set<String> = [
+        "reveillon", "black", "semana", "ano", "finados", "thanksgiving", "halloween",
         "segunda", "terca", "quarta", "quinta", "sexta", "sabado", "domingo", "natal", "pascoa", "carnaval", "christmas", "easter",
         "janeiro", "fevereiro", "marco", "abril", "maio", "junho", "julho", "agosto", "setembro", "outubro", "novembro", "dezembro",
     ]
     private static let saying: Set<String> = [
-        "falar", "falarem", "disser", "disserem", "fala", "falou", "falaram", "diz", "disse", "disseram", "says", "say", "said", "tells",
+        "falar", "falarem", "disser", "disserem", "fala", "falou", "falaram", "diz", "disse", "disseram", "explicar", "explicou",
+        "pediu", "pediram", "contou", "says", "say", "said", "tells", "explains", "explained", "asks", "asked",
     ]
     private static let others: Set<String> = ["ele", "ela", "eles", "elas", "him", "her", "them", "us", "gente"]
     private static let prepositions: Set<String> = [

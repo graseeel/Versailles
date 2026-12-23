@@ -88,7 +88,7 @@ public enum ExistingTextProtection {
 
     private static let eraseVerbs: Set<String> = [
         "apaga", "apague", "apagar", "apagues", "troca", "troque", "trocar", "limpa", "limpe", "limpar",
-        "deleta", "delete", "deletar", "remove", "remova", "remover", "exclui", "exclua", "excluir",
+        "deleta", "delete", "deletar", "remove", "remova", "remover", "exclui", "exclua", "excluir", "elimina", "elimine", "eliminar",
         "clear", "erase", "wipe", "swap", "change",
     ]
 

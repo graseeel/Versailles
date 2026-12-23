@@ -37,7 +37,8 @@ struct CommonRequestsTests {
         "Take a note: the keys are in my hand", "anota que o contrato está na pasta do João", "anota mãe chega às três",
         "quero anotar que a consulta é na terça", "preciso anotar o número do protocolo", "note down that the deadline is Friday",
         "anota pra segunda: levar o carro", "anota pra mim o telefone da loja", "anota o que eu preciso comprar",
-        "Anota: pro João levar os documentos", "anota que pra Ana falta o remédio", "Take a note for Monday: call the bank",
+        "Anota pro Réveillon comprar champanhe", "Anota pra Black Friday comprar a TV", "Anota seu José ligou às três", "anota que seu voo é às três",
+        "anota o que falta explicar", "Anota: pro João levar os documentos", "anota que pra Ana falta o remédio", "Take a note for Monday: call the bank",
     ]
     static let searches = [
         "Pesquisa receita de pão no Google", "pesquise receita de pão no google", "Procura tênis na Amazon", "pesquisa cadeira no Mercado Livre",
@@ -47,6 +48,7 @@ struct CommonRequestsTests {
         "search Google for bread recipes", "Pode pesquisar receita de pão no Google?", "Can you look up bread recipes on Google?",
         "Pesquisa cama no Google Shopping", "look up pillows on Google Shopping please",
         "Pesquisa fogão nas Casas Bahia", "procura fogão nas Casas Bahia", "procura uma mesa no OLX", "pesquisa hotel nos Estados Unidos",
+        "pesquisa pousada em Gramado", "pesquisa tutorial de violão", "pesquisa personal trainer", "pesquisa dívida ativa",
         "Pesquisa comida no iFood", "pesquisa salada na Tastemade", "pesquisa eleitoral no Google", "pesquisa material escolar na Kalunga", "pesquisa Nova York no Google",
     ]
     static let sums = [
@@ -77,7 +79,12 @@ struct CommonRequestsTests {
         "Anota pro seu pai o endereço", "anota pra sua mãe que o remédio acabou", "anota aí pra Ana o telefone", "anota para o João o recado",
         "write down for your brother the address", "anota tudo que ele falar", "anota tudo o que ela disser", "take note of what he says",
         "toma nota do que o professor disser",
+        "preciso anotar seu telefone", "quero anotar o seu email", "anota seu nome aqui", "write down your phone number",
+        "anota o que a professora explicar", "take note of everything he explains",
+        // Somebody goes there.
+        "busca o fogão nas Casas Bahia", "busca as crianças no Magazine Luiza",
         // A study.
+        "Pesquisa mostra queda da inflação no Brasil", "pesquisa aponta aumento do desemprego na Europa",
         "Pesquisa eleitoral no Brasil", "pesquisa feita na USP", "pesquisa realizada na Bahia", "pesquisa nacional no IBGE", "pesquisa divulgada na Folha",
         "procura as chaves nas gavetas", "procura o gato nos quartos", "1/2 de 2024",
     ]
@@ -86,6 +93,10 @@ struct CommonRequestsTests {
         let requests = Self.captionsOn + Self.captionsOff + Self.notes + Self.searches + Self.sums
         #expect(requests.count >= 40)
         #expect(requests.filter { !Self.passes($0) } == [])
+    }
+
+    @Test(arguments: ["elimina essa nota", "apaga essa nota", "elimina os arquivos"]) func everyVerbThatDeletesIsAnOrder(text: String) {
+        #expect(Self.passes(text))
     }
 
     @Test func talkInTheRoomDoesNot() {

@@ -407,6 +407,32 @@ public enum CalledByName {
         "acordar", "destacar", "sublinhar", "realcar", "esconder", "ocultar", "duplicar", "agrupar", "inserir", "conectar", "emparelhar",
         "soletrar", "formatar", "alinhar", "centralizar", "cronometrar", "descartar",
     ]
+    private static let irregularOrders = [
+        ["sobe", "suba", "subir"], ["desce", "desca", "descer"], ["le", "leia", "ler"], ["ve", "veja", "ver"], ["vai", "va", "ir"],
+        ["faz", "faca", "fazer"], ["diz", "diga", "dizer"], ["poe", "ponha"], ["sai", "saia", "sair"], ["desfaz", "desfaca", "desfazer"],
+        ["refaz", "refaca", "refazer"], ["ouve", "ouca", "ouvir"], ["traz", "traga", "trazer"], ["mantem", "mantenha"], ["segue", "siga", "seguir"],
+        ["sugere", "sugira"], ["traduz", "traduza", "traduzir"], ["reduz", "reduza", "reduzir"], ["pede", "peca", "pedir"], ["renomeia", "renomeie", "renomear"],
+        ["bloqueia", "bloqueie", "bloquear"], ["confere", "confira", "conferir"], ["repete", "repita", "repetir"],
+    ]
+    /// The verbs each form is of.
+    private static let verbs: [String: Set<Int>] = {
+        var verbs: [String: Set<Int>] = [:]
+        for (number, forms) in (regularOrders.map { Array(ActionVerbs.forms([$0])) } + irregularOrders).enumerated() {
+            for form in forms { verbs[form, default: []].insert(number) }
+        }
+        return verbs
+    }()
+
+    /// The first verb of an order in `text`, wherever it is. "Para" is one only where it opens: anywhere else it is where to.
+    static func order(in text: String) -> String? {
+        let words = words(text)
+        return words.indices.first { imperatives.contains(words[$0]) && ($0 == 0 || words[$0] != "para") }.map { words[$0] }
+    }
+
+    /// "Fecha" and "feche".
+    static func isSameVerb(_ one: String, _ other: String) -> Bool {
+        one == other || !(verbs[one] ?? []).isDisjoint(with: verbs[other] ?? [])
+    }
 
     /// Verbs the assistant is asked for, in every form of the order. A form of a verb, never a sentence.
     static let imperatives: Set<String> = {

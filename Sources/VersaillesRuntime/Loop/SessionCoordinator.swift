@@ -1002,6 +1002,9 @@ public actor SessionCoordinator {
     /// The question on the screen, for whoever takes a moment to read an answer to it (``handleAnswer(_:to:)``).
     public var pendingQuestion: UUID? { pendingConfirmation?.id }
 
+    /// What is said now answers something: a confirmation, or the model's question that ended the turn before.
+    public var isAsking: Bool { pendingConfirmation != nil || openQuestion.map { timeSource.now() < $0.expiresAt } == true }
+
     /// Words said to the question `id`. It may be gone when they get here: an answer is then nobody's, and no request.
     public func handleAnswer(_ transcript: Transcript, to id: UUID) async {
         guard pendingConfirmation?.id == id || !ConfirmationMatcher.isAnswer(transcript.text)

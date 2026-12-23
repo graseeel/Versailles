@@ -65,7 +65,7 @@ public struct HeardVoice: InvocationVoiceControlling {
         let heard = Transcript(id: UUID(), text: request, isFinal: true, locale: locale, startedAt: now, updatedAt: now,
                                providerID: "apple-speech", origin: calledByName ? .wakePhrase : .openMicrophone, soundWhileSaid: false)
         let decision = fastPath.evaluate(transcript: heard, sessionOpen: true, snapshot: nil, lastActionLine: lastActionLine)
-        return decision.route == .local && decision.clarification == nil
+        return decision.isDoneAtOnce
     }
 
     /// What also passes over sound when nobody can tell who spoke: opening or closing, by its name, something that exists.

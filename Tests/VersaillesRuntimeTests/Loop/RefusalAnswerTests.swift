@@ -41,6 +41,23 @@ struct RefusalAnswerTests {
         await second.value
     }
 
+    /// Another recognizer's words may not stand for an answer: whoever listens asks whether one is waited for.
+    @Test func theModelsQuestionWaitsForAnAnswer() async throws {
+        let router = FakeTurnRouter(routeHandler: { _, _ in .planner(stream: makePlannedStream([.control(.ask("Qual das duas?"))])) })
+        let (activity, _) = AsyncStream.makeStream(of: UserInputEvent.self)
+        let coordinator = SessionCoordinator(
+            dependencies: SessionCoordinator.Dependencies(
+                router: router, gate: SafetyStepGate(preferencesStore: InMemoryConfirmationPreferencesStore()), executor: FakeStepExecutor(),
+                observer: FakeObserver(), voice: FakeVoiceIO(), overlay: LoopFakeOverlay(), journal: ActionJournal(), eventBus: EventBus(),
+                userActivity: activity),
+            configuration: SessionCoordinatorConfiguration(interruptedDisplayDuration: .milliseconds(20), reopenListeningOnAsk: false))
+        #expect(await !coordinator.isAsking)
+        await coordinator.runTurn(transcript: LoopTestFixtures.asked("resume a proposta"))
+        #expect(await coordinator.isAsking)
+        #expect(await coordinator.pendingQuestion == nil, "no confirmation is pending")
+        await coordinator.stop()
+    }
+
     private func answer(_ answers: [String], reply: @escaping @Sendable () -> [PlannedStep]) async -> (sent: Int, planned: Int, said: [String], asked: Int) {
         let executor = FakeStepExecutor(), overlay = LoopFakeOverlay(), planned = Counter()
         let router = FakeTurnRouter(

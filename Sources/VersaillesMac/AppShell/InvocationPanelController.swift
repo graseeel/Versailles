@@ -109,9 +109,12 @@ public protocol InvocationTurnCoordinating: Sendable {
     func beginSpeech(handsOverPartials: Bool) async
     /// The speech was given up before it became a request: everything started for it ends now, model call included.
     func cancelSpeech() async
+    /// A question waits on the screen: what is said now may be its answer. False by default.
+    var isAsking: Bool { get async }
 }
 
 extension InvocationTurnCoordinating {
+    public var isAsking: Bool { get async { false } }
     public func speculate(partial: Transcript) async {}
     public func beginSpeech(handsOverPartials: Bool) async {}
     public func cancelSpeech() async {}
@@ -157,6 +160,8 @@ public struct InvocationCoordinatorAdapter: InvocationTurnCoordinating {
     let session: SessionCoordinator
 
     public init(session: SessionCoordinator) { self.session = session }
+
+    public var isAsking: Bool { get async { await session.isAsking } }
 
     public func runTurn(transcript: Transcript) async {
         await session.runTurn(transcript: transcript)
@@ -1108,6 +1113,18 @@ public final class InvocationPanelController {
             guard isOpen, model.announcement == hint else { return }
             model.update(phase: model.phase, mode: model.mode, announcement: before, audioLevel: model.audioLevel)
         }
+    }
+
+    /// Whether what another recognizer wrote of the utterance that just ended may stand for the chosen one's words. Not when
+    /// part of it already ran, nor over a question, nor, with the microphone open, over sound: who spoke is then told by
+    /// comparing with what the chosen recognizer makes of the sound, and other words pass for somebody's.
+    func takesAnotherHearing() async -> Bool {
+        // In a conversation that mark is of the sentence before: whether part of this one ran is told by its own count.
+        guard isOpen, failureTask == nil, pendingQuestion == nil, conversing || !liveSpeechHadEarlyAction,
+              (liveSpeech?.actedCount ?? 0) == 0 || utteranceEnded,
+              liveSpeechQueueTask == nil, liveSpeechStopTask == nil else { return false }
+        if conversing, utteranceHeardSound || conversation?.soundPlaying() != false { return false }
+        return await !coordinator.isAsking
     }
 
     private func noticeSound() {

@@ -24,6 +24,8 @@ final class AppComposition {
         var restoreFront: (@MainActor () async -> Void)? = nil
         /// Recorded-audio run: watches what the pill hears.
         var voice: (@MainActor (any InvocationVoiceControlling) -> any InvocationVoiceControlling)? = nil
+        /// Recorded-audio run: which of the two recognizers of a request stood.
+        var heardTwice: (@MainActor (BackedSpeechToText.Outcome) -> Void)? = nil
         /// Recorded-audio run: what the pill showed as a failure.
         var failure: (@MainActor (String) -> Void)? = nil
         /// Recorded-audio run called by name: the room that the listening for the name hears.
@@ -576,8 +578,18 @@ final class AppComposition {
                 } else {
                     (speech, synthesis) = try await model.voiceProviders()
                 }
+                // A call by name has its own second hearing, and the spoken test shows what the chosen voice hears.
+                let secondHearing = HeldSecondHearing()
+                var listener: (any SpeechToTextProvider)?
+                if !voiceSkipped, !practice, activation == nil, heard == nil, model.state.selectedSpeechEngine == .parakeetLocal,
+                   let invoked = router as? InvocationFastPathProviding {
+                    let told = voiceTest?.heardTwice
+                    listener = secondHearing.behind(speech, fastPath: invoked.invocationFastPath,
+                                                    line: { [recent = assembly.recentRequest] in recent.line() },
+                                                    decided: { outcome in Task { @MainActor in told?(outcome) } })
+                }
                 let current = try assembly.makeSession(
-                    router: router, speech: speech,
+                    router: router, speech: speech, listener: listener,
                     synthesis: synthesis ?? AppleTextToSpeechProvider(), silent: model.silent || voiceTest != nil,
                     events: events, answerShortcut: answerShortcut)
                 currentToStop = current
@@ -642,6 +654,7 @@ final class AppComposition {
                     hideForAnswer: { [weak self] in self?.invocationWindow.hide() },
                     voiceNotNeeded: { [weak self] reason in self?.voiceNotNeeded(reason) },
                     microphoneCircumstances: { MicrophoneCircumstances.current() })
+                secondHearing.panel = controller
                 // Live speech acts while the shortcut is held, and there is no key to release here.
                 if practice {
                     controller.configureListeningOnly(fastPath: localFastPath)

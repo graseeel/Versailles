@@ -236,6 +236,8 @@ Voz:
 - O protocolo `SpeechToTextProvider: Provider` tem:
   - `func supportedLocales() async -> [String]`;
   - `func makeSession(locale: String, format: AudioFormat) async throws -> any SpeechToTextSession`.
+- `BackedSpeechToText` (`VersaillesRuntime`) é um `SpeechToTextProvider` feito de dois: o escolhido pela pessoa e um segundo, que ouve o mesmo som. As parciais são só do primeiro. O final do primeiro sai na hora quando `Rules.standsAlone` aceita; senão, espera o do segundo por até 300 ms, e `Rules.rescues` diz se ele toma o lugar. `cancel()` fecha os dois.
+- `SessionCoordinator.isAsking` (`VersaillesRuntime`) diz se o que for dito agora responde a algo: uma confirmação na tela ou a pergunta do modelo que encerrou o turno anterior, enquanto ela vale. `InvocationTurnCoordinating.isAsking` (`VersaillesMac`) repassa isso; o padrão é `false`.
 - O protocolo `TextToSpeechProvider: Provider` tem `func synthesize(_ text: String, voice: String?, locale: String) -> AsyncThrowingStream<AudioChunk, Error>`.
 
 Configuração e registro:

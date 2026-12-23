@@ -172,6 +172,8 @@ public final class WakeController {
     /// Whether who writes the request hears the call again when the listening for the name wrote only the name. If not, the
     /// pill waits for the person to speak.
     public var hearsCallsAgain: () -> Bool = { false }
+    /// Hears again, with ``hearsCallsAgain``, a sentence that is nothing to do at once.
+    public var secondReader: SecondReader?
 
     private let status: WakeStatusModel
     private let environment: Environment
@@ -354,7 +356,8 @@ public final class WakeController {
             handler: Handler(controller: self), locale: locale, clock: environment.clock,
             soundPlaying: environment.soundPlaying,
             onRefusal: { [transcripts] in transcripts.record(.wake, $0.text, reason: $0.reason.rawValue) },
-            isOrder: environment.isOrder, tail: environment.tail, handingOver: { [environment, handovers] call in
+            isOrder: environment.isOrder, tail: environment.tail,
+            hearsAgain: { [weak self] in await self?.hearsSentencesAgain == true }, handingOver: { [environment, handovers] call in
                 guard environment.tail != nil, !environment.closesMicrophoneFirst else { return nil }
                 return Self.wait(for: handovers.begin(for: call), in: environment,
                                  limit: call.request == nil ? environment.handoverLimit : environment.bridgeLimit)
@@ -624,6 +627,7 @@ public final class WakeController {
             guard call.soundWhileSaid == false || measureBySound(call) != nil else { return }
             showsCall = true
             ShortcutTrace.log("name heard: showing the pill", category: "wake")
+            if hearsSentencesAgain { secondReader?.nameHeard() }
         }
         callHeard(call.request)
     }
@@ -643,6 +647,27 @@ public final class WakeController {
         showsCall = false
         ShortcutTrace.log("not a call: the pill goes away", category: "wake")
         callEnded()
+    }
+
+    private var hearsSentencesAgain: Bool { secondReader != nil && !status.isTesting && hearsCallsAgain() }
+
+    /// Set aside as talk about the name: heard again beside the listening, which goes on.
+    func mentioned(_ mention: WakeActivation) {
+        guard settings.isActive, !requestRunning, hearsSentencesAgain, let secondReader else { return }
+        let started = requestsStarted, closed = environment.clock.now
+        Task {
+            var mention = mention
+            let isOverSound = mention.soundWhileSaid == true, begun = isOverSound ? secondReader.begin(mention) : nil
+            if isOverSound {
+                mention.measured = await measure(mention)
+                guard mention.measured != .loudspeaker else { return }
+            }
+            let call = await secondReader.hear(mention, begun: begun, isOverSound: isOverSound,
+                                               names: WakePhraseDetector(settings: settings, isOrder: environment.isOrder),
+                                               closed: closed, clock: environment.clock, asks: { _, _ in true })
+            guard !call.isMention, started == requestsStarted, !requestRunning, settings.isActive, presence.confirmPresent() else { return }
+            if !open(call) { ShortcutTrace.log("call refused: the app is busy", level: .warning, category: "wake") }
+        }
     }
 
     func called(_ activation: WakeActivation) async {
@@ -684,6 +709,8 @@ public final class WakeController {
         ShortcutTrace.log("called source=\(activation.source.rawValue) byName=\(activation.phrase != nil) words=\(words)",
                           category: "wake")
         requestRunning = true
+        let closed = environment.clock.now, reader = activation.sound == nil || !hearsSentencesAgain ? nil : secondReader
+        let names = WakePhraseDetector(settings: settings, isOrder: environment.isOrder)
         if activation.origin == .openMicrophone, let request = activation.request {
             let started = requestsStarted
             let playing = activation.soundWhileSaid == true ? true : await environment.soundPlaying()
@@ -696,8 +723,10 @@ public final class WakeController {
             // Stopping waits for no proof.
             let stops = StopPhrases.stopsTheAssistant(request)
             // A video may talk for the whole window: only what could be a request is worth a second transcription.
-            let mayAsk = stops || playing == false || isForTheAssistant(request, false) || isForTheAssistant(request, playing)
-            if playing != false, !stops, mayAsk {
+            func mayAsk(_ words: String) -> Bool { playing == false || isForTheAssistant(words, false) || isForTheAssistant(words, playing) }
+            let firstMayAsk = stops || mayAsk(request)
+            let begun = playing != false && !stops ? reader?.begin(activation) : nil
+            if playing != false, !stops, reader != nil || firstMayAsk {
                 activation.measured = await measure(activation)
                 guard started == requestsStarted else { return false }
                 guard settings.isActive else {
@@ -705,33 +734,59 @@ public final class WakeController {
                     return false
                 }
             }
-            let isAsInSilence = playing == false || activation.measured?.isSomebodyNear == true
-            let isAsked = switch activation.measured {
-            case _ where !mayAsk: false
-            case .loudspeaker: false
-            case .none where !isAsInSilence && !stops: isForTheAssistant(request, playing) || passesWhenNobodyCanTell(request)
-            default: isForTheAssistant(request, isAsInSilence ? false : playing)
+            func isAsInSilence(_ measured: MeasuredVoice?) -> Bool { playing == false || measured?.isSomebodyNear == true }
+            func asks(_ words: String, _ measured: MeasuredVoice?) -> Bool {
+                switch measured {
+                case _ where !(words == request ? firstMayAsk : mayAsk(words)): false
+                case .loudspeaker: false
+                case .none where !isAsInSilence(measured) && !stops: isForTheAssistant(words, playing) || passesWhenNobodyCanTell(words)
+                default: isForTheAssistant(words, isAsInSilence(measured) ? false : playing)
+                }
             }
-            guard isAsked else {
+            if let reader, !stops, activation.measured != .loudspeaker {
+                activation = await reader.hear(activation, begun: begun, isOverSound: playing != false, names: names, closed: closed,
+                                               clock: environment.clock, asks: asks)
+                guard started == requestsStarted else { return false }
+                guard settings.isActive else {
+                    requestRunning = false
+                    return false
+                }
+            }
+            guard asks(activation.request ?? request, activation.measured) else {
                 ShortcutTrace.log("not for the assistant; the window goes on", category: "wake")
                 transcripts.record(.discarded, request)
-                status.hearing = .setAside(request, isAsInSilence ? .notARequest : .soundPlaying)
+                status.hearing = .setAside(request, isAsInSilence(activation.measured) ? .notARequest : .soundPlaying)
                 finishRequest(madeRequest: false)
                 return false
             }
-            activation.isJudgedRequest = isAsInSilence
-        } else if let request = activation.request, activation.soundWhileSaid == true, !StopPhrases.stopsTheAssistant(request) {
-            let started = requestsStarted
-            activation.measured = await measure(activation)
-            guard started == requestsStarted else { return false }
+            activation.isJudgedRequest = isAsInSilence(activation.measured)
+        } else if activation.request.map(StopPhrases.stopsTheAssistant) != true {
+            let started = requestsStarted, isOverSound = activation.soundWhileSaid == true
+            let begun = isOverSound ? reader?.begin(activation) : nil
+            if isOverSound, activation.request != nil || reader != nil {
+                activation.measured = await measure(activation)
+                guard started == requestsStarted else { return false }
+            }
+            if activation.measured == .loudspeaker, activation.request == nil {
+                activation.measured = nil
+            } else if activation.measured != .loudspeaker, let reader {
+                activation = await reader.hear(activation, begun: begun, isOverSound: isOverSound, names: names, closed: closed,
+                                               clock: environment.clock, asks: { _, _ in true })
+                guard started == requestsStarted else { return false }
+            }
             // The name too was said by what this Mac plays.
-            guard settings.isActive, activation.measured != .loudspeaker else {
+            if activation.measured == .loudspeaker {
                 ShortcutTrace.log("call refused: this Mac said it", category: "wake")
-                transcripts.record(.discarded, request)
+                transcripts.record(.discarded, activation.request ?? activation.written)
+                finishRequest(madeRequest: false)
+                return false
+            }
+            guard settings.isActive else {
                 finishRequest(madeRequest: false)
                 return false
             }
         }
+        activation.sound = nil
         guard presence.confirmPresent() else {
             ShortcutTrace.log("call refused: nobody at the Mac", level: .warning, category: "wake")
             finishRequest(madeRequest: false)
@@ -748,7 +803,10 @@ public final class WakeController {
         return true
     }
 
-    fileprivate func window(until: ContinuousClock.Instant?) { windowChanged(until) }
+    fileprivate func window(until: ContinuousClock.Instant?) {
+        secondReader?.windowChanged(until: hearsSentencesAgain ? until : nil, clock: environment.clock)
+        windowChanged(until)
+    }
 
     private func enqueue(_ command: @escaping @MainActor () async -> Void) {
         let previous = commands
@@ -776,11 +834,10 @@ public final class WakeController {
     @MainActor private struct Handler: WakeActivationHandler {
         weak var controller: WakeController?
 
-        /// Only shows the call: the name alone does not say whether a request follows it. With one, the recognizer of the
-        /// requests is never used, and loading it (Parakeet, 1.3 GB) for every "Versailles" would be waste.
-        /// "Oi Versailles" prepares it when it opens, as the shortcut does.
+        /// Only shows the call: the name alone does not say whether a request follows it.
         func prepareVoiceMode(_ call: WakeActivation) async { controller?.calling(call) }
         func dismissPreparedVoiceMode() async { controller?.notCalling() }
+        func hearAgain(_ mention: WakeActivation) async { controller?.mentioned(mention) }
         nonisolated func voiceLevelChanged(_ level: Float) {
             Task { @MainActor in controller?.callingLevel(level) }
         }

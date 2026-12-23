@@ -214,6 +214,11 @@ public enum RiskClassifier {
         "com.apple.diskutility",
     ]
 
+    /// Whether `application` is an installer or one of those tools: what is pressed in it is no ordinary button.
+    static func changesTheSystem(_ application: String?) -> Bool {
+        normalizedBundleIdentifier(application).map { installerBundleIdentifiers.union(systemToolBundleIdentifiers).contains($0) } ?? false
+    }
+
     /// Why an open-application step needs a confirmation even at low risk, or nil.
     ///
     /// Matches the bundle identifier first and falls back to display-name terms when the app is not
@@ -594,6 +599,8 @@ public enum RiskClassifier {
             "excluir imediatamente", "remover imediatamente",
             // Emptying and clearing data have no Trash to come back from.
             "esvaziar", "limpar historico", "limpar dados", "apagar historico", "clear data", "clear history",
+            "apagar dados", "apagar os dados", "apagar todos os dados", "excluir dados", "excluir os dados", "excluir todos os dados",
+            "delete data", "delete all data", "erase data", "erase all data", "erase all content",
             "clear browsing data",
         ]) {
             return (.high, [.permanentDelete])

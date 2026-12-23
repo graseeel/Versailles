@@ -48,6 +48,9 @@ public final class NotchOverlay: Overlay {
     private var detail: String?
     private var controls = PillControls.none
     private var presentedToken: UUID?
+    /// The question on the pill, and the invitation to answer one by voice, which may come before it does.
+    private var presentedQuestion: UUID?
+    private var invitation: (question: UUID, text: String)?
     private var observers: [Task<Void, Never>] = []
     /// The answer on screen, from its first words until it leaves.
     private(set) var answer: AnswerPresentation?
@@ -248,6 +251,8 @@ public final class NotchOverlay: Overlay {
             controls = .confirmation(Redactor.redact(request.summary))
             signals.confirmationHint = nil
             signals.answerWords = nil
+            presentedQuestion = request.id
+            signals.invitation = invitation?.question == request.id ? invitation?.text : nil
             render()
         }
         if let presentation, presentation == presentedToken {
@@ -263,6 +268,12 @@ public final class NotchOverlay: Overlay {
         signals.answerWords = nil
     }
 
+    public func inviteSpokenAnswer(_ text: String?, to question: UUID) async {
+        invitation = text.map { (question, $0) }
+        guard presentedToken != nil, presentedQuestion == question else { return }
+        signals.invitation = text
+    }
+
     /// A question waits for its answer on the pill.
     public var isAsking: Bool { presentedToken != nil }
 
@@ -272,8 +283,10 @@ public final class NotchOverlay: Overlay {
         signals.answerWords = words
     }
 
-    /// The line under the question now (tests).
-    var presentedHint: String? { presentedToken == nil ? nil : signals.answerWords ?? signals.confirmationHint }
+    /// The line under the question now (tests). An invitation is one only when the question leaves room for it.
+    var presentedHint: String? {
+        presentedToken == nil ? nil : signals.answerWords ?? signals.confirmationHint ?? signals.invitation
+    }
 
     private func cancelErrorExpiry() {
         errorExpiry?.cancel()

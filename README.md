@@ -29,7 +29,11 @@ keys or subscriptions. It is written in Swift 6.
 - **Confirmations.** By default it asks before deleting something for good and
   before using password managers or installers. In Settings you can also have it
   ask before sending, paying, quitting apps and more. Some things, such as
-  password and card fields, are always blocked.
+  password and card fields, are always blocked. When you asked by voice, answer
+  with a click, or just say "confirm" or "cancel". Paying, sharing and the like
+  also need its name ("Versailles, confirm"). Deleting, installers, password
+  managers, the terminal and system settings need the shortcut held down to
+  confirm, or a click.
 - **Stops when told.** Say "stop" (or "pare"), press Escape, or take the mouse.
 
 Simple commands run on the Mac without calling a model. Everything else needs a

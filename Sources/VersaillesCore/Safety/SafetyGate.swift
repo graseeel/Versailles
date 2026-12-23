@@ -164,8 +164,11 @@ public struct SafetyGate: Sendable {
             || (context.target.app == nil
                 && context.target.element != nil
                 && SafetyTextAnalysis.requiresResolvedTarget(step.action))
-        let requiresPhysicalConfirmation = verdict == .confirm && (contaminated || forcePhysicalNoVoice)
-        let voiceConfirmationAllowed = verdict == .confirm && !contaminated && !forcePhysicalNoVoice
+        // Text of the screen that asks for nothing leaves the voice alone: it is in almost every request that goes to the
+        // model. A sign of instructions in it, or a step it wrote, does not.
+        let screenGivesOrders = strongContamination || contaminated && (step.origin == .untrusted || reasons.contains(.injectionObserved))
+        let requiresPhysicalConfirmation = verdict == .confirm && (screenGivesOrders || forcePhysicalNoVoice)
+        let voiceConfirmationAllowed = verdict == .confirm && !requiresPhysicalConfirmation
         // An open that always needs confirmation (terminal, system tool, updater, unnamed or unresolved app)
         // must not be remembered for the session, so the next one asks again.
         let applicationAlwaysConfirms = RiskClassifier.openApplicationNeedsConfirmation(
@@ -196,7 +199,8 @@ public struct SafetyGate: Sendable {
             summary: summary,
             requiresPhysicalConfirmation: requiresPhysicalConfirmation,
             voiceConfirmationAllowed: voiceConfirmationAllowed,
-            sessionRememberAllowed: sessionRememberAllowed
+            sessionRememberAllowed: sessionRememberAllowed,
+            voiceApproval: .needed(for: step, risk: risk, reasons: reasons, context: context, bundleIdentifier: bundleIdentifier)
         )
     }
 

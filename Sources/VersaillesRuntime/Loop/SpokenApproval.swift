@@ -16,29 +16,43 @@ public enum HeldAnswerEnding: Hashable, Sendable {
 
 /// Whose spoken yes answers a question on the screen: only one known to be the person's. A refusal needs none of this.
 ///
-/// The shortcut (or the keyboard) is the person. The name can be said by a video, a call or a voice message, so it counts
-/// only with this Mac silent for the whole answer, and only for a request that was not itself made over sound; it never
-/// approves a deletion for good. A conversation the person opened follows the same rule without the name, when the words
-/// say what they approve. Any other microphone left open approves nothing. What does not count leaves the question open.
+/// The shortcut (or the keyboard) is the person. Anything else may be a video, a call or a voice message, so it counts
+/// only when it cannot have been this Mac: with the Mac silent for the whole answer, for a request that was not itself
+/// made over sound, or over sound when the microphone shows that somebody in the room said the words. The gate says what each
+/// question takes (`VoiceApproval`): to pay, the name; to delete, the shortcut. Without the name, the words also have to be the
+/// button's or say what they approve (`ConfirmationMatcher.isAnswerAlone`). What does not count leaves the question open.
 enum SpokenApproval {
-    /// `inSilence`: for the open microphone, that a conversation the person opened heard no sound of this Mac.
-    /// `terms`: what the question is about (`terms(for:evaluation:given:)`).
+    /// `inSilence`: this Mac played nothing during the answer. `inTheRoom`: it did, and the words were still said by
+    /// somebody near it. False when nobody can tell.
     static func counts(
-        _ origin: RequestOrigin, inSilence: Bool, requestedBy speaker: RequestSpeaker, evaluation: SafetyEvaluation?,
-        words: String = "", terms: [String] = []
+        _ origin: RequestOrigin, inSilence: Bool, inTheRoom: Bool = false, requestedBy speaker: RequestSpeaker,
+        evaluation: SafetyEvaluation?, words: String = ""
     ) -> Bool {
-        switch origin {
+        let isNotThisMac = inTheRoom || inSilence && speaker != .loudspeaker
+        return switch origin {
         case .typed, .shortcut: true
-        case .wakePhrase: inSilence && speaker != .loudspeaker && !erasesForGood(evaluation)
-        case .openMicrophone:
-            inSilence && speaker != .loudspeaker && !erasesForGood(evaluation) && saysEnough(words, terms: terms, evaluation: evaluation)
+        case .wakePhrase: isNotThisMac && evaluation.map { $0.voiceApproval >= .byName } != false
+        case .openMicrophone: isNotThisMac && evaluation?.voiceApproval == .alone && ConfirmationMatcher.isAnswerAlone(words)
         }
+    }
+
+    /// Whether the word on the button approves this without saying what it approves. A deletion for good is named even
+    /// with the shortcut held.
+    static func takesTheButtonsWord(_ evaluation: SafetyEvaluation) -> Bool {
+        evaluation.voiceConfirmationAllowed && !evaluation.requiresPhysicalConfirmation && !erasesForGood(evaluation)
+    }
+
+    /// What a yes to the question needs.
+    static func needed(_ evaluation: SafetyEvaluation?, voiceAllowed: Bool) -> VoiceApproval {
+        guard let evaluation, voiceAllowed, evaluation.voiceConfirmationAllowed, !evaluation.requiresPhysicalConfirmation else { return .byHand }
+        return evaluation.voiceApproval
     }
 
     /// The acts the question is about, in the words an answer may name them with. The gate's own come first; a loss that
     /// can be undone has none there, and is a deletion or a closing by what the question says. At high risk nothing is
     /// added: with no terms, no voice approves it.
     static func terms(for request: ConfirmationRequest, evaluation: SafetyEvaluation?, given: [String]) -> [String] {
+        if erasesForGood(evaluation) { return ["apagar"] }
         guard given.isEmpty, let evaluation, evaluation.risk != .high, evaluation.reasons.contains(.possibleDataLoss) else { return given }
         if case let .press(combo) = request.step.action {
             if combo.key == "delete" || combo.key == "forward-delete" { return ["apagar"] }
@@ -49,36 +63,15 @@ enum SpokenApproval {
         return ["apagar", "fechar"].first { acts.contains(Substring($0)) }.map { [$0] } ?? []
     }
 
-    /// What approves the question with the shortcut held ("pode mandar"); nil when no words do.
+    /// What approves the question with the shortcut held: the act ("pode mandar"), or the button's word when it has not one
+    /// act with a name; nil when no words do.
     static func example(evaluation: SafetyEvaluation?, voiceAllowed: Bool, terms: [String], portuguese: Bool) -> String? {
-        let verbs = terms.map { term in
-            switch term {
-            case "enviar": portuguese ? "mandar" : "send"
-            case "pagar": portuguese ? "pagar" : "pay"
-            case "apagar": portuguese ? "apagar" : "delete"
-            case "fechar": portuguese ? "fechar" : "close"
-            default: term
-            }
-        }
-        let words = (portuguese ? "pode " : verbs.isEmpty ? "yes" : "yes, ") + verbs.joined(separator: " ")
+        let acts = ["enviar": ("mandar", "send"), "pagar": ("pagar", "pay"), "apagar": ("apagar", "delete"), "fechar": ("fechar", "close")]
+        let act = terms.count == 1 ? acts[terms[0]] : nil
+        let words = portuguese ? act.map { "pode \($0.0)" } ?? "confirmar" : act.map { "yes, \($0.1)" } ?? "confirm"
         return ConfirmationMatcher.classify(words, evaluation: evaluation, voiceAllowed: voiceAllowed, expectedTerms: terms) == .approve
-            ? words.trimmingCharacters(in: .whitespaces) : nil
+            ? words : nil
     }
-
-    /// A yes alone is enough only for what neither sends, pays, deletes nor gives something away; the rest says its act.
-    private static func saysEnough(_ words: String, terms: [String], evaluation: SafetyEvaluation?) -> Bool {
-        guard let evaluation else { return false }
-        if terms.isEmpty || terms == ["fechar"] {
-            return Set(evaluation.reasons).subtracting(terms.isEmpty ? [] : [.possibleDataLoss]).isDisjoint(with: saidByName)
-        }
-        let said = ConfirmationResponseEvaluator.sayingTheTerms(words, terms).split(separator: " ")
-        return terms.allSatisfy { said.contains(Substring($0)) }
-    }
-
-    private static let saidByName: Set<SafetyReason> = [
-        .send, .submit, .payment, .purchase, .sensitiveFlow, .sharing, .upload, .permanentDelete, .massDelete,
-        .catastrophicDestruction, .possibleDataLoss, .grantOrApprove, .authenticationApproval,
-    ]
 
     private static func erasesForGood(_ evaluation: SafetyEvaluation?) -> Bool {
         evaluation.map { !Set($0.reasons).isDisjoint(with: [.permanentDelete, .catastrophicDestruction]) } ?? false

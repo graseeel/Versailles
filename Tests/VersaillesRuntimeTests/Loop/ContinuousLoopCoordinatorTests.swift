@@ -13,7 +13,15 @@ actor FakeStopListener: StopOnlyListening {
     private(set) var locales: [String] = []
     private var continuation: AsyncStream<ContinuousVoiceCommand>.Continuation?
 
-    func open(locale: String) async -> AsyncStream<ContinuousVoiceCommand> {
+    private(set) var activities: [StopListeningActivity] = []
+    private(set) var expected: ExpectedAnswer?
+
+    func expectAnswer(_ question: ExpectedAnswer?) async { expected = question }
+
+    func open(locale: String) async -> AsyncStream<ContinuousVoiceCommand> { await open(locale: locale, during: .scroll) }
+
+    func open(locale: String, during activity: StopListeningActivity) async -> AsyncStream<ContinuousVoiceCommand> {
+        activities.append(activity)
         openCount += 1
         locales.append(locale)
         isOpen = true
@@ -36,12 +44,10 @@ actor FakeStopListener: StopOnlyListening {
         continuation?.yield(.stop)
     }
 
-    private(set) var answerBegan: ContinuousClock.Instant?
-
-    /// The person says the name and an answer. `since`: when the name was first heard.
-    func hearAnswer(_ words: String, since: ContinuousClock.Instant? = nil) {
-        answerBegan = since
-        continuation?.yield(.answer(words))
+    /// The person answers, by name unless told otherwise. `since`: when they began; by default, after any question.
+    func hearAnswer(_ words: String, since: ContinuousClock.Instant? = nil, isByName: Bool = true, wordTimes: [UInt64]? = nil) {
+        continuation?.yield(.answer(SpokenAnswer(
+            words: words, isByName: isByName, began: since ?? .now + .seconds(1_000_000), wordTimes: wordTimes)))
     }
 
     /// The microphone dies and does not come back: the stream finishes, as `StopOnlyListener`'s does.

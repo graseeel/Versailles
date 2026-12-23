@@ -590,6 +590,9 @@ actor LoopFakeOverlay: Overlay {
 
     func showConfirmationHint(_ text: String) async { hints.append(text) }
 
+    private(set) var invitations: [(text: String?, question: UUID)] = []
+    func inviteSpokenAnswer(_ text: String?, to question: UUID) async { invitations.append((text, question)) }
+
     func highlight(_ rect: Rect, style: HighlightStyle) async {
         highlights.append((rect, style))
     }

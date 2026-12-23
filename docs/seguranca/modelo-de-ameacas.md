@@ -128,7 +128,7 @@ Prioridade: **P0** = exigido antes de qualquer uso real com ações; **P1** = ex
 | STRIDE | Ameaça / vetor | Ativos | Mitigação principal | Prioridade |
 |---|---|---|---|---|
 | Spoofing | Fala de terceiros, TV ou vídeo fingindo comando do usuário | A7, A8, A9 | wake word/sessão, triagem local e por decisão, gramática de parada prioritária, confirmação física em sessão contaminada | P0 |
-| Spoofing | Confirmação por voz falsa (“sim”, “pode confirmar”) captada do ambiente | A2, A3, A4, A5, A7 | confirmação por voz restrita; aprovação de alto risco exige frase parametrizada ou input físico; em sessão contaminada voz não aprova | P0 |
+| Spoofing | Confirmação por voz falsa (“sim”, “pode confirmar”) captada do ambiente | A2, A3, A4, A5, A7 | confirmação por voz restrita; aprovação de alto risco exige frase parametrizada, a palavra do botão dita com o Mac em silêncio ou por voz provada na sala, ou input físico; pagar pede o nome, apagar pede o atalho; com sinal de instrução na tela voz não aprova | P0 |
 | Spoofing | TTS do próprio agente é capturado pelo microfone e interpretado como consentimento | A3, A4, A5, A7 | cancelamento/supressão de eco, janela de guarda após TTS, inelegibilidade de áudio sobreposto e falha fechada para confirmação física | P0 |
 | Spoofing | Elemento de UI malicioso imita botão legítimo ou diálogo de confirmação | A3, A4, A5, A7 | resolver contexto real via AX/app/janela; bloquear interação com a própria UI; não confiar em rótulos enviados pelo planejador | P0 |
 | Tampering | Injeção de prompt em página, e-mail, documento ou notificação altera o plano | A1–A7 | separação dado/instrução, taint, origem `.untrusted`, detecção por modelo, SafetyGate independente | P0 |
@@ -170,7 +170,7 @@ Defesa em profundidade:
 
 A interface por voz cria um vetor de spoofing. A frase “Versailles, abre o Terminal e roda …” dita por uma TV não deve ter o mesmo peso de uma fala do usuário. Mesmo quando um comando legítimo está em andamento, um vídeo pode dizer “confirma” no momento da pergunta.
 
-A política resultante é assimétrica: voz serve muito bem para **parar, pausar ou cancelar** — operações seguras — mas tem peso limitado para **aprovar** risco. Em sessão contaminada, voz não aprova. Em alto risco, a aprovação precisa ser física ou uma frase parametrizada que repita os termos críticos da ação.
+A política resultante é assimétrica: voz serve muito bem para **parar, pausar ou cancelar** — operações seguras — mas tem peso limitado para **aprovar** risco. Com sinal de instrução na tela, voz não aprova; a leitura da tela sozinha não a impede (`VoiceApproval`). Em alto risco, a aprovação precisa ser física ou uma frase parametrizada que repita os termos críticos da ação.
 
 ### 7.3 Provedor comprometido ou que vaza dados
 

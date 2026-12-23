@@ -39,6 +39,33 @@ struct UtteranceClockTests {
         #expect(finals.map(\.wordTimes) == [[1_880_000_000, 2_980_000_000, 3_000_000_000], [6_880_000_000, 6_980_000_000, 7_000_000_000]])
     }
 
+    /// The ranges are the ones the transcriber gave for voices whose pauses were known: `said` is where the voice began.
+    @Test("a word of Apple starts where it was said, not where the pause before it did", arguments: [
+        (" confirmar", 1.32, 3.60, 2.85), (" confirmar", 1.92, 3.48, 2.68), (" presença", 1.74, 3.36, 2.65), (" no", 3.36, 4.68, 4.29),
+        ("Versilles", 1.14, 1.92, 1.00), ("Confirmar", 1.20, 1.74, 1.00), ("Confirm.", 0.96, 2.04, 1.00), ("Pode", 1.02, 1.32, 1.00),
+    ])
+    func whereAWordOfAppleStarts(word: String, start: Double, end: Double, said: Double) throws {
+        let found = try #require(AppleTranscriptAccumulator.word(word, from: start, to: end))
+        #expect(abs(found.lowerBound - said) <= 0.21 && found.lowerBound >= start && found.upperBound == end)
+    }
+
+    @Test("a pause before \"não\" does not seem to come after it, which would leave \"confirmar\" an answer of its own")
+    func thePauseStaysWhereItWas() throws {
+        let não = try #require(AppleTranscriptAccumulator.word(" não", from: 0.5, to: 2.3))
+        let confirmar = try #require(AppleTranscriptAccumulator.word(" confirmar", from: 2.3, to: 3.1))
+        #expect(não.lowerBound > 1.8 && confirmar.lowerBound - não.lowerBound < 1)
+    }
+
+    @Test("with a mark, or several words in one range, only the start is known; a mark alone is no word")
+    func aRangeThatIsNotOneWord() {
+        #expect(AppleTranscriptAccumulator.word(" mandar.", from: 1.38, to: 4.79) == 1.38..<4.79)
+        #expect(AppleTranscriptAccumulator.word("Versailles, abre as notas", from: 1, to: 9) == 1..<9)
+        #expect(AppleTranscriptAccumulator.word("7", from: 1, to: 1.2) == 1..<1.2)
+        #expect(AppleTranscriptAccumulator.word(".", from: 5.58, to: 5.82) == nil)
+        #expect(AppleTranscriptAccumulator.word(" ", from: 1, to: 2) == nil)
+        #expect(AppleTranscriptAccumulator.word("abre", from: .nan, to: 1) == nil)
+    }
+
     @Test func theTimesFollowTheWordsOfApple() {
         var words = AppleTranscriptAccumulator()
         _ = words.ingest("abre", isFinal: false, words: [0.2..<0.5])

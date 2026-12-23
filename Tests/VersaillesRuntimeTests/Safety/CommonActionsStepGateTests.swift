@@ -60,7 +60,7 @@ struct CommonActionsStepGateTests {
         #expect(isAllow(decision), "\(decision)")
     }
 
-    @Test func sendingWithScreenTextInThePromptStillAsksPhysically() async {
+    @Test func sendingWithScreenTextInThePromptStillAsks() async {
         let send = element("eSend", role: .button, rawRole: "AXButton", title: "Enviar", app: mail)
         let step = ActionStep(id: UUID(), action: .click(target: .element(send.id), button: .left, count: 1),
                               origin: .planner)
@@ -72,8 +72,7 @@ struct CommonActionsStepGateTests {
             Issue.record("expected a confirmation, got \(decision)")
             return
         }
-        #expect(evaluation?.requiresPhysicalConfirmation == true)
-        #expect(!voiceAllowed)
+        #expect(voiceAllowed && evaluation?.voiceApproval == .alone)
     }
 
     @Test func typingIntoASecureFieldIsStillBlocked() async {

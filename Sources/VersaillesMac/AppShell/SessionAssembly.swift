@@ -401,18 +401,21 @@ public struct SessionAssembly: Sendable {
                                       logSink: StderrLogSink())
         let voice = VoicePipeline(dependencies: .init(audioInput: microphone, speechToText: speech,
                                                       textToSpeech: synthesis, audioOutput: speakers))
-        // While a continuous scroll runs, the same microphone hears only stop phrases, recognized on this Mac
-        // whatever recognizer the person chose for requests. It never asks for the microphone permission.
+        // While a continuous scroll runs, the same microphone hears only stop phrases, and over a question its answer,
+        // recognized on this Mac whatever recognizer the person chose for requests. It never asks for the microphone
+        // permission.
         let stopListener = StopOnlyListener(
             audioInput: microphone, recognizer: (speech as? AppleSpeechProvider) ?? AppleSpeechProvider(),
             mayOpenMicrophone: mayOpenStopMicrophone ?? { AVCaptureDevice.authorizationStatus(for: .audio) == .authorized },
-            names: { WakePhraseDetector(settings: .load()) }, diagnostics: { ShortcutTrace.log($0) })
+            names: { WakePhraseDetector(settings: .load()) }, diagnostics: { ShortcutTrace.log($0) },
+            hostTime: { EngineAudioInput.hostTimeNanos() })
         return SessionCoordinator(dependencies: .init(router: router, gate: makeGate(), executor: executor,
             observer: observer, voice: voice, overlay: overlay, journal: journal, eventBus: events,
             userActivity: filtered, gateContextEnrichmentProvider: gateEnrichment,
             diagnostics: { ShortcutTrace.log($0) }, frontWaiter: WorkspaceFrontApplicationWaiter(),
             newItemMenuProbe: AXNewItemMenuProbe(), stopListener: stopListener,
-            mediaPlayback: mediaPlayback, recentRequest: recentRequest),
+            mediaPlayback: mediaPlayback, recentRequest: recentRequest,
+            measureVoice: { VoiceInTheRoom.measure(wordsAt: $0) }),
             configuration: .init(silentMode: silent, reopenListeningOnAsk: reopenListeningOnAsk,
                                  answerShortcut: answerShortcut),
             applicationResolver: installedApplications)

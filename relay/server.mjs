@@ -39,6 +39,9 @@ const shape = (required, optional = {}) => (value) =>
     Object.hasOwn(required, key) ? required[key](field) : Object.hasOwn(optional, key) && optional[key](field));
 
 const parseLog = (log) => log.split("\n").filter(Boolean).map((line) => JSON.parse(line));
+const level = (value) => typeof value === "number" && value >= 0 && value <= 1;
+const count = (limit) => (value) => Number.isInteger(value) && value >= 0 && value <= limit;
+const oneOf = (...values) => (value) => values.includes(value);
 // The app counts visible characters, which can take several units here: hence the wider limits.
 const isEntry = shape({ occurredAt: date, appVersion: label(40), area: (value) => AREAS.includes(value), code: label(80), message: text(2_000) });
 const isReport = shape({
@@ -51,6 +54,10 @@ const isReport = shape({
   errors: (value) => Array.isArray(value) && value.length <= 20 && value.every(isEntry),
 }, {
   comment: text(8_000),
+  voice: shape({ appleModel: oneOf("reserved", "ready", "missing", "unsupported"), recognizerFailures: count(9_999) }, {
+    noise: level, minimum: level, loudestVoice: level,
+    microphone: oneOf("builtIn", "bluetooth", "usb", "other"), sampleRate: count(1_000_000), channels: count(999),
+  }),
   logAttachment: shape({
     filename: is("versailles-errors.log"),
     mediaType: is("application/x-ndjson"),

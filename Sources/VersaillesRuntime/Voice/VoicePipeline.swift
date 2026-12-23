@@ -118,6 +118,8 @@ public actor VoicePipeline {
         public var hostTime: (@Sendable () -> UInt64)?
         /// When the shortcut came up, on the same clock. Nil: when ``VoicePipeline/finishUtterance()`` is called.
         public var releasedAt: (@Sendable () -> UInt64?)?
+        /// How loud the voice of a request said with the shortcut held was, once it became words (``HeldVoiceLevel``).
+        public var voiceHeard: (@Sendable (Float) -> Void)?
 
         public init(
             audioInput: any AudioInput,
@@ -126,8 +128,10 @@ public actor VoicePipeline {
             audioOutput: (any AudioOutput)? = nil,
             voiceInput: @escaping @Sendable () -> VoiceInputSettings = { VoiceInputSettings.load() },
             hostTime: (@Sendable () -> UInt64)? = nil,
-            releasedAt: (@Sendable () -> UInt64?)? = nil
+            releasedAt: (@Sendable () -> UInt64?)? = nil,
+            voiceHeard: (@Sendable (Float) -> Void)? = nil
         ) {
+            self.voiceHeard = voiceHeard
             self.releasedAt = releasedAt
             self.hostTime = hostTime
             self.audioInput = audioInput
@@ -169,6 +173,7 @@ public actor VoicePipeline {
     private var isMuted = false
     private var speechGeneration: UInt64 = 0
     private var detector = VoiceEndpointingDetector()
+    private var heldVoice = HeldVoiceLevel()
     private var words = WordsEndpoint(marksPauses: false)
     /// `userSpeechStarted` went out for this utterance.
     private var speechAnnounced = false
@@ -300,6 +305,7 @@ public actor VoicePipeline {
         self.session = session
         isListening = true
         detector.reset()
+        heldVoice = HeldVoiceLevel()
         voiceAtTheRelease = VoiceAtTheRelease()
         lastHeard = 0
         endRelease()
@@ -684,6 +690,7 @@ public actor VoicePipeline {
                 }
                 let level = ChunkRMSLevel.level(of: chunk)
                 levelContinuation.yield(level)
+                if manualEndpointing { heldVoice.hear(level, for: ReplyHeldAudio.duration(of: chunk)) }
                 _ = await noteLevel(level)
                 if !manualEndpointing, isSpeaking {
                     // A reply plays and nobody talked over it yet: what the microphone hears is held.
@@ -779,6 +786,9 @@ public actor VoicePipeline {
         }
         await pending.waitForFinal(timeout: configuration.finalDrainTimeout)
         for transcript in pending.drainAndResetFinal() {
+            if transcript.isFinal, transcript.text.contains(where: \.isLetter), let level = heldVoice.level {
+                dependencies.voiceHeard?(level)
+            }
             eventsContinuation.yield(.transcript(transcript))
         }
         // A stop() that crossed the wait already tore listening down and emits nothing more.

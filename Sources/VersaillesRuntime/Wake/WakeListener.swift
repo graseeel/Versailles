@@ -129,7 +129,19 @@ public actor WakeListener {
     private var isFirstFrame = true
     /// Where the last call ended: over, nobody hears it again.
     private var callEnd: UInt64?
+    private let knownVoiceLevel: (@Sendable () -> Float?)?
+    /// ``WakeListenerReport/recognizerWorks`` was said, and no failure came since.
+    private var saidItWorks = false
+    // What the screen is told, while it looks.
+    private var isTesting = false
+    private var isWindowOpen = false
+    private var hearing = WakeHearing.quiet
+    private var toldMinimum: Float?
+    private var toldAt: ContinuousClock.Instant?
+    /// The loudest voice heard since this listener was made, for a report.
+    private var loudestVoice: Float = 0
 
+    /// `knownVoiceLevel`: read each time the microphone opens (``WakeVoiceGate/knownVoiceLevel``).
     public init(
         settings: WakeSettings,
         audio: any WakeAudioSource,
@@ -143,10 +155,12 @@ public actor WakeListener {
         isOrder: (@Sendable (String) -> Bool)? = nil,
         tail: MicrophoneTail? = nil,
         handingOver: (@Sendable (WakeActivation) -> (@Sendable () async -> Void)?)? = nil,
+        knownVoiceLevel: (@Sendable () -> Float?)? = nil,
         onReport: @escaping @Sendable (WakeListenerReport) -> Void = { _ in }
     ) {
         self.tail = tail
         self.handingOver = handingOver
+        self.knownVoiceLevel = knownVoiceLevel
         self.soundPlaying = soundPlaying
         self.onReport = onReport
         self.onRefusal = onRefusal
@@ -169,6 +183,15 @@ public actor WakeListener {
     public var settings: WakeSettings { machine.settings }
     /// The gate's current noise floor, for diagnostics.
     public var noiseFloor: Float { gate.noiseFloor }
+    /// What the gate decides by, and the loudest voice it let through, for a report.
+    public var levels: (gate: WakeGateLevels, loudestVoice: Float) { (gate.levels, loudestVoice) }
+
+    /// The test of Ajustes is on screen: what is heard is told, whether or not the window is open.
+    public func setTesting(_ testing: Bool) async {
+        isTesting = testing
+        // Whoever looked before may have stopped, and whoever looks now sees the minimum at once.
+        if testing || !isWatched { await tell(.quiet) }
+    }
 
     /// Starts listening if the settings ask for it. Does nothing when they are off.
     public func start() async {
@@ -228,6 +251,7 @@ public actor WakeListener {
     }
 
     private func perform(_ effects: [WakeEffect]) async {
+        let wasChecking = reportedState == .recognizing
         if machine.state != reportedState {
             let now = clock.now
             onReport(.left(reportedState, by: machine.changedBy, after: now - (reportedSince ?? now), levels: gate.levels))
@@ -279,9 +303,20 @@ public actor WakeListener {
                 activation.isUnfinished = isUnfinished
                 await handler.openVoiceMode(activation)
             case .followUpOpened(let until):
+                isWindowOpen = true
                 await handler.followUpWindowChanged(isOpen: true, until: until)
             case .followUpClosed:
+                isWindowOpen = false
                 await handler.followUpWindowChanged(isOpen: false, until: nil)
+                if !isWatched { await tell(.quiet) }
+            }
+        }
+        if isWatched, wasChecking, machine.isListening, machine.state != .recognizing {
+            if case .voice = hearing {
+                await tell(.setAside("", .noWords))
+            } else if isTesting, let refused = refusals.last {
+                // Only the test says that words were no call: the window has its own rule, and says why itself.
+                await tell(.setAside(refused.text, .nameNotRecognized))
             }
         }
         updateTimer()
@@ -362,6 +397,7 @@ public actor WakeListener {
     private func consume(_ stream: AsyncStream<WakeAudioFrame>, generation: Int) {
         guard generation == listeningGeneration else { return }
         onReport(.microphoneOpened)
+        if let knownVoiceLevel { gate.knownVoiceLevel = knownVoiceLevel() }
         isFirstFrame = true
         consumeTask = Task { [weak self] in
             for await frame in stream {
@@ -401,7 +437,7 @@ public actor WakeListener {
                 do {
                     try await session.append(frame.chunk)
                 } catch {
-                    await recognitionFailed(generation: current.generation)
+                    await recognitionFailed(error, generation: current.generation)
                 }
             case .finishing:
                 break
@@ -413,7 +449,9 @@ public actor WakeListener {
             voiceSince = heardAt
             voiceBeganBefore = frame.age > .zero ? frame.chunk.hostTimeNanos : nil
         }
+        if gate.isVoiceActive { loudestVoice = max(loudestVoice, frame.level) }
         noticeSound(speaking: change == .voiceStarted || recognition != nil)
+        if isWatched { await tellLevel(frame.level) }
         switch change {
         case .voiceStarted: await send(.voiceStarted)
         case .voiceEnded: await send(.voiceEnded)
@@ -450,6 +488,44 @@ public actor WakeListener {
     private func quietBeforeVoice() -> Duration {
         guard let quietSince = gate.quietSince else { return configuration.preRoll }
         return min(configuration.preRoll, (frameHeardAt ?? clock.now) - quietSince)
+    }
+
+    // MARK: What the screen is told
+
+    private var isWatched: Bool { isTesting || isWindowOpen }
+
+    /// The level of a voice with no words yet. The words, and why they were set aside, stay until the next voice.
+    private func tellLevel(_ level: Float) async {
+        if recognition?.lastText.isEmpty == false { return }
+        switch hearing {
+        case .quiet, .voice: break
+        case .words, .setAside:
+            // The end of the same voice says nothing new.
+            if machine.state == .ignoring { return }
+            if !gate.isVoiceActive, let toldAt, clock.now - toldAt < .seconds(2) { return }
+        }
+        // The test also shows the voice that does not reach the minimum.
+        if gate.isVoiceActive || (isTesting && recognition == nil && level > gate.noiseFloor * 1.5) {
+            // Two decimals are more than a drawing shows.
+            await tell(.voice(level: (level * 100).rounded() / 100))
+        } else if case .voice = hearing {
+            // With the recognizer still at it, what comes of the voice is about to be known.
+            if recognition == nil { await tell(.quiet) }
+        } else if isTesting {
+            // The minimum follows the noise of the room.
+            await tell(hearing)
+        }
+    }
+
+    private func tell(_ now: WakeHearing) async {
+        var minimum = isWatched ? gate.onsetLevel : nil
+        // The noise of the room moves it a little all the time.
+        if let told = toldMinimum, let new = minimum, abs(new - told) < told * 0.15 { minimum = told }
+        guard now != hearing || minimum != toldMinimum else { return }
+        if now != hearing { toldAt = clock.now }
+        hearing = now
+        toldMinimum = minimum
+        await handler.hearingChanged(now, minimumLevel: minimum)
     }
 
     // MARK: Sound of this Mac
@@ -522,7 +598,7 @@ public actor WakeListener {
                 let session = try await recognizer.makeWakeSession(locale: locale, format: format, contextualPhrases: phrases)
                 await self?.sessionReady(session, generation: generation)
             } catch {
-                await self?.recognitionFailed(generation: generation)
+                await self?.recognitionFailed(error, generation: generation)
             }
         }
     }
@@ -538,7 +614,7 @@ public actor WakeListener {
                     await self?.transcriptArrived(transcript, generation: generation)
                 }
             } catch {
-                await self?.recognitionFailed(generation: generation)
+                await self?.recognitionFailed(error, generation: generation)
             }
         }
         recognition = current
@@ -560,7 +636,7 @@ public actor WakeListener {
             do {
                 try await session.append(chunk)
             } catch {
-                await recognitionFailed(generation: generation)
+                await recognitionFailed(error, generation: generation)
                 break
             }
         }
@@ -576,11 +652,18 @@ public actor WakeListener {
             // Once its input is closed, all it writes is of the audio before that.
             if case .finishing = current.stage {} else { recognition?.heardUntil = lastFrameEnd }
         }
+        if !saidItWorks, !transcript.text.isEmpty {
+            saidItWorks = true
+            onReport(.recognizerWorks)
+        }
+        if isWatched, !transcript.text.isEmpty { await tell(.words(transcript.text)) }
         await send(.transcript(transcript.text, isFinal: transcript.isFinal))
     }
 
-    private func recognitionFailed(generation: Int) async {
+    private func recognitionFailed(_ error: any Error, generation: Int) async {
         guard recognition?.generation == generation else { return }
+        saidItWorks = false
+        onReport(.recognizerFailed(WakeRecognizerError(error)))
         await send(.recognizerFailed)
     }
 
@@ -607,7 +690,7 @@ public actor WakeListener {
         do {
             try await session.finishInput()
         } catch {
-            await recognitionFailed(generation: generation)
+            await recognitionFailed(error, generation: generation)
         }
     }
 

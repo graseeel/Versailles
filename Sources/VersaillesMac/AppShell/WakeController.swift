@@ -9,14 +9,31 @@ import VersaillesRuntime
 public final class WakeStatusModel {
     /// Why the listening is on and cannot run, or nil.
     public internal(set) var unavailability: WakeUnavailability?
+    /// The Apple speech model is being downloaded: how much of it, 0...1. Nil when it is not.
+    public internal(set) var downloadProgress: Double?
+    /// Why the last download did not finish; nil once another one starts, or none is needed.
+    public internal(set) var downloadProblem: WakeDownloadProblem?
+    /// What the microphone hears, while the window is open or ``isTesting``. ``WakeHearing/quiet`` otherwise.
+    public internal(set) var hearing = WakeHearing.quiet
+    /// The level a voice must pass to be heard, on the scale of ``WakeHearing/voice(level:)``. Nil while ``hearing`` is not said.
+    public internal(set) var minimumLevel: Float?
+    /// The test of Ajustes is on screen: it listens and says what it hears, and nothing is done with it.
+    public var isTesting = false {
+        didSet { if isTesting != oldValue { testingChanged(isTesting) } }
+    }
     /// The person changed something in Ajustes, already saved.
     @ObservationIgnored var settingsChanged: (WakeSettings) -> Void = { _ in }
     /// Ajustes opened: what kept the listening from running may be solved.
     @ObservationIgnored var refresh: () -> Void = {}
     /// The person chose another speech language, already saved.
     @ObservationIgnored var speechLanguageChanged: () -> Void = {}
+    @ObservationIgnored var testingChanged: (Bool) -> Void = { _ in }
+    @ObservationIgnored var tryingAgain: () -> Void = {}
 
     public init() {}
+
+    /// The person clicked "Tentar de novo".
+    public func tryAgain() { tryingAgain() }
 }
 
 /// Runs the wake listening for the app: when it exists, when its microphone gives way, and when it comes back.
@@ -61,6 +78,12 @@ public final class WakeController {
         /// A call that already said its request opens the microphone of "pare" 0.25 s later, or is over before: the wake one
         /// waits at most this for either.
         public var bridgeLimit: Duration
+        /// Downloads the speech model of a language, telling how much of it came.
+        public var download: @Sendable (_ locale: String, _ progress: @escaping @Sendable (Double) -> Void) async throws -> Void
+        /// How loud the person's voice is known to arrive at the microphone in use (`MicrophoneVoiceMemory`).
+        public var knownVoiceLevel: @Sendable () -> Float?
+        /// The waits before trying again a recognizer that fails; the last one repeats.
+        public var recognizerRetries: [Duration]
 
         public init(
             makeAudio: @escaping @Sendable () -> any WakeAudioSource = { WakeEngineAudioSource() },
@@ -78,8 +101,16 @@ public final class WakeController {
             retry: Duration = .seconds(30),
             closesMicrophoneFirst: Bool = false,
             tail: MicrophoneTail? = nil,
-            bridgeLimit: Duration = .milliseconds(700)
+            bridgeLimit: Duration = .milliseconds(700),
+            download: @escaping @Sendable (String, @escaping @Sendable (Double) -> Void) async throws -> Void = {
+                try await AppleWakeRecognizer.download(locale: $0, progress: $1)
+            },
+            knownVoiceLevel: @escaping @Sendable () -> Float? = { nil },
+            recognizerRetries: [Duration] = [.seconds(5), .seconds(30), .seconds(120)]
         ) {
+            self.download = download
+            self.knownVoiceLevel = knownVoiceLevel
+            self.recognizerRetries = recognizerRetries
             self.tail = tail
             self.bridgeLimit = bridgeLimit
             self.makeAudio = makeAudio
@@ -151,22 +182,35 @@ public final class WakeController {
     /// Commands to the listener run one after another, in the order given.
     private var commands: Task<Void, Never>?
     private var pendingCommands = 0
+    private var downloading: Task<Void, Never>?
+    private var downloadLocale: String?
+    /// The person asked for the model and it was not tried since: one try for each time they ask.
+    private var mayDownload = false
+    /// Failures of the recognizer since it last wrote something, and the waits they already cost.
+    private(set) var recognizerFailures = 0
+    private var recognizerWaits = 0
 
     public init(status: WakeStatusModel, environment: Environment, presence: SessionPresence? = nil) {
         self.status = status
         self.environment = environment
         self.presence = presence ?? SessionPresence()
         status.settingsChanged = { [weak self] in self?.apply($0) }
-        status.refresh = { [weak self] in self?.refresh() }
+        status.refresh = { [weak self] in self?.askAgain() }
+        status.tryingAgain = { [weak self] in self?.askAgain() }
+        status.testingChanged = { [weak self] testing in
+            guard let self, let listener else { return }
+            enqueue { await listener.setTesting(testing) }
+        }
         status.speechLanguageChanged = { [weak self] in
             guard let self, self.settings.isActive else { return }
+            self.mayDownload = true
             self.reconcile()
         }
     }
 
     /// Nothing alive: no listener (so no microphone), no observer, no timer, no task.
     public var isIdle: Bool {
-        listener == nil && !presence.isObserving && ending == nil && retrying == nil && commands == nil
+        listener == nil && !presence.isObserving && ending == nil && retrying == nil && commands == nil && downloading == nil
     }
 
     /// A request is being asked, runs, or ended and the listening is not back yet. The window closes a moment before the app
@@ -182,6 +226,8 @@ public final class WakeController {
 
     /// Applies the settings now: at launch, and at every change in Ajustes.
     public func apply(_ settings: WakeSettings) {
+        // Turned on, or on already when the app opened.
+        if settings.isActive, !self.settings.isActive { mayDownload = true }
         self.settings = settings
         // Off and nothing to undo: not even a task.
         guard settings.isActive || !isIdle else {
@@ -189,6 +235,17 @@ public final class WakeController {
             return
         }
         reconcile()
+    }
+
+    /// The person opened Ajustes, or clicked "Tentar de novo": what failed is tried once more, now.
+    private func askAgain() {
+        mayDownload = true
+        guard settings.isActive, status.unavailability == .recognizerFailed else { return refresh() }
+        recognizerWaits = 0
+        enqueue { [weak self] in
+            await self?.release()
+            await self?.reconcileNow()
+        }
     }
 
     /// Something outside may have changed (a permission given, a model installed): looks again if it is on.
@@ -218,6 +275,9 @@ public final class WakeController {
             if ending != nil { requestRunning = false }
             ending = nil
             status.unavailability = nil
+            stopDownload()
+            status.downloadProblem = nil
+            (recognizerFailures, recognizerWaits) = (0, 0)
             await release()
             return
         }
@@ -233,12 +293,18 @@ public final class WakeController {
         let reason = await environment.unavailability(locale)
         // Turned off, or the screen locked, while asking: the command those queued comes next.
         guard settings.isActive, presence.isPresent else { return }
-        status.unavailability = reason
+        if downloadLocale != locale || reason != .speechModelNotInstalled { stopDownload() }
+        // The microphone that did not open is asked again, by a new listener.
+        if reason == nil, status.unavailability == .microphoneUnavailable { await release() }
+        // Still failing until it writes something.
+        status.unavailability = reason ?? (isRecognizerFailing ? .recognizerFailed : nil)
         if let reason {
             ShortcutTrace.log("cannot listen reason=\(reason.rawValue)", level: .warning, category: "wake")
             await release()
+            if reason == .speechModelNotInstalled { startDownload(locale: locale) }
             return
         }
+        status.downloadProblem = nil
         if let listener, listenerLocale == locale {
             await listener.update(settings: settings)
             return
@@ -248,6 +314,7 @@ public final class WakeController {
         self.listener = listener
         listenerLocale = locale
         environment.tail?.keep(true)
+        if status.isTesting { await listener.setTesting(true) }
         if requestRunning { await listener.requestStarted() }
         await listener.start()
     }
@@ -265,6 +332,7 @@ public final class WakeController {
                 return Self.wait(for: handovers.begin(for: call), in: environment,
                                  limit: call.request == nil ? environment.handoverLimit : environment.bridgeLimit)
             },
+            knownVoiceLevel: environment.knownVoiceLevel,
             onReport: { [weak self] report in
                 switch report {
                 case .left(let state, let reason, let time, let levels):
@@ -275,8 +343,108 @@ public final class WakeController {
                     Task { @MainActor in self?.microphoneChanged(failed: false, listener: id) }
                 case .microphoneFailed:
                     Task { @MainActor in self?.microphoneChanged(failed: true, listener: id) }
+                case .recognizerFailed(let error):
+                    ShortcutTrace.log("recognizer failed \(error)", level: .warning, category: "wake")
+                    Task { @MainActor in self?.recognizerFailed(listener: id) }
+                case .recognizerWorks:
+                    Task { @MainActor in self?.recognizerWorks(listener: id) }
                 }
             })
+    }
+
+    /// How the listening is, for a report of the person's. Reads only.
+    public func report() async -> FailureReportVoice {
+        let levels = await listener?.levels
+        let microphone = MicrophoneInUse.current()
+        var model = FailureReportVoice.AppleModel.unsupported
+        if #available(macOS 26, *) { model = await AppleSpeechInventory.system.reported(ofBCP47: WakeSettings.recognizerLocale()) }
+        return FailureReportVoice(
+            appleModel: model, recognizerFailures: recognizerFailures, noise: levels?.gate.floor, minimum: levels?.gate.onset,
+            loudestVoice: levels?.loudestVoice, microphone: microphone?.kind, sampleRate: microphone?.sampleRate,
+            channels: microphone?.channels)
+    }
+
+    // MARK: - The speech model
+
+    private func startDownload(locale: String) {
+        guard mayDownload, downloading == nil else { return }
+        mayDownload = false
+        downloadLocale = locale
+        status.downloadProblem = nil
+        status.downloadProgress = 0
+        ShortcutTrace.log("downloading the speech model", category: "wake")
+        downloading = Task { [weak self, environment] in
+            var problem: WakeDownloadProblem?
+            do {
+                try await environment.download(locale) { part in
+                    Task { @MainActor in self?.downloaded(part, locale: locale) }
+                }
+            } catch {
+                problem = Self.problem(of: error)
+                if !Task.isCancelled {
+                    ShortcutTrace.log("speech model not downloaded \(WakeRecognizerError(error))", level: .warning, category: "wake")
+                }
+            }
+            guard let self, !Task.isCancelled else { return }
+            downloading = nil
+            stopDownload()
+            status.downloadProblem = problem
+            if problem == nil { reconcile() }
+        }
+    }
+
+    private func downloaded(_ part: Double, locale: String) {
+        guard downloading != nil, downloadLocale == locale, part.isFinite else { return }
+        // Whole hundredths, and never back: the screen draws each change.
+        let part = (min(1, max(0, part)) * 100).rounded() / 100
+        if part > status.downloadProgress ?? 0 { status.downloadProgress = part }
+    }
+
+    private func stopDownload() {
+        downloading?.cancel()
+        downloading = nil
+        downloadLocale = nil
+        if status.downloadProgress != nil { status.downloadProgress = nil }
+    }
+
+    nonisolated static func problem(of error: any Error) -> WakeDownloadProblem {
+        var next: NSError? = error as NSError
+        while let error = next {
+            switch (error.domain, error.code) {
+            case (NSURLErrorDomain, _): return .offline
+            case (NSCocoaErrorDomain, NSFileWriteOutOfSpaceError), (NSPOSIXErrorDomain, Int(ENOSPC)): return .noSpace
+            default: next = error.userInfo[NSUnderlyingErrorKey] as? NSError
+            }
+        }
+        return .failed
+    }
+
+    // MARK: - A recognizer that fails
+
+    /// Once may be chance.
+    private var isRecognizerFailing: Bool { recognizerFailures >= 2 }
+
+    private func recognizerFailed(listener id: Int) {
+        guard id == listenerID, listener != nil else { return }
+        recognizerFailures += 1
+        guard isRecognizerFailing else { return }
+        status.unavailability = .recognizerFailed
+        let waits = environment.recognizerRetries
+        guard retrying == nil, !waits.isEmpty else { return }
+        let wait = waits[min(recognizerWaits, waits.count - 1)]
+        recognizerWaits += 1
+        ShortcutTrace.log("recognizer failed \(recognizerFailures) times; trying again in \(wait)", level: .warning, category: "wake")
+        startAgain(after: wait)
+    }
+
+    private func recognizerWorks(listener id: Int) {
+        guard id == listenerID, listener != nil else { return }
+        if isRecognizerFailing {
+            retrying?.cancel()
+            retrying = nil
+        }
+        (recognizerFailures, recognizerWaits) = (0, 0)
+        if status.unavailability == .recognizerFailed { status.unavailability = nil }
     }
 
     private func release() async {
@@ -291,14 +459,19 @@ public final class WakeController {
     private func microphoneChanged(failed: Bool, listener id: Int) {
         guard id == listenerID, listener != nil else { return }
         guard failed else {
-            status.unavailability = nil
+            status.unavailability = isRecognizerFailing ? .recognizerFailed : nil
             return
         }
         status.unavailability = .microphoneUnavailable
         ShortcutTrace.log("microphone unavailable; trying again in \(environment.retry)", level: .warning, category: "wake")
+        startAgain(after: environment.retry)
+    }
+
+    /// A new listener after a wait, which also looks at the permission and at the model again.
+    private func startAgain(after wait: Duration) {
         retrying?.cancel()
         retrying = Task { [weak self, environment] in
-            do { try await environment.clock.sleep(for: environment.retry) } catch { return }
+            do { try await environment.clock.sleep(for: wait) } catch { return }
             guard let self, !Task.isCancelled else { return }
             retrying = nil
             enqueue { [weak self] in
@@ -417,7 +590,7 @@ public final class WakeController {
     /// The name in the text so far. Over this Mac's sound a video may have said it, so it is shown only when the microphone
     /// measured somebody in the room; if not, the final text opens the pill as always.
     func calling(_ call: WakeActivation) {
-        guard settings.isActive, !requestRunning else { return }
+        guard settings.isActive, !requestRunning, !status.isTesting else { return }
         if !showsCall {
             guard call.soundWhileSaid == false || measureBySound(call) != nil else { return }
             showsCall = true
@@ -428,6 +601,12 @@ public final class WakeController {
 
     func callingLevel(_ level: Float) {
         if showsCall { callLevel(level) }
+    }
+
+    /// What the listener hears, for the pill of the window and for the test.
+    func hears(_ hearing: WakeHearing, minimumLevel: Float?) {
+        if status.hearing != hearing { status.hearing = hearing }
+        if status.minimumLevel != minimumLevel { status.minimumLevel = minimumLevel }
     }
 
     func notCalling() {
@@ -455,6 +634,14 @@ public final class WakeController {
                     handovers.release()
                 }
             }
+            return false
+        }
+        // Only a test: the words are on the screen already, and nothing is done with them.
+        if status.isTesting {
+            if activation.phrase == nil, let request = activation.request { status.hearing = .setAside(request, .nameNotRecognized) }
+            ShortcutTrace.log("called in the test byName=\(activation.phrase != nil)", category: "wake")
+            requestRunning = true
+            finishRequest(madeRequest: false)
             return false
         }
         let words = activation.request?.split(separator: " ").count ?? 0
@@ -492,6 +679,7 @@ public final class WakeController {
             guard isAsked else {
                 ShortcutTrace.log("not for the assistant; the window goes on", category: "wake")
                 transcripts.record(.discarded, request)
+                status.hearing = .setAside(request, isAsInSilence ? .notARequest : .soundPlaying)
                 finishRequest(madeRequest: false)
                 return false
             }
@@ -567,6 +755,10 @@ public final class WakeController {
 
         func followUpWindowChanged(isOpen: Bool, until: ContinuousClock.Instant?) async {
             controller?.window(until: isOpen ? until : nil)
+        }
+
+        func hearingChanged(_ hearing: WakeHearing, minimumLevel: Float?) async {
+            controller?.hears(hearing, minimumLevel: minimumLevel)
         }
     }
 }

@@ -331,7 +331,8 @@ final class AppComposition {
             soundPlaying: { CoreAudioPlaybackProbe.anotherProcessIsAudible() },
             isOrder: isAnOrderHeardWrong,
             closesMicrophoneFirst: UserDefaults.standard.bool(forKey: WakeController.closesMicrophoneFirstKey),
-            tail: assembly.tail))
+            tail: assembly.tail,
+            knownVoiceLevel: { MicrophoneVoiceMemory().level }))
         controller.open = { [weak self] in self?.openForVoice($0) ?? false }
         controller.isForTheAssistant = { [installedApplications, recent = assembly.recentRequest] request, playing in
             let local = RoutingServices(registry: ProviderRegistry(), applications: installedApplications).fastPath
@@ -379,6 +380,7 @@ final class AppComposition {
             self?.settled()
         }
         wake = controller
+        FailureReportingModel.shared.voice = { [weak controller] in await controller?.report() }
         controller.apply(.load())
     }
 

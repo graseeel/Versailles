@@ -190,21 +190,42 @@ struct DobraConfirmationTests {
     }
 }
 
-@Suite @MainActor
-struct DobraInputTests {
-    @Test func requiresUntaggedHIDFromOutsideTheApp() throws {
-        // Local metadata fixtures only. Never post an event to the session.
-        for sourceID in [CGEventSourceStateID.hidSystemState, .combinedSessionState, .privateState] {
-            let source = try #require(CGEventSource(stateID: sourceID))
-            let click = try #require(CGEvent(mouseEventSource: source, mouseType: .leftMouseUp,
-                                             mouseCursorPosition: .zero, mouseButton: .left))
-            click.setIntegerValueField(.eventSourceUnixProcessID, value: Int64(getpid()))
-            #expect(!ConfirmationClick.isUserInput(click))
-            click.setIntegerValueField(.eventSourceUnixProcessID, value: 0)
-            #expect(ConfirmationClick.isUserInput(click) == (sourceID == .hidSystemState))
-            click.setIntegerValueField(.eventSourceUserData, value: 0x5645_5253_0000_0001)
-            #expect(!ConfirmationClick.isUserInput(click))
+@Suite struct DobraInputTests {
+    private let app: Int64 = 100
+    private let hardware = Int64(CGEventSourceStateID.hidSystemState.rawValue)
+    private let agentTag: Int64 = 0x5645_5253_0000_0001
+
+    /// The rule alone: no event is made, so it runs where the window server does not answer.
+    @Test func requiresUntaggedHIDFromOutsideTheApp() {
+        for state in [CGEventSourceStateID.hidSystemState, .combinedSessionState, .privateState] {
+            let state = Int64(state.rawValue)
+            func accepts(from process: Int64, tag: Int64 = 0) -> Bool {
+                ConfirmationClick.isUserInput(sourceState: state, sourceProcess: process, userData: tag, appProcess: app)
+            }
+            #expect(!accepts(from: app))
+            #expect(accepts(from: 0) == (state == hardware))
+            #expect(!accepts(from: 0, tag: agentTag))
         }
+    }
+
+    /// That what is read from an event is what the rule gets. Makes real events, which asks the window server: CI
+    /// skips it by name. Never posts one.
+    @Test @MainActor func confirmationClickReadsARealEvent() throws {
+        func click(_ state: CGEventSourceStateID) throws -> CGEvent {
+            let source = try #require(CGEventSource(stateID: state))
+            let event = try #require(CGEvent(mouseEventSource: source, mouseType: .leftMouseUp,
+                                             mouseCursorPosition: .zero, mouseButton: .left))
+            event.setIntegerValueField(.eventSourceUnixProcessID, value: 0)
+            return event
+        }
+        #expect(!ConfirmationClick.isUserInput(try click(.combinedSessionState)))
+        let event = try click(.hidSystemState)
+        #expect(ConfirmationClick.isUserInput(event))
+        event.setIntegerValueField(.eventSourceUnixProcessID, value: Int64(getpid()))
+        #expect(!ConfirmationClick.isUserInput(event))
+        event.setIntegerValueField(.eventSourceUnixProcessID, value: 0)
+        event.setIntegerValueField(.eventSourceUserData, value: agentTag)
+        #expect(!ConfirmationClick.isUserInput(event))
     }
 }
 

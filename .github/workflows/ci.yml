@@ -46,6 +46,7 @@ jobs:
         run: |
           swift test -Xswiftc -warnings-as-errors \
             --skip 'DobraPanelTests' \
+            --skip 'confirmationClickReadsARealEvent' \
             --skip 'AppShellPanelTests' \
             --skip 'InvocationPanelWindowTests' \
             --skip 'screenCaptureKitListsDisplaysInGlobalPoints' \

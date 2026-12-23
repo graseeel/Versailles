@@ -42,8 +42,16 @@ struct ConfirmationClick: NSViewRepresentable {
     }
 
     static func isUserInput(_ event: CGEvent) -> Bool {
-        event.getIntegerValueField(.eventSourceUserData) != CGInputMapping.defaultAgentEventTag
-            && event.getIntegerValueField(.eventSourceStateID) == Int64(CGEventSourceStateID.hidSystemState.rawValue)
-            && event.getIntegerValueField(.eventSourceUnixProcessID) != Int64(getpid())
+        isUserInput(sourceState: event.getIntegerValueField(.eventSourceStateID),
+                    sourceProcess: event.getIntegerValueField(.eventSourceUnixProcessID),
+                    userData: event.getIntegerValueField(.eventSourceUserData),
+                    appProcess: Int64(getpid()))
+    }
+
+    /// The rule apart from the event: making an event asks the window server, which may not answer.
+    static func isUserInput(sourceState: Int64, sourceProcess: Int64, userData: Int64, appProcess: Int64) -> Bool {
+        userData != CGInputMapping.defaultAgentEventTag
+            && sourceState == Int64(CGEventSourceStateID.hidSystemState.rawValue)
+            && sourceProcess != appProcess
     }
 }

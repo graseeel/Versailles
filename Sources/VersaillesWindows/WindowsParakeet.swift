@@ -3,28 +3,17 @@ import Foundation
 import VersaillesCore
 import VersaillesProviders
 
-/// Parakeet TDT v3 on this computer: what is said never leaves it. The model takes about 830 MB of memory and 2–3 s to
-/// load, so one engine serves every session.
+/// A Parakeet model on this computer (`WindowsVoiceModel`): what is said never leaves it. It takes 800 MB to 1.2 GB of
+/// memory and 1–3 s to load, so one engine serves every session.
 final class WindowsParakeet: @unchecked Sendable {
-    static let defaultsKey = "Versailles.hearsOnThisComputer"
-    static let folder = FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask).first?
-        .appendingPathComponent("Versailles/parakeet-tdt-0.6b-v3", isDirectory: true)
-
-    /// On until the person turns it off; without the model's folder it changes nothing.
-    static var isChosen: Bool { UserDefaults.standard.object(forKey: defaultsKey) as? Bool ?? true }
-
-    static func isInstalled(in folder: URL? = folder) -> Bool {
-        guard let folder else { return false }
-        return ["sherpa-onnx-c-api.dll", "onnxruntime.dll", "encoder.int8.onnx", "decoder.int8.onnx", "joiner.int8.onnx", "tokens.txt"]
-            .allSatisfy { FileManager.default.fileExists(atPath: folder.appendingPathComponent($0).path) }
-    }
-
+    let folder: URL
     private let queue = DispatchQueue(label: "versailles.parakeet", qos: .userInitiated)
     private let lock = NSLock()
     private var handle: UnsafeMutableRawPointer?
 
     /// Starts loading at once, out of the way.
     init(folder: URL) {
+        self.folder = folder
         queue.async { [weak self] in
             let started = Date()
             let path = folder.path.replacingOccurrences(of: "/", with: "\\")
@@ -41,13 +30,9 @@ final class WindowsParakeet: @unchecked Sendable {
 
     deinit { versailles_win_parakeet_unload(handle) }
 
-    var isReady: Bool { lock.withLock { handle != nil } }
-
-    /// The words in `chunks`; empty when there are none. Throws while the model is not loaded.
+    /// The words in `chunks`; empty when there are none. While the model loads, it waits: the queue is the same.
     func words(in chunks: [AudioChunk]) async throws -> String {
-        guard let format = chunks.first?.format, isReady else {
-            throw VersaillesError.providerUnavailable("Parakeet is not ready")
-        }
+        guard let format = chunks.first?.format else { return "" }
         guard chunks.allSatisfy({ $0.format == format }), format.encoding == .pcmInt16, format.channelCount > 0 else {
             throw VersaillesError.invalidInput("Parakeet cannot read this audio format")
         }
@@ -75,12 +60,12 @@ final class WindowsParakeet: @unchecked Sendable {
     }
 }
 
-/// Parakeet first; the recognizer set up in Settings takes the same audio when Parakeet is still loading, fails, or
-/// does not know the language.
+/// Parakeet first; the recognizer set up in Settings, when there is one, takes the same audio when Parakeet fails or does
+/// not know the language.
 struct WindowsParakeetProvider: SpeechToTextProvider {
     let id = ProviderID(rawValue: "windows-parakeet")
     let kind = ProviderKind.speechToText
-    let displayName = "Parakeet TDT v3 (local)"
+    let displayName = "Parakeet (local)"
     let capabilities: Set<Capability> = [.speechToText, .audioInput]
     /// The languages the model was trained on; it tells them apart by itself.
     static let languages: Set<String> = [
@@ -89,12 +74,13 @@ struct WindowsParakeetProvider: SpeechToTextProvider {
     ]
 
     let hear: @Sendable ([AudioChunk]) async throws -> String
-    let reserve: any SpeechToTextProvider
+    let reserve: (any SpeechToTextProvider)?
 
-    func supportedLocales() async -> [String] { await reserve.supportedLocales() }
+    func supportedLocales() async -> [String] { await reserve?.supportedLocales() ?? Self.languages.sorted() }
 
     func makeSession(locale: String, format: AudioFormat) async throws -> any SpeechToTextSession {
         guard Self.languages.contains(String(locale.prefix(2)).lowercased()) else {
+            guard let reserve else { throw VersaillesError.unsupported("Este modelo de voz não conhece o idioma \(locale)") }
             return try await reserve.makeSession(locale: locale, format: format)
         }
         return WindowsParakeetSession(locale: locale, format: format, providerID: id.rawValue, hear: hear, reserve: reserve)
@@ -106,7 +92,7 @@ actor WindowsParakeetSession: SpeechToTextSession {
     private let format: AudioFormat
     private let providerID: String
     private let hear: @Sendable ([AudioChunk]) async throws -> String
-    private let reserve: any SpeechToTextProvider
+    private let reserve: (any SpeechToTextProvider)?
     private var chunks: [AudioChunk] = []
     private var startedAt = Date()
     private var cancelled = false
@@ -114,7 +100,7 @@ actor WindowsParakeetSession: SpeechToTextSession {
     nonisolated var transcripts: AsyncThrowingStream<Transcript, Error> { pair.stream }
 
     init(locale: String, format: AudioFormat, providerID: String,
-         hear: @escaping @Sendable ([AudioChunk]) async throws -> String, reserve: any SpeechToTextProvider) {
+         hear: @escaping @Sendable ([AudioChunk]) async throws -> String, reserve: (any SpeechToTextProvider)?) {
         (self.locale, self.format, self.providerID, self.hear, self.reserve) = (locale, format, providerID, hear, reserve)
     }
 
@@ -139,8 +125,9 @@ actor WindowsParakeetSession: SpeechToTextSession {
                 startedAt: started, updatedAt: Date(), providerID: providerID
             ))
         } catch {
-            WindowsTrace.log("parakeet: \(error); using the other recognizer")
+            WindowsTrace.log("parakeet: \(error); other recognizer: \(reserve != nil)")
             guard !cancelled else { return }
+            guard let reserve else { throw error }
             let session = try await reserve.makeSession(locale: locale, format: format)
             for chunk in audio { try await session.append(chunk) }
             try await session.finishInput()

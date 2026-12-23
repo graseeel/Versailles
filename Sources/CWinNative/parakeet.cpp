@@ -11,14 +11,29 @@
 
 #include <cstdlib>
 #include <cstring>
+#include <memory>
 #include <string>
 
 namespace {
 
+// The versions `RecognizerConfig` was tried with. The Windows files published as 1.12.37 say 1.12.36.
+bool isKnownEngine(const char* version) {
+    return version && (std::strcmp(version, "1.12.36") == 0 || std::strcmp(version, "1.12.37") == 0);
+}
+
+// The engine opens some of its files by the ANSI name, so a folder such as C:/Users/José fails. It gets bare file
+// names instead, with that folder as the current one while it loads.
+struct CurrentFolder {
+    wchar_t before[32768]{};
+    bool changed = false;
+    explicit CurrentFolder(const std::wstring& folder) {
+        changed = GetCurrentDirectoryW(32768, before) != 0 && SetCurrentDirectoryW(folder.c_str());
+    }
+    ~CurrentFolder() { if (changed) SetCurrentDirectoryW(before); }
+};
+
 // The start of SherpaOnnxOfflineRecognizerConfig (sherpa-onnx/c-api/c-api.h, Apache 2.0). It changes between
 // versions, so no other version of the engine is accepted.
-constexpr const char* kEngineVersion = "1.12.37";
-
 struct RecognizerConfig {
     int32_t sampleRate, featureSize;
     const char *encoder, *decoder, *joiner;
@@ -72,7 +87,7 @@ void* versailles_win_parakeet_load(const char* folder_utf8, int threads) {
     Engine engine;
     const char* (*version)() = nullptr;
     const void* (*create)(const RecognizerConfig*) = nullptr;
-    if (find(library, "SherpaOnnxGetVersionStr", version) && std::strcmp(version(), kEngineVersion) == 0
+    if (find(library, "SherpaOnnxGetVersionStr", version) && isKnownEngine(version())
         && find(library, "SherpaOnnxCreateOfflineRecognizer", create)
         && find(library, "SherpaOnnxDestroyOfflineRecognizer", engine.destroy)
         && find(library, "SherpaOnnxCreateOfflineStream", engine.createStream)
@@ -81,19 +96,18 @@ void* versailles_win_parakeet_load(const char* folder_utf8, int threads) {
         && find(library, "SherpaOnnxDecodeOfflineStream", engine.decode)
         && find(library, "SherpaOnnxGetOfflineStreamResult", engine.result)
         && find(library, "SherpaOnnxDestroyOfflineRecognizerResult", engine.destroyResult)) {
-        const std::string encoder = folder + "\\encoder.int8.onnx", decoder = folder + "\\decoder.int8.onnx",
-                          joiner = folder + "\\joiner.int8.onnx", tokens = folder + "\\tokens.txt";
+        const auto current = std::make_unique<CurrentFolder>(wide(folder_utf8));
         RecognizerConfig config{};
         config.sampleRate = 16000;
         config.featureSize = 80;
-        config.encoder = encoder.c_str();
-        config.decoder = decoder.c_str();
-        config.joiner = joiner.c_str();
-        config.tokens = tokens.c_str();
+        config.encoder = "encoder.int8.onnx";
+        config.decoder = "decoder.int8.onnx";
+        config.joiner = "joiner.int8.onnx";
+        config.tokens = "tokens.txt";
         config.threads = threads;
         config.provider = "cpu";
         config.modelType = "nemo_transducer";
-        engine.recognizer = create(&config);
+        if (current->changed) engine.recognizer = create(&config);
     }
     if (!engine.recognizer) {
         FreeLibrary(library);

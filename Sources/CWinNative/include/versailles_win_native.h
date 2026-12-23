@@ -106,6 +106,16 @@ void* versailles_win_parakeet_load(const char* folder_utf8, int threads);
 char* versailles_win_parakeet_transcribe(void* handle, const float* samples, int count, int sample_rate);
 void versailles_win_parakeet_unload(void* handle);
 
+// --- Downloads --------------------------------------------------------------
+// Runs a program of Windows' own System32 (curl.exe, tar.exe) in folder_utf8, with no window. It ends with this
+// process. NULL when it did not start; release with versailles_win_tool_end, which stops it if it still runs.
+void* versailles_win_tool_start(const char* program_utf8, const char* arguments_utf8, const char* folder_utf8);
+// The exit code, or -1 when it still runs after wait_ms.
+int versailles_win_tool_wait(void* handle, int wait_ms);
+void versailles_win_tool_end(void* handle);
+// SHA-256 of a file, in lowercase hex. 0 when it cannot be read.
+int versailles_win_sha256(const char* path_utf8, char hex[65]);
+
 // --- Shell and system sound -------------------------------------------------
 // Strings are malloc'd UTF-8 (release with versailles_win_free) or NULL.
 // The program a .lnk opens; NULL when it also passes arguments to it.
@@ -137,6 +147,7 @@ int versailles_win_set_output_volume(const char* device_id_utf8, float level);
 //  11 = settings test connection (payload = JSON object)
 //  12 = invocation cancelled
 //  13 = the listening invocation bar is typed into or closed: stop listening
+//  14 = an item of the voice menu in Settings (payload = its command)
 typedef void (*versailles_win_ui_action_callback)(
     int action_id,
     const char* payload_utf8,
@@ -175,6 +186,9 @@ void versailles_win_ui_hide_invocation(void* handle);
 void versailles_win_ui_invocation_set_status(void* handle, const char* status_utf8);
 void versailles_win_ui_show_settings(void* handle, const char* initial_state_json_utf8, int onboarding_mode);
 void versailles_win_ui_settings_set_test_result(void* handle, const char* message_utf8, int ok);
+// The line under "Voz neste computador" and the menu of its button: one item per line, "flags<TAB>command<TAB>label",
+// flags being c (checked) and d (disabled); an empty line is a separator.
+void versailles_win_ui_settings_set_voice(void* handle, const char* status_utf8, const char* menu_utf8);
 int versailles_win_ui_set_hotkey(void* handle, unsigned int modifiers, unsigned int vk);
 
 #ifdef __cplusplus

@@ -317,6 +317,7 @@ public final class WindowsSessionAssembly: @unchecked Sendable {
     private var calledVoice: CalledVoiceIO?
     private var canListen = false
     private var parakeet: WindowsParakeet?
+    private let voiceModels = WindowsVoiceModels()
     private var fastPath: FastPathEngine?
 
     /// - Parameters:
@@ -549,15 +550,15 @@ public final class WindowsSessionAssembly: @unchecked Sendable {
         return result.registry
     }
 
-    /// Parakeet in front of the recognizer from Settings, when it is chosen and its model is here. With voice off, or
-    /// Parakeet off, the model leaves the memory.
+    /// The model chosen for this computer, in front of the recognizer from Settings if there is one. With none in use,
+    /// it leaves the memory.
     private func onThisComputer(_ reserve: (any SpeechToTextProvider)?) -> (any SpeechToTextProvider)? {
-        guard let reserve, WindowsParakeet.isChosen, WindowsParakeet.isInstalled(), let folder = WindowsParakeet.folder else {
+        guard let model = voiceModels.inUse, let folder = voiceModels.folder(of: model) else {
             stateLock.withLock { parakeet = nil }
             return reserve
         }
         let engine = stateLock.withLock { () -> WindowsParakeet in
-            let engine = parakeet ?? WindowsParakeet(folder: folder)
+            let engine = parakeet.flatMap { $0.folder == folder ? $0 : nil } ?? WindowsParakeet(folder: folder)
             parakeet = engine
             return engine
         }
@@ -702,8 +703,30 @@ public final class WindowsSessionAssembly: @unchecked Sendable {
     /// Starts a voice listening turn.
     public func startListening() async {
         await ensureSession()
+        guard hearsSpeech else { return await sayThereIsNoVoice() }
         stateLock.withLock { calledVoice }?.press()
         await currentSession()?.beginListening(locale: nil)
+    }
+
+    /// Before the microphone: with nothing to understand it, opening it would only end in "couldn't start listening".
+    private func sayThereIsNoVoice() async {
+        uiHost?.overlayShow(stateCode: WindowsOverlay.stateCode(for: .error), detail: "Baixe uma voz em Configurações › Voz neste computador")
+        try? await Task.sleep(for: .seconds(6))
+        if await currentSession()?.state == .idle { uiHost?.overlayHide() }
+    }
+
+    /// An item of the voice menu in Settings.
+    public func performVoiceMenu(_ text: String) async {
+        guard let command = WindowsVoiceModels.Command(text) else { return }
+        await voiceModels.perform(command)
+    }
+
+    /// Another model from now on: the session is built again, once the request under way ends.
+    private func voiceModelChanged() async {
+        while let state = await currentSession()?.state, ![.idle, .interrupted, .error].contains(state) {
+            try? await Task.sleep(for: .milliseconds(300))
+        }
+        await reloadConfiguration()
     }
 
     /// There is a recognizer for what the person says.
@@ -794,6 +817,9 @@ public final class WindowsSessionAssembly: @unchecked Sendable {
     /// Flat JSON describing the current configuration for
     /// `WindowsUIHost.showSettings`.
     public func settingsStateJSON() async -> String {
+        await voiceModels.connect(changed: { [weak self] in await self?.voiceModelChanged() },
+                                  show: { [uiHost] in uiHost?.settingsSetVoice(status: $0, menu: $1) })
+        await voiceModels.refresh()
         let configuration = (try? configurationStore.load()) ?? ProvidersConfiguration()
         let primary = configuration.providers.first { $0.enabled && $0.effectiveKind == .generator }
             ?? configuration.providers.first { $0.enabled }
@@ -850,7 +876,6 @@ public final class WindowsSessionAssembly: @unchecked Sendable {
             "shareForDecision": shareForDecision,
             "sttEnabled": speech != nil,
             "sttModel": speech?.model ?? "",
-            "hearsHere": WindowsParakeet.isChosen && WindowsParakeet.isInstalled(),
             "personalWords": PersonalWords.load().words.joined(separator: ", "),
             "silentMode": silentMode,
             "useBrowserHistory": PrivacySettings.isUsingBrowserHistory(),
@@ -894,10 +919,6 @@ public final class WindowsSessionAssembly: @unchecked Sendable {
         }
         if object["lowersSound"] != nil {
             UserDefaults.standard.set(Self.boolValue(object, "lowersSound"), forKey: ListeningVolume.enabledKey)
-        }
-        // Without the model the switch shows off, and saving that is not a choice.
-        if object["hearsHere"] != nil, WindowsParakeet.isInstalled() {
-            UserDefaults.standard.set(Self.boolValue(object, "hearsHere"), forKey: WindowsParakeet.defaultsKey)
         }
         if object["personalWords"] != nil {
             let rawWords = Self.stringValue(object, "personalWords")
@@ -955,13 +976,15 @@ public final class WindowsSessionAssembly: @unchecked Sendable {
         }
         // Speech-to-text: enabled with a model reuses the primary credential.
         let sttEnabled = Self.boolValue(object, "sttEnabled")
-        let sttModel = Self.stringValue(object, "sttModel").trimmingCharacters(in: .whitespacesAndNewlines)
+        // Left empty, it is the name the field shows in gray: dropping the switch in silence looked like a broken microphone.
+        let typedModel = Self.stringValue(object, "sttModel").trimmingCharacters(in: .whitespacesAndNewlines)
+        let sttModel = typedModel.isEmpty ? "whisper-1" : typedModel
         // The Claude plan has no address and no key to lend to speech: a recognizer already set up stays as it is.
         let keepsSpeech = label == Self.claudeSubscriptionLabel && sttEnabled
         if !keepsSpeech {
             configuration.providers.removeAll { $0.type == .openAISpeech && $0.effectiveKind == .speechToText }
         }
-        if sttEnabled, !sttModel.isEmpty, !keepsSpeech {
+        if sttEnabled, !keepsSpeech {
             let refName = Self.secretRefName(forProviderLabel: Self.stringValue(object, "providerType"))
             let sttStoredKey = (try? await secrets.secret(for: SecretRef(name: refName))) != nil
             let hasKey = !Self.stringValue(object, "apiKey").isEmpty

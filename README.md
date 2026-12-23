@@ -172,10 +172,15 @@ address and kind of a web page (payment, bank, conversation), and dialogs.
 Mac shortcuts are translated on the way out (`Cmd+Q` is `Alt+F4`, full screen
 is `F11`, back is `Alt+Left`; the others are the same key with `Ctrl`).
 
-Not on Windows: calling by name and the stop-only microphone (they need a
-recognizer on the device), local recognition with Parakeet, music and echo
+Voice on Windows is recognized on your computer once you download a model in
+Settings › "Voz neste computador": Parakeet v3 (693 MB, the faster one) or
+Fluid Speech Pro (822 MB, fewer errors, some seven times slower on a laptop's
+processor). Both know 25 languages, Portuguese and English among them, and need
+no key. "Voz pela internet" uses your provider's transcription instead.
+
+Not on Windows: calling by name and the stop-only microphone, music and echo
 filtering of the microphone, the tab search of a browser whose tab strip
-cannot be read, ChatGPT sign-in, and the installer.
+cannot be read, and ChatGPT sign-in.
 
 ### Implemented platform layer
 

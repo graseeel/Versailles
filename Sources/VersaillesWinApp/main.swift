@@ -76,6 +76,8 @@ host.onAction = { action in
         Task { await assembly.applySettings(json: json) }
     case .settingsTestConnection(let json):
         Task { await assembly.testConnection(json: json) }
+    case .voiceMenu(let command):
+        Task { await assembly.performVoiceMenu(command) }
     case .quitRequested:
         Task { await shutdown() }
     case .invocationCancelled, .confirmationResolved:

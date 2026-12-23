@@ -77,6 +77,7 @@ targets += [
             .linkedLibrary("ole32"),
             .linkedLibrary("oleaut32"),
             .linkedLibrary("advapi32"),
+            .linkedLibrary("bcrypt"),
             .linkedLibrary("mmdevapi"),
             .linkedLibrary("uuid"),
             .linkedLibrary("gdiplus"),

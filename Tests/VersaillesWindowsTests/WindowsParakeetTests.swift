@@ -46,9 +46,21 @@ import VersaillesProviders
         #expect(samples == [0.25, -0.5])
     }
 
-    @Test func aFolderWithoutTheModelIsNotInstalled() {
-        #expect(!WindowsParakeet.isInstalled(in: FileManager.default.temporaryDirectory))
-        #expect(!WindowsParakeet.isInstalled(in: nil))
+    @Test func withoutAnotherRecognizerItStillHears() async throws {
+        let alone = WindowsParakeetProvider(hear: { _ in "abre o YouTube" }, reserve: nil)
+        let session = try await alone.makeSession(locale: "pt-BR", format: Self.format)
+        try await session.append(Self.chunk([9_000]))
+        try await session.finishInput()
+        await session.cancel()
+        #expect(try await session.transcripts.reduce(into: []) { $0.append($1.text) } == ["abre o YouTube"])
+        await #expect(throws: VersaillesError.self) { try await alone.makeSession(locale: "ja-JP", format: Self.format) }
+    }
+
+    @Test func withoutAnotherRecognizerAFailureIsTold() async throws {
+        let alone = WindowsParakeetProvider(hear: { _ in throw VersaillesError.providerUnavailable("broken") }, reserve: nil)
+        let session = try await alone.makeSession(locale: "pt-BR", format: Self.format)
+        try await session.append(Self.chunk([9_000]))
+        await #expect(throws: VersaillesError.self) { try await session.finishInput() }
     }
 }
 

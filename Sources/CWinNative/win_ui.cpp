@@ -31,6 +31,7 @@
 #include <map>
 #include <memory>
 #include <mutex>
+#include <sstream>
 #include <string>
 #include <vector>
 
@@ -223,7 +224,8 @@ struct UiEngine {
     HWND settingsSilent = nullptr;     // coss::Switch
     HWND settingsBrowserHistory = nullptr; // coss::Switch
     HWND settingsLowersSound = nullptr;    // coss::Switch
-    HWND settingsHearsHere = nullptr;      // coss::Switch
+    HWND settingsVoice = nullptr;          // coss::Button, opens the voice menu
+    std::string voiceStatusText, voiceMenuText;
     std::string settingsStatusText;
     int settingsStatusOk = -1;
     std::string settingsHardwareText;
@@ -274,7 +276,7 @@ struct UiEngine {
         RECT rowSilent{}, swSilent{};
         RECT rowBrowserHistory{}, swBrowserHistory{};
         RECT rowLowersSound{}, swLowersSound{};
-        RECT rowHearsHere{}, swHearsHere{};
+        RECT rowVoice{}, btnVoice{};
         RECT btnTest{}, btnClose{}, btnSave{};
     };
     SettingsLayout settingsLayout;
@@ -2321,7 +2323,7 @@ constexpr int ID_SET_BROWSER_HISTORY = 3012;
 constexpr int ID_SET_LOWERS_SOUND = 3013;
 constexpr int ID_SET_SHARE_DECISION = 3014;
 constexpr int ID_SET_PERSONAL_WORDS = 3015;
-constexpr int ID_SET_HEARS_HERE = 3016;
+constexpr int ID_SET_VOICE = 3016;
 
 std::string settingsFormJSON(UiEngine* e) {
     auto checkedOf = [&](HWND hwnd) -> bool {
@@ -2340,8 +2342,7 @@ std::string settingsFormJSON(UiEngine* e) {
     json += "\"personalWords\":\"" + jsonEscape(editTextUtf8(e->settingsPersonalWords)) + "\",";
     json += "\"silentMode\":" + std::string(checkedOf(e->settingsSilent) ? "true" : "false") + ",";
     json += "\"useBrowserHistory\":" + std::string(checkedOf(e->settingsBrowserHistory) ? "true" : "false") + ",";
-    json += "\"lowersSound\":" + std::string(checkedOf(e->settingsLowersSound) ? "true" : "false") + ",";
-    json += "\"hearsHere\":" + std::string(checkedOf(e->settingsHearsHere) ? "true" : "false");
+    json += "\"lowersSound\":" + std::string(checkedOf(e->settingsLowersSound) ? "true" : "false");
     json += "}";
     return json;
 }
@@ -2379,7 +2380,6 @@ void populateSettingsForm(UiEngine* e, const std::string& json) {
     setSwitch(e->settingsSilent, jsonGetBool(json, "silentMode", false));
     setSwitch(e->settingsBrowserHistory, jsonGetBool(json, "useBrowserHistory", true));
     setSwitch(e->settingsLowersSound, jsonGetBool(json, "lowersSound", true));
-    setSwitch(e->settingsHearsHere, jsonGetBool(json, "hearsHere", false));
     updateProviderFields(e);
     if (e->settingsHwnd) InvalidateRect(e->settingsHwnd, nullptr, FALSE);
 }
@@ -2501,7 +2501,8 @@ void computeSettingsLayout(UiEngine* e, HWND hwnd) {
     placeSwitch(L.rowLowersSound, L.swLowersSound, p2x + p2w - half, p2x + p2w);
     cy += rowH2 + px(6);
     placeSwitch(L.rowBrowserHistory, L.swBrowserHistory, p2x, p2x + half);
-    placeSwitch(L.rowHearsHere, L.swHearsHere, p2x + p2w - half, p2x + p2w);
+    placeSwitch(L.rowVoice, L.btnVoice, p2x + p2w - half, p2x + p2w);
+    L.btnVoice = {p2x + p2w - px(78), cy + (rowH2 - px(28)) / 2, p2x + p2w, cy + (rowH2 - px(28)) / 2 + px(28)};
 
     y = L.frame2.bottom + frameGap;
 
@@ -2542,7 +2543,7 @@ void relayoutSettings(UiEngine* e) {
         e->settingsProvider, e->settingsBaseURL, e->settingsModel, e->settingsApiKey,
         e->settingsShareDecision, e->settingsSttModel, e->settingsPersonalWords,
         e->settingsSttEnabled, e->settingsSilent,
-        e->settingsBrowserHistory, e->settingsLowersSound, e->settingsHearsHere,
+        e->settingsBrowserHistory, e->settingsLowersSound, e->settingsVoice,
         GetDlgItem(hwnd, ID_SET_TEST), GetDlgItem(hwnd, ID_SET_CLOSE), GetDlgItem(hwnd, ID_SET_SAVE),
     };
     for (HWND c : fontChildren) {
@@ -2581,7 +2582,7 @@ void relayoutSettings(UiEngine* e) {
     move(e->settingsSilent, L.swSilent);
     move(e->settingsBrowserHistory, L.swBrowserHistory);
     move(e->settingsLowersSound, L.swLowersSound);
-    move(e->settingsHearsHere, L.swHearsHere);
+    move(e->settingsVoice, L.btnVoice);
     // Footer buttons are children too — they were created with fixed ids.
     HWND testBtn = GetDlgItem(hwnd, ID_SET_TEST);
     HWND closeBtn = GetDlgItem(hwnd, ID_SET_CLOSE);
@@ -2787,13 +2788,13 @@ void drawSettingsChrome(UiEngine* e, HWND hwnd, Graphics& g) {
                      PointF(static_cast<REAL>(row.left), static_cast<REAL>(row.top + px(19))), &leftFmt,
                      &mutedBrush);
     };
-    drawRowLabel(L.rowStt, L"Reconhecimento de voz", L"Habilita microfone na barra de invoca\u00e7\u00e3o");
+    drawRowLabel(L.rowStt, L"Voz pela internet", L"Usa o provedor acima, se ele transcrever \u00e1udio");
     drawRowLabel(L.rowPersonalWords, L"Palavras que voc\u00ea usa", L"Nomes separados por v\u00edrgula");
     drawRowLabel(L.rowSilent, L"Modo silencioso", L"Desativa respostas faladas por voz");
     drawRowLabel(L.rowLowersSound, L"Abaixar o som", L"Enquanto voc\u00ea fala");
     drawRowLabel(L.rowBrowserHistory, L"Hist\u00f3rico dos navegadores",
                  L"Lido s\u00f3 neste computador");
-    drawRowLabel(L.rowHearsHere, L"Ouvir neste computador", L"Parakeet; se falhar, o modelo acima");
+    drawRowLabel(L.rowVoice, L"Voz neste computador", wideFromUtf8(e->voiceStatusText).c_str());
 
     // Separators inside frame 2 panel.
     {
@@ -2843,12 +2844,41 @@ void destroySelectPopupIfOpen(UiEngine* e) {
     closeSelectPopup(e);
 }
 
+void openVoiceMenu(UiEngine* e) {
+    HMENU menu = CreatePopupMenu();
+    if (!menu) return;
+    std::vector<std::string> commands;
+    std::istringstream lines(e->voiceMenuText);
+    for (std::string line; std::getline(lines, line);) {
+        const size_t first = line.find('\t'), second = first == std::string::npos ? first : line.find('\t', first + 1);
+        if (second == std::string::npos) {
+            AppendMenuW(menu, MF_SEPARATOR, 0, nullptr);
+            continue;
+        }
+        const std::string flags = line.substr(0, first);
+        commands.push_back(line.substr(first + 1, second - first - 1));
+        AppendMenuW(menu, MF_STRING | (flags.find('c') != std::string::npos ? MF_CHECKED : 0)
+                              | (flags.find('d') != std::string::npos ? MF_GRAYED : 0),
+                    commands.size(), wideFromUtf8(line.substr(second + 1)).c_str());
+    }
+    RECT button{};
+    GetWindowRect(e->settingsVoice, &button);
+    const int picked = TrackPopupMenu(menu, TPM_RETURNCMD | TPM_NONOTIFY | TPM_RIGHTALIGN, button.right, button.bottom, 0,
+                                      e->settingsHwnd, nullptr);
+    DestroyMenu(menu);
+    if (picked > 0 && static_cast<size_t>(picked) <= commands.size()) fireAction(e, 14, commands[picked - 1].c_str());
+}
+
 LRESULT CALLBACK settingsProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lParam) {
     UiEngine* e = reinterpret_cast<UiEngine*>(GetWindowLongPtrW(hwnd, GWLP_USERDATA));
     if (msg == WM_COMMAND && e) {
         int id = LOWORD(wParam);
         if (id == ID_SET_PROVIDER && HIWORD(wParam) == BN_CLICKED) {
             openSelectPopup(e);
+            return 0;
+        }
+        if (id == ID_SET_VOICE) {
+            openVoiceMenu(e);
             return 0;
         }
         if (id == ID_SET_TEST) {
@@ -2946,7 +2976,7 @@ LRESULT CALLBACK settingsProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lParam)
             e->settingsSilent = nullptr;
             e->settingsBrowserHistory = nullptr;
             e->settingsLowersSound = nullptr;
-            e->settingsHearsHere = nullptr;
+            e->settingsVoice = nullptr;
             e->settingsHardwareText.clear();
             e->settingsPermissionsText.clear();
             e->inputBoxes.clear();
@@ -3047,11 +3077,11 @@ void createSettingsWindow(UiEngine* e) {
                                               L.swLowersSound.right - L.swLowersSound.left,
                                               L.swLowersSound.bottom - L.swLowersSound.top,
                                               kBtnSwitch, e->setFontEdit, inst);
-    e->settingsHearsHere = createCossButton(hwnd, L"Ouvir neste computador", ID_SET_HEARS_HERE,
-                                            L.swHearsHere.left, L.swHearsHere.top,
-                                            L.swHearsHere.right - L.swHearsHere.left,
-                                            L.swHearsHere.bottom - L.swHearsHere.top,
-                                            kBtnSwitch, e->setFontEdit, inst);
+    e->settingsVoice = createCossButton(hwnd, L"Escolher", ID_SET_VOICE,
+                                        L.btnVoice.left, L.btnVoice.top,
+                                        L.btnVoice.right - L.btnVoice.left,
+                                        L.btnVoice.bottom - L.btnVoice.top,
+                                        kBtnOutline, e->setFontEdit, inst);
 
     // Footer buttons.
     createCossButton(hwnd, L"Testar conex\u00e3o", ID_SET_TEST,
@@ -3802,6 +3832,16 @@ void versailles_win_ui_settings_set_test_result(void* handle, const char* messag
         e->settingsStatusText = message;
         e->settingsStatusOk = ok;
         if (e->settingsHwnd) InvalidateRect(e->settingsHwnd, nullptr, FALSE);
+    });
+}
+
+void versailles_win_ui_settings_set_voice(void* handle, const char* status_utf8, const char* menu_utf8) {
+    UiEngine* e = static_cast<UiEngine*>(handle);
+    if (!e) return;
+    postCommand(e, [e, status = std::string(status_utf8 ? status_utf8 : ""), menu = std::string(menu_utf8 ? menu_utf8 : "")] {
+        e->voiceStatusText = status;
+        e->voiceMenuText = menu;
+        if (e->settingsHwnd) InvalidateRect(e->settingsHwnd, &e->settingsLayout.rowVoice, FALSE);
     });
 }
 

@@ -30,6 +30,8 @@ public enum WindowsUIAction: Sendable, Equatable {
     case invocationCancelled
     /// The bar that was listening is typed into or closed.
     case invocationListeningStopped
+    /// An item of the voice menu in Settings (`WindowsVoiceModels.Command`).
+    case voiceMenu(String)
 }
 
 /// Owns the native Win32 UI thread created by `versailles_win_ui_start`.
@@ -89,6 +91,7 @@ public final class WindowsUIHost: @unchecked Sendable {
         case 11: action = .settingsTestConnection(json: text)
         case 12: action = .invocationCancelled
         case 13: action = .invocationListeningStopped
+        case 14: action = .voiceMenu(text)
         default: return
         }
         lock.lock()
@@ -208,9 +211,13 @@ public final class WindowsUIHost: @unchecked Sendable {
     /// `initialStateJSON`: flat JSON object with the keys the settings window
     /// understands (`providerType`, `baseURL`, `model`, `hasApiKey`,
     /// `sttEnabled`, `sttModel`, `silentMode`, `useBrowserHistory`,
-    /// `lowersSound`, `hearsHere`, `hardwareSummary`, `permissionsSummary`).
+    /// `lowersSound`, `hardwareSummary`, `permissionsSummary`).
     public func showSettings(initialStateJSON: String, onboarding: Bool) {
         withHandle { versailles_win_ui_show_settings($0, initialStateJSON, onboarding ? 1 : 0) }
+    }
+
+    func settingsSetVoice(status: String, menu: String) {
+        withHandle { versailles_win_ui_settings_set_voice($0, status, menu) }
     }
 
     public func settingsSetTestResult(message: String, ok: Bool) {

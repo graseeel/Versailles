@@ -93,6 +93,7 @@ public final class MicrophoneTail: @unchecked Sendable {
         /// The shortcut is down, or was, and nobody listened yet; and when it came up.
         var isPressed = false
         var ends: UInt64?
+        var releasedAt: UInt64?
         /// The same moment, for the request that is listened to now.
         var limit: UInt64?
         /// Where the last microphone that joined took over: what it heard before that was given already.
@@ -110,12 +111,15 @@ public final class MicrophoneTail: @unchecked Sendable {
     private let lock = NSLock()
     private var state = State()
     private let now: @Sendable () -> UInt64
+    private let latency: @Sendable () -> Duration
     private let soundPlaying: (@Sendable () async -> Bool?)?
 
     /// `now`: on the clock of `AudioChunk.hostTimeNanos`. `soundPlaying`: read about once a second while a microphone hears
-    /// what only this line keeps, for whoever reads the words later.
-    public init(now: @escaping @Sendable () -> UInt64, soundPlaying: (@Sendable () async -> Bool?)? = nil) {
+    /// what only this line keeps, for whoever reads the words later. `latency`: ``AudioInput/latency`` of the shortcut's.
+    public init(now: @escaping @Sendable () -> UInt64, latency: @escaping @Sendable () -> Duration = { .zero },
+                soundPlaying: (@Sendable () async -> Bool?)? = nil) {
         self.now = now
+        self.latency = latency
         self.soundPlaying = soundPlaying
     }
 
@@ -147,14 +151,20 @@ public final class MicrophoneTail: @unchecked Sendable {
     public func beginAtThePress() {
         let moment = now()
         begin(at: moment - min(moment, 150_000_000))
-        withState { ($0.isPressed, $0.ends) = (true, nil) }
+        withState { ($0.isPressed, $0.ends, $0.releasedAt) = (true, nil, nil) }
     }
 
     /// The shortcut came up. Who listens for what was said with it, if not ready yet, gets nothing said after it.
     public func endAtTheRelease() {
-        let moment = now() + UInt64(Self.afterTheRelease / .nanoseconds(1))
-        withState { if $0.isPressed { $0.ends = moment } }
+        let released = now(), ends = released + UInt64((Self.afterTheRelease + latency()) / .nanoseconds(1))
+        withState {
+            $0.releasedAt = released
+            if $0.isPressed { $0.ends = ends }
+        }
     }
+
+    /// When the shortcut came up; nil while it is down.
+    public var releasedAt: UInt64? { withState { $0.releasedAt } }
 
     /// A reply starts to play, or ended. What is heard meanwhile is the reply.
     public func assistantSpeaks(_ speaks: Bool) {

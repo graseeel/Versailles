@@ -729,7 +729,7 @@ public final class InvocationPanelController {
                 )
             case .submitVoice:
                 if liveSpeechFinalHandled {
-                    if model.phase == .listening, liveSpeechHadEarlyAction { finishLiveSpeech() }
+                    if model.phase == .listening || model.phase == .submitting, liveSpeechHadEarlyAction { finishLiveSpeech() }
                 } else if let finalVoiceTranscript {
                     submit(finalVoiceTranscript, kind: .voice)
                 } else {
@@ -1698,7 +1698,8 @@ public final class InvocationPanelController {
         if case .closed = invocation.state { return }
         let phase: InvocationPanelModel.Phase = switch invocation.state {
         case .idle, .ready: .ready
-        case .voice: .listening
+        // Let go, it already thinks, even with the last syllable still being heard.
+        case .voice: holdReleased && !conversing ? .submitting : .listening
         case .text: .typing
         case .submitting: .submitting
         case .closed: .hidden

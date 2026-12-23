@@ -135,6 +135,7 @@ struct HeldPillTests {
         #expect(f.controller.isHolding)
         #expect(!f.controller.absorbSessionState(.awaitingConfirmation, detail: nil), "a confirmation must be seen")
         f.controller.endHold(.talk)
+        #expect(f.model.phase == .submitting, "it thinks at once, before the last syllable is heard")
         #expect(!f.controller.absorbSessionState(.idle, detail: nil), "after the release the session's pill is back")
         await f.controller.shutdown()
     }

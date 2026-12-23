@@ -33,7 +33,11 @@ struct SystemOutput: Equatable, Sendable {
         if let terminal, headphones.contains(terminal) { return true }
         if source == 0x6864_706E { return true } // 'hdpn'
         if terminal == kAudioStreamTerminalTypeSpeaker || terminal == 0x0301 { return false }
-        return transport == kAudioDeviceTransportTypeBluetooth || transport == kAudioDeviceTransportTypeBluetoothLE
+        return isBluetooth(transport)
+    }
+
+    private static func isBluetooth(_ transport: UInt32?) -> Bool {
+        transport == kAudioDeviceTransportTypeBluetooth || transport == kAudioDeviceTransportTypeBluetoothLE
     }
 
     private static func isHeadphones(_ device: AudioObjectID) -> Bool {
@@ -58,6 +62,30 @@ struct SystemOutput: Equatable, Sendable {
         if number(device, kAudioDevicePropertyMute, output, UInt32(0)) == 1
             || number(device, kAudioDevicePropertyVolumeScalar, output, Float32(0)) == 0 { return 0 }
         return number(device, kAudioDevicePropertyVolumeDecibels, output, Float32(0)).map { pow(10, $0 / 20) }
+    }
+
+    /// How long the default microphone says a sound takes to come out of it: the device and its stream.
+    static func inputLatency() -> Duration {
+        let input = kAudioObjectPropertyScopeInput
+        guard let device = device(kAudioHardwarePropertyDefaultInputDevice) else { return .zero }
+        var frames = number(device, kAudioDevicePropertyLatency, input, UInt32(0)) ?? 0
+        frames &+= number(device, kAudioDevicePropertySafetyOffset, input, UInt32(0)) ?? 0
+        var property = address(kAudioDevicePropertyStreams, input)
+        var stream = AudioObjectID(kAudioObjectUnknown)
+        var size = UInt32(MemoryLayout<AudioObjectID>.size)
+        if AudioObjectGetPropertyData(device, &property, 0, nil, &size, &stream) == noErr, stream != kAudioObjectUnknown {
+            frames &+= number(stream, kAudioStreamPropertyLatency, kAudioObjectPropertyScopeGlobal, UInt32(0)) ?? 0
+        }
+        return latency(frames: frames, rate: number(device, kAudioDevicePropertyNominalSampleRate, kAudioObjectPropertyScopeGlobal, 0.0),
+                       transport: number(device, kAudioDevicePropertyTransportType, kAudioObjectPropertyScopeGlobal, UInt32(0)))
+    }
+
+    /// At most half a second: a device may say anything. A Bluetooth one often says as little as the microphone of the Mac
+    /// and takes 200 ms: less than that is not believed.
+    static func latency(frames: UInt32, rate: Double?, transport: UInt32? = nil) -> Duration {
+        let least = isBluetooth(transport) ? 0.2 : 0
+        guard let rate, rate >= 1_000 else { return .seconds(least) }
+        return .seconds(min(0.5, max(least, Double(frames) / rate)))
     }
 
     private static func device(_ selector: AudioObjectPropertySelector) -> AudioObjectID? {

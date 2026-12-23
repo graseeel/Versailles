@@ -114,14 +114,22 @@ public actor VoicePipeline {
         /// pipeline. The default reads what the person saved, see ``VoiceInputSettings/load(from:)``,
         /// so the app needs no wiring: Ajustes only has to write the key. Tests pass a closure.
         public var voiceInput: @Sendable () -> VoiceInputSettings
+        /// Now, on the clock of `AudioChunk.hostTimeNanos`. Nil: the end of the last audio heard.
+        public var hostTime: (@Sendable () -> UInt64)?
+        /// When the shortcut came up, on the same clock. Nil: when ``VoicePipeline/finishUtterance()`` is called.
+        public var releasedAt: (@Sendable () -> UInt64?)?
 
         public init(
             audioInput: any AudioInput,
             speechToText: any SpeechToTextProvider,
             textToSpeech: (any TextToSpeechProvider)? = nil,
             audioOutput: (any AudioOutput)? = nil,
-            voiceInput: @escaping @Sendable () -> VoiceInputSettings = { VoiceInputSettings.load() }
+            voiceInput: @escaping @Sendable () -> VoiceInputSettings = { VoiceInputSettings.load() },
+            hostTime: (@Sendable () -> UInt64)? = nil,
+            releasedAt: (@Sendable () -> UInt64?)? = nil
         ) {
+            self.releasedAt = releasedAt
+            self.hostTime = hostTime
             self.audioInput = audioInput
             self.speechToText = speechToText
             self.textToSpeech = textToSpeech
@@ -176,6 +184,14 @@ public actor VoicePipeline {
     private var manualEndpointing = false
     /// The listening generation `finishUtterance()` asked to end.
     private var finishingGeneration: UInt64?
+    private var voiceAtTheRelease = VoiceAtTheRelease()
+    /// Where the audio reaches what was said as the shortcut came up. A pause before that ends nothing.
+    private var releaseReached: UInt64 = 0
+    /// The shortcut came up with the person maybe still talking: nothing heard after this moment counts.
+    private var releaseEnds: UInt64?
+    /// Closes the microphone then, if they did not pause before.
+    private var releaseTask: Task<Void, Never>?
+    private var lastHeard: UInt64 = 0
 
     /// `configuration` defaults to ``VoiceEndpointingConfiguration/load(from:)``: the defaults,
     /// unless a measurement override was saved (#28).
@@ -284,6 +300,9 @@ public actor VoicePipeline {
         self.session = session
         isListening = true
         detector.reset()
+        voiceAtTheRelease = VoiceAtTheRelease()
+        lastHeard = 0
+        endRelease()
 
         let transcripts = session.transcripts
         listenTask = Task { [weak self] in
@@ -341,12 +360,44 @@ public actor VoicePipeline {
     /// Ends the current utterance now: closes the microphone, lets the audio already captured reach the
     /// recognizer, then emits the final transcript(s) and `.endpointReached`, as a detected endpoint would.
     /// Listening is over afterwards (`isListeningNow == false`). Does nothing when not listening.
+    ///
+    /// Held to talk, with the person still talking, the microphone closes at their first pause, or
+    /// ``VoiceAtTheRelease/limit`` after the shortcut came up; this returns at once. The same when it cannot be told yet:
+    /// nothing was heard (the recognizer got ready after the release), or the sound comes late (``AudioInput/latency``).
+    /// `stop()` closes it whenever it comes.
     public func finishUtterance() async {
-        guard isListening, listenTask != nil else { return }
-        finishingGeneration = listenGeneration
+        guard isListening, listenTask != nil, releaseEnds == nil else { return }
+        let generation = listenGeneration
+        finishingGeneration = generation
+        let now = max(lastHeard, dependencies.hostTime?() ?? 0), latency = dependencies.audioInput.latency
+        let reached = min(now, dependencies.releasedAt?() ?? now) + UInt64(latency / .nanoseconds(1))
+        let ends = reached + UInt64(VoiceAtTheRelease.limit / .nanoseconds(1))
+        let mayBeTalking = voiceAtTheRelease.isTalking || lastHeard == 0 || latency > VoiceAtTheRelease.late
+        // Past the limit already, all of it waits in the microphone, which gives it as it closes.
+        if manualEndpointing, mayBeTalking, now > 0, ends > now {
+            (releaseReached, releaseEnds) = (reached, ends)
+            releaseTask = Task { [weak self, clock] in
+                guard (try? await clock.sleep(for: .nanoseconds(Int64(ends - now)))) != nil, !Task.isCancelled else { return }
+                await self?.closeAfterTheRelease(generation)
+            }
+            return
+        }
         // Ends the chunk stream after the chunks it already holds: the listening loop drains them, then sees
         // the request and finishes the recognizer's input.
         await dependencies.audioInput.stop()
+    }
+
+    private func closeAfterTheRelease(_ generation: UInt64) async {
+        guard listenGeneration == generation, releaseTask != nil else { return }
+        releaseTask?.cancel()
+        releaseTask = nil
+        await dependencies.audioInput.stop()
+    }
+
+    private func endRelease() {
+        releaseTask?.cancel()
+        releaseTask = nil
+        releaseEnds = nil
     }
 
     /// Whether TTS playback is currently running.
@@ -616,8 +667,15 @@ public actor VoicePipeline {
             var held = ReplyHeldAudio(limit: Self.heldAudioBeforeBargeIn)
             words = WordsEndpoint(marksPauses: session.marksPauses)
             speechAnnounced = false
-            listening: for try await chunk in stream {
+            listening: for try await heard in stream {
                 if Task.isCancelled { break }
+                var chunk = heard
+                if let releaseEnds {
+                    guard let rest = chunk.until(releaseEnds) else { continue }
+                    chunk = rest
+                }
+                lastHeard = chunk.hostTimeNanos
+                voiceAtTheRelease.hear(chunk)
                 for transcript in pending.drain() {
                     words.hear(transcript)
                     // Too low for the detector, and still words: the person is talking.
@@ -639,6 +697,7 @@ public actor VoicePipeline {
                         break listening
                     }
                 }
+                if releaseTask != nil, lastHeard >= releaseReached, !voiceAtTheRelease.isTalking { await closeAfterTheRelease(generation) }
             }
             if finishingGeneration == generation, listenGeneration == generation {
                 await finishRequestedUtterance(session: session, pending: pending, generation: generation)
@@ -662,13 +721,15 @@ public actor VoicePipeline {
             activity = .endpointReached(hostTimeNanos: chunk.hostTimeNanos)
         }
         if case .userSpeechStarted? = activity { announceSpeech() }
+        // The release ends it, and nothing else does.
+        let isHeld = manualEndpointing || finishingGeneration == generation
         do {
             try await session.append(chunk)
         } catch {
             await handleListeningFailure(error, session: session, generation: generation)
             return false
         }
-        if case .endpointReached? = activity, manualEndpointing {
+        if case .endpointReached? = activity, isHeld {
             // Held to talk: a pause is not the end. The person's release is.
             detector.reset()
             speechAnnounced = false
@@ -722,6 +783,7 @@ public actor VoicePipeline {
         }
         // A stop() that crossed the wait already tore listening down and emits nothing more.
         guard listenGeneration == generation, isListening else { return }
+        endRelease()
         listenGeneration &+= 1
         startingListenToken = nil
         isListening = false
@@ -768,6 +830,7 @@ public actor VoicePipeline {
     }
 
     private func tearDownListening(cancelSession: Bool, leavingItFor next: MicrophoneHandover? = nil) async {
+        endRelease()
         listenGeneration &+= 1
         // Release the in-flight start slot so a new start() immediately after
         // stop() is not silently dropped while an aborted start() is still

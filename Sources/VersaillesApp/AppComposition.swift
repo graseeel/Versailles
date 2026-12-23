@@ -336,13 +336,18 @@ final class AppComposition {
             // It also closes for each request, which may go on with the one before; only its end takes that away.
             if until == nil, let windowEnds, windowEnds <= .now { assembly.recentRequest.forget() }
             windowEnds = until
-            guard let until else { openMicrophone.hide(); return }
+            guard let until else {
+                openMicrophone.hide()
+                settled()
+                return
+            }
             openMicrophone.windowOpened(until: until, total: WakeSettings.load().followUpSeconds, overlay: overlay,
                                         window: invocationWindow)
         }
         overlay.dismissed = { [weak self] in
             self?.openMicrophone.pillDismissed()
             self?.invocation?.answerLeft()
+            self?.settled()
         }
         wake = controller
         controller.apply(.load())
@@ -352,6 +357,21 @@ final class AppComposition {
     func refreshWake() { wake?.refresh() }
 
     func stopWake() { wake?.shutdown() }
+
+    /// Nothing asked, answered, listened to or on the pill: the app may leave, or say something of its own.
+    var isFree: Bool {
+        !running && !invoking && answering == nil && session == nil && !overlay.isPresenting && !openMicrophone.isVisible
+            && invocationModel.phase == .hidden
+    }
+
+    /// Something ended; what waits for a free moment looks again, once this turn is over.
+    var becameFree: () -> Void = {}
+    func settled() {
+        Task { [weak self] in
+            guard let self, isFree else { return }
+            becameFree()
+        }
+    }
 
     private var mayOpenForVoice: Bool {
         model.ready && model.state.currentStep == .completed && !running && !invoking && acceptsVoiceCalls()

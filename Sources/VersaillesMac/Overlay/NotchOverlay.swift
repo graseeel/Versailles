@@ -48,7 +48,9 @@ public final class NotchOverlay: Overlay {
     /// Told each answer once, whole, when it is on the pill (the test mode's report).
     public var answered: (String) -> Void = { _ in }
     private var lastAnchor: CGPoint?
-    private var state = AgentState.idle
+    private var state = AgentState.idle { didSet { notice = nil } }
+    /// The title of a notice of the app, until another state takes the pill. It gives way to any request.
+    private var notice: String?
     private var detail: String?
     private var controls = PillControls.none
     private var presentedToken: UUID?
@@ -375,6 +377,27 @@ public final class NotchOverlay: Overlay {
         render()
     }
 
+    /// Something short from the app itself, with nothing going on: read once, it leaves by itself. False when the place
+    /// is taken.
+    public func showNotice(_ title: String, _ text: String) -> Bool {
+        guard motion == nil, presentedToken == nil else { return false }
+        cancelActionHold()
+        cancelErrorExpiry()
+        state = .idle
+        detail = text
+        controls = .none
+        notice = title
+        render()
+        guard motion != nil else { return false }
+        AccessibilityNotification.Announcement(title + ". " + text).post()
+        errorExpiry = Task { [weak self] in
+            do { try await Task.sleep(for: Self.errorReadableDuration) } catch { return }
+            guard !Task.isCancelled else { return }
+            self?.dismiss()
+        }
+        return true
+    }
+
     /// The typing field took over the words on screen (a question waiting for its answer): the pill steps aside at
     /// once instead of holding them, so the two are never drawn one over the other. A confirmation is never taken.
     public func yieldToTypingField() {
@@ -540,6 +563,7 @@ public final class NotchOverlay: Overlay {
 
     /// A new request took the place: the answer fades where it is, at once.
     public func answerStepsAside() {
+        if notice != nil, answer == nil { return dismiss() }
         guard let answer else { return }
         answer.stepAside(at: CACurrentMediaTime())
         leave(answer, after: AnswerPresentation.stepAside)
@@ -597,7 +621,7 @@ public final class NotchOverlay: Overlay {
         }
         lastAnchor = layout.anchor
         var desired = detail == nil ? state.pillWidth : max(state.pillWidth, 350)
-        if state == .error || Self.isQuestion(state, detail) {
+        if state == .error || Self.isQuestion(state, detail) || notice != nil {
             desired = DobraLayout.messageWidth(detail ?? "", controls: controls, least: 396 + controls.width)
         }
         if case .confirmation(let summary) = controls {
@@ -613,7 +637,7 @@ public final class NotchOverlay: Overlay {
         if let leavingSize { next.fromHeight = leavingSize.height }
         motion = next
         signals.settled = false
-        let view = DobraPill(state: state, detail: detail, controls: controls, motion: next, signals: signals)
+        let view = DobraPill(state: state, detail: detail, title: notice, controls: controls, motion: next, signals: signals)
         let extra = Self.topExtension
         signals.topExtension = extra
         var bounds = layout.panelFrame(width: max(width, next.fromWidth) + 96, height: 92 + next.fromHeight)

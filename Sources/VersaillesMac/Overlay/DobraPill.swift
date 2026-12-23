@@ -154,6 +154,8 @@ struct PillReach: View {
 struct DobraPill: View {
     let state: AgentState
     let detail: String?
+    /// In the place of the state's own, for a notice of the app.
+    var title: String? = nil
     let controls: PillControls
     let motion: DobraMotion
     let signals: PillSignals
@@ -257,7 +259,7 @@ struct DobraPill: View {
                 Spacer(minLength: 0)
             } else {
                 VStack(alignment: .leading, spacing: 1) {
-                    Text(state.dobraTitle).font(.system(size: 15, weight: .semibold))
+                    Text(title ?? state.dobraTitle).font(.system(size: 15, weight: .semibold))
                     if let detail {
                         Text(verbatim: detail).font(.system(size: 13)).foregroundStyle(palette.detailText)
                     }

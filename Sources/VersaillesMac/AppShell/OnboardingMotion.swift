@@ -22,6 +22,7 @@ struct SetupGeometry {
 @MainActor @Observable
 final class SetupPresentation {
     var providers = ProviderSelection()
+    var tab = SettingsTab.providers
     var geometry: SetupGeometry?
     var start: TimeInterval = 0
     var closing = false

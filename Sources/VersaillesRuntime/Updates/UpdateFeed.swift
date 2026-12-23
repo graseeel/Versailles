@@ -1,0 +1,140 @@
+import Foundation
+
+/// Where new versions come from, and the only addresses anything of them may come from.
+public struct UpdateSource: Hashable, Sendable {
+    private static let project = "graseeel/Versailles"
+    public static let gitHub = UpdateSource(
+        feed: URL(string: "https://api.github.com/repos/\(project)/releases/latest")!, isLocal: false)
+
+    public let feed: URL
+    public let isLocal: Bool
+
+    private init(feed: URL, isLocal: Bool) {
+        self.feed = feed
+        self.isLocal = isLocal
+    }
+
+    /// To try an update before publishing it: a file, or a server on this Mac. Nothing else.
+    public init?(localFeed address: String) {
+        let url = address.hasPrefix("/") ? URL(fileURLWithPath: address) : URL(string: address)
+        guard let url, Self.isLocal(url) else { return nil }
+        self.init(feed: url, isLocal: true)
+    }
+
+    /// Asked for every address, also the ones a server redirects to.
+    public func allows(_ url: URL) -> Bool {
+        if isLocal { return Self.isLocal(url) }
+        guard url.scheme?.lowercased() == "https", url.user == nil, url.password == nil,
+              url.port == nil || url.port == 443, let host = url.host?.lowercased() else { return false }
+        return host == "api.github.com" || host == "github.com" || host.hasSuffix(".githubusercontent.com")
+    }
+
+    /// A file of a release of this project, as the feed names it.
+    func allowsFile(_ url: URL, version: AppVersionNumber, name: String) -> Bool {
+        guard allows(url), url.lastPathComponent == name else { return false }
+        return isLocal || (url.host?.lowercased() == "github.com"
+            && url.path == "/\(Self.project)/releases/download/v\(version)/\(name)")
+    }
+
+    /// What changed in a version, for the person to read.
+    public static func page(of version: AppVersionNumber) -> URL {
+        URL(string: "https://github.com/\(project)/releases/tag/v\(version)")!
+    }
+
+    private static func isLocal(_ url: URL) -> Bool {
+        if url.isFileURL { return url.host == nil || url.host == "" || url.host == "localhost" }
+        guard ["http", "https"].contains(url.scheme?.lowercased()), url.user == nil, url.password == nil else { return false }
+        return ["127.0.0.1", "localhost", "::1", "[::1]"].contains(url.host?.lowercased())
+    }
+}
+
+/// The latest published version. Without `image` it can only be downloaded by hand.
+public struct UpdateOffer: Hashable, Sendable {
+    public struct Image: Hashable, Sendable {
+        public enum Digest: Hashable, Sendable {
+            case sha256(String)
+            /// A file with the digest, as `shasum` writes it.
+            case listed(at: URL)
+        }
+
+        public let name: String
+        public let url: URL
+        public let size: Int
+        public let digest: Digest
+
+        package init(name: String, url: URL, size: Int, digest: Digest) {
+            (self.name, self.url, self.size, self.digest) = (name, url, size, digest)
+        }
+    }
+
+    public let version: AppVersionNumber
+    public let image: Image?
+
+    public init(version: AppVersionNumber, image: Image?) {
+        self.version = version
+        self.image = image
+    }
+}
+
+public enum UpdateFeed {
+    public static let maximumBytes = 2 * 1_024 * 1_024
+    static let maximumImageBytes = 1_024 * 1_024 * 1_024
+
+    private struct Release: Decodable {
+        struct Asset: Decodable {
+            let name: String
+            let size: Int
+            let digest: String?
+            let browser_download_url: String
+        }
+
+        let tag_name: String
+        let draft: Bool?
+        let prerelease: Bool?
+        let assets: [Asset]?
+    }
+
+    /// Nil when the latest is not a version to update to: a draft or a preview.
+    public static func offer(from data: Data, source: UpdateSource) throws -> UpdateOffer? {
+        let release = try JSONDecoder().decode(Release.self, from: data)
+        guard release.draft != true, release.prerelease != true, let version = AppVersionNumber(release.tag_name)
+        else { return nil }
+        let name = "Versailles-\(version).dmg"
+        func file(_ name: String) -> (Release.Asset, URL)? {
+            guard let asset = release.assets?.first(where: { $0.name == name }),
+                  let url = URL(string: asset.browser_download_url),
+                  source.allowsFile(url, version: version, name: name) else { return nil }
+            return (asset, url)
+        }
+        guard let (asset, url) = file(name), (1...maximumImageBytes).contains(asset.size) else {
+            return UpdateOffer(version: version, image: nil)
+        }
+        let digest: UpdateOffer.Image.Digest
+        if let written = asset.digest {
+            guard written.hasPrefix("sha256:"), let value = sha256(String(written.dropFirst(7))) else {
+                return UpdateOffer(version: version, image: nil)
+            }
+            digest = .sha256(value)
+        } else if let (_, list) = file(name + ".sha256") {
+            digest = .listed(at: list)
+        } else {
+            return UpdateOffer(version: version, image: nil)
+        }
+        return UpdateOffer(version: version, image: .init(name: name, url: url, size: asset.size, digest: digest))
+    }
+
+    /// The digest of `name` in what `shasum -a 256` writes: "<digest>  <name>".
+    public static func digest(of name: String, in list: Data) -> String? {
+        for line in String(decoding: list, as: UTF8.self).split(whereSeparator: \.isNewline) {
+            let words = line.split(separator: " ", maxSplits: 1, omittingEmptySubsequences: true)
+            guard words.count == 2, words[1].trimmingCharacters(in: CharacterSet(charactersIn: " *")) == name else { continue }
+            return sha256(String(words[0]))
+        }
+        return nil
+    }
+
+    private static func sha256(_ text: String) -> String? {
+        let text = text.lowercased()
+        return text.utf8.count == 64 && text.utf8.allSatisfy { (48...57).contains($0) || (97...102).contains($0) } ? text : nil
+    }
+}

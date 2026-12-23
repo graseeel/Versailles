@@ -7,13 +7,17 @@ import VersaillesProviders
 import VersaillesRuntime
 
 @MainActor
-final class MenuController: NSObject, NSApplicationDelegate {
+final class MenuController: NSObject, NSApplicationDelegate, NSMenuDelegate {
     private let reports = FailureReportWindow(endpoint: FailureReportWindow.configuredEndpoint())
     private let idleDemo = CommandLine.arguments.contains("--demo-idle")
     private var once: Bool { idleDemo || CommandLine.arguments.contains("--demo") }
     private let item = NSStatusBar.system.statusItem(withLength: NSStatusItem.squareLength)
     private let activate = NSMenuItem(title: appText("Ativar demonstração", "Start Demo"), action: #selector(toggle), keyEquivalent: "")
     private let listen = NSMenuItem(title: appText("Ativar escuta", "Start Listening"), action: #selector(toggleListening), keyEquivalent: "")
+    /// Only in an ordinary start: tests and demonstrations look for nothing.
+    private var updates: UpdateModel?
+    private let update = NSMenuItem(title: UpdateText().look, action: #selector(updateItem), keyEquivalent: "")
+    private let updated = NSMenuItem(title: "", action: #selector(whatChanged), keyEquivalent: "")
     private var appOverride: AppComposition?
     private lazy var defaultApp = AppComposition(stateChanged: { [weak self] state in
         self?.updateIcon(state)
@@ -71,8 +75,12 @@ final class MenuController: NSObject, NSApplicationDelegate {
         menu.addItem(activate)
         menu.addItem(.separator())
         menu.addItem(withTitle: "Versailles \(AppVersion.current)", action: nil, keyEquivalent: "")
-        menu.addItem(withTitle: appText("Ver versões novas…", "See New Versions…"),
-                     action: #selector(openReleases), keyEquivalent: "").target = self
+        updated.target = self
+        updated.isHidden = true
+        menu.addItem(updated)
+        update.target = self
+        menu.addItem(update)
+        menu.delegate = self
         menu.addItem(.separator())
         menu.addItem(withTitle: appText("Sair do Versailles", "Quit Versailles"), action: #selector(NSApplication.terminate(_:)),
                      keyEquivalent: "q")
@@ -134,6 +142,13 @@ final class MenuController: NSObject, NSApplicationDelegate {
             }
         } else {
             app.recoverVolume()
+            let updates = UpdateModel.live()
+            self.updates = updates
+            app.model.updates = updates
+            updates.isFree = { [weak self] in self?.demo == nil && self?.app.isFree == true }
+            updates.announce = { [weak self] in self?.announce($0) ?? false }
+            updates.changed = { [weak self] in self?.showUpdate() }
+            app.becameFree = { [weak updates] in updates?.settled() }
             app.acceptsVoiceCalls = { [weak self] in self?.demo == nil }
             Task {
                 ShortcutTrace.log("launch: loading settings")
@@ -141,6 +156,7 @@ final class MenuController: NSObject, NSApplicationDelegate {
                 ShortcutTrace.log("launch: configured=\(configured) registered=\(app.shortcut.value != nil) "
                     + "modifiers=\(app.shortcut.isObservingModifiers)")
                 app.startWake()
+                updates.start()
                 let replay = ProcessInfo.processInfo.environment["VERSAILLES_REPLAY_ONBOARDING"] == "1"
                 if !configured || replay {
                     app.setup.show(animate: replay || (app.model.ready && app.model.state.currentStep == .welcome))
@@ -178,6 +194,17 @@ final class MenuController: NSObject, NSApplicationDelegate {
         return false
     }
 
+    /// A new version that is ready goes in now, when nothing is going on any more.
+    func applicationShouldTerminate(_ sender: NSApplication) -> NSApplication.TerminateReply {
+        guard let updates, updates.installsOnLeaving else { return .terminateNow }
+        app.stop()
+        Task {
+            let leaves = await updates.install()
+            sender.reply(toApplicationShouldTerminate: leaves)
+        }
+        return .terminateLater
+    }
+
     func applicationWillTerminate(_ notification: Notification) {
         guard !mustMove else { return }
         app.giveVolumeBack()
@@ -204,8 +231,56 @@ final class MenuController: NSObject, NSApplicationDelegate {
         }
     }
 
-    @objc private func openReleases() {
-        if let page = AppVersion.releases { NSWorkspace.shared.open(page) }
+    // MARK: Updates
+
+    @objc private func updateItem() {
+        guard let updates else { return }
+        switch updates.phase {
+        case .ready: updates.restart()
+        case let .available(version): updates.openChanges(of: version)
+        default:
+            if configured, demo == nil {
+                app.setup.window.close()
+                app.settings.showGeneral()
+            }
+            updates.check()
+        }
+    }
+
+    @objc private func whatChanged() {
+        guard let version = updated.representedObject as? AppVersionNumber else { return }
+        updates?.openChanges(of: version)
+    }
+
+    private func showUpdate() {
+        guard let updates else { return }
+        let text = UpdateText()
+        switch updates.phase {
+        case let .ready(version): update.title = updates.restartsWhenFree ? text.restartsSoon : text.restart(version)
+        case let .available(version): update.title = text.available(version)
+        default: update.title = text.look
+        }
+    }
+
+    /// Not over what the person is typing.
+    private func announce(_ text: String) -> Bool {
+        guard configured, CGEventSource.secondsSinceLastEventType(.combinedSessionState, eventType: .keyDown) > 5
+        else { return false }
+        return overlay.showNotice(UpdateText().noticeTitle, text)
+    }
+
+    func menuNeedsUpdate(_ menu: NSMenu) {
+        showUpdate()
+        let version = updates?.updatedTo
+        updated.isHidden = version == nil
+        updated.representedObject = version
+        if let version { updated.title = UpdateText().updated(version) }
+    }
+
+    /// Said once. The click on it comes after the menu closes.
+    func menuDidClose(_ menu: NSMenu) {
+        guard !updated.isHidden else { return }
+        Task { [weak self] in self?.updates?.updateWasSeen() }
     }
 
     @objc private func toggleListening() {
@@ -230,6 +305,7 @@ final class MenuController: NSObject, NSApplicationDelegate {
         listen.title = app.running && state != .idle ? appText("Parar", "Stop") : appText("Ativar escuta", "Start Listening")
         item.button?.image = MenuIcon.image(for: state)
         item.button?.toolTip = "Versailles · \(state.dobraTitle)"
+        if state == .idle { app.settled() }
         if once { print("Dobra state=\(state.rawValue) template=\(item.button?.image?.isTemplate == true)") }
     }
 

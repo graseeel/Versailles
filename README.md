@@ -64,7 +64,10 @@ You need a Mac with Apple Silicon and macOS 14 or later.
 3. Open the `.dmg`, drag Versailles to Applications, and open it from there. It
    lives in the menu bar and walks you through the setup.
 
-To update, quit Versailles and replace the copy in Applications.
+From 0.2.1 on, Versailles updates itself: it brings new versions in the
+background and puts them in when you restart it from the menu or quit it. You
+can turn this off in Settings › General. To update an older version, quit it and
+replace the copy in Applications.
 
 ## Build from source
 
@@ -111,6 +114,11 @@ in System Settings.
   while it waits for its name) and another app playing through a speaker, the
   app captures the Mac's sound too. It stays in memory: it is not saved to a file
   or sent anywhere. macOS shows its recording sign meanwhile.
+- **Updates.** Once a day the app asks GitHub if there is a new version and
+  downloads it. The request has nothing about you or your Mac, though GitHub sees
+  your IP address, as with any site. The new version only goes in if it has the
+  same Apple signature as the app you are running and was approved by Apple. Turn
+  it off in Settings › General and the app only asks when you click.
 - **Browser history** is read locally to open sites by name. You can turn this
   off in Settings.
 

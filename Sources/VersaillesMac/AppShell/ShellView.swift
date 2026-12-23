@@ -2,8 +2,8 @@ import SwiftUI
 import VersaillesCore
 import VersaillesRuntime
 
-private enum SettingsTab: Hashable {
-    case providers, voice, shortcut, actions, confirmations, appearance, permissions, privacy
+enum SettingsTab: Hashable {
+    case providers, voice, shortcut, actions, confirmations, appearance, permissions, privacy, general
 
     var pageIndex: Int {
         switch self {
@@ -15,6 +15,7 @@ private enum SettingsTab: Hashable {
         case .appearance: 15
         case .permissions: 16
         case .privacy: 17
+        case .general: 18
         }
     }
 }
@@ -24,19 +25,20 @@ struct ShellView: View {
     let onboarding: Bool
     let scene: SetupPresentation
     let close: () -> Void
-    @State private var tab = SettingsTab.providers
     @State private var finishing = false
     @AccessibilityFocusState private var headingFocused: Bool
     @Environment(\.accessibilityReduceMotion) private var reduced
     @Environment(\.accessibilityReduceTransparency) private var opaque
     @Namespace private var shared
 
+    private var tab: SettingsTab { scene.tab }
+
     private var step: OnboardingStep {
         if onboarding { return model.state.currentStep }
         switch tab {
         case .providers: return .providers
         case .voice: return .voice
-        case .shortcut, .actions, .confirmations, .appearance, .privacy: return .shortcutAndDemo
+        case .shortcut, .actions, .confirmations, .appearance, .privacy, .general: return .shortcutAndDemo
         case .permissions: return .permissions
         }
     }
@@ -154,8 +156,9 @@ struct ShellView: View {
                             (.shortcut, appText("Atalho", "Shortcut")), (.actions, appText("Ações", "Actions")),
                             (.confirmations, ConfirmationPreferencesStrings.tabTitle(locale: confirmationLocale)),
                             (.appearance, appText("Aparência", "Appearance")), (.permissions, appText("Permissões", "Permissions")),
-                            (.privacy, FailureCopy().text("Privacidade", "Privacy"))],
-                  selection: $tab).padding(20)
+                            (.privacy, FailureCopy().text("Privacidade", "Privacy")),
+                            (.general, appText("Geral", "General"))],
+                  selection: Binding { scene.tab } set: { scene.tab = $0 }).padding(20)
             .disabled(model.busy).onChange(of: tab) { model.notice = nil }
     }
 
@@ -238,6 +241,8 @@ struct ShellView: View {
                 ConfirmationSettingsView(locale: confirmationLocale)
             } else if !onboarding && tab == .privacy {
                 FailureSettingsView(model: .shared)
+            } else if !onboarding && tab == .general {
+                if let updates = model.updates { GeneralSettingsView(updates: updates) }
             } else if !onboarding && tab == .appearance {
                 PillThemePicker()
             } else {

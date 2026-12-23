@@ -19,8 +19,8 @@ public enum SafetyBlockMessage {
         }
         if reasons.contains(.permissionDialog) {
             return localizedText(
-                "Não posso mexer em um pedido de permissão do sistema. Isso é com você.",
-                "I can't touch a system permission request. That's up to you.", languages)
+                "O macOS está mostrando um pedido de permissão do sistema. Responda a ele e peça de novo.",
+                "macOS is showing a system permission request. Answer it, then ask me again.", languages)
         }
         if reasons.contains(.paymentOrIdentityData) {
             return paymentOrIdentityDataRefusal(in: languages)

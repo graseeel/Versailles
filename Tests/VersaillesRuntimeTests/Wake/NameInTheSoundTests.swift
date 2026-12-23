@@ -247,7 +247,8 @@ struct NameInTheSoundTests {
         ("sai, que horas são em Tóquio.", "que horas são em Tóquio."), ("sigh, what time is it in Tokyo", "what time is it in Tokyo"),
         ("sales, mute", "mute"), ("vai para", "para"),
         // Whole: nothing is asked in what follows, or it is all done at once.
-        ("sai da conta", "sai da conta"), ("vai nova aba", "vai nova aba"),
+        ("sai da conta", "sai da conta"), ("vai nova aba", "vai nova aba"), ("vai para a casa do lago", "vai para a casa do lago"),
+        ("sai, vai para o meio.", "vai para o meio."),
     ])
     func theEndOfTheName(text: String, request: String) {
         let words = text.split(separator: " ").count, times = (0...words).map { 2_400_000_000 + UInt64($0) * 300_000_000 }

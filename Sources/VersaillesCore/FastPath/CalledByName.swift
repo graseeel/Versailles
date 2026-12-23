@@ -226,6 +226,12 @@ public enum CalledByName {
         return opensCommandWithoutVerb(words, paused: false)
     }
 
+    /// Whether `text`, a single word, is a command: "mute", "próxima". "Me", "quero" and "why" only open one.
+    public static func isCommandInOneWord(_ text: String) -> Bool {
+        let words = words(text)
+        return words.count == 1 && (isAPageOrder(words) || opensCommandWithoutVerb(words, paused: false))
+    }
+
     /// Whether `text` is a clear order after the name heard as `name`. `paused`: a mark or a silence stands between them.
     public static func isClearOrder(_ text: String, after name: SpokenName.Likeness, paused: Bool) -> Bool {
         let words = Array(Self.words(text).drop(while: courtesy.contains))

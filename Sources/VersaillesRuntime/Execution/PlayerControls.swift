@@ -15,6 +15,8 @@ enum PlayerControls {
         case relativePosition
         /// The full-screen button.
         case fullScreen(enter: Bool)
+        /// The captions button.
+        case captions(on: Bool)
 
         var isPosition: Bool { self == .position || self == .relativePosition }
     }
@@ -28,6 +30,7 @@ enum PlayerControls {
         case .seek: return .position
         case .skip, .seekTo: return .relativePosition
         case let .fullScreen(enter): return .fullScreen(enter: enter)
+        case let .captions(on): return .captions(on: on)
         case .some: return nil
         case nil: break
         }
@@ -52,6 +55,8 @@ enum PlayerControls {
         case let .fullScreen(enter):
             if case .menu = ScreenIntentResolver().resolve(.fullScreen(enter: enter), on: snapshot) { return true }
             return false
+        case let .captions(on):
+            return ScreenIntentResolver().resolve(.captions(on: on), on: snapshot) == .notScreenResolvable
         }
     }
 

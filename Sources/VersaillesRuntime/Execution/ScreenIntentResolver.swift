@@ -68,6 +68,8 @@ public struct ScreenIntentResolver: Sendable {
         switch intent {
         case let .fullScreen(enter):
             return fullScreen(enter: enter, elements: elements)
+        case let .captions(on):
+            return captions(on: on, elements: elements)
         case let .media(command):
             // A Pause button on screen may belong to a muted video of a feed: the key reaches what is sounding.
             if command == .pause, namesWhatIsHeard, audioPlaying == true { return .actions([Self.mediaKey]) }
@@ -110,7 +112,7 @@ public struct ScreenIntentResolver: Sendable {
         case .media(.next): [nextKey]
         case .media(.previous): [previousKey]
         case .media(.pause): audioPlaying == false ? [] : [mediaKey]
-        case .media, .fullScreen, .seek, .seekTo, .skip, .scrollContinuously, .leaveMedia, .tab, .closeTab, .close: []
+        case .media, .fullScreen, .captions, .seek, .seekTo, .skip, .scrollContinuously, .leaveMedia, .tab, .closeTab, .close: []
         }
     }
 
@@ -146,6 +148,32 @@ public struct ScreenIntentResolver: Sendable {
         if enter, !Self.buttons(in: elements, named: ScreenControlVocabulary.exitFullScreen).isEmpty { return .alreadyDone }
         let fallback: Action = enter ? Self.fullScreenKey : Self.escape
         return .menu(titles: Self.fullScreenMenuTitles(enter: enter), fallback: [fallback])
+    }
+
+    /// The captions button of a player on screen; without one, whoever reads the screen decides. Whether the captions show is
+    /// read from what the button offers or from its own state; when neither says, it is pressed.
+    private func captions(on: Bool, elements: [ScreenElement]) -> ScreenIntentResolution {
+        guard Self.showsAPlayer(elements) else { return .notScreenResolvable }
+        let buttons = elements.compactMap { element -> (element: ScreenElement, isOn: Bool?)? in
+            guard element.role == .button || element.role == .checkbox, element.isEnabled else { return nil }
+            let named = [element.label, element.title].compactMap { $0 }.filter { !$0.isEmpty }
+            let names = named.isEmpty ? [element.help].compactMap { $0 } : named
+            guard let name = names.lazy.compactMap({ ScreenControlVocabulary.captionsButton(ScreenControlVocabulary.nameWithoutKey($0)) }).first
+            else { return nil }
+            return (element, name.isOn ?? Self.isPressed(element))
+        }
+        guard let first = buttons.first else { return .notScreenResolvable }
+        guard buttons.count == 1 else { return .needsDecision(candidates: buttons.map(\.element.id)) }
+        return first.isOn == on ? .alreadyDone : .actions([Self.press(first.element)])
+    }
+
+    /// What a button that stays down says of itself; nil for one that says nothing.
+    private static func isPressed(_ element: ScreenElement) -> Bool? {
+        switch element.value?.lowercased() {
+        case "1", "true": true
+        case "0", "false": false
+        default: element.isSelected ? true : nil
+        }
     }
 
     /// Whether something is playing that a bare "pausa" may pause: the screen offers Pause, a tab other than
@@ -199,7 +227,7 @@ public struct ScreenIntentResolver: Sendable {
     /// key: "Reproduzir (pago)" is found, and the gate reads it. A bar counts by being the one the media moves on.
     static func movesThePlayer(_ action: Action, for intent: ScreenIntent, on snapshot: AccessibilitySnapshot?) -> Bool {
         let isAboutTheMedia = switch intent {
-        case .fullScreen, .media, .skip, .seek, .seekTo: true
+        case .fullScreen, .captions, .media, .skip, .seek, .seekTo: true
         case .volume, .mute, .scrollContinuously, .leaveMedia, .tab, .closeTab, .close: false
         }
         guard isAboutTheMedia, let elements = snapshot?.elements else { return false }
@@ -615,6 +643,39 @@ enum ScreenControlVocabulary {
     /// What only a player has.
     static let player = enterFullScreen.union(exitFullScreen).union(pause).union(play).union(nextMedia).union(previousMedia)
 
+    struct CaptionsButton: Equatable {
+        /// Whether the captions show, when the name tells.
+        var isOn: Bool?
+    }
+
+    private static let captionWords: Set<String> = [
+        "legenda", "legendas", "caption", "captions", "subtitle", "subtitles", "cc",
+    ]
+
+    /// A button that turns the captions on or off, by its whole name (`nameWithoutKey`): "legendas legendas ocultas",
+    /// "subtitles closed captions", "cc", "desativar legendas". Nil for any other name: "audio e legendas" opens a menu,
+    /// "legendas ocultas indisponiveis" does nothing.
+    static func captionsButton(_ name: String) -> CaptionsButton? {
+        var words = name.split(separator: " ").map(String.init)
+        var isOn: Bool?
+        for (phrase, shows) in captionStates where words.starts(with: phrase) || words.suffix(phrase.count) == phrase[...] {
+            isOn = shows
+            words = words.starts(with: phrase) ? Array(words.dropFirst(phrase.count)) : Array(words.dropLast(phrase.count))
+            break
+        }
+        guard words.contains(where: captionWords.contains),
+              words.allSatisfy({ captionWords.contains($0) || ["ocultas", "closed", "as", "the"].contains($0) }) else { return nil }
+        return CaptionsButton(isOn: isOn)
+    }
+
+    /// What a button offers to do says how things are now: with "Desativar legendas" they show.
+    private static let captionStates: [(phrase: [String], isOn: Bool)] = [
+        (["turn", "off"], true), (["turn", "on"], false), (["disable"], true), (["enable"], false), (["hide"], true), (["show"], false),
+        (["desativar"], true), (["ativar"], false), (["desligar"], true), (["ligar"], false), (["ocultar"], true), (["esconder"], true),
+        (["mostrar"], false), (["exibir"], false),
+        (["ativadas"], true), (["ativada"], true), (["enabled"], true), (["desativadas"], false), (["desativada"], false),
+    ]
+
     private static let skipWords: Set<String> = [
         "avancar", "adiantar", "pular", "voltar", "retroceder", "forward", "ahead", "skip", "seek", "back", "backward", "rewind", "replay",
         "s", "segundo", "segundos", "second", "seconds",
@@ -622,7 +683,7 @@ enum ScreenControlVocabulary {
 
     /// `name`, from `nameWithoutKey`, says a player's control and nothing else: "avancar 10 segundos", not "pular 10 segundos e assinar".
     static func isOnlyAPlayersControl(_ name: String) -> Bool {
-        if player.contains(name) { return true }
+        if player.contains(name) || captionsButton(name) != nil { return true }
         let words = name.split(separator: " ").map(String.init)
         return words.contains { $0.allSatisfy(\.isNumber) } && words.allSatisfy { skipWords.contains($0) || $0.allSatisfy(\.isNumber) }
     }

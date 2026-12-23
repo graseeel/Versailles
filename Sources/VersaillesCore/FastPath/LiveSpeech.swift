@@ -498,7 +498,8 @@ public struct LiveSpeechCoordinator: Sendable {
                 // "próximo" alone may be the start of anything, and a step back is not always the step undone.
                 case let .media(command): command != .next && command != .previous
                 // Half a name ("aba do You") would pick another tab: it waits for the pause.
-                case .leaveMedia, .scrollContinuously, .tab, .closeTab, .close: false
+                // "Coloca legenda" may go on: "… em inglês".
+                case .captions, .leaveMedia, .scrollContinuously, .tab, .closeTab, .close: false
                 }
             }
             return switch action {

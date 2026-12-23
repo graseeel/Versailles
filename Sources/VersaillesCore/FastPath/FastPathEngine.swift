@@ -242,9 +242,11 @@ public struct FastPathEngine: Sendable {
         // (such as "nova mensagem" or "another window") may be side conversation and must not press Cmd+N.
         let bareSpokenNewItem = !stripped.hasWakeWord && !called
             && matchedNewItem.map { !$0.hasVerb && $0.kind != .tab } == true
+        let noteReading = NoteRequest.reading(original), note = noteReading == .forSomebody ? nil : noteReading
         let commandShaped = !bareSpokenNewItem && (
             Addressing.isCommandShaped(words: afterWake)
             || matchedNewItem?.hasVerb == true
+            || note != nil
             || isPlannerShaped(joinedAfter)
             || isAddressedQuestion(joinedAfter)
             || isQuestionShaped(joinedAfter)
@@ -348,6 +350,10 @@ public struct FastPathEngine: Sendable {
             return FastPathDecision(addressed: true, stop: false, route: .planner, actions: split.actions,
                                     reason: .compositeCommand, remainder: split.remainder,
                                     actionItemKinds: split.itemKinds)
+        }
+        // "write this down: call the bank" is never typed as it was said.
+        if noteReading != nil {
+            return FastPathDecision(addressed: true, stop: false, route: .planner, reason: .openEndedTask)
         }
         // Explicit @-mentioned application on a simple open/go command resolves directly
         // by bundle ID without relying on fuzzy app-name recognition.

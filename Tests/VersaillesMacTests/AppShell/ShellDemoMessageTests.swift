@@ -95,7 +95,7 @@ struct ShellDemoMessageTests {
 
         try await fixture.model.testDemo()
 
-        #expect(fixture.model.notice?.hasPrefix("Salve o atalho") == true)
+        #expect(fixture.model.notice?.hasPrefix(appText("Salve o atalho", "Save the shortcut")) == true)
         #expect(!fixture.model.state.demoCompleted)
     }
 
@@ -108,13 +108,14 @@ struct ShellDemoMessageTests {
 
         try await fixture.model.testDemo()
 
-        #expect(fixture.model.notice?.hasPrefix("Libere Acessibilidade") == true)
+        #expect(fixture.model.notice?.hasPrefix(appText("Libere Acessibilidade", "Allow Accessibility")) == true)
         #expect(!fixture.model.state.demoCompleted)
     }
 
     @Test(arguments: [
-        (CalculatorDemoResult.actionDidNotRun, "A ação não rodou."),
-        (CalculatorDemoResult.actionFailed, "A ação rodou, mas a Calculadora não abriu."),
+        (CalculatorDemoResult.actionDidNotRun, appText("A ação não rodou.", "The action didn't run.")),
+        (CalculatorDemoResult.actionFailed,
+         appText("A ação rodou, mas a Calculadora não abriu.", "The action ran, but Calculator didn't open.")),
     ])
     func executionFailureDistinguishesWhetherActionRan(
         result: CalculatorDemoResult,

@@ -517,6 +517,8 @@ public actor SessionCoordinator {
         var exchanges: [PlannerRoundPolicy.Exchange]
         /// The question still waiting for an answer.
         var question: String
+        /// Who may have asked, or answered before, whoever of them is less trusted: an answer does not vouch for a request.
+        var speaker: RequestSpeaker
         var expiresAt: ContinuousClock.Instant
     }
 
@@ -1022,6 +1024,12 @@ public actor SessionCoordinator {
             || dependencies.recentRequest.question(now: timeSource.now()) != nil
     }
 
+    /// Who the safety gate takes a request for. One that answers a question is made by two voices, who asked and who answers,
+    /// and the less trusted counts: asking in two goes is never easier than asking at once.
+    private static func whoCounts(_ speaker: RequestSpeaker, answering question: OpenQuestion?, _ whichOne: ItemAnswered?) -> RequestSpeaker {
+        whichOne?.speaker(speaker) ?? question.map { speaker.lessTrusted($0.speaker) } ?? speaker
+    }
+
     /// "Para" said where nothing of it reaches a turn: the question ends all the same.
     public func dropWhichOne() { _ = dependencies.recentRequest.takeQuestion(now: timeSource.now(), wasOpen: true) }
 
@@ -1370,10 +1378,8 @@ public actor SessionCoordinator {
         currentRequestText = continuedQuestion.map { asked in
             ([asked.request] + asked.exchanges.map(\.answer) + [transcript.text]).joined(separator: "\n")
         } ?? transcript.text
-        // Until the turn reads whether this Mac plays sound, a call by name is judged as if it did. An answer to the
-        // model's question is judged by how the answer came, and one to "Which one: …?" by how both did.
-        let speaker = transcript.speaker(soundPlaying: nil)
-        currentSpeaker = whichOne?.speaker(speaker) ?? speaker
+        // Until the turn reads whether this Mac plays sound, a call by name is judged as if it did.
+        currentSpeaker = Self.whoCounts(transcript.speaker(soundPlaying: nil), answering: continuedQuestion, whichOne)
         // A new request starts a new reading: the previous turn's page score does not carry over here (the
         // gate's taint tracker keeps the session-wide record).
         turnScreenInstructionScore = 0
@@ -2144,8 +2150,9 @@ public actor SessionCoordinator {
         // Read once, as the request arrives: what the request itself starts playing later does not count.
         if transcript.origin == .wakePhrase, let playback = dependencies.mediaPlayback {
             let playing = await playback.isAnySoundPlaying()
-            let speaker = transcript.speaker(soundPlaying: playing)
-            if activeTurnGeneration == generation { currentSpeaker = whichOne?.speaker(speaker) ?? speaker }
+            if activeTurnGeneration == generation {
+                currentSpeaker = Self.whoCounts(transcript.speaker(soundPlaying: playing), answering: continuedQuestion, whichOne)
+            }
         }
 
         await dependencies.eventBus.publish(.transcript(heard))
@@ -3634,6 +3641,7 @@ public actor SessionCoordinator {
                             request: turnConversation?.request ?? transcript.text,
                             exchanges: turnConversation?.exchanges ?? [],
                             question: asked ?? shown,
+                            speaker: currentSpeaker,
                             expiresAt: timeSource.now().advanced(by: Self.openQuestionLifetime)
                         )
                         await speakReply(shown, generation: generation)

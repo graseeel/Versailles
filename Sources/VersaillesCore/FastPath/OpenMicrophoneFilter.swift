@@ -17,11 +17,19 @@ public enum OpenMicrophoneFilter {
         if words.starts(with: ["quanto", "mais"]) { return false }
         // Something to repeat makes it local; without it, "de novo" is part of a talk.
         if FollowUpRequest.opensAsRepeat(words) { return route == .local || isAChangeOfSize(words) }
+        // "toma nota que a reunião mudou", but "anota o placar do jogo?" asks somebody.
+        if let note = NoteRequest.reading(text) { return note != .forSomebody && !isForFamily(Array(words.prefix(3))) }
+        if StandaloneQuestion.isASum(text) { return true }
+        let searchesSomewhere = SearchSites.searchesSomewhere(text)
+        if !searchesSomewhere, SearchSites.isAStudy(text) { return false }
         let reading = StandaloneQuestion.reading(words.joined(separator: " ") + (text.hasSuffix("?") ? "?" : ""))
         if reading == .forTheAssistant { return true }
         let isDictation = dictating.contains(first)
         // What is dictated may say anything: "escreve que eu te ligo depois".
-        if isDictation ? isForFamily(Array(words.prefix(3))) : isForSomebody(words) { return false }
+        let isTheirs = isDictation ? isForFamily(Array(words.prefix(3))) || NoteRequest.isOnPaper(words)
+            : isForSomebody(words, searchesSomewhere: searchesSomewhere)
+        if isTheirs { return false }
+        if searchesSomewhere { return true }
         if reading == .forSomebodyElse, !isDictation, !isAnOrderOnScreen(words) { return route == .local }
         return route != .ignore || isAnOrderOnScreen(words) || isAChangeOfSize(words)
     }
@@ -46,9 +54,14 @@ public enum OpenMicrophoneFilter {
 
     // MARK: - For the people there
 
-    private static func isForSomebody(_ words: [String]) -> Bool {
+    /// `searchesSomewhere`: "pesquisa receita de pão no Google" names something of the house, which is not looked for there.
+    private static func isForSomebody(_ words: [String], searchesSomewhere: Bool) -> Bool {
         let first = words[0], next = words.count > 1 ? words[1] : "", third = words.count > 2 ? words[2] : ""
-        if isForFamily(words) || !Set(words).isDisjoint(with: house) && Set(words).isDisjoint(with: screenThings) { return true }
+        if isForFamily(words) { return true }
+        // "Busca" and "search" are also things of the screen, but not as the order: "busca as crianças na escola".
+        let fetches = ["busca", "busque", "search"].contains(first)
+        let named = Set(fetches ? words.dropFirst() : words[...])
+        if !searchesSomewhere, named.isDisjoint(with: screenThings), !named.isDisjoint(with: fetches ? house.union(family) : house) { return true }
         if words.count > 1, let last = words.last, vocatives.contains(last) { return true }
         // "me passa o sal", "pass the pepper": handing something over.
         if ["passa", "passe", "pass"].contains(first) || (first == "me" && ["passa", "passe", "da", "traz", "alcanca", "empresta"].contains(next)) {
@@ -129,11 +142,11 @@ public enum OpenMicrophoneFilter {
         "arruma", "arrume", "toma", "tome", "anda", "ande", "abraca", "sit", "stand", "hold", "grab", "pick", "eat", "drink", "hurry", "wash",
         "leave", "stay", "slow", "calm", "hand", "feed", "walk", "sleep", "wear", "lift", "set", "clean", "tidy",
     ]
-    private static let vocatives: Set<String> = [
+    static let vocatives: Set<String> = [
         "menino", "menina", "filho", "filha", "amor", "gente", "cara", "mano", "mae", "pai", "querido", "querida", "bem", "galera", "pessoal",
         "honey", "babe", "sweetie", "buddy", "guys", "kids", "dude", "man", "mom", "dad", "darling", "dear",
     ]
-    private static let family: Set<String> = [
+    static let family: Set<String> = [
         "pai", "mae", "irmao", "irma", "tio", "tia", "avo", "vo", "vovo", "filho", "filha", "marido", "esposa", "mulher", "namorado", "namorada",
         "primo", "prima", "sogra", "sogro", "criancas", "bebe", "cachorro", "gato", "vizinho", "vizinha", "sindico", "dad", "mom", "mum", "mother",
         "father", "brother", "sister", "grandma", "grandpa", "wife", "husband", "kids", "baby", "dog", "cat", "son", "daughter", "uncle", "aunt",

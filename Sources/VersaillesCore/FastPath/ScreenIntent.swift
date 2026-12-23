@@ -1,5 +1,6 @@
 public enum ScreenIntent: Hashable, Sendable, Codable {
     case fullScreen(enter: Bool)          // "tela cheia" / "sai da tela cheia"
+    case captions(on: Bool)               // "coloca legenda" / "tira a legenda"
     case media(MediaCommand)              // .playPause, .play, .pause, .next, .previous
     case volume(steps: Int)               // "aumenta o volume": presses of the volume key, negative is down
     case mute                             // "muta": the system's mute key, which also unmutes
@@ -19,7 +20,7 @@ public enum ScreenIntent: Hashable, Sendable, Codable {
         switch self {
         case .volume, .mute: true
         case let .media(command): command != .play && command != .playPause
-        case .fullScreen, .seek, .seekTo, .skip, .scrollContinuously, .leaveMedia, .tab, .closeTab, .close: false
+        case .fullScreen, .captions, .seek, .seekTo, .skip, .scrollContinuously, .leaveMedia, .tab, .closeTab, .close: false
         }
     }
 }

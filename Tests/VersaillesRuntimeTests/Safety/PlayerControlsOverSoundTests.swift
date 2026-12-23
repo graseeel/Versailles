@@ -94,6 +94,7 @@ struct PlayerControlsOverSoundTests {
             element("p", .group, "AXWebArea", nil, Rect(x: 0, y: 0, width: 1200, height: 800)),
             element("bar", .slider, "AXSlider", bar, Rect(x: 20, y: 580, width: 900, height: 5), value: "1 minuto e 12 segundos de 4 minutos e 3 segundos"),
             element("k", .button, "AXButton", pause, Rect(x: 20, y: 600, width: 36, height: 36)),
+            element("c", .button, "AXButton", "Legendas/legendas ocultas (c)", Rect(x: 800, y: 600, width: 36, height: 36)),
             element("f", .button, "AXButton", button, Rect(x: 880, y: 600, width: 36, height: 36)),
         ], capturedAt: Date(timeIntervalSince1970: 1_000))
     }
@@ -122,7 +123,7 @@ struct PlayerControlsOverSoundTests {
 
     static let requests = [
         "Coloca em tela cheia", "Coloque em tela cheia", "Avança 10 segundos", "Volta 10 segundos", "Pula pro meio da música", "Pula pra metade",
-        "Vai para 1:30", "Pausa o vídeo",
+        "Vai para 1:30", "Pausa o vídeo", "Coloca legenda", "Turn on captions", "Tira a legenda", "Subtitles off",
     ]
 
     @Test(arguments: requests, [RequestSpeaker.person, .caller, .anyone, .loudspeaker])

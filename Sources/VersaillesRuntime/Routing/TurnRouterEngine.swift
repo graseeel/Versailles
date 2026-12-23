@@ -1653,6 +1653,7 @@ public struct ScreenIntentReport: Hashable, Sendable {
     static func kind(of intent: ScreenIntent) -> String {
         switch intent {
         case let .fullScreen(enter): enter ? "fullScreen" : "exitFullScreen"
+        case let .captions(on): on ? "captionsOn" : "captionsOff"
         case let .media(command): "media.\(command.rawValue)"
         case .seek, .seekTo: "seek"
         case .volume: "volume"

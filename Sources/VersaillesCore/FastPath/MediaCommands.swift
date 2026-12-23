@@ -37,12 +37,12 @@ enum MediaCommands {
         let words = trimmingSoftTail(expandingFullScreen(input))
         guard !words.isEmpty else { return nil }
         // "só mais 10 segundos" and "just 10 more seconds" ask somebody to wait.
-        return order(words) ?? (["so", "just"].contains(input.first) ? nil : bareSkip(words))
+        return order(words) ?? (["so", "just"].contains(input.first) ? nil : bareSkip(words) ?? bareCaptions(words))
     }
 
     /// The same, for what has a word of its own at the start.
     private static func order(_ words: [String]) -> ScreenIntent? {
-        continuousScroll(words) ?? fullScreen(words) ?? leaveMedia(words) ?? media(words)
+        continuousScroll(words) ?? fullScreen(words) ?? captions(words) ?? leaveMedia(words) ?? media(words)
             ?? volume(words) ?? track(words) ?? seekTo(words) ?? skip(words) ?? seek(words)
     }
 
@@ -147,6 +147,68 @@ enum MediaCommands {
         // "turn off full screen" exits; "turn on full screen" enters.
         if words.contains("turn") { return .fullScreen(enter: !words.contains("off")) }
         return .fullScreen(enter: !exits)
+    }
+
+    // MARK: Captions
+
+    private static let captionNouns: Set<String> = ["legenda", "legendas", "caption", "captions", "subtitle", "subtitles"]
+    private static let putVerbs = ActionVerbs.forms(["colocar", "botar"]).union(["poe", "ponha", "deixa", "deixe"])
+    private static let captionsOnVerbs = ActionVerbs.forms(["colocar", "botar", "ativar", "ligar", "habilitar", "mostrar", "exibir"])
+        .union(["poe", "ponha", "show", "enable", "activate", "display"])
+    private static let captionsOffVerbs = ActionVerbs.forms(["tirar", "desativar", "desligar", "desabilitar", "ocultar", "esconder", "remover"])
+        .union(["hide", "disable", "deactivate", "remove"])
+    /// "CC" is also who gets a copy of a message: only a verb of switching makes it the captions.
+    private static let switchVerbs = ActionVerbs.forms(["ativar", "ligar", "desativar", "desligar"]).union(["turn", "switch", "enable", "disable"])
+    private static let captionsFiller: Set<String> = determiners.union(mediaNouns).union([
+        "do", "da", "no", "na", "de", "em", "nesse", "nessa", "neste", "nesta", "desse", "dessa", "deste", "desta", "ai", "aqui", "pra", "para",
+        "mim", "ocultas", "closed", "for", "me", "of", "on", "in", "novo", "again", "back", "here",
+    ])
+
+    /// "coloca legenda", "tira a legenda do filme", "turn the captions off", "deixa sem legenda". A language, or a caption of
+    /// something else ("a legenda da foto"), leaves a word over, and it is none.
+    private static func captions(_ input: [String]) -> ScreenIntent? {
+        let words = joiningSubtitles(input)
+        guard let verb = words.first else { return nil }
+        let isNoun: (String) -> Bool = { captionNouns.contains($0) || ($0 == "cc" && switchVerbs.contains(verb)) }
+        guard words.dropFirst().contains(where: isNoun) else { return nil }
+        var rest = words.dropFirst().filter { !isNoun($0) }
+        func take(_ word: String) -> Bool {
+            guard let index = rest.firstIndex(of: word) else { return false }
+            rest.remove(at: index)
+            return true
+        }
+        let on: Bool
+        if ["turn", "switch", "put", "take"].contains(verb) {
+            let saysOff = take("off")
+            guard saysOff ? verb != "put" : verb != "take" && take("on") else { return nil }
+            on = !saysOff
+        } else if putVerbs.contains(verb), take("sem") {
+            on = false
+        } else if putVerbs.contains(verb), take("com") {
+            on = true
+        } else if captionsOnVerbs.contains(verb) || captionsOffVerbs.contains(verb) {
+            on = captionsOnVerbs.contains(verb)
+        } else {
+            return nil
+        }
+        return only(rest, captionsFiller) ? .captions(on: on) : nil
+    }
+
+    /// "subtitles off", "closed captions on", and nothing else: "captions on the wall" starts a sentence.
+    private static func bareCaptions(_ input: [String]) -> ScreenIntent? {
+        var words = joiningSubtitles(input)[...]
+        while let first = words.first, words.count > 2, ["the", "closed"].contains(first) { words = words.dropFirst() }
+        guard words.count == 2, let noun = words.first, captionNouns.contains(noun) || noun == "cc", let way = words.last,
+              ["on", "off"].contains(way) else { return nil }
+        return .captions(on: way == "on")
+    }
+
+    /// "sub titles", as a recognizer splits it.
+    private static func joiningSubtitles(_ words: [String]) -> [String] {
+        guard let start = words.firstIndex(of: "sub"), words.indices.contains(start + 1), ["title", "titles"].contains(words[start + 1]) else {
+            return words
+        }
+        return words[..<start] + ["subtitles"] + words[(start + 2)...]
     }
 
     // MARK: Leaving the media

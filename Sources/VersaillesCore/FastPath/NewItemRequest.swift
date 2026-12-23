@@ -28,9 +28,10 @@ public enum NewItemKind: String, Sendable, Hashable, Codable, CaseIterable {
         return found.contains(requested)
     }
 
-    /// The kind of new item a whole request asks for anywhere in it, or nil (`NewItemRequest.requestedKind`).
+    /// The kind of new item a whole request asks for anywhere in it, or nil (`NewItemRequest.requestedKind`). "Anota aí:
+    /// comprar pão" asks for a note as "cria uma nota com comprar pão" does.
     public static func requested(in request: String) -> NewItemKind? {
-        NewItemRequest.requestedKind(in: request)
+        NewItemRequest.requestedKind(in: request) ?? (NoteRequest.reading(request) == .newNote ? .note : nil)
     }
 
     private static func containsMasculineGuia(_ words: [String]) -> Bool {

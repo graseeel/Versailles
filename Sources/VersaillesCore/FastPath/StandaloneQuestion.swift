@@ -67,12 +67,54 @@ public enum StandaloneQuestion {
                 let next = words[index + 1]
                 if isNumber(next) || (["por", "by"].contains(next) && index + 2 < words.count && isNumber(words[index + 2])) { return true }
             }
-            if words[index] == "por", words[index + 1] == "cento", index + 2 < words.count, ["de", "do", "da"].contains(words[index + 2]) { return true }
-            if words[index] == "percent", words[index + 1] == "of" { return true }
+            // "Dez por cento de chance" is no sum.
+            if words[index] == "por", words[index + 1] == "cento", index + 2 < words.count, ["de", "do", "da"].contains(words[index + 2]) {
+                return words.dropFirst(index + 3).prefix(2).contains(where: isNumber)
+            }
+            if words[index] == "percent", words[index + 1] == "of" { return words.dropFirst(index + 2).prefix(2).contains(where: isNumber) }
         }
         return words.contains { ["raiz", "square", "squared", "cubed", "fatorial", "factorial", "sqrt"].contains($0) }
             || (words.contains("elevado") && words.contains(where: isNumber))
     }
+
+    /// A sum and nothing else, units included: "15% de 200 dólares", "metade de 37", "R$ 87 mais R$ 10". "Metade de 3 é minha"
+    /// says something more.
+    static func isASum(_ text: String) -> Bool {
+        let folded = TextNormalizer.normalize(text.replacingOccurrences(of: "%", with: " percent ").replacingOccurrences(of: "$", with: " dollars "))
+        var words = TextNormalizer.words(folded).filter { !["r", "us"].contains($0) }
+        if ["a", "o"].contains(words.first ?? "") { words.removeFirst() }
+        func isAmount(_ rest: ArraySlice<String>) -> Bool {
+            rest.contains(where: isNumber) && rest.allSatisfy { isNumber($0) || units.contains($0) || ["e", "and", "de", "a", "um", "uma", "one"].contains($0) }
+        }
+        guard let of = words.firstIndex(where: { ["de", "of"].contains($0) }), of > 0 else { return isSumOfAmounts(words) }
+        let part = words[..<of], whole = words[(of + 1)...]
+        guard isAmount(whole), !isADate(words) else { return false }
+        if part.last == "percent" || part.suffix(2) == ["por", "cento"] { return part.contains(where: isNumber) }
+        if part.count == 1, ["metade", "half", "dobro", "triplo"].contains(part[0]) { return true }
+        // "Três quartos de 12 metros" may be rooms.
+        guard part.count == 2, isNumber(part[0]) || ["um", "a", "one"].contains(part[0]) else { return false }
+        return fractions.contains(part[1]) && !(["quarto", "quartos"].contains(part[1]) && !Set(whole).isDisjoint(with: ["metro", "metros"]))
+    }
+
+    /// "1/2 de 2024": the first of February.
+    public static func isADate(_ words: [String]) -> Bool {
+        guard words.count == 3, let year = Int(words[2]), (1900...2100).contains(year) else { return false }
+        let sides = words[0].split(separator: "/").compactMap { Int($0) }
+        return sides.count == 2 && (1...31).contains(sides[0]) && (1...12).contains(sides[1])
+    }
+
+    /// "5 reais mais 3 reais": amounts with a sign between them.
+    private static func isSumOfAmounts(_ words: [String]) -> Bool {
+        guard let sign = words.firstIndex(where: operators.contains), sign > 0 else { return false }
+        return words[..<sign].contains(where: isNumber) && words[(sign + 1)...].contains(where: isNumber)
+            && !Set(words).isDisjoint(with: units)
+            && words.allSatisfy { isNumber($0) || units.contains($0) || operators.contains($0) || ["e", "and", "por", "by", "um", "uma", "one"].contains($0) }
+    }
+
+    private static let fractions: Set<String> = [
+        "terco", "tercos", "quarto", "quartos", "quinto", "quintos", "decimo", "decimos",
+        "third", "thirds", "quarter", "quarters", "fourth", "fourths", "fifth", "fifths", "tenth", "tenths",
+    ]
 
     /// Two units and a number, or a number, a unit and a question of how many: "26 milhas em quilômetros".
     private static func isConversion(_ words: [String]) -> Bool {

@@ -91,7 +91,11 @@ public struct Transcript: Hashable, Codable, Sendable {
     public var isDeliberate: Bool { origin.isDeliberate || conversation == .silence || isJudgedRequest }
 
     /// They were said over sound, and nobody measured that they did not come from it.
-    public var mayBeTheLoudspeaker: Bool { measured == nil && (conversation == .playing || soundWhileSaid == true) }
+    public var mayBeTheLoudspeaker: Bool {
+        if measured != nil { return false }
+        if conversation == .playing { return true }
+        return soundWhileSaid == true
+    }
 
     /// Who may have said the words, for the safety gate. A conversation the person opened knows what it heard them
     /// over; for the rest, `soundPlaying` as in `RequestOrigin.speaker(soundPlaying:)`. Sound heard while they were said

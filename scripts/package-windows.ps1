@@ -1,0 +1,193 @@
+# Package Versailles for Windows: stages the release executable with all
+# required Swift/VC++ runtime DLLs and compiles Versailles-Setup-<version>.exe
+# using Inno Setup 6.
+#
+# Usage:
+#   pwsh -File scripts\package-windows.ps1
+#   pwsh -File scripts\package-windows.ps1 -Version 0.2.0 -SkipBuild
+[CmdletBinding()]
+param(
+    [string]$Version = "",
+    [switch]$SkipBuild,
+    [string]$StageDir = "",
+    [string]$OutDir = ""
+)
+
+$ErrorActionPreference = "Stop"
+
+$RepoRoot = (Resolve-Path (Join-Path $PSScriptRoot "..")).Path
+if ([string]::IsNullOrWhiteSpace($Version)) {
+    $tag = (git -C $RepoRoot tag --sort=-v:refname 2>$null | Select-Object -First 1)
+    if ($tag) { $Version = ($tag -replace '^v', '').Trim() } else { $Version = "0.2.0" }
+}
+if ([string]::IsNullOrWhiteSpace($StageDir)) {
+    $StageDir = Join-Path $RepoRoot ".build\dist\Versailles"
+}
+if ([string]::IsNullOrWhiteSpace($OutDir)) {
+    $OutDir = Join-Path $RepoRoot ".build\dist"
+}
+
+function Find-VCVars64 {
+    $candidates = @(
+        "${env:ProgramFiles(x86)}\Microsoft Visual Studio\2022\BuildTools\VC\Auxiliary\Build\vcvars64.bat",
+        "$env:ProgramFiles\Microsoft Visual Studio\2022\Community\VC\Auxiliary\Build\vcvars64.bat",
+        "$env:ProgramFiles\Microsoft Visual Studio\2022\Enterprise\VC\Auxiliary\Build\vcvars64.bat",
+        "$env:ProgramFiles\Microsoft Visual Studio\2022\Professional\VC\Auxiliary\Build\vcvars64.bat"
+    )
+    foreach ($p in $candidates) {
+        if (Test-Path $p) { return $p }
+    }
+    throw "vcvars64.bat not found. Install Visual Studio 2022 Build Tools (C++ workload)."
+}
+
+function Find-SwiftRuntimeDir {
+    $localRoot = Join-Path $env:LOCALAPPDATA "Programs\Swift\Runtimes"
+    if (Test-Path $localRoot) {
+        $match = Get-ChildItem $localRoot -Directory | Sort-Object Name -Descending | ForEach-Object {
+            Join-Path $_.FullName "usr\bin"
+        } | Where-Object { Test-Path (Join-Path $_ "Foundation.dll") } | Select-Object -First 1
+        if ($match) { return $match }
+    }
+    $swiftCmd = Get-Command swift.exe -ErrorAction SilentlyContinue
+    if ($swiftCmd) {
+        $dir = Split-Path $swiftCmd.Source -Parent
+        if (Test-Path (Join-Path $dir "Foundation.dll")) { return $dir }
+    }
+    throw "Swift runtime DLL directory (containing Foundation.dll) not found."
+}
+
+function Find-VCRedistDir {
+    $vsRoot = Split-Path (Split-Path (Split-Path (Split-Path (Find-VCVars64) -Parent) -Parent) -Parent) -Parent
+    $redistRoot = Join-Path $vsRoot "VC\Redist\MSVC"
+    if (Test-Path $redistRoot) {
+        $crt = Get-ChildItem $redistRoot -Directory -Recurse -ErrorAction SilentlyContinue |
+            Where-Object { $_.FullName -match '\\x64\\Microsoft\.VC\d+\.CRT$' } |
+            Sort-Object FullName -Descending |
+            Select-Object -First 1
+        if ($crt) { return $crt.FullName }
+    }
+    return $null
+}
+
+function Find-ISCC {
+    $cmd = Get-Command ISCC.exe -ErrorAction SilentlyContinue
+    if ($cmd) { return $cmd.Source }
+    $candidates = @(
+        "$env:LOCALAPPDATA\Programs\Inno Setup 6\ISCC.exe",
+        "${env:ProgramFiles(x86)}\Inno Setup 6\ISCC.exe",
+        "$env:ProgramFiles\Inno Setup 6\ISCC.exe"
+    )
+    foreach ($p in $candidates) {
+        if (Test-Path $p) { return $p }
+    }
+    throw "Inno Setup 6 (ISCC.exe) not found. Install with: winget install --id JRSoftware.InnoSetup --exact"
+}
+
+function Get-DirectDependents([string]$VCVars, [string]$BinaryPath) {
+    $out = cmd /c "call `"$VCVars`" >nul 2>nul && dumpbin /nologo /dependents `"$BinaryPath`""
+    if ($LASTEXITCODE -ne 0) {
+        throw "dumpbin /dependents failed for $BinaryPath"
+    }
+    $deps = @()
+    foreach ($line in $out) {
+        if ($line -match '^\s+(\S+\.dll)\s*$') {
+            $deps += $Matches[1]
+        }
+    }
+    return $deps
+}
+
+Write-Host "[package-windows] Version: $Version"
+$vcvars = Find-VCVars64
+$swiftRuntimeDir = Find-SwiftRuntimeDir
+$vcRedistDir = Find-VCRedistDir
+$iscc = Find-ISCC
+
+Write-Host "[package-windows] Swift runtime: $swiftRuntimeDir"
+if ($vcRedistDir) { Write-Host "[package-windows] VC++ redist fallback: $vcRedistDir" }
+Write-Host "[package-windows] Inno Setup: $iscc"
+
+$buildScript = Join-Path $RepoRoot "scripts\build-windows.cmd"
+if (-not $SkipBuild) {
+    Write-Host "[package-windows] Building VersaillesWinApp (release, WINDOWS subsystem)..."
+    & cmd /c "`"$buildScript`" build --build-system native -c release --product VersaillesWinApp -Xlinker /SUBSYSTEM:WINDOWS -Xlinker /ENTRY:mainCRTStartup"
+    if ($LASTEXITCODE -ne 0) {
+        throw "Release build failed with exit code $LASTEXITCODE"
+    }
+}
+
+$releaseExe = Join-Path $RepoRoot ".build\x86_64-unknown-windows-msvc\release\VersaillesWinApp.exe"
+if (-not (Test-Path $releaseExe)) {
+    throw "Release binary not found at $releaseExe"
+}
+
+$iconPath = Join-Path $RepoRoot "Resources\AppIcon\AppIcon.ico"
+if (-not (Test-Path $iconPath)) {
+    throw "Icon not found at $iconPath"
+}
+
+# Prepare clean stage directory.
+if (Test-Path $StageDir) {
+    Remove-Item $StageDir -Recurse -Force
+}
+New-Item -ItemType Directory -Path $StageDir -Force | Out-Null
+New-Item -ItemType Directory -Path $OutDir -Force | Out-Null
+
+$stagedExe = Join-Path $StageDir "Versailles.exe"
+Copy-Item $releaseExe $stagedExe -Force
+Copy-Item $iconPath (Join-Path $StageDir "AppIcon.ico") -Force
+Copy-Item (Join-Path $RepoRoot "LICENSE") (Join-Path $StageDir "LICENSE") -Force
+Copy-Item (Join-Path $RepoRoot "NOTICE") (Join-Path $StageDir "NOTICE") -Force
+
+# Compute transitive runtime DLL closure from Swift runtime and VC++ redist dirs.
+# Anything not present in those directories is treated as a Windows OS system DLL.
+$searchDirs = @($swiftRuntimeDir)
+if ($vcRedistDir) { $searchDirs += $vcRedistDir }
+
+$visited = New-Object 'System.Collections.Generic.HashSet[string]' ([System.StringComparer]::OrdinalIgnoreCase)
+$copied = New-Object 'System.Collections.Generic.List[string]'
+$queue = New-Object 'System.Collections.Generic.Queue[string]'
+$queue.Enqueue($releaseExe)
+
+while ($queue.Count -gt 0) {
+    $current = $queue.Dequeue()
+    $deps = Get-DirectDependents -VCVars $vcvars -BinaryPath $current
+    foreach ($dll in $deps) {
+        if (-not $visited.Add($dll)) { continue }
+        $found = $null
+        foreach ($dir in $searchDirs) {
+            $candidate = Join-Path $dir $dll
+            if (Test-Path $candidate) {
+                $found = $candidate
+                break
+            }
+        }
+        if ($found) {
+            $dest = Join-Path $StageDir $dll
+            Copy-Item $found $dest -Force
+            $copied.Add($dll)
+            $queue.Enqueue($found)
+        }
+    }
+}
+
+Write-Host "[package-windows] Bundled $($copied.Count) runtime DLLs:"
+($copied | Sort-Object) | ForEach-Object { Write-Host "  - $_" }
+
+# Sanity-check subsystem (must be 2 = WINDOWS GUI so no console window flashes).
+$headers = cmd /c "call `"$vcvars`" >nul 2>nul && dumpbin /headers `"$stagedExe`" | findstr /i `"subsystem`""
+Write-Host "[package-windows] Executable header: $($headers -join ' | ')"
+
+$issPath = Join-Path $PSScriptRoot "installer.iss"
+Write-Host "[package-windows] Compiling installer with Inno Setup..."
+& $iscc "/DMyAppVersion=$Version" "/DStageDir=$StageDir" "/DOutDir=$OutDir" "/DRepoRoot=$RepoRoot" $issPath
+if ($LASTEXITCODE -ne 0) {
+    throw "ISCC failed with exit code $LASTEXITCODE"
+}
+
+$installer = Join-Path $OutDir "Versailles-Setup-$Version.exe"
+if (-not (Test-Path $installer)) {
+    throw "Expected installer not found at $installer"
+}
+$sizeMB = [Math]::Round((Get-Item $installer).Length / 1MB, 2)
+Write-Host "[package-windows] Done: $installer ($sizeMB MB)"

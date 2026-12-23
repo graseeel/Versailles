@@ -360,6 +360,26 @@ final class AppComposition {
         }
     }
 
+    /// What follows a name that only the sound had.
+    private var isDoneAtOnce: @Sendable (String) -> Bool {
+        { [installedApplications] in
+            let local = RoutingServices(registry: ProviderRegistry(), applications: installedApplications).fastPath
+            return HeardVoice.actsAtOnce($0, calledByName: true, fastPath: local, locale: WakeSettings.recognizerLocale())
+        }
+    }
+
+    /// The start of what the request's microphone hears, when it is a call nobody wrote the request of.
+    private func unwrittenCall(_ call: WakeActivation?) -> UnwrittenCall {
+        let names = WakePhraseDetector(settings: .load(), isOrder: isAnOrderHeardWrong), isDoneAtOnce = isDoneAtOnce
+        var withoutTheName: (@Sendable (Transcript) -> String?)?
+        if let call, call.isByTheSound {
+            withoutTheName = {
+                NameInTheSound.request(in: $0.text, score: call.nameScore, wordTimes: $0.wordTimes, voiceBegan: call.voiceBegan, actsAtOnce: isDoneAtOnce)
+            }
+        }
+        return UnwrittenCall(names: names, isInTheSound: { [tail = assembly.tail] in tail.gaveTheCall }, requestWithoutTheName: withoutTheName)
+    }
+
     /// Starts obeying "Acionar pela voz". With it off this only leaves the object that waits for the switch.
     func startWake() {
         conversationEnd.start()
@@ -375,6 +395,8 @@ final class AppComposition {
             assistantIsSpeaking: { [speakers = assembly.speakers] in await speakers.isPlaying },
             soundPlaying: { CoreAudioPlaybackProbe.anotherProcessIsAudible() },
             isOrder: isAnOrderHeardWrong,
+            actsAtOnce: isDoneAtOnce,
+            nameSound: SoundOfTheName.inTheApp(),
             closesMicrophoneFirst: UserDefaults.standard.bool(forKey: WakeController.closesMicrophoneFirstKey),
             tail: assembly.tail,
             knownVoiceLevel: { MicrophoneVoiceMemory().level }), presence: wakePresence)
@@ -604,19 +626,21 @@ final class AppComposition {
                     return
                 }
                 if let activation { await pipeline.expectVoice(like: activation.voiceLevel) }
-                let voice: any InvocationVoiceControlling = if let heard {
-                    HeardVoice(request: heard, origin: activation?.origin ?? .shortcut, locale: WakeSettings.recognizerLocale(),
-                               soundWhileSaid: activation?.soundWhileSaid, isJudgedRequest: activation?.isJudgedRequest ?? false,
-                               measured: activation?.measured)
+                let voice: any InvocationVoiceControlling
+                if let heard {
+                    voice = HeardVoice(request: heard, origin: activation?.origin ?? .shortcut, locale: WakeSettings.recognizerLocale(),
+                                       soundWhileSaid: activation?.soundWhileSaid, isJudgedRequest: activation?.isJudgedRequest ?? false,
+                                       measured: activation?.measured)
                 } else {
                     // The panel opened because the person called: what it hears is a request, not side conversation.
-                    CalledVoice(await InvocationVoiceAdapter(pipeline: pipeline),
-                                origin: activation == nil ? .shortcut : .wakePhrase,
-                                soundPlaying: activation == nil ? nil : { @Sendable in CoreAudioPlaybackProbe.anotherProcessIsAudible() },
-                                soundBefore: activation?.soundWhileSaid, measure: { await VoiceInTheRoom.measure($0) },
-                                call: activation?.isUnfinished != true ? nil
-                                    : UnwrittenCall(names: WakePhraseDetector(settings: .load(), isOrder: isAnOrderHeardWrong),
-                                                    isInTheSound: { [tail = assembly.tail] in tail.gaveTheCall }))
+                    // Called only by the sound of the name, it has the authority of the open window.
+                    let isByTheSound = activation?.isByTheSound == true
+                    let origin: RequestOrigin = activation == nil ? .shortcut : isByTheSound ? .openMicrophone : .wakePhrase
+                    let call = activation?.isUnfinished == true ? unwrittenCall(activation) : nil
+                    voice = CalledVoice(await InvocationVoiceAdapter(pipeline: pipeline), origin: origin,
+                                        soundPlaying: activation == nil ? nil : { @Sendable in CoreAudioPlaybackProbe.anotherProcessIsAudible() },
+                                        soundBefore: activation?.soundWhileSaid, measure: { await VoiceInTheRoom.measure($0) },
+                                        call: call, isJudged: isByTheSound)
                 }
                 let watched = practice ? model.spokenTest.following(voice) : voiceTest?.voice?(voice) ?? voice
                 // Called by voice, the person's hands are elsewhere: the pill does not take the keyboard.

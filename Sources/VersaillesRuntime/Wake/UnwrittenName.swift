@@ -9,7 +9,7 @@ import VersaillesCore
 /// order already ("cria uma nova aba"), unless those first words sound like the name.
 public enum UnwrittenName {
     /// The name was heard as one to three words.
-    private static let opening = 1...3
+    static let opening = 1...3
     /// What is done at once is short; a longer sentence is talk.
     static let mostWords = 12
 

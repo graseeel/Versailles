@@ -119,6 +119,8 @@ public enum WakeListenerReport: Hashable, Sendable {
     case microphoneFailed
     /// The recognizer did not start, or stopped with an error.
     case recognizerFailed(WakeRecognizerError)
+    /// How much a sentence sounded like the name, and whether it was over before all of its start was heard.
+    case nameScored(Float, isOver: Bool)
     /// The recognizer wrote something: said once, and again after each failure.
     case recognizerWorks
 }

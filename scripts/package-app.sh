@@ -140,6 +140,8 @@ mkdir -p "$APP_DEST/Contents/Resources"
 cp "$ROOT/Resources/AppIcon/AppIcon.icns" "$APP_DEST/Contents/Resources/AppIcon.icns"
 # The Apache license and the attributions travel with every copy of the app.
 cp "$ROOT/LICENSE" "$ROOT/NOTICE" "$APP_DEST/Contents/Resources/"
+# The network that knows the name by its sound (docs/pesquisa/som-do-nome.md). Without it only the written name calls.
+cp "$ROOT/Resources/NameSound/versailles.f16" "$APP_DEST/Contents/Resources/versailles.f16"
 
 # Optional optical layer. SwiftPM builds use the native glass/material alone.
 MARE_SOURCE="$ROOT/Sources/VersaillesMac/AppShell/Shaders/Mare.metal"

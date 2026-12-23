@@ -14,17 +14,21 @@ public struct CalledVoice: InvocationVoiceControlling {
     private let sound: SoundWatch?
     private let measure: @Sendable (Transcript) async -> MeasuredVoice?
     private let call: UnwrittenCall?
+    private let isJudged: Bool
 
-    /// `soundPlaying`: read the whole time the microphone is open, for words nobody held a key for; every transcript says
+    /// `isJudged`: without the name (`origin` is `openMicrophone`), the words are still for the assistant, unless this Mac may
+    /// have said them (`Transcript.isJudgedRequest`). `soundPlaying`: read the whole time the microphone is open, for words nobody held a key for; every transcript says
     /// whether it was true at any moment. `soundBefore`: the same for the call that opened it. `measure`: what the microphone
     /// says of a final heard over sound (`Transcript.measured`). A final the loudspeaker said has no words here, unless they
     /// stop the assistant. `call`: the microphone starts with a call whose request nobody wrote yet.
     public init(
         _ base: any InvocationVoiceControlling, origin: RequestOrigin,
         soundPlaying: (@Sendable () async -> Bool?)? = nil, soundBefore: Bool? = nil,
-        measure: @escaping @Sendable (Transcript) async -> MeasuredVoice? = { _ in nil }, call: UnwrittenCall? = nil
+        measure: @escaping @Sendable (Transcript) async -> MeasuredVoice? = { _ in nil }, call: UnwrittenCall? = nil,
+        isJudged: Bool = false
     ) {
         self.call = call
+        self.isJudged = isJudged
         self.measure = measure
         self.base = base
         self.origin = origin
@@ -34,7 +38,7 @@ public struct CalledVoice: InvocationVoiceControlling {
     /// Single consumer, like the stream it wraps: when the reader stops, the source is released too.
     public var events: AsyncStream<VoiceEvent> {
         let (events, marked) = AsyncStream<VoiceEvent>.makeStream()
-        let forwarding = Task { [source = base.events, origin, sound, measure, call] in
+        let forwarding = Task { [source = base.events, origin, sound, measure, call, isJudged] in
             var call = call
             for await event in source {
                 var event = Self.mark(event, origin: origin)
@@ -45,6 +49,7 @@ public struct CalledVoice: InvocationVoiceControlling {
                         transcript.measured = await measure(transcript)
                         if transcript.measured == .loudspeaker { transcript.text = "" }
                     }
+                    transcript.isJudgedRequest = isJudged && (transcript.soundWhileSaid == false || transcript.measured?.isSomebodyNear == true)
                     event = .transcript(transcript)
                 }
                 for event in call?.take(event) ?? [event] { marked.yield(event) }
@@ -92,10 +97,14 @@ public struct UnwrittenCall: Sendable {
     private enum Stage { case call, request, late, over }
     private let names: WakePhraseDetector
     private let isInTheSound: @Sendable () -> Bool
+    private let requestWithoutTheName: (@Sendable (Transcript) -> String?)?
     private var stage: Stage?
 
     /// `isInTheSound`: whether the microphone started inside the call (`MicrophoneTail.gaveTheCall`); asked at the first words.
-    public init(names: WakePhraseDetector, isInTheSound: @escaping @Sendable () -> Bool) {
+    /// `requestWithoutTheName`: for a call by the sound of the name, which may be written as something else here too.
+    public init(names: WakePhraseDetector, isInTheSound: @escaping @Sendable () -> Bool,
+                requestWithoutTheName: (@Sendable (Transcript) -> String?)? = nil) {
+        self.requestWithoutTheName = requestWithoutTheName
         self.names = names
         self.isInTheSound = isInTheSound
     }
@@ -128,9 +137,14 @@ public struct UnwrittenCall: Sendable {
     }
 
     private func request(in transcript: Transcript) -> Transcript? {
-        guard case .match(_, let request?) = names.evaluate(transcript.text, isFinal: transcript.isFinal) else { return nil }
         var said = transcript
-        said.text = withoutTheName(transcript.text) ?? request
+        if case .match(_, let request?) = names.evaluate(transcript.text, isFinal: transcript.isFinal) {
+            said.text = withoutTheName(transcript.text) ?? request
+        } else if transcript.isFinal, !names.onlyMentionsTheName(transcript.text), let request = requestWithoutTheName?(transcript) {
+            said.text = request
+        } else {
+            return nil
+        }
         // Of the words that are left, and the end of the last.
         let left = said.text.split(whereSeparator: \.isWhitespace).count
         if let times = said.wordTimes, times.count > left + 1 { said.wordTimes = times.suffix(left + 1) }

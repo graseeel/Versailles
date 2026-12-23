@@ -39,6 +39,38 @@ struct CalledVoiceTests {
         #expect(heard.allSatisfy { $0.origin == .shortcut })
     }
 
+    @Test("called only by the sound of the name: a request, from whoever is near; not when this Mac may have said it", arguments: [
+        (false, nil, true, RequestSpeaker.anyone), (true, .room, true, .anyone), (true, nil, false, .loudspeaker),
+    ] as [(Bool, MeasuredVoice?, Bool, RequestSpeaker)])
+    func calledByTheSoundOfTheName(plays: Bool, measured: MeasuredVoice?, isJudged: Bool, speaker: RequestSpeaker) async throws {
+        let (events, feed) = AsyncStream<VoiceEvent>.makeStream()
+        let voice = CalledVoice(Source(events: events), origin: .openMicrophone, soundPlaying: { plays }, soundBefore: plays, measure: { _ in measured },
+                                isJudged: true)
+        let now = Date()
+        feed.yield(.transcript(Transcript(id: UUID(), text: "manda oi pra Ana", isFinal: true, locale: "pt-BR", startedAt: now, updatedAt: now,
+                                          providerID: "apple")))
+        feed.finish()
+        for await event in voice.events {
+            guard case let .transcript(transcript) = event else { continue }
+            #expect(transcript.isDeliberate == isJudged && transcript.speaker(soundPlaying: plays) == speaker)
+        }
+    }
+
+    @Test("what the microphone hears of a call by the sound is cut as the call is", arguments: [
+        ("Nessa abre o Safari", "abre o Safari" as String?), ("Versalhes, abre o Safari", "abre o Safari"), ("Nessa fica na França", nil),
+        ("Versailles fica na França", nil),
+    ])
+    func theRestOfACallByTheSound(written: String, asked: String?) {
+        let names = WakePhraseDetector(settings: WakeSettings(isEnabled: true, phrases: ["Versailles"], preferredLanguages: ["pt-BR"]))
+        var call = UnwrittenCall(names: names, isInTheSound: { true }, requestWithoutTheName: {
+            NameInTheSound.request(in: $0.text, score: 1, actsAtOnce: { $0 == "abre o Safari" })
+        })
+        let now = Date()
+        let heard = call.take(.transcript(Transcript(id: UUID(), text: written, isFinal: true, locale: "pt-BR", startedAt: now, updatedAt: now,
+                                                     providerID: "apple"))).compactMap { if case .transcript(let said) = $0 { said.text } else { nil } }
+        #expect(heard == (asked.map { [$0] } ?? []))
+    }
+
     @Test("a request said after the name alone carries what played since the microphone opened, or in the call", arguments: [
         (true, false, true), (false, true, true), (false, false, false),
     ])

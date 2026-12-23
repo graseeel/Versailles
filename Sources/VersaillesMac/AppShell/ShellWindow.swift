@@ -63,7 +63,7 @@ public final class ShellWindow: NSObject, NSWindowDelegate {
         window.isReleasedWhenClosed = false
         window.hasShadow = true
         // Narrower, the names of the tabs would be cut.
-        if !onboarding { window.contentMinSize = NSSize(width: 800, height: 445) }
+        if !onboarding { window.contentMinSize = NSSize(width: 864, height: 445) }
         window.center()
         (window as? SetupWindow)?.escape = { [weak self] in
             guard let self else { return }
@@ -75,6 +75,12 @@ public final class ShellWindow: NSObject, NSWindowDelegate {
             } else { dismiss() }
         }
         (window as? SetupWindow)?.optionChanged = { [weak scene] in scene?.optionDown = $0 }
+    }
+
+    /// The version and its updates.
+    public func showGeneral() {
+        scene.tab = .general
+        show()
     }
 
     public func show(animate: Bool = false) {

@@ -73,6 +73,32 @@ segurança. O `scripts/release.sh` não publica nada: a publicação é o últim
 6. Publique com o comando que o script mostra no fim. Ele cria um **rascunho** no GitHub:
    confira o texto e os dois arquivos e só então clique em publicar.
 
+## Como a versão chega a quem já tem o app
+
+Uma vez por dia o app lê `releases/latest` no GitHub, baixa `Versailles-<versão>.dmg` e troca a
+si mesmo quando a pessoa sai ou clica em "Reiniciar e atualizar". Para isso funcionar:
+
+- a etiqueta é `v<versão>` com três números, e o nome do `.dmg` é o que o `release.sh` gera;
+- a versão está publicada como a mais recente (rascunho e pré-lançamento são ignorados);
+- o app e o `.dmg` são assinados pelo **mesmo time** da versão anterior e notarizados. Se o
+  time ou o identificador mudar, o app só avisa e abre a página;
+- a versão é maior que a anterior. Ele nunca volta: para desfazer uma versão ruim, publique
+  outra com número maior. Tirar a versão da página impede que quem ainda não trocou a receba.
+
+Para provar antes de publicar, abra a versão antiga com um endereço deste Mac. Só vale arquivo
+local ou `localhost`, e todas as verificações de assinatura continuam valendo:
+
+```sh
+open -n /Applications/Versailles.app --args --update-feed /caminho/feed.json
+```
+
+O `feed.json` tem o formato do GitHub, com `browser_download_url` apontando para o arquivo:
+
+```json
+{"tag_name": "v0.2.2", "assets": [{"name": "Versailles-0.2.2.dmg", "size": 12345678,
+  "digest": "sha256:<resumo>", "browser_download_url": "file:///caminho/Versailles-0.2.2.dmg"}]}
+```
+
 ## A janela do instalador
 
 O `.dmg` abre numa janela com fundo próprio e o ícone do app no disco. Tudo já vai pronto no

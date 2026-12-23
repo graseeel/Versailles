@@ -1,0 +1,114 @@
+import Foundation
+import Testing
+@testable import VersaillesRuntime
+
+struct UpdateFeedTests {
+    private static let digest = String(repeating: "ab", count: 32)
+    private static let files = "https://github.com/graseeel/Versailles/releases/download"
+
+    private func feed(tag: String = "v0.2.2", name: String = "Versailles-0.2.2.dmg", url: String? = nil, size: Int = 12,
+                      digest: String? = "sha256:" + digest, extra: String = "", assets: String = "") -> Data {
+        let url = url ?? "\(Self.files)/\(tag)/\(name)"
+        let digest = digest.map { "\"\($0)\"" } ?? "null"
+        return Data("""
+        {"tag_name": "\(tag)", \(extra) "body": "x", "assets": [
+          {"name": "\(name)", "size": \(size), "digest": \(digest), "browser_download_url": "\(url)"}\(assets)]}
+        """.utf8)
+    }
+
+    @Test func versionsCompareAsNumbers() throws {
+        let order = try ["0.1.9", "0.2.0", "0.2.9", "0.2.10", "0.10.0", "1.0.0"].map { try #require(AppVersionNumber($0)) }
+        #expect(order == order.shuffled().sorted())
+        #expect(AppVersionNumber("v0.2.10") == order[3])
+        for odd in ["", "dev", "1.2", "1.2.3.4", "0.3.0-beta", "0.3.0-rc.1", "1..2", "-1.0.0", "+1.0.0", "1.0.٣", "vv1.0.0", "1.0.0 "] {
+            #expect(AppVersionNumber(odd) == nil, "\(odd)")
+        }
+    }
+
+    @Test func theLatestReleaseIsOffered() throws {
+        let offer = try #require(try UpdateFeed.offer(from: feed(), source: .gitHub))
+        #expect(offer.version.description == "0.2.2")
+        #expect(offer.image?.size == 12 && offer.image?.digest == .sha256(Self.digest))
+        #expect(UpdateSource.page(of: offer.version).absoluteString.hasSuffix("/Versailles/releases/tag/v0.2.2"))
+    }
+
+    @Test func previewsAndDraftsAreIgnored() throws {
+        #expect(try UpdateFeed.offer(from: feed(tag: "v0.3.0-beta"), source: .gitHub) == nil)
+        #expect(try UpdateFeed.offer(from: feed(extra: "\"prerelease\": true,"), source: .gitHub) == nil)
+        #expect(try UpdateFeed.offer(from: feed(extra: "\"draft\": true,"), source: .gitHub) == nil)
+        #expect(throws: (any Error).self) { try UpdateFeed.offer(from: Data("<html>".utf8), source: .gitHub) }
+    }
+
+    /// The version is told, and the person downloads it from the page.
+    @Test func whatCannotBeTrustedIsOnlyMentioned() throws {
+        let strange = [
+            feed(url: "https://example.com/graseeel/Versailles/releases/download/v0.2.2/Versailles-0.2.2.dmg"),
+            feed(url: "https://github.com/other/Versailles/releases/download/v0.2.2/Versailles-0.2.2.dmg"),
+            feed(url: "https://github.com/graseeel/Versailles/releases/download/v0.2.1/Versailles-0.2.2.dmg"),
+            feed(url: "http://github.com/graseeel/Versailles/releases/download/v0.2.2/Versailles-0.2.2.dmg"),
+            feed(url: "file:///tmp/Versailles-0.2.2.dmg"),
+            feed(name: "Other.dmg"), feed(size: 0), feed(size: 1 << 40), feed(digest: nil),
+            feed(digest: "md5:abc"), feed(digest: "sha256:abc"),
+        ]
+        for data in strange {
+            let offer = try #require(try UpdateFeed.offer(from: data, source: .gitHub))
+            #expect(offer.version.description == "0.2.2" && offer.image == nil)
+        }
+    }
+
+    @Test func theDigestMayComeInItsOwnFile() throws {
+        let list = "\(Self.files)/v0.2.2/Versailles-0.2.2.dmg.sha256"
+        let asset = ", {\"name\": \"Versailles-0.2.2.dmg.sha256\", \"size\": 90, \"browser_download_url\": \"\(list)\"}"
+        let offer = try UpdateFeed.offer(from: feed(digest: nil, assets: asset), source: .gitHub)
+        #expect(offer?.image?.digest == .listed(at: try #require(URL(string: list))))
+        let written = Data("\(Self.digest)  Versailles-0.2.2.dmg\n".utf8)
+        #expect(UpdateFeed.digest(of: "Versailles-0.2.2.dmg", in: written) == Self.digest)
+        #expect(UpdateFeed.digest(of: "Versailles-0.2.3.dmg", in: written) == nil)
+        #expect(UpdateFeed.digest(of: "Versailles-0.2.2.dmg", in: Data("abc  Versailles-0.2.2.dmg".utf8)) == nil)
+    }
+
+    @Test func onlyGitHubAddressesPass() throws {
+        for good in ["https://api.github.com/repositories/1/releases/latest", "https://github.com/a/b",
+                     "https://release-assets.githubusercontent.com/x?sig=1"] {
+            #expect(UpdateSource.gitHub.allows(try #require(URL(string: good))), "\(good)")
+        }
+        for bad in ["http://api.github.com/x", "https://github.com.example.com/x", "https://evilgithubusercontent.com/x",
+                    "https://user:pass@github.com/x", "https://github.com:8443/x", "https://127.0.0.1/x", "file:///etc/hosts",
+                    "https://example.com/github.com"] {
+            #expect(!UpdateSource.gitHub.allows(try #require(URL(string: bad))), "\(bad)")
+        }
+    }
+
+    @Test func aTestFeedIsOnlyOfThisMac() throws {
+        for good in ["/tmp/feed.json", "file:///tmp/feed.json", "http://127.0.0.1:8000/feed.json", "http://localhost/feed.json"] {
+            let source = try #require(UpdateSource(localFeed: good), "\(good)")
+            #expect(source.isLocal)
+            #expect(!source.allows(try #require(URL(string: "https://github.com/graseeel/Versailles"))))
+        }
+        for bad in ["https://example.com/feed.json", "http://192.168.0.2/feed.json", "feed.json", "", "ftp://localhost/x",
+                    "http://localhost.example.com/x", "file://server/feed.json"] {
+            #expect(UpdateSource(localFeed: bad) == nil, "\(bad)")
+        }
+        let source = try #require(UpdateSource(localFeed: "/tmp/feed.json"))
+        let offer = try UpdateFeed.offer(from: feed(url: "file:///tmp/Versailles-0.2.2.dmg"), source: source)
+        #expect(offer?.image?.url.isFileURL == true)
+        #expect(try UpdateFeed.offer(from: feed(), source: source)?.image == nil, "a local feed brings nothing from outside")
+    }
+
+    @Test func looksOnceADay() throws {
+        let suite = "Versailles.UpdateFeedTests." + UUID().uuidString
+        let defaults = try #require(UserDefaults(suiteName: suite))
+        defer { defaults.removePersistentDomain(forName: suite) }
+        let settings = UpdateSettings(defaults: defaults), now = Date()
+        #expect(settings.automatic && settings.isDue(at: now))
+        settings.lastCheck = now
+        #expect(!settings.isDue(at: now.addingTimeInterval(3_600)) && settings.isDue(at: now.addingTimeInterval(86_400)))
+        #expect(settings.isDue(at: now.addingTimeInterval(-3_600)), "the clock went back")
+        settings.automatic = false
+        settings.announced = AppVersionNumber("0.2.2")
+        settings.updatedTo = AppVersionNumber("0.2.2")
+        #expect(!UpdateSettings(defaults: defaults).automatic && UpdateSettings(defaults: defaults).announced?.patch == 2)
+        settings.updatedTo = nil
+        #expect(UpdateSettings(defaults: defaults).updatedTo == nil)
+    }
+}

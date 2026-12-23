@@ -22,8 +22,14 @@ enum AppReopening {
         let bundle = Bundle.main.bundleURL
         guard bundle.pathExtension == "app",
               (try? waiter(pid: ProcessInfo.processInfo.processIdentifier, bundle: bundle).run()) != nil else { return false }
-        NSApp.terminate(nil)
+        quit()
         return true
+    }
+
+    /// Quitting may wait for an update to go in, and that needs the main queue. A task runs on that very queue and would
+    /// hold it for ever, so the run loop does it, right after.
+    static func quit(_ leave: @escaping @MainActor @Sendable () -> Void = { NSApp.terminate(nil) }) {
+        RunLoop.main.perform(inModes: [.common]) { MainActor.assumeIsolated(leave) }
     }
 }
 

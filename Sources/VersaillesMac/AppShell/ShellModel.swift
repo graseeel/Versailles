@@ -12,6 +12,7 @@ public final class ShellModel {
     let parakeet: ParakeetControl
     /// "Acionar pela voz": what Ajustes changed, and why the listening cannot run.
     public let wake = WakeStatusModel()
+    @ObservationIgnored public var updates: UpdateModel?
     private let permissions: any PermissionsProvider
     private let store: ConfigurationStore
     private let factory: ProviderFactory

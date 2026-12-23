@@ -83,12 +83,7 @@ struct ParakeetCard: View {
             if let fraction, fraction.isFinite {
                 let value = min(1, max(0, fraction))
                 Text(appText("Baixando · \(Int(value * 100))%", "Downloading · \(Int(value * 100))%")).font(.callout).monospacedDigit()
-                GeometryReader { proxy in
-                    Capsule().fill(.primary.opacity(0.12))
-                        .overlay(alignment: .leading) {
-                            Capsule().fill(Color.setupAccent).frame(width: proxy.size.width * value)
-                        }
-                }.frame(height: 5).accessibilityHidden(true)
+                SetupBar(value: value)
             } else {
                 Text(appText("Preparando o download…", "Preparing the download…")).font(.callout)
             }

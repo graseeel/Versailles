@@ -145,6 +145,141 @@ public enum WakeSettingsText {
         }
     }
 
+    /// The same in a few words, for the menu: it opens Ajustes › Voz, where the sentence says what to do.
+    public static func notListening(
+        _ reason: WakeUnavailability, downloading progress: Double? = nil, preferredLanguages: [String] = Locale.preferredLanguages
+    ) -> String {
+        if let progress {
+            return pick("Ainda não estou ouvindo: baixando a voz (\(percent(progress)))",
+                        "Not listening yet: downloading the voice (\(percent(progress)))", preferredLanguages)
+        }
+        return notListeningTitle(preferredLanguages: preferredLanguages) + ": " + missing(reason, preferredLanguages)
+    }
+
+    public static func notListeningTitle(preferredLanguages: [String] = Locale.preferredLanguages) -> String {
+        pick("Não estou ouvindo", "I’m not listening", preferredLanguages)
+    }
+
+    /// Under ``notListeningTitle(preferredLanguages:)``, on the pill.
+    public static func notListeningDetail(_ reason: WakeUnavailability, preferredLanguages: [String] = Locale.preferredLanguages) -> String {
+        let missing = missing(reason, preferredLanguages)
+        return missing.prefix(1).uppercased() + missing.dropFirst()
+            + pick(". Veja em Ajustes › Voz.", ". See Settings › Voice.", preferredLanguages)
+    }
+
+    private static func missing(_ reason: WakeUnavailability, _ preferredLanguages: [String]) -> String {
+        switch reason {
+        case .microphonePermission: pick("falta permitir o microfone", "the microphone is not allowed", preferredLanguages)
+        case .speechModelNotInstalled: pick("falta o modelo de voz", "the speech model is missing", preferredLanguages)
+        case .languageNotSupported: pick("este Mac não tem voz no seu idioma", "this Mac has no speech for your language", preferredLanguages)
+        case .requiresNewerSystem: pick("precisa do macOS 26", "it needs macOS 26", preferredLanguages)
+        case .microphoneUnavailable: pick("o microfone não abriu", "the microphone did not open", preferredLanguages)
+        case .recognizerFailed: pick("a voz da Apple falhou", "Apple’s speech recognition failed", preferredLanguages)
+        }
+    }
+
+    // MARK: The speech model on its way
+
+    public static func downloading(_ progress: Double, preferredLanguages: [String] = Locale.preferredLanguages) -> String {
+        pick("Baixando o modelo de voz da Apple · \(percent(progress))", "Downloading Apple’s speech model · \(percent(progress))",
+             preferredLanguages)
+    }
+
+    public static func downloadProblem(_ problem: WakeDownloadProblem, preferredLanguages: [String] = Locale.preferredLanguages) -> String {
+        switch problem {
+        case .offline:
+            pick("Ainda não posso ouvir: sem internet para baixar o modelo de voz da Apple.",
+                 "I can’t listen yet: there is no internet to download Apple’s speech model.", preferredLanguages)
+        case .noSpace:
+            pick("Ainda não posso ouvir: falta espaço neste Mac para o modelo de voz da Apple.",
+                 "I can’t listen yet: this Mac has no space for Apple’s speech model.", preferredLanguages)
+        case .failed:
+            pick("Ainda não posso ouvir: o modelo de voz da Apple não terminou de baixar.",
+                 "I can’t listen yet: Apple’s speech model did not finish downloading.", preferredLanguages)
+        }
+    }
+
+    public static func tryAgain(preferredLanguages: [String] = Locale.preferredLanguages) -> String {
+        pick("Tentar de novo", "Try Again", preferredLanguages)
+    }
+
+    private static func percent(_ progress: Double) -> String {
+        "\(progress.isFinite ? Int(min(1, max(0, progress)) * 100) : 0)%"
+    }
+
+    // MARK: The test
+
+    public static func testTitle(preferredLanguages: [String] = Locale.preferredLanguages) -> String {
+        pick("Testar a voz", "Test your voice", preferredLanguages)
+    }
+
+    public static func testButton(isTesting: Bool, preferredLanguages: [String] = Locale.preferredLanguages) -> String {
+        isTesting ? pick("Encerrar", "Stop", preferredLanguages) : pick("Testar", "Test", preferredLanguages)
+    }
+
+    /// `name`: the first phrase of the list.
+    public static func testHint(isTesting: Bool, name: String, preferredLanguages: [String] = Locale.preferredLanguages) -> String {
+        isTesting
+            ? pick("Diga “\(name), que horas são?”. Nada é executado durante o teste.",
+                   "Say “\(name), what time is it?”. Nothing is carried out during the test.", preferredLanguages)
+            : pick("Veja se o microfone, as palavras e o nome chegam bem.",
+                   "See whether the microphone, the words and the name come through.", preferredLanguages)
+    }
+
+    public static func testMicrophone(preferredLanguages: [String] = Locale.preferredLanguages) -> String {
+        pick("Microfone", "Microphone", preferredLanguages)
+    }
+
+    public static func testMicrophoneState(isHeard: Bool, preferredLanguages: [String] = Locale.preferredLanguages) -> String {
+        isHeard ? pick("Ouvindo a sua voz", "Hearing your voice", preferredLanguages)
+            : pick("Esperando a sua voz", "Waiting for your voice", preferredLanguages)
+    }
+
+    public static func testWords(preferredLanguages: [String] = Locale.preferredLanguages) -> String {
+        pick("Palavras", "Words", preferredLanguages)
+    }
+
+    public static func testNoWords(preferredLanguages: [String] = Locale.preferredLanguages) -> String {
+        pick("O que você disser aparece aqui", "What you say appears here", preferredLanguages)
+    }
+
+    public static func testName(preferredLanguages: [String] = Locale.preferredLanguages) -> String {
+        pick("Nome", "Name", preferredLanguages)
+    }
+
+    public static func testNameState(_ state: WakeVoiceTest.Name, preferredLanguages: [String] = Locale.preferredLanguages) -> String {
+        switch state {
+        case .waiting: pick("Esperando você chamar", "Waiting for you to call", preferredLanguages)
+        case .recognized: pick("Reconheci a chamada", "I recognized the call", preferredLanguages)
+        case .missed(let form?): pick("Escrevi “\(form)”", "I wrote “\(form)”", preferredLanguages)
+        case .missed(nil): pick("Não reconheci o nome", "I did not recognize the name", preferredLanguages)
+        }
+    }
+
+    public static func countAs(_ name: String, preferredLanguages: [String] = Locale.preferredLanguages) -> String {
+        pick("Contar como \(name)", "Count as \(name)", preferredLanguages)
+    }
+
+    public static func voiceTooLow(preferredLanguages: [String] = Locale.preferredLanguages) -> String {
+        pick("Sua voz chega baixa. Aumente a entrada em Ajustes do Sistema › Som.",
+             "Your voice comes in low. Raise the input in System Settings › Sound.", preferredLanguages)
+    }
+
+    public static func openSound(preferredLanguages: [String] = Locale.preferredLanguages) -> String {
+        pick("Abrir Som", "Open Sound", preferredLanguages)
+    }
+
+    // MARK: The open window
+
+    /// Why words heard in the open window were left alone; nil when there is nothing useful to say.
+    public static func setAside(_ reason: WakeSetAsideReason, name: String?, preferredLanguages: [String] = Locale.preferredLanguages) -> String? {
+        switch reason {
+        case .notARequest: pick("Não entendi como um pedido", "That didn’t sound like a request", preferredLanguages)
+        case .soundPlaying: name.map { pick("Com som tocando, diga \($0) antes", "While sound is playing, say \($0) first", preferredLanguages) }
+        case .nameNotRecognized, .noWords: nil
+        }
+    }
+
     /// The open-window indicator: what to do, and that the microphone is open.
     public static func followUpTitle(preferredLanguages: [String] = Locale.preferredLanguages) -> String {
         pick("Pode falar", "Go ahead", preferredLanguages)

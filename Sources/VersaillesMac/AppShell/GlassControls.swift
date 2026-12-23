@@ -135,6 +135,30 @@ struct MareProgress: View {
     }
 }
 
+/// How much of something, 0...1, beside words that say it. `mark`: what it has to reach.
+struct SetupBar: View {
+    let value: Double
+    var mark: Double?
+
+    var body: some View {
+        GeometryReader { proxy in
+            Capsule().fill(.primary.opacity(0.12))
+                .overlay(alignment: .leading) {
+                    Capsule().fill(Color.setupAccent).frame(width: proxy.size.width * Self.part(value))
+                }
+                .overlay(alignment: .leading) {
+                    if let mark {
+                        Capsule().fill(.primary.opacity(0.7)).frame(width: 2, height: 13)
+                            .offset(x: proxy.size.width * Self.part(mark) - 1)
+                    }
+                }
+        }
+        .frame(height: 5).accessibilityHidden(true)
+    }
+
+    private static func part(_ value: Double) -> Double { value.isFinite ? min(1, max(0, value)) : 0 }
+}
+
 struct MarePrimaryStyle: ButtonStyle {
     @Environment(\.isEnabled) private var enabled
     @Environment(\.accessibilityReduceMotion) private var reduced

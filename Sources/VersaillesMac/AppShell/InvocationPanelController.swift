@@ -269,7 +269,9 @@ public final class InvocationPanelController {
     private var holding = false
     /// The hold ended as talk; the speech is being finished and sent.
     private var holdReleased = false
-    private var awaitsWords = false
+    private var awaitsWords = false {
+        didSet { if !awaitsWords { model.stillTranscribing(false) } }
+    }
     /// The release came before the microphone was open: finish as soon as it is.
     private var finishWhenListening = false
     private var microphoneListening = false
@@ -621,6 +623,14 @@ public final class InvocationPanelController {
         }
     }
 
+    /// The shortcut went down before the last words became text. The press opens nothing (`ShortcutHold`), and the pill
+    /// says why: the first Parakeet load alone takes some 20 s.
+    public func pressedWhileWaiting() {
+        guard isWaitingForWords else { return }
+        ShortcutTrace.log("hold pressed: still transcribing the words before")
+        model.stillTranscribing(true)
+    }
+
     /// A press of the shortcut while open. On a shown error it opens the typing field at once (decided on 21/12/2026:
     /// with the lid closed the pill says "Toque no atalho para digitar"), unless the session behind it stopped.
     public func shortcutPressed() {
@@ -955,6 +965,7 @@ public final class InvocationPanelController {
                 setAsideOtherLanguage(transcript)
                 return
             }
+            if transcript.isFinal, holdReleased, finalVoiceTranscript != nil { model.talkedWithTheShortcut() }
             handleLiveTranscript(transcript)
         case .userSpeechStarted:
             handle(.userSpeechStarted)

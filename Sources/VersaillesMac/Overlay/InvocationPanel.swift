@@ -65,6 +65,18 @@ enum MentionPanelStrings: Sendable {
         isPortuguese(preferredLanguages) ? "Nenhum aplicativo encontrado" : "No apps found"
     }
 
+    static func startListening(preferredLanguages: [String] = Locale.preferredLanguages) -> String {
+        isPortuguese(preferredLanguages) ? "Ativar escuta" : "Start Listening"
+    }
+
+    static func stillTranscribing(preferredLanguages: [String] = Locale.preferredLanguages) -> String {
+        isPortuguese(preferredLanguages) ? "Ainda transcrevendo" : "Still transcribing"
+    }
+
+    static func escapeCancels(preferredLanguages: [String] = Locale.preferredLanguages) -> String {
+        isPortuguese(preferredLanguages) ? "Esc cancela" : "Esc cancels"
+    }
+
     static func suggestionsLabel(preferredLanguages: [String] = Locale.preferredLanguages) -> String {
         isPortuguese(preferredLanguages) ? "Aplicativos sugeridos" : "Suggested applications"
     }
@@ -98,7 +110,7 @@ public struct InvocationPanel: View {
         case .hidden:
             EmptyView()
         case .submitting:
-            SubmittedPill(cancel: model.cancel)
+            SubmittedPill(isStillTranscribing: model.isStillTranscribing, cancel: model.cancel)
         case .failed:
             FailedPill(message: model.announcement ?? MentionPanelStrings.fallbackFailure())
         case .ready, .listening, .typing:
@@ -238,6 +250,7 @@ private struct InvocationEditor: View {
                 if talking ? !noteNeedsTheWave : model.phase == .listening && model.mode != .textOnly {
                     levelMeter(palette: palette).transition(LiveWordsLine.oneAfterTheOther)
                 }
+                if model.offersTalk { talkButton(palette: palette) }
                 // Held, the hand is on the keys and letting go is what ends it.
                 if !(talking && model.listening == .held) {
                     Button(action: model.cancel) {
@@ -275,6 +288,15 @@ private struct InvocationEditor: View {
             .opacity(talking ? 0 : 1)
             .allowsHitTesting(!talking)
             .accessibilityHidden(talking)
+            if model.offersTalk, let hint = model.talkHint {
+                Text(verbatim: hint).font(.system(size: 12)).foregroundStyle(palette.promptText)
+                    .lineLimit(1)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                    .padding(.horizontal, fieldPadding + 2)
+                    // True only with nothing written. It keeps its place: the field does not jump at the first letter.
+                    .opacity(model.listensInstead ? 1 : 0)
+                    .accessibilityHidden(!model.listensInstead)
+            }
         }
         .foregroundStyle(palette.primaryText)
         .tint(palette.accentTint)
@@ -283,6 +305,19 @@ private struct InvocationEditor: View {
         .frame(width: editorWidth)
         .animation(reduced ? .easeOut(duration: 0.12) : .spring(duration: 0.32, bounce: 0.1), value: talking)
         .animation(.easeOut(duration: 0.16), value: noteNeedsTheWave)
+    }
+
+    private func talkButton(palette: DobraPalette) -> some View {
+        Button(action: model.talk) {
+            DobraMicrophone().shadow(color: palette.markShadowColor, radius: palette.markShadowRadius / 2)
+                .frame(width: 28, height: 28)
+                .background(palette.secondaryButtonFill(hovered: false), in: Circle())
+                .overlay(Circle().strokeBorder(palette.secondaryButtonBorder, lineWidth: palette.buttonBorderWidth))
+        }
+        .buttonStyle(.plain)
+        .disabled(!model.listensInstead)
+        .help(MentionPanelStrings.startListening())
+        .accessibilityLabel(MentionPanelStrings.startListening())
     }
 
     /// The seven bars and the space before them.
@@ -891,7 +926,13 @@ private struct SubmittedPill: View {
     @State private var signals = PillSignals()
 
     @State private var start = CACurrentMediaTime()
+    @State private var from = editorWidth
+    let isStillTranscribing: Bool
     let cancel: () -> Void
+
+    /// Wide enough for the two lines of ``MentionPanelStrings/stillTranscribing(preferredLanguages:)``.
+    private static let transcribingWidth: CGFloat = 270
+    private var width: CGFloat { isStillTranscribing ? Self.transcribingWidth : AgentState.thinking.pillWidth }
 
     private var palette: DobraPalette {
         let theme = themeOverride ?? PillThemeSettings.resolve(storedRawValue: storedTheme)
@@ -902,10 +943,12 @@ private struct SubmittedPill: View {
 
     var body: some View {
         let state = AgentState.thinking
-        let motion = DobraMotion(start: start, fromWidth: editorWidth, toWidth: state.pillWidth,
+        let motion = DobraMotion(start: start, fromWidth: from, toWidth: width,
                                  opening: false, closing: false, reduced: reduced)
         let palette = palette
-        DobraPill(state: state, detail: nil, controls: .stop, motion: motion, signals: signals)
+        DobraPill(state: state, detail: isStillTranscribing ? MentionPanelStrings.escapeCancels() : nil,
+                  title: isStillTranscribing ? MentionPanelStrings.stillTranscribing() : nil,
+                  controls: .stop, motion: motion, signals: signals)
             .overlay(alignment: .top) {
                 Button(action: cancel) {
                     RoundedRectangle(cornerRadius: 3).fill(palette.secondaryButtonForeground)
@@ -918,13 +961,20 @@ private struct SubmittedPill: View {
                 .buttonStyle(.plain)
                 .accessibilityLabel(MentionPanelStrings.stopLabel())
                 .keyboardShortcut(.cancelAction)
-                .offset(x: state.pillWidth / 2 - 28, y: 46)
+                .offset(x: width / 2 - 28, y: 46)
                 .opacity(signals.settled ? 1 : 0)
             }
             .onExitCommand(perform: cancel)
-            .task {
-                AccessibilityNotification.Announcement(state.dobraTitle).post()
-                try? await Task.sleep(for: .seconds(motion.duration))
+            .onChange(of: isStillTranscribing) { was, _ in
+                from = was ? Self.transcribingWidth : state.pillWidth
+                start = CACurrentMediaTime()
+                signals.settled = false
+            }
+            .task(id: isStillTranscribing) {
+                let said = isStillTranscribing
+                    ? MentionPanelStrings.stillTranscribing() + ". " + MentionPanelStrings.escapeCancels() : state.dobraTitle
+                AccessibilityNotification.Announcement(said).post()
+                do { try await Task.sleep(for: .seconds(motion.duration)) } catch { return }
                 signals.settled = true
             }
     }

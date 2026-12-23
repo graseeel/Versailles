@@ -65,6 +65,13 @@ struct WakeSettingsEditor {
         commitPhrases()
     }
 
+    /// One more way the name is written, from the test. It is a phrase like the others, there to be removed.
+    mutating func accept(_ form: String) {
+        guard let id = add() else { return }
+        edit(id, text: form)
+        commitPhrases()
+    }
+
     mutating func restore() {
         settings.setPhrases(WakeSettings.suggestedPhrases(preferredLanguages: preferredLanguages))
         rows = settings.phrases.map(Row.init)
@@ -104,13 +111,15 @@ struct WakeSettingsView: View {
                     Toggle(Copy.toggle(preferredLanguages: languages), isOn: $editor.settings.isEnabled)
                         .font(.headline)
                     detail(Copy.explanation(preferredLanguages: languages))
-                    if editor.settings.isEnabled, let reason = status?.unavailability {
-                        SetupWarning(message: Copy.unavailable(reason, preferredLanguages: languages))
-                    }
+                    if editor.settings.isEnabled, let status { trouble(status) }
                 }
                 Divider()
                 phrases
                 tolerance
+                if let status {
+                    Divider()
+                    WakeTestView(status: status, settings: editor.settings, preferredLanguages: languages) { editor.accept($0) }
+                }
                 Divider()
                 followUp
             }
@@ -119,7 +128,26 @@ struct WakeSettingsView: View {
         .onChange(of: focus) { previous, _ in finish(previous) }
         .onChange(of: editor.settings) { _, settings in status?.settingsChanged(settings) }
         .onAppear { status?.refresh() }
-        .onDisappear { finish(focus) }
+        .onDisappear {
+            finish(focus)
+            status?.isTesting = false
+        }
+    }
+
+    /// The model on its way, why it did not come, or whatever else keeps the listening from running: one of them.
+    @ViewBuilder private func trouble(_ status: WakeStatusModel) -> some View {
+        if let progress = status.downloadProgress {
+            VStack(alignment: .leading, spacing: 5) {
+                Text(Copy.downloading(progress, preferredLanguages: languages)).font(.callout).monospacedDigit()
+                SetupBar(value: progress)
+            }
+            .accessibilityElement(children: .combine)
+        } else if let problem = status.downloadProblem {
+            SetupWarning(message: Copy.downloadProblem(problem, preferredLanguages: languages))
+            Button(Copy.tryAgain(preferredLanguages: languages)) { status.tryAgain() }
+        } else if let reason = status.unavailability {
+            SetupWarning(message: Copy.unavailable(reason, preferredLanguages: languages))
+        }
     }
 
     private func finish(_ field: Field?) {

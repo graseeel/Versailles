@@ -36,7 +36,7 @@ struct ParakeetCard: View {
                     detail
                 }
                 if !attribution.isEmpty {
-                    Text(credit).font(.caption).foregroundStyle(.secondary)
+                    Text(credit).font(.caption).foregroundStyle(Color.setupSecondary)
                         .fixedSize(horizontal: false, vertical: true)
                 }
             }
@@ -61,7 +61,7 @@ struct ParakeetCard: View {
 
     private var firstLoad: some View {
         Text(appText("A primeira carga leva cerca de 20 s. Usa até ~1,3 GB de memória enquanto ativo; libera sozinho depois de cerca de 1 minuto sem falar.", "The first load takes about 20 seconds. Uses up to ~1.3 GB of memory while active, and frees it after about 1 minute without speech."))
-            .font(.caption).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
+            .font(.caption).foregroundStyle(Color.setupSecondary).fixedSize(horizontal: false, vertical: true)
     }
 
     private var credit: AttributedString {
@@ -78,7 +78,7 @@ struct ParakeetCard: View {
         case .unavailable:
             Text(appText("Verificando o modelo…", "Checking the model…")).font(.callout)
         case .missing:
-            Text(Self.languages).font(.callout).foregroundStyle(.secondary)
+            Text(Self.languages).font(.callout).foregroundStyle(Color.setupSecondary)
         case .downloading(let fraction):
             if let fraction, fraction.isFinite {
                 let value = min(1, max(0, fraction))
@@ -88,7 +88,7 @@ struct ParakeetCard: View {
                 Text(appText("Preparando o download…", "Preparing the download…")).font(.callout)
             }
         case .ready:
-            Text(selected ? appText("Em uso neste Mac", "In use on this Mac") : appText("Pronto para usar", "Ready to use")).font(.callout).foregroundStyle(.secondary)
+            Text(selected ? appText("Em uso neste Mac", "In use on this Mac") : appText("Pronto para usar", "Ready to use")).font(.callout).foregroundStyle(Color.setupSecondary)
             if !selected { firstLoad }
             if settings && selected { Text(appText("Selecione outra voz antes de remover.", "Select another voice before removing it.")).font(.caption) }
         case .failed(let reason):

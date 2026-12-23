@@ -124,7 +124,7 @@ struct ClaudeCodeEditor: View {
                         .font(.callout).buttonStyle(.plain).foregroundStyle(Color.setupAccent)
                 }
                 Text(pt ? "O teste usa o limite do seu plano." : "The test counts toward your plan’s usage limit.")
-                    .font(.caption).foregroundStyle(.secondary)
+                    .font(.caption).foregroundStyle(Color.setupSecondary)
             }
         }
         .dobraSurface()

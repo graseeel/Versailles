@@ -81,7 +81,7 @@ struct SpokenTestPrompt: View {
                 }
                 .accessibilityElement().accessibilityLabel(text.spokenPrompt)
                 Button(text.withoutSpeaking, action: testWithoutSpeaking)
-                    .buttonStyle(.plain).font(.callout).foregroundStyle(.secondary).underline()
+                    .buttonStyle(.plain).font(.callout).foregroundStyle(Color.setupSecondary).underline()
                     .padding(.top, 4).disabled(!canTest)
             }
         }
@@ -129,7 +129,7 @@ struct SpokenTestCard: View {
             icon.frame(width: 26, height: 26).accessibilityHidden(true)
             VStack(alignment: .leading, spacing: 4) {
                 Text(verbatim: line).font(.system(size: 15, weight: .semibold)).lineLimit(3)
-                if let detail { Text(verbatim: detail).font(.callout).foregroundStyle(.secondary).lineLimit(2) }
+                if let detail { Text(verbatim: detail).font(.callout).foregroundStyle(Color.setupSecondary).lineLimit(2) }
                 if case .heardNothing = test.phase {
                     Button(text.openSound) { if let url = DefaultMicrophone.soundSettings { openURL(url) } }
                         .buttonStyle(SetupButtonStyle()).padding(.top, 5)

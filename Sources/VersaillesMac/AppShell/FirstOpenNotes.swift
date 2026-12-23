@@ -16,7 +16,7 @@ struct BrowserHistorySetupRow: View {
                 .toggleStyle(SetupSwitch()).font(.system(size: 13.5, weight: .semibold))
             Text(appText("Para abrir sites pelo nome. A leitura é só neste Mac e nada sai dele.",
                          "To open sites by name. It is read only on this Mac, and nothing leaves it."))
-                .font(.caption).foregroundStyle(.secondary)
+                .font(.caption).foregroundStyle(Color.setupSecondary)
         }
     }
 }
@@ -33,7 +33,7 @@ struct FailureLogSetupRow: View {
             }))
             .toggleStyle(SetupSwitch()).font(.system(size: 13.5, weight: .semibold)).disabled(model.busy)
             Text(model.failed ? words.error : FailureReportStrings.consentBody())
-                .font(.caption).foregroundStyle(model.failed ? Color.red : .secondary)
+                .font(.caption).foregroundStyle(model.failed ? Color.setupError : .setupSecondary)
         }
     }
 }
@@ -79,7 +79,7 @@ struct SharedShortcutNote: View {
 
     var body: some View {
         if let text = ShortcutHelp.sharedWithOtherApps(current) {
-            Text(text).font(.callout).foregroundStyle(.secondary)
+            Text(text).font(.callout).foregroundStyle(Color.setupSecondary)
         }
     }
 }

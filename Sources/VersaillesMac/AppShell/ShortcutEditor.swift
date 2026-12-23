@@ -151,7 +151,7 @@ struct ShortcutKeyRow: View {
                     .frame(width: 118, height: 84)
                     .overlay(RoundedRectangle(cornerRadius: 18)
                         .strokeBorder(style: StrokeStyle(lineWidth: 2, dash: [5, 5])))
-                    .foregroundStyle(.secondary)
+                    .foregroundStyle(Color.setupSecondary)
             }
             ForEach(parts, id: \.self) { part in
                 ShortcutKeycap(legend: part, compact: compact, reduced: reduced,

@@ -20,16 +20,16 @@ struct PermissionRows: View {
                         .accessibilityLabel(granted ? appText("Concedida", "Granted") : appText("Pendente", "Pending"))
                     VStack(alignment: .leading, spacing: 2) {
                         Text(item.title).font(.system(size: 14, weight: .semibold))
-                        Text((item.isRequired ? "" : appText("Opcional · ", "Optional · ")) + item.reason).font(.system(size: 12)).foregroundStyle(.secondary)
+                        Text((item.isRequired ? "" : appText("Opcional · ", "Optional · ")) + item.reason).font(.system(size: 12)).foregroundStyle(Color.setupSecondary)
                         if !granted && item.title != item.panelName {
                             Text(item.panelName).font(.caption).foregroundStyle(Color.setupAccent)
                         }
-                        PermissionHelpText(item: item, asked: model.askedPermissions.contains(item.permission))
+                        PermissionHelpText(item: item, asked: model.askedPermissions.contains(item.permission), onboarding: onboarding)
                         if item.permission == .screenRecording { SystemAudioOfferRow(model: model) }
                     }.fixedSize(horizontal: false, vertical: true)
                     Spacer(minLength: 0)
                     if granted {
-                        Text(appText("Concedida", "Granted")).foregroundStyle(.secondary)
+                        Text(appText("Concedida", "Granted")).foregroundStyle(Color.setupSecondary)
                             .transition(reduced ? .opacity : .scale.combined(with: .opacity))
                     } else {
                         HStack {
@@ -48,7 +48,9 @@ struct PermissionRows: View {
                 .animation(reduced ? .easeOut(duration: 0.16) : .spring(response: 0.36, dampingFraction: 0.73),
                            value: granted)
                 .onChange(of: granted) { _, enabled in
-                    if enabled { AccessibilityNotification.Announcement(item.title + appText(" concedida", " granted")).post() }
+                    guard enabled else { return }
+                    let question = PermissionHelp.question(for: item, onboarding: onboarding).map { ". " + $0 } ?? ""
+                    AccessibilityNotification.Announcement(item.title + appText(" concedida", " granted") + question).post()
                 }
                 Divider()
             }
@@ -67,7 +69,7 @@ struct VoiceChoices: View {
             if onboarding {
                 MicrophonePreview(active: active && !model.busy, granted: model.state.permissionStatuses[.microphone] == .granted)
             }
-            if !onboarding { Text(recommendation.hardwareSummary).font(.callout).foregroundStyle(.secondary) }
+            if !onboarding { Text(recommendation.hardwareSummary).font(.callout).foregroundStyle(Color.setupSecondary) }
             ForEach(recommendation.options, id: \.option) { option in
                 let selected = model.state.selectedSpeechEngine == option.option && !model.state.skippedSteps.contains(.voice)
                 if option.option == .parakeetLocal {
@@ -100,7 +102,7 @@ struct VoiceChoices: View {
                                 .font(.system(size: 18))
                             VStack(alignment: .leading, spacing: 3) {
                                 Text(option.title).bold()
-                                Text(option.summary).foregroundStyle(.secondary)
+                                Text(option.summary).foregroundStyle(Color.setupSecondary)
                                 if let note = option.note { Text(note).font(.caption) }
                             }.fixedSize(horizontal: false, vertical: true)
                             Spacer()
@@ -152,7 +154,7 @@ private struct MicrophonePreview: View {
                 Button(listening ? Self.stopLabel : Self.testLabel) { listening.toggle() }
                     .disabled(!active)
             } else {
-                Text(Self.deniedLabel).font(.callout).foregroundStyle(.secondary)
+                Text(Self.deniedLabel).font(.callout).foregroundStyle(Color.setupSecondary)
             }
         }
         .onChange(of: active && granted) { _, allowed in if !allowed { listening = false } }
@@ -182,7 +184,7 @@ private struct MicrophonePreview: View {
             }
             await input.stop()
         }
-        if failed { Text(Self.failedLabel).foregroundStyle(.secondary) }
+        if failed { Text(Self.failedLabel).foregroundStyle(Color.setupSecondary) }
     }
 }
 
@@ -205,7 +207,7 @@ struct PermissionDial: View {
             }
             HStack(alignment: .firstTextBaseline, spacing: 3) {
                 Text(String(count)).font(.system(size: 31, weight: .semibold))
-                Text("/ 5").font(.headline).foregroundStyle(.secondary)
+                Text("/ 5").font(.headline).foregroundStyle(Color.setupSecondary)
             }
         }
         .frame(width: 110, height: 110).padding(6)

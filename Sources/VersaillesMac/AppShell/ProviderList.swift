@@ -484,7 +484,7 @@ struct ProviderList: View {
         if let section = sections.first(where: { $0.group == selection.group }) {
             // The form of a service covers two tabs and needs the room to show its button.
             if selection.custom?.sharedKeyService == nil {
-                Text(section.localizedExplanation).font(.callout).foregroundStyle(.secondary)
+                Text(section.localizedExplanation).font(.callout).foregroundStyle(Color.setupSecondary)
             }
             DecisionKeyNote(model: model, selection: selection)
             if model.state.currentStep == .completed && selection.group == .decision {
@@ -492,7 +492,7 @@ struct ProviderList: View {
                     get: { model.state.fastPathOnlyMode },
                     set: { local in model.perform { try await model.flow.setFastPathOnlyMode(local) } }
                 )).disabled(model.state.fastPathOnlyMode && !model.state.configuredDecisionKeyPresent)
-                Text(appText("A escolha de transcrição e voz é independente.", "Transcription and voice are chosen separately.")).font(.caption).foregroundStyle(.secondary)
+                Text(appText("A escolha de transcrição e voz é independente.", "Transcription and voice are chosen separately.")).font(.caption).foregroundStyle(Color.setupSecondary)
             }
             if let custom = selection.custom {
                 NewProviderEditor(model: model, kind: custom) { id in
@@ -533,13 +533,13 @@ struct ProviderList: View {
                 if section.entries.count > 1 {
                     Text(pt ? "Arraste pela alça ou use as setas para ordenar as reservas."
                          : "Drag the handle or use the arrow keys to reorder backups.")
-                        .font(.caption).foregroundStyle(.secondary)
+                        .font(.caption).foregroundStyle(Color.setupSecondary)
                 }
             }
             if !onboarding {
                 Text(pt ? "Provedores de decisão e geração podem receber seu comando, textos e imagens da tela."
                      : "Decision and text providers may receive your command, text and images from your screen.")
-                    .font(.callout).foregroundStyle(.secondary)
+                    .font(.callout).foregroundStyle(Color.setupSecondary)
             }
         }
     }
@@ -624,7 +624,7 @@ struct ProviderBadge: View {
         let subscription = entry.type == .chatGPTSubscription
         Group {
             if let placeholder {
-                Text(placeholder).foregroundStyle(entry.enabled ? Color.primary : .secondary)
+                Text(placeholder).foregroundStyle(entry.enabled ? Color.primary : .setupSecondary)
                     .help(keyProblem?.messagePtBR ?? placeholder)
             } else {
                 let detail = status.detailPtBR(for: entry)
@@ -715,7 +715,7 @@ private struct ProviderRow: View {
                             let role = visualIndex == 0 ? (english ? "Primary" : "Principal")
                                 : (english ? "Backup \(visualIndex)" : "Reserva \(visualIndex)")
                             Text(role + " · " + modelName)
-                                .font(.callout).foregroundStyle(.secondary).lineLimit(1)
+                                .font(.callout).foregroundStyle(Color.setupSecondary).lineLimit(1)
                         }.frame(maxWidth: .infinity, alignment: .leading)
                         if !showAccountBelow {
                             ProviderBadge(model: model, entry: entry)
@@ -875,13 +875,13 @@ private struct ProviderEditor: View {
                 ChatGPTSignInControl(model: model.chatGPT)
             } else {
                 if let url = entry.baseURL {
-                    Text(verbatim: url.absoluteString).font(.caption).foregroundStyle(.secondary)
+                    Text(verbatim: url.absoluteString).font(.caption).foregroundStyle(Color.setupSecondary)
                 }
                 if entry.secretRef != nil {
                     SecureField(appText("Nova chave de API", "New API key"), text: $fields.key).privacySensitive()
                         .onSubmit { submit(.save) }
                     Text(appText("A chave fica nas Chaves do macOS. Deixe em branco para manter a atual.", "The key is kept in the macOS keychain. Leave this blank to keep the current one."))
-                        .font(.caption).foregroundStyle(.secondary)
+                        .font(.caption).foregroundStyle(Color.setupSecondary)
                     ProviderKeyLink(entry: entry)
                     GeminiKeyNotes(model: model, entry: entry)
                     if fields.key.isEmpty { SharedKeyNotes(model: model, entry: fields.original) }

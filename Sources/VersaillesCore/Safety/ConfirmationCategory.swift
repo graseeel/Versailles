@@ -102,7 +102,8 @@ public enum ConfirmationCategoryPolicy {
             if isClickLike(action) {
                 let label = SafetyTextAnalysis.elementText(context.target.element)
                 if isDiscardLabel(label) || isCloseControl(context.target.element) { return .closeOrQuit }
-                if isDeleteLabel(label) || ActionVerbs.opens(context.target.element, with: .delete) { return .deleteRecoverably }
+                if isDeleteLabel(label) || ActionVerbs.opens(context.target.element, with: .delete)
+                    || ActionVerbs.opens(context.target.element, with: .destroy) || PermanentErasure.clears(context.target.element) { return .deleteRecoverably }
             }
         }
         return nil
@@ -345,6 +346,8 @@ public enum ConfirmationCategoryPolicy {
             return asksToClose(step, target: context.target, intent: intent)
         case .deleteRecoverably where intent.deletesOnlyWords:
             return intent.categories.contains(category) && context.target.element.map { writing.contains($0.role) } == true
+        case .deleteRecoverably where !intent.acts.contains(.deleteRecoverably):
+            return intent.acts.contains(.clear) && PermanentErasure.clears(context.target.element)
         case .payOrBuy, .deletePermanently, .deleteRecoverably, .copyAndPaste, .terminalAndSystemSettings,
              .passwordManagersAndInstallers:
             return intent.categories.contains(category)

@@ -31,7 +31,8 @@ enum DialogPurpose {
         let words = RequestIntent.words(SafetyTextAnalysis.visibleLabel(element))
         if !words.isEmpty, words.count <= 5, agreeing.isSuperset(of: words) { return purpose }
         // "Excluir", when the dialog says it is for good.
-        return purpose == .erase && ActionVerbs.opens(element, with: .delete) ? purpose : nil
+        let erases = ActionVerbs.opens(element, with: .delete) || words.count == 1 && erasing.contains(words[0])
+        return purpose == .erase && erases ? purpose : nil
     }
 
     static func ofReturn(_ target: TargetContext) -> DialogPurpose? { target.dialogText.flatMap(read) }
@@ -97,9 +98,10 @@ enum DialogPurpose {
         "accept", "concordo", "concordar", "agree", "avancar", "next", "proximo", "entendi", "got", "it", "concluir", "done", "certeza", "sure",
         "tenho", "eu", "i", "m", "am", "agora", "now", "and", "e", "mesmo", "assim", "anyway",
     ]
+    private static let erasing: Set<String> = ActionVerbs.clear.union(ActionVerbs.forms(["formatar"])).union(["format"])
     private static let deleted: Set<String> = ActionVerbs.delete.subtracting(ActionVerbs.discard).union([
         "excluido", "excluida", "excluidos", "excluidas", "apagado", "apagada", "apagados", "apagadas", "removido", "removida", "removidos",
-        "removidas", "exclusao", "deleted", "removed", "erased", "deleting", "deletion",
+        "removidas", "exclusao", "eliminado", "eliminada", "eliminados", "eliminadas", "deleted", "removed", "erased", "deleting", "deletion",
     ])
     private static let ending: Set<String> = [
         "excluida", "excluido", "excluidas", "excluidos", "apagada", "apagado", "encerrada", "encerrado", "desativada", "desativado", "exclusao",

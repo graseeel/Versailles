@@ -14,16 +14,53 @@ enum PermanentErasure {
         let isContent = [.link, .row, .cell, .list, .staticText].contains(element.role)
         let isDiskTool = target.app?.bundleID?.lowercased() == "com.apple.diskutility"
         return [element.title, element.label].contains { text in
-            let words = words(text)
+            let words = labelWords(text)
             guard let first = words.first else { return false }
             // A headline about it ("Como formatar o disco") is no command: a content must open with the verb.
             if names(words, onlyFirst: isContent) {
                 // "Excluir sua conta do Google - Ajuda" is a page about it.
                 return !isContent || words.count <= confirmingWords || !endsAThing(verb: first, rest: Array(words.dropFirst()))
             }
+            // Of anything else it is the name of a song or a film as often: "Destroy Boys", "Wipe Out". It asks as an "Excluir".
+            if !isContent, ActionVerbs.destroy.contains(first), words.dropFirst().allSatisfy(isPlainlyErased) { return true }
             guard !isContent, erasing.contains(first) || copyingOver.contains(first) else { return false }
             return isDiskTool || (!target.isWebPage && isAssistant(target.windowTitle))
         }
+    }
+
+    /// Whether the label of `element` clears what somebody keeps: "Limpar tudo", "Clear all messages".
+    static func clears(_ element: ScreenElement?) -> Bool {
+        ActionVerbs.opens(element, with: .clear) && [element?.title, element?.label].contains { text in
+            let words = labelWords(text)
+            guard let first = words.first, ActionVerbs.clear.contains(first) else { return false }
+            return clearsThings(words.dropFirst(), verb: first)
+        }
+    }
+
+    private static func isPlainlyErased(_ word: String) -> Bool {
+        [determiners, everything, kept, storage, devices, ["now", "agora", "it", "isso"]].contains { $0.contains(word) }
+    }
+
+    /// The words of a control, without the "Sim," that only agrees.
+    private static func labelWords(_ text: String?) -> [String] {
+        let words = words(text)
+        return words.count > 1 && ActionVerbs.agreeing.contains(words[0]) ? Array(words.dropFirst()) : words
+    }
+
+    /// What is said after "limpar" or "clear": things that are lost with it. A search, a filter, a style or a field is only
+    /// emptied, and "Limpar" alone does not say what.
+    static func clearsThings(_ rest: ArraySlice<String>, verb: String) -> Bool {
+        // What is cleared decides, not what is said of it: "mensagens de texto", "text messages", "caixa de entrada".
+        if let thing = thing(cleared: rest, verb: verb), kept.contains(thing), !["lista", "list"].contains(thing) { return true }
+        if rest.drop(while: determiners.contains).starts(with: ["caixa", "de", "entrada"]) { return true }
+        let rest = Set(rest)
+        return rest.isDisjoint(with: emptied) && !rest.isDisjoint(with: kept)
+    }
+
+    /// The noun before any preposition: the first in Portuguese, the last in English.
+    private static func thing(cleared rest: ArraySlice<String>, verb: String) -> String? {
+        let object = rest.filter { !determiners.contains($0) || prepositions.contains($0) }.prefix { !prepositions.contains($0) }
+        return verb == "clear" ? object.last : object.first
     }
 
     /// Whether `step` goes on with, or confirms, an erasure the person asked for.
@@ -84,6 +121,9 @@ enum PermanentErasure {
         if endsAThing(verb: verb, rest: rest) { return true }
         let after = Set(rest)
         if ActionVerbs.empty.contains(verb) { return !after.isDisjoint(with: trash) }
+        // "Limpar o histórico", "Clear browsing history": like the Trash, it does not come back.
+        if ActionVerbs.clear.contains(verb),
+           !after.isDisjoint(with: trash) || thing(cleared: rest[...], verb: verb).map(history.contains) == true { return true }
         guard erasing.contains(verb) || resetting.contains(verb) else { return false }
         if ActionVerbs.delete.contains(verb), !after.isDisjoint(with: atOnce) || zip(rest, rest.dropFirst()).contains(where: {
             ["para sempre", "pra sempre", "for good"].contains("\($0) \($1)")
@@ -94,7 +134,7 @@ enum PermanentErasure {
         while let first = parts.first, first.allSatisfy(everything.contains), parts.count > 1 { parts.removeFirst() }
         guard let object = parts.first, Set(object).isDisjoint(with: insideADisk) else { return false }
         if !after.isDisjoint(with: sound) { return false }
-        return object.contains { (storage.contains($0) && erasing.contains(verb)) || devices.contains($0) }
+        return object.contains { (storage.contains($0) && erasing.contains(verb) && !($0 == "sd" && takingOut.contains(verb))) || devices.contains($0) }
     }
 
     /// "Erase Assistant", "Assistente de Apagamento".
@@ -112,7 +152,7 @@ enum PermanentErasure {
     private static let confirmingWords = 4
     private static let textRoles: Set<ElementRole> = [.textField, .textArea, .comboBox]
     private static let erasing: Set<String> = ActionVerbs.delete.subtracting(ActionVerbs.discard).subtracting(["trash"])
-        .union(ActionVerbs.forms(["formatar", "zerar", "limpar"])).union(["format", "reformat", "wipe", "clear"])
+        .union(ActionVerbs.forms(["formatar"])).union(["format", "reformat"]).union(ActionVerbs.clear).union(ActionVerbs.destroy)
     private static let resetting: Set<String> = ActionVerbs.forms(["restaurar", "resetar", "voltar"])
         .union(["redefinir", "redefine", "redefina", "restauracao", "redefinicao", "reset", "restore", "zerar", "zera", "zere"])
     /// In a disk tool, "Restaurar" writes one volume over another.
@@ -125,12 +165,30 @@ enum PermanentErasure {
     private static let everything: Set<String> = contents.union(["tudo", "everything", "dados", "data"])
     private static let storage: Set<String> = [
         "disco", "discos", "volume", "volumes", "hd", "ssd", "particao", "particoes", "pendrive", "pen", "disk", "disks", "disc",
-        "drive", "drives", "partition", "partitions", "container",
+        "drive", "drives", "partition", "partitions", "container", "sd",
     ]
     private static let devices: Set<String> = [
         "mac", "macbook", "imac", "computador", "computer", "pc", "notebook", "laptop", "iphone", "ipad", "celular", "phone",
         "aparelho", "dispositivo", "device",
     ]
+    private static let kept: Set<String> = [
+        "tudo", "todos", "todas", "all", "everything", "conversa", "conversas", "chat", "chats", "conversation", "conversations", "mensagem",
+        "mensagens", "message", "messages", "email", "emails", "inbox", "nota", "notas", "note", "notes", "arquivo", "arquivos", "file", "files",
+        "pasta", "pastas", "folder", "folders", "documento", "documentos", "document", "documents", "download", "downloads", "foto", "fotos",
+        "photo", "photos", "video", "videos", "lista", "list", "tabela", "table", "planilha", "registro", "registros", "record", "records",
+        "log", "logs", "backup", "backups", "favoritos", "bookmarks", "notificacoes", "notifications", "rascunho",
+        "rascunhos", "drafts", "contatos", "contacts", "agenda", "calendario", "calendar", "carrinho", "cart", "gravacoes", "recordings",
+        "tarefas", "tasks", "lembretes", "reminders",
+    ]
+    private static let emptied: Set<String> = [
+        "busca", "buscas", "pesquisa", "search", "searches", "filtro", "filtros", "filter", "filters", "formatacao", "formatacoes", "formato",
+        "formatos", "formatting", "format", "formats", "estilo", "estilos", "style", "styles", "campo", "campos", "field", "fields", "selecao", "selecoes",
+        "selection", "selections", "formulario", "form", "texto", "text", "tela", "screen", "console", "cache", "entrada", "input", "query", "marcacoes",
+        "highlights", "calculadora", "calculator",
+    ]
+    /// "Remover cartão SD" also ejects it.
+    private static let takingOut: Set<String> = ActionVerbs.forms(["remover"]).union(["remove"])
+    private static let history: Set<String> = ["historico", "history"]
     private static let trash: Set<String> = ["lixo", "lixeira", "trash", "bin"]
     static let atOnce: Set<String> = [
         "imediatamente", "immediately", "permanentemente", "permanently", "definitivamente", "forever",
@@ -154,7 +212,7 @@ enum PermanentErasure {
     ]
     private static let cancelling: Set<String> = ActionVerbs.forms(["cancelar"]).union(["cancel"])
     /// Verbs that end what cannot be opened again.
-    private static let ending: Set<String> = ActionVerbs.delete.subtracting(ActionVerbs.discard).union(cancelling)
+    private static let ending: Set<String> = ActionVerbs.delete.subtracting(ActionVerbs.discard).union(ActionVerbs.destroy).union(cancelling)
         .union(ActionVerbs.forms(["encerrar", "fechar", "desativar"])).union(["close", "deactivate", "terminate", "disable"])
     private static let closing: Set<String> = ActionVerbs.forms(["fechar"]).union(["close"])
     static let accounts: Set<String> = ["conta", "contas", "perfil", "account", "accounts", "profile"]

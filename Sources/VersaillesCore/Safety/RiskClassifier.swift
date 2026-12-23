@@ -599,6 +599,7 @@ public enum RiskClassifier {
             "excluir imediatamente", "remover imediatamente",
             // Emptying and clearing data have no Trash to come back from.
             "esvaziar", "limpar historico", "limpar dados", "apagar historico", "clear data", "clear history",
+            "limpar os dados", "limpar todos os dados", "limpar todo o historico", "clear all data", "clear all history", "clear all browsing data",
             "apagar dados", "apagar os dados", "apagar todos os dados", "excluir dados", "excluir os dados", "excluir todos os dados",
             "delete data", "delete all data", "erase data", "erase all data", "erase all content",
             "clear browsing data",
@@ -684,7 +685,8 @@ public enum RiskClassifier {
             return flows.contains(.sensitiveForm) ? (.high, [.submit]) : (.medium, [.submit])
         }
 
-        if containsAny(text, deleteLabelTerms) || ActionVerbs.opens(context.target.element, with: .delete) {
+        if containsAny(text, deleteLabelTerms) || ActionVerbs.opens(context.target.element, with: .delete)
+            || ActionVerbs.opens(context.target.element, with: .destroy) || PermanentErasure.clears(context.target.element) {
             return (.medium, [.possibleDataLoss])
         }
 

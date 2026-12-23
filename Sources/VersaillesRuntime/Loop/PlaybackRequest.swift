@@ -11,6 +11,8 @@ enum PlaybackRequest {
     static let soundWait: Duration = .milliseconds(2_500)
     /// The longest a round waits for an opened page to list what it was opened for.
     static let pageWait: Duration = .milliseconds(4_000)
+    /// The longest a click waits for the sound before the model is asked what else to do.
+    static let clickWait: Duration = .milliseconds(1_500)
     static let pollInterval: Duration = .milliseconds(200)
     static let note = "Nothing is playing yet. Start what was asked from this screen, then done."
 
@@ -26,6 +28,74 @@ enum PlaybackRequest {
         guard let verb = verb(in: words) else { return false }
         if verb == .play { return true }
         return !putsSomewhere(words) && (!mediaWords.isDisjoint(with: words) || opened.contains(where: opensMedia))
+    }
+
+    /// What is asked for after the playing, as written: "toca Queen e abre o Notas". While there is something left, sound does
+    /// not end the request.
+    static func orderAfterPlaying(_ text: String) -> String? {
+        guard let asked = verb(in: words(text)) else { return nil }
+        return NextOrder.after(text) { verb(in: words($0)) == asked }
+    }
+
+    /// Whether the request is only to play something, so that the sound is all there is to wait for: after the verb, just a name and
+    /// where to play it. Anything else keeps the request going until the model says it is done: missing what was asked for after
+    /// the playing is worse than taking longer. A name with "e" in it is written with capitals, or is a single word: "Simon e
+    /// Garfunkel", but not "Queen e curte o vídeo".
+    static func asksOnlyToPlay(_ text: String) -> Bool {
+        guard orderAfterPlaying(text) == nil else { return false }
+        let said = text.split(whereSeparator: \.isWhitespace).map(String.init), folded = said.map { words($0).joined() }
+        func isVerb(_ index: Int, _ verbs: Set<String>) -> Bool {
+            verbs.contains(folded[index]) && (index == 0 || beforeVerb.contains(folded[index - 1]) || endsAPart(said[index - 1]))
+        }
+        guard let verb = said.indices.first(where: { isVerb($0, ["toca", "toque", "tocar", "play"]) })
+            ?? said.indices.first(where: { isVerb($0, ["coloca", "coloque", "colocar", "bota", "bote", "botar", "poe", "ponha", "put"]) }) else { return true }
+        guard Set(folded[..<verb]).isDisjoint(with: ["enquanto", "while"]) else { return false }
+        var end = said.count
+        while end > verb + 1, polite.contains(folded[end - 1]) { end -= 1 }
+        let name = verb + 1
+        for index in said.indices[name..<max(name, end)] where index > name {
+            if goesOn.contains(said[index].filter { $0.isLetter }.folding(options: .diacriticInsensitive, locale: nil)) { return false }
+            guard joining.contains(folded[index]) || endsAPart(said[index - 1]) else { continue }
+            let rest = (joining.contains(folded[index]) ? index + 1 : index)..<end
+            // After a full stop the capital says nothing.
+            let startsASentence = [".", "!", "?"].contains { said[index - 1].hasSuffix($0) } && endsAPart(said[index - 1])
+            // "… e dá o play" is still the playing.
+            guard rest.count > 1, !folded[rest].contains("play") else { continue }
+            guard !startsASentence, said[rest].allSatisfy({ word in
+                let first = word.first { $0.isLetter || $0.isNumber }
+                return first.map { $0.isUppercase || $0.isNumber } ?? true || inAName.contains(words(word).joined())
+            }) else { return false }
+        }
+        return true
+    }
+
+    /// "Queen," and "Queen.", not "Mr.".
+    private static func endsAPart(_ word: String) -> Bool {
+        [",", ";", ".", "!", "?"].contains { word.hasSuffix($0) } && !["mr", "mrs", "ms", "dr", "st", "feat", "ft"].contains(words(word).joined())
+    }
+
+    private static let joining: Set<String> = ["e", "and", "depois", "then"]
+    private static let inAName: Set<String> = [
+        "o", "a", "os", "as", "do", "da", "de", "dos", "das", "e", "no", "na", "em", "com", "feat", "ft", "the", "of", "and", "by", "on", "in",
+    ]
+    private static let polite: Set<String> = ["por", "favor", "please", "ai", "agora", "now", "pra", "para", "mim", "for", "me", "thanks", "obrigado", "obrigada"]
+    /// Written without a capital after the start of the name: when, from where or how to play, or something else to do.
+    private static let goesOn: Set<String> = [
+        "ja", "partir", "desde", "enquanto", "seguida", "tambem", "quero", "queria", "curte", "quando", "ate", "durante", "loop", "minuto", "minutos",
+        "horas", "vezes", "aleatorio", "also", "while", "afterwards", "until", "beginning", "start", "starting", "minute", "minutes", "hours", "twice",
+        "repeat", "shuffle", "like",
+    ]
+
+    /// For the round after a click planned before the media opened, which found nothing to click any more.
+    static func playsNote(rest: String) -> String {
+        "What was asked to play is playing. Do not start it again: do only what is left of the request (\(rest)), then done."
+    }
+
+    static func isAClick(_ action: Action) -> Bool {
+        switch action {
+        case .click, .performElementAction: true
+        default: false
+        }
     }
 
     /// Whether the last step only went to look: an app or a search page was opened. Nothing asked can be playing
@@ -61,23 +131,39 @@ enum PlaybackRequest {
     static func newResults(
         in snapshot: AccessibilitySnapshot, before: AccessibilitySnapshot?, openedFor url: URL
     ) -> Int {
-        func name(_ element: ScreenElement) -> String? {
-            guard element.role == .link || element.role == .button else { return nil }
-            return [element.title, element.label].compactMap { $0 }.first { !$0.isEmpty }
-        }
-        let earlier = Set(before?.elements.compactMap(name) ?? [])
-        let page = snapshot.elements.first { $0.rawRole == "AXWebArea" }?.frame
-        let new = snapshot.elements.compactMap { element -> String? in
-            guard let shown = name(element), !earlier.contains(shown) else { return nil }
-            if let page, element.frame.map({ page.contains($0.center) }) != true { return nil }
-            return shown
-        }
+        let new = newNames(in: snapshot, before: before, of: [.link, .button])
         let query = URLComponents(url: url, resolvingAgainstBaseURL: false)?.queryItems?.compactMap(\.value) ?? []
         let searched = query.isEmpty ? [url.lastPathComponent] : query
         let terms = Set(searched.flatMap { words($0.replacingOccurrences(of: "+", with: " ")) }.filter { $0.count >= 3 })
         let needed = min(2, terms.count)
         guard terms.isEmpty || new.contains(where: { terms.intersection(words($0)).count >= needed }) else { return 0 }
         return new.count
+    }
+
+    /// The links a page opened just now lists, whatever their titles say: a name heard wrong ("Claire Deloon") is written in
+    /// none of them. Empty until there are enough of them to be a list, each with a title: the header of a page still loading
+    /// has only a word or two in each link. The caller takes them once two readings in a row find the same.
+    static func newList(in snapshot: AccessibilitySnapshot, before: AccessibilitySnapshot?) -> [String] {
+        let links = newNames(in: snapshot, before: before, of: [.link])
+        return links.count { words($0).count >= 3 } >= shortestList ? links : []
+    }
+
+    private static let shortestList = 3
+
+    private static func newNames(
+        in snapshot: AccessibilitySnapshot, before: AccessibilitySnapshot?, of roles: Set<ElementRole>
+    ) -> [String] {
+        func name(_ element: ScreenElement) -> String? {
+            guard roles.contains(element.role) else { return nil }
+            return [element.title, element.label].compactMap { $0 }.first { !$0.isEmpty }
+        }
+        let earlier = Set(before?.elements.compactMap(name) ?? [])
+        let page = snapshot.elements.first { $0.rawRole == "AXWebArea" }?.frame
+        return snapshot.elements.compactMap { element -> String? in
+            guard let shown = name(element), !earlier.contains(shown) else { return nil }
+            if let page, element.frame.map({ page.contains($0.center) }) != true { return nil }
+            return shown
+        }
     }
 
     static func notPlayingMessage(opened: Bool, preferredLanguages: [String] = Locale.preferredLanguages) -> String {

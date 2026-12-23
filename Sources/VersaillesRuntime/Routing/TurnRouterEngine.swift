@@ -1729,6 +1729,11 @@ extension TurnRouterEngine {
             let said = PlannerAnswer(
                 text: intent == .media(.play) ? SpokenMessages.alreadyPlaying() : SpokenMessages.alreadySo(), readsScreen: false)
             return .planned(Self.stream(of: [.control(.answer(said))]), metrics: metrics)
+        case .noCaptions:
+            report(.alreadyDone)
+            metrics.totalDuration = started.duration(to: clock.now)
+            let said = PlannerAnswer(text: SpokenMessages.noCaptions(), readsScreen: false)
+            return .planned(Self.stream(of: [.control(.answer(said))]), metrics: metrics)
         case let .menu(titles, fallback):
             if let menuCommand, let app = snapshot?.app {
                 switch await menuCommand.pressMenuItem(titledAnyOf: titles, in: app, timeout: menuCommandTimeout) {

@@ -23,6 +23,7 @@ public final class RecentRequest: Sendable {
         var line: String
         var at: ContinuousClock.Instant
         var seek: Seek?
+        var isMedia: Bool
         var heldUntil: ContinuousClock.Instant?
     }
 
@@ -53,13 +54,19 @@ public final class RecentRequest: Sendable {
         return true
     }
 
+    /// Whether the last request, inside `window`, was about the media ("pausa o vídeo", "pula 10 segundos"): a place said
+    /// alone after it ("vai pro começo") is of the media too.
+    func wasMedia(now: ContinuousClock.Instant) -> Bool {
+        box.with { $0.map { $0.isMedia && Self.isRecent($0.at, now, Self.window) } ?? false }
+    }
+
     /// `line`: what was just done, nil when it is not to be repeated.
-    func note(_ line: String?, seek: Seek? = nil, at now: ContinuousClock.Instant) {
+    func note(_ line: String?, seek: Seek? = nil, isMedia: Bool = false, at now: ContinuousClock.Instant) {
         box.with { kept in
             var seek = seek
             if let last = kept?.seek, let at = kept?.at, Self.isRecent(at, now, Self.window) { seek?.before += last.before + [last.to] }
             let line = line.flatMap { FollowUpRequest.isKept($0) ? $0 : nil }
-            kept = line == nil && seek == nil ? nil : Kept(line: line ?? "", at: now, seek: seek)
+            kept = line == nil && seek == nil && !isMedia ? nil : Kept(line: line ?? "", at: now, seek: seek, isMedia: isMedia)
         }
     }
 

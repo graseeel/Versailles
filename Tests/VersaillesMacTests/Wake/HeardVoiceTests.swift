@@ -54,6 +54,15 @@ struct HeardVoiceTests {
                 #expect(!HeardVoice.isForTheAssistant(request, fastPath: fast, locale: "pt-BR", soundPlaying: playing), "\(request)")
             }
         }
+        // Of a player, if one is on the screen: the session drops them when none is.
+        for playing in [true, false, nil] as [Bool?] {
+            for request in ["Vai pro meio.", "pula 10", "volta 15", "go to the middle", "skip 10"] {
+                #expect(HeardVoice.isForTheAssistant(request, fastPath: fast, locale: "pt-BR", soundPlaying: playing), "\(request)")
+            }
+        }
+        for talk in ["vai pro meio da sala", "vai pro meio?", "pula 10 casas", "pula 2 reais"] {
+            #expect(!HeardVoice.isForTheAssistant(talk, fastPath: fast, locale: "pt-BR", soundPlaying: true), "\(talk)")
+        }
         for talk in ["o jogo de ontem foi bom demais", "ela chegou tarde de novo"] {
             #expect(!HeardVoice.isForTheAssistant(talk, fastPath: fast, locale: "pt-BR", soundPlaying: false), "\(talk)")
         }

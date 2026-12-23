@@ -22,6 +22,26 @@ public enum SpokenSentence {
         return words.count > 1 || !LiveSpeechSegmenter.actionVerbs.subtracting(LiveSpeechSegmenter.screenVerbs).contains(last)
     }
 
+    /// Whether the words visibly stop in the middle, for whoever would keep a person waiting for the rest: "Vai pro", "Go to the".
+    /// Stricter than not being complete: a question mark, "fecha essa", "clica no A" and "manda" are whole when said so.
+    public static func stopsInTheMiddle(_ text: String) -> Bool {
+        guard !isComplete(text) else { return false }
+        guard !text.trimmingCharacters(in: .whitespacesAndNewlines).hasSuffix("?") else { return false }
+        let words = TextNormalizer.words(TextNormalizer.normalize(text))
+        guard let last = words.last else { return true }
+        guard words.count > 1 else { return !wholeByThemselves.contains(last) }
+        let before = words[words.count - 2]
+        if pointing.contains(last) {
+            return !(CalledByName.imperatives.contains(before) || ["le", "leia"].contains(before)
+                || before.count > 3 && ["ar", "er", "ir"].contains(before.suffix(2)))
+        }
+        return !(last.count == 1 && beforeALetter.contains(before))
+    }
+
+    private static let pointing: Set<String> = ["esse", "essa", "este", "esta"]
+    private static let beforeALetter: Set<String> = ["no", "na", "em", "opcao", "letra", "alternativa", "option", "letter"]
+    private static let wholeByThemselves: Set<String> = ["manda", "mande", "envia", "envie", "send"]
+
     private static let endInPlace: Set<String> = ["turn", "switch", "log", "sign", "zoom"]
 
     /// Normalized (no accents) words that no sentence of these ends in, or almost none.

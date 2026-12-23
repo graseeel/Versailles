@@ -176,7 +176,7 @@ public enum FollowUpRequest {
     /// Without "passa" and "fast", which need the time said whole.
     private static let forwardVerbs = MediaCommands.forwardVerbs.subtracting(["passa", "passar", "fast"])
 
-    private static func said(_ seconds: Int, portuguese: Bool) -> String {
+    static func said(_ seconds: Int, portuguese: Bool) -> String {
         let total = abs(seconds)
         let units = portuguese ? ["hora", "minuto", "segundo"] : ["hour", "minute", "second"]
         let parts = zip([total / 3600, total % 3600 / 60, total % 60], units).filter { $0.0 > 0 }

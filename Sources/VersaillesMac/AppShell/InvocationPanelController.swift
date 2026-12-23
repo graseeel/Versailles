@@ -73,6 +73,8 @@ public enum InvocationTurnEnding: Hashable, Sendable {
     case finished
     /// The assistant asked the person something (the planner's `ask`): the question waits for the answer.
     case asked
+    /// The session took the words for nobody's request: nothing ran.
+    case ignored
 }
 
 /// How a clause said while the shortcut was held ended, as far as the panel is concerned.
@@ -164,7 +166,7 @@ public struct InvocationCoordinatorAdapter: InvocationTurnCoordinating {
     public func runSubmittedTurn(transcript: Transcript) async -> InvocationTurnEnding {
         let completion = await TurnCompletion(session: session)
         await session.runTurn(transcript: transcript)
-        return await completion.endedAsking() ? .asked : .finished
+        return await completion.submittedEnding()
     }
 
     public func runTurn(transcript: Transcript, createdItemApplication: AppRef?) async {
@@ -342,6 +344,8 @@ public final class InvocationPanelController {
     /// What the session told the person of the request that is ending in this conversation (why it did nothing, what it
     /// did not find). The listening pill comes back over the session's own at once, and says it until new words come.
     private var conversationTold: String?
+    /// Words said over sound that passed as a player's, and that the session set aside for want of one on the screen.
+    private var setAsideOverSound: String?
     /// The clause turn that just ended, when the session ignored it: what depends on it goes with it to the final.
     private var liveSpeechIgnoredRequest: LiveSpeechRequest?
     /// Why the listening ended was written for this opening.
@@ -500,6 +504,7 @@ public final class InvocationPanelController {
             && !voiceSkippedInOnboarding && mode != .textOnly
         conversationHadRequest = false
         conversationTold = nil
+        setAsideOverSound = nil
         utteranceHeardSound = false
         utteranceHasWords = false
         gaveSoundHint = false
@@ -1195,6 +1200,10 @@ public final class InvocationPanelController {
         }
         model.update(phase: model.phase, mode: model.mode,
                      announcement: ignored ? Self.ignoredClauseDetail : told ?? HeldAnswer.speakNow, audioLevel: model.audioLevel)
+        if let words = setAsideOverSound {
+            setAsideOverSound = nil
+            showSoundHint(for: words)
+        }
         let listens = await voice.isListeningNow
         if !listens, conversing, isOpen, !answering, failureTask == nil { startMicrophone() }
     }
@@ -1383,6 +1392,7 @@ public final class InvocationPanelController {
                     let began = ContinuousClock.now
                     liveSpeechActionFailed = false
                     var ignored = false
+                    let maybeTheVideos = conversing && transcript.conversation == .playing && transcript.measured == nil
                     liveSpeechTurnRunning = true
                     if case .finalTurn = request.kind, let created = liveSpeechCreatedItem {
                         // The session may write straight into the note this utterance created (the direct-writing
@@ -1391,6 +1401,9 @@ public final class InvocationPanelController {
                         await coordinator.runTurn(transcript: transcript, createdItemApplication: created)
                     } else if case .clauseTurn = request.kind {
                         ignored = await coordinator.runClauseTurn(transcript: transcript) == .ignored
+                        if ignored, maybeTheVideos { (ignored, setAsideOverSound) = (false, transcript.text) }
+                    } else if maybeTheVideos {
+                        if await coordinator.runSubmittedTurn(transcript: transcript) == .ignored { setAsideOverSound = transcript.text }
                     } else {
                         await coordinator.runTurn(transcript: transcript)
                     }

@@ -69,6 +69,21 @@ struct PlayedWordsTests {
         #expect(origin("volume 25", over: "volume vinte e seis") == .partly)
     }
 
+    @Test("one long word unlike all that was played is clear by itself", arguments: [
+        ("Confirmar.", "o preço subiu", true), ("cancelar", "Não é bem assim que funciona", true), ("confirm", "O senhor pode repetir a pergunta?", true),
+        ("cancel", "Vamos voltar para o começo.", true), ("pausa", "Ela disse que ia.", true), ("próxima", "o governo anunciou", true), ("confirmar", "", true),
+        // Short: what a recognizer makes up, or writes in another way.
+        ("ok", "o preço subiu", false), ("okay", "o preço subiu", false), ("yeah", "o preço subiu", false), ("não", "o preço subiu", false),
+        ("tá", "o preço subiu", false), ("yes", "", false), ("no", "", false), ("12345", "o preço subiu", false),
+        // Near something played, at whatever moment, or two words that make it.
+        ("cancel", "se inscreve no canal", false), ("pausa", "um dois três quatro cinco seis a pause", false), ("confirma", "com firma", false),
+        // Not alone.
+        ("abre o Notas", "o preço subiu", false), ("a próxima", "o preço subiu", false),
+    ])
+    func oneClearWord(heard: String, played: String, isClear: Bool) {
+        #expect(PlayedWords.compare(said(heard), played: said(played))?.isOneClearWord == isClear)
+    }
+
     @Test func nothingHeardIsNothingToCompare() {
         #expect(PlayedWords.compare([], played: said("abre o Notas")) == nil)
         #expect(PlayedWords.compare(said("pausa a música"), played: [])?.compared == 2)

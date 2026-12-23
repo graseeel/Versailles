@@ -41,6 +41,9 @@ public enum PlayedWords {
         public var origin: Origin
         /// Words of the request that were looked for.
         public var compared: Int
+        /// One word was heard, and it is proof by itself: long, and like nothing that was played. A short one ("ok", "yeah",
+        /// "não") is what a recognizer makes up, or writes in another way.
+        public var isOneClearWord = false
     }
 
     /// Seconds a played word may have started before and after the heard one. The echo is up to 0.3 s late, and each reading
@@ -51,6 +54,9 @@ public enum PlayedWords {
     public static let after = 0.5
     /// How far apart two words may sound and still be the same one, misheard (`Sound.distance`).
     static let alike = 0.25
+    /// One word alone is clear from this many letters on, and farther than this from every word played, at any moment.
+    static let lettersOfAClearWord = 5
+    static let farFromAll = 0.35
 
     /// Nil when nothing was heard to compare.
     public static func compare(_ heard: [SpokenWord], played: [SpokenWord], before: Double = before) -> Comparison? {
@@ -69,7 +75,14 @@ public enum PlayedWords {
                 return other + 1 < played.count && isAlike(word.text, candidate + played[other + 1].text)
             }
         }
-        return Comparison(origin: found == 0 ? .room : found * 2 > content.count ? .loudspeaker : .partly, compared: content.count)
+        return Comparison(origin: found == 0 ? .room : found * 2 > content.count ? .loudspeaker : .partly, compared: content.count,
+                          isOneClearWord: heard.count == 1 && isClear(heard[0].text, over: played.map(\.text)))
+    }
+
+    private static func isClear(_ word: String, over played: [String]) -> Bool {
+        guard word.count >= lettersOfAClearWord, !word.contains(where: \.isNumber) else { return false }
+        let sound = Sound.key(word)
+        return (played + zip(played, played.dropFirst()).map { $0 + $1 }).allSatisfy { Sound.distance(sound, Sound.key($0)) > farFromAll }
     }
 
     static func isAlike(_ one: String, _ other: String) -> Bool {

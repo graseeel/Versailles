@@ -205,6 +205,80 @@ struct MusicFilterTests {
         lane.close()
     }
 
+    @Test("a word alone is no proof with a recognizer that makes words up", arguments: [
+        ("sim", 1, MeasuredVoice.room), ("sim", 2, .partly), ("não", 2, .partly), ("botar em", 2, .partly), ("abre as Notas", 2, .room),
+    ])
+    func aWordAlone(words: String, needed: Int, measured: MeasuredVoice) async throws {
+        let (filter, lane) = start()
+        await turnOn(filter, lane)
+        mac.canceller.voice.value = .init(loudness: 3, restSwing: 90, referenceSwing: 90, commonSwing: 0)
+        for _ in 0..<30 { hear(lane, filter) }
+        let end = try #require(heard.chunks.value.last?.chunk.hostTimeNanos)
+        let times = (0...words.split(separator: " ").count).reversed().map { end - UInt64(300 + 300 * $0) * 1_000_000 }
+        let player = PlayedSpeech(read: { _ in .init(text: "", times: []) }, wordsForProof: needed)
+        #expect(await filter.whoSaid(words, at: times, from: .request, comparingWith: player) == measured)
+        lane.close()
+    }
+
+    /// "OK" and "Okay" are the same word, and only one side has it: over somebody talking, one short word tells nothing.
+    @Test("a word alone counts when the Mac was saying nothing, or when it is long and like nothing it said", arguments: [
+        ("OK", "Okay", 1, MeasuredVoice.partly), ("tá", "está", 1, .partly), ("yes", "yeah", 1, .partly), ("OK", "Okay", 2, .partly),
+        ("confirmar", "o preço subiu", 1, .room), ("confirmar", "o preço subiu", 2, .room), ("cancel", "o canal subiu", 1, .partly),
+        ("confirmar", "", 1, .room), ("confirmar", "", 2, .room), ("não", "", 1, .room), ("não", "", 2, .partly), ("abre as Notas", "o preço subiu", 1, .room),
+    ])
+    func aWordAloneOverSpeech(words: String, played: String, needed: Int, measured: MeasuredVoice) async throws {
+        let (filter, lane) = start()
+        await turnOn(filter, lane)
+        mac.canceller.voice.value = .init(loudness: 3, restSwing: 90, referenceSwing: 90, commonSwing: 0)
+        for _ in 0..<30 { hear(lane, filter) }
+        let end = try #require(heard.chunks.value.last?.chunk.hostTimeNanos)
+        let times = (0...words.split(separator: " ").count).reversed().map { end - UInt64(300 + 300 * $0) * 1_000_000 }
+        let count = played.split(separator: " ").count
+        let player = PlayedSpeech(read: { _ in .init(text: played, times: played.isEmpty ? [] : (0...count).map { 0.9 + 0.2 * Double($0) }) },
+                                  wordsForProof: needed)
+        #expect(await filter.whoSaid(words, at: times, from: .request, comparingWith: player) == measured)
+        lane.close()
+    }
+
+    /// A song, or a voice too low to be read: a "confirmar" of its own would answer the question on screen.
+    @Test("over sound whose words nobody could read, one long word that follows it is no person where one word is no proof", arguments: [
+        ("confirmar", 2, Float(63), MeasuredVoice.partly), ("confirmar", 2, 0, .room), ("confirmar", 1, 63, .room), ("abre as Notas", 2, 63, .room),
+    ])
+    func aLongWordOverSoundNobodyCouldRead(words: String, needed: Int, commonSwing: Float, measured: MeasuredVoice) async throws {
+        let (filter, lane) = start()
+        await turnOn(filter, lane)
+        mac.canceller.voice.value = .init(loudness: 3, restSwing: 90, referenceSwing: 90, commonSwing: commonSwing)
+        for _ in 0..<30 { hear(lane, filter) }
+        let end = try #require(heard.chunks.value.last?.chunk.hostTimeNanos)
+        let times = (0...words.split(separator: " ").count).reversed().map { end - UInt64(300 + 300 * $0) * 1_000_000 }
+        let player = PlayedSpeech(read: { _ in .init(text: "", times: []) }, wordsForProof: needed)
+        #expect(await filter.whoSaid(words, at: times, from: .request, comparingWith: player) == measured)
+        lane.close()
+    }
+
+    /// The canceller does not know the room yet, so it has no rhythm to tell. What the microphone heard has one.
+    @Test("in the first second of a sound a misread video is no person", arguments: [
+        ("a video", "o preço subiu", MeasuredVoice.partly), ("a person", "o preço subiu", .room), ("nobody can tell", "o preço subiu", .partly),
+        ("a video", "", .room),
+    ], [12, 16])
+    func theFirstSecondOfASound(said: (by: String, played: String, measured: MeasuredVoice), buffers: Int) async throws {
+        mac.canceller.leavesTheMusic.value = said.by != "nobody can tell"
+        let (filter, lane) = start(knowsTheRoom: false)
+        mac.playing.value = false
+        hear(lane, filter, reference: false)
+        mac.playing.value = true
+        await turnOn(filter, lane)
+        for index in 0..<buffers {
+            mac.givesZeros.value = index % 3 == 0 && said.by != "nobody can tell"
+            hear(lane, filter, gain: index % 3 == 0 && said.by == "a video" ? 0 : 0.5)
+        }
+        let end = try #require(heard.chunks.value.last?.chunk.hostTimeNanos)
+        let times = [900, 650, 400, 150].map { end - $0 * 1_000_000 }
+        let player = PlayedSpeech { _ in .init(text: said.played, times: said.played.isEmpty ? [] : [0.1, 0.4, 0.7, 1]) }
+        #expect(await filter.whoSaid("abre as Notas", at: times, from: .request, comparingWith: player) == said.measured)
+        lane.close()
+    }
+
     /// What the microphone that waits for the name says of the last 0.9 s.
     private func lastWords(_ filter: MusicFilter, from microphone: MusicFilter.Microphone = .wake) -> VoiceOrigin {
         let end = heard.chunks.value.last?.chunk.hostTimeNanos ?? 0
@@ -225,6 +299,35 @@ struct MusicFilterTests {
         filter.settle()
         lane.close()
         #expect(lastWords(filter) == .room, "the window closes before the call is judged")
+    }
+
+    /// A recognizer waits for the words of the window only then: not at rest, not in silence.
+    @Test func theWordsAreComparedWhileTheWindowIsOpenOverSound() async {
+        let compared = Locked<[String]>([])
+        var environment = mac.environment(cleansAtRest: true)
+        environment.compares = { microphone, may in compared.update { $0.append("\(microphone) \(may)") } }
+        let filter = MusicFilter(environment: environment), lane = filter.lane(for: .wake, emit: heard.emit)
+        filter.setWindowOpen(true)
+        filter.settle()
+        #expect(compared.value.isEmpty, "nothing plays yet")
+        filter.setWindowOpen(false)
+        await turnOn(filter, lane)
+        #expect(compared.value.isEmpty, "at rest")
+        filter.setWindowOpen(true)
+        filter.settle()
+        #expect(compared.value == ["wake true"])
+        filter.setWindowOpen(false)
+        filter.settle()
+        #expect(compared.value == ["wake true", "wake false"])
+        filter.setWindowOpen(true)
+        filter.settle()
+        mac.playing.value = false
+        mac.advance(MusicFilter.silenceLimit + 0.1, filter)
+        filter.look()
+        filter.settle()
+        #expect(!filter.isFiltering)
+        #expect(compared.value.suffix(2) == ["wake true", "wake false"], "the music ended")
+        lane.close()
     }
 
     /// The video is paused and its output stays open.

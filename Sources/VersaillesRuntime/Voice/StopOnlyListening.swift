@@ -204,8 +204,8 @@ enum RequestStopSpotter {
         for first in (start..<tokens.count).reversed() {
             let words = String(text[tokens[first].range.lowerBound..<tokens[tokens.count - 1].range.upperBound])
             let before = tokens[start..<first].map(\.normalized)
-            // "Pare" stops the request, as without a question.
-            guard ConfirmationMatcher.isAnswerAlone(words), !stopsTheRequest(words),
+            // "Pare" stops the request, as without a question. The mark that makes it a question comes after the last word.
+            guard ConfirmationMatcher.isAnswerAlone(String(text[tokens[first].range.lowerBound...])), !stopsTheRequest(words),
                   before.allSatisfy(openers.contains) || isRead(before, from: aloud, toApprove: !ConfirmationMatcher.isRefusal(words)) else { continue }
             return .init(words: words, isByName: false, first: first)
         }

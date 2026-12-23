@@ -23,7 +23,8 @@ public enum OpenCodePlan: String, CaseIterable, Hashable, Sendable {
     /// Only a key with the Go plan gets a 200 here.
     static let goUsage = URL(string: "https://opencode.ai/inference/go/v1/usage")!
 
-    var addresses: [URL] { [decisions, messages, chat] }
+    /// The one of messages is also typed with the `/v1` the others end in; the request comes out the same.
+    var addresses: [URL] { [decisions, messages, messages.appending(path: "v1"), chat] }
 }
 
 /// A service where one key both decides and writes. Each use is its own entry; both read the same saved key.

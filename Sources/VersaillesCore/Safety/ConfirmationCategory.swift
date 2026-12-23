@@ -84,7 +84,7 @@ public enum ConfirmationCategoryPolicy {
             if flows == [.messaging] { return .sendOrPublish }
             return nil
         }
-        if own == [.install], isClickLike(action) { return .passwordManagersAndInstallers }
+        if own == [.install], isClickLike(action) || RiskClassifier.isInstaller(context.target.app) { return .passwordManagersAndInstallers }
         if own == [.systemSettings], isClickLike(action), context.target.isSystemSettingsSurface { return .terminalAndSystemSettings }
         if own == [.possibleDataLoss] {
             if case let .press(combo) = action, combo.modifiers.isEmpty,
@@ -103,7 +103,8 @@ public enum ConfirmationCategoryPolicy {
                 let label = SafetyTextAnalysis.elementText(context.target.element)
                 if isDiscardLabel(label) || isCloseControl(context.target.element) { return .closeOrQuit }
                 if isDeleteLabel(label) || ActionVerbs.opens(context.target.element, with: .delete)
-                    || ActionVerbs.opens(context.target.element, with: .destroy) || PermanentErasure.clears(context.target.element) { return .deleteRecoverably }
+                    || ActionVerbs.opens(context.target.element, with: .destroy) || PermanentErasure.clears(context.target.element)
+                    || DeletionByOtherWords.isCommand(context.target.element) { return .deleteRecoverably }
             }
         }
         return nil
@@ -325,7 +326,11 @@ public enum ConfirmationCategoryPolicy {
         case nil: break
         }
         // "Aperta command w": whoever says the keys knows what these do.
-        if case let .press(combo) = step.action, [.closeOrQuit, .copyAndPaste].contains(category), intent.dictates(combo) { return true }
+        if case let .press(combo) = step.action, [.closeOrQuit, .copyAndPaste, .passwordManagersAndInstallers].contains(category),
+           intent.dictates(combo) { return true }
+        // With the question for installers turned off, "clica em continuar" is enough there.
+        if isClickLike(step.action), category == .passwordManagersAndInstallers, RiskClassifier.isInstaller(context.target.app),
+           intent.asksToPress(committingNames(of: step, category: category, context: context)) { return true }
         if isClickLike(step.action), [.sendOrPublish, .payOrBuy, .deleteRecoverably, .closeOrQuit, .copyAndPaste].contains(category),
            intent.asksToPress(committingNames(of: step, category: category, context: context)) { return true }
         if isClickLike(step.action), category != .deletePermanently {
@@ -505,6 +510,7 @@ public enum ConfirmationCategoryPolicy {
         }
         guard presses(action, target.element), !ItemName.isName(target.element) else { return false }
         return isDeleteLabel(SafetyTextAnalysis.elementText(target.element)) || ActionVerbs.opens(target.element, with: .delete)
+            || DeletionByOtherWords.isCommand(target.element)
     }
 
     /// Whether what is pressed accepts something: terms, an offer, a call.

@@ -951,7 +951,7 @@ public struct TurnRouterEngine: TurnRouting, Sendable {
             metrics.reusedSpeculation = true
             recordPlannerText(transcript)
             metrics.totalDuration = started.duration(to: clock.now)
-            return .planned(UncertainAnswer.searched(stream, for: transcript.text, generation: context.snapshotGeneration ?? 0), metrics: metrics)
+            return .planned(UncertainAnswer.searched(stream, for: transcript.text, earlier: context.earlier, generation: context.snapshotGeneration ?? 0), metrics: metrics)
         }
         recordPlannerText(transcript)
         let generationRequest: GenerationRequest
@@ -981,6 +981,7 @@ public struct TurnRouterEngine: TurnRouting, Sendable {
             screenImageFrameInPoints: screenImageFrameInPoints,
             snapshot: snapshot,
             snapshotGeneration: context.snapshotGeneration,
+            earlier: context.earlier,
             metrics: &metrics, started: started, clock: clock
         )
     }
@@ -1099,6 +1100,7 @@ public struct TurnRouterEngine: TurnRouting, Sendable {
         screenImageFrameInPoints: Rect?,
         snapshot: AccessibilitySnapshot,
         snapshotGeneration: UInt64?,
+        earlier: [RecentConversation.Exchange],
         metrics: inout RoutingMetrics,
         started: ContinuousClock.Instant,
         clock: ContinuousClock
@@ -1124,7 +1126,7 @@ public struct TurnRouterEngine: TurnRouting, Sendable {
             snapshotGeneration: snapshotGeneration ?? 0
         )
         metrics.totalDuration = started.duration(to: clock.now)
-        return .planned(UncertainAnswer.searched(stream, for: transcript.text, generation: snapshotGeneration ?? 0), metrics: metrics)
+        return .planned(UncertainAnswer.searched(stream, for: transcript.text, earlier: earlier, generation: snapshotGeneration ?? 0), metrics: metrics)
     }
 
     /// The text model's answer with `textModelWait` on it: a model that does not write in time ends the

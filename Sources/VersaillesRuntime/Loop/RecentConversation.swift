@@ -42,6 +42,11 @@ public final class RecentConversation: Sendable {
         var thread: Thread?
 
         var isAnswer: Bool { if case .answered = outcome { true } else { false } }
+        /// A question that was searched for is still what the next one goes on with, and "there" is not the search page.
+        var isAboutAnAnswer: Bool {
+            guard case let .did(steps) = outcome else { return isAnswer }
+            return steps.count == 1 && steps[0].hasPrefix("open-url ") && StandaloneQuestion.searchWords(said).isQuestion
+        }
     }
 
     private struct Kept {

@@ -82,7 +82,7 @@ enum ItemButtonWords {
         return Array(rest)
     }
 
-    private static let counted: Set<String> = [
+    static let counted: Set<String> = [
         "curtida", "curtidas", "gosto", "gostos", "like", "likes", "resposta", "respostas", "reply", "replies", "comentario", "comentarios",
         "comment", "comments", "repost", "reposts", "retweet", "retweets", "salvo", "salvos", "item", "itens", "bookmark", "bookmarks", "save", "saves",
         "star", "stars", "estrela", "estrelas", "seguidor", "seguidores", "follower", "followers", "inscrito", "inscritos", "subscriber", "subscribers",

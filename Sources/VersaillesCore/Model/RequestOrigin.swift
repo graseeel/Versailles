@@ -70,4 +70,17 @@ public enum RequestSpeaker: String, Hashable, Codable, Sendable {
     /// Possibly what this Mac was playing: a video, a call, a voice message. It asks all that `anyone` does, and before
     /// pressing any button not known to be harmless.
     case loudspeaker
+
+    /// Who counts for a request two voices made, one asking and the other saying which: the less trusted of them, so that
+    /// asking in two goes is never easier than asking at once.
+    public func lessTrusted(_ other: RequestSpeaker) -> RequestSpeaker { doubt >= other.doubt ? self : other }
+
+    private var doubt: Int {
+        switch self {
+        case .person: 0
+        case .caller: 1
+        case .anyone: 2
+        case .loudspeaker: 3
+        }
+    }
 }

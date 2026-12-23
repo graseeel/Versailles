@@ -72,6 +72,7 @@ enum PostScreens {
         var reposted = false
         var top: Double
         var height: Double = 260
+        var time = "2 h"
     }
 
     static let posts = [
@@ -83,9 +84,9 @@ enum PostScreens {
     static func article(_ index: Int, _ post: Post, english: Bool = false) -> Node {
         let bar = post.top + post.height - 40, x = 420.0
         return group("item.\(index)", Rect(x: 400, y: post.top, width: 600, height: post.height),
-                     label: "\(post.author) \(english ? "Verified account" : "Conta verificada") @\(post.handle) 2 h \(post.words)", subrole: "AXDocumentArticle", [
+                     label: "\(post.author) \(english ? "Verified account" : "Conta verificada") @\(post.handle) \(post.time) \(post.words)", subrole: "AXDocumentArticle", [
             button("more.\(index)", english ? "More" : "Mais", at: 940, post.top + 10, opensMenu: true),
-            link("time.\(index)", "2 h", at: x + 200, post.top + 10), link("author.\(index)", "@\(post.handle)", at: x + 100, post.top + 10),
+            link("time.\(index)", post.time, at: x + 200, post.top + 10), link("author.\(index)", "@\(post.handle)", at: x + 100, post.top + 10),
             text("words.\(index)", post.words, at: x, post.top + 60),
             group("bar.\(index)", Rect(x: x, y: bar, width: 500, height: 30), label: english ? "10 replies, 6 reposts, 488 likes" : "10 respostas, 6 reposts, 488 gostos, 451 itens salvos", [
                 button("reply.\(index)", english ? "10 Replies. Reply" : "10 Respostas. Responder", at: x, bar),

@@ -26,6 +26,8 @@ struct ItemButtonFinder {
         var handle: [String] = []
         /// The words of it written without a capital, which are no name of somebody.
         var common: Set<String> = []
+        /// All of it, to know it again.
+        var content = ItemContent()
         /// It is an item like the others, and its button is off or not there: it takes its place, and is never pressed.
         var isLacking = false
     }
@@ -88,7 +90,11 @@ struct ItemButtonFinder {
         case let .position(position): fitting = placed(position, among: items)
         }
         guard let item = fitting.first else { return .none }
-        guard fitting.count == 1 else { return .several(Array(fitting.prefix(3))) }
+        guard fitting.count == 1 else { return .several(ItemQuestion.named(fitting)) }
+        return found(item, for: request)
+    }
+
+    private func found(_ item: Item, for request: ItemRequest) -> Found {
         // The second post is the second even when it cannot be reposted: the third is not what was asked.
         if item.isLacking { return .none }
         if request.action == .comment { return .press(item) }
@@ -111,6 +117,23 @@ struct ItemButtonFinder {
         return (same.isEmpty ? now : same).first { other in
             other.button.frame.map { abs($0.center.x - center.x) < 12 && abs($0.center.y - center.y) < 12 } == true
         }
+    }
+
+    /// What to do with the one the person chose when asked which (`ItemQuestion`). `none`: it is not there any more.
+    func find(chosen: Item, for request: ItemRequest) -> Found { still(chosen, for: request.action).map { found($0, for: request) } ?? .none }
+
+    /// `item` of an earlier reading, only when it is the very same: another post by the same person is not, nor is what took
+    /// its place.
+    func still(_ item: Item, for action: ItemRequest.Action) -> Item? {
+        let theirs = items(for: action).filter { $0.name == item.name && $0.opening == item.opening }
+        func isInPlace(_ other: Item) -> Bool {
+            guard let place = item.frame, let now = other.frame else { return false }
+            return abs(now.minX - place.minX) < 12 && abs(now.minY - place.minY) < 12
+        }
+        let same = theirs.filter { $0.content == item.content }
+        if same.count == 1 { return same[0] }
+        let there = (same.isEmpty ? theirs.filter { $0.content.isLoosely(item.content) } : same).filter(isInPlace)
+        return there.count == 1 ? there[0] : nil
     }
 
     // MARK: - Items
@@ -258,7 +281,8 @@ struct ItemButtonFinder {
             name: PrivacyRedactor().redactText(name).text, isPerson: isPerson || reading?.action == .follow,
             opening: ItemButtonWords.words(title) + named, words: onlyNames ? [] : ItemButtonWords.words(([own ?? ""] + texts).joined(separator: " ")) + named,
             frame: holder.flatMap { elements[$0].frame } ?? element.frame,
-            handle: Self.handle(in: own), common: onlyNames ? [] : Self.common(in: [own ?? ""] + texts))
+            handle: Self.handle(in: own), common: onlyNames ? [] : Self.common(in: [own ?? ""] + texts),
+            content: onlyNames ? ItemContent() : ItemContent(label: own, texts: texts))
     }
 
     private static func handle(in own: String?) -> [String] {
@@ -395,7 +419,7 @@ struct ItemButtonFinder {
         // The very word, in the name of the account, before a name that only sounds like it.
         if fitting.isEmpty, byOpening { fitting = items.filter { has($0.handle) } }
         // Nobody by that name: whoever's sounds the same, since what was heard does not say how it is spelled.
-        if fitting.isEmpty, byOpening { fitting = items.filter { sounds(words, like: $0) } }
+        if fitting.isEmpty, byOpening { fitting = items.filter { Self.sounds(words, like: $0) } }
         if fitting.isEmpty {
             fitting = items.filter { item in
                 // "O post da Débora" is not the one that thanks Débora or quotes her; "o post do foguete" is about a rocket.
@@ -412,7 +436,7 @@ struct ItemButtonFinder {
     }
 
     /// Whether `words` are the name of who wrote `item`, said and not spelled.
-    private func sounds(_ words: [String], like item: Item) -> Bool {
+    static func sounds(_ words: [String], like item: Item) -> Bool {
         func same(_ said: String, _ written: String) -> Bool { said == written || AppNameMatcher.isSamePersonName(said, written) }
         guard !words.isEmpty else { return false }
         if item.isPerson { return words.allSatisfy { word in item.opening.contains { same(word, $0) } } }

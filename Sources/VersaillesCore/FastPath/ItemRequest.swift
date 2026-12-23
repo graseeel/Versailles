@@ -272,7 +272,7 @@ extension ItemRequest {
     }
 
     /// Up to six words, none of which goes on with another request or puts it off.
-    private static func isAName(_ words: ArraySlice<String>) -> Bool {
+    static func isAName(_ words: ArraySlice<String>) -> Bool {
         (1...6).contains(words.count) && !words.contains(where: neverInAName.contains)
     }
 
@@ -289,7 +289,7 @@ extension ItemRequest {
     }
 
     /// The noun that opens `words`, and how many of them it takes.
-    private static func noun(_ words: ArraySlice<String>, for action: Action) -> (Thing, Int)? {
+    static func noun(_ words: ArraySlice<String>, for action: Action) -> (Thing, Int)? {
         guard let first = words.first else { return nil }
         if ["e", "blog"].contains(first), let next = words.dropFirst().first {
             if first == "e", ["mail"].contains(next) { return action == .save ? (.email, 2) : nil }
@@ -328,14 +328,14 @@ extension ItemRequest {
     private static let pronouns: Set<String> = ["isso", "isto", "nisso", "nisto", "disso", "disto", "this", "that", "it"]
     /// Words of keeping an item, which no file is kept with.
     private static let explicit: Set<String> = kept.union(["bookmark", "favorita", "favorite", "favoritar", "unsave", "unbookmark", "desfavorita", "salvos", "saved"])
-    private static let linking: Set<String> = ["o", "a", "os", "as", "do", "da", "de", "dos", "das", "the", "of"]
+    static let linking: Set<String> = ["o", "a", "os", "as", "do", "da", "de", "dos", "das", "the", "of"]
     private static let telling: Set<String> = ["fala", "falam", "diz", "menciona", "cita", "trata", "conta", "mostra", "says", "mentions", "talks", "shows"]
     private static let neverInAName: Set<String> = [
         "e", "and", "que", "se", "if", "quando", "when", "depois", "then", "amanha", "tomorrow", "nao", "not", "ou", "or", "mas", "but", "para", "pra",
         "to", "todos", "todas", "all", "every", "cada", "frente", "adiante", "instrucoes", "instructions",
     ]
 
-    private static let ordinals: [String: Int] = [
+    static let ordinals: [String: Int] = [
         "primeiro": 1, "primeira": 1, "segundo": 2, "segunda": 2, "terceiro": 3, "terceira": 3, "quarto": 4, "quarta": 4, "quinto": 5, "quinta": 5,
         "first": 1, "second": 2, "third": 3, "fourth": 4, "fifth": 5, "ultimo": last, "ultima": last, "last": last,
     ]

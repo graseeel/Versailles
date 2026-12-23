@@ -184,7 +184,8 @@ extension TurnRouterEngine {
                                                duration: started.duration(to: clock.now)))
         }
         var metrics = initial
-        let found = ItemButtonFinder(snapshot).find(request, pointer: context.pointer)
+        let finder = ItemButtonFinder(snapshot)
+        let found = context.chosenItem.map { finder.find(chosen: $0, for: request) } ?? finder.find(request, pointer: context.pointer)
         metrics.totalDuration = started.duration(to: clock.now)
         switch found {
         case let .press(item):
@@ -204,6 +205,11 @@ extension TurnRouterEngine {
             report(.which, candidates: items.count)
             return .unableToDecide(message: SpokenMessages.chooseItem(items.map { ($0.name, $0.isPerson) }), metrics: metrics)
         case .none:
+            if context.chosenItem != nil {
+                // No other one is chosen in its place, by this Mac or by a model.
+                report(.alreadyDone)
+                return .unableToDecide(message: SpokenMessages.chosenItemGone(), metrics: metrics)
+            }
             report(.planner)
             return nil
         }

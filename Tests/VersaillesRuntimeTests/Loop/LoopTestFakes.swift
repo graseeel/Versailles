@@ -417,6 +417,10 @@ actor FakeStepExecutor: StepExecutor {
         self.customHandler = customHandler
     }
 
+    private var pointer: Point?
+    func setPointer(_ point: Point?) { pointer = point }
+    func pointerSurroundings() async -> PointerSurroundings { PointerSurroundings(pointer: pointer) }
+
     /// What each step was approved on, and where its wheel went.
     private(set) var approvedTargets: [ScreenElement?] = []
     private(set) var scrollPoints: [Point?] = []

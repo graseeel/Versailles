@@ -61,19 +61,21 @@ public actor WakeListener {
         /// The start of the audio it was given, and the last seconds of it once its input closed.
         var heardFrom: UInt64 = 0
         var heard: [AudioChunk]?
-        /// The partial with the most words, the last of them.
-        var longest: (transcript: Transcript, words: [String])?
+        /// The last partial.
+        var last: (transcript: Transcript, words: [String])?
 
-        /// The recognizer sometimes drops the end of what it had written: a final that is only the beginning of a longer
-        /// partial is that partial.
+        /// The recognizer sometimes drops the end of what it had written: a final that is only the beginning of the last
+        /// partial is that partial. What it took back in a later partial stays out, and so does an end that nobody may do
+        /// without being sure of it (`ConsequentialWords`).
         mutating func whole(_ transcript: Transcript) -> Transcript {
             let words = WakeText.tokens(in: transcript.text).map(\.normalized)
             guard transcript.isFinal else {
-                if words.count >= longest?.words.count ?? 0 { longest = (transcript, words) }
+                last = (transcript, words)
                 return transcript
             }
-            guard let longest, !words.isEmpty, longest.words.count > words.count, longest.words.starts(with: words) else { return transcript }
-            var whole = longest.transcript
+            guard let last, !words.isEmpty, last.words.count > words.count, last.words.starts(with: words),
+                  !ConsequentialWords.are(in: last.transcript.text, beyond: transcript.text) else { return transcript }
+            var whole = last.transcript
             whole.isFinal = true
             return whole
         }

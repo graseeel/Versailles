@@ -97,6 +97,10 @@ public final class MicrophoneTail: @unchecked Sendable {
         var held: UInt64?
         /// The start of a call of which only the name was written, for whoever opens for it to hear again.
         var offered: UInt64?
+        /// Where the call to be heard again ends, until the request's microphone gives its first sound; and whether that sound
+        /// had the call.
+        var callEnd: UInt64?
+        var gaveTheCall = false
         /// The shortcut is down, or was, and nobody listened yet; and when it came up.
         var isPressed = false
         var ends: UInt64?
@@ -181,10 +185,15 @@ public final class MicrophoneTail: @unchecked Sendable {
     public func hearTheCallAgain() {
         withState { state in
             guard let start = state.offered else { return }
+            (state.callEnd, state.gaveTheCall) = (state.begins, false)
             state.begins = start
             state.offered = nil
         }
     }
+
+    /// Whether the request's microphone started inside the call of ``hearTheCallAgain()``. Its sound may be gone: a hole between
+    /// the microphones, the one of the name closed before, a reply played meanwhile.
+    public var gaveTheCall: Bool { withState { $0.gaveTheCall } }
 
     /// The shortcut went down: people start to speak with the key, and some a moment before.
     public func beginAtThePress() {
@@ -371,6 +380,10 @@ public final class MicrophoneTail: @unchecked Sendable {
         // Opened ahead, with nobody listening yet, the release is still to come.
         guard isRead else { return before + own }
         (state.held, state.offered) = (nil, nil)
+        if microphone == .request, let callEnd = state.callEnd {
+            state.gaveTheCall = (before + own).first.map { $0.start < callEnd } ?? false
+            state.callEnd = nil
+        }
         let ends = state.ends
         (state.isPressed, state.ends) = (false, nil)
         // A release from before the call that opened this one is not its own.

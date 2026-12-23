@@ -87,15 +87,24 @@ public struct CalledVoice: InvocationVoiceControlling {
 /// What the request's microphone hears of a call whose request the wake listening did not write: all of it, from the name on.
 /// The words are read as that listening reads them (`WakePhraseDetector.evaluate`), so the same sentence is a request, or a
 /// mention, whoever wrote it. Without a request in them nothing is said and the pill goes on waiting; what is said next is
-/// heard as always.
+/// heard as always. When the sound of the call did not reach this microphone, everything is.
 public struct UnwrittenCall: Sendable {
     private enum Stage { case call, request, late, over }
     private let names: WakePhraseDetector
-    private var stage = Stage.call
+    private let isInTheSound: @Sendable () -> Bool
+    private var stage: Stage?
 
-    public init(names: WakePhraseDetector) { self.names = names }
+    /// `isInTheSound`: whether the microphone started inside the call (`MicrophoneTail.gaveTheCall`); asked at the first words.
+    public init(names: WakePhraseDetector, isInTheSound: @escaping @Sendable () -> Bool) {
+        self.names = names
+        self.isInTheSound = isInTheSound
+    }
 
     mutating func take(_ event: VoiceEvent) -> [VoiceEvent] {
+        switch event {
+        case .transcript, .userSpeechStarted, .endpointReached: if stage == nil { stage = isInTheSound() ? .call : .over }
+        default: return [event]
+        }
         guard stage != .over else { return [event] }
         switch event {
         case let .transcript(transcript):

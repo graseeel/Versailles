@@ -1,0 +1,128 @@
+pt	agora	Cria uma nova nota.
+pt	agora	É... cria uma nova nota.
+pt	agora	Então, cria uma nova nota.
+pt	agora	Hã, cria uma nota nova.
+pt	agora	Deixa eu ver, cria uma nova nota.
+pt	agora	Abre o YouTube.
+pt	agora	É... abre o YouTube.
+pt	agora	Ó, abre o YouTube.
+pt	agora	Tá, abre o YouTube.
+pt	agora	Abre o Safari aí.
+pt	agora	Hã, abre o Safari.
+pt	agora	Então, abre as notas.
+pt	agora	Deixa eu ver, abre o calendário.
+pt	agora	É... abre as fotos.
+pt	agora	Pausa o vídeo.
+pt	agora	É... pausa o vídeo.
+pt	agora	Ó, pausa o vídeo.
+pt	agora	Pausa a música.
+pt	agora	É... pausa a música.
+pt	agora	Tá, pausa a música.
+pt	modelo	Pula o anúncio.
+pt	modelo	É... pula o anúncio.
+pt	agora	Pula dez segundos.
+pt	agora	Então, pula dez segundos.
+pt	agora	É... volta dez segundos.
+pt	agora	Rola a página para baixo.
+pt	agora	É... rola a página para baixo.
+pt	agora	Ó, rola a página pra baixo.
+pt	agora	Então, desce a página.
+pt	agora	É... sobe a página.
+pt	agora	Hã, rola a tela para cima.
+pt	agora	Aumenta o volume.
+pt	agora	É... aumenta o volume.
+pt	agora	Ó, abaixa o volume.
+pt	agora	Tira o som.
+pt	agora	É... abre uma nova aba.
+pt	agora	Então, abre uma aba nova.
+pt	agora	É... vai pra próxima aba.
+pt	agora	Fecha a aba.
+pt	agora	É... fecha a aba.
+pt	agora	Coloca o vídeo em tela cheia.
+pt	agora	É... coloca em tela cheia.
+pt	agora	É... volta a página.
+pt	agora	Deixa eu ver, volta pra página anterior.
+pt	modelo	Resume o que está escrito nesta página.
+pt	modelo	É... resume o que está escrito nesta página.
+pt	modelo	Então, resume o que tá escrito aqui na tela.
+pt	modelo	Resume a página.
+pt	modelo	Resume o texto.
+pt	modelo	Ó, resume o vídeo.
+pt	modelo	Traduz o que está escrito nesta página.
+pt	modelo	É... traduz o que está escrito na tela.
+pt	modelo	Traduz o texto pra inglês.
+pt	modelo	Traduz isso pra português.
+pt	modelo	Lê o que está escrito na tela.
+pt	modelo	É... lê o que está escrito nesta página.
+pt	modelo	Lê o primeiro parágrafo.
+pt	modelo	Mostra o que tem na pasta de downloads.
+pt	modelo	Mostra o último e-mail.
+pt	modelo	É... mostra o histórico do navegador.
+pt	modelo	Copia o que está escrito nesta página.
+pt	modelo	Copia o link da página.
+pt	modelo	É... copia o título da página.
+pt	modelo	Explica o que está escrito nesta tela.
+pt	modelo	Hã, explica o texto da página.
+pt	modelo	Procura o arquivo da reunião.
+pt	modelo	Seleciona o texto todo.
+pt	modelo	Salva o documento.
+pt	modelo	É... salva o arquivo como PDF.
+pt	modelo	Corrige o texto.
+pt	modelo	Clica no botão de baixo da tela.
+pt	modelo	Marca o e-mail como lido.
+pt	modelo	Baixa o arquivo.
+pt	modelo	É... organiza as janelas na tela.
+en	agora	Um, create a new note.
+en	agora	So, open YouTube.
+en	agora	Uh, open YouTube.
+en	agora	Okay, open Safari.
+en	agora	Let me see, open the calendar.
+en	agora	Pause the video.
+en	agora	Um, pause the video.
+en	agora	Uh, pause the music.
+en	modelo	Skip the ad.
+en	agora	Uh, skip ten seconds.
+en	agora	Scroll the page down.
+en	agora	Um, scroll the page down.
+en	agora	So, scroll down.
+en	agora	Er, scroll the page up.
+en	agora	Turn up the volume.
+en	agora	Uh, turn the volume down.
+en	agora	Um, open a new tab.
+en	agora	Uh, close the tab.
+en	agora	Let me see, go back.
+en	agora	Um, go to the next tab.
+en	modelo	Summarize what's on this page.
+en	modelo	Um, summarize what's on this page.
+en	modelo	Uh, summarize the page.
+en	modelo	Translate this page.
+en	modelo	So, translate the text on the screen.
+en	modelo	Read the first paragraph.
+en	modelo	Um, read what's on the screen.
+en	modelo	Uh, show me the last email.
+en	modelo	Copy the link of this page.
+en	modelo	Let me see, explain the text on this page.
+en	modelo	Um, save the document.
+en	modelo	Uh, select all the text.
+pt	modelo	Anota: comprar leite.
+pt	modelo	Anota comprar leite.
+pt	modelo	Anota na minha lista de compras: comprar leite.
+pt	modelo	Anota na lista de compras: leite e pão.
+pt	modelo	Anota aí: ligar para o dentista.
+pt	modelo	Anota que a reunião mudou para sexta.
+pt	modelo	Anota pra mim: pagar a conta de luz.
+pt	modelo	Anota o telefone da Paula.
+pt	modelo	Anota isso.
+pt	modelo	Anota leite e ovos.
+pt	modelo	Anota duas caixas de leite.
+pt	modelo	Anote: comprar leite.
+pt	modelo	Anote que o vôo é às nove.
+pt	modelo	Anote na lista de tarefas: revisar o contrato.
+pt	modelo	É... anota: buscar o bolo.
+pt	modelo	Toma nota: comprar leite.
+en	modelo	Take a note: buy milk.
+en	modelo	Take a note that the meeting moved to Friday.
+en	modelo	Note: call the dentist.
+en	modelo	Make a note: buy milk.
+en	modelo	Add to my shopping list: milk.
+en	modelo	Note down the address.

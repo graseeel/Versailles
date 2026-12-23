@@ -8,6 +8,9 @@ import Foundation
 public enum OpenMicrophoneFilter {
     /// `route`: what the local grammar makes of the words.
     public static func isForTheAssistant(_ text: String, route: FastPathRoute) -> Bool {
+        // "Ó, abre o YouTube", "Resumo que está escrito aqui na tela": judged as what was asked, as the grammar read it.
+        let said = SaidRequest.reading(text, called: false)
+        let text = said.map { $0.isCertain || route == .local ? $0.text : text } ?? text
         var words = CalledByName.words(text)
         // "não, a outra janela" corrects; "não acha que…" asks.
         if words.count > 1, ["nao", "no"].contains(words[0]), text.dropFirst(words[0].count).first == "," { words.removeFirst() }

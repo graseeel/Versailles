@@ -1125,7 +1125,9 @@ public actor SessionCoordinator {
         saidSince: ContinuousClock.Instant? = nil
     ) async {
         if !transcript.isFinal {
-            await handlePartialTranscript(transcript)
+            // The draft starts from the words the final will be read as.
+            let isAnswer = pendingConfirmation != nil || openQuestion != nil
+            await handlePartialTranscript(isAnswer ? transcript : FastPathEngine().restored(transcript))
             return
         }
 
@@ -1276,8 +1278,10 @@ public actor SessionCoordinator {
         // M17: a request right after the model's question is its answer; the turn goes on with what was asked.
         openQuestion = nil
 
+        // "Resumo que está escrito aqui": from here on, the model and the safety gate read it as it was said. The answer to a
+        // question stays as it was heard.
+        let heard = continuedQuestion == nil ? FastPathEngine().restored(transcript) : transcript
         // "mais 10" right after a skip: from here on, the request is the whole one it stands for.
-        let heard = transcript
         let transcript = continuedQuestion != nil || pausesPlayer ? heard : FastPathEngine().wholeRequest(
             heard, after: dependencies.recentRequest.line(now: timeSource.now())) ?? heard
 

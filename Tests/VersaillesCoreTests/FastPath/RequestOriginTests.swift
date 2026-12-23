@@ -31,7 +31,7 @@ struct RequestOriginTests {
 
     /// Requests whose first word is no known command verb, as heard or as said.
     static let unreadRequests = [
-        "Crio uma nova nota", "Abri as notas ontem",
+        "Criei uma nova nota", "Abri as notas ontem",
         "o volume tá muito alto", "essa janela tá na frente de tudo", "do começo",
         "Opened the notes on my Mac", "Creating a new note", "Opens notes",
         "the volume is way too loud", "this window is in the way", "from the beginning",
@@ -52,6 +52,13 @@ struct RequestOriginTests {
         #expect(evaluate(text, .shortcut).actions == [.openApplication(name: "Notas")])
         #expect(evaluate(text, .openMicrophone).route == .ignore)
         #expect(evaluate(text, nil).route == .ignore)
+    }
+
+    /// The order with its verb heard in the first person (`SaidRequest`).
+    @Test func aFirstPersonHeardForAnOrderIsDone() {
+        #expect(evaluate("Crio uma nova nota", .shortcut).actions.count == 1)
+        #expect(evaluate("Crio uma nova nota", .openMicrophone).route == .ignore)
+        #expect(evaluate("Crio uma nova nota", nil).route == .ignore)
     }
 
     @Test("the same words overheard by an open microphone are still set aside", arguments: unreadRequests)

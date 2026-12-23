@@ -245,6 +245,8 @@ enum MediaCommands {
         }
         guard only(Array(words.dropFirst().dropLast()), determiners) else { return nil }
         if pauseVerbs.contains(verb) { return .media(.pause) }
+        // "Resume o vídeo" is Portuguese for what it says, told short; only "resume the video" plays it.
+        if verb == "resume", ["o", "a", "os", "as", "esse", "essa", "este", "esta"].contains(words[1]) { return nil }
         if playVerbs.contains(verb) { return .media(.play) }
         return nil
     }

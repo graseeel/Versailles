@@ -114,6 +114,66 @@ struct ConfirmationQuestionTests {
         #expect(question == "Apertar Return no campo “Editar campo” em Calculadora?")
     }
 
+    /// "Apertar ⌘Q em “Editar campo” em Calculadora?" said the key, and a field that has nothing to do with it.
+    @Test func aKeyEverybodyKnowsSaysWhatItDoes() throws {
+        let finder = AppRef(bundleID: "com.apple.finder", name: "Finder", pid: 1)
+        let mail = AppRef(bundleID: "com.apple.mail", name: "Mail", pid: 2)
+        let safari = AppRef(bundleID: "com.apple.Safari", name: "Safari", pid: 3)
+        let subject = element(.textField, label: "Assunto", app: mail)
+        let edit = element(.other, label: "Editar campo", app: Self.calculator)
+        let file = element(.row, label: "foto.png", app: finder), list = element(.list, label: "visualização em lista", app: finder)
+        let rows: [(String, SafetyContext, String, String)] = [
+            ("q", context(Self.calculator, element: edit), "Encerrar o app Calculadora?", "Quit the app Calculadora?"),
+            ("q", context(Self.calculator, element: nil), "Encerrar o app Calculadora?", "Quit the app Calculadora?"),
+            ("q", context(safari, element: nil, url: URL(string: "https://exemplo.test")), "Encerrar o app Safari?", "Quit the app Safari?"),
+            ("w", context(safari, element: edit), "Fechar a aba em Safari?", "Close the tab in Safari?"),
+            ("w", context(Self.notes, element: noteRow), "Fechar a janela em Notas?", "Close the window in Notas?"),
+            ("delete", context(finder, element: file), "Mover “foto.png” para o Lixo?", "Move “foto.png” to the Trash?"),
+            ("delete", context(finder, element: list), "Mover os itens selecionados para o Lixo?", "Move the selected items to the Trash?"),
+            ("delete", context(finder, element: nil), "Mover os itens selecionados para o Lixo?", "Move the selected items to the Trash?"),
+            ("v", context(mail, element: subject), "Colar no campo “Assunto” em Mail?", "Paste in the “Assunto” field in Mail?"),
+            ("c", context(mail, element: subject), "Copiar do campo “Assunto” em Mail?", "Copy from the “Assunto” field in Mail?"),
+            ("x", context(mail, element: subject), "Recortar do campo “Assunto” em Mail?", "Cut from the “Assunto” field in Mail?"),
+            ("c", context(Self.notes, element: noteRow), "Copiar da nota “Teste Versailles”?", "Copy from the note “Teste Versailles”?"),
+            ("v", context(mail, element: nil), "Colar num campo de destino desconhecido em Mail?", "Paste in an unknown target field in Mail?"),
+            ("x", context(mail, element: nil), "Recortar de um campo desconhecido em Mail?", "Cut from an unknown field in Mail?"),
+        ]
+        for (key, context, portuguese, english) in rows {
+            let action = Action.press(try KeyCombo(key: key, modifiers: [.command]))
+            #expect(Self.portuguese(for: action, context: context) == portuguese)
+            #expect(ConfirmationQuestion.text(for: action, context: context, preferredLanguages: ["en-US"]) == english)
+        }
+    }
+
+    @Test func aKnownKeyWithoutTheNameOfTheApp() throws {
+        let nameless = AppRef(bundleID: "com.example.x", name: "", pid: 5)
+        let unnamed = SafetyContext(target: TargetContext(app: nameless, element: element(.group, label: nil, app: nameless)), now: .now)
+        for (key, portuguese, english) in [
+            ("q", "Encerrar o app da frente?", "Quit the app in front?"), ("w", "Fechar a janela da frente?", "Close the window in front?"),
+            ("v", "Colar no app da frente?", "Paste in the app in front?"), ("c", "Copiar no app da frente?", "Copy in the app in front?"),
+        ] {
+            let action = Action.press(try KeyCombo(key: key, modifiers: [.command]))
+            #expect(Self.portuguese(for: action, context: unnamed) == portuguese)
+            #expect(ConfirmationQuestion.text(for: action, context: unnamed, preferredLanguages: ["en-US"]) == english)
+        }
+    }
+
+    /// Only what is known: another modifier, a name being edited, the Trash itself, or a deletion for good keep the old words.
+    @Test func otherKeysStayAsTheyWere() throws {
+        let finder = AppRef(bundleID: "com.apple.finder", name: "Finder", pid: 1)
+        let file = element(.row, label: "foto.png", app: finder), name = element(.textField, label: "nome", app: finder)
+        func press(_ key: String, _ modifiers: Set<Modifier>, _ context: SafetyContext) throws -> String {
+            Self.portuguese(for: .press(try KeyCombo(key: key, modifiers: modifiers)), context: context)
+        }
+        #expect(try press("delete", [.command, .option], context(finder, element: file)) == "Apagar o item “foto.png” em Finder?")
+        #expect(try press("delete", [.command], context(finder, element: file, windowTitle: "Lixo")) == "Apagar o item “foto.png” em Finder?")
+        #expect(try press("delete", [.command], context(finder, element: file, windowTitle: "Apagar permanentemente")) == "Apagar o item “foto.png” em Finder?")
+        #expect(try press("delete", [.command], context(finder, element: name)) == "Apagar o campo “nome” em Finder?")
+        #expect(try press("delete", [.command], context(Self.notes, element: noteRow)) == "Apagar a nota “Teste Versailles”?")
+        #expect(try press("q", [.command, .shift], context(Self.calculator, element: nil)).hasPrefix("Apertar ⇧⌘Q"))
+        #expect(try press("s", [.command], context(Self.notes, element: noteRow)) == "Apertar ⌘S na nota “Teste Versailles”?")
+    }
+
     @Test func keyWithoutAKnownFieldSaysSo() throws {
         let question = Self.portuguese(for: .press(try KeyCombo(key: "a")), context: context(Self.calculator, element: nil))
         #expect(question == "Apertar A num campo de destino desconhecido em Calculadora?")

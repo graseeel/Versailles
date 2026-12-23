@@ -222,6 +222,8 @@ public final class ShellWindow: NSObject, NSWindowDelegate {
         scene.showingDemo = false
         if !onboarding { model.wake.isTesting = false }
         window.contentView = nil
+        // The page is taken down at once, and its own `onChange` does not run.
+        if onboarding { model.permissionsPageChanged(shown: false) }
         resetStage()
     }
 }

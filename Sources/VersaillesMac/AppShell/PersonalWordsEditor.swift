@@ -146,6 +146,10 @@ struct PersonalWordsCopy: Equatable, Sendable {
         text("Nomes que o Versailles costuma ouvir errado, como GitHub ou um sobrenome. Ficam só neste Mac.",
              "Names Versailles tends to mishear, like GitHub or a surname. They stay on this Mac.")
     }
+    /// Nil when the voice in use reads the list.
+    func notice(voice: SpeechEngineOption?) -> String? {
+        voice == .parakeetLocal ? nil : text("Esta lista só vale com a voz Parakeet.", "This list only works with the Parakeet voice.")
+    }
     var add: String { text("Adicionar", "Add") }
     var remove: String { text("Remover", "Remove") }
     var showLess: String { text("Mostrar menos", "Show Fewer") }

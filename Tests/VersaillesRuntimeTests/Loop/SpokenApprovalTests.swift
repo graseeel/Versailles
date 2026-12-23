@@ -267,16 +267,48 @@ struct SpokenApprovalTests {
 
     @Test("the question's act comes from what it says", arguments: [
         ("Apagar a nota “Fechar contrato”?", "press return", ["apagar"]), ("Clicar no botão “Fechar” em Notas?", "press return", ["fechar"]),
-        ("Apertar ⌘Q em Notas?", "press cmd+q", ["fechar"]), ("Apertar Delete em Notas?", "press delete", ["apagar"]),
+        ("Encerrar o app Notas?", "press cmd+q", ["fechar"]), ("Fechar a aba em Safari?", "press cmd+w", ["fechar"]),
+        ("Mover “foto.png” para o Lixo?", "press cmd+delete", ["apagar"]), ("Move “foto.png” to the Trash?", "press cmd+delete", ["apagar"]),
+        ("Colar no campo “Nome” em Mail?", "press cmd+v", []), ("Apertar Delete em Notas?", "press delete", ["apagar"]),
         ("Clicar no botão “Excluir” em Mail?", "press return", ["apagar"]), ("Clicar no botão “OK”?", "press return", []),
         ("Delete the note “Shopping”?", "press return", ["apagar"]), ("Click the “Close” button in Notes?", "press return", ["fechar"]),
-        ("Press ⌘Q in Notes?", "press cmd+q", ["fechar"]), ("Type a blank value in the “Name” field?", "press return", []),
+        ("Quit the app Notes?", "press cmd+q", ["fechar"]), ("Type a blank value in the “Name” field?", "press return", []),
     ])
     func theAct(summary: String, action: String, terms: [String]) {
         #expect(SpokenApproval.terms(for: Self.question(summary, action), evaluation: Self.evaluation([.possibleDataLoss]), given: []) == terms)
         #expect(SpokenApproval.terms(for: Self.question(summary, action), evaluation: Self.evaluation([.possibleDataLoss], .high), given: []) == [],
                 "at high risk nothing opens the voice")
         #expect(SpokenApproval.terms(for: Self.question(summary, action), evaluation: Self.evaluation([.send]), given: ["enviar"]) == ["enviar"])
+    }
+
+    /// The words of the question changed; what a spoken yes needs did not.
+    @Test("a key that says what it does is approved by the same voice as before", arguments: [
+        ("cmd+q", "com.apple.calculator", VoiceApproval.alone, ["fechar"]), ("cmd+w", "com.apple.Notes", .alone, ["fechar"]),
+        ("cmd+w", "com.apple.Safari", .alone, ["fechar"]), ("cmd+delete", "com.apple.finder", .withTheShortcut, ["apagar"]),
+        ("cmd+c", "com.apple.mail", .alone, []), ("cmd+x", "com.apple.mail", .alone, []), ("cmd+v", "com.apple.mail", .alone, []),
+    ])
+    func theVoiceAKnownKeyNeeds(key: String, bundle: String, approval: VoiceApproval, terms: [String]) throws {
+        let app = AppRef(bundleID: bundle, name: "App", pid: 9), step = LoopTestFixtures.step(try #require(Action(line: "press \(key)")))
+        for element in [nil, ScreenElement(id: ElementID(rawValue: "e1"), role: .row, rawRole: "AXRow", label: "foto", app: app)] {
+            let context = SafetyContext(target: TargetContext(app: app, element: element), now: .now)
+            var evaluation = SafetyGate().evaluate(step: step, context: context, taint: .clean)
+            if key == "cmd+x", element != nil {
+                // Cutting from a known target asks nothing, so there is no question for a voice to answer.
+                #expect(evaluation.verdict == .allow && evaluation.voiceApproval == .byHand)
+            } else {
+                // With no known target Cmd+X asks too.
+                #expect(evaluation.verdict == .confirm && evaluation.voiceApproval == approval, "\(key), target known: \(element != nil)")
+            }
+            evaluation.reasons = [.possibleDataLoss]
+            evaluation.risk = .medium
+            for language in ["pt-BR", "en-US"] {
+                let summary = ConfirmationQuestion.text(for: step.action, context: context, preferredLanguages: [language])
+                let request = ConfirmationRequest(id: UUID(), summary: summary, risk: .medium, step: step, expiresAt: .now)
+                #expect(SpokenApproval.terms(for: request, evaluation: evaluation, given: []) == terms, "\(summary)")
+                // Heard back, a question is known by three of its words: with only two, any two would do.
+                #expect(WakeText.tokens(in: summary).count >= 3, "\(summary)")
+            }
+        }
     }
 
     @Test("the hint only says words that approve", arguments: [

@@ -619,11 +619,12 @@ public enum RiskClassifier {
         }
 
         if containsAny(text, [
-            "send", "enviar", "publish", "publicar", "post", "postar", "reply all", "responder a todos",
-            "transmitir", "despachar", "reply", "responder", "comentar", "comment", "tweet", "tuitar",
+            "send", "enviar", "publish", "publicar", "postar", "reply all", "responder a todos",
+            "transmitir", "despachar", "responder", "comentar", "tuitar",
             // Review item E5.
             "encaminhar", "repassar",
-        ]) || containsAny(text, ["forward"]) && !HarmlessClick.onlyMovesForward(context.target.element)
+        ]) || containsAny(text, ["post", "reply", "comment", "tweet"]) && !HarmlessClick.isDoneToAPost(context.target.element)
+            || containsAny(text, ["forward"]) && !HarmlessClick.onlyMovesForward(context.target.element)
             || ActionVerbs.opens(context.target.element, with: .send) {
             return (.high, [.send])
         }

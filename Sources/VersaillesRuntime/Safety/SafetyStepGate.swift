@@ -224,8 +224,28 @@ public struct SafetyStepGate: StepGate {
         return !isHeld
     }
 
+    /// `step` as one that only opens a reply, if on this screen the press can send nothing: no dialog is open, and no field shows
+    /// something written. The address in a browser's bar and the words of a search are no draft.
+    private static func checkingTheReply(_ step: ActionStep, on snapshot: AccessibilitySnapshot?) -> ActionStep {
+        guard step.opensAReply else { return step }
+        var step = step
+        guard let snapshot else {
+            step.opensAReply = false
+            return step
+        }
+        let hasPage = snapshot.elements.contains { $0.rawRole == "AXWebArea" }
+        step.opensAReply = !snapshot.elements.contains { element in
+            if ItemButtonFinder.isDialog(element) { return true }
+            guard [.textField, .textArea, .comboBox].contains(element.role), !ItemFlow.isEmpty(element),
+                  !SearchFieldTargeting.isSearchField(element) else { return false }
+            return !hasPage || isInsidePage(element, in: snapshot)
+        }
+        return step
+    }
+
     /// Evaluates one step against the decided raw-fact input shape.
     public func evaluate(step: ActionStep, input: SafetyStepGateInput) async -> StepGateDecision {
+        let step = Self.checkingTheReply(step, on: input.snapshot)
         // 1. Ingestion and injection evidence is recorded before the taint read, so this very
         //    evaluation already sees a poisoned screen or a prompt built from screen text.
         //    Both recordings are monotonic and idempotent.

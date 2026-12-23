@@ -354,6 +354,10 @@ public struct TurnRouterEngine: TurnRouting, Sendable {
                     onlyKnown: plannerSeesPictures, metrics: &metrics, started: started, clock: clock
                 )
             }
+            if case let .item(request) = intent,
+               let decision = itemDecision(request, snapshot: snapshot, context: context, metrics: metrics, started: started) {
+                return decision
+            }
             if let decision = try await screenIntentDecision(
                 intent, transcript: transcript, snapshot: snapshot, screenImage: screenImage,
                 screenImageFrameInPoints: screenImageFrameInPoints, context: context,
@@ -1664,6 +1668,7 @@ public struct ScreenIntentReport: Hashable, Sendable {
         case .tab: "tab"
         case .closeTab: "closeTab"
         case .close: "close"
+        case .item: "item"
         }
     }
 }

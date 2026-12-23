@@ -73,6 +73,7 @@ struct ClickOverSoundTests {
         "Mostrar Página de Entrada", "Voltar para a Página de Entrada",
         "Ir para a Caixa de Correio Anterior", "Mostrar original", "Ver original", "View Original", "Pausar episódio", "Pause slideshow", "Pausar Tudo",
         "Pular 10 segundos", "Mais 10 Fotos", "Mostrar tela cheia", "Ocultar comentários", "Hide Comments", "Repetir tudo", "Ver anexo",
+        "Salvar post", "Salvar este post", "Save post", "Bookmark this post",
     ]
     /// As close to the ones above as a name can be, and each of them sends, pays, opens a microphone, calls, joins or shows to others.
     static let nearMisses = [
@@ -104,6 +105,8 @@ struct ClickOverSoundTests {
         // They undo what was done, or stop what runs for somebody else.
         "Voltar ao original", "Voltar para o original", "Voltar à foto original", "Back to original", "Go back to original", "Voltar para esta data",
         "Pausar anúncios", "Pausar canal", "Pausar por um dia", "Pause for a week", "Agrupar itens", "Ordenar por preço e comprar", "Sort by date and pay",
+        // They publish, or others see who did it.
+        "Save & post", "Save and post", "Salvar e publicar", "Save comment", "Post", "Curtir post", "Like comment",
     ]
 
     @Test(arguments: realControls)

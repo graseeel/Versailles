@@ -160,6 +160,7 @@ enum ShortcutRules {
 /// Texts the recorder button shows and VoiceOver reads. VoiceOver adds "button" between label and hint.
 @MainActor
 enum ShortcutStrings {
+    static let howToUse = appText("Segure para falar, toque para digitar", "Hold to talk, tap to type")
     static let idleTitle = appText("Clique e pressione o novo atalho", "Click and press the new shortcut")
     static let recordingTitle = appText("Pressione as teclas…", "Press the keys…")
     static let recordingLabel = appText("Gravando atalho", "Recording shortcut")

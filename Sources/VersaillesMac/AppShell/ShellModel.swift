@@ -12,6 +12,9 @@ public final class ShellModel {
     let parakeet: ParakeetControl
     /// "Acionar pela voz": what Ajustes changed, and why the listening cannot run.
     public let wake = WakeStatusModel()
+    /// The final test of the setup, said with the shortcut held.
+    public let spokenTest = SpokenTest()
+    @ObservationIgnored private var demoPageShown = false
     @ObservationIgnored public var updates: UpdateModel?
     private let permissions: any PermissionsProvider
     private let store: ConfigurationStore
@@ -119,6 +122,7 @@ public final class ShellModel {
             configurationStore: store, transport: transport, platformFactories: factories, stateStore: progress,
             parakeetModelProvider: parakeet.service,
             parakeetModelDirectory: parakeetManager.modelDirectory)
+        spokenTest.succeeded = { [weak self] in await self?.demoWasSpoken() }
     }
 
     public func load() async {
@@ -168,6 +172,7 @@ public final class ShellModel {
         state = await flow.currentState()
         descriptor = await flow.currentDescriptor()
         checkSeparation()
+        followSpokenTest()
         if state.currentStep == .completed, let finished = setupFinished {
             setupFinished = nil
             finished()
@@ -424,6 +429,48 @@ public final class ShellModel {
         try await flow.markDemoCompleted()
         await update()
         notice = appText("A Calculadora foi aberta pelo Versailles.", "Versailles opened Calculator.")
+    }
+
+    /// The person chose a voice and gave it the microphone: the final test can be spoken.
+    var canTestBySpeaking: Bool {
+        guard let voice = state.selectedSpeechEngine, !state.skippedSteps.contains(.voice),
+              state.permissionStatuses[.microphone] == .granted else { return false }
+        return voice != .appleSpeech || state.permissionStatuses[.speechRecognition] == .granted
+    }
+
+    func demoPageChanged(shown: Bool) {
+        demoPageShown = shown
+        followSpokenTest()
+    }
+
+    /// The spoken test has the shortcut only while its page is on screen, whatever takes the person out of it.
+    private func followSpokenTest() {
+        guard demoPageShown, state.currentStep == .shortcutAndDemo, canTestBySpeaking, shortcutRegistered else {
+            spokenTest.end()
+            return
+        }
+        spokenTest.begin { [weak self] in await self?.prepareVoiceForTest() }
+    }
+
+    private func prepareVoiceForTest() async -> String? {
+        do {
+            let speech = try await voiceProviders().0
+            await (speech as? any SpeechPrewarming)?.prepareForListening(locale: voiceLanguage)
+            return nil
+        } catch {
+            return VoiceProblem.describing(error).message()
+        }
+    }
+
+    private func demoWasSpoken() async {
+        guard state.currentStep == .shortcutAndDemo else { return }
+        do {
+            try await flow.markDemoCompleted()
+            try await flow.persist()
+        } catch {
+            notice = appText("Não foi possível salvar. Tente de novo.", "Couldn't save. Try again.")
+        }
+        await update()
     }
 
     func skipDemo() async throws {

@@ -174,13 +174,13 @@ struct FailureReportTests {
         }
     }
 
-    @Test func stringsFollowSystemLanguageAndExposeFutureUI() {
+    @Test func stringsFollowSystemLanguage() {
         let portuguese = ["pt-BR", "en"]
         let english = ["en-US", "pt-BR"]
-        #expect(FailureReportStrings.consentTitle(preferredLanguages: portuguese) == "Guardar registros de erro neste Mac?")
-        #expect(FailureReportStrings.consentTitle(preferredLanguages: english) == "Keep error logs on this Mac?")
-        #expect(FailureReportStrings.previewTitle(preferredLanguages: portuguese) == "Revise antes de enviar")
-        #expect(FailureReportStrings.previewTitle(preferredLanguages: english) == "Review before sending")
+        #expect(FailureReportStrings.consentTitle(preferredLanguages: portuguese) == "Guardar um registro de erros neste Mac?")
+        #expect(FailureReportStrings.consentTitle(preferredLanguages: english) == "Keep an error log on this Mac?")
+        #expect(FailureReportStrings.consentBody(preferredLanguages: portuguese) == "Só detalhes técnicos. Nada sai do Mac sozinho.")
+        #expect(FailureReportStrings.consentBody(preferredLanguages: english) == "Technical details only. Nothing leaves this Mac on its own.")
         #expect(FailureReportStrings.reportAction(preferredLanguages: english) == "Report a problem")
     }
 }

@@ -95,6 +95,10 @@ struct ShellView: View {
             if old == .providers { scene.providers = ProviderSelection() }
             headingFocused = true
         }
+        .onChange(of: model.spokenTest.isOn ? model.spokenTest.phase : nil) { _, phase in
+            guard onboarding, let phase, let words = spokenTestText.announcement(phase) else { return }
+            AccessibilityNotification.Announcement(words).post()
+        }
         .task(id: finishing && active && !model.busy && model.notice == nil) {
             guard finishing, active, !model.busy, model.notice == nil,
                   !NSWorkspace.shared.isVoiceOverEnabled else { return }
@@ -187,17 +191,30 @@ struct ShellView: View {
         } else if onboarding, let descriptor = model.descriptor {
             let columns = wide ? AnyLayout(HStackLayout(alignment: .center, spacing: 28))
                                : AnyLayout(VStackLayout(alignment: .leading, spacing: 20))
-            columns {
-                story(descriptor).frame(width: wide ? storyWidth : nil, alignment: .leading)
-                controls
+            if demo, !wide, model.spokenTest.isOn, !SpokenTestStage.showsCalculator(model.spokenTest, done: model.state.demoCompleted) {
+                // One column: what the app heard stays in sight, and the switches come after it.
+                VStack(alignment: .leading, spacing: 12) {
+                    HStack(spacing: 20) {
+                        story(descriptor)
+                        ShortcutKeyRow(keys: model.state.globalShortcut.components(separatedBy: "+"), minHeight: 110,
+                                       pressed: model.shortcutPressed, optionDown: scene.optionDown, reduced: reduced)
+                    }
+                    SpokenTestCard(test: model.spokenTest, text: spokenTestText)
+                    demoSwitches
+                }
+            } else {
+                columns {
+                    story(descriptor, switches: demo).frame(width: wide ? storyWidth : nil, alignment: .leading)
+                    controls
+                }
+                .frame(minHeight: wide ? 368 : nil)
             }
-            .frame(minHeight: wide ? 368 : nil)
         } else {
             controls
         }
     }
 
-    private func story(_ descriptor: OnboardingStepDescriptor) -> some View {
+    private func story(_ descriptor: OnboardingStepDescriptor, switches: Bool = false) -> some View {
         let large = step == .welcome
         let title = demo ? appText("Teste final", "Final test") : shortcut ? appText("Atalho", "Shortcut") : step == .voice ? appText("Sua voz.", "Your voice.") : descriptor.title
         return VStack(alignment: .leading, spacing: 17) {
@@ -209,12 +226,14 @@ struct ShellView: View {
                 Text(appText("O que você pede com clareza, ele faz. Antes de apagar algo para sempre, ele pergunta. Senha, cartão e CPF ele nunca preenche.",
                              "It does what you clearly ask. It asks before deleting anything permanently, and never fills in passwords, cards or tax IDs.")).font(.callout).foregroundStyle(.secondary)
             } else if demo {
-                storyBody(appText("Abra a Calculadora pelo Versailles. O teste é local e dispensa microfone e rede.", "Open Calculator with Versailles. The test runs on your Mac and needs no microphone or network."))
-                Button(appText("Testar", "Test") + " “\(OnboardingStrings.demoCommand(locale: model.state.locale))”") {
-                    model.perform { try await model.testDemo() }
+                if model.spokenTest.isOn {
+                    SpokenTestPrompt(test: model.spokenTest, text: spokenTestText, canTest: canTestDemo, testWithoutSpeaking: testDemo)
+                } else {
+                    storyBody(appText("Abra a Calculadora pelo Versailles. O teste é local e dispensa microfone e rede.", "Open Calculator with Versailles. The test runs on your Mac and needs no microphone or network."))
+                    Button(appText("Testar", "Test") + " “\(OnboardingStrings.demoCommand(locale: model.state.locale))”", action: testDemo)
+                        .disabled(!canTestDemo)
                 }
-                .disabled(!model.shortcutRegistered || model.shortcutDraft != model.state.globalShortcut)
-                BrowserHistorySetupRow()
+                if switches { demoSwitches }
             } else if shortcut {
                 storyBody(model.state.locale == .ptBR
                     ? "Segure o atalho e fale: soltar envia o pedido. Um toque rápido abre o campo para digitar, e Esc cancela. Para trocá-lo, clique no gravador e pressione a nova combinação."
@@ -236,6 +255,15 @@ struct ShellView: View {
             }
         }.fixedSize(horizontal: false, vertical: true)
     }
+
+    @ViewBuilder private var demoSwitches: some View {
+        BrowserHistorySetupRow()
+        FailureLogSetupRow()
+    }
+
+    private var spokenTestText: SpokenTestText { SpokenTestText(shortcut: model.state.globalShortcut) }
+    private var canTestDemo: Bool { model.shortcutRegistered && model.shortcutDraft == model.state.globalShortcut }
+    private func testDemo() { model.perform { try await model.testDemo() } }
 
     private func storyBody(_ text: String) -> some View {
         Text(text).font(.system(size: step == .welcome ? 17 : 16))
@@ -269,15 +297,16 @@ struct ShellView: View {
                     }
                 case .providers: ProviderList(model: model, selection: scene.providers, onboarding: onboarding)
                 case .shortcutAndDemo:
-                    if demo {
+                    if demo, model.spokenTest.isOn {
+                        SpokenTestStage(test: model.spokenTest, text: spokenTestText, pressed: model.shortcutPressed,
+                                        optionDown: scene.optionDown, done: model.state.demoCompleted, playing: active)
+                    } else if demo {
                         CalculatorDemo(success: model.state.demoCompleted, playing: active)
                     } else {
                         ShortcutEditor(model: model, scene: scene)
                         if !onboarding {
-                            Button(appText("Testar abertura da Calculadora", "Test Opening Calculator")) {
-                                model.perform { try await model.testDemo() }
-                            }
-                            .disabled(!model.shortcutRegistered || model.shortcutDraft != model.state.globalShortcut)
+                            Button(appText("Testar abertura da Calculadora", "Test Opening Calculator"), action: testDemo)
+                                .disabled(!canTestDemo)
                         }
                     }
                 case .completed:

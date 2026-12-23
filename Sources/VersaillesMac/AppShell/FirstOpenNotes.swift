@@ -21,6 +21,23 @@ struct BrowserHistorySetupRow: View {
     }
 }
 
+/// The error log switch, off until the person turns it on; the same one as in Settings › Privacy.
+struct FailureLogSetupRow: View {
+    var model = FailureReportingModel.shared
+    var words = FailureCopy()
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 4) {
+            Toggle(FailureReportStrings.consentTitle(), isOn: Binding(get: { model.enabled }, set: { value in
+                Task { await model.update(enabled: value) }
+            }))
+            .toggleStyle(SetupSwitch()).font(.system(size: 13.5, weight: .semibold)).disabled(model.busy)
+            Text(model.failed ? words.error : FailureReportStrings.consentBody())
+                .font(.caption).foregroundStyle(model.failed ? Color.red : .secondary)
+        }
+    }
+}
+
 enum ShortcutHelp {
     static let common = "Option+Space"
     private static let suggestions = ["Control+Option+Space", "Fn+Control"]

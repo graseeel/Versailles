@@ -2185,7 +2185,7 @@ struct AppShellPanelTests {
         }
         func checkPressed(_ expected: Int) throws {
             for scheme in [ColorScheme.light, .dark] {
-                let row = ShortcutKeyRow(recorder: recorder, current: "Option+Space",
+                let row = ShortcutKeyRow(keys: recorder.isRecording ? recorder.liveKeys : ["Option", "Space"], live: recorder.isRecording,
                                          pressed: false, optionDown: false, reduced: true)
                     .frame(width: 360).environment(\.colorScheme, scheme)
                 let renderer = ImageRenderer(content: row)

@@ -284,6 +284,7 @@ public struct WakePreRollBuffer: Sendable {
     public var duration: Duration { .milliseconds(Int((bufferedSeconds * 1_000).rounded())) }
     public var byteCount: Int { chunks.reduce(0) { $0 + $1.data.count } }
     public var isEmpty: Bool { chunks.isEmpty }
+    var all: [AudioChunk] { chunks }
 
     public mutating func append(_ chunk: AudioChunk) {
         let seconds = Self.seconds(of: chunk)

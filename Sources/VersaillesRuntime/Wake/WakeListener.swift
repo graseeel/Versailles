@@ -58,6 +58,25 @@ public actor WakeListener {
         /// The end of the audio its text is of, on the clock of `AudioChunk.hostTimeNanos`.
         var heardUntil: UInt64 = 0
         var lastText = ""
+        /// The start of the audio it was given, and the last seconds of it once its input closed.
+        var heardFrom: UInt64 = 0
+        var heard: [AudioChunk]?
+        /// The partial with the most words, the last of them.
+        var longest: (transcript: Transcript, words: [String])?
+
+        /// The recognizer sometimes drops the end of what it had written: a final that is only the beginning of a longer
+        /// partial is that partial.
+        mutating func whole(_ transcript: Transcript) -> Transcript {
+            let words = WakeText.tokens(in: transcript.text).map(\.normalized)
+            guard transcript.isFinal else {
+                if words.count >= longest?.words.count ?? 0 { longest = (transcript, words) }
+                return transcript
+            }
+            guard let longest, !words.isEmpty, longest.words.count > words.count, longest.words.starts(with: words) else { return transcript }
+            var whole = longest.transcript
+            whole.isFinal = true
+            return whole
+        }
     }
 
     private let audio: any WakeAudioSource
@@ -106,6 +125,8 @@ public actor WakeListener {
     /// Skips the end of a sentence whose start nobody heard: how long it has been quiet, nil once there is nothing to skip.
     private var quietSoFar: Duration?
     private var isFirstFrame = true
+    /// Where the last call ended: over, nobody hears it again.
+    private var callEnd: UInt64?
 
     public init(
         settings: WakeSettings,
@@ -168,9 +189,15 @@ public actor WakeListener {
         handover = nil
     }
     /// The app finished the request; the open window starts if it is on.
-    public func requestFinished() async { await send(.requestFinished) }
+    public func requestFinished() async {
+        forgetTheCall()
+        await send(.requestFinished)
+    }
     /// The app closed without a request: back to rest, or to what was left of an open window.
-    public func requestDismissed() async { await send(.requestDismissed) }
+    public func requestDismissed() async {
+        forgetTheCall()
+        await send(.requestDismissed)
+    }
     /// The person closed the open window.
     public func endFollowUp() async { await send(.endFollowUp) }
     /// Checks time limits now (the internal timer does this when ``WakeListenerConfiguration/tickInterval`` is set).
@@ -210,8 +237,12 @@ public actor WakeListener {
         // The recognizer goes away before the app opens with what it heard.
         let wordTimes = recognition?.wordTimes
         // A call: what comes after its words belongs to who listens next, and the words to nobody else.
+        var isUnfinished = false
         for case .openVoiceMode(let activation) in effects {
-            if let heardUntil = recognition?.heardUntil { tail?.begin(at: heardUntil) }
+            if let recognition {
+                isUnfinished = tail?.begin(at: recognition.heardUntil, offering: unwrittenCall(activation, recognition)) == true
+                callEnd = recognition.heardUntil
+            }
             handover = handingOver?(activation)
         }
         for effect in effects {
@@ -240,6 +271,7 @@ public actor WakeListener {
                 showsCall = false
                 activation.soundWhileSaid = await heardSound()
                 activation.wordTimes = wordTimes
+                activation.isUnfinished = isUnfinished
                 await handler.openVoiceMode(activation)
             case .followUpOpened(let until):
                 await handler.followUpWindowChanged(isOpen: true, until: until)
@@ -249,6 +281,23 @@ public actor WakeListener {
         }
         updateTimer()
     }
+
+    /// Where a call starts whose name is all that was written, when the voice went on after it.
+    private func unwrittenCall(_ call: WakeActivation, _ recognition: Recognition) -> UInt64? {
+        guard call.request == nil, call.phrase != nil else { return nil }
+        let heard = (recognition.heard ?? preRoll.all).filter { $0.hostTimeNanos > recognition.heardFrom }
+        guard let began = VoiceAfterTheName.startOfTheCall(in: heard, after: recognition.lastText, voiceAbove: gate.holdLevel)
+        else { return nil }
+        return max(recognition.heardFrom, began - min(began, Self.beforeTheName))
+    }
+
+    private func forgetTheCall() {
+        if let callEnd { tail?.begin(at: callEnd) }
+        callEnd = nil
+    }
+
+    /// Of the silence before it, for the recognizer to hear the name start.
+    private static let beforeTheName: UInt64 = 300_000_000
 
     // MARK: Microphone
 
@@ -457,6 +506,8 @@ public actor WakeListener {
             return
         }
         recognition = Recognition(generation: generation, stage: .starting(pending: pending, finishRequested: false))
+        recognition?.heardFrom = pending.first.map { $0.hostTimeNanos - min($0.hostTimeNanos, UInt64(WakePreRollBuffer.seconds(of: $0) * 1e9)) }
+            ?? lastFrameEnd
         let format = pending.first?.format ?? lastFormat ?? configuration.fallbackFormat
         let recognizer = self.recognizer
         let locale = self.locale
@@ -513,7 +564,7 @@ public actor WakeListener {
     }
 
     private func transcriptArrived(_ transcript: Transcript, generation: Int) async {
-        guard recognition?.generation == generation else { return }
+        guard recognition?.generation == generation, let transcript = recognition?.whole(transcript) else { return }
         recognition?.wordTimes = transcript.wordTimes
         if let current = recognition, current.lastText != transcript.text {
             recognition?.lastText = transcript.text
@@ -545,6 +596,9 @@ public actor WakeListener {
         guard recognition?.generation == generation else { return }
         recognition?.stage = .finishing(session)
         recognition?.heardUntil = lastFrameEnd
+        // Its final may take a moment, and what it leaves out goes to who listens next.
+        recognition?.heard = preRoll.all
+        if let from = recognition?.heardFrom { tail?.hold(since: from) }
         do {
             try await session.finishInput()
         } catch {
@@ -556,6 +610,7 @@ public actor WakeListener {
         guard let current = recognition else { return }
         recognition = nil
         recognitionGeneration += 1
+        if machine.state != .busy { tail?.letGo() }
         current.transcriptTask?.cancel()
         switch current.stage {
         case .running(let session), .finishing(let session): await session.cancel()

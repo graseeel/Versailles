@@ -3,7 +3,7 @@ import Foundation
 import Testing
 import VersaillesCore
 import VersaillesProviders
-import VersaillesRuntime
+@testable import VersaillesRuntime
 @testable import VersaillesMac
 
 @Suite("Wake: life cycle in the app", .serialized, .timeLimit(.minutes(3)))
@@ -549,6 +549,51 @@ struct WakeControllerTests {
         #expect(heard <= 250, "0.15 s before the key, and on")
         controller.shutdown()
         await controller.settleForTesting()
+    }
+
+    /// Only the name was written, and the person went on: 1 s of quiet and 2 s of the call.
+    @Test("only a recognizer that writes the whole request hears the call again", arguments: [(true, 1.0), (false, 3.0)])
+    func aCallHeardAgain(hearsAgain: Bool, from: Double) async throws {
+        let tail = bench.joinMicrophones()
+        await bench.turnOn()
+        controller.hearsCallsAgain = { hearsAgain }
+        let call = try callInTheLine(of: tail)
+        await controller.called(call)
+        #expect(bench.opened.first?.isUnfinished == hearsAgain)
+        #expect(firstHeard(by: .request, of: tail) == from)
+        controller.shutdown()
+        await controller.settleForTesting()
+    }
+
+    @Test func aCallThatCouldNotOpenGivesNothingToTheRequestThatDid() async throws {
+        let tail = bench.joinMicrophones()
+        await bench.turnOn()
+        controller.hearsCallsAgain = { true }
+        bench.accepts = false
+        await controller.called(try callInTheLine(of: tail))
+        #expect(firstHeard(by: .request, of: tail) == 3)
+        controller.shutdown()
+        await controller.settleForTesting()
+    }
+
+    private static let format = AudioFormat(sampleRate: 16_000, channelCount: 1, encoding: .pcmInt16)
+    private func sound(endingAt tenths: UInt64) -> AudioChunk {
+        AudioChunk(format: Self.format, data: Data(count: 3_200), hostTimeNanos: tenths * 100_000_000)
+    }
+
+    private func callInTheLine(of tail: MicrophoneTail) throws -> WakeActivation {
+        tail.keep(true)
+        for tenths in UInt64(1)...30 { _ = tail.take(sound(endingAt: tenths), level: 0.1, from: .wake, keeps: true) }
+        let isKept = tail.begin(at: 3_000_000_000, offering: 1_000_000_000)
+        #expect(isKept)
+        var call = WakeActivation(source: .wakePhrase, phrase: "Versailles", request: nil, soundWhileSaid: false)
+        call.isUnfinished = isKept
+        return call
+    }
+
+    private func firstHeard(by microphone: MicrophoneTail.Microphone, of tail: MicrophoneTail) -> Double? {
+        tail.opening(microphone)
+        return tail.take(sound(endingAt: 31), level: 0.1, from: microphone, keeps: false).first.map { Double($0.start) / 1e9 }
     }
 
     /// Called by name with no recognizer chosen for requests: the person types, and no microphone comes.

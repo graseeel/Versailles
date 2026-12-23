@@ -211,10 +211,20 @@ struct ConversationSentencesTests {
     }
 
     @Test func theHalfTheRulesWereMadeWith() async {
-        let score = await Self.score("A", ["conta", "hora", "modelo"])
+        let score = await Self.score("A", ["conta", "hora", "modelo", "gentileza", "sobre", "papo"])
         #expect(score.missed == [])
         #expect(score.wrong == [])
         #expect(score.taken.count <= 2 && score.takenByThis == 0, "\(score.taken) by this: \(score.takenByThis)")
+    }
+
+    /// Left as it came out when the rules were finished: one opinion is missed ("você gosta de futebol?"), and three sentences for
+    /// somebody else are taken, the same as before there was a conversation. "And what did he say?" is the fourth: after an answer,
+    /// "he" is who it named.
+    @Test func theHalfKeptForTheEnd() async {
+        let score = await Self.score("B", ["conta", "hora", "modelo", "gentileza", "sobre", "papo"])
+        #expect(score.missed.count <= 1, "\(score.missed)")
+        #expect(score.wrong == [])
+        #expect(score.taken.count <= 4, "\(score.taken)")
     }
 }
 
@@ -363,6 +373,34 @@ struct WordsAfterAnAnswerTests {
         #expect(sum.goesOn("e mais dois?", locale: "pt-BR", now: after(1)) == true)
         #expect(sum.goesOn("menos 200", locale: "pt-BR", now: after(120)) == true)
         #expect(sum.goesOn("menos 200", locale: "pt-BR", now: after(120.1)) == nil)
+    }
+
+    /// As both recognizers write it, with the question mark and without.
+    @Test(arguments: [
+        ("E quantos habitantes ela tem.", "fato"), ("E quantos habitantes ela tem?", "fato"), ("e quantos anos ela tem", "fato"), ("Quantos anos ele tem?", "fato"),
+        ("E onde ele nasceu.", "fato"), ("e qual é o nome completo dela?", "fato"), ("Em que ano ela foi fundada?", "fato"), ("E por que ele renunciou?", "fato"),
+        ("And how old is she.", "fact"), ("And how old is she?", "fact"), ("Where was he born", "fact"), ("and when did they build it?", "fact"),
+        ("and what is their currency", "fact"),
+    ])
+    func aQuestionMayPointAtWhatWasAnswered(_ said: String, _ last: String) async {
+        let conversation = await ConversationSentencesTests.conversation(after: last), locale = ConversationSentencesTests.locale(last)
+        #expect(conversation.goesOn(said, locale: locale, now: after(9)) == true)
+        #expect(conversation.goesOn(said, locale: locale, now: after(20.1)) == nil)
+        // After a sum, the time or something done, nobody was named. "… dela?" at the end is an older rule, of any answer.
+        for other in ["conta600", "hora", "abriu"] where !said.hasSuffix("dela?") {
+            let conversation = await ConversationSentencesTests.conversation(after: other)
+            #expect(conversation.goesOn(said, locale: locale, now: after(9)) == nil, "after \(other)")
+        }
+    }
+
+    @Test(arguments: [
+        ("e ela já chegou?", "fato"), ("E ele, vem jantar?", "fato"), ("e onde ela deixou a chave?", "fato"), ("quando ele vai buscar o filho?", "fato"),
+        ("e como ela falou com você?", "fato"), ("e quem ligou pra ela?", "fato"), ("onde alguém guardou isso?", "fato"), ("e qual é o quarto dela?", "fato"),
+        ("and did she call?", "fact"), ("where did he park the car?", "fact"), ("and how is she getting to school?", "fact"), ("and when are they picking you up?", "fact"),
+    ])
+    func whatIsOfTheRoomStaysThere(_ said: String, _ last: String) async {
+        let conversation = await ConversationSentencesTests.conversation(after: last)
+        #expect(conversation.goesOn(said, locale: ConversationSentencesTests.locale(last), now: after(9)) != true)
     }
 
     @Test func afterSomethingDoneNoQuestionGoesOn() async {

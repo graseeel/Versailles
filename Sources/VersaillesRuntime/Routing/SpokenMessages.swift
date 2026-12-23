@@ -130,6 +130,13 @@ public enum SpokenMessages: Sendable {
                 preferredLanguages: preferredLanguages)
     }
 
+    /// "Me conta uma piada", with no text model connected.
+    public static func talkNeedsTextModel(preferredLanguages: [String] = Locale.preferredLanguages) -> String {
+        appText("Para conversar eu preciso de um modelo de texto: conecte um em Ajustes › Provedores.",
+                "To chat I need a text model: connect one in Settings › Providers.",
+                preferredLanguages: preferredLanguages)
+    }
+
     /// A search or a page was opened locally, and finishing needs a text model that is not connected.
     public static func openedButNeedsTextModel(preferredLanguages: [String] = Locale.preferredLanguages) -> String {
         appText("Abri a busca, mas para terminar preciso de um modelo de texto (ChatGPT, Claude ou Gemini). Clique no que quiser ou conecte um em Ajustes › Provedores.",

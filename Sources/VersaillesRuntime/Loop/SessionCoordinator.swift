@@ -315,6 +315,8 @@ public actor SessionCoordinator {
     private var turnReply: RecentConversation.Exchange.Outcome?
     /// What that answer leaves to go on from, when the turn already knows.
     private var turnThread: RecentConversation.Thread?
+    /// This turn only answered a "thank you" or the like, and is no exchange to go on from.
+    private var turnIsSmallTalk = false
     /// Where the media was when this turn was routed, if better known than by the bar.
     private var turnMediaPosition: Int?
     private var stateSequence: UInt64 = 0
@@ -1642,7 +1644,8 @@ public actor SessionCoordinator {
             return
         }
         // What this Mac answers by itself is worth no draft.
-        if dependencies.recentRequest.conversation.mayAnswer(transcript.text, locale: transcript.locale, now: timeSource.now()) {
+        if dependencies.recentRequest.conversation.mayAnswer(transcript.text, locale: transcript.locale, now: timeSource.now())
+            || SmallTalk.read(transcript.text) != nil {
             pendingPreparedRoute = nil
             await dependencies.router.cancelSpeculation()
             return
@@ -2269,6 +2272,7 @@ public actor SessionCoordinator {
         turnEarlier = dependencies.recentRequest.conversation.exchanges(now: timeSource.now())
         turnReply = nil
         turnThread = nil
+        turnIsSmallTalk = false
         turnCreatedItemApplication = createdItemApplication
         // M17: the request this turn serves is the one the question was about, answered now.
         let requestText = continuedQuestion?.request ?? transcript.text
@@ -2317,6 +2321,8 @@ public actor SessionCoordinator {
 
         if createdItemApplication == nil, continuedQuestion == nil, !transcript.continuesLastAction,
            await answerGoingOn(transcript, turnID: turnID, generation: generation) { return }
+        if createdItemApplication == nil, continuedQuestion == nil, !transcript.continuesLastAction,
+           await answerSmallTalk(transcript, turnID: turnID, generation: generation) { return }
 
         // "Vai pro meio", "pula 10": about the media only if a player is there, which the screen says.
         // "Vai para o Mail" said of the app stays the app's, even over a video in full screen.
@@ -2586,9 +2592,31 @@ public actor SessionCoordinator {
         return true
     }
 
+    /// "Valeu", "quem é você?": a few words back, with no screen and no model. False: the request is decided as any other.
+    private func answerSmallTalk(_ transcript: Transcript, turnID: UUID, generation: UInt64) async -> Bool {
+        guard let talk = SmallTalk.read(transcript.text) else { return false }
+        await dependencies.router.cancelSpeculation()
+        diagnose("small talk")
+        launchDetachedTeardownIfActive(generation: generation)
+        let reply = dependencies.recentRequest.conversation.reply(to: talk)
+        turnIsSmallTalk = true
+        await drawing?.value
+        guard canContinueGeneration(generation) else { return true }
+        if talk.kind.isCourtesy {
+            await dependencies.overlay.showCourtesy(reply)
+        } else {
+            await dependencies.overlay.showAnswer(reply, isComplete: true)
+        }
+        await speakReply(reply, generation: generation)
+        guard canContinueGeneration(generation) else { return true }
+        await emitTiming(stage: .turnFinished, turnID: turnID, detail: "answered")
+        await transition(to: .idle, detail: nil, expectedGeneration: generation)
+        return true
+    }
+
     /// Keeps what this turn was for the next one to lean on, as it ends (`RecentConversation`).
     private func rememberTurn(ending detail: String?) async {
-        guard let said = turnRequest?.transcript, turnRequest?.generation == activeTurnGeneration else { return }
+        guard !turnIsSmallTalk, let said = turnRequest?.transcript, turnRequest?.generation == activeTurnGeneration else { return }
         let conversation = dependencies.recentRequest.conversation, now = timeSource.now()
         // Talk nobody asked for, and what the person took back, say nothing about what comes next.
         if ["ignored", "declined"].contains(detail) || detail?.hasPrefix("interrupted") == true { return }

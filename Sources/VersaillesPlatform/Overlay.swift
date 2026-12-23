@@ -26,6 +26,8 @@ public protocol Overlay: Sendable {
     /// Writes the answer to a question while it is being written: `text` is all of it so far. With `isComplete` nothing
     /// else comes, and it stays for as long as it takes to read. Plain text: nothing in it is a link or a command.
     func showAnswer(_ text: String, isComplete: Bool) async
+    /// A word back to a "thank you": shown as an answer, and gone in a moment.
+    func showCourtesy(_ text: String) async
     /// Hides all overlay UI.
     func hide() async
 }
@@ -38,4 +40,6 @@ extension Overlay {
     public func showAnswer(_ text: String, isComplete: Bool) async {
         if isComplete { await show(state: .interrupted, detail: text) }
     }
+
+    public func showCourtesy(_ text: String) async { await showAnswer(text, isComplete: true) }
 }

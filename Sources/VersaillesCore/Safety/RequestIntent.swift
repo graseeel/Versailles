@@ -277,10 +277,10 @@ struct RequestIntent {
             }
         }
     }
-    private static let pressVerbs = ActionVerbs.forms(["clicar", "apertar", "tocar", "pressionar"]).union(["click", "press", "tap", "hit"])
+    static let pressVerbs = ActionVerbs.forms(["clicar", "apertar", "tocar", "pressionar"]).union(["click", "press", "tap", "hit"])
     /// "Toca Send in the Clowns" plays a song; "toca em enviar" and "toca o botão enviar" touch a control.
-    private static let playingVerbs = ActionVerbs.forms(["tocar"])
-    private static func touches(_ said: ArraySlice<String>) -> Bool {
+    static let playingVerbs = ActionVerbs.forms(["tocar"])
+    static func touches(_ said: ArraySlice<String>) -> Bool {
         said.first.map(["em", "no", "na", "nos", "nas", "botao"].contains) == true || said.dropFirst().first == "botao"
     }
     private static let beforeAControl: Set<String> = [

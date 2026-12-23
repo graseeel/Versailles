@@ -224,6 +224,39 @@ public struct SafetyStepGate: StepGate {
         return !isHeld
     }
 
+    /// Whether the screen may be taking a payment. A part that was not read may be the one that does.
+    private static func mayTakeAPayment(_ snapshot: AccessibilitySnapshot?) -> Bool {
+        guard let snapshot, !snapshot.truncated, snapshot.offscreenLeftOut != true else { return true }
+        if snapshot.windowTitle.map(SubscriptionButton.tellsOfAPayment) == true || hasASilentFrame(snapshot.elements) { return true }
+        return snapshot.elements.contains { element in
+            let texts = [element.title, element.label, element.value, element.placeholder, element.help].compactMap { $0 }
+            if texts.contains(where: SubscriptionButton.tellsOfAPayment) { return true }
+            switch element.role {
+            case .textField, .textArea, .comboBox:
+                return PaymentAndIdentityData.isBlockedField(element, flows: [.checkout]) || texts.contains(where: SubscriptionButton.isAWayToPay)
+            case .radio, .checkbox, .popUpButton: return texts.contains(where: SubscriptionButton.isAWayToPay)
+            default: return false
+            }
+        }
+    }
+
+    /// A page inside the page with nothing to read in it: the fields of a payment are often in one, out of reach.
+    private static func hasASilentFrame(_ elements: [ScreenElement]) -> Bool {
+        var pages: [Int] = []
+        for (index, element) in elements.enumerated() {
+            pages.removeAll { elements[$0].depth >= element.depth }
+            guard element.rawRole == "AXWebArea" else { continue }
+            defer { pages.append(index) }
+            // One too small to be seen only counts visits.
+            if pages.isEmpty || element.frame.map({ $0.size.width < 10 || $0.size.height < 10 }) == true { continue }
+            let isRead = elements[(index + 1)...].prefix { $0.depth > element.depth }.contains { inside in
+                [inside.title, inside.label, inside.value, inside.placeholder].contains { $0?.contains(where: \.isLetter) == true }
+            }
+            if !isRead { return true }
+        }
+        return false
+    }
+
     /// `step` as one that only opens a reply, if on this screen the press can send nothing: no dialog is open, and no field shows
     /// something written. The address in a browser's bar and the words of a search are no draft.
     private static func checkingTheReply(_ step: ActionStep, on snapshot: AccessibilitySnapshot?) -> ActionStep {
@@ -381,6 +414,7 @@ public struct SafetyStepGate: StepGate {
         target.followsSensitiveApplication = input.followsSensitiveApplication
         target.isInsidePage = input.isWebPage && Self.isInsidePage(element, in: input.snapshot)
         target.dialogText = input.snapshot.flatMap { DialogText.around(element, in: $0) }
+        if SubscriptionButton.opensAPlan(element) { target.mayTakeAPayment = Self.mayTakeAPayment(input.snapshot) }
         let safetyContext = SafetyContext(
             target: target,
             clipboard: input.clipboard,

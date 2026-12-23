@@ -39,6 +39,14 @@ struct TinyApp {
         try #require(process.terminationStatus == 0, "\(tool)")
     }
 
+    /// Runs a real signature check on a thread of its own. Security hands the work to other threads and blocks
+    /// until they are done: with every thread of the Swift pool blocked like that, none is given to the work.
+    static func offThePool(_ check: @escaping @Sendable () throws -> Void) async throws {
+        try await withCheckedThrowingContinuation { (done: CheckedContinuation<Void, any Error>) in
+            Thread { done.resume(with: Result { try check() }) }.start()
+        }
+    }
+
     static func temporary() throws -> URL {
         let folder = FileManager.default.temporaryDirectory.resolvingSymlinksInPath()
             .appending(path: "updates-" + UUID().uuidString, directoryHint: .isDirectory)

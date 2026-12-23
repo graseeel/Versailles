@@ -121,7 +121,11 @@ public final class WakeController {
     public var isForTheAssistant: (_ request: String, _ soundPlaying: Bool?) -> Bool = { _, _ in true }
     /// What the microphone says of the words of a call heard while this Mac plays. Measured, they are judged as in silence,
     /// here and by the safety gate (`Transcript.measured`).
-    public var measure: (WakeActivation) -> MeasuredVoice? = { _ in nil }
+    public var measure: (WakeActivation) async -> MeasuredVoice? = { _ in nil }
+    /// The same at once, by the sound alone, for what is only shown.
+    public var measureBySound: (WakeActivation) -> MeasuredVoice? = { _ in nil }
+    /// What also passes when nobody can tell who spoke over the sound.
+    public var passesWhenNobodyCanTell: (_ request: String) -> Bool = { _ in false }
 
     /// Whether who writes the request hears the call again when the listening for the name wrote only the name. If not, the
     /// pill waits for the person to speak.
@@ -415,7 +419,7 @@ public final class WakeController {
     func calling(_ call: WakeActivation) {
         guard settings.isActive, !requestRunning else { return }
         if !showsCall {
-            guard call.soundWhileSaid == false || measure(call) != nil else { return }
+            guard call.soundWhileSaid == false || measureBySound(call) != nil else { return }
             showsCall = true
             ShortcutTrace.log("name heard: showing the pill", category: "wake")
         }
@@ -466,17 +470,40 @@ public final class WakeController {
                 requestRunning = false
                 return false
             }
-            if playing != false { activation.measured = measure(activation) }
-            let isAsInSilence = playing == false || activation.measured != nil
-            guard isForTheAssistant(request, isAsInSilence ? false : playing) else {
+            // Stopping waits for no proof.
+            let stops = StopPhrases.stopsTheAssistant(request)
+            if playing != false, !stops {
+                activation.measured = await measure(activation)
+                guard started == requestsStarted else { return false }
+                guard settings.isActive else {
+                    requestRunning = false
+                    return false
+                }
+            }
+            let isAsInSilence = playing == false || activation.measured?.isSomebodyNear == true
+            let isAsked = switch activation.measured {
+            case .loudspeaker: false
+            case .none where !isAsInSilence && !stops: isForTheAssistant(request, playing) || passesWhenNobodyCanTell(request)
+            default: isForTheAssistant(request, isAsInSilence ? false : playing)
+            }
+            guard isAsked else {
                 ShortcutTrace.log("not for the assistant; the window goes on", category: "wake")
                 transcripts.record(.discarded, request)
                 finishRequest(madeRequest: false)
                 return false
             }
             activation.isJudgedRequest = isAsInSilence
-        } else if activation.request != nil, activation.soundWhileSaid == true {
-            activation.measured = measure(activation)
+        } else if let request = activation.request, activation.soundWhileSaid == true, !StopPhrases.stopsTheAssistant(request) {
+            let started = requestsStarted
+            activation.measured = await measure(activation)
+            guard started == requestsStarted else { return false }
+            // The name too was said by what this Mac plays.
+            guard settings.isActive, activation.measured != .loudspeaker else {
+                ShortcutTrace.log("call refused: this Mac said it", category: "wake")
+                transcripts.record(.discarded, request)
+                finishRequest(madeRequest: false)
+                return false
+            }
         }
         guard presence.confirmPresent() else {
             ShortcutTrace.log("call refused: nobody at the Mac", level: .warning, category: "wake")

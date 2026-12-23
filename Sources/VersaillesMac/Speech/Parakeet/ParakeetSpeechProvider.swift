@@ -85,6 +85,12 @@ public final class ParakeetSpeechToTextProvider: SpeechToTextProvider, SpeechPre
         await inference.listeningAbandoned()
     }
 
+    /// Reads 16 kHz audio only if the model is in memory: nil if it is not, or on a failure.
+    func readNow(_ samples: [Float]) async -> PlayedSpeech.Reading? {
+        guard await inference.isLoaded, let reading = try? await inference.read(samples) else { return nil }
+        return .init(text: reading.text, times: reading.wordMarks.map { Double($0) / 16_000 })
+    }
+
     public func makeSession(locale: String, format: AudioFormat) async throws -> any SpeechToTextSession {
         guard await modelManager.state == .ready else {
             throw VersaillesError.providerUnavailable("Download Parakeet Ultra explicitly before using it")

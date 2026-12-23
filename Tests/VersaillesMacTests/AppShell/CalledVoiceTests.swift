@@ -79,6 +79,21 @@ struct CalledVoiceTests {
             #expect(transcript.speaker(soundPlaying: true) == (transcript.isFinal ? speaker : .loudspeaker), "a partial is not measured")
         }
     }
+
+    @Test("a sentence this Mac played after the name asks for nothing, and a stop still stops", arguments: [
+        ("fecha o YouTube", ""), ("pausa", ""), ("pare", "pare"), ("para quem não me conhece, eu sou o apresentador", ""),
+    ])
+    func whatThisMacPlayed(said: String, heard: String) async {
+        let (events, feed) = AsyncStream<VoiceEvent>.makeStream()
+        let voice = CalledVoice(Source(events: events), origin: .wakePhrase, soundPlaying: { true }, measure: { _ in .loudspeaker })
+        let now = Date()
+        feed.yield(.transcript(Transcript(id: UUID(), text: said, isFinal: true, locale: "pt-BR", startedAt: now, updatedAt: now, providerID: "apple")))
+        feed.finish()
+        for await event in voice.events {
+            guard case let .transcript(transcript) = event else { continue }
+            #expect(transcript.text == heard)
+        }
+    }
 }
 
 private final class LockedFlag: @unchecked Sendable {

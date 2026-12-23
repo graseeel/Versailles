@@ -12,17 +12,17 @@ public struct CalledVoice: InvocationVoiceControlling {
     private let base: any InvocationVoiceControlling
     private let origin: RequestOrigin
     private let sound: SoundWatch?
-    private let measure: @Sendable (Transcript) -> MeasuredVoice?
+    private let measure: @Sendable (Transcript) async -> MeasuredVoice?
     private let call: UnwrittenCall?
 
     /// `soundPlaying`: read the whole time the microphone is open, for words nobody held a key for; every transcript says
     /// whether it was true at any moment. `soundBefore`: the same for the call that opened it. `measure`: what the microphone
-    /// says of a final heard over sound (`Transcript.measured`). `call`: the microphone starts with a call whose
-    /// request nobody wrote yet.
+    /// says of a final heard over sound (`Transcript.measured`). A final the loudspeaker said has no words here, unless they
+    /// stop the assistant. `call`: the microphone starts with a call whose request nobody wrote yet.
     public init(
         _ base: any InvocationVoiceControlling, origin: RequestOrigin,
         soundPlaying: (@Sendable () async -> Bool?)? = nil, soundBefore: Bool? = nil,
-        measure: @escaping @Sendable (Transcript) -> MeasuredVoice? = { _ in nil }, call: UnwrittenCall? = nil
+        measure: @escaping @Sendable (Transcript) async -> MeasuredVoice? = { _ in nil }, call: UnwrittenCall? = nil
     ) {
         self.call = call
         self.measure = measure
@@ -41,7 +41,10 @@ public struct CalledVoice: InvocationVoiceControlling {
                 if let sound, case var .transcript(transcript) = event {
                     transcript.soundWhileSaid = await sound.heardSoFar()
                     // Of all the words, the name too, as when the call brings its request.
-                    if transcript.isFinal, transcript.soundWhileSaid == true { transcript.measured = measure(transcript) }
+                    if transcript.isFinal, transcript.soundWhileSaid == true, !StopPhrases.stopsTheAssistant(transcript.text) {
+                        transcript.measured = await measure(transcript)
+                        if transcript.measured == .loudspeaker { transcript.text = "" }
+                    }
                     event = .transcript(transcript)
                 }
                 for event in call?.take(event) ?? [event] { marked.yield(event) }

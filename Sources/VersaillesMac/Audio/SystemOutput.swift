@@ -13,12 +13,25 @@ struct SystemOutput: Equatable, Sendable {
     var gain: Float?
     /// Some process, perhaps this one, sends sound to it.
     var isRunning = true
+    /// It may hold the sound back for longer than an echo canceller follows, 2 s with AirPlay.
+    var mayBeLate = false
 
     static func current() -> SystemOutput? {
         guard let device = device(kAudioHardwarePropertyDefaultOutputDevice) else { return nil }
         return SystemOutput(device: device, input: self.device(kAudioHardwarePropertyDefaultInputDevice),
                             isHeadphones: isHeadphones(device), gain: gain(of: device),
-                            isRunning: isRunning(device))
+                            isRunning: isRunning(device), mayBeLate: mayBeLate(transport: transport(of: device)))
+    }
+
+    /// Of an aggregate nobody knows what is in it.
+    static func mayBeLate(transport: UInt32?) -> Bool {
+        [kAudioDeviceTransportTypeAirPlay, kAudioDeviceTransportTypeBluetooth, kAudioDeviceTransportTypeBluetoothLE,
+         kAudioDeviceTransportTypeAggregate, kAudioDeviceTransportTypeAutoAggregate, kAudioDeviceTransportTypeVirtual]
+            .contains(transport)
+    }
+
+    private static func transport(of device: AudioObjectID) -> UInt32? {
+        number(device, kAudioDevicePropertyTransportType, kAudioObjectPropertyScopeGlobal, UInt32(0))
     }
 
     /// A device that cannot say counts as running: the processes are asked then.
@@ -27,20 +40,27 @@ struct SystemOutput: Equatable, Sendable {
     }
 
     /// What the device says of itself. USB devices give the USB terminal types; Bluetooth that says nothing counts as
-    /// headphones: at worst the microphone stays as it was.
-    static func isHeadphones(terminal: UInt32?, source: UInt32?, transport: UInt32?) -> Bool {
+    /// headphones, unless `evenIfNotSaid` is false: at worst the microphone stays as it was. The jack of the Mac ('hdpn')
+    /// says the same with loudspeakers in it: it never counts.
+    static func isHeadphones(terminal: UInt32?, source: UInt32?, transport: UInt32?, evenIfNotSaid: Bool = true) -> Bool {
+        if source == 0x6864_706E || transport == kAudioDeviceTransportTypeBuiltIn { return false }
         let headphones: [UInt32] = [kAudioStreamTerminalTypeHeadphones, 0x0302, 0x0402]
         if let terminal, headphones.contains(terminal) { return true }
-        if source == 0x6864_706E { return true } // 'hdpn'
         if terminal == kAudioStreamTerminalTypeSpeaker || terminal == 0x0301 { return false }
-        return isBluetooth(transport)
+        return evenIfNotSaid && isBluetooth(transport)
     }
 
     private static func isBluetooth(_ transport: UInt32?) -> Bool {
         transport == kAudioDeviceTransportTypeBluetooth || transport == kAudioDeviceTransportTypeBluetoothLE
     }
 
-    private static func isHeadphones(_ device: AudioObjectID) -> Bool {
+    /// Whether this Mac's sound comes out in the person's ears, for whoever takes that for silence: only when the output
+    /// says so. A Bluetooth one that says nothing may be a loudspeaker across the room.
+    static func isInTheEars() -> Bool {
+        device(kAudioHardwarePropertyDefaultOutputDevice).map { isHeadphones($0, evenIfNotSaid: false) } == true
+    }
+
+    private static func isHeadphones(_ device: AudioObjectID, evenIfNotSaid: Bool = true) -> Bool {
         let output = kAudioObjectPropertyScopeOutput
         var property = address(kAudioDevicePropertyStreams, output)
         var stream = AudioObjectID(kAudioObjectUnknown)
@@ -52,7 +72,7 @@ struct SystemOutput: Equatable, Sendable {
             terminal: found
                 ? number(stream, kAudioStreamPropertyTerminalType, kAudioObjectPropertyScopeGlobal, UInt32(0)) : nil,
             source: number(device, kAudioDevicePropertyDataSource, output, UInt32(0)),
-            transport: number(device, kAudioDevicePropertyTransportType, kAudioObjectPropertyScopeGlobal, UInt32(0)))
+            transport: transport(of: device), evenIfNotSaid: evenIfNotSaid)
     }
 
     /// The volume in decibels is what the loudspeaker does. The 0...1 of the slider is not linear (from 0.5625 to 0.1125

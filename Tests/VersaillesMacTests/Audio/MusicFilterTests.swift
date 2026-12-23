@@ -62,12 +62,147 @@ struct MusicFilterTests {
         let lines = mac.log.value.filter { $0.hasPrefix("voice origin=") }
         #expect(lines.count == 4, "one for each utterance")
         #expect(try #require(lines.first).hasPrefix("voice origin=room margin="))
-        #expect(lines.last == "voice origin=unknown margin=unknown rhythm=unknown timed=false")
+        #expect(lines.last == "voice origin=unknown margin=unknown rhythm=unknown timed=false by=sound")
         lane.close()
         #expect(origin([1.4, 1.6, 1.9, 2.1]) == .room, "the final comes after the microphone closes")
         filter.lane(for: .request, emit: heard.emit).take(FakeMusicMac.heard(from: mac.time.value, frames: frames), level: 0, at: nil)
         filter.settle()
         #expect(origin([1.4, 1.6, 1.9, 2.1]) == .unknown, "nothing of one listening is left in the next")
+    }
+
+    /// The person's voice is at `loudness`, and what is left goes up and down with the music as much as `rhythm`.
+    @Test("the words tell what the sound does not", arguments: [
+        ("abre as Notas", 3 as Float, 0 as Float, "o preço subiu", MeasuredVoice.room as MeasuredVoice?, "origin=room", "by=words compared=2"),
+        ("abre as Notas", 3, 0, "", .room, "origin=room", "by=words compared=2"),
+        ("abre as Notas", 3, 0.7, "", .room, "origin=room", "by=words compared=2"),
+        ("abre as Notas", 3, 0, "abre as Notas", .loudspeaker, "origin=loudspeaker", "by=words compared=2"),
+        ("abre as Notas", 3, 0, "abre a porta", .partly, "origin=partly", "by=words compared=2"),
+        ("abre as Notas", 3, 0.7, "o preço subiu", .partly, "origin=partly", "by=words compared=2"),
+        ("abre as Notas", 18, 0, "abre as Notas", .room, "origin=room", "by=sound"),
+        ("abre as Notas", 3, 0, nil, nil, "origin=loudspeaker", "by=sound"),
+    ] as [(String, Float, Float, String?, MeasuredVoice?, String, String)])
+    func whoSaidIt(words: String, loudness: Float, rhythm: Float, played: String?, measured: MeasuredVoice?, origin: String, proof: String) async throws {
+        let (filter, lane) = start()
+        await turnOn(filter, lane)
+        mac.canceller.voice.value = .init(loudness: loudness, restSwing: 90, referenceSwing: 90, commonSwing: rhythm * 90)
+        for _ in 0..<30 { hear(lane, filter) }
+        let end = try #require(heard.chunks.value.last?.chunk.hostTimeNanos), reads = Locked(0)
+        let times = [1_200, 900, 600, 300].map { end - $0 * 1_000_000 }
+        let player = PlayedSpeech { samples in
+            reads.update { $0 += 1 }
+            guard let played else { return nil }
+            let count = played.split(separator: " ").count
+            // Where the heard words are: as much after the start of the audio as the start is before them.
+            let lead = Double(samples.count) / 16_000 - 1.2
+            return .init(text: played, times: played.isEmpty ? [] : (0...count).map { lead + 0.3 * Double($0) })
+        }
+        #expect(await filter.whoSaid(words, at: times, from: .request, comparingWith: player) == measured)
+        #expect(reads.value == (proof == "by=sound" && measured != nil ? 0 : 1), "nothing is read when the sound is enough")
+        let line = try #require(mac.log.value.last { $0.hasPrefix("voice origin=") })
+        #expect(line.contains(origin) && line.hasSuffix(proof))
+        #expect(!line.lowercased().contains("notas"))
+        lane.close()
+    }
+
+    /// Nothing of the video is heard, as with headphones in the jack, or the output may hold the sound back. The video said
+    /// the words `ago` seconds before they were heard, and it had been playing for 6 s.
+    @Test("words that come out late are still the loudspeaker's", arguments: [
+        (true, false, 0.3, MeasuredVoice.loudspeaker as MeasuredVoice?), (true, false, 1.5, .room), (false, false, 0.3, .loudspeaker),
+        (false, false, 1.5, .loudspeaker), (false, false, 2.9, .loudspeaker), (false, false, 3.6, .room), (true, true, 2, .loudspeaker),
+    ])
+    func lateSound(takesItOut: Bool, mayBeLate: Bool, ago: Double, measured: MeasuredVoice?) async throws {
+        mac.output.update { $0?.mayBeLate = mayBeLate }
+        mac.canceller.leavesTheMusic.value = !takesItOut
+        let (filter, lane) = start()
+        await turnOn(filter, lane)
+        mac.canceller.voice.value.loudness = 3
+        for _ in 0..<70 { hear(lane, filter, gain: takesItOut ? 0.5 : 0) }
+        let end = try #require(heard.chunks.value.last?.chunk.hostTimeNanos)
+        let times = [1_200, 900, 600, 300].map { end - $0 * 1_000_000 }
+        let player = PlayedSpeech { samples in
+            // The audio ends with the microphone, 1.2 s after the first word.
+            let first = Double(samples.count) / 16_000 - 1.2 - ago
+            return first < 0 ? .init(text: "", times: []) : .init(text: "abre as Notas", times: (0...3).map { first + 0.3 * Double($0) })
+        }
+        #expect(await filter.whoSaid("abre as Notas", at: times, from: .request, comparingWith: player) == measured)
+        // Loud, near and with its own rhythm: over late sound that proves nobody, and the words are compared.
+        mac.canceller.voice.value.loudness = 18
+        for _ in 0..<30 { hear(lane, filter, gain: takesItOut ? 0.5 : 0) }
+        let origin = lastWords(filter, from: .request)
+        #expect((origin == .room) == (takesItOut && !mayBeLate))
+        lane.close()
+    }
+
+    /// The real canceller, and a room that hears the video `delay` seconds after the Mac played it.
+    @Test("a video heard late is no person", arguments: [0.1, 0.25, 0.8, 1.5, 2])
+    func aVideoHeardLate(delay: Double) async {
+        let script = "hoje vamos ver uma coisa abre o Notas depois escolhe outra cor bonita pinta parede branca nova casa grande"
+            .split(separator: " ").map(String.init)
+        let filter = MusicFilter(environment: mac.environment(makeCanceller: { EchoCanceller() }))
+        let lane = filter.lane(for: .request, emit: heard.emit)
+        func hear(reference: Bool = true) {
+            let begin = mac.time.value
+            mac.advance(length, filter)
+            let sound = FakeMusicMac.heard(from: begin - delay, frames: frames)
+            lane.take(AudioChunk(format: sound.format, data: sound.data, hostTimeNanos: UInt64(begin * 1e9)), level: 0.15, at: begin)
+            filter.settle()
+            if reference { mac.play(from: begin, seconds: length, filter) }
+        }
+        hear(reference: false)
+        await mac.startCapture(filter, at: mac.time.value - 0.02)
+        for _ in 0..<70 { hear() }
+        // A word each 0.3 s from here on: "abre" is the sixth.
+        let start = mac.time.value, said = start + 5 * 0.3
+        while mac.time.value < said + 1.5 + delay { hear() }
+        let times = (0...3).map { UInt64((said + delay + 0.3 * Double($0)) * 1e9) }
+        // Finds where the samples are in what was played, and writes the words of that moment.
+        let now = mac.time.value
+        let player = PlayedSpeech { samples in
+            let first = Int(((now - 12) * 16_000).rounded())
+            guard let at = (first..<Int(now * 16_000)).first(where: { index in
+                (0..<4).allSatisfy { abs(FakeMusicMac.music(index + $0) - samples[$0]) < 1e-5 }
+            }) else { return nil }
+            let from = Double(at) / 16_000, to = from + Double(samples.count) / 16_000
+            let words = script.enumerated().map { ($1, start + 0.3 * Double($0)) }.filter { $0.1 >= from && $0.1 < to }
+            return .init(text: words.map(\.0).joined(separator: " "), times: words.map { $0.1 - from } + [(words.last?.1 ?? from) + 0.3 - from])
+        }
+        #expect(await filter.whoSaid("abre o Notas", at: times, from: .request, comparingWith: player) == .loudspeaker)
+        lane.close()
+    }
+
+    /// The video's words were misread on one side, but what is heard stops when the video does.
+    @Test("words that rise and fall with a late video prove nobody", arguments: [true, false])
+    func theRhythmOfALateVideo(stopsWithIt: Bool) async throws {
+        mac.output.update { $0?.mayBeLate = true }
+        mac.canceller.leavesTheMusic.value = true
+        let (filter, lane) = start()
+        await turnOn(filter, lane)
+        for index in 0..<70 {
+            mac.givesZeros.value = index % 3 == 0
+            hear(lane, filter, gain: index % 3 == 0 && stopsWithIt ? 0 : 0.5)
+        }
+        let end = try #require(heard.chunks.value.last?.chunk.hostTimeNanos)
+        let times = [1_200, 900, 600, 300].map { end - $0 * 1_000_000 }
+        let player = PlayedSpeech { _ in .init(text: "o preço subiu", times: [0.1, 0.4, 0.7, 1]) }
+        #expect(await filter.whoSaid("abre as Notas", at: times, from: .request, comparingWith: player) == (stopsWithIt ? .partly : .room))
+        lane.close()
+    }
+
+    /// The microphone opened with a video already playing, 1.7 s before the words.
+    @Test("with no way to know what played before, nobody can tell", arguments: [true, false])
+    func theBeginningIsMissing(wasSilent: Bool) async throws {
+        mac.playing.value = !wasSilent
+        mac.canceller.leavesTheMusic.value = true
+        let (filter, lane) = start()
+        hear(lane, filter, reference: false)
+        mac.playing.value = true
+        await turnOn(filter, lane)
+        for _ in 0..<20 { hear(lane, filter, gain: 0) }
+        let end = try #require(heard.chunks.value.last?.chunk.hostTimeNanos)
+        let times = [900, 600, 300].map { end - $0 * 1_000_000 }
+        let player = PlayedSpeech { _ in .init(text: "", times: []) }
+        #expect(await filter.whoSaid("abre Notas", at: times, from: .request, comparingWith: player) == (wasSilent ? .room : nil))
+        lane.close()
     }
 
     /// What the microphone that waits for the name says of the last 0.9 s.
@@ -695,7 +830,7 @@ struct MusicFilterTests {
         }
         #expect(isHeadphones(kAudioStreamTerminalTypeHeadphones))
         #expect(isHeadphones(0x0402), "a USB headset")
-        #expect(isHeadphones(nil, 0x6864_706E, kAudioDeviceTransportTypeBuiltIn))
+        #expect(!isHeadphones(nil, 0x6864_706E, kAudioDeviceTransportTypeBuiltIn), "loudspeakers may be in the jack")
         #expect(isHeadphones(kAudioStreamTerminalTypeUnknown, nil, kAudioDeviceTransportTypeBluetooth))
         #expect(!isHeadphones(kAudioStreamTerminalTypeSpeaker, nil, kAudioDeviceTransportTypeBluetooth))
         #expect(!isHeadphones(kAudioStreamTerminalTypeSpeaker, 0x6973_706B, kAudioDeviceTransportTypeBuiltIn))

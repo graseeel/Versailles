@@ -1,0 +1,97 @@
+import Foundation
+import Testing
+@testable import VersaillesCore
+
+/// The words the microphone heard next to the ones this Mac was playing.
+@Suite("Words this Mac was playing")
+struct PlayedWordsTests {
+    /// A word every 0.4 s from `start` on.
+    private func said(_ text: String, at start: Double = 10) -> [SpokenWord] {
+        text.split(separator: " ").enumerated().map { SpokenWord(String($1), at: start + 0.4 * Double($0)) }
+    }
+
+    private func origin(_ heard: String, over played: String, late: Double = 0) -> PlayedWords.Origin? {
+        PlayedWords.compare(said(heard, at: 10 + late), played: said(played))?.origin
+    }
+
+    @Test("words nobody played are of somebody near", arguments: [
+        ("fecha o YouTube", ""), ("fecha o YouTube", "o preço subiu no último ano"), ("close this tab", "she said she would call later"),
+        ("confirmar", "vamos voltar para o começo"), ("pula 10 segundos", "pula 15 minutos agora")
+    ])
+    func room(heard: String, played: String) {
+        #expect(origin(heard, over: played) == (heard.contains("10") ? .partly : .room))
+    }
+
+    @Test("the words played are the loudspeaker's, misheard a little or late", arguments: [
+        ("fecha a janela", "feche a janela"), ("pula 10 segundos", "pula dez segundos"), ("abre o You Tube", "abre o YouTube"),
+        ("open the U tab", "open a new tab"), ("confirmar", "Confirmar."), ("Música", "musica"),
+    ])
+    func loudspeaker(heard: String, played: String) {
+        for late in [-0.3, 0, 0.3] { #expect(origin(heard, over: played, late: late) == .loudspeaker, "\(late)") }
+    }
+
+    @Test func oneWordInCommonIsNoProof() {
+        #expect(origin("abre o Notas", over: "abre a massa com o rolo") == .partly)
+        #expect(origin("abre o Notas", over: "coloca o arroz no fogo") == .room, "an article is nothing in common")
+    }
+
+    @Test func aWordCountsOnlyAroundItsMoment() {
+        let heard = said("abre o Notas")
+        func over(_ word: String, at moment: Double) -> PlayedWords.Origin? {
+            PlayedWords.compare(heard, played: [SpokenWord(word, at: moment)])?.origin
+        }
+        #expect(over("abre", at: 9.4) == .partly && over("abre", at: 10.4) == .partly)
+        #expect(over("abre", at: 9.2) == .room && over("abre", at: 10.6) == .room)
+    }
+
+    @Test func aRecognizerThatGivesOneTimeForAllTheWordsIsLookedUpInAllOfIt() throws {
+        let heard = SpokenWord.words(of: "Versailles, abre o Notas", times: [10, 13])
+        #expect(heard.count == 4 && heard.allSatisfy { $0.at == 10...13 })
+        #expect(PlayedWords.compare(heard, played: [SpokenWord("notas", at: 12.9)])?.origin == .partly)
+        #expect(SpokenWord.words(of: "abre o Notas", times: [1, 2, 3, 4]).map(\.at.lowerBound) == [1, 2, 3])
+        #expect(SpokenWord.words(of: "abre", times: []).isEmpty)
+    }
+
+    /// AirPlay takes about 2 s.
+    @Test("where the sound may come out late, the words are looked for further back", arguments: [0.6, 0.9, 1.5, 2, 2.9])
+    func late(by delay: Double) {
+        let heard = said("abre o Notas", at: 10 + delay), played = said("abre o Notas")
+        #expect(PlayedWords.compare(heard, played: played, before: PlayedWords.beforeWhenLate)?.origin == .loudspeaker)
+        if delay > 1.2 { #expect(PlayedWords.compare(heard, played: played)?.origin == .room) }
+    }
+
+    @Test("a number is the same with digits and with words", arguments: [
+        ("volume 25", "volume vinte e cinco"), ("pula 35 segundos", "pula trinta e cinco segundos"), ("volume 25", "volume twenty five"),
+        ("volume vinte e cinco", "volume 25"),
+    ])
+    func numbers(heard: String, played: String) {
+        #expect(origin(heard, over: played) == .loudspeaker)
+        #expect(origin("volume 25", over: "volume vinte e seis") == .partly)
+    }
+
+    @Test func nothingHeardIsNothingToCompare() {
+        #expect(PlayedWords.compare([], played: said("abre o Notas")) == nil)
+        #expect(PlayedWords.compare(said("pausa a música"), played: [])?.compared == 2)
+    }
+
+    @Test func whoIsNear() {
+        #expect(MeasuredVoice.room.isSomebodyNear && MeasuredVoice.silence.isSomebodyNear)
+        #expect(!MeasuredVoice.loudspeaker.isSomebodyNear && !MeasuredVoice.partly.isSomebodyNear)
+        var words = Transcript(id: UUID(), text: "fecha a aba", isFinal: true, locale: "pt-BR", startedAt: .distantPast, updatedAt: .distantPast,
+                               providerID: "voice", origin: .openMicrophone)
+        words.conversation = .playing
+        for (measured, speaker) in [(MeasuredVoice.room, RequestSpeaker.anyone), (.loudspeaker, .loudspeaker), (.partly, .loudspeaker)] {
+            words.measured = measured
+            #expect(words.speaker(soundPlaying: true) == speaker && words.mayBeTheLoudspeaker == (speaker == .loudspeaker))
+        }
+    }
+
+    @Test("only a stop by itself needs no proof", arguments: [
+        ("pare", true), ("para", true), ("stop", true), ("Pare agora, por favor.", true), ("pari", true),
+        ("cancela", false), ("pode parar", false), ("para de rolar", false), ("espera", false), ("deu", false),
+        ("Para quem não me conhece, eu sou o apresentador", false), ("Para começar, abra o aplicativo", false),
+        ("Espera que eu vou te mostrar", false), ("Segura essa informação", false), ("Stop scrolling and listen", false),
+        ("pausa", false), ("pause", false), ("pausa a música", false), ("fecha a aba", false),
+    ])
+    func stops(text: String, stops: Bool) { #expect(StopPhrases.stopsTheAssistant(text) == stops) }
+}

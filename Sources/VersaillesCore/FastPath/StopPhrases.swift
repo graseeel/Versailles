@@ -74,6 +74,12 @@ public enum StopPhrases: Sendable {
         return words.count == 1 && playerPauseWords.contains(words[0])
     }
 
+    /// Whether `text` stops the assistant, whoever says it: no proof is waited for. Only "pare", "para" or "stop" and nothing
+    /// else: many sentences of a video start as a stop does ("para quem não me conhece", "espera que eu vou te mostrar").
+    public static func stopsTheAssistant(_ text: String) -> Bool {
+        isBareAssistantStop(normalized: TextNormalizer.normalize(text), config: .default)
+    }
+
     /// Whether the normalized utterance is a stop/pause command.
     public static func isStop(normalized: String, config: FastPathConfig) -> Bool {
         var words = TextNormalizer.words(normalized)

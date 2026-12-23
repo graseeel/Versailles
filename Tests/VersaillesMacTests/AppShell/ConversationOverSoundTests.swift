@@ -61,7 +61,8 @@ struct ConversationOverSoundTests {
         let mac: Mac
 
         /// `measured`: what the microphone says of each final. `recentLine`: what the request before left to go on with.
-        @MainActor init(plays: Bool?, measured: @escaping (Transcript) -> MeasuredVoice? = { _ in nil },
+        @MainActor init(plays: Bool?, measured: @escaping (Transcript) async -> MeasuredVoice? = { _ in nil }, byName: Bool = false,
+                        watchdogSleep: (@Sendable (Duration) async throws -> Void)? = nil, dismiss: @escaping () -> Void = {},
                         recentLine: @escaping @Sendable () -> String? = { nil }) {
             let mac = Mac(plays)
             self.mac = mac
@@ -70,8 +71,8 @@ struct ConversationOverSoundTests {
             controller = InvocationPanelController(
                 model: model, voice: CalledVoice(voice, origin: .shortcut), coordinator: coordinator,
                 idleTimeout: UnexercisedClocks.idleTimeout, audioLimit: .seconds(7_000),
-                watchdogSleep: { [hintTime] in try await hintTime.sleep($0) },
-                present: {}, dismiss: {}, announce: { _ in }, frontmostApplication: { "com.apple.Safari" })
+                watchdogSleep: watchdogSleep ?? { [hintTime] in try await hintTime.sleep($0) },
+                present: {}, dismiss: dismiss, announce: { _ in }, frontmostApplication: { "com.apple.Safari" })
             let fast = RoutingServices(registry: ProviderRegistry(), applications: InstalledAppsCatalog(initialApps: [
                 InstalledApp(displayName: "Notas", bundleID: "com.apple.Notes", path: "/System/Applications/Notes.app")
             ])).fastPath
@@ -82,7 +83,9 @@ struct ConversationOverSoundTests {
             }, hintOverSound: {
                 HeardVoice.hintOverSound(for: $0, fastPath: fast, locale: "pt-BR", phrases: ["Versailles"], preferredLanguages: ["pt-BR"],
                                          lastActionLine: recentLine())
-            }, saidByName: { names.wordsAfterTheName(in: $0) }, measure: measured)
+            }, saidByName: { names.wordsAfterTheName(in: $0) }, passesWhenNobodyCanTell: {
+                byName && HeardVoice.opensOrClosesByName($0, fastPath: fast, locale: "pt-BR")
+            }, measure: measured)
         }
 
         func hear(_ text: String, final: Bool = true, pause: Bool = false) {
@@ -188,12 +191,12 @@ struct ConversationOverSoundTests {
             let f = Fixture(plays: plays)
             f.controller.open()
             let now = Date()
-            func answer(_ text: String) -> Transcript {
-                f.controller.markedAsAnswer(Transcript(id: UUID(), text: text, isFinal: true, locale: "pt-BR", startedAt: now, updatedAt: now,
+            func answer(_ text: String) async -> Transcript {
+                await f.controller.markedAsAnswer(Transcript(id: UUID(), text: text, isFinal: true, locale: "pt-BR", startedAt: now, updatedAt: now,
                                                        providerID: "test", origin: .shortcut))
             }
             let sound: ConversationSound = plays ? .playing : .silence
-            let named = answer("Versailles, pode mandar"), bare = answer("sim")
+            let named = await answer("Versailles, pode mandar"), bare = await answer("sim")
             #expect(named.text == "pode mandar" && named.origin == .wakePhrase && named.conversation == sound)
             #expect(bare.text == "sim" && bare.origin == .openMicrophone && bare.conversation == sound)
             await f.controller.shutdown()
@@ -268,10 +271,101 @@ struct ConversationOverSoundTests {
         let f = Fixture(plays: true, measured: { _ in proof })
         f.controller.open()
         let now = Date()
-        let answer = f.controller.markedAsAnswer(Transcript(id: UUID(), text: words, isFinal: true, locale: "pt-BR", startedAt: now,
+        let answer = await f.controller.markedAsAnswer(Transcript(id: UUID(), text: words, isFinal: true, locale: "pt-BR", startedAt: now,
                                                             updatedAt: now, providerID: "test"))
         #expect(answer.conversation == .playing && !answer.isJudgedRequest)
         #expect(answer.measured == measured && answer.speaker(soundPlaying: false) == speaker)
+        await f.controller.shutdown()
+    }
+
+    @Test("what this Mac said does nothing at all, media included, and earns no hint")
+    func theLoudspeakerIsIgnored() async {
+        let f = Fixture(plays: true, measured: { $0.text.hasPrefix("rola") ? .room : .loudspeaker }, byName: true)
+        f.controller.open()
+        for words in ["pausa", "aumenta o volume", "abre as Notas", "manda esse vídeo para um amigo", "Versailles, pausa a música"] { f.say(words) }
+        #expect(await f.turns().isEmpty)
+        #expect(f.model.announcement != Self.hint)
+        await f.controller.shutdown()
+    }
+
+    @Test("a video says a command and goes on: nothing runs before its sentence is over")
+    func mediaWaitsForTheWholeSentence() async {
+        let f = Fixture(plays: true, measured: { $0.text.hasPrefix("rola") ? .room : .loudspeaker })
+        f.controller.open()
+        f.voice.emit(.userSpeechStarted)
+        f.hear("aumenta o volume", final: false, pause: true)
+        f.hear("aumenta o volume e pausa a música")
+        #expect(await f.turns().isEmpty)
+        await f.controller.shutdown()
+    }
+
+    @Test("a name that exists passes when nobody can tell, not when some of the words were played", arguments: [
+        (nil as MeasuredVoice?, ["abre as Notas"]), (.partly, []),
+    ])
+    func byName(measured: MeasuredVoice?, runs: [String]) async {
+        let f = Fixture(plays: true, measured: { _ in measured }, byName: true)
+        f.controller.open()
+        for words in ["abre as Notas", "fecha a janela", "manda esse vídeo para um amigo", "clica no botão de inscrever"] { f.say(words) }
+        #expect(await f.turns().map(\.text) == runs)
+        await f.controller.shutdown()
+    }
+
+    @Test("two sentences in a row are measured one after the other, and none is served twice or out of order")
+    func twoInARow() async {
+        var measuring = 0, most = 0
+        let f = Fixture(plays: true, measured: {
+            measuring += 1
+            most = max(most, measuring)
+            // The first one takes longer.
+            for _ in 0..<($0.text.hasPrefix("abre") ? 200 : 1) { await Task.yield() }
+            measuring -= 1
+            return .room
+        })
+        f.controller.open()
+        f.say("abre as Notas")
+        f.say("manda esse vídeo para um amigo")
+        f.say("pausa a música")
+        #expect(await f.turns().map { $0.text.lowercased() } == ["abre as notas", "manda esse vídeo para um amigo", "pausa a música"])
+        #expect(most == 1)
+        await f.controller.shutdown()
+    }
+
+    /// The window lasts until the test says so.
+    private actor WindowTime {
+        private var ends: [CheckedContinuation<Void, Never>] = []
+        func sleep(_ duration: Duration) async throws {
+            guard duration == .seconds(60) else { return try await UnexercisedClocks.watchdogSleep(duration) }
+            await withCheckedContinuation { ends.append($0) }
+        }
+        var isWaiting: Bool { !ends.isEmpty }
+        func end() { ends.forEach { $0.resume() }; ends = [] }
+    }
+
+    @Test("a window that ends while the words are measured waits for them", arguments: [MeasuredVoice.room, .loudspeaker])
+    func theWindowEndsMeanwhile(measured: MeasuredVoice) async {
+        let time = WindowTime(), answer = AsyncStream<Void>.makeStream()
+        var isMeasuring = false, closed = 0
+        let f = Fixture(plays: true, measured: { _ in
+            isMeasuring = true
+            for await _ in answer.stream { break }
+            return measured
+        }, watchdogSleep: { try await time.sleep($0) }, dismiss: { closed += 1 })
+        f.controller.open()
+        await waitWhile { await !time.isWaiting }
+        f.say("abre as Notas")
+        await waitWhile { !isMeasuring }
+        await time.end()
+        for _ in 0..<50 { await Task.yield() }
+        #expect(closed == 0)
+        answer.continuation.yield()
+        if measured == .room {
+            await waitWhile { await f.coordinator.turns.isEmpty }
+            #expect(closed == 0, "the request goes on")
+        } else {
+            await waitWhile { closed == 0 }
+            #expect(await f.coordinator.turns.isEmpty)
+        }
+        await time.end()
         await f.controller.shutdown()
     }
 
@@ -439,6 +533,52 @@ struct ConversationOverSoundTests {
         #expect(turn.origin == .shortcut)
         #expect(turn.conversation == nil)
         #expect(turn.speaker(soundPlaying: nil) == .person)
+        await f.controller.shutdown()
+    }
+
+    /// Called by name, the pill opens over a video that talks, whose sentence ends before the person speaks.
+    @Test func theVideoSpeaksFirstAfterTheName() async {
+        let voice = Voice(), coordinator = Coordinator(), model = InvocationPanelModel()
+        let controller = InvocationPanelController(
+            model: model, voice: CalledVoice(voice, origin: .wakePhrase, soundPlaying: { true }, soundBefore: true,
+                                             measure: { $0.text.hasPrefix("abre") ? .room : .loudspeaker }),
+            coordinator: coordinator, idleTimeout: UnexercisedClocks.idleTimeout, audioLimit: .seconds(7_000),
+            watchdogSleep: UnexercisedClocks.watchdogSleep, present: {}, dismiss: {}, announce: { _ in },
+            frontmostApplication: { "com.apple.Safari" })
+        controller.open()
+        await waitWhile { await voice.starts == 0 }
+        func say(_ sentences: String...) {
+            let now = Date()
+            voice.emit(.userSpeechStarted)
+            for text in sentences {
+                voice.emit(.transcript(Transcript(id: UUID(), text: text, isFinal: true, locale: "pt-BR", startedAt: now, updatedAt: now, providerID: "test")))
+            }
+            voice.emit(.endpointReached)
+        }
+        say("e aí pessoal tudo bem com vocês")
+        say("para quem não me conhece, eu sou o apresentador")
+        say("hoje tem novidade", "abre as Notas")
+        await waitWhile { await coordinator.turns.isEmpty }
+        #expect(await coordinator.turns.map(\.text) == ["abre as Notas"])
+        await controller.shutdown()
+    }
+
+    @Test("a sentence that only starts as a stop does is measured", arguments: [
+        "Para quem não me conhece, eu sou o apresentador", "Para começar, abra o aplicativo", "Espera que eu vou te mostrar", "Segura essa informação",
+    ])
+    func aSentenceThatStartsAsAStop(words: String) async {
+        var asked = 0
+        let f = Fixture(plays: true, measured: {
+            if $0.text.hasPrefix("rola") { return .room }
+            asked += 1
+            return .loudspeaker
+        })
+        f.controller.open()
+        f.voice.emit(.userSpeechStarted)
+        f.hear(words, final: false, pause: true)
+        f.hear(words)
+        #expect(await f.turns().isEmpty)
+        #expect(asked == 1)
         await f.controller.shutdown()
     }
 }

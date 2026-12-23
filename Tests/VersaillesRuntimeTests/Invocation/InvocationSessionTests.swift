@@ -202,6 +202,25 @@ struct InvocationSessionTests {
         #expect(session.isMicrophoneOpen)
     }
 
+    @Test("speech set aside goes back to ready with the time that was left, and ends as always")
+    func speechSetAsideKeepsTheDeadline() {
+        let clock = ManualInvocationClock()
+        var session = InvocationSession(clock: clock)
+        _ = session.start()
+        let deadline = session.timeoutDeadline
+        for _ in 0..<2 {
+            clock.advance(by: .seconds(4))
+            _ = session.handle(.userSpeechStarted)
+            #expect(session.handle(.speechSetAside).isEmpty)
+            #expect(session.state == .ready && session.isMicrophoneOpen)
+            #expect(session.timeoutDeadline == deadline)
+        }
+        #expect(session.handle(.endpointReached).isEmpty, "the end of what was set aside submits nothing")
+        clock.advance(by: .seconds(3))
+        _ = session.checkTimeout()
+        #expect(session.state == .closed(.timedOut))
+    }
+
     // MARK: - Typing always wins
 
     @Test("Key press in ready switches to text, discards audio, and closes mic")

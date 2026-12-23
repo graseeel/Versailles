@@ -47,7 +47,7 @@ final class MusicFilter: @unchecked Sendable {
 
         static let live = Environment(
             now: { AVAudioTime.seconds(forHostTime: mach_absolute_time()) },
-            soundPlaying: { CoreAudioPlaybackProbe.anotherProcessIsAudible() },
+            soundPlaying: { CoreAudioPlaybackProbe.anotherProcessIsPlaying() },
             output: { SystemOutput.current() },
             watchOutput: { queue, changed in
                 let watch = SystemOutputWatch(queue: queue, changed: changed)
@@ -78,6 +78,9 @@ final class MusicFilter: @unchecked Sendable {
     static let zerosLimit = 4.0
     /// A capture with nothing new for this long is not waited for.
     static let stalledAfter = 0.25
+
+    /// A capture that starts this soon after the sound lost no word of it.
+    static let shortestWord = 0.25
 
     static let shared = MusicFilter(environment: .live)
 
@@ -120,6 +123,9 @@ final class MusicFilter: @unchecked Sendable {
     private(set) var looksAgain = false
     private var unwantedSince: Double?
     private var lastSound: Double?
+    /// When the sound that plays now began; nil when it played before anybody looked.
+    private var soundBegan: Double?
+    private var wasSilent = false
     /// Since when another app sounds and the capture gives only zeros.
     private var zerosSince: Double?
     private var lastAudio = -Double.infinity
@@ -172,12 +178,59 @@ final class MusicFilter: @unchecked Sendable {
     /// (`Transcript.wordTimes`), the ones it got from the microphone before it included (`MicrophoneTail`). Any thread; some
     /// milliseconds of work. One line in the log, without the words.
     func voiceOrigin(ofWordsAt times: [UInt64]?, from microphone: Microphone) -> VoiceOrigin {
-        let reading = evidence(of: microphone)
-            .reading(ofWordsAt: times ?? [], after: evidence(of: microphone == .request ? .wake : .request))
-        func number(_ value: Float?, _ format: String) -> String { value.map { String(format: format, $0) } ?? "unknown" }
-        environment.log("voice origin=\(reading.origin.rawValue) margin=\(number(reading.margin, "%.1f dB")) "
-            + "rhythm=\(number(reading.rhythm, "%.2f")) timed=\(times?.isEmpty == false)", .info)
+        let reading = soundReading(ofWordsAt: times, from: microphone)
+        log(reading, origin: reading.origin.rawValue, by: "sound", timed: times?.isEmpty == false)
         return reading.origin
+    }
+
+    /// Who said `words`, heard by a microphone. The sound tells first. When it does not prove somebody near, `player`
+    /// writes down what the Mac played at that moment, and the words are compared (``PlayedWords``). Nil: nobody can tell.
+    func whoSaid(_ words: String, at times: [UInt64]?, from microphone: Microphone, comparingWith player: PlayedSpeech?) async -> MeasuredVoice? {
+        let reading = soundReading(ofWordsAt: times, from: microphone), timed = times?.isEmpty == false
+        if let measured = reading.origin.measured {
+            log(reading, origin: reading.origin.rawValue, by: "sound", timed: timed)
+            return measured
+        }
+        let evidence = evidence(of: microphone), former = self.evidence(of: microphone == .request ? .wake : .request)
+        // Sound that comes out late looks like nothing the Mac plays now: what it played before is read, at the moment the
+        // sound itself shows. With none in it, all that may still be on its way.
+        let knowsTheDelay = evidence.knowsTheDelay(ofWordsAt: times ?? [])
+        let found = knowsTheDelay ? nil : evidence.delay(ofWordsAt: times ?? [], after: former)
+        let late = knowsTheDelay ? 0 : found?.seconds, rhythm = (knowsTheDelay ? reading.rhythm : found?.rhythm) ?? 0
+        let before = late == nil ? PlayedWords.beforeWhenLate : PlayedWords.before
+        guard let player, let times, let played = evidence.played(
+            around: times.map { $0 - min($0, UInt64((late ?? 0) * 1e9)) }, lead: before + PlayedSpeech.margin, trail: PlayedWords.after,
+            needsTheLead: late == nil, after: former),
+            let spoken = await player.words(in: played.samples, startingAt: played.start + (late ?? 0)),
+            let comparison = PlayedWords.compare(SpokenWord.words(of: words, times: times.map { Double($0) / 1e9 }), played: spoken,
+                                                 before: before)
+        else {
+            log(reading, origin: reading.origin.rawValue, by: "sound", timed: timed)
+            return nil
+        }
+        let measured: MeasuredVoice = switch comparison.origin {
+        case .loudspeaker: .loudspeaker
+        case .partly: .partly
+        // Over what has no words, whatever is heard is somebody's.
+        case .room: !spoken.isEmpty && rhythm >= (knowsTheDelay ? VoiceEvidence.rhythmOfWhatPlayed : VoiceEvidence.rhythmOfLateSound)
+            ? .partly : .room
+        }
+        log(reading, origin: measured.rawValue, by: "words compared=\(comparison.compared)", timed: timed)
+        return measured
+    }
+
+    /// The sound proves somebody near only where the canceller follows the loudspeaker.
+    private func soundReading(ofWordsAt times: [UInt64]?, from microphone: Microphone) -> VoiceEvidence.Reading {
+        var reading = evidence(of: microphone)
+            .reading(ofWordsAt: times ?? [], after: evidence(of: microphone == .request ? .wake : .request))
+        if reading.origin == .room, !evidence(of: microphone).knowsTheDelay(ofWordsAt: times ?? []) { reading.origin = .unknown }
+        return reading
+    }
+
+    private func log(_ reading: VoiceEvidence.Reading, origin: String, by proof: String, timed: Bool) {
+        func number(_ value: Float?, _ format: String) -> String { value.map { String(format: format, $0) } ?? "unknown" }
+        environment.log("voice origin=\(origin) margin=\(number(reading.margin, "%.1f dB")) "
+            + "rhythm=\(number(reading.rhythm, "%.2f")) timed=\(timed) by=\(proof)", .info)
     }
 
     // MARK: - On the queue
@@ -244,6 +297,8 @@ final class MusicFilter: @unchecked Sendable {
         stopWatching = nil
         unwantedSince = nil
         lastSound = nil
+        soundBegan = nil
+        wasSilent = false
         requestEvidence.clear()
         windowEvidence.clear()
         updateTimer()
@@ -318,6 +373,8 @@ final class MusicFilter: @unchecked Sendable {
         guard isWanted else { return reconsider() }
         // Muted sounds like nothing.
         let sounds = playing && output != nil && output?.gain != 0
+        if sounds, wasSilent { soundBegan = now }
+        wasSilent = !sounds
         if sounds {
             lastSound = now
         } else if isOff {
@@ -371,6 +428,10 @@ final class MusicFilter: @unchecked Sendable {
                 failures = 0
                 tally = MusicFilterTally()
                 environment.log("music filter on after \(Int((now - since) * 1000)) ms", .info)
+                if let soundBegan, now - soundBegan < Self.shortestWord {
+                    requestEvidence.nothingPlayedBefore()
+                    windowEvidence.nothingPlayedBefore()
+                }
                 flagLock.withLock { filteringFlag = true }
             }
             owner?.pump()
@@ -408,6 +469,7 @@ final class MusicFilter: @unchecked Sendable {
     func enterRoom(voiceProcessing: Bool) {
         if path != nil { room.forget() }
         path = currentPath(voiceProcessing: voiceProcessing)
+        room.mayBeLate = output?.mayBeLate == true
         gainChanges = []
         gain = output?.gain
     }

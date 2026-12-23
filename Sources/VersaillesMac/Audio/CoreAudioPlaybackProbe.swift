@@ -24,9 +24,20 @@ public struct CoreAudioPlaybackProbe: MediaPlaybackProbing {
 
     public func isAnySoundPlaying() async -> Bool? { Self.anotherProcessIsAudible() }
 
-    /// Whether any process but this one is sending sound out, calls and games included; nil when the system cannot say.
+    /// Whether the microphone may hear another process of this Mac, calls and games included: one is sending sound out,
+    /// and not to headphones. Nil when the system cannot say.
     /// Synchronous: about a millisecond, once the first reading of the process connected to the audio server.
     public static func anotherProcessIsAudible() -> Bool? {
+        isHeardInTheRoom(anotherProcessIsPlaying(), inTheEars: SystemOutput.isInTheEars)
+    }
+
+    /// `inTheEars` is only asked when something plays.
+    static func isHeardInTheRoom(_ playing: Bool?, inTheEars: () -> Bool) -> Bool? {
+        playing != false && inTheEars() ? false : playing
+    }
+
+    /// The same wherever the sound comes out.
+    public static func anotherProcessIsPlaying() -> Bool? {
         guard #available(macOS 14.2, *) else { return nil }
         return processObjects()?.contains { counts(output(of: $0), as: .anySound) { isMedia($0) } }
     }

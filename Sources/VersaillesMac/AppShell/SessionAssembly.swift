@@ -405,6 +405,7 @@ public struct SessionAssembly: Sendable {
                             events: EventBus, reopenListeningOnAsk: Bool = false,
                             answerShortcut: String? = nil) throws -> SessionCoordinator {
         let filtered = try filteredActivity()
+        VoiceInTheRoom.compareWords(with: speech)
         let executor = ActionExecutor(input: input, applications: applications,
                                       accessibility: accessibility, eventBus: events,
                                       applicationResolver: installedApplications,
@@ -429,7 +430,7 @@ public struct SessionAssembly: Sendable {
             diagnostics: { ShortcutTrace.log($0) }, frontWaiter: WorkspaceFrontApplicationWaiter(),
             newItemMenuProbe: AXNewItemMenuProbe(), stopListener: stopListener,
             mediaPlayback: mediaPlayback, recentRequest: recentRequest,
-            measureVoice: { VoiceInTheRoom.measure(wordsAt: $0) }),
+            measureVoice: { await VoiceInTheRoom.measure($0, at: $1) }),
             configuration: .init(silentMode: silent, reopenListeningOnAsk: reopenListeningOnAsk,
                                  answerShortcut: answerShortcut),
             applicationResolver: installedApplications)

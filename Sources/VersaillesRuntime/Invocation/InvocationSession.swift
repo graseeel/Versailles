@@ -56,6 +56,8 @@ public enum InvocationEvent: Hashable, Sendable {
     case userSpeechStarted
     /// End of a confirmed user utterance from endpointing.
     case endpointReached
+    /// What was being said is not for the assistant: a loudspeaker said it.
+    case speechSetAside
     /// A non-Escape, non-Enter key was pressed while the panel has focus.
     case keyPressed
     /// The text field value changed (covers typing, paste, IME composition, and VoiceOver insertion).
@@ -150,6 +152,9 @@ public struct InvocationSession: Sendable {
     public private(set) var draftText: String = ""
     public private(set) var timeoutDeadline: ContinuousClock.Instant?
 
+    /// The one the speech took away.
+    private var deadlineBeforeSpeech: ContinuousClock.Instant?
+
     private let clock: any InvocationClock
 
     public init(
@@ -212,6 +217,8 @@ public struct InvocationSession: Sendable {
             return handleUserSpeechStarted()
         case .endpointReached:
             return handleEndpointReached()
+        case .speechSetAside:
+            return handleSpeechSetAside()
         case .keyPressed:
             return handleKeyPressed()
         case let .textChanged(newText):
@@ -234,7 +241,16 @@ public struct InvocationSession: Sendable {
     private mutating func handleUserSpeechStarted() -> [InvocationEffect] {
         guard state == .ready, isMicrophoneOpen else { return [] }
         state = .voice
+        deadlineBeforeSpeech = timeoutDeadline
         timeoutDeadline = nil
+        return []
+    }
+
+    /// Back to waiting, for as long as was left: a video that goes on talking does not keep the microphone open.
+    private mutating func handleSpeechSetAside() -> [InvocationEffect] {
+        guard state == .voice, isMicrophoneOpen else { return [] }
+        state = .ready
+        timeoutDeadline = deadlineBeforeSpeech
         return []
     }
 

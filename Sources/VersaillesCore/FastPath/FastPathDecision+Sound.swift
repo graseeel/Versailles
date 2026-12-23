@@ -43,3 +43,31 @@ extension FastPathDecision {
         }
     }
 }
+
+extension FastPathEngine {
+    /// Whether `decision` opens or closes, by its whole name, something that exists: an installed app, a known site, a tab.
+    /// What the open microphone still obeys over sound when nobody can tell who spoke: a sentence of a video seldom names
+    /// one, and nothing is lost by it. "Fecha a janela" and "fecha a aba" name nothing, and a name that only sounds like
+    /// one does not count.
+    public func opensOrClosesByName(_ decision: FastPathDecision, in transcript: Transcript) -> Bool {
+        guard decision.route == .local, !decision.stop, decision.clarification == nil, decision.remainder == nil else { return false }
+        switch decision.intent {
+        case .closeTab: return true
+        case let .close(close): return close.isName
+        case .some: return false
+        case nil: break
+        }
+        guard let first = decision.actions.first else { return false }
+        switch first {
+        case .openApplication:
+            // The app comes to the front to be closed.
+            if decision.actions.count == 2, case let .press(combo) = decision.actions[1] {
+                guard combo.key == "q", combo.modifiers == [.command] else { return false }
+            } else if decision.actions.count > 1 { return false }
+        case .openURL: guard decision.actions.count == 1 else { return false }
+        default: return false
+        }
+        let words = body(of: transcript).words
+        return words.indices.dropFirst().contains { grammar.wholeNameOpening(Array(words[$0...])) == first }
+    }
+}

@@ -54,6 +54,11 @@ final class VoiceEvidence: @unchecked Sendable {
     static let copy: Float = 17
     static let copyInAShortUtterance: Float = 14
     static let rhythm: Float = 0.3
+    /// What the canceller leaves of a voice in the loudspeaker may be read as words nobody said ("Yes, so" for "Next song").
+    /// They rise and fall with what was played, this much or more; somebody who speaks over that voice does not.
+    static let rhythmOfWhatPlayed: Float = 0.4
+    /// The same for sound that comes out late, which is heard whole: 0.8 or more by itself, less under somebody's voice.
+    static let rhythmOfLateSound: Float = 0.7
     static let seconds = 20.0
 
     private static let block = EchoCanceller.blockSize
@@ -78,18 +83,24 @@ final class VoiceEvidence: @unchecked Sendable {
     private static let recent = 40
     /// Silence asked for before the words, 0.4 s: an echo comes up to 0.3 s after what was played.
     private static let silenceBefore = 25
+    /// The same where nobody knows how late the sound comes out: 3 s.
+    private static let silenceBeforeWhenLate = 188
     /// Blocks without a reference that an utterance may have, out of ten.
     private static let missingAllowed = 0.1
     /// Time that may be missing between the first block and the last one: the stamps shake with the load.
     private static let gapAllowed = 0.25e9
 
     private struct Block {
-        /// What was left, and what the Mac played. Empty when it cannot be compared.
+        /// What was left. Empty when it cannot be compared.
         var rest: [Float]
+        /// What the Mac played, in a room the canceller does not know yet too. Empty when it did not come.
         var left: [Float]
         var right: [Float]
         var voice: EchoCanceller.VoiceTrace
         var playsNothing: Bool
+        var knowsTheDelay: Bool
+        /// Nothing played right before it, and that is why there is nothing here.
+        var followsSilence: Bool
         /// On the clock of the chunks sent out; nil until it goes out.
         var end: Double?
         var isKnown: Bool { !rest.isEmpty }
@@ -108,15 +119,16 @@ final class VoiceEvidence: @unchecked Sendable {
     private var keeps: Bool
     /// Blocks since the audio is no longer kept.
     private var unkept = forgottenAfter
+    private var nextFollowsSilence = false
 
     init(keepsAudio: Bool = true) { keeps = keepsAudio }
 
     // MARK: - From the microphone
 
     /// One block out of the canceller. `isKnown`: it had a reference, in a room the canceller knows.
-    /// `playsNothing`: the reference was silent, and it is known to work.
+    /// `playsNothing`: the reference was silent, and it is known to work. `knowsTheDelay`: ``EchoRoom/knowsTheDelay``.
     func add(rest: [Float], reference: (left: [Float], right: [Float])?, voice: EchoCanceller.VoiceTrace, isKnown: Bool,
-             playsNothing: Bool = false) {
+             playsNothing: Bool = false, knowsTheDelay: Bool = true) {
         lock.withLock {
             let isKnown = isKnown && reference != nil
             if !keeps {
@@ -128,11 +140,21 @@ final class VoiceEvidence: @unchecked Sendable {
             }
             // Half at a time: taking the first one off moves all the others.
             if blocks.count >= 2 * Self.capacity { blocks.removeFirst(blocks.count - Self.capacity) }
-            blocks.append(Block(rest: isKnown ? rest : [], left: isKnown ? reference?.left ?? [] : [],
-                                right: isKnown ? reference?.right ?? [] : [], voice: voice,
-                                playsNothing: playsNothing))
+            blocks.append(Block(rest: isKnown ? rest : [], left: reference?.left ?? [], right: reference?.right ?? [],
+                                voice: voice, playsNothing: playsNothing, knowsTheDelay: knowsTheDelay,
+                                followsSilence: nextFollowsSilence))
+            nextFollowsSilence = false
             waiting += 1
         }
+    }
+
+    /// The Mac was silent until now: nothing is missing before the next block.
+    func nothingPlayedBefore() { lock.withLock { nextFollowsSilence = true } }
+
+    /// Whether what the Mac plays was heard within 0.3 s when the words were. True too with nothing here.
+    func knowsTheDelay(ofWordsAt times: [UInt64]) -> Bool {
+        guard let latest = times.max() else { return true }
+        return sentOut.last { ($0.end ?? 0) - Self.nanosPerBlock <= Double(latest) }?.knowsTheDelay ?? true
     }
 
     /// The next `count` blocks went out, the last one ending at `end`, on the clock of `AudioChunk.hostTimeNanos`.
@@ -167,6 +189,7 @@ final class VoiceEvidence: @unchecked Sendable {
         lock.withLock {
             blocks = []
             waiting = 0
+            nextFollowsSilence = false
         }
     }
 
@@ -183,6 +206,88 @@ final class VoiceEvidence: @unchecked Sendable {
     }
 
     // MARK: - For the words
+
+    /// What the Mac played from `lead` seconds before the first word to `trail` after the last one, in mono at 16 kHz, and
+    /// when that starts, in seconds of `Transcript.wordTimes`'s clock. Nil when a part of it did not come while the words
+    /// were said, or when nobody knows whether the reference works.
+    ///
+    /// `needsTheLead`: nil also when something played before the words and is not here.
+    func played(around times: [UInt64], lead: Double, trail: Double, needsTheLead: Bool = false,
+                after before: VoiceEvidence? = nil) -> (samples: [Float], start: Double)? {
+        guard times.count > 1, let earliest = times.min(), let latest = times.max() else { return nil }
+        let own = sentOut, all = (before.map { $0.leading(to: own.first) } ?? []) + own
+        func part(from start: Double, to end: Double) -> Range<Int>? {
+            guard let first = all.firstIndex(where: { ($0.end ?? 0) > start }) else { return nil }
+            let last = all[first...].firstIndex { ($0.end ?? .infinity) - Self.nanosPerBlock >= end } ?? all.count
+            return first < last ? first..<last : nil
+        }
+        guard let words = part(from: Double(earliest), to: Double(latest)),
+              let first = all[words.lowerBound].end, first - Self.nanosPerBlock <= Double(earliest) + Self.gapAllowed,
+              let last = all[words.upperBound - 1].end, last >= Double(latest) - Self.gapAllowed,
+              Double(all[words].count { $0.left.isEmpty }) <= Self.missingAllowed * Double(words.count),
+              var wide = part(from: Double(earliest) - lead * 1e9, to: Double(latest) + trail * 1e9) else { return nil }
+        if needsTheLead {
+            if let silent = all[wide.lowerBound...words.lowerBound].lastIndex(where: \.followsSilence) {
+                wide = silent..<wide.upperBound
+            } else if let first = all[wide.lowerBound].end, first - Self.nanosPerBlock > Double(earliest) - lead * 1e9 + Self.gapAllowed {
+                return nil
+            }
+            let missing = all[wide].count { $0.left.isEmpty && !$0.playsNothing }
+            guard Double(missing) <= Self.missingAllowed * Double(wide.count) else { return nil }
+        }
+        guard let start = all[wide.lowerBound].end, let end = all[wide.upperBound - 1].end,
+              abs(end - start - Double(wide.count - 1) * Self.nanosPerBlock) < Self.gapAllowed else { return nil }
+        let silence = [Float](repeating: 0, count: Self.block)
+        func samples(_ mixed: (Float, Float) -> Float) -> [Float] {
+            all[wide].flatMap { $0.left.isEmpty ? silence : zip($0.left, $0.right).map(mixed) }
+        }
+        let left = samples { one, _ in one }, both = samples { ($0 + $1) / 2 }
+        // Opposite channels cancel out in the middle.
+        let samples = vDSP.rootMeanSquare(both) < 0.1 * vDSP.rootMeanSquare(left) ? left : both
+        // Zeros may be of a capture nobody allowed.
+        guard samples.contains(where: { $0 != 0 }) || all[wide].allSatisfy(\.playsNothing) else { return nil }
+        return (samples, (start - Self.nanosPerBlock) / 1e9)
+    }
+
+    /// `seconds` from when the Mac played it to when its sound is in the words, up to 3.2: for an output that holds it back
+    /// for longer than the canceller follows. `rhythm`: how much the words rise and fall with it, 1 at most. Nil when it is
+    /// not heard in them.
+    func delay(ofWordsAt times: [UInt64], after before: VoiceEvidence? = nil) -> (seconds: Double, rhythm: Float)? {
+        guard let earliest = times.min(), let latest = times.max() else { return nil }
+        let own = sentOut, all = (before.map { $0.leading(to: own.first) } ?? []) + own
+        guard let first = all.firstIndex(where: { ($0.end ?? 0) > Double(earliest) }) else { return nil }
+        let words = all[first...].prefix { ($0.end ?? .infinity) - Self.nanosPerBlock < Double(latest) }.prefix(Self.longestDelay)
+        let size = Self.size * Self.longer, start = Self.longestDelay * Self.block
+        var rest = [Float](repeating: 0, count: size), reference = rest
+        for index in words.indices where all[index].isKnown {
+            let place = start + (index - first) * Self.block
+            rest.replaceSubrange(place..<place + Self.block, with: all[index].rest)
+        }
+        for index in max(0, first - Self.longestDelay)..<words.endIndex where !all[index].left.isEmpty {
+            let place = start + (index - first) * Self.block
+            reference.replaceSubrange(place..<place + Self.block, with: vDSP.add(all[index].left, all[index].right))
+        }
+        guard rest.contains(where: { $0 != 0 }), reference.contains(where: { $0 != 0 }), let inverse = Self.longInverse,
+              let a = Self.flat(reference, longer: Self.longer), let b = Self.flat(rest, longer: Self.longer) else { return nil }
+        let real = vDSP.add(vDSP.multiply(a.real, b.real), vDSP.multiply(a.imaginary, b.imaginary))
+        let imaginary = vDSP.subtract(vDSP.multiply(a.real, b.imaginary), vDSP.multiply(a.imaginary, b.real))
+        var outReal = [Float](repeating: 0, count: size), outImaginary = outReal
+        vDSP_DFT_Execute(inverse, real, imaginary, &outReal, &outImaginary)
+        let lags = 0..<start
+        let power = vDSP.add(vDSP.square(outReal[lags]), vDSP.square(outImaginary[lags]))
+        let peak = vDSP.indexOfMaximum(power), mean = vDSP.mean(power)
+        guard mean > 0, 10 * log10(peak.1 / mean) >= Self.delayFound else { return nil }
+        func levels(_ samples: [Float], from place: Int) -> [Float] {
+            words.indices.map { index in
+                let first = place + (index - words.startIndex) * Self.block
+                return log10(vDSP.meanSquare(samples[first..<first + Self.block]) + 1e-9)
+            }
+        }
+        let heard = levels(rest, from: start), played = levels(reference, from: start - Int(peak.0))
+        let swing = vDSP.add(-vDSP.mean(heard), heard), swingPlayed = vDSP.add(-vDSP.mean(played), played)
+        let rhythm = vDSP.dot(swing, swingPlayed) / (vDSP.sumOfSquares(swing) * vDSP.sumOfSquares(swingPlayed) + 1e-9).squareRoot()
+        return (Double(peak.0) / EchoCanceller.sampleRate, rhythm)
+    }
 
     /// Judges the whole of the words, by when each one started and when the last one ended (`Transcript.wordTimes`). One
     /// word that may be the loudspeaker's is enough to say so: a person who says "abre" over a video that goes on with
@@ -207,10 +312,11 @@ final class VoiceEvidence: @unchecked Sendable {
             guard let start = all[part.lowerBound].end, let end = all[part.upperBound - 1].end else { return false }
             return abs(end - start - Double(part.count - 1) * Self.nanosPerBlock) < Self.gapAllowed
         }
-        if first >= Self.silenceBefore {
+        let last = index(at: Double(times[times.count - 1])) ?? all.count
+        let silenceBefore = all[min(last, all.count - 1)].knowsTheDelay ? Self.silenceBefore : Self.silenceBeforeWhenLate
+        if first >= silenceBefore {
             // And a little after them: a word may have been marked early.
-            let last = index(at: Double(times[times.count - 1])) ?? all.count
-            let part = first - Self.silenceBefore ..< min(last + Self.trail, all.count)
+            let part = first - silenceBefore ..< min(last + Self.trail, all.count)
             if all[part].allSatisfy(\.playsNothing), isWhole(part) { return Reading(origin: .silence) }
         }
 
@@ -304,6 +410,15 @@ final class VoiceEvidence: @unchecked Sendable {
     nonisolated(unsafe) private static let forward = vDSP_DFT_zop_CreateSetup(nil, vDSP_Length(size), .FORWARD)
     nonisolated(unsafe) private static let inverse = vDSP_DFT_zop_CreateSetup(nil, vDSP_Length(size), .INVERSE)
 
+    /// The same for ``delay(ofWordsAt:after:)``, eight times as long: 8 s.
+    private static let longer = 8
+    nonisolated(unsafe) private static let longForward = vDSP_DFT_zop_CreateSetup(nil, vDSP_Length(size * longer), .FORWARD)
+    nonisolated(unsafe) private static let longInverse = vDSP_DFT_zop_CreateSetup(nil, vDSP_Length(size * longer), .INVERSE)
+    /// Blocks: 3.2 s.
+    private static let longestDelay = 200
+    /// Decibels over the mean of all the lags. Chance gives 10 to 12 in so many.
+    private static let delayFound: Float = 17
+
     private struct Spectrum {
         var real: [Float]
         var imaginary: [Float]
@@ -355,8 +470,9 @@ final class VoiceEvidence: @unchecked Sendable {
     }
 
     /// The spectrum with every part of the band as strong as the others, so that a vowel does not hide the rest.
-    private static func flat(_ samples: [Float]) -> Spectrum? {
-        guard let forward else { return nil }
+    private static func flat(_ samples: [Float], longer: Int = 1) -> Spectrum? {
+        guard let forward = longer == 1 ? forward : longForward else { return nil }
+        let size = size * longer, band = band.lowerBound * longer..<band.upperBound * longer, smoothing = smoothing * longer
         let silence = [Float](repeating: 0, count: size)
         var real = silence, imaginary = silence
         vDSP_DFT_Execute(forward, samples, silence, &real, &imaginary)

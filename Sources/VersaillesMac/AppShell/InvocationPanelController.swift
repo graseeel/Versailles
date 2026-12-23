@@ -287,8 +287,15 @@ public final class InvocationPanelController {
         let isRequest: (_ words: String, _ soundPlaying: Bool) -> Bool
         let hintOverSound: (_ words: String) -> String?
         let saidByName: (_ words: String) -> String?
-        let measure: (Transcript) -> MeasuredVoice?
+        let passesWhenNobodyCanTell: (_ words: String) -> Bool
+        let measure: (Transcript) async -> MeasuredVoice?
+        let measureBySound: (Transcript) -> MeasuredVoice?
     }
+    /// The words of a final are being compared with what this Mac played: the window does not close on them.
+    /// The last final was of this Mac: the end of it is still to come.
+    private var hasSetAside = false
+    private var isMeasuring = false
+    private var windowEndedMeanwhile = false
     /// The pill said, in this conversation, how to be heard over sound. Once is enough: a video keeps talking.
     private var gaveSoundHint = false
     private var soundHint: Task<Void, Never>?
@@ -462,16 +469,21 @@ public final class InvocationPanelController {
     /// `hintOverSound`: the line the pill shows for a moment when words were ignored only because something plays; nil for
     /// words that ask for nothing. `saidByName`: what follows the assistant's name, nil when the words do not open with it;
     /// an answer said so counts over sound too. `measure`: what the microphone says of the words of a final
-    /// said over sound (`Transcript.measured`). Measured, they need no name.
+    /// said over sound (`Transcript.measured`). Of somebody near, they need no name; of the loudspeaker, they ask for nothing.
+    /// `measureBySound`: the same at once, for words that ask for nothing anyway. `passesWhenNobodyCanTell`: what is obeyed
+    /// besides `isRequest` when it says nothing.
     public func configureConversation(
         window: Duration, soundPlaying: @escaping () -> Bool?,
         isRequest: @escaping (_ words: String, _ soundPlaying: Bool) -> Bool,
         hintOverSound: @escaping (_ words: String) -> String? = { _ in nil },
         saidByName: @escaping (_ words: String) -> String? = { _ in nil },
-        measure: @escaping (Transcript) -> MeasuredVoice? = { _ in nil }
+        passesWhenNobodyCanTell: @escaping (_ words: String) -> Bool = { _ in false },
+        measure: @escaping (Transcript) async -> MeasuredVoice? = { _ in nil },
+        measureBySound: @escaping (Transcript) -> MeasuredVoice? = { _ in nil }
     ) {
         conversation = Conversation(window: window, soundPlaying: soundPlaying, isRequest: isRequest, hintOverSound: hintOverSound,
-                                    saidByName: saidByName, measure: measure)
+                                    saidByName: saidByName, passesWhenNobodyCanTell: passesWhenNobodyCanTell,
+                                    measure: measure, measureBySound: measureBySound)
     }
 
     /// `hold`: opened by pressing the shortcut, which is still down. The microphone opens now and listens until
@@ -862,11 +874,18 @@ public final class InvocationPanelController {
                 if case let .transcript(transcript) = event, transcript.isFinal, self?.conversing == true,
                    self?.liveSpeechTurnRunning == true,
                    let adapter = self?.coordinator as? InvocationCoordinatorAdapter,
-                   await adapter.session.hasPendingConfirmation {
-                    await adapter.session.handleTranscript(self?.markedAsAnswer(transcript) ?? transcript)
+                   let question = await adapter.session.pendingQuestion {
+                    let answer = await self?.markedAsAnswer(transcript) ?? transcript
+                    guard !Task.isCancelled else { break }
+                    await adapter.session.handleAnswer(answer, to: question)
                     continue
                 }
+                if self?.setsAside(event) == true { continue }
+                // Nothing else of this microphone is read meanwhile, so no utterance passes the one before it.
+                let event = await self?.measured(event) ?? event
+                guard !Task.isCancelled else { break }
                 self?.handleVoiceEvent(event)
+                self?.closeIfTheWindowEnded()
                 if let concrete = self?.coordinator as? InvocationCoordinatorAdapter {
                     if case let .transcript(transcript) = event, transcript.isFinal {
                         await concrete.session.endUtterance()
@@ -896,6 +915,27 @@ public final class InvocationPanelController {
                 guard self?.isTyping != true else { continue }
                 self?.fail(appText("A escuta foi interrompida por um erro.", "An error interrupted listening."))
             }
+        }
+    }
+
+    /// Called by name, the first to speak was this Mac: its sentence and the end of it are nobody's, and the pill goes on
+    /// listening for what was left of its time.
+    private func setsAside(_ event: VoiceEvent) -> Bool {
+        switch event {
+        case let .transcript(transcript) where transcript.isFinal && transcript.measured == .loudspeaker && !conversing && !holding:
+            hasSetAside = true
+            model.forgetHeard()
+            handle(.speechSetAside)
+            return true
+        case .endpointReached where hasSetAside:
+            hasSetAside = false
+            return true
+        case .userSpeechStarted, .transcript:
+            // Another sentence before the end of that one: the pill hears again.
+            if hasSetAside { handle(.userSpeechStarted) }
+            hasSetAside = false
+            return false
+        default: return false
         }
     }
 
@@ -1065,9 +1105,9 @@ public final class InvocationPanelController {
         return transcript
     }
 
-    /// The answer to the question on the screen says what it was heard over and what the microphone measured, as a request
+    /// The answer to the question on the screen, or what sounds like a stop, says what it was heard over and what the microphone measured, as a request
     /// does, and whether it had the name.
-    func markedAsAnswer(_ heard: Transcript) -> Transcript {
+    func markedAsAnswer(_ heard: Transcript) async -> Transcript {
         var answer = markedAsConversation(heard)
         utteranceHeardSound = false
         utteranceHasWords = false
@@ -1075,25 +1115,78 @@ public final class InvocationPanelController {
             answer.text = words
             answer.origin = .wakePhrase
         }
-        // Only an answer: whoever is in the room, talk over sound takes no question's place.
-        if answer.conversation == .playing, ConfirmationMatcher.isAnswer(answer.text) { answer.measured = conversation?.measure(heard) }
+        // Not the rest: whoever is in the room, talk over sound takes no question's place.
+        if answer.conversation == .playing, !StopPhrases.stopsTheAssistant(answer.text), ConfirmationMatcher.isAnswer(answer.text)
+            || StopPhrases.isStop(normalized: TextNormalizer.normalize(answer.text), config: .default) {
+            answer.measured = await conversation?.measure(heard)
+        }
         return answer
+    }
+
+    /// A final of a conversation said over sound, with what the microphone says of its words. Stopping waits for nothing.
+    private func measured(_ event: VoiceEvent) async -> VoiceEvent {
+        guard case let .transcript(heard) = event, heard.isFinal, conversing, isOpen, let conversation,
+              !StopPhrases.stopsTheAssistant(heard.text), !Self.endsTheConversation(heard.text) else { return event }
+        var transcript = markedAsConversation(heard)
+        guard transcript.conversation == .playing else { return event }
+        // "Espera que eu vou te mostrar" asks for nothing in silence, and reads as a stop over sound.
+        guard conversation.isRequest(heard.text, false) || conversation.isRequest(heard.text, true)
+            || conversation.passesWhenNobodyCanTell(heard.text) else {
+            transcript.measured = conversation.measureBySound(transcript)
+            return .transcript(transcript)
+        }
+        isMeasuring = true
+        transcript.measured = await conversation.measure(transcript)
+        isMeasuring = false
+        return .transcript(transcript)
+    }
+
+    /// The window ended while the last words were being measured, and they asked for nothing.
+    private func closeIfTheWindowEnded() {
+        guard windowEndedMeanwhile else { return }
+        windowEndedMeanwhile = false
+        guard conversing, isOpen, liveSpeechQueueTask == nil else { return }
+        logListeningEnd("timeout")
+        close()
+    }
+
+    private static func endsTheConversation(_ text: String) -> Bool {
+        endOfConversationPhrases.contains(TextNormalizer.words(TextNormalizer.normalize(text)).joined(separator: " "))
     }
 
     /// Whether a request cut from an utterance said over sound may run by itself.
     private func passesOverSound(_ request: LiveSpeechRequest) -> Bool {
         switch request.kind {
         case let .immediate(transcript), let .clauseTurn(transcript), let .finalTurn(transcript):
-            transcript.conversation != .playing || conversation?.isRequest(transcript.text, true) == true
-        case .deferred, .finalHandled, .corrected, .stop: true
+            transcript.conversation != .playing || transcript.measured != .loudspeaker && isRequestOverSound(transcript)
+        // A longer one waits for the final: "para" may go on with "quem não me conhece".
+        case let .stop(transcript):
+            transcript.conversation != .playing || StopPhrases.stopsTheAssistant(transcript.text)
+                || transcript.isFinal && isRequestOverSound(transcript)
+        case .deferred, .finalHandled, .corrected: true
         }
     }
 
-    /// Nothing but local commands acts before the final in a conversation: talk must not become a turn halfway.
+    /// By what the microphone said of the words: as in silence, never, or only what does no harm.
+    private func isRequestOverSound(_ transcript: Transcript) -> Bool {
+        guard let conversation else { return false }
+        switch transcript.measured {
+        case .room, .silence: return conversation.isRequest(transcript.text, false)
+        case .loudspeaker: return false
+        case .partly: return conversation.isRequest(transcript.text, true)
+        case nil: return conversation.isRequest(transcript.text, true) || conversation.passesWhenNobodyCanTell(transcript.text)
+        }
+    }
+
+    /// Nothing but local commands acts before the final in a conversation: talk must not become a turn halfway. Over sound
+    /// only "pare" does: who spoke is told by the whole sentence.
     private func localClausesOnly(_ requests: [LiveSpeechRequest]) -> [LiveSpeechRequest] {
         var local: [LiveSpeechRequest] = []
         for request in requests {
             switch request.kind {
+            case let .immediate(transcript) where transcript.conversation == .playing:
+                _ = liveSpeech?.revoke(request)
+                return local
             case .clauseTurn, .deferred:
                 // Taken back, and with it everything after: the final turn carries these words.
                 _ = liveSpeech?.revoke(request)
@@ -1132,19 +1225,18 @@ public final class InvocationPanelController {
         // In silence, the first words are what the person opened the pill for; later ones pass the rule of the open
         // window. Over sound, so do the first ones.
         let acted = (liveSpeech?.actedCount ?? 0) > 0
-        if transcript.conversation == .playing { transcript.measured = conversation?.measure(transcript) }
         // An output left open that plays nothing, as a paused video's, is silence.
         if transcript.measured == .silence { transcript.conversation = .silence }
         let overSound = transcript.conversation == .playing
         // Somebody in the room said them: they are judged as in silence, here and by the safety gate.
         let isVoiceInTheRoom = overSound && transcript.measured == .room
-        let isRequest = conversation?.isRequest(transcript.text, overSound && !isVoiceInTheRoom) != false
+        let isRequest = overSound ? isRequestOverSound(transcript) : conversation?.isRequest(transcript.text, false) != false
         if isVoiceInTheRoom, isRequest { transcript.isJudgedRequest = true }
         if !acted, conversationHadRequest || overSound, !isRequest {
             ShortcutTrace.log("conversation: not a request, ignored chars=\(transcript.text.count) sound=\(overSound)")
             transcripts.record(.discarded, transcript.text)
             model.forgetHeard()
-            if overSound, !isVoiceInTheRoom { showSoundHint(for: transcript.text) }
+            if overSound, !isVoiceInTheRoom, transcript.measured != .loudspeaker { showSoundHint(for: transcript.text) }
             startNextUtterance()
             return
         }
@@ -1250,11 +1342,16 @@ public final class InvocationPanelController {
     /// The same timer as the idle timeout, with the open window's time.
     private func armConversationWindow() {
         idleTimer?.cancel()
+        windowEndedMeanwhile = false
         guard let window = conversation?.window else { return }
         idleTimer = Task { [weak self, watchdogSleep] in
             do { try await watchdogSleep(window) } catch { return }
             // A request still running restarts the window when it ends.
             guard !Task.isCancelled, let self, conversing, isOpen, liveSpeechQueueTask == nil else { return }
+            guard !isMeasuring else {
+                windowEndedMeanwhile = true
+                return
+            }
             logListeningEnd("timeout")
             close()
         }

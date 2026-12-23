@@ -49,6 +49,13 @@ public enum MeasuredVoice: String, Hashable, Sendable {
     case room
     /// The output was open and played nothing, from a little before them to their end.
     case silence
+    /// The words are the ones this Mac was playing at that moment: nobody asked for anything.
+    case loudspeaker
+    /// Some of them are: somebody may have spoken together with what was playing.
+    case partly
+
+    /// Whether they are proven not to come out of the loudspeaker, and so are read as words said in silence.
+    public var isSomebodyNear: Bool { self == .room || self == .silence }
 }
 
 /// Who the safety gate may take the words of a request for.

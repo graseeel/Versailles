@@ -27,11 +27,27 @@ final class EchoRoom {
 
     var isKnown: Bool { learned >= Self.knownAfter }
 
+    /// The output may hold the sound back for seconds.
+    var mayBeLate = false
+    /// Whether what the Mac plays is heard within the 0.3 s the canceller follows. Its own word is not enough: over a voice
+    /// 2 s late it finds a delay too, a wrong one. What it takes out tells: 10 dB or more in time, and next to nothing late.
+    var knowsTheDelay: Bool { !mayBeLate && takesOut }
+    private var takesOut = false
+    /// Energy of about the last second of music, before and after the canceller.
+    private var before: Float = 0
+    private var after: Float = 0
+    private var followed = 0
+    /// 5 dB over 1 s. With 3, a voice over a loud song, 0.8 s late, was still taken for one in time.
+    private static let enoughTakenOut: Float = 3.2
+    private static let followedFor = 62
+
     /// Another loudspeaker or microphone: everything is to be learned again.
     func forget() {
         canceller.reset()
         learned = 0
         volume = nil
+        takesOut = false
+        (before, after, followed) = (0, 0, 0)
     }
 
     /// Takes the music out of `output`, which comes with the microphone's sound; nil when there was none to take out.
@@ -44,10 +60,20 @@ final class EchoRoom {
         }
         for past in block.playedBefore { canceller.playedUnheard(left: past.left, right: past.right) }
         if !isRepeat, !isKnown, Self.hasMusic(block) { learned += 1 }
-        return output.withUnsafeMutableBufferPointer {
+        let report = output.withUnsafeMutableBufferPointer {
             canceller.process(microphone: block.microphone, left: reference.left, right: reference.right,
                               output: $0.baseAddress!)
         }
+        if !isRepeat, !takesOut, Self.hasMusic(block) { follow(block.microphone, left: output) }
+        return report
+    }
+
+    private func follow(_ microphone: [Float], left: [Float]) {
+        let keep: Float = 1 - 1 / Float(Self.followedFor)
+        before = keep * before + vDSP.meanSquare(microphone)
+        after = keep * after + vDSP.meanSquare(left)
+        followed += 1
+        takesOut = followed >= Self.followedFor && before > Self.enoughTakenOut * after
     }
 
     /// Whether there is something in it to learn the room from.
@@ -200,7 +226,8 @@ final class CleanSpeech {
         var output = block.microphone
         let report = room.clean(block, isRepeat: isRepeat, output: &output)
         evidence?.add(rest: output, reference: report == nil ? nil : block.reference, voice: report?.voice ?? .init(),
-                      isKnown: knewTheRoom, playsNothing: report != nil && block.referenceWorks && !EchoRoom.hasMusic(block))
+                      isKnown: knewTheRoom, playsNothing: report != nil && block.referenceWorks && !EchoRoom.hasMusic(block),
+                      knowsTheDelay: room.knowsTheDelay)
         var mayBeSomebodyNear = true
         // With nothing playing, whatever is heard is somebody.
         if let evidence, let report, knewTheRoom, EchoRoom.hasMusic(block) {

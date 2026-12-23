@@ -277,6 +277,7 @@ private struct RecordedVoice: InvocationVoiceControlling {
         try await base.startListening(locale: locale, format: format)
     }
     func stopListening() async { await base.stopListening() }
+    func stopListeningAfterTheRequest() async { await base.stopListeningAfterTheRequest() }
     func setManualEndpointing(_ manual: Bool) async { await base.setManualEndpointing(manual) }
     func finishUtterance() async { await base.finishUtterance() }
 }

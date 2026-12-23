@@ -220,15 +220,15 @@ final class AppComposition {
             if let heldFor {
                 let milliseconds = heldFor.components.seconds * 1000 + heldFor.components.attoseconds / 1_000_000_000_000_000
                 ShortcutTrace.log("hold released after \(milliseconds) ms (tap limit \(ShortcutHold.tapLimit))")
+                // Now, even with the pill still getting ready: what is said from here on is not for it.
+                assembly.tail.endAtTheRelease()
             }
             switch action {
             case .passThrough:
                 answering?.drop()
                 activated()
             case let .end(release): invocation?.endHold(release)
-            case .endAnswer:
-                assembly.tail.endAtTheRelease()
-                answering?.release()
+            case .endAnswer: answering?.release()
             case .none, .open, .cancel, .answer, .dropAnswer: break
             }
         case .cancelled:

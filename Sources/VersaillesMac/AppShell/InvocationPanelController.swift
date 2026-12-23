@@ -10,6 +10,8 @@ public protocol InvocationVoiceControlling: Sendable {
     var level: AsyncStream<Float> { get }
     func startListening(locale: String, format: AudioFormat) async throws
     func stopListening() async
+    /// The same after a request made by voice: the microphone goes on for whoever hears "pare" while it runs.
+    func stopListeningAfterTheRequest() async
     /// The microphone and the recognizer are really running. `VoicePipeline.start` can return without
     /// error and without listening (a stop crossed it), so the panel checks.
     var isListeningNow: Bool { get async }
@@ -21,6 +23,7 @@ public protocol InvocationVoiceControlling: Sendable {
 
 public extension InvocationVoiceControlling {
     var isListeningNow: Bool { get async { true } }
+    func stopListeningAfterTheRequest() async { await stopListening() }
     func setManualEndpointing(_ manual: Bool) async {}
     func finishUtterance() async {}
 }
@@ -45,6 +48,10 @@ public struct InvocationVoiceAdapter: InvocationVoiceControlling {
 
     public func stopListening() async {
         await pipeline.stop()
+    }
+
+    public func stopListeningAfterTheRequest() async {
+        await pipeline.stop(leavingItFor: .nextRequest)
     }
 
     public var isListeningNow: Bool {
@@ -707,7 +714,7 @@ public final class InvocationPanelController {
             case .openMicrophone:
                 startMicrophone()
             case .closeMicrophone:
-                stopMicrophone()
+                stopMicrophone(afterARequestByName: effects.contains(.submitVoice) && finalVoiceTranscript?.origin == .wakePhrase)
             case .discardAudio:
                 giveUpSpeech()
                 finalVoiceTranscript = nil
@@ -816,7 +823,7 @@ public final class InvocationPanelController {
         }
     }
 
-    private func stopMicrophone() {
+    private func stopMicrophone(afterARequestByName: Bool = false) {
         microphoneTask?.cancel()
         microphoneTask = nil
         microphoneWatchdog?.cancel()
@@ -832,7 +839,9 @@ public final class InvocationPanelController {
         levelTask = nil
         errorTask = nil
         model.update(phase: model.phase, mode: model.mode, announcement: model.announcement, audioLevel: 0)
-        Task { [voice] in await voice.stopListening() }
+        Task { [voice] in
+            if afterARequestByName { await voice.stopListeningAfterTheRequest() } else { await voice.stopListening() }
+        }
     }
 
     private func subscribeToVoice() {
@@ -1622,7 +1631,7 @@ public final class InvocationPanelController {
     private func submit(_ transcript: Transcript, kind: InvocationInputKind) {
         finalVoiceTranscript = nil
         resetLiveSpeech()
-        stopMicrophone()
+        stopMicrophone(afterARequestByName: kind == .voice && transcript.origin == .wakePhrase)
         submissionMessage = nil
         if pendingQuestion != nil {
             pendingQuestion = nil

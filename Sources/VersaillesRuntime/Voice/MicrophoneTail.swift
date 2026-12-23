@@ -63,10 +63,14 @@ public final class MicrophoneTail: @unchecked Sendable {
     public static let seconds = 4.0
     /// Pieces that whoever listens may have waiting: all that is kept comes in one go, 10 ms each from some microphones.
     public static let piecesWaiting = 512
+    /// Who lets go of the shortcut with the last syllable still says it: in a real recording it faded within this.
+    public static let afterTheRelease: Duration = .milliseconds(250)
     /// After the last word of the assistant the loudspeaker (or a Bluetooth headset) still plays for a moment.
     public static let afterSpeech: Duration = .milliseconds(400)
     /// A microphone that opens waits at most this much of its own audio for the one before it to reach it.
     private static let patience = 0.3
+    /// The same for "pare", which nothing holds back for long.
+    private static let patienceToStop = 0.1
     /// The stamps shake with the load: up to this much between two microphones is no hole.
     private static let seam: UInt64 = 40_000_000
     /// Between two buffers of the same microphone, this much missing is audio that was lost.
@@ -89,6 +93,12 @@ public final class MicrophoneTail: @unchecked Sendable {
         /// The shortcut is down, or was, and nobody listened yet; and when it came up.
         var isPressed = false
         var ends: UInt64?
+        /// The same moment, for the request that is listened to now.
+        var limit: UInt64?
+        /// Where the last microphone that joined took over: what it heard before that was given already.
+        var seam: UInt64 = 0
+        /// Who listens next only looks for "pare".
+        var isToStop = false
         var repliesPlaying = 0
         var quietAt: UInt64 = 0
         var waiting: [AsyncStream<Void>.Continuation] = []
@@ -142,7 +152,7 @@ public final class MicrophoneTail: @unchecked Sendable {
 
     /// The shortcut came up. Who listens for what was said with it, if not ready yet, gets nothing said after it.
     public func endAtTheRelease() {
-        let moment = now()
+        let moment = now() + UInt64(Self.afterTheRelease / .nanoseconds(1))
         withState { if $0.isPressed { $0.ends = moment } }
     }
 
@@ -164,10 +174,13 @@ public final class MicrophoneTail: @unchecked Sendable {
 
     // MARK: - The microphones
 
-    /// `microphone` is about to open, or somebody else starts to listen to it.
-    public func opening(_ microphone: Microphone) {
+    /// `microphone` is about to open, or somebody else starts to listen to it. `toStop`: only for "pare", which is worth
+    /// hearing even with a hole after it.
+    public func opening(_ microphone: Microphone, toStop: Bool = false) {
         withState { state in
             state.joining = microphone
+            state.isToStop = toStop
+            if microphone == .request { state.limit = nil }
             state.aside = []
         }
     }
@@ -182,7 +195,7 @@ public final class MicrophoneTail: @unchecked Sendable {
                 state.joining = nil
                 waiting = Self.joined(&state)
             } else if state.joining == microphone {
-                left = join(microphone, keeps: false, in: &state)
+                left = join(microphone, keeps: false, isRead: true, in: &state)
                 waiting = Self.joined(&state)
             }
             if state.owner == microphone {
@@ -203,17 +216,18 @@ public final class MicrophoneTail: @unchecked Sendable {
             if state.joining == microphone {
                 state.aside.append(heard)
                 guard mayJoin(microphone, state) else { return ([], [], false) }
-                let given = join(microphone, keeps: keeps, in: &state)
+                let given = join(microphone, keeps: keeps, isRead: isRead, in: &state)
                 return (given, Self.joined(&state), false)
             }
             if state.owner == nil { state.owner = microphone }
             // The one before, after the next took its place.
             guard state.owner == microphone else { return (isRead ? [heard] : [], [], false) }
+            guard let heard = heard.since(state.seam) else { return ([], [], false) }
             if keeps { Self.append(heard, to: &state) }
             // The listening for the name reads the sound itself.
             let reads = keeps && !(isRead && microphone == .wake) && Self.isTimeToRead(heard, &state)
             // The end of a reply is never the start of what the open window hears.
-            let given = microphone == .wake ? heard.since(state.quietAt) : heard
+            let given = microphone == .wake ? heard.since(state.quietAt) : state.limit.map(heard.until) ?? heard
             return (given.map { [$0] } ?? [], [], reads)
         }
         waiting.forEach { $0.finish() }
@@ -282,18 +296,20 @@ public final class MicrophoneTail: @unchecked Sendable {
     private func mayJoin(_ microphone: Microphone, _ state: State) -> Bool {
         guard let first = state.aside.first, let last = state.line.last, let owner = state.owner, owner != microphone,
               last.end < first.start else { return true }
-        return state.aside.reduce(0) { $0 + $1.duration } >= Self.patience
+        return state.aside.reduce(0) { $0 + $1.duration } >= (state.isToStop ? Self.patienceToStop : Self.patience)
     }
 
-    private func join(_ microphone: Microphone, keeps: Bool, in state: inout State) -> [Heard] {
+    private func join(_ microphone: Microphone, keeps: Bool, isRead: Bool, in state: inout State) -> [Heard] {
         let begins = max(state.begins, state.quietAt)
         var before: [Heard] = [], own = state.aside
+        state.seam = 0
         if state.owner == microphone {
             before = state.line.compactMap { $0.since(begins) }
         } else if let last = state.line.last, let first = own.first, last.chunk.format == first.chunk.format,
-                  first.start <= last.end + Self.seam {
+                  state.isToStop || first.start <= last.end + Self.seam {
             before = state.line.compactMap { $0.since(begins) }
             own = own.compactMap { $0.since(last.end) }
+            state.seam = last.end
         }
         // The shortcut's own microphone gives all it hears, as always; the one of the window never the end of a reply.
         if microphone == .wake { own = own.compactMap { $0.since(begins) } }
@@ -302,9 +318,13 @@ public final class MicrophoneTail: @unchecked Sendable {
         state.owner = microphone
         state.line = []
         if keeps { (before + own).forEach { Self.append($0, to: &state) } }
+        // Opened ahead, with nobody listening yet, the release is still to come.
+        guard isRead else { return before + own }
         let ends = state.ends
         (state.isPressed, state.ends) = (false, nil)
-        guard microphone == .request, let ends else { return before + own }
+        // A release from before the call that opened this one is not its own.
+        guard microphone == .request, let ends, ends > state.begins else { return before + own }
+        state.limit = ends
         return (before + own).compactMap { $0.until(ends) }
     }
 

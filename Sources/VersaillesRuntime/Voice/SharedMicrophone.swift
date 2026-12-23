@@ -17,6 +17,14 @@ public protocol HandsOverAudioInput: AudioInput {
     /// Opens the microphone while the one who will listen gets ready. ``AudioInput/start(_:)`` with the same configuration
     /// follows, and starts from the first sound; ``AudioInput/stop()`` closes it if it never does.
     func openAhead(_ configuration: AudioInputConfiguration) async
+    /// ``AudioInput/start(_:)`` with what our other microphone heard since the request, only to look for "pare" in it.
+    func startToStop(_ configuration: AudioInputConfiguration) async throws -> AsyncThrowingStream<AudioChunk, Error>
+}
+
+public extension HandsOverAudioInput {
+    func startToStop(_ configuration: AudioInputConfiguration) async throws -> AsyncThrowingStream<AudioChunk, Error> {
+        try await start(configuration)
+    }
 }
 
 /// The microphone of the requests, shared by everybody who listens to it in turn: the request, "pare" and the answers
@@ -47,25 +55,28 @@ public actor SharedMicrophone {
         private let lock = NSLock()
         private var output: Output?
         private var listener: Listener?
-        /// For "pare", a microphone just opened gives all it hears, at once: nothing is cut or held to follow the one before.
+        /// Whether the one who listens gets what the microphone of the name heard too.
+        private var hearsBefore: Bool
+        /// For an answer, a microphone just opened gives all it hears, at once: nothing is cut or held to follow the one before.
         private var givesItsOwn: Bool
 
-        init(_ configuration: AudioInputConfiguration, tail: MicrophoneTail, for listener: Listener?, _ output: Output?) {
+        init(_ configuration: AudioInputConfiguration, tail: MicrophoneTail, for listener: Listener?, hearsBefore: Bool, _ output: Output?) {
             self.configuration = configuration
             self.tail = tail
             self.listener = listener
             self.output = output
-            givesItsOwn = listener == .commands
+            self.hearsBefore = hearsBefore
+            givesItsOwn = !hearsBefore
         }
 
         var hasListener: Bool { lock.withLock { listener != nil } }
         func isFor(_ listener: Listener) -> Bool { lock.withLock { self.listener == listener } }
 
         /// Somebody listens from now on, first to what waited for them.
-        func listen(_ listener: Listener, _ output: Output) {
+        func listen(_ listener: Listener, hearsBefore: Bool, _ output: Output) {
             lock.withLock {
-                tail.opening(.request)
-                (self.listener, self.output, givesItsOwn) = (listener, output, false)
+                tail.opening(.request, toStop: listener == .commands && hearsBefore)
+                (self.listener, self.output, self.hearsBefore, givesItsOwn) = (listener, output, hearsBefore, false)
             }
         }
 
@@ -102,7 +113,7 @@ public actor SharedMicrophone {
 
         /// With the lock held.
         private func give(_ heard: [MicrophoneTail.Heard]) {
-            for piece in heard where listener == .requests || piece.microphone == .request { output?.yield(piece.chunk) }
+            for piece in heard where hearsBefore || piece.microphone == .request { output?.yield(piece.chunk) }
         }
     }
 
@@ -135,7 +146,7 @@ public actor SharedMicrophone {
     /// For the words of a request or of an answer: with what another microphone heard just before.
     public nonisolated var requests: any HandsOverAudioInput { Input(microphone: self, listener: .requests, base: base) }
     /// For "pare" and the answers while a request runs. It hears only what this microphone heard, from its opening on: a word
-    /// said before a question is no answer to it. What it hears stays in the ``MicrophoneTail`` for the next request.
+    /// said before a question is no answer to it (but see ``HandsOverAudioInput/startToStop(_:)``). What it hears stays in the ``MicrophoneTail`` for the next request.
     public nonisolated var commands: any HandsOverAudioInput { Input(microphone: self, listener: .commands, base: base) }
 
     private struct Input: HandsOverAudioInput {
@@ -145,7 +156,10 @@ public actor SharedMicrophone {
 
         var level: AsyncStream<Float> { base.level }
         func start(_ config: AudioInputConfiguration) async throws -> AsyncThrowingStream<AudioChunk, Error> {
-            try await microphone.start(config, for: listener)
+            try await microphone.start(config, for: listener, hearsBefore: listener == .requests)
+        }
+        func startToStop(_ configuration: AudioInputConfiguration) async throws -> AsyncThrowingStream<AudioChunk, Error> {
+            try await microphone.start(configuration, for: listener, hearsBefore: true)
         }
         func stop() async { await microphone.stop(listener) }
         func stop(leavingItFor next: MicrophoneHandover) async { await microphone.stop(listener, leavingItFor: next) }
@@ -154,7 +168,7 @@ public actor SharedMicrophone {
 
     // MARK: - Who listens
 
-    private func start(_ configuration: AudioInputConfiguration, for listener: Listener) async throws
+    private func start(_ configuration: AudioInputConfiguration, for listener: Listener, hearsBefore: Bool) async throws
         -> AsyncThrowingStream<AudioChunk, Error> {
         if let ahead { await ahead.value }
         let (stream, output) = AsyncThrowingStream<AudioChunk, Error>.makeStream(
@@ -162,21 +176,21 @@ public actor SharedMicrophone {
         if let capture, !capture.hasListener {
             if capture.configuration == configuration {
                 stopWaiting()
-                capture.listen(listener, output)
+                capture.listen(listener, hearsBefore: hearsBefore, output)
                 return stream
             }
             await close(capture)
         }
         await closing?.value
-        try await open(configuration, for: listener, output)
+        try await open(configuration, for: listener, hearsBefore: hearsBefore, output)
         return stream
     }
 
-    private func open(_ configuration: AudioInputConfiguration, for listener: Listener?, _ output: Capture.Output?) async throws {
+    private func open(_ configuration: AudioInputConfiguration, for listener: Listener?, hearsBefore: Bool = true, _ output: Capture.Output?) async throws {
         isOpening = true
         defer { isOpening = false }
         // One that is open already goes on, and this start fails.
-        if capture == nil { tail.opening(.request) }
+        if capture == nil { tail.opening(.request, toStop: listener == .commands && hearsBefore) }
         let chunks: AsyncThrowingStream<AudioChunk, Error>
         do {
             chunks = try await base.start(configuration)
@@ -184,7 +198,7 @@ public actor SharedMicrophone {
             if capture == nil { tail.closed(.request) }
             throw error
         }
-        let capture = Capture(configuration, tail: tail, for: listener, output)
+        let capture = Capture(configuration, tail: tail, for: listener, hearsBefore: hearsBefore, output)
         self.capture = capture
         Task { [weak self, tail] in
             var failure: (any Error)?

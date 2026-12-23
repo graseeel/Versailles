@@ -54,7 +54,7 @@ public final class AppleSpeechSession: SpeechToTextSession, @unchecked Sendable 
     }
 
     /// Words as they come, each with its time in the audio.
-    private static var preset: SpeechTranscriber.Preset {
+    static var preset: SpeechTranscriber.Preset {
         var preset = SpeechTranscriber.Preset.progressiveTranscription
         preset.attributeOptions.insert(.audioTimeRange)
         return preset
@@ -130,7 +130,7 @@ public final class AppleSpeechSession: SpeechToTextSession, @unchecked Sendable 
     }
 
     /// Only a hint: a recognizer that refuses it still works.
-    private static func lean(_ analyzer: SpeechAnalyzer, toward words: [String]) async {
+    static func lean(_ analyzer: SpeechAnalyzer, toward words: [String]) async {
         guard !words.isEmpty else { return }
         let context = AnalysisContext()
         context.contextualStrings[.general] = words
@@ -187,13 +187,18 @@ public final class AppleSpeechSession: SpeechToTextSession, @unchecked Sendable 
         withState { $0.resultsTask = resultsTask }
     }
 
-    private func makePartial(from result: SpeechTranscriber.Result, epoch: UInt64) -> Transcript? {
-        let range = String(result.text.characters)
-        let words = result.text.runs.compactMap { run in
+    /// When each word of a result was said, in seconds from the start of the audio.
+    static func words(of result: SpeechTranscriber.Result) -> [Range<Double>] {
+        result.text.runs.compactMap { run in
             run.audioTimeRange.flatMap {
                 AppleTranscriptAccumulator.word(String(result.text[run.range].characters), from: $0.start.seconds, to: $0.end.seconds)
             }
         }
+    }
+
+    private func makePartial(from result: SpeechTranscriber.Result, epoch: UInt64) -> Transcript? {
+        let range = String(result.text.characters)
+        let words = Self.words(of: result)
         guard let (id, started, text, wordTimes) = withState({ state -> (UUID, Date, String, [UInt64]?)? in
             guard state.analysisEpoch == epoch, !state.cancelled, !state.failed else { return nil }
             let text = state.accumulator.ingest(range, isFinal: result.isFinal, words: words)

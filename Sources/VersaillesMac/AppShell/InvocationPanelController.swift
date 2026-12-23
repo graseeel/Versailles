@@ -291,9 +291,9 @@ public final class InvocationPanelController {
         let measure: (Transcript) async -> MeasuredVoice?
         let measureBySound: (Transcript) -> MeasuredVoice?
     }
-    /// The words of a final are being compared with what this Mac played: the window does not close on them.
     /// The last final was of this Mac: the end of it is still to come.
     private var hasSetAside = false
+    /// The words of a final are being compared with what this Mac played: the window does not close on them.
     private var isMeasuring = false
     private var windowEndedMeanwhile = false
     /// The pill said, in this conversation, how to be heard over sound. Once is enough: a video keeps talking.

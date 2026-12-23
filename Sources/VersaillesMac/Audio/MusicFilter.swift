@@ -43,6 +43,8 @@ final class MusicFilter: @unchecked Sendable {
         var interval: Double?
         /// Cleans the microphone that waits for the name too, not only the one of a request or of the open window.
         var cleansAtRest: Bool
+        /// Whether what this microphone hears may be compared from now on with what this Mac plays.
+        var compares: @Sendable (Microphone, Bool) -> Void = { _, _ in }
         var log: @Sendable (String, LogLevel) -> Void
 
         static let live = Environment(
@@ -57,6 +59,7 @@ final class MusicFilter: @unchecked Sendable {
             after: { queue, seconds, work in queue.asyncAfter(deadline: .now() + seconds, execute: work) },
             interval: 0.2,
             cleansAtRest: UserDefaults.standard.object(forKey: cleansAtRestKey) as? Bool ?? cleansAtRestByDefault,
+            compares: { VoiceInTheRoom.player(for: $0)?.keepReady($1) },
             log: { ShortcutTrace.log($0, level: $1, category: "music") })
     }
 
@@ -115,6 +118,8 @@ final class MusicFilter: @unchecked Sendable {
     /// The microphone that opened last: the canceller follows one at a time.
     private weak var owner: MicrophoneLane?
     private var windowIsOpen = false
+    /// The microphones whose words may be compared now.
+    private var compared: Set<Microphone> = []
     private var output: SystemOutput?
     private var stopWatching: (@Sendable () -> Void)?
     private var timer: (any DispatchSourceTimer)?
@@ -195,8 +200,10 @@ final class MusicFilter: @unchecked Sendable {
         // Sound that comes out late looks like nothing the Mac plays now: what it played before is read, at the moment the
         // sound itself shows. With none in it, all that may still be on its way.
         let knowsTheDelay = evidence.knowsTheDelay(ofWordsAt: times ?? [])
-        let found = knowsTheDelay ? nil : evidence.delay(ofWordsAt: times ?? [], after: former)
-        let late = knowsTheDelay ? 0 : found?.seconds, rhythm = (knowsTheDelay ? reading.rhythm : found?.rhythm) ?? 0
+        let known = knowsTheDelay ? reading.rhythm : nil
+        // The canceller has no rhythm to tell in the first second of a sound either.
+        let found = known == nil ? evidence.delay(ofWordsAt: times ?? [], after: former) : nil
+        let late = knowsTheDelay ? 0 : found?.seconds, rhythm = known ?? found?.rhythm
         let before = late == nil ? PlayedWords.beforeWhenLate : PlayedWords.before
         guard let player, let times, let played = evidence.played(
             around: times.map { $0 - min($0, UInt64((late ?? 0) * 1e9)) }, lead: before + PlayedSpeech.margin, trail: PlayedWords.after,
@@ -211,9 +218,14 @@ final class MusicFilter: @unchecked Sendable {
         let measured: MeasuredVoice = switch comparison.origin {
         case .loudspeaker: .loudspeaker
         case .partly: .partly
-        // Over what has no words, whatever is heard is somebody's.
-        case .room: !spoken.isEmpty && rhythm >= (knowsTheDelay ? VoiceEvidence.rhythmOfWhatPlayed : VoiceEvidence.rhythmOfLateSound)
-            ? .partly : .room
+        case .room where comparison.compared < player.wordsForProof && !comparison.isOneClearWord: .partly
+        // Over what has no words, whatever is heard is somebody's. Too few of them may still be sung, or said too low to be read:
+        // the rhythm tells.
+        case .room where spoken.isEmpty && comparison.compared >= player.wordsForProof: .room
+        // One word may be the played one written another way ("OK" for "Okay").
+        case .room where comparison.compared < 2 && !comparison.isOneClearWord: .partly
+        case .room:
+            VoiceEvidence.isSomebody(rhythm: rhythm, knowsTheDelay: knowsTheDelay, words: comparison.compared) ? .room : .partly
         }
         log(reading, origin: measured.rawValue, by: "words compared=\(comparison.compared)", timed: timed)
         return measured
@@ -271,8 +283,21 @@ final class MusicFilter: @unchecked Sendable {
         return false
     }
 
+    /// Only with a microphone open for more than the name, and this Mac heard playing.
+    private func updateCompared() {
+        var now: Set<Microphone> = []
+        if case .on = phase {
+            if windowIsOpen { now.insert(.wake) }
+            if lanes.values.contains(where: { $0.microphone == .request }) { now.insert(.request) }
+        }
+        let changed = now.symmetricDifference(compared)
+        compared = now
+        for microphone in changed { environment.compares(microphone, now.contains(microphone)) }
+    }
+
     /// A microphone or the window changed: looks at the sound only while somebody may need it.
     private func reconsider() {
+        defer { updateCompared() }
         if isWanted {
             unwantedSince = nil
             guard stopWatching == nil else { return }
@@ -433,6 +458,7 @@ final class MusicFilter: @unchecked Sendable {
                     windowEvidence.nothingPlayedBefore()
                 }
                 flagLock.withLock { filteringFlag = true }
+                updateCompared()
             }
             owner?.pump()
         }
@@ -450,6 +476,7 @@ final class MusicFilter: @unchecked Sendable {
         if case .on(let since) = phase { wasOn = since } else { wasOn = nil }
         flagLock.withLock { filteringFlag = false }
         phase = .off
+        updateCompared()
         reference.stop()
         lastAudio = -.infinity
         // What was waiting for the reference goes on without it.

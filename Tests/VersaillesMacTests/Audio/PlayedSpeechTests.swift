@@ -22,6 +22,15 @@ struct PlayedSpeechTests {
         #expect(await player.words(in: [0], startingAt: 0) == nil)
     }
 
+    @Test func theWindowIsComparedByAppleWhateverThePersonChose() async throws {
+        #expect(PlayedSpeech { _ in nil }.limit == .milliseconds(600))
+        guard #available(macOS 26, *) else { return }
+        // From the first launch on, before any request.
+        #expect(VoiceInTheRoom.player(for: .wake)?.wordsForProof == 2)
+        VoiceInTheRoom.compareWords(with: AppleSpeechProvider())
+        #expect(VoiceInTheRoom.player(for: .request) != nil)
+    }
+
     @Test("sound in the person's ears is silence for the microphone", arguments: [
         (true as Bool?, true, false as Bool?), (nil, true, false), (true, false, true), (nil, false, nil), (false, true, false),
     ])

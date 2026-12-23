@@ -520,7 +520,7 @@ final class AppComposition {
                                 soundPlaying: activation == nil ? nil : { @Sendable in CoreAudioPlaybackProbe.anotherProcessIsAudible() },
                                 soundBefore: activation?.soundWhileSaid, measure: { await VoiceInTheRoom.measure($0) },
                                 call: activation?.isUnfinished != true ? nil
-                                    : UnwrittenCall(names: WakePhraseDetector(settings: .load())))
+                                    : UnwrittenCall(names: WakePhraseDetector(settings: .load(), isOrder: isAnOrderHeardWrong)))
                 }
                 let watched = voiceTest?.voice?(voice) ?? voice
                 // Called by voice, the person's hands are elsewhere: the pill does not take the keyboard.

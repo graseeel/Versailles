@@ -216,7 +216,7 @@ struct WakeControllerTests {
             bench.playing.value = playing
             await controller.called(WakeActivation(source: .followUp, phrase: nil, request: "abre as Notas"))
         }
-        #expect(asked == [true, nil, false])
+        #expect(asked == [false, true, false, nil, false], "over sound, first whether it would be a request in silence")
         #expect(bench.playbackReads.value == 3)
         #expect(bench.opened.count == 2, "only the one said in silence")
         #expect(bench.opened.map(\.isJudgedRequest) == [false, true])
@@ -247,6 +247,7 @@ struct WakeControllerTests {
         call.request = "o jogo de ontem foi bom"
         await controller.called(call)
         #expect(bench.opened.count == (measured == nil ? 0 : 1), "talk is nobody's request, whoever says it")
+        #expect(times.count == 1, "and is not worth writing down what this Mac played")
         controller.shutdown()
         await controller.settleForTesting()
     }
@@ -291,6 +292,45 @@ struct WakeControllerTests {
         await controller.called(WakeActivation(source: .wakePhrase, phrase: "Versailles", request: "abre as Notas", soundWhileSaid: false))
         #expect(bench.opened.map(\.measured) == [.room, nil], "in silence there is nothing to tell apart")
         #expect(bench.opened.allSatisfy { !$0.isJudgedRequest })
+        controller.shutdown()
+        await controller.settleForTesting()
+    }
+
+    /// The final text comes in the recognizer's own task, over by then: there, reading what this Mac played ended at once, and
+    /// nobody could tell who spoke.
+    @Test("from the final text on, what this Mac played is read to the end, by name and in the open window", arguments: [false, true])
+    func theFinalTextWaitsForTheComparison(inTheWindow: Bool) async throws {
+        controller.isForTheAssistant = { _, playing in playing == false }
+        let ended = Locked<[Bool]>([])
+        controller.measure = { _ in
+            var player = PlayedSpeech { _ in
+                try? await Task.sleep(for: .milliseconds(300))
+                return .init(text: "o preço subiu", times: [0, 0.2, 0.4, 0.6])
+            }
+            player.limit = .seconds(30)
+            let words = await player.words(in: [], startingAt: 0)
+            ended.update { $0.append(words?.count == 3) }
+            return words == nil ? nil : .room
+        }
+        bench.playing.value = true
+        await bench.turnOn()
+        if inTheWindow {
+            controller.requestStarted(opensMicrophone: false)
+            controller.requestEnded(madeRequest: true)
+            await bench.afterSpeech()
+            await waitWhile { bench.windows != [true] || !bench.audio.isOpen }
+        }
+        let before = bench.recognizer.sessions.value.count
+        await waitWhile {
+            bench.audio.say(level: 0.3)
+            bench.clock.advance(by: .milliseconds(20))
+            return bench.recognizer.sessions.value.count == before
+        }
+        try #require(bench.recognizer.sessions.value.last).hear(inTheWindow ? "fecha o YouTube" : "Versailles, fecha o YouTube.")
+        await waitWhile { ended.value.isEmpty }
+        try #require(ended.value == [true], "cut short")
+        await waitWhile { bench.opened.isEmpty }
+        #expect(bench.opened.map(\.measured) == [.room] && bench.opened.first?.source == (inTheWindow ? .followUp : .wakePhrase))
         controller.shutdown()
         await controller.settleForTesting()
     }

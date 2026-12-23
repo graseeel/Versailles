@@ -315,23 +315,33 @@ struct VoiceEvidenceTests {
     }
 
     /// The echo of what was played, under a voice of somebody near.
-    @Test("how late the sound comes out is found in the words themselves", arguments: [0.4, 0.8, 1.5, 2, 3])
-    func theDelay(seconds: Double) throws {
+    @Test("how late the sound comes out is found in the words themselves", arguments: [0.4, 0.8, 1.5, 2, 3], [true, false])
+    func theDelay(seconds: Double, knowsTheRoom: Bool) throws {
         let block = EchoCanceller.blockSize, late = Int(seconds * 16_000)
         func evidence(echo: Float) -> VoiceEvidence {
             let evidence = VoiceEvidence()
             for index in 0..<300 {
                 let samples = index * block..<(index + 1) * block, played = samples.map { FakeMusicMac.music($0) }
                 let rest = samples.map { echo * FakeMusicMac.music($0 - late) + 0.5 * FakeMusicMac.music($0 + 9_000_000) }
-                evidence.add(rest: rest, reference: (played, played), voice: .init(), isKnown: true, knowsTheDelay: false)
+                evidence.add(rest: rest, reference: (played, played), voice: .init(), isKnown: knowsTheRoom, knowsTheDelay: false)
                 evidence.sent(1, endingAt: 1e12 + Double(index + 1) * 16e6)
             }
             return evidence
         }
         let times = [220, 240, 260].map { UInt64(1e12 + Double($0) * 16e6) }
         let found = try #require(evidence(echo: 0.3).delay(ofWordsAt: times))
-        #expect(abs(found.seconds - seconds) < 0.001)
+        #expect(abs(try #require(found.seconds) - seconds) < 0.001)
         #expect(abs(found.rhythm) < 0.4, "noise of the same level all along has no rhythm")
-        #expect(evidence(echo: 0).delay(ofWordsAt: times) == nil, "nothing of it is heard")
+        let notHeard = try #require(evidence(echo: 0).delay(ofWordsAt: times))
+        #expect(notHeard.seconds == nil && notHeard.rhythm == 0)
+        #expect(VoiceEvidence().delay(ofWordsAt: times) == nil, "there is nothing to look in")
+    }
+
+    @Test("words nobody played are of somebody only when they do not follow what played, one word less than a sentence", arguments: [
+        (0.3 as Float?, true, 3, true), (0.5, true, 3, false), (0.5, false, 3, true), (0.8, false, 3, false),
+        (0.3, false, 1, true), (0.5, false, 1, false), (0.5, true, 1, false), (nil, true, 3, false), (nil, false, 1, false),
+    ])
+    func whoFollowsWhatPlayed(rhythm: Float?, knowsTheDelay: Bool, words: Int, isSomebody: Bool) {
+        #expect(VoiceEvidence.isSomebody(rhythm: rhythm, knowsTheDelay: knowsTheDelay, words: words) == isSomebody)
     }
 }

@@ -472,7 +472,9 @@ public final class WakeController {
             }
             // Stopping waits for no proof.
             let stops = StopPhrases.stopsTheAssistant(request)
-            if playing != false, !stops {
+            // A video may talk for the whole window: only what could be a request is worth a second transcription.
+            let mayAsk = stops || playing == false || isForTheAssistant(request, false) || isForTheAssistant(request, playing)
+            if playing != false, !stops, mayAsk {
                 activation.measured = await measure(activation)
                 guard started == requestsStarted else { return false }
                 guard settings.isActive else {
@@ -482,6 +484,7 @@ public final class WakeController {
             }
             let isAsInSilence = playing == false || activation.measured?.isSomebodyNear == true
             let isAsked = switch activation.measured {
+            case _ where !mayAsk: false
             case .loudspeaker: false
             case .none where !isAsInSilence && !stops: isForTheAssistant(request, playing) || passesWhenNobodyCanTell(request)
             default: isForTheAssistant(request, isAsInSilence ? false : playing)

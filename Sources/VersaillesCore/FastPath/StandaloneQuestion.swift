@@ -55,6 +55,88 @@ public enum StandaloneQuestion {
         return .forTheAssistant
     }
 
+    // MARK: - What goes on with an answer
+
+    /// Whether `text`, heard with no name right after an answer, asks more about it: "e quantos habitantes tem?", "and what
+    /// about New Zealand?". It opens as what goes on does, it is short, and nothing in it is of the people or of the place.
+    ///
+    /// `needsQuestionWord`: after a sum or the time, where "e a outra?" is about nothing that was said.
+    public static func goesOnWithAnAnswer(_ text: String, needsQuestionWord: Bool) -> Bool {
+        var words = Self.words(text)
+        // "E a população": with no "?" from some recognizers, and too few words for anything else.
+        if !needsQuestionWord, words.count == 3, ["e", "and"].contains(words[0]), ["o", "a", "os", "as", "the"].contains(words[1]) {
+            return isAsked(of: words[2])
+        }
+        guard (3...9).contains(words.count), let joint = words.first, ["e", "mas", "and", "but", "what", "how"].contains(joint) else { return false }
+        if !["what", "how"].contains(joint) { words.removeFirst() }
+        let asksForAnother = words.starts(with: ["what", "about"]) || words.starts(with: ["how", "about"])
+        if asksForAnother { words.removeFirst(2) } else if ["what", "how"].contains(joint) { return false }
+        // "a moeda de lá": there is something said before for it to point at.
+        if words.count > 2, let last = words.last, ["la", "ali", "disso", "dele", "dela", "there"].contains(last) {
+            words.removeLast()
+            if ["de", "por"].contains(words.last ?? "") { words.removeLast() }
+        }
+        guard let first = words.first, !speaksToSomebody(words), !leansOnTheRoom(words), !endsForAgreement(words),
+              Set(words).isDisjoint(with: OpenMicrophoneFilter.house.union(OpenMicrophoneFilter.family).union(OpenMicrophoneFilter.vocatives)),
+              !CalledByName.opensWithAnOrder(words.joined(separator: " ")) else { return false }
+        if let opening = questionOpening(words) {
+            return words.count > opening && !asksWhoIsHere(words)
+                && !words.starts(with: ["que", "horas"]) && !words.starts(with: ["what", "time"])
+        }
+        guard !needsQuestionWord, text.contains("?") else { return false }
+        if asksForAnother { return words.contains { !emptyWords.contains($0) } }
+        // "e a da Nova Zelândia?"
+        if ["o", "a", "os", "as"].contains(first), words.count > 2, ["de", "da", "do", "das", "dos"].contains(words[1]) { return true }
+        return ["fica", "ficam", "tem", "e", "sao", "existe", "existem", "is", "are", "does", "do", "has"].contains(first)
+            && words.dropFirst().contains { !emptyWords.contains($0) }
+    }
+
+    /// Whether a request may need what was said before to be understood: it opens as what goes on does, points at something
+    /// it does not name, or asks with nothing it asks about. One that says all of it is the same with or without a past.
+    public static func leansOnWhatWasSaid(_ text: String) -> Bool {
+        let words = Self.words(text)
+        guard let first = words.first else { return false }
+        let openings: Set<String> = [
+            "e", "mas", "entao", "and", "but", "then", "dividido", "dividida", "vezes", "mais", "menos", "divided", "times", "plus", "minus",
+        ]
+        let pointers: Set<String> = [
+            "la", "ali", "isso", "isto", "disso", "nisso", "ele", "ela",
+            "eles", "elas", "dele", "dela", "deles", "delas", "nele", "nela", "neles", "nelas", "mesmo", "mesma", "outro", "outra", "outros", "outras", "novo",
+            "novamente", "anterior", "it", "its", "there", "them", "they", "he", "she", "him", "her", "his", "their", "same", "other", "another",
+            "again", "previous",
+        ]
+        // "Esse e-mail" and "that photo" name what they point at, on the screen; "half of that" does not.
+        if openings.contains(first) || words.last == "that" || words.starts(with: ["what", "about"]) || words.starts(with: ["how", "about"]) { return true }
+        // "Cria um novo documento" is no "de novo".
+        if words.indices.contains(where: { pointers.contains(words[$0]) && (words[$0] != "novo" || $0 > 0 && words[$0 - 1] == "de") }) { return true }
+        // "Em que continente fica?", "quem escreveu?": it ends at the verb.
+        let verbs: Set<String> = ["fica", "ficam", "tem", "e", "sao", "foi", "era", "custa", "nasceu", "morreu", "vale", "mede", "pesa", "escreveu", "fez", "significa"]
+        return words.count <= 5 && questionOpening(words) != nil && words.last.map(verbs.contains) == true
+    }
+
+    /// What places, people and works have, and nobody in a room does: "população", "moeda", "currency".
+    private static func isAsked(of word: String) -> Bool {
+        let attributes: Set<String> = [
+            "populacao", "capital", "moeda", "area", "altura", "idioma", "lingua", "bandeira", "extensao", "profundidade", "largura", "autor", "autora",
+            "presidente", "significado", "origem", "clima", "religiao", "fundacao", "altitude", "velocidade", "distancia", "tamanho", "traducao",
+            "population", "currency", "height", "language", "flag", "depth", "width", "author", "president", "meaning", "origin", "climate", "religion",
+            "speed", "distance", "size", "translation",
+        ]
+        return attributes.contains(word)
+    }
+
+    /// Whether `place` ("trabalho", "sabado", "the kitchen"; no accents) is one of the people there, or a day of theirs.
+    public static func isAroundHere(_ place: String) -> Bool {
+        let words = Set(Self.words(place))
+        return !words.isDisjoint(with: OpenMicrophoneFilter.house.union(OpenMicrophoneFilter.family).union(aroundTheHouse).union(whereTheyGo))
+    }
+
+    private static let whereTheyGo: Set<String> = [
+        "casa", "trabalho", "escritorio", "rua", "aula", "academia", "igreja", "praia", "festa", "fim", "semana", "segunda", "terca", "quarta", "quinta",
+        "sexta", "sabado", "domingo", "manha", "tarde", "noite", "home", "work", "office", "street", "class", "gym", "church", "beach", "week", "monday",
+        "tuesday", "wednesday", "thursday", "friday", "saturday", "sunday", "morning", "afternoon", "evening", "night",
+    ]
+
     // MARK: - What stands by itself
 
     private static func isNumber(_ word: String) -> Bool { word.first?.isNumber == true || numerals.contains(word) }

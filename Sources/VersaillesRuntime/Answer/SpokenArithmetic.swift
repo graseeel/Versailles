@@ -12,6 +12,8 @@ enum SpokenArithmetic {
         /// The sum as typed on a calculator, "90*52=". Nil for a percentage or a share, with units, and for a sum that mixes + and − with
         /// × and ÷: a calculator may work it out in the order typed.
         let keys: String?
+        /// Exact, for the sum that goes on from this one.
+        let value: SpokenAmount
     }
 
     static func answer(_ request: String, locale: String) -> Result? {
@@ -69,7 +71,7 @@ enum SpokenArithmetic {
         }
         let isPlain = opening.isEmpty && amounts.allSatisfy { $0.unit == nil }
         return Result(text: "\(sum) \(rounded == value ? "=" : "≈") \(shown(rounded))", isQuestion: isQuestion,
-                      keys: isPlain ? keys(amounts.map(\.value), operators, commaIsDecimal: commaIsDecimal) : nil)
+                      keys: isPlain ? keys(amounts.map(\.value), operators, commaIsDecimal: commaIsDecimal) : nil, value: value)
     }
 
     /// "metade de 37", "três quartos de 2 quilos", "half of 37", "3/4 de 2": the share, and what it is taken of. The amount is nil
@@ -123,6 +125,132 @@ enum SpokenArithmetic {
             $0 + (keyboard[$1.0] ?? "") + typed($1.1)
         } + "="
     }
+
+    // MARK: Going on
+
+    /// A sum that goes on from the last one ("menos 200", "e com 15% de desconto?", "half of that"), starting at its exact
+    /// `base`. The words must be that and nothing else. Nil too for what could be read two ways: "mais 10 vezes 2".
+    static func goOn(_ request: String, from base: SpokenAmount, locale: String) -> Result? {
+        let commaIsDecimal = !locale.lowercased().hasPrefix("en")
+        var text = continuation(of: request)
+        func read(_ words: String) -> SpokenAmount? {
+            SpokenAmount.read(words) { number($0, commaIsDecimal: commaIsDecimal) }
+        }
+        func matches(_ pattern: String) -> [String]? {
+            guard let regex = try? NSRegularExpression(pattern: "^(?:\(pattern))$"),
+                  let match = regex.firstMatch(in: text, range: NSRange(text.startIndex..., in: text)) else { return nil }
+            return (1..<match.numberOfRanges).map { Range(match.range(at: $0), in: text).map { String(text[$0]) } ?? "" }
+        }
+        // The value it goes on from is shown rounded and counted exact.
+        var shown = base
+        shown.value = rounded(base.value, places: base.unit?.money == nil ? nil : 2)
+        func told(_ sum: String, _ value: Decimal) -> Result? {
+            let exact = SpokenAmount(value: value, unit: base.unit)
+            guard !value.isNaN, abs(value) < Decimal(string: "1e24") ?? 0 else { return nil }
+            let result = SpokenAmount(value: rounded(value, places: base.unit?.money == nil ? nil : 2), unit: base.unit)
+            guard result.value != 0 || value == 0 else { return nil }
+            return Result(text: "\(sum) \(result == exact ? "=" : "≈") \(formatted(result, commaIsDecimal: commaIsDecimal))",
+                          isQuestion: true, keys: nil, value: exact)
+        }
+        let from = formatted(shown, commaIsDecimal: commaIsDecimal)
+
+        for (pattern, sign, by) in shares where matches(pattern) != nil {
+            return told("\(from) \(sign) \(by)", sign == "÷" ? base.value / by : base.value * by)
+        }
+        for (pattern, sign) in percentages {
+            guard let said = matches(pattern)?.first, let percent = read(said), percent.unit == nil, percent.value > 0 else { continue }
+            let part = base.value * percent.value / 100, amount = formatted(percent, commaIsDecimal: commaIsDecimal)
+            switch sign {
+            case "%": return told("\(amount)% \(commaIsDecimal ? "de" : "of") \(from)", part)
+            // Nothing is sold for less than nothing.
+            case "−" where percent.value > 100: return nil
+            default: return told("\(from) \(sign) \(amount)%", sign == "−" ? base.value - part : base.value + part)
+            }
+        }
+
+        if let late = matches(#"(.+) a (mais|menos)"#) { text = "\(late[1]) \(late[0])" }
+        for (words, sign) in operations { text = text.replacingOccurrences(of: words, with: sign, options: .regularExpression) }
+        var operators: [Character] = [], words: [[String]] = []
+        for token in text.split(separator: " ") {
+            if token.count == 1, let sign = token.first, "+−×÷".contains(sign) {
+                operators.append(sign)
+                words.append([])
+            } else if operators.isEmpty {
+                return nil
+            } else {
+                words[words.count - 1].append(String(token))
+            }
+        }
+        guard !operators.isEmpty, operators.count <= 7 else { return nil }
+        var amounts: [SpokenAmount] = []
+        for (sign, said) in zip(operators, words) {
+            guard var amount = read(said.joined(separator: " ")) else { return nil }
+            // "Menos 20", after reais, is 20 reais.
+            if amount.unit == nil, "+−".contains(sign) { amount.unit = base.unit }
+            amounts.append(amount)
+        }
+        // Said one after the other, each counts on what came before; written, × goes first. Only where both agree.
+        if let added = operators.firstIndex(where: { "+−".contains($0) }), operators[added...].contains(where: { "×÷".contains($0) }) { return nil }
+        guard let value = evaluate([base] + amounts, operators) else { return nil }
+        return result("", [shown] + amounts, operators, value: value, isQuestion: true, commaIsDecimal: commaIsDecimal)
+    }
+
+    /// "Mais dois?": offered to somebody rather than asked for, when nothing else says that it is a sum.
+    static func isOffered(_ request: String) -> Bool {
+        let words = folded(request).split(separator: " ")
+        return request.trimmingCharacters(in: .whitespacesAndNewlines).hasSuffix("?")
+            && (["mais", "more", "another"].contains(words.first ?? "") && words.count == 2
+                || ["metade", "half"].contains(words.last ?? "") && words.count <= 2)
+    }
+
+    /// The words left once the ones that only join it to the last sum, or ask how much, are gone.
+    private static func continuation(of request: String) -> String {
+        var text = folded(request).replacingOccurrences(of: "%", with: " % ").split(separator: " ").joined(separator: " ")
+        var isShorter = true
+        while isShorter {
+            let before = text.count
+            _ = strip(joints, from: &text)
+            _ = strip(openings, from: &text)
+            _ = strip(endings + continuedEndings, from: &text, atEnd: true)
+            text = text.trimmingCharacters(in: CharacterSet(charactersIn: " ,?"))
+            isShorter = text.count < before
+        }
+        text = text.replacingOccurrences(of: ",(?= |$)", with: "", options: .regularExpression)
+        // "E menos 200" is also written "Em menos de 200". A percentage of something is another sum.
+        return text.replacingOccurrences(of: "^menos de (?!.*(?:%|por cento))", with: "menos ", options: .regularExpression)
+    }
+
+    /// "Em": how a recognizer writes a short "e" before a number ("Em -200."). Only a sum may follow, so "em Londres" is none.
+    private static let joints = [
+        "e", "em", "mas", "agora", "entao", "ok", "ta", "e se", "se", "se eu", "and", "but", "now", "then", "so", "okay", "what about", "how about", "what if",
+        "if", "i", "por favor", "please",
+    ]
+    private static let continuedEndings = [
+        " fica quanto", " fica em quanto", " quanto fica", " quanto da", " quanto que da", " da quanto", " vai dar quanto", " quanto e", " por favor",
+        " how much is that", " how much is it", " what is that", " whats that", " what's that", " please", " agora", " now",
+    ]
+    private static let that = "(?: (?:d?isso|d?isto|d?esse valor|d?esse resultado|o resultado|do resultado|that|it|this|the result))?"
+    private static let shares: [(String, String, Decimal)] = [
+        ("(?:a )?metade\(that)|half(?: of)?\(that)|(?:divide|dividir|dividindo|corta)\(that) (?:na|pela|ao|no) (?:metade|meio)|(?:cut|divide|split)\(that) in half", "÷", 2),
+        ("(?:o )?dobro\(that)|dobra\(that)|dobrando|(?:double|twice)\(that)", "×", 2),
+        ("(?:o )?triplo\(that)|triplica\(that)|triple\(that)", "×", 3),
+    ]
+    private static let percentages: [(String, String)] = {
+        let percent = "(.+?) ?(?:%|por cento|percent)"
+        return [
+            ("(?:com |with )?(?:a |an )?(?:mais |menos )?\(percent) (?:de desconto|de abatimento|a menos|off|less|discount)", "−"),
+            ("(?:menos|tira|tirar|tirando|tire|desconta|descontando|minus|take away|take off|subtract)\(that) \(percent)", "−"),
+            ("(?:com |with )?(?:a |an )?(?:mais )?\(percent) (?:de acrescimo|de aumento|de juros|de gorjeta|de imposto|a mais|more|tip|tax|increase|interest)", "+"),
+            ("(?:mais|soma|somando|acrescenta|plus|add)\(that) \(percent)", "+"),
+            ("\(percent) (?:disso|disto|desse valor|desse resultado|do resultado|of that|of it|of this|of the result)", "%"),
+        ]
+    }()
+    private static let operations: [(String, String)] = [
+        ("\\b(?:multiplica(?:r|do|da|ndo)?|multiplique|multipl(?:y|ied))\(that) (?:por|by)\\b|\\bvezes\\b|\\btimes\\b|(?<![^ ])[x*×](?= ?\\d)", " × "),
+        ("\\b(?:divid(?:e|ir|ido|ida|indo|a)|divided?)\(that) (?:por|by)\\b|(?<![^ ])[÷/](?= ?\\d)", " ÷ "),
+        ("\\b(?:mais|soma(?:r|ndo)?|some|adiciona(?:r|ndo)?|acrescenta(?:r|ndo)?|plus|add(?:ing)?)\\b|\\+", " + "),
+        ("\\b(?:menos|tira(?:r|ndo)?|tire|subtrai(?:r|ndo)?|desconta(?:r|ndo)?|minus|subtract(?:ing)?|take away)\\b|(?<![^ ])[-−–](?= ?\\d)", " − "),
+    ]
 
     // MARK: Words
 

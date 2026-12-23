@@ -56,6 +56,8 @@ public struct RouterSessionContext: Hashable, Sendable {
     public var mediaPosition: Int?
     /// `RoutingContext.pointer`.
     public var pointer: Point?
+    /// `RoutingContext.earlier`.
+    var earlier: [RecentConversation.Exchange] = []
 
     public init(
         sessionOpen: Bool,
@@ -98,6 +100,7 @@ public struct RouterSessionContext: Hashable, Sendable {
             mediaPosition: context.mediaPosition,
             pointer: context.pointer
         )
+        earlier = context.earlier
     }
 }
 

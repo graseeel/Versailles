@@ -176,6 +176,9 @@ public struct RoutingContext: Sendable {
     /// The speech a partial belongs to, however many requests are said in it: paid drafts are counted by it. Nil when
     /// nobody says; each final then ends one.
     public var speech: UUID? = nil
+    /// What was said and answered right before this request, oldest first (`RecentConversation`): for the text model to know
+    /// what "e quantos habitantes tem?" is about. Never read by the grammar, the safety gate or the confirmation rules.
+    var earlier: [RecentConversation.Exchange] = []
     /// Asked before `screenImage` is sent anywhere; nil when there is nothing to ask.
     public var pictureCheck: ScreenPictureCheck? = nil
     /// The answer already asked for on the screen right after the last action (`EarlyRoundPlanning`).

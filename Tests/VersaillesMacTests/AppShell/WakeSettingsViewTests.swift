@@ -45,6 +45,21 @@ struct WakeSettingsViewTests {
         #expect(WakeSettings.load(from: store).phrases == ["Versailles", "Hey Versailles"])
     }
 
+    @Test func aFormOfTheNameAcceptedInTheTestIsOneMorePhrase() throws {
+        let store = try #require(UserDefaults(suiteName: suite))
+        defer { store.removePersistentDomain(forName: suite) }
+        var editor = WakeSettingsEditor(store: store, preferredLanguages: ["pt-BR"])
+        editor.accept("Versurras")
+        #expect(WakeSettings.load(from: store).phrases == ["Versailles", "Oi Versailles", "Versurras"])
+        #expect(editor.rows.last?.text == "Versurras")
+    }
+
+    /// The dictionaries of the Mac, without case: "Verdade" at the start of a sentence is still a word.
+    @Test func aWordOfTheLanguageIsOrdinary() {
+        for word in ["Verdade", "vestido", "verses"] { #expect(OrdinaryWords.contains(word), "\(word)") }
+        for word in ["Versales", "Versurras"] { #expect(!OrdinaryWords.contains(word), "\(word)") }
+    }
+
     @Test func removingAConflictSavesTheNowValidDraft() throws {
         let store = try #require(UserDefaults(suiteName: suite))
         defer { store.removePersistentDomain(forName: suite) }

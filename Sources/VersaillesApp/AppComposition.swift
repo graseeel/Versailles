@@ -73,9 +73,11 @@ final class AppComposition {
     private var requestMade = false
     /// Something else has the pill (the menu's demonstration): a call by voice does not open then.
     var acceptsVoiceCalls: () -> Bool = { true }
+    /// Whether the pill still has to say that calling by voice does not work.
+    private var notListening = NotListeningNotice()
     /// Until when the open window listens; nil when there is none.
     private var windowEnds: ContinuousClock.Instant?
-    private lazy var openMicrophone = OpenMicrophoneIndicator(end: { [weak self] in
+    private lazy var openMicrophone = OpenMicrophoneIndicator(status: model.wake, name: { WakeSettings.load().phrases.first }, end: { [weak self] in
         self?.assembly.recentRequest.forget()
         self?.wake?.endWindow()
     })
@@ -106,6 +108,8 @@ final class AppComposition {
     private var answersBegun = 0
     /// What an answer that came too late leaves to do once its session is over.
     private var afterInvocation: (@MainActor () -> Void)?
+    /// The typing field is closing, and listening opens in its place.
+    private var replacesTyping = false
     private(set) lazy var overlay = NotchOverlay(audioLevels: microphone.level,
         onStop: { [weak self] in self?.stopRequested() }, onRetry: { [weak self] in self?.retryRequested() })
     var stopRequested: () -> Void = {}
@@ -202,17 +206,18 @@ final class AppComposition {
         case .pressed:
             let voice = model.state.selectedSpeechEngine != nil && !model.state.skippedSteps.contains(.voice)
             let configured = voiceTest != nil || (model.ready && model.state.currentStep == .completed)
-            let canHold = configured && voice && !running && !invoking
+            let overTyping = invocation?.isActive == true && invocationModel.listensInstead && !replacesTyping
+            let canHold = configured && voice && !running && (!invoking || overTyping)
             let canAnswer = configured && voice && overlay.isAsking && session != nil
-            switch hold.press(at: now, canHold: canHold, canAnswer: canAnswer, requestWaits: invocation?.isWaitingForWords == true,
+            switch hold.press(at: now, canHold: canHold, tapCloses: overTyping, canAnswer: canAnswer, requestWaits: invocation?.isWaitingForWords == true,
                               answerWaits: answering?.isBecomingWords == true) {
             case .open:
-                ShortcutTrace.log("hold pressed: opening the pill listening")
-                toggleInvocation(holdToTalk: true)
+                ShortcutTrace.log("hold pressed: opening the pill listening overTyping=\(overTyping)")
+                if overTyping { listenInsteadOfTyping(holdToTalk: true) } else { toggleInvocation(holdToTalk: true) }
             case .answer:
                 ShortcutTrace.log("hold pressed: answering the question")
                 beginAnswer()
-            default: break
+            default: invocation?.pressedWhileWaiting()
             }
         case .released:
             listeningVolume.listeningEnded()
@@ -232,7 +237,9 @@ final class AppComposition {
             case let .end(release): invocation?.endHold(release)
             case .endAnswer: answering?.release()
             case .dropAnswer: answering?.drop()
-            case .none, .open, .cancel, .answer: break
+            // A tap over the typing field: it closes.
+            case .cancel: invocation?.cancel()
+            case .none, .open, .answer: break
             }
         case .cancelled:
             listeningVolume.listeningEnded()
@@ -400,8 +407,17 @@ final class AppComposition {
     func settled() {
         Task { [weak self] in
             guard let self, isFree, await wake?.isBusy != true, isFree else { return }
+            // Its own end comes back here, for whoever else waits.
+            if saysItIsNotListening() { return }
             becameFree()
         }
+    }
+
+    private func saysItIsNotListening() -> Bool {
+        guard let reason = notListening.reason(model.wake.unavailability, isSolvingItself: model.wake.downloadProgress != nil),
+              overlay.showNotice(WakeSettingsText.notListeningTitle(), WakeSettingsText.notListeningDetail(reason)) else { return false }
+        notListening.wasSaid(reason)
+        return true
     }
 
     private var mayOpenForVoice: Bool {
@@ -441,6 +457,9 @@ final class AppComposition {
         wake?.requestStarted(opensMicrophone: opensMicrophone)
         calledByVoice = activation != nil
         requestMade = false
+        invocationModel.offerTalk(hint: TalkHint.line(shortcut: answerShortcut), learned: { TalkHint.learned() },
+                                  talk: usesVoice ? { [weak self] in self?.listenInsteadOfTyping() } : nil)
+        invocationWindow.isWaitingForWords = { [weak self] in self?.invocation?.isWaitingForWords == true }
         dismissFailure()
         Task { [applicationsMonitor] in await applicationsMonitor.refresh() }
         ShortcutTrace.log("invocation preparing voice=\(!voiceSkipped) hold=\(holdToTalk) wake=\(activation != nil)")
@@ -540,7 +559,8 @@ final class AppComposition {
                     },
                     dismiss: { [weak self] in
                         self?.listeningVolume.listeningEnded()
-                        self?.hold.closed()
+                        // The typing field leaves for the hold that takes its place.
+                        if self?.replacesTyping != true { self?.hold.closed() }
                         self?.invocationWindow.hide()
                         Task { await self?.finishInvocation(current) }
                     },
@@ -659,6 +679,31 @@ final class AppComposition {
                 ShortcutTrace.log("invocation preparation failed: \(ShortcutTrace.describe(error))", level: .error)
                 if holdToTalk { hold.closed() }
                 showFailure(VoiceProblem.describing(error).message(), ticket: ticket)
+            }
+        }
+    }
+
+    /// The microphone of the typing field, or the shortcut held over it: what each does with no field open, once this one is
+    /// gone. The app that was in front has the front back first, or the next pill would take Versailles for it.
+    private func listenInsteadOfTyping(holdToTalk: Bool = false) {
+        guard let typing = invocation, typing.isActive, !replacesTyping else { return }
+        ShortcutTrace.log("typing field: listening instead hold=\(holdToTalk)")
+        replacesTyping = true
+        Task { [weak self] in
+            await self?.invocationWindow.releaseFocus()
+            guard let self else { return }
+            guard invocation === typing, typing.isActive else {
+                replacesTyping = false
+                if holdToTalk { hold.closed() }
+                return
+            }
+            typing.cancel()
+            onceIdle { [weak self] in
+                guard let self else { return }
+                replacesTyping = false
+                // Only a tap: the field is closed, and that is all.
+                if holdToTalk, hold.isCalledOff { return hold.closed() }
+                toggleInvocation(holdToTalk: holdToTalk)
             }
         }
     }
@@ -921,6 +966,11 @@ final class AppComposition {
         // nothing typed could reach a stopped session.
         if invocation?.isShowingFailure == true {
             afterInvocation = nil
+            // Nothing opens in the place of the field: the keys are free again.
+            if replacesTyping {
+                replacesTyping = false
+                hold.closed()
+            }
             invocation?.sessionStopped()
             return
         }
@@ -935,6 +985,7 @@ final class AppComposition {
         stateChanged(.idle)
         shortcut.revalidate()
         wake?.requestEnded(madeRequest: requestMade && !endedListening)
+        if requestMade { notListening.aRequestEnded() }
         calledByVoice = false
         ShortcutTrace.log("invocation finished; back to idle")
         let next = afterInvocation

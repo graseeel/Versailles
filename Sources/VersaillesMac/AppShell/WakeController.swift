@@ -574,7 +574,12 @@ public final class WakeController {
 
     private func finishRequest(madeRequest: Bool) {
         requestRunning = false
-        guard let listener else { return handovers.release() }
+        guard let listener else {
+            handovers.release()
+            // Nothing to come back to, and whoever waits for a free moment has it.
+            rested()
+            return
+        }
         enqueue { [handovers] in
             if madeRequest { await listener.requestFinished() } else { await listener.requestDismissed() }
             handovers.release()

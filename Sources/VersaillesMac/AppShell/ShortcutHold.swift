@@ -7,6 +7,7 @@ import Foundation
 /// - Releasing sooner was a tap: the audio is thrown away and the pill turns into the typing field.
 /// - Escape, or another key joining the shortcut, cancels.
 /// - Over a question on the screen, a hold answers it and cancels nothing; a tap keeps the plain shortcut action.
+/// - Over the typing field with nothing written, a hold listens in its place, and a tap closes it as it always did.
 /// - Pressed again while what was said before still becomes text, it cancels nothing: a request leaves the press without
 ///   effect, an answer lets the next one wait for it.
 ///
@@ -55,6 +56,8 @@ public struct ShortcutHold: Sendable {
     }
 
     private var phase: Phase = .idle
+    /// The press took the place of a typing field: a tap leaves nothing on the screen.
+    private var tapCloses = false
     private let tapLimit: Duration
 
     public init(tapLimit: Duration = ShortcutHold.tapLimit) {
@@ -70,10 +73,11 @@ public struct ShortcutHold: Sendable {
     }
 
     /// `canHold` is false when the press must keep its old meaning (no voice, a run or a pill already going).
+    /// `tapCloses`: the press is over a typing field with nothing written.
     /// `canAnswer`: a question waits on the screen and can be answered by voice.
     /// `requestWaits`, `answerWaits`: the request, or the answer, said before still becomes text. Asked at the press: the
     /// text may come with the keys down.
-    public mutating func press(at now: ContinuousClock.Instant, canHold: Bool, canAnswer: Bool = false,
+    public mutating func press(at now: ContinuousClock.Instant, canHold: Bool, tapCloses: Bool = false, canAnswer: Bool = false,
                                requestWaits: Bool = false, answerWaits: Bool = false) -> Action {
         if case let .opening(pressedAt, .end(.talk), _) = phase {
             phase = .opening(pressedAt: pressedAt, pending: .end(.talk), again: true)
@@ -94,7 +98,13 @@ public struct ShortcutHold: Sendable {
             return .none
         }
         phase = .opening(pressedAt: now, pending: .none)
+        self.tapCloses = tapCloses
         return .open
+    }
+
+    /// Called off while it opened: there is no pill to open any more.
+    public var isCalledOff: Bool {
+        if case .opening(_, .cancel, _) = phase { true } else { false }
     }
 
     /// How long the keys have been down. Nil when no hold is being prepared or open, or it was let go already.
@@ -113,11 +123,11 @@ public struct ShortcutHold: Sendable {
             phase = .idle
             return .none
         case let .opening(pressedAt, pending, _):
-            phase = .opening(pressedAt: pressedAt, pending: pending == .none ? .end(kind(pressedAt, now)) : pending)
+            phase = .opening(pressedAt: pressedAt, pending: pending == .none ? ending(pressedAt, now) : pending)
             return .none
         case let .open(pressedAt):
             phase = .idle
-            return .end(kind(pressedAt, now))
+            return ending(pressedAt, now)
         case let .answering(pressedAt, waits):
             phase = .idle
             return kind(pressedAt, now) == .talk ? .endAnswer : waits ? .dropAnswer : .passThrough
@@ -171,6 +181,11 @@ public struct ShortcutHold: Sendable {
         case .idle, .answering:
             break
         }
+    }
+
+    private func ending(_ pressedAt: ContinuousClock.Instant, _ now: ContinuousClock.Instant) -> Action {
+        let kind = kind(pressedAt, now)
+        return kind == .tap && tapCloses ? .cancel : .end(kind)
     }
 
     private func kind(_ pressedAt: ContinuousClock.Instant, _ now: ContinuousClock.Instant) -> Release {

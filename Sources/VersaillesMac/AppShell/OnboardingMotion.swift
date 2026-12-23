@@ -34,6 +34,8 @@ final class SetupPresentation {
     var optionDown = false
     var pointer = CGPoint(x: 516, y: 70)
     var showingDemo = false
+    /// The voice page goes to "Acionar pela voz", once.
+    var showsWake = false
     /// Set while a field has half-written text: Escape clears it instead of closing the window.
     @ObservationIgnored var clearDraft: (() -> Void)?
     var animating: Bool { geometry != nil }

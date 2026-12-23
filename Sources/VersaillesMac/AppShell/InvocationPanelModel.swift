@@ -29,6 +29,39 @@ import VersaillesRuntime
     public private(set) var isEarlyCall = false
     /// That pill is going away.
     private(set) var isLeaving = false
+    /// The shortcut was pressed while the words of the request before still become text.
+    private(set) var isStillTranscribing = false
+
+    /// The line of the typing field that teaches the shortcut (`TalkHint`), and whether a click there can listen.
+    public private(set) var talkHint: String?
+    public private(set) var canTalk = false
+    @ObservationIgnored private var talkAction: () -> Void = {}
+    @ObservationIgnored private var learnedToTalk: () -> Void = {}
+
+    /// `talk`: starts listening in the place of the typing field; nil without a voice chosen.
+    public func offerTalk(hint: String?, learned: @escaping () -> Void = {}, talk: (() -> Void)?) {
+        talkHint = hint
+        canTalk = talk != nil
+        learnedToTalk = learned
+        talkAction = talk ?? {}
+    }
+
+    public func talk() { if listensInstead { talkAction() } }
+
+    /// Only the typing field: a question of the assistant waits for its answer, and listening would take it away.
+    var offersTalk: Bool { (phase == .typing || mode == .textOnly) && phase != .hidden && canTalk && question == nil }
+    /// With something written it waits: listening closes the field, and the text would be lost.
+    public var listensInstead: Bool { offersTalk && draft.isEmpty }
+
+    /// A request was said with the shortcut held: the line did its work.
+    func talkedWithTheShortcut() {
+        talkHint = nil
+        learnedToTalk()
+    }
+
+    func stillTranscribing(_ still: Bool) {
+        if isStillTranscribing != still { isStillTranscribing = still }
+    }
 
     var showsLiveWords: Bool { listening != nil && (phase == .ready || phase == .listening) }
     /// What the line says when it does not show the words: "Pode falar" before the first, else the latest notice.
@@ -303,6 +336,7 @@ import VersaillesRuntime
         self.mode = mode
         isEarlyCall = false
         isLeaving = false
+        if phase != .submitting { stillTranscribing(false) }
         if announcement != self.announcement {
             heardIsNewest = false
             noticedAt = announcement.map(Self.openingAnnouncements.contains) == false ? .now : nil

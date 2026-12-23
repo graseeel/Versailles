@@ -31,6 +31,7 @@ struct ShellView: View {
     @Environment(\.accessibilityReduceTransparency) private var opaque
     @Namespace private var shared
 
+    private static let wakeSection = "wake"
     private var tab: SettingsTab { scene.tab }
 
     private var step: OnboardingStep {
@@ -105,11 +106,20 @@ struct ShellView: View {
     private func layout(wide: Bool) -> some View {
         VStack(spacing: 0) {
             if onboarding { header } else { settingsTabs }
-            ScrollView {
-                page(wide: wide)
-                    .padding(.horizontal, onboarding && wide ? 48 : 24)
-                    .padding(.vertical, 8)
-                    .frame(maxWidth: .infinity, alignment: .leading)
+            ScrollViewReader { scroll in
+                ScrollView {
+                    page(wide: wide)
+                        .padding(.horizontal, onboarding && wide ? 48 : 24)
+                        .padding(.vertical, 8)
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                }
+                .task(id: scene.showsWake) {
+                    guard scene.showsWake, tab == .voice else { return }
+                    // The page is laid out first, or there is nowhere to go yet.
+                    do { try await Task.sleep(for: .milliseconds(50)) } catch { return }
+                    scroll.scrollTo(Self.wakeSection, anchor: .top)
+                    scene.showsWake = false
+                }
             }
             .id(pageIndex)
             .transition(reduced ? .opacity : .modifier(active: MareTurn(angle: 14), identity: MareTurn(angle: 0)))
@@ -255,7 +265,7 @@ struct ShellView: View {
                     if !onboarding {
                         SpeechLanguageRow(model: model)
                         PersonalWordsView(editor: PersonalWordsEditor(store: model.defaults), scene: scene).padding(.top, 8)
-                        WakeSettingsView(status: model.wake).padding(.top, 8)
+                        WakeSettingsView(status: model.wake).padding(.top, 8).id(Self.wakeSection)
                     }
                 case .providers: ProviderList(model: model, selection: scene.providers, onboarding: onboarding)
                 case .shortcutAndDemo:

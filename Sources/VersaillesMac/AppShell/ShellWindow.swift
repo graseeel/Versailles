@@ -83,6 +83,13 @@ public final class ShellWindow: NSObject, NSWindowDelegate {
         show()
     }
 
+    /// "Acionar pela voz", at the end of Ajustes › Voz.
+    public func showWake() {
+        scene.tab = .voice
+        scene.showsWake = true
+        show()
+    }
+
     public func show(animate: Bool = false) {
         if window.contentView as? NSHostingView<ShellView> == nil {
             fitPanel()
@@ -210,6 +217,8 @@ public final class ShellWindow: NSObject, NSWindowDelegate {
 
     public func windowWillClose(_ notification: Notification) {
         scene.visible = false
+        scene.showsWake = false
+        if !onboarding { model.wake.isTesting = false }
         window.contentView = nil
         resetStage()
     }

@@ -22,6 +22,12 @@ struct ItemButtonFinder {
         /// Every word in it.
         var words: [String]
         var frame: Rect?
+        /// The name of its author as the page's address writes it ("@debora").
+        var handle: [String] = []
+        /// The words of it written without a capital, which are no name of somebody.
+        var common: Set<String> = []
+        /// It is an item like the others, and its button is off or not there: it takes its place, and is never pressed.
+        var isLacking = false
     }
 
     enum Found: Hashable {
@@ -73,16 +79,18 @@ struct ItemButtonFinder {
 
     /// The pointer is where the person points at, when it is over the page; nil when nobody asked where it is.
     func find(_ request: ItemRequest, pointer: Point? = nil) -> Found {
-        let items = items(for: request.action)
+        let items = withLacking(items(for: request.action), for: request.action)
         let fitting: [Item]
         switch request.which {
         case .this: fitting = this(among: items, request: request, pointer: pointer)
-        case let .of(words): fitting = named(words, among: items, byOpening: true)
-        case let .about(words): fitting = named(words, among: items, byOpening: false)
+        case let .of(words): fitting = named(words, among: items, byOpening: true, for: request.action)
+        case let .about(words): fitting = named(words, among: items, byOpening: false, for: request.action)
         case let .position(position): fitting = placed(position, among: items)
         }
         guard let item = fitting.first else { return .none }
         guard fitting.count == 1 else { return .several(Array(fitting.prefix(3))) }
+        // The second post is the second even when it cannot be reposted: the third is not what was asked.
+        if item.isLacking { return .none }
         if request.action == .comment { return .press(item) }
         guard let isDone = item.isDone else { return .none }
         // "Discute esse post" is a talk about it, unless there is a like to take back.
@@ -107,10 +115,8 @@ struct ItemButtonFinder {
 
     // MARK: - Items
 
-    /// Every item with a button for `action`, in the order of the screen.
-    ///
-    /// `onlyNames` leaves out every word of each item, which only a search needs and which takes most of the time.
-    func items(for action: ItemRequest.Action, behindDialogs: Bool = false, onlyNames: Bool = false) -> [Item] {
+    /// The buttons that can be pressed, and are not a field's own.
+    private func buttons(for action: ItemRequest.Action, behindDialogs: Bool = false) -> [Int] {
         var buttons = readings.filter { $0.value.action == action }.map(\.key).sorted()
         // What is behind an open dialog is not what the person is looking at.
         if !behindDialogs {
@@ -119,6 +125,40 @@ struct ItemButtonFinder {
         }
         // "Responder" beside a field sends what is written in it: it opens nothing, and that text may be a draft.
         if action == .comment { buttons = buttons.filter { !sendsAField($0, among: buttons) } }
+        return buttons
+    }
+
+    /// `items` and, in the order of the screen, those like them with no such button to press.
+    private func withLacking(_ items: [Item], for action: ItemRequest.Action) -> [Item] {
+        let own = items.compactMap { $0.holder.flatMap(index(of:)) }
+        guard action != .follow, let one = own.first.map({ elements[$0] }) else { return items }
+        let taken = Set(own)
+        var lacking: Set<Int> = []
+        // An article is one of them whatever it holds, as when the page has not loaded its buttons yet.
+        for (index, element) in elements.enumerated() where one.subrole == "AXDocumentArticle" && element.subrole == one.subrole {
+            if element.depth == one.depth, element.role == one.role, !taken.contains(index) { lacking.insert(index) }
+        }
+        // A row may be a heading: only with a button of an item in it.
+        for (index, element) in elements.enumerated() where one.subrole != "AXDocumentArticle" && Self.pressed.contains(element.role) {
+            guard let reading = readings[index] ?? ItemButtonWords.reading(of: element), reading.action != .follow,
+                  let holder = declaredItem(of: index), !taken.contains(holder), !lacking.contains(holder) else { continue }
+            let other = elements[holder]
+            if other.depth == one.depth, other.role == one.role, other.subrole == one.subrole { lacking.insert(holder) }
+        }
+        guard !lacking.isEmpty else { return items }
+        let all = zip(own, items).map { ($0, $1) } + lacking.map { holder in
+            var item = item(button: holder, holder: holder, isAlone: false, onlyNames: false)
+            item.isLacking = true
+            return (holder, item)
+        }
+        return all.count == items.count + lacking.count ? all.sorted { $0.0 < $1.0 }.map(\.1) : items
+    }
+
+    /// Every item with a button for `action`, in the order of the screen.
+    ///
+    /// `onlyNames` leaves out every word of each item, which only a search needs and which takes most of the time.
+    func items(for action: ItemRequest.Action, behindDialogs: Bool = false, onlyNames: Bool = false) -> [Item] {
+        let buttons = buttons(for: action, behindDialogs: behindDialogs)
         guard !buttons.isEmpty else { return [] }
 
         let declared = Dictionary(uniqueKeysWithValues: buttons.map { ($0, declaredItem(of: $0)) })
@@ -143,6 +183,15 @@ struct ItemButtonFinder {
         }
         let order = Dictionary(uniqueKeysWithValues: buttons.enumerated().map { (elements[$1].id, $0) })
         return items.sorted { order[$0.button.id, default: 0] < order[$1.button.id, default: 0] }
+    }
+
+    /// Those in no item while others are in one: the page's own button beside its comments, or beside whom else to follow.
+    private func outside(for action: ItemRequest.Action) -> [Item] {
+        let buttons = buttons(for: action)
+        guard buttons.count > 1 else { return [] }
+        let loose = buttons.filter { declaredItem(of: $0) == nil }
+        guard loose.count < buttons.count else { return [] }
+        return loose.map { item(button: $0, holder: contentAround($0), isAlone: true, onlyNames: false) }
     }
 
     /// The nearest thing around `button` that says it is an item and has something to read besides its buttons.
@@ -208,7 +257,17 @@ struct ItemButtonFinder {
             holder: isAlone ? nil : holder.map { elements[$0].id }, button: element, isDone: isDone,
             name: PrivacyRedactor().redactText(name).text, isPerson: isPerson || reading?.action == .follow,
             opening: ItemButtonWords.words(title) + named, words: onlyNames ? [] : ItemButtonWords.words(([own ?? ""] + texts).joined(separator: " ")) + named,
-            frame: holder.flatMap { elements[$0].frame } ?? element.frame)
+            frame: holder.flatMap { elements[$0].frame } ?? element.frame,
+            handle: Self.handle(in: own), common: onlyNames ? [] : Self.common(in: [own ?? ""] + texts))
+    }
+
+    private static func handle(in own: String?) -> [String] {
+        guard let own, let at = own.firstIndex(of: "@") else { return [] }
+        return ItemButtonWords.words(String(own[own.index(after: at)...].prefix { !$0.isWhitespace }))
+    }
+
+    private static func common(in texts: [String]) -> Set<String> {
+        Set(texts.flatMap { $0.split { !$0.isLetter && !$0.isNumber } }.filter { $0.first?.isUppercase == false }.flatMap { ItemButtonWords.words(String($0)) })
     }
 
     private func hasText(_ holder: Int) -> Bool { !texts(in: holder, upTo: 1).isEmpty }
@@ -252,8 +311,13 @@ struct ItemButtonFinder {
         if request.thing == .comment {
             items.removeAll { isTheSubject($0, of: request.action) }
         } else {
-            if let subject = items.first(where: { isTheSubject($0, of: request.action) }) { return [subject] }
-            if items.contains(where: { isBesideTheSubject($0, items, of: request.action) }) { return [] }
+            // In the page of a person all are by who the title names: the page is about none of them.
+            let outside = outside(for: request.action)
+            let subjects = (items + outside).filter { isTheSubject($0, of: request.action) }
+            if subjects.count == 1 { return subjects }
+            // The page has a button of its own, and nothing says that it is not the one meant.
+            if !outside.isEmpty { return [] }
+            if isBesideTheSubject(items, of: request.action) { return [] }
         }
         if items.count == 1 { return items }
         guard let area else { return items }
@@ -304,15 +368,16 @@ struct ItemButtonFinder {
         let runs = Set((0...(title.count - run)).map { Array(title[$0..<($0 + run)]) })
         return (0...(item.words.count - run)).contains { start in
             let words = Array(item.words[start..<(start + run)])
-            return runs.contains(words) && !words.allSatisfy(item.opening.contains)
-        } || runs.contains(Array(item.opening.prefix(run))) && item.opening.count >= run
+            return runs.contains(words) && !words.allSatisfy { item.opening.contains($0) || item.handle.contains($0) }
+        } || !item.isPerson && item.opening.count >= run && runs.contains(Array(item.opening.prefix(run)))
     }
 
     /// Whether what the page is about is written outside of all the items: under a video, the buttons that repeat are those of
     /// its comments, and "comenta nesse vídeo" answers none of them.
-    private func isBesideTheSubject(_ item: Item, _ items: [Item], of action: ItemRequest.Action) -> Bool {
-        guard action != .follow, let holder = item.holder.flatMap(index(of:)),
-              action.publishes || elements[holder].subrole != "AXDocumentArticle" else { return false }
+    private func isBesideTheSubject(_ items: [Item], of action: ItemRequest.Action) -> Bool {
+        guard action != .follow, items.contains(where: { item in
+            item.holder.flatMap(index(of:)).map { action.publishes || elements[$0].subrole != "AXDocumentArticle" } == true
+        }) else { return false }
         let title = ItemButtonWords.words(snapshot.windowTitle ?? "").joined(separator: " ")
         let holders = Set(items.compactMap(\.holder))
         return elements.indices.contains { index in
@@ -324,10 +389,15 @@ struct ItemButtonFinder {
     }
 
     /// The items with all of `words`: whose they are first, then what they say.
-    private func named(_ words: [String], among items: [Item], byOpening: Bool) -> [Item] {
+    private func named(_ words: [String], among items: [Item], byOpening: Bool, for action: ItemRequest.Action) -> [Item] {
         func has(_ said: [String]) -> Bool { !words.isEmpty && words.allSatisfy(said.contains) }
         var fitting = byOpening ? items.filter { has($0.opening) } : []
-        if fitting.isEmpty { fitting = items.filter { has($0.words) } }
+        if fitting.isEmpty {
+            fitting = items.filter { item in
+                // "O post da Débora" is not the one that thanks Débora or quotes her; "o post do foguete" is about a rocket.
+                has(item.words) && (!byOpening || !(item.isPerson || action.publishes) || words.allSatisfy(item.common.contains))
+            }
+        }
         guard fitting.count > 1, let area else { return fitting }
         // Two by the same person: the one in sight, when only one is.
         let shown = fitting.filter { item in

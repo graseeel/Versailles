@@ -81,6 +81,10 @@ public struct HumanOverlay: Overlay {
         await base.showConfirmationHint(text)
     }
 
+    public func inviteSpokenAnswer(_ text: String?, to question: UUID) async {
+        await base.inviteSpokenAnswer(text, to: question)
+    }
+
     public func showAnswer(_ text: String, isComplete: Bool) async {
         await base.showAnswer(text, isComplete: isComplete)
     }

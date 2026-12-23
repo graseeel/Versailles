@@ -196,6 +196,24 @@ struct AppleTranscriptAccumulator: Sendable {
         return current
     }
 
+    /// Seconds a word is taken to last at most: these, and as many more for each letter. Measured with voices whose pauses
+    /// were known: "no" took 0.4, "confirmar" 0.8 and "Versailles" 0.9.
+    private static let shortestWord = 0.2
+    private static let letter = 0.08
+
+    /// When a word was said, from the range the transcriber gives it. The range begins where the word before ended, with
+    /// the pause between them, so its end is what can be trusted: taken as it is, a pause before "não" would seem to come
+    /// after it. With a mark after the word the silence that made the mark is in the range too, and a volatile result has
+    /// one range for all its words: of those only the start is known. Nil for a mark alone, which is no word.
+    static func word(_ text: String, from start: Double, to end: Double) -> Range<Double>? {
+        let text = text.trimmingCharacters(in: .whitespacesAndNewlines)
+        let letters = text.count { $0.isLetter || $0.isNumber }
+        guard start.isFinite, end.isFinite, letters > 0 else { return nil }
+        let end = max(start, end)
+        if text.last?.isPunctuation == true || text.contains(where: \.isWhitespace) { return start..<end }
+        return max(start, end - shortestWord - Double(letters) * letter)..<end
+    }
+
     /// Finalized text plus the volatile range, trimmed.
     var current: String {
         Self.join(finalized, volatile).trimmingCharacters(in: .whitespacesAndNewlines)

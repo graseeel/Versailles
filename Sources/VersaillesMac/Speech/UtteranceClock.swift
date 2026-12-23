@@ -22,8 +22,13 @@ struct UtteranceClock: Sendable {
         guard !samples.isEmpty else { return nil }
         var times: [UInt64] = []
         for sample in samples {
-            guard sample >= 0, let mark = marks.first(where: { $0.samples > sample }) ?? marks.last,
-                  mark.samples >= sample else { return nil }
+            // Asked for every new word of a microphone that may be open for minutes.
+            var low = 0, high = marks.count
+            while low < high {
+                let middle = (low + high) / 2
+                if marks[middle].samples > sample { high = middle } else { low = middle + 1 }
+            }
+            guard sample >= 0, let mark = low < marks.count ? marks[low] : marks.last, mark.samples >= sample else { return nil }
             times.append(mark.end - min(mark.end, UInt64(Double(mark.samples - sample) / rate * 1e9)))
         }
         return times

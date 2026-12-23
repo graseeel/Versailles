@@ -18,10 +18,17 @@ public enum ConfirmationUtteranceClassification: Hashable, Sendable {
 /// Classifies spoken replies while confirmation is pending, delegating safety rules to
 /// `ConfirmationResponseEvaluator` whenever a `SafetyEvaluation` is attached.
 public enum ConfirmationMatcher: Sendable {
-    private static let genericApprovalPhrases: Set<String> = [
+    private static let genericApprovalPhrases = buttonPhrases.union([
         "sim", "pode", "pode sim", "sim pode", "confirma", "confirmo", "confirmado", "aprovo", "aprovado",
         "autorizo", "autorizado", "yes", "yes confirm", "confirm", "confirmed", "approve", "approved",
         "allow", "allowed", "go ahead", "proceed",
+    ])
+
+    /// The word on the button. It approves whatever a voice may approve, without saying what: it is what the person
+    /// would press. Nobody says it by chance, as they do "sim" and "pode", and the recognizer does not make it up.
+    private static let buttonPhrases: Set<String> = [
+        "confirmar", "confirma", "confirmo", "pode confirmar", "sim confirmar", "sim confirma", "sim confirmo",
+        "confirm", "yes confirm",
     ]
 
     private static let genericRejectionPhrases: Set<String> = [
@@ -45,11 +52,16 @@ public enum ConfirmationMatcher: Sendable {
             return .reject
         }
 
+        // Said back to somebody, it is no request either: it must not take the place of the question.
+        if ["ok", "okay"].contains(normalized) { return .nonAuthorizingAffirmative }
         guard isExactAffirmative(normalized, evaluation: evaluation, expectedTerms: expectedTerms) else {
             return .bargeIn
         }
 
         if let evaluation {
+            if voiceAllowed, buttonPhrases.contains(normalized), SpokenApproval.takesTheButtonsWord(evaluation) {
+                return .approve
+            }
             if ConfirmationResponseEvaluator.isApprovalText(
                 normalized,
                 evaluation: evaluation,
@@ -65,10 +77,23 @@ public enum ConfirmationMatcher: Sendable {
 
     /// Whether `text` can only be an answer to a question: an approval, alone or naming what is approved ("pode mandar"), or a
     /// refusal. What it answers, if anything, is `classify`'s to say.
-    static func isAnswer(_ text: String) -> Bool {
+    public static func isAnswer(_ text: String) -> Bool {
         let words = normalize(text)
-        if genericApprovalPhrases.contains(words) || genericRejectionPhrases.contains(words) { return true }
-        return ["enviar", "pagar", "apagar", "fechar"].contains { term in
+        return genericApprovalPhrases.contains(words) || genericRejectionPhrases.contains(words) || namesItsAct(words)
+    }
+
+    /// The same for words said without the name and without the shortcut. A "sim", a "pode" or an "ok" alone is no
+    /// answer then: people say them to each other, and the recognizer writes "Sim." over music with nobody talking.
+    static func isAnswerAlone(_ text: String) -> Bool {
+        let words = normalize(text)
+        return buttonPhrases.contains(words) || genericRejectionPhrases.contains(words) || namesItsAct(words)
+    }
+
+    static func isRefusal(_ text: String) -> Bool { genericRejectionPhrases.contains(normalize(text)) }
+
+    /// "pode mandar", "yes, send".
+    private static func namesItsAct(_ words: String) -> Bool {
+        ["enviar", "pagar", "apagar", "fechar"].contains { term in
             let said = ConfirmationResponseEvaluator.sayingTheTerms(words, [term])
             return genericApprovalPhrases.contains { said == "\($0) \(term)" }
         }

@@ -482,6 +482,42 @@ public enum ConfirmationCategoryPolicy {
         return isDiscardLabel(SafetyTextAnalysis.elementText(element))
     }
 
+    // MARK: What a voice needs (`VoiceApproval`)
+
+    /// Whether a step that may lose something only closes a window or an application, or leaves an account. "Don't Save"
+    /// throws the work away.
+    static func onlyCloses(_ action: Action, element: ScreenElement?) -> Bool {
+        closesFrontApplication(action) || isClickLike(action) && isCloseControl(element) && !isDiscardLabel(SafetyTextAnalysis.elementText(element))
+            && !SafetyTextAnalysis.containsAnyTerm(SafetyTextAnalysis.normalized(SafetyTextAnalysis.elementText(element)), [
+                "without saving", "sem guardar", "sem gravar",
+            ])
+    }
+
+    /// Whether what is pressed says that it deletes, whatever else it does.
+    static func deletes(_ action: Action, target: TargetContext) -> Bool {
+        if case let .performElementAction(_, name) = action, ["delete", "remove"].contains(where: name.lowercased().contains) { return true }
+        // A key that nobody knows what it deletes, and "Don't Save" by its key.
+        if case let .press(combo) = action, target.element == nil {
+            if combo.key.hasSuffix("delete") || combo.key == "d" && combo.modifiers == [.command] { return true }
+        }
+        guard presses(action, target.element), !ItemName.isName(target.element) else { return false }
+        return isDeleteLabel(SafetyTextAnalysis.elementText(target.element)) || ActionVerbs.opens(target.element, with: .delete)
+    }
+
+    /// Whether what is pressed accepts something: terms, an offer, a call.
+    static func accepts(_ action: Action, target: TargetContext) -> Bool {
+        presses(action, target.element) && (ActionVerbs.opens(target.element, with: .commit)
+            || SafetyTextAnalysis.containsAnyTerm(SafetyTextAnalysis.elementText(target.element), acceptingTerms))
+    }
+
+    private static let acceptingTerms = ["aceitar", "aceito", "concordar", "concordo", "termos", "accept", "agree", "terms"]
+
+    /// A click, or a key on a button.
+    private static func presses(_ action: Action, _ element: ScreenElement?) -> Bool {
+        if case .press = action { return element?.role == .button }
+        return isClickLike(action)
+    }
+
     private static func isCloseControl(_ element: ScreenElement?) -> Bool {
         element?.subrole == "AXCloseButton" || ActionVerbs.opens(element, with: .close)
             || SafetyTextAnalysis.containsAnyTerm(SafetyTextAnalysis.elementText(element), RiskClassifier.closeLabelTerms)

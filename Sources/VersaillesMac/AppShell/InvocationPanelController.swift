@@ -1041,7 +1041,8 @@ public final class InvocationPanelController {
         return transcript
     }
 
-    /// The answer to the question on the screen says what it was heard over, as a request does, and whether it had the name.
+    /// The answer to the question on the screen says what it was heard over and what the microphone measured, as a request
+    /// does, and whether it had the name.
     func markedAsAnswer(_ heard: Transcript) -> Transcript {
         var answer = markedAsConversation(heard)
         utteranceHeardSound = false
@@ -1050,6 +1051,8 @@ public final class InvocationPanelController {
             answer.text = words
             answer.origin = .wakePhrase
         }
+        // Only an answer: whoever is in the room, talk over sound takes no question's place.
+        if answer.conversation == .playing, ConfirmationMatcher.isAnswer(answer.text) { answer.measured = conversation?.measure(heard) }
         return answer
     }
 
@@ -1927,6 +1930,10 @@ public struct HeldSpeechOverlay: Overlay {
 
     public func showConfirmationHint(_ text: String) async {
         await base.showConfirmationHint(text)
+    }
+
+    public func inviteSpokenAnswer(_ text: String?, to question: UUID) async {
+        await base.inviteSpokenAnswer(text, to: question)
     }
 
     /// Held, the listening pill stays the only one: it shows the answer whole, as any other words of the session.

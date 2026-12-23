@@ -99,7 +99,7 @@ struct WhoMayAnswerTests {
         await turn.value
     }
 
-    @Test("a name heard before the question, or too soon after it to be about it, approves nothing; said again, it does")
+    @Test("a name said before the question approves nothing; said again, it does")
     func theNameWasSaidBefore() async {
         let bench = Bench("Enviar")
         let turn = bench.ask("clica em Enviar")

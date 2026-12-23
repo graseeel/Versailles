@@ -254,15 +254,19 @@ struct ConversationOverSoundTests {
         await f.controller.shutdown()
     }
 
-    @Test("an answer over sound says so, whoever is near the Mac")
-    func anAnswerInTheRoom() async {
-        let f = Fixture(plays: true, measured: { _ in .room })
+    @Test("an answer over sound is somebody's in the room only with the proof, and any other sentence never is", arguments: [
+        ("confirmar", MeasuredVoice.room as MeasuredVoice?, MeasuredVoice.room as MeasuredVoice?, RequestSpeaker.anyone),
+        ("confirm", .room, .room, .anyone), ("confirmar", .silence, .silence, .person),
+        ("confirmar", nil, nil, .loudspeaker), ("confirm", nil, nil, .loudspeaker), ("abre as Notas", .room, nil, .loudspeaker),
+    ])
+    func anAnswerInTheRoom(words: String, proof: MeasuredVoice?, measured: MeasuredVoice?, speaker: RequestSpeaker) async {
+        let f = Fixture(plays: true, measured: { _ in proof })
         f.controller.open()
         let now = Date()
-        let answer = f.controller.markedAsAnswer(Transcript(id: UUID(), text: "sim", isFinal: true, locale: "pt-BR", startedAt: now,
+        let answer = f.controller.markedAsAnswer(Transcript(id: UUID(), text: words, isFinal: true, locale: "pt-BR", startedAt: now,
                                                             updatedAt: now, providerID: "test"))
         #expect(answer.conversation == .playing && !answer.isJudgedRequest)
-        #expect(answer.speaker(soundPlaying: false) == .loudspeaker)
+        #expect(answer.measured == measured && answer.speaker(soundPlaying: false) == speaker)
         await f.controller.shutdown()
     }
 

@@ -371,28 +371,32 @@ struct SafetyStepGateTests {
         #expect(await tracker.state() == .clean)
     }
 
-    @Test("A contaminated session disables voice approval of high-risk steps")
+    @Test("Text of the screen alone leaves the voice; a sign of instructions in the session takes it away")
     func contaminatedSessionPhysicalOnly() async {
         let now = Date()
-        let tracker = TaintTracker()
-        _ = await tracker.record(.externalInstructionsUsed(source: .webPage))
-        // Every category asks: this test is about taint and physical confirmation, not the Ajustes defaults
-        //, under which a step the person asked for no longer asks.
-        let gate = SafetyStepGate(taintTracker: tracker, preferencesStore: InMemoryConfirmationPreferencesStore(
-            ConfirmationPreferences(asksBefore: Set(ConfirmationCategory.allCases))))
-        let app = mailApp()
-        let send = element("eSend", title: "Send", app: app)
-        let snap = snapshot(app: app, windowTitle: "New message", elements: [send])
-        let decision = await gate.evaluate(
-            step: clickStep("eSend", origin: .user),
-            input: messagingInput(snapshot: snap, resolved: send, now: now)
-        )
-        guard case let .confirm(_, evaluation, voiceAllowed, _) = decision else {
-            Issue.record("expected confirm, got \(decision)")
-            return
+        for (event, byVoice) in [(TaintEvent.externalInstructionsUsed(source: .webPage), true), (.injectionObserved(probability: 0.6), false),
+                                 (.externalAgentInstruction, false), (.userRequestedExternalFollowing, false)] {
+            let tracker = TaintTracker()
+            _ = await tracker.record(event)
+            // Every category asks: this test is about taint and physical confirmation, not the Ajustes defaults
+            //, under which a step the person asked for no longer asks.
+            let gate = SafetyStepGate(taintTracker: tracker, preferencesStore: InMemoryConfirmationPreferencesStore(
+                ConfirmationPreferences(asksBefore: Set(ConfirmationCategory.allCases))))
+            let app = mailApp()
+            let send = element("eSend", title: "Send", app: app)
+            let snap = snapshot(app: app, windowTitle: "New message", elements: [send])
+            let decision = await gate.evaluate(
+                step: clickStep("eSend", origin: .user),
+                input: messagingInput(snapshot: snap, resolved: send, now: now)
+            )
+            guard case let .confirm(_, evaluation, voiceAllowed, _) = decision else {
+                Issue.record("expected confirm, got \(decision)")
+                return
+            }
+            #expect(voiceAllowed == byVoice, "\(event)")
+            #expect(evaluation?.requiresPhysicalConfirmation == !byVoice)
+            #expect(evaluation?.voiceApproval == (byVoice ? .alone : .byHand))
         }
-        #expect(voiceAllowed == false)
-        #expect(evaluation?.requiresPhysicalConfirmation == true)
     }
 
     // MARK: - R1: secure-field input blocks absolutely, explicit or implicit
@@ -546,8 +550,7 @@ struct SafetyStepGateTests {
             Issue.record("expected confirm, got \(decision)")
             return
         }
-        #expect(voiceAllowed == false)
-        #expect(evaluation?.requiresPhysicalConfirmation == true)
+        #expect(voiceAllowed && evaluation?.voiceApproval == .alone)
         guard case let .contaminated(_, reasons) = await tracker.state() else {
             Issue.record("tracker must be persistently contaminated")
             return
@@ -637,8 +640,7 @@ struct SafetyStepGateTests {
             Issue.record("screen-derived step must require confirmation, got \(decision)")
             return
         }
-        #expect(voiceAllowed == false)
-        #expect(evaluation?.requiresPhysicalConfirmation == true)
+        #expect(voiceAllowed && evaluation?.voiceApproval == .withTheShortcut, "it deletes")
         #expect(await tracker.state() == .clean)
     }
 
@@ -676,8 +678,7 @@ struct SafetyStepGateTests {
             Issue.record("ActionStep.provenance.textFromScreen must require confirmation, got \(decision)")
             return
         }
-        #expect(voiceAllowed == false)
-        #expect(evaluation?.requiresPhysicalConfirmation == true)
+        #expect(voiceAllowed && evaluation?.voiceApproval == .withTheShortcut, "it deletes")
         #expect(await tracker.state() == .clean)
     }
 

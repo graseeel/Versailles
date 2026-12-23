@@ -69,6 +69,8 @@ public struct SafetyEvaluation: Sendable, Hashable, Codable {
     public var summary: String
     public var requiresPhysicalConfirmation: Bool
     public var voiceConfirmationAllowed: Bool
+    /// What a spoken yes needs here, when one is allowed.
+    public var voiceApproval: VoiceApproval
     public var sessionRememberAllowed: Bool
 
     public init(
@@ -78,7 +80,8 @@ public struct SafetyEvaluation: Sendable, Hashable, Codable {
         summary: String,
         requiresPhysicalConfirmation: Bool,
         voiceConfirmationAllowed: Bool,
-        sessionRememberAllowed: Bool
+        sessionRememberAllowed: Bool,
+        voiceApproval: VoiceApproval? = nil
     ) {
         self.verdict = verdict
         self.risk = risk
@@ -86,6 +89,7 @@ public struct SafetyEvaluation: Sendable, Hashable, Codable {
         self.summary = summary
         self.requiresPhysicalConfirmation = requiresPhysicalConfirmation
         self.voiceConfirmationAllowed = voiceConfirmationAllowed
+        self.voiceApproval = voiceConfirmationAllowed && !requiresPhysicalConfirmation ? voiceApproval ?? .needed(for: reasons) : .byHand
         self.sessionRememberAllowed = sessionRememberAllowed
     }
 

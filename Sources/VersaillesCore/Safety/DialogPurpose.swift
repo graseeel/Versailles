@@ -36,10 +36,13 @@ enum DialogPurpose {
 
     static func ofReturn(_ target: TargetContext) -> DialogPurpose? { target.dialogText.flatMap(read) }
 
+    /// The name of a file or of an item says nothing about the question.
+    private static func withoutNames(_ dialog: String) -> String {
+        dialog.replacingOccurrences(of: #"“[^”]*”|"[^"]*"|«[^»]*»|‘[^’]*’"#, with: " ", options: .regularExpression)
+    }
+
     static func read(_ dialog: String) -> DialogPurpose? {
-        // The name of a file or of an item says nothing about the question.
-        let text = SafetyTextAnalysis.normalized(
-            dialog.replacingOccurrences(of: #"“[^”]*”|"[^"]*"|«[^»]*»|‘[^’]*’"#, with: " ", options: .regularExpression))
+        let text = SafetyTextAnalysis.normalized(withoutNames(dialog))
         let words = RequestIntent.words(text)
         let all = Set(words)
         if PermanentErasure.names(words) { return .erase }
@@ -55,6 +58,37 @@ enum DialogPurpose {
         }
         return nil
     }
+
+    // MARK: What a voice needs (`VoiceApproval`)
+
+    /// What a spoken yes needs by the words around the button. One that only agrees, or Return, does what the dialog asks;
+    /// one that sends, submits or closes may do something else too ("Confirmar exclusão", "Enviar e pagar").
+    static func voiceApproval(of action: Action, target: TargetContext, closes: Bool) -> VoiceApproval {
+        let label = RequestIntent.words(SafetyTextAnalysis.visibleLabel(target.element))
+        var least = needed(for: label)
+        if ActionVerbs.opens(target.element, with: .send), !files.isDisjoint(with: label) { least = min(least, .byName) }
+        guard let dialog = target.dialogText else { return least }
+        let asked = RequestIntent.words(SafetyTextAnalysis.normalized(withoutNames(dialog)))
+        if closes { return lost.isDisjoint(with: asked) ? least : .withTheShortcut }
+        let agrees = if case let .press(combo) = action { combo.key == "return" } else { !label.isEmpty && agreeing.isSuperset(of: label) }
+        return agrees ? min(least, needed(for: asked)) : least
+    }
+
+    private static func needed(for words: [String]) -> VoiceApproval {
+        if !byShortcut.isDisjoint(with: words) { return .withTheShortcut }
+        return byName.isDisjoint(with: words) ? .alone : .byName
+    }
+
+    private static let lost: Set<String> = [
+        "perdido", "perdida", "perdidos", "perdidas", "perdera", "lost", "lose", "unsaved", "descartado", "descartada", "descartados", "descartadas",
+        "discarded",
+    ]
+    private static let byShortcut: Set<String> = deleted.union(lost).union(ActionVerbs.discard).union(ActionVerbs.empty).union(ActionVerbs.install)
+        .union(ActionVerbs.forms(["limpar", "eliminar", "formatar"]))
+        .union(["clear", "wipe", "format", "lixo", "lixeira", "trash", "remocao", "removal", "eliminado", "eliminada", "eliminados", "eliminadas"])
+    private static let byName: Set<String> = paying.union(ActionVerbs.grant).union(ActionVerbs.forms(["compartilhar", "convidar", "anexar"]))
+        .union(["share", "sharing", "invite", "upload", "attach", "termos", "terms"])
+    private static let files: Set<String> = ["arquivo", "arquivos", "anexo", "anexos", "file", "files", "attachment", "attachments"]
 
     /// From this many people on, a message is written to many.
     private static let crowd = 5

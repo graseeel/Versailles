@@ -619,10 +619,10 @@ public protocol StopOnlyListening: Sendable {
     func open(locale: String) async -> AsyncStream<ContinuousVoiceCommand>
     /// The same, saying what runs meanwhile. By default nothing changes.
     func open(locale: String, during activity: StopListeningActivity) async -> AsyncStream<ContinuousVoiceCommand>
+    /// A question waits on the screen: until this is nil again, an answer counts without the name before it.
+    func expectAnswer(_ question: ExpectedAnswer?) async
     /// Whether it really hears now. False when the microphone or the recognizer could not open.
     var isListening: Bool { get async }
-    /// When the name before the last answer was first heard; nil when it is not known.
-    var answerBegan: ContinuousClock.Instant? { get async }
     /// Closes the microphone and ends the stream. Idempotent, also while `open` is still under way.
     func close() async
 }
@@ -633,10 +633,39 @@ public enum StopListeningActivity: Hashable, Sendable {
     case scroll
     /// A request: only a stop, and only when it is one, because giving up a request in the middle costs more.
     case request
+    /// Nothing but a question: the microphone is open for its answer. It hears what `request` does.
+    case question
+}
+
+/// The question on the screen, for the microphone that hears its answer.
+public struct ExpectedAnswer: Hashable, Sendable {
+    /// What the assistant reads out while the question waits; nil when it says nothing.
+    public var aloud: String?
+
+    public init(aloud: String? = nil) { self.aloud = aloud }
+}
+
+/// An answer to the question on the screen, as the stop-only microphone heard it.
+public struct SpokenAnswer: Hashable, Sendable {
+    /// Without the name.
+    public var words: String
+    /// Said after the assistant's name.
+    public var isByName: Bool
+    /// The earliest it may have begun, the name included.
+    public var began: ContinuousClock.Instant
+    /// When each of its words was said, the name included, and when the last one ended (`Transcript.wordTimes`); nil when the recognizer does not say.
+    public var wordTimes: [UInt64]?
+
+    public init(words: String, isByName: Bool, began: ContinuousClock.Instant, wordTimes: [UInt64]? = nil) {
+        self.words = words
+        self.isByName = isByName
+        self.began = began
+        self.wordTimes = wordTimes
+    }
 }
 
 extension StopOnlyListening {
-    public var answerBegan: ContinuousClock.Instant? { get async { nil } }
+    public func expectAnswer(_ question: ExpectedAnswer?) async {}
 
     public func open(locale: String, during activity: StopListeningActivity) async -> AsyncStream<ContinuousVoiceCommand> {
         await open(locale: locale)

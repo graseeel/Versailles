@@ -189,8 +189,11 @@ public final class AppleSpeechSession: SpeechToTextSession, @unchecked Sendable 
 
     private func makePartial(from result: SpeechTranscriber.Result, epoch: UInt64) -> Transcript? {
         let range = String(result.text.characters)
-        let words = result.text.runs.compactMap(\.audioTimeRange).filter { $0.isValid && !$0.isIndefinite }
-            .map { $0.start.seconds..<max($0.start.seconds, $0.end.seconds) }
+        let words = result.text.runs.compactMap { run in
+            run.audioTimeRange.flatMap {
+                AppleTranscriptAccumulator.word(String(result.text[run.range].characters), from: $0.start.seconds, to: $0.end.seconds)
+            }
+        }
         guard let (id, started, text, wordTimes) = withState({ state -> (UUID, Date, String, [UInt64]?)? in
             guard state.analysisEpoch == epoch, !state.cancelled, !state.failed else { return nil }
             let text = state.accumulator.ingest(range, isFinal: result.isFinal, words: words)

@@ -32,6 +32,13 @@ actor FakeStopListener: StopOnlyListening {
         return stream
     }
 
+    private(set) var leftFor: [MicrophoneHandover] = []
+
+    func close(leavingItFor next: MicrophoneHandover) async {
+        leftFor.append(next)
+        await close()
+    }
+
     func close() async {
         closeCount += 1
         isOpen = false
@@ -169,6 +176,7 @@ struct ContinuousLoopCoordinatorTests {
 
         #expect(await !harness.listener.isOpen)
         #expect(await harness.listener.closeCount >= 1)
+        #expect(await harness.listener.leftFor.first == .nextRequest, "the next request may come at once")
         #expect(await harness.runCleared())
         #expect(await harness.coordinator.state == .idle)
         // Nothing scrolls after the loop ended.

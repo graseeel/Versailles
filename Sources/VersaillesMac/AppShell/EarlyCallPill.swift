@@ -42,10 +42,11 @@ public final class EarlyCallPill {
         self.sleep = sleep
     }
 
-    /// In the app: over `window`, where nothing else shows. `mayOpen`: a call by voice would open now.
+    /// In the app: over `window`, where nothing else shows. `mayOpen`: a call by voice would open now. `left`: it went away
+    /// by itself, and nothing opened.
     public convenience init(
         model: InvocationPanelModel, window: InvocationPanelWindow, overlay: NotchOverlay,
-        openMicrophone: OpenMicrophoneIndicator, mayOpen: @escaping () -> Bool
+        openMicrophone: OpenMicrophoneIndicator, mayOpen: @escaping () -> Bool, left: @escaping () -> Void = {}
     ) {
         self.init(
             model: model, mayShow: { mayOpen() && !overlay.isPresenting && model.phase == .hidden },
@@ -57,6 +58,7 @@ public final class EarlyCallPill {
             dismiss: {
                 window.hide()
                 openMicrophone.pillDismissed()
+                left()
             })
         overlay.appeared = { [weak self, weak overlay] in
             guard let self, let overlay, yields() else { return }

@@ -365,6 +365,8 @@ public actor StopOnlyListener: StopOnlyListening {
     private let clock: TextModelWaitClock
     /// Now, on the clock of `Transcript.wordTimes`; nil when nobody can tell.
     private let hostTime: (@Sendable () -> UInt64)?
+    /// Told of every command heard, and of a question that ended: what was said until then is nobody's next request.
+    private let onCommand: (@Sendable () -> Void)?
 
     private var generation: UInt64 = 0
     private var activity = StopListeningActivity.scroll
@@ -426,10 +428,11 @@ public actor StopOnlyListener: StopOnlyListening {
         mayOpenMicrophone: @escaping @Sendable () -> Bool = { true },
         names: @escaping @Sendable () -> WakePhraseDetector? = { nil },
         diagnostics: (@Sendable (String) -> Void)? = nil,
-        hostTime: (@Sendable () -> UInt64)? = nil
+        hostTime: (@Sendable () -> UInt64)? = nil,
+        onCommand: (@Sendable () -> Void)? = nil
     ) {
         self.init(audioInput: audioInput, recognizer: recognizer, format: format, mayOpenMicrophone: mayOpenMicrophone,
-                  names: names, diagnostics: diagnostics, clock: .continuous, hostTime: hostTime)
+                  names: names, diagnostics: diagnostics, clock: .continuous, hostTime: hostTime, onCommand: onCommand)
     }
 
     init(
@@ -440,8 +443,10 @@ public actor StopOnlyListener: StopOnlyListening {
         names: @escaping @Sendable () -> WakePhraseDetector? = { nil },
         diagnostics: (@Sendable (String) -> Void)? = nil,
         clock: TextModelWaitClock,
-        hostTime: (@Sendable () -> UInt64)? = nil
+        hostTime: (@Sendable () -> UInt64)? = nil,
+        onCommand: (@Sendable () -> Void)? = nil
     ) {
+        self.onCommand = onCommand
         self.names = names
         self.hostTime = hostTime
         self.audioInput = audioInput
@@ -486,13 +491,19 @@ public actor StopOnlyListener: StopOnlyListening {
     }
 
     public func expectAnswer(_ question: ExpectedAnswer?) async {
+        // Clicked, or out of time: a "confirmar" still being said was for it.
+        if self.question != nil { onCommand?() }
         self.question = question
         listenForTheEnd()
         // What waited for its next word was about the question before.
         if unfinishedAnswer != nil { stopWaiting() }
     }
 
-    public func close() async {
+    public func close() async { await close(for: nil) }
+
+    public func close(leavingItFor next: MicrophoneHandover) async { await close(for: next) }
+
+    private func close(for next: MicrophoneHandover?) async {
         generation &+= 1
         reopenTask?.cancel()
         reopenTask = nil
@@ -500,7 +511,13 @@ public actor StopOnlyListener: StopOnlyListening {
         reopenLimitTask = nil
         let wasOpen = microphoneOpen
         let session = disconnect()
-        if wasOpen { await audioInput.stop() }
+        if wasOpen {
+            if let next, let shared = audioInput as? any HandsOverAudioInput {
+                await shared.stop(leavingItFor: next)
+            } else {
+                await audioInput.stop()
+            }
+        }
         await session?.cancel()
         finish()
         if wasOpen { diagnostics?("stop listening closed") }
@@ -511,14 +528,22 @@ public actor StopOnlyListener: StopOnlyListening {
     /// Opens the recognizer and the microphone and starts reading. False when either could not open, or when a
     /// `close` or a newer `open` came meanwhile: then nothing is left open.
     private func connect(locale: String, in opening: UInt64) async -> Bool {
+        let configuration = AudioInputConfiguration(format: format, voiceProcessing: false)
+        // A question is answered at once: its microphone, closed until now, opens beside the recognizer.
+        let ahead = activity == .question ? audioInput as? any HandsOverAudioInput : nil
+        async let openingAhead: Void? = ahead?.openAhead(configuration)
         let session: any SpeechToTextSession
         do {
             session = try await recognizer.makeSession(locale: locale, format: format)
         } catch {
             diagnostics?("stop listening unavailable reason=recognizer")
+            await openingAhead
+            await ahead?.stop()
             return false
         }
+        await openingAhead
         guard generation == opening, !Task.isCancelled else {
+            await ahead?.stop()
             await session.cancel()
             return false
         }
@@ -526,7 +551,7 @@ public actor StopOnlyListener: StopOnlyListening {
 
         let chunks: AsyncThrowingStream<AudioChunk, Error>
         do {
-            chunks = try await audioInput.start(AudioInputConfiguration(format: format, voiceProcessing: false))
+            chunks = try await audioInput.start(configuration)
         } catch {
             diagnostics?("stop listening unavailable reason=microphone")
             if generation == opening { self.session = nil }
@@ -805,6 +830,7 @@ public actor StopOnlyListener: StopOnlyListening {
 
     private func give(_ command: ContinuousVoiceCommand) {
         lastCommand = command
+        onCommand?()
         switch command {
         case .stop: diagnostics?("stop listening heard stop")
         case let .direction(up): diagnostics?("stop listening heard direction=\(up ? "up" : "down")")

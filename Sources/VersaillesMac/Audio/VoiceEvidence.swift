@@ -170,14 +170,29 @@ final class VoiceEvidence: @unchecked Sendable {
         }
     }
 
+    private var sentOut: [Block] { lock.withLock { Array(blocks.prefix(blocks.count - waiting)) } }
+
+    /// Its blocks up to the first one of the microphone that came after it; none when there is a hole between them, or
+    /// when that one heard nothing yet.
+    private func leading(to next: Block?) -> [Block] {
+        guard let next = next?.end else { return [] }
+        let start = next - Self.nanosPerBlock
+        let before = sentOut.prefix { ($0.end ?? .infinity) <= start }
+        guard let last = before.last?.end, start - last < Self.gapAllowed else { return [] }
+        return Array(before)
+    }
+
     // MARK: - For the words
 
     /// Judges the whole of the words, by when each one started and when the last one ended (`Transcript.wordTimes`). One
     /// word that may be the loudspeaker's is enough to say so: a person who says "abre" over a video that goes on with
     /// "a porta" asked for nothing.
-    func reading(ofWordsAt times: [UInt64]) -> Reading {
+    ///
+    /// `before`: what the microphone open before this one left, for words that began in it.
+    func reading(ofWordsAt times: [UInt64], after before: VoiceEvidence? = nil) -> Reading {
         guard times.count > 1, let earliest = times.min(), let latest = times.dropLast().max() else { return .unknown }
-        let all = lock.withLock { Array(blocks.prefix(blocks.count - waiting)) }
+        let own = sentOut
+        let all = (before.map { $0.leading(to: own.first) } ?? []) + own
         func index(at time: Double) -> Int? {
             guard let first = all.first?.end, time > first - Self.nanosPerBlock else { return nil }
             var low = 0, high = all.count

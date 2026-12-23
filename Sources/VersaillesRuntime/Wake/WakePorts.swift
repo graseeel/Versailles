@@ -7,10 +7,13 @@ public struct WakeAudioFrame: Hashable, Sendable {
     public var chunk: AudioChunk
     /// RMS level, 0...1, as the listening animation uses it.
     public var level: Float
+    /// How long ago it was heard. Not zero for what was said before this microphone opened, heard by the one before it.
+    public var age: Duration
 
-    public init(chunk: AudioChunk, level: Float) {
+    public init(chunk: AudioChunk, level: Float, age: Duration = .zero) {
         self.chunk = chunk
         self.level = level
+        self.age = age
     }
 }
 
@@ -25,6 +28,7 @@ public protocol WakeAudioSource: Sendable {
     func stopWakeListening() async
     /// The request's own microphone is about to open and ``stopWakeListening()`` follows once it did: hand over no
     /// more audio, and do not reopen the device if its configuration changes meanwhile. Returns at once.
+    /// ``startWakeListening()`` instead of the stop takes it back.
     func yieldWakeMicrophone()
 }
 

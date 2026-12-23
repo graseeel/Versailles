@@ -625,6 +625,8 @@ public protocol StopOnlyListening: Sendable {
     var isListening: Bool { get async }
     /// Closes the microphone and ends the stream. Idempotent, also while `open` is still under way.
     func close() async
+    /// The same, with somebody else about to listen: the microphone may go on for them, for a moment. By default it closes.
+    func close(leavingItFor next: MicrophoneHandover) async
 }
 
 /// What runs while the stop-only microphone is open.
@@ -666,6 +668,8 @@ public struct SpokenAnswer: Hashable, Sendable {
 
 extension StopOnlyListening {
     public func expectAnswer(_ question: ExpectedAnswer?) async {}
+
+    public func close(leavingItFor next: MicrophoneHandover) async { await close() }
 
     public func open(locale: String, during activity: StopListeningActivity) async -> AsyncStream<ContinuousVoiceCommand> {
         await open(locale: locale)

@@ -60,6 +60,32 @@ struct VoiceEvidenceTests {
         #expect(try #require(reading.rhythm) < VoiceEvidence.rhythm)
     }
 
+    /// The first words were heard by the microphone that waited for the name, and the last ones by the request's.
+    @Test("words over the change of microphone are judged together", arguments: [false, true])
+    func wordsOverTheChange(isTheLoudspeaker: Bool) {
+        let whole = isTheLoudspeaker ? { () -> [Float] in
+            [Float](repeating: 0, count: 752) + reference.dropLast(752)
+        }() : voice
+        func part(_ range: Range<Int>) -> VoiceEvidence {
+            let evidence = VoiceEvidence()
+            for index in range {
+                let samples = index * Self.block..<(index + 1) * Self.block
+                let played = Array(reference[samples])
+                evidence.add(rest: Array(whole[samples]), reference: (played, played),
+                             voice: .init(loudness: 18, restSwing: 90, referenceSwing: 90, commonSwing: index.isMultiple(of: 2) ? 5 : -5),
+                             isKnown: true)
+                evidence.sent(1, endingAt: Double(Self.first) + Double(index + 1) * 16e6)
+            }
+            return evidence
+        }
+        let before = part(0..<100), after = part(95..<200)
+        #expect(after.reading(ofWordsAt: words).origin == .unknown, "alone it did not hear them all")
+        #expect(after.reading(ofWordsAt: words, after: before).origin == (isTheLoudspeaker ? .loudspeaker : .room))
+        #expect(part(130..<200).reading(ofWordsAt: words, after: before).origin == .unknown, "a hole in between")
+        let own = [140, 152, 165].map(Self.word)
+        #expect(after.reading(ofWordsAt: own, after: before) == after.reading(ofWordsAt: own))
+    }
+
     @Test("the reference some milliseconds later is the loudspeaker, however loud", arguments: [20, 752, 2_400, 4_700])
     func aCopyIsTheLoudspeaker(delay: Int) {
         let echo = reference.indices.map { $0 >= delay ? reference[$0 - delay] * 0.5 : 0 }

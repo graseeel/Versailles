@@ -79,6 +79,73 @@ struct WakeAudioSourceTests {
         #expect(device.log.value == ["open", "close"])
     }
 
+    /// Said while the request's microphone opened: the next one who listens has it, and this microphone is still the same.
+    @Test func givingWayKeepsTheAudioForTheNextAndTheSameMicrophoneComesBack() async throws {
+        let time = Locked<UInt64>(5_000_000_000)
+        let tail = MicrophoneTail(now: { time.value })
+        tail.keep(true)
+        let source = WakeEngineAudioSource(driver: device.driver, tail: tail, hostTime: { time.value })
+        let first = try await source.startWakeListening()
+        func hear() throws {
+            time.update { $0 += 85_333_333 }
+            device.taps.value[0](try sound())
+        }
+        try hear()
+        source.yieldWakeMicrophone()
+        try hear()
+        try hear()
+        let again = try await source.startWakeListening()
+        var heard: [WakeAudioFrame] = []
+        for await frame in first { heard.append(frame) }
+        #expect(heard.count == 1, "whoever listened before heard nothing after giving way")
+        try hear()
+        #expect(device.log.value == ["open"])
+        await source.stopWakeListening()
+        heard = []
+        for await frame in again { heard.append(frame) }
+        #expect(heard.count == 4)
+        #expect(heard.map { Int($0.age / .milliseconds(1)) } == [255, 170, 85, 0])
+        #expect(device.log.value == ["open", "close"])
+    }
+
+    /// The request's microphone brings 21 ms at a time: all it kept comes in one go, before anybody reads the first piece.
+    @Test func allThatWasKeptReachesWhoListens() async throws {
+        let time = Locked<UInt64>(5_000_000_000)
+        let tail = MicrophoneTail(now: { time.value })
+        tail.keep(true)
+        let pieces = Int(MicrophoneTail.seconds * 1000 / 21)
+        func request() {
+            time.update { $0 += 21_000_000 }
+            let chunk = AudioChunk(format: WakeEngineAudioSource.format, data: Data(count: 21 * 32), hostTimeNanos: time.value)
+            _ = tail.take(chunk, level: 0.1, from: .request, keeps: true)
+        }
+        for _ in 0..<pieces { request() }
+        let source = WakeEngineAudioSource(driver: device.driver, tail: tail, hostTime: { time.value })
+        let frames = try await source.startWakeListening()
+        request()
+        time.update { $0 += 64_000_000 }
+        device.taps.value[0](try sound())
+        await source.stopWakeListening()
+        var heard: [WakeAudioFrame] = []
+        for await frame in frames { heard.append(frame) }
+        #expect(try #require(heard.first).age > .seconds(MicrophoneTail.seconds - 0.1), "the start of the sentence is the first to go")
+        #expect(heard.count >= pieces)
+    }
+
+    @Test func aMicrophoneWhoseDeviceChangedMeanwhileOpensAnew() async throws {
+        let tail = MicrophoneTail(now: { 0 })
+        tail.keep(true)
+        let source = WakeEngineAudioSource(driver: device.driver, tail: tail)
+        _ = try await source.startWakeListening()
+        source.yieldWakeMicrophone()
+        device.changes.value[0]()
+        try await Task.sleep(for: .milliseconds(20))
+        #expect(device.log.value == ["open"])
+        _ = try await source.startWakeListening()
+        #expect(device.log.value == ["open", "close", "open"])
+        await source.stopWakeListening()
+    }
+
     @Test func anotherDeviceReopensAndTheSameStreamGoesOn() async throws {
         let source = source()
         let frames = try await source.startWakeListening()

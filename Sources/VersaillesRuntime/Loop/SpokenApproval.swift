@@ -86,10 +86,14 @@ actor QuietWatch {
     static let answerLength: Duration = .seconds(5)
 
     private let playback: any MediaPlaybackProbing
+    private let now: @Sendable () -> ContinuousClock.Instant
     private var lastSound: ContinuousClock.Instant?
     private var watching: Task<Void, Never>?
 
-    init(_ playback: any MediaPlaybackProbing) { self.playback = playback }
+    init(_ playback: any MediaPlaybackProbing, now: @escaping @Sendable () -> ContinuousClock.Instant = { .now }) {
+        self.playback = playback
+        self.now = now
+    }
 
     deinit { watching?.cancel() }
 
@@ -100,13 +104,15 @@ actor QuietWatch {
         }
     }
 
-    /// Whether nothing played during an answer that ends now.
-    func wasQuiet() async -> Bool {
+    /// Whether nothing played during an answer that ends now. `began`: when its first word was said, which may be longer ago
+    /// than an answer takes, when the words waited for whoever hears them.
+    func wasQuiet(since began: ContinuousClock.Instant? = nil) async -> Bool {
         await read()
-        return lastSound.map { ContinuousClock.now - $0 > Self.answerLength } ?? true
+        guard let lastSound else { return true }
+        return now() - lastSound > Self.answerLength && began.map { $0 > lastSound } != false
     }
 
     private func read() async {
-        if await playback.isAnySoundPlaying() != false { lastSound = .now }
+        if await playback.isAnySoundPlaying() != false { lastSound = now() }
     }
 }

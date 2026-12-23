@@ -29,7 +29,12 @@ struct SmallTalk: Hashable, Sendable {
         while words.count > 1, let first = words.first, leadIns.contains(first) { words.removeFirst() }
         guard (1...9).contains(words.count) else { return nil }
         let said = words.joined(separator: " ")
-        for (kind, portuguese, pattern) in sentences where matches(said, pattern) { return SmallTalk(kind: kind, portuguese: portuguese) }
+        // "Ficou bom?", "is that wrong?": asked, not told, and "Que bom!" is no answer.
+        let isAsked = request.trimmingCharacters(in: .whitespacesAndNewlines).hasSuffix("?")
+        for (kind, portuguese, pattern) in sentences where matches(said, pattern) {
+            return isAsked && kind.isCourtesy ? nil : SmallTalk(kind: kind, portuguese: portuguese)
+        }
+        if isAsked { return nil }
         for language in [Self.portuguese, english] {
             for (kind, group) in [(Kind.thanks, language.thanks), (.praise, language.praise)] {
                 // "Bom…" and "so…" alone only begin a sentence.

@@ -198,6 +198,8 @@ enum SpokenArithmetic {
     /// "Mais dois?": offered to somebody rather than asked for, when nothing else says that it is a sum.
     static func isOffered(_ request: String) -> Bool {
         let words = folded(request).split(separator: " ")
+        // "Mais uma" counts things, never numbers.
+        if words == ["mais", "uma"] { return true }
         return request.trimmingCharacters(in: .whitespacesAndNewlines).hasSuffix("?")
             && (["mais", "more", "another"].contains(words.first ?? "") && words.count == 2
                 || ["metade", "half"].contains(words.last ?? "") && words.count <= 2)
@@ -216,6 +218,8 @@ enum SpokenArithmetic {
             isShorter = text.count < before
         }
         text = text.replacingOccurrences(of: ",(?= |$)", with: "", options: .regularExpression)
+        // "É menos de 200?" asks whether it is less, and takes nothing away.
+        if request.trimmingCharacters(in: .whitespacesAndNewlines).lowercased().hasPrefix("é menos de") { return text }
         // "E menos 200" is also written "Em menos de 200". A percentage of something is another sum.
         return text.replacingOccurrences(of: "^menos de (?!.*(?:%|por cento))", with: "menos ", options: .regularExpression)
     }

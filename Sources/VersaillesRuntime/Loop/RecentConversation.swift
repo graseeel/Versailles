@@ -49,6 +49,8 @@ public final class RecentConversation: Sendable {
         var at: ContinuousClock.Instant?
         /// How many times small talk was answered, for the next reply to be another.
         var replies = 0
+        /// How many times all of it was forgotten.
+        var forgotten = 0
     }
 
     private final class Box: @unchecked Sendable {
@@ -67,23 +69,27 @@ public final class RecentConversation: Sendable {
     func exchanges(now: ContinuousClock.Instant = .now) -> [Exchange] {
         box.with { kept in
             guard Self.isRecent(kept.at, now, Self.window) else {
-                kept = Kept(replies: kept.replies)
+                kept = Kept(replies: kept.replies, forgotten: kept.forgotten)
                 return []
             }
             return kept.exchanges
         }
     }
 
-    func note(_ exchange: Exchange, at now: ContinuousClock.Instant) {
+    /// `begun`: `timesForgotten` when the request began. One that was still running when the screen was locked is not kept
+    /// either.
+    func note(_ exchange: Exchange, at now: ContinuousClock.Instant, begun: Int? = nil) {
         guard !Self.isSensitive(exchange) else { return forget() }
         box.with { kept in
-            if !Self.isRecent(kept.at, now, Self.window) { kept = Kept(replies: kept.replies) }
+            if let begun, begun != kept.forgotten { return }
+            if !Self.isRecent(kept.at, now, Self.window) { kept = Kept(replies: kept.replies, forgotten: kept.forgotten) }
             kept.exchanges = (kept.exchanges + [exchange]).suffix(Self.kept)
             kept.at = now
         }
     }
 
-    public func forget() { box.with { $0 = Kept(replies: $0.replies) } }
+    public func forget() { box.with { $0 = Kept(replies: $0.replies, forgotten: $0.forgotten + 1) } }
+    var timesForgotten: Int { box.with { $0.forgotten } }
 
     /// Small talk is no exchange: "menos 200", after "muito bom", still goes on with the sum.
     func reply(to talk: SmallTalk) -> String {
@@ -156,9 +162,12 @@ public final class RecentConversation: Sendable {
         case let .did(steps): steps
         case .notDone: []
         }
-        // Naming a password is enough, whatever is asked about it.
-        let words = Set(TextNormalizer.words(TextNormalizer.normalize(exchange.said)))
-        if WithheldRequestData.isNamed(in: words) { return true }
+        // Naming a password or a document is enough, whatever is asked about it, and in the answer as much as in the request.
+        let documents: Set<String> = ["rg", "cnh", "cnpj", "passaporte", "passport"]
+        for text in [exchange.said] + told {
+            let words = Set(TextNormalizer.words(TextNormalizer.normalize(text)))
+            if WithheldRequestData.isNamed(in: words) || !words.isDisjoint(with: documents) { return true }
+        }
         let redactor = PrivacyRedactor()
         return ([exchange.said] + told).contains {
             redactor.redactText($0).report.replacements > 0 || AnswerText.withoutPasswords($0) != $0

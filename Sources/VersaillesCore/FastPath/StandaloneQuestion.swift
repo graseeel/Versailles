@@ -70,6 +70,8 @@ public enum StandaloneQuestion {
         if !needsQuestionWord, asksOfWhoWasNamed(words) { return true }
         guard (3...9).contains(words.count), let joint = words.first, ["e", "mas", "and", "but", "what", "how"].contains(joint) else { return false }
         if !["what", "how"].contains(joint) { words.removeFirst() }
+        // A sum and the time name nobody and tell of nothing that happened.
+        if needsQuestionWord, !Set(words).isDisjoint(with: whoWasNamed.union(["aconteceu", "houve", "happened"])) { return false }
         let asksForAnother = words.starts(with: ["what", "about"]) || words.starts(with: ["how", "about"])
         if asksForAnother { words.removeFirst(2) } else if ["what", "how"].contains(joint) { return false }
         // "a moeda de lá": there is something said before for it to point at.

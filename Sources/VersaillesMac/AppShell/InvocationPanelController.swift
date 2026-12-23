@@ -463,6 +463,14 @@ public final class InvocationPanelController {
                                            now: speechTime.now)
     }
 
+    /// Hears a held request with the same grammar and does nothing before the shortcut comes up: the whole sentence is
+    /// judged once (`SpokenTest`). What is heard is never written, whatever this Mac's debug setting says.
+    public func configureListeningOnly(fastPath: FastPathEngine) {
+        liveSpeechGrammar = (fastPath, nil, nil)
+        liveSpeech = nil
+        transcripts = .disabled
+    }
+
     /// Makes an opening for speech without the key held a conversation: after each request the pill listens for
     /// the next one, until the shortcut, Escape, "pare de ouvir" or `window` without a request.
     /// `soundPlaying`: whether another process of this Mac is playing sound, nil when it cannot tell, which is read as

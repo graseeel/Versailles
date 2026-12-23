@@ -74,6 +74,7 @@ public final class ShellWindow: NSObject, NSWindowDelegate {
                 clear()
             } else { dismiss() }
         }
+        if onboarding { scene.demoShown = { [weak model] in model?.demoPageChanged(shown: $0) } }
         (window as? SetupWindow)?.optionChanged = { [weak scene] in scene?.optionDown = $0 }
     }
 
@@ -218,6 +219,7 @@ public final class ShellWindow: NSObject, NSWindowDelegate {
     public func windowWillClose(_ notification: Notification) {
         scene.visible = false
         scene.showsWake = false
+        scene.showingDemo = false
         if !onboarding { model.wake.isTesting = false }
         window.contentView = nil
         resetStage()

@@ -54,6 +54,10 @@ struct HeardVoiceTests {
                 #expect(!HeardVoice.isForTheAssistant(request, fastPath: fast, locale: "pt-BR", soundPlaying: playing), "\(request)")
             }
         }
+        // What only sounds like it passes in silence, never over sound.
+        for playing in [true, false, nil] as [Bool?] {
+            #expect(HeardVoice.isForTheAssistant("Ela é cheia.", fastPath: fast, locale: "pt-BR", soundPlaying: playing) == (playing == false))
+        }
         // Of a player, if one is on the screen: the session drops them when none is.
         for playing in [true, false, nil] as [Bool?] {
             for request in ["Vai pro meio.", "pula 10", "volta 15", "go to the middle", "skip 10"] {

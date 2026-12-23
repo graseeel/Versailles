@@ -43,6 +43,9 @@ public protocol FastPathApplicationResolving: Sendable {
     /// Whether the app is running now; nil when the platform does not say. Closing an app that is not running
     /// must not open it.
     func isApplicationRunning(bundleID: String) -> Bool?
+    /// The app in front, by its bundle identifier; nil when the platform does not say. For words that mean something only there:
+    /// a tab in a browser, the page before in a browser or in the file manager.
+    func frontBundleID() -> String?
     /// The installed application whose whole name (or spoken alias) is `name`, whatever the case and the accents:
     /// never a prefix, a part or a near miss. For finding names inside a sentence, where a tolerant match would turn
     /// common words into apps.
@@ -58,6 +61,8 @@ public extension FastPathApplicationResolving {
     func knownSite(named name: String) -> URL? { nil }
     func firstKnownSitesArrived() async -> Bool { false }
     func isApplicationRunning(bundleID: String) -> Bool? { nil }
+    func frontBundleID() -> String? { nil }
+    func isBrowserInFront() -> Bool? { frontBundleID().map { KnownApplications.isBrowser($0) } }
     func application(wholeNamed name: String) -> FastPathApplication? { resolveExactApplication(named: name) }
 }
 
@@ -68,20 +73,25 @@ public struct DefaultBrowserApplicationResolver: FastPathApplicationResolving {
     private let platformKnownSite: (@Sendable (String) -> URL?)?
     private let platformSitesArrived: (@Sendable () async -> Bool)?
     private let platformIsRunning: (@Sendable (String) -> Bool?)?
+    private let platformFront: (@Sendable () -> String?)?
 
     public init(
         base: any FastPathApplicationResolving,
         defaultBrowser: @escaping @Sendable () -> FastPathApplication?,
         knownSite: (@Sendable (String) -> URL?)? = nil,
         firstKnownSitesArrived: (@Sendable () async -> Bool)? = nil,
-        isRunning: (@Sendable (String) -> Bool?)? = nil
+        isRunning: (@Sendable (String) -> Bool?)? = nil,
+        frontBundleID: (@Sendable () -> String?)? = nil
     ) {
         self.base = base
         self.platformDefaultBrowser = defaultBrowser
         self.platformKnownSite = knownSite
         self.platformSitesArrived = firstKnownSitesArrived
         self.platformIsRunning = isRunning
+        self.platformFront = frontBundleID
     }
+
+    public func frontBundleID() -> String? { platformFront?() ?? base.frontBundleID() }
 
     public func knownSite(named name: String) -> URL? {
         platformKnownSite?(name) ?? base.knownSite(named: name)

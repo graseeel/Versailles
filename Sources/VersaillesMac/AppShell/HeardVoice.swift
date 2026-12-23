@@ -54,7 +54,8 @@ public struct HeardVoice: InvocationVoiceControlling {
             // "Vai pro meio", "pula 10": the session drops them when the screen has no player.
             return decision.onlyMovesTheScreen(saying: request, after: lastActionLine) || fastPath.playerRequest(heard) != nil
         }
-        return OpenMicrophoneFilter.isForTheAssistant(request, route: decision.route)
+        // "Ela é cheia": the same.
+        return OpenMicrophoneFilter.isForTheAssistant(request, route: decision.route) || fastPath.playerRequest(heard)?.isHeardWrong == true
     }
 
     /// Whether the grammar does these words now, without a model and without a question.
@@ -100,7 +101,7 @@ public struct HeardVoice: InvocationVoiceControlling {
                                startedAt: now, updatedAt: now, providerID: "apple-speech", origin: .openMicrophone)
         let decision = fastPath.evaluate(transcript: heard, sessionOpen: true, snapshot: nil, lastActionLine: lastActionLine)
         let isWholeCommand = decision.route == .local && !decision.stop && decision.clarification == nil && decision.remainder == nil
-        guard isWholeCommand || CalledByName.opensWithAnOrder(request) || fastPath.playerRequest(heard) != nil else { return nil }
+        guard isWholeCommand || CalledByName.opensWithAnOrder(request) || fastPath.playerRequest(heard)?.isHeardWrong == false else { return nil }
         return SpokenMessages.isPortuguese(preferredLanguages)
             ? "Com som tocando, diga \(name) antes" : "While sound is playing, say \(name) first"
     }

@@ -1315,7 +1315,8 @@ public actor SessionCoordinator {
 
         // "Resumo que está escrito aqui": from here on, the model and the safety gate read it as it was said. The answer to a
         // question stays as it was heard.
-        let heard = continuedQuestion == nil ? FastPathEngine().restored(transcript) : transcript
+        let heard = continuedQuestion == nil
+            ? FastPathEngine().restored(transcript, inABrowser: applicationResolver?.isBrowserInFront()) : transcript
         // "mais 10" right after a skip: from here on, the request is the whole one it stands for.
         let transcript = continuedQuestion != nil || pausesPlayer ? heard : FastPathEngine().wholeRequest(
             heard, after: dependencies.recentRequest.line(now: timeSource.now())) ?? heard
@@ -1893,6 +1894,19 @@ public actor SessionCoordinator {
         return glance
     }
 
+    /// Whether the last word is written as a name and is, whole, that of an installed app.
+    private static func endsWithAnAppsName(_ text: String, _ applications: (any FastPathApplicationResolving)?) -> Bool {
+        guard let last = text.split(whereSeparator: { !$0.isLetter && !$0.isNumber }).last, last.first?.isUppercase == true else { return false }
+        return applications?.resolveExactApplication(named: String(last)) != nil
+    }
+
+    /// Whether `transcript`, heard by the open microphone, is no request by itself: it came in only for what it sounds like.
+    private static func isTalk(_ transcript: Transcript) -> Bool {
+        guard transcript.origin == .openMicrophone else { return false }
+        let decision = FastPathEngine().evaluate(transcript: transcript, sessionOpen: true, snapshot: nil, lastActionLine: nil)
+        return !OpenMicrophoneFilter.isForTheAssistant(transcript.text, route: decision.route)
+    }
+
     /// Whether the screen may make `asked` a request about its player; and the controls in front, when the player's bar is
     /// among them and nothing else has to be read. A place that a page has too ("vai pro final") is the media's only right
     /// after another request about the media, or in full screen: a page inside a window moves as fast as ever.
@@ -2281,7 +2295,9 @@ public actor SessionCoordinator {
         }
 
         // "Vai pro meio", "pula 10": about the media only if a player is there, which the screen says.
-        let asked = createdItemApplication == nil && turnConversation == nil ? FastPathEngine().playerRequest(transcript) : nil
+        // "Vai para o Mail" said of the app stays the app's, even over a video in full screen.
+        let asked = createdItemApplication == nil && turnConversation == nil
+            ? FastPathEngine().playerRequest(transcript).flatMap { $0.isHeardWrong && Self.endsWithAnAppsName(transcript.text, applicationResolver) ? nil : $0 } : nil
         let asSaid = transcript
         var transcript = transcript
 
@@ -2383,8 +2399,8 @@ public actor SessionCoordinator {
                     route = nil
                     await dependencies.router.cancelSpeculation()
                     try Task.checkCancellation()
-                } else if !asSaid.isDeliberate, asSaid.soundWhileSaid != false, asSaid.measured == nil,
-                          !(asked.needsUse && scrollsByItself(asSaid)) {
+                } else if asked.isHeardWrong ? Self.isTalk(asSaid) : !asSaid.isDeliberate && asSaid.soundWhileSaid != false
+                            && asSaid.measured == nil && !(asked.needsUse && scrollsByItself(asSaid)) {
                     // They passed the open microphone over this Mac's sound only as words for a player, and nobody measured
                     // that a person said them. "Vai pro final" that the grammar scrolls by itself passes as any scroll does.
                     diagnose("set aside reason=noPlayer")

@@ -11,6 +11,13 @@ private struct Sound: MediaPlaybackProbing {
     func isAnySoundPlaying() async -> Bool? { playing }
 }
 
+private struct Apps: FastPathApplicationResolving {
+    func resolveApplication(named name: String) -> FastPathApplication? {
+        name.lowercased() == "mail" ? FastPathApplication(displayName: "Mail", bundleID: "com.apple.mail") : nil
+    }
+    func resolveExactApplication(named name: String) -> FastPathApplication? { resolveApplication(named: name) }
+}
+
 /// A request over a made-up screen. `revealed`: what shows once the pointer moved over the player.
 private struct Scene {
     let coordinator: SessionCoordinator
@@ -25,7 +32,8 @@ private struct Scene {
     static let page = [Screens.element("a", .link, "Notícias", Rect(x: 20, y: 90, width: 100, height: 20)),
                        Screens.button("next", "Avançar")]
 
-    init(_ elements: [ScreenElement], revealed: [ScreenElement]? = nil, router: any TurnRouter = TurnRouterEngine()) {
+    init(_ elements: [ScreenElement], revealed: [ScreenElement]? = nil, router: any TurnRouter = TurnRouterEngine(),
+         apps: (any FastPathApplicationResolving)? = nil) {
         let observer = FakeObserver(snapshot: Screens.snapshot(elements))
         let after = revealed.map { Screens.snapshot($0) }
         executor = FakeStepExecutor(customHandler: { step in
@@ -36,7 +44,7 @@ private struct Scene {
             dependencies: SessionCoordinator.Dependencies(
                 router: router, gate: FakeStepGate(), executor: executor, observer: observer, voice: FakeVoiceIO(), overlay: overlay,
                 journal: ActionJournal(), eventBus: EventBus(), mediaPlayback: Sound(playing: false), recentRequest: recent),
-            configuration: SessionCoordinatorConfiguration(interruptedDisplayDuration: .milliseconds(80)), timeSource: time.source)
+            configuration: SessionCoordinatorConfiguration(interruptedDisplayDuration: .milliseconds(80)), applicationResolver: apps, timeSource: time.source)
     }
 
     func say(_ text: String, origin: RequestOrigin = .shortcut, soundWhileSaid: Bool? = false, measured: MeasuredVoice? = nil) async {
@@ -170,6 +178,45 @@ struct PlayerRequestLoopTests {
         #expect(await router.continuationContexts.isEmpty)
         #expect(await page.coordinator.state == .idle)
         #expect(await page.overlay.states.filter { $0.0 == .error }.isEmpty)
+    }
+
+    @Test func wordsHeardWrongAreThePlayersOrNobodys() async {
+        let scene = Scene([Screens.player, Screens.bar, Scene.time0])
+        await scene.say("Sip 10 seconds.", origin: .openMicrophone)
+        #expect(await scene.clicks.count == 1)
+        // With no player it is talk, even in silence; called for, it goes on as it was said.
+        let router = Self.model(), page = Scene(Scene.page, router: router)
+        await page.say("Ela é cheia.", origin: .openMicrophone)
+        #expect(await router.routedTranscripts.isEmpty)
+        #expect(await page.coordinator.state == .idle)
+        await page.say("Ela é cheia.")
+        #expect(await router.routedTranscripts.map(\.text) == ["Ela é cheia."])
+    }
+
+    /// "Mail" with a capital is the installed app, over a video in full screen and right after a request about the media; as the
+    /// recognizer writes "meio", it is the middle. Where no such app is installed, both are.
+    @Test func anAppsNameWrittenAsOneIsTheApp() async {
+        let whole = Screens.element("player", .group, "Player de vídeo", Rect(x: 0, y: 0, width: 960, height: 540))
+        let bar = Screens.element("bar", .slider, "Barra de progresso", Rect(x: 20, y: 510, width: 900, height: 6))
+        let mail = TurnRouterEngine(fastPath: FastPathEngine(appResolver: Apps()))
+        for (screen, isAfterMedia) in [([Scene.window, whole, bar], false), (Self.player, true)] {
+            for origin in [RequestOrigin.shortcut, .openMicrophone] {
+                let scene = Scene(screen, router: mail, apps: Apps())
+                if isAfterMedia { await scene.say("vai pro meio do vídeo") }
+                let before = await scene.clicks.count
+                await scene.say("Vai para o Mail.", origin: origin)
+                #expect(await scene.clicks.count == before)
+                #expect(await scene.executor.executedSteps.contains { if case .openApplication("Mail") = $0.action { true } else { false } })
+                let middle = Scene(screen, router: mail, apps: Apps())
+                if isAfterMedia { await middle.say("vai pro meio do vídeo") }
+                await middle.say("Vai para o mail.", origin: origin)
+                #expect(await middle.clicks.count == before + 1)
+                let without = Scene(screen, router: mail)
+                if isAfterMedia { await without.say("vai pro meio do vídeo") }
+                await without.say("Vai para o Mail.", origin: origin)
+                #expect(await without.clicks.count == before + 1)
+            }
+        }
     }
 
     @Test("the ends, too, are dropped when the video may have said them", arguments: ["pula pro final", "avança pro fim", "jump to the end"])

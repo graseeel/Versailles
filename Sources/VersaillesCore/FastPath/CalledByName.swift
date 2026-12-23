@@ -390,25 +390,27 @@ public enum CalledByName {
         "proxima", "proximo", "anterior", "nova", "novo", "uma", "tela", "next", "previous", "last", "new", "full",
     ]
 
+    static let regularOrders = [
+        "abrir", "fechar", "rolar", "clicar", "digitar", "escrever", "pressionar", "apertar", "salvar", "imprimir",
+        "minimizar", "maximizar", "selecionar", "voltar", "avancar", "recarregar", "atualizar", "aumentar", "diminuir",
+        "abaixar", "baixar", "tirar", "colar", "copiar", "recortar", "mandar", "enviar", "encaminhar", "responder",
+        "lembrar", "criar", "ligar", "desligar", "ativar", "desativar", "reiniciar", "organizar", "resumir", "contar",
+        "arrastar", "procurar", "falar", "repetir", "achar", "encontrar", "pesquisar", "buscar", "tocar", "colocar",
+        "botar", "entrar", "acessar", "mostrar", "pular", "pausar", "despausar", "continuar", "parar", "cancelar",
+        "apagar", "excluir", "eliminar", "deletar", "remover", "arquivar", "mover", "renomear", "traduzir", "corrigir", "marcar",
+        "desmarcar", "agendar", "adicionar", "anotar", "ajudar", "explicar", "verificar", "checar", "calcular",
+        "converter", "comparar", "comprar", "pagar", "reservar", "publicar", "postar", "comentar", "compartilhar",
+        "anexar", "trocar", "mudar", "passar", "deixar", "esperar", "olhar", "virar", "conectar", "desconectar",
+        "instalar", "encerrar", "iniciar", "comecar", "terminar", "completar", "preencher", "esvaziar", "limpar",
+        "ordenar", "filtrar", "listar", "gravar", "tentar", "chamar", "avisar", "escutar", "silenciar", "alternar",
+        "travar", "destravar", "bloquear", "puxar", "levar", "guardar", "juntar", "girar", "ampliar", "reduzir", "navegar", "visitar", "assistir",
+        "acordar", "destacar", "sublinhar", "realcar", "esconder", "ocultar", "duplicar", "agrupar", "inserir", "conectar", "emparelhar",
+        "soletrar", "formatar", "alinhar", "centralizar", "cronometrar", "descartar",
+    ]
+
     /// Verbs the assistant is asked for, in every form of the order. A form of a verb, never a sentence.
     static let imperatives: Set<String> = {
-        let regular = ActionVerbs.forms([
-            "abrir", "fechar", "rolar", "clicar", "digitar", "escrever", "pressionar", "apertar", "salvar", "imprimir",
-            "minimizar", "maximizar", "selecionar", "voltar", "avancar", "recarregar", "atualizar", "aumentar", "diminuir",
-            "abaixar", "baixar", "tirar", "colar", "copiar", "recortar", "mandar", "enviar", "encaminhar", "responder",
-            "lembrar", "criar", "ligar", "desligar", "ativar", "desativar", "reiniciar", "organizar", "resumir", "contar",
-            "arrastar", "procurar", "falar", "repetir", "achar", "encontrar", "pesquisar", "buscar", "tocar", "colocar",
-            "botar", "entrar", "acessar", "mostrar", "pular", "pausar", "despausar", "continuar", "parar", "cancelar",
-            "apagar", "excluir", "eliminar", "deletar", "remover", "arquivar", "mover", "renomear", "traduzir", "corrigir", "marcar",
-            "desmarcar", "agendar", "adicionar", "anotar", "ajudar", "explicar", "verificar", "checar", "calcular",
-            "converter", "comparar", "comprar", "pagar", "reservar", "publicar", "postar", "comentar", "compartilhar",
-            "anexar", "trocar", "mudar", "passar", "deixar", "esperar", "olhar", "virar", "conectar", "desconectar",
-            "instalar", "encerrar", "iniciar", "comecar", "terminar", "completar", "preencher", "esvaziar", "limpar",
-            "ordenar", "filtrar", "listar", "gravar", "tentar", "chamar", "avisar", "escutar", "silenciar", "alternar",
-            "travar", "destravar", "bloquear", "puxar", "levar", "guardar", "juntar", "girar", "ampliar", "reduzir", "navegar", "visitar", "assistir",
-            "acordar", "destacar", "sublinhar", "realcar", "esconder", "ocultar", "duplicar", "agrupar", "inserir", "conectar", "emparelhar",
-            "soletrar", "formatar", "alinhar", "centralizar", "cronometrar", "descartar",
-        ])
+        let regular = ActionVerbs.forms(regularOrders)
         let irregular: Set<String> = [
             "sobe", "suba", "subir", "desce", "desca", "descer", "le", "leia", "ler", "ve", "veja", "ver", "vai", "va", "ir",
             "faz", "faca", "fazer", "diz", "diga", "dizer", "poe", "ponha", "por", "sai", "saia", "sair", "desfaz", "desfaca",

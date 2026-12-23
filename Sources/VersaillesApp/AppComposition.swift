@@ -76,6 +76,8 @@ final class AppComposition {
     /// "Acionar pela voz". Made only in the normal app (`startWake`): the demo and test modes never listen.
     private var wake: WakeController?
     private let wakePresence = SessionPresence()
+    /// The conversation ends with the person gone, however the requests were made.
+    private lazy var conversationEnd = ConversationEnd(of: assembly.recentRequest.conversation)
     /// The open invocation was called by voice, and whether a request came of it.
     private var calledByVoice = false
     private var requestMade = false
@@ -360,6 +362,7 @@ final class AppComposition {
 
     /// Starts obeying "Acionar pela voz". With it off this only leaves the object that waits for the switch.
     func startWake() {
+        conversationEnd.start()
         guard wake == nil else { return }
         let test = voiceTest, room = test?.room
         let controller = WakeController(status: model.wake, environment: .init(
@@ -387,7 +390,7 @@ final class AppComposition {
             let local = RoutingServices(registry: ProviderRegistry(), applications: installedApplications).fastPath
             return recent.accepts {
                 HeardVoice.isForTheAssistant(request, fastPath: local, locale: WakeSettings.recognizerLocale(),
-                                             soundPlaying: playing, lastActionLine: $0)
+                                             soundPlaying: playing, lastActionLine: $0, conversation: recent.conversation)
             }
         }
         controller.isNamedInFront = { [accessibility = assembly.accessibility] in await NamedInFront.isNamed($0, by: accessibility) }
@@ -676,7 +679,8 @@ final class AppComposition {
                             recent.accepts {
                                 HeardVoice.isForTheConversation(words, fastPath: invoked.invocationFastPath,
                                                                 locale: WakeSettings.recognizerLocale(), soundPlaying: playing,
-                                                                names: names, lastActionLine: $0)
+                                                                names: names, lastActionLine: $0,
+                                                                conversation: recent.conversation)
                             }
                         },
                         hintOverSound: {

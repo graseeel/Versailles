@@ -33,8 +33,10 @@ public final class RecentRequest: Sendable {
         func with<Value>(_ body: (inout Kept?) -> Value) -> Value { lock.withLock { body(&kept) } }
     }
     private let box = Box()
+    /// What was said and answered before, for the requests that lean on it. It outlives the line: `forget` leaves it.
+    public let conversation: RecentConversation
 
-    public init() {}
+    public init(conversation: RecentConversation = RecentConversation()) { self.conversation = conversation }
 
     /// The line to go on with (`FollowUpRequest`), nil when there is none or its time passed.
     public func line(now: ContinuousClock.Instant = .now) -> String? {

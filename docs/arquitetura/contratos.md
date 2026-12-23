@@ -335,6 +335,12 @@ Configuração e registro:
   - `current() async -> HardwareInfo`.
   - `HardwareInfo`: `chip: String`, `architecture: String`, `physicalMemoryBytes: UInt64`, `performanceCores: Int?`, `efficiencyCores: Int?`, `hasNeuralEngine: Bool`, `osName: String`, `osVersion: OperatingSystemVersion` ou equivalente portátil.
 
+### 6.1 Memória curta da conversa (23/12/2026)
+
+- `RecentConversation` (Runtime): as 3 últimas trocas, só na memória, por até 2 minutos depois da última. Acaba quando o app fecha, a tela é bloqueada ou o chamado por voz é desligado. Vai junto do `RecentRequest`, que continua com a regra dele (repetir uma ação, 10 segundos).
+- `RoutingContext.earlier` e `RouterSessionContext.earlier`: essas trocas, para o planejador. O pedido ao modelo ganha um bloco `<earlier>` próprio, antes de `<user>` e depois do texto fixo. Sem troca recente, ou quando o pedido diz tudo por si ("abre a pasta de downloads"), ele é o mesmo de antes, byte a byte.
+- Nada disso autoriza nada: a trava de segurança e a confirmação só leem o pedido de agora.
+
 ## 7. VersaillesTestSupport
 
 Um alvo portátil, só usado pelos testes, com um fake de cada protocolo:

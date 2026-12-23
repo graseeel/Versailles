@@ -309,6 +309,12 @@ public actor SessionCoordinator {
     /// The request is about the media, for `RecentRequest.wasMedia`.
     private var turnIsMedia = false
     private var turnFollowUpLine: String?
+    /// What was said and answered before this turn, as it was when it began: every round of it is told the same.
+    private var turnEarlier: [RecentConversation.Exchange] = []
+    /// The answer or the question back this turn showed, for `RecentConversation`.
+    private var turnReply: RecentConversation.Exchange.Outcome?
+    /// What that answer leaves to go on from, when the turn already knows.
+    private var turnThread: RecentConversation.Thread?
     /// Where the media was when this turn was routed, if better known than by the bar.
     private var turnMediaPosition: Int?
     private var stateSequence: UInt64 = 0
@@ -1318,10 +1324,12 @@ public actor SessionCoordinator {
 
         // "Resumo que está escrito aqui": from here on, the model and the safety gate read it as it was said. The answer to a
         // question stays as it was heard.
-        let heard = continuedQuestion == nil
+        let goesOn = continuedQuestion == nil && !pausesPlayer
+            && dependencies.recentRequest.conversation.mayAnswer(transcript.text, locale: transcript.locale, now: timeSource.now())
+        let heard = continuedQuestion == nil && !goesOn
             ? FastPathEngine().restored(transcript, inABrowser: applicationResolver?.isBrowserInFront()) : transcript
         // "mais 10" right after a skip: from here on, the request is the whole one it stands for.
-        let transcript = continuedQuestion != nil || pausesPlayer ? heard : FastPathEngine().wholeRequest(
+        let transcript = continuedQuestion != nil || pausesPlayer || goesOn ? heard : FastPathEngine().wholeRequest(
             heard, after: dependencies.recentRequest.line(now: timeSource.now())) ?? heard
 
         // Only a new turn replaces the person's request: a "sim"/"não" to a confirmation, or a stop, is not a
@@ -1633,6 +1641,12 @@ public actor SessionCoordinator {
             await dependencies.router.cancelSpeculation()
             return
         }
+        // What this Mac answers by itself is worth no draft.
+        if dependencies.recentRequest.conversation.mayAnswer(transcript.text, locale: transcript.locale, now: timeSource.now()) {
+            pendingPreparedRoute = nil
+            await dependencies.router.cancelSpeculation()
+            return
+        }
         let finalsAtStart = finalTranscriptsReceived
         var transcript = transcript
         // The same words again, still without a screen: the pause after them counts all the same.
@@ -1690,6 +1704,7 @@ public actor SessionCoordinator {
             screenImageFrameInPoints: observation?.imageFrameInPoints,
             observationMetadata: observation?.metadata
         )
+        context.earlier = dependencies.recentRequest.conversation.exchanges(now: timeSource.now())
         context.pictureCheck = pictureCheck(for: observation)
         context.speech = panelSpeech?.id ?? ownSpeech
         return await dependencies.router.speculate(transcript: transcript, context: context)
@@ -2251,6 +2266,9 @@ public actor SessionCoordinator {
         turnIsAboutPlayer = false
         turnSkip = nil
         noteWhatIsAsked(continuedQuestion == nil && !pausesPlayer ? transcript : nil)
+        turnEarlier = dependencies.recentRequest.conversation.exchanges(now: timeSource.now())
+        turnReply = nil
+        turnThread = nil
         turnCreatedItemApplication = createdItemApplication
         // M17: the request this turn serves is the one the question was about, answered now.
         let requestText = continuedQuestion?.request ?? transcript.text
@@ -2296,6 +2314,9 @@ public actor SessionCoordinator {
                               generation: generation)
             return
         }
+
+        if createdItemApplication == nil, continuedQuestion == nil, !transcript.continuesLastAction,
+           await answerGoingOn(transcript, turnID: turnID, generation: generation) { return }
 
         // "Vai pro meio", "pula 10": about the media only if a player is there, which the screen says.
         // "Vai para o Mail" said of the app stays the app's, even over a video in full screen.
@@ -2545,6 +2566,70 @@ public actor SessionCoordinator {
         }
     }
 
+    /// "E menos 200?", "e em Londres?": goes on with what this Mac has just answered, with no screen and no model. False:
+    /// the request is decided as any other.
+    private func answerGoingOn(_ transcript: Transcript, turnID: UUID, generation: UInt64) async -> Bool {
+        let conversation = dependencies.recentRequest.conversation
+        guard let told = await conversation.answer(transcript.text, locale: transcript.locale, now: timeSource.now()),
+              canContinueGeneration(generation) else { return false }
+        await dependencies.router.cancelSpeculation()
+        diagnose("answered from the last answer")
+        launchDetachedTeardownIfActive(generation: generation)
+        if let shown = await showAnswer(PlannerAnswer(text: told.text, readsScreen: false), isComplete: true, generation: generation) {
+            turnReply = .answered(shown)
+            turnThread = told.thread
+            await speakReply(shown, generation: generation)
+        }
+        guard canContinueGeneration(generation) else { return true }
+        await emitTiming(stage: .turnFinished, turnID: turnID, detail: "answered")
+        await transition(to: .idle, detail: nil, expectedGeneration: generation)
+        return true
+    }
+
+    /// Keeps what this turn was for the next one to lean on, as it ends (`RecentConversation`).
+    private func rememberTurn(ending detail: String?) async {
+        guard let said = turnRequest?.transcript, turnRequest?.generation == activeTurnGeneration else { return }
+        let conversation = dependencies.recentRequest.conversation, now = timeSource.now()
+        // Talk nobody asked for, and what the person took back, say nothing about what comes next.
+        if ["ignored", "declined"].contains(detail) || detail?.hasPrefix("interrupted") == true { return }
+        let app = currentObservation?.snapshot.app
+        if suspiciousPage.markedFront != nil || turnScreenInstructionScore >= SafetyPolicy.default.injectionTaintThreshold
+            || SurfaceClassifier.isPasswordManagerSurface(app: app) || !turnWithheldKinds.isEmpty {
+            conversation.forget()
+            return
+        }
+        let wakeWords = Set(FastPathEngine().config.wakeWordVariants)
+        let outcome: RecentConversation.Exchange.Outcome
+        var thread = turnThread
+        if let turnReply {
+            outcome = turnReply
+            if case let .answered(text) = turnReply {
+                thread = thread ?? conversation.thread(of: said.text, answered: text, locale: said.locale, wakeWords: wakeWords)
+                // "Mais 10" is now of the answer, not of the skip before it.
+                dependencies.recentRequest.forget()
+            }
+        } else {
+            let steps = await currentTurnHistory().filter { $0.outcome == .success }.compactMap(shortLine)
+            outcome = steps.isEmpty ? .notDone : .did(Array(steps.prefix(4)))
+        }
+        conversation.note(.init(said: said.text, outcome: outcome, thread: thread), at: now)
+        diagnose("conversation exchanges=\(conversation.exchanges(now: now).count)")
+        if case let .clock(_, language)? = thread {
+            // The next words may bring a place: its name has to be known before they are judged.
+            let places = conversation.clock.places
+            Task.detached(priority: .utility) { await places.prepare(language) }
+        }
+    }
+
+    /// A step done, with the name of what it acted on in place of a reference that says nothing later.
+    private func shortLine(_ entry: JournalEntry) -> String? {
+        guard var line = entry.redactedLine else { return nil }
+        if let reference = line.range(of: #"@[^\s"]+"#, options: .regularExpression) {
+            line.replaceSubrange(reference, with: turnScenes[entry.stepID]?.targetName.map { "\"\($0.prefix(40))\"" } ?? "a control")
+        }
+        return String(line.prefix(80))
+    }
+
     /// Routes the request from `observation` and runs the chosen route.
     ///
     /// Returns a reason when the caller should route once more: the first action of the batch was refused
@@ -2593,6 +2678,7 @@ public actor SessionCoordinator {
             screenImageFrameInPoints: observation.imageFrameInPoints,
             observationMetadata: observation.metadata
         )
+        routingContext.earlier = turnEarlier
         routingContext.pictureCheck = pictureCheck(for: observation)
         if PlayerControls.playsOrPauses(transcript) {
             routingContext.audioPlaying = await dependencies.mediaPlayback?.isAudioPlaying()
@@ -3418,6 +3504,7 @@ public actor SessionCoordinator {
                         let asked = withheldDataFiltered(question)
                         let shown = AnswerText.withoutPasswords(asked.map(withheldDataPrefixed) ?? withheldDataAlone())
                         askedQuestion = shown
+                        turnReply = .asked(shown)
                         // M17: the next request is the answer to this question.
                         openQuestion = OpenQuestion(
                             request: turnConversation?.request ?? transcript.text,
@@ -3906,6 +3993,7 @@ public actor SessionCoordinator {
                     await presentFailure(untoldRefusal, generation: generation)
                 } else if let shown = await showAnswer(finalAnswer, isComplete: true, generation: generation) {
                     answered = true
+                    turnReply = .answered(shown)
                     await speakReply(shown, generation: generation)
                 } else {
                     // Nothing in it could be shown.
@@ -4272,6 +4360,7 @@ public actor SessionCoordinator {
             screenImageFrameInPoints: observation?.imageFrameInPoints,
             observationMetadata: observation?.metadata
         )
+        context.earlier = turnEarlier
         context.pictureCheck = pictureCheck(for: observation)
         // The loop's note and the M2 fact (the app has no such item) share the one `<runtime>` block, once.
         context.plannerNote = [note, turnMissingItemNotice].compactMap { $0 }.joined(separator: "\n")
@@ -6101,6 +6190,7 @@ public actor SessionCoordinator {
             screenImageFrameInPoints: observation?.imageFrameInPoints,
             observationMetadata: observation?.metadata
         )
+        context.earlier = turnEarlier
         context.pictureCheck = pictureCheck(for: observation)
         // The M2 fact travels in the loop's own `<runtime>` note, once.
         context.plannerNote = PlannerRoundPolicy.joinedNotes(turnMissingItemNotice, note)
@@ -6750,6 +6840,7 @@ public actor SessionCoordinator {
         if stage == .turnFinished {
             guard !finishedTurnIDs.contains(clock.turnID) else { return }
             finishedTurnIDs.insert(clock.turnID)
+            await rememberTurn(ending: detail)
         }
         await timingBus.publish(clock.makeEvent(stage: stage, detail: detail))
     }

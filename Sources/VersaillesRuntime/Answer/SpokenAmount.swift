@@ -1,12 +1,12 @@
 import Foundation
 
 /// A number and what it counts, as said in a sum: "87 reais", "R$ 87", "2 quilos", "dois mil e quinhentos".
-struct SpokenAmount: Equatable {
+struct SpokenAmount: Hashable, Sendable {
     var value: Decimal
     var unit: Unit?
 
     /// Units are never converted: an amount only meets another of the same unit.
-    struct Unit: Equatable {
+    struct Unit: Hashable, Sendable {
         /// How it is written with one and with more.
         var one: String
         var many: String

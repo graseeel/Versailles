@@ -162,7 +162,7 @@ public struct TurnRouterEngine: TurnRouting, Sendable {
                 generation: context.snapshotGeneration,
                 historyCount: context.actionHistory.count,
                 report: onSpeculation,
-                asksAlike: { [self] in asksAlike($0, final: transcript, on: snapshot) }
+                asksAlike: { [self] in asksAlike($0, final: transcript, on: snapshot) && plannerPromptBuilder.tells(context.earlier, for: transcript.text, in: $0) }
             )
             : nil
         // A draft this final has no use for (the grammar, the screen or the decision model closed it) is cancelled
@@ -263,6 +263,17 @@ public struct TurnRouterEngine: TurnRouting, Sendable {
             case .model, nil:
                 break
             }
+        }
+
+        // "Agora procura gatos lá": where, only what was said before tells. Searched here, the word would be part of the query.
+        if generator != nil, !context.earlier.isEmpty, fast.route != .ignore, !fast.stop, Self.searchesWhereItWas(fastPath.webSearchQuery(in: transcript)) {
+            metrics.usedPlannerFallback = true
+            return try await plannerDecision(
+                transcript: transcript, snapshot: snapshot, screenImage: screenImage,
+                screenImageFrameInPoints: screenImageFrameInPoints ?? context.screenImageFrameInPoints,
+                context: context, prefetched: nil, draft: draft,
+                metrics: &metrics, started: started, clock: clock
+            )
         }
 
         // Something to play, named: the video search opens now and the loop presses the result (`PlayByName`).
@@ -516,6 +527,11 @@ public struct TurnRouterEngine: TurnRouting, Sendable {
         }
     }
 
+    private static func searchesWhereItWas(_ query: String?) -> Bool {
+        guard let words = query.map({ TextNormalizer.words(TextNormalizer.normalize($0)) }), words.count > 1, let last = words.last else { return false }
+        return ["la", "ali", "nele", "nela", "there"].contains(last)
+    }
+
     private static func isCalculator(_ app: AppRef?) -> Bool {
         app?.bundleID?.lowercased().contains("calculator") == true
     }
@@ -690,7 +706,8 @@ public struct TurnRouterEngine: TurnRouting, Sendable {
                 screenImage: plannerScreenImage(screenImage, for: partial, on: snapshot),
                 actionHistory: context.actionHistory,
                 canTurnThinkingOff: generator?.canTurnThinkingOff ?? false,
-                citedApplications: cited(in: partial, on: snapshot)
+                citedApplications: cited(in: partial, on: snapshot),
+                earlier: context.earlier
             )
             return .probableRoute(
                 PreparedRoute(
@@ -942,7 +959,7 @@ public struct TurnRouterEngine: TurnRouting, Sendable {
         // A request prepared while the person spoke may carry an earlier image, or one that may no longer leave the
         // Mac, and the frame here is this one's: an `X,Y` read from one and placed by the other would land elsewhere,
         // so the request is built again.
-        if let prefetched, PlannerScreenImage.image(in: prefetched) == image {
+        if let prefetched, PlannerScreenImage.image(in: prefetched) == image, plannerPromptBuilder.tells(context.earlier, for: transcript.text, in: prefetched) {
             generationRequest = prefetched
         } else {
             if prefetched != nil { metrics.reusedSpeculation = false }
@@ -953,7 +970,8 @@ public struct TurnRouterEngine: TurnRouting, Sendable {
                 screenImage: image,
                 actionHistory: context.actionHistory,
                 canTurnThinkingOff: generator?.canTurnThinkingOff ?? false,
-                citedApplications: cited(in: transcript, on: snapshot)
+                citedApplications: cited(in: transcript, on: snapshot),
+                earlier: context.earlier
             )
             metrics.plannerPromptDuration = promptStarted.duration(to: clock.now)
         }
@@ -1434,7 +1452,7 @@ extension TurnRouterEngine: TurnRouter, EarlyRoundPlanning {
         return plannerPromptBuilder.makeRequest(
             transcript: transcript, snapshot: snapshot, screenImage: image, actionHistory: context.history,
             note: context.plannerNote, canTurnThinkingOff: generator.canTurnThinkingOff,
-            citedApplications: cited(in: transcript, on: snapshot)
+            citedApplications: cited(in: transcript, on: snapshot), earlier: context.earlier
         )
     }
 
@@ -1485,7 +1503,7 @@ extension TurnRouterEngine: TurnRouter, EarlyRoundPlanning {
                     transcript: transcript, snapshot: snapshot,
                     screenImage: plannerScreenImage(context.screenImage, for: transcript, on: snapshot),
                     actionHistory: context.history, canTurnThinkingOff: generator.canTurnThinkingOff,
-                    citedApplications: cited(in: transcript, on: snapshot)
+                    citedApplications: cited(in: transcript, on: snapshot), earlier: context.earlier
                 )
             }
             // A draft adopted by the turn is its first try: late, it earns the turn's one new try.

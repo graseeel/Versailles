@@ -107,6 +107,9 @@ in System Settings.
   both. If you choose cloud transcription, your audio goes to that provider.
 - **Models see what they need.** Your decision and text providers can receive
   your request, text from the screen and screenshots.
+  When a request goes on from the last one ("and how many people live there?"),
+  the text provider also gets your last three exchanges, at most two minutes old.
+  They stay in memory, never in a file, and passwords and cards are left out.
 - **Listening for the name is off by default.** When on, the microphone stays
   open (macOS shows the orange dot) and audio is checked on the Mac until you
   call.

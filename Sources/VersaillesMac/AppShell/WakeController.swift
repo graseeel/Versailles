@@ -651,21 +651,26 @@ public final class WakeController {
 
     private var hearsSentencesAgain: Bool { secondReader != nil && !status.isTesting && hearsCallsAgain() }
 
-    /// Set aside as talk about the name: heard again beside the listening, which goes on.
+    /// Set aside as talk about the name, or with no name written: heard again beside the listening, which goes on.
     func mentioned(_ mention: WakeActivation) {
         guard settings.isActive, !requestRunning, !isOfTheTest(mention), hearsSentencesAgain, let secondReader else { return }
         let started = requestsStarted, closed = environment.clock.now
+        let names = WakePhraseDetector(settings: settings, isOrder: environment.isOrder)
+        if mention.mayHoldTheName, !secondReader.mayHoldTheName(mention, names: names, at: closed) { return }
         Task {
             var mention = mention
-            let isOverSound = mention.soundWhileSaid == true, begun = isOverSound ? secondReader.begin(mention) : nil
+            let isOverSound = mention.soundWhileSaid == true
+            // With no name, what this Mac said is not read at all.
+            let begun = isOverSound && !mention.mayHoldTheName ? secondReader.begin(mention) : nil
             if isOverSound {
                 mention.measured = await measure(mention)
                 guard mention.measured != .loudspeaker else { return }
             }
-            let call = await secondReader.hear(mention, begun: begun, isOverSound: isOverSound,
-                                               names: WakePhraseDetector(settings: settings, isOrder: environment.isOrder),
-                                               closed: closed, clock: environment.clock, asks: { _, _ in true })
-            guard !call.isMention, started == requestsStarted, !requestRunning, settings.isActive, presence.confirmPresent() else { return }
+            let call = mention.mayHoldTheName
+                ? await secondReader.hearTheName(in: mention, isOverSound: isOverSound, names: names, closed: closed, clock: environment.clock)
+                : await secondReader.hear(mention, begun: begun, isOverSound: isOverSound, names: names, closed: closed,
+                                          clock: environment.clock, asks: { _, _ in true })
+            guard let call, !call.isMention, started == requestsStarted, !requestRunning, settings.isActive, presence.confirmPresent() else { return }
             if !open(call) { ShortcutTrace.log("call refused: the app is busy", level: .warning, category: "wake") }
         }
     }

@@ -138,6 +138,7 @@ public actor WakeListener {
         clock: any WakeClock = ContinuousWakeClock(),
         soundPlaying: (@Sendable () async -> Bool?)? = nil,
         onRefusal: (@Sendable (WakeRefusal) -> Void)? = nil,
+        isOrder: (@Sendable (String) -> Bool)? = nil,
         tail: MicrophoneTail? = nil,
         handingOver: (@Sendable (WakeActivation) -> (@Sendable () async -> Void)?)? = nil,
         onReport: @escaping @Sendable (WakeListenerReport) -> Void = { _ in }
@@ -154,7 +155,7 @@ public actor WakeListener {
         self.configuration = configuration
         self.clock = clock
         self.machine = WakeListeningMachine(
-            settings: settings, timings: configuration.timings, lexicon: configuration.lexicon, clock: clock
+            settings: settings, timings: configuration.timings, lexicon: configuration.lexicon, clock: clock, isOrder: isOrder
         )
         self.gate = WakeVoiceGate(configuration: configuration.gate)
         self.preRoll = WakePreRollBuffer(capacity: max(configuration.preRoll, configuration.timings.lookBack + .milliseconds(500)))

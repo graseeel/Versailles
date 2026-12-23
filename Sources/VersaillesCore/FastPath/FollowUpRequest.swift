@@ -39,6 +39,12 @@ public enum FollowUpRequest {
             || [skipMark, volumeMark, trackMark].contains(where: line.hasPrefix)
     }
 
+    /// Whether `line` is of the media or of a change of tab: what a bare "próxima" goes on with.
+    static func isOfMediaOrTab(_ line: String?) -> Bool {
+        guard let line else { return false }
+        return TabCommands.isSwitchLine(line) || [skipMark, trackMark].contains(where: line.hasPrefix) || line.contains("media-") || line.contains("play")
+    }
+
     private static let skipMark = "skip "
     private static let volumeMark = "volume "
     private static let trackMark = "track "

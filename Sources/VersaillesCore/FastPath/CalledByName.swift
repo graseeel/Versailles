@@ -210,6 +210,7 @@ public enum CalledByName {
     /// Requests with no verb: "nova aba", "tela cheia", "de novo", "próxima", "para".
     private static func opensCommandWithoutVerb(_ words: [String], paused: Bool) -> Bool {
         let joined = words.joined(separator: " ")
+        if TabCommands.choosesByPlace(words: words) { return true }
         if words.count <= 3, let first = words.first, bareCommands.contains(first) { return true }
         if joined == "de novo" || joined == "mais uma vez" || joined == "outra vez" { return true }
         return NewItemRequest.match(ArraySlice(words)) != nil || MediaCommands.startsWithIntent(words: words)
@@ -294,7 +295,14 @@ public enum CalledByName {
     static func words(_ text: String) -> [String] {
         text.replacingOccurrences(of: "\u{2019}", with: "'")
             .split(whereSeparator: { !$0.isLetter && !$0.isNumber && $0 != "'" && $0 != "-" })
-            .map { $0.folding(options: [.caseInsensitive, .diacriticInsensitive], locale: nil) }
+            .flatMap { word -> [String] in
+                let word = word.folding(options: [.caseInsensitive, .diacriticInsensitive], locale: nil)
+                // "Fecha-o notas" is "fecha o Notas".
+                for article in ["-o", "-a", "-os", "-as"] where word.count > article.count + 3 && word.hasSuffix(article) {
+                    return [String(word.dropLast(article.count)), String(article.dropFirst())]
+                }
+                return [word]
+            }
     }
 
     // MARK: - Words

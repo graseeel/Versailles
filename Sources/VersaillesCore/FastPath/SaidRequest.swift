@@ -113,6 +113,8 @@ enum SaidRequest {
         guard isMisheard || isPaused else { return nil }
         // "A nota que eu escrevi hoje, apaga" is one that exists.
         if isMisheard, asksForTheNote(kept) { return nil }
+        // "…, preciso dela": whatever comes after the pause is of that note.
+        if isMisheard, first == "que", kept.dropLast().contains(where: \.punctuationAfter) { return nil }
         let rest = String(text[kept[index].range.lowerBound...])
         func reading() -> Reading { Reading(text: order + (isPaused ? ": " : " ") + rest, isCertain: true) }
         if !isMisheard { return list != nil || opening.heard.contains("a") || isInfinitive(first) ? reading() : nil }
@@ -136,10 +138,14 @@ enum SaidRequest {
         if let last, toANote.contains(last.word) { return true }
         return tokens.indices.dropFirst().contains { index in
             guard tokens[index - 1].punctuationAfter else { return false }
-            return toANote.contains(tokens[index].word) || tokens[index].word == "me" && index + 1 < tokens.endIndex && toANote.contains(tokens[index + 1].word)
+            return toANote.contains(tokens[index].word) || ofANote.contains(tokens[index].word) || tokens[index].word == "me" && index + 1 < tokens.endIndex && toANote.contains(tokens[index + 1].word)
         }
     }
 
+    /// The same, and what is asked about it, which are also words of what is written down ("comprar uma muda"): only after a pause.
+    private static let ofANote: Set<String> = [
+        "risca", "risque", "marca", "marque", "muda", "mude", "cade", "quero", "queria", "onde",
+    ]
     /// What people ask to be done with a note that exists.
     private static let toANote: Set<String> = [
         "abre", "abra", "apaga", "apague", "exclui", "exclua", "deleta", "delete", "resume", "resuma", "procura", "procure", "encontra", "encontre",
@@ -173,7 +179,7 @@ enum SaidRequest {
             || word.count > 3 && ["ar", "er", "ir"].contains(where: word.hasSuffix) && !notInfinitive.contains(word)
     }
 
-    private static let notInfinitive: Set<String> = [
+    static let notInfinitive: Set<String> = [
         "escolar", "regular", "popular", "particular", "similar", "familiar", "singular", "preliminar", "militar", "auxiliar", "lugar", "celular",
         "mulher", "qualquer", "talher", "super", "circular", "after", "over", "under", "other", "another", "paper", "never", "ever", "number", "teacher",
         "remember", "later", "dinner", "letter", "order", "answer", "either", "rather", "water", "whatever", "together",

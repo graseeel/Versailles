@@ -313,6 +313,13 @@ final class AppComposition {
 
     // MARK: - Wake by voice
 
+    /// "Versailles abriu notas" calls when there is an app called so.
+    private var isAnOrderHeardWrong: @Sendable (String) -> Bool {
+        { [installedApplications] in
+            RoutingServices(registry: ProviderRegistry(), applications: installedApplications).fastPath.isAnOrderHeardWrong($0)
+        }
+    }
+
     /// Starts obeying "Acionar pela voz". With it off this only leaves the object that waits for the switch.
     func startWake() {
         guard wake == nil else { return }
@@ -322,6 +329,7 @@ final class AppComposition {
             requestMicrophoneOpened: { [microphone] in for await _ in microphone.level { return } },
             assistantIsSpeaking: { [speakers = assembly.speakers] in await speakers.isPlaying },
             soundPlaying: { CoreAudioPlaybackProbe.anotherProcessIsAudible() },
+            isOrder: isAnOrderHeardWrong,
             closesMicrophoneFirst: UserDefaults.standard.bool(forKey: WakeController.closesMicrophoneFirstKey),
             tail: assembly.tail))
         controller.open = { [weak self] in self?.openForVoice($0) ?? false }
@@ -565,7 +573,7 @@ final class AppComposition {
                     // "Ativar escuta" asks to be listened to until told otherwise, whatever the open window after
                     // a call by name is set to. A held shortcut never becomes a conversation.
                     invocationWindow.isConversing = { [weak self] in self?.invocation?.isConversing == true }
-                    let settings = WakeSettings.load(), names = WakePhraseDetector(settings: settings)
+                    let settings = WakeSettings.load(), names = WakePhraseDetector(settings: settings, isOrder: isAnOrderHeardWrong)
                     // The first reading connects to the audio server: done now, away from the main thread.
                     Task.detached(priority: .userInitiated) { _ = CoreAudioPlaybackProbe.anotherProcessIsAudible() }
                     controller.configureConversation(

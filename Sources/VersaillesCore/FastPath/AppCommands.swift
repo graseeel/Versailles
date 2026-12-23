@@ -185,10 +185,16 @@ extension CommandGrammar {
         "volta", "volte", "voltar", "vai", "va", "muda", "mude", "mudar", "troca", "troque", "trocar", "retorna",
     ]
 
+    /// "Voltar para casa", "vai pra casa": where people live, not the app called so, which takes an article.
+    static func goesHome(_ words: [String]) -> Bool {
+        words.count >= 3 && switchVerbs.contains(words[0]) && ["para", "pra"].contains(words[1]) && words[2] == "casa"
+    }
+
     /// "volta para o X", "muda pro X", "switch to X", "go back to X": the app comes to the front. Followed by
     /// something else ("volta pro X e pausa a música") it is a compound request, split like "abre X e …". Nil
     /// when X is no app, and the words are read as before.
     func switchCommand(words: [String]) -> CommandMatch? {
+        if Self.goesHome(words) { return .noMatch(.noMatch) }
         var rest = ArraySlice(words)
         var asOpening = false
         guard let verb = rest.popFirst() else { return nil }
@@ -235,6 +241,9 @@ extension CommandGrammar {
     /// The installed app `object` names, by the rule of "abre X". By ear (`byEar`) only an app that is running.
     private func namedApplication(_ object: String, byEar: Bool) -> NamedApplication {
         guard let appResolver, !Self.positionWords.contains(object) else { return .none }
+        if Self.isCommonWord(object) || SearchSites.service(named: object.split(separator: " ").map(String.init)) != nil {
+            return appResolver.application(wholeNamed: object).map(NamedApplication.one) ?? .none
+        }
         if let app = appResolver.resolveApplication(named: object) { return .one(app) }
         if appResolver.hasApplicationAlias(object) { return .none }
         let tied = appResolver.tiedApplications(for: object)

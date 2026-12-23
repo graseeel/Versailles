@@ -261,6 +261,31 @@ struct NameInTheSoundCallTests {
         #expect(asked == request)
     }
 
+    @Test("the name in two words or three: its end goes with it, and the first word of an order stays", arguments: [
+        ("Ver sai, que horas são em Tóquio.", "que horas são em Tóquio."), ("Versa e sai, que horas são em Tóquio.", "que horas são em Tóquio."),
+        ("Vê se sai, que horas são em Tóquio.", "que horas são em Tóquio."), ("For sales, que horas são em Tóquio.", "que horas são em Tóquio."),
+        ("Ver sai, what time is it in Tokyo", "what time is it in Tokyo"), ("Versa e sai, what time is it in Tokyo", "what time is it in Tokyo"),
+        ("Vê se sai, what time is it in Tokyo", "what time is it in Tokyo"), ("For sales, what time is it in Tokyo", "what time is it in Tokyo"),
+        ("Ver sai que horas são em Tóquio?", "que horas são em Tóquio?"), ("For sales, scroll up", "scroll up"), ("Ver sair tela cheia.", "tela cheia."),
+        // The word is of the order.
+        ("Nessa sai da conta", "sai da conta"), ("Nessa vai para a segunda aba", "vai para a segunda aba"),
+        // Without its verb this one asks for the opposite.
+        ("Verside sai da tela cheia.", "sai da tela cheia."), ("Ver sai, sai da tela cheia", "sai da tela cheia"),
+        ("Nessa vai para o meio.", "vai para o meio."), ("Vê sai, vai para o meio.", "vai para o meio."),
+        ("Nessa vai no site da Apple", nil), ("Versus say hello in French", nil), ("Versus sign in with Google", "sign in with Google"),
+        // It is not closed, and one word that is no command asks for nothing.
+        ("Ver sai, não fecha o Safari", "sai, não fecha o Safari"), ("Presales me.", nil), ("Presales mute.", "mute."), ("Nessa quero", nil),
+    ] as [(String, String?)], ["pt-BR", "en-US"])
+    func theEndOfALongerName(said: (text: String, request: String?), locale: String) {
+        let fast = RoutingServices(registry: ProviderRegistry(), applications: InstalledAppsCatalog(initialApps: [])).fastPath
+        let words = said.text.split(separator: " ").count
+        for wordTimes in [nil, (0...words).map { 2_050_000_000 + UInt64($0) * 400_000_000 }] {
+            let asked = NameInTheSound.request(in: said.text, score: 0.98, wordTimes: wordTimes, voiceBegan: 2_000_000_000,
+                                               actsAtOnce: { HeardVoice.actsAtOnce($0, calledByName: true, fastPath: fast, locale: locale) })
+            #expect(asked == said.request)
+        }
+    }
+
     // MARK: What it may do
 
     @Test("its request asks as any other said without the name", arguments: [false, true])

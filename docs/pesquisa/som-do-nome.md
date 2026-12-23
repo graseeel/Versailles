@@ -48,6 +48,9 @@ Só com a nota no limite e até 12 palavras no texto:
 1. Se a primeira palavra começa 0,35 s ou mais depois da voz, o nome não foi escrito. O texto inteiro é o pedido, se for um. Mas às vezes essa palavra é o fim do nome: "sai, que horas são em Tóquio". Aí ela sai, se o resto é um pedido. "Sai da conta" fica inteiro.
 2. Senão, tiram-se 1, 2 ou 3 palavras, e vale o primeiro corte que o app faz na hora. Uma conta e a hora ou a data daqui também são na hora.
 3. Se nenhum, vale o primeiro que é ordem clara ou pergunta, desde que a palavra seguinte comece de 0,4 a 1,3 s depois da voz. É quanto o nome dura.
+4. Se o que sobrou ainda começa pelo que pode ser o fim do nome ("Ver sai, que horas são em Tóquio") e o resto também é um pedido, essa palavra sai. "Sai da conta" e "vai para a segunda aba" ficam inteiros: depois de "vai", "para" não é uma ordem.
+
+Uma palavra solta só vale como pedido se for um comando: "mute" vale, "me" não.
 
 Um "não" nunca é cortado, nem quando é a primeira palavra: "Não fecha o Safari", com o nome fora do texto, não fecha. Também não é pedido o que vem depois de quem faz a ação ("ela fecha a loja"), nem "de novo" ou "again", que terminam frases comuns. Depois do corte, só "para", "pare" e "stop" sozinhos mandam parar, e "pausa" pausa o que toca, sempre com 0,903.
 

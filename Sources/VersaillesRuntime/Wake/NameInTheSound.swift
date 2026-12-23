@@ -67,6 +67,8 @@ public enum NameInTheSound {
     /// 2. Of the three cuts, the first that is done at once.
     /// 3. If none is, the first that is a clear order or a question, which recognizers seldom end with its mark, and that
     ///    leaves out as much as the name lasts.
+    /// 4. When what was chosen still opens with what may be the end of the name ("Ver sai, que horas são em Tóquio"), and what
+    ///    follows that word is asked too, that goes. "Sai da conta" and "vai para a segunda aba" stay whole.
     ///
     /// Nothing is asked when the words left out call somebody else (`GivenNames`), with or without more words after that name
     /// ("mãe do céu, que horas são"), or when they end in who does what follows ("ela fecha a loja").
@@ -79,7 +81,9 @@ public enum NameInTheSound {
         let tokens = WakeText.tokens(in: text), mayGoToTheModel = score >= limitForTheModel
         guard score >= limit, tokens.count <= UnwrittenName.mostWords else { return nil }
         func isAsked(_ rest: String) -> Bool {
-            mayGoToTheModel && (CalledByName.isClearOrder(rest) || isWhole && CalledByName.isClearOrder(rest + "?"))
+            // "Presales me": one word, which asks for nothing unless it is a command.
+            if WakeText.tokens(in: rest).count == 1, !CalledByName.isCommandInOneWord(rest) { return false }
+            return mayGoToTheModel && (CalledByName.isClearOrder(rest) || isWhole && CalledByName.isClearOrder(rest + "?"))
         }
         // What stops, after a name nobody wrote, is only "para", "pare" or "stop" by itself (or "pausa", for what is playing), and
         // the name has to be surer: ordinary sentences also end as a stop does, "they're safe enough", "traduz isso para inglês".
@@ -97,30 +101,59 @@ public enum NameInTheSound {
             let mayBeTheEnd = tokens.first.map { ends.contains($0.normalized) } == true
             if mayBeTheEnd, tokens.count > 1 {
                 let rest = String(text[tokens[1].range.lowerBound...])
-                if mayFollow(rest), isDoneNow(rest) || isAsked(rest) { return rest }
+                if mayFollow(rest), !isOfTheOrder(tokens[...], in: text),
+                   isDoneNow(rest) || isAsked(rest) || mayGoToTheModel && goesSomewhere(tokens.dropFirst(), in: text) { return rest }
             }
             // Of a text still being written, nobody knows yet what follows.
             if isAsked(text), isWhole || !mayBeTheEnd { return text }
         }
         let starts = cuts(tokens), rests = starts.map { String(text[$0...]) }
-        let cut = rests.indices.first { isDoneNow(rests[$0]) && mayFollow(rests[$0]) && !saysWhoDoesIt(tokens[$0]) } ?? rests.indices.first { at in
-            isAsked(rests[at]) && mayFollow(rests[at]) && !saysWhoDoesIt(tokens[at])
-                && (time(of: starts[at], in: text, wordTimes, since: voiceBegan).map(lengths.contains) ?? true)
+        func mayStart(_ at: Int) -> Bool { time(of: starts[at], in: text, wordTimes, since: voiceBegan).map(lengths.contains) ?? true }
+        func isCut(_ at: Int) -> Bool { mayFollow(rests[at]) && !saysWhoDoesIt(tokens[at]) }
+        guard var cut = rests.indices.first(where: { isDoneNow(rests[$0]) && isCut($0) })
+                ?? rests.indices.first(where: { isAsked(rests[$0]) && isCut($0) && mayStart($0) }) else { return nil }
+        // The end of the name goes too. What is done at once is not left for what only the model would do.
+        while rests.indices.contains(cut + 1), ends.contains(tokens[cut + 1].normalized), isCut(cut + 1), mayStart(cut + 1),
+              !isOfTheOrder(tokens[(cut + 1)...], in: text),
+              isDoneNow(rests[cut + 1])
+                || !isDoneNow(rests[cut]) && (isAsked(rests[cut + 1]) || goesSomewhere(tokens.dropFirst(cut + 2), in: text)) {
+            cut += 1
         }
-        guard let cut else { return nil }
+        // "Vê sai, vai para o meio": the verb is not the end of the name.
+        let request = goesSomewhere(tokens[cut...], in: text) ? String(text[tokens[cut].range.lowerBound...]) : rests[cut]
         let leftOut = tokens.prefix { $0.range.lowerBound < starts[cut] }.map(\.normalized)
         let isForSomebodyElse = leftOut.indices.contains { GivenNames.areCalled(in: leftOut[...$0]) }
-        return isForSomebodyElse ? nil : rests[cut]
+        return isForSomebodyElse ? nil : request
     }
 
     /// Whether the last word left out is who does what follows, and nobody is asked for it.
     private static func saysWhoDoesIt(_ word: WakeToken) -> Bool { subjects.contains(word.normalized) }
+
+    /// Whether the first of `tokens`, which may be the end of the name, is the verb of what follows it: "sai da tela cheia", which
+    /// without it asks for the opposite, "sign in with Google", "vai para o meio".
+    private static func isOfTheOrder(_ tokens: ArraySlice<WakeToken>, in text: String) -> Bool {
+        tokens.dropFirst().first.map { completions.contains($0.normalized) } == true || goesSomewhere(tokens, in: text)
+    }
+
+    /// Whether `tokens`, to the end of `text`, are an order to go somewhere: "vai para o meio", where "para" by itself would stop
+    /// something. Not "vai, para a música", with a mark between them, nor "vai para", the end of the name and a stop.
+    private static func goesSomewhere(_ tokens: ArraySlice<WakeToken>, in text: String) -> Bool {
+        let words = Array(tokens.prefix(3))
+        return words.count == 3 && words[0].normalized == "vai" && words[1].normalized == "para"
+            && text[words[0].range.upperBound..<words[1].range.lowerBound].allSatisfy(\.isWhitespace)
+    }
 
     /// Not "I": recognizers write the end of the name like that.
     private static let subjects: Set<String> = [
         "ele", "ela", "eles", "elas", "gente", "voce", "voces", "he", "she", "we", "you", "they",
     ]
     private static let repeats: Set<String> = ["de novo", "outra vez", "mais uma vez", "again", "once again", "once more"]
+
+    /// What completes a verb before it, and opens no order.
+    private static let completions: Set<String> = [
+        "da", "do", "das", "dos", "de", "desse", "dessa", "deste", "desta", "na", "no", "nas", "nos", "em", "com", "pra", "pro",
+        "in", "out", "up", "off", "of", "on", "to", "from", "with",
+    ]
 
     /// A first word this long after the voice, in nanoseconds: what was said before it was not written.
     private static let withoutTheName: UInt64 = 350_000_000

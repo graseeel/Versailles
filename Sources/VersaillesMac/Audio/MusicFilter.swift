@@ -169,9 +169,11 @@ final class MusicFilter: @unchecked Sendable {
     }
 
     /// Whether words heard by a microphone were said in the room or by this Mac, from their times
-    /// (`Transcript.wordTimes`). Any thread; some milliseconds of work. One line in the log, without the words.
+    /// (`Transcript.wordTimes`), the ones it got from the microphone before it included (`MicrophoneTail`). Any thread; some
+    /// milliseconds of work. One line in the log, without the words.
     func voiceOrigin(ofWordsAt times: [UInt64]?, from microphone: Microphone) -> VoiceOrigin {
-        let reading = evidence(of: microphone).reading(ofWordsAt: times ?? [])
+        let reading = evidence(of: microphone)
+            .reading(ofWordsAt: times ?? [], after: evidence(of: microphone == .request ? .wake : .request))
         func number(_ value: Float?, _ format: String) -> String { value.map { String(format: format, $0) } ?? "unknown" }
         environment.log("voice origin=\(reading.origin.rawValue) margin=\(number(reading.margin, "%.1f dB")) "
             + "rhythm=\(number(reading.rhythm, "%.2f")) timed=\(times?.isEmpty == false)", .info)

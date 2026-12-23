@@ -1470,7 +1470,7 @@ public actor SessionCoordinator {
         isAnsweringHeld = true
         if let requestStop, requestStop.activity == .request { stopListeningPaused = (requestStop.transcript, requestStop.generation) }
         await dependencies.voice.stopSpeaking()
-        await endListeningForStop()
+        await endListeningForStop(leavingItFor: .heldAnswer)
         await dependencies.voice.stopListening()
         return id
     }
@@ -1505,6 +1505,8 @@ public actor SessionCoordinator {
     /// still there for its answer.
     public func endHeldAnswer() {
         isAnsweringHeld = false
+        // What was said with it down and did not count then is not an answer said without it either.
+        pendingConfirmation?.since = timeSource.now()
         defer { listenForAnswer() }
         guard let paused = stopListeningPaused else { return }
         stopListeningPaused = nil
@@ -2083,7 +2085,7 @@ public actor SessionCoordinator {
             if tornDownGeneration != generation { launchDetachedTeardownIfActive(generation: generation) }
         }
 
-        await endListeningForStop(of: generation)
+        await endListeningForStop(of: generation, leavingItFor: .nextRequest)
 
         if expiredTurnGenerations.contains(generation), activeTurnGeneration == generation {
             activeTurnTask?.cancel()
@@ -4711,7 +4713,7 @@ public actor SessionCoordinator {
             guard answer.began >= pending.since else {
                 return await sayHowToAnswer(pending.id, reason: "saidBeforeTheQuestion")
             }
-            let quiet = await pending.quiet?.wasQuiet() ?? false
+            let quiet = await pending.quiet?.wasQuiet(since: answer.began) ?? false
             guard activeTurnGeneration == generation, pendingConfirmation?.id == pending.id else { return }
             let measured = quiet ? .silence : measure(answer.wordTimes)
             if let missing = missing(answer.isByName ? .wakePhrase : .openMicrophone, answer.words, measured: measured, pending) {
@@ -4737,12 +4739,17 @@ public actor SessionCoordinator {
     }
 
     /// Closes what `listenForStop` opened, and returns when nothing of it is left open. Nil: of any turn.
-    private func endListeningForStop(of generation: UInt64? = nil) async {
+    /// `next`: who listens right after, for whom the microphone may go on.
+    private func endListeningForStop(of generation: UInt64? = nil, leavingItFor next: MicrophoneHandover? = nil) async {
         await answerMicrophoneClosing?.value
         guard let open = requestStop, generation == nil || open.generation == generation else { return }
         requestStop = nil
         open.task.cancel()
-        await dependencies.stopListener?.close()
+        if let next {
+            await dependencies.stopListener?.close(leavingItFor: next)
+        } else {
+            await dependencies.stopListener?.close()
+        }
         await open.task.value
     }
 
@@ -4811,7 +4818,7 @@ public actor SessionCoordinator {
                 noteFollowUp(of: ActionStep(id: UUID(), action: lastAction, origin: .fastPath))
             }
             continuousGlide = nil
-            await dependencies.stopListener?.close()
+            await dependencies.stopListener?.close(leavingItFor: .nextRequest)
             if continuousRunGeneration == generation {
                 continuousRun = nil
                 continuousRunGeneration = nil
@@ -5466,7 +5473,7 @@ public actor SessionCoordinator {
             voiceAllowed: voiceAllowed,
             expectedTerms: expectedTerms,
             continuation: continuation,
-            quiet: dependencies.mediaPlayback.map(QuietWatch.init),
+            quiet: dependencies.mediaPlayback.map { [timeSource] in QuietWatch($0, now: timeSource.now) },
             since: timeSource.now()
         )
         if let quiet = pendingConfirmation?.quiet { Task { await quiet.start() } }

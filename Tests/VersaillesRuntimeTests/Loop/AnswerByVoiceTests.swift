@@ -24,10 +24,25 @@ struct AnswerByVoiceTests {
         }
     }
 
+    /// The microphone, noting for whom it was left open.
+    private struct LeftMicrophone: HandsOverAudioInput {
+        let base: FakeAudioInput
+        let left = Box<[MicrophoneHandover]>([])
+        var level: AsyncStream<Float> { base.level }
+        func start(_ config: AudioInputConfiguration) async throws -> AsyncThrowingStream<AudioChunk, Error> { try await base.start(config) }
+        func stop() async { await base.stop() }
+        func stop(leavingItFor next: MicrophoneHandover) async {
+            left.update { $0.append(next) }
+            await base.stop()
+        }
+        func openAhead(_ configuration: AudioInputConfiguration) async {}
+    }
+
     private struct Bench {
         let time = ManualTimeSource(), playback = Playback(), executor = FakeStepExecutor()
         let overlay = LoopFakeOverlay(confirmationBehavior: .hang), recognizer = ScriptedOnDeviceRecognizer()
-        let audio = FakeAudioInput.openMicrophone(), voice: FakeVoiceIO, listener: StopOnlyListener, coordinator: SessionCoordinator
+        let audio = FakeAudioInput.openMicrophone(), microphone: LeftMicrophone
+        let voice: FakeVoiceIO, listener: StopOnlyListener, coordinator: SessionCoordinator
         let observer: FakeObserver, screen: ObservationUpdate
         /// The words said by somebody in the room, by when they were said.
         static let room: UInt64 = 7
@@ -51,7 +66,8 @@ struct AnswerByVoiceTests {
             observer = FakeObserver(snapshot: snapshot, reobserveHandler: { _, _ in read })
             screen = read
             voice = FakeVoiceIO(speakDelay: reading ?? .zero)
-            listener = StopOnlyListener(audioInput: audio, recognizer: recognizer, names: { WakePhraseDetector(phrases: ["Versailles"]) },
+            microphone = LeftMicrophone(base: audio)
+            listener = StopOnlyListener(audioInput: microphone, recognizer: recognizer, names: { WakePhraseDetector(phrases: ["Versailles"]) },
                                         clock: time.source)
             coordinator = SessionCoordinator(
                 dependencies: .init(
@@ -337,7 +353,9 @@ struct AnswerByVoiceTests {
         await bench.end(turn)
     }
 
-    @Test("a word said before the question approves nothing", arguments: ["confirmar", "não"])
+    @Test("a word said before the question approves nothing", arguments: [
+        "confirmar", "não", "Versailles, confirmar", "abre o Mail e depois confirmar",
+    ])
     func saidBefore(words: String) async {
         let bench = Bench()
         let turn = await bench.ask()
@@ -427,9 +445,31 @@ struct AnswerByVoiceTests {
         await bench.listening()
         #expect(await bench.coordinator.beginHeldAnswer() != nil)
         #expect(await !bench.listener.isListening)
+        #expect(bench.microphone.left.value == [.heldAnswer], "what is said while the answer gets ready is heard")
         await bench.coordinator.endHeldAnswer()
         await bench.listening()
         await bench.say("confirmar")
+        await bench.settle()
+        #expect(await bench.runs())
+        await turn.value
+        #expect(bench.microphone.left.value == [.heldAnswer], "opened for the question only, it closes with the answer")
+        await bench.end(turn)
+    }
+
+    /// Another key joined the shortcut: nothing said with it down counts, also not as said without it.
+    @Test("words of an answer given up approve nothing when the microphone goes on", arguments: ["confirmar", "pode mandar"])
+    func givenUp(words: String) async {
+        let bench = Bench()
+        let turn = await bench.ask()
+        await bench.listening()
+        #expect(await bench.coordinator.beginHeldAnswer() != nil)
+        await bench.coordinator.endHeldAnswer()
+        #expect(await waitUntil { await bench.listener.gaveAudioForTesting })
+        await bench.say(words)
+        await bench.settle()
+        await bench.staysAsking()
+        bench.time.advance(by: .seconds(2))
+        await bench.say(words)
         await bench.settle()
         #expect(await bench.runs())
         await bench.end(turn)

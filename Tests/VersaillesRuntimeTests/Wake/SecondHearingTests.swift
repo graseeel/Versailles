@@ -43,6 +43,21 @@ struct SecondHearingTests {
         #expect(choose("Versailles recebeu dez milhões de visitantes", second) == .init(request: nil, source: .first))
     }
 
+    @Test("a mention is a call only when what is left is a clear order", arguments: [
+        ("O Versalhes aí fica muito legal entendeu?", "Versailles. Aí fica muito legal, entendeu?", nil),
+        ("O Versalhes é bem melhor né?", "Versailles, bem melhor, né?", nil),
+        ("The Versailles was great right?", "Versailles, great, right?", nil),
+        ("Versalhes abriu a página", "Versailles, abre a página.", "abre a página."),
+        ("Versalhes foi esse post", "Versailles, curte esse post.", "curte esse post."),
+        ("Versalhes era horas", "Versailles, que horas são?", "que horas são?"),
+        ("Versailles was the page", "Versailles, close the page.", "close the page."),
+        // "Ó Versailles", the call, written with the article.
+        ("O Versailles, abre o app", "O Versailles, abre o YouTube.", "abre o YouTube."),
+    ] as [(String, String, String?)])
+    func aMentionNeedsAClearOrder(first: String, second: String, request: String?) {
+        #expect(choose(first, second).request == request)
+    }
+
     /// Both wrong, or the second one with nothing to say: what is done is what the first one's words always did.
     @Test func withoutARequestInTheSecondTheFirstStands() {
         #expect(choose("Versailles, abre um app", "Versailles é um app") == .init(request: "abre um app", source: .first))

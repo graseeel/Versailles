@@ -5,7 +5,8 @@ import Testing
 /// A silent room with the microphone left open: requests with no name, and what the people there say to each other.
 @Suite("Words with no name, in a silent room")
 struct OpenMicrophoneFilterTests {
-    private func passes(_ text: String) -> Bool {
+    private func passes(_ text: String) -> Bool { Self.passes(text) }
+    static func passes(_ text: String) -> Bool {
         let now = Date(timeIntervalSince1970: 1_700_000_000)
         let heard = Transcript(id: UUID(), text: text, isFinal: true, locale: "pt-BR", startedAt: now, updatedAt: now, providerID: "apple-speech",
                                origin: .openMicrophone)

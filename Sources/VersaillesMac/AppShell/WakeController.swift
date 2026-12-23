@@ -169,6 +169,12 @@ public final class WakeController {
     /// What also passes when nobody can tell who spoke over the sound.
     public var passesWhenNobodyCanTell: (_ request: String) -> Bool = { _ in false }
 
+    /// Whether words ``isForTheAssistant`` refused name something to click in the window in front (`NamedInFront`). Asked only
+    /// of what was said in the open window, in silence or by somebody measured in the room.
+    public var isNamedInFront: (@Sendable (_ request: String) async -> Bool)?
+    /// Past this the rule of the words stands: the person is waiting for the pill, or for nothing at all.
+    static let limitForTheScreen: Duration = .milliseconds(250)
+
     /// Whether who writes the request hears the call again when the listening for the name wrote only the name. If not, the
     /// pill waits for the person to speak.
     public var hearsCallsAgain: () -> Bool = { false }
@@ -757,7 +763,16 @@ public final class WakeController {
                     return false
                 }
             }
-            guard asks(activation.request ?? request, activation.measured) else {
+            var isRequest = asks(activation.request ?? request, activation.measured)
+            if !isRequest, activation.measured != .loudspeaker, isAsInSilence(activation.measured) {
+                isRequest = await namesSomethingInFront(activation.request ?? request)
+                guard started == requestsStarted else { return false }
+                guard settings.isActive else {
+                    requestRunning = false
+                    return false
+                }
+            }
+            guard isRequest else {
                 ShortcutTrace.log("not for the assistant; the window goes on", category: "wake")
                 transcripts.record(.discarded, request)
                 status.hearing = .setAside(request, isAsInSilence(activation.measured) ? .notARequest : .soundPlaying)
@@ -806,6 +821,32 @@ public final class WakeController {
         // Only now: a shortcut pressed meanwhile keeps the app, and hears nothing of the call.
         if activation.isUnfinished { environment.tail?.hearTheCallAgain() }
         return true
+    }
+
+    private func namesSomethingInFront(_ request: String) async -> Bool {
+        guard let isNamedInFront else { return false }
+        let began = environment.clock.now
+        let (answers, answer) = AsyncStream<Bool>.makeStream(bufferingPolicy: .bufferingOldest(1))
+        let reading = Task(priority: .userInitiated) {
+            answer.yield(await isNamedInFront(request))
+            answer.finish()
+        }
+        let waiting = Task { [clock = environment.clock] in
+            try? await clock.sleep(for: Self.limitForTheScreen)
+            answer.finish()
+        }
+        defer {
+            waiting.cancel()
+            reading.cancel()
+        }
+        var found: Bool?
+        for await isNamed in answers {
+            found = isNamed
+            break
+        }
+        ShortcutTrace.log("read in front: \(found.map { $0 ? "named" : "not named" } ?? "too late") "
+            + "after=\(Int((environment.clock.now - began) / .milliseconds(1))) ms", category: "wake")
+        return found == true
     }
 
     fileprivate func window(until: ContinuousClock.Instant?) {

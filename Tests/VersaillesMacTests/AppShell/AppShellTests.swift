@@ -52,7 +52,7 @@ private struct Fixture {
             shortcut: shortcut, store: store, progress: progress, defaults: defaults, parakeetManager: parakeetManager,
             appleSpeechAssets: appleAssets,
             runDemo: { command in
-                successfulDemo && command == "abre a Calculadora" ? .succeeded : .actionFailed
+                successfulDemo && command == appText("abre a Calculadora", "open Calculator") ? .succeeded : .actionFailed
             }, onMute: { _ in })
     }
 
@@ -2259,7 +2259,7 @@ struct AppShellPanelTests {
         defer { fixture.clean() }
         try await fixture.reachProviders()
         let model = fixture.model
-        let kind = try #require(model.newProviderChoices.first { $0.rawValue == appText("ChatGPT (seu plano)", "ChatGPT (your plan)") })
+        let kind = try #require(model.newProviderChoices.first { $0 == .chatGPT })
         let entry = try model.newProvider(kind, title: "", address: "", name: ConfiguredProvider.defaultChatGPTModel)
         #expect(entry.type == .chatGPTSubscription && entry.functionGroup == .text)
         let selection = ProviderSelection()
@@ -2436,19 +2436,23 @@ struct AppShellPanelTests {
                 let bitmap = NSBitmapImageRep(cgImage: try #require(renderer.cgImage))
                 #expect(bitmap.pixelsWide == 427)
                 var matched = 0
-                for y in stride(from: 0, to: bitmap.pixelsHigh, by: 2) {
-                    for x in stride(from: 0, to: bitmap.pixelsWide, by: 2) {
+                // Only where the badges are: the add button above them is blue too.
+                for y in stride(from: 60, to: bitmap.pixelsHigh, by: 2) {
+                    for x in stride(from: bitmap.pixelsWide / 2, to: bitmap.pixelsWide, by: 2) {
                         guard let pixel = bitmap.colorAt(x: x, y: y)?.usingColorSpace(.sRGB) else { continue }
                         let r = pixel.redComponent, g = pixel.greenComponent, b = pixel.blueComponent
                         let matches = switch state {
-                        case .keySaved: b > g + 0.12 && g > r + 0.12
+                        // The words' own color: the icon beside them is blue in every state.
+                        case .keySaved: scheme == .dark
+                            ? abs(r - 0.66) < 0.06 && abs(g - 0.93) < 0.04 && b > 0.96
+                            : b > g + 0.12 && g > r + 0.12 && b < 0.95
                         case .verified: g > b + 0.12 && g > r + 0.12
                         case .failed: r > g + 0.12 && g > b + 0.12
                         }
                         if matches { matched += 1 }
                     }
                 }
-                #expect(matched > 15, "Missing \(state) badge in \(scheme)")
+                #expect(matched > 15, "Missing \(state) badge in \(scheme): \(matched)")
             }
         }
         try checkBadge(.keySaved)
@@ -2480,22 +2484,20 @@ struct AppShellPanelTests {
             for editing in [false, true] {
                 scene.providers.editing = editing ? model.configuration.providers.last?.id : nil
                 let view = ShellView(model: model, onboarding: true, scene: scene, close: {})
-                    .frame(width: size.width, height: size.height)
+                    .frame(width: size.width, height: size.height).environment(\.colorScheme, .light)
                 let renderer = ImageRenderer(content: view)
                 renderer.scale = 1
                 let image = try #require(renderer.cgImage)
                 let bitmap = NSBitmapImageRep(cgImage: image)
-                func blue(_ rows: Range<Int>) -> Int {
-                    var count = 0
-                    for y in rows { for x in stride(from: 0, to: bitmap.pixelsWide, by: 2) {
+                // The primary button is the one dark shape in the bottom right corner.
+                var dark = 0
+                for y in (bitmap.pixelsHigh - 80)..<bitmap.pixelsHigh {
+                    for x in stride(from: bitmap.pixelsWide / 2, to: bitmap.pixelsWide, by: 2) {
                         guard let c = bitmap.colorAt(x: x, y: y)?.usingColorSpace(.sRGB) else { continue }
-                        if c.blueComponent > 0.75 && c.redComponent < 0.25 && c.greenComponent < 0.6 { count += 1 }
-                    } }
-                    return count
+                        if c.alphaComponent > 0.9, c.redComponent < 0.47, c.greenComponent < 0.47, c.blueComponent < 0.47 { dark += 1 }
+                    }
                 }
-                let h = bitmap.pixelsHigh
-                let bottom = blue((h - 110)..<h)
-                #expect(bottom > 1000, "primary capsule not drawn in the bottom band at \(size) editing=\(editing)")
+                #expect(dark > 2000, "primary capsule not drawn in the bottom band at \(size) editing=\(editing)")
             }
         }
     }
@@ -2565,7 +2567,7 @@ struct AppShellPanelTests {
             #expect(fixture.transport.recordedRequests().isEmpty)
             if custom {
                 #expect(selection.isEditing)
-                #expect(model.notice?.contains("modelo") == true)
+                #expect(model.notice?.contains(appText("modelo", "model")) == true)
                 #expect(!field.stringValue.isEmpty)
             } else {
                 let ref = try #require(other.secretRef)
@@ -2780,7 +2782,7 @@ struct AppShellPanelTests {
         #expect(model.state.selectedSpeechEngine == nil)
         let initial = try #require(model.recommendation)
         #expect(initial.recommended == .appleSpeech)
-        #expect(initial.options.first { $0.option == initial.recommended }?.badge == "recomendado para o seu Mac")
+        #expect(initial.options.first { $0.option == initial.recommended }?.badge == appText("recomendado para o seu Mac", "recommended for your Mac"))
         #expect(!initial.reason.isEmpty)
         #expect(initial.installedParakeetBytes == nil)
 

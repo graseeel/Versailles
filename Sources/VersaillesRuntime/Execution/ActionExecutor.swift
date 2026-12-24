@@ -60,6 +60,8 @@ public struct ActionExecutionResult: Hashable, Sendable {
     public var hiddenBehind: [Rect] = []
     /// Where the wheel turned, over an area checked to be there; nil for anything else.
     public var wheelPoint: Point?
+    /// Whether the text the new one was to go by (`TextPlacement`) was there as it was typed; nil when it went by none.
+    public var foundItsText: Bool?
 
     /// Refused before anything reached the screen: it is as it was, and nothing on it is waited for.
     public var wasRefusedUntouched: Bool {
@@ -178,6 +180,7 @@ private struct StepExecutionMetadata: Sendable {
     var inputLevel: InputLevel?
     var hiddenBehind: [Rect] = []
     var wheelPoint: Point?
+    var foundItsText: Bool?
 }
 
 private actor StepMetadataTracker {
@@ -211,6 +214,10 @@ private actor StepMetadataTracker {
 
     func turnedWheel(at point: Point) {
         metadata.wheelPoint = point
+    }
+
+    func foundItsText(_ found: Bool) {
+        metadata.foundItsText = found
     }
 
     func hidden(behind windows: [Rect]) {
@@ -590,6 +597,7 @@ public struct ActionExecutor: Sendable {
                         openURLWith: openURLWith,
                         replacingAllowed: step.userAskedToReplaceText,
                         replacesFieldText: step.replacesFieldText,
+                        textPlacement: step.textPlacement,
                         readsBackText: step.rationale != ActionStep.directWriteRationale,
                         style: style,
                         tracker: tracker,
@@ -718,6 +726,7 @@ public struct ActionExecutor: Sendable {
         )
         result.hiddenBehind = metadata.hiddenBehind
         result.wheelPoint = metadata.wheelPoint
+        result.foundItsText = metadata.foundItsText
         result.openedApplicationWasRunning = metadata.openedApplicationWasRunning
         return result
     }
@@ -813,6 +822,7 @@ public struct ActionExecutor: Sendable {
         openURLWith: AppRef?,
         replacingAllowed: Bool,
         replacesFieldText: Bool = false,
+        textPlacement: TextPlacement? = nil,
         readsBackText: Bool = true,
         style: ActionStyle,
         tracker: StepMetadataTracker,
@@ -886,19 +896,33 @@ public struct ActionExecutor: Sendable {
                             context: context)
             await tracker.markEffectApplied()
 
-        case let .typeText(text, target):
+        case let .typeText(asked, target):
             var field = try await focusTarget(target ?? .focused, context: context)
             try Task.checkCancellation()
+            var text = asked, atOnce = false
+            if var textPlacement, !text.isEmpty {
+                guard !ControlCharacterPolicy.containsForbidden(text) else { throw TargetResolutionError.controlCharacter }
+                // Corrected, and nothing was wrong with it.
+                if case let .replacing(old) = textPlacement, old.trimmingCharacters(in: .whitespacesAndNewlines) == text { textPlacement = .unlessThere(text) }
+                let place = try await makePlace(textPlacement, in: field, context: context)
+                if case .unlessThere = textPlacement, place.foundText { return }
+                // A line break is typed as the Return key, which a box too short to be an editor may take for "send": the gate was
+                // shown the text without this one.
+                let isTall = (field.frame?.size.height ?? 0) >= RiskClassifier.tallBox
+                text = (isTall || place.before.isEmpty ? place.before : " ") + text
+                // Half of the new text in the place of the old one would be the loss of it.
+                if case .replacing = textPlacement { atOnce = !place.range.isEmpty }
+            }
             let selects = replacesFieldText && !text.isEmpty && Self.holdsReplaceableText(field)
             if selects {
                 guard !ControlCharacterPolicy.containsForbidden(text) else { throw TargetResolutionError.controlCharacter }
                 field = try await selectAll(in: field, context: context)
             }
             let written = try await write(
-                text, into: field, byKeys: selects, replaces: replacesFieldText, context: context)
+                text, into: field, byKeys: selects, replaces: replacesFieldText, atOnce: atOnce, context: context)
             if readsBackText {
                 await tracker.setWrittenField(
-                    try await confirmWritten(text, into: written, before: field.value, typed: true))
+                    try await confirmWritten(asked, into: written, before: field.value, typed: true))
             }
 
         case let .press(combo) where combo.targetsFrontApplication:
@@ -1781,10 +1805,10 @@ public struct ActionExecutor: Sendable {
     /// field is refused there; the inserter refuses one again on its own. Keystrokes follow the keyboard focus
     /// wherever it goes, so `field` must have it before every group.
     /// With `byKeys` the text always goes as keys: it follows a shortcut, and the two arrive in order only by the same way.
-    /// `replaces`: the text takes the place of what the field holds. Returns the field that got the text: `field`, or the one
-    /// the page put in its place.
+    /// `replaces`: the text takes the place of what the field holds. `atOnce`: whole, whatever the person chose, when the field
+    /// lets it. Returns the field that got the text: `field`, or the one the page put in its place.
     private func write(
-        _ text: String, into field: ScreenElement, byKeys: Bool = false, replaces: Bool = false, context: StepContext
+        _ text: String, into field: ScreenElement, byKeys: Bool = false, replaces: Bool = false, atOnce: Bool = false, context: StepContext
     ) async throws -> ScreenElement {
         guard !text.isEmpty else { return field }
         // R1: the safety check refuses it first; this holds for any caller that skipped it.
@@ -1794,7 +1818,7 @@ public struct ActionExecutor: Sendable {
 
         // Any other control reads only the first character of a keyboard event, so it gets one event per character.
         let keys = Self.takesTextInBlocks(field) ? nil : Self.keysOneByOne(text, limit: typingPacing.insertThreshold)
-        let plan: TypingPlan = if context.style.typingMode == .paste {
+        let plan: TypingPlan = if context.style.typingMode == .paste || atOnce {
             .insertAtOnce
         } else if let keys {
             .groups(keys, interval: max(Self.keyInterval, typingPacing.characterInterval))
@@ -1888,6 +1912,34 @@ public struct ActionExecutor: Sendable {
         try await input.execute(.press(Self.selectAllKey))
         await context.tracker.markEffectApplied()
         return focused
+    }
+
+    // MARK: Where the text goes
+
+    /// Puts the cursor of `field` where `placement` says. When the application does not let that be done, or does not say what is
+    /// selected, the text goes below everything: typing takes the place of a selection, and only the assistant's own may go.
+    private func makePlace(_ placement: TextPlacement, in field: ScreenElement, context: StepContext) async throws -> TextSelection {
+        if case .beside = placement {
+            // The cursor stays where it is, so nothing has to be made sure of: with no answer it is typed like any dictation.
+            return (try? await accessibility.place(placement, in: field)) ?? TextSelection(range: 0..<0, before: "", foundText: false)
+        }
+        guard context.approvedTarget?.app != nil else { throw TargetResolutionError.noApplicationForField }
+        try await bringTargetToFront(context.approvedTarget)
+        let focused = try await awaitFocus(field, sameElement: true)
+        await context.tracker.use(.accessibility)
+        if let place = try? await accessibility.place(placement, in: focused) {
+            await context.tracker.foundItsText(place.foundText)
+            return place
+        }
+        try await requireFront(context.approvedTarget)
+        try Task.checkCancellation()
+        await context.tracker.foundItsText(false)
+        guard focused.value?.isEmpty != true else { return TextSelection(range: 0..<0, before: "", foundText: false) }
+        await context.tracker.use(.keys)
+        try await input.execute(.press(Self.documentEndKey))
+        await context.tracker.markEffectApplied()
+        let isNew = switch placement { case .ownLine, .unlessThere: true; case .replacing, .after, .beside: false }
+        return TextSelection(range: 0..<0, before: isNew ? "\n" : "\n\n", foundText: false)
     }
 
     // MARK: Typing outside a text field
@@ -2083,6 +2135,8 @@ public struct ActionExecutor: Sendable {
     private static let returnKey = try! KeyCombo(key: "return")
     // swiftlint:disable:next force_try
     private static let selectAllKey = try! KeyCombo(key: "a", modifiers: [.command])
+    // swiftlint:disable:next force_try
+    private static let documentEndKey = try! KeyCombo(key: "down", modifiers: [.command])
     // swiftlint:disable:next force_try
     private static let tabKey = try! KeyCombo(key: "tab")
     // swiftlint:disable:next force_try

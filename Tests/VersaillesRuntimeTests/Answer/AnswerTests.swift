@@ -162,6 +162,13 @@ struct AnswerParsingTests {
         #expect(try await steps([line]).last == .control(.answer(PlannerAnswer(text: text))))
     }
 
+    /// A poem may be asked for in a note next. On the pill it is one paragraph.
+    @Test func theLinesOfAnAnswerAreKept() async throws {
+        let steps = try await steps(["answer \"O mar\\nacorda", "\\tcedo\\r\\n\\ne chama\""])
+        #expect(steps.last == .control(.answer(PlannerAnswer(text: "O mar\nacorda cedo \n\ne chama"))))
+        #expect(AnswerText.visible("O mar\nacorda cedo \n\ne chama", isComplete: true) == "O mar acorda cedo e chama")
+    }
+
     @Test func onlyTheBareNoteMakesAFact() async throws {
         for (note, readsScreen) in [("# fact", false), ("# fact: the box shows it", true), ("# screen", true), ("# changes", true)] {
             #expect(try await steps([note + "\nanswer \"Sim.\"\n"]).last

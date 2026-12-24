@@ -293,6 +293,11 @@ public protocol AccessibilityReader: Sendable {
     /// The address of the link `approved`, an element of the last reading, asked of it now and only of it. Nil when it is no
     /// longer the one approved, when it has none, and from readers that cannot (the default).
     func address(of approved: ScreenElement) async -> URL?
+
+    /// Puts the cursor, or the selection, of a text field where `placement` says, and tells what goes before the text typed
+    /// next (`TextPlacement.selection`). Only what is returned was selected, checked after it was asked for. Nil when that is
+    /// not sure, for a secure or masked field, and from readers that cannot (the default): something else may be selected then.
+    func place(_ placement: TextPlacement, in element: ScreenElement) async throws -> TextSelection?
     /// Whether `readWrittenField` can read at all; without it, nothing waits to read a field after writing.
     var readsWrittenFields: Bool { get }
 
@@ -333,6 +338,9 @@ extension AccessibilityReader {
     public func focusedElementNow(in app: AppRef) async throws -> ScreenElement? { nil }
     public func focusedElementBeside(_ approved: ScreenElement) async throws -> ScreenElement? { nil }
     public func pinFocused(inWindowOf approved: ScreenElement) async throws -> ScreenElement? { nil }
+
+    /// Default for readers that cannot move the cursor.
+    public func place(_ placement: TextPlacement, in element: ScreenElement) async throws -> TextSelection? { nil }
 
     /// Default for readers that cannot read one element again.
     public var readsWrittenFields: Bool { false }

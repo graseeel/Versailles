@@ -164,6 +164,9 @@ public struct RoutingContext: Sendable {
     /// steps after it the loop kept). Written by the loop from the parser's own words, never from screen or
     /// request text; nil on every ordinary round.
     public var plannerNote: String? = nil
+    /// What the loop knows of this request and the list does not say, told beside `plannerNote`. Nothing went wrong, so it makes
+    /// the model neither think nor see the picture.
+    public var plannerHint: String? = nil
     /// The line of the last request of an earlier turn, only while `RecentRequest.window` has not passed since it ran:
     /// "mais", "de novo" then do it again. Nil otherwise, and on every round after the first.
     public var recentRequestLine: String? = nil

@@ -303,7 +303,8 @@ public final class WindowsSessionAssembly: @unchecked Sendable {
     private var calledVoice: CalledVoiceIO?
     private var canListen = false
     private var parakeet: WindowsParakeet?
-    let voiceModels = WindowsVoiceModels()
+    /// Another folder in the tests that start it: the person's model would take seconds to load, and be cut in the middle.
+    var voiceModels = WindowsVoiceModels()
     private var fastPath: FastPathEngine?
     private var readingApplications: Task<Void, Never>?
     private var lastReading: ContinuousClock.Instant?

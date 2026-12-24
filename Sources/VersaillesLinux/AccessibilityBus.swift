@@ -397,7 +397,25 @@ final class AccessibilityBus: Sendable {
             return rects.filter { $0.1.0?.contains(.showing) == true }.compactMap(\.1.1)
         }
         let tree = await tree(from: window, maxElements: 1500, maxDepth: 60, includeOffscreen: false)
-        return tree.nodes.filter(\.isSecret).compactMap(\.extents)
+        return tree.nodes.indices.filter { tree.nodes[$0].isSecret }.compactMap { Self.cover($0, in: tree.nodes) }
+    }
+
+    /// GTK 4 leaves the padding of the boxes around an element out of its sums, and tells it above and to the left of where
+    /// it is. The padding is what a box has beyond its children, so the cover goes from the place told to the true one.
+    // ponytail: taken as even on both sides, for GTK tells nothing better. A box wider than its children for another reason
+    // only makes the cover larger, up to a point.
+    static func cover(_ index: Int, in nodes: [AccessibleNode]) -> Rect? {
+        guard var cover = nodes[index].extents else { return nil }
+        var box = nodes[index].parent
+        while let parent = box {
+            box = nodes[parent].parent
+            let inside = nodes.filter { $0.parent == parent }.compactMap(\.extents).filter { $0.size.width > 0 && $0.size.height > 0 }
+            guard let outside = nodes[parent].extents, let left = inside.map(\.minX).min(), let right = inside.map(\.maxX).max(),
+                  let top = inside.map(\.minY).min(), let bottom = inside.map(\.maxY).max() else { continue }
+            cover.size.width += min(max(0, (outside.maxX - right - (left - outside.minX)) / 2), 48)
+            cover.size.height += min(max(0, (outside.maxY - bottom - (top - outside.minY)) / 2), 48)
+        }
+        return cover
     }
 
     private func states(_ object: Accessible) async -> (AccessibleStates?, Rect?) {

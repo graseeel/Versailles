@@ -23,6 +23,25 @@ struct LinuxTreeTests {
         #expect(!String(describing: secret).contains("invented"))
     }
 
+    @Test("A password inside boxes with padding, which GTK leaves out of its place, is covered where it is")
+    func padding() {
+        func tree(_ rects: [Rect]) -> [AccessibleNode] {
+            rects.enumerated().map { index, rect in
+                var box = node(AccessibleKind.passwordText)
+                (box.extents, box.parent) = (rect, index == 0 ? nil : index - 1)
+                return box
+            }
+        }
+        // As GTK tells a field in two boxes, each with 21 points at the sides and 17 above and below.
+        let padded = tree([Rect(x: 54, y: 283, width: 532, height: 102), Rect(x: 54, y: 283, width: 490, height: 68),
+                           Rect(x: 54, y: 283, width: 448, height: 34)])
+        #expect(AccessibilityBus.cover(2, in: padded) == Rect(x: 54, y: 283, width: 490, height: 68), "to 96,317 and its size")
+        let margins = tree([Rect(x: 0, y: 0, width: 500, height: 360), Rect(x: 20, y: 59, width: 460, height: 242)])
+        #expect(AccessibilityBus.cover(1, in: margins) == Rect(x: 20, y: 59, width: 460, height: 242), "margins are in the sums")
+        let page = tree([Rect(x: 0, y: 0, width: 800, height: 900), Rect(x: 0, y: 0, width: 800, height: 34)])
+        #expect(AccessibilityBus.cover(1, in: page)?.size.height == 82, "an empty page is not all padding")
+    }
+
     @Test("A field says what is in it; a label has it as its name")
     func fields() {
         let field = element(node(79, AccessibleStates(.enabled, .editable), text: "hello"))

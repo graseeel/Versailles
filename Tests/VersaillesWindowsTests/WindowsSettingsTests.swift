@@ -879,6 +879,7 @@ private extension SettingsLine {
         let bench = try Bench(saved: [.quebraGalho()]), secrets = CountingSecretStore()
         defer { bench.end() }
         let assembly = WindowsSessionAssembly(secrets: secrets, configurationStore: bench.store)
+        assembly.voiceModels = bench.voice
         await assembly.start()
         let once = await secrets.reads
         #expect(once > 0)
@@ -904,6 +905,7 @@ private extension SettingsLine {
         let bench = try Bench(saved: [.quebraGalho()]), secrets = CountingSecretStore()
         defer { bench.end() }
         let assembly = WindowsSessionAssembly(secrets: secrets, configurationStore: bench.store)
+        assembly.voiceModels = bench.voice
         await withTaskGroup(of: Void.self) { group in
             for _ in 0..<3 { group.addTask { await assembly.start() } }
         }

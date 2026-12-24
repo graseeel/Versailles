@@ -15,6 +15,10 @@ private actor Feed: Observer {
     var hover: Int?
     /// The controls never show up.
     var isBare = false
+    /// A stopped one keeps its buttons in sight, and only one that plays puts them away, as the player of the browser does.
+    var showsWhenStopped = false
+    /// Its buttons are about to go: they are read, and no longer there for the press.
+    var leaving: Int?
     /// Those that are no longer on the page, as when it is scrolled.
     var gone: Set<Int> = []
     /// What was done on the page, by the name of the post.
@@ -33,7 +37,17 @@ private actor Feed: Observer {
 
     static func frame(_ post: PostScreens.Post) -> Rect { Rect(x: 420, y: post.top + 80, width: 360, height: 202) }
 
-    func run(_ action: Action) {
+    /// Whether what it acts on is still there.
+    func run(_ action: Action) -> Bool {
+        if case let .performElementAction(id, _) = action, let index = leaving, PostScreens.name(id).hasSuffix(".\(index)") {
+            leaving = nil
+            return false
+        }
+        act(action)
+        return true
+    }
+
+    private func act(_ action: Action) {
         switch action {
         case let .moveMouse(point): hover = video(at: point)
         case let .click(.point(point), _, _):
@@ -74,7 +88,7 @@ private actor Feed: Observer {
             guard videos.contains(index) else { return node }
             let frame = Self.frame(post)
             var kids = [PostScreens.group("video.\(index)", frame, label: "Vídeo incorporado", subrole: "AXEmptyGroup", [])]
-            if hover == index, !isBare {
+            if hover == index || leaving == index || showsWhenStopped && !playing.contains(index), !isBare {
                 kids += [
                     PostScreens.button("play.\(index)", playing.contains(index) ? "Pausar" : "Reproduzir", at: 430, frame.maxY - 35),
                     PostScreens.button("sound.\(index)", silent.contains(index) ? "Ativar som" : "Desativar som", at: 500, frame.maxY - 35),
@@ -158,6 +172,8 @@ private actor Router: TurnRouter, ScreenlessRouting {
 
 @Suite("The video of a post, and the post that was meant", .timeLimit(.minutes(5)))
 struct VideoInAPostTests {
+    private final class Mouse: @unchecked Sendable { weak var executor: FakeStepExecutor? }
+
     private struct Session {
         let feed = Feed()
         let overlay = LoopFakeOverlay(confirmationBehavior: .approve())
@@ -168,9 +184,12 @@ struct VideoInAPostTests {
         let coordinator: SessionCoordinator
 
         init() {
-            let feed = feed
+            let feed = feed, mouse = Mouse()
             executor = FakeStepExecutor(customHandler: { step in
-                await feed.run(step.action)
+                guard await feed.run(step.action) else {
+                    return ActionExecutionResult(step: step, outcome: .failed(reason: "it is no longer there"), duration: .zero, effectApplied: false, targetChanged: true)
+                }
+                if case let .moveMouse(point) = step.action { await mouse.executor?.setPointer(point) }
                 return ActionExecutionResult(step: step, outcome: .success, duration: .zero, effectApplied: true)
             })
             coordinator = SessionCoordinator(
@@ -179,9 +198,15 @@ struct VideoInAPostTests {
                     observer: feed, voice: FakeVoiceIO(), overlay: overlay, journal: ActionJournal(), eventBus: EventBus(), recentRequest: recent),
                 configuration: SessionCoordinatorConfiguration(interruptedDisplayDuration: .milliseconds(80)),
                 timeSource: waits.source)
+            mouse.executor = executor
         }
 
         func say(_ text: String) async { await coordinator.runTurn(transcript: LoopTestFixtures.asked(text)) }
+        /// The person leaves the mouse on the video of a post.
+        func leaveTheMouse(on index: Int) async {
+            await feed.set { $0.hover = index }
+            await executor.setPointer(Feed.frame(feed.posts[index]).center)
+        }
         var shown: [String] { get async { await overlay.states.compactMap(\.1) } }
         var clicks: Int {
             get async { await executor.executedSteps.count { step in if case .moveMouse = step.action { false } else if case .wait = step.action { false } else { true } } }
@@ -228,6 +253,53 @@ struct VideoInAPostTests {
         await session.say(said)
         #expect(await session.feed.done == ["full 2"], "\(said)")
         #expect(await session.router.askedModel == 0)
+    }
+
+    /// The one that plays put its buttons away, and those in sight are of the ones that are stopped, one of them with the mouse on it: it is
+    /// looked at first, and its own button is pressed.
+    @Test(arguments: [
+        "Coloque esse vídeo em tela cheia.", "Coloca em tela cheia", "Põe esse vídeo na tela toda", "Bota o vídeo em tela cheia aí pra mim", "Make this video full screen",
+    ], [Int?.none, 0, 2])
+    func theOneThatPlaysWithItsButtonsAway(_ said: String, _ mouse: Int?) async {
+        for index in [0, 2] {
+            let session = Session()
+            await session.feed.set { ($0.showsWhenStopped, $0.playing) = (true, [index]) }
+            if let mouse { await session.leaveTheMouse(on: mouse) }
+            await session.say(said)
+            #expect(await session.feed.done == ["full \(index)"], "\(said) \(index)")
+            #expect(await session.router.askedModel == 0, "\(said)")
+            #expect(await session.clicks == 1, "\(said)")
+        }
+    }
+
+    @Test func itsSoundAndItsPauseToo() async {
+        let session = Session()
+        await session.feed.set { ($0.showsWhenStopped, $0.playing) = (true, [2]) }
+        await session.say("Liga o som desse vídeo")
+        await session.say("Pausa esse vídeo")
+        #expect(await session.feed.done == ["unmute 2", "pause 2"])
+        #expect(await session.router.askedModel == 0)
+    }
+
+    /// The buttons went away between the reading and the press: the pointer brings them back, and nobody asks a model.
+    @Test(arguments: [("Pausa o vídeo de baixo", "pause 2"), ("Pausa esse vídeo", "pause 2"), ("Coloca o vídeo do Caio em tela cheia", "full 2"), ("Put this video in full screen", "full 2")])
+    func theButtonsThatWereLeaving(_ said: String, _ done: String) async {
+        let session = Session()
+        await session.feed.set { ($0.showsWhenStopped, $0.playing, $0.leaving) = (true, [2], 2) }
+        await session.say(said)
+        #expect(await session.feed.done == [done], "\(said)")
+        #expect(await session.router.askedModel == 0, "\(said)")
+    }
+
+    /// Looked at, it does not play: the page shows the buttons only under the mouse. Then it is the one the person pointed at, or the most in sight.
+    @Test func oneThatOnlySeemedToPlay() async {
+        for (said, mouse, done) in [("Coloca esse vídeo em tela cheia", 0, "full 0"), ("Coloca esse vídeo em tela cheia", 2, "full 2"), ("Coloca o vídeo em tela cheia", 2, "full 0")] {
+            let session = Session()
+            await session.leaveTheMouse(on: mouse)
+            await session.say(said)
+            #expect(await session.feed.done == [done], "\(said) \(mouse)")
+            #expect(await session.router.askedModel == 0, "\(said)")
+        }
     }
 
     @Test func whatPlaysAlreadyIsNotPaused() async {

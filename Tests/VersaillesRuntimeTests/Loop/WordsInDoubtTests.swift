@@ -297,6 +297,32 @@ struct WordsInDoubtTests {
         #expect(told.answers == (isAnswered ? ["R$ 40"] : []), "\(told.answers)")
     }
 
+    /// The model sorts a joke as talk, and it is still what was asked for.
+    @Test("so it is when they order something that words fulfil, and not when they order anything else", arguments: [
+        ("me conta uma piada", "pt-BR", true), ("ficou comprido, resume em duas linhas", "pt-BR", true), ("inventa um nome pra esse gato", "pt-BR", true),
+        ("compara os dois pra mim", "pt-BR", true), ("vê se tem vaga amanhã", "pt-BR", true), ("me dá uma dica de presente", "pt-BR", true),
+        ("explain the second one again", "en-US", true), ("it's too long, sum it up for me", "en-US", true), ("suggest a shorter title", "en-US", true),
+        ("fecha a porta", "pt-BR", false), ("nossa, que frio", "pt-BR", false), ("fala sério", "pt-BR", false), ("diz pra ela que eu já vou", "pt-BR", false),
+        ("close the door", "en-US", false), ("tell her I'm late", "en-US", false),
+    ])
+    func whatIsTold(_ said: String, _ locale: String, _ isAnswered: Bool) async {
+        for sort in ["# fact", "# talk"] {
+            let room = Room([sort + "\nanswer \"O segundo é menor.\""])
+            #expect(await room.say("nova aba").steps == ["press cmd+t"])
+            let told = await room.say(said, locale: locale, origin: .openMicrophone, goesOn: .perhaps)
+            #expect(room.model.requests.count == 1 && told.steps.isEmpty)
+            #expect(told.answers == (isAnswered ? ["O segundo é menor."] : []), "\(sort): \(told.answers)")
+        }
+    }
+
+    @Test("asked for words, one that says it cannot is still for nobody", arguments: ["cannot \"Não consigo ler isso.\"", "answer \"Não sei.\"", "not-for-me"])
+    func whatIsNotTold(_ reply: String) async {
+        let room = Room([reply])
+        #expect(await room.say("nova aba").steps == ["press cmd+t"])
+        let told = await room.say("me explica o segundo", origin: .openMicrophone, goesOn: .perhaps)
+        #expect(room.model.requests.count == 1 && told.answers.isEmpty && told.steps.isEmpty && !room.shown.contains(.error))
+    }
+
     /// Either they do not go on, or only the model says something back.
     @Test("somebody who comes in is not answered by this Mac alone", arguments: [
         ("Ah, oi!", "pt-BR", 1), ("Ei, tudo bem?", "pt-BR", 1), ("Opa, tudo bem?", "pt-BR", 1), ("Oh, hello!", "en-US", 1),

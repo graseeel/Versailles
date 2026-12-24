@@ -145,6 +145,19 @@ struct EarlyRoundTests {
         #expect(session.early.isEmpty, "\(session.early)")
     }
 
+    @Test("no early call after the press that is all that was asked for", arguments: ["clica nesse negócio aqui", "click this thing here"])
+    func notAskedAfterTheOnePress(request: String) async throws {
+        let session = makeSession(["click @a\n", "done\n"])
+        await session.observer.onWait { early in
+            #expect(await waitUntil { session.log.lines.contains { $0.hasPrefix("call ") && $0.contains("round=0 ") } })
+            early(.screen(reading(third, 2)))
+            return reading(third, 3)
+        }
+        await session.run(request)
+        #expect(session.early.isEmpty, "\(session.early)")
+        #expect(session.writer.requests.count == 1, "the press did it")
+    }
+
     // MARK: - A request to play: the sound has a moment to start after each click
 
     @Test("a click that plays nothing: the model was asked meanwhile, and its answer waits for the sound", arguments: [

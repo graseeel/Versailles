@@ -653,9 +653,11 @@ public final class WindowsSessionAssembly: @unchecked Sendable {
     /// The language of recognition and of the voice, from Windows itself: Foundation answers `en-001` here whatever
     /// the person's language, and Portuguese speech would be recognized as English.
     static func speechLocale() -> String {
-        var name = [WCHAR](repeating: 0, count: Int(LOCALE_NAME_MAX_LENGTH))
-        _ = GetUserDefaultLocaleName(&name, Int32(name.count))
-        return SpeechLanguage.current().locale(preferredLanguages: [String(decodingCString: name, as: UTF16.self)])
+        var format = [WCHAR](repeating: 0, count: Int(LOCALE_NAME_MAX_LENGTH)), region = format
+        _ = GetUserDefaultLocaleName(&format, Int32(format.count))
+        _ = GetUserDefaultGeoName(&region, Int32(region.count))
+        func text(_ name: [WCHAR]) -> String { String(decoding: name.prefix { $0 != 0 }, as: UTF16.self) }
+        return SpeechLanguage.current().locale(preferredLanguages: personLanguages() + [text(format)], region: text(region))
     }
 
     private func agentIdentity() -> AgentProcessIdentity {
@@ -715,7 +717,7 @@ public final class WindowsSessionAssembly: @unchecked Sendable {
             id: UUID(),
             text: trimmed,
             isFinal: true,
-            locale: "pt-BR",
+            locale: Self.speechLocale(),
             startedAt: now,
             updatedAt: now,
             providerID: FastPathEngine.typedProviderID

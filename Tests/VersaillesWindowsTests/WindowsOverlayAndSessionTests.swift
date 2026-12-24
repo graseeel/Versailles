@@ -229,9 +229,14 @@ struct WindowsSessionAssemblySettingsTests {
         #expect(await !WindowsSessionAssembly.answers(before: {}) { await forever(); return true })
     }
 
-    @Test("speech is recognized in the language of Windows, not in Foundation's en-001")
-    func speechFollowsWindows() {
-        let portuguese = GetUserDefaultLCID() & 0x3FF == 0x16 // LANG_PORTUGUESE
+    /// Many people in Brazil have Windows in English: its own texts say nothing about what they speak.
+    @Test("speech is Portuguese for who has it in the languages of Windows, or lives in Brazil or Portugal")
+    func speechFollowsThePerson() {
+        var region = [WCHAR](repeating: 0, count: 10)
+        _ = GetUserDefaultGeoName(&region, 10)
+        let portuguese = ["BR", "PT"].contains(String(decoding: region.prefix { $0 != 0 }, as: UTF16.self))
+            || GetUserDefaultLCID() & 0x3FF == 0x16 // LANG_PORTUGUESE
+            || personLanguages().contains { $0.hasPrefix("pt") }
         #expect(WindowsSessionAssembly.speechLocale() == (portuguese ? "pt-BR" : "en-US"))
     }
 

@@ -7,6 +7,15 @@ extension Locale {
     public static var preferredLanguages: [String] { windowsLanguages }
 }
 
+/// The person's list in Windows' settings, with the languages Windows itself is not shown in.
+func personLanguages() -> [String] {
+    var names = [WCHAR](repeating: 0, count: 1024)
+    var size = DWORD(names.count * MemoryLayout<WCHAR>.size)
+    guard RegGetValueW(HKEY_CURRENT_USER, wideString("Control Panel\\International\\User Profile"), wideString("Languages"),
+                       DWORD(RRF_RT_REG_MULTI_SZ), nil, &names, &size) == ERROR_SUCCESS else { return [] }
+    return names.split(separator: 0).map { String(decoding: $0, as: UTF16.self) }
+}
+
 /// Gives the portable modules the person's language list. Call it before anything else in the program.
 public func adoptWindowsLanguages() {
     var count: ULONG = 0, size: ULONG = 0

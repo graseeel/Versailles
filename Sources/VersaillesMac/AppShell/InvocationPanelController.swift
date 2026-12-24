@@ -358,8 +358,9 @@ public final class InvocationPanelController {
     private var liveSpeechCreatedItem: AppRef?
     /// The session reported an error during the early clause running now (the pill shows it instead of what was done).
     private var liveSpeechActionFailed = false
-    /// A turn of the live speech queue (an early clause or the final) is running in the session now.
-    private var liveSpeechTurnRunning = false
+    /// The request of the live speech queue (an early clause or the final) that is running in the session now.
+    private var liveSpeechRunning: Transcript?
+    private var liveSpeechTurnRunning: Bool { liveSpeechRunning != nil }
     /// A stop said while holding, on its way to the session. Nothing queued starts before it arrives.
     private var liveSpeechStopTask: Task<Void, Never>?
     /// The session ignored a clause said while holding: the end says so instead of closing as done.
@@ -1469,7 +1470,7 @@ public final class InvocationPanelController {
     private func enqueueLiveRequests(_ requests: [LiveSpeechRequest]) {
         guard !requests.isEmpty else { return }
         var incoming: [LiveSpeechRequest] = []
-        for request in requests {
+        for request in requests.flatMap(stoppingWhatItTakesBack) {
             switch request.kind {
             case .immediate, .clauseTurn, .deferred: ShortcutTrace.log("live: clause ready kind=\(request.clause.rawValue)")
             case .stop: ShortcutTrace.log("live: clause ready kind=stop")
@@ -1572,7 +1573,7 @@ public final class InvocationPanelController {
                     liveSpeechActionFailed = false
                     var ignored = false
                     let maybeTheVideos = conversing && transcript.conversation == .playing && transcript.measured == nil
-                    liveSpeechTurnRunning = true
+                    liveSpeechRunning = transcript
                     if case .finalTurn = request.kind, let created = liveSpeechCreatedItem {
                         // The session may write straight into the note this utterance created (the direct-writing
                         // direct writing), once it checks the app is still in front with an empty field.
@@ -1586,7 +1587,7 @@ public final class InvocationPanelController {
                     } else {
                         await coordinator.runTurn(transcript: transcript)
                     }
-                    liveSpeechTurnRunning = false
+                    liveSpeechRunning = nil
                     conversationPillShowsTurn = false
                     liveSpeechIgnoredRequest = ignored ? request : nil
                     if ignored {
@@ -1660,6 +1661,25 @@ public final class InvocationPanelController {
                 liveSpeechNeedsFinalTurn = false
                 handle(.endpointReached)
             }
+        }
+    }
+
+    /// "Para de seguir a Ana Luz" while following her is what runs: a stop, as it is for the session. Behind the queue she would be
+    /// followed first, and only then unfollowed. "… a Ana Luz e a Bia" asks for more, and runs after the stop.
+    private func stoppingWhatItTakesBack(_ request: LiveSpeechRequest) -> [LiveSpeechRequest] {
+        guard let running = liveSpeechRunning, let fastPath = liveSpeechGrammar?.fastPath else { return [request] }
+        func item(in transcript: Transcript) -> ItemRequest? {
+            let decision = fastPath.evaluate(transcript: transcript, sessionOpen: true, snapshot: nil, lastActionLine: nil)
+            return if case let .item(item)? = decision.intent { item } else { nil }
+        }
+        switch request.kind {
+        case let .immediate(said), let .clauseTurn(said), let .finalTurn(said):
+            guard let undone = fastPath.stopsFollowing(said.text), item(in: running)?.isFollow(takenBackBy: undone) == true else { return [request] }
+            let stop = LiveSpeechRequest(kind: .stop(said), detail: request.detail, clause: request.clause)
+            if item(in: said) == nil { return [stop, request] }
+            guard case .finalTurn = request.kind else { return [stop] }
+            return [stop, LiveSpeechRequest(kind: .finalHandled, detail: request.detail)]
+        case .deferred, .finalHandled, .corrected, .stop: return [request]
         }
     }
 

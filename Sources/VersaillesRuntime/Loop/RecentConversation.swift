@@ -162,7 +162,11 @@ public final class RecentConversation: Sendable {
     func noteNotForIt() { box.with { $0.notForIt += 1 } }
 
     public func forget() { box.with { $0 = Kept(replies: $0.replies, forgotten: $0.forgotten + 1) } }
+    /// Only what was said. "Which one?", asked there, still waits for its answer.
+    func forgetExchanges() { box.with { $0 = Kept(replies: $0.replies, forgotten: $0.forgotten) } }
     var timesForgotten: Int { box.with { $0.forgotten } }
+    /// When the last exchange was kept; nil with none.
+    var lastKept: ContinuousClock.Instant? { box.with { $0.at } }
 
     /// Small talk is no exchange: "menos 200", after "muito bom", still goes on with the sum.
     func reply(to talk: SmallTalk) -> String {
@@ -276,9 +280,9 @@ public final class RecentConversation: Sendable {
         let words = TextNormalizer.words(TextNormalizer.normalize(request))
         guard !words.isEmpty, !StopPhrases.onlyStops(request), request.split(whereSeparator: \.isWhitespace).count <= Self.goingOnWords,
               last.asks || !(words.allSatisfy(Self.saysNothingAlone.contains) || words == ["isso"]) else { return false }
-        // "Valeu, muito bom".
-        let isOnlyCourtesy = request.split(separator: ",").allSatisfy { SmallTalk.read(String($0)) != nil }
-        return !isOnlyCourtesy && goesOn(request, locale: locale, now: now) != false && !Self.isSensitive([request])
+        // "Valeu, muito bom", "ah, oi!". After a question, "ok, valeu" may be its answer.
+        let isOnlyTalk = request.split(separator: ",").allSatisfy { SmallTalk.read(String($0)) != nil } || !last.asks && SmallTalk.read(request) != nil
+        return !isOnlyTalk && goesOn(request, locale: locale, now: now) != false && !Self.isSensitive([request]) && !Self.mayNameAPaper(words)
             && !OpenMicrophoneFilter.isForTheRoom(request, after: .init(of: exchanges.flatMap { [$0.said] + $0.told }))
     }
 
@@ -299,16 +303,25 @@ public final class RecentConversation: Sendable {
 
     private static func isSensitive(_ texts: [String]) -> Bool {
         // Naming a password or a document is enough, whatever is asked about it, and in the answer as much as in the request.
-        let documents: Set<String> = ["rg", "cnh", "cnpj", "passaporte", "passport"]
         for text in texts {
-            let words = Set(TextNormalizer.words(TextNormalizer.normalize(text)))
-            if WithheldRequestData.isNamed(in: words) || !words.isDisjoint(with: documents) { return true }
+            let said = TextNormalizer.normalize(text)
+            if WithheldRequestData.isNamed(in: Set(TextNormalizer.words(said))) || said.range(of: documents, options: .regularExpression) != nil { return true }
         }
         let redactor = PrivacyRedactor()
         return texts.contains {
             redactor.redactText($0).report.replacements > 0 || AnswerText.withoutPasswords($0) != $0
                 || $0.contains(AnswerText.hidden) || $0.contains("<redacted:")
         }
+    }
+
+    /// The names of a document or of an account at a bank, as they are normalized. The number may be said in words, which nothing hides.
+    private static let documents = #"\b(?:rg|cnh|cnpj|ssn|social security|passaporte|passport|carteira de (?:motorista|habilitacao|identidade)"#
+        + #"|driv(?:er|ers|er s|ing) licen[cs]e|(?:documento de|numero da|minha|sua) identidade|(?:id|identity) (?:card|number)"#
+        + #"|agencia e (?:a )?conta|conta (?:corrente|bancaria)|numero da (?:conta|agencia)|bank account|(?:account|routing) number|sort code)\b"#
+
+    /// In a few words nobody said are for the assistant, what in a longer text may be anything: "a identidade", "a agência … e a conta …".
+    private static func mayNameAPaper(_ words: [String]) -> Bool {
+        words.contains("identidade") || words.contains("id") || words.contains("agencia") && words.contains("conta")
     }
 
     private static func isRecent(_ at: ContinuousClock.Instant?, _ now: ContinuousClock.Instant, _ window: Duration) -> Bool {

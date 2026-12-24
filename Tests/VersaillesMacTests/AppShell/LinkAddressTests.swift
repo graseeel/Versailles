@@ -95,6 +95,9 @@ struct LinkAddressTests {
         #expect(await asked(.performElementAction(post, name: "AXPress"), on: screen) == ["Post"])
         #expect(await asked(.performElementAction(post, name: "AXShowMenu"), on: screen).isEmpty)
         #expect(await asked(.press(try KeyCombo(key: "return")), on: screen).isEmpty)
+        // A text sent to the link clicks it first; in a box it only puts the cursor.
+        #expect(await asked(.typeText(text: "oi", into: .element(post)), on: screen) == ["Post"])
+        #expect(await asked(.typeText(text: "oi", into: .element(try Self.element(.textArea, "Escreva um comentário", in: screen).id)), on: screen).isEmpty)
         #expect(await asked(.performElementAction(try Self.element(.link, "Notícias", in: screen).id, name: "AXPress"), on: screen).isEmpty)
         #expect(await asked(.performElementAction(try Self.element(.button, "Post", in: screen).id, name: "AXPress"), on: screen).isEmpty)
         // Return follows the link in focus, and the space bar only scrolls.

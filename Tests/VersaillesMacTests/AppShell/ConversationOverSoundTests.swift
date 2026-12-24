@@ -236,6 +236,18 @@ struct ConversationOverSoundTests {
         await f.controller.shutdown()
     }
 
+    @Test("in silence the first words are what the pill was opened for, and the ones after them are judged")
+    func onlyTheWordsAfterTheFirstAreJudged() async {
+        let f = Fixture(plays: false)
+        f.controller.open()
+        f.say("manda esse vídeo para um amigo")
+        f.say("abre as Notas")
+        let turns = await f.turns()
+        #expect(turns.map(\.isJudgedRequest) == [false, true])
+        #expect(turns.allSatisfy { $0.conversation == .silence && $0.isDeliberate && $0.speaker(soundPlaying: false) == .person }, "read as before")
+        await f.controller.shutdown()
+    }
+
     @Test("an output left open that plays nothing is silence")
     func aPausedVideoIsSilence() async {
         let f = Fixture(plays: true, measured: { _ in .silence })

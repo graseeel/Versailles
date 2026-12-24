@@ -164,6 +164,22 @@ struct SendButtonNeighborhoodTests {
         #expect(try await pressReturn("O que você procura?", nil, x: 710, y: 510).isEmpty)
     }
 
+    /// A line break is put before a new text only where Return sends nothing (`RiskClassifier.returnOnlyBreaksTheLine`).
+    @Test("what is written in an e-mail goes to people, and there Return only breaks the line; in a conversation it sends")
+    func returnInTheTextOfAnEMail() async throws {
+        let mail = AppRef(bundleID: "com.apple.mail", name: "Mail", pid: 23), messages = AppRef(bundleID: "com.apple.MobileSMS", name: "Mensagens", pid: 24)
+        let chat = AppRef(bundleID: "com.tinyspeck.slackmacgap", name: "Slack", pid: 25)
+        let window = [placed("t", .textArea, "AXTextArea", x: 100, y: 100, width: 600, height: 400, focused: true)]
+        let work = ApplicationDeclaration(category: "public.app-category.productivity"), talk = ApplicationDeclaration(category: "public.app-category.social-networking")
+        for line in ["press return", #"type "oi\n""#] {
+            #expect(try await flows(line, app: mail, elements: window, declared: work) == [.messaging, .plainReturn], "\(line)")
+            #expect(try await flows(line, app: messages, elements: window, declared: talk) == [.messaging], "\(line)")
+            #expect(try await flows(line, app: chat, elements: window, declared: work) == [.messaging], "a chat made for work: \(line)")
+            #expect(try await flows(line, app: mail, elements: window, declared: nil) == [.messaging], "nothing says so: \(line)")
+        }
+        #expect(try await flows(#"type "oi""#, app: mail, elements: window, declared: work) == [.messaging], "no Return is pressed")
+    }
+
     @Test("the declaration is read from Info.plist")
     func declarationFromInfo() async {
         let editor = ApplicationDeclaration(info: [

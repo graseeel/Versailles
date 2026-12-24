@@ -605,6 +605,7 @@ public struct ActionExecutor: Sendable {
                         replacingAllowed: step.userAskedToReplaceText,
                         replacesFieldText: step.replacesFieldText,
                         textPlacement: step.textPlacement,
+                        mayBreakTheLine: step.mayBreakTheLine,
                         readsBackText: step.rationale != ActionStep.directWriteRationale,
                         style: style,
                         tracker: tracker,
@@ -831,6 +832,7 @@ public struct ActionExecutor: Sendable {
         replacingAllowed: Bool,
         replacesFieldText: Bool = false,
         textPlacement: TextPlacement? = nil,
+        mayBreakTheLine: Bool = false,
         readsBackText: Bool = true,
         style: ActionStyle,
         tracker: StepMetadataTracker,
@@ -918,10 +920,10 @@ public struct ActionExecutor: Sendable {
                 if case let .replacing(old, _) = textPlacement, old.trimmingCharacters(in: .whitespacesAndNewlines) == text { textPlacement = .unlessThere(text) }
                 let place = try await makePlace(textPlacement, in: field, context: context)
                 if case .unlessThere = textPlacement, place.foundText { return }
-                // A line break is typed as the Return key, which a box too short to be an editor may take for "send": the gate was
-                // shown the text without this one.
+                // A line break is typed as the Return key, which a box too short to be an editor may take for "send", and so may
+                // the tall one of a chat: the gate was shown the text without this one, and says where it does nothing else.
                 let isTall = (field.frame?.size.height ?? 0) >= RiskClassifier.tallBox
-                text = (isTall || place.before.isEmpty ? place.before : " ") + text
+                text = (isTall && mayBreakTheLine || place.before.isEmpty ? place.before : " ") + text
                 // Half of the new text in the place of the old one would be the loss of it.
                 if case .replacing = textPlacement { atOnce = !place.range.isEmpty }
             }

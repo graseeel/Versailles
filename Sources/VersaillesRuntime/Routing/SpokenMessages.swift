@@ -320,6 +320,11 @@ public enum SpokenMessages: Sendable {
         if let error = error as? ClaudeCodeError {
             return error.message(preferredLanguages: preferredLanguages)
         }
+        if error is DirectTextCut {
+            return pt
+                ? "O texto novo parou antes do fim, e nada mudou. Tente de novo."
+                : "The new text stopped before its end, and nothing was changed. Try again."
+        }
         if let refusal = OpenCodeRefusal(error) {
             return openCodeRefusal(refusal, preferredLanguages: preferredLanguages)
         }
@@ -458,6 +463,13 @@ public enum SpokenMessages: Sendable {
         isPortuguese(preferredLanguages)
             ? "O texto mudou enquanto eu escrevia, então não mexi nele. Peça de novo."
             : "The text changed while I was writing, so I left it as it is. Ask again."
+    }
+
+    /// The model ran out of room in a text that is new. What it wrote stays.
+    static func textStoppedShort(preferredLanguages: [String] = Locale.preferredLanguages) -> String {
+        isPortuguese(preferredLanguages)
+            ? "O texto parou antes do fim. Diga “continua” para eu seguir dali."
+            : "The text stopped before its end. Say “continue” and I'll go on from there."
     }
 
     public static func directWriteStopped(preferredLanguages: [String] = Locale.preferredLanguages) -> String {

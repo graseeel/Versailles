@@ -73,6 +73,9 @@ public struct GenerationUsage: Hashable, Codable, Sendable {
     /// Input tokens the provider served from its prompt cache (OpenAI `cached_tokens`, Anthropic
     /// `cache_read_input_tokens`, Gemini `cachedContentTokenCount`); nil when the answer did not say.
     public var cachedInputTokens: Int?
+    /// Whether the text stopped before its end, for lack of room or because the provider held the rest back: what the provider
+    /// itself says of the stop. Nil when it did not say, or in words nobody here knows.
+    public var wasCut: Bool?
 
     public init(
         model: String,
@@ -81,7 +84,8 @@ public struct GenerationUsage: Hashable, Codable, Sendable {
         timeToFirstToken: Duration? = nil,
         total: Duration,
         reasoningEffort: String? = nil,
-        cachedInputTokens: Int? = nil
+        cachedInputTokens: Int? = nil,
+        wasCut: Bool? = nil
     ) {
         self.model = model
         self.inputTokens = inputTokens
@@ -90,6 +94,7 @@ public struct GenerationUsage: Hashable, Codable, Sendable {
         self.total = total
         self.reasoningEffort = reasoningEffort
         self.cachedInputTokens = cachedInputTokens
+        self.wasCut = wasCut
     }
 }
 

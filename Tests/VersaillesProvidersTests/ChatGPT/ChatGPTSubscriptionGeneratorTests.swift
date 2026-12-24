@@ -68,6 +68,7 @@ struct ChatGPTSubscriptionGeneratorTests {
         """
         let result = try await run(generator(ScriptedSSEHTTPTransport(steps: [.text(stream)])))
         #expect(result.usage?.cachedInputTokens == 1024)
+        #expect(result.usage?.wasCut == false)
         let plain = try await run(generator(ScriptedSSEHTTPTransport(steps: [.text(Self.helloStream)])))
         #expect(plain.usage?.cachedInputTokens == nil)
     }
@@ -153,7 +154,14 @@ struct ChatGPTSubscriptionGeneratorTests {
 
 
         """)])
-        #expect(incomplete == .incompleteResponse)
+        #expect(incomplete == .cutResponse)
+        #expect(incomplete?.messagePtBR == ChatGPTSubscriptionError.incompleteResponse.messagePtBR)
+        let unexplained = await failure([.text("""
+        data: {"type":"response.incomplete","response":{}}
+
+
+        """)])
+        #expect(unexplained == .incompleteResponse)
         let truncated = await failure([.text("""
         data: {"type":"response.output_text.delta","delta":"meia"}
 

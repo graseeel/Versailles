@@ -36,7 +36,8 @@ public enum SensitiveFlow: String, Sendable, Hashable, Codable {
     case notice
 
     /// Not a risk: Return in the focused field sends nothing, because the application is the system's own or says that it
-    /// edits documents, and it is no conversation. `TargetContext` keeps it as `returnSendsNothing`.
+    /// edits documents, and it is no conversation. `TargetContext` keeps it as `returnSendsNothing`. Beside `.messaging`, the field is
+    /// the text of an e-mail: a line break in it is still asked about, as what other people will read.
     case plainReturn
 
     /// The facts about the surface that travel with the flows and make nothing sensitive.

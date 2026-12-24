@@ -9,7 +9,8 @@ import VersaillesCore
 ///
 /// Only the person's words go to the search page, never the model's nor anything read on the screen, and never when
 /// they are about what is shown: a search would not know either, and the model's words are all there is to say. A question
-/// about the person's own things ("o que tem na planilha de demissões") is told that the screen does not have it.
+/// about the person's own things ("o que tem na planilha de demissões") is told that the screen does not have it, and a search the
+/// model makes for them ("que horas a Ana combinou comigo?") is not made: nobody else knows, and nobody else is to be told.
 ///
 /// When what it wrote asks the person something back ("which building do you mean?"), that is what the person gets: only they can
 /// answer it, and no page is opened.
@@ -50,15 +51,60 @@ enum UncertainAnswer {
     /// A grade or a rating, not something written down.
     private static let grade = #"\bnotas? (?:de corte|do (?:filme|enem|jogo|livro)|da serie|no (?:imdb|enem))\b"#
 
+    /// `request` as it is compared, with "e-mail" in one word.
+    private static func plain(_ request: String) -> String {
+        TextNormalizer.normalize(request).replacingOccurrences(of: #"\be[- ]mail"#, with: "email", options: .regularExpression)
+            .replacingOccurrences(of: grade, with: "", options: .regularExpression)
+    }
+
     /// Whether `request` asks about an e-mail, a message, a file: what only the person's own things could answer.
     static func isAboutOwnThings(_ request: String) -> Bool {
-        let text = TextNormalizer.normalize(request).replacingOccurrences(of: #"\be[- ]mail"#, with: "email", options: .regularExpression)
-            .replacingOccurrences(of: grade, with: "", options: .regularExpression)
+        let text = plain(request)
         let words = TextNormalizer.words(text)
         let named = words.indices.filter { ownThings.contains(words[$0]) }
         guard !named.isEmpty else { return false }
         let isGeneral = general.contains { text.range(of: $0, options: .regularExpression) != nil }
         return !(isGeneral && named.allSatisfy { $0 > 0 && anyOne.contains(words[$0 - 1]) })
+    }
+
+    private static let mail = #"(?:emails?|mensage(?:m|ns)|recados?|mail|messages?|voicemails?|texts)\b(?! (?:apps?|servic\w+|clients?|providers?|address\w*|templates?|gratis|gratuit\w+))"#
+    private static let kept = #"(?:emails?|mensage(?:m|ns)|conversas?|recados?|planilhas?|arquivos?|documentos?|anotac(?:ao|oes)|notas?|lembretes?|mail|messages?|conversations?|spreadsheets?|files?|documents?|notes?|reminders?)"#
+    private static let appointment = #"(?:reuni(?:ao|oes)|consultas?|compromissos?|dentista|medico|terapia|entrevista|exame|almoco|jantar|encontro|visita|aula|prova|call|meetings?|appointments?|interview|exam|plans?|lunch|dinner)"#
+    private static let day = #"(?:hoje|amanha|segunda|terca|quarta|quinta|sexta|sabado|domingo|semana|today|tonight|tomorrow|\w+day|week)"#
+    /// What only the person has, said as theirs: come to them, arranged by them, or a thing of theirs looked for by name. "A prova do Enem", "a visita do
+    /// Papa" and what somebody known did are news.
+    private static let theirs = [
+        #"^(?:(?:e|ai|ja|me diz se|ve se|veja se|olha se) )?(?:chegou|chegaram|veio|recebi|entrou|pintou|tem|tenho|alguma?|any|got any|(?:do|did|have) i (?:have|got|get|receive)|(?:is|are) there)\b(?! (?:como|jeito|to)\b)(?: (?!free\b|good\b)\w+){0,4}? "# + mail,
+        #"^(?:(?:e|ai|ja) )?(?:chegou|chegaram|recebi|entrou|pintou) (?:\w+ ){0,3}(?:whatsapp|zap|sms)\b|\b"# + mail + #" (?:(?:eu )?recebi|did i (?:get|receive))\b"#,
+        #"\bme (?:mandou|mandaram|enviou|enviaram|escreveu|escreveram|respondeu|responderam|ligou|ligaram|encaminhou)\b|\b(?:wrote|texted|emailed|messaged|sent|called|replied to|answered) me\b"#,
+        #"\bdid (?!not\b)(?:\w+ ){1,3}(?:send|tell|write|text|email|message|call|ask|forward|give) me\b"#,
+        #"^(?:(?!who|what|when|where|which|why|how)\w+ )?(?:did|has|have) (?!not\b)(?:\w+ ){1,3}(?:write|written|text|texted|email|emailed|call|called|reply|replied|respond|responded|answer|answered)(?: (?:me|back|yet|today))*$"#,
+        #"\b(?:combinou|marcou|agendou|acertou) comigo\b|\ba gente (?:combinou|marcou|agendou|acertou)\b|\b(?:combinamos|combinei|marcamos|marquei|agendei|agendamos)\b|\bwe (?:agreed?|arranged?|scheduled?)\b|\bi (?:scheduled|booked|arranged)\b|\barranged with me\b"#,
+        appointment + #"\b(?! d[aeo]s? ).*\b(?:marcad|combinad|agendad)[oa]s?\b|\b(?:marcad|combinad|agendad)[oa]s?\b.*\b"# + appointment + #"\b(?! d[aeo]s? )"#,
+        "(?:" + kept + "|" + appointment + #") (?:que )?(?:(?:eu )?(?:tenho|temos)\b(?! (?:que|de)\b)|do i have\b(?! to\b))"#,
+        #"\bo que (?:e que )?(?:eu tenho|tenho|temos)\b.*\b"# + day + #"\b|\bwhat (?:do i have|have i got)\b.*\b"# + day + #"\b|\b(?:tenho|do i have)\b(?! (?:que|de|to)\b)(?: \w+){0,2} (?:algo|alguma coisa|anything|"# + appointment + #")\b|\b(?:to|estou|tou) livre\b|\bam i (?:free|busy)\b"#,
+        #"\bo que (?:(?:tem|esta|estava) n[ao]s? (?:\w+ )?(?:planilha|email|mensagem|conversa|anotacao|nota|agenda|calendario)|(?:diz|dizia|a|o) (?:\w+ )?(?:planilha|email|mensagem|conversa|anotacao))\b|\bon (?:the|my) calendar\b"#,
+        #"\b(?:onde|aonde) (?:(?:e )?que )?(?:eu )?(?:coloquei|salvei|guardei|pus|deixei)\b|\bwhere did i (?:put|save|leave)\b"#,
+        #"\b(?:cade|(?:onde|aonde) (?:ta|tao|esta|estao|ficou|ficaram|foi parar|foram parar)|where (?:s|is|are))\b (?:[oa]s?|aquel\w+|the|that|those) (?:\w+ )?(?:"# + kept + #"|fotos?|photos?|pictures?)\b"#,
+        #"^(?:(?:me|please|can you|pode) )?(?:procur[ae]|procurar|busca|busque|buscar|ach[ae]|achar|encontr[ae]|encontrar|localiz[ae]|find|locate|look for) (?:[oa]s?|aquel\w+|the|that|those) (?:\w+ )?"# + kept + #"\b"#,
+    ].joined(separator: "|")
+    /// "Que horas é a minha reunião?", "when is my next flight?".
+    private static let mine = #"\b(?:meus?|minhas?|nossos?|nossas?|my|our)\b(?: \w+){0,2}? (?:"# + kept + "|" + appointment
+        + #"|voos?|viagem|viagens|passagem|passagens|reservas?|agenda|calendario|eventos?|tarefas?|fotos?|flights?|trips?|reservations?|bookings?|calendar|schedule|events?|tasks?|inbox|photos?|pictures?)\b"#
+    private static let askingOf = #"\b(?:que horas|que dia|quando|onde|qual|quais|quem|quant[oa]s?|como|o que|ja|alguem|tem|tenho|cade|anyone|what|when|where|which|who|how many|did i|do i|is|are)\b|^(?:\w+ )?(?:procur|busc|ach[ae]|encontr|confer|find|check|read|(?:le|leia|ler|resum[ae]|resumir|summarize)\b)"#
+    /// "Anota nas minhas notas: quem leva o bolo?": nothing is asked.
+    private static let toBeWritten = #"^(?:\w+ )?(?:escrev[ae]|anot[ae]|cri[ae]|coloc[ae]|coloque|poe|adicion[ae]|mand[ae]|envi[ae]|respond[ae]|write|note|add|create|put|send|reply|make)\b"#
+    /// How it is done, which is better, the weather, a score: asked of anybody.
+    private static let ofAnybody = #"\b(?:previsao|weather|forecast|precos?|prices?|gols?|goals?)\b|\bcomo\b(?! (?:ta|tao|esta|estao|ficou|foi)\b)|\bpor ?que\b(?! horas)|\b(?:melhor|melhores|best)\b|\bquanto custa|\bhow (?:do|does|to|can|should|much)\b|\bwhy\b|\b(?:onde|o que|qual \w+|where to|what to) \w+[aei]r\b"#
+
+    /// Whether `request` asks for what only the person has and nobody on the web knows: a message that came, what was arranged with them, their
+    /// next appointment, a file of theirs. Narrower than `isAboutOwnThings`: a search is refused by it, so "como recuperar arquivos apagados" is not
+    /// one, nor what they ask to be searched on the web.
+    static func isOfThePerson(_ request: String) -> Bool {
+        let text = plain(request)
+        func has(_ pattern: String) -> Bool { text.range(of: pattern, options: .regularExpression) != nil }
+        guard !SearchSites.saysTheWeb(request), !text.contains("google"), RequestHints.later(RequestHints.words(request)) == nil else { return false }
+        return (has(theirs) || has(mine) && has(askingOf) && !has(toBeWritten)) && !has(ofAnybody)
     }
 
     /// The search page for `request`; nil when the question is about the screen or the person's own things, carries what
@@ -76,7 +122,7 @@ enum UncertainAnswer {
 
     private static func maySearch(_ text: String) -> Bool {
         let words = TextNormalizer.words(TextNormalizer.normalize(text))
-        return !words.isEmpty && aboutTheScreen.isDisjoint(with: words) && !isAboutOwnThings(text)
+        return !words.isEmpty && aboutTheScreen.isDisjoint(with: words) && !isAboutOwnThings(text) && !isOfThePerson(text)
             && PrivacyRedactor().redactText(text).report.replacements == 0
     }
 
@@ -260,12 +306,53 @@ enum UncertainAnswer {
     static func searched(
         _ stream: AsyncThrowingStream<PlannedStep, Error>, for request: String, earlier: [RecentConversation.Exchange] = [], generation: UInt64
     ) -> AsyncThrowingStream<PlannedStep, Error> {
-        let pointsAtTheScreen = !aboutTheScreen.isDisjoint(with: TextNormalizer.words(TextNormalizer.normalize(request)))
+        let pointsAtTheScreen = !aboutTheScreen.isDisjoint(with: TextNormalizer.words(TextNormalizer.normalize(request))), isTheirs = isOfThePerson(request)
+        let stream = isTheirs || RequestHints.isMadeHere(RequestHints.words(request)) ? keptOffTheWeb(stream, for: request, isTheirs: isTheirs) : stream
         // About what is in front, the model's own words are all there is to say.
         guard !pointsAtTheScreen else { return stream }
         return searched(stream, page: searchPage(for: request, after: earlier), generation: generation,
                         isLoose: { searchesLooseWords($0, of: request) }, loose: SpokenMessages.requestNotUnderstood(heard: request),
-                        otherwise: isAboutOwnThings(request) ? SpokenMessages.notFoundOnTheScreen() : nil)
+                        otherwise: isTheirs || isAboutOwnThings(request) ? SpokenMessages.notFoundOnTheScreen() : nil)
+    }
+
+    /// `stream` without the web searches that would only give the person's own things away; and, in what is done on this Mac ("faz um e-mail pro
+    /// Caio"), without one for words nobody said: the model copies the example of a search page now and then ("q=TERMS").
+    private static func keptOffTheWeb(
+        _ stream: AsyncThrowingStream<PlannedStep, Error>, for request: String, isTheirs: Bool
+    ) -> AsyncThrowingStream<PlannedStep, Error> {
+        let (steps, continuation) = AsyncThrowingStream<PlannedStep, Error>.makeStream(bufferingPolicy: .unbounded)
+        let reading = Task {
+            do {
+                for try await step in stream {
+                    if case let .action(action) = step, case let .openURL(page) = action.action, let words = wordsSearched(page) {
+                        if isTheirs {
+                            continuation.yield(.control(.answer(PlannerAnswer(text: SpokenMessages.notFoundOnTheScreen()))))
+                            continue
+                        }
+                        if searchesForNothingSaid(words, in: request) { continue }
+                    }
+                    continuation.yield(step)
+                }
+                continuation.finish()
+            } catch {
+                continuation.finish(throwing: error)
+            }
+        }
+        continuation.onTermination = { _ in reading.cancel() }
+        return steps
+    }
+
+    /// What `page` searches the web for; nil when it is not the page of a web search.
+    private static func wordsSearched(_ page: URL) -> String? {
+        func place(_ page: URL) -> String? { page.host.map { ($0.hasPrefix("www.") ? String($0.dropFirst(4)) : $0) + page.path } }
+        guard let web = SearchSites.webSearchPage(for: "a"), place(page) == place(web) else { return nil }
+        return (URLComponents(url: page, resolvingAgainstBaseURL: false)?.queryItems?.first { $0.name == "q" }?.value ?? "").replacingOccurrences(of: "+", with: " ")
+    }
+
+    private static func searchesForNothingSaid(_ words: String, in request: String) -> Bool {
+        // "Escreve pra ela sobre isso": what is searched for may have been said before.
+        guard !StandaloneQuestion.leansOnWhatWasSaid(request) else { return false }
+        return Set(RequestHints.words(words).filter { $0.count > 2 }).isDisjoint(with: RequestHints.words(request))
     }
 
     /// `loose`: what is said when the model searches for words that only point and there is no `page` to open in their place.

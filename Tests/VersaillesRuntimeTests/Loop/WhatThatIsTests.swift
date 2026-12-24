@@ -133,9 +133,9 @@ struct WhatThatIsTests {
                 let plans = ["answer \"\(said[2])\"", line], session = Session(plans: plans)
                 await session.say(said[1], said[3], put, locale: said[0])
                 #expect(session.note.text == said[2], "\(line) \(put)")
-                // Each request with a session of its own, as in the open window.
+                // Each request with a session of its own, as in the open window, where "põe isso" is of an answer only right after it.
                 let room = Room(plans: plans)
-                for text in [said[1], said[3], put] { await room.say(text, locale: said[0]) }
+                for text in [said[1], said[3], put] { await room.say(text, locale: said[0], after: .seconds(5)) }
                 #expect(room.note.text == said[2], "\(line) \(put)")
             }
         }

@@ -233,7 +233,7 @@ struct AppShellTests {
         #expect(await session.state == .idle)
     }
 
-    private func transcript(_ command: String = "organiza os arquivos") -> Transcript {
+    nonisolated private func transcript(_ command: String = "organiza os arquivos") -> Transcript {
         Transcript(id: UUID(), text: command, isFinal: true, locale: "pt-BR",
                    startedAt: Date(), updatedAt: Date(), providerID: "test")
     }
@@ -445,29 +445,37 @@ struct AppShellTests {
     }
 
     @Test(.timeLimit(.minutes(1))) func successiveSessionsResubscribeToUserInputAndRestartAudio() async throws {
-        struct WaitingRouter: TurnRouter {
-            func route(transcript: Transcript, context: RoutingContext) async throws -> TurnRoute {
-                .local(steps: [ActionStep(id: UUID(), action: .wait(milliseconds: 1), origin: .fastPath)],
-                       spokenReply: nil)
-            }
-        }
         let fixture = try Fixture()
         defer { fixture.clean() }
         let input = SessionTestInput()
         let assembly = SessionAssembly(screen: FakeScreenSource(), accessibility: FakeAccessibilityReader(snapshots: [snapshot]),
             input: input, applications: fixture.apps, microphone: fixture.microphone,
             speakers: FakeAudioOutput(), overlay: fixture.overlay, mediaPlayback: FakeMediaPlayback())
+        try await runTwoSessions(assembly, input: input, microphone: fixture.microphone, overlay: fixture.overlay)
+    }
+
+    /// Off the main actor, which the suites of this target share: on it, every look and every hop below queues
+    /// behind whatever the others are drawing, and on a slow machine that alone takes the test past its limit.
+    nonisolated private func runTwoSessions(
+        _ assembly: SessionAssembly, input: SessionTestInput, microphone: FakeAudioInput, overlay: FakeOverlay
+    ) async throws {
+        struct WaitingRouter: TurnRouter {
+            func route(transcript: Transcript, context: RoutingContext) async throws -> TurnRoute {
+                .local(steps: [ActionStep(id: UUID(), action: .wait(milliseconds: 1), origin: .fastPath)],
+                       spokenReply: nil)
+            }
+        }
         let journal = ActionJournal()
         for count in 1...2 {
             let executor = SessionTestExecutor()
             let events = EventBus()
-            let activity = try assembly.filteredActivity()
+            let activity = try await assembly.filteredActivity()
             let voice = VoicePipeline(dependencies: .init(
-                audioInput: fixture.microphone, speechToText: FakeSpeechToText(),
+                audioInput: microphone, speechToText: FakeSpeechToText(),
                 textToSpeech: nil, audioOutput: FakeAudioOutput()))
             let session = SessionCoordinator(dependencies: .init(
                 router: WaitingRouter(), gate: SessionTestGate(), executor: executor,
-                observer: SessionTestObserver(snapshot: snapshot), voice: voice, overlay: fixture.overlay,
+                observer: SessionTestObserver(snapshot: snapshot), voice: voice, overlay: overlay,
                 journal: journal, eventBus: events, userActivity: activity),
                 configuration: .init(silentMode: true, speakReplies: false))
             let completion = await TurnCompletion(session: session)
@@ -482,21 +490,25 @@ struct AppShellTests {
             let turn = Task { await session.runTurn(transcript: transcript("organiza os arquivos")) }
             try await waitForSessionSignal { await executor.started == 1 }
             #expect(await session.state == .acting)
+            // The session says "interrupted" for a moment and goes back to idle: a look can come after that on a
+            // slow machine, a change heard from here cannot be missed.
+            let changes = await events.subscribe()
             input.simulateUserActivity(.mouseClicked)
-            try await waitForSessionSignal { await session.state == .interrupted }
+            let ended = await changes.first { $0 == .stateChanged(.interrupted) || $0 == .stateChanged(.idle) }
+            #expect(ended == .stateChanged(.interrupted))
             await turn.value
             try await waitForSessionSignal { await journal.entries().count == count }
             #expect(!(await completion.succeeded()))
             await session.stop()
-            #expect(fixture.microphone.recordedConfigurations().count == count)
-            #expect(fixture.microphone.stopCount() == count)
-            #expect(fixture.overlay.hideCount() == count)
+            #expect(microphone.recordedConfigurations().count == count)
+            #expect(microphone.stopCount() == count)
+            #expect(overlay.hideCount() == count)
         }
         let outcomes = await journal.entries().map(\.outcome)
         #expect(outcomes == [.cancelled, .cancelled], "unexpected journal outcomes: \(outcomes)")
     }
 
-    private func waitForSessionSignal(_ condition: @Sendable () async -> Bool) async throws {
+    nonisolated private func waitForSessionSignal(_ condition: @Sendable () async -> Bool) async throws {
         let deadline = ContinuousClock.now.advanced(by: TestEnvironment.signalWaitLimit)
         while await !condition() {
             if ContinuousClock.now >= deadline {

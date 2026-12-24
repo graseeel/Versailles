@@ -158,7 +158,9 @@ final class FieldSwappingPage: AccessibilityReader, InputDriver, @unchecked Send
     }
 }
 
-@Suite("A field the page replaces when it is used", .timeLimit(.minutes(1)))
+// No wait in here is a real one, so the limit only catches a hang. Beside the rest of the suite on a slow machine
+// these tests have taken over a minute just waiting for their turn to run, and there is no wait left to remove.
+@Suite("A field the page replaces when it is used", .timeLimit(.minutes(5)))
 struct ReplacedFieldTests {
     static func field(
         _ id: String, _ label: String = "Pesquisar", rawRole: String = "AXTextField", role: ElementRole = .textField,

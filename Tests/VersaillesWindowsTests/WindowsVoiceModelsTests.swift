@@ -17,46 +17,54 @@ extension WindowsVoiceModels {
     }
 }
 
-@Suite struct WindowsVoiceModelsTests {
-    /// A folder and settings of its own, with the given models in place.
-    private static func models(installed: [WindowsVoiceModel] = [], choice: String? = nil, of all: [WindowsVoiceModel] = WindowsVoiceModel.all) throws -> (WindowsVoiceModels, URL) {
+@Suite final class WindowsVoiceModelsTests {
+    private var made: [URL] = []
+
+    deinit {
+        for root in made {
+            try? FileManager.default.removeItem(at: root)
+            UserDefaults.standard.removePersistentDomain(forName: root.lastPathComponent)
+        }
+    }
+
+    /// A folder and settings of its own, with the given models in place. They go away with the test.
+    private func models(installed: [WindowsVoiceModel] = [], choice: String? = nil, of all: [WindowsVoiceModel] = WindowsVoiceModel.all) throws -> WindowsVoiceModels {
         let name = "voz-\(UUID().uuidString)"
         let root = FileManager.default.temporaryDirectory.appendingPathComponent(name, isDirectory: true)
+        made.append(root)
         if let choice { try #require(UserDefaults(suiteName: name)).set(choice, forKey: WindowsVoiceModels.choiceKey) }
         let models = WindowsVoiceModels(root: root, settings: name, models: all)
         for model in installed { try models.pretendToHave(model) }
-        return (models, root)
+        return models
     }
 
     @Test func nothingDownloadedIsNoVoice() throws {
-        let (models, _) = try Self.models(choice: "parakeet-v3")
+        let models = try models(choice: "parakeet-v3")
         #expect(models.inUse == nil)
     }
 
     @Test func theChosenModelIsUsedAndAnotherOneHereWhenItIsGone() throws {
         let both = [WindowsVoiceModel.parakeet, .fluidPro]
-        #expect(try Self.models(installed: both, choice: "fluid-speech-pro").0.inUse == .fluidPro)
-        #expect(try Self.models(installed: both).0.inUse == .parakeet)
-        #expect(try Self.models(installed: [.fluidPro], choice: "parakeet-v3").0.inUse == .fluidPro)
-        #expect(try Self.models(installed: both, choice: WindowsVoiceModels.off).0.inUse == nil)
+        #expect(try models(installed: both, choice: "fluid-speech-pro").inUse == .fluidPro)
+        #expect(try models(installed: both).inUse == .parakeet)
+        #expect(try models(installed: [.fluidPro], choice: "parakeet-v3").inUse == .fluidPro)
+        #expect(try models(installed: both, choice: WindowsVoiceModels.off).inUse == nil)
     }
 
     @Test func theChoiceIsThereTheNextTimeTheAppOpens() async throws {
-        let (models, root) = try Self.models()
-        defer { UserDefaults.standard.removePersistentDomain(forName: root.lastPathComponent) }
+        let models = try models()
         await models.perform(.off)
-        #expect(try UserDefaults.written(root.lastPathComponent)[WindowsVoiceModels.choiceKey] as? String == WindowsVoiceModels.off)
+        #expect(try UserDefaults.written(#require(models.root).lastPathComponent)[WindowsVoiceModels.choiceKey] as? String == WindowsVoiceModels.off)
     }
 
     @Test func aModelWithoutItsLastFileIsNotInstalled() throws {
-        let (models, _) = try Self.models(installed: [.parakeet])
+        let models = try models(installed: [.parakeet])
         try FileManager.default.removeItem(at: #require(models.folder(of: .parakeet)).appendingPathComponent("encoder.int8.onnx"))
         #expect(!models.isInstalled(.parakeet))
     }
 
     @Test func removingTheOneInUseGoesToTheOther() async throws {
-        let (models, root) = try Self.models(installed: [.parakeet, .fluidPro], choice: "parakeet-v3")
-        defer { try? FileManager.default.removeItem(at: root) }
+        let models = try models(installed: [.parakeet, .fluidPro], choice: "parakeet-v3")
         await models.perform(.remove("parakeet-v3"))
         await models.job?.value
         #expect(!FileManager.default.fileExists(atPath: try #require(models.folder(of: .parakeet)).path))
@@ -68,8 +76,7 @@ extension WindowsVoiceModels {
 
     /// The engine reads the files of the model until the request under way ends.
     @Test func aRemovalWaitsForTheRequestAndNothingWaitsForIt() async throws {
-        let (models, root) = try Self.models(installed: [.parakeet, .fluidPro], choice: "parakeet-v3")
-        defer { try? FileManager.default.removeItem(at: root) }
+        let models = try models(installed: [.parakeet, .fluidPro], choice: "parakeet-v3")
         let (asks, ask) = AsyncStream<Void>.makeStream(), (ends, end) = AsyncStream<Void>.makeStream()
         let request = Task { for await _ in ends { break } }
         await models.connect(changed: { ask.yield(); return request }, moved: {})
@@ -87,8 +94,7 @@ extension WindowsVoiceModels {
     }
 
     @Test func aModelThatDoesNotFitSaysSo() async throws {
-        let (models, root) = try Self.models(of: [.huge])
-        defer { try? FileManager.default.removeItem(at: root) }
+        let models = try models(of: [.huge])
         await models.perform(.download("enorme"))
         await models.job?.value
         #expect(await models.phase == .failed("enorme", .space))
@@ -119,7 +125,9 @@ extension WindowsVoiceModels {
     @Test(.enabled(if: ProcessInfo.processInfo.environment["VERSAILLES_VOICE_DOWNLOAD_TEST"] != nil), arguments: WindowsVoiceModel.all)
     func downloadsAndLoads(_ model: WindowsVoiceModel) async throws {
         let base = try #require(ProcessInfo.processInfo.environment["VERSAILLES_VOICE_DOWNLOAD_TEST"])
-        let models = WindowsVoiceModels(root: URL(fileURLWithPath: base).appendingPathComponent("José São"), settings: "voz-\(UUID().uuidString)")
+        let settings = "voz-\(UUID().uuidString)"
+        defer { UserDefaults.standard.removePersistentDomain(forName: settings) }
+        let models = WindowsVoiceModels(root: URL(fileURLWithPath: base).appendingPathComponent("José São"), settings: settings)
         let (changes, changed) = AsyncStream<Void>.makeStream()
         await models.connect(changed: { changed.yield(); return Task {} }, moved: {})
         await models.perform(.download(model.id))

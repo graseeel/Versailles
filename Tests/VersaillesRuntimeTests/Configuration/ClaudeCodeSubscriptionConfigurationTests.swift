@@ -56,7 +56,18 @@ private final class ScriptedClaude: ClaudeCodeLauncher, ClaudeCodeCommandRunner,
 }
 
 @Suite("Claude Code subscription configuration", .timeLimit(.minutes(1)))
-struct ClaudeCodeSubscriptionConfigurationTests {
+final class ClaudeCodeSubscriptionConfigurationTests {
+    /// The settings a test made. On Windows each one is a file in the profile of who runs the tests.
+    private var suites: [String] = []
+
+    deinit { for suite in suites { UserDefaults.standard.removePersistentDomain(forName: suite) } }
+
+    private func defaults() -> UserDefaults {
+        let suite = "claude-code-tests-\(UUID().uuidString)"
+        suites.append(suite)
+        return UserDefaults(suiteName: suite)!
+    }
+
 #if os(Windows)
     static let executable = #"C:\Users\tester\.local\bin\claude.exe"#
     static let home = ["USERPROFILE": #"C:\Users\tester"#]
@@ -74,8 +85,7 @@ struct ClaudeCodeSubscriptionConfigurationTests {
     ]
 
     private func consent(accepted: Bool) -> ClaudeCodeRiskConsent {
-        let defaults = UserDefaults(suiteName: "claude-code-tests-\(UUID().uuidString)")!
-        let consent = ClaudeCodeRiskConsent(defaults: defaults)
+        let consent = ClaudeCodeRiskConsent(defaults: defaults())
         if accepted { consent.accept(at: Date(timeIntervalSince1970: 1_800_000_000)) }
         return consent
     }
@@ -111,7 +121,7 @@ struct ClaudeCodeSubscriptionConfigurationTests {
     // MARK: - Consent
 
     @Test func consentKeepsOnlyABooleanAndADate() {
-        let defaults = UserDefaults(suiteName: "claude-code-tests-\(UUID().uuidString)")!
+        let defaults = defaults()
         let consent = ClaudeCodeRiskConsent(defaults: defaults)
         #expect(!consent.isAccepted)
         #expect(consent.acceptedAt == nil)

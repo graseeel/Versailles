@@ -6,8 +6,8 @@ import VersaillesCore
 ///
 /// Only in memory: never written to disk, to the log (which gets a count) or to a failure report. It holds the last few
 /// exchanges and ends `window` after the last one, or when the screen is locked or the call by voice is turned off
-/// (`forget`). An exchange that shows a secret, or that happened on a page that gives orders to the agent, is not kept, and
-/// takes the others with it: what comes next must not go on from something older.
+/// (`forget`). An exchange that shows a secret, or that happened on a page that gives orders to the agent, on a bank's or on a
+/// checkout, is not kept, and takes the others with it: what comes next must not go on from something older.
 ///
 /// It is not the line of `RecentRequest`, which ends with the open window and after 10 s, and repeats an action: this one
 /// never makes anything be done.
@@ -148,6 +148,8 @@ public final class RecentConversation: Sendable {
         }
         box.with { [exchange] kept in
             if let begun, begun != kept.forgotten { return }
+            // The look at its page took longer than all of the next turn: what came last stays the last.
+            if let last = kept.at, now < last { return }
             if !Self.isRecent(kept.at, now, Self.window) { kept = Kept(replies: kept.replies, forgotten: kept.forgotten) }
             kept.exchanges = (kept.exchanges + [exchange]).suffix(Self.kept)
             kept.at = now

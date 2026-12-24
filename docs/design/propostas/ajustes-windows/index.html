@@ -1,0 +1,183 @@
+<!doctype html>
+<html lang="pt-BR">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width">
+<title>Versailles · Configurações no Windows</title>
+<style>
+:root{
+  --fora:#1a2036;--janela:#0a1026;--lado:#070b1b;--painel:#121a36;--linha:rgba(206,228,255,.10);
+  --campo:#0b122a;--borda:rgba(206,228,255,.40);--texto:#ebf2fc;--texto2:#aab8d2;
+  --acento:#a9edff;--sobre:#0a1026;--escolhido:rgba(169,237,255,.13);--tecla:#1b2547;--ok:#86e4b6;
+}
+.claro{
+  --fora:#cfd8e6;--janela:#f5f8fc;--lado:#e8eef6;--painel:#ffffff;--linha:rgba(10,16,38,.10);
+  --campo:#ffffff;--borda:rgba(10,16,38,.48);--texto:#0e1833;--texto2:#4d5b78;
+  --acento:#14458c;--sobre:#ffffff;--escolhido:rgba(20,69,140,.11);--tecla:#f1f5fa;--ok:#146c3f;
+}
+*,:before,:after{box-sizing:border-box}
+body{margin:0;min-height:100vh;display:grid;place-content:center;gap:14px;background:var(--fora);
+  font:14px/20px "Segoe UI Variable Text","Segoe UI",system-ui,sans-serif;color:var(--texto)}
+button{font:inherit;color:inherit;background:none;border:0;padding:0;text-align:left;cursor:pointer}
+:focus-visible{outline:2px solid var(--acento);outline-offset:2px}
+i{font-style:normal;font-family:"Segoe Fluent Icons","Segoe MDL2 Assets"}
+.fora{justify-self:end;padding:4px 10px;border-radius:6px;border:1px solid var(--borda)}
+.janela{width:920px;height:660px;display:grid;grid-template:34px 1fr/212px 1fr;background:var(--janela);
+  border-radius:9px;overflow:hidden;border:1px solid var(--linha);box-shadow:0 18px 50px rgba(0,0,0,.28)}
+.barra{grid-column:1/-1;display:flex;align-items:center;background:var(--lado);font-size:12px;color:var(--texto2);padding-left:14px}
+.barra i{font-size:10px;width:46px;text-align:center}
+.barra span{flex:1}
+nav{background:var(--lado);padding:8px 10px;display:flex;flex-direction:column;gap:2px}
+.marca{display:flex;align-items:center;gap:10px;padding:6px 10px 16px;font:600 17px/24px "Segoe UI Variable Display","Segoe UI"}
+.marca img{width:26px;height:26px}
+nav button{display:flex;align-items:center;gap:12px;height:36px;padding:0 10px;border-radius:7px}
+nav button:hover{background:var(--linha)}
+nav i{font-size:16px;line-height:16px;color:var(--texto2);width:16px}
+nav [aria-current]{background:var(--escolhido);font-weight:600}
+nav [aria-current] i{color:var(--acento)}
+main{padding:14px 28px 28px;overflow-y:auto;scrollbar-width:thin;scrollbar-color:var(--borda) transparent}
+h1{font:600 26px/34px "Segoe UI Variable Display","Segoe UI";margin:0;letter-spacing:-.01em}
+.sub{color:var(--texto2);margin:3px 0 0;max-width:66ch}
+h2{display:flex;justify-content:space-between;font:600 14px/20px "Segoe UI Variable Text","Segoe UI";margin:20px 0 8px}
+h2 button{font-weight:400;color:var(--acento)}
+.painel{background:var(--painel);border:1px solid var(--linha);border-radius:10px;overflow:hidden}
+.opcao:focus-visible{outline-offset:-3px;border-radius:10px}
+.nota{font:12px/16px "Segoe UI Variable Small","Segoe UI";color:var(--texto2);margin:8px 2px 0;text-wrap:pretty}
+.linha{width:100%;display:flex;align-items:center;gap:16px;padding:10px 16px;min-height:52px}
+.linha+.linha{border-top:1px solid var(--linha)}
+.linha>div:first-child,.linha>.texto{flex:1;min-width:0}
+small{display:block;font:12px/16px "Segoe UI Variable Small","Segoe UI";color:var(--texto2)}
+.campo{width:318px;height:32px;border:1px solid var(--borda);border-radius:6px;background:var(--campo);display:flex;align-items:center;padding:0 11px;white-space:nowrap}
+.campo i{font-size:10px;margin-left:auto;color:var(--texto2)}
+.dica{color:var(--texto2)}
+.botao{height:32px;border-radius:6px;border:1px solid var(--borda);padding:0 15px;display:inline-flex;align-items:center;white-space:nowrap}
+.botao:hover{background:var(--linha)}
+.principal,.principal:hover{background:var(--acento);border-color:var(--acento);color:var(--sobre);font-weight:600}
+.chave{width:40px;height:20px;border-radius:10px;border:1px solid var(--borda);position:relative;flex:none}
+.chave:after{content:"";position:absolute;left:4px;top:4px;width:10px;height:10px;border-radius:50%;background:var(--texto2)}
+.chave[aria-checked=true]{background:var(--acento);border-color:var(--acento)}
+.chave[aria-checked=true]:after{left:22px;top:3px;width:12px;height:12px;background:var(--sobre)}
+.opcao:before{content:"";flex:none;width:18px;height:18px;border-radius:50%;border:1px solid var(--borda);background:var(--campo)}
+.opcao[aria-checked=true]:before{border:5px solid var(--acento);background:var(--sobre)}
+.opcao[aria-checked=true]{background:var(--escolhido)}
+.selo{font:600 11px/16px "Segoe UI Variable Small","Segoe UI";color:var(--acento);background:var(--escolhido);border-radius:8px;padding:1px 7px;margin-left:8px}
+.pilula{width:150px;height:34px;border-radius:17px;display:flex;align-items:center;gap:8px;padding:0 13px;font-size:12px;border:1px solid}
+.pilula img{width:18px;height:18px}
+.noite{background:linear-gradient(#26325c,#111a38);border-color:rgba(206,228,255,.35);color:#fff}
+.dia{background:linear-gradient(#fff,#dfe9f6);border-color:rgba(20,69,140,.35);color:#101b30}
+.duas{border-color:#7f95b8;color:#fff;background:linear-gradient(105deg,#17214a 70%,#e9f0f9 70.5%)}
+.certo{color:var(--ok);display:flex;align-items:center;gap:8px}
+.certo i{font-size:14px}
+.andamento{height:4px;border-radius:2px;background:var(--linha);margin-top:7px;overflow:hidden}
+.andamento:after{content:"";display:block;height:100%;width:42%;background:var(--acento);border-radius:2px}
+.teclas{display:flex;align-items:center;justify-content:center;gap:12px;padding:34px 0 30px}
+.teclas b{min-width:84px;height:62px;border-radius:10px;background:var(--tecla);border:1px solid var(--borda);border-bottom-width:4px;
+  display:flex;align-items:center;justify-content:center;font:600 17px "Segoe UI Variable Display","Segoe UI";padding:0 20px}
+.teclas .larga{min-width:190px}
+</style>
+<body>
+<button class="fora" id="tema">Trocar tema</button>
+<div class="janela">
+  <div class="barra"><span>Configurações do Versailles</span><i>&#xE921;</i><i>&#xE922;</i><i>&#xE8BB;</i></div>
+  <nav aria-label="Seções"><div class="marca"><img src="../dobra/symbol.svg" alt="">Versailles</div></nav>
+  <main></main>
+</div>
+<script>
+const secoes = [['provedores', 'E753', 'Provedores'], ['voz', 'E720', 'Voz'], ['atalho', 'E765', 'Atalho'], ['acoes', 'E7C9', 'Ações'],
+  ['confirmacoes', 'EA18', 'Confirmações'], ['aparencia', 'E790', 'Aparência'], ['permissoes', 'E8D7', 'Permissões'],
+  ['privacidade', 'E72E', 'Privacidade'], ['geral', 'E713', 'Geral']];
+const linha = (t, d, c = '') => `<div class="linha"><div>${t}${d ? `<small>${d}</small>` : ''}</div>${c}</div>`;
+const chave = (nome, sim) => `<button class="chave" role="switch" aria-label="${nome}" aria-checked="${!!sim}"></button>`;
+const ligar = (t, d, sim) => linha(t, d, chave(t, sim));
+const opcao = (t, d, sim, extra = '') => `<button class="linha opcao" role="radio" aria-checked="${!!sim}"><span class="texto">${t}${
+  sim ? '<span class="selo">Padrão</span>' : ''}<small>${d}</small></span>${extra}</button>`;
+const campo = (t, c = '', l = 318) => `<div class="campo ${c}" style="width:${l}px">${t}</div>`;
+const lista = (t, l) => campo(t + '<i>&#xE70D;</i>', '', l);
+const botao = (t, c = '') => `<button class="botao ${c}">${t}</button>`;
+const certo = t => `<span class="certo"><i>&#xE930;</i>${t}</span>`;
+const painel = (...linhas) => `<div class="painel">${linhas.join('')}</div>`;
+const pilula = c => `<span class="pilula ${c}"><img src="../dobra/symbol.svg" alt="">Ouvindo</span>`;
+
+const paginas = {
+provedores: `<h1>Provedores</h1><p class="sub">Quem entende o pedido e escreve as respostas. Pode receber seu comando, textos e imagens da tela.</p>
+  <h2>Seu provedor</h2>` + painel(
+  linha('Provedor', '', lista('QuebraGalho')),
+  linha('Modelo', '', campo('muse-ember-1.1')),
+  linha('Chave de API', 'Fica guardada no Gerenciador de Credenciais do Windows.', campo('Chave salva. Deixe em branco para manter.', 'dica')),
+  linha('Endereço da API', '', campo('https://api.quebragalho.dev/v1')),
+  ligar('Usar a mesma chave para decidir', 'Decidir é escolher o que fazer na tela.', 1),
+  linha(certo('Conexão funcionando. O servidor respondeu.'), '', botao('Salvar e testar', 'principal'))),
+voz: `<h1>Voz</h1><h2>Voz neste computador</h2>` + painel(
+  linha('Parakeet v3', 'Rápido. 672 MB. O áudio não sai deste computador.', certo('Em uso') + botao('Não usar') + botao('Remover')),
+  linha('Fluid Speech Pro<small>Mais preciso, mais lento. Baixando 42% de 801 MB</small><div class="andamento"></div>', '', botao('Cancelar'))) +
+  `<h2>Voz pela internet</h2>` + painel(
+  linha('Usar seu provedor como reserva', 'Quando não há modelo neste computador, ou ele falha. O áudio é enviado ao provedor.', campo('whisper-1', '', 150) + chave('Usar seu provedor como reserva', 0))) +
+  `<h2>Enquanto você fala</h2>` + painel(
+  linha('Idioma da fala', '', lista('Automático', 200)),
+  linha('Continuar ouvindo depois do pedido', 'Fale de novo sem usar o atalho.', lista('60 segundos', 140) + chave('Continuar ouvindo depois do pedido', 1)),
+  ligar('Abaixar o som', 'Ajuda o Versailles a ouvir você com música.', 1),
+  linha('Palavras que você usa', 'Nomes que ele costuma escrever errado, separados por vírgula.', campo('GitHub, Versailles, Fulana', '', 260))) +
+  `<h2>Respostas</h2>` + painel(ligar('Modo silencioso', 'Desativa as respostas faladas.', 0)),
+atalho: `<h1>Atalho</h1><p class="sub">Abre a barra do Versailles em qualquer programa. Ela já começa ouvindo, e você também pode digitar.</p>
+  <h2>Atalho atual</h2>` + painel('<div class="teclas"><b>Ctrl</b><b>Alt</b><b class="larga">Espaço</b></div>',
+  linha('Trocar atalho', 'A mudança vale na hora. Se outro programa já usa a combinação, você é avisado aqui.', botao('Gravar outro', 'principal'))),
+acoes: `<h1>Ações</h1><h2>Como escrever</h2>` + painel(
+  opcao('Digitar rápido', 'Escreve na tela em ritmo rápido para você acompanhar o texto aparecendo.', 1),
+  opcao('Só colar', 'Insere o texto de uma vez, sem digitar nem alterar sua área de transferência.')) +
+  `<p class="nota">Textos acima de 800 caracteres e programas que bloqueiam a inserção entram de uma vez pelo teclado.</p>
+  <h2>Onde agir</h2>` + painel(
+  opcao('Agir na frente da tela', 'Traz o programa para a frente e mostra o cursor azul antes de clicar.', 1),
+  opcao('Preferir segundo plano', 'Age sem tirar o foco da sua janela nem mostrar o cursor sempre que possível.')) +
+  `<p class="nota">Se a ação precisar de teclado ou mouse, o programa vem para a frente. Clicar ou digitar pausa o Versailles.</p>`,
+confirmacoes: `<h1>Confirmações</h1><p class="sub">Estas escolhas valem para ações que você pediu.</p>
+  <h2>Perguntar antes de<button>Restaurar padrão</button></h2>` + painel(
+  ligar('Enviar ou publicar', 'Ex.: mandar uma mensagem, um e-mail ou um comentário.', 0),
+  ligar('Pagar ou comprar', 'Ex.: finalizar uma compra ou assinar um serviço.', 0),
+  ligar('Apagar para sempre', 'Ex.: esvaziar a Lixeira ou apagar sem passar por ela.', 1),
+  ligar('Mover para a Lixeira', 'Ex.: mandar um arquivo ou um e-mail para a Lixeira.', 0),
+  ligar('Fechar janela ou sair de app', 'Ex.: fechar uma aba (Ctrl+W) ou sair de um app (Alt+F4).', 0),
+  ligar('Copiar e colar', 'Ex.: copiar um texto e colar numa nota.', 0),
+  ligar('Abrir Terminal ou Configurações do Windows', 'Desligado, só pergunta quando a ideia não veio de você.', 0),
+  ligar('Senhas e instaladores', 'Ex.: abrir um gerenciador de senhas ou instalar um programa.', 1)) +
+  `<h2>Sempre bloqueado</h2>` + painel(
+  linha('Campos de senha, cartão, CPF, dados de pagamento e textos suspeitos de páginas.', 'Esses bloqueios não podem ser desativados.')),
+aparencia: `<h1>Aparência</h1><p class="sub">A barra que aparece quando o Versailles está ativo. A mudança é imediata.</p>
+  <h2>Tema da barra</h2>` + painel(
+  opcao('Como o Windows', 'Vidro claro ou escuro, conforme o tema do Windows.', 1, pilula('duas')),
+  opcao('Escuro', 'Vidro escuro, sempre.', 0, pilula('noite')),
+  opcao('Claro', 'Vidro claro, sempre.', 0, pilula('dia'))) +
+  `<p class="nota">Com os efeitos de transparência desligados no Windows, a barra usa fundo sólido.</p>`,
+permissoes: `<h1>Permissões</h1><h2>O que o Windows libera</h2>` + painel(
+  linha('Microfone', 'Para ouvir seus pedidos.', certo('Liberado') + botao('Abrir no Windows')),
+  linha('Ler a tela, clicar e digitar', 'O Windows não pede permissão para isto.', certo('Liberado'))) +
+  `<p class="nota">O Windows não deixa o Versailles mexer em programas abertos como administrador.</p>`,
+privacidade: `<h1>Privacidade</h1><h2>O que ele pode ler</h2>` + painel(
+  ligar('Usar o histórico do navegador', 'Para abrir sites pelo nome. A leitura é só neste computador e nada sai dele.', 1)),
+geral: `<h1>Geral</h1><h2>Sobre</h2>` + painel(
+  linha('Versailles', 'Versão 0.2.0'),
+  linha('Este computador', 'AMD Ryzen 7 5700X, 34 GB, Windows 11'),
+  linha('Assistente inicial', 'Refaz a primeira configuração.', botao('Abrir'))),
+};
+
+const busca = new URLSearchParams(location.search), nav = document.querySelector('nav'), folha = document.querySelector('main');
+document.body.classList.toggle('claro', busca.has('tema') ? busca.get('tema') === 'claro' : matchMedia('(prefers-color-scheme: light)').matches);
+document.querySelector('#tema').onclick = () => document.body.classList.toggle('claro');
+if (busca.has('so')) document.querySelector('#tema').remove();
+const mostrar = id => {
+  folha.innerHTML = paginas[id];
+  folha.scrollTop = 0;
+  for (const b of nav.querySelectorAll('button')) b.dataset.id === id ? b.setAttribute('aria-current', 'page') : b.removeAttribute('aria-current');
+};
+for (const [id, icone, titulo] of secoes) {
+  nav.insertAdjacentHTML('beforeend', `<button data-id="${id}"><i>&#x${icone};</i>${titulo}</button>`);
+  nav.lastChild.onclick = () => { history.replaceState(null, '', '#' + id); mostrar(id); };
+}
+folha.onclick = ({ target }) => {
+  const b = target.closest('[role]');
+  if (!b) return;
+  if (b.role === 'switch') return b.setAttribute('aria-checked', b.getAttribute('aria-checked') !== 'true');
+  for (const outra of b.parentElement.children) outra.setAttribute('aria-checked', outra === b);
+};
+mostrar(paginas[location.hash.slice(1)] ? location.hash.slice(1) : 'provedores');
+</script>
+</body>
+</html>

@@ -196,8 +196,9 @@ public final class WakeController {
     static let limitForTheScreen: Duration = .milliseconds(250)
 
     /// Whether what an order is about is here now (`TargetHere`): the tab it names is open, the app is running. Asked only of words
-    /// that would pass in silence, said over sound, when the microphone proved neither the person nor the loudspeaker.
-    public var isItsTargetHere: (@Sendable (_ request: String, _ measured: MeasuredVoice) async -> Bool)?
+    /// that would pass in silence, said over sound, when the microphone proved neither the person nor the loudspeaker. With nothing
+    /// measured, of what only ``passesWhenNobodyCanTell`` lets through: whether it leaves alone whoever is writing.
+    public var isItsTargetHere: (@Sendable (_ request: String, _ measured: MeasuredVoice?) async -> Bool)?
 
     /// Whether who writes the request hears the call again when the listening for the name wrote only the name. If not, the
     /// pill waits for the person to speak.
@@ -953,6 +954,15 @@ public final class WakeController {
                 }
             }
             var isRequest = asks(activation.request ?? request, activation.measured), hasItsTarget = false
+            // Only the name of what they open or close lets them through.
+            if isRequest, !stops, activation.measured == nil, playing != false, let isItsTargetHere, !isForTheAssistant(activation.request ?? request, playing) {
+                isRequest = await isItsTargetHere(activation.request ?? request, nil)
+                guard started == requestsStarted else { return false }
+                guard settings.isActive else {
+                    requestRunning = false
+                    return false
+                }
+            }
             if !isRequest {
                 var heard = [(words: activation.request ?? request, measured: activation.measured)]
                 if heard[0].words != request { heard.append((request, .counting(first, with: activation.measured))) }

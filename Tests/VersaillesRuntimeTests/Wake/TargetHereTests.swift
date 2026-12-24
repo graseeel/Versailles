@@ -54,9 +54,10 @@ struct TargetHereTests {
     ])
     private static let results = screen("violão - Busca", page: (1...6).map { (.link, "AXLink", "Como afinar um violão antigo, parte \($0)") })
 
-    private func isHere(_ said: String, _ measured: MeasuredVoice = .partly, on screen: AccessibilitySnapshot, menu: Menu? = nil,
-                        reader: FakeAccessibilityReader? = nil) async -> Bool {
-        let target = TargetHere(applications: Apps(), reader: reader ?? FakeAccessibilityReader(snapshots: [screen]), tabs: menu)
+    /// `lastKey`: how many seconds ago the person last pressed one; nil where nobody can tell.
+    private func isHere(_ said: String, _ measured: MeasuredVoice? = .partly, on screen: AccessibilitySnapshot, menu: Menu? = nil,
+                        reader: (any AccessibilityReader)? = nil, lastKey: @escaping @Sendable () -> Double? = { nil }) async -> Bool {
+        let target = TargetHere(applications: Apps(), reader: reader ?? FakeAccessibilityReader(snapshots: [screen]), tabs: menu, secondsSinceLastKey: lastKey)
         return await target.isHere(for: said, measured: measured, fastPath: FastPathEngine(appResolver: Apps()), locale: "pt-BR")
     }
 
@@ -171,6 +172,75 @@ struct TargetHereTests {
         #expect(await isHere(said, on: Self.writing("Lista de compras", in: .textArea, app: "com.example.Notas")), "it is the one in front")
     }
 
+    /// A note, an editor or a terminal: there is something written in it all day.
+    private static let note = writing("Lista de compras: pão, leite", in: .textArea, called: "Nota", app: "com.example.editor")
+
+    @Test("an app that is open comes in front of a long text nobody is writing in", arguments: [
+        "abre o Notas", "Abra o Notas, por favor.", "abre o Notas pra mim", "vai pro Notas", "vai para o Notas", "volta pro Notas", "muda pro Notas",
+        "pode abrir o Notas", "você pode abrir o Notas?", "abrir o Notas", "volta para o Notas", "troca pro Notas",
+        "open Notes", "Open Notes, please.", "go to Notes", "switch to Notes", "could you open Notes", "please open Notes", "can you open Notes", "go back to Notes",
+    ])
+    func aTextLeftOpen(said: String) async {
+        for seconds in [TargetHere.stillWriting, 10, 86_400] { #expect(await isHere(said, on: Self.note, lastKey: { seconds }), "\(seconds) s ago") }
+        for seconds in [0, 1, TargetHere.stillWriting - 0.1] { #expect(await !isHere(said, on: Self.note, lastKey: { seconds }), "somebody is writing") }
+        #expect(await !isHere(said, on: Self.note), "nobody can tell")
+        #expect(await !isHere(said, .mixed, on: Self.note, lastKey: { 10 }), "some of the words were being played")
+        #expect(await !isHere(said, .loudspeaker, on: Self.note, lastKey: { 10 }))
+    }
+
+    @Test("what is filled in is kept however long ago the last key was", arguments: ["abre o Notas", "open Notes"], [nil as MeasuredVoice?, .partly])
+    func aFormLeftHalfway(said: String, measured: MeasuredVoice?) async {
+        for form in [Self.writing("Rua das Flores, 1"), Self.writing("Rua", in: .comboBox), Self.writing(nil, subrole: "AXSecureTextField", called: "Senha")] {
+            #expect(await !isHere(said, measured, on: form, lastKey: { 86_400 }))
+        }
+    }
+
+    @Test("in front of a long text nothing else is easier, however long ago the last key was", arguments: [
+        "fecha o Notas", "esconde o Notas", "abre o Notas e cria uma nota", "quit Notes", "hide Notes", "abre o Notas e escreve oi", "open Notes and type hi",
+        "abre o Safari e entra no YouTube", "abre o YouTube", "open YouTube", "envia a mensagem", "escreve oi", "abre o Calendário",
+    ])
+    func onlyComingToTheFront(said: String) async {
+        #expect(await !isHere(said, on: Self.note, lastKey: { 86_400 }))
+    }
+
+    @Test("what nobody could measure opens nothing in front of whoever is writing", arguments: [
+        "abre o Notas", "open Notes", "vai pro Notas", "abre o Calendário", "open the calendar", "fecha o Notas", "abre o YouTube", "open YouTube",
+    ])
+    func nobodyMeasured(said: String) async {
+        #expect(await !isHere(said, nil, on: Self.writing("Rua das Flores, 1")))
+        #expect(await !isHere(said, nil, on: Self.writing(nil, subrole: "AXSecureTextField", called: "Senha")))
+        #expect(await !isHere(said, nil, on: Self.note, lastKey: { 1 }))
+        #expect(await !isHere(said, nil, on: Self.note), "nobody can tell when")
+        #expect(await isHere(said, nil, on: Self.note, lastKey: { TargetHere.stillWriting }))
+        #expect(await isHere(said, nil, on: Self.writing("")))
+        #expect(await isHere(said, nil, on: Self.writing("receita de pão", called: "Pesquisar")))
+        #expect(await isHere(said, nil, on: Self.browser), "with the cursor in no field")
+    }
+
+    @Test("a page covers the one being filled in, in the same browser too; an app does not cover itself")
+    func inTheSameApp() async {
+        let form = Self.writing("Rua das Flores, 1", app: "com.example.Safari")
+        #expect(await !isHere("abre o YouTube", nil, on: form))
+        #expect(await isHere("abre o Safari", nil, on: form))
+    }
+
+    @Test("the field in focus, and the last key, are asked about only when an app would come in front of it", arguments: [
+        ("abre o Notas", MeasuredVoice.partly as MeasuredVoice?, 1, 1), ("abre o Notas", nil, 1, 1), ("abre o YouTube", nil, 1, 1), ("fecha o Notas", nil, 1, 1), ("fecha o Notas", .partly, 1, 0),
+        ("abre o Notas", .mixed, 0, 0), ("abre o Notas", .room, 0, 0), ("abre o Notas", .silence, 0, 0), ("abre o Notas", .loudspeaker, 0, 0), ("abre o Calendário", .partly, 0, 0),
+        ("fecha a aba do clube de xadrez", nil, 0, 0), ("fecha o YouTube", nil, 0, 0), ("pausa a música", nil, 0, 0), ("pare", nil, 0, 0), ("o jogo de ontem foi bom", nil, 0, 0),
+        ("o jogo de ontem foi bom", .partly, 0, 0), ("what is in Notes", nil, 0, 0),
+    ])
+    func askedOnlyThen(said: String, measured: MeasuredVoice?, focus: Int, key: Int) async {
+        let reader = WatchedFocus(base: FakeAccessibilityReader(snapshots: [Self.note])), keys = Box(0)
+        let passes = await isHere(said, measured, on: Self.note, reader: reader, lastKey: { keys.update { $0 += 1 }; return 10 })
+        #expect(reader.asked.value == focus && keys.value == key)
+        if measured == nil { #expect(passes, "what opens nothing passes as it did") }
+        for other in [Self.writing("Rua das Flores, 1"), Self.writing(""), Self.writing("pão", called: "Pesquisar"), Self.writing(nil, subrole: "AXSecureTextField")] {
+            _ = await isHere(said, measured, on: other, lastKey: { keys.update { $0 += 1 }; return 10 })
+        }
+        #expect(keys.value == key, "nor in front of any other field")
+    }
+
     @Test func aTabIsStillATabWhereAVideoPlays() async {
         #expect(await isHere("fecha a aba do clube de xadrez", on: Self.video))
         #expect(await isHere("fecha a aba da aula de violão", on: Self.video), "the one in front")
@@ -262,6 +332,15 @@ struct TargetHereTests {
         #expect(waits.value == [TargetHere.limit])
     }
 
+    @Test("nor is the field in focus, and what would come in front of it does not", arguments: [nil as MeasuredVoice?, .partly])
+    func theFocusIsNotWaitedForLongerThanTheLimit(measured: MeasuredVoice?) async {
+        let waits = Box<[Duration]>([])
+        var target = TargetHere(applications: Apps(), reader: NeverAnswers(front: AppRef(bundleID: "com.example.editor", name: "Editor", pid: 1)))
+        target.clock = RouterClock(now: { .zero }, sleep: { limit in waits.update { $0.append(limit) } })
+        #expect(await !target.isHere(for: "abre o Notas", measured: measured, fastPath: FastPathEngine(appResolver: Apps()), locale: "pt-BR"))
+        #expect(waits.value == [TargetHere.limit])
+    }
+
     @Test("the name of a tab in a sentence", arguments: [
         ("Clube de Xadrez - Aulas", "fecha a guia do clube de xadrez aí", true), ("Clube de Xadrez de São Paulo", "fecha a guia do clube de xadrez", true),
         ("(3) Xadrez | Fórum", "tira a aba do xadrez", true), ("Xadrez para iniciantes", "tira a aba do xadrez", false),
@@ -275,7 +354,12 @@ struct TargetHereTests {
 /// A window that does not answer Accessibility.
 private struct NeverAnswers: AccessibilityReader {
     private struct Unused: Error {}
-    func frontmostApplication() async throws -> AppRef? { nil }
+    var front: AppRef?
+    func frontmostApplication() async throws -> AppRef? { front }
+    func focusedElementNow(in app: AppRef) async throws -> ScreenElement? {
+        try await Task.sleep(for: .seconds(600))
+        return nil
+    }
     func snapshot(_ query: AccessibilityQuery) async throws -> AccessibilitySnapshot {
         try await Task.sleep(for: .seconds(600))
         throw Unused()
@@ -284,5 +368,22 @@ private struct NeverAnswers: AccessibilityReader {
     func perform(_ actionName: String, on element: ElementID) async throws { throw Unused() }
     func setValue(_ value: String, on element: ElementID) async throws { throw Unused() }
     func focus(_ element: ElementID) async throws { throw Unused() }
+    func changes(for app: AppRef?) -> AsyncStream<AccessibilityChange> { AsyncStream { $0.finish() } }
+}
+
+/// Counts how many times somebody asks which field has the focus.
+private struct WatchedFocus: AccessibilityReader {
+    let base: FakeAccessibilityReader
+    let asked = Box(0)
+    func frontmostApplication() async throws -> AppRef? { try await base.frontmostApplication() }
+    func focusedElementNow(in app: AppRef) async throws -> ScreenElement? {
+        asked.update { $0 += 1 }
+        return try await base.focusedElementNow(in: app)
+    }
+    func snapshot(_ query: AccessibilityQuery) async throws -> AccessibilitySnapshot { try await base.snapshot(query) }
+    func element(at point: Point) async throws -> ScreenElement? { nil }
+    func perform(_ actionName: String, on element: ElementID) async throws {}
+    func setValue(_ value: String, on element: ElementID) async throws {}
+    func focus(_ element: ElementID) async throws {}
     func changes(for app: AppRef?) -> AsyncStream<AccessibilityChange> { AsyncStream { $0.finish() } }
 }

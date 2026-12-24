@@ -8,10 +8,13 @@ import Foundation
 /// - a click at a point where nothing can be read, in an application known to work on documents (`.documentEditing`);
 /// - a plain key (Space, arrows, letters), also when the focused element cannot be read;
 /// - a common shortcut (`CommonActionPolicy.isCommonShortcut`), reloading, saving, full screen and moving by word;
-/// - a digit, when the focus was read and is no protected field, or when the person said that digit.
+/// - a digit, when the focus was read and is no protected field, or when the person said that digit;
+/// - for whoever asks from near the Mac, going to the start or the end of a text, the folders of the Finder's Go menu, and the
+///   Return that lets the name of an item of the Finder be written.
 ///
 /// Sending, closing, quitting, copying and pasting are never decided here, whatever the focus: they belong to
-/// `ConfirmationCategoryPolicy`, which lets them run when the person's own words asked for them. A step with
+/// `ConfirmationCategoryPolicy`, which lets them run when the person's own words asked for them. The one key it does not
+/// know is Safari's "Close Other Tabs", which here follows the words too. A step with
 /// any reason of its own (send, payment, data loss, install...) is refused by the same rule.
 enum EverydayActionPolicy {
     /// Whether `step`, which the gate would confirm, runs without a question.
@@ -140,6 +143,11 @@ enum EverydayActionPolicy {
         }
         // Selecting to the end of the line or of the text.
         if isInText, isNear, combo.modifiers == [.command, .shift], ["up", "down", "left", "right"].contains(combo.key) { return true }
+        // Going to the start or the end of the text.
+        if isInText, isNear, combo.modifiers == [.command], ["home", "end"].contains(combo.key) { return true }
+        if isNear, opensAFolder(combo, in: target.app) || startsRenaming(combo, target) { return true }
+        if isNear, combo.key == "w", combo.modifiers == [.command, .option], target.app?.bundleID?.lowercased() == "com.apple.safari",
+           RequestIntent(requestText).asksToCloseTheOtherTabs { return true }
 
         // Return sends or submits and Delete deletes. A character written in the text box of a conversation is
         // the message, not its sending.
@@ -167,6 +175,27 @@ enum EverydayActionPolicy {
         if modifiers == [.command] { return ["r", "s", "p"].contains(combo.key) }
         if modifiers == [.control, .command] { return combo.key == "f" }
         return modifiers == [.option] && ["up", "down", "left", "right"].contains(combo.key)
+    }
+
+    /// The Finder's Go menu: these keys only show a folder, and mean something else in any other application. "Connect to
+    /// Server" is not one of them.
+    private static func opensAFolder(_ combo: KeyCombo, in app: AppRef?) -> Bool {
+        guard app?.bundleID?.lowercased() == "com.apple.finder" else { return false }
+        return combo.modifiers == [.command, .option] && combo.key == "l"
+            || combo.modifiers == [.command, .shift] && goMenuKeys.contains(combo.key)
+    }
+
+    /// Applications, computer, desktop, recents, "go to folder", home, iCloud Drive, network, library, documents, AirDrop, shared
+    /// and utilities, in the order of their keys.
+    private static let goMenuKeys: Set<String> = ["a", "c", "d", "f", "g", "h", "i", "k", "l", "o", "r", "s", "u"]
+
+    /// Return on an item of the Finder lets its name be written. A dialog over the list takes the key for its own button, and in
+    /// the window that connects to a server Return connects.
+    private static func startsRenaming(_ combo: KeyCombo, _ target: TargetContext) -> Bool {
+        guard combo.key == "return", combo.modifiers.isEmpty, target.app?.bundleID?.lowercased() == "com.apple.finder",
+              target.sensitiveFlows.isEmpty, target.dialogText == nil, !target.isInsideNotice, let role = target.element?.role else { return false }
+        let window = SafetyTextAnalysis.normalized(target.windowTitle ?? "")
+        return [.list, .row, .cell, .image].contains(role) && !["servidor", "server"].contains(where: window.contains)
     }
 
     private static let navigationKeys: Set<String> = [

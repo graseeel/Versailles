@@ -848,7 +848,7 @@ struct AppShellTests {
         #expect(await reads.value == 0)
         for step in [paste, menuPaste, axPaste, implicitAXPaste] {
             let enriched = await enrichment.enrichment(for: step, snapshot: messages)
-            #expect(enriched.clipboard == ClipboardAssessment(isEmpty: false, textLength: 1))
+            #expect(enriched.clipboard == ClipboardAssessment(isEmpty: false, textLength: 1, hasLineBreak: false))
             #expect(enriched.sensitiveFlows == [.messaging])
         }
         #expect(await reads.value == 4)
@@ -862,7 +862,7 @@ struct AppShellTests {
         let englishMenuPaste = ActionStep(id: UUID(),
             action: .click(target: .element(englishItemID), button: .left, count: 1), origin: .planner)
         let englishResult = await enrichment.enrichment(for: englishMenuPaste, snapshot: englishTree)
-        #expect(englishResult.clipboard == ClipboardAssessment(isEmpty: false, textLength: 1))
+        #expect(englishResult.clipboard == ClipboardAssessment(isEmpty: false, textLength: 1, hasLineBreak: false))
         #expect(await reads.value == 5)
     }
 

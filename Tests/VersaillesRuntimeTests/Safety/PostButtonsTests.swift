@@ -53,12 +53,30 @@ struct PostButtonsTests {
         for way in [RequestSpeaker.person, .caller, .anyone] { #expect(await Self.runs(label, way), "\(label) \(way)") }
     }
 
-    @Test(arguments: ["Post", "Post reply", "Postar", "Reply", "Tweet", "Comment", "Save and post", "Save & post", "Save, post", "Save / Post", "Save. Post",
-                      "Salvar e publicar", "Salvar post e responder", "Save post and reply", "Post comment", "Responder", "Save comment", "Like and comment",
+    @Test(arguments: ["Post", "Post reply", "Postar", "Tweet", "Save and post", "Save & post", "Save, post", "Save / Post", "Save. Post",
+                      "Salvar e publicar", "Salvar post e responder", "Save post and reply", "Post comment", "Save comment", "Like and comment",
                       "Curtir e comentar", "Delete post", "Pin post", "Share post"])
     func whatPublishesAsks(_ label: String) async {
         for way in [RequestSpeaker.caller, .anyone, .loudspeaker] { #expect(await !Self.runs(label, way), "\(label) \(way)") }
         #expect(await Self.runs(label, .person), "with the shortcut it runs as before")
+    }
+
+    /// By the name alone they may publish or open where to write. With nothing written on the page they open.
+    @Test(arguments: ["Responder", "Comentar", "Reply", "Comment"])
+    func withNothingWrittenTheyOnlyOpen(_ label: String) async {
+        for way in [RequestSpeaker.person, .caller, .anyone] {
+            for origin in [ActionOrigin.fastPath, .planner] {
+                #expect(await Self.runs(label, way, origin: origin), "\(way) \(origin)")
+                #expect(await Self.runs(label, way, origin: origin, beside: [Self.field("")]), "\(way) \(origin)")
+            }
+        }
+        for way in [RequestSpeaker.caller, .anyone] {
+            #expect(await !Self.runs(label, way, beside: [Self.field("Rascunho")]), "\(way)")
+            #expect(await !Self.runs(label, way, beside: [Self.field(nil)]), "\(way): the field does not say what it holds")
+            #expect(await !Self.runs(label, way, injection: 0.6), "\(way): a suspicious page")
+        }
+        for way in [RequestSpeaker.overheard, .loudspeaker] { #expect(await !Self.runs(label, way), "\(way)") }
+        #expect(await !Self.runs(label, .person, origin: .untrusted))
     }
 
     @Test func aButtonWithTwoNamesIsTheOneThatPublishes() async {
@@ -82,8 +100,7 @@ struct PostButtonsTests {
         for way in [RequestSpeaker.caller, .anyone, .loudspeaker] {
             #expect(await !Self.runs("Responder", way, opensAReply: true, beside: [Self.field("Rascunho")]), "\(way)")
             #expect(await !Self.runs("Responder", way, opensAReply: true, beside: [dialog]), "\(way)")
-            #expect(await !Self.runs("Responder", way), "\(way)")
-            #expect(await !Self.runs("Responder", way, opensAReply: true, origin: .planner), "a model cannot say so")
+            #expect(await !Self.runs("Responder", way, opensAReply: true, origin: .planner, beside: [Self.field("Rascunho")]), "a model cannot say so")
             #expect(await !Self.runs("Pagar", way == .caller ? .caller : .loudspeaker, opensAReply: true), "another reason still asks")
         }
     }

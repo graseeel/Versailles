@@ -385,7 +385,8 @@ public struct SessionAssembly: Sendable {
         listening = SharedMicrophone(microphone, tail: tail, mayOpen: mayOpenStopMicrophone ?? Self.microphoneIsAllowed)
         self.speakers = AssistantSpeakers(speakers, tail: tail)
         self.overlay = overlay
-        self.gateEnrichment = gateEnrichment ?? SessionGateEnrichment(readAddress: { await accessibility.address(of: $0) })
+        self.gateEnrichment = gateEnrichment ?? SessionGateEnrichment(
+            readAddress: { await accessibility.address(of: $0) }, readAgain: { await StepReread.of($0, on: $1, with: accessibility) })
         self.installedApplications = installedApplications
         self.acceptsInput = acceptsInput
     }

@@ -186,6 +186,9 @@ public enum ConfirmationCategoryPolicy {
     ) -> Bool {
         // With something playing, the name of the button may be an advertisement's.
         if speaker != .loudspeaker, SubscriptionButton.onlyOpensThePlan(step, reasons: reasons, context: context, requestText: requestText) { return false }
+        // "Fechar Outras Abas" in a menu closes tabs, like Cmd+W, and "fecha as outras" asked for exactly that.
+        if speaker == .anyone, closesTheOthersAsAsked(step, reasons: reasons, target: context.target, requestText: requestText)
+            || copiesOrPastesAsAsked(step, reasons: reasons, context: context, requestText: requestText) { return false }
         // The person chose not to be asked: somebody near the Mac sends and publishes like the shortcut.
         if !asksWithoutShortcut, speaker == .caller || speaker == .anyone, onlyReachesOthers(step, reasons: reasons, context: context) {
             return speaker == .anyone
@@ -310,6 +313,36 @@ public enum ConfirmationCategoryPolicy {
             return false
         }
         return RequestIntent.isSurface(Set(words.filter { !ActionVerbs.close.contains($0) }))
+    }
+
+    private static func closesTheOthersAsAsked(
+        _ step: ActionStep, reasons: [SafetyReason], target: TargetContext, requestText: String?
+    ) -> Bool {
+        guard isClickLike(step.action), Set(reasons).subtracting(contextReasons) == [.possibleDataLoss],
+              !isDiscardLabel(SafetyTextAnalysis.elementText(target.element)) else { return false }
+        let words = RequestIntent.words(SafetyTextAnalysis.visibleName(target.element))
+        guard words.contains(where: ActionVerbs.close.contains), !words.contains(where: ActionVerbs.quit.contains) else { return false }
+        return RequestIntent(requestText).asksToCloseTheOthers(Set(words.filter { !ActionVerbs.close.contains($0) }))
+    }
+
+    /// Whether a step copies or pastes, and the words asked for that very thing: "copia" releases no paste. In a terminal, near a
+    /// password or a payment, and when the text to paste could send by itself, the words are not enough.
+    private static func copiesOrPastesAsAsked(
+        _ step: ActionStep, reasons: [SafetyReason], context: SafetyContext, requestText: String?
+    ) -> Bool {
+        let own = Set(reasons).subtracting(contextReasons), target = context.target
+        let isAPaste = SafetyTextAnalysis.isPasteInvocation(step.action, element: target.element)
+        guard isCopyOrPaste(step.action, context: context),
+              own.isEmpty || isAPaste && own == [.sensitiveDataInput] && target.sensitiveFlows == [.messaging],
+              !target.isShellSurface, !target.isPasswordManagerSurface, !SafetyTextAnalysis.isSecureTextField(target),
+              !target.isFocusedElementSecure, target.sensitiveFlows.isSubset(of: [.messaging]),
+              target.element.map(isPaymentDetail) != true else { return false }
+        let asked = RequestIntent(requestText).acts
+        guard isAPaste else { return asked.contains(.copy) }
+        // "Colar" in a menu does not say which field takes the text.
+        guard asked.contains(.paste), case .press = step.action, let clipboard = context.clipboard,
+              !clipboard.containsSensitiveData, !clipboard.containsSecret else { return false }
+        return !clipboard.hasLineBreak || !RiskClassifier.returnMayCommit(in: context)
     }
 
     private static let writing: Set<ElementRole> = [.textField, .textArea, .comboBox]
@@ -439,7 +472,8 @@ public enum ConfirmationCategoryPolicy {
             return intent.acts.contains(.signOut) || intent.asksToQuit(app: target.app)
         }
         // "Fechar conta" is not "Fechar".
-        return RequestIntent.isSurface(object) ? intent.asksToClose(app: target.app) : intent.asksToClose(named: object)
+        return RequestIntent.isSurface(object) ? intent.asksToClose(app: target.app)
+            : intent.asksToClose(named: object) || intent.asksToCloseTheOthers(object)
     }
 
     /// Cmd+W or Cmd+Q.

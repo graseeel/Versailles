@@ -132,10 +132,65 @@ enum PlayerControls {
                              app: snapshot.app)
     }
 
+    /// Other places of the bar for a click whose own is taken by something of the player: another height at the same second
+    /// (a bar is some points tall) and, when no exact time was asked for, the nearest one beside it, up to a hundredth of the
+    /// bar away. None under what holds the whole bar.
+    static func places(beside point: Point, on bar: Rect, under cover: Rect?, mayMove: Bool) -> [Point] {
+        let heights = [bar.maxY - 1, bar.minY + 1].filter { $0 > bar.minY && $0 < bar.maxY && abs($0 - point.y) >= 1 }
+        var places = heights.map { Point(x: point.x, y: $0) }
+        if mayMove {
+            let reach = bar.size.width / 100
+            let sides = cover.map { [$0.minX - 2, $0.maxX + 2] } ?? [point.x + reach, point.x - reach]
+            places += sides.filter { abs($0 - point.x) <= reach && $0 > bar.minX && $0 < bar.maxX }
+                .sorted { abs($0 - point.x) < abs($1 - point.x) }.map { Point(x: $0, y: point.y) }
+        }
+        return Array(places.filter { cover?.contains($0) != true }.prefix(3))
+    }
+
     static let underWindowNote = "Another window is drawn over the player's control, so it cannot be clicked, and the control "
         + "did not move by itself. Nothing was changed. Find another way, or say it cannot be done."
 
     /// For the model that takes the request over.
     static let coveredNote = "The click on the player's control was refused twice because something else is drawn over it, also "
         + "after moving the pointer over the player. Nothing was changed. Find another way, or say it cannot be done."
+}
+
+/// The bar's own value, and the keys a slider has to take (Home, End, Page Up, Page Down, arrows), for a place far from where
+/// the media is. How far a page and an arrow go is not known before the first ones: it is read from the bar.
+enum ProgressBarKeys {
+    /// The most keys one request sends together.
+    static let most = 60
+
+    /// The value of the bar at `goal` seconds, in the unit of the bar: seconds, or a share between its ends.
+    static func value(for goal: Int, of total: Int, on bar: ScreenElement) -> String? {
+        guard let low = bar.minValue, let high = bar.maxValue, high > low, total > 0, bar.value.flatMap(Double.init) != nil else { return nil }
+        let value = low + (high - low) * min(max(Double(goal) / Double(total), 0), 1)
+        return high - low >= 100 && value == value.rounded() ? String(Int(value)) : String(value)
+    }
+
+    enum First: Equatable { case home, end, page }
+
+    /// What the way to `goal` begins with. The end is only for who asked for it: passing by it ends the media, and some
+    /// players then start it over.
+    static func first(from now: Int, to goal: Int, total: Int) -> First {
+        if goal >= total - 1 { return .end }
+        return goal <= 1 || goal < abs(goal - now) ? .home : .page
+    }
+
+    /// The media goes on playing between two readings: a page a second off a number of steps is that number of them.
+    static func whole(_ page: Int, of step: Int?) -> Int {
+        guard let step, step > 2 else { return page }
+        let whole = Int((Double(page) / Double(step)).rounded()) * step
+        return whole > 0 && abs(whole - page) <= 1 ? whole : page
+    }
+
+    /// The pages and arrows that end nearest to `goal`, never by the end; negative for back. Nil: too many of them.
+    static func plan(from now: Int, to goal: Int, page: Int, step: Int?, total: Int) -> (pages: Int, steps: Int)? {
+        guard page > 0 else { return nil }
+        var pages = Int((Double(goal - now) / Double(page)).rounded())
+        if pages > 0, now + pages * page >= total - 1 { pages -= 1 }
+        let rest = goal - now - pages * page
+        let steps = step.map { Int((Double(rest) / Double(max($0, 1))).rounded()) } ?? 0
+        return abs(pages) + abs(steps) <= most ? (pages, steps) : nil
+    }
 }

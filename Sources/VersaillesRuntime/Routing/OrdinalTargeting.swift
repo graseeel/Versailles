@@ -884,6 +884,7 @@ public struct SearchFieldTargeting: Sendable {
         }
         // "… nas minhas mensagens": where to look is not what to type. The model sees which field that is.
         guard Self.isContentQuery(tokens.map(word), hadLead: hadLead),
+              !SearchSites.isOfOneInFront(tokens.map(word), after: word(verb), isClear: hadLead, spelled: { tokens[$0] }),
               !SearchSites.pointsAtTheScreen(tokens.flatMap { TextNormalizer.words(word($0)) }) else { return nil }
         let query = tokens.joined(separator: " ").trimmingCharacters(in: trim)
         return query.isEmpty ? nil : query

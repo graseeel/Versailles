@@ -7763,8 +7763,8 @@ public actor SessionCoordinator {
         if turnOpenedApplication == nil, !isOurs, let button = await pageButton(for: kind, isMail: isMail, in: front, generation: generation) {
             return .model(note: NewItemPlace.pageNote(kind: kind, button: button), isPossible: true)
         }
-        // "Aqui", and the one in front makes none: no other application is opened over it.
-        if saidHere {
+        // "Aqui", and the one in front makes none: no other application is opened over it, unless the word points at nothing there.
+        if saidHere, !(ItemApplications.needsSaying(kind) && ItemApplications.hereIsNowhere(front.bundleID)) {
             return .model(note: isMail ? NewItemPlace.messageNote(application: front.name) : Self.missingItemNote(application: front.name, kind: kind), isPossible: isMail)
         }
         let (maker, titles) = await NewItemPlace(resolver: applicationResolver, listing: dependencies.openApplications, probe: probe, timeSource: timeSource)

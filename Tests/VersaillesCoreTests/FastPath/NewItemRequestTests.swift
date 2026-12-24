@@ -32,6 +32,25 @@ struct NewItemRequestTests {
         )
     }
 
+    // MARK: In what is open
+
+    @Test("To add something here is to put it in what is open, and is no new item", arguments: [
+        "adiciona uma planilha aqui", "adicione aqui um arquivo", "aqui, adiciona um documento", "adiciona uma nota nova aqui, por favor", "adiciona uma planilha nesta janela",
+        "add a file here", "add a new spreadsheet right here", "please add a document here",
+    ])
+    func addedToWhatIsOpen(_ text: String) {
+        #expect(evaluate(text).actions.isEmpty, "\(text): \(evaluate(text).actions)")
+        #expect(NewItemKind.requested(in: text) == nil, "\(text)")
+    }
+
+    @Test("To make one here, to add one with no place, and a tab or a window are as they were", arguments: [
+        ("cria uma planilha aqui", "n"), ("faz um arquivo aqui", "n"), ("nova nota aqui", "n"), ("adiciona uma planilha", "n"), ("adiciona uma aba aqui", "t"),
+        ("adiciona uma janela aqui", "n"), ("create a file here", "n"), ("make a note here", "n"), ("add a document", "n"), ("add a tab here", "t"),
+    ])
+    func madeWhereItIsSaid(_ text: String, key: String) throws {
+        #expect(evaluate(text).actions == [.press(try KeyCombo(key: key, modifiers: [.command]))], "\(text): \(evaluate(text).actions)")
+    }
+
     // MARK: One more
 
     /// The words, what was asked before them, and the request they stand for.

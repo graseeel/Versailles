@@ -3098,8 +3098,9 @@ public actor SessionCoordinator {
         let exchange = RecentConversation.Exchange(said: said.text, outcome: outcome, thread: thread, text: turnText)
         if outcome == .notDone, turnPageLookedAt == nil, let snapshot = currentObservation?.snapshot, let provider = dependencies.gateContextEnrichmentProvider {
             // No step made the gate look at the page, and what was asked there may be about money. It is kept once that is known.
-            lateLook = Task.detached(priority: .utility) { [begun = turnTimesForgotten] in
-                if await Self.isOfMoney(snapshot, provider) { conversation.forgetWhatWasSaid() } else { conversation.note(exchange, at: now, begun: begun) }
+            lateLook = Task.detached(priority: .utility) { [begun = turnTimesForgotten, cleared = conversation.timesCleared] in
+                if await Self.isOfMoney(snapshot, provider) { return conversation.forgetWhatWasSaid() }
+                conversation.note(exchange, at: now, begun: begun, cleared: cleared)
             }
             return
         }
@@ -3225,9 +3226,12 @@ public actor SessionCoordinator {
             try Task.checkCancellation()
         }
         let remainingTime = remainingDuration(until: turnDeadline)
+        // The picture is of the whole display, and what is beside the window in front was looked at by nobody. For words in doubt the list
+        // of that window is enough to tell whom they are for; once they are taken, the next rounds see what those of any request do.
+        let pictured = transcript.goesOn == .perhaps ? nil : observation
         var routingContext = RoutingContext(
             snapshot: typedIntoHiddenFields.annotating(observation.snapshot),
-            screenImage: observation.image,
+            screenImage: pictured?.image,
             history: history,
             iteration: 0,
             remainingSteps: max(0, configuration.maxStepsPerTurn - executedSteps),
@@ -3237,11 +3241,11 @@ public actor SessionCoordinator {
             snapshotGeneration: observation.generation,
             replanReason: redecisionReason,
             // Geometry and metadata travel with the image/snapshot from the same observation.
-            screenImageFrameInPoints: observation.imageFrameInPoints,
+            screenImageFrameInPoints: pictured?.imageFrameInPoints,
             observationMetadata: observation.metadata
         )
         routingContext.earlier = turnEarlier
-        routingContext.pictureCheck = pictureCheck(for: observation)
+        routingContext.pictureCheck = pictureCheck(for: pictured)
         if PlayerControls.playsOrPauses(transcript) {
             routingContext.audioPlaying = await dependencies.mediaPlayback?.isAudioPlaying()
         }
@@ -3989,6 +3993,26 @@ public actor SessionCoordinator {
         return TabSearch.comparable(was) == TabSearch.comparable(now)
     }
 
+    /// Whether what was in front as the model was asked about words in doubt still is. Nothing shows that they are being judged, so
+    /// whoever is there goes on working, and a key goes to the window of the moment.
+    private func isStillInFront(_ asked: AccessibilitySnapshot?, generation: UInt64) async -> Bool {
+        guard let asked else { return false }
+        let now: AccessibilitySnapshot
+        if let glance = await dependencies.observer.glance() {
+            now = glance.snapshot
+        } else {
+            // No window, a dialog of the system or a password field: the glance leaves them to a whole reading.
+            guard let whole = try? await reobserveForLoop(after: .wait(milliseconds: 0), picture: false),
+                  activeTurnGeneration == generation, !Self.isPrivate(whole) else { return false }
+            currentObservation = whole
+            observationLacksPicture = true
+            now = whole.snapshot
+        }
+        if let isTheSame = FrontWindow.isTheSame(now, as: asked) { return isTheSame }
+        if let tab = FrontWindow.tab(of: asked), let isSelected = await dependencies.observer.isStillSelected(tab) { return isSelected }
+        return FrontWindow.hasTheSameTitle(now, as: asked)
+    }
+
     /// The words were for somebody else in the room. Nothing is shown, said or kept of them, and the open window goes on.
     /// `refused`: the model said so. With no answer of it, nothing says that people are talking there.
     private func endUnaddressed(refused: Bool, generation: UInt64) async {
@@ -4164,6 +4188,10 @@ public actor SessionCoordinator {
                         case .control(.notForIt), .control(.done), .lineError: break
                         case .answering where !mayBeAnswered, .control(.answer) where !mayBeAnswered: break reading
                         case .action, .answering, .control:
+                            guard await isStillInFront(routedScreen, generation: generation) else {
+                                diagnose("words in doubt: what was in front is not there any more")
+                                return await endUnaddressed(refused: false, generation: generation)
+                            }
                             if let mayTake = dependencies.mayTakeWordsInDoubt, await !mayTake() {
                                 return await endUnaddressed(refused: false, generation: generation)
                             }

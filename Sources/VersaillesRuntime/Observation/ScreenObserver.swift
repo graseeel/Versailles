@@ -746,6 +746,14 @@ public actor ScreenObserver: EarlyReadingObserver, PageInstructionScanning {
         return await probe(front, forTyping: false)
     }
 
+    public func isStillSelected(_ tab: ScreenElement) async -> Bool? {
+        // Of another reading, the same identifier may name another element.
+        guard !stopped, latestObservation?.update.snapshot.elements.contains(tab) == true,
+              let signs = await accessibilityReader.signs(of: [tab.id])?().first.flatMap({ $0 }) else { return nil }
+        if signs.isGone { return false }
+        return signs.isSelected == nil && signs.state == nil ? nil : signs.isSelected == true || signs.state == 1
+    }
+
     /// The window around a page and the controls the page shows, without the picture: enough for a step the person's
     /// words already decide. Nil when a whole reading is at hand or on its way, which serves better.
     public func controls() async -> ObservationUpdate? {
@@ -898,9 +906,10 @@ public actor ScreenObserver: EarlyReadingObserver, PageInstructionScanning {
         focus?.id = ElementID(rawValue: "ready-focus")
         focus?.isFocused = true
         let target = focus ?? window
-        let snapshot = AccessibilitySnapshot(
+        var snapshot = AccessibilitySnapshot(
             app: front, windowTitle: tree.windowTitle, elements: [window] + (focus.map { [$0] } ?? []), capturedAt: Date()
         )
+        snapshot.windowIdentity = tree.windowIdentity
         let metadata = ObservationMetadata(
             focusedApp: front,
             focusedElement: ObservedFocusedElement(id: target.id, owner: front, rawRole: target.rawRole,

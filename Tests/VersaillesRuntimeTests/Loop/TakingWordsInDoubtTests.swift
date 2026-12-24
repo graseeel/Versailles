@@ -95,6 +95,114 @@ struct TakingWordsInDoubtTests {
         await turn.value
     }
 
+    /// Nothing on the screen says that the words are being judged, so whoever is there goes on working: another tab, another window. "Close
+    /// that window too" was about the one that was in front when it was said.
+    @Test("a key for the window that was in front goes to no other that came there meanwhile")
+    func anotherWindowCameMeanwhile() async {
+        let room = Room()
+        let turn = await room.hear()
+        var other = LoopTestFixtures.snapshot()
+        other.windowTitle = "Outra janela"
+        let now = ObservationUpdate(snapshot: other, generation: 2)
+        await room.observer.setObservation(now)
+        await room.observer.answerGlance(now)
+        room.answer(Self.close, .control(.done))
+        await turn.value
+        #expect(await room.executor.executedSteps.isEmpty)
+    }
+
+    /// The screen the model was asked about, what is in front once it answers, and what the tab says of itself. `isGlance`: false when
+    /// only a whole reading tells.
+    struct Front: Sendable, CustomTestStringConvertible {
+        var testDescription: String
+        var before: AccessibilitySnapshot, now: AccessibilitySnapshot
+        var isSelected: Bool?
+        var isGlance = true
+
+        init(_ name: String, _ before: AccessibilitySnapshot, _ now: AccessibilitySnapshot, isSelected: Bool? = nil, isGlance: Bool = true) {
+            (testDescription, self.before, self.now, self.isSelected, self.isGlance) = (name, before, now, isSelected, isGlance)
+        }
+    }
+
+    private static func window(_ title: String?, _ identity: UInt64? = nil, tabs: Int = 0, page: Bool = false, pid: Int32 = 42) -> AccessibilitySnapshot {
+        var screen = LoopTestFixtures.snapshot()
+        (screen.app.pid, screen.windowTitle, screen.windowIdentity) = (pid, title, identity)
+        for index in 0..<tabs {
+            screen.elements.append(ScreenElement(
+                id: ElementID(rawValue: "tab\(index)"), role: .tab, rawRole: "AXRadioButton", title: index == 0 ? title : "Aba \(index)",
+                frame: Rect(x: Double(index) * 100, y: 0, width: 100, height: 20), isSelected: index == 0))
+        }
+        if page { screen.elements.append(ScreenElement(id: ElementID(rawValue: "page"), role: .group, rawRole: "AXWebArea")) }
+        return screen
+    }
+
+    private static func withAPasswordInFocus(_ screen: AccessibilitySnapshot) -> AccessibilitySnapshot {
+        var screen = screen
+        let field = ScreenElement(id: ElementID(rawValue: "s"), role: .textField, rawRole: "AXTextField", subrole: "AXSecureTextField", isFocused: true)
+        screen.elements.append(field)
+        screen.focusedElement = field.id
+        return screen
+    }
+
+    private func steps(_ front: Front) async -> (count: Int, room: Room) {
+        let room = Room()
+        await room.observer.setObservation(ObservationUpdate(snapshot: front.before, generation: 1))
+        let turn = await room.hear()
+        let now = ObservationUpdate(snapshot: front.now, generation: 2)
+        if front.isGlance { await room.observer.answerGlance(now) } else { await room.observer.setObservation(now) }
+        await room.observer.answerSelected(front.isSelected)
+        room.answer(Self.close, .control(.done))
+        await turn.value
+        return (await room.executor.executedSteps.count, room)
+    }
+
+    @Test("over another window, tab or application they are left with no sign", arguments: [
+        Front("another application, with a window of the same name", window("Contas"), window("Contas", pid: 7)),
+        Front("another window of the same name", window("Sem título", 1), window("Sem título", 2)),
+        Front("another tab", window("Contas", 1, tabs: 2), window("Aba 1", 1), isSelected: false),
+        Front("another tab of the same name", window("Contas", 1, tabs: 2), window("Contas", 1), isSelected: false),
+        Front("another tab, which nobody could ask", window("Contas", 1, page: true), window("Aba 1", 1)),
+        Front("another window, with nothing but its name", window("Pedido 2"), window("Pedido 3")),
+        Front("a dialog with no name", window("Contas"), window(nil)),
+        Front("a password now, which the glance leaves out", window("Contas"), withAPasswordInFocus(window("Contas")), isGlance: false),
+        Front("another window, only seen by a whole reading", window("Contas"), window("Notas"), isGlance: false),
+    ])
+    func whatWasInFrontIsGone(_ front: Front) async {
+        let (count, room) = await steps(front)
+        #expect(count == 0)
+        #expect(await room.signs() == Self.none)
+    }
+
+    @Test("what a title says of itself does not leave them", arguments: [
+        Front("a message came", window("(3) Caixa de entrada"), window("(4) Caixa de entrada")),
+        Front("a clock", window("24:59 - Foco"), window("24:58 - Foco")),
+        Front("the song of a player, or a document that was saved", window("Uma música", 1), window("Outra música", 1)),
+        Front("the page ended loading", window("exemplo.com", 1, tabs: 2, page: true), window("Exemplo - início", 1), isSelected: true),
+        Front("the page ended loading, and nobody knows which window it is", window("exemplo.com", tabs: 2), window("Exemplo - início"), isSelected: true),
+        Front("no window at all, before and after", window(nil), window(nil), isGlance: false),
+    ])
+    func whatWasInFrontStays(_ front: Front) async {
+        #expect(await steps(front).count == 1)
+    }
+
+    /// A tab is asked, and the window looked at, only for words that the model takes.
+    @Test("nothing else pays for the look", arguments: [(true, true), (true, false), (false, true)])
+    func theLook(isInDoubt: Bool, isTaken: Bool) async {
+        let room = Room(), screen = ObservationUpdate(snapshot: Self.window("Contas", 1, tabs: 2), generation: 1)
+        await room.observer.setObservation(screen)
+        await room.observer.answerGlance(screen)
+        await room.observer.answerSelected(true)
+        let said = isInDoubt ? Self.said(Self.words) : LoopTestFixtures.transcript(Self.words)
+        let turn = Task { [coordinator = room.coordinator] in await coordinator.runTurn(transcript: said) }
+        #expect(await waitUntil { await !room.router.routedTranscripts.isEmpty })
+        #expect(await room.observer.glancesAsked == 0)
+        if isTaken { room.answer(Self.close, Self.close, .control(.done)) } else { room.answer(.control(.notForIt)) }
+        await turn.value
+        let looks = isInDoubt && isTaken ? 1 : 0
+        #expect(await room.observer.glancesAsked == looks)
+        #expect(await room.observer.tabsAsked.count == looks)
+    }
+
     // MARK: Whoever calls
 
     @Test("somebody who calls as the model takes them goes first")

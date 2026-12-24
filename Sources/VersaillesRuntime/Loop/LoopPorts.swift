@@ -80,6 +80,9 @@ public protocol Observer: Sendable {
     /// The application in front, its window and the focus, read once and without the tree. Nil for whatever a decision
     /// may hang on (a system dialog, a password field in focus, no window): the screen is then read in full.
     func glance() async -> ObservationUpdate?
+    /// Whether `tab`, of the last whole reading, is still the selected one, whatever its title says by now: only it is asked. Nil when
+    /// the observer cannot tell.
+    func isStillSelected(_ tab: ScreenElement) async -> Bool?
     /// The window in front and only the controls of the page it shows, with no picture (`ScreenNeed.controls`). Nil when
     /// the observer has none, or has the whole screen at hand: that one is then used.
     func controls() async -> ObservationUpdate?
@@ -111,6 +114,7 @@ public extension Observer {
     func firstChange(since watch: ScreenWatch) async -> ScreenChangeSign? { nil }
     func watchFields(_ fields: [ScreenElement], title: Bool) async -> (@Sendable () async -> Bool)? { nil }
     func glance() async -> ObservationUpdate? { nil }
+    func isStillSelected(_ tab: ScreenElement) async -> Bool? { nil }
     func controls() async -> ObservationUpdate? { nil }
     func controlsNow() async -> ObservationUpdate? { nil }
     func frontNow() async -> ObservationUpdate? { nil }

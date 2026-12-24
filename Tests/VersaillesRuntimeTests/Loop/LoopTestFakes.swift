@@ -228,9 +228,19 @@ actor FakeObserver: Observer {
     private var glanceHold: LoopLatch?
     /// The application is busy: `glance` answers when the latch opens.
     func holdGlance(on latch: LoopLatch) { glanceHold = latch }
+    private(set) var glancesAsked = 0
     func glance() async -> ObservationUpdate? {
+        glancesAsked += 1
         await glanceHold?.enterAndWait()
         return glanceAnswer
+    }
+    /// Whether a tab is still the selected one; nil: this observer cannot tell.
+    private var selectedAnswer: Bool?
+    private(set) var tabsAsked: [ElementID] = []
+    func answerSelected(_ isSelected: Bool?) { selectedAnswer = isSelected }
+    func isStillSelected(_ tab: ScreenElement) async -> Bool? {
+        tabsAsked.append(tab.id)
+        return selectedAnswer
     }
     /// What the system knows of the front, asked when `glance` does not answer in time.
     private var frontAnswer: ObservationUpdate?

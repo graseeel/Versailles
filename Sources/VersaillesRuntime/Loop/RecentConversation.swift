@@ -123,6 +123,8 @@ public final class RecentConversation: Sendable {
         var forgotten = 0
         /// How many of those ended the conversation.
         var ended = 0
+        /// How many times only the exchanges up to then were (`forgetExchanges`).
+        var cleared = 0
 
         /// Only the counts stay.
         mutating func drop() { (exchanges, at, notForIt) = ([], nil, 0) }
@@ -184,8 +186,8 @@ public final class RecentConversation: Sendable {
     }
 
     /// `begun`: `timesForgotten` when the request began. One that was still running when the screen was locked is not kept
-    /// either.
-    func note(_ exchange: Exchange, at now: ContinuousClock.Instant, begun: Int? = nil) {
+    /// either. `cleared`: `timesCleared` when it ended, for one noted later than that: what was forgotten meanwhile stays forgotten.
+    func note(_ exchange: Exchange, at now: ContinuousClock.Instant, begun: Int? = nil, cleared: Int? = nil) {
         guard !Self.isSensitive(exchange) else { return forget() }
         var exchange = exchange
         if let text = exchange.text {
@@ -200,6 +202,7 @@ public final class RecentConversation: Sendable {
         }
         box.with { [exchange] kept in
             if let begun, begun != kept.forgotten { return }
+            if let cleared, cleared != kept.cleared { return }
             // The look at its page took longer than all of the next turn: what came last stays the last.
             if let last = kept.at, now < last { return }
             if !Self.isRecent(kept.at, now, Self.window) { kept.drop() }
@@ -229,8 +232,14 @@ public final class RecentConversation: Sendable {
         }
     }
     /// Only what was said up to now: a request that still runs is kept when it ends.
-    func forgetExchanges() { box.with { $0.drop() } }
+    func forgetExchanges() {
+        box.with { kept in
+            kept.drop()
+            kept.cleared += 1
+        }
+    }
     var timesForgotten: Int { box.with { $0.forgotten } }
+    var timesCleared: Int { box.with { $0.cleared } }
     var timesEnded: Int { box.with { $0.ended } }
     /// When the last exchange was kept; nil with none.
     var lastKept: ContinuousClock.Instant? { box.with { $0.at } }

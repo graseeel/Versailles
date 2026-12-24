@@ -9,6 +9,7 @@ final class StagedReader: AccessibilityReader, @unchecked Sendable {
     struct Scene: Sendable {
         var front: AppRef?
         var title: String?
+        var identity: UInt64?
         /// Nil: the application has no window yet.
         var window: Rect?
         var focus: ScreenElement?
@@ -65,8 +66,10 @@ final class StagedReader: AccessibilityReader, @unchecked Sendable {
             }
         }
         if let focus = scene.focus { elements.append(focus) }
-        return AccessibilitySnapshot(app: front, windowTitle: scene.window == nil ? nil : scene.title, elements: elements,
-                                     capturedAt: Date(), focusedElement: scene.focus?.id)
+        var snapshot = AccessibilitySnapshot(app: front, windowTitle: scene.window == nil ? nil : scene.title, elements: elements,
+                                             capturedAt: Date(), focusedElement: scene.focus?.id)
+        snapshot.windowIdentity = scene.identity
+        return snapshot
     }
     func focusedElementNow(in app: AppRef) async throws -> ScreenElement? {
         let scene = try await ask()

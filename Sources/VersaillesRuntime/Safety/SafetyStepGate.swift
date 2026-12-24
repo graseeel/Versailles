@@ -51,6 +51,8 @@ public struct SafetyStepGateInput: Sendable {
     public var isWebPage: Bool
     /// `StepGateContext.frontApplicationWasOpenedByThisRequest`.
     public var frontApplicationWasOpenedByThisRequest = false
+    /// `StepGateContext.frontApplicationWasCopiedFromByThisRequest`.
+    public var frontApplicationWasCopiedFromByThisRequest = false
     /// `StepGateContext.followsSensitiveApplication`.
     public var followsSensitiveApplication = false
     /// `StepGateContext.linkAddress`.
@@ -229,6 +231,7 @@ public struct SafetyStepGate: StepGate {
             isWebPage: context.isWebPage
         )
         input.frontApplicationWasOpenedByThisRequest = context.frontApplicationWasOpenedByThisRequest
+        input.frontApplicationWasCopiedFromByThisRequest = context.frontApplicationWasCopiedFromByThisRequest
         input.followsSensitiveApplication = context.followsSensitiveApplication
         input.linkAddress = context.linkAddress
         input.again = context.again
@@ -480,6 +483,7 @@ public struct SafetyStepGate: StepGate {
             isWebPage: input.isWebPage
         )
         target.wasOpenedByThisRequest = input.frontApplicationWasOpenedByThisRequest
+        target.wasCopiedFromByThisRequest = input.frontApplicationWasCopiedFromByThisRequest
         target.followsSensitiveApplication = input.followsSensitiveApplication
         target.isInsidePage = input.isWebPage && Self.isInsidePage(element, in: input.snapshot)
         target.dialogText = input.snapshot.flatMap { DialogText.around(element, in: $0) }

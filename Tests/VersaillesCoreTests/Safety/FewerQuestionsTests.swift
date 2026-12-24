@@ -296,6 +296,38 @@ struct CopyingByOtherWordsTests {
         #expect(try Room.verdict(Room.key("cmd+v"), on: Room.element("Nota", in: Room.notes), in: Room.notes, by: .anyone, said: said, clipboard: Self.line) == .confirm)
     }
 
+    /// In the Finder the copy is made by Cmd+C and then Cmd+V.
+    @Test("in the Finder, the paste of what this same request copied", arguments: [
+        "faz uma cópia desse arquivo", "duplica esse arquivo", "tira uma cópia dessa pasta", "make a copy of this file", "duplicate this folder",
+    ])
+    func finishesTheCopy(said: String) throws {
+        let press = try Room.key("cmd+v"), file = Room.element("Contrato.pdf", .row, in: Room.finder)
+        func verdict(
+            _ action: Action, on focus: ScreenElement? = file, in app: AppRef = Room.finder, by speaker: RequestSpeaker, said: String = said, clipboard: ClipboardAssessment? = Self.line,
+            injection: Double? = nil, origin: ActionOrigin = .planner, copied: Bool = true, change: (inout TargetContext) -> Void = { _ in }
+        ) -> SafetyVerdictKind {
+            Room.verdict(action, on: focus, in: app, by: speaker, said: said, clipboard: clipboard, injection: injection, origin: origin, target: {
+                $0.wasCopiedFromByThisRequest = copied
+                change(&$0)
+            })
+        }
+        for speaker in Room.near { #expect(verdict(press, by: speaker) == .allow, "\(speaker)") }
+        for speaker in [RequestSpeaker.overheard, .loudspeaker] { #expect(verdict(press, by: speaker) == .confirm, "\(speaker)") }
+        // What was in the clipboard before, a move, a menu, a field, a dialog, another application, a clipboard nobody could read.
+        #expect(verdict(press, by: .anyone, copied: false) == .confirm)
+        #expect(try verdict(Room.key("cmd+alt+v"), by: .anyone) == .confirm)
+        #expect(verdict(Room.click, on: Room.element("Colar Item", .menuItem, in: Room.finder), by: .anyone) == .confirm)
+        #expect(verdict(press, on: Room.element("Contrato.pdf", .textField, in: Room.finder), by: .anyone) == .confirm)
+        #expect(verdict(press, by: .anyone, change: { $0.dialogText = "Já existe um item com esse nome." }) == .confirm)
+        #expect(verdict(press, by: .anyone, change: { $0.isInsideNotice = true }) == .confirm)
+        #expect(verdict(press, on: Room.element("Nota", .row, in: Room.notes), in: Room.notes, by: .anyone) == .confirm)
+        #expect(verdict(press, by: .anyone, clipboard: nil) == .confirm)
+        // Not asked for, asked for by the page, or with a page that gives orders.
+        for said in ["abre esse arquivo", "não faz uma cópia", "don't make a copy", "aperta command v", "press command v"] { #expect(verdict(press, by: .anyone, said: said) == .confirm, "\(said)") }
+        #expect(verdict(press, by: .person, origin: .untrusted) != .allow)
+        #expect(verdict(press, by: .anyone, injection: 0.9) != .allow)
+    }
+
     @Test("a copy that goes somewhere", arguments: [
         "pega o endereço dessa página e joga nas minhas notas", "copia esse título e põe na nota", "pega esse link, depois coloca no documento",
         "grab this link and drop it in my notes", "copy the title and put it in the document",

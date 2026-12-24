@@ -105,6 +105,11 @@ public final class RecentConversation: Sendable {
         var replies = 0
         /// How many times all of it was forgotten.
         var forgotten = 0
+        /// How many of those ended the conversation.
+        var ended = 0
+
+        /// Only the counts stay.
+        mutating func drop() { (exchanges, at, notForIt) = ([], nil, 0) }
     }
 
     private final class Box: @unchecked Sendable {
@@ -123,7 +128,7 @@ public final class RecentConversation: Sendable {
     func exchanges(now: ContinuousClock.Instant = .now) -> [Exchange] {
         box.with { kept in
             guard Self.isRecent(kept.at, now, Self.window) else {
-                kept = Kept(replies: kept.replies, forgotten: kept.forgotten)
+                kept.drop()
                 return []
             }
             // What came after it makes no text last longer.
@@ -150,7 +155,7 @@ public final class RecentConversation: Sendable {
             if let begun, begun != kept.forgotten { return }
             // The look at its page took longer than all of the next turn: what came last stays the last.
             if let last = kept.at, now < last { return }
-            if !Self.isRecent(kept.at, now, Self.window) { kept = Kept(replies: kept.replies, forgotten: kept.forgotten) }
+            if !Self.isRecent(kept.at, now, Self.window) { kept.drop() }
             kept.exchanges = (kept.exchanges + [exchange]).suffix(Self.kept)
             kept.at = now
             kept.notForIt = 0
@@ -161,10 +166,25 @@ public final class RecentConversation: Sendable {
     /// exchange any newer.
     func noteNotForIt() { box.with { $0.notForIt += 1 } }
 
-    public func forget() { box.with { $0 = Kept(replies: $0.replies, forgotten: $0.forgotten + 1) } }
-    /// Only what was said. "Which one?", asked there, still waits for its answer.
-    func forgetExchanges() { box.with { $0 = Kept(replies: $0.replies, forgotten: $0.forgotten) } }
+    /// The conversation is over, as when the screen is locked: a question that waits for its answer (`RecentRequest`) goes too.
+    public func forget() {
+        box.with { kept in
+            kept.drop()
+            kept.forgotten += 1
+            kept.ended += 1
+        }
+    }
+    /// The page it was said on, a bank's or a checkout's, lets nothing be kept. The conversation goes on, and so does its question.
+    func forgetWhatWasSaid() {
+        box.with { kept in
+            kept.drop()
+            kept.forgotten += 1
+        }
+    }
+    /// Only what was said up to now: a request that still runs is kept when it ends.
+    func forgetExchanges() { box.with { $0.drop() } }
     var timesForgotten: Int { box.with { $0.forgotten } }
+    var timesEnded: Int { box.with { $0.ended } }
     /// When the last exchange was kept; nil with none.
     var lastKept: ContinuousClock.Instant? { box.with { $0.at } }
 

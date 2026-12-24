@@ -98,6 +98,48 @@ struct SettledHitTestTests {
         #expect(browser.slept <= .milliseconds(60))
     }
 
+    // MARK: A player that answers for all that is drawn in it
+
+    private func isBlind(_ browser: Browser, inside places: [Point] = [play.frame.center, next.frame.center]) async throws -> Bool {
+        try await SettledHitTest.isBlind(
+            inside: places, ask: { _ = browser.ask($0) }, answersTheHolder: { browser.ask($0) == "page" }, sleep: { browser.sleep($0) })
+    }
+
+    /// The browser's own player: the video is the answer for its bar and for each of its buttons.
+    @Test func aPlayerThatNamesNoneOfItsControlsSaysNothingOfTheBar() async throws {
+        let browser = Browser(boxes: [Self.page])
+        #expect(try await isBlind(browser))
+        #expect(browser.slept <= .milliseconds(100))
+    }
+
+    /// Controls that just came up: the first answers are guesses by their boxes, and the page is busy.
+    @Test(arguments: [8, 40, 60])
+    func whatIsGuessedFirstIsNotWhatCounts(delay: Int) async throws {
+        let browser = Browser(boxes: [Self.play, Self.next, Self.page], front: [Self.page])
+        browser.delay = .milliseconds(delay)
+        #expect(browser.ask(Self.play.frame.center) == "play", "a guess")
+        #expect(try await isBlind(browser))
+    }
+
+    /// Something over the bar alone: the buttons beside it still answer for themselves, though the first answer is the old one.
+    @Test func withButtonsThatAnswerTheBarIsCovered() async throws {
+        for delay in [8, 40, 60] {
+            let browser = Browser(boxes: [Self.play, Self.next, Self.page], front: [Self.play, Self.next, Self.dialog], last: Self.page)
+            browser.delay = .milliseconds(delay)
+            #expect(browser.ask(Self.play.frame.center) == "page", "an old answer")
+            #expect(try await !isBlind(browser), "\(delay)")
+        }
+        // One that answers is enough.
+        let half = Browser(boxes: [Self.next, Self.page], front: [Self.next], last: Self.page)
+        #expect(try await !isBlind(half))
+    }
+
+    @Test func withNoOtherControlNothingIsKnown() async throws {
+        let browser = Browser(boxes: [Self.page])
+        #expect(try await !isBlind(browser, inside: []))
+        #expect(browser.asked.isEmpty)
+    }
+
     @Test func withNothingElseToAskAboutItStaysCovered() async throws {
         let browser = Browser(boxes: [Self.bar, Self.page], last: Self.page)
         #expect(try await !reaches(browser, clearing: []))

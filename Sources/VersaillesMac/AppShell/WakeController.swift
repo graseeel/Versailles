@@ -179,6 +179,8 @@ public final class WakeController {
     /// Whether words refused by ``isForTheAssistant`` and by ``isNamedInFront`` may still go on with what was just done
     /// (`RecentConversation.mayGoOn`): the model then says whom they are for. Asked as ``isNamedInFront`` is.
     public var mayGoOn: (_ request: String) -> Bool = { _ in false }
+    /// Somebody said only that it is to be left ("deixa pra lá"). True when words in doubt were being judged, and are left with it.
+    public var takenBack: () -> Bool = { false }
     /// What the microphone says of the words of a call heard while this Mac plays. Measured, they are judged as in silence,
     /// here and by the safety gate (`Transcript.measured`).
     public var measure: (WakeActivation) async -> MeasuredVoice? = { _ in nil }
@@ -217,6 +219,8 @@ public final class WakeController {
     private var showsCall = false
     /// Counted for the pill that waits (`holdsThePill`): it is no longer its own once another call shows.
     private var callsShown = 0
+    /// How many sentences are being read again beside the listening (``mentioned(_:)``): each may still be a call.
+    private var readingAgain = 0
     /// Waits for the assistant's voice to end after a request.
     private var ending: Task<Void, Never>?
     private var retrying: Task<Void, Never>?
@@ -587,7 +591,7 @@ public final class WakeController {
         enqueue { await listener.requestStarted(closingAfter: opened) }
     }
 
-    /// How long words in doubt wait for what a voice is saying: a call has its name written by then.
+    /// How long words in doubt wait for what a voice is saying: by then a call has its name written, or nothing at all.
     static let limitForACall: Duration = .seconds(1)
 
     /// Whether nobody calls right now, for the words in doubt that the model takes: whoever calls goes first. In silence it is
@@ -597,9 +601,11 @@ public final class WakeController {
         while true {
             let state = await listener?.state
             guard settings.isActive, !showsCall else { return false }
-            if !requestRunning, state != .recognizing, state != .busy { return true }
+            if !requestRunning, readingAgain == 0, state != .recognizing, state != .busy { return true }
             guard environment.clock.now < limit, (try? await environment.clock.sleep(for: .milliseconds(50))) != nil else {
-                return !requestRunning && state == .recognizing
+                // A voice with nothing written yet may be saying the name, and one that takes it all back is not talk.
+                guard !requestRunning, readingAgain == 0, state == .recognizing, case let .words(said) = status.hearing else { return false }
+                return !RequestRefusal.isRefusal(said)
             }
         }
     }
@@ -764,7 +770,9 @@ public final class WakeController {
         // The sound already says that the name is there: no brake, and no words needed for it.
         if mention.mayHoldTheName, !mention.isByTheSound, !secondReader.mayHoldTheName(mention, names: names, at: closed) { return }
         let holds = holdsThePill(for: mention, names: names), shown = callsShown
+        readingAgain += 1
         Task {
+            defer { readingAgain -= 1 }
             var mention = mention, opened = false
             // A call that came meanwhile has the pill now.
             defer { if holds, !opened, shown == callsShown { callEnded() } }
@@ -873,6 +881,8 @@ public final class WakeController {
         let words = activation.request?.split(separator: " ").count ?? 0
         ShortcutTrace.log("called source=\(activation.source.rawValue) byName=\(activation.phrase != nil) words=\(words)",
                           category: "wake")
+        // Words in doubt became a request with this call on its way: that one has its own end.
+        let anotherRuns = requestRunning && ending == nil
         requestRunning = true
         // Of the typing field, which closed as the name was said.
         ending?.cancel()
@@ -940,7 +950,9 @@ public final class WakeController {
                     requestRunning = false
                     return false
                 }
-                if !isRequest, mayGoOn(activation.request ?? request) {
+                if !isRequest, RequestRefusal.isRefusal(activation.request ?? request), takenBack() {
+                    ShortcutTrace.log("taken back: the words in doubt are left", category: "wake")
+                } else if !isRequest, mayGoOn(activation.request ?? request) {
                     ShortcutTrace.log("may go on with the last request; the model tells", category: "wake")
                     activation.goesOn = .perhaps
                     isRequest = true
@@ -989,7 +1001,7 @@ public final class WakeController {
         if activation.isUnfinished { activation.isUnfinished = hearsCallsAgain() && environment.tail?.offersACall == true }
         guard open(activation) else {
             ShortcutTrace.log("call refused: the app is busy", level: .warning, category: "wake")
-            finishRequest(madeRequest: false)
+            if !anotherRuns { finishRequest(madeRequest: false) }
             return false
         }
         // Nobody's request yet: the listening goes on with what was left of the window, and hears whoever calls meanwhile.

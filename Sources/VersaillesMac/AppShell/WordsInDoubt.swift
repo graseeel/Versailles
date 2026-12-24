@@ -57,6 +57,13 @@ public final class WordsInDoubt {
         if let ticket { end(ticket) }
     }
 
+    /// Whoever said them takes them back. False with none being judged: there is nothing to take back, and those words are as any other.
+    public func takeBack() -> Bool {
+        guard areJudged else { return false }
+        leave()
+        return true
+    }
+
     /// They were for nobody here.
     public func end(_ ticket: Ticket) {
         guard gate.isCurrent(ticket) else { return }

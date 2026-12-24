@@ -388,8 +388,18 @@ struct OpenOutputTests {
     private static let webProcess = "/System/Library/Frameworks/Web.framework/XPCServices/Som.xpc/Contents/MacOS/Som"
     private static let service = "/usr/libexec/servicod"
 
+    /// "Dá play no filme" opens the window as the film begins. One with copy protection may come as zeros, and what is said in it before
+    /// `longestAlert` would count as said in a silent room. The screen kept on tells it from an alert, and from a page that is paused.
+    @Test("a film that has just begun may be one that the capture does not hear", arguments: [1.0, 4, 9.9])
+    func aFilmThatHasJustBegun(openFor: Double) {
+        let reading = PlayedSilence.Reading(verdict: .silence(loudest: 0, gap: 0), openFor: openFor, heardLately: false, heardSince: false)
+        #expect(CoreAudioPlaybackProbe.mayBeUnheard([(usesMicrophone: false, path: Self.page)], reading, displayStaysOn: { true }) != nil)
+    }
+
     @Test("a capture may be deaf to some of what plays", arguments: [
-        ([(false, OpenOutputTests.page)], 4, nil, true, nil), ([(false, OpenOutputTests.webProcess)], 4, nil, true, nil), ([], 4, nil, false, nil),
+        ([(false, OpenOutputTests.page)], 4, nil, true, "film"), ([(false, OpenOutputTests.webProcess)], 4, nil, true, "film"), ([], 4, nil, false, nil),
+        // Without the screen kept on, an output that a page opened and forgot; heard since then, an alert or a pause.
+        ([(false, OpenOutputTests.page)], 4, nil, false, nil), ([(false, OpenOutputTests.page)], 4, 2, true, nil),
         ([(false, OpenOutputTests.page), (true, OpenOutputTests.page)], 4, 2, false, "call"),
         // What another device sends to this Mac is played by a service of the system.
         ([(false, OpenOutputTests.page), (false, OpenOutputTests.service)], 4, nil, false, "service"), ([(false, nil)], 4, nil, false, "service"),

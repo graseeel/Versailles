@@ -452,6 +452,7 @@ final class AppComposition {
         controller.callEnded = { [weak self] in self?.earlyCall.end() }
         controller.callHeld = { [weak self] in self?.earlyCall.hold() }
         controller.rested = { [weak self] in self?.settled() }
+        controller.takenBack = { [weak self] in self?.inDoubt.takeBack() == true }
         controller.personLeft = { [weak self] in
             self?.inDoubt.leave()
             // Called by voice and still listening: nobody is there to finish the sentence.

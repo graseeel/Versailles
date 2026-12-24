@@ -68,6 +68,7 @@ struct WordsInDoubtBesideACallTests {
             controller.callHeard = { [weak self] _ in self?.hearsACall = true }
             controller.windowChanged = { [weak self] in self?.windows.append($0) }
             controller.personLeft = { [weak self] in self?.inDoubt.leave() }
+            controller.takenBack = { [weak self] in self?.inDoubt.takeBack() == true }
             return controller
         }()
 
@@ -285,6 +286,25 @@ struct WordsInDoubtBesideACallTests {
         await app.turnOff()
     }
 
+    /// The recognizer writes about once a second: a voice with nothing written by the end of the wait may be saying the name.
+    @Test("a voice with no words yet goes first, and what it says is not cut")
+    func aVoiceWithNoWordsYet() async throws {
+        await app.turnOn()
+        await app.hearInDoubt(Self.doubt)
+        let call = try #require(await app.speaks())
+        await app.model.says(Self.close)
+        await app.until {
+            app.audio.say(level: 0.3)
+            return !app.inDoubt.areJudged
+        }
+        #expect(app.leftNoSign)
+        call.hear("Versailles, abre o Safari.")
+        await app.until { !app.calls.isEmpty }
+        #expect(app.calls.count == 1 && app.leftNoSign)
+        app.ends()
+        await app.turnOff()
+    }
+
     /// It never pauses: the listening alone would follow it for fifteen seconds.
     @Test("a voice that goes on and calls nobody holds them for a second at most")
     func aVoiceThatCallsNobody() async throws {
@@ -312,6 +332,43 @@ struct WordsInDoubtBesideACallTests {
         await app.hear("foi lá na cozinha")
         await app.until { app.refused == 1 }
         #expect(await app.model.asked == [Self.doubt])
+        #expect(app.inDoubt.areJudged && app.leftNoSign)
+        await app.turnOff()
+    }
+
+    /// Nothing shows that they are being judged, so whoever said them takes them back as one does to a person.
+    @Test("taken back before the model tells, they are left", arguments: ["deixa pra lá", "esquece", "mudei de ideia", "não", "never mind", "forget it"])
+    func takenBack(_ said: String) async {
+        await app.turnOn()
+        await app.hearInDoubt("essa também")
+        await app.hear(said)
+        await app.until { app.refused == 1 || !app.inDoubt.areJudged }
+        await app.model.ends(with: Self.close)
+        await app.until { !app.inDoubt.areJudged }
+        await app.settle()
+        #expect(app.leftNoSign)
+        await app.turnOff()
+    }
+
+    @Test("so are they with that still being said as the model takes them")
+    func beingTakenBack() async throws {
+        await app.turnOn()
+        await app.hearInDoubt("essa também")
+        let voice = try #require(await app.speaks())
+        await app.model.says(Self.close)
+        await app.until {
+            app.audio.say(level: 0.3)
+            voice.hear("deixa pra lá", isFinal: false)
+            return !app.inDoubt.areJudged
+        }
+        #expect(app.leftNoSign)
+        await app.turnOff()
+    }
+
+    @Test("with nothing being judged, that is said to nobody or to the model, as any other words")
+    func nothingToTakeBack() async {
+        await app.turnOn()
+        await app.hearInDoubt("deixa pra lá")
         #expect(app.inDoubt.areJudged && app.leftNoSign)
         await app.turnOff()
     }

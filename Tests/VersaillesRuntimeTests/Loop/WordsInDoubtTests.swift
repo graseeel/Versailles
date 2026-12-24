@@ -65,6 +65,41 @@ struct WordsInDoubtTests {
         #expect(kept(in: room) == ["nova aba"])
     }
 
+    /// The picture is of the whole display, and only password managers are left out of it (`CaptureExclusion`). A terminal or a bank's
+    /// page beside the window in front is in it, and nobody asked for anything.
+    @Test("nor is the picture of what is beside the window in front")
+    func whatIsBesideItStaysHere() async {
+        let model = PausePlanner([.text("not-for-me\n")]), observer = FakeObserver()
+        await observer.setObservation(ObservationUpdate(
+            snapshot: LoopTestFixtures.snapshot(),
+            image: ImagePayload(data: Data([1]), mimeType: "image/png", pixelWidth: 10, pixelHeight: 10), generation: 1))
+        let router = TurnRouterEngine(fastPath: FastPathEngine(), generator: model)
+        let harness = LoopTestHarness(
+            observer: observer, router: FakeTurnRouter(routeHandler: { try await router.route(transcript: $0, context: $1) }))
+        var said = LoopTestFixtures.transcript("que barulho foi esse")
+        (said.origin, said.soundWhileSaid, said.goesOn) = (.openMicrophone, false, .perhaps)
+        await harness.coordinator.runTurn(transcript: said)
+        #expect(model.starts == 1, "the model is asked, with the window in front in words")
+        #expect(model.images.isEmpty)
+    }
+
+    @Test("once the model takes them, what comes after the first step has the picture as any request")
+    func thePictureOnceTaken() async {
+        let model = PausePlanner([.text("press cmd+t\n"), .text("done\n")]), observer = FakeObserver()
+        await observer.setObservation(ObservationUpdate(
+            snapshot: LoopTestFixtures.snapshot(),
+            image: ImagePayload(data: Data([1]), mimeType: "image/png", pixelWidth: 10, pixelHeight: 10), generation: 1))
+        let router = TurnRouterEngine(fastPath: FastPathEngine(), generator: model)
+        let harness = LoopTestHarness(observer: observer, router: FakeTurnRouter(
+            routeHandler: { try await router.route(transcript: $0, context: $1) },
+            continueHandler: { try await router.continuePlanner(transcript: $0, context: $1) }))
+        var said = LoopTestFixtures.transcript("mais uma também")
+        (said.origin, said.soundWhileSaid, said.goesOn) = (.openMicrophone, false, .perhaps)
+        await harness.coordinator.runTurn(transcript: said)
+        #expect(await harness.executor.executedSteps.count == 1)
+        #expect(model.starts == 2 && model.images.count == 1)
+    }
+
     /// The same words over any other screen: the rule is of the place, and not of them.
     @Test("over anything else the model is asked, and tells")
     func elsewhere() async {

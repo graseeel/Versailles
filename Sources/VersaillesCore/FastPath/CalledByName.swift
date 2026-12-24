@@ -37,12 +37,16 @@ public enum CalledByName {
         if opensWish(words) || opensQuestion(words, paused: paused, asks: asks) || opensCommandWithoutVerb(words, paused: paused) {
             return .request
         }
-        if isAPageOrder(words) || gives(words) || putsOnASide(words) { return .request }
+        // "Follow Ana Luz", "like Ana's video": the whole of it asks for an item of the screen. "Curtiu o vídeo da Ana" tells.
+        let item = ItemRequest.read(rest).flatMap { $0.isGuess || ItemRequest.heardAsPast.contains(first) ? nil : $0 }
+        if isAPageOrder(words) || gives(words) || putsOnASide(words) || item.map({ isOnAPage($0, words) }) == true { return .request }
         if imperatives.contains(first) {
             guard !asks, tells(words) || isWhatThePlaceDoes(words) else { return .request }
             // "Set…" and "put…" may still end on a side of the screen: the words heard so far settle nothing.
             return ["set", "put"].contains(first) ? .unclear : .about
         }
+        // "Se inscreve na Copa do Mundo" is what a team does.
+        if item != nil, first != "se" { return .request }
         // "Versailles, aceita", and nothing else. "Versailles, assina acordo com patrocinador novo" is news.
         if paused, words.count == 1, pageOrders.contains(first) { return .request }
         if paused, asks { return .request }
@@ -172,6 +176,15 @@ public enum CalledByName {
             return rest.contains { OpenMicrophoneFilter.isOfAPage($0) && !enjoyed.contains($0) }
         }
         return OpenMicrophoneFilter.namesAPage(rest)
+    }
+
+    /// "Salva o post do museu": the page is in what the item is, and not in the name of whose it is ("se inscreve na Lista da
+    /// Unesco"). "Guarda a imagem da rainha" may be what the palace does.
+    private static func isOnAPage(_ item: ItemRequest, _ words: [String]) -> Bool {
+        guard [.post, .comment, .account].contains(item.thing) else { return false }
+        var name: [String] = []
+        if case let .of(own) = item.which { name = own }
+        return OpenMicrophoneFilter.namesAPage(words.filter { !name.contains($0) })
     }
 
     /// "Dá um like", "dá zoom", "dá play", "dá enter": what "dar" gives on a screen and nowhere else.

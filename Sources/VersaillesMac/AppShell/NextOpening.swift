@@ -12,7 +12,7 @@ public final class NextOpening {
     private let session: @MainActor () -> AnyObject?
     private var next: (after: AnyObject, open: @MainActor () -> Void)?
     /// The replacement going on, by number: one that was dropped must not touch the hold of whoever came after it.
-    private var replacing: Int?
+    private var replacing: (number: Int, gaveUp: @MainActor () -> Void)?
     private var replacements = 0
 
     public init(invocation: @escaping @MainActor () -> InvocationPanelController?,
@@ -54,25 +54,28 @@ public final class NextOpening {
     /// free again.
     public func endedShowingFailure() {
         next = nil
-        guard replacing != nil else { return }
-        replacing = nil
+        guard let replacing else { return }
+        self.replacing = nil
         hold.closed()
+        replacing.gaveUp()
     }
 
     /// The typing field closes and listening opens in its place, unless something was written meanwhile: then it stays.
-    /// `releaseFocus` hides the field and gives the front back; `typeAgain` shows it with the keyboard.
+    /// `releaseFocus` hides the field and gives the front back; `typeAgain` shows it with the keyboard. `gaveUp`: nothing
+    /// opens in its place after all, and no other pill took it.
     public func replaceTyping(held: Bool, hasText: @escaping @MainActor () -> Bool,
                               releaseFocus: @escaping @MainActor () async -> Void,
                               typeAgain: @escaping @MainActor () -> Void,
+                              gaveUp: @escaping @MainActor () -> Void = {},
                               listen: @escaping @MainActor () -> Void) {
         guard let typing = invocation(), typing.isActive, replacing == nil else { return }
         replacements += 1
         let number = replacements
-        replacing = number
+        replacing = (number, gaveUp)
         Task {
             guard !hasText() else { return giveUp(number, held: held) }
             await releaseFocus()
-            guard replacing == number else { return }
+            guard replacing?.number == number else { return }
             guard invocation() === typing, typing.isActive else { return giveUp(number, held: held) }
             guard !hasText() else {
                 giveUp(number, held: held)
@@ -80,7 +83,7 @@ public final class NextOpening {
             }
             typing.cancel()
             onceIdle { [self] in
-                guard replacing == number else { return }
+                guard replacing?.number == number else { return }
                 replacing = nil
                 // Only a tap: the field is closed, and that is all.
                 if held, hold.isCalledOff { return hold.closed() }
@@ -90,9 +93,10 @@ public final class NextOpening {
     }
 
     private func giveUp(_ number: Int, held: Bool) {
-        guard replacing == number else { return }
-        replacing = nil
+        guard let replacing, replacing.number == number else { return }
+        self.replacing = nil
         if held { hold.closed() }
+        replacing.gaveUp()
     }
 }
 

@@ -39,6 +39,8 @@ struct NextOpeningTests {
         private(set) lazy var opening = NextOpening(invocation: { [weak self] in self?.invocation }, session: { [weak self] in self?.session })
         var clock = ContinuousClock.now, isDown = false
         var opened = 0, asked = 0, ghosts = 0, lostTexts = 0, log: [String] = [], failing = false, pending = 0, slow: Bool
+        /// The listening for the name gave the app a call, and hears nothing until a pill opens or the call is given up.
+        var isBusyWithACall = false, calls = 0
         init(seed: UInt64, slow: Bool) { random = SystemlessRandom(state: seed &* 0x9E37_79B9_7F4A_7C15 | 1); self.slow = slow }
         func nap(_ most: Int) async { try? await Task.sleep(for: .microseconds(Int.random(in: 0...max(1, most * 1_000), using: &random))) }
         var invoking: Bool { invocation?.isActive == true || gate.isPreparing }
@@ -63,10 +65,20 @@ struct NextOpeningTests {
             default: break
             }
         }
+        /// "Versailles, abre o Safari", with the typing field open.
+        func call() {
+            guard !isBusyWithACall, invocation?.isActive == true, !opening.replacesTyping,
+                  model.givesWay(to: WakeActivation(source: .wakePhrase, phrase: "Versailles", request: "abre o Safari"), isAnswer: { _ in false })
+            else { return }
+            asked += 1; calls += 1; isBusyWithACall = true
+            log.append("called")
+            listenInstead(called: true)
+        }
         func toggle(hold holds: Bool = false) {
             if let invocation, invocation.isActive { log.append("closes the open one"); invocation.shortcutPressed(); return }
             guard let ticket = gate.begin() else { if holds { opening.hold.closed() }; return }
             opening.begins(held: holds)
+            isBusyWithACall = false
             model.offerTalk(hint: "x", talk: { [weak self] in self?.asked += 1; self?.log.append("microphone clicked"); self?.listenInstead() })
             if asked == 0 { ghosts += 1; log.append("OPENED ON ITS OWN") }
             asked = 0
@@ -98,7 +110,10 @@ struct NextOpeningTests {
                 }
             }
         }
-        func listenInstead(hold holds: Bool = false) {
+        func listenInstead(hold holds: Bool = false, called: Bool = false) {
+            let listen: @MainActor () -> Void = { [self] in
+                if called, invoking { isBusyWithACall = false; log.append("call given up") } else { toggle(hold: holds) }
+            }
             opening.replaceTyping(
                 held: holds, hasText: { [model] in !model.draft.isEmpty },
                 releaseFocus: { [self] in
@@ -109,7 +124,8 @@ struct NextOpeningTests {
                     writtenAtTheEnd = !model.draft.isEmpty
                 },
                 typeAgain: { [self] in log.append("types again") },
-                listen: { [self] in toggle(hold: holds) })
+                gaveUp: { [self] in if called { opening.onceIdle(listen) } },
+                listen: listen)
         }
         func finish(_ current: Session) async {
             guard session === current, stopping !== current else { return }
@@ -135,6 +151,7 @@ struct NextOpeningTests {
             }
             if session != nil || invoking { return "stuck: session=\(session != nil) invoking=\(invoking) replaces=\(opening.replacesTyping)" }
             if opening.replacesTyping { return "still replacing" }
+            if isBusyWithACall { return "a call neither opened nor was given up" }
             failing = false
             asked = 0
             press()
@@ -153,7 +170,7 @@ struct NextOpeningTests {
     private static let sequences = 150
 
     @Test(arguments: [false, true]) func nothingOpensOnItsOwnAndNoTextIsLost(slow: Bool) async {
-        var broken: [String: (Int, UInt64, [String])] = [:], openings = 0
+        var broken: [String: (Int, UInt64, [String])] = [:], openings = 0, calls = 0
         func note(_ kind: String, _ seed: UInt64, _ log: [String]) { broken[kind] = ((broken[kind]?.0 ?? 0) + 1, broken[kind]?.1 ?? seed, broken[kind]?.2 ?? log) }
         do {
             var all: [Task<Void, Never>] = []
@@ -161,7 +178,7 @@ struct NextOpeningTests {
                 all.append(Task { @MainActor in
                     let app = App(seed: seed, slow: slow)
                     for _ in 0..<40 {
-                        switch Int.random(in: 0..<12, using: &app.random) {
+                        switch Int.random(in: 0..<14, using: &app.random) {
                         case 0...2: app.press()
                         case 3, 4: app.release(after: 100)
                         case 5, 6: app.release(after: 900)
@@ -169,6 +186,7 @@ struct NextOpeningTests {
                         case 8: app.log.append("esc"); app.escaping = true; app.invocation?.cancel(); app.escaping = false
                         case 9: app.model.talk()
                         case 10: if app.model.phase == .typing { app.model.draft = "" }
+                        case 11, 12: app.call()
                         default: app.failing.toggle()
                         }
                         await app.nap(5)
@@ -178,11 +196,13 @@ struct NextOpeningTests {
                     if app.lostTexts > 0 { note("text lost", seed, log) }
                     if let problem = await app.isAlive() { note(problem, seed, log) }
                     openings += app.opened
+                    calls += app.calls
                 })
             }
             for one in all { await one.value }
         }
         #expect(openings > Self.sequences * 5 / 3, "the sequences do open pills")
+        #expect(calls > Self.sequences / 10, "and call over the typing field")
         for (kind, value) in broken {
             let at = value.2.lastIndex { $0 == "OPENED ON ITS OWN" || $0 == "LOST THE TEXT" } ?? value.2.count - 1
             Issue.record("\(kind): \(value.0) of \(Self.sequences), seed \(value.1): \(value.2[max(0, at - 9)...max(0, at)].joined(separator: " | "))")
@@ -223,13 +243,30 @@ struct NextOpeningTests {
         await waitWhile(every: .milliseconds(1)) { app.invocation?.isActive != true }
         app.invocation?.endHold(.tap)
         app.invocation?.keyPressed()
-        var text = !writtenWhileTheFocusLeaves, leaves = 0, back = 0, listens = 0
+        var text = !writtenWhileTheFocusLeaves, leaves = 0, back = 0, listens = 0, gaveUp = 0
         app.opening.replaceTyping(held: false, hasText: { text }, releaseFocus: { leaves += 1; text = true },
-                                  typeAgain: { back += 1 }, listen: { listens += 1 })
+                                  typeAgain: { back += 1 }, gaveUp: { gaveUp += 1 }, listen: { listens += 1 })
         #expect(app.opening.replacesTyping)
         await waitWhile(every: .milliseconds(1)) { app.opening.replacesTyping }
-        #expect(app.invocation?.isActive == true && listens == 0)
+        #expect(app.invocation?.isActive == true && listens == 0 && gaveUp == 1)
         #expect(leaves == (writtenWhileTheFocusLeaves ? 1 : 0) && back == leaves, "a field that was hidden comes back")
+        app.invocation?.cancel()
+    }
+
+    /// Whoever was told that something opens hears that it does not, but for the new pill that empties the place by itself.
+    @Test(arguments: [false, true]) func aFailureInThePlaceOfTheFieldSaysThatNothingOpens(another: Bool) async {
+        let app = App(seed: 9, slow: false)
+        app.toggle()
+        await waitWhile(every: .milliseconds(1)) { app.invocation?.isActive != true }
+        app.invocation?.endHold(.tap)
+        app.invocation?.keyPressed()
+        var gaveUp = 0, listens = 0
+        app.opening.replaceTyping(held: false, hasText: { false }, releaseFocus: {
+            if another { app.opening.begins(held: false) } else { app.opening.endedShowingFailure() }
+        }, typeAgain: {}, gaveUp: { gaveUp += 1 }, listen: { listens += 1 })
+        await waitWhile(every: .milliseconds(1)) { app.opening.replacesTyping }
+        await app.nap(5)
+        #expect(gaveUp == (another ? 0 : 1) && listens == 0)
         app.invocation?.cancel()
     }
 

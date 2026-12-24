@@ -15,21 +15,25 @@ private actor CutPage: Observer {
     }()
     private let cut: Int
     private let draft: String?
+    /// What the readings that came cut show too.
+    private let inSight: [PostScreens.Node]
     private(set) var readings = 0
     /// How many readings there were when "Responder" was pressed.
     private(set) var presses: [Int] = []
 
-    init(cut: Int, draft: String?) { (self.cut, self.draft) = (cut, draft) }
+    init(cut: Int, draft: String?, inSight: [PostScreens.Node] = []) { (self.cut, self.draft, self.inSight) = (cut, draft, inSight) }
+
+    static func composer(_ draft: String) -> PostScreens.Node {
+        PostScreens.Node(id: "composer", role: .textArea, raw: "AXTextArea", label: "No que você está pensando?", value: draft,
+                         frame: Rect(x: 400, y: 90, width: 600, height: 25))
+    }
 
     func press() { presses.append(readings) }
 
     private func next() -> ObservationUpdate {
         readings += 1
-        var nodes = [PostScreens.article(0, Self.post)]
-        if let draft, readings > cut {
-            nodes.append(PostScreens.Node(id: "composer", role: .textArea, raw: "AXTextArea", label: "No que você está pensando?", value: draft,
-                                          frame: Rect(x: 400, y: 90, width: 600, height: 25)))
-        }
+        var nodes = inSight + [PostScreens.article(0, Self.post)]
+        if let draft, readings > cut { nodes.append(Self.composer(draft)) }
         var screen = PostScreens.screen("Página inicial", nodes, generation: readings)
         screen.truncated = readings <= cut
         return ObservationUpdate(snapshot: screen, generation: UInt64(readings))
@@ -106,8 +110,10 @@ struct HalfReadReplyTests {
     // MARK: - Read once more
 
     /// "Comenta nesse post" on a page that comes cut `cut` times. The person says no to whatever is asked.
-    private func reply(cut: Int, draft: String? = nil, by origin: RequestOrigin = .wakePhrase) async -> (questions: [String], page: CutPage) {
-        let page = CutPage(cut: cut, draft: draft), overlay = LoopFakeOverlay(confirmationBehavior: .deny()), engine = TurnRouterEngine()
+    private func reply(
+        cut: Int, draft: String? = nil, inSight: [PostScreens.Node] = [], by origin: RequestOrigin = .wakePhrase
+    ) async -> (questions: [String], page: CutPage) {
+        let page = CutPage(cut: cut, draft: draft, inSight: inSight), overlay = LoopFakeOverlay(confirmationBehavior: .deny()), engine = TurnRouterEngine()
         let executor = FakeStepExecutor(customHandler: { step in
             await page.press()
             return ActionExecutionResult(step: step, outcome: .success, duration: .zero, effectApplied: true)
@@ -125,8 +131,10 @@ struct HalfReadReplyTests {
         return (await overlay.confirmationRequests.map(\.summary), page)
     }
 
-    private let opening = ConfirmationQuestion.text(
-        for: ItemRequest(action: .comment, text: "Que dia bonito"), named: "Débora Lima", isPerson: true, opens: true)
+    private static func question(opens: Bool) -> String {
+        ConfirmationQuestion.text(for: ItemRequest(action: .comment, text: "Que dia bonito"), named: "Débora Lima", isPerson: true, opens: opens)
+    }
+    private let opening = Self.question(opens: true), all = Self.question(opens: false)
 
     @Test func aWholeReadingAnswersInPlaceOfThePerson() async {
         let turn = await reply(cut: 1)
@@ -140,11 +148,22 @@ struct HalfReadReplyTests {
         #expect(await turn.page.presses.isEmpty)
     }
 
-    /// Cut again, it asks: the screen is not read over and over.
+    /// Cut again, it asks, once and for all of it: the screen is not read over and over.
     @Test func itIsReadAgainOnlyOnce() async {
         let turn = await reply(cut: .max)
-        #expect(turn.questions == [opening])
+        #expect(turn.questions == [all])
         #expect(await turn.page.readings == 2)
+    }
+
+    /// The press may send what is written there: it asks about the press, and not about the text that comes after it.
+    @Test func whatACutScreenShowsIsAskedAboutToo() async {
+        let dialog = PostScreens.group("dialog", Rect(x: 400, y: 90, width: 600, height: 25), label: "Criar post", subrole: "AXApplicationDialog", [])
+        for inSight in [CutPage.composer("Rascunho antigo"), dialog] {
+            let turn = await reply(cut: .max, inSight: [inSight])
+            #expect(turn.questions == [opening], "\(inSight.id)")
+        }
+        let empty = await reply(cut: .max, inSight: [CutPage.composer("")])
+        #expect(empty.questions == [all])
     }
 
     @Test(arguments: [RequestOrigin.shortcut, .typed])

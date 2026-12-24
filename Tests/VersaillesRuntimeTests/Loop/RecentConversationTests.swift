@@ -291,8 +291,8 @@ struct ConversationTurnTests {
     }
 
     final class Room {
-        /// The states the last turn showed.
-        private(set) var shown: [AgentState] = []
+        /// The states the last turn showed, and the words with them.
+        private(set) var shown: [AgentState] = [], said: [String] = []
         let recent = RecentRequest(conversation: RecentConversation(clock: testClock())), time = ManualTimeSource()
         let model: Model
         /// Asked instead of `model`.
@@ -301,17 +301,17 @@ struct ConversationTurnTests {
         var flows: Set<SensitiveFlow> = [], telling: LoopLatch?
         /// What the page under the step was about, when that is not what comes after it.
         var flowsUnderTheStep: Set<SensitiveFlow>?
-        /// Those of `flows` that only the name of the page suggests.
-        var hinted: Set<SensitiveFlow> = []
+        /// Those of `flows` that only the name of the page suggests, and those that are surely of a headline.
+        var hinted: Set<SensitiveFlow> = [], headlines: Set<SensitiveFlow> = []
         /// Holds the screen after a step, which comes with the request already over.
         var reading: LoopLatch?
         private var last: LoopTestHarness?
         private struct Page: StepGateContextEnrichmentProvider {
-            let flows: Set<SensitiveFlow>, underTheStep: Set<SensitiveFlow>?, hinted: Set<SensitiveFlow>, telling: LoopLatch?
+            let flows: Set<SensitiveFlow>, underTheStep: Set<SensitiveFlow>?, hinted: Set<SensitiveFlow>, headlines: Set<SensitiveFlow>, telling: LoopLatch?
             func enrichment(for step: ActionStep, snapshot: AccessibilitySnapshot?) async -> StepGateContextEnrichment {
                 let isAlone = if case .wait = step.action { true } else { false }
                 var page = StepGateContextEnrichment(sensitiveFlows: isAlone ? flows : underTheStep ?? flows)
-                page.hintedFlows = hinted
+                (page.hintedFlows, page.headlineFlows) = (hinted, headlines)
                 if isAlone { await telling?.enterAndWait() }
                 return page
             }
@@ -334,7 +334,7 @@ struct ConversationTurnTests {
                 time: time, observer: observer,
                 router: FakeTurnRouter(routeHandler: { try await router.route(transcript: $0, context: $1) }),
                 executor: executor, overlay: overlay, recentRequest: recent,
-                gateContextEnrichmentProvider: flows.isEmpty ? nil : Page(flows: flows, underTheStep: flowsUnderTheStep, hinted: hinted, telling: telling))
+                gateContextEnrichmentProvider: flows.isEmpty ? nil : Page(flows: flows, underTheStep: flowsUnderTheStep, hinted: hinted, headlines: headlines, telling: telling))
             let now = Date()
             var transcript = Transcript(
                 id: UUID(), text: text, isFinal: true, locale: locale, startedAt: now, updatedAt: now, providerID: "apple-speech",
@@ -342,7 +342,7 @@ struct ConversationTurnTests {
             transcript.goesOn = goesOn
             last = harness
             await harness.coordinator.runTurn(transcript: transcript)
-            shown = await overlay.states.map(\.0)
+            (shown, said) = await (overlay.states.map(\.0), overlay.states.compactMap(\.1))
             return (await overlay.answers.map(\.text), await executor.executedSteps.compactMap { try? $0.action.line })
         }
 

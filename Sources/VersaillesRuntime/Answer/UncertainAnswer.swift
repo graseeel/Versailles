@@ -127,15 +127,22 @@ enum UncertainAnswer {
     }
 
     /// The last question that names what it is about: "a capital da Austrália", past "e quantos habitantes ela tem?". A sum or
-    /// something done in between is another subject.
+    /// something done in between is another subject. What the web was already searched for says it whole, whatever was said; and "e em
+    /// Cambará do Sul", answered, is the place that "lá" is now.
     private static func subject(in earlier: [RecentConversation.Exchange]) -> (said: String, words: String)? {
         for exchange in earlier.reversed() {
             if case .sum? = exchange.thread { return nil }
+            if let searched = exchange.searchedFor { return (exchange.said, searched) }
             let words = StandaloneQuestion.searchWords(exchange.said)
             guard words.isQuestion || exchange.isAnswer else { return nil }
-            if words.lean == .none { return (exchange.said, words.naming) }
+            if words.lean == .none || namesAnotherPlace(words) { return (exchange.said, words.naming) }
         }
         return nil
+    }
+
+    private static func namesAnotherPlace(_ words: StandaloneQuestion.SearchWords) -> Bool {
+        let named = TextNormalizer.words(TextNormalizer.normalize(words.naming))
+        return !words.isQuestion && words.naming == words.own && named.count > 1 && ["em", "no", "na", "nos", "nas", "de", "do", "da", "in", "of", "at"].contains(named[0])
     }
 
     /// "Quer que eu pesquise?" and "posso ajudar em algo mais?" ask for nothing that is missing.
@@ -343,7 +350,7 @@ enum UncertainAnswer {
     }
 
     /// What `page` searches the web for; nil when it is not the page of a web search.
-    private static func wordsSearched(_ page: URL) -> String? {
+    static func wordsSearched(_ page: URL) -> String? {
         func place(_ page: URL) -> String? { page.host.map { ($0.hasPrefix("www.") ? String($0.dropFirst(4)) : $0) + page.path } }
         guard let web = SearchSites.webSearchPage(for: "a"), place(page) == place(web) else { return nil }
         return (URLComponents(url: page, resolvingAgainstBaseURL: false)?.queryItems?.first { $0.name == "q" }?.value ?? "").replacingOccurrences(of: "+", with: " ")

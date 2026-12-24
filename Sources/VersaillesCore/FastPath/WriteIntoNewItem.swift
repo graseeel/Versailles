@@ -41,6 +41,21 @@ public enum WrittenComposition {
     }
 }
 
+extension FastPathEngine {
+    /// "Cria uma nota escrito comprar pão", "cria uma nota nas notas que diga X": a new item with the words said for it (`DictatedItem`).
+    func itemWithItsWords(_ request: String) -> TextPlace? {
+        let said = Self.withoutCourtesy(LiveSpeechTokens(SpokenName.written(in: withoutTheCall(request))))
+        func place(_ index: Int) -> (found: TextPlace, end: Int)? { TextPlace.prepositions.contains(said.words[index]) ? named(in: said, at: index) : nil }
+        guard let asked = DictatedItem.reading(said, place: { place($0)?.end }) else { return nil }
+        var words = Self.kept(said, asked.words)
+        // "Pode criar uma nota escrito mercado?": what is asked is the note.
+        if words.hasSuffix("?"), said.words.first.map(NoteRequest.isLeadIn) == true { words.removeLast() }
+        // The quote that closes what was typed as one.
+        if let last = words.last, "\"\u{201D}\u{BB}".contains(last), !words.dropLast().contains(where: "\"\u{201C}\u{AB}".contains) { words.removeLast() }
+        return TextPlace(kind: asked.item.kind, application: asked.place.flatMap { place($0)?.found.application }, name: "", content: .words(words))
+    }
+}
+
 extension CompoundRequest {
     /// Verbs that put text somewhere: dictated ("digita") or composed ("escreve", "anota").
     static let textVerbs: Set<String> = [

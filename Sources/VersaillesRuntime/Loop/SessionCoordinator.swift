@@ -338,6 +338,8 @@ public actor SessionCoordinator {
     private var turnThread: RecentConversation.Thread?
     /// The text this turn typed, or the whole of what it answered, for the next request to put elsewhere, change or go on with.
     private var turnText: RecentConversation.Text?
+    /// What the model has typed in this turn, for the words said for a new item (`DictatedItem.whole`).
+    private var turnTypedByTheModel = ""
     /// The field that text was just typed in, while nothing else was done since: what is typed next goes on with it.
     private var turnTextField: ElementID?
     /// The field that text was typed in, whatever was done since, and where in it the text begins, when that is known: what stayed
@@ -2687,6 +2689,7 @@ public actor SessionCoordinator {
         }
         let answeredText = continuedQuestion == nil ? transcript.text : requestText + "\n" + transcript.text
         turnRequestedNewItem = NewItemKind.requested(in: answeredText)
+        turnTypedByTheModel = ""
         turnPressedNewItemShortcut = turnItem?.isLost == false
         if turnRequestedNewItem != nil, turnItem == nil, let opened = spoken?.opened {
             // "Abre as Notas" ran, and "cria uma nota…" is for what may still be opening.
@@ -6033,7 +6036,11 @@ public actor SessionCoordinator {
         // 1a''. The order itself is never what is written: "chama de Viagem" gives a name, and "responde que eu topo" the words after it.
         // A dictated comment is taken out of its order before ("que lua linda" is all of it), and goes as it is.
         if step.origin == .planner, step.rationale != ActionStep.directWriteRationale, itemStep?.id != step.id, let request = currentRequestText {
-            func written(_ text: String) -> String { WordsToWrite.withoutTheOrder(text, asked: request) }
+            func written(_ text: String) -> String {
+                guard turnWithheldKinds.isEmpty else { return WordsToWrite.withoutTheOrder(text, asked: request) }
+                // Nor is any word left out of the ones said for a new item.
+                return DictatedItem.whole(WordsToWrite.withoutTheOrder(text, asked: request), asked: request, after: turnTypedByTheModel)
+            }
             switch step.action {
             case let .typeText(text, into): step.action = .typeText(text: written(text), into: into)
             case let .setValue(id, text): step.action = .setValue(id, value: written(text))
@@ -6497,7 +6504,9 @@ public actor SessionCoordinator {
             if step.rationale != ActionStep.directWriteRationale { await keepWhatIsLeft(after: step.action) }
             if DeletingKeyGuard.choosesItem(step.action), let approvedTarget { turnSubject = approvedTarget }
             switch step.action {
-            case .typeText, .setValue: turnFilledField = resolvedElement.flatMap { ExistingTextProtection.isMultiline($0) ? nil : $0 }
+            case let .typeText(text, _), let .setValue(_, text):
+                turnFilledField = resolvedElement.flatMap { ExistingTextProtection.isMultiline($0) ? nil : $0 }
+                if step.origin == .planner { turnTypedByTheModel += text + "\n" }
             case .click, .performElementAction, .press, .openApplication, .openURL, .activate: turnFilledField = nil
             default: break
             }
@@ -8255,6 +8264,14 @@ public actor SessionCoordinator {
             return nil
         }
         let plan: DirectWritePlan
+        if afterLiveSpeech, transcript.origin.isDeliberate || !transcript.mayBeTheLoudspeaker, turnWithheldKinds.isEmpty,
+           let kind = kindOfItem(in: created), ItemApplications.pagesOfText.contains(kind),
+           let words = DictatedItem.words(afterTheItem: Self.droppingLeadingConnector(transcript.text)) {
+            // "Cria uma nota" ran while they went on: "escrito comprar pão".
+            return await fill(created, afterLiveSpeech: true, turnDeadline: turnDeadline, executedSteps: &executedSteps, generation: generation) {
+                ItemText(words: words, isDictated: true)
+            }
+        }
         if afterLiveSpeech {
             guard let instruction = DirectWriteRequest.instruction(fromRemainder: Self.droppingLeadingConnector(transcript.text)) else {
                 skipped("notOnlyWriting")
@@ -8815,7 +8832,7 @@ public actor SessionCoordinator {
         turnDeadline: ContinuousClock.Instant, executedSteps: inout Int, generation: UInt64
     ) async -> Bool {
         guard let writer = dependencies.router as? any DirectTextWriting else { return false }
-        let isThere = place.asPut == nil && WritingPlan.editor(on: currentObservation, named: .named(place.name)) != nil
+        let isThere = !place.name.isEmpty && WritingPlan.editor(on: currentObservation, named: .named(place.name)) != nil
         var text = ItemText(title: place.title)
         switch place.content {
         case let .words(words):

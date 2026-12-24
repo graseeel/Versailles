@@ -43,7 +43,7 @@ public struct ChainedSecretStore: SecretStore {
 public struct UnavailableSpeechToTextProvider: SpeechToTextProvider {
     public let id = ProviderID(rawValue: "windows-unavailable-stt")
     public let kind: ProviderKind = .speechToText
-    public let displayName = "Reconhecimento de voz indisponível"
+    public let displayName = appText("Reconhecimento de voz indisponível", "Speech recognition unavailable")
     public let capabilities: Set<Capability> = [.speechToText]
 
     public init() {}
@@ -51,7 +51,7 @@ public struct UnavailableSpeechToTextProvider: SpeechToTextProvider {
     public func supportedLocales() async -> [String] { [] }
 
     public func makeSession(locale: String, format: AudioFormat) async throws -> any SpeechToTextSession {
-        throw VersaillesError.unsupported("Nenhum provedor de speech-to-text está configurado")
+        throw VersaillesError.unsupported(appText("Nenhum reconhecimento de voz está configurado", "No speech recognition is set up"))
     }
 }
 
@@ -442,7 +442,7 @@ public final class WindowsSessionAssembly: @unchecked Sendable {
             voice: voice,
             session: .init(listen: { [uiHost] in
                 guard await coordinator.listenAgain() else { return false }
-                uiHost?.overlayShow(stateCode: WindowsOverlay.stateCode(for: .listening), detail: "Pode continuar a falar")
+                uiHost?.overlayShow(stateCode: WindowsOverlay.stateCode(for: .listening), detail: appText("Pode continuar a falar", "You can keep talking"))
                 return true
             }, close: { await coordinator.endListening() }),
             window: {

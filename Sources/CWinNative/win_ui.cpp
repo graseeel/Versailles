@@ -62,6 +62,7 @@ struct UiEngine {
     HANDLE readyEvent = nullptr;
     std::atomic<bool> stopRequested{false};
     bool enableShell = false;
+    bool portuguese = true;
 
     // Callback into Swift
     versailles_win_ui_action_callback callback = nullptr;
@@ -166,6 +167,9 @@ void fireAction(UiEngine* engine, int actionId, const char* payload) {
         engine->callback(actionId, payload ? payload : "", engine->callbackContext);
     }
 }
+
+// The words this file writes by itself, in the language of the person.
+const wchar_t* say(const wchar_t* portuguese, const wchar_t* english) { return !g_engine || g_engine->portuguese ? portuguese : english; }
 
 void postCommand(UiEngine* engine, std::function<void()> command) {
     if (!engine) return;
@@ -414,14 +418,14 @@ HWND createBarButton(HWND parent, const wchar_t* text, int id, int x, int y, int
 
 const wchar_t* stateLabel(int state) {
     switch (state) {
-    case 1: return L"Ouvindo";
-    case 2: return L"Pensando";
-    case 3: return L"Agindo";
-    case 4: return L"Confirma\u00e7\u00e3o";
-    case 5: return L"Falando";
-    case 6: return L"Interrompido";
-    case 7: return L"Erro";
-    default: return L"Pronto";
+    case 1: return say(L"Ouvindo", L"Listening");
+    case 2: return say(L"Pensando", L"Thinking");
+    case 3: return say(L"Agindo", L"Working");
+    case 4: return say(L"Confirma\u00e7\u00e3o", L"Confirmation");
+    case 5: return say(L"Falando", L"Speaking");
+    case 6: return say(L"Interrompido", L"Interrupted");
+    case 7: return say(L"Erro", L"Error");
+    default: return say(L"Pronto", L"Ready");
     }
 }
 
@@ -597,8 +601,8 @@ void drawPillFace(UiEngine* e, Graphics& g, const RectF& card, const PillLayout&
     };
     if (state == 4) {
         const int left = max(0, static_cast<int>(std::ceil(e->confirmDeadline - now)));
-        button(L.denyButton, false, 3, L"Cancelar " + std::to_wstring(left));
-        button(L.approveButton, true, 2, L"Confirmar");
+        button(L.denyButton, false, 3, say(L"Cancelar ", L"Cancel ") + std::to_wstring(left));
+        button(L.approveButton, true, 2, say(L"Confirmar", L"Confirm"));
     } else if (L.stopButton.right > L.stopButton.left) {
         button(L.stopButton, false, 1, L"");
     }
@@ -981,7 +985,8 @@ LRESULT CALLBACK invocationEditSubclassProc(HWND hwnd, UINT msg, WPARAM wParam, 
         HGDIOBJ oldFont = SelectObject(hdc, reinterpret_cast<HFONT>(SendMessageW(hwnd, WM_GETFONT, 0, 0)));
         SetBkMode(hdc, TRANSPARENT);
         SetTextColor(hdc, dobra::inks().light ? RGB(0x1f, 0x2f, 0x49) : RGB(230, 230, 230)); // DobraPalette.promptText
-        TextOutW(hdc, S(hwnd, 3), 0, L"Digite aqui\u2026", 12);
+        const wchar_t* hint = say(L"Digite aqui\u2026", L"Type here\u2026");
+        TextOutW(hdc, S(hwnd, 3), 0, hint, lstrlenW(hint));
         SelectObject(hdc, oldFont);
         ReleaseDC(hwnd, hdc);
         return result;
@@ -1113,7 +1118,8 @@ void drawInvocation(UiEngine* e, HWND hwnd, Graphics& g) {
     line.SetTrimming(StringTrimmingEllipsisCharacter);
     line.SetLineAlignment(StringAlignmentCenter);
     const std::wstring title = !e->invocationStatusText.empty() ? wideFromUtf8(e->invocationStatusText)
-        : e->invocationListening ? L"Ouvindo. Fale ou digite." : L"Pronto. Fale ou digite.";
+        : e->invocationListening ? say(L"Ouvindo. Fale ou digite.", L"Listening. Speak or type.")
+        : say(L"Pronto. Fale ou digite.", L"Ready. Speak or type.");
     const REAL width = L.btnVoice.left - 60 * s;
     g.DrawString(title.c_str(), -1, &fonts.title, RectF(54 * s, 11 * s, width, 21 * s), &line, &primary);
     g.DrawString(e->hotkeyName.c_str(), -1, &fonts.hint, RectF(54 * s, 31 * s, width, 17 * s), &line, &secondary);
@@ -1139,7 +1145,7 @@ void drawInvocationButton(Graphics& g, const RectF& r, int variant, const UiEngi
         StringFormat line;
         line.SetLineAlignment(StringAlignmentCenter);
         SolidBrush brush(ink);
-        g.DrawString(L"Falar", -1, &fonts.button, RectF(r.X + 29 * s, r.Y, r.Width - 30 * s, r.Height), &line, &brush);
+        g.DrawString(say(L"Falar", L"Speak"), -1, &fonts.button, RectF(r.X + 29 * s, r.Y, r.Width - 30 * s, r.Height), &line, &brush);
     }
 }
 
@@ -1190,9 +1196,9 @@ void createInvocationBar(UiEngine* e) {
     const auto button = [&](const wchar_t* name, int id, const RECT& r, int variant) {
         createBarButton(e->invocationHwnd, name, id, r.left, r.top, r.right - r.left, r.bottom - r.top, variant, editFont, wc.hInstance);
     };
-    button(L"Enviar", ID_INV_SEND, L.btnSend, kBtnGlassSend);
-    button(L"Falar", ID_INV_VOICE, L.btnVoice, kBtnGlassMic);
-    button(L"Fechar", ID_INV_CLOSE, L.btnClose, kBtnGlassClose);
+    button(say(L"Enviar", L"Send"), ID_INV_SEND, L.btnSend, kBtnGlassSend);
+    button(say(L"Falar", L"Speak"), ID_INV_VOICE, L.btnVoice, kBtnGlassMic);
+    button(say(L"Fechar", L"Close"), ID_INV_CLOSE, L.btnClose, kBtnGlassClose);
 }
 
 LRESULT CALLBACK invocationBarProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lParam) {
@@ -1337,14 +1343,14 @@ void removeTrayIcon(UiEngine* e) {
 
 void showTrayMenu(UiEngine* e) {
     HMENU menu = CreatePopupMenu();
-    AppendMenuW(menu, MF_STRING, ID_TRAY_ABRIR, L"Abrir Versailles");
-    AppendMenuW(menu, MF_STRING, ID_TRAY_FALAR, L"Falar agora");
+    AppendMenuW(menu, MF_STRING, ID_TRAY_ABRIR, say(L"Abrir Versailles", L"Open Versailles"));
+    AppendMenuW(menu, MF_STRING, ID_TRAY_FALAR, say(L"Falar agora", L"Speak now"));
     AppendMenuW(menu, MF_SEPARATOR, 0, nullptr);
-    AppendMenuW(menu, MF_STRING, ID_TRAY_CONFIG, L"Configura\u00e7\u00f5es...");
-    AppendMenuW(menu, MF_STRING, ID_TRAY_ONBOARDING, L"Assistente inicial...");
+    AppendMenuW(menu, MF_STRING, ID_TRAY_CONFIG, say(L"Configura\u00e7\u00f5es\u2026", L"Settings\u2026"));
+    AppendMenuW(menu, MF_STRING, ID_TRAY_ONBOARDING, say(L"Assistente inicial\u2026", L"Welcome guide\u2026"));
     AppendMenuW(menu, MF_SEPARATOR, 0, nullptr);
-    AppendMenuW(menu, MF_STRING, ID_TRAY_PARAR, L"Parar agente");
-    AppendMenuW(menu, MF_STRING, ID_TRAY_SAIR, L"Sair");
+    AppendMenuW(menu, MF_STRING, ID_TRAY_PARAR, say(L"Parar agente", L"Stop agent"));
+    AppendMenuW(menu, MF_STRING, ID_TRAY_SAIR, say(L"Sair do Versailles", L"Quit Versailles"));
 
     POINT pt{};
     GetCursorPos(&pt);
@@ -1675,10 +1681,8 @@ DWORD WINAPI uiThreadProc(LPVOID param) {
         }
     }
 
-    if (e->enableShell) {
-        addTrayIcon(e);
-        createInvocationBar(e);
-    }
+    if (e->enableShell) addTrayIcon(e);
+    createInvocationBar(e);
 
     SetEvent(e->readyEvent);
 
@@ -1721,9 +1725,10 @@ DWORD WINAPI uiThreadProc(LPVOID param) {
 
 extern "C" {
 
-void* versailles_win_ui_start(int enable_shell, versailles_win_ui_action_callback callback, void* context) {
+void* versailles_win_ui_start(int enable_shell, int portuguese, versailles_win_ui_action_callback callback, void* context) {
     UiEngine* e = new UiEngine();
     e->enableShell = enable_shell != 0;
+    e->portuguese = portuguese != 0;
     e->callback = callback;
     e->callbackContext = context;
     e->readyEvent = CreateEventW(nullptr, TRUE, FALSE, nullptr);

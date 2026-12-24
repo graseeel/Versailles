@@ -46,11 +46,11 @@ public final class WindowsUIHost: @unchecked Sendable {
     /// Invoked on the native UI thread for every shell action.
     public var onAction: (@Sendable (WindowsUIAction) -> Void)?
 
-    /// - Parameter enableShell: tray icon and invocation bar. The overlay pill,
-    ///   highlight, pointer guide and settings window exist either way.
-    public init(enableShell: Bool = false) {
+    /// - Parameter enableShell: with the tray icon. Everything else exists either way.
+    public init(enableShell: Bool = false, languages: [String] = Locale.preferredLanguages) {
         let retained = Unmanaged.passRetained(self)
-        let started = versailles_win_ui_start(enableShell ? 1 : 0, Self.actionCallback, retained.toOpaque())
+        let portuguese = appText("pt", "en", preferredLanguages: languages) == "pt"
+        let started = versailles_win_ui_start(enableShell ? 1 : 0, portuguese ? 1 : 0, Self.actionCallback, retained.toOpaque())
         lock.withLock {
             if let started {
                 handle = started

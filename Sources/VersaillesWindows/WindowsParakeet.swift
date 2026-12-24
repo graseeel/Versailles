@@ -80,7 +80,7 @@ struct WindowsParakeetProvider: SpeechToTextProvider {
 
     func makeSession(locale: String, format: AudioFormat) async throws -> any SpeechToTextSession {
         guard Self.languages.contains(String(locale.prefix(2)).lowercased()) else {
-            guard let reserve else { throw VersaillesError.unsupported("Este modelo de voz não conhece o idioma \(locale)") }
+            guard let reserve else { throw VersaillesError.unsupported(localizedText("Este modelo de voz não conhece o idioma \(locale)", "This voice model does not know the language \(locale)")) }
             return try await reserve.makeSession(locale: locale, format: format)
         }
         return WindowsParakeetSession(locale: locale, format: format, providerID: id.rawValue, hear: hear, reserve: reserve)

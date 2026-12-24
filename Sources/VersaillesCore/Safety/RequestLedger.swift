@@ -8,7 +8,8 @@ import Foundation
 public actor RequestLedger {
     enum Kind: Hashable {
         case send
-        /// "Responder", "Encaminhar": usually opens the message that Send then sends, so it is counted apart.
+        /// "Responder", "Encaminhar": usually opens the message that Send then sends, so it is counted apart. With something to send
+        /// beside it, it is Send.
         case openMessage
         case pay
         case close
@@ -37,7 +38,7 @@ public actor RequestLedger {
         }
         guard let category = ConfirmationCategoryPolicy.category(
             of: step, risk: unasked.risk, reasons: unasked.reasons, context: context, bundleIdentifier: nil),
-            let kind = Self.kind(of: step.action, category: category, element: context.target.element),
+            let kind = Self.kind(of: step.action, category: category, target: context.target),
             let asked = RequestIntent(requestText).timesAsked(category) else { return true }
         // A site may use the same "Responder" to open the box and to send it.
         let limit = kind == .openMessage ? asked * 2 : asked
@@ -46,13 +47,13 @@ public actor RequestLedger {
         return true
     }
 
-    private static func kind(of action: Action, category: ConfirmationCategory, element: ScreenElement?) -> Kind? {
+    private static func kind(of action: Action, category: ConfirmationCategory, target: TargetContext) -> Kind? {
+        let element = target.element
         switch category {
         case .sendOrPublish:
             switch action {
             case .click, .performElementAction:
-                let first = RequestIntent.words(SafetyTextAnalysis.visibleLabel(element)).first ?? ""
-                return openers.contains(first) ? .openMessage : .send
+                return OpeningButton.mayOpen(element) && !target.surroundings.hasSomethingToSend ? .openMessage : .send
             case let .typeText(text, _), let .setValue(_, text):
                 return SafetyTextAnalysis.returnKeyCount(in: text) > 0 ? .send : nil
             default:
@@ -65,7 +66,4 @@ public actor RequestLedger {
         case .terminalAndSystemSettings, .passwordManagersAndInstallers: return nil
         }
     }
-
-    private static let openers = ActionVerbs.forward
-        .union(ActionVerbs.forms(["responder", "comentar"])).union(["reply", "comment"])
 }

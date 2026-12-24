@@ -258,19 +258,29 @@ public enum ConfirmationQuestion {
         _ target: TargetContext, _ reasons: [SafetyReason], quotesTheScreen: Bool, english: Bool
     ) -> String? {
         guard reasons.contains(.send), doingMore.isDisjoint(with: reasons), let message = target.surroundings.outgoing,
-              !SafetyTextAnalysis.isSecureTextField(target), !target.isFocusedElementSecure,
-              let whole = excerpt(message.text, limit: messageLimit) else { return nil }
+              !SafetyTextAnalysis.isSecureTextField(target), !target.isFocusedElementSecure else { return nil }
+        let more = alsoGoing(message, english: english)
+        guard let whole = excerpt(message.text, limit: messageLimit - more.count) else { return nil }
         let place = placeName(target).map { english ? " in \($0)" : " em \($0)" } ?? ""
         let verb = message.publishes ? (english ? "Publish" : "Publicar") : (english ? "Send" : "Enviar")
         guard quotesTheScreen else {
             // What the step types was said by the person or written by the model, and is read aloud already.
             let typed = message.isTypedByTheStep ? quoted(excerpt(message.text, limit: valueLimit)) : nil
-            return "\(verb) \(typed ?? (english ? "the text written" : "o texto escrito"))\(place)?"
+            return "\(verb) \(typed ?? (english ? "the text written" : "o texto escrito"))\(more)\(place)?"
         }
         // A name with something hidden in it says nobody.
         let receiver = message.recipient.flatMap { PrivacyRedactor().redactText($0).text == $0 ? excerpt($0, limit: nameLimit) : nil }
         let to = receiver.map { english ? " to \($0)" : " para \($0)" } ?? ""
-        return goesLast(whole) ? "\(verb)\(to)\(place): “\(whole)”?" : "\(verb) “\(whole)”\(to)\(place)?"
+        guard goesLast(whole) else { return "\(verb) “\(whole)”\(more)\(to)\(place)?" }
+        // There the text comes after, and "e mais campos" would follow the place.
+        let beside = message.hasAttachment || more.isEmpty ? more : english ? " with more fields" : " com mais campos"
+        return "\(verb)\(to)\(place)\(beside.isEmpty ? "" : ",\(beside)"): “\(whole)”?"
+    }
+
+    /// What goes with the text and is not in the question: " com um anexo e mais campos".
+    private static func alsoGoing(_ message: StepSurroundings.OutgoingMessage, english: Bool) -> String {
+        (message.hasAttachment ? english ? " with an attachment" : " com um anexo" : "")
+            + (message.hasMoreFields ? english ? " and more fields" : " e mais campos" : "")
     }
 
     private static func goesLast(_ text: String) -> Bool { text.utf8.count > leadingLimit }
@@ -339,13 +349,20 @@ public enum ConfirmationQuestion {
     /// A text read from the screen: hidden first, since half of a card number is no longer recognized as one, then in one line
     /// and cut between two words. Its own curly quotes become straight, so it cannot close the ones of the question.
     static func excerpt(_ text: String?, limit: Int) -> String? {
-        guard let line = cut(text.map { PrivacyRedactor().redactText($0).text }, limit: .max)?
+        guard let line = cut(text.map { withoutPasswords(PrivacyRedactor().redactText($0).text) }, limit: .max)?
             .replacingOccurrences(of: "“", with: "\"").replacingOccurrences(of: "”", with: "\"") else { return nil }
         guard line.count > limit else { return line }
         let head = line.prefix(limit)
         let isWhole = line[head.endIndex...].first?.isWhitespace == true
         let words = isWhole ? head : head.lastIndex(where: \.isWhitespace).map { head[..<$0] } ?? head
         return words.trimmingCharacters(in: .whitespaces) + "…"
+    }
+
+    /// Also the ones only words tell of. A sentence ends with its line, and a password may be alone in the next one.
+    private static func withoutPasswords(_ text: String) -> String {
+        let own = text.split(omittingEmptySubsequences: false, whereSeparator: \.isNewline).map { PlainPassword.hidden(in: String($0)) }.joined(separator: "\n")
+        let whole = own == text ? PlainPassword.hidden(in: text.split(whereSeparator: \.isNewline).joined(separator: " ")) : own
+        return PlainPassword.withoutCodesBeforeTheirName(whole)
     }
 
     /// What the click answers, when the button does not say it: ", em resposta a “Excluir permanentemente 340 itens?”".

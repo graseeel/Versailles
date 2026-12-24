@@ -1,11 +1,13 @@
 import Foundation
-import VersaillesCore
 
 /// "A senha é abacate": a password that is a common word, or several. Nothing in the word tells it from "a senha é
 /// obrigatória", so everything after the verb goes, except what is known to describe a password.
-enum PlainPassword {
-    static func hidden(in text: String, by mask: String) -> String {
-        var text = text
+public enum PlainPassword {
+    public static let mask = "••••"
+
+    /// What follows "a senha é", "o código é", "the PIN is" is hidden to the end of its sentence, also when it is a plain word.
+    public static func hidden(in text: String, by mask: String = mask) -> String {
+        var text = withoutOddWords(text, mask)
         for (pattern, isWritten) in [(password, false), (code, false), (written, true)] {
             guard let pattern else { continue }
             for match in pattern.matches(in: text, range: NSRange(text.startIndex..., in: text)).reversed() {
@@ -15,6 +17,28 @@ enum PlainPassword {
             }
         }
         return text
+    }
+
+    /// "482913 é o seu código", "Use 482913 as your code": the code comes first.
+    static func withoutCodesBeforeTheirName(_ text: String) -> String {
+        guard let before else { return text }
+        return before.stringByReplacingMatches(in: text, range: NSRange(text.startIndex..., in: text), withTemplate: mask)
+    }
+
+    /// "a senha é Abc123", "password: hunter2": a word that no text would have there.
+    private static func withoutOddWords(_ text: String, _ mask: String) -> String {
+        guard let odd else { return text }
+        var result = text
+        for match in odd.matches(in: text, range: NSRange(text.startIndex..., in: text)).reversed() {
+            guard let range = Range(match.range(at: 1), in: text) else { continue }
+            let word = text[range]
+            let quoted = range.lowerBound > text.startIndex && "\"'“‘«".contains(text[text.index(before: range.lowerBound)])
+            let core = word.trimmingCharacters(in: CharacterSet(charactersIn: ".,;:!?)\"'”’»"))
+            guard quoted || core.contains(where: { !$0.isLetter && $0 != "-" }) || core.dropFirst().contains(where: \.isUppercase)
+            else { continue }
+            result.replaceSubrange(range, with: mask)
+        }
+        return result
     }
 
     /// The part of what follows the verb, or the colon, that may be the password.
@@ -55,6 +79,12 @@ enum PlainPassword {
     private static let password = try? NSRegularExpression(
         pattern: start + "(" + passwordNames + #")(?![\p{L}\d-])(?! (?:managers?|fields?|length|polic))(?:(?!\s(?:e|and|mas|but)\s(?:o|a|os|as|the|sua|seu|your)\s(?!d[aeo]\s))[^.!?;:,]){0,40}?"# + verb + rest)
     private static let code = try? NSRegularExpression(pattern: start + "(" + codeNames + #")(?![\p{L}\d-])"# + verb + rest)
+    private static let odd = try? NSRegularExpression(
+        pattern: #"(?i)\b(?:senhas?|passwords?|passcodes?|passphrases?|pin|cvv|cvc)\b[^.!?]{0,40}?(?:\s(?:é|e|is|são|are)\s|[:=]\s?)["'“‘«]?([^\s"”’»]+)"#
+    )
+    private static let before = try? NSRegularExpression(
+        pattern: #"(?i)(?<![\p{L}\d.,])(?:[a-z]-)?\d(?:[ -]?\d){3,7}(?=\s(?:é|eh|is|como|as)\s(?:[\p{L}-]+\s){0,3}(?:c[oó]digo|code|senha|password|passcode|pin)(?![\p{L}\d]))"#
+    )
     private static let written = try? NSRegularExpression(
         pattern: start + "(" + passwordNames + "|" + codeNames + #")(?: (?:d[aeo]|for|for the) [\p{L}\d-]+)?:\s+"# + rest)
 

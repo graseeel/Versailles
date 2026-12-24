@@ -305,15 +305,17 @@ public struct SafetyStepGate: StepGate {
             || DialogText.ownWords(around: element, in: place).map(SendingPlace.letsSomebodyIn) == true || UnreadParts.areWith(element, in: snapshot)
     }
 
-    /// `step` as one that only opens a reply, if on this screen the press can send nothing: no dialog is open, and no field shows
-    /// something written. The address in a browser's bar and the words of a search are no draft. A part in sight that was not read
-    /// may be a field with one; what goes on below the view, as in any feed, is not beside the button.
+    /// `step` as one that only opens a reply, if on this screen the press can send nothing: no dialog is open, nothing is attached or
+    /// picked beside the button, and no field shows something written. The address in a browser's bar and the words of a search are no
+    /// draft. A part in sight that was not read may be a field with one; what goes on below the view, as in any feed, is not beside the
+    /// button.
     private static func checkingTheReply(_ step: ActionStep, on snapshot: AccessibilitySnapshot?) -> ActionStep {
         guard step.opensAReply else { return step }
         var step = step
         guard let snapshot, !snapshot.truncated, case let .performElementAction(id, _) = step.action,
               let button = snapshot.elements.first(where: { $0.id == id }),
-              ItemButtonWords.reading(of: button)?.action == .comment else {
+              ItemButtonWords.reading(of: button)?.action == .comment,
+              !StepSurroundingsReader.isSomethingChosen(for: button, by: step, in: snapshot) else {
             step.opensAReply = false
             return step
         }

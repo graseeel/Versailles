@@ -54,17 +54,20 @@ struct StepSurroundingsReader {
             around.selectedText = selectedText
             around.selectedItems = selectedItems
         case .writes:
-            around.selectedText = selectedText
+            around.selectedText = keepsTheSelection ? .unknown : selectedText
             around.outgoing = sentByAKey
             if let target, flows.isEmpty, mayBreakALine, !isSomethingSelected {
                 around.isInADocument = DocumentPage.isADocument(target, in: snapshot, tree: tree)
             }
         case .presses:
             guard let target else { break }
+            if OpeningButton.mayOpen(target) {
+                around.hasSomethingToSend = isSomethingChosen(for: target) || written(around: target) == .something
+            }
             // The button of a dialog may take the key instead, and in a reading cut short nobody knows of one.
             if case .press = step.action, !isWhole || isADialogOpen { break }
             switch OpeningButton.kind(of: target) {
-            case .writing: around.onlyOpens = opensWhereToWrite(target)
+            case .writing: around.onlyOpens = !around.hasSomethingToSend && opensWhereToWrite(target)
             case .sharing: around.onlyOpens = opensTheMenuThatShares(target)
             case nil: break
             }
@@ -74,6 +77,7 @@ struct StepSurroundingsReader {
         case .moves:
             around.movesAPlayer = target.map(movesAPlayer) ?? false
         }
+        if let target, let message = around.outgoing { around.outgoing = withTheRest(message, around: target) }
         return around
     }
 
@@ -83,6 +87,14 @@ struct StepSurroundingsReader {
     private var selectedText: StepSurroundings.SelectedText {
         guard let target, Self.isTextInput(target), target.isFocused || target.id == focus?.id else { return .unknown }
         return again?.selectedText ?? .unknown
+    }
+
+    /// The text has a place of its own (`TextPlacement`), and what is selected stays.
+    private var keepsTheSelection: Bool {
+        switch step.textPlacement {
+        case .ownLine, .after, .unlessThere, .atTop, .afterSelected, .apart, .cursor: true
+        case nil, .instead, .beside, .replacing: false
+        }
     }
 
     private var isSomethingSelected: Bool { if case .something = selectedText { true } else { false } }
@@ -169,6 +181,27 @@ struct StepSurroundingsReader {
         guard flows.contains(.messaging), !isInMail, (field.frame?.size.height ?? 0) < Self.tallBox else { return false }
         let names = Set([field.title, field.label, field.placeholder].compactMap { $0 }.flatMap(ItemButtonWords.words))
         return names.isDisjoint(with: ["corpo", "body"]) && !place(of: field).contains { isNamed($0, Self.subjects) }
+    }
+
+    /// `message` with what else goes with it: an attachment and other fields with something written. The subject of an e-mail and whom
+    /// it is for are no news.
+    private func withTheRest(_ message: StepSurroundings.OutgoingMessage, around element: ScreenElement) -> StepSurroundings.OutgoingMessage {
+        var message = message
+        let place = place(of: element)
+        message.hasAttachment = place.contains(where: AttachmentButton.takesOut)
+        message.hasMoreFields = place.contains { field in
+            isATextBox(field) && !SurfaceClassifier.isSecureTextField(field) && !isNamed(field, Self.subjects.union(Self.receivers))
+                && field.value != nil && mayHoldADraft(field) && field.id != element.id && field.value != message.text
+        }
+        return message
+    }
+
+    /// The text fields that say what `step` sends and to whom, its own first: what a question shows, to be asked again after the yes.
+    static func fieldsSent(by step: ActionStep, from target: ScreenElement, in snapshot: AccessibilitySnapshot) -> [ScreenElement] {
+        let reader = StepSurroundingsReader(
+            step: step, target: target, focus: nil, flows: [], again: nil, snapshot: snapshot, tree: ScreenTree(snapshot))
+        let fields = ([target] + reader.place(of: target).filter { $0.id != target.id }).filter(reader.isATextBox)
+        return Array(fields.filter { !SurfaceClassifier.isSecureTextField($0) }.prefix(4))
     }
 
     /// What the button named `Enviar`, `Publicar`, `Send`... sends: the one text written around it. Nil when it may be another.
@@ -268,23 +301,33 @@ struct StepSurroundingsReader {
     /// Whether "Responder", "Comentar" or "Encaminhar" opens where to write: nothing is written in its item, its dialog or its
     /// window. With something there it may be the button that sends it.
     private func opensWhereToWrite(_ button: ScreenElement) -> Bool {
-        let holders = tree.holders(of: button), dialog = holders.first(where: ScreenTree.isDialog)
+        let holders = tree.holders(of: button), isInADialog = holders.contains(where: ScreenTree.isDialog)
         // The text may be in what the reading left out: the fields were asked for again, all of them. It may be in a dialog open
         // over the button too. And what a dialog forwards was chosen before, with nothing to write.
-        guard isWhole || again?.isSomethingWritten == false, dialog != nil ? !Self.forwards(button) : !isADialogOpen else { return false }
-        guard let page = holders.last(where: ScreenTree.isPage) else {
-            let fields = snapshot.elements.filter(Self.isTextInput)
-            // Somebody else's window may draw its text box and tell nobody. One that tells of a field, a search too, does tell.
-            return (isFromApple || !fields.isEmpty) && !fields.contains(where: mayHoldADraft)
-        }
-        let own = (dialog ?? item(among: holders)).map { Set(tree.inside($0).map(\.id)) }
-        return !tree.inside(page).contains { other in
+        guard isWhole || again?.isSomethingWritten == false, isInADialog ? !Self.forwards(button) : !isADialogOpen else { return false }
+        // Somebody else's window may draw its text box and tell nobody. One that tells of a field, a search too, does tell.
+        guard holders.contains(where: ScreenTree.isPage) || isFromApple || snapshot.elements.contains(where: Self.isTextInput) else { return false }
+        return written(around: button) == .nothing
+    }
+
+    private enum Written { case nothing, perhaps, something }
+
+    /// Whether a text is written around `button`: in its item, in its dialog or near it. In another place of a page or of a window with
+    /// no items, and in what does not tell, there is perhaps one.
+    private func written(around button: ScreenElement) -> Written {
+        let holders = tree.holders(of: button), page = holders.last(where: ScreenTree.isPage)
+        let own = (holders.first(where: ScreenTree.isDialog) ?? item(among: holders)).map { Set(tree.inside($0).map(\.id)) }
+        var found = Written.nothing
+        for other in page.map(tree.inside) ?? snapshot.elements {
             let isBeside = own?.contains(other.id) == true || isNear(other, button)
             // A page inside the page may be the text itself, and tells nothing of it.
-            if ScreenTree.isPage(other) { return isBeside }
+            if ScreenTree.isPage(other), page != nil, isBeside { found = .perhaps }
+            guard Self.isTextInput(other), mayHoldADraft(other) else { continue }
+            if isBeside, other.value != nil { return .something }
             // With no item to tell them apart, any text of the page may be the one.
-            return (isBeside || own == nil || !isWhole) && Self.isTextInput(other) && mayHoldADraft(other)
+            if isBeside || page == nil || own == nil || !isWhole { found = .perhaps }
         }
+        return found
     }
 
     /// Whether "Compartilhar" opens the menu that asks with whom. In a dialog it is what was chosen there that it shares, in a call
@@ -297,13 +340,14 @@ struct StepSurroundingsReader {
             if KnownApplications.isBrowser(snapshot.app.bundleID) { return snapshot.elements.contains(where: ScreenTree.isPage) }
             if isFromApple { return true }
         }
+        guard !isSomethingChosen(for: button) else { return false }
         let place = page.map(tree.inside) ?? snapshot.elements
         // The boxes that share a file are often a page of their own; and where only controls were read, no dialog is known.
         guard holders.filter(ScreenTree.isPage).count < 2, place.contains(where: { [.staticText, .group].contains($0.role) }) else { return false }
         let own = item(among: holders).map { Set(tree.inside($0).map(\.id)) }
-        let area = page.map(tree.visibleArea) ?? snapshot.elements.first { $0.rawRole == "AXWindow" }?.frame
+        let area = area(of: page)
         return !place.contains { field in
-            guard Self.isTextInput(field), !ComposerNeighborhood.isSearchField(field), !fills(field, area) else { return false }
+            guard Self.isTextInput(field), !ComposerNeighborhood.isSearchField(field), field.role != .textArea || !fills(field, area) else { return false }
             let names = Set([field.title, field.label, field.placeholder].compactMap { $0 }.flatMap(ItemButtonWords.words))
             guard names.isDisjoint(with: ["legenda", "caption"]) else { return true }
             // Beside the button, a box still empty may be the caption of what goes. One for comments is not.
@@ -315,10 +359,99 @@ struct StepSurroundingsReader {
         "comentario", "comentar", "comente", "resposta", "responder", "responda", "comment", "comments", "reply",
     ]
 
-    /// The document itself, and not a box for a caption: a text that takes most of `area`.
-    private func fills(_ field: ScreenElement, _ area: Rect?) -> Bool {
-        guard field.role == .textArea, let area, let shown = field.frame?.intersection(area) else { return false }
+    /// Whether `element` takes most of `area`: the document itself, and not a box for a caption.
+    private func fills(_ element: ScreenElement, _ area: Rect?) -> Bool {
+        guard let area, let shown = element.frame?.intersection(area) else { return false }
         return shown.size.width * shown.size.height > area.size.width * area.size.height / 2
+    }
+
+    /// What is in sight of `page` or, with none, of the window.
+    private func area(of page: ScreenElement?) -> Rect? {
+        page.map(tree.visibleArea) ?? snapshot.elements.first { $0.rawRole == "AXWindow" }?.frame
+    }
+
+    // MARK: - What goes besides a text
+
+    static func isSomethingChosen(for button: ScreenElement, by step: ActionStep, in snapshot: AccessibilitySnapshot) -> Bool {
+        StepSurroundingsReader(step: step, target: button, focus: nil, flows: [], again: nil, snapshot: snapshot, tree: ScreenTree(snapshot))
+            .isSomethingChosen(for: button)
+    }
+
+    /// Whether the press of `button` would take with it something that is in no text box: what was attached, the answer picked in a
+    /// question and, to forward or to share, whoever was chosen. A picture alone is no sign, since it may be the one of the post.
+    private func isSomethingChosen(for button: ScreenElement) -> Bool {
+        let holders = tree.holders(of: button), page = holders.last(where: ScreenTree.isPage)
+        let passesOn = Self.forwards(button) || OpeningButton.kind(of: button) == .sharing
+        let own = holders.first(where: ScreenTree.isDialog) ?? item(among: holders)
+        let above = holders.prefix { $0.id != own?.id && !ScreenTree.isPage($0) && $0.role != .window } + [own].compactMap { $0 }
+        // What is filled in and the one button that sends it. With more buttons like it, it is a list of comments.
+        let form = above.first { holder in
+            let inside = tree.inside(holder)
+            guard !inside.contains(where: { $0.id != button.id && OpeningButton.kind(of: $0) != nil }) else { return false }
+            // Boxes to tick over most of the page are its own, and what is ticked in them may be far from an answer.
+            return inside.contains(where: isATextBox) || inside.contains { Self.isTextInput($0) && passesOn || isAnOption($0) } && !fills(holder, area(of: page))
+        }.map { Set(tree.inside($0).map(\.id)) } ?? []
+        let beside = form.union(own.map { tree.inside($0).map(\.id) } ?? [])
+
+        return (page.map(tree.inside) ?? snapshot.elements).contains { other in
+            guard other.id != button.id else { return false }
+            let isBeside = beside.contains(other.id) || isNear(other, button)
+            if AttachmentButton.takesOut(other) { return isBeside }
+            if AttachmentButton.takesOutWithoutSayingWhat(other) { return form.contains(other.id) }
+            // A picture in the text box is written there.
+            if Self.isTextInput(other) { return isBeside && isATextBox(other) && tree.inside(other).contains { $0.role == .image } }
+            if isPicked(other) { return passesOn ? beside.contains(other.id) || isInOnePanel(other, button, page) : isBeside }
+            guard isSelectedInAList(other), !tree.inside(other).contains(where: { $0.id == button.id }) else { return false }
+            if beside.contains(other.id) { return true }
+            // In the system's own applications the row selected is what is open. In a page, a list of messages is beside the message.
+            return passesOn ? (page != nil || !isFromApple) && isInOnePanel(other, button, page)
+                : ![.row, .cell].contains(other.role) && isRightUnder(button, other)
+        }
+    }
+
+    /// A box for a text of one's own.
+    private func isATextBox(_ element: ScreenElement) -> Bool { Self.isTextInput(element) && !ComposerNeighborhood.isSearchField(element) }
+
+    /// An option, a box to tick or a list to choose from. Not a button that stays down ("Curtir", "Negrito"), nor the tab in front, nor the
+    /// star of a message.
+    private func isAnOption(_ element: ScreenElement) -> Bool {
+        guard [.radio, .checkbox, .popUpButton].contains(element.role), case let holders = tree.holders(of: element),
+              !holders.contains(where: { $0.role == .toolbar }) else { return false }
+        return element.role == .checkbox ? !["AXToggle", "AXSwitch"].contains(element.subrole ?? "") && ItemButtonWords.reading(of: element) == nil
+            : holders.first?.rawRole != "AXTabGroup"
+    }
+
+    /// An option or a box that is ticked, or a list that shows what was chosen in it.
+    private func isPicked(_ element: ScreenElement) -> Bool {
+        guard isAnOption(element) else { return false }
+        guard element.role == .popUpButton else { return element.isSelected || ["1", "2", "true"].contains(element.value?.lowercased() ?? "") }
+        guard let first = element.value.map(ItemButtonWords.words)?.first, !Self.prompts.contains(first) else { return false }
+        return Self.arranging.isDisjoint(with: [element.title, element.label, element.help].compactMap { $0 }.flatMap(ItemButtonWords.words))
+    }
+    private static let prompts: Set<String> = [
+        "selecione", "selecionar", "escolha", "escolher", "nenhum", "nenhuma", "select", "choose", "pick", "none",
+    ]
+    /// Of a list that only says how the page is shown.
+    private static let arranging: Set<String> = [
+        "ordenar", "ordem", "ordenacao", "classificar", "filtrar", "filtro", "exibir", "mostrar", "idioma", "sort", "order", "filter", "show", "view", "language",
+    ]
+
+    private func isSelectedInAList(_ element: ScreenElement) -> Bool {
+        element.isSelected && element.role != .tab && ([.row, .cell].contains(element.role) || tree.holders(of: element).first.map(Self.isAList) == true)
+    }
+
+    /// Whether `chosen` and `button` are in one box drawn over the rest: what holds them both is not most of the page or of the window.
+    /// With no box around them, the button is right under the list.
+    private func isInOnePanel(_ chosen: ScreenElement, _ button: ScreenElement, _ page: ScreenElement?) -> Bool {
+        let its = Set(tree.holders(of: chosen).map(\.id))
+        if let both = tree.holders(of: button).first(where: { its.contains($0.id) }), both.role != .window, !ScreenTree.isPage(both),
+           !fills(both, area(of: page)) { return true }
+        return isRightUnder(button, tree.holders(of: chosen).first(where: Self.isAList) ?? chosen)
+    }
+
+    private func isRightUnder(_ button: ScreenElement, _ list: ScreenElement) -> Bool {
+        guard let own = button.frame, let above = list.frame else { return true }
+        return isNear(button, list) && own.center.y > above.center.y && own.minX < above.maxX && above.minX < own.maxX
     }
 
     private var isADialogOpen: Bool { snapshot.elements.contains(where: ScreenTree.isDialog) }

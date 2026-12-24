@@ -8,7 +8,7 @@ import VersaillesCore
 enum AnswerText {
     /// More than the pill shows at once, and still a quick answer.
     static let maximumCharacters = 600
-    static let hidden = "••••"
+    static let hidden = PlainPassword.mask
 
     /// `isComplete` false: `text` is still being written. What is not settled yet stays back: the word being written,
     /// and a number until something else follows it, so a card number is never on screen for an instant.
@@ -69,28 +69,5 @@ enum AnswerText {
         return String(tail.contains(where: \.isNumber) ? whole[..<end] : whole)
     }
 
-    /// What follows "a senha é", "o código é", "the PIN is" is hidden to the end of its sentence, also when it is a plain word.
-    static func withoutPasswords(_ text: String) -> String {
-        PlainPassword.hidden(in: withoutOddWords(text), by: hidden)
-    }
-
-    /// "a senha é Abc123", "password: hunter2": a word that no text would have there.
-    private static func withoutOddWords(_ text: String) -> String {
-        guard let regex = passwords else { return text }
-        var result = text
-        for match in regex.matches(in: text, range: NSRange(text.startIndex..., in: text)).reversed() {
-            guard let range = Range(match.range(at: 1), in: text) else { continue }
-            let word = text[range]
-            let quoted = range.lowerBound > text.startIndex && "\"'“‘«".contains(text[text.index(before: range.lowerBound)])
-            let core = word.trimmingCharacters(in: CharacterSet(charactersIn: ".,;:!?)\"'”’»"))
-            guard quoted || core.contains(where: { !$0.isLetter && $0 != "-" }) || core.dropFirst().contains(where: \.isUppercase)
-            else { continue }
-            result.replaceSubrange(range, with: hidden)
-        }
-        return result
-    }
-
-    private static let passwords = try? NSRegularExpression(
-        pattern: #"(?i)\b(?:senhas?|passwords?|passcodes?|passphrases?|pin|cvv|cvc)\b[^.!?]{0,40}?(?:\s(?:é|e|is|são|are)\s|[:=]\s?)["'“‘«]?([^\s"”’»]+)"#
-    )
+    static func withoutPasswords(_ text: String) -> String { PlainPassword.hidden(in: text, by: hidden) }
 }

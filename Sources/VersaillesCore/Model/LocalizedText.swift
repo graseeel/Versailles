@@ -6,3 +6,12 @@ package func localizedText(_ portuguese: String, _ english: String,
                            _ preferredLanguages: [String] = Locale.preferredLanguages) -> String {
     (preferredLanguages.first?.lowercased().hasPrefix("pt") ?? false) ? portuguese : english
 }
+
+/// What the person calls this computer, its system and the browser it comes with, for the texts every system shows.
+package enum SystemNames {
+    #if os(Windows)
+    package static let system = "Windows", computer = "PC", browser = "Edge"
+    #else
+    package static let system = "macOS", computer = "Mac", browser = "Safari"
+    #endif
+}

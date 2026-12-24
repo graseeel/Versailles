@@ -394,3 +394,4 @@ As fixtures ficam em `Tests/Fixtures/`. Inclua pelo menos um snapshot AX realist
 - `HeardVoice.isForTheAssistant(…question:)` e `isForTheConversation(…question:)` (Mac): a pergunta em aberto, se houver.
 - `RequestSpeaker.lessTrusted(_:)` (Core): quem conta quando um pede e outro responde, a "Qual: …?" ou a uma pergunta do modelo (`SessionCoordinator.OpenQuestion.speaker`), na ordem `person`, `caller`, `anyone`, `loudspeaker`.
 - `SearchSite.isTold` (Core): se o modelo fica sabendo da página de busca do site. Com `false`, só os comandos locais a usam, e o texto fixo do pedido não cresce.
+- `SystemNames` (Core, só dentro do pacote): como a pessoa chama o computador, o sistema e o navegador dele, para os textos que todos os sistemas mostram.

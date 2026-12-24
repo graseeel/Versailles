@@ -63,18 +63,18 @@ struct SmallTalk: Hashable, Sendable {
         case .greeting: portuguese ? ["Oi! O que vamos fazer?", "Olá! Pode pedir."] : ["Hi! What are we doing?", "Hello! Go ahead."]
         case .howItIs: portuguese ? ["Tudo pronto por aqui. O que vamos fazer?"] : ["All set here. What are we doing?"]
         case .whoItIs:
-            [portuguese ? "Sou o Versailles, um assistente para usar o Mac por voz. Não sou uma pessoa: leio a tela e faço o que você pede."
-                : "I’m Versailles, an assistant for using your Mac by voice. I’m not a person: I read the screen and do what you ask."]
+            [portuguese ? "Sou o Versailles, um assistente para usar o \(SystemNames.computer) por voz. Não sou uma pessoa: leio a tela e faço o que você pede."
+                : "I’m Versailles, an assistant for using your \(SystemNames.computer) by voice. I’m not a person: I read the screen and do what you ask."]
         case .whoMadeIt:
             [portuguese ? "Sou um projeto de código aberto, feito por quem contribui no GitHub."
                 : "I’m an open source project, made by the people who contribute on GitHub."]
         case .itsModel:
-            [portuguese ? "Uso os modelos que você escolheu nos Ajustes. Contas, horas e comandos simples eu resolvo no próprio Mac."
-                : "I use the models you chose in Settings. Sums, the time and simple commands I do on this Mac."]
+            [portuguese ? "Uso os modelos que você escolheu nos Ajustes. Contas, horas e comandos simples eu resolvo no próprio \(SystemNames.computer)."
+                : "I use the models you chose in Settings. Sums, the time and simple commands I do on this \(SystemNames.computer)."]
         case .itsName: [portuguese ? "Versailles." : "Versailles."]
         case .whatItDoes:
-            [portuguese ? "Uso o Mac por você. Peça, por exemplo: “abre o Safari”, “aumenta o volume” ou “quanto é 15% de 80”."
-                : "I use your Mac for you. Ask, for example: “open Safari”, “turn up the volume” or “what’s 15% of 80”."]
+            [portuguese ? "Uso o \(SystemNames.computer) por você. Peça, por exemplo: “abre o \(SystemNames.browser)”, “aumenta o volume” ou “quanto é 15% de 80”."
+                : "I use your \(SystemNames.computer) for you. Ask, for example: “open \(SystemNames.browser)”, “turn up the volume” or “what’s 15% of 80”."]
         }
         return told[abs(turn) % told.count]
     }

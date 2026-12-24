@@ -252,6 +252,23 @@ import VersaillesPlatform
         #expect(heard == [.personLeft, .personLeft], "coming back says nothing")
     }
 
+    /// Texts written for the Mac and shown here too.
+    @Test func whatItSaysNamesThisComputer() {
+        let refused = SafetyEvaluation(
+            verdict: .block, risk: .high, reasons: [.permissionDialog], summary: "",
+            requiresPhysicalConfirmation: false, voiceConfirmationAllowed: false, sessionRememberAllowed: false)
+        let step = ActionStep(id: UUID(), action: .typeText(text: "oi", into: nil), origin: .planner)
+        for language in ["pt-BR", "en-US"] {
+            var said = [SmallTalk.Kind.whoItIs, .itsModel, .whatItDoes].map { SmallTalk(kind: $0, portuguese: language == "pt-BR").reply(0) }
+            said.append(SafetyBlockMessage.message(for: refused, step: step, preferredLanguages: [language]))
+            for name in ["", "Exemplo"] {
+                said.append(ApplicationOpenFailure.userMessage(
+                    appName: name, reason: ApplicationOpenFailure.launchFailedPrefix, preferredLanguages: [language]) ?? "Mac")
+            }
+            for text in said { #expect(!text.contains("Mac") && !text.contains("macOS") && !text.contains("Safari"), "\(text)") }
+        }
+    }
+
     @Test func thePillAndTheAnswerReallyAppearAndLeave() async {
         let host = WindowsUIHost()
         defer { host.stop() }

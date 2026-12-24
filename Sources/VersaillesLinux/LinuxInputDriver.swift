@@ -113,8 +113,7 @@ public final class LinuxInputDriver: InputDriver, @unchecked Sendable {
             try await shell.call("Click", mouse)
         case let .scroll(at: point, dx, dy):
             var mouse = try Mouse(point)
-            // Points, negative towards the end, as on the Mac; for the shell, positive goes there.
-            (mouse.dx, mouse.dy) = (-Self.bounded(dx), -Self.bounded(dy))
+            (mouse.dx, mouse.dy) = (Self.wheel(dx), Self.wheel(dy))
             try await shell.call("Scroll", mouse)
         case let .press(combo):
             if combo.key.hasPrefix("volume-") { await beforeVolumeKey() }
@@ -143,7 +142,9 @@ public final class LinuxInputDriver: InputDriver, @unchecked Sendable {
         for symbol in symbols { try await shell.call("Keys", Keys(symbols: [symbol])) }
     }
 
-    private static func bounded(_ value: Double) -> Double { value.isFinite ? min(max(value, -10_000), 10_000) : 0 }
+    /// Points, negative towards the end, as on the Mac. For the shell positive goes there, and 10 is one click of the wheel,
+    /// which moves about 100 points: from 70 in a small window of GNOME to 140 in Firefox.
+    static func wheel(_ points: Double) -> Double { points.isFinite && points != 0 ? -min(max(points, -10_000), 10_000) / 10 : 0 }
 
     // MARK: Keys
 

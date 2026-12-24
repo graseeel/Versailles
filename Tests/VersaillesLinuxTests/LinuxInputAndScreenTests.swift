@@ -26,6 +26,11 @@ struct LinuxKeysTests {
         #expect(LinuxInputDriver.sum(text, in: application) == (words, solves))
     }
 
+    @Test("The wheel goes about as far as was asked, the way of the Mac", arguments: [
+        (-400, 40), (400, -40), (-50, 5), (0, 0), (-1e9, 1000), (.nan, 0), (.infinity, 0),
+    ] as [(Double, Double)])
+    func wheel(_ points: Double, _ told: Double) { #expect(LinuxInputDriver.wheel(points) == told) }
+
     @Test("The Mac's chords are the ones of here", arguments: [
         ("c", [.command], [0xFFE3, 0x63]), ("t", [.command, .shift], [0xFFE3, 0xFFE1, 0x74]), ("tab", [.option], [0xFFE9, 0xFF09]),
         ("q", [.command], [0xFFE9, 0xFFC1]), ("f", [.command, .control], [0xFFC8]), ("up", [.command], [0xFFE3, 0xFF50]),

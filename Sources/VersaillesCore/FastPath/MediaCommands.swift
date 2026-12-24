@@ -615,13 +615,13 @@ enum MediaCommands {
 
     // MARK: Seek
 
-    private static let seekVerbs: Set<String> = [
+    private static let seekVerbs = ActionVerbs.forms(["jogar", "mandar", "arrastar", "adiantar"]).union([
         "pula", "pular", "pule", "vai", "va", "ir", "avanca", "avancar", "avance", "volta", "voltar", "volte",
         "leva", "coloca", "poe", "skip", "jump", "go", "seek", "move", "take", "fast", "forward", "rewind", "back",
         // The other ways to say "put" ("Coloque a música no meio", "ponha o vídeo na metade"): without the media
         // named they are no seek, as "coloca" (`mediaSeekVerbs` leaves them out).
         "coloque", "ponha", "bota", "bote", "deixa", "deixe", "leve",
-    ]
+    ])
     /// Verbs that mean moving inside the media even without saying "do vídeo" ("pula pra metade").
     private static let mediaSeekVerbs: Set<String> = [
         "pula", "pular", "pule", "avanca", "avancar", "avance", "skip", "jump", "seek", "fast", "forward", "rewind",
@@ -647,9 +647,13 @@ enum MediaCommands {
         "duracao", "duration",
         // "Vai lá pro meio", "go back to the beginning", "fast forward to the end": the place is what counts.
         "la", "back", "forward",
+        // "O meio desse vídeo", "halfway through the video".
+        "desse", "deste", "dessa", "desta", "nesse", "neste", "nessa", "nesta", "that", "through", "into", "in",
     ]
 
     private static func seek(_ words: [String]) -> ScreenIntent? {
+        // "Me leva pro meio do vídeo".
+        let words = words.first == "me" ? Array(words.dropFirst()) : words
         guard let verb = words.first, seekVerbs.contains(verb) || goOnVerbs.contains(verb) else { return nil }
         var rest = Array(words.dropFirst())
         let namesMedia = rest.contains { mediaNouns.contains($0) }

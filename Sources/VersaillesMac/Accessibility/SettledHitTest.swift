@@ -38,6 +38,29 @@ enum SettledHitTest {
         return true
     }
 
+    /// Whether the application answers `holder`, which holds the bar, for its other controls too: its hit test stops at the player
+    /// and says nothing of what is drawn in it, as with the browser's own `<video controls>`. With something over the bar alone,
+    /// the other controls still answer for themselves. The first answers may be old ones or guesses: only what stays counts.
+    static func isBlind(
+        inside places: [Point], ask: (Point) throws -> Void, answersTheHolder: (Point) throws -> Bool, sleep: (Duration) async throws -> Void
+    ) async throws -> Bool {
+        guard !places.isEmpty else { return false }
+        for place in places.prefix(blindPlaces) {
+            try ask(place)
+            var inARow = 0
+            for _ in 0..<blindReadings where inARow < confirmations {
+                try await sleep(lookup)
+                inARow = try answersTheHolder(place) ? inARow + 1 : 0
+            }
+            guard inARow == confirmations else { return false }
+        }
+        return true
+    }
+
+    private static let blindPlaces = 2
+    /// How many answers about one place are waited for, on a page that is busy.
+    private static let blindReadings = 5
+
     /// The middle of the small controls nearest to `point`, outside `target`: what is found there is not found again at the
     /// point. Another slider would leave the old answer where it is.
     static func places(on screen: [ScreenElement], awayFrom target: Rect?, point: Point) -> [Point] {

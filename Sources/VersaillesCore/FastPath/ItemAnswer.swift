@@ -9,9 +9,10 @@ public enum ItemAnswer: Hashable, Sendable {
     case which(ItemRequest.Which)
     /// The same, by a name with no mark of an owner ("Caio", "a luz") or by "esse" alone: words of any talk, too.
     case loosely(ItemRequest.Which)
-    case top, middle, bottom
     /// None of them: the request is taken back.
     case refusal
+
+    public static let top = ItemAnswer.which(.place(.top)), middle = ItemAnswer.which(.place(.middle)), bottom = ItemAnswer.which(.place(.bottom))
 
     /// `isOpen`: heard by a microphone left open, with no key held and no name said. There, a question is for somebody else,
     /// and a bare "não" may be too.
@@ -31,7 +32,9 @@ public enum ItemAnswer: Hashable, Sendable {
         if let position = position(words, after: whole.count == words.count ? nil : whole.first, for: action) { return .which(.position(position)) }
         // "O post do Caio", "the one by Caio".
         if let used = thing(words, for: action), used < words.count { words.removeFirst(used) }
-        if let place = place(words) { return place }
+        if let place = place(words) { return .which(.place(place)) }
+        // "O que fala do foguete", "o da foto do gato", "the one about the rocket".
+        if let told = told(words, after: whole.count == words.count ? nil : whole.first, for: action) { return .which(told) }
         // After the places: "no segundo" is no refusal in English.
         let isNone = noneOfThem.contains(said.words)
         if isNone || (isOpen ? RequestRefusal.dropsRequest(text) : RequestRefusal.isRefusal(text)) { return .refusal }
@@ -58,11 +61,18 @@ public enum ItemAnswer: Hashable, Sendable {
         return weekdays.contains(first) && article != "a" ? nil : position
     }
 
-    private static func place(_ words: ArraySlice<String>) -> ItemAnswer? {
-        var words = Array(words)
+    private static func place(_ words: ArraySlice<String>) -> ItemRequest.Place? {
+        var words = words
         if words.count > 1, let last = words.last, last == "post" || one.contains(last) { words.removeLast() }
-        while words.count > 1, let first = words.first, ["mais", "la", "bem"].contains(first) { words.removeFirst() }
-        return tops.contains(words) ? .top : middles.contains(words) ? .middle : bottoms.contains(words) ? .bottom : nil
+        return ItemRequest.Place(words)
+    }
+
+    /// What is in it, with a word that says so: "que fala do foguete" and "da foto do gato". Whose it is says `owner`.
+    private static func told(_ words: ArraySlice<String>, after article: String?, for action: ItemRequest.Action) -> ItemRequest.Which? {
+        guard let first = words.first, article != nil || first == "que" || first == "that" else { return nil }
+        let opens = ["que", "that", "which", "sobre", "about", "com", "with"].contains(first)
+        guard case let .about(what)? = ItemRequest.qualifier(words, for: action), opens || ["da", "do", "de"].contains(first) else { return nil }
+        return .about(what)
     }
 
     /// "Do Caio", "by Caio", "Caio's post", "Caio Prado". Whether somebody by that name is there is for who has the screen.
@@ -98,13 +108,11 @@ public enum ItemAnswer: Hashable, Sendable {
         ["nenhum"], ["nenhuma"], ["nenhum", "deles"], ["nenhuma", "delas"], ["nenhum", "desses"], ["nenhuma", "dessas"], ["none"], ["none", "of", "them"],
         ["none", "of", "those"], ["neither"], ["neither", "of", "them"],
     ]
-    private static let leadIns: [[String]] = [["pode", "ser"], ["quero"], ["eu", "quero"], ["ah"], ["it", "s"], ["i", "want"], ["i", "mean"]]
+    private static let leadIns: [[String]] = [["pode", "ser"], ["quero"], ["eu", "quero"], ["ah"], ["it", "s"], ["i", "want"], ["i", "mean"],
+        ["era"], ["queria"], ["eu", "queria"], ["quis", "dizer"], ["eu", "quis", "dizer"], ["esse", "nao"], ["essa", "nao"], ["i", "meant"], ["not", "that", "1"]]
     private static let courtesies: [[String]] = [["por", "favor"], ["pfv"], ["please"]]
     private static let articles: Set<String> = ["o", "a", "no", "na", "ao", "the", "on", "to"]
     private static let pointing: Set<String> = ["esse", "essa", "este", "nesse", "nessa", "neste", "desse", "dessa", "deste", "this"]
     private static let weekdays: Set<String> = ["segunda", "quarta", "quinta"]
     private static let numbers: [String: Int] = ["um": 1, "one": 1, "dois": 2, "two": 2, "tres": 3, "three": 3]
-    private static let tops: Set<[String]> = [["de", "cima"], ["do", "topo"], ["topo"], ["top"], ["on", "top"], ["at", "the", "top"]]
-    private static let middles: Set<[String]> = [["do", "meio"], ["de", "meio"], ["meio"], ["middle"], ["in", "the", "middle"]]
-    private static let bottoms: Set<[String]> = [["de", "baixo"], ["debaixo"], ["bottom"], ["at", "the", "bottom"], ["on", "the", "bottom"]]
 }

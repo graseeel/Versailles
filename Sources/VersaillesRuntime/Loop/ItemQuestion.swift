@@ -28,20 +28,39 @@ public struct ItemQuestion: Sendable {
     let speaker: RequestSpeaker
     /// Those the question named, in the order of the screen.
     let items: [ItemButtonFinder.Item]
+    /// Nothing was asked: the act was done on this one, and "não, o de baixo" takes it back and does it on another of `items`.
+    var done: ItemButtonFinder.Item?
+    /// It was so before anybody asked: there is nothing to take back from it.
+    var wasAlreadySo = false
     private let app: String?
     private let title: String?
     private let page: UInt64?
 
     /// Nil when there is nothing to choose from.
-    init?(_ request: ItemRequest, said: String, by speaker: RequestSpeaker, items: [ItemButtonFinder.Item], on screen: AccessibilitySnapshot) {
+    init?(
+        _ request: ItemRequest, said: String, by speaker: RequestSpeaker, items: [ItemButtonFinder.Item], on screen: AccessibilitySnapshot, ofAll: Bool = false
+    ) {
         guard items.count > 1 else { return nil }
         self.request = request
         self.said = said
         self.speaker = speaker
-        self.items = Self.named(items)
+        self.items = ofAll ? items : Self.named(items)
         app = screen.app.bundleID
         title = screen.windowTitle.map(Self.withoutCounts)
         page = screen.pageFingerprint
+    }
+
+    /// Right after `done` was liked or saved, for whoever says that it was another one. What other people read is asked about before, and a
+    /// follow says whom.
+    init?(
+        correcting request: ItemRequest, done: ItemButtonFinder.Item, wasAlreadySo: Bool = false, said: String, by speaker: RequestSpeaker, on screen: AccessibilitySnapshot
+    ) {
+        guard [.like, .save].contains(request.action) else { return nil }
+        let items = ItemButtonFinder(screen).inSight(for: request.action)
+        guard let own = items.first(where: { $0.holder != nil && $0.button.id == done.button.id }) else { return nil }
+        self.init(request, said: said, by: speaker, items: items, on: screen, ofAll: true)
+        self.done = own
+        self.wasAlreadySo = wasAlreadySo
     }
 
     /// The ones the question names, in the order the person sees them: "o segundo" is then the second said and the second shown.
@@ -59,6 +78,7 @@ public struct ItemQuestion: Sendable {
     /// Talk answers nothing, whatever the authors are called, and "para" stops or pauses as it always does.
     func reply(to text: String, isOpen: Bool) -> Reply? {
         guard !SmallTalk.isTalk(text), !StopPhrases.isBarePause(normalized: TextNormalizer.normalize(text), config: .default) else { return nil }
+        if let done { return corrected(to: text, from: done, isOpen: isOpen).map { .picks(.item($0)) } }
         guard let answer = ItemAnswer.read(text, for: request.action, isOpen: isOpen) else { return nil }
         // Side by side, none is above another.
         let tops = items.compactMap { $0.frame?.minY }
@@ -67,16 +87,39 @@ public struct ItemQuestion: Sendable {
         switch answer {
         case .refusal: return .refuses
         case .which(.this), .loosely(.this): return .picks(.pointed)
+        case let .which(.about(words)):
+            let own = items.filter { item in words.allSatisfy(item.words.contains) }
+            chosen = own.count == 1 ? own[0] : nil
         case let .which(.of(name)): chosen = one(called: name, isLoose: false)
         case let .loosely(.of(name)): chosen = one(called: name, isLoose: isOpen)
-        case .which(.about), .loosely: chosen = nil
+        case .which(.place(.other)), .loosely: chosen = nil
         case let .which(.position(position)):
             chosen = position == ItemRequest.last ? items.last : items.indices.contains(position - 1) ? items[position - 1] : nil
-        case .top: chosen = isAColumn ? items.first : nil
-        case .middle: chosen = isAColumn && items.count == 3 ? items[1] : nil
-        case .bottom: chosen = isAColumn ? items.last : nil
+        case .which(.place(.top)): chosen = isAColumn ? items.first : nil
+        case .which(.place(.middle)): chosen = isAColumn && items.count == 3 ? items[1] : nil
+        case .which(.place(.bottom)): chosen = isAColumn ? items.last : nil
         }
         return chosen.map { .picks(.item($0)) }
+    }
+
+    /// "Não, o de baixo", "no, Davi's": the other one. Below and above are of the one just done, which is what the person looks at and
+    /// says no to. Without the "não" it is a request of its own, or talk.
+    private func corrected(to text: String, from done: ItemButtonFinder.Item, isOpen: Bool) -> ItemButtonFinder.Item? {
+        guard let (other, isLoose) = ItemAct(request: request, item: done, isAsked: false).another(in: text, isOpen: isOpen),
+              let place = items.firstIndex(of: done) else { return nil }
+        let left = items.filter { $0 != done }
+        let chosen: ItemButtonFinder.Item? = switch other.which {
+        case .this: nil
+        case .place(.top): place > 0 ? items[place - 1] : nil
+        case .place(.bottom): place + 1 < items.count ? items[place + 1] : nil
+        case .place(.middle): items.count == 3 ? items[1] : nil
+        case .place(.other): left.count == 1 ? left[0] : nil
+        case .position(ItemRequest.last): items.last
+        case let .position(position): items.indices.contains(position - 1) ? items[position - 1] : nil
+        case let .of(name): one(called: name, isLoose: isLoose)
+        case let .about(words): left.filter { item in words.allSatisfy(item.words.contains) }.first
+        }
+        return chosen == done ? nil : chosen
     }
 
     /// The one by `name`; when nobody has it, the one whose name sounds the same, by the rule of a whole request ("David" for

@@ -41,6 +41,9 @@ public struct FastPathEngine: Sendable {
                 originalRemainderAfterWake(original: transcript.text, stripped: stripped, bodyNormalized: body))
     }
 
+    /// What `transcript` asks of one of the videos in sight (`VideoRequest`).
+    public func videoRequest(in transcript: Transcript) -> VideoRequest? { body(of: transcript).original.flatMap(VideoRequest.read) }
+
     /// What a request with no site asks to search on the web, in the person's own words; nil for any other request, and
     /// when its end names an installed app or a site the browser knows ("… no Slack"): that is where to search. `onSite`:
     /// see `SearchSites.webSearchQuery`.
@@ -283,7 +286,7 @@ public struct FastPathEngine: Sendable {
             // "Comenta nesse post não" may say what to write.
             guard item.action != .comment else { return true }
             switch item.which {
-            case .this, .position: return false
+            case .this, .position, .place: return false
             case .of, .about: return true
             }
         default: break
@@ -492,6 +495,8 @@ public struct FastPathEngine: Sendable {
             || matchedNewItem?.hasVerb == true
             || note != nil
             || itemRequest != nil
+            // "Clica no vídeo da Ana", "deixa o de cima em tela cheia": which player is found on the screen, too.
+            || VideoRequest.read(stripped.originalRemainder ?? joinedAfter) != nil
             || isPlannerShaped(joinedAfter)
             || isAddressedQuestion(joinedAfter)
             || isQuestionShaped(joinedAfter)

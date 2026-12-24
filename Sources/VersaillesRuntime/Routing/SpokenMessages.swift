@@ -684,6 +684,13 @@ public enum SpokenMessages: Sendable {
         }
     }
 
+    /// After "não, o de baixo": what was done on another one was taken back. `wrong` is empty when it has no name.
+    static func itemMoved(_ request: ItemRequest, _ item: String, from wrong: String, preferredLanguages: [String] = Locale.preferredLanguages) -> String {
+        let pt = isPortuguese(preferredLanguages), done = String(itemDone(request, item, preferredLanguages: preferredLanguages).dropLast())
+        guard !wrong.isEmpty else { return pt ? "\(done), e desfiz no outro." : "\(done), and undid the other one." }
+        return pt ? "\(done), e desfiz no de \(wrong)." : "\(done), and undid the one by \(wrong)."
+    }
+
     /// Whether `text` only lets the person know that there was nothing to do, or nowhere to do it: it answers no question.
     static func isNotice(_ text: String) -> Bool {
         if [alreadyPlaying(), alreadySo(), noCaptions(), notFoundOnTheScreen()].contains(text) { return true }

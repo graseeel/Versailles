@@ -591,6 +591,8 @@ public actor SessionCoordinator {
     private var openQuestion: OpenQuestion?
     /// The item this turn is about, when the person chose it at "Which one: …?" (`ItemQuestion`).
     private var turnChosenItem: ItemButtonFinder.Item?
+    /// The one liked or saved before it, that "não, o de baixo" takes the act from (`ItemQuestion.done`).
+    private var turnWrongItem: ItemButtonFinder.Item?
     /// Where the mouse was when the turn's request was routed (`pointerForItem`).
     private var turnPointer: Point?
 
@@ -1174,7 +1176,7 @@ public actor SessionCoordinator {
     /// What is said now answers something: a confirmation, or the model's question that ended the turn before.
     public var isAsking: Bool {
         pendingConfirmation != nil || openQuestion.map { timeSource.now() < $0.expiresAt } == true
-            || dependencies.recentRequest.question(now: timeSource.now()) != nil
+            || dependencies.recentRequest.question(now: timeSource.now()).map { $0.done == nil } == true
     }
 
     /// Who the safety gate takes a request for. One that answers a question is made by two voices, who asked and who answers,
@@ -2602,7 +2604,7 @@ public actor SessionCoordinator {
         turnReply = nil
         turnReadItsPageAgain = false
         turnDialogChanged = false
-        turnChosenItem = nil
+        (turnChosenItem, turnWrongItem) = (nil, nil)
         turnPointer = nil
         turnThread = nil
         turnText = nil
@@ -2752,7 +2754,7 @@ public actor SessionCoordinator {
                 let screen = initialObservation.snapshot
                 switch pick {
                 case _ where !whichOne.question.isAbout(screen): break
-                case let .item(item): turnChosenItem = item
+                case let .item(item): (turnChosenItem, turnWrongItem) = (item, whichOne.question.wasAlreadySo ? nil : whichOne.question.done)
                 case .pointed: turnChosenItem = whichOne.question.pointed(at: await pointerForItem(), on: screen)
                 }
                 try Task.checkCancellation()
@@ -2885,7 +2887,16 @@ public actor SessionCoordinator {
                 }
             }
             // Nor does the pointer move for them.
-            let need = isUnaddressed ? nil : PlayerControls.need(of: transcript)
+            let inAPost = isUnaddressed ? (video: nil, isMeant: false) : await videoWithoutControls(transcript, on: initialObservation.snapshot)
+            if let video = inAPost.video {
+                guard try await bringUpControls(of: video.surface, turnDeadline: turnDeadline, executedSteps: &executedSteps, generation: generation) else { return }
+                routingObservation = currentObservation ?? initialObservation
+                let isThere = await videoWithoutControls(transcript, on: routingObservation.snapshot).video == nil
+                diagnose("video controls revealed found=\(isThere)")
+                route = nil
+                await dependencies.router.cancelSpeculation()
+            }
+            let need = isUnaddressed || inAPost.isMeant ? nil : PlayerControls.need(of: transcript)
             turnIsAboutPlayer = need != nil
             if let need, PlayerControls.isMissing(need, in: initialObservation.snapshot),
                need != .relativePosition || PlayerControls.player(in: initialObservation.snapshot) != nil {
@@ -2957,7 +2968,8 @@ public actor SessionCoordinator {
 
             // What other people will read is not chosen on half a page: it is read once more, and what is still in doubt is asked.
             if case let .item(request)? = turnIntent, turnChosenItem == nil, routingObservation.snapshot.truncated,
-               ItemButtonFinder(routingObservation.snapshot).mayBeAnother(request, pointer: await pointerForItem()),
+               case let finder = ItemButtonFinder(routingObservation.snapshot), case let pointer = await pointerForItem(),
+               finder.needsTheRest(of: request) || finder.mayBeAnother(request, pointer: pointer),
                let again = try? await dependencies.observer.readNow() {
                 try Task.checkCancellation()
                 routingObservation = again
@@ -3104,8 +3116,8 @@ public actor SessionCoordinator {
         if let turnReply {
             outcome = turnReply
             if case .answered = turnReply {
-                // "Mais 10" is now of the answer, not of the skip before it.
-                dependencies.recentRequest.forget()
+                // "Mais 10" is now of the answer, not of the skip before it. "Não, o de baixo" is still of "já está curtido".
+                if dependencies.recentRequest.question(now: timeSource.now())?.wasAlreadySo == true { dependencies.recentRequest.forgetLine() } else { dependencies.recentRequest.forget() }
             }
         } else {
             let steps = await currentTurnHistory().filter { $0.outcome == .success }.compactMap(shortLine)
@@ -3228,7 +3240,9 @@ public actor SessionCoordinator {
             }
             words.pointer = await pointerForItem()
             words.chosenItem = turnChosenItem
-            let needsNoModel = (dependencies.router as? any ScreenlessRouting)?
+            // Its controls did not show up: whoever looks for them needs the picture.
+            let isLeftToTheModel = await videoWithoutControls(transcript, on: observation.snapshot).video != nil && VideosOnScreen.request(in: transcript)?.act != .play
+            let needsNoModel = !isLeftToTheModel && (dependencies.router as? any ScreenlessRouting)?
                 .needsNoModel(transcript, on: observation.snapshot, context: words) == true
             if !needsNoModel {
                 await takePictureIfMissing(generation: generation)
@@ -3236,6 +3250,7 @@ public actor SessionCoordinator {
                 observation = currentObservation ?? observation
             }
         }
+        await keepWhatIsAlreadySo(transcript, on: observation.snapshot)
         if transcript.goesOn == .perhaps {
             var isPrivate = Self.isPrivate(observation), forgets = isPrivate
             if !isPrivate, let provider = dependencies.gateContextEnrichmentProvider {
@@ -3670,10 +3685,37 @@ public actor SessionCoordinator {
     /// The step on an item that got its yes and is judged again on a new reading, and what the yes was for.
     private var approvedItemStep: (id: UUID, evaluation: SafetyEvaluation?)?
 
-    /// Where the person points, for "esse": asked only for a request about an item.
+    /// Where the person points, for "esse": asked only for a request about an item, or about the video in one.
     private func pointerForItem() async -> Point? {
-        guard case .item? = turnIntent else { return nil }
+        if case .item? = turnIntent { return await dependencies.executor.pointerSurroundings().pointer }
+        guard let request = turnRequest?.transcript, VideosOnScreen.request(in: request) != nil else { return nil }
         return await dependencies.executor.pointerSurroundings().pointer
+    }
+
+    /// "Coloca o vídeo da Ana em tela cheia": hers, when its controls are not there yet. Only the pointer over it brings them.
+    private func videoWithoutControls(_ transcript: Transcript, on screen: AccessibilitySnapshot) async -> (video: VideosOnScreen.Video?, isMeant: Bool) {
+        guard let request = VideosOnScreen.request(in: transcript) else { return (nil, false) }
+        let videos = VideosOnScreen(screen)
+        guard !videos.videos.isEmpty, let video = videos.find(request, pointer: await pointerForItem()) else { return (nil, false) }
+        return (videos.move(request.act, on: video) == .hidden ? video : nil, true)
+    }
+
+    /// The pointer goes over `player`, and the screen is read again. False when the turn ended on the way.
+    private func bringUpControls(
+        of player: ScreenElement, turnDeadline: ContinuousClock.Instant, executedSteps: inout Int, generation: UInt64
+    ) async throws -> Bool {
+        guard let screen = currentObservation else { return true }
+        for action in PlayerControls.reveal(over: player, in: screen.snapshot) {
+            let step = ActionStep(id: UUID(), action: action, origin: .fastPath, provenance: TurnRouterEngine.provenance(
+                for: action, snapshot: screen.snapshot, snapshotGeneration: screen.generation))
+            // Nothing is read between one move and the next: only what is there at the end counts.
+            let result = await runSingleStep(step, turnDeadline: turnDeadline, executedSteps: &executedSteps, generation: generation, reobserveAfter: false)
+            guard await goesOn(after: result, generation: generation) else { return false }
+        }
+        try Task.checkCancellation()
+        currentObservation = try await dependencies.observer.readNow()
+        observationLacksPicture = true
+        return true
     }
 
     /// The turn ends asking which item: a short answer goes on with it (`ItemQuestion`). An answer is not asked about again.
@@ -3684,6 +3726,14 @@ public actor SessionCoordinator {
               let question = ItemQuestion(request, said: transcript.text, by: currentSpeaker, items: items, on: screen) else { return false }
         dependencies.recentRequest.ask(question, at: timeSource.now())
         return true
+    }
+
+    /// "Já está curtido" may be about another than the one meant: "não, o de baixo" then does it there.
+    private func keepWhatIsAlreadySo(_ transcript: Transcript, on screen: AccessibilitySnapshot) async {
+        guard case let .item(request)? = turnIntent, [.like, .save].contains(request.action), case let pointer = await pointerForItem(), case let finder = ItemButtonFinder(screen),
+              case let .alreadyDone(item) = turnChosenItem.map({ finder.find(chosen: $0, for: request) }) ?? finder.find(request, pointer: pointer),
+              let question = ItemQuestion(correcting: request, done: item, wasAlreadySo: true, said: transcript.text, by: currentSpeaker, on: screen) else { return }
+        dependencies.recentRequest.ask(question, at: timeSource.now())
     }
 
     /// The conversation keeps that this was asked. Not the words, when they are of the ones it never keeps: it would forget
@@ -3855,7 +3905,21 @@ public actor SessionCoordinator {
                 following.mayBeAnotherItem = flow.stage == .publishing && opening.mayBeAnotherItem && !following.finishesWhatWasApproved
                 next = following
             case .done:
-                await presentNotice(flow.doneMessage(), generation: generation, state: .acting)
+                var said = flow.doneMessage()
+                if let wrong = turnWrongItem {
+                    turnWrongItem = nil
+                    if await takeBack(request, from: wrong, turnDeadline: turnDeadline, executedSteps: &executedSteps, generation: generation) {
+                        said = flow.movedMessage(from: wrong)
+                    }
+                    guard canContinueGeneration(generation) else { return nil }
+                }
+                // "Não, o de baixo" said now takes it back and does it there.
+                if let screen = currentObservation?.snapshot, let transcript = turnRequest?.transcript, case let finder = ItemButtonFinder(screen),
+                   let done = finder.again(flow.item, for: request.action) {
+                    dependencies.recentRequest.ask(
+                        ItemQuestion(correcting: request, done: done, said: transcript.text, by: currentSpeaker, on: screen), at: timeSource.now())
+                }
+                await presentNotice(said, generation: generation, state: .acting)
                 guard canContinueGeneration(generation) else { return nil }
                 launchDetachedTeardownIfActive(generation: generation)
                 await emitTiming(stage: .turnFinished, detail: "done")
@@ -3866,6 +3930,32 @@ public actor SessionCoordinator {
             }
         }
         return nil
+    }
+
+    /// The like that went to the wrong one comes off, when it is still there and still on. Whether it did.
+    private func takeBack(
+        _ request: ItemRequest, from wrong: ItemButtonFinder.Item, turnDeadline: ContinuousClock.Instant, executedSteps: inout Int, generation: UInt64
+    ) async -> Bool {
+        var undo = request
+        undo.undoes = !request.undoes
+        guard let screen = currentObservation?.snapshot, let same = ItemButtonFinder(screen).still(wrong, for: request.action), same.isDone == !request.undoes,
+              var flow = ItemFlow(undo, button: same.button.id, on: screen) else { return false }
+        var step = self.step(on: ItemFlow.press(same.button), origin: .fastPath)
+        step.rationale = ItemFlow.rationale
+        itemStep = (step.id, flow)
+        guard case .continueTurn = await runSingleStep(
+            step, turnDeadline: turnDeadline, executedSteps: &executedSteps, generation: generation, reobserveAfter: false, asking: flow.question())
+        else { return false }
+        let ceiling = min(turnDeadline, timeSource.now().advanced(by: ItemFlow.wait))
+        while canContinueGeneration(generation) {
+            if let update = try? await dependencies.observer.readNow(), canContinueGeneration(generation) {
+                currentObservation = update
+                if flow.read(update.snapshot) == .done { return true }
+            }
+            guard timeSource.now() < ceiling,
+                  (try? await timeSource.sleep(timeSource.now().advanced(by: ItemFlow.pollInterval))) != nil else { break }
+        }
+        return false
     }
 
     /// Opens the search, presses the result asked by position and hands the model only what has no local way.

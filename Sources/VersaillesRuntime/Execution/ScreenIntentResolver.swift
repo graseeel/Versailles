@@ -611,7 +611,7 @@ public struct ScreenIntentResolver: Sendable {
 /// Accessible names of player controls in Portuguese and English, compared after `normalize`.
 enum ScreenControlVocabulary {
     static let enterFullScreen: Set<String> = [
-        "tela cheia", "modo tela cheia", "entrar em tela cheia", "ativar tela cheia",
+        "tela cheia", "modo tela cheia", "entrar em tela cheia", "entrar no modo tela cheia", "ativar tela cheia",
         "tela inteira", "modo tela inteira", "entrar em tela inteira",
         "full screen", "fullscreen", "enter full screen", "enter fullscreen", "full screen mode"
     ]

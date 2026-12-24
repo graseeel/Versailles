@@ -100,6 +100,66 @@ struct PlaceInSightTests {
         #expect(pressed("Dá like nessa foto.", on: feed(picture((40, 40), 670), in: 2)) == "like.1")
     }
 
+    /// The page of a video scrolled down to what people wrote, read without what is above. Its title is too short to tell what it is about.
+    private static func comments(sayingSo: Bool, count: Int = 3, raw: String = "AXGroup") -> AccessibilitySnapshot {
+        PostScreens.screen("Djavan - Oceano - Vídeos", [PostScreens.group("comments", Rect(x: 0, y: 80, width: 960, height: 820), raw: raw, (0..<count).map { index in
+            let top = 90 + Double(index) * 150 + (index > 1 ? 250 : 0), height = index == 1 ? 390.0 : 140
+            return PostScreens.group("comment.\(index)", Rect(x: 0, y: top, width: 900, height: height), [
+                PostScreens.link("who.\(index)", ["Marina Sá", "Oficina da Lia", "Beto Reis"][index], at: 20, top),
+                PostScreens.text("words.\(index)", ["Que saudade dessa voz", "Obrigada a todos que vieram ver", "Chorei no refrão"][index], at: 20, top + 30),
+                PostScreens.button("like.\(index)", sayingSo ? "Marcar este comentário como \"Gostei\"" : "Curtir", at: 20, top + 60, pressed: false),
+                PostScreens.button("reply.\(index)", "Responder", at: 100, top + 60), PostScreens.button("save.\(index)", "Salvar", at: 200, top + 60),
+            ])
+        })])
+    }
+
+    /// Whoever says "o vídeo" means none of the comments, wherever the mouse is and however many of them were read: the model looks for it.
+    @Test(arguments: [
+        "Dá um like no vídeo", "Deixa um like no vídeo", "Dá like nesse vídeo", "Curte esse vídeo", "Mete um like nesse vídeo aí", "Curte o vídeo de cima", "Dá like no segundo vídeo",
+        "Salva esse vídeo", "Guarda esse vídeo nos favoritos", "Comenta nesse vídeo: que show", "Comenta neste vídeo, parabéns pela edição!",
+        "Like this video", "Give this video a like", "Drop a like on the video", "Bookmark this video", "Comment on this video: so good",
+    ], [true, false])
+    func aCommentIsNoVideo(_ said: String, _ sayingSo: Bool) {
+        for (count, raw) in [(3, "AXGroup"), (3, "AXList"), (1, "AXList")] {
+            let screen = Self.comments(sayingSo: sayingSo, count: count, raw: raw)
+            for pointer in [nil, Point(x: 300, y: 130)] { #expect(pressed(said, on: screen, pointer: pointer) == "none", "\(said) of \(count) in \(raw)") }
+        }
+        let asked = LoopTestFixtures.asked(said)
+        #expect(!TurnRouterEngine().needsNoModel(asked, on: Self.comments(sayingSo: sayingSo), context: RoutingContext(sessionOpen: true)), "\(said)")
+    }
+
+    /// Whoever made the video may have written one of them.
+    @Test(arguments: ["Dá like no vídeo da Lia", "Curte o vídeo da Oficina da Lia", "Salva o vídeo da Lia", "Like the video by Lia", "Comenta no vídeo da Lia: que saudade",
+                      "Curte o vídeo que fala do refrão", "Like the video about refrão"], [true, false])
+    func aCommentByWhoMadeItIsNoVideo(_ said: String, _ sayingSo: Bool) { #expect(pressed(said, on: Self.comments(sayingSo: sayingSo)) == "none", "\(said)") }
+
+    /// A comment is still found when that is what was said, or when nothing was.
+    @Test func aCommentIsFoundWhenItIsWhatWasSaid() {
+        let screen = Self.comments(sayingSo: true)
+        #expect(pressed("Curte esse comentário", on: screen, pointer: Point(x: 300, y: 130)) == "like.0")
+        #expect(pressed("Curte o comentário da Lia", on: screen) == "like.1" && pressed("Curte o de cima", on: screen) == "like.0")
+        #expect(pressed("Like the bottom comment", on: screen) == "like.2")
+        // Nor is it "o post", by its place or by whoever wrote it.
+        for said in ["Curte o post", "Dá like nesse post", "Curte o post da Lia", "Like the bottom post"] { #expect(pressed(said, on: screen) == "none", "\(said)") }
+    }
+
+    /// The video that is read is still the one: the only one with it, the one the page is about, and the page's own button.
+    @Test func aVideoThatWasReadIsFound() {
+        func feed(_ own: Int?, _ title: String = "Página inicial", by first: String? = nil) -> AccessibilitySnapshot {
+            var posts = PostScreens.posts
+            if let first { posts[0].author = first }
+            var nodes = posts.enumerated().map { PostScreens.article($0, $1) }
+            if let own { nodes[own].kids.append(PostScreens.group("video", Rect(x: 420, y: PostScreens.posts[own].top + 90, width: 300, height: 120), label: "Vídeo incorporado", [])) }
+            return PostScreens.screen(title, nodes)
+        }
+        #expect(pressed("Dá um like no vídeo", on: feed(2)) == "like.2" && pressed("Curte o vídeo de cima", on: feed(2)) == "like.2")
+        #expect(pressed("Dá um like no vídeo", on: feed(nil, "Caio Prado no Mural: “O telescópio novo chegou e a lua está linda”")) == "like.2")
+        // Davi's, that does not tell of one, and of two by Caio the one that does.
+        #expect(pressed("Curte o vídeo do Davi", on: feed(nil)) == "like.1" && pressed("Curte o vídeo que fala do telescópio", on: feed(nil)) == "like.2")
+        #expect(pressed("Curte o vídeo do Caio", on: feed(0, by: "Caio Prado")) == "like.0" && pressed("Curte o vídeo do Caio", on: feed(2, by: "Caio Prado")) == "like.2")
+        #expect(pressed("Dá um like no vídeo", on: PostScreens.video()) == "like" && pressed("Guarda esse vídeo nos favoritos", on: PostScreens.video()) == "save")
+    }
+
     /// The last one of a page read halfway is not known, and it is read again. Of a list that only goes on, it is the last in sight.
     @Test func theLastOfHalfAPageIsNotKnown() throws {
         var cut = PostScreens.feed(Self.posts([(120, 260), (390, 160)]))

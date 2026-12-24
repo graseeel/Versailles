@@ -2777,12 +2777,15 @@ public actor SessionCoordinator {
             }
             turnFrontBefore = spoken?.frontBefore ?? initialObservation.metadata?.focusedApp ?? initialObservation.snapshot.app
 
-            if let whichOne, case let .picks(pick) = whichOne.reply {
+            if let whichOne {
                 let screen = initialObservation.snapshot
-                switch pick {
+                switch whichOne.reply {
                 case _ where !whichOne.question.isAbout(screen): break
-                case let .item(item): (turnChosenItem, turnWrongItem) = (item, whichOne.question.wasAlreadySo ? nil : whichOne.question.done)
-                case .pointed: turnChosenItem = whichOne.question.pointed(at: await pointerForItem(), on: screen)
+                case let .picks(.item(item)): (turnChosenItem, turnWrongItem) = (item, whichOne.question.wrong)
+                case .picks(.pointed): turnChosenItem = whichOne.question.pointed(at: await pointerForItem(), on: screen)
+                case let .doubts(items):
+                    return await askWhichOther(of: items, whichOne.question, turnDeadline: turnDeadline, executedSteps: &executedSteps, generation: generation)
+                case .refuses: break
                 }
                 try Task.checkCancellation()
                 if turnChosenItem == nil {
@@ -3291,6 +3294,7 @@ public actor SessionCoordinator {
             }
         }
         await keepWhatIsAlreadySo(transcript, on: observation.snapshot)
+        if await onlyTakesBack(on: observation.snapshot, turnDeadline: turnDeadline, executedSteps: &executedSteps, generation: generation) { return nil }
         if transcript.goesOn == .perhaps {
             var isPrivate = Self.isPrivate(observation), forgets = isPrivate
             if !isPrivate, let provider = dependencies.gateContextEnrichmentProvider {
@@ -4000,8 +4004,10 @@ public actor SessionCoordinator {
                 var said = flow.doneMessage()
                 if let wrong = turnWrongItem {
                     turnWrongItem = nil
-                    if await takeBack(request, from: wrong, turnDeadline: turnDeadline, executedSteps: &executedSteps, generation: generation) {
-                        said = flow.movedMessage(from: wrong)
+                    switch await takeBack(request, from: wrong, turnDeadline: turnDeadline, executedSteps: &executedSteps, generation: generation) {
+                    case .undone: said = flow.movedMessage(from: wrong)
+                    case .failed: said += " " + Self.takenBack(.failed, from: wrong)
+                    case .unneeded: break
                     }
                     guard canContinueGeneration(generation) else { return nil }
                 }
@@ -4024,30 +4030,79 @@ public actor SessionCoordinator {
         return nil
     }
 
-    /// The like that went to the wrong one comes off, when it is still there and still on. Whether it did.
+    /// "Não, o de baixo", and that one was so before: there is nothing to press there, and what the wrong one got comes off all the same. False
+    /// when nothing has to come off: the request is answered as any other.
+    private func onlyTakesBack(
+        on screen: AccessibilitySnapshot, turnDeadline: ContinuousClock.Instant, executedSteps: inout Int, generation: UInt64
+    ) async -> Bool {
+        guard let wrong = turnWrongItem, let chosen = turnChosenItem, case let .item(request)? = turnIntent,
+              case let .alreadyDone(item) = ItemButtonFinder(screen).find(chosen: chosen, for: request) else { return false }
+        turnWrongItem = nil
+        let taken = await takeBack(request, from: wrong, turnDeadline: turnDeadline, executedSteps: &executedSteps, generation: generation)
+        guard canContinueGeneration(generation) else { return true }
+        guard taken != .unneeded else { return false }
+        diagnose("item action=\(request.action.rawValue) already so; taken back from the other=\(taken == .undone)")
+        let name = request.item(named: item.name, isPerson: item.isPerson, portuguese: SpokenMessages.isPortuguese())
+        await presentNotice(SpokenMessages.itemWasAlreadySo(request, name) + " " + Self.takenBack(taken, from: wrong), generation: generation, state: .acting)
+        guard canContinueGeneration(generation) else { return true }
+        launchDetachedTeardownIfActive(generation: generation)
+        await emitTiming(stage: .turnFinished, detail: "done")
+        await transition(to: .idle, detail: nil, expectedGeneration: generation)
+        return true
+    }
+
+    /// "Não, o que fala do jogo", and more than one does: what the denied one got comes off now, whichever it was, and that is asked.
+    private func askWhichOther(
+        of items: [ItemButtonFinder.Item], _ corrected: ItemQuestion, turnDeadline: ContinuousClock.Instant, executedSteps: inout Int, generation: UInt64
+    ) async {
+        var said = ""
+        if let wrong = corrected.wrong {
+            let taken = await takeBack(corrected.request, from: wrong, turnDeadline: turnDeadline, executedSteps: &executedSteps, generation: generation)
+            guard canContinueGeneration(generation) else { return }
+            if taken != .unneeded { said = Self.takenBack(taken, from: wrong) + " " }
+        }
+        guard let screen = currentObservation?.snapshot,
+              let question = ItemQuestion(corrected.request, said: corrected.said, by: currentSpeaker, items: items, on: screen) else { return }
+        diagnose("which other one candidates=\(question.items.count)")
+        said += SpokenMessages.chooseItem(question.items.map { ($0.name, $0.isPerson) })
+        dependencies.recentRequest.ask(question, at: timeSource.now())
+        rememberAsking(said)
+        launchDetachedTeardownIfActive(generation: generation)
+        await presentFailure(said, generation: generation)
+        guard canContinueGeneration(generation) else { return }
+        await emitTiming(stage: .turnFinished, detail: "ask")
+        await transition(to: .idle, detail: nil, expectedGeneration: generation)
+    }
+
+    private static func takenBack(_ taken: ItemFlow.TakenBack, from wrong: ItemButtonFinder.Item) -> String {
+        SpokenMessages.itemTakenBack(from: wrong.isPerson ? wrong.name : "", isUndone: taken == .undone)
+    }
+
+    /// The like that went to the wrong one comes off, when it is still there and still on.
     private func takeBack(
         _ request: ItemRequest, from wrong: ItemButtonFinder.Item, turnDeadline: ContinuousClock.Instant, executedSteps: inout Int, generation: UInt64
-    ) async -> Bool {
+    ) async -> ItemFlow.TakenBack {
         var undo = request
         undo.undoes = !request.undoes
-        guard let screen = currentObservation?.snapshot, let same = ItemButtonFinder(screen).still(wrong, for: request.action), same.isDone == !request.undoes,
-              var flow = ItemFlow(undo, button: same.button.id, on: screen) else { return false }
+        guard let screen = currentObservation?.snapshot, let same = ItemButtonFinder(screen).still(wrong, for: request.action), let isDone = same.isDone else { return .failed }
+        guard isDone != request.undoes else { return .unneeded }
+        guard var flow = ItemFlow(undo, button: same.button.id, on: screen) else { return .failed }
         var step = self.step(on: ItemFlow.press(same.button), origin: .fastPath)
         step.rationale = ItemFlow.rationale
         itemStep = (step.id, flow)
         guard case .continueTurn = await runSingleStep(
             step, turnDeadline: turnDeadline, executedSteps: &executedSteps, generation: generation, reobserveAfter: false, asking: flow.question())
-        else { return false }
+        else { return .failed }
         let ceiling = min(turnDeadline, timeSource.now().advanced(by: ItemFlow.wait))
         while canContinueGeneration(generation) {
             if let update = try? await dependencies.observer.readNow(), canContinueGeneration(generation) {
                 currentObservation = update
-                if flow.read(update.snapshot) == .done { return true }
+                if flow.read(update.snapshot) == .done { return .undone }
             }
             guard timeSource.now() < ceiling,
                   (try? await timeSource.sleep(timeSource.now().advanced(by: ItemFlow.pollInterval))) != nil else { break }
         }
-        return false
+        return .failed
     }
 
     /// "Apaga essa nota" (`ItemDeletion`), with no model: what the item or its application offers to delete it, one way after another while

@@ -121,12 +121,14 @@ struct ItemButtonFinder {
         return (request.undoes || free[0].isDone == true) && isOfOneAccount(fitting) ? free : []
     }
 
-    private func fitting(_ which: ItemRequest.Which, among items: [Item], request: ItemRequest, pointer: Point?) -> [Item] {
-        switch which {
+    private func fitting(_ which: ItemRequest.Which, among all: [Item], request: ItemRequest, pointer: Point?) -> [Item] {
+        // Nobody calls "o vídeo" what was written under it, not even by who made the video.
+        let items = [.video, .photo, .post].contains(request.thing) ? all.filter { !isAComment($0) } : all
+        return switch which {
         case .this: this(among: withWhatWasNamed(items, for: request), request: request, pointer: pointer)
         case let .of(words) where request.action == .follow: whoIsCalled(words, among: items)
-        case let .of(words): named(words, among: items, byOpening: true, for: request.action)
-        case let .about(words): named(words, among: items, byOpening: false, for: request.action)
+        case let .of(words): withItsVideo(named(words, among: items, byOpening: true, for: request.action), for: request)
+        case let .about(words): withItsVideo(named(words, among: items, byOpening: false, for: request.action), for: request)
         case let .position(position): placed(position, among: withWhatWasNamed(items, for: request))
         case let .place(place): placed(place, among: withWhatWasNamed(items, for: request), request: request, pointer: pointer)
         }
@@ -618,9 +620,10 @@ struct ItemButtonFinder {
     }
     private static let strip = 0.15
 
-    /// "Essa foto", "o vídeo de cima": of the items, those with one in them. All of them when the page tells of none.
+    /// "Essa foto", "o vídeo de cima": of the items, those with one in them. When the page tells of none, a photo may be in any. A video is
+    /// only what the page is about, or has its own button for: what repeats with none in it may be what people wrote under one.
     private func withWhatWasNamed(_ items: [Item], for request: ItemRequest) -> [Item] {
-        guard items.count > 1, request.action != .follow, [.photo, .video].contains(request.thing) else { return items }
+        guard request.action != .follow, [.photo, .video].contains(request.thing) else { return items }
         let own = items.filter { item in
             guard let holder = item.holder.flatMap(index(of:)) else { return false }
             let inside = descendants(of: holder).map { elements[$0] }
@@ -628,8 +631,30 @@ struct ItemButtonFinder {
             return request.thing == .video ? !VideosOnScreen.surfaces(among: inside).isEmpty
                 : inside.contains { $0.role == .image && ($0.frame?.size.width ?? 0) >= 120 && ($0.frame?.size.height ?? 0) >= 90 }
         }
-        return own.isEmpty ? items : own
+        guard own.isEmpty else { return own }
+        return request.thing == .video ? items.filter { $0.holder == nil || isTheSubject($0, of: request.action) } : items
     }
+
+    /// "O vídeo da Ana": of hers, the one with a video. When none tells of one, a post may still have it. What is not even a post may be what
+    /// she wrote under her own video.
+    private func withItsVideo(_ named: [Item], for request: ItemRequest) -> [Item] {
+        guard request.thing == .video else { return named }
+        let sure = withWhatWasNamed(named, for: request)
+        return sure.isEmpty ? named.filter { $0.holder.flatMap(index(of:)).map { elements[$0].subrole == "AXDocumentArticle" } == true } : sure
+    }
+
+    /// Whether the page itself calls it a comment, in its name or on its buttons: "Comment by Ana", "Marcar este comentário como “Gostei”".
+    private func isAComment(_ item: Item) -> Bool {
+        let holder = item.holder.flatMap(index(of:)).map { elements[$0] }
+        let name = [holder?.label, holder?.title].compactMap { $0 }.first { !$0.isEmpty }.map(ItemButtonWords.words) ?? []
+        if let first = name.first, Self.commented.contains(first), name.count == 1 || ["de", "do", "da", "by", "from"].contains(name[1]) { return true }
+        return ([item.button] + inside(of: item).filter { Self.pressed.contains($0.role) }).contains { button in
+            [button.label, button.title].compactMap { $0 }.map(ItemButtonWords.words).contains { words in
+                zip(words, words.dropFirst()).contains { ["este", "esse", "this"].contains($0) && Self.commented.contains($1) }
+            }
+        }
+    }
+    private static let commented: Set<String> = ["comentario", "comment"]
 
     /// From 0 to 1. One taller than the page is all in sight when it fills it.
     private func partInSight(of item: Item, _ area: Rect) -> Double {

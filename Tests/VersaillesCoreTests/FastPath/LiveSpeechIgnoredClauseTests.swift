@@ -37,6 +37,19 @@ struct LiveSpeechIgnoredClauseTests {
         return requests
     }
 
+    @Test("a command is of the speech that handed it over, until it is taken back")
+    func whoseCommandItIs() throws {
+        let clock = TestClock()
+        var coordinator = LiveSpeechCoordinator(fastPath: engine, now: { clock.instant })
+        let turn = try #require(speak(["take me to X", "take me to X, scroll"], into: &coordinator, clock: clock).first)
+        #expect(coordinator.handedOver(turn))
+        #expect(!LiveSpeechCoordinator(fastPath: engine).handedOver(turn), "another speech")
+        coordinator.revoke(turn)
+        #expect(!coordinator.handedOver(turn))
+        let final = try #require(coordinator.ingest(transcript("Take me to X.", final: true)).first)
+        #expect(!coordinator.handedOver(final), "the final is no command of a pause")
+    }
+
     @Test("revoked before the final: the final is the whole utterance")
     func revokedBeforeTheFinal() throws {
         let clock = TestClock()

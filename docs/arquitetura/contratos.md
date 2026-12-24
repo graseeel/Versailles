@@ -371,6 +371,18 @@ Saída de som aberta não é som: uma aba esquecida pode abrir a saída a cada m
 - `MeasuredVoice.silence`: a captura cobriu a fala inteira e os 3 s antes dela, e tudo o que ouviu ficou abaixo de −80 dBFS. Antes de a captura começar, vale ter visto todas as saídas fechadas. Na caixa interna do Mac basta olhar desde esse instante: o que tocou antes já acabou. Um som de até 1 s, que já acabou e pega no máximo um terço da voz das palavras, não muda isso. O começo da captura, que ninguém ouviu, pode pegar até metade, se durou no máximo 0,6 s e depois dele só veio silêncio. Cada palavra conta com no máximo 0,5 s de voz, porque o tempo dela pode trazer a pausa de antes e o silêncio de depois. Na dúvida não há medida, e vale como som tocando.
 - Também é dúvida o que a captura pode não ouvir: quem toca usa o microfone ao mesmo tempo (uma ligação), quem toca é um serviço do sistema e não um app, ou a saída está aberta há mais de 10 s e nunca deu som. Com a tela sendo mantida acesa (um filme), é dúvida desde o começo se a saída ainda não deu som, e depois de 10 s se já deu.
 - `Transcript.wasSaidInSilence` (Core): nada tocava enquanto as palavras foram ditas, ou foi medido que só tocava silêncio. É o que a gramática local lê em "próxima", em "nova janela" e nos pedidos ouvidos errado. Não é o contrário de `soundWhileSaid == true`: `nil` é ninguém ter olhado.
+- `MeasuredVoice.mixed`: até metade das palavras é das que o Mac estava tocando, e alguém pode ter falado junto. Antes era `partly`, que agora é só a dúvida sem palavra tocada: poucas palavras para comparar, ou uma voz que subia e descia com o som. `isInDoubt` vale para as duas: não há prova de quem falou, nem da pessoa nem da caixa de som.
+
+### 6.3 Ordem em dúvida, com o alvo aqui (24/12/2026)
+
+Com som saindo do Mac, uma ordem sem o nome cuja voz ficou em dúvida (`MeasuredVoice.isInDoubt`) passa se o que ela pede existe agora neste Mac.
+
+- `TargetHere` (Runtime): `isHere(for:measured:fastPath:locale:)`. A gramática local lê as palavras primeiro, e conversa ou ordem que não nomeia nada ("fecha a janela") não leem nada. Depois vale um destes: uma aba aberta com aquele nome, um app aberto, um item pelo lugar na lista ("abre o segundo") ou um botão à vista. A tela é lida uma vez, neste Mac, por até 500 ms, só para comparar nomes. Nada dela é guardado, escrito no registro ou enviado.
+- Com `mixed`, só o nome de uma aba aberta basta. Onde um vídeo toca, os botões da página não contam, porque o vídeo fala deles o tempo todo.
+- `OpenTabsReading` (Runtime) e `AXOpenTabs` (Mac): os títulos que o navegador lista no próprio menu, depois do comando de pesquisar abas, para os que não mostram a fila de abas à Acessibilidade. Nada é aberto nem apertado.
+- `WakeController.isItsTargetHere`, `InvocationPanelController.configureConversation(isItsTargetHere:)` e `CalledVoice(isItsTargetHere:)` (Mac): quem pergunta. São a janela aberta depois do nome, a conversa da pílula e a pílula aberta pelo som do nome.
+- `Transcript.isJudgedRequest` com `measured` em dúvida é essa ordem. Para a trava ela é `overheard`: pergunta tudo o que `anyone` pergunta, com qualquer escolha dos Ajustes. As palavras são lidas como foram ditas (`mayBeTheLoudspeaker`), sem conserto. Uma resposta a uma pergunta nunca ganha essa marca.
+- `loudspeaker` continua de fora, menos "pare".
 
 ## 7. VersaillesTestSupport
 

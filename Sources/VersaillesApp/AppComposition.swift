@@ -131,6 +131,12 @@ final class AppComposition {
     var retryRequested: () -> Void = {}
 
     private let accessibilityReader = AXAccessibilityReader()
+    /// Whether what an order is about is here, for one heard over sound that nobody can prove a person said.
+    private lazy var isItsTargetHere: @Sendable (String, MeasuredVoice) async -> Bool = {
+        [installedApplications, target = TargetHere(applications: installedApplications, reader: accessibilityReader, tabs: AXOpenTabs())] in
+        let local = RoutingServices(registry: ProviderRegistry(), applications: installedApplications).fastPath
+        return await HeardVoice.hasItsTarget($0, measured: $1, on: target, fastPath: local, locale: WakeSettings.recognizerLocale())
+    }
     private lazy var assembly = SessionAssembly(
         screen: ScreenCaptureKitSource(), accessibility: accessibilityReader,
         input: CGEventInputDriver(beforeVolumeKey: { [listeningVolume] in await listeningVolume.giveBackNow() }),
@@ -428,6 +434,7 @@ final class AppComposition {
             let local = RoutingServices(registry: ProviderRegistry(), applications: installedApplications).fastPath
             return HeardVoice.opensOrClosesByName($0, fastPath: local, locale: WakeSettings.recognizerLocale())
         }
+        controller.isItsTargetHere = isItsTargetHere
         controller.measure = { await VoiceInTheRoom.measure(inTheWindow: $0) }
         controller.measureBySound = { VoiceInTheRoom.measureBySound(inTheWindow: $0) }
         // Measured: only the local model writes the whole request then. Apple's writes half of it, and half a request done is
@@ -668,7 +675,7 @@ final class AppComposition {
                     let called = CalledVoice(await InvocationVoiceAdapter(pipeline: pipeline), origin: origin,
                                              soundPlaying: activation == nil ? nil : { @Sendable in CoreAudioPlaybackProbe.anotherProcessIsAudible() },
                                              soundBefore: activation?.soundWhileSaid, measure: { await VoiceInTheRoom.measure($0) },
-                                             call: call, isJudged: isByTheSound)
+                                             call: call, isJudged: isByTheSound, isItsTargetHere: isItsTargetHere)
                     secondHearing.follow(called)
                     voice = called
                 }
@@ -750,7 +757,8 @@ final class AppComposition {
                                                            locale: WakeSettings.recognizerLocale(), lastActionLine: recent.line())
                         },
                         measure: { await VoiceInTheRoom.measure($0) },
-                        measureBySound: { VoiceInTheRoom.measureBySound($0) })
+                        measureBySound: { VoiceInTheRoom.measureBySound($0) },
+                        isItsTargetHere: isItsTargetHere)
                 }
                 if practice { await current.start(monitorVoice: false) } else { await controller.prepareVoice() }
                 let stream = await events.subscribe()

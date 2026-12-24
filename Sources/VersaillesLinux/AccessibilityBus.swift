@@ -109,7 +109,10 @@ final class AccessibilityBus: Sendable {
     }
 
     func text(of object: Accessible, limit: Int32 = -1) async -> String? {
-        try? await ask(object, Interface.text, "GetText", [.int(0), .int(limit)])[0]?.text
+        let text = try? await ask(object, Interface.text, "GetText", [.int(0), .int(limit)])[0]?.text
+        // Firefox says nothing of a text that ends before the limit.
+        guard limit > 0, text?.isEmpty == true else { return text }
+        return try? await ask(object, Interface.text, "GetText", [.int(0), .int(-1)])[0]?.text
     }
 
     func actions(of object: Accessible) async -> [String] {

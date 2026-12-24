@@ -72,6 +72,12 @@ struct LinuxTreeTests {
         #expect(states.contains(.focused) && states.contains(.checkable) && !states.contains(.enabled))
         let object = Accessible(program: ":1.5", path: "/org/a11y/atspi/accessible/7")
         #expect(Accessible(object.id) == object)
+        #expect(object.id == object.id && object.id.rawValue.count < 8, "the model reads the name of every element")
+        #expect(Accessible(ElementID(rawValue: "window-3")) == nil && Accessible(ElementID(rawValue: "e0")) == nil)
+        let names = AccessibleNames(limit: 4)
+        let ids = (1...6).map { names.id(of: Accessible(program: ":1.5", path: "/\($0)")) }
+        #expect(Set(ids).count == 6)
+        #expect(names.object(ids[0]) == nil && names.object(ids[5])?.path == "/6", "the oldest are forgotten, never taken for another")
         #expect(Accessible(.list([.text(":1.5"), .text(Accessible.nowhere)])) == nil)
     }
 

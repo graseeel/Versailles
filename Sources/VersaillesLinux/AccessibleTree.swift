@@ -16,12 +16,43 @@ struct Accessible: Hashable, Sendable {
         self.init(program: program, path: path)
     }
 
+    private static let names = AccessibleNames()
+
     init?(_ id: ElementID) {
-        guard let slash = id.rawValue.firstIndex(of: "/") else { return nil }
-        self.init(program: String(id.rawValue[..<slash]), path: String(id.rawValue[slash...]))
+        guard let object = Self.names.object(id) else { return nil }
+        self = object
     }
 
-    var id: ElementID { ElementID(rawValue: program + path) }
+    /// The same for as long as the object lives.
+    var id: ElementID { Self.names.id(of: self) }
+}
+
+/// Short names for the objects: the model reads the name of every element, and the path of each would take the room of others.
+final class AccessibleNames: @unchecked Sendable {
+    private let lock = NSLock(), limit: Int
+    private var numbers: [Accessible: Int] = [:], objects: [Int: Accessible] = [:]
+    private var last = 0
+
+    /// `limit`: how many are remembered. The oldest half goes at once, and asking for one of those finds nothing.
+    init(limit: Int = 50_000) { self.limit = limit }
+
+    func id(of object: Accessible) -> ElementID {
+        lock.withLock {
+            if let number = numbers[object] { return ElementID(rawValue: "e\(number)") }
+            if numbers.count >= limit {
+                numbers = numbers.filter { $0.value > last - limit / 2 }
+                objects = objects.filter { $0.key > last - limit / 2 }
+            }
+            last += 1
+            (numbers[object], objects[last]) = (last, object)
+            return ElementID(rawValue: "e\(last)")
+        }
+    }
+
+    func object(_ id: ElementID) -> Accessible? {
+        guard id.rawValue.hasPrefix("e"), let number = Int(id.rawValue.dropFirst()) else { return nil }
+        return lock.withLock { objects[number] }
+    }
 }
 
 /// The states of AT-SPI that are read, by their place in the set.

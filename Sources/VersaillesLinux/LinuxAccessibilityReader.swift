@@ -6,7 +6,7 @@ import VersaillesPlatform
 /// Reads and presses what the programs show, over their accessibility bus, with the places of the windows told by the shell:
 /// on Wayland a program knows where things are in its window, but not where the window is.
 ///
-/// The id of an element is its program on the bus and its path, the same for as long as it lives. Roles have the names of
+/// The id of an element stands for its program on the bus and its path, the same for as long as it lives. Roles have the names of
 /// macOS, as on Windows: the shared code tells pages, tabs, dialogs and secret fields by them.
 public final class LinuxAccessibilityReader: AccessibilityReader, @unchecked Sendable {
     let shell: GnomeShell

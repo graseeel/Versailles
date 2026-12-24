@@ -71,9 +71,9 @@ struct TextPlacementReadingTests {
     }
 
     @Test func onlyItsOwnTextIsSelected() async throws {
-        let editor = Editor("Lista\n\nO mar\ne a lua\n\nComprar pão", selection: 0..<5), field = Self.field()
-        let place = try await editor.reader(field).place(.replacing("O mar\ne a lua"), in: field)
-        #expect(place?.foundText == true && place?.before == "" && editor.selected == "O mar\ne a lua")
+        let text = "O mar acorda cedo\ne chama a lua para dançar", editor = Editor("Lista\n\n" + text + "\n\nComprar pão", selection: 0..<5), field = Self.field()
+        let place = try await editor.reader(field).place(.replacing(text), in: field)
+        #expect(place?.foundText == true && place?.before == "" && editor.selected == text)
     }
 
     @Test func theCursorGoesWhereTheNewTextBelongsAndNothingStaysSelected() async throws {
@@ -106,6 +106,39 @@ struct TextPlacementReadingTests {
             #expect(try await editor.reader(field).place(.after(text), in: field) == nil)
         }
         #expect(try await Editor(value, countsFrom: 2).reader(field).place(.replacing(text), in: field) == nil)
+    }
+
+    /// With nothing to select only the number of the cursor can be read back, and it is the one asked for: in an editor that counts in
+    /// another way it is in the middle of a word.
+    @Test func aCursorIsNotTrustedByItsNumberAlone() async throws {
+        let field = Self.field(), text = "O mar\ne a lua", editor = Editor("Lista\n\n" + text + "\n\nComprar pão", selection: 7..<7, countsFrom: 2)
+        #expect(try await editor.reader(field).place(.after(text), in: field) == nil)
+    }
+
+    /// Only the words that are to change, or the cursor alone; and with another text there by now, nothing moves.
+    @Test func onlyWhatChangesInTheirTextIsSelected() async throws {
+        let field = Self.field(), text = "O mar\ne a lua", value = "Lista\n\n" + text
+        for (part, words, at) in [(2..<5, "mar", 9..<12), (0..<0, "", 7..<7), (13..<13, "", 20..<20)] {
+            let editor = Editor(value, selection: 0..<5)
+            let place = try await editor.reader(field).place(.instead(of: text, only: part), in: field)
+            #expect(place?.foundText == true && place?.range == at && editor.selected == words && editor.place == at)
+        }
+        let changed = Editor("Lista\n\nO sol\ne a lua", selection: 0..<5)
+        #expect(try await changed.reader(field).place(.instead(of: text, only: 2..<5), in: field)?.foundText == false && changed.place == 0..<5)
+        #expect(try await Editor(value, countsFrom: 2).reader(field).place(.instead(of: text, only: 2..<5), in: field) == nil)
+    }
+
+    /// What the application says is selected is only told when the words are the ones the text has there, and asking moves nothing.
+    @Test func whatIsSelectedIsReadAndNothingMoves() async {
+        let field = Self.field(), value = "Um dois\ntrês"
+        for selection in [3..<7, 5..<5, 0..<12] {
+            let editor = Editor(value, selection: selection)
+            #expect(await editor.reader(field).selectedRange(in: field, holding: value) == selection && editor.place == selection)
+        }
+        #expect(await Editor(value, selection: 5..<9, countsFrom: 2).reader(field).selectedRange(in: field, holding: value) == nil)
+        #expect(await Editor(value, selection: 9..<9).reader(field).selectedRange(in: field, holding: "Um") == nil, "the text is another by now")
+        let hidden = Self.field("AXSecureTextField"), secret = Editor("abc", selection: 0..<2)
+        #expect(await secret.reader(hidden).selectedRange(in: hidden, holding: "abc") == nil && secret.requestsMade == 0)
     }
 
     @Test func aSecretIsNeverReadNorSelected() async throws {

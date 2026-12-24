@@ -184,6 +184,10 @@ struct InvokedRouter: TurnRouter, InvocationFastPathProviding, DirectTextWriting
         writer.directTextStream(instruction: instruction, rewriting: text, goingOn: goingOn, locale: locale)
     }
 
+    func directTextStream(instruction: String, revising text: String, isAgain: Bool, locale: String) -> AsyncThrowingStream<String, Error>? {
+        writer.directTextStream(instruction: instruction, revising: text, isAgain: isAgain, locale: locale)
+    }
+
     /// Once per router, that is, per press: the press asks for it, and so does the session when the pill opens.
     func warmUp() async {
         await warming.run { [engine] in

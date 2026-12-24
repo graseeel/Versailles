@@ -1,12 +1,17 @@
 import Foundation
 
-/// Where typed text goes in the field that has the focus, when that is not simply where the cursor is. Whatever it says, only
-/// text the assistant typed itself ever leaves the field: what the person had selected stays, and so does all they wrote.
+/// Where typed text goes in the field that has the focus, when that is not simply where the cursor is. Only text the assistant
+/// typed itself leaves the field, and what the person asked to be another (`instead`): what they had selected stays, and so does all
+/// they wrote. The quotes and the capital letters the system put in the assistant's text while it was typed change nothing (`TypedText`).
 public enum TextPlacement: Hashable, Sendable {
     /// On a line of its own, below the paragraph the cursor is in.
     case ownLine
-    /// In the place of this text, which the assistant typed there.
-    case replacing(String)
+    /// In the place of this text, which the assistant typed there. `from`: where the cursor was then, in UTF-16 units, when that is known.
+    case replacing(String, from: Int? = nil)
+    /// In the place of this text of the person's, which they asked to be another: it is what they selected, or all that the field
+    /// holds. `only`: the one stretch of it that changes (`TextChange.difference`), in UTF-16 units of it without the blanks at its two
+    /// ends. With anything else there by now, nothing is to be typed (`TextSelection.foundText`).
+    case instead(of: String, only: Range<Int>? = nil)
     /// Below this text, which the assistant typed there.
     case after(String)
     /// As `ownLine`, for this text itself: with it there already, nothing is to be typed.
@@ -26,23 +31,39 @@ public enum TextPlacement: Hashable, Sendable {
             while place < units.count, !Self.isLineBreak(units[place]) { place += 1 }
             let line = units[..<place].reversed().prefix { !Self.isLineBreak($0) }
             return TextSelection(range: place..<place, before: line.allSatisfy(Self.isSpace) ? "" : "\n", foundText: true)
-        case let .replacing(text):
-            guard let own = Self.onlyRange(of: text, in: units), Self.isSurelyItsOwn(own, in: units, cursor: selected?.upperBound) else { return end }
+        case let .replacing(text, start):
+            guard let own = Self.onlyRange(of: text, in: value), Self.isSurelyItsOwn(own, in: units, from: start, cursor: selected?.upperBound)
+            else { return end }
             return TextSelection(range: own, before: "", foundText: true)
+        case let .instead(text, part):
+            let found = Self.exactRanges(of: text, in: units)
+            let asked = [selected ?? 0..<0, units.indices].lazy.compactMap { Self.inside($0.clamped(to: units.indices), of: units) }
+                .first { Self.isAll(text, of: String(decoding: units[$0], as: UTF16.self)) }
+            // No longer selected, and there only once.
+            guard let there = asked ?? (found.count == 1 ? found[0] : nil), part.map({ $0.upperBound <= there.count }) != false else { return end }
+            let changes = part ?? 0..<there.count
+            return TextSelection(range: there.lowerBound + changes.lowerBound..<there.lowerBound + changes.upperBound, before: "", foundText: true)
         case let .after(text):
-            return Self.onlyRange(of: text, in: units).map {
+            return Self.onlyRange(of: text, in: value).map {
                 TextSelection(range: $0.upperBound..<$0.upperBound, before: Self.separator(after: text), foundText: true)
             } ?? end
         case let .unlessThere(text):
-            if let last = Self.ranges(of: text, in: units).last { return TextSelection(range: last.upperBound..<last.upperBound, before: "", foundText: true) }
+            if let last = Self.ranges(of: text, in: value).last { return TextSelection(range: last.upperBound..<last.upperBound, before: "", foundText: true) }
             var place = TextPlacement.ownLine.selection(in: value, selected: selected)
             place.foundText = false
             return place
         case let .beside(text):
             let end = min(max(selected?.upperBound ?? units.count, 0), units.count), start = min(max(selected?.lowerBound ?? end, 0), end)
-            let isGlued = start == end && Self.ranges(of: text, in: units).contains { $0.upperBound == end }
+            let isGlued = start == end && Self.ranges(of: text, in: value).contains { $0.upperBound == end }
             return TextSelection(range: start..<end, before: isGlued ? "\n" : "", foundText: isGlued)
         }
+    }
+
+    /// Whether `text` is all that `value` holds, whatever blanks are around it.
+    public static func isAll(_ text: String, of value: String) -> Bool {
+        let wanted = Array(text.utf16), held = Array(value.utf16)
+        guard let one = inside(wanted.indices, of: wanted), let other = inside(held.indices, of: held) else { return false }
+        return wanted[one].map(plain) == held[other].map(plain)
     }
 
     /// A blank line between the stanzas or the paragraphs of a text that has them, else a new line.
@@ -51,20 +72,41 @@ public enum TextPlacement: Hashable, Sendable {
     }
 
     /// Twice says nothing of which one was the assistant's.
-    private static func onlyRange(of text: String, in units: [UInt16]) -> Range<Int>? {
-        let found = ranges(of: text, in: units)
+    private static func onlyRange(of text: String, in value: String) -> Range<Int>? {
+        let found = ranges(of: text, in: value)
         return found.count == 1 ? found[0] : nil
     }
 
-    /// A few words may be the person's own, in another note: only the cursor still right after them says they were just typed.
-    private static func isSurelyItsOwn(_ range: Range<Int>, in units: [UInt16], cursor: Int?) -> Bool {
-        if range.count >= 40 || units[range].contains(where: isLineBreak) { return true }
-        guard let cursor, (range.upperBound...units.count).contains(cursor) else { return false }
-        return units[range.upperBound..<cursor].allSatisfy { isSpace($0) || isLineBreak($0) }
+    /// As it was typed, else as the system corrects what is typed.
+    private static func ranges(of text: String, in value: String) -> [Range<Int>] {
+        let exact = exactRanges(of: text, in: Array(value.utf16))
+        return exact.isEmpty ? TypedText.ranges(of: text, in: value, allowing: .none) : exact
+    }
+
+    /// A few words, or two short lines, may be the person's own, in another note: only the cursor still right after them says they were
+    /// just typed, and never when what was typed began somewhere else.
+    private static func isSurelyItsOwn(_ range: Range<Int>, in units: [UInt16], from start: Int?, cursor: Int?) -> Bool {
+        if range.count >= 40 { return true }
+        func isBlank(from start: Int, to end: Int) -> Bool {
+            (0...units.count).contains(start) && (start...units.count).contains(end) && !units[start..<end].contains(where: isInk)
+        }
+        return cursor.map { isBlank(from: range.upperBound, to: $0) } == true && start.map { isBlank(from: $0, to: range.lowerBound) } != false
+    }
+
+    /// `text` without the blanks at its two ends, by the same rule as in the field.
+    static func withoutBlanks(_ text: String) -> String {
+        let units = Array(text.utf16)
+        return inside(units.indices, of: units).map { String(decoding: units[$0], as: UTF16.self) } ?? ""
+    }
+
+    /// `range` without the blanks at its two ends; nil when there is nothing else in it.
+    private static func inside(_ range: Range<Int>, of units: [UInt16]) -> Range<Int>? {
+        guard let first = units[range].firstIndex(where: isInk), let last = units[range].lastIndex(where: isInk) else { return nil }
+        return first..<(last + 1)
     }
 
     /// Where `text` is, whole and as it was typed. Inside a word it is another word.
-    private static func ranges(of text: String, in units: [UInt16]) -> [Range<Int>] {
+    static func exactRanges(of text: String, in units: [UInt16]) -> [Range<Int>] {
         let wanted = text.trimmingCharacters(in: .whitespacesAndNewlines).utf16.map(plain), held = units.map(plain)
         guard !wanted.isEmpty, wanted.count <= held.count else { return [] }
         var found: [Range<Int>] = []
@@ -79,7 +121,7 @@ public enum TextPlacement: Hashable, Sendable {
     }
 
     /// Editors put their own quotes, spaces and line ends, each in the place of one that was typed.
-    fileprivate static func plain(_ unit: UInt16) -> UInt16 {
+    static func plain(_ unit: UInt16) -> UInt16 {
         switch unit {
         case 0x201C, 0x201D: 0x22
         case 0x2018, 0x2019: 0x27
@@ -89,8 +131,9 @@ public enum TextPlacement: Hashable, Sendable {
         }
     }
 
-    private static func isLineBreak(_ unit: UInt16) -> Bool { plain(unit) == 0x0A }
+    fileprivate static func isLineBreak(_ unit: UInt16) -> Bool { plain(unit) == 0x0A }
     private static func isSpace(_ unit: UInt16) -> Bool { plain(unit) == 0x20 || unit == 0x09 }
+    static func isInk(_ unit: UInt16) -> Bool { !isSpace(unit) && !isLineBreak(unit) }
 
     /// Half of a pair (an emoji, a rare letter) counts as part of a word: a text is never cut in the middle of one.
     private static func isOfAWord(_ unit: UInt16) -> Bool {
@@ -118,5 +161,19 @@ public struct TextSelection: Hashable, Sendable {
     public func isWhat(_ selected: String, selectedIn value: String) -> Bool {
         let units = Array(value.utf16)
         return range.upperBound <= units.count && units[range].map(TextPlacement.plain) == selected.utf16.map(TextPlacement.plain)
+    }
+
+    /// The words of `value` right before the cursor this puts there, else right after it, on one line and never cut in the middle of a
+    /// character. An editor that counts in another way takes the same number for another place, and only the words tell. Nil when there
+    /// are none.
+    public func words(in value: String) -> Range<Int>? {
+        let units = Array(value.utf16), place = min(max(range.lowerBound, 0), units.count), most = 60
+        if let last = units[..<place].lastIndex(where: TextPlacement.isInk) {
+            let start = last + 1 - min(most, units[...last].reversed().prefix { !TextPlacement.isLineBreak($0) }.count)
+            return (UTF16.isTrailSurrogate(units[start]) ? start + 1 : start)..<(last + 1)
+        }
+        guard let first = units[place...].firstIndex(where: TextPlacement.isInk) else { return nil }
+        let end = first + min(most, units[first...].prefix { !TextPlacement.isLineBreak($0) }.count)
+        return first..<(end < units.count && UTF16.isTrailSurrogate(units[end]) ? end - 1 : end)
     }
 }

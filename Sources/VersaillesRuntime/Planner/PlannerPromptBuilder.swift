@@ -249,6 +249,8 @@ public struct PlannerPromptBuilder: Sendable {
             if text == about {
                 words = "THE TEXT " + quoted(shortened(privacyRedactor.redactText(text.whole).text, maxCharacters: Self.earlierTextLimit))
                 room += words.utf8.count
+            } else if text.isOfThePerson {
+                words = "their text again"
             }
             return text.app.map { "wrote \(words) in \(shown($0.name, 40))" } ?? "answered \(words)"
         }

@@ -428,6 +428,38 @@ public enum SpokenMessages: Sendable {
         isPortuguese(preferredLanguages) ? "Já está escrito aqui." : "It is already written here."
     }
 
+    /// "Escreve mais", with no text to go on with.
+    static func writeMoreAboutWhat(preferredLanguages: [String] = Locale.preferredLanguages) -> String {
+        isPortuguese(preferredLanguages) ? "Escrever mais sobre o quê?" : "Write more about what?"
+    }
+
+    /// "Escreve de novo", with no text there.
+    static func noTextToRewrite(preferredLanguages: [String] = Locale.preferredLanguages) -> String {
+        isPortuguese(preferredLanguages)
+            ? "Não achei nenhum texto para reescrever. Clique no texto e peça de novo."
+            : "I found no text to rewrite. Click the text and ask again."
+    }
+
+    static func textTooLongToChange(preferredLanguages: [String] = Locale.preferredLanguages) -> String {
+        isPortuguese(preferredLanguages)
+            ? "Esse texto é grande demais para eu mudar de uma vez. Selecione um trecho e peça de novo."
+            : "That text is too long for me to change at once. Select a part of it and ask again."
+    }
+
+    /// The new version left out part of what the person wrote, twice.
+    static func newTextLeftSomeOut(preferredLanguages: [String] = Locale.preferredLanguages) -> String {
+        isPortuguese(preferredLanguages)
+            ? "A nova versão perdia parte do seu texto, então não mexi nele. Tente pedir de outro jeito."
+            : "The new version left out part of your text, so I did not change it. Try asking another way."
+    }
+
+    /// What the new text was to take the place of is not there as it was read.
+    static func textChangedMeanwhile(preferredLanguages: [String] = Locale.preferredLanguages) -> String {
+        isPortuguese(preferredLanguages)
+            ? "O texto mudou enquanto eu escrevia, então não mexi nele. Peça de novo."
+            : "The text changed while I was writing, so I left it as it is. Ask again."
+    }
+
     public static func directWriteStopped(preferredLanguages: [String] = Locale.preferredLanguages) -> String {
         isPortuguese(preferredLanguages)
             ? "Comecei a escrever, mas o modelo de texto parou de responder. Confira o que ficou escrito."

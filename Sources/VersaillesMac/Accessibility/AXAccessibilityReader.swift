@@ -743,23 +743,53 @@ public final class AXAccessibilityReader: AccessibilityReader, @unchecked Sendab
         guard environment.isProcessTrusted() else {
             throw VersaillesError.permissionDenied(.accessibility)
         }
+        guard let (field, attributes) = try cursorReading(element, operation: "place the cursor"),
+              let value = attributes.string(field, "AXValue"), !WrittenFieldReading.isMasked(value) else { return nil }
+        let selected = attributes.selectedRange(of: field)
+        let place = placement.selection(in: value, selected: selected)
+        switch placement {
+        // The cursor is already there.
+        case .beside: return selected == nil ? nil : place
+        // Nothing is to be typed, so nothing moves.
+        case .instead where !place.foundText: return place
+        default: break
+        }
+        func isSelected(_ range: Range<Int>) -> Bool { attributes.select(range, in: field) && attributes.selectedRange(of: field) == range }
+        // For the cursor alone the number is all that comes back, and it is the one asked for: the words next to it tell where it is.
+        let words = place.range.isEmpty ? place.words(in: value) : place.range
+        let isThere = words.map { isSelected($0) && isWhat(attributes, selects: $0, of: value, in: field) } != false
+            && (!place.range.isEmpty || isSelected(place.range))
+        if case .unlessThere = placement, place.foundText {
+            // Not typed again, and what is typed next must not take the place of the words selected to look.
+            if !isThere, let selected { _ = attributes.select(selected, in: field) }
+            return place
+        }
+        return isThere ? place : nil
+    }
+
+    public func selectedRange(in element: ScreenElement, holding value: String) async -> Range<Int>? {
+        guard environment.isProcessTrusted(), let (field, attributes) = try? cursorReading(element, operation: "read the selection"),
+              let range = attributes.selectedRange(of: field) else { return nil }
+        return range.isEmpty ? range.lowerBound <= value.utf16.count ? range : nil : isWhat(attributes, selects: range, of: value, in: field) ? range : nil
+    }
+
+    /// Whether the words selected in `field` are the ones `value` has in `range`.
+    private func isWhat(_ attributes: AXAttributeReader, selects range: Range<Int>, of value: String, in field: AXUIElement) -> Bool {
+        let place = TextSelection(range: range, before: "", foundText: true)
+        return attributes.string(field, "AXSelectedText").map { place.isWhat($0, selectedIn: value) } == true
+    }
+
+    /// A text field that may be asked where its cursor is, and a short reading of its own; nil for a secure one.
+    private func cursorReading(_ element: ScreenElement, operation: String) throws -> (field: AXUIElement, attributes: AXAttributeReader)? {
         guard let entry = recordedField(element),
               !WrittenFieldReading.isSecure(rawRole: entry.recorded.rawRole, subrole: entry.recorded.subrole),
               !WrittenFieldReading.isSecure(rawRole: element.rawRole, subrole: element.subrole) else { return nil }
-        try requireExternal(entry.handle, operation: "place the cursor", element: element.id)
-        let attributes = AXAttributeReader(
+        try requireExternal(entry.handle, operation: operation, element: element.id)
+        return (entry.handle, AXAttributeReader(
             messagingTimeout: axMessagingTimeout,
             timeBudget: AccessibilityTimeBudget(limitNanoseconds: Self.placingNanoseconds, nowNanoseconds: nowNanoseconds),
             requests: requests
-        )
-        guard let value = attributes.string(entry.handle, "AXValue"), !WrittenFieldReading.isMasked(value) else { return nil }
-        let selected = attributes.selectedRange(of: entry.handle)
-        if case .beside = placement, selected == nil { return nil }
-        let place = placement.selection(in: value, selected: selected)
-        guard attributes.select(place.range, in: entry.handle), attributes.selectedRange(of: entry.handle) == place.range else { return nil }
-        guard place.range.isEmpty || attributes.string(entry.handle, "AXSelectedText").map({ place.isWhat($0, selectedIn: value) }) == true
-        else { return nil }
-        return place
+        ))
     }
 
     public func focusedElementNow(in app: AppRef) async throws -> ScreenElement? {

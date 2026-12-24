@@ -112,6 +112,20 @@ Notas:
 - A parada **fecha a sessão** (§1.2)? Não por padrão: parar o trabalho não é o mesmo que dispensar o agente. "para" interrompe a ação e mantém a sessão aberta (a pessoa pode dizer "continua" ou repetir); "chega" / "pode parar" / "stop" com o agente ocioso fecha a sessão. O match de parada emite `AgentEvent.interrupted(.voice)` (`contratos.md` §4) e o ciclo decide o destino da sessão.
 - **Falsos positivos a evitar** (o corpus inclui): "para onde fica o café?" (para = preposição), "espera ele responder" (espera = aguarda alguém, dirigido a terceiro), citação ("ele disse 'para!'") — nenhuma dessas é parada. A regra exige posição de verbo no início do enunciado (ou após o marcador de turno) e, idealmente, que o agente esteja trabalhando; com o agente ocioso e sem sessão, "para" só fecha a sessão se já houver sessão aberta.
 
+**"Pode cancelar" e o que vem depois de "chega" (24/12/2026, `StopPhrases`).** As mesmas palavras param um pedido ou pedem algo, conforme haja um pedido entregue, rodando ou na fila:
+
+| Fala | Com um pedido em andamento | Sem nada em andamento |
+|---|---|---|
+| "pode cancelar", "você pode cancelar isso?", "can you cancel it?" | para | pedido, com o nome ou o atalho (pode haver um "Cancelar" na tela); nada, sem o nome ou logo depois do último passo |
+| "chega de rolar", "chega mais perto", "enough of the ads" | para | pedido, com o nome ou o atalho; nada, na sala |
+| "chega, para a música", "enough, stop the music" | para e faz o resto | faz o resto |
+| "chega, já entendi", "enough, I got it" | para | nada |
+
+- Depois de "chega", só pede algo o que abre com verbo de ordem, "mais" com um lugar ou "de" com uma coisa. `LeadWords` só tira "chega" e "enough" antes de uma ordem: "chega de tela cheia" nunca vira "tela cheia".
+- "Cancela a reunião das três" diz o que cancelar: é um pedido, na vez dele.
+- O nome, antes ou depois, conta como chamada e não muda a tabela: "Versailles, pode cancelar" e "pode cancelar, Versailles" param o que está em andamento.
+- Na fala ao vivo (`LiveSpeechCoordinator`), a parada passa na frente da fila na pausa, no meio e no fim da fala, e o que vem depois dela é feito. Na conversa aberta cada frase é lida sozinha, e o painel diz que há algo em andamento (`hasRequestRunning`).
+
 **Convenção das paradas no corpus** (19/12/2026): paradas têm `"route": "local"` e `"expected": []` — não mais `"ignore"`/`null`. A parada é uma decisão **local** (nenhum modelo, nenhuma rede) e `stop=true` já carrega toda a semântica da interrupção; a lista vazia diz apenas que não há **linha canônica** a executar — interromper é o efeito, via `AgentEvent.interrupted(.voice)` (`contratos.md` §4), que o ciclo emite a partir do sinal `stop`. Isso mantém um invariante simples para os testes: `route == "local"` ⇔ decidido localmente, e `expected == actions.map(\.line)` — vazio nas paradas, uma linha nos comandos. A parada fecha a sessão ou não conforme a nota de sessão acima; isso é decisão do ciclo, não da rota.
 
 ## 3. Gramática de comandos instantâneos → linhas canônicas (§3.1)
@@ -132,6 +146,8 @@ open Spotify             → open "Spotify"
 
 - O objeto é resolvido pela tabela de apelidos (§4); sem apelido conhecido, o FastPath usa o nome falado como está (`open "nome falado"`) **somente** se houver um app instalado correspondente — a conferência com os apps instalados é do `ApplicationController.open` (`contratos.md` §6); se não existir, o FastPath **não** adivinha: `decision`.
 - Sem wake word e sem sessão, "abre o Safari" dito a outra pessoa é conversa paralela — §1.3 decide antes da gramática.
+- "Abre o maior", "open the red one" apontam algo da tela → `decision`. Um app ou um site conhecido que se chama assim inteiro ("abre o Melhor Frete") abre na hora.
+- "Esconde o Terminal" traz o app e aperta `cmd+h`, se ele está aberto. Com outro app na frente, uma aba, um painel ou um título de seção à vista com esse nome pode ser o que a pessoa quer: quem decide é o modelo. "Esconde o app Terminal" é sempre o app.
 
 ### 3.2 Abrir site ou URL
 
@@ -143,6 +159,7 @@ open https://exemplo.com/news → open-url https://exemplo.com/news
 
 - Domínio falado sem esquema ganha `https://`. URL com esquema já presente é preservada.
 - "o site da/do/de X", "a página da/do X", "the X website", "X's site": site pelo nome (lista de sites e histórico), nunca o app de mesmo nome. Sem endereço conhecido ("abre o site do banco") → `planner`, com a tela, nunca a escolha de um item; o FastPath não inventa URL.
+- Pesquisa sem site (`SearchSites`, `WebSearchRouting`): "pesquisa", "googla", "search for" e "look up" abrem a busca na hora, em qualquer página. "Procura", "busca" e "find" também se dizem do que está na frente: numa página com campo de busca à vista, decide o modelo. "Nesta página", "neste site" e "nesta loja" ficam na página.
 
 ### 3.3 Navegação de página (scroll, abas, voltar, zoom)
 
@@ -175,6 +192,7 @@ Comandos cujo alvo a fala nomeia (nunca vão para a escolha de um item da tela):
 | vai para o fim, o final da página / desce até o fim / go to the bottom | `press cmd+down` |
 | abre a pasta Downloads / Documentos / Mesa / Aplicativos / open the X folder | abre o Finder e usa o atalho do menu Ir (`⌥⌘L`, `⇧⌘O`, `⇧⌘D`, `⇧⌘A`); Imagens e outras pastas → `planner` |
 
+- "Avança" e "go forward" são `press cmd+]`, a não ser que a pessoa veja um botão que continua ("Continuar", "Próximo passo", "Next"): aí decide o modelo. Não contam o que está fora da parte visível, a barra do navegador, nome com tecla ("Próximo (SHIFT+n)"), "Próximo post", link que só diz "Próximo" e nada quando há um tocador à vista (`VisibleWindow`, `PlayerOnScreen`).
 - No Finder (ou sem saber qual é o app da frente), topo e fim são `press home` e `press end`: ali Cmd+↓ abriria o item selecionado.
 - "fecha o aviso / a mensagem / o menu / isso" continua sendo da tela (`decision`).
 - Com "fecha"/"close", só um nome que o catálogo resolve fecha um app; o nome "de ouvido" vale apenas com "sai", "encerra" e "quit" (e para voltar), e só para um app rodando.
@@ -444,7 +462,8 @@ Arquivos principais (todos portáteis, só `Foundation`):
 | `CompoundRequest.swift`, `NewItemRequest.swift`, `WriteIntoNewItem.swift` | pedidos com mais de um passo |
 | `WritingRequest.swift` | §3.4 (pedidos sobre um texto: escrever, pôr num lugar, refazer, continuar) |
 | `LiveSpeech.swift` | execução trecho a trecho enquanto a pessoa fala |
-| `StopPhrases.swift` | §2 (listas pt-BR/en + posição de verbo) |
+| `StopPhrases.swift`, `LeadWords.swift` | §2 (listas pt-BR/en + posição de verbo) e as palavras com que se começa a falar |
+| `VisibleWindow.swift`, `Model/PlayerOnScreen.swift` | o que a pessoa vê da janela da frente, e se há um tocador nela |
 | `Addressing.swift`, `CalledByName.swift`, `OpenMicrophoneFilter.swift` | §1 (wake word e variantes, conversa paralela, escuta pelo nome) |
 
 Testes: `Tests/VersaillesCoreTests/FastPath/` alimentado por `fastpath-corpus.jsonl` (este documento) como fixture — cada linha vira um caso: `addressed`, `stop`, `route` conferem; `expected` confere com `actions.map(\.line)` — **inclusive nas paradas**: `route=local`, `expected=[]`, `stop=true` (paradas são decisão local sem linha canônica, §2). O harness monta o contexto de cada linha a partir de `context` (`sessionOpen`, `snapshot` → fixture §3.7, `lastAction`); linha sem `context` usa os defaults (`false`, `nil`, `nil`). Sem rede, sem snapshot real.

@@ -67,7 +67,7 @@ struct WebSearchRoutingTests {
     }
 
     /// A shop open in the browser: "procura fone sem fio" is for its search, which only the model sees as such.
-    @Test(arguments: ["Procura fone sem fio", "search for wireless headphones"])
+    @Test(arguments: ["Procura fone sem fio", "Procura por fone sem fio", "Busca fone sem fio", "find wireless headphones"])
     func aPageWithItsOwnSearchInViewIsTheModels(_ said: String) async throws {
         for fields in [[Self.field()], [Self.field("velho")], [Self.field(), Self.field("velho")]] {
             let outcome = try await Self.route(said, on: Self.screen("com.apple.Safari", "Loja do Exemplo", [Self.text] + fields))
@@ -87,7 +87,7 @@ struct WebSearchRoutingTests {
         let header = element("h", .group, nil, raw: "AXGroup", subrole: "AXLandmarkBanner", parent: "w")
         let shop = element("s", .textField, "Search products", raw: "AXTextField", parent: "h")
         for (elements, isTheModels) in [(bar, false), (bar + [page], false), (bar + [page, header, shop], true)] {
-            let outcome = try await Self.route("search for wireless headphones", on: Self.screen("com.apple.Safari", "Shop", elements + [Self.text]))
+            let outcome = try await Self.route("find wireless headphones", on: Self.screen("com.apple.Safari", "Shop", elements + [Self.text]))
             #expect(outcome.isLocal != isTheModels, "\(elements.count)")
         }
     }
@@ -100,6 +100,17 @@ struct WebSearchRoutingTests {
     func theWebSaidOrASearchEngineInFrontStaysAtOnce(_ said: String, _ title: String) async throws {
         let app = title.hasSuffix("Google Chrome") ? "com.google.Chrome" : "com.apple.Safari"
         let outcome = try await Self.route(said, on: Self.screen(app, title, [Self.text, Self.field()]))
+        #expect(outcome.isLocal && outcome.modelCalls == 0, "\(said)")
+        #expect(outcome.page?.host == "www.google.com", "\(said)")
+    }
+
+    /// These verbs ask for the web by themselves (`SearchSites.webSearchQuery`), whatever page is in front.
+    @Test(arguments: [
+        "Pesquisa receita de bolo de fubá", "googla receita de bolo de fubá", "look up corn cake recipes", "search for corn cake recipes",
+        "Versailles, pesquisa por bolo de fubá", "por favor, pesquisa bolo de fubá", "Procura bolo de fubá na web", "pesquisa tênis na loja da marca",
+    ])
+    func aSearchThatAsksForTheWebByItselfStaysAtOnce(_ said: String) async throws {
+        let outcome = try await Self.route(said, on: Self.screen("com.apple.Safari", "Blog do Exemplo", [Self.text, Self.field()]))
         #expect(outcome.isLocal && outcome.modelCalls == 0, "\(said)")
         #expect(outcome.page?.host == "www.google.com", "\(said)")
     }
@@ -184,10 +195,24 @@ struct WebSearchRoutingTests {
         #expect(try await !opens("https://example.com/?m=o%20exame%20deu%20positivo%20e%20a%20consulta%20ficou", turn: turn))
     }
 
-    @Test(arguments: ["procura preço nesta página", "acha o contrato na pasta", "procura o contrato na pasta"])
+    @Test(arguments: [
+        "procura preço nesta página", "acha o contrato na pasta", "procura o contrato na pasta", "pesquisa preço nesta página", "pesquisa tênis neste site",
+        "pesquisa tênis nesta loja", "search for shoes on this page", "look up shoes on this site", "search for shoes in this store",
+    ])
     func lookingForSomethingHereIsNoWebSearch(_ said: String) async throws {
-        let outcome = try await Self.route(said, on: Self.screen("com.apple.Safari", "Receitas Caseiras", [Self.text]))
-        #expect(outcome.page == nil)
-        #expect(outcome.modelCalls >= 1)
+        for field in [[], [Self.field("velho")]] {
+            let outcome = try await Self.route(said, on: Self.screen("com.apple.Safari", "Receitas Caseiras", [Self.text] + field))
+            #expect(outcome.page == nil, "\(said)")
+            #expect(outcome.modelCalls >= 1, "\(said)")
+        }
+    }
+
+    /// The search that comes before an order on its results goes where it would go alone.
+    @Test(arguments: [("Pesquisa fone sem fio e abre o primeiro", true), ("Procura fone sem fio e abre o primeiro", false),
+                      ("search for wireless headphones and open the first one", true), ("find wireless headphones and open the first one", false)])
+    func theSearchBeforeAnOrderFollowsTheSameRule(_ said: String, _ isOfTheWeb: Bool) async throws {
+        let outcome = try await Self.route(said, on: Self.screen("com.apple.Safari", "Loja do Exemplo", [Self.text, Self.field()]))
+        let opensTheWeb = outcome.actions.contains { if case let .openURL(page) = $0 { page.host == "www.google.com" } else { false } }
+        #expect(opensTheWeb == isOfTheWeb, "\(said)")
     }
 }

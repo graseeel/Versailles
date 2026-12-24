@@ -149,10 +149,10 @@ struct HeldStopAndEscapeTests {
         return Fixture(controller: controller, model: model, voice: voice, coordinator: coordinator, screen: screen)
     }
 
-    private func transcript(_ text: String, final: Bool) -> Transcript {
+    private func transcript(_ text: String, final: Bool, pause: Bool = false) -> Transcript {
         let now = Date()
         return Transcript(id: UUID(), text: text, isFinal: final, locale: "pt-BR",
-                          startedAt: now, updatedAt: now, providerID: "test")
+                          startedAt: now, updatedAt: now, providerID: "test", endsSegment: pause)
     }
 
     /// Lets every task the panel may have started run as far as it can, so a wrong start would show.
@@ -196,6 +196,43 @@ struct HeldStopAndEscapeTests {
         #expect(await f.coordinator.started == ["take me to X", "rola pra cima"])
         #expect(!(await f.coordinator.started).contains { $0.hasPrefix("para") }, "the stop is never sent as a turn")
         #expect(f.controller.isHolding)
+        await f.controller.shutdown()
+    }
+
+    /// "Pode cancelar" is a request only when nothing was asked before it. Behind the turn running it would get to a session
+    /// with nothing left to stop, and a model would look for something to cancel.
+    @Test(arguments: ["pode cancelar", "você pode cancelar", "chega de rolar", "can you cancel", "enough scrolling"], [false, true])
+    func whatGivesUpTheRequestInterruptsIt(words: String, isReleased: Bool) async {
+        let f = fixture()
+        f.controller.open(hold: true)
+        f.voice.emit(.transcript(transcript("take me to X, rola pra baixo, rola", final: false)))
+        await f.coordinator.wait { $0.contains("start:take me to X") }
+        if isReleased { f.controller.endHold(.talk) }
+        f.voice.emit(.transcript(transcript("take me to X, rola pra baixo, \(words)", final: isReleased, pause: !isReleased)))
+        if isReleased { f.voice.emit(.endpointReached) }
+        await f.coordinator.wait { $0.contains("end:take me to X") }
+        if isReleased { await f.screen.wait { f.screen.dismissals > 0 } }
+        await settle()
+        #expect(await f.coordinator.interruptions == [isReleased ? "interrupt:voice" : "interrupt-held:voice"])
+        #expect(await f.coordinator.started == ["take me to X"], "neither the clause waiting nor the stop is a turn")
+        await f.controller.shutdown()
+    }
+
+    /// A thing that is named is what to cancel: the request before it ends, and this one comes next, whole.
+    @Test func cancellingAThingInterruptsNothing() async {
+        let f = fixture()
+        f.controller.open(hold: true)
+        f.voice.emit(.transcript(transcript("take me to X, rola", final: false)))
+        await f.coordinator.wait { $0.contains("start:take me to X") }
+        f.controller.endHold(.talk)
+        f.voice.emit(.transcript(transcript("take me to X e cancela a reunião das três", final: true)))
+        f.voice.emit(.endpointReached)
+        await settle()
+        #expect(await f.coordinator.interruptions.isEmpty)
+        await f.coordinator.release()
+        await f.coordinator.wait { $0.count >= 4 }
+        #expect(await f.coordinator.started == ["take me to X", "e cancela a reunião das três"])
+        f.controller.escapePressed()
         await f.controller.shutdown()
     }
 

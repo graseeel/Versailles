@@ -206,6 +206,11 @@ public struct LiveSpeechSegmenter: Sendable {
         let verb = words[clauseStart]
         // "escreve compre pão e abre..." is one thing to type: never cut free text.
         if Self.contentVerbs.contains(verb) { return nil }
+        // Read up to each pause too: "can you cancel that, turn up the volume" cancels no "turn".
+        let pauses = tokens.indices[clauseStart...].filter { tokens[$0].punctuationAfter }.map { $0 + 1 } + [words.count]
+        if let stop = pauses.lazy.compactMap({ StopPhrases.lengthOfAStopAsked(Array(words[clauseStart..<$0])) }).first {
+            return Self.orderAfterAStop(in: transcript, from: clauseStart + stop)
+        }
         // "tela cheia pausa o vídeo", "stop scroll up", "more up": a clause that opens with a screen command, a
         // stop or a repeat cuts like one that opens with a verb, one word in.
         let opensWithCommand = MediaCommands.startsWithIntent(words: Array(words[clauseStart...]))
@@ -239,6 +244,19 @@ public struct LiveSpeechSegmenter: Sendable {
             index += 1
         }
         return nil
+    }
+
+    /// "Pode cancelar abre o Safari", "chega de rolar, aumenta o volume": what is said to stop ends where an order begins,
+    /// right after it or after a pause. Recognizers seldom write the comma.
+    private static func orderAfterAStop(in transcript: LiveSpeechTokens, from start: Int) -> (end: Int, next: Int)? {
+        let words = transcript.words
+        let first = words[start...].firstIndex { !StopPhrases.onlyInsists($0) } ?? words.count
+        let next = (first..<words.count).first { index in
+            (index == first || transcript.tokens[index - 1].punctuationAfter || connectors.contains(words[index - 1]))
+                && StopPhrases.opensWithAnOrder(Array(words[index...]))
+        }
+        guard let next, let last = words[..<next].lastIndex(where: { !connectors.contains($0) }) else { return nil }
+        return (last + 1, next)
     }
 
     private static func startsRepeat(_ words: [String], at index: Int) -> Bool {
@@ -348,9 +366,9 @@ public struct LiveSpeechRequest: Hashable, Sendable {
         /// included), in the serial queue after the clauses before it, while the person goes on speaking.
         case clauseTurn(Transcript)
         case finalTurn(Transcript)
-        /// A stop said while the shortcut is held ("para", "pare", "stop", "cancela", "pausa" alone). The panel runs
-        /// it at once, never behind the queue: it interrupts the turn running and drops the clauses emitted before
-        /// it that have not started. The clauses after it run as usual.
+        /// A stop said while the shortcut is held ("para", "pare", "stop", "cancela", "pausa" alone; after a request, "pode
+        /// cancelar" and "chega de rolar" too). The panel runs it at once, never behind the queue: it interrupts the turn
+        /// running and drops the clauses emitted before it that have not started. The clauses after it run as usual.
         case stop(Transcript)
         case finalHandled
         case deferred(String)
@@ -475,6 +493,15 @@ public struct LiveSpeechCoordinator: Sendable {
         var application: FastPathApplication?
         /// The local action line before it ran ("desce mais" reads it).
         var lineBefore: String?
+        /// Set for a stop.
+        var stop: Stop?
+    }
+
+    private struct Stop: Sendable {
+        /// Its words, with what the person said more of it after the pause: "chega… de rolar".
+        var words: [String]
+        /// Whether there was something to stop.
+        var hadWork: Bool
     }
 
     /// What the local path makes of one clause.
@@ -598,6 +625,13 @@ public struct LiveSpeechCoordinator: Sendable {
     /// Clauses that already ran while the person was speaking.
     public var actedCount: Int { acted.count }
 
+    /// Whether a request said before this utterance runs or waits its turn, as in an open conversation. The caller says it
+    /// before the words and before each poll.
+    public var hasRequestRunning = false
+
+    /// Something was handed over already, so "pode cancelar" and "chega de rolar" are about it.
+    private var hasWork: Bool { hasRequestRunning || acted.contains { $0.stop == nil } }
+
     /// Records a changed partial; only `poll` may dispatch its completed clauses: after 300 ms, or at once when the
     /// partial says the person paused.
     ///
@@ -651,10 +685,15 @@ public struct LiveSpeechCoordinator: Sendable {
                                    lineBefore: lastLocalActionLine))
                 continue
             }
+            if !hasDeferred, let stop = acted.last?.stop, saysMore(of: stop, segment.words) {
+                acted.append(Acted(segment: segment, clause: .other, transcriptID: UUID(), lineBefore: lastLocalActionLine,
+                                   stop: Stop(words: stop.words + segment.words, hadWork: stop.hadWork)))
+                continue
+            }
             requests.append(request(for: completed(segment) ?? segment, next: next))
         }
-        if let tail = ingested.tail {
-            let opening: LiveSpeechRequest? = hasDeferred
+        if let tail = ingested.tail, acted.last?.stop.map({ saysMore(of: $0, tail.words) }) != true {
+            let opening: LiveSpeechRequest? = hasDeferred || stopsTheWork(tail)
                 ? (paused ? pausedStop(tail) : nil)
                 : completed(tail).flatMap { immediate($0, clause: classify($0.text, lastActionLine: lastLocalActionLine)) }
                     ?? stableTailOpening(tail, paused: paused) ?? reversibleTailClause(tail)
@@ -689,7 +728,7 @@ public struct LiveSpeechCoordinator: Sendable {
     private mutating func request(for segment: LiveSpeechSegment, next: LiveSpeechSegment? = nil) -> LiveSpeechRequest {
         let clause = classify(segment.text, lastActionLine: lastLocalActionLine)
         // A stop never waits: not behind a clause held for the release, not behind the queue.
-        if clause.isStop { return stopRequest(segment) }
+        if clause.isStop || stopsTheWork(segment) { return stopRequest(segment) }
         if hasDeferred {
             // The planner needs the screen left by the previous turn. Queue this clause until release;
             // the serial controller then runs it in order with the normal safety checks.
@@ -749,13 +788,24 @@ public struct LiveSpeechCoordinator: Sendable {
     private static let pressVerbs: Set<String> = ["aperta", "aperte", "pressiona", "pressione", "press", "hit"]
     private static let closingVerbs = ActionVerbs.close.union(ActionVerbs.quit).union(ActionVerbs.delete).union(ActionVerbs.empty)
 
+    /// "Pode cancelar", "chega de rolar", "chega mais perto": with nothing asked before they are a request, and wait for the
+    /// final. Never "cancela a reunião", which names what to cancel.
+    private func stopsTheWork(_ segment: LiveSpeechSegment) -> Bool {
+        hasWork && StopPhrases.isRequestAtRest(normalized: TextNormalizer.normalize(segment.text), config: .default)
+    }
+
+    /// "Chega… de rolar", "chega… já entendi": the pause made a stop of the first word, and `words` only say more of it.
+    private func saysMore(of stop: Stop, _ words: [String]) -> Bool {
+        StopPhrases.saysMoreOfAStop(stop.words, words, stoppedSomething: stop.hadWork, config: .default)
+    }
+
     /// A stop clause as a request of its own. It counts as done for the final's cut, except after a clause held for
     /// the release: the final then starts at that clause and carries the stop in its own words.
     private mutating func stopRequest(_ segment: LiveSpeechSegment) -> LiveSpeechRequest {
         let transcript = Self.transcript(Self.canonical(segment.text), like: source)
         if !hasDeferred {
             acted.append(Acted(segment: segment, clause: .other, transcriptID: transcript.id, action: nil, intent: nil,
-                               lineBefore: lastLocalActionLine))
+                               lineBefore: lastLocalActionLine, stop: Stop(words: segment.words, hadWork: hasWork)))
         }
         return LiveSpeechRequest(kind: .stop(transcript), detail: localizedText("Parando", "Stopping"), clause: .other)
     }
@@ -846,9 +896,9 @@ public struct LiveSpeechCoordinator: Sendable {
         return immediate(tail, clause: clause)
     }
 
-    /// A stop said last, with a clause held for the release before it: it still runs after a pause.
+    /// A stop said last, about what was asked before it or with a clause held for the release: it still runs after a pause.
     private mutating func pausedStop(_ tail: LiveSpeechSegment) -> LiveSpeechRequest? {
-        classify(tail.text, lastActionLine: lastLocalActionLine).isStop ? stopRequest(tail) : nil
+        stopsTheWork(tail) || classify(tail.text, lastActionLine: lastLocalActionLine).isStop ? stopRequest(tail) : nil
     }
 
     /// A request said last that runs as soon as its words hold still, whatever comes next: a pause, a scroll with its
@@ -1027,19 +1077,20 @@ public struct LiveSpeechCoordinator: Sendable {
            StopPhrases.isBarePause(normalized: TextNormalizer.normalize(transcript.text), config: .default) {
             return [LiveSpeechRequest(kind: .finalTurn(transcript), detail: localizedText("Concluindo o pedido", "Finishing the request"))]
         }
-        // Nothing ran early: the unchanged final flow sees every word, including deferred risky clauses.
-        if acted.isEmpty { return [LiveSpeechRequest(kind: .finalTurn(transcript), detail: localizedText("Concluindo o pedido", "Finishing the request"))] }
-        // "Cancela… a reunião das três", "chega… mais perto", "para de seguir… a Ana Luz": the pause made a stop of the first words, and the
-        // whole is a request.
-        if acted.count == 1, acted[0].clause == .other, acted[0].action == nil,
-           StopPhrases.cancelsSomethingElse(LiveSpeechTokens(transcript.text).words)
-            || StopPhrases.isRequestAtRest(normalized: TextNormalizer.normalize(transcript.text), config: .default)
-            || fastPath.stopsFollowing(transcript.text) != nil,
-           StopPhrases.isStop(normalized: TextNormalizer.normalize(acted[0].segment.text), config: .default) {
-            return [LiveSpeechRequest(kind: .finalTurn(transcript), detail: localizedText("Concluindo o pedido", "Finishing the request"))]
-        }
         let tokens = LiveSpeechTokens(transcript.text)
         let words = tokens.words
+        // Nothing ran early: the unchanged final flow sees every word, including deferred risky clauses.
+        if acted.isEmpty {
+            return stopAtTheRelease(of: transcript, in: tokens, from: 0)
+                ?? [LiveSpeechRequest(kind: .finalTurn(transcript), detail: localizedText("Concluindo o pedido", "Finishing the request"))]
+        }
+        // "Cancela… a reunião das três", "chega… mais perto", "para de seguir… a Ana Luz": the pause made a stop of the first
+        // words, and the whole is a request. Not the second one when it stopped something: it was about that.
+        if acted.count == 1, let stop = acted[0].stop,
+           StopPhrases.asksToCancelSomethingElse(words) || fastPath.stopsFollowing(transcript.text) != nil
+            || !stop.hadWork && StopPhrases.isRequestAtRest(normalized: TextNormalizer.normalize(transcript.text), config: .default) {
+            return [LiveSpeechRequest(kind: .finalTurn(transcript), detail: localizedText("Concluindo o pedido", "Finishing the request"))]
+        }
         var cursor = 0
         var starts: [Int] = []
         for clause in acted {
@@ -1079,6 +1130,8 @@ public struct LiveSpeechCoordinator: Sendable {
             tail.text = completion.text
             return [LiveSpeechRequest(kind: .finalTurn(tail), detail: localizedText("Concluindo o pedido", "Finishing the request"), skippedClauses: acted.count)]
         }
+        if let rest = restOfTheStop(of: transcript, in: tokens, starts: starts, from: cursor)
+            ?? stopAtTheRelease(of: transcript, in: tokens, from: cursor) { return rest }
         var skipped = acted.count
         // The rest keeps the connector the person said before it ("e preencha uma lista"): the session's local
         // grammar reads "e …" as a request, and "preencha …" alone it would ignore.
@@ -1112,6 +1165,50 @@ public struct LiveSpeechCoordinator: Sendable {
         }
         tail.text = tokens.text(from: start)
         return [LiveSpeechRequest(kind: .finalTurn(tail), detail: localizedText("Concluindo o pedido", "Finishing the request"), skippedClauses: skipped)]
+    }
+
+    /// What is left opens with a stop, and there is something to stop: it goes ahead of the queue, as at a pause, and only what
+    /// was said after it is a turn. "Pausa" names a player, which only the session can tell.
+    private func stopAtTheRelease(of transcript: Transcript, in tokens: LiveSpeechTokens, from start: Int) -> [LiveSpeechRequest]? {
+        guard hasWork, var first = tokens.words[start...].firstIndex(where: { !LiveSpeechSegmenter.connectors.contains($0) }) else { return nil }
+        // "Versailles, cancela": the name only calls.
+        let afterTheName = first + Addressing.lengthOfTheName(Array(tokens.words[first...]))
+        if afterTheName < tokens.words.count { first = afterTheName }
+        let end = LiveSpeechSegmenter.clauseEnd(in: tokens, from: first)
+        let clause = LiveSpeechSegment(text: tokens.text(of: first..<end), words: Array(tokens.words[first..<end]))
+        let isAsked = StopPhrases.lengthOfAStopAsked(clause.words) != nil && classify(clause.text, lastActionLine: lastLocalActionLine).isStop
+        // "Abre as notas para" is not over; "abre as notas, para" is.
+        let isOneWord = clause.words.count == 1 && StopPhrases.stopVerbs.contains(clause.words[0]) && !Self.isPlayerPause(clause.words)
+            && (acted.last?.clause != .open || first > start || tokens.tokens[first - 1].punctuationAfter)
+        guard isAsked || isOneWord || stopsTheWork(clause) else { return nil }
+        var stop = transcript
+        stop.text = clause.text
+        return [LiveSpeechRequest(kind: .stop(stop), detail: localizedText("Parando", "Stopping"), clause: .other),
+                turn(of: transcript, in: tokens, from: end)]
+    }
+
+    /// What is left goes on with the stop right before it. "Cancela… a reunião das três" is a request, whole; "chega… de
+    /// rolar" was the stop, and what counts is what comes after it.
+    private func restOfTheStop(of transcript: Transcript, in tokens: LiveSpeechTokens, starts: [Int], from cursor: Int) -> [LiveSpeechRequest]? {
+        guard let stop = acted.last?.stop, let head = acted.lastIndex(where: { $0.stop?.words == $0.segment.words }) else { return nil }
+        let end = LiveSpeechSegmenter.clauseEnd(in: tokens, from: starts[head])
+        guard end > cursor else { return nil }
+        if StopPhrases.asksToCancelSomethingElse(Array(tokens.words[starts[head]..<end])) {
+            var whole = turn(of: transcript, in: tokens, from: starts[head])
+            whole.skippedClauses = head
+            return [whole]
+        }
+        return saysMore(of: stop, Array(tokens.words[cursor..<end])) ? [turn(of: transcript, in: tokens, from: end)] : nil
+    }
+
+    /// The words of the final from `start` on as its turn, with the connector before them; nothing left when there are none.
+    private func turn(of transcript: Transcript, in tokens: LiveSpeechTokens, from start: Int) -> LiveSpeechRequest {
+        guard tokens.words[start...].contains(where: { !LiveSpeechSegmenter.connectors.contains($0) }) else {
+            return LiveSpeechRequest(kind: .finalHandled, detail: localizedText("Pedido concluído", "Request finished"), skippedClauses: acted.count)
+        }
+        var rest = transcript
+        rest.text = tokens.text(from: start)
+        return LiveSpeechRequest(kind: .finalTurn(rest), detail: localizedText("Concluindo o pedido", "Finishing the request"), skippedClauses: acted.count)
     }
 
     /// The clause that ran early and that `rest` goes on with: `rest` is no request by itself, and nothing but words

@@ -1,19 +1,20 @@
 import Foundation
 import VersaillesCore
 
-/// Where a search that names no site goes, decided from what is in front and never by a model: the same request always
-/// does the same thing.
+/// Where a search that names no site goes, decided from its words and from what is in front: the same request always does
+/// the same thing. No model is asked, but for one case: "procura", "busca" and "find" on a page with a search of its own.
 enum WebSearchRouting {
     enum Place: Equatable {
         /// The page in front, or the app's own search: as the screen allows (`SearchFieldTargeting`), else the planner.
         case inFront
         /// This page, in the default browser.
         case page(URL)
-        /// The model's: the page in front has a search of its own and nothing says where to look.
+        /// The model's: the page in front has a search of its own, and the words do not ask for the web by themselves.
         case screenDecides
     }
 
-    static func place(for query: String, utterance: String, on snapshot: AccessibilitySnapshot?) -> Place? {
+    /// `asksForTheWeb`: `FastPathEngine.asksForTheWeb`, of the same request.
+    static func place(for query: String, utterance: String, asksForTheWeb: Bool, on snapshot: AccessibilitySnapshot?) -> Place? {
         let web = SearchSites.webSearchPage(for: query).map(Place.page)
         guard let snapshot, !snapshot.elements.isEmpty else { return web }
         guard KnownApplications.isBrowser(snapshot.app.bundleID) else { return hasItsOwnSearch(snapshot) ? .inFront : web }
@@ -25,10 +26,9 @@ enum WebSearchRouting {
         }
         // "… no Receitas Caseiras", with that page in front: its name is left out of what is typed.
         if let typed = targeting.query(in: utterance, on: snapshot), count(typed) + 1 < count(query) { return .inFront }
-        // A shop with its search in view, and nowhere named: the model sees the field. A search engine's own page and
-        // "na internet" are the web.
-        if !SearchSites.saysTheWeb(utterance), !SearchSites.isSearchEnginePage(title: snapshot.windowTitle, in: snapshot.app),
-           showsASearchField(snapshot) {
+        // "Procura fone sem fio" in a shop with its search in view: the model sees the field. A search engine's own page is
+        // the web.
+        if !asksForTheWeb, !SearchSites.isSearchEnginePage(title: snapshot.windowTitle, in: snapshot.app), showsASearchField(snapshot) {
             return .screenDecides
         }
         return web

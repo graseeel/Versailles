@@ -73,6 +73,28 @@ struct HeardVoiceTests {
         }
     }
 
+    /// With nothing running, whoever is there is asked to cancel, however it is asked. What names a thing is a request, and the
+    /// name calls.
+    @Test(arguments: [true, false, nil] as [Bool?])
+    func whatStopsNothingIsSaidToSomebodyThere(playing: Bool?) {
+        let fast = FastPathEngine(), names = WakePhraseDetector(phrases: ["Versailles"])
+        func isForTheConversation(_ text: String) -> Bool {
+            HeardVoice.isForTheConversation(text, fastPath: fast, locale: "pt-BR", soundPlaying: playing, names: names)
+        }
+        for text in ["Pode cancelar.", "Você pode cancelar isso pra mim?", "Pode cancelar o pedido.", "Can you cancel it?", "Could you cancel that, please?"] {
+            #expect(!HeardVoice.isForTheAssistant(text, fastPath: fast, locale: "pt-BR", soundPlaying: playing), "\(text)")
+            #expect(!isForTheConversation(text), "\(text)")
+            #expect(isForTheConversation("Versailles, \(text)"), "\(text)")
+        }
+        for text in ["Chega, não quero mais.", "Chega um momento em que a gente cansa.", "Chega de conversa.", "Enough, I got it."] {
+            #expect(!isForTheConversation(text), "\(text)")
+        }
+        for text in ["Chega.", "Já chega.", "Enough."] { #expect(isForTheConversation(text), "\(text)") }
+        for text in ["Pode cancelar a reunião das três.", "Can you cancel my appointment", "Pode cancelar, Versailles."] {
+            #expect(HeardVoice.isForTheAssistant(text, fastPath: fast, locale: "pt-BR", soundPlaying: false), "\(text)")
+        }
+    }
+
     @Test("the open window goes on with the request before, over sound and in silence, and only with that", arguments: [true, false, nil] as [Bool?])
     func theOpenWindowGoesOnWithTheLastRequest(playing: Bool?) {
         let fast = FastPathEngine()

@@ -653,11 +653,11 @@ public final class WindowsSessionAssembly: @unchecked Sendable {
     #else
     private static let promptConfiguration = PlannerPromptConfiguration(isLinux: true)
 
-    /// The language of recognition and of the voice: the one of the session, with its region.
-    static func speechLocale() -> String {
-        let languages = Locale.preferredLanguages
-        let region = languages.compactMap { $0.components(separatedBy: "-").dropFirst().last { $0.count == 2 } }.first
-        return SpeechLanguage.current().locale(preferredLanguages: languages, region: region ?? "")
+    /// The language of recognition and of the voice. Many people in Brazil have the system in English, and only the dates
+    /// and the money are from there: that says what they speak.
+    static func speechLocale(in environment: [String: String] = ProcessInfo.processInfo.environment) -> String {
+        let formats = ["LC_TIME", "LC_MONETARY", "LC_NUMERIC"].compactMap { environment[$0] }
+        return SpeechLanguage.current().locale(preferredLanguages: Locale.languages(in: environment) + formats, region: "")
     }
     #endif
 

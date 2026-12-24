@@ -50,6 +50,15 @@ struct LinuxSystemTests {
         #expect(Locale.languages(in: environment) == expected)
     }
 
+    @Test("Who has the system in English with the dates or the money of Brazil is heard in Portuguese", arguments: [
+        (["LANG": "en_US.UTF-8", "LC_TIME": "pt_BR.UTF-8"], "pt-BR"), (["LANG": "en_US.UTF-8", "LC_MONETARY": "pt_BR.UTF-8"], "pt-BR"),
+        (["LANG": "en_US.UTF-8", "LANGUAGE": "en:pt_BR"], "pt-BR"), (["LANG": "pt_PT.UTF-8"], "pt-BR"),
+        (["LANG": "en_US.UTF-8", "LC_TIME": "en_GB.UTF-8"], "en-US"), ([:], "en-US"),
+    ])
+    func speech(_ environment: [String: String], _ expected: String) {
+        #expect(WindowsSessionAssembly.speechLocale(in: environment) == expected)
+    }
+
     @Test("The history of a browser is found wherever it was installed from, and only of browsers")
     func history() throws {
         let home = FileManager.default.temporaryDirectory.appendingPathComponent("casa-\(UUID().uuidString)", isDirectory: true)

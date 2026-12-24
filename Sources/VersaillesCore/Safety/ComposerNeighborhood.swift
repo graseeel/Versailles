@@ -12,11 +12,11 @@ public enum ComposerNeighborhood {
     /// Largest gap, in points, between a text box and a button beside or under it when the tree says nothing.
     static let nearbyGap = 64.0
     /// The same for two controls the tree puts in one small group: a toolbar may sit between them.
-    static let groupGap = 200.0
+    public static let groupGap = 200.0
     /// The same for two controls the tree puts in different groups: they touch, or almost.
     static let touchingGap = 24.0
     /// Levels climbed to look for the group both belong to.
-    static let groupLevels = 4
+    public static let groupLevels = 4
     /// Longest label of a button that sends ("Enviar mensagem", "Publicar comentário agora").
     static let commandWords = 3
     /// Largest side of a clickable image or group that is an icon, and not a video or a card.
@@ -85,6 +85,49 @@ public enum ComposerNeighborhood {
             return isAfter(button, box)
         }
     }
+
+    /// The button that Return stands for in the field of `target`, when that button may do more than send: the first command
+    /// after the field, or else before it. Nil when the field has one that only sends, saves or searches, and when it has none. A
+    /// button that looks disabled counts: the screen may be the one from before the field was filled in.
+    public static func returnButton(for target: TargetContext, in snapshot: AccessibilitySnapshot) -> ScreenElement? {
+        guard let field = target.element, [.textField, .comboBox].contains(field.role) || KeyOnAButton.sendsItsForm(field), !SafetyTextAnalysis.isSearchField(field),
+              let place = snapshot.elements.firstIndex(where: { $0.id == field.id }) else { return nil }
+        let ancestors = Ancestors(snapshot), items = ancestors.items(around: field)
+        // The "Excluir" of a list under the field is about what is in the list.
+        func isTheFields(_ element: ScreenElement) -> Bool {
+            areNeighbors(element, field, ancestors: ancestors) && ancestors.items(around: element).isSubset(of: items)
+        }
+        func hasWords(_ element: ScreenElement) -> Bool { SafetyTextAnalysis.visibleLabel(element).contains(where: \.isLetter) }
+        let after = snapshot.elements[(place + 1)...]
+        // An icon at the end of the field is its own button, whatever comes before.
+        let hasAnIcon = after.contains { icon in
+            couldBeSend(icon) && !isPageOrWindow(icon) && !hasWords(icon) && isTheFields(icon)
+                && icon.frame.flatMap { button in field.frame.map { isAfter(button, $0) && gap(button, $0) <= touchingGap } } == true
+        }
+        for button in Array(after) + (hasAnIcon ? [] : snapshot.elements[..<place].reversed()) where button.role == .button && hasWords(button) && isTheFields(button) {
+            var there = target
+            there.element = button
+            there.sensitiveFlows = []
+            let context = SafetyContext(target: there, now: .distantPast)
+            let (risk, reasons) = RiskClassifier.classifyClickLike(context: context)
+            if reasons.isEmpty, risk <= .low, !RiskClassifier.takesSomethingOn(there) {
+                if Set(RequestIntent.words(SafetyTextAnalysis.visibleLabel(button))).isSubset(of: takingTheField) { return nil }
+                continue
+            }
+            // It copies, downloads or closes: that is its own click's alone.
+            if reasons.isEmpty && risk > .low || reasons == [.download]
+                || reasons == [.possibleDataLoss] && !ConfirmationCategoryPolicy.deletes(.performElementAction(button.id, name: "AXPress"), target: there) { continue }
+            return SendingPlace.doesMoreThanSend(button: context) ? button : nil
+        }
+        return nil
+    }
+
+    /// The whole name of a button that takes what the field has: "Salvar alterações", "Add". "Salvar para depois" does not.
+    private static let takingTheField = agreeingLabels.union(ActionVerbs.forms([
+        "adicionar", "incluir", "inserir", "criar", "salvar", "gravar", "aplicar", "buscar", "pesquisar", "procurar", "filtrar", "calcular", "verificar", "validar", "entrar", "avancar",
+    ])).union([
+        "add", "create", "save", "apply", "search", "find", "filter", "calculate", "check", "verify", "log", "sign", "in", "login", "next", "proximo", "alteracoes", "mudancas", "changes",
+    ])
 
     /// Whether the screen has a button to buy, to pay or to finish an order: Return in a form is that button.
     public static func hasPayButton(in snapshot: AccessibilitySnapshot) -> Bool {
@@ -173,7 +216,7 @@ public enum ComposerNeighborhood {
     }
 
     /// The larger of the horizontal and the vertical distance between two rectangles; 0 when they touch.
-    private static func gap(_ first: Rect, _ second: Rect) -> Double {
+    public static func gap(_ first: Rect, _ second: Rect) -> Double {
         let horizontal = max(first.minX - second.maxX, second.minX - first.maxX, 0)
         let vertical = max(first.minY - second.maxY, second.minY - first.maxY, 0)
         return max(horizontal, vertical)
@@ -195,6 +238,17 @@ public enum ComposerNeighborhood {
             let mine = groups(of: first), other = groups(of: second)
             guard let mine, let other else { return nil }
             return !Set(mine).isDisjoint(with: other)
+        }
+
+        /// The lists, the rows and the posts around `element`.
+        func items(around element: ScreenElement) -> Set<ElementID> {
+            var current = element, items: Set<ElementID> = []
+            for _ in 0..<byID.count {
+                guard let next = current.parent.flatMap({ byID[$0] }) else { break }
+                if [.list, .row, .cell].contains(next.role) || next.subrole == "AXDocumentArticle" { items.insert(next.id) }
+                current = next
+            }
+            return items
         }
 
         /// The groups around `element`, up to the page, the window or the level limit; nil when the snapshot

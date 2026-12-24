@@ -10,10 +10,31 @@ public enum PageLink {
               !address.absoluteString.contains("#"), address.user == nil, address.password == nil,
               !HarmlessClick.startsADownload(address),
               // The address bar may show the site alone: nobody knows then which of its pages this is.
-              !page.path.isEmpty else { return false }
+              !page.path.isEmpty, !saysItActs(address) else { return false }
         // The same page with other words after the "?" may be how it sends.
         return target != current
     }
+
+    /// Whether the address is an order about something ("/posts/12/publish", "?action=delete"), or carries the proof a site asks
+    /// for before it obeys. "/publish" alone says nothing of what: it is a page to write on, like "/submit" and "/compose/post".
+    private static func saysItActs(_ address: URL) -> Bool {
+        let query = URLComponents(url: address, resolvingAgainstBaseURL: false)?.queryItems ?? []
+        if query.contains(where: { item in
+            let name = item.name.lowercased()
+            return ["action", "method"].contains(name.trimmingCharacters(in: ["_"])) || ["token", "csrf", "xsrf", "nonce"].contains(where: name.contains)
+                || isAnOrder(name) || item.value.map(isAnOrder) == true
+        }) { return true }
+        let path = address.path.split { "/:".contains($0) }.map { String($0.prefix { !".;".contains($0) }) }
+        // What it is about may come last: "/posts/publish/12".
+        guard let order = path.last(where: { !$0.contains(where: \.isNumber) }), isAnOrder(order) else { return false }
+        return path.count > 1 || !query.isEmpty || !publishing.contains(SafetyTextAnalysis.normalized(order))
+    }
+
+    private static func isAnOrder(_ word: String) -> Bool { orders.contains(SafetyTextAnalysis.normalized(word)) }
+    private static let publishing = ActionVerbs.forms(["publicar", "enviar"]).union(["publish", "send"])
+    /// Not "post", "reply", "comment" and "submit", which are also the names of what is written and of where.
+    private static let orders = publishing.union(ActionVerbs.forward).union(ActionVerbs.delete).union(ActionVerbs.destroy)
+        .union(ActionVerbs.forms(["confirmar", "aceitar", "aprovar", "autorizar"])).union(["unpublish", "resend", "confirm", "accept", "approve", "authorize"])
 
     /// Whether the address of `element` matters: a link whose name says that it sends or publishes.
     public static func saysItSends(_ element: ScreenElement?) -> Bool {

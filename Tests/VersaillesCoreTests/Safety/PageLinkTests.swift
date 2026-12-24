@@ -28,6 +28,24 @@ struct PageLinkTests {
         #expect(!PageLink.opensAnotherPage(URL(string: address), from: URL(string: Self.page)), "\(address)")
     }
 
+    @Test("an address that is an order, or that carries the proof a site asks for", arguments: [
+        "https://site.example/posts/publish/12", "https://site.example/posts/12/publish.json", "https://site.example/posts/12:publish", "https://site.example/posts/12/repost",
+        "https://site.example/posts/12/excluir", "https://site.example/orders/12/confirm", "https://site.example/publish?draft=12", "https://site.example/posts/12?do=send",
+        "https://site.example/posts/12?send=1", "https://site.example/posts/12?csrf_token=a1", "https://site.example/posts/12?_wpnonce=a1", "https://site.example/posts/12?_action=x",
+        "https://site.example/confirm",
+    ])
+    func anAddressThatActs(_ address: String) {
+        #expect(!PageLink.opensAnotherPage(URL(string: address), from: URL(string: Self.page)), "\(address)")
+    }
+
+    @Test("an address that only has those words in it", arguments: [
+        "https://site.example/publish", "https://site.example/enviar/", "https://site.example/posts/12", "https://site.example/posts/12/reply", "https://site.example/posts/12/comments",
+        "https://site.example/help/how-to-publish", "https://site.example/submit?title=oi", "https://site.example/new?text=oi", "https://site.example/publishers/12",
+    ])
+    func anAddressToWriteAt(_ address: String) {
+        #expect(PageLink.opensAnotherPage(URL(string: address), from: URL(string: Self.page)), "\(address)")
+    }
+
     @Test func inDoubtItIsNotAnotherPage() {
         let link = URL(string: "https://site.example/new")
         #expect(!PageLink.opensAnotherPage(nil, from: URL(string: Self.page)))

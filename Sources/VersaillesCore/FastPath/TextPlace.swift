@@ -22,6 +22,9 @@ public struct TextPlace: Hashable, Sendable {
     public var name: String
     public var content: Content
     public var title: String?
+    /// "Cria uma nota com isso" asks for the item, and the text is in the words after it: the request to put that one there, which says which
+    /// one it is. Always for a new item, whatever is open.
+    public var asPut: String?
 
     fileprivate static let prepositions: Set<String> = ["em", "no", "na", "nos", "nas", "num", "numa", "in", "into", "on", "to"]
     fileprivate static let english: Set<String> = ["in", "into", "on", "to"]
@@ -49,12 +52,38 @@ extension FastPathEngine {
     /// text needs more than the words of the request, which only a model that reads the screen has.
     public func textPlace(in request: String) -> TextPlace? {
         let said = Self.withoutCourtesy(LiveSpeechTokens(withoutTheCall(request)))
+        if let item = holding(said.words) { return item }
         for start in said.words.indices where TextPlace.prepositions.contains(said.words[start]) {
             guard var place = named(in: said, at: start) else { continue }
             guard let content = noted(said, around: start..<place.end) ?? dictated(said, around: start..<place.end)
                     ?? composed(said, around: start..<place.end, asks: request.contains("?")) else { continue }
             (place.found.content, place.found.title) = content
             return place.found
+        }
+        return nil
+    }
+
+    /// "Cria uma nota com isso", "abre um documento novo com esse poema", "create a note with that": the text there is, in an item of its own.
+    private func holding(_ said: [String]) -> TextPlace? {
+        let words = said.drop(while: NoteRequest.isLeadIn)
+        guard let with = words.firstIndex(where: { ["com", "with"].contains($0) }), let item = NewItemRequest.match(words[..<with]), item.title == nil,
+              ItemApplications.pagesOfText.contains(item.kind), with + 1 < words.endIndex,
+              // "Cria uma nota com o título", with the title still to come.
+              !NewItemRequest.titleIntroducers.contains(where: { words[with...].starts(with: $0.words) }) else { return nil }
+        // What points at a text here does in "põe isso nas notas" too.
+        let put = ["poe"] + words[(with + 1)...] + ["nas", "notas"]
+        guard WritingRequest.read(put, afterText: true)?.kind == .put else { return nil }
+        return TextPlace(kind: item.kind, name: "", content: .lastText, asPut: put.joined(separator: " "))
+    }
+
+    /// The same place for a text made from what the screen shows, which only the model that sees it writes: "resume essa página nas notas", "put a
+    /// summary of this page in my notes". Nil of what is in the place itself: "resume a nota que está aberta nas notas".
+    public func placeForWhatIsShown(in request: String) -> (kind: NewItemKind, name: String)? {
+        let said = Self.withoutCourtesy(LiveSpeechTokens(withoutTheCall(request))), words = said.words
+        for start in words.indices where TextPlace.prepositions.contains(words[start]) {
+            guard let place = named(in: said, at: start), start == 0 || place.end == words.count,
+                  WritingRequest.isMadeFromWhatIsShown(Array(words[..<start] + words[place.end...]), butNot: place.found.kind) else { continue }
+            return (place.found.kind, place.found.name)
         }
         return nil
     }
@@ -150,8 +179,8 @@ extension FastPathEngine {
         let rest = Array(words[before] + words[after])
         // "Cria uma nota nas notas" asks for the item itself, and is read with the others (`CompoundRequest`).
         if let kind = NewItemRequest.requestedKind(in: rest.joined(separator: " ")), kind != .message { return nil }
-        guard let asked = WritingRequest.read(rest, afterText: false, asks: asks, isPlace: isApplicationOrSite) else {
-            // Only the place was said.
+        guard let asked = WritingRequest.read(rest, afterText: false, asks: asks, isPlace: isApplicationOrSite), asked.kind != .put else {
+            // Only the place was said, or "isso" with it.
             let whole = WritingRequest.read(words, afterText: true, asks: asks, isPlace: isApplicationOrSite)
             return whole?.kind == .put && title == nil ? (.lastText, nil) : nil
         }

@@ -612,6 +612,8 @@ public actor SessionCoordinator {
         var title: String?
         /// Said word for word, with nothing for a model to write.
         var words: String?
+        /// All of it is the person's own words.
+        var isDictated = false
         var stream: AsyncThrowingStream<String, Error>?
         var isFromScreen = false
         /// What the model was asked (`WritingExcuse`).
@@ -1553,7 +1555,8 @@ public actor SessionCoordinator {
 
         // 3. Remaining stop phrases (e.g. "cancela", "pode parar") interrupt when no confirmation is pending.
         // Said to the model's question, "cancela" and "espera" drop the request: the turn says so and ends.
-        let continuedQuestion = openQuestion.flatMap { asked in
+        // Words that may be for somebody else are no answer, and the question still waits for one.
+        let continuedQuestion = isUnaddressed ? nil : openQuestion.flatMap { asked in
             timeSource.now() < asked.expiresAt && !RecentConversation.isAnotherRequest(
                 transcript.text, than: asked.request, question: asked.question, with: FastPathEngine(appResolver: applicationResolver)) ? asked : nil
         }
@@ -1570,7 +1573,7 @@ public actor SessionCoordinator {
         }
 
         // M17: a request right after the model's question is its answer; the turn goes on with what was asked.
-        openQuestion = nil
+        if !isUnaddressed { openQuestion = nil }
 
         // "Resumo que está escrito aqui": from here on, the model and the safety gate read it as it was said. The answer to a
         // question stays as it was heard.
@@ -2562,6 +2565,7 @@ public actor SessionCoordinator {
         turnLaunchedIt = false
         refusedShortcut = nil
         turnItemText = nil
+        turnMissingItemNotice = nil
         turnTextsBefore = []
         // The beginning of this same request may have run while the rest was being said.
         let spoken = takeSpokenPart(for: transcript)
@@ -2654,7 +2658,7 @@ public actor SessionCoordinator {
 
         var transcript = transcript, preparedRoute = preparedRoute
         let isANewRequest = createdItemApplication == nil && turnConversation == nil && whichOne == nil && !transcript.continuesLastAction && !isUnaddressed
-        if isANewRequest, let meant = heardAsRedo(transcript) {
+        if isANewRequest, let meant = heardAsRedo(transcript) ?? heardAsOneMoreItem(transcript) {
             transcript.text = meant
             readRequest(as: transcript, generation: generation)
             // Drafted from the words as they were heard.
@@ -2824,6 +2828,10 @@ public actor SessionCoordinator {
             }
             // A model that goes on with the item made while the person spoke is held to it as to one of its own.
             turnRequestedNewItem = turnRequestedNewItem ?? turnItem?.kind
+            // "Resume essa página nas notas" too is for a new note, and not for the one the application opens on.
+            if isANewRequest, turnRequestedNewItem == nil, transcript.origin.isDeliberate || !transcript.mayBeTheLoudspeaker,
+               let asked = FastPathEngine(appResolver: applicationResolver).placeForWhatIsShown(in: transcript.text),
+               WritingPlan.editor(on: currentObservation, named: .named(asked.name)) == nil { turnRequestedNewItem = asked.kind }
 
             // A request about a position or a control of a player whose controls are hidden: the pointer brings
             // them back and the screen is read again, before anyone decides on it.
@@ -7524,7 +7532,7 @@ public actor SessionCoordinator {
     /// pill. `again`: the same text asked for once more.
     private func typeOut(
         title: String?, stream: AsyncThrowingStream<String, Error>?, asked: String, placement: TextPlacement? = nil, isFromScreen: Bool = false,
-        turnDeadline: ContinuousClock.Instant, executedSteps: inout Int, generation: UInt64,
+        isDictated: Bool = false, turnDeadline: ContinuousClock.Instant, executedSteps: inout Int, generation: UInt64,
         again: () -> AsyncThrowingStream<String, Error>?
     ) async -> DirectWriteOutcome {
         let takesAPlace = switch placement { case .replacing?, .instead?: true; default: false }
@@ -7666,6 +7674,11 @@ public actor SessionCoordinator {
             switch flow {
             case .continueTurn:
                 if typedCharacters == 0 { diagnoseMark("firstChar") }
+                // Kept as theirs: it is no part of the text above it, and no version of it may leave some out.
+                if isDictated {
+                    turnText?.isDictated = true
+                    turnText?.isALineOfItsOwn = true
+                }
                 typedCharacters += text.count
                 pieces += 1
                 lastAction = step.action
@@ -7754,7 +7767,7 @@ public actor SessionCoordinator {
 
     /// A title alone needs no model call at all. Nil without a text model.
     private func itemText(_ plan: DirectWritePlan, locale: String, from writer: any DirectTextWriting) -> ItemText? {
-        guard !plan.titleOnly else { return ItemText(title: plan.title) }
+        guard !plan.titleOnly else { return ItemText(title: plan.title, isDictated: true) }
         let ask = { writer.directTextStream(instruction: plan.instruction, locale: locale, hasTitle: plan.title != nil) }
         return ask().map { ItemText(title: plan.title, stream: $0, asked: plan.instruction, again: ask) }
     }
@@ -7948,7 +7961,7 @@ public actor SessionCoordinator {
         let held = turnItem?.holds
         let outcome = await typeOut(
             title: text.title ?? text.words, stream: text.stream, asked: text.asked, placement: held == nil ? nil : .ownLine, isFromScreen: text.isFromScreen,
-            turnDeadline: turnDeadline, executedSteps: &executedSteps, generation: generation, again: text.again)
+            isDictated: text.isDictated, turnDeadline: turnDeadline, executedSteps: &executedSteps, generation: generation, again: text.again)
         if case .finished = outcome, let typed = turnText?.whole ?? text.title ?? text.words {
             turnItem?.holds = [held, typed].compactMap { $0 }.joined(separator: "\n")
         }
@@ -7982,7 +7995,7 @@ public actor SessionCoordinator {
             await stopSinceTheyLeft(generation: generation)
         } else {
             let words = [text] + rest.compactMap { if case let .typeText(text, _) = $0.action { text } else { nil } }
-            await leaveOnThePill(ItemText(words: words.joined(separator: "\n")), saying: SpokenMessages.newItemNotOpened(item.kind, hasText: true),
+            await leaveOnThePill(ItemText(words: words.joined(separator: "\n"), isDictated: true), saying: SpokenMessages.newItemNotOpened(item.kind, hasText: true),
                                  orElse: SpokenMessages.newItemNotOpened(item.kind, hasText: false), generation: generation)
         }
         return true
@@ -8008,6 +8021,7 @@ public actor SessionCoordinator {
             await dependencies.overlay.showAnswer(message + "\n" + shown, isComplete: true)
             turnReply = .answered(shown)
             turnText = .init(whole: shown, isFromScreen: text.isFromScreen)
+            turnText?.isDictated = text.isDictated
             await speakReply(message, generation: generation)
         }
         guard canContinueGeneration(generation) else { return }
@@ -8049,16 +8063,16 @@ public actor SessionCoordinator {
         turnDeadline: ContinuousClock.Instant, executedSteps: inout Int, generation: UInt64
     ) async -> Bool {
         guard let writer = dependencies.router as? any DirectTextWriting else { return false }
-        let isThere = WritingPlan.editor(on: currentObservation, named: .named(place.name)) != nil
+        let isThere = place.asPut == nil && WritingPlan.editor(on: currentObservation, named: .named(place.name)) != nil
         var text = ItemText(title: place.title)
         switch place.content {
         case let .words(words):
-            text.words = words
+            (text.words, text.isDictated) = (words, true)
         case .lastText:
             guard !isThere, let last = RecentConversation.writing(
-                transcript.text, after: turnEarlier, with: FastPathEngine(appResolver: applicationResolver), on: currentObservation?.snapshot)?.text
+                place.asPut ?? transcript.text, after: turnEarlier, with: FastPathEngine(appResolver: applicationResolver), on: currentObservation?.snapshot)?.text
             else { return false }
-            (text.words, text.isFromScreen) = (last.whole, last.isFromScreen)
+            (text.words, text.isFromScreen, text.isDictated) = (last.whole, last.isFromScreen, last.isDictated)
         case let .toWrite(request):
             guard !isThere else { return false }
             text.asked = request
@@ -8094,7 +8108,7 @@ public actor SessionCoordinator {
         await emitTiming(stage: .routeDecided, detail: "write")
         let outcome: DirectWriteOutcome?
         if isThere {
-            outcome = await typeOut(title: text.words, stream: nil, asked: text.asked, placement: .ownLine, turnDeadline: turnDeadline,
+            outcome = await typeOut(title: text.words, stream: nil, asked: text.asked, placement: .ownLine, isDictated: text.isDictated, turnDeadline: turnDeadline,
                                     executedSteps: &executedSteps, generation: generation, again: text.again)
         } else {
             turnRequestedNewItem = place.kind
@@ -8229,6 +8243,16 @@ public actor SessionCoordinator {
     private func heardAsRedo(_ transcript: Transcript) -> String? {
         guard mayBeAboutAText(transcript), turnEarlier.contains(where: { $0.text != nil }) else { return nil }
         return FastPathEngine(appResolver: applicationResolver).writing(in: transcript.text, afterText: true)?.meant
+    }
+
+    /// "Cria outra", when what came before was a new item ("cria uma nota com um poema"): the request for one more of it, and not for more of
+    /// the text in the one that is open. Nil for any other words.
+    private func heardAsOneMoreItem(_ transcript: Transcript) -> String? {
+        guard mayBeAboutAText(transcript), !turnEarlier.isEmpty else { return nil }
+        let engine = FastPathEngine(appResolver: applicationResolver)
+        // "Mais curto", said in between, was of its text.
+        let earlier = turnEarlier.last { engine.writing(in: $0.said, afterText: true).map { $0.kind == .compose || $0.kind == .put } != false }
+        return earlier.flatMap { engine.oneMoreItem(transcript.text, after: $0.said) }
     }
 
     /// A text to write, to put somewhere, to write again or to go on with, in the field of several lines the person is in
@@ -8454,7 +8478,7 @@ public actor SessionCoordinator {
                   isInTheFocus || into == .element(field.id) else { return step }
             step.action = .typeText(text: text, into: into)
             step.textPlacement = .ownLine
-        } else if step.origin == .fastPath, isInTheFocus, let last = turnEarlier.last(where: { $0.text?.app != nil })?.text, !last.isDictated,
+        } else if step.origin == .fastPath, isInTheFocus, let last = turnEarlier.last(where: { $0.text?.app != nil })?.text, !last.isDictated || last.isALineOfItsOwn,
                   let front = currentObservation?.snapshot.app, Self.sameApplication(last.app, front) {
             step.textPlacement = .beside(last.whole)
         }

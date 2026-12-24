@@ -252,7 +252,10 @@ struct NewItemRequest: Equatable, Sendable {
     /// longer clause, next to "novo"/"nova"/"new"/"em branco"/"blank" or after a creating verb ("cria um
     /// documento"). "outro"/"another" alone does not count: "escreve no outro documento" names one that exists.
     /// The loop uses it to keep the plan from writing into an item that was already open (M8).
-    static func requestedKind(in text: String) -> NewItemKind? {
+    static func requestedKind(in text: String) -> NewItemKind? { requestedItem(in: text)?.kind }
+
+    /// The same, with the words that name it.
+    private static func requestedItem(in text: String) -> ItemEntry? {
         let words = TextNormalizer.words(TextNormalizer.normalize(text))
         let freshWords: Set<String> = ["nova", "novo", "novos", "novas", "new"]
         let blankSingles: Set<String> = ["vazia", "vazio", "blank", "empty"]
@@ -266,15 +269,50 @@ struct NewItemRequest: Equatable, Sendable {
             let after = index + entry.words.count
             let next = after < words.count ? words[after] : nil
             let previous = index > 0 ? words[index - 1] : nil
-            let beforeArticle = index > 1 && previous.map(articles.contains) == true ? words[index - 2] : previous
-            if let next, freshWords.contains(next) || blankSingles.contains(next) { return entry.kind }
-            if Self.words(words, at: after, are: ["em", "branco"]) { return entry.kind }
-            if let previous, freshWords.contains(previous) || blankSingles.contains(previous) { return entry.kind }
-            if let beforeArticle, creatingVerbs.contains(beforeArticle) { return entry.kind }
+            var beforeArticle = index > 1 && previous.map(articles.contains) == true ? words[index - 2] : previous
+            // "Cria outra nota com o resumo dessa página", "cria uma outra nota". "Faz a outra nota mais curta" is of one that exists.
+            if index > 1, let previous, ["outra", "outro", "another"].contains(previous) {
+                beforeArticle = index > 2 && ["um", "uma"].contains(words[index - 2]) ? words[index - 3] : words[index - 2]
+            }
+            if let next, freshWords.contains(next) || blankSingles.contains(next) { return entry }
+            if Self.words(words, at: after, are: ["em", "branco"]) { return entry }
+            if let previous, freshWords.contains(previous) || blankSingles.contains(previous) { return entry }
+            if let beforeArticle, creatingVerbs.contains(beforeArticle) { return entry }
             index = after
         }
         return nil
     }
+
+    /// What creates or opens an item, and says nothing of a text: "faz outra" and "escreve outra" may be of the poem in it (`WritingRequest`).
+    private static let itemVerbs = openingVerbs.union(["cria", "crie", "criar", "create"])
+
+    /// One more, with nothing said of what (normalized: "one" is a number), by how its item is asked for. With `isNew`, no verb is needed: "a new one".
+    private static let oneMore: [(words: [String], other: String, isNew: Bool)] = [
+        (["outra"], "outra", false), (["mais", "uma"], "outra", false), (["uma", "outra"], "outra", false), (["uma", "nova"], "outra", true),
+        (["outro"], "outro", false), (["mais", "um"], "outro", false), (["um", "outro"], "outro", false), (["um", "novo"], "outro", true),
+        (["another"], "another", false), (["another", "1"], "another", false), (["1", "more"], "another", false),
+        (["a", "new", "1"], "another", true), (["new", "1"], "another", true),
+    ]
+
+    /// "Cria outra", "abre mais uma", "create another one", said after `earlier`, a request for a new item: one more like that, asked for whole
+    /// ("cria outra nota"). `place`: the kind of a place that `earlier` wants a text in ("escreve um poema nas notas"). Nil for any other words, and
+    /// for one of another gender: "cria outro", after a note with a poem, is of the poem.
+    static func oneMore(_ request: String, after earlier: String, in place: NewItemKind?) -> String? {
+        var words = TextNormalizer.words(TextNormalizer.normalize(request)).drop(while: NoteRequest.isLeadIn)
+        while let tail = politeTails.first(where: { words.count > $0.count && Array(words.suffix($0.count)) == $0 }) { words.removeLast(tail.count) }
+        let verb = words.first.flatMap { itemVerbs.contains($0) ? $0 : nil }
+        guard let asked = oneMore.first(where: { $0.words == Array(words.dropFirst(verb == nil ? 0 : 1)) }), verb != nil || asked.isNew else { return nil }
+        let before = TextNormalizer.words(TextNormalizer.normalize(earlier))
+        let item = requestedItem(in: earlier)?.words
+            ?? match(before[...]).flatMap { _ in before.indices.lazy.compactMap { index in items.first { Self.words(before, at: index, are: $0.words) } }.first?.words }
+            ?? (place ?? NewItemKind.requested(in: earlier)).flatMap { kind in items.first { $0.kind == kind }?.words }
+        guard let item, let name = item.last(where: { $0 != "texto" && $0 != "de" }) else { return nil }
+        if asked.other == "outra" && masculine.contains(name) || asked.other == "outro" && feminine.contains(name) { return nil }
+        return ([verb, asked.other].compactMap { $0 } + item).joined(separator: " ")
+    }
+
+    private static let masculine: Set<String> = ["documento", "arquivo", "email", "mail"]
+    private static let feminine: Set<String> = ["nota", "janela", "aba", "guia", "mensagem", "planilha", "apresentacao"]
 
     /// The first title introduced in `range`, which takes all that is left of it.
     static func title(in words: [String], within range: Range<Int>) -> (start: Int, title: Range<Int>, english: Bool)? {
@@ -303,5 +341,12 @@ struct NewItemRequest: Equatable, Sendable {
     static func words(_ words: [String], at index: Int, are phrase: [String]) -> Bool {
         guard index >= 0, index + phrase.count <= words.count else { return false }
         return Array(words[index..<(index + phrase.count)]) == phrase
+    }
+}
+
+extension FastPathEngine {
+    /// "Cria outra", right after "cria uma nota com um poema": the request for that item once more, whole (`NewItemRequest.oneMore`).
+    public func oneMoreItem(_ request: String, after earlier: String) -> String? {
+        NewItemRequest.oneMore(withoutTheCall(request), after: withoutTheCall(earlier), in: textPlace(in: earlier)?.kind)
     }
 }

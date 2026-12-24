@@ -612,6 +612,22 @@ public struct WritingRequest: Hashable, Sendable {
         }
     }
 
+    /// "Resume essa página", "faz uma lista do que tem nesse site", "a summary of this article": a new text, made from what the last words point at.
+    /// `kind`: "essa nota" is what is in the notes.
+    static func isMadeFromWhatIsShown(_ words: [String], butNot kind: NewItemKind) -> Bool {
+        let words = opened(words).words
+        guard let verb = words.first, words.count > 1, let last = words.last, !NewItemKind.kinds(in: [last]).contains(kind) else { return false }
+        // "(A nota) que está aberta": with no accents, the verb is written as "this".
+        let before = words.count > 2 && words[words.count - 3] == "que" ? "" : words[words.count - 2]
+        guard ["isso", "isto", "disso", "disto", "this", "that", "it"].contains(last) || demonstratives.contains(before)
+                || elsewhere.contains(last) && (definite.contains(before) || ofTheText.contains(before)) else { return false }
+        return summing.contains(verb) || ["traduz", "traduza", "traduzir", "translate"].contains(verb)
+            || !writing.union(making).union(putting).union(keeping).isDisjoint(with: [verb]) && read(["escreve"] + words.dropFirst(), afterText: false)?.kind == .compose
+    }
+
+    private static let demonstratives: Set<String> = ["esse", "essa", "este", "esta", "desse", "dessa", "deste", "desta", "nesse", "nessa", "neste", "nesta", "this", "that"]
+    private static let keeping = ActionVerbs.forms(["anotar", "salvar", "guardar"]).union(["save"])
+
     /// Whether `words`, right after the name of a text, leave out what it is about. "Em três linhas" is how long it is.
     private static func saysNoSubject(_ words: ArraySlice<String>) -> Bool {
         !words.indices.contains { index in

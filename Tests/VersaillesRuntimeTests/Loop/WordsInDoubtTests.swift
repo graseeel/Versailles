@@ -74,6 +74,23 @@ struct WordsInDoubtTests {
         #expect(room.model.requests.count == 1 && kept(in: room) == ["nova aba"])
     }
 
+    /// What nobody knows whom it is for is no answer to the model, and its question still waits for theirs.
+    @Test("nor do they answer what the model asked", arguments: [
+        ("Manda o recado de sempre", "Para quem?", "que barulho foi esse", "Para a Ana", "pt-BR"), ("Send the usual message", "To whom?", "what was that noise", "To Ana", "en-US"),
+    ])
+    func theyAnswerNothing(asked: String, question: String, doubt: String, answer: String, locale: String) async throws {
+        let apps = [ItemMac.browser], room = ItemRoom(ItemMac(front: "Ardia", apps), installed: apps, plans: ["ask \"\(question)\"", "not-for-me", "done"])
+        await room.say(asked, locale: locale)
+        var heard = ItemRoom.heard(doubt, locale: locale, origin: .openMicrophone)
+        heard.goesOn = .perhaps
+        await room.coordinator.runTurn(transcript: heard)
+        await room.say(answer, locale: locale)
+        let told = room.model.requests.map(WritingByVoiceTests.Model.says)
+        func answered(_ words: String) -> String { PlannerRoundPolicy.answeredQuestionNote([.init(question: question, answer: words)]) ?? "-" }
+        try #require(told.count == 3)
+        #expect(!told[1].contains(answered(doubt)) && told[2].contains(answered(answer)) && told[2].contains(asked))
+    }
+
     private func kept(in room: Room) -> [String] { room.recent.conversation.exchanges(now: room.time.source.now()).map(\.said) }
 
     // MARK: What was said before such a place

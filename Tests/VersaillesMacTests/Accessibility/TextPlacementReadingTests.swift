@@ -108,6 +108,18 @@ struct TextPlacementReadingTests {
         #expect(try await Editor(value, countsFrom: 2).reader(field).place(.replacing(text), in: field) == nil)
     }
 
+    /// With nothing to be typed, what the person had selected is selected again, whatever was looked at: their next key takes the place of
+    /// what is selected.
+    @Test func whatWasSelectedIsSelectedAgainWhenNothingIsTyped() async throws {
+        let field = Self.field(), text = "O mar\ne a lua", value = "Lista\n\n" + text + "\n\nComprar pão"
+        for placement in [TextPlacement.replacing(text), .after(text), .instead(of: text), .instead(of: text, only: 2..<5), .instead(of: text, only: 13..<13), .ownLine] {
+            for selection in [9..<12, 24..<24] {
+                let editor = Editor(value, selection: selection, countsFrom: 2)
+                #expect(try await editor.reader(field).place(placement, in: field) == nil && editor.place == selection, "\(placement)")
+            }
+        }
+    }
+
     /// With nothing to select only the number of the cursor can be read back, and it is the one asked for: in an editor that counts in
     /// another way it is in the middle of a word.
     @Test func aCursorIsNotTrustedByItsNumberAlone() async throws {

@@ -135,6 +135,83 @@ struct TheirTextTests {
         #expect(desk.notices.contains(SpokenMessages.newTextLeftSomeOut()))
     }
 
+    /// One line of a list, one sentence of a paragraph, and most of what they only call a summary: once more, and then nothing changes.
+    @Test(arguments: [
+        ("Corrige o texto.", "pt-BR", "Reunião com Ana às 10h.\nReunião com Bia às 11h.\nReunião com Caio às 15h.", "Reunião com Ana às 10h.\nReunião com Bia às 11h."),
+        ("Fix the text.", "en-US", "Buy milk\nBuy bread\nBuy eggs", "Buy milk\nBuy bread"),
+        ("Corrige o resumo.", "pt-BR", mine, "Oi, Ana, tudo bem?"), ("Fix the summary.", "en-US", mine, "Oi, Ana, tudo bem?"), ("Corrige esse texto curto.", "pt-BR", mine, "Oi, Ana, tudo bem?"),
+        ("Traduz o resumo pro inglês.", "pt-BR", mine, "Hi Ana, how are you?"), ("Traduz o texto.", "pt-BR", "Pão\nLeite\nOvos\nCafé\nArroz\nFeijão\nSal\nAzeite", "Bread\nMilk\nEggs\nCoffee\nRice\nBeans\nSalt"),
+        ("Corrige o texto.", "pt-BR", "Cheguei cedo. A barraca estava fechada. O Rui trouxe as sacolas. Vendemos tudo. Volto sábado.", "Cheguei cedo. A barraca estava fechada. O Rui trouxe as sacolas."),
+        ("Fix the text.", "en-US", "I got there early. The stall was closed. Rui brought the bags. We sold it all. Back on Saturday.", "I got there early. The stall was closed. Rui brought the bags."),
+        // The part that was asked for, and none of the rest.
+        ("Encurta a última frase.", "pt-BR", "Cheguei cedo. A barraca estava fechada. Vendemos tudo antes do meio-dia, e o Rui trouxe mais.", "Vendemos tudo cedo."),
+        ("Shorten the last sentence.", "en-US", "I got there early. The stall was closed. We sold it all before noon, and Rui brought more.", "We sold it all early."),
+        ("Resume o segundo parágrafo.", "pt-BR", "Cheguei cedo.\n\nA barraca estava fechada, e o Rui trouxe as sacolas.\n\nVolto sábado.", "O Rui trouxe as sacolas."),
+    ])
+    func nothingIsLostWithNobodyAsking(_ said: String, _ locale: String, _ text: String, _ short: String) async throws {
+        let editor = EditorOnScreen(text), desk = Desk(editor, texts: [short, short])
+        await desk.say(said, locale: locale)
+        #expect(editor.text == text && desk.model.requests.count == 2)
+        #expect(try #require(desk.told(1)).contains(locale == "pt-BR" ? "todas as linhas" : "every line"))
+        #expect(desk.notices.contains(SpokenMessages.newTextLeftSomeOut()), "\(desk.notices)")
+    }
+
+    /// What is wrong in it is asked for by its name, and it is the text that changes.
+    @Test(arguments: [
+        ("Corrige os erros.", "pt-BR"), ("Corrige a ortografia.", "pt-BR"), ("Revisa o texto.", "pt-BR"), ("Arruma o texto.", "pt-BR"), ("Fix the typos.", "en-US"), ("Fix the grammar.", "en-US"),
+        ("Proofread the text.", "en-US"),
+    ])
+    func whatIsWrongInItIsPutRight(_ said: String, _ locale: String) async throws {
+        let new = Self.changes[0].new, editor = EditorOnScreen(Self.mine), desk = Desk(editor, texts: [new])
+        await desk.say(said, locale: locale)
+        #expect(editor.text == Self.asTheyWrite(new) && desk.model.requests.count == 1)
+        #expect(try #require(desk.told(0)).contains(Self.mine))
+    }
+
+    /// A line that announces the text, a fence and quotes around it are the model's, and are not typed. The ones in the text are.
+    @Test(arguments: [
+        ("Aqui está o texto corrigido:\n\n%", "pt-BR"), ("Claro! Segue a versão revisada:\n%", "pt-BR"), ("Texto corrigido:\n%", "pt-BR"), ("**Texto corrigido:** %", "pt-BR"),
+        ("Here's the corrected text:\n\n%", "en-US"), ("Corrected version:\n%", "en-US"), ("```\n%\n```", "en-US"), ("```text\n%\n```", "pt-BR"), ("\u{201C}%\u{201D}", "pt-BR"),
+        ("Aqui está a versão corrigida:\n\n```\n%\n```", "pt-BR"), ("Here is the text: \u{AB}%\u{BB}", "en-US"),
+    ])
+    func whatIsAroundTheNewVersionIsNotTyped(_ reply: String, _ locale: String) async {
+        let old = "A gente vamos amanha cedo.\nLeva o bolo.", new = "A gente vai amanhã cedo.\nLeva o bolo."
+        let editor = EditorOnScreen(old), desk = Desk(editor, texts: [reply.replacingOccurrences(of: "%", with: new)])
+        await desk.say(locale == "pt-BR" ? "Corrige o texto." : "Fix the text.", locale: locale)
+        #expect(editor.text == new && desk.model.requests.count == 1)
+    }
+
+    /// Theirs, however much they look like the model's.
+    @Test(arguments: [
+        ("Segue o texto da ata:\nabrimos as nove", "Segue o texto da ata:\nAbrimos às nove"), ("Compras:\npao e leite", "Compras:\nPão e leite"), ("Compras\npao e leite", "Compras:\nPão e leite"),
+        ("\"Oi\", disse ela. \"tchau\"", "\"Oi\", disse ela. \"Tchau\""), ("\"oi, ana\"", "\"Oi, Ana\""), ("```\nlet a = 1 // teste\n```", "```\nlet a = 1 // Teste\n```"),
+        ("aqui vai a lista\npao e leite", "Aqui vai a lista:\nPão e leite"), ("nota de amanha: levar o bolo", "Nota de amanhã: levar o bolo"),
+        ("Oi, disse ela. E depois: tchau", "\"Oi\", disse ela. E depois: \"tchau\""),
+    ])
+    func whatIsTheirsIsTypedAsItIs(_ old: String, _ new: String) async {
+        let editor = EditorOnScreen(old, corrections: .none), desk = Desk(editor, texts: [new])
+        await desk.say("Corrige o texto.")
+        #expect(editor.text == new)
+    }
+
+    /// What they asked to put around it, or on top of it, is not the model's.
+    @Test func whatWasAskedForIsNotTakenOff() {
+        for (said, new) in [
+            ("Deixa o texto entre aspas.", "\u{201C}Levar o bolo.\u{201D}"), ("Put the text in quotes.", "\"Levar o bolo.\""), ("Põe o título Nova lista.", "Nova lista:\nLevar o bolo."),
+            ("Add a title: New list", "New list:\nLevar o bolo."), ("Deixa como bloco de código.", "```\nLevar o bolo.\n```"),
+        ] { #expect(BareText.read(new, for: "Levar o bolo.", asked: said) == new) }
+        #expect(BareText.read("Aqui está o texto com o título:\n\nNova lista\nLevar o bolo.", for: "Levar o bolo.", asked: "Põe o título Nova lista.") == "Nova lista\nLevar o bolo.")
+    }
+
+    /// A sign that only some font draws is of the text, and is no key. The gate types none of them, so the text stays whole, as it was, and
+    /// never without its sign.
+    @Test func aSignOfAFontStays() async {
+        let old = "O preço do \u{F8FF} subiu amanha.", editor = EditorOnScreen(old), desk = Desk(editor, texts: ["O preço do \u{F8FF} subiu amanhã."])
+        await desk.say("Corrige o texto.")
+        #expect(editor.text == old && desk.steps.allSatisfy { $0.outcome != .success } && !desk.notices.filter { $0 != "Escrevendo" && $0 != "Writing" }.isEmpty, "\(desk.notices) \(desk.steps)")
+        #expect(DirectWriteText.cleaned("a\u{F700}b\u{F747}c\u{F748}\u{E000}\u{7}", atStart: true) == "abc\u{F748}\u{E000}")
+    }
+
     /// An excuse in the place of the new version is no version.
     @Test func anExcuseTakesThePlaceOfNothing() async {
         let excuse = "Não recebi o texto. Cole o conteúdo aqui para eu corrigir.", editor = EditorOnScreen(Self.mine), desk = Desk(editor, texts: [excuse])

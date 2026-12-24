@@ -2782,6 +2782,13 @@ public actor SessionCoordinator {
                                       executedSteps: &executedSteps, generation: generation) { return }
             if isAboutAText {
                 var readings = writing == nil ? [] : [whatIsAskedOfAText(transcript, on: currentObservation?.snapshot)].compactMap { $0 }
+                if let (asked, text) = readings.first, let text, await isElsewhere(text, for: asked) {
+                    // What was written in one note goes in no other, nor to the model because of it.
+                    for index in turnEarlier.indices { turnEarlier[index].text = nil }
+                    diagnose("text asked of another field")
+                    readings = [whatIsAskedOfAText(transcript, on: currentObservation?.snapshot)].compactMap { $0 }
+                }
+                guard canContinueGeneration(generation) else { return }
                 // "Mais um parágrafo" is more of what they have there, before it is a new text.
                 if let ofTheirText, readings.first?.text == nil { readings.insert((ofTheirText, nil), at: 0) }
                 for (asked, text) in readings
@@ -8547,6 +8554,16 @@ public actor SessionCoordinator {
             return (one, true)
         }
         return (text, text?.app == nil)
+    }
+
+    /// Whether `text`, which `asked` would be about, is in another note, another tab or another field, and the one the person is in holds
+    /// another text: the words are then of what is there. One they changed with their own hands is still that text, told by most of its words.
+    private func isElsewhere(_ text: RecentConversation.Text, for asked: WritingRequest) async -> Bool {
+        guard asked.kind == .remake || asked.kind == .goOn, text.app != nil, let field = WritingPlan.editor(on: currentObservation, named: asked.place),
+              let there = await dependencies.executor.text(in: field), !there.whole.allSatisfy(\.isWhitespace) else { return false }
+        let left = await textThere(text, for: asked)
+        guard left.isThere, let own = left.text else { return !TextChange.isMostly(text.whole, in: there.whole) }
+        return TextPlacement.isOfAnother(own.whole, from: own.start, in: there.whole, cursor: there.selected?.upperBound)
     }
 
     /// The assistant's text that `typed` may be more of ("põe protetor também", below a list): the last one of the same application. Nil when

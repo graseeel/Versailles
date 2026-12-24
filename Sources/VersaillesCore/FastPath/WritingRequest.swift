@@ -85,6 +85,7 @@ public struct WritingRequest: Hashable, Sendable {
         guard var first = words.first, isPolite || !asks else { return nil }
         // "Make a list", and "faz a lista": the same letter is another article.
         let rest = words.dropFirst().map { $0 == "a" && english.contains(first) ? "an" : $0 }
+        if let whole = withTheTextNamed(first, rest) { return read([first] + whole, afterText: afterText, isPlace: isPlace) }
         // "Type" dictates, but for more of a text and for the same again: "type some more", "type it again".
         if first == "type", more(rest) != nil || again.contains(Array(rest.dropFirst(pointed(rest)))) { first = "write" }
         if let place = onlyPlace(first, rest, afterText: afterText, isPlace: isPlace) {
@@ -124,6 +125,32 @@ public struct WritingRequest: Hashable, Sendable {
         return request
     }
 
+    /// "Corrige os erros", "revisa a ortografia do resumo", "fix the typos in it": what is wrong in a text stands for the text, "o texto" or the
+    /// one that is named after it. Nil for anything else.
+    private static func withTheTextNamed(_ verb: String, _ rest: [String]) -> [String]? {
+        guard correcting.contains(verb) || tidying.contains(verb) else { return nil }
+        let told = Array(rest.drop { definite.contains($0) || ["todos", "todas", "all", "any", "some", "an"].contains($0) })
+        func isWrong(_ word: String) -> Bool { mistakes.contains(word) }
+        // "Corrige o português", "fix my English".
+        guard let first = told.first, isWrong(first) || languages.contains(first) && told.count < rest.count else { return nil }
+        var end = 1
+        while end < told.count {
+            if isWrong(told[end]) { end += 1; continue }
+            // "Erros de português", "a gramática e a pontuação".
+            let next = told[(end + 1)...].drop(while: definite.contains).startIndex
+            guard ["de", "e", "and", "of"].contains(told[end]), next < told.count, isWrong(told[next]) || told[end] == "de" && languages.contains(told[next]) else { break }
+            end = next + 1
+        }
+        let tail = Array(told[end...]), text = english.contains(verb) ? ["the", "text"] : ["o", "texto"]
+        guard let joint = tail.first else { return text }
+        if ["in", "of", "from", "on"].contains(joint), tail.count > 1 { return Array(tail.dropFirst()) }
+        let whose = ["disso": "isso", "nisso": "isso", "disto": "isto", "dele": "ele", "dela": "ela"]
+        if let it = whose[joint] { return [it] + tail.dropFirst() }
+        // "Do" is "de" with "o", and "nessa" is "em" with "essa".
+        if ofTheText.contains(joint), tail.count > 1, let article = joint.first.map({ ["d", "n"].contains(String($0)) ? String(joint.dropFirst()) : "o" }) { return [article] + tail.dropFirst() }
+        return text + tail
+    }
+
     /// `words` without what only opens a request: "por favor", "você pode". That one is no question.
     private static func opened(_ words: [String]) -> (words: [String], isPolite: Bool) {
         var words = joined(words), isPolite = false
@@ -136,8 +163,11 @@ public struct WritingRequest: Hashable, Sendable {
 
     /// Whether `words` ask for another text, or give the very words to write or to send: nothing that is there is to change.
     static func asksForNewWords(_ words: [String]) -> Bool {
+        let said = opened(words).words
+        // "Deixa esse texto curto mais formal": the one there is.
+        if let verb = said.first, leaving.contains(verb) || making.contains(verb), said.dropFirst().first.map(definite.contains) == true, sayHow(said) { return false }
         if read(words, afterText: false)?.kind == .compose { return true }
-        guard let verb = opened(words).words.first, writing.contains(verb) || typing.contains(verb) || telling.contains(verb) else { return false }
+        guard let verb = said.first, writing.contains(verb) || typing.contains(verb) || telling.contains(verb) else { return false }
         return read(words, afterText: true) == nil
     }
 
@@ -305,6 +335,8 @@ public struct WritingRequest: Hashable, Sendable {
             let says = ["com", "sem", "with", "without"].contains(tail[0]) && (2...5).contains(tail.count) && !isOfTheHouse(tail)
             return redoing.contains(first) && says ? request(false) : nil
         }
+        // "Arruma o texto". "Arruma isso", and "arruma a mesa", are of the room.
+        if tidying.contains(first) { return noun(in: rest) != nil ? request(true) : nil }
         if replacing.contains(first) { return afterText ? replaced(first, rest) : nil }
         let makes = making.contains(first) || writing.contains(first)
         guard makes || leaving.contains(first) else { return nil }
@@ -402,7 +434,7 @@ public struct WritingRequest: Hashable, Sendable {
         func isElsewhere(_ words: some Sequence<String>) -> Bool { words.contains { OpenMicrophoneFilter.isOfAPage($0) || isText($0) } || isOfTheHouse(Array(words)) }
         if let (title, text) = ofATitle(first, rest) {
             var request = part(title, of: text)
-            request.addsATitle = ![replacing, renaming, erasing, changing, leaving].contains { $0.contains(first) }
+            request.addsATitle = ![replacing, renaming, erasing, changing, tidying, leaving].contains { $0.contains(first) }
             // "Traduz o título", with an article there too.
             if changing.contains(first) { request.mayBeOf = .page }
             return request
@@ -448,7 +480,7 @@ public struct WritingRequest: Hashable, Sendable {
         let changes = replacing.contains(first) || renaming.contains(first), makes = making.contains(first) || writing.contains(first)
         var tail = Array(said[(at + 1)...]), text: String?
         guard changes || putting.contains(first) || adding.contains(first) || giving.contains(first) || erasing.contains(first) || changing.contains(first)
-                || makes && (tail.isEmpty || pointsAtAText(said)) || (makes || leaving.contains(first)) && isManner(tail) else { return nil }
+                || tidying.contains(first) || makes && (tail.isEmpty || pointsAtAText(said)) || (makes || leaving.contains(first)) && isManner(tail) else { return nil }
         // "O título do poema", "a title for it".
         let owner = tail.dropFirst().first { !definite.contains($0) }
         if let joint = tail.first, ofTheText.contains(joint) || ["of", "for", "on", "to", "pra", "para"].contains(joint), let owner, isOfText(owner) {
@@ -659,7 +691,8 @@ public struct WritingRequest: Hashable, Sendable {
 
     private static let english: Set<String> = [
         "write", "compose", "draft", "type", "make", "create", "generate", "put", "insert", "continue", "add", "append", "include", "rewrite", "redo", "expand",
-        "extend", "shorten", "lengthen", "improve", "fix", "correct", "translate", "summarize", "simplify", "rephrase", "polish", "replace", "swap", "change",
+        "extend", "shorten", "lengthen", "improve", "fix", "correct", "proofread", "translate", "summarize", "simplify", "rephrase", "polish", "replace", "swap",
+        "change",
     ]
     private static let writing = ActionVerbs.forms(["escrever", "compor"]).union(["redija", "redige", "redigir", "componha", "compoe", "write", "compose", "draft"])
     private static let typing = ActionVerbs.forms(["digitar"]).union(["type"])
@@ -677,10 +710,17 @@ public struct WritingRequest: Hashable, Sendable {
         "diminuir", "diminui", "diminua", "reduz", "reduza", "reduzir", "expand", "extend",
     ])
     private static let summing = ActionVerbs.forms(["resumir"]).union(["summarize"])
-    private static let changing = redoing.union(ofASize).union(summing)
+    private static let correcting = ActionVerbs.forms(["revisar"]).union(["corrige", "corrija", "corrigir", "fix", "correct", "proofread"])
+    /// Said of a room more than of a text.
+    private static let tidying = ActionVerbs.forms(["arrumar", "ajeitar", "consertar"])
+    private static let changing = redoing.union(ofASize).union(summing).union(correcting)
         .union(ActionVerbs.forms(["encurtar", "alongar", "melhorar", "simplificar", "estender"]))
-        .union(["corrige", "corrija", "corrigir", "traduz", "traduza", "traduzir", "shorten", "lengthen", "improve", "fix", "correct", "translate",
-                "simplify", "rephrase", "polish"])
+        .union(["traduz", "traduza", "traduzir", "shorten", "lengthen", "improve", "translate", "simplify", "rephrase", "polish"])
+    /// What is wrong in a text. "O erro", of only one, is of anything.
+    private static let mistakes: Set<String> = [
+        "erros", "errinhos", "ortografia", "gramatica", "pontuacao", "concordancia", "acentuacao", "acentos", "digitacao",
+        "typo", "typos", "mistakes", "errors", "misspellings", "spelling", "grammar", "punctuation",
+    ]
     private static let replacing = ActionVerbs.forms(["trocar", "mudar", "substituir"]).union(["replace", "swap", "change"])
     private static let leaving = ActionVerbs.forms(["deixar", "tornar"])
     private static let erasing = ActionVerbs.delete.union(ActionVerbs.forms(["tirar", "cortar", "suprimir"])).union(["lose", "drop", "cut", "omit", "strip"])

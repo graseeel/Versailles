@@ -325,6 +325,7 @@ struct ConversationTurnTests {
         func say(_ text: String, locale: String = "pt-BR", origin: RequestOrigin = .shortcut, goesOn: GoingOn? = nil) async -> (answers: [String], steps: [String]) {
             var engine = TurnRouterEngine(fastPath: FastPathEngine(), generator: other ?? model)
             engine.spokenClock = testClock()
+            engine.textModelWait = WritingRouter.patient
             let router = engine, executor = FakeStepExecutor(), overlay = LoopFakeOverlay()
             // Every reading has a number of its own, as in the application.
             let observer = FakeObserver(snapshot: snapshot, reobserveHandler: { [snapshot] in ObservationUpdate(snapshot: snapshot, generation: UInt64($1) + 2) })

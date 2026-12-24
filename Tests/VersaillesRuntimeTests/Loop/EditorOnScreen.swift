@@ -451,10 +451,12 @@ final class Desk {
             }
         }
         let silence = expires ? Task { [time] in
-            // Nobody answers the question, and its time runs out.
+            // Nobody answers the question, and its time runs out. Only its own: it may not be running yet when the question shows, and a
+            // clock moved on without it would take the turn to its limit first.
             while await overlay.confirmationRequests.isEmpty, !Task.isCancelled { await Task.yield() }
+            let limit = SessionCoordinatorConfiguration().confirmationTimeout
             while !Task.isCancelled {
-                time.advance(by: .seconds(30))
+                time.advanceToNextWake(within: limit)
                 await Task.yield()
             }
         } : nil

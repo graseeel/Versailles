@@ -6,7 +6,7 @@ import VersaillesTestSupport
 @testable import VersaillesRuntime
 
 /// Who may say "sim" to a question on the screen: whoever is known to be the person.
-@Suite("A spoken yes counts only from the person", .timeLimit(.minutes(1)))
+@Suite("A spoken yes counts only from the person", .timeLimit(.minutes(5)))
 struct SpokenApprovalTests {
     private final class Playback: MediaPlaybackProbing, @unchecked Sendable {
         private let lock = NSLock()

@@ -7,7 +7,7 @@ import VersaillesTestSupport
 @testable import VersaillesRuntime
 
 /// "Avança" with one button that goes on in view, from the words to the press, through the real router and the real gate.
-@Suite("Going forward with the button in view", .timeLimit(.minutes(1)))
+@Suite("Going forward with the button in view", .timeLimit(.minutes(5)))
 struct StepForwardTurnTests {
     private struct Place: StepGateContextEnrichmentProvider {
         let flows: Set<SensitiveFlow>

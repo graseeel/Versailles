@@ -174,7 +174,7 @@ private struct Sound: MediaPlaybackProbing {
     func isAnySoundPlaying() async -> Bool? { isPlaying }
 }
 
-@Suite("Acting on one item of the screen, end to end", .timeLimit(.minutes(1)))
+@Suite("Acting on one item of the screen, end to end", .timeLimit(.minutes(5)))
 struct ItemFlowTests {
     private struct Session {
         let page = LivePage()

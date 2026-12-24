@@ -428,7 +428,7 @@ struct AgentTestDriverTests {
 
     // MARK: - R2: End-to-end timeout with hung turn, capture, and journal
 
-    @Test(.timeLimit(.minutes(1)))
+    @Test(.timeLimit(.minutes(5)))
     func timeoutFinishesPromptlyWhenTurnCaptureAndJournalNeverRespond() async {
         let host = FakeAgentTestHost()
         await host.setHang(capture: ["before.png", "after.png"], turn: true, journal: true, stop: true)

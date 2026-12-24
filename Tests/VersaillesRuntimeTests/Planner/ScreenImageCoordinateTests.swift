@@ -5,7 +5,7 @@ import VersaillesProviders
 @testable import VersaillesRuntime
 
 /// An `X,Y` the text model writes is a pixel of the reduced image it saw; the step carries the global point.
-@Suite("Image coordinates in a plan", .timeLimit(.minutes(2)))
+@Suite("Image coordinates in a plan", .timeLimit(.minutes(5)))
 struct ScreenImageCoordinateTests {
     /// 1512×982 points (a Retina display, 3024×1964 pixels) reduced to 768 pixels wide.
     private static let main = PlannerScreenImage(

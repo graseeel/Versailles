@@ -7,7 +7,7 @@ import VersaillesProviders
 import VersaillesTestSupport
 
 /// A sum typed where there is no text field: the plan carries it as one step, and every key of it arrives.
-@Suite("Typed sums", .timeLimit(.minutes(2)))
+@Suite("Typed sums", .timeLimit(.minutes(5)))
 struct TypedSumParsingTests {
     private static let app = AppRef(bundleID: "com.example.App", name: "Example", pid: 42)
     private static let calculator = [

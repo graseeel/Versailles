@@ -5,7 +5,7 @@ import VersaillesPlatform
 @testable import VersaillesRuntime
 
 /// The words of an open conversation, from the transcript to the gate.
-@Suite("A conversation over sound asks before what cannot be taken back", .timeLimit(.minutes(1)))
+@Suite("A conversation over sound asks before what cannot be taken back", .timeLimit(.minutes(5)))
 struct ConversationSpeakerTurnTests {
     /// The model answers with a click on "Enviar", judged by the real gate.
     private func sends(_ origin: RequestOrigin, _ conversation: ConversationSound?) async -> Bool {

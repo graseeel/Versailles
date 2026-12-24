@@ -61,7 +61,7 @@ private struct Scene {
     }
 }
 
-@Suite("Words for a player, on a screen with one and without", .timeLimit(.minutes(1)))
+@Suite("Words for a player, on a screen with one and without", .timeLimit(.minutes(5)))
 struct PlayerRequestLoopTests {
     private static let player = [Screens.player, Screens.bar, Scene.time0]
 

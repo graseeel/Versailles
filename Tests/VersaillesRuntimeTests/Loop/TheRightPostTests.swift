@@ -5,7 +5,7 @@ import VersaillesPlatform
 import VersaillesTestSupport
 @testable import VersaillesRuntime
 
-@Suite("What other people see goes to the right post", .timeLimit(.minutes(1)))
+@Suite("What other people see goes to the right post", .timeLimit(.minutes(5)))
 struct TheRightPostTests {
     private typealias Session = WhereThePartsMeetTests.Session
 

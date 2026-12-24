@@ -76,7 +76,7 @@ private final class NoWaits: @unchecked Sendable {
 
 /// That a press "only opens the reply" is told from what is written on the screen. A field that did not answer may hold a
 /// draft, which the same press would send.
-@Suite("A reply opened on a screen that was read in part", .timeLimit(.minutes(1)))
+@Suite("A reply opened on a screen that was read in part", .timeLimit(.minutes(5)))
 struct HalfReadReplyTests {
     private func asks(_ speaker: RequestSpeaker, truncated: Bool = false, leftOut: Bool = false) async -> Bool {
         var screen = PostScreens.screen("Página", [

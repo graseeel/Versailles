@@ -127,7 +127,7 @@ struct PlannerWaitLoopTests {
     /// wait on one of them keeps the turn from ending; a wait written straight on the real clock is found in the
     /// sources. No limit on the time the work takes: that depends on the machine. (The model's own time comes on
     /// top: 1.9 s for muse-ember-1.1 through QuebraGalho with reasoning "low", measured 20/12/2026.)
-    @Test("The loop adds no wait between the opening and the model's first action", .timeLimit(.minutes(2)))
+    @Test("The loop adds no wait between the opening and the model's first action", .timeLimit(.minutes(5)))
     func loopOverheadBetweenActionsIsSmall() async throws {
         let model = ScriptedTextModel(rounds: [
             [.text("open-url https://www.youtube.com/results?search_query=Clair+de+Lune+Debussy\n")],

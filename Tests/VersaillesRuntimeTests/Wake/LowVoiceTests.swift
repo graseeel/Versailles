@@ -110,7 +110,7 @@ struct WakeListenerSignalsTests {
 
     private func until(_ condition: () async -> Bool) async {
         let end = ContinuousClock.now + SignalWait.limit
-        while ContinuousClock.now < end, await !condition() { try? await Task.sleep(for: .milliseconds(2)) }
+        while ContinuousClock.now < end, !Task.isCancelled, await !condition() { try? await Task.sleep(for: .milliseconds(2)) }
     }
 
     /// Speaks until the recognizer was asked for the `count`th time.

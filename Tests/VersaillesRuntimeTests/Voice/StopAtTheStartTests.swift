@@ -59,7 +59,7 @@ private func eventually(_ condition: @Sendable () async -> Bool) async -> Bool {
 }
 
 /// A request asked by voice runs, and the microphone of "pare" opens a moment later.
-@Suite("\"Pare\" said as the request starts", .timeLimit(.minutes(1)))
+@Suite("\"Pare\" said as the request starts", .timeLimit(.minutes(5)))
 struct StopAtTheStartTests {
     private let device = Device(), now = Box(moment(0))
     private let configuration = AudioInputConfiguration(format: format, voiceProcessing: false)

@@ -87,6 +87,16 @@ public struct HeardVoice: InvocationVoiceControlling {
         return fastPath.opensOrClosesByName(decision, in: heard)
     }
 
+    /// Whether what an order is about is on this Mac now (`TargetHere`), for one the microphone could prove neither way: it then
+    /// needs no name. One line in the log, without the words.
+    public static func hasItsTarget(_ request: String, measured: MeasuredVoice, on target: TargetHere, fastPath: FastPathEngine, locale: String) async -> Bool {
+        let began = ContinuousClock.now
+        let isHere = await target.isHere(for: request, measured: measured, fastPath: fastPath, locale: locale)
+        ShortcutTrace.log("target of the order: \(isHere ? "here" : "not here") measured=\(measured.rawValue) "
+            + "after=\(Int((ContinuousClock.now - began) / .milliseconds(1))) ms", category: "wake")
+        return isHere
+    }
+
     /// The same for a conversation the person opened, where the name is heard with the request: called by `names`, the
     /// words pass whatever plays, and the safety gate asks before what cannot be taken back.
     public static func isForTheConversation(

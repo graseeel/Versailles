@@ -77,7 +77,8 @@ struct ConversationOverSoundTests {
         let mac: Mac
 
         /// `measured`: what the microphone says of each final. `recentLine`: what the request before left to go on with.
-        @MainActor init(plays: Bool?, measured: @escaping (Transcript) async -> MeasuredVoice? = { _ in nil }, byName: Bool = false,
+        /// `here`: what an order may be about on this Mac.
+        @MainActor init(plays: Bool?, measured: @escaping (Transcript) async -> MeasuredVoice? = { _ in nil }, byName: Bool = false, here: String? = nil,
                         watchdogSleep: (@Sendable (Duration) async throws -> Void)? = nil, dismiss: @escaping () -> Void = {},
                         recentLine: @escaping @Sendable () -> String? = { nil }) {
             let mac = Mac(plays)
@@ -101,7 +102,7 @@ struct ConversationOverSoundTests {
                                          lastActionLine: recentLine())
             }, saidByName: { names.wordsAfterTheName(in: $0) }, passesWhenNobodyCanTell: {
                 byName && HeardVoice.opensOrClosesByName($0, fastPath: fast, locale: "pt-BR")
-            }, measure: measured)
+            }, measure: measured, isItsTargetHere: { words, _ in here.map(words.contains) == true })
         }
 
         func hear(_ text: String, final: Bool = true, pause: Bool = false) {
@@ -358,6 +359,23 @@ struct ConversationOverSoundTests {
         f.controller.open()
         for words in ["abre as Notas", "fecha a janela", "manda esse vídeo para um amigo", "clica no botão de inscrever"] { f.say(words) }
         #expect(await f.turns().map(\.text) == runs)
+        await f.controller.shutdown()
+    }
+
+    @Test("an order nobody can prove anybody said passes when what it is about is here, and is always asked about", arguments: [
+        (MeasuredVoice.partly, true), (.mixed, true), (.loudspeaker, false),
+    ])
+    func inDoubt(measured: MeasuredVoice, runs: Bool) async throws {
+        let f = Fixture(plays: true, measured: { $0.text.hasPrefix("rola") ? .room : measured }, here: "Xadrez")
+        f.controller.open()
+        for words in ["fecha a aba do Clube de Xadrez", "fecha a aba do banco", "o Xadrez de ontem foi bom", "abre o link na descrição", "vai na aba do Clube de Xadrez"] { f.say(words) }
+        let turns = await f.turns()
+        #expect(turns.map(\.text) == (runs ? ["fecha a aba do Clube de Xadrez", "vai na aba do Clube de Xadrez"] : []))
+        #expect(turns.map(\.isJudgedRequest) == (runs ? [true, false] : []), "what passes over any sound is as before")
+        #expect(turns.map { $0.speaker(soundPlaying: true) } == (runs ? [.overheard, .loudspeaker] : []))
+        let now = Date()
+        let answer = await f.controller.markedAsAnswer(Transcript(id: UUID(), text: "sim", isFinal: true, locale: "pt-BR", startedAt: now, updatedAt: now, providerID: "test"))
+        #expect(!answer.isJudgedRequest && answer.speaker(soundPlaying: true) == .loudspeaker, "an answer is approved as before")
         await f.controller.shutdown()
     }
 

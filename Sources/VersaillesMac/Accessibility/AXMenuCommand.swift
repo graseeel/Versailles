@@ -159,7 +159,7 @@ protocol CommandMenuBar {
 }
 
 /// An app's menu bar read through Accessibility, each call bounded by the time left until `deadline`.
-private struct AXCommandMenuBar: CommandMenuBar {
+struct AXCommandMenuBar: CommandMenuBar {
     let pid: pid_t
     let deadline: ContinuousClock.Instant
 

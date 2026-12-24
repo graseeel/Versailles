@@ -101,6 +101,32 @@ struct PlayedWordsTests {
         }
     }
 
+    @Test("in doubt, an order judged by what it is about is overheard: always asked about, and never more than that", arguments: [
+        (MeasuredVoice.partly, RequestSpeaker.overheard), (.mixed, .overheard), (.loudspeaker, .loudspeaker), (.room, .anyone),
+    ])
+    func judgedInDoubt(measured: MeasuredVoice, speaker: RequestSpeaker) {
+        #expect(measured.isInDoubt == (speaker == .overheard))
+        for conversation in [nil, ConversationSound.playing] {
+            var words = Transcript(id: UUID(), text: "fecha a aba", isFinal: true, locale: "pt-BR", startedAt: .distantPast, updatedAt: .distantPast,
+                                   providerID: "voice", origin: .openMicrophone, soundWhileSaid: true)
+            (words.conversation, words.measured) = (conversation, measured)
+            #expect(words.speaker(soundPlaying: true) == (measured.isInDoubt ? .loudspeaker : speaker), "not judged, as before")
+            words.isJudgedRequest = true
+            #expect(words.speaker(soundPlaying: true) == speaker)
+            #expect(words.mayBeTheLoudspeaker == (measured != .room), "and read only as it was said")
+        }
+    }
+
+    @Test("the button that does an order goes by its verb", arguments: [
+        ("envie a mensagem", "Enviar", true), ("envia o e-mail", "Enviar agora", true), ("apaga esse e-mail", "Apagar", true), ("exclua a foto", "Excluir", true),
+        ("send the message", "Send", true), ("apaga esse e-mail", "Enviar", false), ("envia a mensagem", "Cancelar", false), ("envia a mensagem", "", false),
+    ])
+    func theVerbOfTheButton(order: String, button: String, isAsked: Bool) {
+        #expect(OpenMicrophoneFilter.hasAConsequence(order))
+        #expect(OpenMicrophoneFilter.isAsked(by: order, button: button) == isAsked)
+        #expect(!OpenMicrophoneFilter.hasAConsequence("abre a mensagem"))
+    }
+
     @Test("only a stop by itself needs no proof", arguments: [
         ("pare", true), ("para", true), ("stop", true), ("Pare agora, por favor.", true), ("pari", true),
         ("cancela", false), ("pode parar", false), ("para de rolar", false), ("espera", false), ("deu", false),

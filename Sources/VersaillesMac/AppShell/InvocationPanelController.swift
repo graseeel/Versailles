@@ -306,6 +306,7 @@ public final class InvocationPanelController {
         let passesWhenNobodyCanTell: (_ words: String) -> Bool
         let measure: (Transcript) async -> MeasuredVoice?
         let measureBySound: (Transcript) -> MeasuredVoice?
+        let isItsTargetHere: (_ words: String, MeasuredVoice) async -> Bool
     }
     /// The last final was of this Mac: the end of it is still to come.
     private var hasSetAside = false
@@ -504,7 +505,7 @@ public final class InvocationPanelController {
     /// an answer said so counts over sound too. `measure`: what the microphone says of the words of a final
     /// said over sound (`Transcript.measured`). Of somebody near, they need no name; of the loudspeaker, they ask for nothing.
     /// `measureBySound`: the same at once, for words that ask for nothing anyway. `passesWhenNobodyCanTell`: what is obeyed
-    /// besides `isRequest` when it says nothing.
+    /// besides `isRequest` when it says nothing. `isItsTargetHere`: whether what an order is about is here, when it proves neither way.
     public func configureConversation(
         window: Duration, soundPlaying: @escaping () -> Bool?,
         isRequest: @escaping (_ words: String, _ soundPlaying: Bool) -> Bool,
@@ -512,11 +513,12 @@ public final class InvocationPanelController {
         saidByName: @escaping (_ words: String) -> String? = { _ in nil },
         passesWhenNobodyCanTell: @escaping (_ words: String) -> Bool = { _ in false },
         measure: @escaping (Transcript) async -> MeasuredVoice? = { _ in nil },
-        measureBySound: @escaping (Transcript) -> MeasuredVoice? = { _ in nil }
+        measureBySound: @escaping (Transcript) -> MeasuredVoice? = { _ in nil },
+        isItsTargetHere: @escaping (_ words: String, MeasuredVoice) async -> Bool = { _, _ in false }
     ) {
         conversation = Conversation(window: window, soundPlaying: soundPlaying, isRequest: isRequest, hintOverSound: hintOverSound,
                                     saidByName: saidByName, passesWhenNobodyCanTell: passesWhenNobodyCanTell,
-                                    measure: measure, measureBySound: measureBySound)
+                                    measure: measure, measureBySound: measureBySound, isItsTargetHere: isItsTargetHere)
     }
 
     /// `hold`: opened by pressing the shortcut, which is still down. The microphone opens now and listens until
@@ -1207,6 +1209,9 @@ public final class InvocationPanelController {
         }
         isMeasuring = true
         transcript.measured = await conversation.measure(transcript)
+        if let measured = transcript.measured, measured.isInDoubt, !conversation.isRequest(heard.text, true) {
+            transcript.isJudgedRequest = await conversation.isItsTargetHere(heard.text, measured)
+        }
         isMeasuring = false
         return .transcript(transcript)
     }
@@ -1253,7 +1258,7 @@ public final class InvocationPanelController {
         switch transcript.measured {
         case .room, .silence: return conversation.isRequest(transcript.text, false)
         case .loudspeaker: return false
-        case .partly: return conversation.isRequest(transcript.text, true)
+        case .partly, .mixed: return transcript.isJudgedRequest || conversation.isRequest(transcript.text, true)
         case nil: return conversation.isRequest(transcript.text, true) || conversation.passesWhenNobodyCanTell(transcript.text)
         }
     }

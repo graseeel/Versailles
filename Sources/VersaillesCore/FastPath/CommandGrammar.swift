@@ -1116,8 +1116,9 @@ public struct CommandGrammar: Sendable {
     private func typeAction(normalized: String, words: [String], originalRemainder: String?) -> CommandMatch? {
         let typeVerbs: Set<String> = ["digita", "digite", "escreve", "escreva", "type", "write"]
         guard let first = words.first, typeVerbs.contains(first) else { return nil }
-        // "Escreva nas notas", "escreve aqui um poema", "escreve outra versão": where it goes and what to write are not the text.
-        if WritingRequest.isNoDictation(words, isPlace: {
+        // "Escreva nas notas", "escreve aqui um poema", "escreve outra versão", "escreve mais": where it goes and what to write are not
+        // the text. "Escreve: mais" says that it is.
+        if originalRemainder.map(WritingRequest.isMarkedAsText) != true, WritingRequest.isNoDictation(words, isPlace: {
             appResolver?.resolveExactApplication(named: $0) != nil || appResolver?.knownSite(named: $0) != nil
         }) { return .noMatch(.openEndedTask) }
 

@@ -214,6 +214,10 @@ escreve olá mundo        → type "olá mundo"
   - O que se diz de qualquer coisa ("maior", "continua", "põe aqui") só é lido assim quando a troca de antes deixou um texto (`afterText`).
   - Quando o pedido nomeia um texto que já existe ("o texto da página"), a leitura diz qual (`pointed`) e o que conta dele (`told`). Quando não nomeia, diz se as palavras também são de um vídeo ou de uma página (`mayBeOf`). "Não escreve isso" não é pedido; "não, mais curto" é.
   - `isWhole` é falso quando as palavras não bastam para escrever: o que elas pedem tem de ser lido antes ("uma lista dos e-mails", "com os dados da página"), ou pedem mais que escrever ("… e envia").
+  - Uma ordem sobre o texto nunca vira o texto (`isOrderToWrite`): "escreve mais", "escreve de novo", "escreve melhor", "write it again" e, em inglês, "type more" e "type it again". Continuam ditado "digita mais", "escreve mais amor" e o que vem depois de dois-pontos ou entre aspas ("escreve: mais").
+  - `isOfAText`: as palavras só se dizem de um texto, então valem para o que a pessoa tem no campo mesmo sem um texto do app antes. "Maior" e "mais claro" também se dizem da letra e da tela, e ficam de fora.
+  - "O próximo parágrafo" e "the second stanza", com um verbo de escrever ou fazer, continuam o texto. "Refaz o primeiro parágrafo" refaz.
+  - "E faz", "re faz" e "re do", sozinhos e logo depois de um texto, são "refaz" ouvido errado (`meant`).
   - O que fazer com o pedido é com o ciclo ([`ciclo.md`](ciclo.md) §2).
 - O nome do app num texto ditado sai como se escreve ("enviado do Versalhes" → "enviado do Versailles"). O lugar continua: "Palácio de Versalhes" (`SpokenName.written(in:)`).
 

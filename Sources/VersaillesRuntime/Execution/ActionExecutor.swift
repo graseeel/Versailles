@@ -62,6 +62,8 @@ public struct ActionExecutionResult: Hashable, Sendable {
     public var wheelPoint: Point?
     /// Whether the text the new one was to go by (`TextPlacement`) was there as it was typed; nil when it went by none.
     public var foundItsText: Bool?
+    /// Where the cursor was put for the text, in UTF-16 units of what the field held; nil when nobody can say.
+    public var typedFrom: Int?
 
     /// Refused before anything reached the screen: it is as it was, and nothing on it is waited for.
     public var wasRefusedUntouched: Bool {
@@ -181,6 +183,7 @@ private struct StepExecutionMetadata: Sendable {
     var hiddenBehind: [Rect] = []
     var wheelPoint: Point?
     var foundItsText: Bool?
+    var typedFrom: Int?
 }
 
 private actor StepMetadataTracker {
@@ -218,6 +221,10 @@ private actor StepMetadataTracker {
 
     func foundItsText(_ found: Bool) {
         metadata.foundItsText = found
+    }
+
+    func typesFrom(_ place: Int) {
+        metadata.typedFrom = place
     }
 
     func hidden(behind windows: [Rect]) {
@@ -727,6 +734,7 @@ public struct ActionExecutor: Sendable {
         result.hiddenBehind = metadata.hiddenBehind
         result.wheelPoint = metadata.wheelPoint
         result.foundItsText = metadata.foundItsText
+        result.typedFrom = metadata.typedFrom
         result.openedApplicationWasRunning = metadata.openedApplicationWasRunning
         return result
     }
@@ -899,11 +907,15 @@ public struct ActionExecutor: Sendable {
         case let .typeText(asked, target):
             var field = try await focusTarget(target ?? .focused, context: context)
             try Task.checkCancellation()
-            var text = asked, atOnce = false
-            if var textPlacement, !text.isEmpty {
+            var text = asked, atOnce = false, byKeys = false
+            if case let .instead(old, _)? = textPlacement, !text.isEmpty {
                 guard !ControlCharacterPolicy.containsForbidden(text) else { throw TargetResolutionError.controlCharacter }
                 // Corrected, and nothing was wrong with it.
-                if case let .replacing(old) = textPlacement, old.trimmingCharacters(in: .whitespacesAndNewlines) == text { textPlacement = .unlessThere(text) }
+                guard let change = try await placeChange(from: old, to: text, in: field, context: context) else { return }
+                (text, byKeys, atOnce) = (change.text, change.isAll, !change.isAll)
+            } else if var textPlacement, !text.isEmpty {
+                guard !ControlCharacterPolicy.containsForbidden(text) else { throw TargetResolutionError.controlCharacter }
+                if case let .replacing(old, _) = textPlacement, old.trimmingCharacters(in: .whitespacesAndNewlines) == text { textPlacement = .unlessThere(text) }
                 let place = try await makePlace(textPlacement, in: field, context: context)
                 if case .unlessThere = textPlacement, place.foundText { return }
                 // A line break is typed as the Return key, which a box too short to be an editor may take for "send": the gate was
@@ -913,13 +925,13 @@ public struct ActionExecutor: Sendable {
                 // Half of the new text in the place of the old one would be the loss of it.
                 if case .replacing = textPlacement { atOnce = !place.range.isEmpty }
             }
-            let selects = replacesFieldText && !text.isEmpty && Self.holdsReplaceableText(field)
+            let selects = replacesFieldText && textPlacement == nil && !text.isEmpty && Self.holdsReplaceableText(field)
             if selects {
                 guard !ControlCharacterPolicy.containsForbidden(text) else { throw TargetResolutionError.controlCharacter }
                 field = try await selectAll(in: field, context: context)
             }
             let written = try await write(
-                text, into: field, byKeys: selects, replaces: replacesFieldText, atOnce: atOnce, context: context)
+                text, into: field, byKeys: selects || byKeys, replaces: replacesFieldText && textPlacement == nil, atOnce: atOnce, context: context)
             if readsBackText {
                 await tracker.setWrittenField(
                     try await confirmWritten(asked, into: written, before: field.value, typed: true))
@@ -1921,14 +1933,14 @@ public struct ActionExecutor: Sendable {
     private func makePlace(_ placement: TextPlacement, in field: ScreenElement, context: StepContext) async throws -> TextSelection {
         if case .beside = placement {
             // The cursor stays where it is, so nothing has to be made sure of: with no answer it is typed like any dictation.
-            return (try? await accessibility.place(placement, in: field)) ?? TextSelection(range: 0..<0, before: "", foundText: false)
+            guard let place = try? await accessibility.place(placement, in: field) else { return TextSelection(range: 0..<0, before: "", foundText: false) }
+            await context.tracker.typesFrom(place.range.lowerBound)
+            return place
         }
-        guard context.approvedTarget?.app != nil else { throw TargetResolutionError.noApplicationForField }
-        try await bringTargetToFront(context.approvedTarget)
-        let focused = try await awaitFocus(field, sameElement: true)
-        await context.tracker.use(.accessibility)
+        let focused = try await fieldInFront(field, context: context)
         if let place = try? await accessibility.place(placement, in: focused) {
             await context.tracker.foundItsText(place.foundText)
+            await context.tracker.typesFrom(place.range.lowerBound)
             return place
         }
         try await requireFront(context.approvedTarget)
@@ -1938,8 +1950,39 @@ public struct ActionExecutor: Sendable {
         await context.tracker.use(.keys)
         try await input.execute(.press(Self.documentEndKey))
         await context.tracker.markEffectApplied()
-        let isNew = switch placement { case .ownLine, .unlessThere: true; case .replacing, .after, .beside: false }
+        let isNew = switch placement { case .ownLine, .unlessThere: true; case .replacing, .instead, .after, .beside: false }
         return TextSelection(range: 0..<0, before: isNew ? "\n" : "\n\n", foundText: false)
+    }
+
+    /// Selects what `new` changes in `old`, which the person wrote, for that alone to be typed over (`TextChange.difference`). `isAll`: the
+    /// application selects nothing it is asked to, and all that the field holds was selected with the keyboard. Nil: nothing changes. What
+    /// is there now has to be what the person asked to be another.
+    private func placeChange(
+        from old: String, to new: String, in field: ScreenElement, context: StepContext
+    ) async throws -> (text: String, isAll: Bool)? {
+        guard let change = TextChange.difference(from: old, to: new) else { return nil }
+        let focused = try await fieldInFront(field, context: context)
+        if let place = try? await accessibility.place(.instead(of: old, only: change.range), in: focused) {
+            guard place.foundText else { throw VersaillesError.invalidInput(ExistingTextProtection.unseenTextReason) }
+            await context.tracker.foundItsText(true)
+            await context.tracker.typesFrom(place.range.lowerBound - change.range.lowerBound)
+            return (change.text, false)
+        }
+        guard focused.value.map({ TextPlacement.isAll(old, of: $0) }) == true else {
+            throw VersaillesError.invalidInput(ExistingTextProtection.unseenTextReason)
+        }
+        _ = try await selectAll(in: focused, context: context)
+        await context.tracker.foundItsText(true)
+        return (new, true)
+    }
+
+    /// The approved field, with the focus and its application in front, before anything is selected in it.
+    private func fieldInFront(_ field: ScreenElement, context: StepContext) async throws -> ScreenElement {
+        guard context.approvedTarget?.app != nil else { throw TargetResolutionError.noApplicationForField }
+        try await bringTargetToFront(context.approvedTarget)
+        let focused = try await awaitFocus(field, sameElement: true)
+        await context.tracker.use(.accessibility)
+        return focused
     }
 
     // MARK: Typing outside a text field
@@ -2063,6 +2106,35 @@ public struct ActionExecutor: Sendable {
             throw TargetResolutionError.textNotKept(field.id)
         }
         return nil
+    }
+
+    public func textLeft(
+        of typed: String, with earlier: String?, in field: ScreenElement, allowing corrections: TypedText.Corrections
+    ) async -> TextLeft? {
+        var live = field, readings = 1
+        // The last words may still be on their way.
+        if case .justTyped = corrections { readings = 3 }
+        for attempt in 0..<readings {
+            if attempt > 0, (try? await clock.sleep(for: Self.writtenTextPause)) == nil { return nil }
+            do { live = try await accessibility.pin(live) } catch VersaillesError.timeout { continue } catch { return nil }
+            // Nothing in it: the text was sent, and does not come back.
+            guard !ObservationValuePolicy.isSecureSingleElement(live), !WrittenFieldReading.isMasked(live.value),
+                  let value = live.value, !value.allSatisfy(\.isWhitespace) else { return nil }
+            var place = TypedText.place(of: typed, in: value, allowing: corrections)
+            if place == nil, readings > 1, let cursor = await accessibility.selectedRange(in: live, holding: value)?.upperBound {
+                place = TypedText.place(of: typed, in: value, allowing: corrections, cursor: cursor)
+            }
+            guard let place else { continue }
+            let whole = earlier.map { TypedText.whole(of: place, with: $0, in: value) } ?? place
+            return TextLeft(whole: String(decoding: Array(value.utf16)[whole], as: UTF16.self), start: whole.lowerBound, isMoreOfAnother: whole != place)
+        }
+        return nil
+    }
+
+    public func text(in field: ScreenElement) async -> FieldText? {
+        guard let live = try? await accessibility.pin(field), !ObservationValuePolicy.isSecureSingleElement(live),
+              !WrittenFieldReading.isMasked(live.value), let value = live.value else { return nil }
+        return FieldText(whole: value, selected: await accessibility.selectedRange(in: live, holding: value))
     }
 
     private func hasLeft(_ field: ScreenElement) async -> Bool {

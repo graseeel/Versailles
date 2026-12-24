@@ -96,6 +96,10 @@ public struct Transcript: Hashable, Codable, Sendable {
     /// They were said over sound, and nobody measured that they did not come from it.
     public var mayBeTheLoudspeaker: Bool { !isMeasuredNear && (conversation == .playing || soundWhileSaid == true) }
 
+    /// Nothing of this Mac could be heard while they were said: nothing played, or it was measured that only silence did. Not
+    /// the same as `soundWhileSaid != true`, which nobody may have watched.
+    public var wasSaidInSilence: Bool { soundWhileSaid == false || measured == .silence }
+
     private var isMeasuredNear: Bool { measured?.isSomebodyNear == true }
 
     /// Who may have said the words, for the safety gate. A conversation the person opened knows what it heard them

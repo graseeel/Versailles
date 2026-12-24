@@ -6,8 +6,8 @@ import VersaillesRuntime
 
 public extension WakeEngineAudioSource {
     /// The agent test mode: hears `room` instead of a device, and everything after the device is the same. No permission is
-    /// read and no engine is made. Without the ``MusicFilter``, which compares with what this Mac plays, and the recording
-    /// is not played.
+    /// read and no engine is made. Not through the ``MusicFilter``, which takes out what this Mac plays: the recording has none
+    /// of it. Who spoke is still told by whether the Mac plays (``VoiceInTheRoom/hearsARecording(_:)``).
     convenience init(room: AgentTestRoom, tail: MicrophoneTail?) {
         // The moment of the block being handed over; the frame asks for it at once, on the same thread.
         let moment = OSAllocatedUnfairLock(initialState: UInt64(0))

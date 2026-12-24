@@ -19,6 +19,10 @@ final class FakeMusicMac: @unchecked Sendable {
     let givesZeros = Locked(false)
     /// A capture allowed to hear, whose zeros are silence.
     let saysWhenRefused = Locked(false)
+    /// What the Mac plays in place of the music, by the sample: left and right.
+    let signal = Locked<(@Sendable (Int) -> (Float, Float))?>(nil)
+    /// Something plays that the capture may not hear.
+    let unheard = Locked<String?>(nil)
     let log = Locked<[String]>([])
     let soundReadings = Locked(0)
     let opened = Locked(0)
@@ -64,7 +68,7 @@ final class FakeMusicMac: @unchecked Sendable {
             after: { queue, seconds, work in
                 self.timers.update { $0.append((self.time.value + seconds, queue, work)) }
             },
-            interval: nil, cleansAtRest: cleansAtRest,
+            interval: nil, cleansAtRest: cleansAtRest, unheard: { _ in self.unheard.value },
             log: { line, _ in self.log.update { $0.append(line) } })
     }
 
@@ -109,10 +113,11 @@ final class FakeMusicMac: @unchecked Sendable {
             let frames = min(320, end - first)
             let buffer = AVAudioPCMBuffer(pcmFormat: format, frameCapacity: AVAudioFrameCount(frames))!
             buffer.frameLength = AVAudioFrameCount(frames)
+            let signal = signal.value
             for index in 0..<frames {
-                let sample = givesZeros.value ? 0 : Self.music(first + index)
-                buffer.floatChannelData![0][index] = sample
-                buffer.floatChannelData![1][index] = sample
+                let sample = givesZeros.value ? 0 : Self.music(first + index), both = signal?(first + index) ?? (sample, sample)
+                buffer.floatChannelData![0][index] = both.0
+                buffer.floatChannelData![1][index] = both.1
             }
             onAudio.value?(buffer, Double(first) / 16_000)
             first += frames

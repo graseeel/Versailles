@@ -15,12 +15,25 @@ struct SystemOutput: Equatable, Sendable {
     var isRunning = true
     /// It may hold the sound back for longer than an echo canceller follows, 2 s with AirPlay.
     var mayBeLate = false
+    /// The loudspeaker of the Mac itself: nothing on the way holds the sound back.
+    var isInside = false
 
     static func current() -> SystemOutput? {
         guard let device = device(kAudioHardwarePropertyDefaultOutputDevice) else { return nil }
+        let transport = transport(of: device)
         return SystemOutput(device: device, input: self.device(kAudioHardwarePropertyDefaultInputDevice),
                             isHeadphones: isHeadphones(device), gain: gain(of: device),
-                            isRunning: isRunning(device), mayBeLate: mayBeLate(transport: transport(of: device)))
+                            isRunning: isRunning(device), mayBeLate: mayBeLate(transport: transport),
+                            isInside: isInside(source: source(of: device), transport: transport))
+    }
+
+    /// Not the jack: an amplifier after it may be late.
+    static func isInside(source: UInt32?, transport: UInt32?) -> Bool {
+        source == 0x6973_706B && transport == kAudioDeviceTransportTypeBuiltIn
+    }
+
+    private static func source(of device: AudioObjectID) -> UInt32? {
+        number(device, kAudioDevicePropertyDataSource, kAudioObjectPropertyScopeOutput, UInt32(0))
     }
 
     /// Of an aggregate nobody knows what is in it.
@@ -71,8 +84,7 @@ struct SystemOutput: Equatable, Sendable {
         return isHeadphones(
             terminal: found
                 ? number(stream, kAudioStreamPropertyTerminalType, kAudioObjectPropertyScopeGlobal, UInt32(0)) : nil,
-            source: number(device, kAudioDevicePropertyDataSource, output, UInt32(0)),
-            transport: transport(of: device), evenIfNotSaid: evenIfNotSaid)
+            source: source(of: device), transport: transport(of: device), evenIfNotSaid: evenIfNotSaid)
     }
 
     /// The volume in decibels is what the loudspeaker does. The 0...1 of the slider is not linear (from 0.5625 to 0.1125
@@ -82,6 +94,21 @@ struct SystemOutput: Equatable, Sendable {
         if number(device, kAudioDevicePropertyMute, output, UInt32(0)) == 1
             || number(device, kAudioDevicePropertyVolumeScalar, output, Float32(0)) == 0 { return 0 }
         return number(device, kAudioDevicePropertyVolumeDecibels, output, Float32(0)).map { pow(10, $0 / 20) }
+    }
+
+    /// Whether nothing comes out of the default output, by its own word.
+    static func isSilent() -> Bool { device(kAudioHardwarePropertyDefaultOutputDevice).map(isSilent) == true }
+
+    static func isSilent(_ device: AudioObjectID) -> Bool {
+        let output = kAudioObjectPropertyScopeOutput
+        return isSilent(isMuted: number(device, kAudioDevicePropertyMute, output, UInt32(0)) == 1,
+                        slider: number(device, kAudioDevicePropertyVolumeScalar, output, Float32(0)),
+                        decibels: number(device, kAudioDevicePropertyVolumeDecibels, output, Float32(0)))
+    }
+
+    /// Muted, or with the slider at zero. Not when it also says that it still plays there, as some USB loudspeakers do.
+    static func isSilent(isMuted: Bool, slider: Float?, decibels: Float?) -> Bool {
+        isMuted || slider == 0 && (decibels ?? -.infinity) <= -60
     }
 
     /// How long the default microphone says a sound takes to come out of it: the device and its stream.

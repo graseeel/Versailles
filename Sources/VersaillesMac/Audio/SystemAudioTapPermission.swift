@@ -1,13 +1,19 @@
 import Foundation
+import VersaillesCore
 
 /// Whether the tap of the Mac's sound (``SystemAudioTap``) may be used.
 ///
 /// macOS has no public way to ask if it was allowed, and opening a tap for the first time is what makes the system ask
-/// the person. So it is opened only after the person asked for it, and that is all that is kept: "allowed" is not, for
-/// it can be taken back in System Settings. Refused, a tap gives zeros; then it rests, and is not tried at every phrase.
+/// the person. So it is opened only after the person asked for it, and that is kept. Refused, a tap gives zeros; then it
+/// rests, and is not tried at every phrase.
+///
+/// An app that plays silence gives the same zeros. So it is also kept that the tap gave sound since the person was last
+/// asked, and from then on it does not rest. Its zeros are silence only after it gave sound in this run of the app: the
+/// person can take the permission back in System Settings, and what was kept from before cannot know that.
 final class SystemAudioTapPermission: @unchecked Sendable {
     static let askedKey = "Versailles.systemAudio.asked"
-    /// How long it rests after giving only zeros. An app that plays silence looks the same, so it is not forever.
+    static let heardKey = "Versailles.systemAudio.heard"
+    /// How long it rests after giving only zeros. Before the first sound nobody knows what they are, so it is not forever.
     static let rest = 600.0
     typealias Open = @Sendable (
         @escaping SystemAudioTap.OnAudio, @escaping @Sendable (String) -> Void
@@ -22,6 +28,8 @@ final class SystemAudioTapPermission: @unchecked Sendable {
     private let lock = NSLock()
     private var restsUntil = -Double.infinity
     private var isAsking = false
+    /// It gave sound since the app opened.
+    private var isHeard = false
     private let open: Open
 
     init(defaults: UserDefaults = .standard, isSupported: Bool = SystemAudioTapPermission.systemHasTaps,
@@ -65,14 +73,38 @@ final class SystemAudioTapPermission: @unchecked Sendable {
         guard isFirst else { return true }
         defer { lock.withLock { isAsking = false } }
         let isOver = MacLockedState(false)
-        guard let capture = try? await open({ audio, _ in
-            if audio.hasSound { isOver.withValue { $0 = true } }
+        // The answer may be another one now.
+        defaults.removeObject(forKey: Self.heardKey)
+        lock.withLock { isHeard = false }
+        guard let capture = try? await open({ [weak self] audio, _ in
+            guard audio.hasSound else { return }
+            self?.gaveSound()
+            isOver.withValue { $0 = true }
         }, { _ in isOver.withValue { $0 = true } }) else { return false }
         defaults.set(true, forKey: Self.askedKey)
         lock.withLock { restsUntil = -.infinity }
         for _ in 0..<checks where !isOver.read({ $0 }) && !Task.isCancelled { try? await Task.sleep(for: interval) }
         capture.close()
         return true
+    }
+
+    /// Opens the tap for what the Mac plays, and keeps that it gave sound.
+    func capture(
+        onAudio: @escaping SystemAudioTap.OnAudio, onStop: @escaping @Sendable (String) -> Void
+    ) async throws -> SystemAudioReference.Capture {
+        guard mayCapture else { throw VersaillesError.permissionDenied(.screenRecording) }
+        var capture = try await open({ [weak self] audio, time in
+            if let self, !lock.withLock({ isHeard }), audio.hasSound { gaveSound() }
+            onAudio(audio, time)
+        }, onStop)
+        capture.givesZerosWhenRefused = !lock.withLock { isHeard }
+        capture.gaveSoundBefore = defaults.bool(forKey: Self.heardKey)
+        return capture
+    }
+
+    private func gaveSound() {
+        lock.withLock { isHeard = true }
+        defaults.set(true, forKey: Self.heardKey)
     }
 
     /// The tap gave only zeros while something played.

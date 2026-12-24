@@ -187,6 +187,25 @@ struct NearOrderTests {
         }
     }
 
+    /// Something had its output open, and it was measured that nothing of it could be heard: the same as with nothing playing.
+    @Test(arguments: [("Nova janela.", RequestOrigin.openMicrophone), ("New window.", .openMicrophone), ("Próxima.", .openMicrophone), ("Next.", .openMicrophone),
+                      ("Próxima.", .wakePhrase), ("Next.", .wakePhrase), ("A anterior.", .wakePhrase), ("Fecha saba.", .openMicrophone),
+                      ("Diminuiu o zoom.", .openMicrophone), ("Ele cria uma nova nota.", .openMicrophone), ("Um, close the tab.", .openMicrophone)])
+    func measuredSilenceIsSilence(text: String, origin: RequestOrigin) {
+        for engine in [anywhere, browsing] {
+            let inSilence = evaluate(engine, said(text, origin)), measured = said(text, origin, sound: true, measured: .silence)
+            #expect(evaluate(engine, measured) == inSilence)
+            #expect(engine.restored(measured).text == engine.restored(said(text, origin)).text)
+        }
+        // Over sound it is another thing, whether nobody measured it or somebody near said it while the sound played.
+        for voice in [nil, MeasuredVoice.room] {
+            #expect([anywhere, browsing].contains { engine in
+                let over = said(text, origin, sound: true, measured: voice)
+                return evaluate(engine, over) != evaluate(engine, said(text, origin)) || engine.restored(over).text != engine.restored(said(text, origin)).text
+            }, "\(voice.map(\.rawValue) ?? "not measured")")
+        }
+    }
+
     // MARK: - Where a player is
 
     @Test(arguments: [("Ela é cheia.", "tela cheia"), ("Coloca até a cheia.", "tela cheia"), ("Vai para o mail.", "vai pro meio do vídeo"),

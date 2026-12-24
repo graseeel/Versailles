@@ -30,6 +30,9 @@ public enum VoiceInTheRoom {
         }
     }
 
+    /// The agent test mode with a recording: what this Mac plays counts for its words as for those of a microphone.
+    public static func hearsARecording(_ isOn: Bool) { MusicFilter.shared.hearsARecording(isOn) }
+
     /// Of a request's microphone: the shortcut's, the one the name opens, and the one open while a request runs.
     public static func measure(_ words: Transcript) async -> MeasuredVoice? { await measure(words.text, at: words.wordTimes) }
 

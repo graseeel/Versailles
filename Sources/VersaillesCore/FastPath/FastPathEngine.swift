@@ -193,7 +193,7 @@ public struct FastPathEngine: Sendable {
         let stripped = Addressing.stripWake(
             normalized: TextNormalizer.normalize(transcript.text), original: transcript.text, config: config)
         let called = transcript.isDeliberate || stripped.hasWakeWord
-        guard called || transcript.soundWhileSaid == false else { return transcript }
+        guard called || transcript.wasSaidInSilence else { return transcript }
         let said = stripped.hasWakeWord ? stripped.originalRemainder ?? "" : transcript.text
         guard let reading = SaidRequest.reading(
             said, called: called, pastToo: transcript.isDeliberate && transcript.origin != .wakePhrase && !stripped.hasWakeWord)
@@ -216,7 +216,7 @@ public struct FastPathEngine: Sendable {
         let stripped = hasName ? Addressing.stripWake(
             normalized: TextNormalizer.normalize(transcript.text), original: transcript.text, config: config) : nil
         let called = transcript.isDeliberate || stripped?.hasWakeWord == true
-        guard called || transcript.soundWhileSaid == false else { return transcript }
+        guard called || transcript.wasSaidInSilence else { return transcript }
         let said = stripped?.hasWakeWord == true ? stripped?.originalRemainder ?? "" : transcript.text
         guard let reading = HeardOrder.reading(said, inABrowser: { inABrowser ?? isBrowserInFront }) else { return transcript }
         var asked = transcript
@@ -478,7 +478,7 @@ public struct FastPathEngine: Sendable {
         // In an open voice session without a wake word, a bare non-tab new-item phrase without a verb
         // (such as "nova mensagem" or "another window") may be side conversation and must not press Cmd+N.
         // "Nova janela" and nothing else, in silence, is the command.
-        let isANewWindow = transcript.soundWhileSaid == false && ["nova janela", "janela nova", "new window"].contains(joinedAfter)
+        let isANewWindow = transcript.wasSaidInSilence && ["nova janela", "janela nova", "new window"].contains(joinedAfter)
         let bareSpokenNewItem = !stripped.hasWakeWord && !called && !isANewWindow
             && matchedNewItem.map { !$0.hasVerb && $0.kind != .tab } == true
         let noteReading = NoteRequest.reading(original), note = noteReading == .forSomebody ? nil : noteReading
@@ -551,7 +551,7 @@ public struct FastPathEngine: Sendable {
         }
         // "Próxima", "a anterior", alone, with nothing playing and after no request of the media or of a tab: of what, only the
         // screen can tell. Called, it is for the model; in the room, for nobody.
-        if transcript.soundWhileSaid == false, Self.isABareStep(bodyNormalized), !FollowUpRequest.isOfMediaOrTab(lastActionLine) {
+        if transcript.wasSaidInSilence, Self.isABareStep(bodyNormalized), !FollowUpRequest.isOfMediaOrTab(lastActionLine) {
             // "Aba anterior" with its first word lost: in a browser, what was before and is feminine is a tab.
             if bodyNormalized == "a anterior", isBrowserInFront, let tab = tabDecision("aba anterior", wake: stripped.hasWakeWord, lastActionLine: nil) {
                 return tab

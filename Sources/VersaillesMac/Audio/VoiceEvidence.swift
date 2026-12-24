@@ -43,6 +43,8 @@ final class VoiceEvidence: @unchecked Sendable {
         var margin: Float?
         /// The third one, at its worst: 1 is the rhythm of the reference.
         var rhythm: Float?
+        /// Asked when the rest proves nobody near: whether there was anything else to hear (``PlayedSilence``).
+        var quiet: PlayedSilence.Verdict?
         static let unknown = Reading(origin: .unknown)
     }
 

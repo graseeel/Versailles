@@ -349,12 +349,7 @@ struct SystemAudioChoiceTests {
         let closed = Locked(0)
         for sample in [Float(0.1), 0] {
             let permission = SystemAudioTapPermission(defaults: defaults, isSupported: true, open: { onAudio, _ in
-                let audio = AVAudioPCMBuffer(
-                    pcmFormat: AVAudioFormat(standardFormatWithSampleRate: 48_000, channels: 2)!, frameCapacity: 1)!
-                audio.frameLength = 1
-                audio.floatChannelData![0][0] = 0
-                audio.floatChannelData![1][0] = sample
-                onAudio(audio, 1)
+                onAudio(Self.audio(sample), 1)
                 return .init(close: { closed.update { $0 += 1 } })
             })
             permission.refused()
@@ -363,6 +358,49 @@ struct SystemAudioChoiceTests {
             #expect(permission.mayCapture, "a new question ends the rest")
         }
         #expect(closed.value == 2)
+    }
+
+    private static func audio(_ sample: Float) -> AVAudioPCMBuffer {
+        let audio = AVAudioPCMBuffer(pcmFormat: AVAudioFormat(standardFormatWithSampleRate: 48_000, channels: 2)!, frameCapacity: 1)!
+        audio.frameLength = 1
+        audio.floatChannelData![0][0] = 0
+        audio.floatChannelData![1][0] = sample
+        return audio
+    }
+
+    /// Zeros may be a refusal until the tap gives sound. That it did is known for good while the app runs, and kept for the
+    /// next time only as a reason not to give up on it: the person may have taken it back meanwhile.
+    @Test func thatItGaveSoundIsKeptUntilThePersonIsAskedAgain() async throws {
+        defer { clean() }
+        let defaults = try #require(UserDefaults(suiteName: suite)), sample = Locked<Float>(0)
+        defaults.set(true, forKey: SystemAudioTapPermission.askedKey)
+        func theAppOpens() -> SystemAudioTapPermission {
+            SystemAudioTapPermission(defaults: defaults, isSupported: true, open: { onAudio, _ in
+                onAudio(Self.audio(sample.value), 1)
+                return .init(givesZerosWhenRefused: true, close: {})
+            })
+        }
+        func opens(_ permission: SystemAudioTapPermission) async throws -> [Bool] {
+            let capture = try await permission.capture(onAudio: { _, _ in }, onStop: { _ in })
+            return [capture.givesZerosWhenRefused, capture.gaveSoundBefore]
+        }
+        let first = theAppOpens()
+        #expect(try await opens(first) == [true, false], "only zeros so far")
+        #expect(try await opens(first) == [true, false])
+        sample.value = 0.1
+        _ = try await opens(first)
+        sample.value = 0
+        #expect(try await opens(first) == [false, true])
+        let second = theAppOpens()
+        #expect(try await opens(second) == [true, true])
+
+        _ = await second.ask(checks: 1, every: .milliseconds(1))
+        #expect(try await opens(second) == [true, false], "the answer may be another one")
+        sample.value = 0.1
+        _ = await second.ask(checks: 1, every: .milliseconds(1))
+        sample.value = 0
+        #expect(try await opens(second) == [false, true], "it was heard while the question was on the screen")
+        #expect(try await opens(theAppOpens()) == [true, true])
     }
 
     @Test func refusedItRestsAndIsTriedAgainLater() throws {
@@ -468,6 +506,65 @@ struct RefusedTapTests {
             pass(1, filter)
         }
         #expect(filter.isFiltering)
+    }
+
+    /// The filter over the rule of the tap itself, turned on, and its microphone.
+    private func start(_ permission: SystemAudioTapPermission) async -> (MusicFilter, MicrophoneLane) {
+        var environment = mac.environment()
+        environment.reference = .tap(permission: permission)
+        let filter = MusicFilter(environment: environment)
+        let lane = filter.lane(for: .request, emit: { _, _ in })
+        speak(lane, filter)
+        await mac.startCapture(filter, at: mac.time.value - 0.02)
+        return (filter, lane)
+    }
+
+    private func theAppOpens() throws -> SystemAudioTapPermission {
+        let defaults = try #require(UserDefaults(suiteName: suite))
+        defaults.set(true, forKey: SystemAudioTapPermission.askedKey)
+        return SystemAudioTapPermission(
+            defaults: defaults, isSupported: true, now: { self.mac.time.value }, open: mac.environment().reference.open)
+    }
+
+    /// The microphone closes, and later the capture.
+    private func end(_ filter: MusicFilter, _ lane: MicrophoneLane) {
+        lane.close()
+        filter.settle()
+        mac.advance(MusicFilter.handoverLimit + 0.1, filter)
+        filter.look()
+        filter.settle()
+        #expect(!filter.isFiltering)
+    }
+
+    /// An app that plays silence gives the zeros of a refusal. After the tap gave sound they are not taken for one, and in the
+    /// same run of the app they are silence.
+    @Test func zerosAreNoRefusalAfterItGaveSound() async throws {
+        defer { clean() }
+        let first = try theAppOpens()
+        var (filter, lane) = await start(first)
+        pass(1, filter)
+        end(filter, lane)
+
+        mac.givesZeros.value = true
+        (filter, lane) = await start(first)
+        pass(10, filter)
+        #expect(filter.isFiltering && filter.hearsNothing != nil)
+        end(filter, lane)
+
+        let second = try theAppOpens()
+        (filter, lane) = await start(second)
+        pass(10, filter)
+        #expect(filter.isFiltering && second.mayCapture, "a rest would lose the next video")
+        #expect(filter.hearsNothing == nil, "it may have been taken back while the app was closed")
+        end(filter, lane)
+        #expect(!mac.log.value.contains { $0.contains("unavailable") })
+
+        _ = await second.ask(checks: 1, every: .milliseconds(1))
+        (filter, lane) = await start(second)
+        pass(6, filter)
+        #expect(!filter.isFiltering && !second.mayCapture)
+        #expect(mac.log.value.last == "music filter unavailable reason=system audio not allowed")
+        lane.close()
     }
 
     @Test func aCaptureThatGaveSoundOnceWasAllowed() async throws {

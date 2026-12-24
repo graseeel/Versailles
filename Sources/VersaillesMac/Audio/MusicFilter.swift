@@ -15,6 +15,8 @@ import VersaillesRuntime
 ///   a while (``SystemAudioTapPermission``).
 /// - **It remembers.** What the canceller learned of the room stays from one listening to the next, while the
 ///   loudspeaker and the microphone are the same.
+/// - **An open output is not a sound.** A page may open it every minute and play nothing. The capture that is on hears that,
+///   and words said meanwhile are of somebody there (``PlayedSilence``).
 ///
 /// The log (category `music`) has numbers only.
 final class MusicFilter: @unchecked Sendable {
@@ -45,6 +47,11 @@ final class MusicFilter: @unchecked Sendable {
         var cleansAtRest: Bool
         /// Whether what this microphone hears may be compared from now on with what this Mac plays.
         var compares: @Sendable (Microphone, Bool) -> Void = { _, _ in }
+        /// What to add to ``now`` for the clock of `Transcript.wordTimes`, which goes on while the Mac sleeps.
+        var wordsAhead: @Sendable () -> Double = { 0 }
+        /// What plays now that a capture may not hear, for the log; nil when there is no sign of any
+        /// (``CoreAudioPlaybackProbe/mayBeUnheard(_:)``).
+        var unheard: @Sendable (PlayedSilence.Reading) -> String? = { _ in nil }
         var log: @Sendable (String, LogLevel) -> Void
 
         static let live = Environment(
@@ -60,6 +67,10 @@ final class MusicFilter: @unchecked Sendable {
             interval: 0.2,
             cleansAtRest: UserDefaults.standard.object(forKey: cleansAtRestKey) as? Bool ?? cleansAtRestByDefault,
             compares: { VoiceInTheRoom.player(for: $0)?.keepReady($1) },
+            wordsAhead: {
+                Double(EngineAudioInput.hostTimeNanos()) / 1e9 - AVAudioTime.seconds(forHostTime: mach_absolute_time())
+            },
+            unheard: { CoreAudioPlaybackProbe.mayBeUnheard($0) },
             log: { ShortcutTrace.log($0, level: $1, category: "music") })
     }
 
@@ -118,6 +129,7 @@ final class MusicFilter: @unchecked Sendable {
     /// The microphone that opened last: the canceller follows one at a time.
     private weak var owner: MicrophoneLane?
     private var windowIsOpen = false
+    private var isRecording = false
     /// The microphones whose words may be compared now.
     private var compared: Set<Microphone> = []
     private var output: SystemOutput?
@@ -147,7 +159,7 @@ final class MusicFilter: @unchecked Sendable {
 
     init(environment: Environment) {
         self.environment = environment
-        reference = SystemAudioReference(driver: environment.reference)
+        reference = SystemAudioReference(driver: environment.reference, wordsAhead: environment.wordsAhead)
     }
 
     // MARK: - For the microphones
@@ -165,6 +177,15 @@ final class MusicFilter: @unchecked Sendable {
         queue.async { [self] in
             windowIsOpen = isOpen
             windowEvidence.keepsAudio(isOpen)
+            reconsider()
+        }
+    }
+
+    /// Words come from a recording and not from a microphone (the agent test mode): no lane opens, but what this Mac plays
+    /// meanwhile is looked at as with one.
+    func hearsARecording(_ isOn: Bool) {
+        queue.async { [self] in
+            isRecording = isOn
             reconsider()
         }
     }
@@ -236,13 +257,46 @@ final class MusicFilter: @unchecked Sendable {
         var reading = evidence(of: microphone)
             .reading(ofWordsAt: times ?? [], after: evidence(of: microphone == .request ? .wake : .request))
         if reading.origin == .room, !evidence(of: microphone).knowsTheDelay(ofWordsAt: times ?? []) { reading.origin = .unknown }
+        // Nobody near is proven, but there may have been nothing else to hear.
+        if reading.origin.measured == nil, let times {
+            reading.quiet = quiet(whileSaid: times.sorted().map { Double($0) / 1e9 })
+            if case .silence = reading.quiet { reading.origin = .silence }
+        }
         return reading
+    }
+
+    /// Whether nothing of this Mac could be heard while words were said, from their times in seconds; nil when no capture tells.
+    private func quiet(whileSaid marks: [Double]) -> PlayedSilence.Verdict? {
+        guard let reading = reference.silence.reading(ofWordsAt: marks, now: onWordsClock(environment.now())) else { return nil }
+        guard case .silence = reading.verdict, let unheard = environment.unheard(reading) else { return reading.verdict }
+        return .doubt(unheard)
+    }
+
+    private func onWordsClock(_ moment: Double) -> Double { moment + environment.wordsAhead() }
+
+    /// Whether what plays now cannot be heard: the capture is on, and gets silence. With its numbers, for the log. Any thread.
+    var hearsNothing: String? {
+        guard isFiltering else { return nil }
+        // The last pieces are still on their way.
+        let now = onWordsClock(environment.now())
+        guard case .silence(let loudest, let gap) = quiet(whileSaid: [now - 0.45, now - 0.25]) else { return nil }
+        return Self.numbers(loudest: loudest, gap: gap)
+    }
+
+    private static func numbers(loudest: Float, gap: Double) -> String {
+        String(format: "loudest=%.0f dB gap=%.2f s", 20 * log10(loudest), gap)
     }
 
     private func log(_ reading: VoiceEvidence.Reading, origin: String, by proof: String, timed: Bool) {
         func number(_ value: Float?, _ format: String) -> String { value.map { String(format: format, $0) } ?? "unknown" }
+        var proof = proof, doubt = ""
+        switch reading.quiet {
+        case .silence(let loudest, let gap): proof = "quiet \(Self.numbers(loudest: loudest, gap: gap))"
+        case .doubt(let why): doubt = " doubt=\(why)"
+        case nil: break
+        }
         environment.log("voice origin=\(origin) margin=\(number(reading.margin, "%.1f dB")) "
-            + "rhythm=\(number(reading.rhythm, "%.2f")) timed=\(timed) by=\(proof)", .info)
+            + "rhythm=\(number(reading.rhythm, "%.2f")) timed=\(timed) by=\(proof)\(doubt)", .info)
     }
 
     // MARK: - On the queue
@@ -275,7 +329,7 @@ final class MusicFilter: @unchecked Sendable {
     var referenceArrives: Bool { environment.now() - lastAudio < Self.stalledAfter }
 
     private var isWanted: Bool {
-        lanes.values.contains { isWorthCleaning($0) }
+        isRecording || lanes.values.contains { isWorthCleaning($0) }
     }
 
     private var isOff: Bool {
@@ -326,6 +380,7 @@ final class MusicFilter: @unchecked Sendable {
         wasSilent = false
         requestEvidence.clear()
         windowEvidence.clear()
+        reference.silence.leftUnwatched(at: onWordsClock(environment.now()))
         updateTimer()
     }
 
@@ -364,7 +419,7 @@ final class MusicFilter: @unchecked Sendable {
         queue.async { [self] in outputRead(output, at: now) }
         // One read of the device spares the list of processes.
         if output?.isRunning == false {
-            queue.async { [self] in soundRead(false) }
+            queue.async { [self] in soundRead(false, at: now, isWatched: true) }
         } else {
             lookNow()
         }
@@ -372,14 +427,15 @@ final class MusicFilter: @unchecked Sendable {
 
     /// Control queue only.
     private func lookNow() {
-        let playing = environment.soundPlaying()
-        queue.async { [self] in soundRead(playing == true) }
+        let now = environment.now(), playing = environment.soundPlaying()
+        queue.async { [self] in soundRead(playing, at: now) }
     }
 
     private func outputRead(_ new: SystemOutput?, at now: Double) {
         guard stopWatching != nil else { return }
         let old = output
         output = new
+        reference.silence.comesOutInside(new?.isInside == true)
         if let old, let new, old.device == new.device, old.gain != new.gain, let gain = new.gain {
             gainChanges.append((now, gain))
             tally.volumeChanges += 1
@@ -391,13 +447,19 @@ final class MusicFilter: @unchecked Sendable {
         if new?.isHeadphones == true { turnOff("headphones") }
     }
 
-    private func soundRead(_ playing: Bool) {
+    /// `playing`: nil when the system cannot say. `isWatched`: it says when that changes.
+    private func soundRead(_ playing: Bool?, at look: Double, isWatched: Bool = false) {
         guard stopWatching != nil else { return }
         defer { updateTimer() }
+        if playing == false {
+            reference.silence.allClosed(at: onWordsClock(look), isWatched: isWatched)
+        } else {
+            reference.silence.opened(at: onWordsClock(look))
+        }
         let now = environment.now()
         guard isWanted else { return reconsider() }
         // Muted sounds like nothing.
-        let sounds = playing && output != nil && output?.gain != 0
+        let sounds = playing == true && output != nil && output?.gain != 0
         if sounds, wasSilent { soundBegan = now }
         wasSilent = !sounds
         if sounds {

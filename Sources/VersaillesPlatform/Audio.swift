@@ -48,6 +48,7 @@ public protocol MediaPlaybackProbing: Sendable {
     /// and games do not count. Nil when the system cannot say.
     func isAudioPlaying() async -> Bool?
     /// Whether any other process is sending audio out, calls and games included: then a voice in the microphone may
-    /// have come out of this machine. Nil when the system cannot say.
+    /// have come out of this machine. Not what is known to be silent: a muted output, or an open one measured to play
+    /// nothing. Nil when the system cannot say.
     func isAnySoundPlaying() async -> Bool?
 }

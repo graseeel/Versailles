@@ -11,8 +11,15 @@ private actor Page: Observer {
     private var generation: UInt64 = 0
     private(set) var trees = 0
     private(set) var whole = 0
+    private let time: TextModelWaitClock
+    /// How long the page takes to be read, and whether it is only its tree that is.
+    private let takes: Duration, readsTrees: Bool
 
-    init(_ screen: AccessibilitySnapshot) { self.screen = screen }
+    init(_ screen: AccessibilitySnapshot, time: TextModelWaitClock, takes: Duration, readsTrees: Bool) {
+        (self.screen, self.time, self.takes, self.readsTrees) = (screen, time, takes, readsTrees)
+    }
+
+    private func readSlowly() async throws { if takes > .zero { try await time.sleep(time.now().advanced(by: takes)) } }
 
     func show(_ screen: AccessibilitySnapshot) { self.screen = screen }
 
@@ -31,10 +38,12 @@ private actor Page: Observer {
     }
     func tree() async -> ObservationUpdate? {
         trees += 1
+        guard readsTrees, (try? await readSlowly()) != nil else { return nil }
         return update()
     }
     func currentObservation() async throws -> ObservationUpdate {
         whole += 1
+        try await readSlowly()
         return update()
     }
     func reobserve(after action: Action) async throws -> ObservationUpdate { update() }
@@ -48,9 +57,17 @@ private actor Speakers: MediaPlaybackProbing {
     func isAnySoundPlaying() async -> Bool? { plays }
 }
 
+private struct Apps: FastPathApplicationResolving {
+    func resolveApplication(named name: String) -> FastPathApplication? {
+        ["notas", "notes"].contains(TextNormalizer.normalize(name)) ? FastPathApplication(displayName: "Notas", bundleID: "com.example.notes") : nil
+    }
+    func resolveExactApplication(named name: String) -> FastPathApplication? { resolveApplication(named: name) }
+    func isApplicationRunning(bundleID: String) -> Bool? { false }
+}
+
 /// The real router with no model, keeping what it would have asked of one.
 private actor Router: TurnRouter, ScreenlessRouting {
-    private let engine = TurnRouterEngine()
+    private let engine = TurnRouterEngine(fastPath: FastPathEngine(appResolver: Apps()))
     private(set) var notes: [String?] = []
 
     nonisolated func screenNeed(_ transcript: Transcript, context: RoutingContext) -> ScreenNeed { engine.screenNeed(transcript, context: context) }
@@ -94,10 +111,11 @@ private struct Session {
     let overlay = LoopFakeOverlay()
     let log = Lines()
     let time = ManualTimeSource()
+    let speakers = Speakers()
 
-    /// `results`: what the search opens on.
-    init(_ screen: AccessibilitySnapshot, results: AccessibilitySnapshot? = nil) {
-        let page = Page(screen), speakers = Speakers()
+    /// `results`: what the search opens on. `takes`: how long the page before it takes to be read.
+    init(_ screen: AccessibilitySnapshot, results: AccessibilitySnapshot? = nil, takes: Duration = .zero, readsTrees: Bool = true) {
+        let page = Page(screen, time: time.source, takes: takes, readsTrees: readsTrees), speakers = speakers
         self.page = page
         let executor = FakeStepExecutor(customHandler: { step in
             if case .openURL = step.action { if let results { await page.show(results) } } else { await speakers.start() }
@@ -108,7 +126,7 @@ private struct Session {
             dependencies: SessionCoordinator.Dependencies(
                 router: router, gate: FakeStepGate(), executor: executor, observer: page, voice: FakeVoiceIO(), overlay: overlay,
                 journal: ActionJournal(), eventBus: EventBus(), diagnostics: log.append, mediaPlayback: speakers),
-            configuration: SessionCoordinatorConfiguration(interruptedDisplayDuration: .milliseconds(80)),
+            configuration: SessionCoordinatorConfiguration(interruptedDisplayDuration: .milliseconds(80)), applicationResolver: Apps(),
             timeSource: time.source)
     }
 
@@ -140,7 +158,7 @@ private struct Session {
 @Suite("Play by name: what the page already lists", .timeLimit(.minutes(5)))
 struct ShownByNameLoopTests {
     @Test("the video in view is pressed: no search, no model, one reading", arguments: [
-        ("coloca a música Oceano do Djavan", "click t2", 1, 0), ("coloque esse vídeo do Came Kit ali", "click t0", 1, 0), ("play that KamiKit video", "click t0", 0, 1),
+        ("coloca a música Oceano do Djavan", "click t2", 1, 0), ("coloque esse vídeo do Came Kit ali", "click t0", 1, 0), ("play that KamiKit video", "click t0", 1, 0),
     ])
     func theOneInViewIsPressed(_ text: String, _ step: String, _ trees: Int, _ whole: Int) async {
         let session = Session(Shelf.page())
@@ -156,7 +174,7 @@ struct ShownByNameLoopTests {
         await session.coordinator.stop()
     }
 
-    @Test("asked which one, the short answer presses it with no model", arguments: [("o segundo", "click t1"), ("o do Djavan", "click t2"), ("the first one", "click t0")])
+    @Test("asked which one, the short answer presses it with no model", arguments: [("o segundo", "click t1"), ("o do Djavan", "click t2"), ("the first one", "click t0"), ("toca o segundo", "click t1")])
     func theAnswerGoesOn(_ answer: String, _ step: String) async {
         let session = Session(Shelf.page())
         await session.say("coloca esse vídeo do Astronauta ali")
@@ -191,5 +209,66 @@ struct ShownByNameLoopTests {
         await session.say("o segundo")
         #expect(await session.done == ["open", "click t1"])
         await session.coordinator.stop()
+    }
+
+    @Test("asked which one, an order that says it all is done as if nothing had been asked, and the question is over", arguments: [
+        "aumenta o volume", "abre o Notas", "próxima aba", "pausa", "volume up", "open Notes", "next tab", "tela cheia",
+    ])
+    func anOrderIsNoAnswer(_ order: String) async {
+        let session = Session(Shelf.page()), alone = Session(Shelf.page())
+        await alone.say(order)
+        await session.say("coloca esse vídeo do Astronauta ali")
+        let (trees, whole) = (await session.page.trees, await session.page.whole)
+        await session.say(order)
+        #expect(await session.done == alone.done)
+        #expect(await session.page.trees - trees == alone.page.trees)
+        // With nothing playing, "pausa" ends the listening that waited for the answer.
+        if order != "pausa" { #expect(await session.page.whole - whole == alone.page.whole) }
+        #expect(await session.router.notes.isEmpty)
+        #expect(await session.overlay.states.allSatisfy { $0.1 != SessionCoordinator.declinedMessage })
+        await session.say("o do Djavan")
+        #expect(await !session.done.contains("click t2"))
+        #expect(!session.log.all.contains("play which one answered"))
+        await session.coordinator.stop()
+        await alone.coordinator.stop()
+    }
+
+    @Test func askedWhichOnePausaPausesWhatPlays() async {
+        let session = Session(Shelf.page()), alone = Session(Shelf.page())
+        await session.speakers.start()
+        await alone.speakers.start()
+        await alone.say("pausa")
+        await session.say("coloca esse vídeo do Astronauta ali")
+        await session.say("pausa")
+        let (done, expected) = (await session.done, await alone.done)
+        #expect(done == expected)
+        #expect(await session.router.notes.isEmpty)
+        #expect(!session.log.all.contains("play which one answered"))
+        await session.coordinator.stop()
+        await alone.coordinator.stop()
+    }
+
+    @Test("asked which one, by where it is", arguments: [("o de baixo", "click t2"), ("the top one", "click t0"), ("o do meio", "click t1")])
+    func thePlaceAnswers(_ answer: String, _ step: String) async {
+        let session = Session(Shelf.results([("Gato tenta abrir a geladeira", "KamiKit"), ("Oceano", "Djavan"), ("Tour pela nave do jogo", "Nerd Cabuloso")], title: "VideoTube"))
+        await session.say("coloca esse vídeo do Astronauta ali")
+        await session.say(answer)
+        #expect(await session.done == [step])
+        #expect(await session.router.notes.isEmpty)
+        await session.coordinator.stop()
+    }
+
+    @Test("a page that takes long to be read is not waited for: the search opens", arguments: [true, false])
+    func aSlowPageIsNotWaitedFor(_ readsTrees: Bool) async {
+        let found = Shelf.results([("Oceano", "Djavan")], title: "Oceano do Djavan - YouTube")
+        for (takes, step) in [(Duration.milliseconds(200), "click t2"), (.seconds(3), "open")] {
+            let session = Session(Shelf.page(), results: found, takes: takes, readsTrees: readsTrees)
+            let start = session.time.elapsed
+            await session.say("toca a música Oceano do Djavan")
+            #expect(await session.done.first == step)
+            #expect(await session.router.notes.isEmpty)
+            if step == "open" { #expect(session.time.elapsed - start < .seconds(3), "the page was waited for") }
+            await session.coordinator.stop()
+        }
     }
 }

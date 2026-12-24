@@ -396,6 +396,20 @@ public final class RecentConversation: Sendable {
         return placesAsked.isDisjoint(with: TextNormalizer.words(TextNormalizer.normalize(question)))
     }
 
+    /// "Aumenta o volume", "abre o Notas", said when the app was waiting to hear which of the videos in `offer` to play: what the grammar
+    /// settles by itself is an order of its own. "Play" and "o próximo" may still be about them, and what this Mac says orders nothing.
+    static func isAnotherOrder(_ transcript: Transcript, than offer: ShownByName.Offer, with engine: FastPathEngine) -> Bool {
+        guard transcript.measured != .loudspeaker, !offer.isNamed(by: transcript.text) else { return false }
+        let order = engine.evaluate(transcript: transcript, sessionOpen: true, snapshot: nil, lastActionLine: nil)
+        guard order.route == .local, !order.stop, order.clarification == nil else { return false }
+        switch order.intent {
+        case nil: return !order.actions.isEmpty
+        case .media(.play): return false
+        case .media(.next), .media(.previous): return engine.namesTheMedia(transcript)
+        default: return true
+        }
+    }
+
     private static let placesAsked: Set<String> = [
         "onde", "aonde", "lugar", "app", "aplicativo", "nota", "notas", "documento", "campo", "where", "place", "note", "notes", "document", "field",
     ]

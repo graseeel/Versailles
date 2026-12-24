@@ -42,8 +42,9 @@ enum MediaCommands {
 
     /// The same, for what has a word of its own at the start.
     private static func order(_ words: [String]) -> ScreenIntent? {
-        continuousScroll(words) ?? fullScreen(words) ?? captions(words) ?? leaveMedia(words) ?? media(words)
-            ?? volume(words) ?? track(words) ?? seekTo(words) ?? skip(words) ?? seek(words)
+        if let intent = continuousScroll(words) ?? fullScreen(words) ?? captions(words) ?? leaveMedia(words) ?? media(words)
+            ?? volume(words) ?? track(words) ?? seekTo(words) ?? skip(words) ?? seek(words) { return intent }
+        return again(words)
     }
 
     static let pauseVerbs: Set<String> = ["pausa", "pausar", "pause", "para", "pare", "parar", "stop"]
@@ -562,19 +563,53 @@ enum MediaCommands {
         }
     }
 
-    /// "vai para 1:30", "vai para o minuto 2", "go to 1 minute 20".
+    /// "vai para 1:30", "vai para o minuto 2", "go to 1 minute 20", "toca a partir do minuto 2", "play from 1:30".
     private static func seekTo(_ words: [String]) -> ScreenIntent? {
-        guard let verb = words.first, seekVerbs.contains(verb) else { return nil }
+        guard let verb = words.first, seekVerbs.contains(verb) || goOnVerbs.contains(verb) else { return nil }
         for start in words.indices.dropFirst() {
             guard let time = moment(words, at: start) else { continue }
             var before = Array(words[1..<start])
             while let last = before.last, ["o", "os", "the"].contains(last) { before.removeLast() }
-            guard let marker = before.last, destinationWords.contains(marker) || marker == "pros" else { continue }
-            let rest = before.dropLast() + words[time.end...]
-            guard only(Array(rest), seekFiller.union(mediaNouns).union(["back"])) else { continue }
+            if let mark = startMark(before[...]) {
+                before.removeLast(mark)
+            } else {
+                guard let marker = before.last, seekVerbs.contains(verb) ? destinationWords.contains(marker) || ["pros", "nos", "aos"].contains(marker)
+                        : startsAt(verb, marker, words[start..<time.end], ofTheMedia: before.contains(where: mediaNouns.contains)) else { continue }
+                before.removeLast()
+            }
+            guard only(before + words[time.end...], seekFiller.union(mediaNouns).union(["back"])) else { continue }
             return .seekTo(seconds: time.seconds)
         }
         return nil
+    }
+
+    /// "Começa no minuto 2", "start the video at 1:30". "Começa em 2 minutos" and "start at 2:30" tell when.
+    private static func startsAt(_ verb: String, _ marker: String, _ time: ArraySlice<String>, ofTheMedia: Bool) -> Bool {
+        guard startVerbs.contains(verb) || verb == "put" && ofTheMedia else { return false }
+        if marker == "do" { return time.first == "minuto" }
+        return ["no", "nos", "aos", "at"].contains(marker) && (ofTheMedia || time.contains { unit($0) != nil })
+    }
+
+    /// How many words at the end of `words` say that the media goes on from what follows them: "a partir de", "desde", "from".
+    private static func startMark(_ words: ArraySlice<String>) -> Int? {
+        startMarks.first { words.count >= $0.count && Array(words.suffix($0.count)) == $0 }?.count
+    }
+
+    /// Whether `words` are a time of what plays and nothing else: "a partir do minuto 2", "from 1 30", "desde o comeco", "nos 2 minutos".
+    /// "4 Minutes" and "desde 1989" are none.
+    static func isATime(_ words: [String]) -> Bool {
+        var words = words[...]
+        if let tail = [["em", "diante"], ["pra", "frente"], ["para", "frente"], ["on"], ["onwards"], ["mark"]].first(where: { words.count > $0.count && Array(words.suffix($0.count)) == $0 }) {
+            words.removeLast(tail.count)
+        }
+        let whole = Array(words)
+        return whole.indices.dropFirst().contains { start in
+            let isPart = start == whole.count - 1 && !partWords.isDisjoint(with: [whole[start]])
+            guard isPart || moment(whole, at: start)?.end == whole.count else { return false }
+            var mark = whole[..<start]
+            while let last = mark.last, mark.count > 1, ["o", "a", "os", "the"].contains(last) { mark.removeLast() }
+            return startMark(mark) == mark.count || !isPart && mark.count == 1 && ["no", "nos", "aos", "ao", "em", "at", "in"].contains(mark[0])
+        }
     }
 
     // MARK: Seek
@@ -590,6 +625,19 @@ enum MediaCommands {
     private static let mediaSeekVerbs: Set<String> = [
         "pula", "pular", "pule", "avanca", "avancar", "avance", "skip", "jump", "seek", "fast", "forward", "rewind",
     ]
+    /// Verbs that play: with a time, only what says where to go on from makes them a seek ("toca em 2 minutos" tells when). Not "resume",
+    /// which in Portuguese tells the video short.
+    private static let goOnVerbs: Set<String> = startVerbs.union([
+        "toca", "toque", "tocar", "play", "reproduz", "reproduza", "reproduzir", "continua", "continue", "continuar", "put",
+    ])
+    private static let startVerbs: Set<String> = ["comeca", "comece", "comecar", "inicia", "inicie", "iniciar", "start"]
+    private static let startMarks: [[String]] = [
+        ["a", "partir", "de"], ["a", "partir", "do"], ["a", "partir", "da"], ["a", "partir", "dos"], ["desde"], ["starting", "at"], ["starting", "from"], ["from"],
+    ]
+    private static let halfWords: Set<String> = ["metade", "meio", "halfway", "half", "middle"]
+    private static let startWords: Set<String> = ["comeco", "comecinho", "inicio", "beginning", "start"]
+    private static let endWords: Set<String> = ["final", "finalzinho", "fim", "end"]
+    private static let partWords = halfWords.union(startWords).union(endWords)
     private static let seekFiller: Set<String> = [
         "pra", "para", "pro", "o", "a", "os", "as", "ao", "na", "no", "ate", "em", "to", "the", "point", "ponto",
         "parte", "do", "da", "of", "this", "esse", "essa", "este", "me", "it", "way", "mark", "position",
@@ -601,15 +649,19 @@ enum MediaCommands {
     ]
 
     private static func seek(_ words: [String]) -> ScreenIntent? {
-        guard let verb = words.first, seekVerbs.contains(verb) else { return nil }
+        guard let verb = words.first, seekVerbs.contains(verb) || goOnVerbs.contains(verb) else { return nil }
         var rest = Array(words.dropFirst())
         let namesMedia = rest.contains { mediaNouns.contains($0) }
         rest.removeAll { mediaNouns.contains($0) }
+        // "Toca a música desde o começo", "coloca o vídeo a partir da metade": from there on, and never from the end.
+        let mark = rest.indices.lazy.compactMap { index in startMark(rest[...index]).map { (index - $0 + 1)...index } }.first
+        if let mark { rest.removeSubrange(mark) }
+        if mark != nil || !seekVerbs.contains(verb) {
+            let isFromTheStart = !seekVerbs.contains(verb) && (contains(rest, ["do", "comeco"]) || contains(rest, ["do", "inicio"]))
+            guard namesMedia, mark != nil || isFromTheStart, endWords.isDisjoint(with: rest) else { return nil }
+        }
         var fraction: Double?
         var anchorWords: Set<String> = []
-        let halfWords: Set<String> = ["metade", "meio", "halfway", "half", "middle"]
-        let startWords: Set<String> = ["comeco", "comecinho", "inicio", "beginning", "start"]
-        let endWords: Set<String> = ["final", "finalzinho", "fim", "end"]
         if let half = rest.first(where: { halfWords.contains($0) }) {
             fraction = 0.5
             anchorWords = [half]
@@ -631,7 +683,7 @@ enum MediaCommands {
             let isPercent = after.first == "percent" || after.first == "porcento"
                 || Array(after.prefix(2)) == ["por", "cento"]
             // "30%" loses its sign in normalization: the number counts only before the media ("30 do vídeo").
-            guard isPercent || namesMedia, (0...100).contains(value) else { return nil }
+            guard isPercent || namesMedia && mark == nil, (0...100).contains(value) else { return nil }
             fraction = Double(value) / 100
             anchorWords = [rest[index], "percent", "porcento", "por", "cento"]
         }
@@ -641,6 +693,25 @@ enum MediaCommands {
         guard namesMedia || mediaSeekVerbs.contains(verb) || rest.contains("halfway") else { return nil }
         return .seek(fraction: fraction)
     }
+
+    /// "Toca de novo essa música", "play this song again", "recomeça o vídeo": the one that plays, from its start. "Toca de novo" alone may be
+    /// of anything just done, and "aquela música" is not the one that plays.
+    private static func again(_ words: [String]) -> ScreenIntent? {
+        guard let verb = words.first, words.contains(where: mediaNouns.contains) else { return nil }
+        var rest = Array(words.dropFirst())
+        if !["recomeca", "recomece", "recomecar", "reinicia", "reinicie", "reiniciar", "restart", "replay"].contains(verb) {
+            guard ["toca", "toque", "tocar", "coloca", "coloque", "bota", "bote", "poe", "ponha", "reproduz", "reproduza", "play", "put"].contains(verb),
+                  let mark = againMarks.first(where: { contains(rest, $0) }),
+                  let start = rest.indices.first(where: { rest[$0...].starts(with: mark) }) else { return nil }
+            rest.removeSubrange(start..<(start + mark.count))
+        }
+        guard only(rest, mediaNouns.union(["o", "a", "esse", "essa", "este", "esta", "the", "this", "on"])) else { return nil }
+        return .seek(fraction: 0)
+    }
+    /// "Uma vez" is normalized with a number, or not.
+    private static let againMarks: [[String]] = [
+        ["de", "novo"], ["outra", "vez"], ["mais", "uma", "vez"], ["mais", "1", "vez"], ["novamente"], ["again"], ["once", "more"],
+    ]
 
     /// "Três quartos", "um terço", "two thirds", and "pra 1/3", which loses its bar in normalization.
     private static func partOfTheWhole(_ words: [String]) -> (fraction: Double, words: Set<String>)? {
@@ -724,6 +795,9 @@ public extension FastPathEngine {
     func namesTheMedia(_ transcript: Transcript) -> Bool {
         TextNormalizer.words(TextNormalizer.normalize(transcript.text)).contains { MediaCommands.mediaNouns.contains($0) }
     }
+
+    /// Whether `text` is a time of what plays, with the words that mark it, and no name: "a partir do minuto 2", "from 1:30", "desde o começo".
+    static func isATimeOfTheMedia(_ text: String) -> Bool { MediaCommands.isATime(TextNormalizer.words(TextNormalizer.normalize(text))) }
 
     /// Whether the request names the music or the sound ("pausa a música"), not the video on screen.
     func namesWhatIsHeard(_ transcript: Transcript) -> Bool {

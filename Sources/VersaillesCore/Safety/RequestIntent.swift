@@ -234,6 +234,25 @@ struct RequestIntent {
         "space": ["espaco"], "escape": ["esc"],
     ]
 
+    /// The person asked to take something away, now: "apaga o coração", "tira o emoji", "limpa o texto", "take out the heart".
+    /// Only for the text they are in: there it is a letter or a word, whatever it is called.
+    var asksToTakeAway: Bool {
+        let own = clauses.filter { clause in
+            guard let head = clause.head, !Self.isNoun(head, in: clause) else { return false }
+            if ActionVerbs.delete.contains(head) || ActionVerbs.clear.contains(head) { return !ActionVerbs.uninstall.contains(head) }
+            if head == "take" { return !Set([clause.next, clause.tokens.last]).isDisjoint(with: ["out", "away"]) }
+            // "Tira uma foto", "tira um print" take one.
+            return Self.takingAway.contains(head) && Self.pictures.isDisjoint(with: clause.afterHead)
+        }
+        // "…, mas só amanhã" is a clause of its own.
+        guard !own.isEmpty, !clauses.contains(where: { RequestTiming.isOnlyLater($0.tokens) }) else { return false }
+        return own.allSatisfy { clause in !clause.negated && clause.headIndex.map { RequestTiming.putsOff(clause.tokens, head: $0) } == false }
+    }
+    private static let takingAway = ActionVerbs.forms(["tirar", "retirar"])
+    private static let pictures: Set<String> = [
+        "foto", "fotos", "selfie", "selfies", "print", "prints", "screenshot", "screenshots", "captura", "capturas", "retrato", "copia", "copias",
+    ]
+
     /// Everything the person asked to delete is a piece of a text: "apaga a palavra livro", "delete the last sentence". It is
     /// done in the text; no "Apagar" of a message or of a file was asked for.
     var deletesOnlyWords: Bool {

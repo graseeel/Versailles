@@ -83,6 +83,10 @@ public struct TargetContext: Sendable, Hashable, Codable {
     /// The screen may be taking a payment: a field for a card, the card it charges, how it is paid. Only looked for around a button
     /// that subscribes to a plan (`SubscriptionButton`), and true when nobody looked or when part of the screen is missing.
     public var mayTakeAPayment = true
+    /// The target is a link whose own address is another page (`PageLink`): pressing it goes there and sends nothing.
+    public var opensAnotherPage = false
+    /// What is around the target may make sending pay, erase or accept something (`SendingPlace`). True when nobody looked.
+    public var mayDoMoreThanSend = true
 
     /// Return in the text of this application only breaks the line: one of the system's own applications (its
     /// conversations are known and carry the `.messaging` flow), or one that declares that it edits documents.
@@ -133,7 +137,7 @@ public struct TargetContext: Sendable, Hashable, Codable {
         case isSecureTextField, isSystemSecurityDialog, isOwnConfirmationUI
         case isShellSurface, isSystemSettingsSurface, isPasswordManagerSurface
         case isFocusedElementSecure, focusedElementFrame, isWebPage, editsDocuments, isInsideNotice, returnSendsNothing
-        case wasOpenedByThisRequest, followsSensitiveApplication, dialogText, isInsidePage, mayTakeAPayment
+        case wasOpenedByThisRequest, followsSensitiveApplication, dialogText, isInsidePage, mayTakeAPayment, opensAnotherPage, mayDoMoreThanSend
     }
 
     public init(from decoder: Decoder) throws {
@@ -161,6 +165,8 @@ public struct TargetContext: Sendable, Hashable, Codable {
         self.isInsidePage = try container.decodeIfPresent(Bool.self, forKey: .isInsidePage) ?? false
         self.dialogText = try container.decodeIfPresent(String.self, forKey: .dialogText)
         self.mayTakeAPayment = try container.decodeIfPresent(Bool.self, forKey: .mayTakeAPayment) ?? true
+        self.opensAnotherPage = try container.decodeIfPresent(Bool.self, forKey: .opensAnotherPage) ?? false
+        self.mayDoMoreThanSend = try container.decodeIfPresent(Bool.self, forKey: .mayDoMoreThanSend) ?? true
     }
 }
 

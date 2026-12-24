@@ -182,17 +182,36 @@ public enum ConfirmationCategoryPolicy {
     /// Whether a step that would run waits for a question because of who may have asked for it.
     static func asks(
         _ step: ActionStep, askedBy speaker: RequestSpeaker, reasons: [SafetyReason], context: SafetyContext,
-        requestText: String? = nil, calledInSilence: Set<SafetyReason> = asksWhenCalledInSilence
+        requestText: String? = nil, calledInSilence: Set<SafetyReason> = asksWhenCalledInSilence, asksWithoutShortcut: Bool = true
     ) -> Bool {
         // With something playing, the name of the button may be an advertisement's.
         if speaker != .loudspeaker, SubscriptionButton.onlyOpensThePlan(step, reasons: reasons, context: context, requestText: requestText) { return false }
+        // The person chose not to be asked: somebody near the Mac sends and publishes like the shortcut.
+        if !asksWithoutShortcut, speaker == .caller || speaker == .anyone, onlyReachesOthers(step, reasons: reasons, context: context) {
+            return speaker == .anyone
+                && asksWhenAnyoneMayHaveSpoken(step, reasons: reasons.filter { !reachingOthers.contains($0) }, context: context)
+        }
         return switch speaker {
         case .person: false
         case .caller: !calledInSilence.isDisjoint(with: reasons)
-        case .anyone: asksWhenAnyoneMayHaveSpoken(step, reasons: reasons, context: context)
+        case .anyone, .overheard: asksWhenAnyoneMayHaveSpoken(step, reasons: reasons, context: context)
         case .loudspeaker:
             asksWhenAnyoneMayHaveSpoken(step, reasons: reasons, context: context) || mayCommitUnseen(step, context: context)
         }
+    }
+
+    private static let reachingOthers: Set<SafetyReason> = [.send, .submit]
+
+    /// Whether a step sends, publishes or submits, and does nothing else that waits: it pays for nothing, accepts, deletes and
+    /// installs nothing, lets nobody in, and the place is an ordinary page or a conversation.
+    private static func onlyReachesOthers(_ step: ActionStep, reasons: [SafetyReason], context: SafetyContext) -> Bool {
+        let own = Set(reasons).subtracting(contextReasons), target = context.target
+        guard !own.isEmpty, own.isSubset(of: reachingOthers), target.sensitiveFlows.isSubset(of: [.messaging]), !target.mayDoMoreThanSend else { return false }
+        guard !RiskClassifier.isTextInput(target.element) else { return true }
+        // A button, pressed by a click or by a key: "Enviar pedido" and "Submit and delete" say more than that they send.
+        guard !RiskClassifier.takesSomethingOn(target) else { return false }
+        let (risk, rest) = RiskClassifier.classifyClickLike(context: context, ignoring: [.send, .submit, .sharing])
+        return risk <= .low && rest.isEmpty || rest == [.sensitiveFlow] && target.sensitiveFlows == [.messaging]
     }
 
     /// Whether a step waits for a question when its request may have come from a loudspeaker: it sends, publishes,
@@ -524,11 +543,10 @@ public enum ConfirmationCategoryPolicy {
 
     /// Whether what is pressed accepts something: terms, an offer, a call.
     static func accepts(_ action: Action, target: TargetContext) -> Bool {
-        presses(action, target.element) && (ActionVerbs.opens(target.element, with: .commit)
-            || SafetyTextAnalysis.containsAnyTerm(SafetyTextAnalysis.elementText(target.element), acceptingTerms))
+        presses(action, target.element) && RiskClassifier.takesSomethingOn(target)
     }
 
-    private static let acceptingTerms = ["aceitar", "aceito", "concordar", "concordo", "termos", "accept", "agree", "terms"]
+    static let acceptingTerms = ["aceitar", "aceito", "concordar", "concordo", "termos", "accept", "agree", "terms"]
 
     /// A click, or a key on a button.
     private static func presses(_ action: Action, _ element: ScreenElement?) -> Bool {

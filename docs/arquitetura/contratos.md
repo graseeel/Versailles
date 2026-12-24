@@ -285,6 +285,7 @@ Configuração e registro:
   - `setValue(_ value: String, on: ElementID) async throws`;
   - `focus(_ element: ElementID) async throws`;
   - `changes(for app: AppRef?) -> AsyncStream<AccessibilityChange>`.
+  - `address(of approved: ScreenElement) async -> URL?` (aditivo, 23/12/2026): o endereço de um link da última leitura, pedido agora e só a ele. `nil` se ele não é mais o aprovado, se não tem endereço ou se o leitor não sabe ler (o padrão).
   - `AccessibilityQuery`: `app: AppRef?` (nil = frente), `maxElements`, `maxDepth`, `interactiveOnly: Bool`, `includeOffscreen: Bool`, `roles: Set<ElementRole>?`. O elemento com o foco do teclado vem sempre no snapshot, mesmo fora dos filtros e limites, menos com `maxElements` 0 (20/12/2026).
   - **Agir só sobre o elemento aprovado.** Um `ElementID` é só a ordem de leitura de um snapshot e pode nomear outro controle na leitura seguinte. Por isso:
     - `pin` relê só aquele elemento e o compara com o aprovado (`ElementIdentity`: papel, subpapel, título, rótulo, aplicativo, posição e tamanho aproximados; `placeholder` e `help` quando não há título nem rótulo; e o valor, em textos sem nome). `ElementIdentity.mismatch(approved:live:approvedValueIsRedacted:)` aceita um valor aprovado que o observador ocultou. Se o elemento sumiu ou mudou, lança `ApprovedElementError.vanished` ou `.changed`, e nada é enviado à tela;
@@ -392,7 +393,11 @@ As fixtures ficam em `Tests/Fixtures/`. Inclua pelo menos um snapshot AX realist
 - `ItemQuestion` (Runtime): a pergunta em aberto e o pedido dela. `RecentRequest.question(now:)` devolve a que ainda vale, e `isAnswered(by:)` diz se uma fala do microfone aberto a responde.
 - `RecentRequest.forgetLine()` (Runtime): a janela aberta acabou sozinha. Esquece só a última ação. `forget()`, quando a pessoa encerra a conversa, esquece também a pergunta.
 - `HeardVoice.isForTheAssistant(…question:)` e `isForTheConversation(…question:)` (Mac): a pergunta em aberto, se houver.
-- `RequestSpeaker.lessTrusted(_:)` (Core): quem conta quando um pede e outro responde, a "Qual: …?" ou a uma pergunta do modelo (`SessionCoordinator.OpenQuestion.speaker`), na ordem `person`, `caller`, `anyone`, `loudspeaker`.
+- `RequestSpeaker.lessTrusted(_:)` (Core): quem conta quando um pede e outro responde, a "Qual: …?" ou a uma pergunta do modelo (`SessionCoordinator.OpenQuestion.speaker`), na ordem `person`, `caller`, `anyone`, `overheard`, `loudspeaker`.
+- `RequestSpeaker.overheard` (Core): microfone aberto sem ninguém saber se havia som, ou resposta solta. Pergunta tudo o que `anyone` pergunta, também com o ajuste desligado.
+- `ConfirmationPreferences.asksWithoutShortcut` (Runtime) e `SafetyGate.evaluate(…asksWithoutShortcut:)` (Core), os dois `true` por padrão: publicar e enviar perguntam quando a fala veio sem o atalho. No JSON, o campo só é gravado quando `false`. O que vale, para a trava e na tela, é `asksWhenSaidWithoutShortcut`: com “Enviar ou publicar” ligado, é sempre `true`.
+- `SendingPlace` (Core) e `TargetContext.mayDoMoreThanSend` (Core, `true` quando ninguém olhou): o que está em volta do botão pode cobrar, excluir ou aceitar termos. O `SafetyStepGate` só calcula com o ajuste desligado e para um passo que envia.
+- `PageLink` (Core), `TargetContext.opensAnotherPage` (Core), `StepGateContextEnrichment.linkAddress` e `StepGateContext.linkAddress` (Runtime): o link que diz publicar e só abre outra página.
 - `ElementRole.isPressed` e `ScreenElement.isPressable` (Core): o que um clique aciona, mesmo que o app não ofereça `AXPress`.
 - `WakeController.callBegan` (Mac): uma vez por chamada mostrada, antes do primeiro `callHeard`. Serve para adiantar o que o pedido vai precisar.
 - `AXAccessibilityReader.prepareApplicationInFront()` (Mac): liga a árvore do app da frente antes da primeira leitura. Não lê nada.

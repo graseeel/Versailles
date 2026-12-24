@@ -48,6 +48,7 @@ public struct ApplicationDeclaration: Sendable, Hashable {
 ///   declares that it edits documents says so (`.documentEditing`).
 /// - Return: `.messaging` when the field has its own button to send, `.checkout` in a form that pays, `.plainReturn` in an
 ///   application known to edit documents, and nothing when the reading does not tell.
+/// - Links: the address of the one link a step presses, when its name says that it sends (`PageLink`).
 /// - Notices: a control inside a sheet, a popover or a dialog is marked `.notice`.
 /// - Web pages: in a browser, the page URL is read from the accessibility tree (`AXWebArea`/`AXURL`,
 ///   address bar as fallback) once per gated step, and the page is classified generically
@@ -63,18 +64,24 @@ public struct SessionGateEnrichment: StepGateContextEnrichmentProvider {
     /// Reads what an application declares about itself. Returns `nil` when it is not found.
     public typealias DeclarationReader = @Sendable (AppRef) async -> ApplicationDeclaration?
 
+    /// Reads the address of one link, now. Returns `nil` when it says none.
+    public typealias AddressReader = @Sendable (ScreenElement) async -> URL?
+
     private let readClipboard: ClipboardReader
     private let readPage: PageReader
     private let readDeclaration: DeclarationReader
+    private let readAddress: AddressReader
 
     public init(
         readClipboard: @escaping ClipboardReader = SessionGateEnrichment.generalPasteboardText,
         readPage: @escaping PageReader = WebPageReader.read,
-        readDeclaration: @escaping DeclarationReader = ApplicationDeclaration.installed
+        readDeclaration: @escaping DeclarationReader = ApplicationDeclaration.installed,
+        readAddress: @escaping AddressReader = { _ in nil }
     ) {
         self.readClipboard = readClipboard
         self.readPage = readPage
         self.readDeclaration = readDeclaration
+        self.readAddress = readAddress
     }
 
     @MainActor
@@ -138,6 +145,9 @@ public struct SessionGateEnrichment: StepGateContextEnrichmentProvider {
             result.url = page?.url
             result.sensitiveFlows.formUnion(WebPageClassifier.flows(
                 url: page?.url, title: snapshot.windowTitle ?? page?.title, snapshot: snapshot, step: step))
+            if let link = Self.pressed(step.action, in: snapshot), PageLink.saysItSends(link) {
+                result.linkAddress = await readAddress(link)
+            }
         }
         // Return sends in a conversation, or when the field has its own button to send; in a form of a screen that sells,
         // it is the button that pays. With none of them in sight nothing is known, and the gate asks (`classifyReturn`).
@@ -162,6 +172,15 @@ public struct SessionGateEnrichment: StepGateContextEnrichmentProvider {
     private static func declarationMatters(_ app: AppRef) -> Bool {
         guard let id = app.bundleID?.lowercased() else { return false }
         return !id.hasPrefix("com.apple.") && !KnownApplications.isBrowser(id)
+    }
+
+    /// The element a step clicks or presses.
+    private static func pressed(_ action: Action, in snapshot: AccessibilitySnapshot) -> ScreenElement? {
+        switch action {
+        case let .click(.element(id), _, _): element(withID: id, in: snapshot)
+        case let .performElementAction(id, name) where name == "AXPress": element(withID: id, in: snapshot)
+        default: nil
+        }
     }
 
     /// Whether the clicked element is inside a sheet, a popover or a dialog.

@@ -57,7 +57,7 @@ struct ItemQuestionTests {
     }
 
     @Test func whoCountsIsTheLessTrusted() throws {
-        let order: [RequestSpeaker] = [.person, .caller, .anyone, .loudspeaker]
+        let order: [RequestSpeaker] = [.person, .caller, .anyone, .overheard, .loudspeaker]
         for (first, asking) in order.enumerated() {
             for (second, answering) in order.enumerated() {
                 let asked = try question(by: asking)
@@ -128,7 +128,7 @@ struct ItemQuestionTests {
             heard.origin = origin
             return ItemAnswered(question: asked, reply: try #require(asked.reply(to: text, isOpen: origin == .openMicrophone)), heard: heard).speaker(.person)
         }
-        #expect(try counts(.openMicrophone) == (isLoose ? .anyone : .person), "\(text)")
+        #expect(try counts(.openMicrophone) == (isLoose ? .overheard : .person), "\(text)")
         #expect(try counts(.shortcut) == .person, "\(text)")
     }
 

@@ -218,7 +218,8 @@ public struct WakePhraseDetector: Sendable {
 
     /// Checks a transcript. With `isFinal` false the text may still grow, so an undecided
     /// start answers ``WakeDetection/pending``; with `isFinal` true it answers a match or not.
-    public func evaluate(_ text: String, isFinal: Bool) -> WakeDetection {
+    /// `overSound`: this Mac plays sound and nobody measured whose voice it is.
+    public func evaluate(_ text: String, isFinal: Bool, overSound: Bool = false) -> WakeDetection {
         guard !phrases.isEmpty else { return .noMatch }
         let tokens = WakeText.tokens(in: text)
         guard !tokens.isEmpty else { return isFinal ? .noMatch : .pending }
@@ -240,6 +241,9 @@ public struct WakePhraseDetector: Sendable {
                     var reading = reading(of: request, tokens: tokens, phraseEnd: end, text: text)
                     // "Versailles dois mais dois": all of it is a question that this Mac answers.
                     if reading == .unclear, isFinal, let request, NameInTheSound.isAnsweredHere(request) { reading = .request }
+                    // "Versailles, acabou o café, abre o site do mercado": the name written right, a comma, and an order further on.
+                    if reading != .request, isFinal, !overSound, let request, tokens[start..<end].last?.normalized == phrase.words.last,
+                       Self.isPaused(text[tokens[end - 1].range.upperBound..<tokens[end].range.lowerBound]), LongerSentence.asksAfterARemark(request) { reading = .request }
                     if reading != .request, let request, let isOrder {
                         let isPaused = Self.isPaused(text[tokens[end - 1].range.upperBound..<tokens[end].range.lowerBound])
                         if isOrder(isPaused ? ", " + request : request) { reading = .request } else if !isFinal, tokens.count - end <= Self.wordsOfAnOrder { reading = .unclear }

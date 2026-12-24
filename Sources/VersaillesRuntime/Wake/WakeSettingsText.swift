@@ -51,9 +51,9 @@ public enum WakeSettingsText {
     public static func followUpExplanation(seconds: Int, preferredLanguages: [String] = Locale.preferredLanguages) -> String {
         pick(
             "Por \(seconds) segundos depois de cada pedido, fale de novo sem dizer o nome. Clique no microfone para encerrar antes. "
-                + "Uma frase curta dita logo depois, mesmo a outra pessoa, pode ir com a tela ao modelo de texto, que diz se era para o Versailles.",
+                + "Uma frase curta dita logo depois, ou uma maior que peça algo ou liste itens, mesmo a outra pessoa, pode ir com a tela ao modelo de texto, que diz se era para o Versailles.",
             "For \(seconds) seconds after each request, speak again without the name. Click the microphone to end it early. "
-                + "A short phrase said right after, even to somebody else, may go with the screen to the text model, which tells whether it was for Versailles.",
+                + "A short phrase said right after, or a longer one that asks for something or lists items, even to somebody else, may go with the screen to the text model, which tells whether it was for Versailles.",
             preferredLanguages
         )
     }

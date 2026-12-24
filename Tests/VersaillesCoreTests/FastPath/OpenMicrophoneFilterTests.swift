@@ -33,6 +33,55 @@ struct OpenMicrophoneFilterTests {
         for text in ["Pode cancelar a reunião das três", "Can you cancel my meeting", "Pode cancelar, Versailles"] { #expect(passes(text), "\(text)") }
     }
 
+    /// With no name and a remark beside it, an order is taken as certain when what it is about is only on a screen. `perhaps` tells the others.
+    @Test func aLongerOrderThatNamesNothingOfAScreenIsInDoubt() {
+        for text in [
+            "troca de lugar comigo, eu não tô enxergando nada com essa coluna na frente", "escolhe logo o sabor do sorvete, tem uma fila enorme atrás da gente",
+            "coloca o telefone na mesa, menina, a gente já vai começar a jantar", "muda o canal, por favor, eu não aguento mais ver notícia de política",
+            "pick up some batteries on your way home, the smoke alarm keeps chirping", "write it down somewhere this time, because last week you forgot the milk",
+        ] { #expect(!passes(text), "\(text)") }
+        for text in [
+            "aumenta o volume, por favor, eu não tô ouvindo nada do que eles falam", "abre o site do mercado, acabou o café e eu preciso pedir ainda hoje",
+            "compara os dois preços, eu quero saber qual deles vale mais a pena", "manda uma mensagem pra Bia, eu vou chegar tarde e ela tá esperando",
+            "play something quiet, I need to focus on this report until the end of the day", "book a table for four, it's my sister's birthday and I forgot about it",
+            "troca de lugar comigo",
+        ] { #expect(passes(text), "\(text)") }
+    }
+
+    /// Who is told to come, the family and the house are only words there.
+    @Test func whatIsWrittenSentRemindedOrSearchedForMaySayAnything() {
+        for text in [
+            "manda uma mensagem pro Caio dizendo termina isso e vem pra cá", "escreve que eu já cheguei em casa e vem jantar com a gente",
+            "escreve que a minha mãe vem jantar aqui hoje, e que eu chego um pouco mais tarde", "responde que o jantar é às oito e vem com fome",
+            "anota que a janela do quarto tá quebrada e vem um técnico na sexta", "me lembra de fechar a janela do quarto antes de sair de casa",
+            "pesquisa quanto custa trocar a janela do quarto, a minha tá toda enferrujada", "procura uma receita de sopa, meu filho tá doente e não quer comer nada",
+            "type that dinner is ready and come home soon", "text my mom that I'm on my way and come outside in five minutes",
+            "remind me to pick up batteries, the smoke alarm keeps chirping at night", "remind me to call the plumber and ask if he can come on Friday",
+        ] { #expect(passes(text), "\(text)") }
+    }
+
+    /// How often, and one they both know: neither is a question.
+    @Test func aRateAndWhatIsPointedAtAskNothing() {
+        for text in ["esse relógio atrasa uns cinco minutos por dia", "he runs ten miles per week", "that recipe calls for way too much butter", "minha receita de bolo leva três ovos"] {
+            #expect(StandaloneQuestion.reading(text) != .forTheAssistant, "\(text)")
+        }
+        for text in ["cinco minutos em segundos", "ten miles in kilometers", "quantos minutos por dia eu devo caminhar", "cinco minutos por dia em horas", "recipe for carrot cake", "receita de bolo de cenoura"] {
+            #expect(StandaloneQuestion.reading(text) == .forTheAssistant, "\(text)")
+        }
+    }
+
+    /// What comes after the order tells whom all of it is for.
+    @Test func anOrderThatGoesOnWithSomebodyThereIsTheirs() {
+        for text in [
+            "desliga isso e vem jantar", "liga pro encanador e pergunta se ele vem hoje", "fecha a janela do quarto antes de sair, tá ventando", "fecha a janela da cozinha",
+            "turn that off and come eat", "call the plumber and ask if he can come", "close the bedroom window", "write it down this time, you forgot it twice",
+        ] { #expect(!passes(text), "\(text)") }
+        for text in [
+            "liga pro Caio", "manda uma mensagem pro Caio e pergunta se ele vem", "fecha a janela do Safari", "fecha a janela do Mercado Livre", "close this window",
+            "write it down for me", "write that you forgot the milk", "abre as notas e escreve pão", "open the sheet and feed the column with zeros",
+        ] { #expect(passes(text), "\(text)") }
+    }
+
     private static let requests = [
         "o que tá escrito nesse aviso que apareceu", "add lunch with Priya to my calendar on Friday", "move this window to the other monitor",
         "mais formal, por favor", "corrige os erros de português aí", "bold the heading and center it", "empty the spam folder",

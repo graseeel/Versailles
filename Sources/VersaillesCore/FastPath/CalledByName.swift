@@ -78,7 +78,7 @@ public enum CalledByName {
 
     /// Verbs that make the noun before them the subject of a statement.
     private static let subjectVerbs: Set<String> = ["is", "are", "was", "were", "has", "foi", "era", "sao", "tem", "fica"]
-    private static let macNouns: Set<String> = [
+    static let macNouns: Set<String> = [
         "battery", "bateria", "volume", "brightness", "brilho", "modo", "mode", "lembrete", "reminder", "alarme", "alarm", "timer", "cronometro",
         "wifi", "wi-fi", "bluetooth", "weather", "clima", "tempo", "previsao", "forecast", "noticias", "news", "agenda", "calendario", "calendar",
         "screenshot", "email", "emails", "e-mail", "e-mails", "mail", "mensagem", "mensagens", "message", "messages", "notificacoes", "notifications",
@@ -101,14 +101,14 @@ public enum CalledByName {
         return !paused && words.dropFirst(2).prefix(2).contains { isPast($0) && !["era", "foi"].contains($0) } && !words.contains("que")
     }
 
-    private static let arrivals: Set<String> = [
+    static let arrivals: Set<String> = [
         "chegou", "chegaram", "saiu", "sairam", "caiu", "cairam", "veio", "vieram", "terminou", "terminaram", "acabou", "acabaram", "comecou",
         "comecaram", "respondeu", "responderam", "baixou", "carregou",
     ]
 
     /// An order in form that says what the palace, the town or the team does: in Portuguese the third person is written the
     /// same. What it does it to belongs to such a place, or the sentence says to the world, why or since when, as news do.
-    private static func isWhatThePlaceDoes(_ words: [String]) -> Bool {
+    static func isWhatThePlaceDoes(_ words: [String]) -> Bool {
         let rest = words.dropFirst()
         guard let last = words[0].last, last == "a" || last == "e", !rest.isEmpty,
               Set(rest).isDisjoint(with: forTheAssistant) else { return false }
@@ -146,7 +146,7 @@ public enum CalledByName {
     /// first word is a verb in the past and nothing is asked.
     public static func tellsAboutTheName(_ text: String) -> Bool {
         guard !text.contains("?"), let first = words(text).first else { return false }
-        return isPast(first) && !imperatives.contains(first)
+        return isPast(first) && !imperatives.contains(first) && !LongerSentence.asksAfterARemark(text)
     }
 
     /// Whether `text`, said without the name, opens with an order for something to be done: "manda um oi pra Ana", but
@@ -265,14 +265,14 @@ public enum CalledByName {
     }
 
     /// Verbs that ask for attention or time, or keep a conversation going, more often than for something to be done.
-    private static let attention: Set<String> = [
+    static let attention: Set<String> = [
         "olha", "olhe", "ve", "veja", "vai", "va", "diz", "diga", "fala", "fale", "conta", "conte", "espera", "espere", "chega", "segue",
         "siga", "aguenta", "continua", "continue", "deixa", "deixe", "lembra", "lembre", "look", "let", "say", "tell", "wait", "go",
         "keep", "get", "take", "do", "try", "come", "give", "listen", "watch",
     ]
 
     /// An imperative in form that is a statement by what follows: "abre às nove", "vai receber uma mostra", "set the standard".
-    private static func tells(_ words: [String]) -> Bool {
+    static func tells(_ words: [String]) -> Bool {
         let first = words[0], next = words.count > 1 ? words[1] : ""
         return isTimetable(first, words.dropFirst()) || isStatement(first, words.dropFirst()) || isOldPast(first, next, words)
     }
@@ -337,7 +337,7 @@ public enum CalledByName {
     /// With a pause after the name, a verb nobody listed: "Versailles, desfragmenta o disco", "Versailles, compress this
     /// folder". What it does is a thing pointed at, so a word that only says what the name is never fits ("Versailles,
     /// cidade da França").
-    private static func isUnknownImperative(_ word: String, before next: String) -> Bool {
+    static func isUnknownImperative(_ word: String, before next: String) -> Bool {
         guard word.count > 3, !functionWords.contains(word), !isPast(word) else { return false }
         if ["o", "a", "os", "as", "esse", "essa", "este", "esta", "isso", "meu", "minha", "meus", "minhas",
             "tudo"].contains(next) {

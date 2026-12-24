@@ -354,6 +354,92 @@ struct NameInTheSoundCallTests {
         await bench.turnOff()
     }
 
+    /// Some words with no name are at the model meanwhile (`WordsInDoubt`), and it takes them while the call is read again. Whoever
+    /// called goes first, also when the first recognizer wrote the request wrong.
+    @Test("words in doubt do not take the place of a call that is still being read again")
+    func aCallBeingReadAgainGoesFirst() async {
+        bench.isChosen = true
+        (bench.answer.value, bench.takes.value) = ("Versailles, nova aba.", .milliseconds(400))
+        await bench.turnOn()
+        // As in the application, what opens takes the microphone.
+        controller.open = { [unowned bench] in
+            bench.opened.append($0)
+            bench.controller.requestStarted(opensMicrophone: false)
+            return true
+        }
+        controller.mentioned(setAside("Versalhes Malaba."))
+        await pollWhile { bench.reads.value == 0 || bench.clock.pending(atLeast: .milliseconds(350)) < 2 }
+        #expect(bench.held == 1 && bench.opened.isEmpty, "the pill waits for the other recognizer")
+        let taken = Locked<Bool?>(nil)
+        Task { [controller] in
+            let nobodyCalls = await controller.nobodyCalls()
+            if nobodyCalls { controller.wordsInDoubtTaken() }
+            taken.value = nobodyCalls
+        }
+        for _ in 0..<100 {
+            bench.clock.advance(by: .milliseconds(20))
+            try? await Task.sleep(for: .milliseconds(1))
+        }
+        #expect(taken.value == false, "somebody calls")
+        #expect(bench.opened.map(\.request) == ["nova aba."])
+        await bench.turnOff()
+    }
+
+    /// Words of a voice that calls nobody do not hide the call.
+    @Test("nor do they as the wait ends, with somebody else talking on")
+    func aCallBeingReadAgainAsTheWaitEnds() async {
+        bench.isChosen = true
+        (bench.answer.value, bench.takes.value) = ("Versailles, nova aba.", .milliseconds(650))
+        await bench.turnOn()
+        // With the window open every voice is followed to its end, and not only one that says the name.
+        var isOpen = false
+        controller.windowChanged = { isOpen = $0 != nil }
+        controller.apply(WakeSettings(isEnabled: true, phrases: ["Versailles"], followUpEnabled: true, followUpSeconds: 60, preferredLanguages: ["pt-BR"]))
+        await controller.settleForTesting()
+        controller.requestStarted(opensMicrophone: false)
+        controller.requestEnded(madeRequest: true)
+        await pollWhile {
+            bench.clock.advance(by: .milliseconds(20))
+            return !isOpen
+        }
+        let voice = await bench.speak(), start = bench.clock.now, taken = Locked<Bool?>(nil)
+        Task { [controller] in taken.value = await controller.nobodyCalls() }
+        var isReadAgain = false, said = "foi lá na cozinha"
+        for _ in 0..<200 where taken.value == nil {
+            said += " e"
+            voice.hear(said, isFinal: false)
+            bench.say()
+            if !isReadAgain, bench.clock.now - start > .milliseconds(600) {
+                isReadAgain = true
+                controller.mentioned(setAside("Versalhes Malaba."))
+            }
+            try? await Task.sleep(for: .milliseconds(2))
+        }
+        #expect(isReadAgain && taken.value == false)
+        await bench.turnOff()
+    }
+
+    @Test("read again and no call after all, it holds the words in doubt only until then")
+    func aTalkBeingReadAgain() async {
+        bench.isChosen = true
+        (bench.answer.value, bench.takes.value) = ("Versailles fica na França.", .milliseconds(400))
+        await bench.turnOn()
+        controller.mentioned(setAside("Versalhes Malaba."))
+        await pollWhile { bench.reads.value == 0 || bench.clock.pending(atLeast: .milliseconds(350)) < 2 }
+        let taken = Locked<Bool?>(nil), start = bench.clock.now, waited = Locked<Duration?>(nil)
+        Task { [controller, clock = bench.clock] in
+            taken.value = await controller.nobodyCalls()
+            waited.value = clock.now - start
+        }
+        for _ in 0..<100 where waited.value == nil {
+            bench.clock.advance(by: .milliseconds(20))
+            try? await Task.sleep(for: .milliseconds(2))
+        }
+        #expect(taken.value == true && bench.opened.isEmpty)
+        #expect(waited.value.map { $0 >= .milliseconds(300) && $0 < .seconds(1) } == true)
+        await bench.turnOff()
+    }
+
     /// The person closed it, or something else opened.
     @Test func aPillTheAppDoesNotGiveGoesAway() async {
         (bench.isChosen, bench.accepts) = (true, false)

@@ -91,10 +91,12 @@ public struct CoreAudioPlaybackProbe: MediaPlaybackProbing {
                              displayStaysOn: () -> Bool) -> String? {
         if playing.contains(where: \.usesMicrophone) { return "call" }
         if !reading.heardLately, playing.contains(where: { !isApplication($0.path) }) { return "service" }
+        // Whoever plays a film keeps the screen from going to sleep, until it is paused. With nothing heard of it, that alone tells
+        // it from an alert, and what is said as it begins is said over it too.
+        if !reading.heardSince, displayStaysOn() { return "film" }
         guard reading.openFor >= longestAlert else { return nil }
         // An app that was paused was heard before it.
         if !reading.heardSince { return "unheard" }
-        // Whoever plays a film keeps the screen from going to sleep, until it is paused.
         return displayStaysOn() ? "film" : nil
     }
 

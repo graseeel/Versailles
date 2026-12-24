@@ -143,4 +143,17 @@ struct MoneyPageMemoryTests {
         await session.coordinator.lateLook?.value
         #expect(session.said.isEmpty)
     }
+
+    /// The next request passed by a private place while the page of this one was still being looked at. What is said after it is kept.
+    @Test func whatAPrivatePlaceTookMeanwhileStaysForgotten() async {
+        let latch = LoopLatch(), session = Session(Looks([[]], heldBy: latch), steps: [], reply: "Não achei esse botão."), conversation = session.recent.conversation
+        await session.coordinator.runTurn(transcript: LoopTestFixtures.asked("Paga 350 para a Lia"))
+        let begun = conversation.timesForgotten
+        conversation.forgetExchanges()
+        await latch.open()
+        await session.coordinator.lateLook?.value
+        #expect(session.said.isEmpty)
+        conversation.note(.init(said: "Abre as notas", outcome: .did(["open \"Notas\""])), at: session.time.source.now(), begun: begun)
+        #expect(session.said == ["Abre as notas"], "a request that still ran then ends later")
+    }
 }

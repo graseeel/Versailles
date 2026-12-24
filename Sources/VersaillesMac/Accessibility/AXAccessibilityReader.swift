@@ -469,6 +469,7 @@ public final class AXAccessibilityReader: AccessibilityReader, @unchecked Sendab
                 pageFingerprint: traversal.pageFingerprint
             )
 
+            snapshot.windowIdentity = rootWindow.map { UInt64(CFHash($0)) }
             if traversal.offscreenLeftOut { snapshot.offscreenLeftOut = true }
 
             var handles = traversal.handles.merging(floating.map { ($0.draft.id, $0.handle) }) { first, _ in first }

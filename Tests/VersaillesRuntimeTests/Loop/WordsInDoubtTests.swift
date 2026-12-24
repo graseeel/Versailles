@@ -56,6 +56,15 @@ struct WordsInDoubtTests {
         #expect(kept(in: room).isEmpty)
     }
 
+    @Test("over a page only named like one the model is still not asked, and nothing is forgotten")
+    func aPageOnlyNamedLikeOne() async {
+        let room = await room()
+        (room.flows, room.hinted) = ([.checkout], [.checkout])
+        let told = await room.say("que barulho foi esse", origin: .openMicrophone, goesOn: .perhaps)
+        #expect(told.answers.isEmpty && told.steps.isEmpty && room.model.requests.isEmpty)
+        #expect(kept(in: room) == ["nova aba"])
+    }
+
     /// The same words over any other screen: the rule is of the place, and not of them.
     @Test("over anything else the model is asked, and tells")
     func elsewhere() async {

@@ -3079,12 +3079,19 @@ public actor SessionCoordinator {
     }
 
     private static func isOfMoney(_ snapshot: AccessibilitySnapshot, _ provider: any StepGateContextEnrichmentProvider) async -> Bool {
-        // Only the page is asked about: the step is never run.
-        isOfMoney(await provider.enrichment(for: ActionStep(id: UUID(), action: .wait(milliseconds: 0), origin: .fastPath), snapshot: snapshot))
+        isOfMoney(await look(at: snapshot, provider))
     }
 
+    private static func look(at snapshot: AccessibilitySnapshot, _ provider: any StepGateContextEnrichmentProvider) async -> StepGateContextEnrichment {
+        // Only the page is asked about: the step is never run.
+        await provider.enrichment(for: ActionStep(id: UUID(), action: .wait(milliseconds: 0), origin: .fastPath), snapshot: snapshot)
+    }
+
+    private static let moneyFlows: Set<SensitiveFlow> = [.banking, .checkout]
+
+    /// Whether the page shows that money moves there. What only its name suggests is for the gate to ask about.
     private static func isOfMoney(_ enrichment: StepGateContextEnrichment) -> Bool {
-        !enrichment.sensitiveFlows.isDisjoint(with: [.banking, .checkout])
+        !enrichment.sensitiveFlows.subtracting(enrichment.hintedFlows).isDisjoint(with: moneyFlows)
     }
 
     /// A password manager, a password being typed or a terminal in front: no talk of somebody nearby takes that to a model.
@@ -3158,11 +3165,16 @@ public actor SessionCoordinator {
             }
         }
         if transcript.goesOn == .perhaps {
-            var isPrivate = Self.isPrivate(observation)
-            if !isPrivate, let provider = dependencies.gateContextEnrichmentProvider { isPrivate = await Self.isOfMoney(observation.snapshot, provider) }
+            var isPrivate = Self.isPrivate(observation), forgets = isPrivate
+            if !isPrivate, let provider = dependencies.gateContextEnrichmentProvider {
+                let page = await Self.look(at: observation.snapshot, provider)
+                // A word in the name of the page is enough to keep words in doubt from a model.
+                isPrivate = !page.sensitiveFlows.isDisjoint(with: Self.moneyFlows)
+                forgets = Self.isOfMoney(page)
+            }
             if isPrivate {
                 diagnose("words in doubt over a private place: asked of no model")
-                dependencies.recentRequest.conversation.forgetExchanges()
+                if forgets { dependencies.recentRequest.conversation.forgetExchanges() }
                 await endUnaddressed(refused: false, generation: generation)
                 return nil
             }

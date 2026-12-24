@@ -449,6 +449,9 @@ public struct StepGateContextEnrichment: Sendable {
     public var clipboard: ClipboardAssessment?
     public var effectiveInput: EffectiveInputState?
     public var sensitiveFlows: Set<SensitiveFlow>
+    /// Those of `sensitiveFlows` that only a word in the name of the page suggests: the gate asks for them like for any
+    /// other, and nothing said before is forgotten because of them.
+    public var hintedFlows: Set<SensitiveFlow> = []
     public var expectedConfirmationTerms: [String]
     public var url: URL?
     /// True when the front app is a web page (a browser, or an app showing an `AXWebArea`), even when its

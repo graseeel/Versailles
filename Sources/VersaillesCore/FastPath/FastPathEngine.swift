@@ -173,8 +173,18 @@ public struct FastPathEngine: Sendable {
     /// to the model and to the safety gate is this. Words nobody called for are touched only when they were said in silence,
     /// and known to be; what the loudspeaker may have said never is.
     ///
+    /// The assistant's name is written as it is where the words are about it ("enviado do Versalhes"): they may be typed, or
+    /// be read by the model.
+    ///
     /// `inABrowser`: whether a browser is in front, for whoever knows it better than the platform's own answer.
     public func restored(_ transcript: Transcript, inABrowser: Bool? = nil) -> Transcript {
+        var asked = asRequested(transcript, inABrowser: inABrowser)
+        guard asked.origin != .typed, asked.origin.isDeliberate || !asked.mayBeTheLoudspeaker else { return asked }
+        asked.text = SpokenName.written(in: asked.text)
+        return asked
+    }
+
+    private func asRequested(_ transcript: Transcript, inABrowser: Bool?) -> Transcript {
         func heardOrder(_ transcript: Transcript) -> Transcript { self.heardOrder(transcript, inABrowser: inABrowser) }
         guard transcript.origin != .typed, transcript.origin.isDeliberate || !transcript.mayBeTheLoudspeaker else { return transcript }
         guard SaidRequest.mayOpen(transcript.text) || startsWithTheName(transcript.text) else { return heardOrder(transcript) }
@@ -245,7 +255,8 @@ public struct FastPathEngine: Sendable {
             Transcript(id: UUID(), text: text, isFinal: true, locale: "", startedAt: now, updatedAt: now, providerID: "",
                        origin: .wakePhrase, soundWhileSaid: false)
         }
-        if misheardOpening(said(request), sessionOpen: true, snapshot: nil, lastActionLine: nil) != nil || restored(said(request)).text != request { return true }
+        if misheardOpening(said(request), sessionOpen: true, snapshot: nil, lastActionLine: nil) != nil
+            || asRequested(said(request), inABrowser: nil).text != request { return true }
         // "Versailles, leu a página": with no pause, the name did it.
         if isPaused, SaidRequest.reading(request, called: true, pastToo: true)?.isCertain == true { return true }
         // "É abre o Safari": the sound with no pause after it.

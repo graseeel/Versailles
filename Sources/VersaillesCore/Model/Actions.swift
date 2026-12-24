@@ -526,6 +526,9 @@ public struct ActionStep: Hashable, Codable, Sendable {
     /// The person has just said yes to this same act, and this step finishes it: "Repostar" in the menu that the approved press
     /// opened. Set by the loop, never decoded, as above.
     public var finishesWhatWasApproved: Bool = false
+    /// For typing: where the text goes in the field, when that is not simply where the cursor is. Set by the loop, never decoded,
+    /// as above: a model cannot name a text to be replaced.
+    public var textPlacement: TextPlacement?
 
     private enum CodingKeys: String, CodingKey {
         case id, action, rationale, risk, origin, provenance

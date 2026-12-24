@@ -177,6 +177,14 @@ escreve olá mundo        → type "olá mundo"
 
 - Combinação falada ("cmd t", "command shift p") é parseada pela gramática de teclas: modificadores conhecidos (`cmd/command/comando`, `shift`, `option/alt`, `control/ctrl`, `fn/function`) + uma tecla. Sem modificador e sem tecla conhecida → `decision`.
 - `digita/escreve "…"` preserva o texto **literal** entre aspas (ou o restante da frase) na linha `type "…"`; aspas internas são escapadas no formato canônico (`\"`), conforme a ida-e-volta de §3.1. Sem destino (`@e7`), o texto vai para o elemento focado — o `typeText(text, into:)` de §3 aceita `into: nil`. Pedir para digitar **num campo nomeado** ("digita x no campo de busca") exige mira → `decision` (o provedor escolhe o elemento; o FastPath não mira).
+- **Pedido sobre um texto** (`WritingRequest`, lido por `FastPathEngine.writing(in:afterText:)`): "escreva nas notas", "põe isso aqui" e "escreve outra versão" dizem onde ou o que escrever. Nunca são digitados como estão → `planner`.
+  - São quatro tipos: texto novo (`compose`), pôr num lugar o texto que já existe (`put`), refazer (`remake`) e continuar (`goOn`).
+  - As palavras são de classes fechadas, e a frase inteira tem de caber nelas: "escreve nas notas de rodapé" e "escreva aqui jaz o rei" continuam ditado.
+  - O que se diz de qualquer coisa ("maior", "continua", "põe aqui") só é lido assim quando a troca de antes deixou um texto (`afterText`).
+  - Quando o pedido nomeia um texto que já existe ("o texto da página"), a leitura diz qual (`pointed`) e o que conta dele (`told`). Quando não nomeia, diz se as palavras também são de um vídeo ou de uma página (`mayBeOf`). "Não escreve isso" não é pedido; "não, mais curto" é.
+  - `isWhole` é falso quando as palavras não bastam para escrever: o que elas pedem tem de ser lido antes ("uma lista dos e-mails", "com os dados da página"), ou pedem mais que escrever ("… e envia").
+  - O que fazer com o pedido é com o ciclo ([`ciclo.md`](ciclo.md) §2).
+- O nome do app num texto ditado sai como se escreve ("enviado do Versalhes" → "enviado do Versailles"). O lugar continua: "Palácio de Versalhes" (`SpokenName.written(in:)`).
 
 ### 3.5 Clicar em "rótulo" no snapshot AX atual
 
@@ -409,6 +417,7 @@ Arquivos principais (todos portáteis, só `Foundation`):
 | `Normalizer.swift` | §4 (acentos, números por extenso) |
 | `CommandGrammar.swift`, `AppCommands.swift`, `TabCommands.swift`, `MediaCommands.swift`, `SearchSites.swift`, `WebAddress.swift` | §3 (apps, abas, mídia e volume, sites e buscas, teclas, digitar, clicar, desfazer/repetir) |
 | `CompoundRequest.swift`, `NewItemRequest.swift`, `WriteIntoNewItem.swift` | pedidos com mais de um passo |
+| `WritingRequest.swift` | §3.4 (pedidos sobre um texto: escrever, pôr num lugar, refazer, continuar) |
 | `LiveSpeech.swift` | execução trecho a trecho enquanto a pessoa fala |
 | `StopPhrases.swift` | §2 (listas pt-BR/en + posição de verbo) |
 | `Addressing.swift`, `CalledByName.swift`, `OpenMicrophoneFilter.swift` | §1 (wake word e variantes, conversa paralela, escuta pelo nome) |

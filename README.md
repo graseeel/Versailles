@@ -20,6 +20,9 @@ keys or subscriptions. It is written in Swift 6.
   Names it keeps mishearing go in Settings › Voice › Words you use.
 - **Acts on the screen.** Opens and closes apps, clicks, types, scrolls and
   works through requests with several steps.
+- **Writes where you are.** With a note or a document open, "write a poem" goes
+  straight into it. Then say "make it longer", "go on" or "write it in the
+  notes". It only ever replaces text it typed itself.
 - **Browser.** Opens sites by name, switches tabs, and searches YouTube, Google,
   Wikipedia, GitHub, Amazon and Mercado Livre.
 - **Music and video.** Play, pause, skip, seek, volume and full screen.
@@ -109,7 +112,9 @@ in System Settings.
   your request, text from the screen and screenshots.
   When a request goes on from the last one ("and how many people live there?"),
   the text provider also gets your last three exchanges, at most two minutes old.
-  They stay in memory, never in a file, and passwords and cards are left out.
+  If you ask to change a text the app just wrote, or to go on with it, the
+  provider gets that text too. They stay in memory, never in a file, and
+  passwords and cards are left out.
 - **Listening for the name is off by default.** When on, the microphone stays
   open (macOS shows the orange dot) and audio is checked on the Mac until you
   call.

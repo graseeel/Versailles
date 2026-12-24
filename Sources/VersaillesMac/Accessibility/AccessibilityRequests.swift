@@ -10,6 +10,8 @@ struct AccessibilityRequests: Sendable {
     var actionNames: @Sendable (AXUIElement) -> [String]?
     /// What a web page answers to a search inside `page`, in reading order.
     var search: @Sendable (_ page: AXUIElement, WebPageSearch) -> (found: [AXUIElement]?, error: AXError)
+    /// The only one that changes something: where the cursor of a field is.
+    var setAttribute: @Sendable (AXUIElement, String, CFTypeRef) -> AXError = { AXUIElementSetAttributeValue($0, $1 as CFString, $2) }
 
     static let live = AccessibilityRequests(
         attribute: { element, name in

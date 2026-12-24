@@ -349,6 +349,7 @@ Configuração e registro:
 - `Transcript.goesOn` (Core) e `WakeActivation.goesOn` (Runtime), do tipo `GoingOn` (24/12/2026): a fala não tem o nome e veio logo depois de uma troca. `surely`: é para o app. `perhaps`: o filtro da janela aberta recusou, e só o modelo diz se é com ele. Nunca é gravado. Não muda quem falou: continua `RequestSpeaker.anyone`, e o que não se desfaz pergunta.
 - `RecentConversation.mayGoOn(_:locale:now:)` e `WakeController.mayGoOn` (Mac): se uma fala recusada pode ir ao modelo. Regras em [`fastpath.md`](fastpath.md) §1.
 - `PlannerControl.notForIt`: a linha `not-for-me`. Só vale na resposta a um pedido que a ofereceu e antes do primeiro passo. A oferta vai num bloco depois do pedido; o texto fixo não muda. A sessão termina sem mostrar, falar nem guardar nada (`noteNotForIt()` só conta).
+- Página de banco ou de pagamento: o que foi pedido, feito ou respondido ali não é guardado, e leva as trocas anteriores junto. Conta e hora continuam, porque não vêm de página nenhuma. Vale o que a trava já olhou em cada passo; a página só é olhada outra vez para uma resposta que veio de uma leitura mais nova. Num pedido que não fez nada, ela é olhada depois do fim do turno, que não espera por isso. Se outra troca foi guardada antes de a olhada acabar, esta fica de fora: a última continua a última.
 - Nada disso autoriza nada: a trava de segurança e a confirmação só leem o pedido de agora.
 
 ## 7. VersaillesTestSupport
@@ -396,7 +397,7 @@ As fixtures ficam em `Tests/Fixtures/`. Inclua pelo menos um snapshot AX realist
 - `ConfirmationQuestion.shownName(of:)` (Core): o nome de um botão como a pergunta o mostra. O preço fica, mesmo que o nome seja cortado ou que só a ajuda o diga.
 - `ScreenIntentReport.Outcome.charges` (Runtime): o único botão para o pedido é pago, e não foi apertado.
 - A pergunta de um item (`ConfirmationQuestion.text(for:…)`) não toma o lugar da pergunta da trava quando esta vê pagamento ou compra.
-- `ActionStep.opensAReply` (Core): o clique só abre onde se escreve o comentário. O roteador marca, e a trava desmarca se a tela mostra um diálogo ou um texto escrito num campo. Nunca é decodificado.
+- `ActionStep.opensAReply` (Core): o clique só abre onde se escreve o comentário. O roteador marca, e a trava desmarca se a tela mostra um diálogo ou um texto escrito num campo, ou se foi lida pela metade (`truncated`). Nesse último caso o ciclo relê a tela uma vez antes de perguntar. Nunca é decodificado.
 - `ActionStep.finishesWhatWasApproved` (Core): o passo termina o mesmo ato a que a pessoa acabou de dizer sim (o "Repostar" do menu). O ciclo marca. Nunca é decodificado.
 - `ItemRequest.lacksText` e `ItemRequest.isGuess` (Core): comentário sem texto, e verbo que só vale se a tela confirmar.
 - `FastPathEngine.stopsFollowing(_:isTyped:)` e `ItemRequest.isFollow(takenBackBy:)` (Core): o pedido de deixar de seguir que começa com a palavra da parada ("para de seguir a Ana Luz"), e se ele desfaz o "seguir" que está em andamento. Aí a frase é uma parada. O nome se reconhece pela maiúscula; digitado, e sem nada para parar (`isTyped`), pode vir sem ela.

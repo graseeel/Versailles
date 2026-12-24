@@ -236,6 +236,7 @@ public struct SafetyStepGate: StepGate {
         guard let snapshot, !snapshot.truncated, snapshot.offscreenLeftOut != true else { return true }
         // The fields of a payment are often in a page of their own, out of reach.
         if snapshot.windowTitle.map(SubscriptionButton.tellsOfAPayment) == true || !UnreadParts.silentFrames(snapshot.elements).isEmpty { return true }
+        let hasPage = snapshot.elements.contains { $0.rawRole == "AXWebArea" }
         return snapshot.elements.contains { element in
             let texts = [element.title, element.label, element.value, element.placeholder, element.help].compactMap { $0 }
             if texts.contains(where: SubscriptionButton.tellsOfAPayment) { return true }
@@ -243,6 +244,8 @@ public struct SafetyStepGate: StepGate {
             case .textField, .textArea, .comboBox:
                 return PaymentAndIdentityData.isBlockedField(element, flows: [.checkout]) || texts.contains(where: SubscriptionButton.isAWayToPay)
             case .radio, .checkbox, .popUpButton: return texts.contains(where: SubscriptionButton.isAWayToPay)
+            // A bookmark called "PayPal", in the browser's own bar, pays nothing.
+            case .staticText, .button: return texts.contains(where: SubscriptionButton.isOnlyAWayToPay) && (!hasPage || isInsidePage(element, in: snapshot))
             default: return false
             }
         }
@@ -287,11 +290,13 @@ public struct SafetyStepGate: StepGate {
     }
 
     /// `step` as one that only opens a reply, if on this screen the press can send nothing: no dialog is open, and no field shows
-    /// something written. The address in a browser's bar and the words of a search are no draft.
+    /// something written. The address in a browser's bar and the words of a search are no draft. A part in sight that was not read
+    /// may be a field with one; what goes on below the view, as in any feed, is not beside the button.
     private static func checkingTheReply(_ step: ActionStep, on snapshot: AccessibilitySnapshot?) -> ActionStep {
         guard step.opensAReply else { return step }
         var step = step
-        guard let snapshot, case let .performElementAction(id, _) = step.action, let button = snapshot.elements.first(where: { $0.id == id }),
+        guard let snapshot, !snapshot.truncated, case let .performElementAction(id, _) = step.action,
+              let button = snapshot.elements.first(where: { $0.id == id }),
               ItemButtonWords.reading(of: button)?.action == .comment else {
             step.opensAReply = false
             return step

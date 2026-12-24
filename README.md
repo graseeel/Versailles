@@ -19,24 +19,36 @@ keys or subscriptions. It is written in Swift 6.
   Voice has a switch for turning it down, and your choice there always wins.
   Names it keeps mishearing go in Settings › Voice › Words you use.
 - **Acts on the screen.** Opens and closes apps, clicks, types, scrolls and
-  works through requests with several steps.
-- **Writes where you are.** With a note or a document open, "write a poem" goes
-  straight into it. Then say "make it longer", "go on" or "write it in the
-  notes". It only ever replaces text it typed itself.
+  works through requests with several steps. Say "click" and what a button or a
+  link says.
+- **Posts.** Likes, saves, reposts, comments, follows and unfollows for you, on
+  X and other sites: "like Debora's post", "comment on this post: nice day",
+  "stop following Ana Luz". When more than one post fits, it asks which one, and
+  you answer "Caio's" or "the second one".
+- **Writes and corrects.** With a note or a document open, "write a poem" goes
+  straight into it. With another app in front, "create a note" (or document, or
+  spreadsheet) opens Notes, Pages or Numbers and makes it there. Then say "go
+  on", "make it shorter", "change the title to Tide" or "delete the last line".
+  It works on your own text too, and changes only what you asked for.
+- **Conversation.** With "Listen when I call Versailles" on, you can go on right
+  after a request without the name: "a bit more", "now in English", "open the
+  second one". It remembers the last few exchanges for up to two minutes.
 - **Browser.** Opens sites by name, switches tabs, and searches YouTube, Google,
   Wikipedia, GitHub, Amazon and Mercado Livre.
 - **Music and video.** Play, pause, skip, seek, volume and full screen.
 - **Questions and sums.** Answers appear in the pill, the small panel where you
-  talk to it, and can be read aloud. Simple arithmetic, the date and the
-  time, here or in another city, are answered by the Mac itself.
+  talk to it, and can be read aloud. The Mac itself answers simple sums, the
+  time and date (here or in another city), "good morning" and "who are you?".
 - **Confirmations.** By default it asks before deleting something for good and
-  before using password managers or installers. In Settings you can also have it
-  ask before sending, paying, quitting apps and more. Some things, such as
-  password and card fields, are always blocked. When you asked by voice, answer
-  with a click, or just say "confirm" or "cancel". Paying, sharing and the like
-  also need its name ("Versailles, confirm"). Deleting, installers, password
-  managers, the terminal and system settings need the shortcut held down to
-  confirm, or a click.
+  before using password managers or installers. When you speak without the
+  shortcut, it also asks before sending, publishing, paying or buying. To post
+  and send without being asked, turn off "Send or publish, when I speak without
+  the shortcut". In Settings you can have it ask every time before sending,
+  paying, quitting apps and more. Some things, such as password and card fields,
+  are always blocked. When you asked by voice, answer with a click, or just say
+  "confirm" or "cancel". Paying, sharing and the like also need its name
+  ("Versailles, confirm"). Deleting, installers, password managers, the terminal
+  and system settings need the shortcut held down to confirm, or a click.
 - **Stops when told.** Say "stop" (or "pare"), press Escape, or take the mouse.
 
 Simple commands run on the Mac without calling a model. Everything else needs a
@@ -112,15 +124,16 @@ in System Settings.
   your request, text from the screen and screenshots.
   When a request goes on from the last one ("and how many people live there?")
   or comes right after it without the name, the text provider also gets your
-  last three exchanges, at most two minutes old. If you ask to change a text the
-  app just wrote, or to go on with it, the provider gets that text too. They stay
+  last three exchanges, at most two minutes old. If you ask to change or go on
+  with a text, the app's or your own, the provider gets that text too. They stay
   in memory, never in a file, and passwords and cards are left out.
 - **Listening for the name is off by default.** When on, the microphone stays
   open (macOS shows the orange dot) and audio is checked on the Mac until you
   call. For 25 seconds after a request, a short phrase without the name, even one
-  said to somebody else, may go to the text provider, as text and with the
-  screen, to tell whether it was for the app. What is clearly for somebody in the
-  room stays on the Mac.
+  said to somebody else, may go to the text provider, with the text of the
+  window in front and no picture, to tell whether it was for the app. What is
+  clearly for somebody in the room stays on the Mac, and so does everything said
+  with a password, bank or payment screen in front.
 - **The Mac's sound cleans the microphone.** With the microphone open (also
   while it waits for its name) and another app playing through a speaker, the
   app captures the Mac's sound too. It stays in memory: it is not saved to a file

@@ -175,6 +175,7 @@ open https://exemplo.com/news → open-url https://exemplo.com/news
 - Domínio falado sem esquema ganha `https://`. URL com esquema já presente é preservada.
 - "o site da/do/de X", "a página da/do X", "the X website", "X's site": site pelo nome (lista de sites e histórico), nunca o app de mesmo nome. Sem endereço conhecido ("abre o site do banco") → `planner`, com a tela, nunca a escolha de um item; o FastPath não inventa URL.
 - Pesquisa sem site (`SearchSites`, `WebSearchRouting`): "pesquisa", "googla", "search for" e "look up" abrem a busca na hora, em qualquer página. "Procura", "busca" e "find" também se dizem do que está na frente: numa página com campo de busca à vista, decide o modelo. "Nesta página", "neste site" e "nesta loja" ficam na página.
+- Com um site da tabela na frente, a busca sai nele, no país ou idioma aberto. Vão ao modelo: o que só diz qual, sem dizer o quê ("procura um mais barato", "find a red one"); o que é parte da página (avaliação, comentário, pedido, vendedor, tamanho); e "procura um…" ouvido por um microfone aberto sem ninguém ter chamado. Vão ao Google o tempo, o caminho, "perto de mim" e, fora de loja, o telefone, o endereço e o horário de um lugar, quando a busca começa por eles ou termina neles.
 
 ### 3.3 Navegação de página (scroll, abas, voltar, zoom)
 

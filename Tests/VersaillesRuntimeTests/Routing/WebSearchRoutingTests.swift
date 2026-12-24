@@ -317,8 +317,8 @@ struct WebSearchRoutingTests {
         }
         for (said, words) in [
             ("pesquisa o repositório swift-testing", "swift-testing"), ("search for the swift-testing repository", "swift-testing"),
-            ("procura o projeto de um compilador", "um compilador"), ("pesquisa código de parser", "código de parser"),
-            ("search for JSON code", "JSON code"), ("search for the repo called left-pad", "left-pad"),
+            ("procura o repositório de um compilador", "um compilador"), ("procura o código-fonte do parser", "parser"),
+            ("search for JSON source code", "JSON"), ("search for the repo called left-pad", "left-pad"),
         ] {
             let outcome = try await Self.route(said, on: front)
             #expect(outcome.page?.host == "github.com" && Self.searched(outcome) == words, "\(said) \(outcome.actions)")

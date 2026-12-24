@@ -450,7 +450,7 @@ struct WhereThePartsMeetTests {
         }
         #expect(detail == "ask")
         // Nor does the model, given an answer this Mac does not understand, know what was asked.
-        guard case .asked? = session.recent.conversation.exchanges().last?.outcome else {
+        guard case .asked? = session.recent.conversation.exchanges(now: session.waits.time).last?.outcome else {
             Issue.record("the conversation keeps no question")
             return
         }

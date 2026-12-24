@@ -136,7 +136,9 @@ struct ItemFlow {
 
     /// All that is on a button with a price. Without one, its numbers are only counts, which change by themselves.
     private static func price(on button: ScreenElement) -> String? {
+        // "Inscrever-se · 9,90" names no currency.
         [button.label, button.title, button.value].compactMap { $0 }.first { $0.unicodeScalars.contains { $0.properties.generalCategory == .currencySymbol } }
+            ?? PaidFollow.price(on: button)
     }
 
     // MARK: - What it opened

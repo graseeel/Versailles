@@ -377,14 +377,25 @@ final class Desk {
         }
     }
 
+    /// The drawn cursor, which goes away once the text is typed and before anybody has the result of the step.
+    private final class Cursor: PointerGuide, @unchecked Sendable {
+        /// Set before the request begins.
+        var goesAway: (@Sendable () async -> Void)?
+        func travel(to point: Point) async {}
+        func click() async {}
+        func beginTyping(near point: Point?) async {}
+        func finish() async { await goesAway?() }
+    }
+
     /// What was answered on the pill. `answer`: said right after, to what the pill asked. `approves`: what they say when they are asked leave.
     /// `stopsAt`: they say "stop", click with the mouse or ask for `next`, once this many blocks of text were typed; `meanwhile` happens right
-    /// before. `inDoubt`: nobody knows whether the words were for the assistant. `expires`: nobody answers what it asks.
+    /// before. `stopsBeforeTheResult`: they say "stop" when the last of them was typed, and the session does not know yet how it went.
+    /// `inDoubt`: nobody knows whether the words were for the assistant. `expires`: nobody answers what it asks.
     @discardableResult
     func say(
         _ text: String, then answer: String? = nil, locale: String = "pt-BR", after wait: Duration = .seconds(20), origin: RequestOrigin = .shortcut,
         overSound: Bool = false, inDoubt: Bool = false, approves: Bool = false, expires: Bool = false, stopsAt block: Int? = nil, clicking: Bool = false,
-        next: String? = nil, meanwhile: (@Sendable () -> Void)? = nil
+        stopsBeforeTheResult: Bool = false, next: String? = nil, meanwhile: (@Sendable () -> Void)? = nil
     ) async -> [String] {
         time.advance(by: wait)
         let editor = editor, journal = ActionJournal(), overlay = LoopFakeOverlay(confirmationBehavior: expires ? .hang : approves ? .approve() : .deny())
@@ -395,9 +406,10 @@ final class Desk {
             if inDoubt { words.goesOn = .perhaps }
             return words
         }
+        let cursor = Cursor(), allWasSeen = LoopLatch()
         let executor = ActionExecutor(
             input: editor, applications: FakeApplicationController(runningApplications: [editor.app]), accessibility: editor, textInserter: editor,
-            clock: RecordingClock(), style: { ActionStyle(typingMode: .fastTyping, visibility: .foreground) })
+            pointerGuide: stopsBeforeTheResult ? cursor : nil, clock: RecordingClock(), style: { ActionStyle(typingMode: .fastTyping, visibility: .foreground) })
         let coordinator = SessionCoordinator(
             dependencies: .init(
                 router: WritingRouter(engine: TurnRouterEngine(fastPath: FastPathEngine(), generator: generator)),
@@ -428,6 +440,16 @@ final class Desk {
                 }
             }
         }
+        if stopsBeforeTheResult {
+            let before = editor.text
+            cursor.goesAway = {
+                guard editor.stopping == nil, editor.text != before else { return }
+                editor.stopping = Task { await coordinator.interrupt(source: .voice) }
+                while await !overlay.states.contains(where: { $0.0 == .interrupted }) { await Task.yield() }
+                // A session that takes the change for over does not wait for the result: it gets none before all that it did was looked at.
+                if !executor.isChangingText { await allWasSeen.enterAndWait() }
+            }
+        }
         let silence = expires ? Task { [time] in
             // Nobody answers the question, and its time runs out.
             while await overlay.confirmationRequests.isEmpty, !Task.isCancelled { await Task.yield() }
@@ -443,7 +465,9 @@ final class Desk {
         notices = await overlay.states.compactMap(\.1)
         asked = await overlay.confirmationRequests.map(\.summary)
         steps = await journal.entries().map { ($0.redactedLine ?? "", $0.outcome) }
+        await allWasSeen.open()
         await coordinator.stop()
+        cursor.goesAway = nil
         return await overlay.answers.map(\.text)
     }
 }

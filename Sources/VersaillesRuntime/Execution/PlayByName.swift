@@ -27,6 +27,8 @@ struct PlayByName: Equatable {
     let looksInside: Bool
     /// "A música Oceano ali": the name without its last word, which may only say where. The page tells, when it lists just that.
     let nameBeforeThePlace: String?
+    /// With a capital, as a name is. "O mais curto" and "o vídeo oficial" may only describe one of those in view.
+    let isWritten: Bool
 
     /// The mark of the step that opens the search: the loop waits for the results behind it.
     static let rationale = "play by name"
@@ -133,16 +135,20 @@ struct PlayByName: Equatable {
         else { return nil }
         let query = words[index..<end].joined(separator: " ")
         guard let page = site.searchURL(for: query) else { return nil }
-        // "O vídeo do casamento" may be the person's own: one word that says whose or of what is looked for in view and searched nowhere.
-        // "Aquela música da …" was heard before, and "as músicas da …" are of somebody who has them: those are searched for.
-        let isOneWord = named.isWhose && !named.isIndefinite && rest.count == 1
-        let isSomebodys = named.isFar || named.isPlural && (isWritten || named.isMusic)
+        // "O vídeo do casamento", "aquele vídeo do casamento", "that video of the wedding" may be the person's own: one word that says whose or
+        // of what is looked for in view and searched nowhere. "Aquela música da …" was heard before, "aquele vídeo do Porta" is of somebody
+        // known, and "as músicas da …" are of somebody who has them: those are searched for.
+        let own = isWritten || named.isMusic ? rest : rest.drop(while: determiners.contains)
+        let isOneWord = named.isWhose && !named.isIndefinite && own.count == 1
+        let isSomebodys = (named.isFar || named.isPlural) && (isWritten || named.isMusic)
+        // "O episódio 5", "o clipe 3": which of them, for the page in view to tell. No search knows of what.
+        let isByNumber = FastPathEngine.isOneByNumber(query) || isKind && rest.count == 1 && Int(rest[index]).map((1...20).contains) == true
         return PlayByName(
-            query: query, page: isPointed || isOneWord && !isSomebodys ? nil : page, site: site.names[0], namesTheKind: isKind || placed,
+            query: query, page: isPointed || isByNumber || isOneWord && !isSomebodys ? nil : page, site: site.names[0], namesTheKind: isKind || placed,
             isPointed: isPointed, isPlaced: placed,
             asksWhich: !named.isPlural && (isPointed || (named.isDefinite || named.isFar) && (isKind || named.isWhose)),
             isPlural: named.isPlural, looksInside: isOneWord,
-            nameBeforeThePlace: isWhole && stop > index ? words[index..<stop].joined(separator: " ") : nil)
+            nameBeforeThePlace: isWhole && stop > index ? words[index..<stop].joined(separator: " ") : nil, isWritten: isWritten)
     }
 
     /// The answer to "Qual deles?", as the name of one of them: "o do KamiKit", "esse da Adele aí".
@@ -162,10 +168,10 @@ struct PlayByName: Equatable {
     }
 
     init(query: String, page: URL?, site: String, namesTheKind: Bool, isPointed: Bool = false, isPlaced: Bool = false, asksWhich: Bool = false,
-         isPlural: Bool = false, looksInside: Bool = false, nameBeforeThePlace: String? = nil) {
+         isPlural: Bool = false, looksInside: Bool = false, nameBeforeThePlace: String? = nil, isWritten: Bool = false) {
         (self.query, self.page, self.site, self.namesTheKind) = (query, page, site, namesTheKind)
         (self.isPointed, self.isPlaced, self.asksWhich) = (isPointed, isPlaced, asksWhich)
-        (self.isPlural, self.looksInside, self.nameBeforeThePlace) = (isPlural, looksInside, nameBeforeThePlace)
+        (self.isPlural, self.looksInside, self.nameBeforeThePlace, self.isWritten) = (isPlural, looksInside, nameBeforeThePlace, isWritten)
     }
 
     /// What comes before the name itself: "o", "uma", "esse vídeo ali do", "that one by".
@@ -548,9 +554,10 @@ struct PlayByName: Equatable {
     ]
     /// Once more: right after the verb, or after the thing.
     private static let again: [[String]] = [["de", "novo"], ["outra", "vez"], ["mais", "uma", "vez"], ["novamente"], ["again"], ["once", "more"]]
-    /// With nothing else, words that tell a place, another one or once more: no name, unless written as one.
+    /// With nothing else, words that tell a place, another one, once more or the sound itself: no name, unless written as one.
     private static let nameless: Set<String> = placeWords.union(placeDetails).union([
         "at", "in", "corner", "canto", "direito", "esquerdo", "other", "another", "novamente", "vez", "uma", "once", "more", "tudo", "everything",
+        "audio", "som", "sound",
     ])
     /// Words that point at something on the screen or in the player instead of naming it.
     private static let pointing: Set<String> = [

@@ -397,9 +397,11 @@ public final class RecentConversation: Sendable {
     }
 
     /// "Aumenta o volume", "abre o Notas", said when the app was waiting to hear which of the videos in `offer` to play: what the grammar
-    /// settles by itself is an order of its own. "Play" and "o próximo" may still be about them, and what this Mac says orders nothing.
+    /// settles by itself is an order of its own, and so are "mais alto", "pra baixo" and something else to play. "Play" and "o próximo" may
+    /// still be about them, and what this Mac says orders nothing.
     static func isAnotherOrder(_ transcript: Transcript, than offer: ShownByName.Offer, with engine: FastPathEngine) -> Bool {
         guard transcript.measured != .loudspeaker, !offer.isNamed(by: transcript.text) else { return false }
+        if ShownByName.Offer.isAnAmountOrAWay(transcript.text) || offer.lacks(whatIsAskedIn: transcript) { return true }
         let order = engine.evaluate(transcript: transcript, sessionOpen: true, snapshot: nil, lastActionLine: nil)
         guard order.route == .local, !order.stop, order.clarification == nil else { return false }
         switch order.intent {

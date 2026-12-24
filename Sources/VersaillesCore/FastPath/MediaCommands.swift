@@ -583,11 +583,12 @@ enum MediaCommands {
         return nil
     }
 
-    /// "Começa no minuto 2", "start the video at 1:30". "Começa em 2 minutos" and "start at 2:30" tell when.
+    /// "Começa no minuto 2", "start the video at minute 2". "Começa em 2 minutos" and "start the movie at 8:30" tell when.
     private static func startsAt(_ verb: String, _ marker: String, _ time: ArraySlice<String>, ofTheMedia: Bool) -> Bool {
         guard startVerbs.contains(verb) || verb == "put" && ofTheMedia else { return false }
         if marker == "do" { return time.first == "minuto" }
-        return ["no", "nos", "aos", "at"].contains(marker) && (ofTheMedia || time.contains { unit($0) != nil })
+        let isMeasured = time.contains { unit($0) != nil }
+        return marker == "at" && verb != "put" ? isMeasured : ["no", "nos", "aos", "at"].contains(marker) && (ofTheMedia || isMeasured)
     }
 
     /// How many words at the end of `words` say that the media goes on from what follows them: "a partir de", "desde", "from".
@@ -682,8 +683,8 @@ enum MediaCommands {
             let after = rest.dropFirst(index + 1)
             let isPercent = after.first == "percent" || after.first == "porcento"
                 || Array(after.prefix(2)) == ["por", "cento"]
-            // "30%" loses its sign in normalization: the number counts only before the media ("30 do vídeo").
-            guard isPercent || namesMedia && mark == nil, (0...100).contains(value) else { return nil }
+            // "30%" loses its sign in normalization.
+            guard isPercent || namesMedia && mark == nil && saysHowFar(words, rest[index]), (0...100).contains(value) else { return nil }
             fraction = Double(value) / 100
             anchorWords = [rest[index], "percent", "porcento", "por", "cento"]
         }
@@ -694,13 +695,30 @@ enum MediaCommands {
         return .seek(fraction: fraction)
     }
 
+    /// Whether `number` is how far into the media, with no "por cento": said before its name ("30 do vídeo") or after where to put it
+    /// ("o vídeo em 30"). Right after the name it is which one: "o episódio 5", "the track 4".
+    private static func saysHowFar(_ words: [String], _ number: String) -> Bool {
+        guard let index = words.firstIndex(of: number), index > 0 else { return false }
+        return ["em", "no", "nos", "ao", "aos", "at"].contains(words[index - 1]) || !words[..<index].contains(where: mediaNouns.contains)
+    }
+
+    /// Whether `words` are one of several by its number and nothing else: "o episódio 5", "the track number 7".
+    static func isOneByNumber(_ words: [String]) -> Bool {
+        var words = words[...]
+        while let first = words.first, determiners.contains(first) { words.removeFirst() }
+        guard let noun = words.popFirst(), mediaNouns.contains(noun) else { return false }
+        if let mark = words.first, ["numero", "number"].contains(mark) { words.removeFirst() }
+        return words.count == 1 && words.first.flatMap { Int($0) } != nil
+    }
+
     /// "Toca de novo essa música", "play this song again", "recomeça o vídeo": the one that plays, from its start. "Toca de novo" alone may be
     /// of anything just done, and "aquela música" is not the one that plays.
     private static func again(_ words: [String]) -> ScreenIntent? {
         guard let verb = words.first, words.contains(where: mediaNouns.contains) else { return nil }
         var rest = Array(words.dropFirst())
-        if !["recomeca", "recomece", "recomecar", "reinicia", "reinicie", "reiniciar", "restart", "replay"].contains(verb) {
-            guard ["toca", "toque", "tocar", "coloca", "coloque", "bota", "bote", "poe", "ponha", "reproduz", "reproduza", "play", "put"].contains(verb),
+        if !restartVerbs.contains(verb) {
+            // "Coloca o áudio de novo", after a "tira o som", is of the sound: the media stays where it is.
+            guard ["toca", "toque", "tocar", "reproduz", "reproduza", "play"].contains(verb) || putOnVerbs.contains(verb), !rest.contains("audio"),
                   let mark = againMarks.first(where: { contains(rest, $0) }),
                   let start = rest.indices.first(where: { rest[$0...].starts(with: mark) }) else { return nil }
             rest.removeSubrange(start..<(start + mark.count))
@@ -708,6 +726,24 @@ enum MediaCommands {
         guard only(rest, mediaNouns.union(["o", "a", "esse", "essa", "este", "esta", "the", "this", "on"])) else { return nil }
         return .seek(fraction: 0)
     }
+    private static let restartVerbs: Set<String> = ["recomeca", "recomece", "recomecar", "reinicia", "reinicie", "reiniciar", "restart", "replay"]
+    private static let putOnVerbs: Set<String> = ["coloca", "coloque", "bota", "bote", "poe", "ponha", "put"]
+
+    /// What `input`, which moves the media, asks of a player that is stopped. "Volta pro começo do vídeo" and "coloca o vídeo no minuto 3" ask
+    /// for nothing more: nil.
+    static func whenStopped(words input: [String]) -> WhenStopped? {
+        switch intent(words: input) {
+        case .seek?, .seekTo?: break
+        default: return nil
+        }
+        let words = trimmingSoftTail(expandingFullScreen(input))
+        guard let verb = words.first, putOnVerbs.contains(verb) else {
+            return words.first.map { goOnVerbs.contains($0) || restartVerbs.contains($0) } == true ? .playsFromThere : nil
+        }
+        if againMarks.contains(where: { contains(words, $0) }) { return .playsOn }
+        return words.indices.contains { startMark(words[...$0]) != nil } ? .playsFromThere : nil
+    }
+
     /// "Uma vez" is normalized with a number, or not.
     private static let againMarks: [[String]] = [
         ["de", "novo"], ["outra", "vez"], ["mais", "uma", "vez"], ["mais", "1", "vez"], ["novamente"], ["again"], ["once", "more"],
@@ -778,13 +814,30 @@ extension FastPathEngine {
     }
 }
 
+/// What a request that moves the media asks of a player that is stopped.
+public enum WhenStopped: Sendable {
+    /// "Toca essa música de novo", "toca a partir do minuto 2": it goes there and plays.
+    case playsFromThere
+    /// "Coloca a música de novo": it only plays, from where it was.
+    case playsOn
+}
+
 public extension FastPathEngine {
+    /// The words of the request, without the name and what only leads in to it.
+    private func requestWords(_ transcript: Transcript) -> [String] {
+        var words = TextNormalizer.words(TextNormalizer.normalize(transcript.text))
+        if let first = words.first, config.wakeWordVariants.contains(first) { words.removeFirst() }
+        return TextNormalizer.words(Self.stripRequestLeadIns(words.joined(separator: " ")))
+    }
+
+    /// What `transcript` asks of a player that is stopped, besides a point of the media; nil when it only moves it, or is about something else.
+    func whenStopped(_ transcript: Transcript) -> WhenStopped? { MediaCommands.whenStopped(words: requestWords(transcript)) }
+
     /// Whether some part of the request plays or pauses, also as one of two commands ("volta para o Notas e pausa a
     /// música"). Needs no list of apps: it is only for knowing whether to ask the system what is playing.
     func saysPlayOrPause(_ transcript: Transcript) -> Bool {
-        var words = TextNormalizer.words(TextNormalizer.normalize(transcript.text))
-        if let first = words.first, config.wakeWordVariants.contains(first) { words.removeFirst() }
-        let body = TextNormalizer.words(Self.stripRequestLeadIns(words.joined(separator: " ")))
+        let body = requestWords(transcript)
+        if MediaCommands.whenStopped(words: body) != nil { return true }
         return body.split(whereSeparator: { ["e", "and", "depois", "then"].contains($0) }).contains { part in
             if case .media = MediaCommands.intent(words: Array(part)) { return true }
             return false
@@ -798,6 +851,9 @@ public extension FastPathEngine {
 
     /// Whether `text` is a time of what plays, with the words that mark it, and no name: "a partir do minuto 2", "from 1:30", "desde o começo".
     static func isATimeOfTheMedia(_ text: String) -> Bool { MediaCommands.isATime(TextNormalizer.words(TextNormalizer.normalize(text))) }
+
+    /// Whether `text` is one of several by its number alone: "o episódio 5", "track 7".
+    static func isOneByNumber(_ text: String) -> Bool { MediaCommands.isOneByNumber(TextNormalizer.words(TextNormalizer.normalize(text))) }
 
     /// Whether the request names the music or the sound ("pausa a música"), not the video on screen.
     func namesWhatIsHeard(_ transcript: Transcript) -> Bool {

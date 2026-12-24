@@ -216,6 +216,31 @@ public struct ScreenIntentResolver: Sendable {
             || anotherTabIsSounding(elements)
     }
 
+    /// Whether what is on `snapshot` is a player that is stopped: it offers Play and nothing there offers Pause. With neither, what the system
+    /// says of the sound tells, unless a player is there with its controls hidden.
+    static func isStopped(on snapshot: AccessibilitySnapshot?, audioPlaying: Bool?) -> Bool {
+        let elements = (snapshot?.elements ?? []).filter { $0.subrole != ScreenElement.floatingPlayerSubrole }
+        guard buttons(in: elements, named: ScreenControlVocabulary.pause).isEmpty else { return false }
+        if !buttons(in: elements, named: ScreenControlVocabulary.play).filter(isOnScreen).isEmpty { return true }
+        return audioPlaying == false && PlayerControls.player(among: elements) == nil
+    }
+
+    /// The play button of the player on `snapshot`, when it is stopped: the only one there, or the only one drawn on the player.
+    static func playButton(on snapshot: AccessibilitySnapshot?) -> ScreenElement? {
+        guard let snapshot, isStopped(on: snapshot, audioPlaying: nil) else { return nil }
+        let all = buttons(in: snapshot.elements, named: ScreenControlVocabulary.play)
+            .filter { $0.subrole != ScreenElement.floatingPlayerSubrole && isOnScreen($0) }
+        let its = all.count > 1 ? all.filter { PlayerControls.isOnThePlayer($0, PlayerControls.player(in: snapshot)?.frame) } : all
+        return its.count == 1 ? its[0] : nil
+    }
+
+    /// What `transcript`, which the grammar reads as `intent`, is on the screen in front: "coloca a música de novo", with the player stopped,
+    /// is to play on and not to go back.
+    static func asked(_ intent: ScreenIntent, by transcript: Transcript, on snapshot: AccessibilitySnapshot?, audioPlaying: Bool?) -> ScreenIntent {
+        guard case .seek = intent, FastPathEngine().whenStopped(transcript) == .playsOn, isStopped(on: snapshot, audioPlaying: audioPlaying) else { return intent }
+        return .media(.play)
+    }
+
     /// Which player: what is sounding wins over what is muted or plays by itself in a feed. When the one on
     /// screen is muted, or a tab behind is the one sounding, the system's media key goes to the active media
     /// session. The key toggles, so it is only pressed with a sign that something is playing (or, with no

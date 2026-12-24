@@ -12,7 +12,25 @@ struct SpokenAmount: Hashable, Sendable {
         var many: String
         /// The sign before a sum of money, which then has cents.
         var money: String?
+
+        /// What things are sold by and work is paid by: "40 vezes 2 quilos" may be a price.
+        var isPaidBy: Bool { weights.contains(one) || volumes.contains(one) || times.contains(one) }
+        /// Whether `number` is how many of another unit there are in it, or it in another: 60 minutes, 100 centimeters.
+        func turns(with number: Decimal) -> Bool {
+            if times.contains(one) || ["minuto", "minute"].contains(one) { return [7, 12, 24, 30, 52, 60, 365].contains(number) }
+            return money == nil && [100, 1000].contains(number)
+        }
+        /// "Duas horas" and "mais 20", "dois quilos" and "mais 300": the smaller unit, which people leave out. `value`: how much there is.
+        func leavesOut(_ number: Decimal, of value: Decimal) -> Bool {
+            guard isPaidBy || ["km", "quilômetro", "kilometer"].contains(one), number >= 10 else { return false }
+            return ["hora", "hour"].contains(one) || number >= abs(value)
+        }
     }
+    private static let weights: Set<String> = [
+        "kg", "g", "quilo", "quilograma", "grama", "tonelada", "libra", "kilo", "kilogram", "gram", "ton", "pound", "ounce",
+    ]
+    private static let volumes: Set<String> = ["l", "ml", "litro", "mililitro", "liter", "milliliter", "gallon", "cup"]
+    private static let times: Set<String> = ["hora", "dia", "semana", "mês", "ano", "hour", "day", "week", "month", "year"]
 
     /// `text`: lowercase, with no accents. Nil when a word is neither a part of the number nor of its unit.
     static func read(_ text: String, number: (String) -> Decimal?) -> SpokenAmount? {
@@ -126,6 +144,9 @@ enum SpokenNumber {
         // `room`: the next part must be smaller than this, the place the last one filled.
         var total = 0, group: Int?, room = 1000, scaleRoom = Int.max, joined = true
         for (index, word) in words.enumerated() {
+            // "100 e 50" and "cem e cinquenta" are of reais and cents: a hundred and fifty is written "150", and said "cento e cinquenta".
+            let next = words.dropFirst(index + 1).first { !["e", "and"].contains($0) }
+            if let next, number(word) != nil && number(next) != nil || word == "cem" && scales[next] == nil { return nil }
             if ["e", "and"].contains(word) {
                 guard !joined, index + 1 < words.count else { return nil }
                 joined = true

@@ -93,12 +93,30 @@ public final class RecentConversation: Sendable {
         var isCut = false
         /// The model put it in a text that was there.
         var isAdded = false
+        /// Its first line is the title a new note was asked for with, typed as it was said.
+        var hasTitle = false
         /// "Poema": what it was asked for as. Set as it is kept (`note`).
         fileprivate(set) var noun: String?
         fileprivate(set) var at: ContinuousClock.Instant?
 
         init(whole: String, app: AppRef? = nil, isFromScreen: Bool = false) {
             (self.whole, self.app, self.isFromScreen) = (whole, app, isFromScreen)
+        }
+
+        /// What is below its title, for that alone to be written again: nobody asked for another title. Nil with none, or with nothing below it.
+        var belowItsTitle: Text? {
+            guard hasTitle, let end = whole.firstIndex(where: \.isNewline), let first = whole[end...].firstIndex(where: { !$0.isWhitespace }) else { return nil }
+            var text = self
+            (text.whole, text.start, text.hasTitle) = (String(whole[first...]), start.map { $0 + whole[..<first].utf16.count }, false)
+            return text
+        }
+
+        /// Whether the first line of `new`, which takes its place, is a title too: this one, or another above the same text.
+        func keepsATitle(as new: String) -> Bool {
+            var next = self
+            next.whole = new
+            guard let below = belowItsTitle, let nextBelow = next.belowItsTitle else { return false }
+            return TextPlacement.isAll(below.whole, of: nextBelow.whole) || whole.prefix { !$0.isNewline } == new.prefix { !$0.isNewline }
         }
 
         /// A line more in a list of theirs, or a date after a sentence: "make it shorter" is then of all that is there, and not of that alone.

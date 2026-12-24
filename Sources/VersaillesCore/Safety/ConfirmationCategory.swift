@@ -199,14 +199,14 @@ public enum ConfirmationCategoryPolicy {
         // The person chose not to be asked: somebody near the Mac sends and publishes like the shortcut.
         if !asksWithoutShortcut, speaker == .caller || speaker == .anyone, onlyReachesOthers(step, reasons: reasons, context: context) {
             return speaker == .anyone
-                && asksWhenAnyoneMayHaveSpoken(step, reasons: reasons.filter { !reachingOthers.contains($0) }, context: context)
+                && asksWhenAnyoneMayHaveSpoken(step, askedBy: speaker, reasons: reasons.filter { !reachingOthers.contains($0) }, context: context)
         }
         return switch speaker {
         case .person: false
         case .caller: !calledInSilence.isDisjoint(with: reasons)
-        case .anyone, .overheard: asksWhenAnyoneMayHaveSpoken(step, reasons: reasons, context: context)
+        case .anyone, .overheard: asksWhenAnyoneMayHaveSpoken(step, askedBy: speaker, reasons: reasons, context: context)
         case .loudspeaker:
-            asksWhenAnyoneMayHaveSpoken(step, reasons: reasons, context: context) || mayCommitUnseen(step, context: context)
+            asksWhenAnyoneMayHaveSpoken(step, askedBy: speaker, reasons: reasons, context: context) || mayCommitUnseen(step, context: context)
         }
     }
 
@@ -224,17 +224,19 @@ public enum ConfirmationCategoryPolicy {
     /// Whether a step waits for a question when its request may have come from a loudspeaker: it sends, publishes,
     /// pays, buys, approves, deletes, quits, signs out, leaves without saving, copies, cuts or pastes; it accepts,
     /// calls, joins, blocks or replaces; it types over what a field holds or into a payment's, or puts a text in the place of
-    /// another; or it hands an address to an app that is no browser (`tel:`). Clicking,
-    /// typing, opening, scrolling, playing, searching and closing a window or a tab do not.
+    /// another, unless that one is the assistant's own and the words were for it; or it hands an address to an app that is no
+    /// browser (`tel:`). Clicking, typing, opening, scrolling, playing, searching and closing a window or a tab do not.
     ///
     /// Judged by what the step does, not by its category: a step of the local grammar runs with reasons that fit no
     /// category, and those are asked too.
-    private static func asksWhenAnyoneMayHaveSpoken(_ step: ActionStep, reasons: [SafetyReason], context: SafetyContext) -> Bool {
+    private static func asksWhenAnyoneMayHaveSpoken(
+        _ step: ActionStep, askedBy speaker: RequestSpeaker, reasons: [SafetyReason], context: SafetyContext
+    ) -> Bool {
         let own = Set(reasons).subtracting(contextReasons)
         if !own.isDisjoint(with: lastingReasons) { return true }
         if own.contains(.possibleDataLoss) { return !closesOnlyASurface(step.action, target: context.target) }
         if SafetyTextAnalysis.isPasteInvocation(step.action, element: context.target.element) { return true }
-        if changesWhatThePersonFilledIn(step, field: context.target.element) { return true }
+        if changesWhatThePersonFilledIn(step, field: context.target.element, askedBy: speaker) { return true }
         if case let .openURL(url) = step.action {
             return !SafetyTextAnalysis.isOrdinaryWebURL(url)
         }
@@ -247,14 +249,19 @@ public enum ConfirmationCategoryPolicy {
 
     /// Typing over what a field holds, or into one that says how much is paid and to whom: the person may send it later
     /// without seeing that it changed. A search is typed over all the time.
-    private static func changesWhatThePersonFilledIn(_ step: ActionStep, field: ScreenElement?) -> Bool {
+    private static func changesWhatThePersonFilledIn(_ step: ActionStep, field: ScreenElement?, askedBy speaker: RequestSpeaker) -> Bool {
         guard let field, !SafetyTextAnalysis.isSearchField(field) else { return false }
+        let takesSome: Bool
         switch step.action {
-        case .typeText, .setValue: break
+        case .typeText: takesSome = step.replacesFieldText || step.replacedText != nil
+        case .setValue: takesSome = step.replacesFieldText || step.takesOnlyItsOwnText
         default: return false
         }
-        // A value that was not read may be there. A text the assistant wrote is what the person keeps in it now.
-        if step.replacesFieldText || step.replacedText != nil, field.value?.isEmpty != true { return true }
+        // What the assistant has just written is no work of the person's: whoever talks to it may have it changed. Words that may be for
+        // somebody else, or a loudspeaker's, may not.
+        let isFree = step.takesOnlyItsOwnText && speaker == .anyone
+        // A value that was not read may be there.
+        if takesSome, !isFree, field.value?.isEmpty != true { return true }
         return isPaymentDetail(field)
     }
 

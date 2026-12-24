@@ -243,6 +243,12 @@ final class EditorOnScreen: AccessibilityReader, InputDriver, TextInserter, @unc
                       isFocused: field.key == state.focused, actions: [], app: app)
     }
 
+    /// The application in front and its window, read in short. Nothing gets another number: a step may still point at the last reading.
+    var glance: ObservationUpdate {
+        with { ObservationUpdate(snapshot: AccessibilitySnapshot(
+            app: $0.front ?? app, windowTitle: "Sem título", elements: [], capturedAt: Date(timeIntervalSince1970: 1_700_000_000))) }
+    }
+
     /// The window as the session gets it: a value the planner may not see says only how long it is.
     var screen: ObservationUpdate {
         with { state in
@@ -360,6 +366,7 @@ final class Desk {
         let editor: EditorOnScreen
         func currentObservation() async throws -> ObservationUpdate { editor.screen }
         func reobserve(after action: Action) async throws -> ObservationUpdate { editor.screen }
+        func glance() async -> ObservationUpdate? { editor.glance }
     }
 
     /// What the editor says of itself: it edits documents, and Return only breaks their lines. A chat says that it is one.
@@ -372,18 +379,21 @@ final class Desk {
 
     /// What was answered on the pill. `answer`: said right after, to what the pill asked. `approves`: what they say when they are asked leave.
     /// `stopsAt`: they say "stop", click with the mouse or ask for `next`, once this many blocks of text were typed; `meanwhile` happens right
-    /// before.
+    /// before. `inDoubt`: nobody knows whether the words were for the assistant. `expires`: nobody answers what it asks.
     @discardableResult
     func say(
         _ text: String, then answer: String? = nil, locale: String = "pt-BR", after wait: Duration = .seconds(20), origin: RequestOrigin = .shortcut,
-        overSound: Bool = false, approves: Bool = false, stopsAt block: Int? = nil, clicking: Bool = false, next: String? = nil, meanwhile: (@Sendable () -> Void)? = nil
+        overSound: Bool = false, inDoubt: Bool = false, approves: Bool = false, expires: Bool = false, stopsAt block: Int? = nil, clicking: Bool = false,
+        next: String? = nil, meanwhile: (@Sendable () -> Void)? = nil
     ) async -> [String] {
         time.advance(by: wait)
-        let editor = editor, journal = ActionJournal(), overlay = LoopFakeOverlay(confirmationBehavior: approves ? .approve() : .deny())
+        let editor = editor, journal = ActionJournal(), overlay = LoopFakeOverlay(confirmationBehavior: expires ? .hang : approves ? .approve() : .deny())
         let now = Date(timeIntervalSince1970: 1_700_000_000)
         func heard(_ text: String) -> Transcript {
-            Transcript(id: UUID(), text: text, isFinal: true, locale: locale, startedAt: now, updatedAt: now, providerID: "apple-speech",
-                       origin: origin, soundWhileSaid: overSound, isJudgedRequest: true)
+            var words = Transcript(id: UUID(), text: text, isFinal: true, locale: locale, startedAt: now, updatedAt: now, providerID: "apple-speech",
+                                   origin: origin, soundWhileSaid: overSound, isJudgedRequest: true)
+            if inDoubt { words.goesOn = .perhaps }
+            return words
         }
         let executor = ActionExecutor(
             input: editor, applications: FakeApplicationController(runningApplications: [editor.app]), accessibility: editor, textInserter: editor,
@@ -418,7 +428,16 @@ final class Desk {
                 }
             }
         }
+        let silence = expires ? Task { [time] in
+            // Nobody answers the question, and its time runs out.
+            while await overlay.confirmationRequests.isEmpty, !Task.isCancelled { await Task.yield() }
+            while !Task.isCancelled {
+                time.advance(by: .seconds(30))
+                await Task.yield()
+            }
+        } : nil
         await coordinator.runTurn(transcript: heard(text))
+        silence?.cancel()
         await editor.stopping?.value
         if let answer { await coordinator.runTurn(transcript: heard(answer)) }
         notices = await overlay.states.compactMap(\.1)

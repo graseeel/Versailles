@@ -110,6 +110,36 @@ struct OneThingToDeleteTests {
         #expect(read(said)?.name == name.filter { !AskedDeletion.telling($0).isEmpty }, "\(said)")
     }
 
+    @Test("what is pointed at, and what is only named", arguments: [
+        ("apaga essa nota do mercado", true), ("delete this groceries note", true), ("apaga essa nota", true), ("apaga isso", true), ("apaga essa nota aí do mercado", true),
+        ("apaga a nota do mercado", false), ("apaga a nota", false), ("a nota do mercado, apaga ela", false), ("apaga aquela nota do mercado", false), ("delete the groceries note", false),
+    ])
+    func points(_ said: String, _ points: Bool) { #expect(AskedDeletion.thing(in: said)?.points == points, "\(said)") }
+
+    @Test("two things in one order are not one", arguments: [
+        "apaga essa nota e a do mercado", "apaga essa nota e mercado", "apaga a nota do mercado e a do dentista", "apaga a do mercado e essa nota", "delete this note and the groceries one",
+        "apaga esse e-mail e o da Ana", "apaga essa nota, a do mercado", "deleta aí a nota do mercado e a do dentista",
+    ])
+    func two(_ said: String) { #expect(AskedDeletion.thing(in: said) == nil, "\(said) \(String(describing: read(said)))") }
+
+    @Test("one thing in several parts is one", arguments: [
+        ("apaga a nota pão e leite", ["pao", "leite"]), ("deleta aí a nota do mercado", ["mercado"]), ("delete the milk and eggs note", ["milk", "eggs"]), ("manda esse e-mail da Ana pro lixo", ["ana"]),
+        ("essa nota do mercado, apaga ela", ["mercado"]), ("apaga essa nota do mercado, por favor", ["mercado"]), ("apaga o e-mail da Ana e da Bia", ["ana", "bia"]),
+    ])
+    func oneInParts(_ said: String, _ name: [String]) { #expect(read(said)?.name == name, "\(said) \(String(describing: read(said)))") }
+
+    @Test("a file is what its ending says, when it has one", arguments: [
+        ("apaga essa foto", "Gastos.xlsx", false), ("apaga essa foto", "praia.HEIC", true), ("apaga essa foto", "praia", true), ("apaga o áudio", "Gastos.xlsx", false), ("apaga esse áudio", "Aula 3.m4a", true),
+        ("apaga essa gravação", "Tela.mov", true), ("apaga essa música", "Tela.mov", false), ("apaga esse vídeo", "Tela.mov", true), ("apaga esse vídeo", "praia.png", false),
+        ("apaga esse PDF", "Contrato.docx", false), ("apaga esse PDF", "Contrato.pdf", true), ("apaga essa planilha", "Gastos.numbers", true), ("delete this spreadsheet", "Gastos.txt", false),
+        ("apaga essa pasta", "Gastos.xlsx", false), ("apaga essa pasta", "Projeto 1.2", true), ("apaga essa pasta", "Contratos", true), ("apaga essa pasta", "Casa do Sr. Silva", true),
+        // Any file is one, and what is only in its name says nothing.
+        ("apaga esse arquivo", "praia.png", true), ("delete this document", "Gastos.xlsx", true), ("apaga o arquivo foto da praia", "foto da praia.txt", true), ("apaga essa nota", "Lista.txt", true), ("apaga isso", "Gastos.xlsx", true),
+    ])
+    func whatAFileIs(_ said: String, _ name: String, _ mayBe: Bool) throws {
+        #expect(AskedDeletion.mayBe(try #require(AskedDeletion.thing(in: said)), name) == mayBe, "\(said) \(name)")
+    }
+
     @Test("a line whose name is in the words, by one taken for a courtesy, may be the one they mean", arguments: [
         ("apaga a nota mãe", "Mãe", true), ("joga essa nota no lixo", "Lixo", true), ("apaga o arquivo relatório completo", "Relatório completo", true), ("delete the open note", "Open", true),
         ("apaga a nota beleza", "Dicas de beleza", true), ("apaga o arquivo completo", "Relatório completo", true), ("apaga essa nota", "Dicas de beleza", false), ("apaga essa nota agora", "Mercado", false), ("apaga a nota", "Nota", false), ("apaga a nota lista do mercado", "Mercado", false),
@@ -191,6 +221,41 @@ struct OwnDeletionRiskTests {
             target.app = AppRef(bundleID: "com.example.chat", name: "Papo", pid: 8)
             target.sensitiveFlows = [.messaging]
         }.1 == [.permanentDelete])
+    }
+
+    /// The Mac's own applications have a Trash, or "Apagadas Recentemente". Anywhere else only the window can say so.
+    @Test("where nobody knows of a way back it is asked about like what has none")
+    func mayKeepNothing() throws {
+        let commands = [Action.performElementAction(Self.row.id, name: Self.lixo), .performElementAction(Self.row.id, name: "Menu:Delete note"), .press(try KeyCombo(key: "delete")),
+                        .press(try KeyCombo(key: "forward-delete")), .press(try KeyCombo(key: "delete", modifiers: [.command]))]
+        let unknown = AppRef(bundleID: "com.example.mural", name: "Mural", pid: 8)
+        for action in commands {
+            let (risk, reasons) = judge(action) { $0.app = unknown }
+            #expect(risk == .high && reasons == [.permanentDelete], "\(action) \(reasons)")
+            #expect(judge(action) { ($0.app, $0.surroundings.showsWhereDeletedThingsStay) = (unknown, true) }.1 == [.possibleDataLoss], "\(action)")
+            for bundle in ["com.apple.mail", "com.apple.reminders", "com.apple.finder", "com.apple.Photos"] {
+                #expect(judge(action) { $0.app = AppRef(bundleID: bundle, name: "Um", pid: 9) }.1 == [.possibleDataLoss], "\(bundle) \(action)")
+            }
+        }
+        // What leaves the item where it is, and a letter of a text, are as they were.
+        let text = ScreenElement(id: ElementID(rawValue: "e2"), role: .textArea, rawRole: "AXTextArea", value: "pão", isFocused: true)
+        for (action, element) in [(Action.performElementAction(Self.row.id, name: "Remover dos favoritos"), Self.row), (.press(try KeyCombo(key: "delete")), text)] {
+            let there = judge(action) { ($0.app, $0.element) = (unknown, element) }, inNotes = judge(action) { $0.element = element }
+            #expect(there.0 == inNotes.0 && there.1 == inNotes.1 && !there.1.contains(.permanentDelete), "\(action)")
+        }
+    }
+
+    @Test("a screen that is suspected does not say what is kept")
+    func suspected() throws {
+        let now = Date(timeIntervalSince1970: 0)
+        var target = TargetContext(app: AppRef(bundleID: "com.example.mural", name: "Mural", pid: 8), element: Self.row)
+        target.surroundings.showsWhereDeletedThingsStay = true
+        for (taint, injection, isKept) in [(TaintState.clean, Double?.none, true), (.contaminated(since: now, reasons: [.injectionScore]), nil, false), (.clean, 0.9, false)] {
+            let judged = SafetyGate().evaluate(
+                step: ActionStep(id: UUID(), action: .press(try KeyCombo(key: "delete")), origin: .planner),
+                context: SafetyContext(target: target, injectionProbability: injection, now: now), taint: taint, requestText: "apaga esse item")
+            #expect(judged.reasons.contains(.permanentDelete) != isKept, "\(taint) \(judged.reasons)")
+        }
     }
 
     @Test("all there is takes a yes, however it goes; what is pointed at does not", arguments: [

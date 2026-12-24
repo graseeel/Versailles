@@ -683,15 +683,20 @@ public enum SpokenMessages: Sendable {
 
     // MARK: - One item, deleted
 
-    /// "Apaguei a nota “Mercado”. Ela fica em Apagadas Recentemente." `place`: where the window says that deleted things stay. `canUndo`: the
-    /// application offers to take it back.
+    /// "Apaguei a nota “Mercado”. Ela está em “Apagadas Recentemente”." `place`: where the window says that deleted things stay, as it calls it.
+    /// `canUndo`: the application offers to take it back. `messages`: how many went, of a line that stood for a whole conversation; zero when nobody
+    /// knows how many.
     static func itemDeleted(
-        _ kind: AskedDeletion.Kind?, name: String?, place: String?, canUndo: Bool = false, preferredLanguages: [String] = Locale.preferredLanguages
+        _ kind: AskedDeletion.Kind?, name: String?, messages: Int? = nil, place: String?, canUndo: Bool = false,
+        preferredLanguages: [String] = Locale.preferredLanguages
     ) -> String {
         let pt = isPortuguese(preferredLanguages), noun = (kind ?? .item).portuguese
-        let kept = place.map { pt ? " \(noun.hasPrefix("a ") ? "Ela" : "Ele") fica em \($0)." : " It stays in \($0)." }
+        let kept = place.map { pt ? " \(noun.hasPrefix("a ") ? "Ela" : "Ele") está em “\($0)”." : " It is in “\($0)”." }
             ?? (canUndo ? pt ? " ⌘Z traz de volta." : " ⌘Z brings it back." : "")
-        return (pt ? "Apaguei " : "Deleted ") + deletedItem(kind, name, portuguese: pt) + "." + kept
+        let all = messages.map { count in
+            count > 1 ? pt ? ", com \(count) mensagens" : ", with \(count) messages" : pt ? ", com todas as mensagens dela" : ", with all of its messages"
+        } ?? ""
+        return (pt ? "Apaguei " : "Deleted ") + deletedItem(messages == nil ? kind : .called("conversa"), name, portuguese: pt) + all + "." + kept
     }
 
     static func itemNotDeleted(_ kind: AskedDeletion.Kind?, name: String?, preferredLanguages: [String] = Locale.preferredLanguages) -> String {

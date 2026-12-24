@@ -21,6 +21,9 @@ private final class ListWindow: Observer, MenuCommandPressing, @unchecked Sendab
     static let reminders = AppRef(bundleID: "com.apple.reminders", name: "Lembretes", pid: 502)
     static let mail = AppRef(bundleID: "com.apple.mail", name: "Mail", pid: 503)
     static let finder = AppRef(bundleID: "com.apple.finder", name: "Finder", pid: 504)
+    static let chat = AppRef(bundleID: "net.whatsapp.WhatsApp", name: "WhatsApp", pid: 506)
+    /// Nobody knows whether it keeps what is deleted in it.
+    static let unknown = AppRef(bundleID: "com.example.mural", name: "Mural", pid: 505)
 
     let reader: LiveTreeAccessibilityReader
     let input = FakeInputDriver()
@@ -32,6 +35,8 @@ private final class ListWindow: Observer, MenuCommandPressing, @unchecked Sendab
     var place = "Notas"
     /// Whether the cursor is in the text on the right; otherwise the list has the focus.
     var isInTheText = true
+    /// What has the focus when it is neither of them.
+    var focusedOn: String?
     var title: String? = "Notas"
     /// The commands of the menu that delete what is chosen, and work now.
     var menu: [String] = []
@@ -58,6 +63,14 @@ private final class ListWindow: Observer, MenuCommandPressing, @unchecked Sendab
     var isOfferedByTheCell = false
     /// The answer to an action never comes.
     var isUnanswered = false
+    /// The application gives the same element to whatever comes to that place of the list.
+    var reusesItsLines = false
+    /// So many more are chosen out of sight, which only the list itself says. Nil: it says nothing.
+    var chosenOutOfSight: Int?
+    /// What happens in it while its menu is read.
+    var duringTheMenu: ((ListWindow) -> Void)?
+    /// What the line of a conversation has besides its texts.
+    var conversation: [(role: ElementRole, raw: String, label: String?, value: String?)] = []
 
     private(set) var deleted: [String] = []
     private(set) var ways: [String] = []
@@ -99,14 +112,17 @@ private final class ListWindow: Observer, MenuCommandPressing, @unchecked Sendab
         if isAPage { add("page", .group, "AXWebArea", in: "window", Rect(x: 200, y: 40, width: 300, height: 760)) }
         add("list", .list, "AXTable", in: isAPage ? "page" : "window", Rect(x: 200, y: 40, width: 300, height: 760))
         for (index, line) in (hasLostTheLines ? [] : lines).enumerated() {
-            let y = Double(60 + index * 60)
-            add("line.\(line.title)", .row, "AXRow", in: "list", Rect(x: 200, y: y, width: 300, height: 56), isSelected: chosen.contains(line.title), actions: isOfferedByTheCell ? [] : line.actions)
-            add("line.\(line.title).cell", .cell, "AXCell", in: "line.\(line.title)", Rect(x: 200, y: y, width: 300, height: 56), actions: isOfferedByTheCell ? line.actions : [])
+            let y = Double(60 + index * 60), key = "line.\(reusesItsLines ? "#\(index)" : line.title)"
+            add(key, .row, "AXRow", in: "list", Rect(x: 200, y: y, width: 300, height: 56), isSelected: chosen.contains(line.title), actions: isOfferedByTheCell ? [] : line.actions)
+            add("\(key).cell", .cell, "AXCell", in: key, Rect(x: 200, y: y, width: 300, height: 56), actions: isOfferedByTheCell ? line.actions : [])
             // The title comes last in the tree and first on the screen, as in the notes.
             for (place, text) in line.more.enumerated() {
-                add("line.\(line.title).\(place)", .staticText, "AXStaticText", in: "line.\(line.title).cell", Rect(x: Double(210 + place * 60), y: y + 30, width: 50, height: 16), value: text)
+                add("\(key).\(place)", .staticText, "AXStaticText", in: "\(key).cell", Rect(x: Double(210 + place * 60), y: y + 30, width: 50, height: 16), value: text)
             }
-            add("line.\(line.title).title", .staticText, "AXStaticText", in: "line.\(line.title).cell", Rect(x: 210, y: y + 6, width: 200, height: 18), value: line.title)
+            add("\(key).title", .staticText, "AXStaticText", in: "\(key).cell", Rect(x: 210, y: y + 6, width: 200, height: 18), value: line.title)
+            for (place, part) in conversation.enumerated() {
+                add("\(key).more.\(place)", part.role, part.raw, in: "\(key).cell", Rect(x: Double(460 + place * 16), y: y + 30, width: 14, height: 14), label: part.label, value: part.value)
+            }
         }
         add("text", .textArea, "AXTextArea", in: "window", Rect(x: 500, y: 40, width: 700, height: 760), value: "\(chosen.first ?? "")\npão, leite")
         if isAsking {
@@ -115,13 +131,23 @@ private final class ListWindow: Observer, MenuCommandPressing, @unchecked Sendab
         }
         reader.withState { state in
             state.nodes = nodes
-            state.focusedKey = isInTheText ? "text" : "list"
+            state.focusedKey = focusedOn ?? (isInTheText ? "text" : "list")
+            state.choices = chosenOutOfSight.map { ["list": .items(chosen.count + $0, first: lines.first { chosen.contains($0.title) }?.title)] } ?? [:]
         }
     }
 
     private var hasLostTheLines: Bool { losesTheLines && !ways.isEmpty }
 
     // MARK: - What happens in it
+
+    /// Something the person or another device does in it.
+    func change(_ what: (ListWindow) -> Void) {
+        lock.withLock {
+            settle()
+            what(self)
+            draw()
+        }
+    }
 
     private func delete(_ titles: Set<String>) {
         guard !isStuck else { return }
@@ -133,7 +159,8 @@ private final class ListWindow: Observer, MenuCommandPressing, @unchecked Sendab
     private func settle() {
         let effects = reader.effects, keys = input.recordedPrimitives()
         for effect in effects[seenEffects...] where effect.kind == "perform" {
-            let title = effect.key.dropFirst("line.".count).replacingOccurrences(of: ".cell", with: "")
+            let line = effect.key.dropFirst("line.".count).replacingOccurrences(of: ".cell", with: "")
+            let title = line.hasPrefix("#") ? Int(line.dropFirst()).flatMap { lines.indices.contains($0) ? lines[$0].title : nil } ?? "" : line
             guard effect.value != "AXPress" else {
                 ways.append("escolhe \(title)")
                 (chosen, isInTheText) = ([title], isInTheText && keepsTheCursor)
@@ -165,6 +192,7 @@ private final class ListWindow: Observer, MenuCommandPressing, @unchecked Sendab
 
     func pressMenuItem(titledAnyOf titles: [String], in app: AppRef, timeout: Duration) async -> MenuCommandOutcome {
         lock.withLock {
+            duringTheMenu?(self)
             guard app == reader.app, let command = menu.first(where: { shown in titles.contains { ScreenIntentResolver.normalizedName($0) == ScreenIntentResolver.normalizedName(shown) } }) else {
                 return .notPressed
             }
@@ -265,6 +293,37 @@ private final class ShortWaits: @unchecked Sendable {
     }
 }
 
+/// The gate, and what happens in the window right after it judged a step: while its question waits or, with none, before it goes out.
+private final class GateAndMeanwhile: StepGate, @unchecked Sendable {
+    private let gate = SafetyStepGate(preferencesStore: InMemoryConfirmationPreferencesStore())
+    private let lock = NSLock()
+    private var judged = 0
+    private let changes: [Int: @Sendable () -> Void]
+    init(_ changes: [Int: @Sendable () -> Void]) { self.changes = changes }
+
+    func evaluate(step: ActionStep, context: StepGateContext) async -> StepGateDecision {
+        let decision = await gate.evaluate(step: step, context: context)
+        let place = lock.withLock { () -> Int in
+            defer { judged += 1 }
+            return judged
+        }
+        changes[place]?()
+        return decision
+    }
+
+    func lineBreaks(typedBy step: ActionStep, context: StepGateContext) async -> LineBreakRule { await gate.lineBreaks(typedBy: step, context: context) }
+}
+
+/// What the lists of the window say is chosen in them, as the application gives it to the gate.
+private struct WhatTheListsSay: StepGateContextEnrichmentProvider {
+    let reader: LiveTreeAccessibilityReader
+    func enrichment(for step: ActionStep, snapshot: AccessibilitySnapshot?) async -> StepGateContextEnrichment {
+        var known = StepGateContextEnrichment()
+        if let snapshot { known.again = await StepReread.of(step.action, on: snapshot, with: reader) }
+        return known
+    }
+}
+
 private struct Sound: MediaPlaybackProbing {
     let isPlaying: Bool
     func isAudioPlaying() async -> Bool? { false }
@@ -279,17 +338,19 @@ struct ItemDeletionTests {
         let overlay: LoopFakeOverlay
         let coordinator: SessionCoordinator
 
-        init(_ window: ListWindow, answers: LoopFakeOverlay.ConfirmationBehavior = .approve(), sound: Bool = false, steps: [ActionStep]? = nil) {
+        /// `meanwhile`: what happens in the window right after the step of that place was judged.
+        init(_ window: ListWindow, answers: LoopFakeOverlay.ConfirmationBehavior = .approve(), sound: Bool = false, steps: [ActionStep]? = nil,
+             meanwhile: [Int: @Sendable (ListWindow) -> Void] = [:]) {
             self.window = window
             router = Router(steps)
             overlay = LoopFakeOverlay(confirmationBehavior: answers)
             coordinator = SessionCoordinator(
                 dependencies: SessionCoordinator.Dependencies(
-                    router: router, gate: SafetyStepGate(preferencesStore: InMemoryConfirmationPreferencesStore()),
+                    router: router, gate: GateAndMeanwhile(meanwhile.mapValues { change in { window.change(change) } }),
                     executor: ActionExecutor(input: window.input, applications: FakeApplicationController(runningApplications: [window.reader.app]),
                                              accessibility: window.reader, menuCommand: window),
                     observer: window, voice: FakeVoiceIO(), overlay: overlay, journal: ActionJournal(), eventBus: EventBus(),
-                    mediaPlayback: Sound(isPlaying: sound), recentRequest: RecentRequest()),
+                    gateContextEnrichmentProvider: WhatTheListsSay(reader: window.reader), mediaPlayback: Sound(isPlaying: sound), recentRequest: RecentRequest()),
                 configuration: SessionCoordinatorConfiguration(interruptedDisplayDuration: .milliseconds(80)),
                 timeSource: ShortWaits().source)
         }
@@ -302,6 +363,8 @@ struct ItemDeletionTests {
         }
 
         var shown: [String] { get async { await overlay.states.compactMap(\.1) } }
+        /// The last words that the person sees.
+        var said: String? { get async { await shown.last { !$0.isEmpty } } }
         var questions: [String] { get async { await overlay.confirmationRequests.map(\.onScreen) } }
     }
 
@@ -535,8 +598,13 @@ struct ItemDeletionTests {
             #expect(SpokenMessages.itemDeleted(kind, name: "Mercado", place: nil, preferredLanguages: [language]) == plain)
             #expect(SpokenMessages.itemDeleted(kind, name: "Cartão 4111 1111 1111 1111", place: nil, preferredLanguages: [language]) == hidden)
         }
-        #expect(SpokenMessages.itemDeleted(kind, name: "Mercado", place: "Apagadas", preferredLanguages: ["pt-BR"]) == "Apaguei a nota “Mercado”. Ela fica em Apagadas.")
-        #expect(SpokenMessages.itemDeleted(nil, name: nil, place: "Lixo", preferredLanguages: ["pt-BR"]) == "Apaguei o item. Ele fica em Lixo.")
+        #expect(SpokenMessages.itemDeleted(kind, name: "Mercado", place: "Apagadas", preferredLanguages: ["pt-BR"]) == "Apaguei a nota “Mercado”. Ela está em “Apagadas”.")
+        #expect(SpokenMessages.itemDeleted(nil, name: nil, place: "Lixo", preferredLanguages: ["pt-BR"]) == "Apaguei o item. Ele está em “Lixo”.")
+        for (messages, language, said) in [(3, "pt-BR", "Apaguei a conversa “Fatura”, com 3 mensagens. Ela está em “Lixo”."), (3, "en-US", "Deleted the conversation “Fatura”, with 3 messages. It is in “Lixo”."),
+                                           (0, "pt-BR", "Apaguei a conversa “Fatura”, com todas as mensagens dela. Ela está em “Lixo”.")] {
+            #expect(SpokenMessages.itemDeleted(.listed(by: ListWindow.mail), name: "Fatura", messages: messages, place: "Lixo", preferredLanguages: [language]) == said)
+        }
+        #expect(SpokenMessages.itemDeleted(kind, name: "Mercado", place: "Trash", preferredLanguages: ["en-US"]) == "Deleted the note “Mercado”. It is in “Trash”.")
     }
 
     @Test("the place where it stays is told although it only shows up then")
@@ -596,6 +664,362 @@ struct ItemDeletionTests {
         #expect(window.deleted == ["Dois"])
     }
 
+    // MARK: - The yes is for that item
+
+    /// A mailbox with three messages, the first one chosen, and the focus in the list.
+    private func mailbox(_ place: String = "Entrada", menu: [String] = []) -> ListWindow {
+        let window = ListWindow(ListWindow.mail, ["Fatura", "Convite", "Recibo"].map { .init(title: $0) }, chosen: ["Fatura"])
+        (window.places, window.place, window.menu, window.isInTheText) = (["Entrada", "Lixo"], place, menu, false)
+        return window
+    }
+
+    @Test("another one chosen while the question waits stays, by the menu and by the key", arguments: [["Apagar"], []], [true, false])
+    func anotherIsChosenMeanwhile(_ menu: [String], _ isInTheTrash: Bool) async {
+        let window = mailbox(isInTheTrash ? "Lixo" : "Entrada", menu: menu)
+        let session = Session(window, sound: !isInTheTrash, meanwhile: [0: { $0.chosen = ["Convite"] }])
+        await session.say("apaga essa mensagem", byShortcut: isInTheTrash)
+        #expect(await session.questions == [isInTheTrash ? localizedText("Apagar para sempre a mensagem “Fatura”?", "Delete the message “Fatura” forever?")
+            : localizedText("Apagar a mensagem “Fatura”?", "Delete the message “Fatura”?")])
+        #expect(window.snapshot().elements.isEmpty == false && window.deleted == [])
+        #expect(window.ways == [])
+        #expect(await session.said == SpokenMessages.targetChanged())
+    }
+
+    @Test("so does the next one, when the item leaves by itself", arguments: [["Apagar"], []])
+    func theItemLeavesMeanwhile(_ menu: [String]) async {
+        let window = mailbox("Lixo", menu: menu)
+        let session = Session(window, meanwhile: [0: { ($0.lines, $0.chosen) = (Array($0.lines.dropFirst()), ["Convite"]) }])
+        await session.say("apaga essa mensagem")
+        _ = window.snapshot()
+        #expect(window.deleted == [] && window.ways == [])
+        #expect(await session.said == SpokenMessages.targetChanged())
+    }
+
+    @Test("one more chosen beside it: nothing goes", arguments: [["Apagar"], []])
+    func oneMoreIsChosen(_ menu: [String]) async {
+        let window = mailbox("Lixo", menu: menu)
+        let session = Session(window, meanwhile: [0: { $0.chosen = ["Fatura", "Convite"] }])
+        await session.say("apaga essa mensagem")
+        _ = window.snapshot()
+        #expect(window.deleted == [] && window.ways == [])
+        #expect(await session.said == SpokenMessages.targetChanged())
+    }
+
+    @Test("one more chosen out of sight, which only the list itself knows: nothing goes", arguments: [["Apagar"], []])
+    func oneMoreOutOfSight(_ menu: [String]) async {
+        for more in [0, 1] {
+            let window = mailbox(menu: menu), session = Session(window)
+            window.change { $0.chosenOutOfSight = more }
+            await session.say("apaga essa mensagem")
+            _ = window.snapshot()
+            #expect(window.deleted == (more == 0 ? ["Fatura"] : []) && window.ways.isEmpty == (more == 1), "\(more) \(window.ways)")
+            #expect(await (session.said == SpokenMessages.targetChanged()) == (more == 1))
+        }
+    }
+
+    @Test("two messages of the same person are told by the rest of the line", arguments: [true, false])
+    func twoOfTheSamePerson(_ isAsked: Bool) async {
+        @Sendable func message(_ subject: String, _ time: String) -> ListWindow.Line { .init(title: "Ana", more: [time, subject], actions: [ListWindow.lixo]) }
+        // The very same line and name, and another message: this one is not what was asked about.
+        let window = ListWindow(ListWindow.mail, [message("Fatura", "10:32"), .init(title: "Beto", more: ["9:10", "Convite"])], chosen: ["Ana"])
+        (window.reusesItsLines, window.isInTheText, window.places) = (true, false, ["Entrada", "Lixo"])
+        let session = Session(window, sound: isAsked, meanwhile: [0: { $0.lines[0] = message("Oferta", "11:47") }])
+        await session.say("apaga essa mensagem", byShortcut: !isAsked)
+        _ = window.snapshot()
+        #expect(window.deleted == [] && window.ways == [])
+        #expect(await session.said == SpokenMessages.targetChanged())
+        // Only the time went on: it is the same one.
+        let same = ListWindow(ListWindow.mail, [message("Fatura", "agora"), .init(title: "Beto", more: ["9:10", "Convite"])], chosen: ["Ana"])
+        (same.isInTheText, same.places) = (false, ["Entrada", "Lixo"])
+        await Session(same, sound: isAsked, meanwhile: [0: { $0.lines[0] = message("Fatura", "há 1 min") }]).say("apaga essa mensagem", byShortcut: !isAsked)
+        #expect(same.deleted == ["Ana"])
+    }
+
+    @Test("the line of a conversation takes all of its messages, and the notice says how many", arguments: [
+        ([(.button, "AXButton", "3 mensagens", nil)], 3), ([(.button, "AXButton", "12", nil)], 12), ([(.other, "AXDisclosureTriangle", nil, nil), (.staticText, "AXStaticText", nil, "4")], 4),
+        ([(.other, "AXDisclosureTriangle", nil, nil)], 0), ([(.staticText, "AXStaticText", nil, "4")], nil), ([(.button, "AXButton", "1", nil)], nil), ([], nil),
+    ] as [([(ElementRole, String, String?, String?)], Int?)])
+    func aConversation(_ parts: [(ElementRole, String, String?, String?)], _ messages: Int?) async {
+        let window = mailbox(menu: ["Apagar"])
+        window.conversation = parts.map { (role: $0.0, raw: $0.1, label: $0.2, value: $0.3) }
+        let session = Session(window)
+        await session.say("apaga essa mensagem")
+        #expect(window.deleted == ["Fatura"])
+        #expect(await session.said == SpokenMessages.itemDeleted(.listed(by: ListWindow.mail), name: "Fatura", messages: messages, place: "Lixo"))
+    }
+
+    @Test("a refusal of the menu does not become the key for another one")
+    func theMenuRefusesAndAnotherIsChosen() async {
+        // No question at all: the shortcut was held. The choice moves right before the menu, which has no such command.
+        let window = mailbox(), session = Session(window, meanwhile: [0: { $0.chosen = ["Convite"] }])
+        await session.say("apaga essa mensagem")
+        _ = window.snapshot()
+        #expect(window.deleted == [] && window.ways == [])
+        #expect(await session.said == SpokenMessages.targetChanged())
+    }
+
+    @Test("nor when the choice moves while the menu is read, or one more is chosen out of sight", arguments: [false, true])
+    func theChoiceMovesDuringTheMenu(_ isOutOfSight: Bool) async {
+        let window = mailbox(), session = Session(window)
+        window.change { $0.chosenOutOfSight = 0 }
+        window.duringTheMenu = { if isOutOfSight { $0.chosenOutOfSight = 1 } else { $0.chosen = ["Convite"] } }
+        await session.say("apaga essa mensagem")
+        _ = window.snapshot()
+        #expect(window.deleted == [] && window.ways == [])
+        #expect(await session.said == SpokenMessages.targetChanged())
+    }
+
+    @Test("a line that holds another item by then: the item goes from where it is", arguments: [true, false])
+    func theLineIsAnothers(_ isAsked: Bool) async {
+        let window = ListWindow.ofNotes()
+        window.reusesItsLines = true
+        // One more arrives from the phone, and every line goes one place down.
+        let session = Session(window, sound: isAsked, meanwhile: [0: { $0.lines.insert(.init(title: "Chegou agora", actions: [ListWindow.lixo]), at: 0) }])
+        await session.say("apaga essa nota", byShortcut: !isAsked)
+        #expect(await session.questions.count == (isAsked ? 1 : 0))
+        #expect(window.deleted == ["Mercado"])
+        #expect(window.ways == ["Mercado: lixo"])
+    }
+
+    @Test("a line that holds another item, and the item is nowhere: nothing goes", arguments: [true, false])
+    func theItemIsNowhere(_ isAsked: Bool) async {
+        let window = ListWindow.ofNotes()
+        window.reusesItsLines = true
+        window.menu = ["Apagar Nota"]
+        let session = Session(window, sound: isAsked, meanwhile: [0: { ($0.lines[1].title, $0.chosen) = ("Outra coisa", ["Outra coisa"]) }])
+        await session.say("apaga essa nota", byShortcut: !isAsked)
+        _ = window.snapshot()
+        #expect(window.deleted == [] && window.ways == [])
+        #expect(await session.said == SpokenMessages.targetChanged())
+    }
+
+    @Test("the key a model asked for is for the one of the question too", arguments: [true, false])
+    func theModelsKeyAndAnotherChosen(_ clicksFirst: Bool) async throws {
+        let window = mailbox("Lixo")
+        for index in window.lines.indices { window.lines[index].actions = ["AXPress"] }
+        window.change { _ in }
+        let row = try #require(window.snapshot().elements.first { $0.role == .row && $0.frame?.minX == 200 })
+        let key = LoopTestFixtures.step(.press(try KeyCombo(key: "delete")))
+        let steps = (clicksFirst ? [LoopTestFixtures.step(.performElementAction(row.id, name: "AXPress"))] : []) + [key]
+        let session = Session(window, steps: steps, meanwhile: [clicksFirst ? 1 : 0: { $0.chosen = ["Convite"] }])
+        await session.say("apaga essa mensagem")
+        _ = window.snapshot()
+        #expect(await session.questions.count == 1)
+        #expect(window.deleted == [] && !window.ways.contains("tecla"))
+        #expect(await session.said == SpokenMessages.targetChanged())
+    }
+
+    @Test("the yes to a model's key is for as many as the question told, out of sight too", arguments: [(0, 0), (0, 1), (1, 1), (1, 0), (1, 2)])
+    func theYesIsForSoMany(_ before: Int, _ after: Int) async throws {
+        let window = mailbox("Lixo"), key = LoopTestFixtures.step(.press(try KeyCombo(key: "delete")))
+        window.change { $0.chosenOutOfSight = before }
+        let session = Session(window, steps: [key], meanwhile: [0: { $0.chosenOutOfSight = after }])
+        await session.say("apaga essa mensagem")
+        _ = window.snapshot()
+        #expect(await session.questions == [before == 0 ? localizedText("Apagar para sempre a mensagem “Fatura”?", "Delete the message “Fatura” forever?")
+            : localizedText("Apagar para sempre a mensagem “Fatura” e mais 1 item?", "Delete the message “Fatura” and 1 more item forever?")])
+        #expect(window.ways == (before == after ? ["tecla"] : []), "\(before) \(after)")
+        #expect(await (session.said == SpokenMessages.targetChanged()) == (before != after), "\(before) \(after)")
+    }
+
+    @Test("with no question, only the line is looked at again before it goes, however long the list is")
+    func whatItCosts() async {
+        let window = ListWindow((0..<200).map { .init(title: "Nota \($0)", actions: [ListWindow.lixo]) }, chosen: ["Nota 7"])
+        await Session(window).say("apaga essa nota")
+        #expect(window.deleted == ["Nota 7"])
+        // The screen once, to know which one it is; then the line that is acted on and the three texts in it.
+        let cost = window.reader.withState(\.beforeTheFirstEffect)
+        #expect(cost?.snapshots == 1 && cost?.looks == 4, "\(String(describing: cost))")
+    }
+
+    // MARK: - Which one, among icons
+
+    /// Files as icons: pictures that are neither lines nor cells, with the name in the picture or in a text under it.
+    private func icons(_ names: [String], chosen: String, namesAreApart: Bool = false, isCut: Bool = false) -> AccessibilitySnapshot {
+        var elements = [ScreenElement(id: ElementID(rawValue: "w"), role: .window, rawRole: "AXWindow", frame: Rect(x: 0, y: 0, width: 900, height: 600)),
+                        ScreenElement(id: ElementID(rawValue: "l"), role: .list, rawRole: "AXList", frame: Rect(x: 200, y: 40, width: 700, height: 560), isFocused: true,
+                                      parent: ElementID(rawValue: "w"), depth: 1)]
+        for (index, name) in names.enumerated() {
+            let frame = Rect(x: Double(220 + index * 120), y: 60, width: 100, height: 100), id = ElementID(rawValue: "i\(index)")
+            elements.append(ScreenElement(id: id, role: namesAreApart ? .group : .image, rawRole: namesAreApart ? "AXGroup" : "AXImage", label: namesAreApart ? nil : name,
+                                          frame: frame, isSelected: name == chosen, actions: ["AXOpen"], parent: ElementID(rawValue: "l"), depth: 2))
+            guard namesAreApart else { continue }
+            elements.append(ScreenElement(id: ElementID(rawValue: "t\(index)"), role: .staticText, rawRole: "AXStaticText", value: name,
+                                          frame: Rect(x: frame.minX, y: 162, width: 100, height: 16), parent: id, depth: 3))
+        }
+        return AccessibilitySnapshot(app: ListWindow.finder, windowTitle: "Documentos", elements: elements, capturedAt: Date(timeIntervalSince1970: 0), truncated: isCut)
+    }
+
+    @Test("a file is told from the others beside it, whatever they are made of", arguments: [false, true])
+    func amongIcons(_ namesAreApart: Bool) {
+        let screen = icons(["Relatório.pdf", "Relatório final.pdf", "Notas.txt"], chosen: "Relatório final.pdf", namesAreApart: namesAreApart)
+        #expect(ItemDeletion("apaga o arquivo relatório", on: screen)?.name == "Relatório.pdf")
+        #expect(ItemDeletion("apaga o arquivo relatório final", on: screen)?.name == "Relatório final.pdf")
+        #expect(ItemDeletion("apaga esse arquivo", on: screen)?.name == "Relatório final.pdf")
+        // Two that fit as much: the model reads it.
+        let two = icons(["Relatório novo.pdf", "Relatório final.pdf"], chosen: "Relatório final.pdf", namesAreApart: namesAreApart)
+        #expect(ItemDeletion("apaga o arquivo relatório", on: two) == nil)
+    }
+
+    @Test("a file that is only not chosen any more did not go")
+    func anIconLetGo() throws {
+        let before = icons(["Um.pdf", "Dois.pdf"], chosen: "Dois.pdf"), deletion = try #require(ItemDeletion("apaga esse arquivo", on: before))
+        for chosen in ["Um.pdf", ""] { #expect(!deletion.isGone(from: icons(["Um.pdf", "Dois.pdf"], chosen: chosen)), "\(chosen)") }
+        for chosen in ["Um.pdf", ""] { #expect(deletion.isGone(from: icons(["Um.pdf"], chosen: chosen)), "\(chosen)") }
+    }
+
+    // MARK: - What they call it
+
+    /// The focus is in the list, which is what "isso" and "esse item" need. Beside a text they are about the text.
+    private func listing(_ app: AppRef, _ titles: [String] = ["Contrato", "Mercado"], chosen: String = "Mercado", isInTheText: Bool = false) -> ListWindow {
+        let window = ListWindow(app, titles.map { .init(title: $0, actions: [ListWindow.lixo]) }, chosen: [chosen])
+        window.isInTheText = isInTheText
+        if app == ListWindow.unknown { (window.title, window.places, window.place) = ("Mural", ["Tudo", "Casa"], "Tudo") }
+        return window
+    }
+
+    @Test("a thing that the application does not list is not the line it is in", arguments: [
+        ("apaga esse PDF", ListWindow.notes), ("apaga essa planilha", ListWindow.notes), ("apaga esse documento", ListWindow.mail), ("apaga esse arquivo", ListWindow.mail),
+        ("delete this file", ListWindow.notes), ("apaga essa nota", ListWindow.finder), ("apaga esse lembrete", ListWindow.finder), ("apaga essa conversa", ListWindow.finder),
+        ("apaga esse contato", ListWindow.finder), ("apaga a nota do mercado", ListWindow.finder), ("apaga essa foto", ListWindow.chat), ("apaga esse áudio", ListWindow.chat),
+        ("apaga esse vídeo", ListWindow.chat), ("apaga essa mensagem", ListWindow.chat), ("apaga esse item", ListWindow.chat), ("apaga isso", ListWindow.chat),
+        // Nobody knows what this one lists, and nothing in it says so.
+        ("apaga essa nota", ListWindow.unknown), ("apaga essa mensagem", ListWindow.unknown), ("apaga essa foto", ListWindow.unknown),
+    ])
+    func notWhatIsListed(_ said: String, _ app: AppRef) async {
+        let session = Session(listing(app))
+        await session.say(said)
+        _ = session.window.snapshot()
+        #expect(session.window.deleted == [] && session.window.ways == [], "\(said) \(app.name)")
+        #expect(await session.router.askedModel == 1, "\(said) \(app.name)")
+        #expect(await session.questions == [], "\(said) \(app.name)")
+    }
+
+    @Test("what the application lists is, by any of its names", arguments: [
+        ("apaga esse documento", ListWindow.finder, "o arquivo"), ("apaga esse PDF", ListWindow.finder, "o arquivo"), ("apaga essa pasta", ListWindow.finder, "a pasta"),
+        ("apaga essa foto", ListWindow.finder, "a foto"), ("apaga essa planilha", ListWindow.finder, "o arquivo"), ("apaga esse item", ListWindow.finder, "o item"), ("apaga isso", ListWindow.finder, "o item"),
+        ("apaga essa tarefa", ListWindow.reminders, "o lembrete"), ("apaga esse e-mail", ListWindow.mail, "a mensagem"), ("apaga esse item", ListWindow.notes, "a nota"), ("apaga isso", ListWindow.notes, "a nota"),
+        ("apaga essa conversa", ListWindow.chat, "a conversa"),
+    ])
+    func whatIsListed(_ said: String, _ app: AppRef, _ called: String) async throws {
+        let deletion = try #require(ItemDeletion(said, on: listing(app).snapshot()), "\(said) \(app.name)")
+        #expect(deletion.name == "Mercado")
+        #expect(deletion.failedMessage(preferredLanguages: ["pt-BR"]) == "Não consegui apagar \(called) “Mercado”.")
+    }
+
+    @Test("a file that is something else by its ending is not the one they mean")
+    func anotherKindOfFile() async throws {
+        let screen = listing(ListWindow.finder, ["Praia.png", "Gastos.xlsx"], chosen: "Gastos.xlsx").snapshot()
+        for said in ["apaga essa foto", "apaga o áudio", "apaga esse PDF", "apaga essa pasta", "erase this photo"] { #expect(ItemDeletion(said, on: screen) == nil, "\(said)") }
+        for said in ["apaga essa planilha", "apaga esse arquivo", "apaga esse item", "delete this document"] { #expect(ItemDeletion(said, on: screen)?.name == "Gastos.xlsx", "\(said)") }
+        #expect(ItemDeletion("apaga a foto praia", on: screen)?.name == "Praia.png")
+        // Nor for the key of a model, which chose the wrong one.
+        let row = try #require(screen.elements.first { $0.role == .row && $0.isSelected && $0.frame?.minX == 200 })
+        #expect(!ItemDeletion.mayBeOf("apaga essa foto", theLineWith: row, on: screen) && ItemDeletion.mayBeOf("apaga essa planilha", theLineWith: row, on: screen))
+    }
+
+    @Test("\"esse item\", with the cursor in the text of the note, is a line of it", arguments: ["apaga esse item", "apaga isso", "apaga o item mercado", "delete this item"])
+    func anItemOfTheText(_ said: String) async {
+        let session = Session(listing(ListWindow.notes, isInTheText: true))
+        await session.say(said)
+        #expect(session.window.ways == [], "\(said)")
+        #expect(await session.router.askedModel == 1, "\(said)")
+    }
+
+    @Test("with the focus on neither the list nor a text, only what is called by its kind is settled here")
+    func theFocusIsElsewhere() {
+        let window = listing(ListWindow.notes)
+        window.focusedOn = "places"
+        for said in ["apaga esse item", "apaga isso", "apaga o item mercado"] { #expect(ItemDeletion(said, on: window.snapshot()) == nil, "\(said)") }
+        #expect(ItemDeletion("apaga essa nota", on: window.snapshot())?.name == "Mercado")
+        window.focusedOn = nil
+        #expect(ItemDeletion("apaga esse item", on: window.snapshot())?.name == "Mercado")
+    }
+
+    @Test("an item is told by the whole of its name")
+    func anItemByName() {
+        let screen = listing(ListWindow.notes, ["Pão de queijo", "Mercado"]).snapshot()
+        #expect(ItemDeletion("apaga o item pão", on: screen) == nil)
+        #expect(ItemDeletion("apaga o item pão de queijo", on: screen)?.name == "Pão de queijo")
+        #expect(ItemDeletion("apaga a nota do pão", on: screen)?.name == "Pão de queijo")
+    }
+
+    @Test("where nobody knows what is listed, the place or the command has to say it", arguments: ["title", "place", "command"])
+    func thePlaceSaysIt(_ what: String) {
+        for (said, isIt) in [("apaga essa tarefa", true), ("apaga essa nota", false), ("apaga esse PDF", false)] {
+            let window = listing(ListWindow.unknown)
+            (window.places, window.place) = (["Tudo", "Minhas tarefas"], what == "place" ? "Minhas tarefas" : "Tudo")
+            if what == "title" { window.title = "Tarefas de hoje" }
+            window.lines[1].actions = [what == "command" ? "Name:Apagar tarefa\nTarget:0x0\nSelector:(null)" : ListWindow.lixo]
+            #expect((ItemDeletion(said, on: window.snapshot()) != nil) == isIt, "\(what) \(said)")
+        }
+    }
+
+    @Test("a chat nobody knows, by what its window says, loses no conversation for an item of it")
+    func anUnknownChat() {
+        let window = listing(ListWindow.unknown)
+        (window.places, window.place) = (["Tudo", "Conversas"], "Conversas")
+        #expect(ItemDeletion("apaga essa conversa", on: window.snapshot())?.name == "Mercado")
+        for said in ["apaga esse item", "apaga isso", "apaga essa mensagem", "apaga essa foto"] { #expect(ItemDeletion(said, on: window.snapshot()) == nil, "\(said)") }
+    }
+
+    // MARK: - The one they point at
+
+    @Test("\"essa nota do mercado\" is the one that is open, not the one of that very name", arguments: [
+        ("apaga essa nota do mercado", "Lista do mercado", "Lista do mercado"), ("delete this mercado note", "Lista do mercado", "Lista do mercado"), ("apaga essa nota aí do mercado", "Lista do mercado", "Lista do mercado"),
+        ("apaga essa nota mercado", "Mercado", "Mercado"), ("apaga a nota do mercado", "Lista do mercado", "Mercado"),
+        // The one that is open is another: the model reads it.
+        ("apaga essa nota do mercado", "Compras de sábado", nil), ("apaga esta nota mercado", "Compras de sábado", nil),
+        // Two notes.
+        ("apaga essa nota e a do mercado", "Compras de sábado", nil), ("apaga essa nota e a do mercado", "Lista do mercado", nil), ("apaga a do mercado e essa nota", "Lista do mercado", nil),
+        ("apaga a nota do mercado e a de sábado", "Compras de sábado", nil), ("delete this note and the mercado one", "Mercado", nil),
+    ] as [(String, String, String?)])
+    func thePointedOne(_ said: String, _ chosen: String, _ goes: String?) async {
+        let session = Session(listing(ListWindow.notes, ["Mercado", "Lista do mercado", "Compras de sábado"], chosen: chosen, isInTheText: true))
+        await session.say(said)
+        #expect(session.window.deleted == (goes.map { [$0] } ?? []), "\(said)")
+        #expect(await session.router.askedModel == (goes == nil ? 1 : 0), "\(said)")
+        #expect(await session.questions == [])
+    }
+
+    // MARK: - Where nobody knows of a way back
+
+    @Test("an application that may keep nothing asks once, by the name of the item", arguments: ["own", "menu", "key"])
+    func mayKeepNothing(_ way: String) async {
+        for isInSight in [false, true] {
+            let window = ListWindow(ListWindow.unknown, ["Um", "Dois"].map { .init(title: $0, actions: way == "own" ? ["Apagar"] : []) }, chosen: ["Dois"])
+            (window.places, window.place, window.isInTheText) = (isInSight ? ["Tudo", "Lixeira"] : ["Tudo", "Casa"], "Tudo", false)
+            if way == "menu" { window.menu = ["Apagar"] }
+            let session = Session(window)
+            await session.say("apaga esse item")
+            let questions = await session.questions
+            #expect(questions.count == (isInSight ? 0 : 1), "\(way) \(questions)")
+            #expect(questions.allSatisfy { $0.contains("“Dois”") && !$0.contains("para sempre") && !$0.contains("forever") }, "\(questions)")
+            #expect(window.deleted == ["Dois"], "\(way)")
+        }
+    }
+
+    @Test("a line called \"Lixo\" is no place where things stay")
+    func aLineByThatName() async {
+        let session = Session(listing(ListWindow.unknown, ["Lixo", "Dois"], chosen: "Dois"), answers: .deny())
+        await session.say("apaga esse item")
+        #expect(await session.questions.count == 1)
+        #expect(session.window.deleted == [])
+    }
+
+    @Test("the doubt about which one is asked before it goes, not before it is chosen")
+    func inDoubtOnceChosen() async {
+        for approves in [false, true] {
+            let window = ListWindow(["Ideias", "Lista do mercado"].map { .init(title: $0, actions: ["AXPress"]) }, chosen: ["Ideias"])
+            (window.isInTheText, window.isCut, window.menu) = (false, true, ["Apagar Nota"])
+            let session = Session(window, answers: approves ? .approve() : .deny())
+            await session.say("apaga a nota do mercado")
+            #expect(await session.questions == [localizedText("Apagar a nota “Lista do mercado”?", "Delete the note “Lista do mercado”?")])
+            #expect(window.ways == ["escolhe Lista do mercado"] + (approves ? ["menu Apagar Nota"] : []))
+            #expect(window.deleted == (approves ? ["Lista do mercado"] : []))
+        }
+    }
+
     // MARK: - A model's plan
 
     /// What a model answered for the person: a click on the line of the note, and the key. The cursor stays in the text, where the key takes a letter.
@@ -622,6 +1046,16 @@ struct ItemDeletionTests {
         #expect(await session.questions == [])
     }
 
+    @Test("the key a model meant for something in the note does not take the note")
+    func theModelsKeyForAnotherThing() async throws {
+        for said in ["apaga esse PDF", "exclui essa planilha", "apaga esse item"] {
+            let window = notes(), session = Session(window, steps: try plan(window, line: 1))
+            await session.say(said)
+            _ = window.snapshot()
+            #expect(window.ways == ["escolhe Dois"] && window.deleted == [], "\(said)")
+        }
+    }
+
     @Test("a line that claims the focus takes no key while the cursor is in the text")
     func claimsTheFocus() throws {
         for isInTheText in [true, false] {
@@ -642,6 +1076,18 @@ struct ItemDeletionTests {
         await session.say("apaga essa nota")
         #expect(window.ways == ["Um: lixo"])
         #expect(await session.questions == [])
+    }
+
+    @Test("the doubt of a list read halfway goes with the key, whatever takes its place", arguments: [true, false])
+    func theModelsKeyInDoubt(_ clicksFirst: Bool) async throws {
+        for (said, asks) in [("apaga a nota do mercado", true), ("apaga a nota lista do mercado", false), ("apaga essa nota", false)] {
+            let window = ListWindow(["Ideias", "Lista do mercado"].map { .init(title: $0, actions: ["AXPress", ListWindow.lixo]) }, chosen: ["Lista do mercado"])
+            (window.keepsTheCursor, window.isCut) = (true, true)
+            let session = Session(window, answers: .deny(), steps: clicksFirst ? try plan(window, line: 1) : [LoopTestFixtures.step(.press(try KeyCombo(key: "delete")))])
+            await session.say(said)
+            #expect(await session.questions == (asks ? [localizedText("Apagar a nota “Lista do mercado”?", "Delete the note “Lista do mercado”?")] : []), "\(said)")
+            #expect(window.deleted.isEmpty == asks, "\(said)")
+        }
     }
 
     @Test("a model that goes through all of them needs a yes")

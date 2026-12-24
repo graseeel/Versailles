@@ -55,6 +55,7 @@ struct StepSurroundingsReader {
         switch part {
         case .deletes:
             around.isAmongDeletedItems = isAmongDeletedItems
+            around.showsWhereDeletedThingsStay = ItemLists(snapshot).whereDeletedThingsStay(besides: target ?? focus) != nil
             // An action of its own is for that item alone, whatever is selected.
             guard case .press = step.action else { break }
             around.selectedText = selectedText

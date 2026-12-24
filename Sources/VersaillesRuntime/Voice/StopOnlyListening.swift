@@ -183,13 +183,18 @@ enum RequestStopSpotter {
     static func reading(
         of text: String, isFinal: Bool, names: WakePhraseDetector?, pauses: Set<Int> = [], question: ExpectedAnswer? = nil
     ) -> ContinuousCommandSpotter.Reading {
-        if let answer = names?.wordsAfterTheLastName(in: text, pauses: pauses), ConfirmationMatcher.isAnswer(answer, to: question?.act) {
+        let called = names?.wordsAfterTheLastName(in: text, pauses: pauses)
+        func byName(_ answer: String) -> ContinuousCommandSpotter.Reading {
             let count = WakeText.tokens(in: text).count - WakeText.tokens(in: answer).count
             return .answer(.init(words: answer, isByName: true, first: max(0, count - 1)), isOver: isFinal)
         }
+        if let called, ConfirmationMatcher.isAnswer(called, to: question?.act) { return byName(called) }
         guard let question else { return reading(of: text, isFinal: isFinal) }
         if let answer = answerAlone(in: text, pauses: pauses, question: question) { return .answer(answer, isOver: isFinal) }
-        return reading(of: text, isFinal: isFinal, isAsked: true)
+        let reading = reading(of: text, isFinal: isFinal, isAsked: true)
+        // "Versailles, não, o da Débora": with the question on the screen, nobody else hears who asked by name.
+        if reading == .nothing, let called, question.act?.isCorrected(by: called) == true { return byName(called) }
+        return reading
     }
 
     /// An answer that is all that was said since the last silence. Two things may come right before it: a "sim" (the

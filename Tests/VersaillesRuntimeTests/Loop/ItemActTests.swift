@@ -24,8 +24,7 @@ struct ItemActTests {
     }
 
     /// Whoever could approve with the word on the button still can, and nobody else.
-    @Test(arguments: [("Dá RT no post do Davi", "dá RT"), ("Dá RT no post do Davi", "Pode repostar."), ("Dá RT no post do Davi", "retweet it"),
-                      ("Se inscreve nesse canal", "pode seguir"), ("Se inscreve nesse canal", "yes, follow"), ("Se inscreve nesse canal", "yes, subscribe")])
+    @Test(arguments: [("Dá RT no post do Davi", "dá RT"), ("Dá RT no post do Davi", "Pode repostar."), ("Dá RT no post do Davi", "retweet it")])
     func fromTheSameVoiceAsBefore(_ request: String, _ answer: String) throws {
         let act = try #require(Self.act(request))
         for approval in [VoiceApproval.byHand, .withTheShortcut, .byName, .alone] {
@@ -48,7 +47,10 @@ struct ItemActTests {
 
     /// A word of any talk, or the question itself heard back with the name a little wrong: alone in an open microphone, no answer.
     @Test(arguments: [("Se inscreve nesse canal", "segue"), ("Se inscreve nesse canal", "Subscribe."), ("Dá RT no post do Davi", "reposta o post do Davi"),
-                      ("Dá RT no post do Davi", "Repostar o post de David Rocha"), ("Dá RT no post do Davi", "Repost the post by Davi Rocha")])
+                      ("Dá RT no post do Davi", "Repostar o post de David Rocha"), ("Dá RT no post do Davi", "Repost the post by Davi Rocha"),
+                      ("Se inscreve nesse canal", "pode seguir"), ("Se inscreve nesse canal", "yes, follow"), ("Se inscreve nesse canal", "yes, subscribe"),
+                      ("Responde o post do Davi: que lindo", "pode responder"), ("Responde o post do Davi: que lindo", "yes, reply"),
+                      ("Comenta no post do Davi: que lindo", "pode comentar")])
     func whatNeedsTheNameOrTheShortcut(_ request: String, _ answer: String) throws {
         let act = try #require(Self.act(request)), evaluation = Self.evaluation(.alone)
         #expect(Self.read(answer, act) == .approve)
@@ -154,6 +156,24 @@ struct ItemActTests {
     func andNothingElse(_ text: String) throws {
         let act = try #require(Self.act("Dá RT no post do Davi"))
         #expect(answer(text, act) == nil)
+    }
+
+    /// Whoever asked by name has only this microphone to say it to while the question waits.
+    @Test(arguments: [("Versailles, não, o da Débora", "não, o da Débora"), ("Versailles, no, the one by Débora", "no, the one by Débora")])
+    func itHearsTheOtherPost(_ text: String, _ words: String) throws {
+        let act = try #require(Self.act("Dá RT no post do Davi"))
+        #expect(answer(text, act) == words)
+        // Of a question about something else it says nothing, and talk names no post.
+        #expect(answer(text, nil) == nil)
+        for talk in ["Versailles, não, o jogo acabou", "Versailles, no, the game is over"] { #expect(answer(talk, act) == nil, "\(talk)") }
+    }
+
+    /// It has a "não" too, and it stops everything.
+    @Test(arguments: ["Versailles, não, para", "Versailles, no, stop", "Versailles, não, cancela"])
+    func aStopStillStops(_ text: String) {
+        var question = ExpectedAnswer(aloud: nil)
+        question.act = Self.act("Dá RT no post do Davi")
+        #expect(RequestStopSpotter.reading(of: text, isFinal: true, names: WakePhraseDetector(phrases: ["Versailles"]), question: question) == .command(.stop))
     }
 
     @Test func afterTheQuestionReadAloud() throws {

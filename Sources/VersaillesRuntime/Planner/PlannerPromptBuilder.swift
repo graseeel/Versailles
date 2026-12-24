@@ -229,6 +229,8 @@ public struct PlannerPromptBuilder: Sendable {
         guard !exchanges.isEmpty else { return nil }
         let writing = RecentConversation.writing(request, after: exchanges, with: fastPath, on: snapshot)
         let about = writing.flatMap { $0.asked.kind == .compose && !$0.asked.isAboutText ? nil : $0.text }
+        // "Escreve isso", with only a question or a refusal of the app before it: that is not "isso", so it is not told.
+        if about == nil, writing?.asked.kind == .put, let last = exchanges.last, last.text == nil, last.isAnswer || last.asks { return nil }
         let leans = StandaloneQuestion.leansOnWhatWasSaid(request)
         guard about != nil || (isLaterRound ? leans && goesOn != .perhaps : leans || goesOn != nil) else { return nil }
         let closing = if let about, let kind = writing?.asked.kind { Self.afterAText(kind, wasTyped: about.app != nil) }

@@ -89,6 +89,11 @@ struct RecentConversationTests {
         #expect(chain(["50 reais mais 40 reais", "menos 12,50", "dividido por 4"]) == ["R$ 90,00 − R$ 12,50 = R$ 77,50", "R$ 77,50 ÷ 4 ≈ R$ 19,38"])
         #expect(chain(["2 metros vezes 3", "mais 50"]) == ["6 metros + 50 metros = 56 metros"])
         #expect(chain(["90 times 52", "with a 20% tip"], locale: "en-US") == ["4,680 + 20% = 5,616"])
+        #expect(chain(["Quanto é 1250 menos 18 por cento?", "menos 10 por cento", "Divide por 3"])
+            == ["1.025 − 10% = 922,5", "922,5 ÷ 3 = 307,5"])
+        #expect(chain(["What is 1,250 minus 18 percent?", "minus ten percent", "divide by 3"], locale: "en-US")
+            == ["1,025 − 10% = 922.5", "922.5 ÷ 3 = 307.5"])
+        #expect(chain(["33,33 menos 7,5%", "menos 7,5%"]) == ["30,8303 − 7,5% ≈ 28,52"])
         for unclear in ["mais 10 vezes 2", "dividido por 0", "menos 5 minutos", "menos 150%", "mais", "vezes", "menos", "200", "mais dois amigos",
                         "metade é sua", "menos mal", "15% de 200", "mais 10 segundos"] {
             #expect(SpokenArithmetic.goOn(unclear, from: .init(value: 600), locale: "pt-BR") == nil, "\(unclear)")
@@ -109,6 +114,18 @@ struct RecentConversationTests {
         // With nothing before, none of this has a say.
         #expect(RecentConversation(clock: testClock()).goesOn(heard, locale: "pt-BR", now: after(5)) == nil)
         #expect(await RecentConversation(clock: testClock()).answer(heard, locale: "pt-BR", now: after(5)) == nil)
+    }
+
+    /// The words that were a sum leave its value, and the next ones go on from it.
+    @Test(arguments: [
+        ("Quanto é 1250 menos 18 por cento?", "Divide por 3.", "pt-BR", "1.025 ÷ 3 ≈ 341,6667"),
+        ("What is 1,250 minus 18 percent?", "Divide it by 5.", "en-US", "1,025 ÷ 5 = 205"),
+    ])
+    func aPercentageLeavesItsValue(_ asked: String, _ next: String, _ locale: String, _ told: String) async throws {
+        let conversation = RecentConversation(clock: testClock()), sum = try #require(SpokenArithmetic.answer(asked, locale: locale))
+        conversation.note(answered(asked, sum.text, conversation.thread(of: asked, answered: sum.text, locale: locale, wakeWords: [])), at: start)
+        #expect(conversation.goesOn(next, locale: locale, now: after(5)) == true)
+        #expect(await conversation.answer(next, locale: locale, now: after(5))?.text == told)
     }
 
     /// "Split that three ways" went on to the window filter and was ignored.

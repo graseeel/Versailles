@@ -629,7 +629,10 @@ struct TabSearchTurnTests {
                 executor: ActionExecutor(input: input, applications: FakeApplicationController(), accessibility: reader),
                 observer: observer, voice: FakeVoiceIO(), overlay: LoopFakeOverlay(), journal: ActionJournal(),
                 eventBus: EventBus(), userActivity: activity),
-            configuration: SessionCoordinatorConfiguration(interruptedDisplayDuration: .milliseconds(50)))
+            configuration: SessionCoordinatorConfiguration(interruptedDisplayDuration: .milliseconds(50)),
+            // A follow-up such as "próxima" holds for a few seconds after the request: on a stopped clock a slow
+            // machine cannot let them run out between two turns.
+            timeSource: ManualTimeSource().source)
     }
 
     private func keys(_ input: FakeInputDriver) -> [String] {

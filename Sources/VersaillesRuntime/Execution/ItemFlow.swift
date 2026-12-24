@@ -149,16 +149,19 @@ struct ItemFlow {
 
     private func shown(_ portuguese: Bool) -> String { request.item(named: item.name, isPerson: item.isPerson, portuguese: portuguese) }
 
-    /// The question of the step about to run, when the gate asks one. Writing asks as any writing does.
-    func question(preferredLanguages: [String] = Locale.preferredLanguages) -> String? {
+    /// The question of the step about to run, when the gate asks one. Writing asks as any writing does. `ofAll`: about all that was
+    /// asked, with the text, and not only about the press that opens where to write it.
+    func question(ofAll: Bool = false, preferredLanguages: [String] = Locale.preferredLanguages) -> String? {
         guard stage != .writing else { return nil }
         return ConfirmationQuestion.text(
-            for: request, named: item.name, isPerson: item.isPerson, opens: stage == .opening && request.action == .comment,
+            for: request, named: item.name, isPerson: item.isPerson, opens: stage == .opening && request.action == .comment && !ofAll,
             preferredLanguages: preferredLanguages)
     }
 
     /// What `question` asks to do, to know it said back.
-    func act(askedAs question: String) -> ItemAct { ItemAct(request: request, item: item, isAsked: question == self.question()) }
+    func act(askedAs question: String) -> ItemAct {
+        ItemAct(request: request, item: item, isAsked: [self.question(), self.question(ofAll: true)].contains(question))
+    }
 
     func doneMessage(preferredLanguages: [String] = Locale.preferredLanguages) -> String {
         SpokenMessages.itemDone(request, shown(SpokenMessages.isPortuguese(preferredLanguages)), preferredLanguages: preferredLanguages)

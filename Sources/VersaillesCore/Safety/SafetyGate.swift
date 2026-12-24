@@ -195,7 +195,7 @@ public struct SafetyGate: Sendable {
            ConfirmationCategoryPolicy.switchesTab(step, askedBy: speaker, context: context) {
             verdict = .allow
         }
-        if verdict == .confirm, !strongContamination, ConfirmationCategoryPolicy.publishesNothingNew(step, reasons: reasons) {
+        if verdict == .confirm, !strongContamination, ConfirmationCategoryPolicy.publishesNothingNew(step, reasons: reasons, context: context) {
             verdict = .allow
             preferenceChanged = true
         }

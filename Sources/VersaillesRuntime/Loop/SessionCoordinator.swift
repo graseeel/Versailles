@@ -341,6 +341,8 @@ public actor SessionCoordinator {
     /// Whether the gate saw a bank's page or a checkout under a step of this turn, and the last reading it looked at.
     private var turnWasOnMoney = false
     private var turnPageLookedAt: UInt64?
+    /// The page of the item came cut and was read once more. It is not read over and over.
+    private var turnReadItsPageAgain = false
     /// The look at the page of a request that came to nothing, which the end of its turn does not wait for.
     private(set) var lateLook: Task<Void, Never>?
     /// This turn only answered a "thank you" or the like, and is no exchange to go on from.
@@ -2446,6 +2448,7 @@ public actor SessionCoordinator {
         turnEarlier = dependencies.recentRequest.conversation.exchanges(now: timeSource.now())
         turnTimesForgotten = dependencies.recentRequest.conversation.timesForgotten
         turnReply = nil
+        turnReadItsPageAgain = false
         turnChosenItem = nil
         turnPointer = nil
         turnThread = nil
@@ -2760,6 +2763,7 @@ public actor SessionCoordinator {
                 try Task.checkCancellation()
                 routingObservation = again
                 currentObservation = again
+                turnReadItsPageAgain = true
                 diagnose("item page read again cut=\(again.snapshot.truncated)")
                 route = nil
                 await dependencies.router.cancelSpeculation()
@@ -2895,7 +2899,7 @@ public actor SessionCoordinator {
         // A sum or the time comes from no page.
         if thread == nil, isPrivate { return conversation.forgetExchanges() }
         if thread == nil, await isAboutMoney() {
-            conversation.forget()
+            conversation.forgetWhatWasSaid()
             return
         }
         if let turnReply {
@@ -2916,7 +2920,7 @@ public actor SessionCoordinator {
         if outcome == .notDone, turnPageLookedAt == nil, let snapshot = currentObservation?.snapshot, let provider = dependencies.gateContextEnrichmentProvider {
             // No step made the gate look at the page, and what was asked there may be about money. It is kept once that is known.
             lateLook = Task.detached(priority: .utility) { [begun = turnTimesForgotten] in
-                if await Self.isOfMoney(snapshot, provider) { conversation.forget() } else { conversation.note(exchange, at: now, begun: begun) }
+                if await Self.isOfMoney(snapshot, provider) { conversation.forgetWhatWasSaid() } else { conversation.note(exchange, at: now, begun: begun) }
             }
             return
         }
@@ -2963,6 +2967,11 @@ public actor SessionCoordinator {
     private func forgetWhereItIsPrivate(_ screen: ObservationUpdate) {
         let conversation = dependencies.recentRequest.conversation
         if Self.isPrivate(screen) { return conversation.forgetExchanges() }
+        if let looked = turnPageLookedAt, looked != 0, screen.generation == looked {
+            // The gate has already told what this one is about.
+            if turnWasOnMoney { conversation.forgetExchanges() }
+            return
+        }
         guard let provider = dependencies.gateContextEnrichmentProvider, let kept = conversation.lastKept else { return }
         Task {
             // What was said since then was kept with a look at its own place.
@@ -3185,8 +3194,7 @@ public actor SessionCoordinator {
         if steps.isEmpty, let reply = spokenReply?.trimmingCharacters(in: .whitespacesAndNewlines), !reply.isEmpty {
             guard !Task.isCancelled, activeTurnGeneration == generation else { return nil }
             let asks = keepTheQuestion(about: transcript)
-            if asks { await rememberAsking(reply, generation: generation) }
-            guard canContinueGeneration(generation) else { return nil }
+            if asks { rememberAsking(reply) }
             launchDetachedTeardownIfActive(generation: generation)
             await presentFailure(reply, generation: generation)
             guard canContinueGeneration(generation) else { return nil }
@@ -3425,8 +3433,8 @@ public actor SessionCoordinator {
 
     // MARK: - One item of the screen
 
-    /// The step the person last said yes to.
-    private var lastApprovedStep: UUID?
+    /// The step the person last said yes to, and the question they answered.
+    private var lastApproved: (step: UUID, question: String)?
     /// The step being run on an item: a question about it knows what it asks.
     private var itemStep: (id: UUID, flow: ItemFlow)?
 
@@ -3448,11 +3456,9 @@ public actor SessionCoordinator {
 
     /// The conversation keeps that this was asked. Not the words, when they are of the ones it never keeps: it would forget
     /// everything, and with it the question, before anybody answers.
-    private func rememberAsking(_ question: String, generation: UInt64) async {
-        turnReply = .asked(question)
-        var isKept = !RecentConversation.isSensitive(.init(said: "", outcome: .asked(question), thread: nil))
-        if isKept { isKept = await !isAboutMoney() }
-        if !isKept, activeTurnGeneration == generation { turnReply = nil }
+    private func rememberAsking(_ question: String) {
+        let asked = RecentConversation.Exchange.Outcome.asked(question)
+        turnReply = RecentConversation.isSensitive(.init(said: "", outcome: asked, thread: nil)) ? nil : asked
     }
 
     /// The model may be the one that finds the item. The question says whose it is all the same, and half a page is as little to go by.
@@ -3467,6 +3473,16 @@ public actor SessionCoordinator {
         known.mayBeAnotherItem = ItemButtonFinder(screen).mayBeAnother(request, pointer: turnPointer)
         itemStep = (step.id, flow)
         return (known, flow.question())
+    }
+
+    /// The question of a reply held only because its screen came cut again: were that all of it, the press would go. Asked about now, it is
+    /// asked once, for all of it, and a yes covers sending that text there (`actOnItem`).
+    private func questionOfAll(_ step: ActionStep, heldBy decision: StepGateDecision, in context: StepGateContext) async -> String? {
+        guard step.opensAReply, case .confirm = decision, context.snapshot?.truncated == true, let itemStep, itemStep.id == step.id else { return nil }
+        var whole = context
+        whole.snapshot?.truncated = false
+        guard case .allow = await dependencies.gate.evaluate(step: step, context: whole) else { return nil }
+        return itemStep.flow.question(ofAll: true)
     }
 
     /// Presses the button of an item and goes on with what it opens (`ItemFlow`), with no model. Each step has its own
@@ -3514,9 +3530,11 @@ public actor SessionCoordinator {
             switch end {
             case let .run(action):
                 var following = self.step(on: action, origin: .planner)
-                // The menu's "Repostar" is the act the person has just said yes to.
-                following.finishesWhatWasApproved = flow.stage == .choosing && lastApprovedStep == opening.id
-                following.mayBeAnotherItem = flow.stage == .publishing && opening.mayBeAnotherItem
+                // The menu's "Repostar" is the act the person has just said yes to. So is sending a reply, when what they answered was
+                // this very question, with this text and whose item it is, and not whether to open it.
+                let answered = lastApproved.flatMap { $0.step == opening.id ? $0.question : nil }
+                following.finishesWhatWasApproved = answered != nil && (flow.stage == .choosing || flow.stage == .publishing && answered == flow.question())
+                following.mayBeAnotherItem = flow.stage == .publishing && opening.mayBeAnotherItem && !following.finishesWhatWasApproved
                 next = following
             case .done:
                 await presentNotice(flow.doneMessage(), generation: generation, state: .acting)
@@ -5147,7 +5165,7 @@ public actor SessionCoordinator {
         }
 
         // Read in part, the screen does not tell whether a reply only opens. It is read once more before asking anybody.
-        if mayDecideAgain, step.opensAReply, currentObservation?.snapshot.truncated == true, case .confirm = decision {
+        if mayDecideAgain, !turnReadItsPageAgain, step.opensAReply, currentObservation?.snapshot.truncated == true, case .confirm = decision {
             let again = try? await dependencies.observer.readNow()
             guard !Task.isCancelled, activeTurnGeneration == generation else { return .stopTurnInterrupted }
             if let again {
@@ -5172,7 +5190,8 @@ public actor SessionCoordinator {
         }
 
         // Not before: a step judged again on another reading, above, looks for its item there.
-        let question = itsQuestion
+        let question = await questionOfAll(step, heldBy: decision, in: gateContext) ?? itsQuestion
+        guard !Task.isCancelled, activeTurnGeneration == generation else { return .stopTurnInterrupted }
         switch decision {
         case .allow:
             break
@@ -5196,7 +5215,7 @@ public actor SessionCoordinator {
             }
             switch outcome {
             case .approved:
-                lastApprovedStep = step.id
+                lastApproved = (step.id, asked.summary)
             case .declined:
                 let skipped: ActionOutcome = .skipped(reason: "confirmation declined")
                 await dependencies.journal.record(

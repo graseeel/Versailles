@@ -355,6 +355,31 @@ struct WhereThePartsMeetTests {
         #expect(await session.reposted == [false, false, true])
     }
 
+    /// Nothing asked at a checkout is kept, and what was said before goes with it, whenever the page is found to be one. The question is not
+    /// of the conversation, and waits for its answer until the screen is locked.
+    @Test(arguments: ["Débora Lima", "Passaporte Carimbado"], ["o do Caio", "Versailles, the third one"])
+    func aCheckoutForgetsTheConversationAndNotTheQuestion(_ author: String, _ answer: String) async {
+        var posts = PostScreens.posts
+        posts[0].author = author
+        let session = Session(posts: posts, isCheckout: true)
+        session.recent.conversation.note(.init(said: "Quanto custa a casa?", outcome: .notDone), at: session.waits.time)
+        await session.say("Dá RT nesse post", .typed)
+        await session.coordinator.lateLook?.value
+        #expect(session.recent.conversation.exchanges(now: session.waits.time).isEmpty)
+        #expect(session.recent.question(now: session.waits.time) != nil)
+        await session.say(answer, .typed)
+        await session.coordinator.lateLook?.value
+        #expect(await session.reposted == [false, false, true])
+        #expect(session.recent.conversation.exchanges(now: session.waits.time).isEmpty)
+
+        let locked = Session(posts: posts, isCheckout: true)
+        await locked.say("Dá RT nesse post", .typed)
+        await locked.coordinator.lateLook?.value
+        locked.recent.conversation.forget()
+        await locked.say(answer, .typed)
+        #expect(await locked.reposted == [false, false, false])
+    }
+
     // MARK: - Asking to unfollow
 
     /// The same is asked before it and the same button is pressed as for "deixa de seguir".

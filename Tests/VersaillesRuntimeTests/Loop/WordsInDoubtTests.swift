@@ -95,8 +95,9 @@ struct WordsInDoubtTests {
     @Test("what is said after it, somewhere else, is not forgotten with it")
     func whatComesAfterIt() async {
         let room = await room(), telling = LoopLatch(), reading = LoopLatch()
-        (room.flows, room.telling, room.reading) = ([.banking], telling, reading)
+        (room.flows, room.flowsUnderTheStep, room.telling, room.reading) = ([.banking], [], telling, reading)
         _ = await room.say("nova aba")
+        await reading.open()
         #expect(await telling.waitUntilEntered())
         room.flows = []
         room.time.advance(by: .seconds(1))
@@ -104,7 +105,6 @@ struct WordsInDoubtTests {
         await telling.open()
         for _ in 0..<200 { await Task.yield() }
         #expect(kept(in: room).last == "última aba")
-        await reading.open()
     }
 
     @Test("nor when all that was heard there was a talk", arguments: [true, false])
@@ -132,7 +132,7 @@ struct WordsInDoubtTests {
     @Test("one that leads to such a place is, until that screen is read")
     func whatLeadsThere() async {
         let room = Room(), recent = room.recent, reading = LoopLatch()
-        (room.flows, room.reading) = ([.banking], reading)
+        (room.flows, room.flowsUnderTheStep, room.reading) = ([.banking], [], reading)
         _ = await room.say("abre o youtube.com")
         #expect(kept(in: room) == ["abre o youtube.com"])
         await reading.open()

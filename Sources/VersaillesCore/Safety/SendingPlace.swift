@@ -124,11 +124,11 @@ public enum SendingPlace {
     // MARK: The button
 
     /// Whether the button of `context`, which sends, says that it does something else too: it pays, deletes, accepts, signs, offers or
-    /// lets somebody in, or does not say what it confirms.
-    static func doesMoreThanSend(button context: SafetyContext) -> Bool {
+    /// lets somebody in, or does not say what it confirms. `ignoring`: what counts as sending.
+    static func doesMoreThanSend(button context: SafetyContext, ignoring: Set<SafetyReason> = [.send, .submit, .sharing]) -> Bool {
         let target = context.target
         guard !RiskClassifier.takesSomethingOn(target), !commitsSomebody(target.element) else { return true }
-        let (risk, rest) = RiskClassifier.classifyClickLike(context: context, ignoring: [.send, .submit, .sharing])
+        let (risk, rest) = RiskClassifier.classifyClickLike(context: context, ignoring: ignoring)
         return !(risk <= .low && rest.isEmpty || rest == [.sensitiveFlow] && target.sensitiveFlows == [.messaging])
     }
 

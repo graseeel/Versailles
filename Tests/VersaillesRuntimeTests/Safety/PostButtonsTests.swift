@@ -14,7 +14,7 @@ struct PostButtonsTests {
     }
 
     private static func runs(
-        _ label: String, help: String? = nil, _ speaker: RequestSpeaker, opensAReply: Bool = false, approved: Bool = false,
+        _ label: String, help: String? = nil, _ speaker: RequestSpeaker, opensAReply: Bool = false, approved: Bool = false, inDoubt: Bool = false,
         origin: ActionOrigin = .fastPath, beside others: [ScreenElement] = [], injection: Double? = nil
     ) async -> Bool {
         func holder(_ id: String, _ raw: String, _ role: ElementRole, depth: Int, parent: String?) -> ScreenElement {
@@ -28,6 +28,7 @@ struct PostButtonsTests {
         var step = LoopTestFixtures.step(.performElementAction(button.id, name: "AXPress"), origin: origin)
         step.opensAReply = opensAReply
         step.finishesWhatWasApproved = approved
+        step.mayBeAnotherItem = inDoubt
         let decision = await SafetyStepGate(preferencesStore: InMemoryConfirmationPreferencesStore()).evaluate(
             step: step,
             context: StepGateContext(
@@ -95,10 +96,20 @@ struct PostButtonsTests {
         #expect(await !Self.runs("Responder", .caller, opensAReply: true, injection: 0.99))
     }
 
+    /// The page was read halfway: what would run asks, and what asks or is refused still does.
+    @Test(arguments: ["Repostar", "Responder", "Repost", "Reply"])
+    func aDoubtOnlyAddsAQuestion(_ label: String) async {
+        for way in Self.ways {
+            #expect(await !Self.runs(label, way, inDoubt: true), "\(way)")
+            #expect(await !Self.runs(label, way, approved: true, inDoubt: true, origin: .planner), "\(way)")
+        }
+        #expect(await Self.runs(label, .person))
+    }
+
     @Test func nothingWrittenCanGrantIt() throws {
         var step = LoopTestFixtures.step(.wait(milliseconds: 1), origin: .fastPath)
-        (step.opensAReply, step.finishesWhatWasApproved) = (true, true)
+        (step.opensAReply, step.finishesWhatWasApproved, step.mayBeAnotherItem) = (true, true, true)
         let decoded = try JSONDecoder().decode(ActionStep.self, from: JSONEncoder().encode(step))
-        #expect(!decoded.opensAReply && !decoded.finishesWhatWasApproved)
+        #expect(!decoded.opensAReply && !decoded.finishesWhatWasApproved && !decoded.mayBeAnotherItem)
     }
 }

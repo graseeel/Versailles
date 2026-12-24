@@ -650,6 +650,56 @@ extension ItemRequest {
         while let courtesy = courtesies.first(where: { end - $0.count > start && Array(words[(end - $0.count)..<end]) == $0 }) { end -= courtesy.count }
         return end
     }
+
+    // MARK: - Said back
+
+    /// How a request comes back in the answer to a question about it ("Repostar o post de Davi Rocha?").
+    public enum SaidBack: Hashable, Sendable {
+        /// "Pode repostar", "dá RT", "retweet it", "yes, follow".
+        case act
+        /// The verb and nothing else, which is a word of any talk, too: "segue", "salva", "like".
+        case verb
+        /// The act, and of which item: "reposta o do Davi", "yes, retweet this post".
+        case item(Which)
+    }
+
+    /// What `text` says of this request, when all it says is to do it. Nil for any other act, for the opposite one, and for a word
+    /// left over, as "não" and "amanhã" are.
+    public func saidBack(in text: String) -> SaidBack? {
+        let said = LiveSpeechTokens(writtenForPost: Self.repostHeard(in: text) ?? text), words = said.words
+        var start = 0, agrees = false
+        while let lead = (Self.agreeing + Self.leadIns + Self.agreeingLoosely).first(where: { words[start...].starts(with: $0) }) {
+            if Self.agreeing.contains(lead) { agrees = true }
+            start += lead.count
+        }
+        guard start < words.count else { return nil }
+        var own = Array(words[start..<Self.beforeCourtesy(words, from: start)])
+        if own.count > 1, let last = own.last, ["sim", "yes"].contains(last) { own.removeLast() }
+        let isBare = own.count == 1 && !agrees
+        for opening in Self.openings where opening.action == action && opening.undoes == undoes {
+            guard let object = opening.object(of: own) else { continue }
+            if object.isEmpty { return isBare && !opening.standsAlone ? .verb : .act }
+            if object.count == 1, object.allSatisfy(Self.itself.contains) { return .act }
+            if let item = Self.item(object, said: said, at: start, for: action) { return .item(item.which) }
+            switch ItemAnswer.read(said.text(of: (start + object.startIndex)..<(start + object.endIndex)), for: action, isOpen: false) {
+            case let .which(which)?: return .item(which)
+            case .loosely(.this)?: return .item(.this)
+            default: continue
+            }
+        }
+        if undoes, Self.takingBack.contains(own[0]), own.dropFirst().allSatisfy(Self.itself.contains), own.count < 3 { return isBare ? .verb : .act }
+        // "Dá RT" is heard as something else with no post after it, too.
+        let isHeard = action == .repost && !undoes && Self.repostHeard(in: own.joined(separator: " ") + " nesse post") == "dá RT nesse post"
+        return isHeard ? .act : nil
+    }
+
+    /// Words that approve by themselves. The others are said before a yes and before anything else.
+    private static let agreeing: [[String]] = [["sim"], ["pode"], ["confirmo"], ["yes"], ["go", "ahead", "and"], ["go", "ahead"]]
+    private static let agreeingLoosely: [[String]] = [["isso"], ["claro"], ["certo"], ["beleza"], ["ok"], ["okay"], ["sure"], ["yeah"], ["yep"]]
+    /// What a question has just spoken of.
+    private static let itself: Set<String> = ["isso", "it", "that", "ele", "ela", "him", "her", "them"]
+    /// Not "cancela", which refuses the question.
+    private static let takingBack = undoing.subtracting(ActionVerbs.forms(["cancelar"])).subtracting(["cancel"])
 }
 
 extension LiveSpeechTokens {

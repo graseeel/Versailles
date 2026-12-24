@@ -173,6 +173,11 @@ public struct SafetyGate: Sendable {
             verdict = .allow
             preferenceChanged = true
         }
+        // Nobody is sure that it is the item asked for.
+        if verdict == .allow, step.mayBeAnotherItem {
+            verdict = .confirm
+            preferenceChanged = true
+        }
         let forcePhysicalNoVoice = SafetyTextAnalysis.isDragWithSecureFocus(step.action, target: context.target)
             || (context.target.app == nil
                 && context.target.element != nil

@@ -392,6 +392,9 @@ As fixtures ficam em `Tests/Fixtures/`. Inclua pelo menos um snapshot AX realist
 - `ActionStep.finishesWhatWasApproved` (Core): o passo termina o mesmo ato a que a pessoa acabou de dizer sim (o "Repostar" do menu). O ciclo marca. Nunca é decodificado.
 - `ItemRequest.lacksText` e `ItemRequest.isGuess` (Core): comentário sem texto, e verbo que só vale se a tela confirmar.
 - `FastPathEngine.stopsFollowing(_:isTyped:)` e `ItemRequest.isFollow(takenBackBy:)` (Core): o pedido de deixar de seguir que começa com a palavra da parada ("para de seguir a Ana Luz"), e se ele desfaz o "seguir" que está em andamento. Aí a frase é uma parada. O nome se reconhece pela maiúscula; digitado, e sem nada para parar (`isTyped`), pode vir sem ela.
+- `ActionStep.mayBeAnotherItem` (Core): a página foi lida pela metade, e o que outras pessoas vão ler pode ser sobre um item que faltou. O roteador marca, e a trava pergunta. Só acrescenta pergunta. Nunca é decodificado.
+- `ItemRequest.saidBack(in:)` e `ItemRequest.SaidBack` (Core): como uma resposta repete o ato da pergunta. `act` é o ato ("pode repostar"), `verb` é só o verbo, que também é conversa ("segue"), e `item` diz de qual item. Ver [`fastpath.md`](fastpath.md) §3.8.
+- `SessionCoordinator.isAnswer(_:)` (Runtime): se uma fala só pode ser resposta à pergunta que está na tela, contando o ato dela.
 - `SpokenName.written(in:)` (Core): o nome do app como se escreve, num texto ditado para outras pessoas.
 - `ItemAnswer` (Core): o que foi dito em resposta a "Qual: …?". Diz qual item, nunca o que fazer. `loosely` é um nome sem marca de dono ou "esse" sozinho.
 - `InvocationTurnCoordinating.dropWhichOne()` (Mac): "para" numa conversa sem nada rodando. A pergunta deixa de esperar.

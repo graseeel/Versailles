@@ -19,6 +19,8 @@ private actor LivePage: Observer {
     var refusesToSend = false
     /// Written before, in a field of the page itself.
     var olderDraft: String?
+    /// So many readings run out of time after the first post, until something is pressed.
+    var cuts = 0
     var title = "Página inicial"
     var app = PostScreens.app
     private var hasFocus = true
@@ -26,7 +28,8 @@ private actor LivePage: Observer {
     private(set) var published: [String] = []
     private var menu: Int?
     private var dialog: Int?
-    private var generation = 0
+    /// How many times it was read.
+    private(set) var generation = 0
 
     func set(_ change: @Sendable (isolated LivePage) -> Void) { change(self) }
 
@@ -40,6 +43,7 @@ private actor LivePage: Observer {
 
     private func press(_ name: String) {
         pressed.append(name)
+        cuts = 0
         guard !isStuck else { return }
         let parts = name.split(separator: "."), index = parts.last.flatMap { Int($0) } ?? 0
         switch parts[0] {
@@ -88,7 +92,12 @@ private actor LivePage: Observer {
     }
 
     private func next() -> ObservationUpdate {
-        let shown = screen()
+        var shown = screen()
+        if cuts > 0 {
+            cuts -= 1
+            shown.elements = Array(shown.elements.prefix { PostScreens.name($0.id) != "item.1" })
+            shown.truncated = true
+        }
         return ObservationUpdate(snapshot: shown, generation: UInt64(generation))
     }
 
@@ -263,6 +272,66 @@ struct ItemFlowTests {
         await session.say("Salva o post do Davi", way)
         #expect(await session.questions == [])
         #expect(await session.page.posts.map(\.saved) == [false, true, false])
+    }
+
+    /// Read whole the second time: it is the post asked for, and nothing more is asked than on a page read whole at once.
+    @Test(arguments: Way.allCases)
+    func aPageReadHalfwayIsReadOnceMore(_ way: Way) async {
+        for (text, published) in [("Dá RT no post da Débora", []), ("Retweet the post by Débora", []), ("Comenta no post da Débora: que dia bonito", ["0: Que dia bonito"]),
+                                  ("Reply to the post by Débora saying nice day", ["0: Nice day"])] {
+            var readings: [Int] = []
+            for cuts in [0, 1] {
+                let session = Session(sound: way == .nameOverSound)
+                await session.page.set { $0.cuts = cuts }
+                await session.say(text, way)
+                #expect(await session.questions.count == (way.asks ? 1 : 0), "\(text)")
+                #expect(await session.page.published == published, "\(text)")
+                #expect(await session.page.posts.map(\.reposted) == [published.isEmpty, false, false], "\(text)")
+                readings.append(await session.page.generation)
+            }
+            #expect(readings[1] == readings[0] + 1, "\(text)")
+        }
+    }
+
+    /// Another post by the same person may be in the part that was not read: what other people will read is asked about, once.
+    @Test(arguments: Way.allCases)
+    func whatStaysHalfReadIsAskedOnce(_ way: Way) async {
+        for answers in [LoopFakeOverlay.ConfirmationBehavior.approve(), .deny()] {
+            var isApproved = false
+            if case .approve = answers { isApproved = true }
+            let repost = Session(answers: answers, sound: way == .nameOverSound)
+            await repost.page.set { $0.cuts = 100 }
+            await repost.say("Dá RT no post da Débora", way)
+            #expect(await repost.questions.count == 1)
+            #expect(await repost.page.posts.map(\.reposted) == [isApproved, false, false])
+
+            // With the text it is about to send, and not when the field opens.
+            let comment = Session(answers: answers, sound: way == .nameOverSound)
+            await comment.page.set { $0.cuts = 100 }
+            await comment.say("Comenta no post da Débora: que dia bonito", way)
+            let question = ConfirmationQuestion.text(
+                for: ItemRequest(action: .comment, text: "Que dia bonito"), named: "Débora Lima", isPerson: true, opens: false)
+            #expect(await comment.questions == [question])
+            #expect(await comment.page.published == (isApproved ? ["0: Que dia bonito"] : []))
+        }
+    }
+
+    /// What nobody else reads is done as before, and so is what says by its place which post it is.
+    @Test(arguments: Way.allCases)
+    func halfAPageAsksNothingMoreThanItHasTo(_ way: Way) async {
+        for text in ["Salva o post da Débora", "Bookmark the post by Débora", "Curte o post da Débora", "Dá RT no primeiro post", "Repost the first post"] {
+            var asked: [Int] = [], readings: [Int] = []
+            for cuts in [0, 100] {
+                let session = Session(sound: way == .nameOverSound)
+                await session.page.set { $0.cuts = cuts }
+                await session.say(text, way)
+                asked.append(await session.questions.count)
+                readings.append(await session.page.generation)
+                #expect(await session.page.pressed.first?.hasSuffix(".0") == true, "\(text)")
+            }
+            #expect(asked[1] == asked[0], "\(text)")
+            #expect(readings[1] == readings[0], "\(text)")
+        }
     }
 
     @Test func aLikeIsOneClickAndIsSaid() async {

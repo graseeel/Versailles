@@ -104,19 +104,44 @@ struct ItemButtonFinder {
         return isDone == request.undoes ? .press(item) : .alreadyDone(item)
     }
 
+    /// Whether the item meant may be one that a page read halfway left out: it is read from the top, and below the last item it got
+    /// to there is room in sight for another. Only for what other people will read, and not when the page, the place asked for or
+    /// the pointer says which one it is.
+    func mayBeAnother(_ request: ItemRequest, pointer: Point? = nil) -> Bool {
+        guard snapshot.truncated, request.action.publishes, !request.lacksText else { return false }
+        switch find(request, pointer: pointer) {
+        case let .press(item), let .alreadyDone(item):
+            if case .position = request.which { return false }
+            if isTheSubject(item, of: request.action) || pointer.map({ item.frame?.contains($0) == true }) == true { return false }
+        case .several, .none: break
+        }
+        guard let area, let last = withLacking(items(for: request.action), for: request.action).last?.frame else { return true }
+        return area.maxY - last.maxY > 0.15 * area.size.height
+    }
+
     /// The item of `button`, on this reading, for the same action.
     func item(of button: ElementID, for action: ItemRequest.Action) -> Item? { items(for: action).first { $0.button.id == button } }
 
-    /// `item` on this reading, by what it is and not by its number, which a new reading gives anew.
+    /// `item` on this reading, by what it is and not by its number, which a new reading gives anew. The list may have moved: what
+    /// only took its place says something else.
     func again(_ item: Item, for action: ItemRequest.Action) -> Item? {
-        let now = items(for: action, behindDialogs: true)
-        let same = now.filter { $0.name == item.name && $0.opening == item.opening }
+        let label = [item.button.label, item.button.title].compactMap { $0 }.joined(separator: " ")
+        let ofTheButton = Set(ItemButtonWords.words(label)).subtracting(ItemButtonWords.named(by: item.button))
+        let all = items(for: action, behindDialogs: true), now = all.filter { $0.content.goesOn(from: item.content, pressing: ofTheButton) }
+        func isCalledTheSame(_ other: Item) -> Bool { other.name == item.name && other.opening == item.opening }
+        let same = now.filter(isCalledTheSame)
         if same.count == 1 { return same[0] }
+        let unchanged = same.filter { $0.content == item.content }
+        if unchanged.count == 1 { return unchanged[0] }
         // Two by the same person, or a label with other words than before: the one in the same place.
-        guard let center = item.button.frame?.center else { return nil }
-        return (same.isEmpty ? now : same).first { other in
-            other.button.frame.map { abs($0.center.x - center.x) < 12 && abs($0.center.y - center.y) < 12 } == true
+        let there = item.button.frame.flatMap { place in
+            (same.isEmpty ? now : same).first { other in
+                other.button.frame.map { abs($0.center.x - place.center.x) < 12 && abs($0.center.y - place.center.y) < 12 } == true
+            }
         }
+        // Little may be left of a post of few words. By the same name, one whole text of it tells.
+        let alike = all.filter { isCalledTheSame($0) && $0.content.keepsAText(of: item.content, besides: item.opening) }
+        return there ?? (alike.count == 1 ? alike[0] : nil)
     }
 
     /// What to do with the one the person chose when asked which (`ItemQuestion`). `none`: it is not there any more.
@@ -343,12 +368,13 @@ struct ItemButtonFinder {
             if !outside.isEmpty { return [] }
             if isBesideTheSubject(items, of: request.action) { return [] }
         }
+        // Even the only one read has to be in sight, as beside others. The page's own button is about all of it, however far down it is.
+        if items.count == 1, items[0].holder != nil || snapshot.truncated, let area, partInSight(of: items[0], area) <= 0.15 { return [] }
         if items.count == 1 { return items }
         guard let area else { return items }
         let places = ListInSight(items.map(\.button), in: snapshot)?.places
         let shown = items.enumerated().compactMap { index, item -> (item: Item, part: Double)? in
-            guard let frame = item.frame, let seen = frame.intersection(area), frame.size.height > 0 else { return nil }
-            var part = seen.size.height / frame.size.height
+            var part = partInSight(of: item, area)
             if case .hidden? = places?[index], part > 0.99 { part = 0.9 }
             return part > 0.15 ? (item, part) : nil
         }
@@ -363,6 +389,12 @@ struct ItemButtonFinder {
         let near = shown.sorted { distance($0.item, to: area.center) < distance($1.item, to: area.center) }
         guard !request.action.publishes, isClearlyNearest(near.map(\.item), area: area) else { return near.map(\.item) }
         return [near[0].item]
+    }
+
+    /// From 0 to 1. One taller than the page is all in sight when it fills it.
+    private func partInSight(of item: Item, _ area: Rect) -> Double {
+        guard let frame = item.frame, let seen = frame.intersection(area), frame.size.height > 0 else { return 0 }
+        return seen.size.height / min(frame.size.height, area.size.height)
     }
 
     private func isClearlyNearest(_ items: [Item], area: Rect) -> Bool {
@@ -484,16 +516,12 @@ struct ItemButtonFinder {
         index(of: id).map { chain($0).contains { elements[$0].id == holder } } ?? false
     }
 
-    /// What is in each thing around `id`, from the nearest to the dialog or the item it is in.
-    func groups(around id: ElementID) -> [[ScreenElement]] {
+    /// What is in each thing around `id`, from the nearest to the dialog it is in or to `item`; none when it is in neither.
+    func groups(around id: ElementID, upTo item: ElementID?) -> [[ScreenElement]] {
         guard let index = index(of: id) else { return [] }
-        var groups: [[ScreenElement]] = []
-        for holder in chain(index) {
-            guard elements[holder].rawRole != "AXWebArea" else { break }
-            groups.append(descendants(of: holder).map { elements[$0] })
-            if Self.isDialog(elements[holder]) || elements[holder].subrole == "AXDocumentArticle" { break }
-        }
-        return groups
+        let around = chain(index)
+        guard let last = around.firstIndex(where: { Self.isDialog(elements[$0]) || elements[$0].id == item }) else { return [] }
+        return around[...last].map { holder in descendants(of: holder).map { elements[$0] } }
     }
 
     private func chain(_ index: Int) -> [Int] { Self.chain(from: index, holders) }

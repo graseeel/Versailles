@@ -15,8 +15,8 @@ A janela de hoje tem 580 px de largura, uma página só e tamanho fixo. Nela:
 
 ## Como fica
 
-- Uma lista de seções à esquerda, na mesma ordem do Mac, e uma página por vez à direita.
-- 920 × 660, com mínimo de 760 × 520. Pode ser redimensionada, a página rola, e tudo acompanha a escala de cada monitor.
+- As seções numa barra no alto, como no Mac e na mesma ordem, e uma página por vez embaixo, na largura toda. A barra fica parada enquanto a página rola.
+- 860 × 680, com mínimo de 760 × 520, em que as nove seções ainda cabem. Pode ser redimensionada, e tudo acompanha a escala de cada monitor.
 - Segue o tema claro ou escuro do Windows, e as cores de alto contraste quando estão ligadas.
 - Em português ou inglês, conforme o idioma do Windows.
 - **Cada mudança vale na hora.** Só o provedor tem botão, porque os campos dele só fazem sentido juntos.
@@ -44,7 +44,7 @@ A janela de hoje tem 580 px de largura, uma página só e tamanho fixo. Nela:
 - Cada provedor tem a sua chave, e o campo diz se já existe uma guardada. Em branco, ela é mantida.
 - Trocar de provedor preenche o endereço e o modelo dele, mas só se o campo estiver vazio ou ainda com o valor padrão de outro. Um endereço próprio não é apagado.
 - Campos que o provedor não usa somem: o OpenCode tem endereço fixo, e a assinatura do Claude não tem chave nem endereço. O aviso de risco da assinatura continua a aparecer antes de gravar, e recusar não grava nada desta página.
-- A voz pela internet usa o endereço e a chave do provedor salvo, e acompanha quando ele muda. Com a assinatura do Claude, a que já estava configurada fica como está.
+- A voz pela internet usa o endereço e a chave do provedor salvo, e acompanha quando ele muda. Só empresta quem tem endereço próprio ou é "OpenAI Compatible": a chave de outro (Gemini, TypeSafe Jev, assinatura do Claude) iria parar no endereço padrão da OpenAI. Nesse caso a linha diz o motivo no lugar do interruptor, e a voz que já estava configurada fica como está.
 
 **Sessão.** Provedor, modelo de voz, voz pela internet, idioma da fala e palavras são peças montadas junto com a sessão. A troca espera o pedido em andamento terminar, como já acontece com o modelo de voz. O resto vale na hora e não reinicia nada.
 
@@ -108,32 +108,35 @@ WindowsSettings.swift                     win_settings.cpp
 Uma linha por item, campos separados por tabulação, como o menu de voz já faz. `row` abre uma linha da página, e os controles dela vêm em seguida. Tabulação e quebra de linha dentro de um valor viram espaço.
 
 ```
-page	voz	E720	Voz
+page	voice	Voz	Como o Versailles ouve e responde.
 group	Enquanto você fala
 row	Continuar ouvindo depois do pedido	Fale de novo sem usar o atalho.
-list	followUp.seconds	60	30=30 segundos|60=60 segundos|120=2 minutos
+list	followUp.seconds	60	150
+item	30	30 segundos
+item	60	1 minuto
+item	120	2 minutos
 switch	followUp.enabled	1
 ```
 
 Controles: `switch`, `option`, `list`, `text`, `secret`, `button`, `status`, `progress` e `keys`. Um `button` pode ser o principal da página. `note` é o texto miúdo abaixo de um grupo.
 
-- A ação 16 leva `id`, tabulação e valor. Um botão manda só o `id`. O valor de uma lista é estável e nunca é o texto mostrado. O de provedor é o rótulo usado hoje (`QuebraGalho`, `anthropic`), porque o nome da chave guardada depende dele.
+- A ação 16 leva `id`, tabulação e valor. Um botão manda só o `id`. A própria janela avisa `window.activated`, para o Swift reler o microfone, e `window.closed`, para ele descartar o rascunho e a chave digitada. O valor de uma lista é estável e nunca é o texto mostrado. O de provedor é o rótulo usado hoje (`QuebraGalho`, `anthropic`), porque o nome da chave guardada depende dele.
 - As ações 16 são tratadas numa fila só, na ordem em que chegam. Hoje cada ação abre uma tarefa própria, e o clique em **Salvar e testar** poderia passar na frente do campo que acabou de mudar.
 - Um valor salvo que não está entre as opções da lista entra nela. O tempo de escuta, no Mac, é um número livre de 10 a 300.
-- Numa atualização, controles com o mesmo `id` na mesma ordem são mantidos, e só muda o que é diferente. O campo com o foco não é reescrito. Se a ordem mudou, a página é refeita e o foco volta ao mesmo `id`. Mudar um valor pelo código não dispara a ação 16.
+- Numa atualização, controles com o mesmo `id` na mesma ordem são mantidos, e só muda o que é diferente. Um campo com texto ainda não confirmado não é reescrito. Se a ordem mudou, a página é refeita e o foco volta ao mesmo `id`. Mudar um valor pelo código não dispara a ação 16.
 - Com a janela fechada, uma atualização não faz nada.
 
 ## Interface C
 
 | Função | O que muda |
 |---|---|
-| `versailles_win_ui_show_settings` | Recebe a descrição e a seção a abrir. A linha de boas-vindas é só mais uma linha da descrição |
+| `versailles_win_ui_open_settings` | Nova. Recebe a descrição e a seção a abrir. A linha de boas-vindas é só mais uma linha da descrição. Nos testes, abre fora de todas as telas e sem ficar ativa |
 | `versailles_win_ui_update_settings` | Nova. Atualiza a janela aberta |
 | `versailles_win_ui_set_theme` | Nova. Tema da barra: como o Windows, escuro ou claro |
 | `versailles_win_ui_set_hotkey` | Registra o novo com uma segunda identificação e só então solta o antigo |
 | `versailles_win_ui_hotkey` | Nova. O atalho que está valendo |
 | ação 16 | Nova. `id` e valor do que mudou |
-| `settings_set_test_result`, `settings_set_voice`, ações 10, 11 e 14 | Saem junto com a janela antiga |
+| `show_settings`, `settings_set_test_result`, `settings_set_voice`, ações 10, 11 e 14 | Saem junto com a janela antiga |
 
 ## Atalho
 
@@ -153,7 +156,7 @@ Dois experimentos fora do projeto, em 23/12/2026, confirmaram os itens marcados 
 - **Resultado anunciado** ✓ com `LiveSetting_Property_GUID` e `EVENT_OBJECT_LIVEREGIONCHANGED` na linha de estado.
 - **Laço de mensagens:** `IsDialogMessage` só para a janela de ajustes, então a barra não é afetada.
 - **Roda do mouse** sobre uma lista fechada rola a página, não troca o valor.
-- **Escala:** as medidas são lógicas. Em 150%, a janela nasce com 1380 × 990, limitada à área útil do monitor. Ao mudar de monitor, usa o retângulo que o Windows sugere.
+- **Escala:** as medidas são lógicas. Em 150%, a janela nasce com 1290 × 1020, limitada à área útil do monitor. Ao mudar de monitor, usa o retângulo que o Windows sugere.
 - **Tema:** relido em `WM_SETTINGCHANGE`, com a janela aberta. Em alto contraste (`SPI_GETHIGHCONTRAST`), usa as cores do sistema.
 
 ## Tema da barra e versão

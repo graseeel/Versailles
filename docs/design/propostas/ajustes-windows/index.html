@@ -7,12 +7,12 @@
 :root{
   --fora:#1a2036;--janela:#0a1026;--lado:#070b1b;--painel:#121a36;--linha:rgba(206,228,255,.10);
   --campo:#0b122a;--borda:rgba(206,228,255,.40);--texto:#ebf2fc;--texto2:#aab8d2;
-  --acento:#a9edff;--sobre:#0a1026;--escolhido:rgba(169,237,255,.13);--tecla:#1b2547;--ok:#86e4b6;
+  --acento:#a9edff;--sobre:#0a1026;--escolhido:rgba(169,237,255,.13);--tecla:#1b2547;--aba:#1b2547;--ok:#86e4b6;
 }
 .claro{
   --fora:#cfd8e6;--janela:#f5f8fc;--lado:#e8eef6;--painel:#ffffff;--linha:rgba(10,16,38,.10);
   --campo:#ffffff;--borda:rgba(10,16,38,.48);--texto:#0e1833;--texto2:#4d5b78;
-  --acento:#14458c;--sobre:#ffffff;--escolhido:rgba(20,69,140,.11);--tecla:#f1f5fa;--ok:#146c3f;
+  --acento:#14458c;--sobre:#ffffff;--escolhido:rgba(20,69,140,.11);--tecla:#f1f5fa;--aba:#ffffff;--ok:#146c3f;
 }
 *,:before,:after{box-sizing:border-box}
 body{margin:0;min-height:100vh;display:grid;place-content:center;gap:14px;background:var(--fora);
@@ -21,23 +21,21 @@ button{font:inherit;color:inherit;background:none;border:0;padding:0;text-align:
 :focus-visible{outline:2px solid var(--acento);outline-offset:2px}
 i{font-style:normal;font-family:"Segoe Fluent Icons","Segoe MDL2 Assets"}
 .fora{justify-self:end;padding:4px 10px;border-radius:6px;border:1px solid var(--borda)}
-.janela{width:920px;height:660px;display:grid;grid-template:34px 1fr/212px 1fr;background:var(--janela);
+.janela{width:860px;height:680px;display:grid;grid-template-rows:34px auto 1fr;background:var(--janela);
   border-radius:9px;overflow:hidden;border:1px solid var(--linha);box-shadow:0 18px 50px rgba(0,0,0,.28)}
-.barra{grid-column:1/-1;display:flex;align-items:center;background:var(--lado);font-size:12px;color:var(--texto2);padding-left:14px}
+.barra{display:flex;align-items:center;font-size:12px;color:var(--texto2);padding-left:12px}
+.barra img{width:16px;height:16px;margin-right:8px}
 .barra i{font-size:10px;width:46px;text-align:center}
 .barra span{flex:1}
-nav{background:var(--lado);padding:8px 10px;display:flex;flex-direction:column;gap:2px}
-.marca{display:flex;align-items:center;gap:10px;padding:6px 10px 16px;font:600 17px/24px "Segoe UI Variable Display","Segoe UI"}
-.marca img{width:26px;height:26px}
-nav button{display:flex;align-items:center;gap:12px;height:36px;padding:0 10px;border-radius:7px}
-nav button:hover{background:var(--linha)}
-nav i{font-size:16px;line-height:16px;color:var(--texto2);width:16px}
-nav [aria-current]{background:var(--escolhido);font-weight:600}
-nav [aria-current] i{color:var(--acento)}
-main{padding:14px 28px 28px;overflow-y:auto;scrollbar-width:thin;scrollbar-color:var(--borda) transparent}
-h1{font:600 26px/34px "Segoe UI Variable Display","Segoe UI";margin:0;letter-spacing:-.01em}
-.sub{color:var(--texto2);margin:3px 0 0;max-width:66ch}
-h2{display:flex;justify-content:space-between;font:600 14px/20px "Segoe UI Variable Text","Segoe UI";margin:20px 0 8px}
+nav{display:flex;margin:10px 28px 6px;padding:4px;border-radius:20px;background:var(--lado)}
+nav button{flex:auto;height:32px;border-radius:16px;border:1px solid transparent;color:var(--texto2);display:grid;place-content:center;text-align:center}
+nav button:after{content:attr(data-titulo);height:0;visibility:hidden;font-weight:600}
+nav button:hover{color:var(--texto)}
+nav [aria-current]{background:var(--aba);border-color:var(--linha);color:var(--texto);font-weight:600}
+main{padding:0 28px 28px;overflow-y:auto;scrollbar-width:thin;scrollbar-color:var(--borda) transparent}
+.sub{color:var(--texto2);margin:12px 2px 0;text-wrap:pretty}
+h2{display:flex;justify-content:space-between;font:600 14px/20px "Segoe UI Variable Text","Segoe UI";margin:28px 2px 10px}
+main>h2:first-child{margin-top:18px}
 h2 button{font-weight:400;color:var(--acento)}
 .painel{background:var(--painel);border:1px solid var(--linha);border-radius:10px;overflow:hidden}
 .opcao:focus-visible{outline-offset:-3px;border-radius:10px}
@@ -77,14 +75,13 @@ small{display:block;font:12px/16px "Segoe UI Variable Small","Segoe UI";color:va
 <body>
 <button class="fora" id="tema">Trocar tema</button>
 <div class="janela">
-  <div class="barra"><span>Configurações do Versailles</span><i>&#xE921;</i><i>&#xE922;</i><i>&#xE8BB;</i></div>
-  <nav aria-label="Seções"><div class="marca"><img src="../dobra/symbol.svg" alt="">Versailles</div></nav>
+  <div class="barra"><img src="../dobra/symbol.svg" alt=""><span>Configurações do Versailles</span><i>&#xE921;</i><i>&#xE922;</i><i>&#xE8BB;</i></div>
+  <nav aria-label="Seções"></nav>
   <main></main>
 </div>
 <script>
-const secoes = [['provedores', 'E753', 'Provedores'], ['voz', 'E720', 'Voz'], ['atalho', 'E765', 'Atalho'], ['acoes', 'E7C9', 'Ações'],
-  ['confirmacoes', 'EA18', 'Confirmações'], ['aparencia', 'E790', 'Aparência'], ['permissoes', 'E8D7', 'Permissões'],
-  ['privacidade', 'E72E', 'Privacidade'], ['geral', 'E713', 'Geral']];
+const secoes = [['provedores', 'Provedores'], ['voz', 'Voz'], ['atalho', 'Atalho'], ['acoes', 'Ações'], ['confirmacoes', 'Confirmações'],
+  ['aparencia', 'Aparência'], ['permissoes', 'Permissões'], ['privacidade', 'Privacidade'], ['geral', 'Geral']];
 const linha = (t, d, c = '') => `<div class="linha"><div>${t}${d ? `<small>${d}</small>` : ''}</div>${c}</div>`;
 const chave = (nome, sim) => `<button class="chave" role="switch" aria-label="${nome}" aria-checked="${!!sim}"></button>`;
 const ligar = (t, d, sim) => linha(t, d, chave(t, sim));
@@ -98,7 +95,7 @@ const painel = (...linhas) => `<div class="painel">${linhas.join('')}</div>`;
 const pilula = c => `<span class="pilula ${c}"><img src="../dobra/symbol.svg" alt="">Ouvindo</span>`;
 
 const paginas = {
-provedores: `<h1>Provedores</h1><p class="sub">Quem entende o pedido e escreve as respostas. Pode receber seu comando, textos e imagens da tela.</p>
+provedores: `<p class="sub">Quem entende o pedido e escreve as respostas. Pode receber seu comando, textos e imagens da tela.</p>
   <h2>Seu provedor</h2>` + painel(
   linha('Provedor', '', lista('QuebraGalho')),
   linha('Modelo', '', campo('muse-ember-1.1')),
@@ -106,21 +103,21 @@ provedores: `<h1>Provedores</h1><p class="sub">Quem entende o pedido e escreve a
   linha('Endereço da API', '', campo('https://api.quebragalho.dev/v1')),
   ligar('Usar a mesma chave para decidir', 'Decidir é escolher o que fazer na tela.', 1),
   linha(certo('Conexão funcionando. O servidor respondeu.'), '', botao('Salvar e testar', 'principal'))),
-voz: `<h1>Voz</h1><h2>Voz neste computador</h2>` + painel(
+voz: `<h2>Voz neste computador</h2>` + painel(
   linha('Parakeet v3', 'Rápido. 672 MB. O áudio não sai deste computador.', certo('Em uso') + botao('Não usar') + botao('Remover')),
   linha('Fluid Speech Pro<small>Mais preciso, mais lento. Baixando 42% de 801 MB</small><div class="andamento"></div>', '', botao('Cancelar'))) +
   `<h2>Voz pela internet</h2>` + painel(
   linha('Usar seu provedor como reserva', 'Quando não há modelo neste computador, ou ele falha. O áudio é enviado ao provedor.', campo('whisper-1', '', 150) + chave('Usar seu provedor como reserva', 0))) +
   `<h2>Enquanto você fala</h2>` + painel(
   linha('Idioma da fala', '', lista('Automático', 200)),
-  linha('Continuar ouvindo depois do pedido', 'Fale de novo sem usar o atalho.', lista('60 segundos', 140) + chave('Continuar ouvindo depois do pedido', 1)),
+  linha('Continuar ouvindo depois do pedido', 'Fale de novo sem usar o atalho.', lista('1 minuto', 140) + chave('Continuar ouvindo depois do pedido', 1)),
   ligar('Abaixar o som', 'Ajuda o Versailles a ouvir você com música.', 1),
   linha('Palavras que você usa', 'Nomes que ele costuma escrever errado, separados por vírgula.', campo('GitHub, Versailles, Fulana', '', 260))) +
   `<h2>Respostas</h2>` + painel(ligar('Modo silencioso', 'Desativa as respostas faladas.', 0)),
-atalho: `<h1>Atalho</h1><p class="sub">Abre a barra do Versailles em qualquer programa. Ela já começa ouvindo, e você também pode digitar.</p>
+atalho: `<p class="sub">Abre a barra do Versailles em qualquer programa. Ela já começa ouvindo, e você também pode digitar.</p>
   <h2>Atalho atual</h2>` + painel('<div class="teclas"><b>Ctrl</b><b>Alt</b><b class="larga">Espaço</b></div>',
   linha('Trocar atalho', 'A mudança vale na hora. Se outro programa já usa a combinação, você é avisado aqui.', botao('Gravar outro', 'principal'))),
-acoes: `<h1>Ações</h1><h2>Como escrever</h2>` + painel(
+acoes: `<h2>Como escrever</h2>` + painel(
   opcao('Digitar rápido', 'Escreve na tela em ritmo rápido para você acompanhar o texto aparecendo.', 1),
   opcao('Só colar', 'Insere o texto de uma vez, sem digitar nem alterar sua área de transferência.')) +
   `<p class="nota">Textos acima de 800 caracteres e programas que bloqueiam a inserção entram de uma vez pelo teclado.</p>
@@ -128,7 +125,7 @@ acoes: `<h1>Ações</h1><h2>Como escrever</h2>` + painel(
   opcao('Agir na frente da tela', 'Traz o programa para a frente e mostra o cursor azul antes de clicar.', 1),
   opcao('Preferir segundo plano', 'Age sem tirar o foco da sua janela nem mostrar o cursor sempre que possível.')) +
   `<p class="nota">Se a ação precisar de teclado ou mouse, o programa vem para a frente. Clicar ou digitar pausa o Versailles.</p>`,
-confirmacoes: `<h1>Confirmações</h1><p class="sub">Estas escolhas valem para ações que você pediu.</p>
+confirmacoes: `<p class="sub">Estas escolhas valem para ações que você pediu.</p>
   <h2>Perguntar antes de<button>Restaurar padrão</button></h2>` + painel(
   ligar('Enviar ou publicar', 'Ex.: mandar uma mensagem, um e-mail ou um comentário.', 0),
   ligar('Pagar ou comprar', 'Ex.: finalizar uma compra ou assinar um serviço.', 0),
@@ -140,19 +137,19 @@ confirmacoes: `<h1>Confirmações</h1><p class="sub">Estas escolhas valem para a
   ligar('Senhas e instaladores', 'Ex.: abrir um gerenciador de senhas ou instalar um programa.', 1)) +
   `<h2>Sempre bloqueado</h2>` + painel(
   linha('Campos de senha, cartão, CPF, dados de pagamento e textos suspeitos de páginas.', 'Esses bloqueios não podem ser desativados.')),
-aparencia: `<h1>Aparência</h1><p class="sub">A barra que aparece quando o Versailles está ativo. A mudança é imediata.</p>
+aparencia: `<p class="sub">A barra que aparece quando o Versailles está ativo. A mudança é imediata.</p>
   <h2>Tema da barra</h2>` + painel(
   opcao('Como o Windows', 'Vidro claro ou escuro, conforme o tema do Windows.', 1, pilula('duas')),
   opcao('Escuro', 'Vidro escuro, sempre.', 0, pilula('noite')),
   opcao('Claro', 'Vidro claro, sempre.', 0, pilula('dia'))) +
   `<p class="nota">Com os efeitos de transparência desligados no Windows, a barra usa fundo sólido.</p>`,
-permissoes: `<h1>Permissões</h1><h2>O que o Windows libera</h2>` + painel(
+permissoes: `<h2>O que o Windows libera</h2>` + painel(
   linha('Microfone', 'Para ouvir seus pedidos.', certo('Liberado') + botao('Abrir no Windows')),
   linha('Ler a tela, clicar e digitar', 'O Windows não pede permissão para isto.', certo('Liberado'))) +
   `<p class="nota">O Windows não deixa o Versailles mexer em programas abertos como administrador.</p>`,
-privacidade: `<h1>Privacidade</h1><h2>O que ele pode ler</h2>` + painel(
+privacidade: `<h2>O que ele pode ler</h2>` + painel(
   ligar('Usar o histórico do navegador', 'Para abrir sites pelo nome. A leitura é só neste computador e nada sai dele.', 1)),
-geral: `<h1>Geral</h1><h2>Sobre</h2>` + painel(
+geral: `<h2>Sobre</h2>` + painel(
   linha('Versailles', 'Versão 0.2.0'),
   linha('Este computador', 'AMD Ryzen 7 5700X, 34 GB, Windows 11'),
   linha('Assistente inicial', 'Refaz a primeira configuração.', botao('Abrir'))),
@@ -167,8 +164,8 @@ const mostrar = id => {
   folha.scrollTop = 0;
   for (const b of nav.querySelectorAll('button')) b.dataset.id === id ? b.setAttribute('aria-current', 'page') : b.removeAttribute('aria-current');
 };
-for (const [id, icone, titulo] of secoes) {
-  nav.insertAdjacentHTML('beforeend', `<button data-id="${id}"><i>&#x${icone};</i>${titulo}</button>`);
+for (const [id, titulo] of secoes) {
+  nav.insertAdjacentHTML('beforeend', `<button data-id="${id}" data-titulo="${titulo}">${titulo}</button>`);
   nav.lastChild.onclick = () => { history.replaceState(null, '', '#' + id); mostrar(id); };
 }
 folha.onclick = ({ target }) => {

@@ -59,8 +59,8 @@ struct FailureSettingsView: View {
             privacyRow(words.text("Usar o histórico do navegador", "Use browser history"), isOn: $useBrowserHistory)
                 .padding(.top, 8)
             Text(words.text(
-                "Para abrir sites pelo nome (como \"abre o X\"), o Versailles lê no seu Mac os endereços que você mais visita. Nada sai do seu computador.",
-                "To open sites by name (like \"open X\"), Versailles reads the addresses you visit most, on your Mac. Nothing leaves your computer."
+                "Para abrir sites pelo nome (como \"abre o X\"), o Versailles lê no seu Mac os endereços que você mais visita. Nada sai do seu computador. A partir do macOS 27, o sistema não deixa ler o histórico de alguns navegadores.",
+                "To open sites by name (like \"open X\"), Versailles reads the addresses you visit most, on your Mac. Nothing leaves your computer. From macOS 27 on, the system does not let apps read some browsers' history."
             )).font(.caption).foregroundStyle(.secondary)
         }
     }

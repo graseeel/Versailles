@@ -115,10 +115,51 @@ public enum StopPhrases: Sendable {
         "nevermind", "no", "yes", "not", "wait", "actually", "don", "dont", "im", "me", "in", "on", "at", "for", "to", "is", "was", "wrong", "enough",
     ]
 
+    /// "Chega mais perto" goes on to something else and "chega, para a música" asks for the music: what follows "chega"
+    /// with these only insists.
+    private static let afterEnough: Set<String> = [
+        "agora", "ai", "ja", "tudo", "com", "isso", "disso", "dessa", "desse", "por", "favor", "now", "please", "chega", "obrigado", "obrigada",
+        "valeu", "ta", "bom", "entao", "hoje", "enquanto", "mesmo",
+    ]
+
+    /// Lead-ins that ask ("pode cancelar"), and those that only soften.
+    private static let askingLeadIns: [[String]] = [["pode"], ["can", "you"], ["voce", "consegue"], ["consegue"]]
+    private static let softLeadIns: [[String]] = [["por", "favor"], ["please"], ["rapido"]]
+
+    private static func withoutLeadIns(_ words: [String]) -> (words: [String], isAsked: Bool) {
+        var words = words, isAsked = false, stripped = true
+        // Strip repeated politeness/request lead-ins (F-R1: "please please stop").
+        while stripped, !words.isEmpty {
+            stripped = false
+            for lead in softLeadIns + askingLeadIns where words.count >= lead.count && Array(words.prefix(lead.count)) == lead {
+                words.removeFirst(lead.count)
+                if askingLeadIns.contains(lead) { isAsked = true }
+                stripped = true
+                break
+            }
+        }
+        return (words, isAsked)
+    }
+
+    /// Whether these words, which stop what the assistant is doing, are a request when it does nothing: "chega mais perto",
+    /// "chega, para a música" (what follows is no stop of its own) and "pode cancelar?", about something on the screen.
+    /// Only the screen or the words that follow settle what they mean.
+    public static func isRequestAtRest(normalized: String, config: FastPathConfig) -> Bool {
+        let words = TextNormalizer.words(normalized)
+        guard !words.isEmpty, !config.stopPhrases.contains(words.joined(separator: " ")) else { return false }
+        let (rest, isAsked) = withoutLeadIns(words)
+        guard let first = rest.first else { return false }
+        if isAsked, ["cancela", "cancelar", "cancel"].contains(first) { return !cancelsSomethingElse(rest) }
+        guard first == "chega" else { return false }
+        let afterIt = rest.dropFirst().drop { afterEnough.contains($0) || config.wakeWordVariants.contains($0) }
+        return !afterIt.isEmpty && !isStop(normalized: afterIt.joined(separator: " "), config: config)
+    }
+
     /// Whether the normalized utterance is a stop/pause command.
     ///
     /// `isAtWork`: something of the assistant runs, or its question is on the screen. "Cancela" at the start then stops,
-    /// whatever comes after. With nothing to stop, "cancela a reunião das três" is a request (`cancelsSomethingElse`).
+    /// whatever comes after. With nothing to stop, "cancela a reunião das três" is a request (`cancelsSomethingElse`), and
+    /// so are the words of `isRequestAtRest`.
     public static func isStop(normalized: String, config: FastPathConfig, isAtWork: Bool = false) -> Bool {
         var words = TextNormalizer.words(normalized)
         guard !words.isEmpty else { return false }
@@ -130,25 +171,7 @@ public enum StopPhrases: Sendable {
         // Strip politeness/request lead-ins before the verb check, mirroring
         // the lead-ins the engine already accepts in the grammar:
         // "por favor para", "please stop", "pode parar", "can you stop".
-        let leadIns: [[String]] = [
-            ["por", "favor"],
-            ["please"],
-            ["pode"],
-            ["can", "you"],
-            ["voce", "consegue"],
-            ["consegue"],
-            ["rapido"],
-        ]
-        // Strip repeated politeness/request lead-ins (F-R1: "please please stop").
-        var stripped = true
-        while stripped, !words.isEmpty {
-            stripped = false
-            for lead in leadIns where words.count >= lead.count && Array(words.prefix(lead.count)) == lead {
-                words.removeFirst(lead.count)
-                stripped = true
-                break
-            }
-        }
+        words = withoutLeadIns(words).words
         guard !words.isEmpty else { return false }
         if isMisheardStop(words) || isStopSaidAlone(words) { return true }
         let tail = words.joined(separator: " ")
@@ -181,7 +204,7 @@ public enum StopPhrases: Sendable {
             if first == "espera", words.count >= 2, words[1] == "ele" || words[1] == "ela" { return false }
             if first == "wait", words.count >= 2, words[1] == "for" { return false }
             if first == "stop", words.count >= 2, words[1] == "at" { return false }
-            return isAtWork || !cancelsSomethingElse(words)
+            return isAtWork || !cancelsSomethingElse(words) && !isRequestAtRest(normalized: joined, config: config)
         }
 
         // Veto without a stop verb: "não faz isso" alone halts the turn.

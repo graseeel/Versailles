@@ -55,8 +55,10 @@ enum OrdinalFixtures {
     }
 
     /// A plain list of results: a big title link, a small source link under it, and a sidebar of related links.
-    static func resultList(count: Int = 5, adFirst: Bool = false, adMarker: AdMarker = .staticText) -> AccessibilitySnapshot {
-        var elements = chrome()
+    static func resultList(
+        count: Int = 5, adFirst: Bool = false, adMarker: AdMarker = .staticText, siteSearch: Bool = true
+    ) -> AccessibilitySnapshot {
+        var elements = chrome(siteSearchPlaceholder: siteSearch ? "Pesquisar receitas" : nil)
         var y = 160.0
         if adFirst {
             switch adMarker {

@@ -147,9 +147,9 @@ public enum ComposerNeighborhood {
 
     private static let payWords = 6
     private static let buying: Set<String> = ActionVerbs.forms(["comprar", "pagar"]).union(["buy", "pay", "checkout"]).subtracting(["compra"])
-    private static let finishing: Set<String> = ActionVerbs.forms(["finalizar", "concluir", "confirmar", "fechar", "fazer"])
+    static let finishing: Set<String> = ActionVerbs.forms(["finalizar", "concluir", "confirmar", "fechar", "fazer"])
         .union(["place", "complete", "confirm", "finish"])
-    private static let purchases: Set<String> = ["pedido", "compra", "pagamento", "order", "purchase", "payment", "checkout"]
+    static let purchases: Set<String> = ["pedido", "compra", "pagamento", "order", "purchase", "payment", "checkout"]
 
     /// Whether the element is an item with a name (an e-mail in a list, a headline), and not a control.
     public static func isNamedItem(_ element: ScreenElement) -> Bool {

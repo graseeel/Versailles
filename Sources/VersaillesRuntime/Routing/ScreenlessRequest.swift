@@ -236,7 +236,7 @@ extension TurnRouterEngine: ScreenlessRouting {
         if let need = PlayerControls.need(of: transcript), PlayerControls.isMissing(need, in: snapshot) { return false }
         if decision.route == .local {
             guard let intent = decision.intent, decision.actions.isEmpty else { return !decision.actions.isEmpty }
-            if case let .item(request) = intent { return request.lacksText || context.chosenItem != nil || ItemButtonFinder(snapshot).find(request, pointer: context.pointer) != .none }
+            if case let .item(request) = intent { return request.lacksText || context.chosenItem != nil || ItemButtonFinder(snapshot).settles(request, pointer: context.pointer) }
             // As `screenIntentDecision` asks it.
             switch ScreenIntentResolver().resolve(
                 intent, on: snapshot, audioPlaying: context.audioPlaying,

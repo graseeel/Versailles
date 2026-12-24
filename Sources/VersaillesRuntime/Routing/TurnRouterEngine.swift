@@ -1679,6 +1679,8 @@ public struct ScreenIntentReport: Hashable, Sendable {
         case slider
         /// The screen already showed the asked state.
         case alreadyDone
+        /// The only button for it charges, so it was not pressed.
+        case charges
         /// Asked the person which one, among this many that fit as well.
         case which
         /// Handed to the decision model, with this many candidate controls.

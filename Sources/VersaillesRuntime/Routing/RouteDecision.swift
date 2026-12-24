@@ -60,6 +60,8 @@ public struct RouterSessionContext: Hashable, Sendable {
     var earlier: [RecentConversation.Exchange] = []
     /// `RoutingContext.chosenItem`.
     var chosenItem: ItemButtonFinder.Item?
+    /// `RoutingContext.chosenName`.
+    var chosenName: String?
     /// `RoutingContext.writesInAnItem`.
     var writesInAnItem = false
     /// `RoutingContext.plannerHint`.
@@ -108,6 +110,7 @@ public struct RouterSessionContext: Hashable, Sendable {
         )
         earlier = context.earlier
         chosenItem = context.chosenItem
+        chosenName = context.chosenName
         writesInAnItem = context.writesInAnItem
         plannerHint = context.plannerHint
     }

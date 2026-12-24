@@ -551,9 +551,14 @@ As fixtures ficam em `Tests/Fixtures/`. Inclua pelo menos um snapshot AX realist
 - `AskedDeletion.isCommand(_:)` e `isWhereDeletedThingsStay(_:)` (Core): se um comando apaga só o item dele ("lixo", "Mover para o Lixo"), e se um lugar é o das coisas apagadas. Leem palavras, nunca o app.
 - `AskedDeletion.isListed(_:by:where:)` e `isKept(by:)` (Core): se uma linha da lista do app pode ser o que a fala pediu, e se o app guarda o que apaga. Saem da mesma tabela pequena, por identificador do app. Num app fora dela, o tipo dito tem de estar no nome da janela, do lugar escolhido ou do comando da linha.
 - `AskedDeletion.mayBe(_:_:)` (Core): se um arquivo com esse nome pode ser o que a fala diz que ele é, pela terminação.
-- `StepSurroundings.isAmongDeletedItems` (Core): o passo apaga algo que já está no Lixo ou em Apagadas. Dali nada volta.
+- `StepSurroundings.isAmongDeletedItems` (Core): o passo apaga algo que já está no Lixo ou em Apagadas, ou uma linha que diz isso dela mesma, como a de uma busca. Dali nada volta.
 - `StepSurroundings.showsWhereDeletedThingsStay` (Core): a janela mostra um lugar desses, e o passo apaga algo fora dele. Só o ciclo marca, e uma tela suspeita desmarca.
+- `StepSurroundings.isACellOfATable` (Core): a tecla cai numa célula de uma linha que tem várias, e não na linha inteira. Só vale num app de planilha (`ItemApplications`), e uma tela suspeita desmarca.
+- `StepSurroundings.messages` (Core): quantas mensagens vão com a linha de uma conversa do Mail; zero quando ninguém sabe quantas. Só muda o texto da pergunta.
+- `AskedDeletion.lineIsTold(in:)`, `saysOnlyWhen(_:)` e `Item.mayChange` (Core): o que diz que uma linha ainda é a mesma em cada app, se um texto é só uma data, e quantos textos da linha podem ter mudado até a hora de apagar.
 - `ActionStep.deletedItem` (Core): o item que o passo apaga, para quem executa olhar de novo logo antes. Quem marca é o ciclo, nunca o modelo. Não vai para o JSON, porque tem texto da tela, e só recusa.
 - `ItemDeletion` (Runtime): qual item da janela é, o que o app oferece para apagá-lo e se ele saiu da lista. O passo do menu leva o nome `Menu:Delete …` (`AskedDeletion.menuCommand`), e o `ActionExecutor` só aperta o menu se o item julgado ainda for o escolhido. Se não for, o passo volta com `targetChanged`, e nenhum outro caminho é tentado.
 - `ItemsToDelete` (Runtime): o que um passo vai apagar, seja quem for que o planejou, e onde isso está em outra leitura da tela.
+- `StepExecutor.selection(in:)` (Runtime): o que a própria lista diz que está escolhido nela. Quem não implementa responde `nil`.
+- `RoutingContext.chosenName` (Runtime): como a lista chama o arquivo escolhido, quando a leitura da tela esconde esse nome. Serve à gramática e à pergunta na tela. Não vai a modelo, voz, diário nem log.
 - `MenuCommandPressing.offersMenuItem(beginningWithAnyOf:in:timeout:)` e `StepExecutor.offersToUndoADeletion(in:)` (Runtime): se o menu do app oferece desfazer o que acabou de apagar. Não apertam nada. Quem não implementa responde `false`.

@@ -152,11 +152,13 @@ public enum AskedDeletion {
         public var line: ScreenElement?
         public var list: ScreenElement?
         public var count: Int
-        /// What the list says is written in the first one, when that is out of sight.
+        /// What the list says is written in the first one, when that is out of sight or the reading hides its name.
         public var firstText: String?
+        /// How many of `texts`, after the name, may say something else by then.
+        public var mayChange: Int
 
-        public init(line: ScreenElement? = nil, texts: [ScreenElement] = [], list: ScreenElement? = nil, count: Int = 1, firstText: String? = nil) {
-            (self.line, self.texts, self.list, self.count, self.firstText) = (line, texts, list, count, firstText)
+        public init(line: ScreenElement? = nil, texts: [ScreenElement] = [], list: ScreenElement? = nil, count: Int = 1, firstText: String? = nil, mayChange: Int = 0) {
+            (self.line, self.texts, self.list, self.count, self.firstText, self.mayChange) = (line, texts, list, count, firstText, mayChange)
         }
     }
 
@@ -183,6 +185,31 @@ public enum AskedDeletion {
 
         static func known(_ app: AppRef?) -> Place? { app?.bundleID.flatMap { all[$0.lowercased()] } }
     }
+
+    /// What tells a line of a list from another one, on a later reading of it.
+    public enum Telling { case byItsName, byAllButItsDate, byMostOfIt }
+
+    /// Several messages are of one person. A note, a reminder and a file are called by a name of their own, and of the others nobody knows.
+    public static func lineIsTold(in app: AppRef?) -> Telling {
+        Place.known(app).map { $0.lists.contains(.message) ? .byAllButItsDate : .byItsName } ?? .byMostOfIt
+    }
+
+    /// Whether `text` says when and nothing else, as the date of a message does: "10:32", "Ontem", "há 2 min", "qua., 3 de dez.", "2 days ago". A number
+    /// alone counts something.
+    public static func saysOnlyWhen(_ text: String) -> Bool {
+        let words = RequestIntent.words(SafetyTextAnalysis.normalized(text))
+        func isADay(_ word: String) -> Bool { momentWords.contains(word) || word.count > 2 && ItemName.days.contains { $0.hasPrefix(word) } }
+        let isWhen = words.allSatisfy { word in
+            let unit = word.drop(while: \.isNumber)
+            return unit.isEmpty || timeUnits.contains(String(unit)) || isADay(word) || ["ha", "as", "de", "do", "a", "o", "ago", "atras", "at", "on", "feira", "mesmo", "just"].contains(word)
+        }
+        return isWhen && words.contains { isADay($0) || $0.first?.isNumber == true && (words.count > 1 || $0.last?.isNumber == false) }
+    }
+    private static let momentWords: Set<String> = ["agora", "ontem", "anteontem", "now", "yesterday"]
+    private static let timeUnits: Set<String> = [
+        "s", "seg", "segundo", "segundos", "min", "mins", "minuto", "minutos", "h", "hora", "horas", "d", "dia", "dias", "sem", "semana", "semanas", "mes", "meses", "ano", "anos", "am", "pm",
+        "sec", "secs", "second", "seconds", "minute", "minutes", "hr", "hrs", "hour", "hours", "day", "days", "w", "week", "weeks", "month", "months", "y", "year", "years", "st", "nd", "rd", "th",
+    ]
 
     /// Whether what is deleted in `app` is known to stay somewhere.
     public static func isKept(by app: AppRef?) -> Bool { Place.known(app)?.keeps == true }

@@ -3321,8 +3321,10 @@ public actor SessionCoordinator {
         try Task.checkCancellation()
         let history = await currentTurnHistory()
         var observation = observation
+        turnChosenName = await nameOfTheChosen(for: transcript, on: observation.snapshot)
         if observationLacksPicture {
             var words = RoutingContext(history: history, sessionOpen: true)
+            (words.chosenName, words.isChosenNameAsked) = (turnChosenName, true)
             if PlayerControls.playsOrPauses(transcript) {
                 words.audioPlaying = await dependencies.mediaPlayback?.isAudioPlaying()
             }
@@ -3384,6 +3386,7 @@ public actor SessionCoordinator {
         turnPointer = await pointerForItem()
         routingContext.pointer = turnPointer
         routingContext.chosenItem = turnChosenItem
+        routingContext.chosenName = turnChosenName
         routingContext.writesInAnItem = turnItem != nil
         // "mais" right after a scroll of an earlier turn scrolls again, for `RecentRequest.window` only.
         routingContext.recentRequestLine = dependencies.recentRequest.line(now: timeSource.now())
@@ -3466,10 +3469,11 @@ public actor SessionCoordinator {
         return nil
     }
 
-    /// The request was to be decided again and cannot be: what failed is said, and the turn ends.
-    private func endWithUntoldFailure(generation: UInt64) async {
+    /// The request was to be decided again and cannot be: what failed is said, and the turn ends. `spoken`: how a voice says it, when what is drawn has
+    /// something of the screen in it.
+    private func endWithUntoldFailure(spoken: String? = nil, generation: UInt64) async {
         launchDetachedTeardownIfActive(generation: generation)
-        await presentFailure(turnUntoldFailure ?? SpokenMessages.targetChanged(), generation: generation)
+        await presentFailure(turnUntoldFailure ?? SpokenMessages.targetChanged(), spoken: spoken, generation: generation)
         guard canContinueGeneration(generation) else { return }
         await emitTiming(stage: .turnFinished, detail: "failed")
         await transition(to: .idle, detail: nil, expectedGeneration: generation)
@@ -3846,8 +3850,10 @@ public actor SessionCoordinator {
     private var lastStepSentNothing = false
     /// The step on an item that got its yes and is judged again on a new reading, and what the yes was for.
     private var approvedItemStep: (id: UUID, evaluation: SafetyEvaluation?)?
-    /// The step that deletes items and got its yes, and how many that yes was for.
-    private var approvedCount: (id: UUID, items: Int)?
+    /// The step that deletes items and got its yes, how many that yes was for, and how their list calls the first one when the reading does not say.
+    private var approvedCount: (id: UUID, items: Int, first: String?)?
+    /// How its list calls the line that "esse arquivo" is about, when the reading hides that.
+    private var turnChosenName: String?
     /// The step whose item was not where it had been, and was looked for by its name: only once.
     private var itemLookedFor: UUID?
 
@@ -4175,13 +4181,19 @@ public actor SessionCoordinator {
         return .failed
     }
 
+    /// The name of a file is in a field, and the reading hides what is in fields: its list is asked, only when the words may be about that one.
+    private func nameOfTheChosen(for transcript: Transcript, on screen: AccessibilitySnapshot) async -> String? {
+        guard let list = ItemDeletion.listToAsk(transcript.text, on: screen), case let .items(1, name)? = await dependencies.executor.selection(in: list) else { return nil }
+        return name.flatMap { $0.allSatisfy(\.isWhitespace) ? nil : $0 }
+    }
+
     /// "Apaga essa nota" (`ItemDeletion`), with no model: what the item or its application offers to delete it, one way after another while
     /// nothing was sent, and then its list, until it is not there. Returns a reason when the request should be decided again.
     private func deleteItem(
         _ request: String, opening: ActionStep, turnDeadline: ContinuousClock.Instant,
         executedSteps: inout Int, mayRedecide: Bool, generation: UInt64
     ) async -> String? {
-        guard var screen = currentObservation?.snapshot, var item = ItemDeletion(request, on: screen) else {
+        guard var screen = currentObservation?.snapshot, var item = ItemDeletion(request, on: screen, calling: turnChosenName), !item.needsItsName else {
             turnUntoldFailure = SpokenMessages.targetChanged()
             await endWithUntoldFailure(generation: generation)
             return nil
@@ -4235,7 +4247,8 @@ public actor SessionCoordinator {
                     diagnose("item deletion way=\(way.map { "\($0)" } ?? "-") outcome=gone")
                     let place = ItemLists(screen).whereDeletedThingsStay(besides: item.list(on: screen))
                     let canUndo = place == nil ? await dependencies.executor.offersToUndoADeletion(in: item.app) : false
-                    await presentNotice(item.doneMessage(place: place, canUndo: canUndo), generation: generation, state: .acting)
+                    await presentNotice(item.doneMessage(place: place, canUndo: canUndo), spoken: item.doneMessage(place: nil, canUndo: false, isSpoken: true),
+                                        generation: generation, state: .acting)
                     guard canContinueGeneration(generation) else { return nil }
                     launchDetachedTeardownIfActive(generation: generation)
                     await emitTiming(stage: .turnFinished, detail: "done")
@@ -4251,7 +4264,7 @@ public actor SessionCoordinator {
                 let outcome = isAsked ? "asked" : isAnothers ? "changed" : lastStepSentNothing ? "notSent" : "stillThere"
                 diagnose("item deletion way=\(way.map { "\($0)" } ?? "choosing") outcome=\(outcome)")
                 turnUntoldFailure = isAsked ? item.askingMessage() : isAnothers ? SpokenMessages.targetChanged() : item.failedMessage()
-                await endWithUntoldFailure(generation: generation)
+                await endWithUntoldFailure(spoken: isAsked || isAnothers ? nil : item.failedMessage(isSpoken: true), generation: generation)
                 return nil
             }
             var following = self.step(on: next.action, origin: opening.origin)
@@ -6107,22 +6120,35 @@ public actor SessionCoordinator {
         }
         let approvedTarget = deletingKeyLanding?.holder ?? resolvedElement ?? underPoints[0]
         let approvedDropTarget = underPoints[1]
-        let gateContext = await makeGateContext(
+        var gateContext = await makeGateContext(
             for: step,
             resolvedElement: (deletingKeyLanding?.item ?? resolvedElement ?? pointHitElement(Self.preferredPointHit(in: pointHits)) ?? dragged[0])
                 .map { ListItemName.named($0, in: currentObservation?.snapshot) },
             screenTextInPrompt: screenTextInPrompt,
             pointHits: pointHits
         )
+        let isAnItem = step.rationale == ItemDeletion.rationale
+        if isAnItem, let turnChosenName, gateContext.again == nil {
+            gateContext.again = StepReread(selectedItems: .init(count: 1, firstName: turnChosenName, isNameHidden: true))
+        }
+        // What the list calls the one chosen in it is no "essa foto", which the reading did not tell the model.
+        if deletingKeyLanding != nil, let told = gateContext.again?.selectedItems, told.count == 1, let name = told.firstName,
+           let thing = AskedDeletion.thing(in: currentRequestText), !AskedDeletion.mayBe(thing, name) {
+            diagnose("step refused action=press reason=anotherKindOfItem")
+            let outcome: ActionOutcome = .failed(reason: DeletingKeyGuard.reason)
+            await dependencies.journal.record(step: step, outcome: outcome, duration: .zero, effectApplied: false)
+            await dependencies.eventBus.publish(.stepFinished(step, outcome))
+            return .failure(reason: DeletingKeyGuard.reason, userMessage: DeletingKeyGuard.userMessage, refused: true)
+        }
         // What it deletes, to be told from another one after its question and right before it goes.
         // "Essa nota" is one, and what is chosen out of sight is not it.
         let deleted = ItemsToDelete(
             step, focus: deletingKeyLanding?.holder ?? resolvedElement,
-            told: step.rationale == ItemDeletion.rationale ? nil : gateContext.again?.selectedItems, on: currentObservation?.snapshot)
+            told: isAnItem ? nil : gateContext.again?.selectedItems, name: isAnItem ? turnChosenName : nil, on: currentObservation?.snapshot)
         // One more chosen since the question, which only the list itself may know, is not what the yes was for.
         if let approvedCount, approvedCount.id == step.id {
             self.approvedCount = nil
-            guard approvedCount.items == deleted?.proof.count else {
+            guard approvedCount.items == deleted?.proof.count, approvedCount.first == deleted?.proof.firstText else {
                 await presentAnotherItem(generation: generation)
                 return canContinueGeneration(generation) ? .stopTurnCleanly : .stopTurnInterrupted
             }
@@ -6311,7 +6337,7 @@ public actor SessionCoordinator {
                     guard let again = await onWhatItDeletes(step, deleted, generation: generation) else {
                         return canContinueGeneration(generation) ? .stopTurnCleanly : .stopTurnInterrupted
                     }
-                    (approvedItemStep, approvedCount) = ((step.id, evaluation), (step.id, deleted.proof.count))
+                    (approvedItemStep, approvedCount) = ((step.id, evaluation), (step.id, deleted.proof.count, deleted.proof.firstText))
                     return await runSingleStep(
                         again, turnDeadline: turnDeadline, executedSteps: &executedSteps, generation: generation,
                         screenTextInPrompt: screenTextInPrompt, reobserveAfter: reobserveAfter, picture: picture, afterwards: afterwards, next: next,
@@ -9648,22 +9674,22 @@ public actor SessionCoordinator {
         return text
     }
 
-    private func presentFailure(_ message: String, generation: UInt64) async {
+    private func presentFailure(_ message: String, spoken: String? = nil, generation: UInt64) async {
         await drawing?.value
         guard canContinueGeneration(generation) else { return }
         await dependencies.overlay.show(state: .error, detail: message)
-        await speakReply(message, generation: generation)
+        await speakReply(spoken ?? message, generation: generation)
     }
 
     /// Words for the person that are not a failure: written on the pill and spoken, so the voice being off
     /// (or text mode) never hides them. `.interrupted` is read for ~3 s by the pill, `.error` for longer.
     private func presentNotice(
-        _ message: String, generation: UInt64, state shown: AgentState = .interrupted, speak: Bool = true
+        _ message: String, spoken: String? = nil, generation: UInt64, state shown: AgentState = .interrupted, speak: Bool = true
     ) async {
         await drawing?.value
         guard canContinueGeneration(generation) else { return }
         await dependencies.overlay.show(state: shown, detail: message)
-        if speak { await speakReply(message, generation: generation) }
+        if speak { await speakReply(spoken ?? message, generation: generation) }
     }
 
     private func speakReply(_ text: String, generation: UInt64) async {

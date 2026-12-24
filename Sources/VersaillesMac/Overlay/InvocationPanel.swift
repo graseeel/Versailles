@@ -31,6 +31,11 @@ enum MentionPanelStrings: Sendable {
         isPortuguese(preferredLanguages) ? "Pode falar" : "Go ahead"
     }
 
+    /// Somebody called, and what they asked was not understood.
+    static func sayItAgain(preferredLanguages: [String] = Locale.preferredLanguages) -> String {
+        isPortuguese(preferredLanguages) ? "Não entendi o pedido. Repita só o pedido." : "I didn't catch that. Just say the request again."
+    }
+
     static func fallbackFailure(preferredLanguages: [String] = Locale.preferredLanguages) -> String {
         isPortuguese(preferredLanguages) ? "Algo deu errado. Tente de novo." : "Something went wrong. Try again."
     }

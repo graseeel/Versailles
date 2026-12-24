@@ -9,6 +9,8 @@ public enum OpenMicrophoneFilter {
     /// `route`: what the local grammar makes of the words.
     public static func isForTheAssistant(_ text: String, route: FastPathRoute) -> Bool {
         if dictatesAComment(text) { return true }
+        // "Rola para baixo não" is judged as "não rola para baixo".
+        if DeniedOrder.endsInNo(text), let denied = FastPathEngine().withTheNoFirst(text) { return isForTheAssistant(denied, route: route) }
         // "Ó, abre o YouTube", "Resumo que está escrito aqui na tela": judged as what was asked, as the grammar read it.
         let said = SaidRequest.reading(text, called: false)
         // "Abriu notas", "Vai para a terceira água": the command it was heard for, which the grammar found.
@@ -41,6 +43,8 @@ public enum OpenMicrophoneFilter {
         if isTheirs { return false }
         if searchesSomewhere { return true }
         if reading == .forSomebodyElse, !isDictation, !isAnOrderOnScreen(words) { return route == .local }
+        // "Chega de tela cheia", "olha, não fecha a aba": said to whoever is there.
+        if DeniedOrder.isEnoughOf(words) || route == .ignore && DeniedOrder.deniesAnOrder(text) { return false }
         return route != .ignore || isAnOrderOnScreen(words) || isAChangeOfSize(words)
     }
 

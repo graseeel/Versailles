@@ -195,7 +195,7 @@ public enum CalledByName {
     }
 
     /// Nothing named, only pointed at: "curte isso aqui", "bookmark this one".
-    private static func isOnlyPointedAt(_ rest: [String]) -> Bool {
+    static func isOnlyPointedAt(_ rest: [String]) -> Bool {
         guard let first = rest.first, pointing.contains(first) else { return false }
         return rest.dropFirst().allSatisfy(besidePointing.contains)
     }

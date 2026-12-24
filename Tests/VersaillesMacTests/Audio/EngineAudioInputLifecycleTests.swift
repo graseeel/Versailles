@@ -26,7 +26,9 @@ private final class FakePermissionProbe: @unchecked Sendable {
     var probe: EngineAudioInput.PermissionProbe {
         EngineAudioInput.PermissionProbe(
             authorizationStatus: { [self] in status() },
-            requestAccess: { [self] handler in request(handler) }
+            requestAccess: { [self] handler in request(handler) },
+            // What is tested is who answers first, and never the time it takes.
+            answerTime: 600
         )
     }
 

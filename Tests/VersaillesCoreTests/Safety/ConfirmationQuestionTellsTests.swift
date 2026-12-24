@@ -170,6 +170,37 @@ struct ConfirmationQuestionTellsTests {
         #expect(ConfirmationQuestion.excerpt("um dois três", limit: 6) == "um…")
     }
 
+    /// The text alone would hide a picture that goes with it, or the title of a post.
+    @Test("what goes with the text is said, everywhere", arguments: [
+        (true, false, " com um anexo", " with an attachment", ", com um anexo", ", with an attachment"),
+        (false, true, " e mais campos", " and more fields", ", com mais campos", ", with more fields"),
+        (true, true, " com um anexo e mais campos", " with an attachment and more fields",
+         ", com um anexo e mais campos", ", with an attachment and more fields"),
+        (false, false, "", "", "", ""),
+    ])
+    func moreThanTheText(attached: Bool, others: Bool, more: String, moreInEnglish: String, last: String, lastInEnglish: String) {
+        func sending(_ text: String, typed: Bool = false) -> SafetyContext {
+            var context = Self.sending(text, to: "Pedro", typed: typed)
+            context.target.surroundings.outgoing?.hasAttachment = attached
+            context.target.surroundings.outgoing?.hasMoreFields = others
+            return context
+        }
+        let short = sending("Vou sim"), long = "Vou sim, e levo o bolo que a sua mãe pediu"
+        #expect(Self.shown(Self.press, short, [.send])
+            == ["Enviar “Vou sim”\(more) para Pedro em Conversa?", "Send “Vou sim”\(moreInEnglish) to Pedro in Conversa?"])
+        #expect(Self.said(Self.press, short, [.send])
+            == ["Enviar o texto escrito\(more) em Conversa?", "Send the text written\(moreInEnglish) in Conversa?"])
+        #expect(Self.said(.typeText(text: "Vou sim\n", into: nil), sending("Vou sim", typed: true), [.send])
+            == ["Enviar “Vou sim”\(more) em Conversa?", "Send “Vou sim”\(moreInEnglish) in Conversa?"])
+        #expect(Self.shown(Self.press, sending(long), [.send])
+            == ["Enviar para Pedro em Conversa\(last): “\(long)”?", "Send to Pedro in Conversa\(lastInEnglish): “\(long)”?"])
+        // It takes the place of as many letters of the text, and the question stays as long as it may be.
+        for (index, end) in [more, moreInEnglish].enumerated() {
+            let shown = Self.shown(Self.press, sending(String(repeating: "a", count: 300)), [.send])[index]
+            #expect(shown?.hasSuffix("“" + String(repeating: "a", count: 200 - end.count) + "…”?") == true, "\(shown ?? "")")
+        }
+    }
+
     /// The pill shows two lines: who gets a long message, and where it goes, are not to be found by scrolling.
     @Test("a long text goes after the rest of the question, on the pill alone")
     func longTextLast() throws {

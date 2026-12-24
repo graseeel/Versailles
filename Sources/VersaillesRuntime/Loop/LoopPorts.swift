@@ -73,6 +73,10 @@ public protocol Observer: Sendable {
     func watchBeforeAction(on target: ElementID?) async -> ScreenWatch?
     /// Waits for the first sign that something changed since then, at most the usual ceiling. Nil when nothing did.
     func firstChange(since watch: ScreenWatch) async -> ScreenChangeSign?
+    /// A way to ask later whether `fields` hold something else than now, and whether the window has another `title` when that matters.
+    /// Only they are asked, each in the time one field has, whatever is read meanwhile; what does not answer says nothing. Nil when the
+    /// observer cannot tell.
+    func watchFields(_ fields: [ScreenElement], title: Bool) async -> (@Sendable () async -> Bool)?
     /// The application in front, its window and the focus, read once and without the tree. Nil for whatever a decision
     /// may hang on (a system dialog, a password field in focus, no window): the screen is then read in full.
     func glance() async -> ObservationUpdate?
@@ -105,6 +109,7 @@ public extension Observer {
     func readiness(of app: AppRef, forTyping: Bool) async -> StepReadiness? { nil }
     func watchBeforeAction(on target: ElementID?) async -> ScreenWatch? { nil }
     func firstChange(since watch: ScreenWatch) async -> ScreenChangeSign? { nil }
+    func watchFields(_ fields: [ScreenElement], title: Bool) async -> (@Sendable () async -> Bool)? { nil }
     func glance() async -> ObservationUpdate? { nil }
     func controls() async -> ObservationUpdate? { nil }
     func controlsNow() async -> ObservationUpdate? { nil }

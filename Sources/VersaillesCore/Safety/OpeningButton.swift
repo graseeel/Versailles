@@ -21,6 +21,12 @@ public enum OpeningButton {
         return names.allSatisfy(onlyShares) ? .sharing : nil
     }
 
+    /// Whether the name begins as one that opens, whatever comes after it: "Responder a Ana". The press may still be the one that sends.
+    public static func mayOpen(_ element: ScreenElement?) -> Bool {
+        RequestIntent.words(SafetyTextAnalysis.visibleLabel(element)).first.map(openers.contains) == true
+    }
+    private static let openers = ActionVerbs.forward.union(ActionVerbs.forms(["responder", "comentar"])).union(["reply", "comment"])
+
     /// "Compartilhar", "Share this article": nobody in particular, and nothing that gives access to a file or shows the screen.
     /// "Share post" may be what publishes the one being made; "Share this post" speaks of one that is there.
     private static func onlyShares(_ words: [String]) -> Bool {

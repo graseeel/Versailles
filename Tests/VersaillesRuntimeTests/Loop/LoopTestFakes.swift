@@ -206,6 +206,22 @@ actor FakeObserver: Observer {
         return changeAnswer?.sign
     }
 
+    /// Whether `watchFields` can tell. It then compares what the fields held with the observation of the moment.
+    private var watchesFields = false
+    private(set) var fieldsWatched: [[ElementID]] = []
+    func answerFields() { watchesFields = true }
+    func watchFields(_ fields: [ScreenElement], title: Bool) async -> (@Sendable () async -> Bool)? {
+        fieldsWatched.append(fields.map(\.id))
+        guard watchesFields else { return nil }
+        let before = currentUpdate.snapshot
+        return { await self.hasChanged(fields, title: title, since: before) }
+    }
+    private func hasChanged(_ fields: [ScreenElement], title: Bool, since before: AccessibilitySnapshot) -> Bool {
+        let now = currentUpdate.snapshot
+        func value(_ field: ScreenElement, in screen: AccessibilitySnapshot) -> String? { screen.elements.first { $0.id == field.id }?.value }
+        return title && now.windowTitle != before.windowTitle || fields.contains { value($0, in: now) != value($0, in: before) }
+    }
+
     /// What `glance` answers; nil: the screen has to be read in full.
     private var glanceAnswer: ObservationUpdate?
     func answerGlance(_ update: ObservationUpdate) { glanceAnswer = update }

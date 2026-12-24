@@ -290,6 +290,9 @@ public protocol AccessibilityReader: Sendable {
     /// each, on the very elements, whatever is read meanwhile. In the order given, nil for one that does not answer.
     /// Nil from readers that cannot (the default).
     func signs(of elements: [ElementID]) async -> (@Sendable () async -> [ElementSigns?])?
+    /// The address of the link `approved`, an element of the last reading, asked of it now and only of it. Nil when it is no
+    /// longer the one approved, when it has none, and from readers that cannot (the default).
+    func address(of approved: ScreenElement) async -> URL?
     /// Whether `readWrittenField` can read at all; without it, nothing waits to read a field after writing.
     var readsWrittenFields: Bool { get }
 
@@ -304,6 +307,7 @@ public protocol AccessibilityReader: Sendable {
 extension AccessibilityReader {
     public func observesChanges(of app: AppRef) -> Bool? { nil }
     public func signs(of elements: [ElementID]) async -> (@Sendable () async -> [ElementSigns?])? { nil }
+    public func address(of approved: ScreenElement) async -> URL? { nil }
     public func windowInFront(of app: AppRef, at point: Point?) async -> Rect? { nil }
     public func windowCover(over element: ScreenElement) async -> WindowCover? { nil }
     public func windowCover(overFrontWindowOf app: AppRef) async -> WindowCover? { nil }

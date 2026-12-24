@@ -564,7 +564,9 @@ public enum RiskClassifier {
         return (.low, [])
     }
 
-    static func classifyClickLike(context: SafetyContext) -> (RiskLevel, [SafetyReason]) {
+    /// - Parameter ignoring: `.send`, `.submit` or `.sharing` leaves out what the name says about it, to know what else the click
+    ///   does ("Enviar e apagar"). A name that only confirms, or that lets somebody in, still counts.
+    static func classifyClickLike(context: SafetyContext, ignoring: Set<SafetyReason> = []) -> (RiskLevel, [SafetyReason]) {
         if SafetyTextAnalysis.isSecureTextField(context.target) {
             return (.low, [])
         }
@@ -618,7 +620,7 @@ public enum RiskClassifier {
             return (.high, flows.contains(.banking) ? [.payment] : [.payment, .purchase])
         }
 
-        if containsAny(text, [
+        if !ignoring.contains(.send), containsAny(text, [
             "send", "enviar", "publish", "publicar", "postar", "reply all", "responder a todos",
             "transmitir", "despachar", "responder", "comentar", "tuitar",
             // Review item E5.
@@ -626,6 +628,11 @@ public enum RiskClassifier {
         ]) || containsAny(text, ["post", "reply", "comment", "tweet"]) && !HarmlessClick.isDoneToAPost(context.target.element)
             || containsAny(text, ["forward"]) && !HarmlessClick.onlyMovesForward(context.target.element)
             || ActionVerbs.opens(context.target.element, with: .send) {
+            // A link with a page of its own goes there: what is sent is still to be written.
+            if context.target.opensAnotherPage, !takesSomethingOn(context.target),
+               case let (risk, reasons) = classifyClickLike(context: context, ignoring: [.send]), risk <= .low, reasons.isEmpty {
+                return (.low, [])
+            }
             return (.high, [.send])
         }
 
@@ -661,9 +668,8 @@ public enum RiskClassifier {
             return (.high, flows.contains(.banking) ? [.payment] : [.payment, .purchase])
         }
 
-        if containsAny(text, [
-            "share", "compartilhar", "invite", "convidar", "grant access", "conceder acesso", "add people", "adicionar pessoas",
-        ]) {
+        if containsAny(text, ["invite", "convidar", "grant access", "conceder acesso", "add people", "adicionar pessoas"])
+            || !ignoring.contains(.sharing) && containsAny(text, ["share", "compartilhar"]) {
             return (.high, [.sharing])
         }
 
@@ -719,7 +725,7 @@ public enum RiskClassifier {
             return (.high, [.install])
         }
 
-        if containsAny(text, ["submit", "sign up", "cadastrar", "register", "registrar"]) {
+        if !ignoring.contains(.submit), containsAny(text, ["submit", "sign up", "cadastrar", "register", "registrar"]) {
             return flows.contains(.sensitiveForm) ? (.high, [.submit]) : (.medium, [.submit])
         }
 
@@ -770,6 +776,12 @@ public enum RiskClassifier {
         }
 
         return (.low, [])
+    }
+
+    /// Whether the name of a control accepts terms, an offer or a call, whatever else it says.
+    static func takesSomethingOn(_ target: TargetContext) -> Bool {
+        ActionVerbs.opens(target.element, with: .commit)
+            || containsAny(SafetyTextAnalysis.elementText(target.element), ConfirmationCategoryPolicy.acceptingTerms)
     }
 
     private static func isListItem(_ element: ScreenElement?) -> Bool {

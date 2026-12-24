@@ -106,6 +106,8 @@ public struct Transcript: Hashable, Codable, Sendable {
         case (.playing, .room): .anyone
         case (.playing, _): .loudspeaker
         case (nil, _) where isMeasuredNear: origin.speaker(soundPlaying: false)
+        // Nobody looked whether this Mac was playing: that is not silence.
+        case (nil, _) where origin == .openMicrophone && soundWhileSaid == nil && soundPlaying == nil: .overheard
         case (nil, _): origin.speaker(soundPlaying: soundWhileSaid == true ? true : soundPlaying)
         }
     }

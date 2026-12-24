@@ -53,6 +53,8 @@ public struct SafetyStepGateInput: Sendable {
     public var frontApplicationWasOpenedByThisRequest = false
     /// `StepGateContext.followsSensitiveApplication`.
     public var followsSensitiveApplication = false
+    /// `StepGateContext.linkAddress`.
+    public var linkAddress: URL?
 
     public init(
         snapshot: AccessibilitySnapshot? = nil,
@@ -208,6 +210,7 @@ public struct SafetyStepGate: StepGate {
         )
         input.frontApplicationWasOpenedByThisRequest = context.frontApplicationWasOpenedByThisRequest
         input.followsSensitiveApplication = context.followsSensitiveApplication
+        input.linkAddress = context.linkAddress
         return await evaluate(step: step, input: input)
     }
 
@@ -414,7 +417,16 @@ public struct SafetyStepGate: StepGate {
         target.followsSensitiveApplication = input.followsSensitiveApplication
         target.isInsidePage = input.isWebPage && Self.isInsidePage(element, in: input.snapshot)
         target.dialogText = input.snapshot.flatMap { DialogText.around(element, in: $0) }
+        target.opensAnotherPage = input.isWebPage && element?.role == .link && PageLink.opensAnotherPage(input.linkAddress, from: input.url)
         if SubscriptionButton.opensAPlan(element) { target.mayTakeAPayment = Self.mayTakeAPayment(input.snapshot) }
+        let preferences = preferencesStore.load()
+        // The rest of the screen is worth reading only when it may decide: for a step that sends, with the question off.
+        if !preferences.asksWhenSaidWithoutShortcut, let snapshot = input.snapshot,
+           case let reasons = RiskClassifier.classify(step: step, context: SafetyContext(target: target, now: input.now)).reasons,
+           reasons.contains(.send) || reasons.contains(.submit) {
+            let place = DialogText.withoutTheDraft(in: focusedSnapshotElement, of: snapshot)
+            target.mayDoMoreThanSend = SendingPlace.doesMoreThanSend(dialog: DialogText.around(element, in: place), elements: place.elements)
+        }
         let safetyContext = SafetyContext(
             target: target,
             clipboard: input.clipboard,
@@ -422,15 +434,15 @@ public struct SafetyStepGate: StepGate {
             now: input.now
         )
 
-        let asksBefore = preferencesStore.load().asksBefore
         let evaluate = { (requestText: String?) in
             safetyGate.evaluate(step: step, context: safetyContext, taint: taint,
                 bundleIdentifier: input.resolvedApplicationBundleID,
                 applicationDisplayName: input.resolvedApplicationDisplayName,
                 applicationNameFromUserRequest: input.applicationNameFromUserRequest,
-                asksBefore: asksBefore,
+                asksBefore: preferences.asksBefore,
                 requestText: requestText,
-                speaker: input.speaker)
+                speaker: input.speaker,
+                asksWithoutShortcut: preferences.asksWhenSaidWithoutShortcut)
         }
         var evaluation = evaluate(input.userRequestText)
         if evaluation.verdict == .allow, step.origin == .planner, let turnID = input.turnID {

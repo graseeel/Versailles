@@ -3,8 +3,19 @@ import VersaillesCore
 import VersaillesRuntime
 
 struct ConfirmationSettingsModel {
+    enum Line: Hashable {
+        case category(ConfirmationCategory)
+        case withoutShortcut
+    }
+
+    /// In the order shown. The one about the shortcut narrows "Enviar ou publicar", so it comes right below it.
+    static let lines = ConfirmationCategory.allCases.flatMap { $0 == .sendOrPublish ? [Line.category($0), .withoutShortcut] : [.category($0)] }
+
     let store: any ConfirmationPreferencesStore
     private(set) var preferences = ConfirmationPreferences.default
+
+    /// "Enviar ou publicar" already asks every time: the line below it shows as on and waits.
+    var coversWithoutShortcut: Bool { preferences.asks(before: .sendOrPublish) }
 
     mutating func load() {
         preferences = store.load()
@@ -16,6 +27,12 @@ struct ConfirmationSettingsModel {
         } else {
             preferences.asksBefore.remove(category)
         }
+        store.save(preferences)
+    }
+
+    mutating func setAsksWithoutShortcut(_ enabled: Bool) {
+        guard !coversWithoutShortcut else { return }
+        preferences.asksWithoutShortcut = enabled
         store.save(preferences)
     }
 
@@ -46,8 +63,20 @@ struct ConfirmationSettingsView: View {
                         .buttonStyle(SetupButtonStyle())
                         .disabled(model.preferences == .default)
                 }
-                ForEach(ConfirmationCategory.allCases, id: \.self) { category in
-                    row(category)
+                ForEach(ConfirmationSettingsModel.lines, id: \.self) { line in
+                    switch line {
+                    case let .category(category):
+                        row(Strings.title(category, locale: locale), Strings.example(category, locale: locale), Binding(
+                            get: { model.preferences.asks(before: category) },
+                            set: { model.set($0, for: category) }
+                        ))
+                    case .withoutShortcut:
+                        let isCovered = model.coversWithoutShortcut
+                        row(Strings.withoutShortcutTitle(locale: locale), Strings.withoutShortcutDetails(isCovered: isCovered, locale: locale), Binding(
+                            get: { model.preferences.asksWhenSaidWithoutShortcut },
+                            set: { model.setAsksWithoutShortcut($0) }
+                        ), isLocked: isCovered)
+                    }
                 }
                 Text(Strings.sectionFooter(locale: locale)).font(.caption).foregroundStyle(.secondary)
             }
@@ -60,10 +89,8 @@ struct ConfirmationSettingsView: View {
         .onAppear { model.load() }
     }
 
-    private func row(_ category: ConfirmationCategory) -> some View {
-        let title = Strings.title(category, locale: locale)
-        let example = Strings.example(category, locale: locale)
-        let selected = model.preferences.asks(before: category)
+    private func row(_ title: String, _ example: String, _ isOn: Binding<Bool>, isLocked: Bool = false) -> some View {
+        let selected = isOn.wrappedValue
         let ask = Strings.ask(locale: locale)
         return HStack(spacing: 12) {
             VStack(alignment: .leading, spacing: 2) {
@@ -73,11 +100,9 @@ struct ConfirmationSettingsView: View {
             .fixedSize(horizontal: false, vertical: true)
             .accessibilityHidden(true)
             Spacer(minLength: 10)
-            Toggle(ask, isOn: Binding(
-                get: { model.preferences.asks(before: category) },
-                set: { model.set($0, for: category) }
-            ))
+            Toggle(ask, isOn: isOn)
             .toggleStyle(SetupSwitch())
+            .disabled(isLocked)
             .fixedSize()
             .accessibilityLabel("\(title), \(ask)")
             .accessibilityHint(Text(example))

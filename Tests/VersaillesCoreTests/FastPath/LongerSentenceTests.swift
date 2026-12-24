@@ -92,4 +92,26 @@ struct LongerSentenceTests {
         "which I installed yesterday, open the wrong site.",
     ])
     func aMention(_ rest: String) { #expect(!LongerSentence.asksAfterARemark(rest)) }
+
+    // MARK: Words asked for
+
+    @Test("an order that words fulfil, however it is said and whatever comes before it", arguments: [
+        "me conta uma piada", "conta a história do rio", "me fala mais sobre isso", "fala um número", "explica melhor", "lê o segundo parágrafo", "lê pra mim", "resume",
+        "traduz isso", "compara os dois", "inventa um nome", "sugere um título", "recomenda um filme", "lista os três maiores", "descreve essa foto",
+        "ficou difícil, explica de outro jeito", "eu não entendi nada, me diz o que mudou", "pode me explicar isso", "quero que você leia o primeiro", "quero saber quem ganhou",
+        "vê se já saiu", "mostra quanto custa", "olha qual é o maior", "confere se bate", "me dá um exemplo", "faz um resumo", "dá mais uma ideia", "pensa num nome",
+        "tell me a joke", "tell me more about it", "read the second one", "read it to me", "explain it again", "summarize this", "translate that", "compare the two", "suggest a name",
+        "it's too long, sum up the main points", "can you describe the picture", "let me know what changed", "check if it's open", "see how much it costs", "give me an example",
+        "think of a name", "make a summary",
+    ])
+    func asksForWords(_ text: String) { #expect(LongerSentence.asksForWords(text)) }
+
+    @Test("a remark, an order for anything else, and what somebody else is told are none", arguments: [
+        "fecha a porta", "abre o segundo", "que barulho", "nossa, que frio", "fala sério", "fala baixo", "diz aí", "conta comigo", "conta dez minutos", "conta de luz", "lista de compras",
+        "diz pra ela que eu vou", "explica pro Caio", "fala com ela", "olha que lindo", "olha só", "olha como ficou", "mostra a pasta", "vê o segundo", "manda uma piada pro Caio",
+        "faz um café", "me dá um copo", "me dá licença", "dá uma volta", "cria uma pasta", "ele conta uma história boa", "o livro explica tudo", "quero saber",
+        "close the door", "what a noise", "tell her I'm late", "tell Ana to wait", "say hi", "look at that", "look who's here now that you say it", "show the folder", "resume the video",
+        "give me a minute", "make a folder", "she told me a story",
+    ])
+    func asksForNoWords(_ text: String) { #expect(!LongerSentence.asksForWords(text)) }
 }

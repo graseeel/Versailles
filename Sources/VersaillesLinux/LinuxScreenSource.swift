@@ -68,9 +68,8 @@ public final class LinuxScreenSource: ScreenSource, @unchecked Sendable {
         let screens = state.screens.map(\.rect)
         let origin = Point(x: screens.map(\.minX).min()!, y: screens.map(\.minY).min()!)
         let scale = Double(whole.width) / max(1, screens.map(\.maxX).max()! - origin.x)
-        // What moved while the picture was taken is covered where it was and where it is.
-        let after = try await shell.state()
-        let secrets = await hidden + (after.windows == state.windows ? [] : reader.hiddenRects(in: after))
+        // What moved while the picture was taken, with its window or inside it, is covered where it was and where it is.
+        let secrets = await hidden + reader.hiddenRects(in: try await shell.state())
         func inPixels(_ rect: Rect) -> Rect {
             Rect(x: (rect.minX - origin.x) * scale, y: (rect.minY - origin.y) * scale, width: rect.size.width * scale, height: rect.size.height * scale)
         }

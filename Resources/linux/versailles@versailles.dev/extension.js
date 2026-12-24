@@ -39,6 +39,7 @@ export default class Versailles extends Extension {
         this._keyboard = seat.create_virtual_device(Clutter.InputDeviceType.KEYBOARD_DEVICE);
         this._lastInput = 0;
         this._trusted = new Map();
+        this._watchers = new Set();
         this._bus = Gio.DBus.session;
         this._object = Gio.DBusExportedObject.wrapJSObject(INTERFACE, this);
         this._object.export(this._bus, PATH);
@@ -47,8 +48,10 @@ export default class Versailles extends Extension {
 
     disable() {
         // Also when the screen locks: nobody uses the computer through here meanwhile.
-        this._watch(null);
+        this._watchers.clear();
+        this._updateWatch();
         this._attach(null);
+        for (const leaving of this._trusted.values()) this._bus.signal_unsubscribe(leaving);
         Gio.bus_unown_name(this._name);
         this._object.unexport();
         this._object = this._bus = this._pointer = this._keyboard = null;
@@ -57,9 +60,35 @@ export default class Versailles extends Extension {
 
     // MARK: Who asks
 
-    /** Any program can write to the bus. Only ours is answered, told by the file it runs from. */
+    /** Any program can write to the bus. Only ours is answered, told by the file it runs from, until it leaves. */
     async _isOurs(sender) {
-        if (this._trusted.has(sender)) return this._trusted.get(sender);
+        if (this._trusted.has(sender)) return true;
+        const bus = this._bus;
+        const leaving = bus.signal_subscribe('org.freedesktop.DBus', 'org.freedesktop.DBus', 'NameOwnerChanged', '/org/freedesktop/DBus',
+            sender, Gio.DBusSignalFlags.NONE, (_b, _s, _p, _i, _m, values) => { if (!values.deepUnpack()[2]) this._left(sender); });
+        let ours = false;
+        try {
+            ours = await this._runsFromOurs(sender);
+        } finally {
+            // Another call of the same program may have been answered meanwhile, and the extension may be off.
+            if (ours && this._trusted && !this._trusted.has(sender)) this._trusted.set(sender, leaving);
+            else bus.signal_unsubscribe(leaving);
+        }
+        return ours && !!this._trusted;
+    }
+
+    /** However the program ended, nothing of it stays. */
+    _left(sender) {
+        const leaving = this._trusted?.get(sender);
+        if (!leaving) return;
+        this._bus.signal_unsubscribe(leaving);
+        this._trusted.delete(sender);
+        this._watchers.delete(sender);
+        this._updateWatch();
+        if (sender === this._program) this._attach(null);
+    }
+
+    async _runsFromOurs(sender) {
         const [pid] = await new Promise((done, failed) => this._bus.call('org.freedesktop.DBus', '/org/freedesktop/DBus',
             'org.freedesktop.DBus', 'GetConnectionUnixProcessID', new GLib.Variant('(s)', [sender]), null,
             Gio.DBusCallFlags.NONE, 1000, null, (bus, result) => {
@@ -68,9 +97,7 @@ export default class Versailles extends Extension {
         const program = GLib.file_read_link(`/proc/${pid}/exe`);
         // For whoever builds it: a folder given to the shell itself when the session starts.
         const folders = [PROGRAMS, GLib.getenv('VERSAILLES_SHELL_TRUSTS')].filter(f => f?.startsWith('/') && f.endsWith('/'));
-        const ours = folders.some(f => program.startsWith(f));
-        this._trusted?.set(sender, ours);
-        return ours;
+        return folders.some(f => program.startsWith(f));
     }
 
     async _serve(invocation, work) {
@@ -122,30 +149,27 @@ export default class Versailles extends Extension {
         if (program) this._bus.emit_signal(program, PATH, NAME, 'Event', new GLib.Variant('(ss)', [kind, JSON.stringify(details)]));
     }
 
-    /** The program that shows things on the screen, one at a time. They leave with it, however it ends. */
+    /** The program that shows things on the screen, one at a time. They leave with it. */
     _attach(sender, options) {
-        if (this._leaving) this._bus.signal_unsubscribe(this._leaving);
         // The screen locks: nobody is at the computer any more.
         if (!sender) this._tell(this._program, 'left');
         this._ui?.destroy();
-        this._leaving = 0;
         this._ui = this._program = null;
-        if (!sender) return;
-        this._program = sender;
-        this._ui = new Interface((kind, details) => this._tell(sender, kind, details), event => this._isOwnInput(event), this.path, options);
-        this._leaving = this._bus.signal_subscribe('org.freedesktop.DBus', 'org.freedesktop.DBus', 'NameOwnerChanged', '/org/freedesktop/DBus',
-            sender, Gio.DBusSignalFlags.NONE, (_b, _s, _p, _i, _m, values) => {
-                if (!values.deepUnpack()[2]) this._attach(null);
-            });
+        if (sender) {
+            this._program = sender;
+            this._ui = new Interface((kind, details) => this._tell(sender, kind, details), event => this._isOwnInput(event), this.path, options);
+        }
     }
 
-    /** Listens to the mouse and the keyboard only while a request runs: an idle assistant costs nothing. */
-    _watch(sender) {
+    /** The mouse and the keyboard are listened to only while a program asks for it, which is while a request runs: an idle
+     *  assistant costs nothing. */
+    _updateWatch() {
+        const on = this._watchers.size > 0;
+        if (on === !!this._captured) return;
         if (this._captured) global.stage.disconnect(this._captured);
         if (this._active) global.backend.get_core_idle_monitor().remove_watch(this._active);
         this._captured = this._active = 0;
-        this._watcher = sender;
-        if (!sender) return;
+        if (!on) return;
         this._captured = global.stage.connect('captured-event', (_stage, event) => {
             this._sawEvent(event);
             return Clutter.EVENT_PROPAGATE;
@@ -155,28 +179,27 @@ export default class Versailles extends Extension {
 
     _waitForActivity() {
         this._active = global.backend.get_core_idle_monitor().add_user_active_watch(() => {
+            this._active = 0;
             const event = Clutter.get_current_event();
             if (event) this._sawEvent(event);
             // A watch tells of one event only.
-            this._again = GLib.idle_add(GLib.PRIORITY_DEFAULT, () => {
-                if (this._watcher) this._waitForActivity();
+            GLib.idle_add(GLib.PRIORITY_DEFAULT, () => {
+                if (this._captured && !this._active) this._waitForActivity();
                 return GLib.SOURCE_REMOVE;
             });
         });
     }
 
     _sawEvent(event) {
-        const kinds = {
-            [Clutter.EventType.KEY_PRESS]: 'key', [Clutter.EventType.BUTTON_PRESS]: 'click', [Clutter.EventType.MOTION]: 'move',
-        };
+        const kinds = {[Clutter.EventType.KEY_PRESS]: 'key', [Clutter.EventType.BUTTON_PRESS]: 'click'};
         let kind = kinds[event.type()];
         if (!kind) return;
         if (this._isOwnInput(event)) return;
         if (kind === 'key' && event.get_key_symbol() === Clutter.KEY_Escape) kind = 'escape';
-        const [x, y] = kind === 'key' || kind === 'escape' ? global.get_pointer() : event.get_coords();
+        const [x, y] = kind === 'click' ? event.get_coords() : global.get_pointer();
         // What is done on the pill or in the bar is said by them.
         if (this._ui?.holds(x, y)) return;
-        this._tell(this._watcher, kind, {x, y});
+        for (const program of this._watchers) this._tell(program, kind, {x, y});
     }
 
     _isOwnInput(event) {
@@ -200,7 +223,7 @@ export default class Versailles extends Extension {
     /** The overview takes every click and key; it also opens by itself when the session starts. A question of the system, as
      *  the one for the administrator's password, is only for the person: nothing is pressed, and no picture taken, while one is open. */
     async _leaveOverview(forInput = true) {
-        if (Main.layoutManager.modalDialogGroup.get_children().some(dialog => dialog.visible)) throw new Error('The system is asking the person something');
+        if (this._systemAsks()) throw new Error('The system is asking the person something');
         // A menu of the panel left open would take the keys and the clicks.
         if (forInput) Main.panel.menuManager.activeMenu?.close();
         if (!Main.overview.visible) {
@@ -219,6 +242,8 @@ export default class Versailles extends Extension {
         // The program in front gets the keyboard back, and says again which field takes text: what comes before is lost.
         await later(250);
     }
+
+    _systemAsks() { return Main.layoutManager.modalDialogGroup.get_children().some(dialog => dialog.visible); }
 
     _shown(sender) { return sender === this._program ? this._ui : null; }
 
@@ -242,7 +267,7 @@ const METHODS = {
                 return {
                     id: w.get_id(), pid: w.get_pid(), title: w.get_title() ?? '', kind: w.get_window_type(),
                     app: tracker.get_window_app(w)?.get_id() ?? null, wmClass: w.get_wm_class() ?? null,
-                    frame: box(w.get_frame_rect()), focused: w.has_focus(), x11: w.get_client_type() === Meta.WindowClientType.X11,
+                    frame: box(w.get_frame_rect()), surface: box(w.get_buffer_rect()), focused: w.has_focus(), x11: w.get_client_type() === Meta.WindowClientType.X11,
                     shown: actor.visible && !w.minimized && w.showing_on_its_workspace()
                         && w.located_on_workspace(global.workspace_manager.get_active_workspace()),
                 };
@@ -251,11 +276,14 @@ const METHODS = {
                 frame: box(m), primary: i === primary, scale: global.display.get_monitor_scale(i),
             })),
             pointer: global.get_pointer().slice(0, 2),
-            overview: Main.overview.visible,
+            overview: Main.overview.visible, asking: this._systemAsks(),
         };
     },
 
-    Watch({on}, sender) { this._watch(on ? sender : null); },
+    Watch({on}, sender) {
+        this._watchers[on ? 'add' : 'delete'](sender);
+        this._updateWatch();
+    },
 
     async Move({x, y}) {
         await this._leaveOverview();

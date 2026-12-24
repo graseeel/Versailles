@@ -10,7 +10,7 @@ import VersaillesPlatform
 /// macOS, as on Windows: the shared code tells pages, tabs, dialogs and secret fields by them.
 public final class LinuxAccessibilityReader: AccessibilityReader, @unchecked Sendable {
     let shell: GnomeShell
-    let bus = AccessibilityBus()
+    let bus = AccessibilityBus.shared
     private let includeConsoleHostsAsOwn: Bool
     private let lock = NSLock()
     /// The last windows read: the object of each and its number in the shell.
@@ -128,9 +128,10 @@ public final class LinuxAccessibilityReader: AccessibilityReader, @unchecked Sen
     }
 
     /// From a place in the window to the same place on the screen. Some programs count from the shadow around the window,
-    /// and say so in the place of the window itself.
-    private static func offset(of window: ShellWindow, root: Rect?) -> Point {
-        Point(x: window.frame.minX - (root?.minX ?? 0), y: window.frame.minY - (root?.minY ?? 0))
+    /// and say so in the place of the window itself or in its size.
+    static func offset(of window: ShellWindow, root: Rect?) -> Point {
+        let place = window.place(sized: root) ?? window.frame
+        return Point(x: place.minX - (root?.minX ?? 0), y: place.minY - (root?.minY ?? 0))
     }
 
     private static func moved(_ rect: Rect, by offset: Point) -> Rect {
@@ -233,7 +234,12 @@ public final class LinuxAccessibilityReader: AccessibilityReader, @unchecked Sen
         }
     }
 
+    /// The buttons of a program answer whatever is on the screen: with the screen locked, or under a question of the system,
+    /// nothing is pressed or written behind it.
+    private func isReachable() async throws { _ = try await shell.state() }
+
     public func perform(_ actionName: String, on element: ElementID) async throws {
+        try await isReachable()
         guard let object = Accessible(element) else { throw AccessibilityActionError.notSent(element, action: actionName) }
         switch actionName {
         case "AXFocus": return try await focus(element)
@@ -251,6 +257,7 @@ public final class LinuxAccessibilityReader: AccessibilityReader, @unchecked Sen
     }
 
     public func setValue(_ value: String, on element: ElementID) async throws {
+        try await isReachable()
         guard let object = Accessible(element), let node = await bus.node(object), !node.isSecret else {
             throw AccessibilityActionError.notSent(element, action: "set-value")
         }
@@ -264,6 +271,7 @@ public final class LinuxAccessibilityReader: AccessibilityReader, @unchecked Sen
     }
 
     public func select(_ element: ElementID) async throws {
+        try await isReachable()
         guard let object = Accessible(element), let outcome = await bus.select(object) else {
             throw VersaillesError.unsupported("This element cannot be selected")
         }
@@ -271,6 +279,7 @@ public final class LinuxAccessibilityReader: AccessibilityReader, @unchecked Sen
     }
 
     public func focus(_ element: ElementID) async throws {
+        try await isReachable()
         guard let object = Accessible(element), await bus.states(of: object) != nil else { throw VersaillesError.elementNotFound(element) }
         try Self.check(await bus.takeKeyboard(object), element, "focus")
     }
@@ -367,7 +376,7 @@ public final class LinuxAccessibilityReader: AccessibilityReader, @unchecked Sen
                     continuation.yield(AccessibilityChange(kind: kind, app: app, at: Date()))
                 }
                 // Held until the stream is let go of.
-                await withTaskCancellationHandler { try? await Task.sleep(for: .seconds(3600 * 24)) } onCancel: {}
+                while !Task.isCancelled { try? await Task.sleep(for: .seconds(3600 * 24)) }
                 withExtendedLifetime(subscriptions) {}
             }
             continuation.onTermination = { _ in listening.cancel() }

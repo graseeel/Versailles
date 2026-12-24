@@ -6,6 +6,26 @@ import VersaillesPlatform
 
 @Suite("Keys on Linux")
 struct LinuxKeysTests {
+    @Test("The shell listens while there is work and somebody to tell, and the end of one stream silences no other")
+    func watching() {
+        var watching = LinuxInputDriver.Watching()
+        #expect(watching.change { $0.isWorking = false } == nil)
+        #expect(watching.change { $0.streams += 1 } == nil, "the session is open, and idle")
+        #expect(watching.change { $0.isWorking = true } == true)
+        #expect(watching.change { $0.streams += 1 } == nil)
+        #expect(watching.change { $0.streams -= 1 } == nil, "a step ended, not the request")
+        #expect(watching.change { $0.isWorking = false } == false)
+        #expect(watching.change { $0.isWorking = false } == nil)
+    }
+
+    @Test("The end of a sum is a key in a calculator, and a letter everywhere else", arguments: [
+        ("12*12=", "org.gnome.Calculator", "12*12", true), ("=", "org.kde.kcalc", "", true), ("12*12", "org.gnome.Calculator", "12*12", false),
+        ("a=", "org.gnome.TextEditor", "a=", false), ("=", "libreoffice-calc", "=", false), ("1+1=", nil, "1+1=", false),
+    ] as [(String, String?, String, Bool)])
+    func sums(_ text: String, _ application: String?, _ words: String, _ solves: Bool) {
+        #expect(LinuxInputDriver.sum(text, in: application) == (words, solves))
+    }
+
     @Test("The Mac's chords are the ones of here", arguments: [
         ("c", [.command], [0xFFE3, 0x63]), ("t", [.command, .shift], [0xFFE3, 0xFFE1, 0x74]), ("tab", [.option], [0xFFE9, 0xFF09]),
         ("q", [.command], [0xFFE9, 0xFFC1]), ("f", [.command, .control], [0xFFC8]), ("up", [.command], [0xFFE3, 0xFF50]),

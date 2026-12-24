@@ -44,7 +44,9 @@ public struct LinuxFrontApplicationWaiter: FrontApplicationWaiting {
     public func waitUntilFront(_ app: AppRef, timeout: Duration) async -> Bool {
         let shell = GnomeShell(), deadline = ContinuousClock.now.advanced(by: timeout)
         while true {
-            if (try? await shell.state())?.front?.pid == app.pid { return true }
+            // A program that took long to open was told without its process.
+            if let front = (try? await shell.state())?.front,
+               front.pid == app.pid || app.pid == 0 && app.bundleID != nil && front.appRef.bundleID == app.bundleID { return true }
             if ContinuousClock.now >= deadline || Task.isCancelled { return false }
             try? await Task.sleep(for: .milliseconds(50))
         }

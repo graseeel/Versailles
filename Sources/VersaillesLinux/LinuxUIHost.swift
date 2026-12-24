@@ -51,6 +51,7 @@ public final class LinuxUIHost: @unchecked Sendable {
         let (keys, theme) = lock.withLock { (shortcut, self.theme) }
         setTheme(theme)
         if let keys { shell.send("Shortcut", keys) }
+        LinuxInputDriver.watchAgain()
     }
 
     private struct Details: Decodable { var id: String?, text: String? }

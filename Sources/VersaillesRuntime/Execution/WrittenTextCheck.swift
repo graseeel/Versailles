@@ -13,7 +13,8 @@ enum WrittenTextCheck {
 
     /// Whether the field is read again after `text` was written into it: a text field, neither secure nor showing
     /// its value masked, and text with letters or digits. After `type`, text with a line break or a tab is not
-    /// checked: the Return or the Tab may send the form or move on, and an empty field is then what is expected.
+    /// checked: the Return or the Tab may send the form or move on, and an empty field is then what is expected. Nor is a
+    /// sum that ends in "=": the result takes its place, and may be the one that was there.
     static func shouldRead(text: String, field: ScreenElement, typed: Bool) -> Bool {
         let isTextField = [ElementRole.textField, .textArea, .comboBox].contains(field.role)
             || textRawRoles.contains(field.rawRole)
@@ -22,6 +23,7 @@ enum WrittenTextCheck {
               !WrittenFieldReading.isMasked(field.value),
               !folded(text).isEmpty else { return false }
         if typed, text.contains(where: { $0.isNewline || $0 == "\t" }) { return false }
+        if typed, text.hasSuffix("="), !text.contains(where: \.isLetter) { return false }
         return true
     }
 

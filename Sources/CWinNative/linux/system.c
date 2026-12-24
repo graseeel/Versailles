@@ -22,6 +22,7 @@ typedef struct {
     char **arguments;
     char *folder;
     pid_t pid;
+    int stopped;
     int code; // -1 while it runs
 } Tool;
 
@@ -30,7 +31,8 @@ static void *run_tool(void *data) {
     Tool *tool = data;
     const pid_t own = getpid();
     pthread_mutex_lock(&tool->mutex);
-    const pid_t pid = tool->pid = fork();
+    // It may have been given up before this thread had its turn.
+    const pid_t pid = tool->pid = tool->stopped ? -1 : fork();
     pthread_mutex_unlock(&tool->mutex);
     if (pid == 0) {
         prctl(PR_SET_PDEATHSIG, SIGKILL);
@@ -97,6 +99,7 @@ void versailles_win_tool_end(void *handle) {
     Tool *tool = handle;
     if (!tool) return;
     pthread_mutex_lock(&tool->mutex);
+    tool->stopped = 1;
     if (tool->pid > 0) kill(tool->pid, SIGKILL);
     pthread_mutex_unlock(&tool->mutex);
     pthread_join(tool->thread, NULL);

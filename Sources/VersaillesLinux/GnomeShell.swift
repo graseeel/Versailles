@@ -14,12 +14,14 @@ struct ShellWindow: Decodable, Sendable, Equatable {
     var app: String?
     var wmClass: String?
     var frame: Rect
+    /// With the shadow around it. Nil from an older extension.
+    var surface: Rect?
     var focused: Bool
     /// Drawn by the layer for old programs, which counts in pixels.
     var x11: Bool
     var shown: Bool
 
-    enum CodingKeys: CodingKey { case id, pid, title, kind, app, wmClass, frame, focused, x11, shown }
+    enum CodingKeys: CodingKey { case id, pid, title, kind, app, wmClass, frame, surface, focused, x11, shown }
 
     init(from decoder: Decoder) throws {
         let values = try decoder.container(keyedBy: CodingKeys.self)
@@ -30,6 +32,7 @@ struct ShellWindow: Decodable, Sendable, Equatable {
         app = try values.decodeIfPresent(String.self, forKey: .app)
         wmClass = try values.decodeIfPresent(String.self, forKey: .wmClass)
         frame = try Rect(numbers: values.decode([Double].self, forKey: .frame))
+        surface = try values.decodeIfPresent([Double].self, forKey: .surface).map(Rect.init(numbers:))
         focused = try values.decode(Bool.self, forKey: .focused)
         x11 = try values.decode(Bool.self, forKey: .x11)
         shown = try values.decode(Bool.self, forKey: .shown)
@@ -37,6 +40,15 @@ struct ShellWindow: Decodable, Sendable, Equatable {
 
     /// A program's own window, not its menus nor the desktop.
     var isMain: Bool { [0, 3, 4, 5].contains(kind) }
+
+    /// The window as its program counts it, told by the size the program gives: Chrome's has the shadow, most have not.
+    /// Nil when it is the size of neither.
+    func place(sized root: Rect?) -> Rect? {
+        [frame, surface].compactMap { $0 }.first {
+            guard let root else { return false }
+            return abs($0.size.width - root.size.width) < 2 && abs($0.size.height - root.size.height) < 2
+        }
+    }
 
     var appRef: AppRef { applicationReference(pid: pid, desktopFile: app, wmClass: wmClass, title: title) }
 }
@@ -61,10 +73,18 @@ struct ShellState: Decodable, Sendable {
     var screens: [Screen]
     var pointer: [Double]
     var overview: Bool
+    /// The system asks the person something over everything, as the administrator's password. Nil from an older extension:
+    /// after an update, the one GNOME loaded at the last login stays until the next.
+    var asking: Bool?
 
     /// The window that has the keyboard. None does in the overview, which is how a session starts, nor while a balloon of a
     /// program is open: it is then the one on top.
     var front: ShellWindow? { windows.first { $0.focused } ?? windows.first { $0.shown && $0.isMain } }
+
+    func whenFree() throws -> Self {
+        guard asking != true else { throw VersaillesError.unsupported("The system is asking the person something") }
+        return self
+    }
 
     /// The window of a program to read: the one with the keyboard, else the one in front of its others.
     func window(of pid: Int32) -> ShellWindow? {
@@ -114,10 +134,11 @@ struct GnomeShell: Sendable {
     /// "" when nothing is copied, nil when it is something else than text or nobody knows.
     func copiedText() -> String? { callNow("Copied", as: String.self) }
 
-    func state() async throws -> ShellState { try await call("Windows", as: ShellState.self) }
+    /// None while the system asks the person something: that is only for them, and what is behind it waits.
+    func state() async throws -> ShellState { try await call("Windows", as: ShellState.self).whenFree() }
 
     /// Whether the extension answers this program.
-    func answers() async -> Bool { (try? await state()) != nil }
+    func answers() async -> Bool { (try? await call("Windows", as: ShellState.self)) != nil }
 
     /// The whole desktop as a PNG, written by the shell into memory: it never becomes a file.
     func picture(cursor: Bool) async throws -> Data {

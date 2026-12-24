@@ -18,6 +18,14 @@ Task {
     for await level in assembly.microphone.level { host.setAudioLevel(level) }
 }
 
+// The keys and the clicks of the person are listened to only while there is something to stop.
+LinuxInputDriver.setWorking(false)
+Task {
+    for await event in await assembly.eventBus.subscribe() {
+        if case let .stateChanged(state) = event { LinuxInputDriver.setWorking(state != .idle) }
+    }
+}
+
 @Sendable func shutdown() async {
     // "Quit" always ends it, whatever a request under way is waiting for.
     DispatchQueue.global().asyncAfter(deadline: .now() + 3) { leave(0) }

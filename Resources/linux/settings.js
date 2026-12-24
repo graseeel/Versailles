@@ -72,6 +72,7 @@ const CONTROLS = {
         const control = Gtk.DropDown.new_from_strings(items.map(i => i.title));
         control.set({valign: Gtk.Align.CENTER, width_request: Number(width)});
         control.selected = Math.max(0, items.findIndex(i => i.value === value));
+        control.get_first_child().focus_on_click = false;
         control.connect('notify::selected', () => say(id, items[control.selected]?.value ?? ''));
         return control;
     },
@@ -108,10 +109,8 @@ const CONTROLS = {
         const keys = new Gtk.EventControllerKey({propagation_phase: Gtk.PropagationPhase.CAPTURE});
         control.connect('toggled', () => {
             control.label = control.active ? recording : title;
-            const surface = control.get_native()?.get_surface();
-            // So that the keys that are already of the system or of Versailles come here too.
-            if (control.active) surface?.inhibit_system_shortcuts(null);
-            else surface?.restore_system_shortcuts();
+            // The keys the system already uses do what they do and do not come here: holding them back takes a question of GNOME.
+            if (control.active) control.grab_focus();
         });
         keys.connect('key-pressed', (_c, key, code, state) => {
             if (!control.active) return false;
@@ -170,7 +169,10 @@ function sendWhenDone(control, id, first) {
         said = control.text;
         say(id, said);
     };
-    control.connect('changed', () => { typing = send; });
+    control.connect('changed', () => {
+        if (typing !== send) finishTyping();
+        typing = send;
+    });
     control.connect('activate', finishTyping);
     const focus = new Gtk.EventControllerFocus();
     focus.connect('leave', () => { if (typing === send) finishTyping(); });
@@ -203,6 +205,7 @@ class Settings {
             return false;
         });
         this.drawn = new Map();
+        this.controls = new Map();
         this.pages = [];
     }
 
@@ -234,16 +237,24 @@ class Settings {
         for (let row, i = 0; (row = this.list.get_row_at_index(i)); i++) if (row.versaillesPage === now) this.list.select_row(row);
     }
 
-    /** A page is built again only when it says something else, and stays where the person had it. */
+    /** The control that has the keyboard, and what is selected in it. Null for none of a page. */
+    get held() {
+        let control = this.window.focus_widget;
+        while (control && this.controls.get(control.name) !== control) control = control.get_parent();
+        return control && {name: control.name, selected: control.get_selection_bounds?.()};
+    }
+
+    /** A page is built again only when it says something else, and stays where the person had it, the keyboard included. */
     draw(page) {
         const text = JSON.stringify(page), last = this.drawn.get(page.id);
         if (last?.text === text) return;
-        // What is being typed stays: the program hears of it when the person is done.
-        if (last && typing && this.stack.visible_child_name === page.id) {
+        // What is being typed stays, and so does an open list: the program hears of it when the person is done.
+        const isBusy = typing || this.window.focus_widget?.get_ancestor(Gtk.Popover);
+        if (last && isBusy && this.stack.visible_child_name === page.id) {
             last.text = '';
             return;
         }
-        const place = last?.widget.vadjustment.value ?? 0;
+        const place = last?.widget.vadjustment.value ?? 0, held = this.held;
         const inside = new Gtk.Box({orientation: Gtk.Orientation.VERTICAL, spacing: 24, margin_top: 12, margin_bottom: 24, margin_start: 16, margin_end: 16});
         if (page.detail) inside.append(new Gtk.Label({label: page.detail, wrap: true, xalign: 0, css_classes: ['dim-label']}));
         for (const group of page.groups) inside.append(this.group(group));
@@ -253,13 +264,30 @@ class Settings {
         this.stack.add_named(widget, page.id);
         if (visible) this.stack.visible_child_name = visible;
         this.drawn.set(page.id, {text, widget});
+        const again = held && visible === page.id && this.controls.get(held.name);
+        if (again) {
+            again.grab_focus();
+            if (held.selected) again.select_region(held.selected[1], held.selected[2]);
+        }
         if (place) GLib.idle_add(GLib.PRIORITY_LOW, () => {
             widget.vadjustment.value = place;
             return GLib.SOURCE_REMOVE;
         });
     }
 
-    control({kind, fields, items}) { return CONTROLS[kind]?.(fields, items) ?? null; }
+    control({kind, fields, items}) {
+        const control = CONTROLS[kind]?.(fields, items) ?? null;
+        return control && this.known(control, fields[0]);
+    }
+
+    /** A click leaves the keyboard where it is: what was typed is said by the click itself, and not between the press and the
+     *  release, when the page would be built again under the mouse. */
+    known(control, name) {
+        control.name = name;
+        if (control instanceof Gtk.Button || control instanceof Gtk.CheckButton) control.focus_on_click = false;
+        this.controls.set(name, control);
+        return control;
+    }
 
     group({title, rows, notes, extra}) {
         const group = new Adw.PreferencesGroup({title: GLib.markup_escape_text(title, -1)});
@@ -275,7 +303,7 @@ class Settings {
                 const check = new Gtk.CheckButton({active: row.on, valign: Gtk.Align.CENTER, group: choices.get(row.id) ?? null});
                 if (!choices.has(row.id)) choices.set(row.id, check);
                 check.connect('toggled', () => { if (check.active) say(row.id, row.value); });
-                line.add_prefix(check);
+                line.add_prefix(this.known(check, row.id + row.value));
                 line.activatable_widget = check;
                 if (row.badge) line.add_suffix(new Gtk.Label({label: row.badge, valign: Gtk.Align.CENTER, css_classes: ['dim-label', 'caption']}));
             }

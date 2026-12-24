@@ -18,7 +18,13 @@ public enum WindowsTextInsertionPolicy: Sendable {
             || (appName.map { KnownApplications.terminalNames.contains($0.lowercased()) } == true) {
             return .unsuitable("terminal emulators do not pass UIA value writes to the shell")
         }
+        if isCalculator(bundleID) { return .unsuitable("a calculator does the sum when it gets the keys") }
         return nil
+    }
+
+    static func isCalculator(_ bundleID: String?) -> Bool {
+        guard let id = bundleID?.lowercased() else { return false }
+        return ["alculator", "kcalc", "qalculate"].contains { id.contains($0) }
     }
 }
 

@@ -79,11 +79,32 @@ struct LinuxSystemTests {
         #expect(state.front?.id == 7)
         #expect(state.window(of: 40)?.id == 7)
         #expect(state.window(of: 41) == nil)
+        #expect(throws: Never.self, "an older extension does not say whether the system asks") { try state.whenFree() }
+        var asking = state
+        asking.asking = true
+        #expect(throws: VersaillesError.self) { try asking.whenFree() }
         var overview = state
         overview.windows[0].focused = false
         #expect(overview.front?.id == 7, "the one on top gets the keyboard back")
         overview.windows[0].shown = false
         #expect(overview.front == nil)
+    }
+
+    @Test("A program that counts from the shadow of its window is told by the size it gives, so a password is covered where it is")
+    func shadow() throws {
+        var window = try JSONDecoder().decode(ShellWindow.self, from: Data("""
+            {"id":7,"pid":40,"title":"Notes","kind":0,"frame":[100,40,780,840],"surface":[88,30,804,865],"focused":true,"x11":false,"shown":true}
+            """.utf8))
+        func offset(_ x: Double, _ y: Double, _ width: Double, _ height: Double) -> Point {
+            LinuxAccessibilityReader.offset(of: window, root: Rect(x: x, y: y, width: width, height: height))
+        }
+        #expect(offset(0, 0, 804, 865) == Point(x: 88, y: 30), "from the shadow")
+        #expect(offset(0, 0, 780, 840) == Point(x: 100, y: 40), "from the window")
+        #expect(offset(12, 10, 780, 840) == Point(x: 88, y: 30), "from the shadow, said in the place")
+        #expect(offset(0, 0, 500, 500) == Point(x: 100, y: 40), "neither")
+        #expect(LinuxAccessibilityReader.offset(of: window, root: nil) == Point(x: 100, y: 40))
+        window.surface = nil
+        #expect(offset(0, 0, 804, 865) == Point(x: 100, y: 40), "an older extension")
     }
 
     @Test("Without the extension the page says how to turn it on, and nothing is said when it is on")

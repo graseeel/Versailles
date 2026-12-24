@@ -24,6 +24,35 @@ public final class LinuxInputDriver: InputDriver, @unchecked Sendable {
     }
 
     private struct Watch: Encodable, Sendable { var on: Bool }
+    /// The shell tells the program what the person does, not each stream of each driver: the end of one must not leave the
+    /// others deaf to Esc. And it is only asked to while there is work, for the session keeps its stream open all the time.
+    struct Watching {
+        var streams = 0, isWorking = true
+        private(set) var isOn = false
+
+        /// What to tell the shell, if anything.
+        mutating func change(_ body: (inout Self) -> Void) -> Bool? {
+            body(&self)
+            guard (streams > 0 && isWorking) != isOn else { return nil }
+            isOn.toggle()
+            return isOn
+        }
+    }
+
+    private static let watchingLock = NSLock()
+    private nonisolated(unsafe) static var watching = Watching()
+
+    private static func watch(_ change: (inout Watching) -> Void) {
+        watchingLock.withLock { if let on = watching.change(change) { GnomeShell().send("Watch", Watch(on: on)) } }
+    }
+
+    public static func setWorking(_ isWorking: Bool) { watch { $0.isWorking = isWorking } }
+
+    /// To an extension that was away and knows nothing of it.
+    static func watchAgain() {
+        watchingLock.withLock { if watching.isOn { GnomeShell().send("Watch", Watch(on: true)) } }
+    }
+
     private struct Place: Decodable { var x: Double, y: Double }
 
     public var userActivityWithPoint: AsyncStream<(UserInputEvent, Point?)> {
@@ -34,14 +63,13 @@ public final class LinuxInputDriver: InputDriver, @unchecked Sendable {
                 case "escape": continuation.yield((.escapePressed(Date()), nil))
                 case "key": continuation.yield((.keyPressed, nil))
                 case "click": continuation.yield((.mouseClicked, place))
-                case "move": continuation.yield((.mouseMoved, place))
                 default: break
                 }
             }
-            Task { try? await shell.call("Watch", Watch(on: true)) }
+            Self.watch { $0.streams += 1 }
             continuation.onTermination = { _ in
                 withExtendedLifetime(subscription) {}
-                Task { try? await shell.call("Watch", Watch(on: false)) }
+                Self.watch { $0.streams -= 1 }
             }
         }
     }
@@ -92,15 +120,27 @@ public final class LinuxInputDriver: InputDriver, @unchecked Sendable {
             if combo.key.hasPrefix("volume-") { await beforeVolumeKey() }
             try await shell.call("Keys", Keys(symbols: Self.symbols(for: combo)))
         case let .typeText(text):
-            guard !text.isEmpty else { return }
-            if try await shell.call("Commit", Text(text: text), as: Bool.self) { return }
-            // No field told the shell that it takes text (an old program, a terminal without it): the keys of the keyboard.
-            // A letter the keyboard does not have would be lost in silence, so the text is refused whole.
-            guard let symbols = Self.symbols(typing: text) else {
-                throw VersaillesError.unsupported("This field only takes the keys of the keyboard")
-            }
-            for symbol in symbols { try await shell.call("Keys", Keys(symbols: [symbol])) }
+            let front = text.hasSuffix("=") ? try await shell.state().front?.appRef.bundleID : nil
+            let (words, solves) = Self.sum(text, in: front)
+            if !words.isEmpty { try await type(words) }
+            if solves { try await shell.call("Keys", Keys(symbols: [0x3D])) }
         }
+    }
+
+    /// The end of a sum is a key in a calculator: as a letter, it only shows there.
+    static func sum(_ text: String, in application: String?) -> (words: String, solves: Bool) {
+        guard text.hasSuffix("="), WindowsTextInsertionPolicy.isCalculator(application) else { return (text, false) }
+        return (String(text.dropLast()), true)
+    }
+
+    private func type(_ text: String) async throws {
+        if try await shell.call("Commit", Text(text: text), as: Bool.self) { return }
+        // No field told the shell that it takes text (an old program, a terminal without it): the keys of the keyboard.
+        // A letter the keyboard does not have would be lost in silence, so the text is refused whole.
+        guard let symbols = Self.symbols(typing: text) else {
+            throw VersaillesError.unsupported("This field only takes the keys of the keyboard")
+        }
+        for symbol in symbols { try await shell.call("Keys", Keys(symbols: [symbol])) }
     }
 
     private static func bounded(_ value: Double) -> Double { value.isFinite ? min(max(value, -10_000), 10_000) : 0 }

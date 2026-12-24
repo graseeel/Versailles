@@ -40,6 +40,25 @@ final class AccessibilityBus: Sendable {
             do { return try await task.value } catch { opening = nil; throw error }
         }
 
+        private var listeners = 0, isListening = false
+        private var last: Task<Void, Never>?
+
+        /// Tells the programs that somebody listens, with the first who does, and that nobody does after the last: the
+        /// registry forgets a whole program at once, not one of its listeners.
+        func listen(_ change: Int, _ tell: @escaping @Sendable (_ isListening: Bool) async -> Void) async {
+            listeners += change
+            let before = last
+            let turn = Task {
+                await before?.value
+                let wanted = listeners > 0
+                guard wanted != isListening else { return }
+                isListening = wanted
+                await tell(wanted)
+            }
+            last = turn
+            await turn.value
+        }
+
         func process(of name: String, on bus: SessionBus) async -> Int32? {
             if let known = processes[name] { return known }
             guard let pid = try? await bus.process(of: name) else { return nil }
@@ -47,6 +66,10 @@ final class AccessibilityBus: Sendable {
             return pid
         }
     }
+
+    /// One for the whole program: each has a connection of its own to the bus, and knows which windows are awake.
+    static let shared = AccessibilityBus()
+    private init() {}
 
     private let connection = Connection()
 
@@ -295,10 +318,11 @@ final class AccessibilityBus: Sendable {
         let own = all.filter { $0.1 == window.pid }.map(\.0)
         for programs in [own, own.isEmpty ? all.map(\.0) : []] where !programs.isEmpty {
             let windows = await together(programs) { await self.windows(of: $0) }.flatMap { $0 }
-            let sameSize = { (candidate: Window) in candidate.extents.map { abs($0.size.width - window.frame.size.width) < 2
-                && abs($0.size.height - window.frame.size.height) < 2 } ?? false }
+            let sameSize = { (candidate: Window) in window.place(sized: candidate.extents) != nil }
             let titled = windows.filter { $0.title == window.title && !window.title.isEmpty }
-            if let found = titled.first(where: sameSize) ?? titled.first { return found }
+            // Two windows on the same page differ in which one is used.
+            let alike = titled.filter(sameSize)
+            if let found = alike.first(where: { $0.states.contains(.active) == window.focused }) ?? alike.first ?? titled.first { return found }
             guard !own.isEmpty else { continue }
             if let found = windows.filter({ $0.states.contains(.showing) }).first(where: sameSize)
                 ?? windows.first(where: { $0.states.contains(.active) }) ?? windows.first(where: { $0.states.contains(.showing) }) { return found }
@@ -438,10 +462,11 @@ final class AccessibilityBus: Sendable {
                 }
             }
         }
-        for event in Self.events { _ = try? await registry("RegisterEvent", event, on: bus) }
-        return subscriptions + [SessionBus.Subscription { [self] in
-            Task { for event in Self.events { _ = try? await registry("DeregisterEvent", event, on: bus) } }
-        }]
+        let tell: @Sendable (Bool) async -> Void = { [self] isListening in
+            for event in Self.events { _ = try? await registry(isListening ? "RegisterEvent" : "DeregisterEvent", event, on: bus) }
+        }
+        await connection.listen(1, tell)
+        return subscriptions + [SessionBus.Subscription { [connection] in Task { await connection.listen(-1, tell) } }]
     }
 
     private func registry(_ method: String, _ event: String, on bus: SessionBus) async throws {

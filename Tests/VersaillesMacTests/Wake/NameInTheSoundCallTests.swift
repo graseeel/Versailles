@@ -25,7 +25,7 @@ struct NameInTheSoundCallTests {
         let sound = ScriptedNameSound(), playing = Locked<Bool?>(false)
         /// What the second recognizer reads, who said it, and how long it takes; nothing when it is not the chosen one.
         let answer = Locked<String?>(nil), saidBy = Locked<MeasuredVoice?>(nil), takes = Locked<Duration>(.zero), reads = Locked(0)
-        var isChosen = false, opened: [WakeActivation] = [], shown: [String?] = [], ended = 0
+        var isChosen = false, opened: [WakeActivation] = [], shown: [String?] = [], ended = 0, held = 0, accepts = true
         /// Who said Apple's words.
         let measured = Locked<MeasuredVoice?>(nil)
         let status = WakeStatusModel()
@@ -51,9 +51,10 @@ struct NameInTheSoundCallTests {
                     return answer.value.map { .init(text: $0, wordTimes: [1, 2]) }
                 },
                 measure: { [saidBy] _ in saidBy.value }, actsAtOnce: { request, _ in acts(request) })
-            controller.open = { [unowned self] in opened.append($0); return true }
+            controller.open = { [unowned self] in opened.append($0); return accepts }
             controller.callHeard = { [unowned self] in shown.append($0) }
             controller.callEnded = { [unowned self] in ended += 1 }
+            controller.callHeld = { [unowned self] in held += 1 }
             return controller
         }()
 
@@ -166,6 +167,8 @@ struct NameInTheSoundCallTests {
         ("Versailles fica na França.", nil, false), ("Nessa fica na França.", nil, false),
         // The name left out.
         ("Abre o Safari.", "abre o Safari", false), ("Versailles.", "abre o Safari", false),
+        // The same request, written wrong.
+        ("Vê Sales. Abri o safar.", "abre o Safari", false), ("Versailles abre safári.", "abre safári.", true), ("Nessa não abre o Safári.", nil, false),
         // For somebody else.
         ("Rafael, abre o Notas.", nil, false), ("Ei Siri, abre o Notas.", nil, false),
     ] as [(String?, String?, Bool)])
@@ -234,6 +237,130 @@ struct NameInTheSoundCallTests {
         await bench.turnOn()
         await controller.called(call("Nessa abre o Safari", request: "abre o Safari", sound: true))
         #expect(bench.opened.map(\.request) == (asked.map { [$0] } ?? []))
+        await bench.turnOff()
+    }
+
+    // MARK: Called, and not understood
+
+    /// Set aside as talk about the name, with the pill already on screen.
+    private func setAside(_ written: String, sound: Bool? = false, score: Float = 0.96, hadThePill: Bool = true) -> WakeActivation {
+        var mention = call(written, request: written, sound: sound, score: score)
+        (mention.phrase, mention.isByTheSound, mention.isMention, mention.wasTakenBack) = ("Versailles", false, true, hadThePill)
+        return mention
+    }
+    private func hears(_ mention: WakeActivation, readings: Int = 1) async {
+        let before = bench.reads.value
+        controller.mentioned(mention)
+        await pollWhile { bench.reads.value < before + readings }
+        try? await Task.sleep(for: .milliseconds(30))
+    }
+
+    @Test("through the listening: the pill stays and asks again; for talk it closes as always", arguments: [
+        ("Versalhes Malaba.", "Versalhes, malvada.", true), ("Versailles, a new tub.", "Versailles, anew.", true),
+        ("Versalhes Malaba.", "Versailles passa por uma grande reforma.", false), ("Versailles é lindo", "Versalhes. Oh.", false),
+    ] as [(String, String, Bool)])
+    func nobodyUnderstoodTheRequest(first: String, second: String, asksAgain: Bool) async {
+        bench.isChosen = true
+        bench.answer.value = second
+        await bench.turnOn()
+        let session = await bench.speak()
+        await bench.goOn()
+        session.hear("Versailles", isFinal: false)
+        await pollWhile { bench.shown.isEmpty }
+        session.hear(first)
+        await pollWhile { bench.reads.value == 0 || bench.ended == 0 }
+        try? await Task.sleep(for: .milliseconds(30))
+        #expect(bench.opened.map(\.isNotUnderstood) == (asksAgain ? [true] : []))
+        // What comes next counts as after the name that only the sound had: never more.
+        #expect(bench.opened.allSatisfy { $0.request == nil && $0.phrase == nil && $0.origin == .openMicrophone && $0.isByTheSound && !$0.isMention && $0.sound == nil })
+        #expect(bench.held == (first == "Versailles é lindo" ? 0 : 1), "talk is given up at once")
+        #expect(bench.ended == 1 + (bench.held - bench.opened.count), "one that waited for nothing goes away")
+        await bench.turnOff()
+    }
+
+    @Test("it stays only where it was, and only when the sound is surely the name", arguments: [
+        (Float(0.93), true, true), (0.92, true, false), (0.99, false, false),
+    ])
+    func onlyAPillThatWasThere(score: Float, hadThePill: Bool, asksAgain: Bool) async {
+        bench.isChosen = true
+        bench.answer.value = "Versalhes, malvada."
+        await bench.turnOn()
+        await hears(setAside("Versalhes Malaba.", score: score, hadThePill: hadThePill))
+        #expect(bench.opened.map(\.isNotUnderstood) == (asksAgain ? [true] : []) && bench.held == (asksAgain ? 1 : 0) && bench.ended == 0)
+        await bench.turnOff()
+    }
+
+    @Test("over sound, only when both texts were measured to be somebody's here", arguments: [
+        (MeasuredVoice.room, .room, true), (.silence, .room, true), (.room, .partly, false), (.partly, .room, false), (.room, .loudspeaker, false),
+        (.room, nil, false), (nil, .room, false),
+    ] as [(MeasuredVoice?, MeasuredVoice?, Bool)])
+    func notUnderstoodOverSound(first: MeasuredVoice?, second: MeasuredVoice?, asksAgain: Bool) async {
+        bench.isChosen = true
+        (bench.measured.value, bench.saidBy.value) = (first, second)
+        bench.answer.value = "Versalhes, malvada."
+        await bench.turnOn()
+        await hears(setAside("Versalhes Malaba.", sound: true))
+        #expect(bench.opened.map(\.isNotUnderstood) == (asksAgain ? [true] : []) && bench.held == 1 && bench.ended == (asksAgain ? 0 : 1))
+        await bench.turnOff()
+    }
+
+    @Test("the name only in the sound: the pill that is there stays too, and none comes for it", arguments: [
+        ("Versalhes, malvada.", true), ("Versailles fica na França.", false),
+    ])
+    func notUnderstoodByTheSound(second: String, asksAgain: Bool) async {
+        bench.isChosen = true
+        bench.answer.value = second
+        await bench.turnOn()
+        for hadThePill in [true, false] {
+            var heard = call("Vê Sales, abri um", request: "Vê Sales, abri um", forTheOther: true)
+            heard.written = "Vê Sales, um"
+            heard.wasTakenBack = hadThePill
+            await hears(heard)
+            #expect(bench.opened.map(\.isNotUnderstood) == (asksAgain ? [true] : []))
+        }
+        #expect(bench.opened.allSatisfy { $0.request == nil && $0.origin == .openMicrophone && !$0.mayHoldTheName })
+        await bench.turnOff()
+    }
+
+    @Test("with no answer in time, or another voice chosen, it goes away as before", arguments: [(true, true), (true, false), (false, false)])
+    func noSecondText(isChosen: Bool, isLate: Bool) async {
+        bench.isChosen = isChosen
+        if isLate { (bench.answer.value, bench.takes.value) = ("Versalhes, malvada.", .seconds(5)) }
+        await bench.turnOn()
+        controller.mentioned(setAside("Versalhes Malaba."))
+        if isLate {
+            await pollWhile { bench.reads.value == 0 || bench.clock.pending(atLeast: .milliseconds(600)) < 2 }
+            #expect(bench.held == 1 && bench.ended == 0)
+            bench.clock.advance(by: .milliseconds(750))
+        }
+        await pollWhile { bench.ended < bench.held }
+        try? await Task.sleep(for: .milliseconds(30))
+        #expect(bench.opened.isEmpty && bench.held == (isChosen ? 1 : 0) && bench.ended == bench.held)
+        bench.clock.advance(by: .seconds(5))
+        await bench.turnOff()
+    }
+
+    /// The pill on screen belongs to the call that came meanwhile.
+    @Test func anotherCallMeanwhileHasThePill() async {
+        bench.isChosen = true
+        (bench.answer.value, bench.takes.value) = ("Versalhes, malvada.", .milliseconds(300))
+        await bench.turnOn()
+        controller.mentioned(setAside("Versalhes Malaba."))
+        await pollWhile { bench.reads.value == 0 || bench.clock.pending(atLeast: .milliseconds(250)) < 2 }
+        controller.calling(call("Versailles, abre", request: "abre"))
+        bench.clock.advance(by: .milliseconds(350))
+        try? await Task.sleep(for: .milliseconds(60))
+        #expect(bench.shown == ["abre"] && bench.opened.isEmpty && bench.ended == 0)
+        await bench.turnOff()
+    }
+
+    /// The person closed it, or something else opened.
+    @Test func aPillTheAppDoesNotGiveGoesAway() async {
+        (bench.isChosen, bench.accepts) = (true, false)
+        bench.answer.value = "Versalhes, malvada."
+        await bench.turnOn()
+        await hears(setAside("Versalhes Malaba."))
+        #expect(bench.opened.count == 1 && bench.held == 1 && bench.ended == 1)
         await bench.turnOff()
     }
 

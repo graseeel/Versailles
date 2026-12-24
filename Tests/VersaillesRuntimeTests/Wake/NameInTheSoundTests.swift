@@ -144,9 +144,16 @@ struct NameInTheSoundTests {
     /// The grammar does "scroll down" at the end of a sentence, whatever comes before it.
     @Test("a denial or a stop after what is left of the name is not lost either", arguments: [
         ("First, I não desce a página", nil), ("Vê se não rola para baixo", nil), ("Vê se nunca mais desce a página", nil),
-        ("For sales, don't scroll down", nil), ("For sales, stop scroll down", nil), ("Verse sign, please stop scroll down", nil),
+        ("For sales, don't scroll down", nil), ("For sales, stop scroll down", nil), ("Nessa jamais desce a página", nil),
+        ("Nessa jamais fecha a janela", nil), ("For sales, you cannot scroll down", nil),
         // "Para de descer", with the verb written wrong.
-        ("First, I para de desce a página", nil), ("Ver aí para de desce a página", nil), ("Nessa para agora de desce a página", nil),
+        ("First, I para de desce a página", nil), ("Nessa para agora de desce a página", nil),
+        // For the model, which reads the stop too.
+        ("Verse sign, please stop scroll down", "sign, please stop scroll down"), ("Ver aí para de desce a página", "aí para de desce a página"),
+        // The verb after "de" is what is asked for, and the first of three orders is not lost.
+        ("Nessa me lembra de ligar para o banco", "me lembra de ligar para o banco"), ("Nessa gostaria de ver as fotos", "gostaria de ver as fotos"),
+        ("For sales, scroll down, stop the video, scroll up", "scroll down, stop the video, scroll up"),
+        ("Nessa scroll down, stop the video, scroll up", "scroll down, stop the video, scroll up"),
         // Said after an answer, written down, whole for the model, or not denied.
         ("First, I não, desce a página", "não, desce a página"), ("Nessa digita não aumenta o volume", "digita não aumenta o volume"),
         ("For sales, type don't mute", "type don't mute"), ("Nessa o que é stop motion", "o que é stop motion"),
@@ -387,6 +394,42 @@ struct NameInTheSoundTests {
         #expect(handler.shown.value.isEmpty)
         #expect(await listener.state == .recognizing)
         await listener.shutdown()
+    }
+
+    /// Apple writes "Versalhes" and, with the whole sentence, "Vê Sales, abre o Safari".
+    @Test("the name written and then taken back is still in the sound", arguments: [false, true])
+    func theNameTakenBack(theSoundComesLast: Bool) async throws {
+        sound.score.value = 0.99
+        let listener = await listening(isHeardAgain: true), session = try await speak()
+        if !theSoundComesLast { await goOn() }
+        session.say("Versalhes", isFinal: false)
+        #expect(await eventually { handler.shown.value.map(\.phrase) == ["Versailles"] })
+        session.say("Vê Sales, abre o Safari", isFinal: false)
+        if theSoundComesLast { await goOn() }
+        #expect(await eventually { handler.shown.value.last?.request == "abre o Safari" })
+        session.say("Vê Sales, abre o Safari", isFinal: true)
+        #expect(await eventually { !handler.calls.value.isEmpty })
+        #expect(handler.calls.value.map(\.request) == ["abre o Safari"] && handler.calls.value.first?.isByTheSound == true)
+        #expect(handler.dismissed.value == 0 && handler.mentions.value.isEmpty)
+        await listener.shutdown()
+    }
+
+    @Test("with nothing asked, or no name in the sound, such a sentence is heard again once", arguments: [
+        ("Vê Sales, abri um", 0.99, true), ("Vê Sales, abre o Safari", 0.5, false), ("Versailles é lindo", 0.99, false),
+    ] as [(String, Float, Bool)])
+    func theNameTakenBackAndNothingAsked(final: String, score: Float, isByTheSound: Bool) {
+        var machine = WakeListeningMachine(settings: Self.settings, clock: clock, actsAtOnce: Self.done)
+        (machine.hearsMentionsAgain, machine.asksTheSound) = (true, true)
+        _ = machine.start()
+        _ = machine.handle(.voiceStarted)
+        _ = machine.handle(.nameScored(score))
+        let shown = machine.handle(.transcript("Versalhes", isFinal: false))
+        #expect(shown.contains { if case .prepareVoiceMode = $0 { true } else { false } })
+        let effects = machine.handle(.transcript(final, isFinal: true))
+        let again = effects.compactMap { effect -> WakeActivation? in if case .hearAgain(let sentence) = effect { sentence } else { nil } }
+        #expect(again.map(\.isByTheSound) == [isByTheSound] && again.first?.isMention == !isByTheSound)
+        #expect(again.first?.nameScore == score && again.first?.wasTakenBack == true, "how sure the name was, and that the pill was there")
+        #expect(effects.contains(.dismissPreparedVoiceMode) && !effects.contains { if case .openVoiceMode = $0 { true } else { false } })
     }
 
     @Test func withNoRequestWrittenTheOtherRecognizerHearsIt() async throws {

@@ -109,6 +109,9 @@ public struct WakeActivation: Hashable, Sendable {
     public var isByTheSound = false
     /// How much its sound is that of the name.
     public var nameScore: Float = 0
+    /// Somebody called, and no recognizer wrote what they asked (`SecondHearing.isACallMisheard`): the pill that was showing asks
+    /// for it once more.
+    public var isNotUnderstood = false
     /// When the voice of ``isByTheSound`` began, on the clock of `AudioChunk.hostTimeNanos`, as ``wordTimes``.
     public var voiceBegan: UInt64?
 
@@ -659,7 +662,8 @@ public struct WakeListeningMachine: Sendable {
                 phase = .recognizing(recognition)
                 return []
             }
-            if hearsMentionsAgain, recognition.heardPhrase || detector.onlyMentionsTheName(text) {
+            let goesByTheSound = recognition.sound == .awaited && !hasTheNameWritten(recognition) || hasTheNameInTheSound(recognition)
+            if hearsMentionsAgain, !goesByTheSound, recognition.heardPhrase || detector.onlyMentionsTheName(text) {
                 let effects: [WakeEffect] = recognition.prepared ? [.dismissPreparedVoiceMode] : []
                 if recognition.prepared { recognition.tookBack = true }
                 recognition.shown = nil
@@ -668,7 +672,7 @@ public struct WakeListeningMachine: Sendable {
                 return effects
             }
             // The sound tells by itself, once enough of it was heard; with the name in it, the sentence is heard to its end.
-            if recognition.sound == .awaited && !hasTheNameWritten(recognition) || hasTheNameInTheSound(recognition) {
+            if goesByTheSound {
                 if isCalledFurtherOn(in: recognition), let effects = readNewSpeech(of: recognition, by: .words, goesOn: false) { return effects }
                 recognition.heldSince = recognition.heldSince ?? text
                 let effects = showTheOrder(in: &recognition)
@@ -692,7 +696,7 @@ public struct WakeListeningMachine: Sendable {
         guard case .recognizing(var recognition) = phase, recognition.sound == .awaited else { return [] }
         recognition.sound = .scored(score)
         phase = .recognizing(recognition)
-        guard recognition.drainingSince == nil, recognition.hasWords, !recognition.heardPhrase else { return [] }
+        guard recognition.drainingSince == nil, recognition.hasWords, !hasTheNameWritten(recognition) else { return [] }
         return transcript(recognition.lastText, isFinal: false)
     }
 
@@ -701,10 +705,12 @@ public struct WakeListeningMachine: Sendable {
         if case .recognizing(let recognition) = phase { recognition.sound == .awaited } else { false }
     }
 
-    /// Once written, the name goes by the rules of the words, which also tell a mention.
+    /// Once written, the name goes by the rules of the words, which also tell a mention. Only as the text is now: with the whole
+    /// sentence, a recognizer writes "Vê Sales, tira o som" where it had "Versalhes".
     private func hasTheNameWritten(_ recognition: Recognition) -> Bool {
-        recognition.heardPhrase || detector.onlyMentionsTheName(recognition.lastText)
-            || detector.wordsAfterTheName(in: recognition.lastText) != nil
+        let text = recognition.lastText
+        if case .match = detector.evaluate(text, isFinal: true) { return true }
+        return detector.onlyMentionsTheName(text) || detector.wordsAfterTheName(in: text) != nil
     }
 
     private func hasTheNameInTheSound(_ recognition: Recognition) -> Bool {
@@ -773,12 +779,14 @@ public struct WakeListeningMachine: Sendable {
         }
 
         guard case .match(let phrase, let request) = detector.evaluate(text, isFinal: true) else {
-            if let call = calledByTheSound(text, recognition) {
+            if var call = calledByTheSound(text, recognition) {
                 changedBy = recognition.endedBy
+                call.wasTakenBack = recognition.tookBack
                 return openApp(call)
             }
-            return refuse(recognition, by: recognition.endedBy) + mention(text, in: recognition, source: .wakePhrase)
-                + unnamed(UnwrittenName.joined(recognition.before, text), in: recognition)
+            // Heard again once, by what says that the name is there: the sound, or a name that was written.
+            let unnamed = unnamed(UnwrittenName.joined(recognition.before, text), in: recognition)
+            return refuse(recognition, by: recognition.endedBy) + (unnamed.isEmpty ? mention(text, in: recognition, source: .wakePhrase) : unnamed)
         }
         changedBy = recognition.endedBy
         var call = WakeActivation(source: .wakePhrase, phrase: phrase, request: request)
@@ -790,6 +798,7 @@ public struct WakeListeningMachine: Sendable {
         guard hearsMentionsAgain, recognition.heardPhrase || detector.onlyMentionsTheName(text) else { return [] }
         var call = WakeActivation(source: source, phrase: settings.phrases.first, request: detector.wordsAfterTheName(in: text) ?? text)
         call.wasTakenBack = recognition.tookBack || recognition.prepared
+        if case .scored(let score) = recognition.sound { call.nameScore = score }
         call.isMention = true
         return [.hearAgain(call)]
     }
@@ -804,6 +813,7 @@ public struct WakeListeningMachine: Sendable {
         // the name written by it calls, as when the sound has none.
         if hearsMentionsAgain, recognition.hasWords, !NameInTheSound.isForSomebodyElse(recognition.lastText), case .scored(let score) = recognition.sound, hasTheNameInTheSound(recognition) {
             var call = callByTheSound(recognition.lastText, score: score)
+            call.wasTakenBack = recognition.tookBack || recognition.prepared
             call.mayHoldTheName = true
             return [.hearAgain(call)]
         }

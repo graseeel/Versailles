@@ -165,6 +165,8 @@ public final class WakeController {
     public var callLevel: (Float) -> Void = { _ in }
     /// What ``callHeard`` showed is no call.
     public var callEnded: () -> Void = {}
+    /// What ``callEnded`` just took away may still ask for the request again: it waits, and ``open`` or ``callEnded`` follows.
+    public var callHeld: () -> Void = {}
     /// The listening is where a request left it: nothing on its way to the app, nor back from it.
     public var rested: () -> Void = {}
     /// The person is no longer at the Mac.
@@ -211,6 +213,8 @@ public final class WakeController {
     private let handovers = WakeHandovers()
     /// ``callHeard`` ran for the call being said.
     private var showsCall = false
+    /// Counted for the pill that waits (`holdsThePill`): it is no longer its own once another call shows.
+    private var callsShown = 0
     /// Waits for the assistant's voice to end after a request.
     private var ending: Task<Void, Never>?
     private var retrying: Task<Void, Never>?
@@ -684,6 +688,7 @@ public final class WakeController {
         if !showsCall {
             guard call.soundWhileSaid == false || measureBySound(call) != nil else { return }
             showsCall = true
+            callsShown += 1
             ShortcutTrace.log("name heard: showing the pill", category: "wake")
             callBegan()
             if hearsSentencesAgain { secondReader?.nameHeard() }
@@ -699,6 +704,15 @@ public final class WakeController {
     func hears(_ hearing: WakeHearing, minimumLevel: Float?) {
         if status.hearing != hearing { status.hearing = hearing }
         if status.minimumLevel != minimumLevel { status.minimumLevel = minimumLevel }
+    }
+
+    /// The pill that just went away waits for the other recognizer, instead of going and coming back, while what was written may
+    /// be a request misheard. False when it does not wait.
+    private func holdsThePill(for sentence: WakeActivation, names: WakePhraseDetector) -> Bool {
+        guard sentence.wasTakenBack, sentence.soundWhileSaid != nil,
+              SecondHearing.mayBeACallMisheard(sentence.written, score: sentence.nameScore, names: names) else { return false }
+        callHeld()
+        return true
     }
 
     func notCalling() {
@@ -717,12 +731,16 @@ public final class WakeController {
         let names = WakePhraseDetector(settings: settings, isOrder: environment.isOrder)
         // The sound already says that the name is there: no brake, and no words needed for it.
         if mention.mayHoldTheName, !mention.isByTheSound, !secondReader.mayHoldTheName(mention, names: names, at: closed) { return }
+        let holds = holdsThePill(for: mention, names: names), shown = callsShown
         Task {
-            var mention = mention
+            var mention = mention, opened = false
+            // A call that came meanwhile has the pill now.
+            defer { if holds, !opened, shown == callsShown { callEnded() } }
             if mention.isByTheSound {
-                guard let call = await provenByTheSound(mention, reader: secondReader, names: names, closed: closed), started == requestsStarted,
-                      !requestRunning, settings.isActive, presence.confirmPresent() else { return }
-                takesPlace(call)
+                guard let call = await provenByTheSound(mention, reader: secondReader, wasShown: mention.wasTakenBack, names: names, closed: closed),
+                      started == requestsStarted, !requestRunning, settings.isActive, !call.isNotUnderstood || shown == callsShown,
+                      presence.confirmPresent() else { return }
+                opened = takesPlace(call)
                 return
             }
             let isOverSound = mention.soundWhileSaid == true
@@ -736,15 +754,20 @@ public final class WakeController {
                 ? await secondReader.hearTheName(in: mention, isOverSound: isOverSound, names: names, closed: closed, clock: environment.clock)
                 : await secondReader.hear(mention, begun: begun, isOverSound: isOverSound, names: names, closed: closed,
                                           clock: environment.clock, asks: { _, _ in true })
-            guard let call, !call.isMention, started == requestsStarted, !requestRunning, settings.isActive, presence.confirmPresent() else { return }
-            takesPlace(call)
+            guard let call, !call.isMention, started == requestsStarted, !requestRunning, settings.isActive,
+                  !call.isNotUnderstood || shown == callsShown, presence.confirmPresent() else { return }
+            opened = takesPlace(call)
         }
     }
 
     /// Opens for a call heard beside the listening. Over the typing field, the app is busy with it before the field is gone.
-    private func takesPlace(_ call: WakeActivation) {
-        guard open(call) else { return ShortcutTrace.log("call refused: the app is busy", level: .warning, category: "wake") }
+    private func takesPlace(_ call: WakeActivation) -> Bool {
+        guard open(call) else {
+            ShortcutTrace.log("call refused: the app is busy", level: .warning, category: "wake")
+            return false
+        }
         if isTyped { requestRunning = true }
+        return true
     }
 
     func called(_ activation: WakeActivation) async {
@@ -763,7 +786,7 @@ public final class WakeController {
     ///
     /// It has the authority of words without the name (`RequestSpeaker.anyone`): judged here to be a request, and asked about
     /// by the safety gate as any of the open window.
-    private func provenByTheSound(_ call: WakeActivation, reader: SecondReader?, names: WakePhraseDetector,
+    private func provenByTheSound(_ call: WakeActivation, reader: SecondReader?, wasShown: Bool, names: WakePhraseDetector,
                                   closed: ContinuousClock.Instant) async -> WakeActivation? {
         var call = call
         let isOverSound = call.soundWhileSaid != false
@@ -774,8 +797,8 @@ public final class WakeController {
             guard isKnownToBeSaidHere(call) else { return nil }
         }
         if let reader {
-            guard let heard = await reader.hearByTheSound(call, isOverSound: isOverSound, names: names, closed: closed, clock: environment.clock)
-            else { return nil }
+            guard let heard = await reader.hearByTheSound(call, isOverSound: isOverSound, wasShown: wasShown, names: names, closed: closed,
+                                                          clock: environment.clock) else { return nil }
             call = heard
             guard !isOverSound || isKnownToBeSaidHere(call) else { return nil }
         }
@@ -826,7 +849,7 @@ public final class WakeController {
         let names = WakePhraseDetector(settings: settings, isOrder: environment.isOrder)
         if activation.isByTheSound {
             let started = requestsStarted
-            let call = await provenByTheSound(activation, reader: reader, names: names, closed: closed)
+            let call = await provenByTheSound(activation, reader: reader, wasShown: showsCall || activation.wasTakenBack, names: names, closed: closed)
             // The shortcut was pressed meanwhile: its request goes first, and ends as its own.
             guard started == requestsStarted else { return false }
             guard let call, settings.isActive else {

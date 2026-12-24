@@ -67,7 +67,9 @@ struct RescuedRequestTests {
     @Test("not done at once, or it stops or answers something", arguments: ["Me explica esse gráfico.", "Now będzie.", "", "Pare.", "Sim.", "Confirmar.", "Cancelar.", "Stop."])
     func secondSaysNothingToDo(second: String) { #expect(!rescues(second, from: "Besser sagen.") && !rescues(second, from: "")) }
 
-    @Test("a não that only the first one heard", arguments: [("Não, nova já nela.", "Nova janela."), ("Don't, knew tap.", "New tab.")])
+    @Test("a não that only the first one heard", arguments: [
+        ("Não, nova já nela.", "Nova janela."), ("Don't, knew tap.", "New tab."), ("Jamais fecha a janela.", "Fecha a janela."),
+    ])
     func denied(first: String, second: String) { #expect(!rescues(second, from: first)) }
 
     @Test func theReportSaysWhichStoodAndTheLinesDoNotSayTheWords() {

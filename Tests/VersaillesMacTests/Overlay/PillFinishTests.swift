@@ -116,6 +116,14 @@ struct PillFinishTests {
         #expect(LiveWordsLayout.noteWidth("Com som tocando, diga Versailles antes") <= line, "at its full size in Portuguese")
     }
 
+    /// The line that asks for the request again, whole and in one line, in both languages.
+    @Test(arguments: ["pt-BR", "en-US"])
+    func theLineThatAsksAgainFits(language: String) {
+        let line: CGFloat = InvocationPanel.width - 28 - 32 - 12 - 12 - 28
+        let note = MentionPanelStrings.sayItAgain(preferredLanguages: [language])
+        #expect(!LiveWordsLayout.noteNeedsLines(note, width: line))
+    }
+
     /// Why nothing was done, said in an open conversation: longer than the line, it takes up to three and is not cut.
     @Test(arguments: [["pt-BR"], ["en-US"]])
     func aLongNoticeTakesMoreLines(languages: [String]) {

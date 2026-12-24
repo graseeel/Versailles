@@ -50,6 +50,13 @@ struct WritingRequestTests {
         #expect(read.route == .planner && read.actions.isEmpty, "\(read.actionLines)")
     }
 
+    /// One more word in the same order does not make a text of it.
+    @Test(arguments: ["Escreva nas minhas notas", "Escreva isso nas minhas notas", "escreve lá nas notas", "Write this down in the notes"])
+    func aPlaceSaidWithOneMoreWordIsNotDictatedEither(_ said: String) {
+        let read = decision(said)
+        #expect(read.route == .planner && read.actions.isEmpty, "\(read.actionLines)")
+    }
+
     @Test(arguments: [
         ("escreve nas notas de rodapé", "nas notas de rodapé"), ("Escreva aqui jaz o rei", "aqui jaz o rei"), ("digita no documento está errado", "no documento está errado"),
         ("escreve na praia", "na praia"), ("Write in the end we won", "in the end we won"), ("type here we go", "here we go"),
@@ -101,6 +108,10 @@ struct WritingRequestTests {
         "escreve mais um parágrafo", "faz outro poema", "mais uma", "coloca mais uma estrofe", "put one more stanza", "write more", "keep going", "one more stanza", "escreve mais sobre o mar", "write more about the sea", "add another paragraph", "add a paragraph", "continue the story",
     ])
     func afterATextItGoesOn(_ said: String) { #expect(read(said)?.kind == .goOn) }
+
+    /// Lines are more of a text as stanzas are, and not what is typed.
+    @Test(arguments: ["escreva mais uma linha", "escreve mais duas linhas", "write one more line"])
+    func moreLinesAreMoreOfTheText(_ said: String) { #expect(read(said)?.kind == .goOn) }
 
     /// With no text named, these are said as much of what is on the screen.
     @Test func whatIsSaidOfOtherThingsTooSaysSo() {
@@ -192,6 +203,17 @@ struct WritingRequestTests {
         ("refaz isso com os dados da página", false), ("refaz isso com mais rimas", true),
     ])
     func whatNeedsMoreThanTheWordsSaysSo(_ said: String, _ isWhole: Bool) { #expect(read(said)?.isWhole == isWhole) }
+
+    /// A summary, a title or a caption is of something, and with no text before it the words alone do not say of what.
+    @Test(arguments: [
+        ("escreva uma conclusão", false), ("escreve um título", false), ("faz um resumo", false), ("escreva uma legenda divertida", false), ("faz uma introdução", false),
+        ("faz uma versão mais curta", false), ("escreva um resumo em três linhas", false), ("write a conclusion", false), ("write a title", false),
+        ("write a short summary", false), ("make a shorter version", false), ("write a caption", false),
+        ("escreva um resumo do livro Dom Casmurro", true), ("escreva um título para um conto sobre o mar", true), ("write a caption about the beach", true),
+    ])
+    func whatIsMadeFromAnotherSaysFromWhat(_ said: String, _ isWhole: Bool) {
+        #expect(read(said, afterText: false)?.isWhole == isWhole)
+    }
 
     @Test func whatIsMadeFromTheTextSaysSo() {
         #expect(read("faz um resumo do texto")?.isAboutText == true && read("escreva um resumo disso")?.isAboutText == true && read("write a summary of it")?.isAboutText == true)

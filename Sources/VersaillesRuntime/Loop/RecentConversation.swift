@@ -80,6 +80,13 @@ public final class RecentConversation: Sendable {
         var isFromScreen = false
         /// The person's own words, typed as they were said.
         var isDictated = false
+        /// The person wrote it, and it has only the change they asked for: it is changed again as theirs (`WritingPlan.revise`), and its
+        /// words go in no request that is not about it.
+        var isOfThePerson = false
+        /// Where it begins in the field, in UTF-16 units; nil when nobody can say.
+        var start: Int?
+        /// It goes on with the text there was before, and is still called what that one is.
+        var isMoreOfTheLast = false
         /// "Poema": what it was asked for as. Set as it is kept (`note`).
         fileprivate(set) var noun: String?
         fileprivate(set) var at: ContinuousClock.Instant?
@@ -135,7 +142,9 @@ public final class RecentConversation: Sendable {
             exchange.text = whole.isEmpty ? nil : text
             exchange.text?.whole = whole
             exchange.text?.at = now
-            exchange.text?.noun = text.isDictated ? nil : Self.noun(of: text, asked: exchange.said, after: exchanges(now: now))
+            let before = exchanges(now: now)
+            exchange.text?.noun = text.isDictated ? nil : Self.noun(of: text, asked: exchange.said, after: before)
+                ?? (text.isMoreOfTheLast ? before.last { $0.text?.app == text.app && $0.text?.isDictated == false }?.text?.noun : nil)
         }
         box.with { [exchange] kept in
             if let begun, begun != kept.forgotten { return }

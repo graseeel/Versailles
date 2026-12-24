@@ -274,16 +274,20 @@ struct ConversationTurnTests {
     }
 
     final class Room {
+        /// The states the last turn showed.
+        private(set) var shown: [AgentState] = []
         let recent = RecentRequest(conversation: RecentConversation(clock: testClock())), time = ManualTimeSource()
         let model: Model
+        /// Asked instead of `model`.
+        var other: (any GeneratorProvider)?
         var snapshot = AccessibilitySnapshot(app: AppRef(bundleID: "dev.test.notes", name: "Notes", pid: 3), elements: [
             ScreenElement(id: ElementID(rawValue: "b"), role: .button, rawRole: "AXButton", label: "Nova nota",
                           frame: Rect(x: 0, y: 0, width: 50, height: 20), actions: ["AXPress"]),
         ], capturedAt: Date(timeIntervalSince1970: 1_700_000_000))
         init(_ replies: [String] = []) { model = Model(replies) }
 
-        func say(_ text: String, locale: String = "pt-BR", origin: RequestOrigin = .shortcut) async -> (answers: [String], steps: [String]) {
-            var engine = TurnRouterEngine(fastPath: FastPathEngine(), generator: model)
+        func say(_ text: String, locale: String = "pt-BR", origin: RequestOrigin = .shortcut, goesOn: GoingOn? = nil) async -> (answers: [String], steps: [String]) {
+            var engine = TurnRouterEngine(fastPath: FastPathEngine(), generator: other ?? model)
             engine.spokenClock = testClock()
             let router = engine, executor = FakeStepExecutor(), overlay = LoopFakeOverlay()
             let harness = LoopTestHarness(
@@ -291,9 +295,12 @@ struct ConversationTurnTests {
                 router: FakeTurnRouter(routeHandler: { try await router.route(transcript: $0, context: $1) }),
                 executor: executor, overlay: overlay, recentRequest: recent)
             let now = Date()
-            await harness.coordinator.runTurn(transcript: Transcript(
+            var transcript = Transcript(
                 id: UUID(), text: text, isFinal: true, locale: locale, startedAt: now, updatedAt: now, providerID: "apple-speech",
-                origin: origin, soundWhileSaid: false, isJudgedRequest: origin == .openMicrophone))
+                origin: origin, soundWhileSaid: false, isJudgedRequest: origin == .openMicrophone && goesOn == nil)
+            transcript.goesOn = goesOn
+            await harness.coordinator.runTurn(transcript: transcript)
+            shown = await overlay.states.map(\.0)
             return (await overlay.answers.map(\.text), await executor.executedSteps.compactMap { try? $0.action.line })
         }
 
@@ -449,14 +456,14 @@ struct EarlierBlockTests {
         let transcript = Transcript(id: UUID(), text: "clica nele", isFinal: true, locale: "pt-BR", startedAt: now, updatedAt: now, providerID: "t")
         let plain = builder.makeRequest(transcript: transcript, snapshot: snapshot, note: "note")
         #expect(builder.makeRequest(transcript: transcript, snapshot: snapshot, note: "note", earlier: []) == plain)
-        #expect(builder.tells([], for: "clica nele", in: plain))
+        #expect(builder.tells([], for: transcript, in: plain))
         let exchange = RecentConversation.Exchange(said: "abre o X", outcome: .did(["open \"X\""]))
         let told = builder.makeRequest(transcript: transcript, snapshot: snapshot, note: "note", earlier: [exchange])
         #expect(told.messages[0] == plain.messages[0])
         #expect(told.messages[1].content.count == plain.messages[1].content.count + 1)
         #expect(Array(told.messages[1].content.dropFirst()) == plain.messages[1].content)
-        #expect(builder.tells([exchange], for: "clica nele", in: told) && !builder.tells([], for: "clica nele", in: told)
-            && !builder.tells([exchange], for: "clica nele", in: plain))
+        #expect(builder.tells([exchange], for: transcript, in: told) && !builder.tells([], for: transcript, in: told)
+            && !builder.tells([exchange], for: transcript, in: plain))
     }
 
     /// A request that says all of it costs and does what it did before there was a conversation.

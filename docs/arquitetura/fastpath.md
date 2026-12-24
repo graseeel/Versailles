@@ -82,6 +82,16 @@ Não-endereçado (conversa paralela, TV, terceiros), sinais que o corpus exercit
 
 Os verbos novos ficam em `CalledByName.pageOrders`, fora de `imperatives`, que o portão de segurança também lê.
 
+**Logo depois de uma troca (24/12/2026, `RecentConversation.mayGoOn`).** "Alinha à direita" e "que horas abre?" não dizem para quem são, e dependem do que acabou de ser feito. Por isso uma fala recusada acima ainda vai ao modelo, com a última troca e a tela, quando:
+
+- veio até 25 s depois do fim da última troca (ação, pergunta ou resposta) e tem até 10 palavras;
+- o Mac estava em silêncio, ou a voz foi medida como de alguém na sala;
+- não é claramente para alguém de lá (`OpenMicrophoneFilter.isForTheRoom`): parente, coisa da casa, corpo, "você", "a gente", quem é chamado, recado para "ele" ou "ela". Depois de uma troca sobre mensagem ou e-mail, o recado é para o app escrever;
+- não é uma parada sozinha ("para", "chega", "cancela isso", "pode parar", `StopPhrases.onlyStops`): sem nada rodando não há o que parar, e isso nunca vira turno do modelo. "Pode cancelar" e "chega mais" dizem mais que isso, e vão;
+- não tem segredo, não é só agradecimento, e não é um som, um "sim" ou um "não" solto, a não ser depois de uma pergunta.
+
+O modelo tem uma saída a mais, `not-for-me`, que termina em silêncio. Também terminam em silêncio a conversa fiada, o "não sei" e o "não consigo" dele, e uma resposta falada a quem não perguntou nada. Para essas falas não há gramática local, rascunho, busca na web nem movimento do mouse. Duas seguidas que não eram com o app fecham esse modo até a próxima troca.
+
 ## 2. Parar e pausar (pt-BR e en)
 
 A parada é uma regra **pré-gramática**: é testada antes de endereçamento, antes de sessão, antes de qualquer comando. Se casar, interrompe **na hora** (alvo: ≤ 10 ms do fim da transcrição à interrupção — é só um match de string normalizada), qualquer que seja o estado do agente (`acting`, `thinking`, esperando confirmação). No Benson é o `emergencyStop` por voz + kill-switch de hardware (`Esc ×2`, `Option+Esc`, mover o mouse — `benson.md` §2); no Freefall, `KillSwitch::on_escape` ("Esc twice / mouse / keyboard — stop or pause"). O FastPath cobre o canal de voz; Esc/mouse/teclado são do `InputDriver`/`UserInputEvent` (`contratos.md` §6) e **não** passam pelo FastPath.

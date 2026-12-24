@@ -419,6 +419,9 @@ final class AppComposition {
             }
         }
         controller.isNamedInFront = { [accessibility = assembly.accessibility] in await NamedInFront.isNamed($0, by: accessibility) }
+        controller.mayGoOn = { [weak model, recent = assembly.recentRequest] in
+            model?.hasTextModel == true && recent.conversation.mayGoOn($0, locale: WakeSettings.recognizerLocale())
+        }
         controller.passesWhenNobodyCanTell = { [installedApplications] in
             let local = RoutingServices(registry: ProviderRegistry(), applications: installedApplications).fastPath
             return HeardVoice.opensOrClosesByName($0, fastPath: local, locale: WakeSettings.recognizerLocale())
@@ -648,7 +651,7 @@ final class AppComposition {
                 if let heard {
                     voice = HeardVoice(request: heard, origin: activation?.origin ?? .shortcut, locale: WakeSettings.recognizerLocale(),
                                        soundWhileSaid: activation?.soundWhileSaid, isJudgedRequest: activation?.isJudgedRequest ?? false,
-                                       measured: activation?.measured)
+                                       measured: activation?.measured, goesOn: activation?.goesOn)
                 } else {
                     // The panel opened because the person called: what it hears is a request, not side conversation.
                     // Called only by the sound of the name, it has the authority of the open window.
@@ -672,7 +675,11 @@ final class AppComposition {
                     coordinator: coordinator,
                     // The page says what went wrong, and the shortcut must be free for the next try.
                     failureHold: practice ? .zero : .seconds(3),
-                    present: { [weak self] in self?.showPill(focus: !spoken) },
+                    present: { [weak self] in
+                        // Words that may be for somebody there take no answer off the pill before the model takes them.
+                        if activation?.goesOn == .perhaps, self?.overlay.isShowingAnswer == true { return }
+                        self?.showPill(focus: !spoken)
+                    },
                     dismiss: { [weak self] in
                         self?.listeningVolume.listeningEnded()
                         self?.opening.pillClosed()

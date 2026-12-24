@@ -40,6 +40,20 @@ struct SetAsideRequestTests {
         #expect(try await reply(to: "hum") == SpokenMessages.notARequest(.nothingHeard))
     }
 
+    /// Nobody said that these are for the assistant, and with no text model nobody can: whoever talks there gets no answer.
+    @Test(arguments: ["hum", "abre o", "aumenta o volume"])
+    func wordsThatMayBeForSomebodyElseAreDropped(_ text: String) async throws {
+        var transcript = spoken(text)
+        transcript.origin = .openMicrophone
+        transcript.goesOn = .perhaps
+        let router = await RoutingServices(registry: ProviderRegistry()).makeRouter()
+        let route = try await router.route(transcript: transcript, context: RoutingContext(snapshot: screen, sessionOpen: true))
+        guard case .ignore = route else {
+            Issue.record("expected silence for “\(text)”, got \(route)")
+            return
+        }
+    }
+
     @Test func aCutRequestSaysItWasCut() async throws {
         #expect(try await reply(to: "abre o") == SpokenMessages.notARequest(.incomplete))
     }

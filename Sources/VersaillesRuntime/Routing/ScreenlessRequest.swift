@@ -211,6 +211,8 @@ enum ScreenlessRequest {
 
 extension TurnRouterEngine: ScreenlessRouting {
     public func screenNeed(_ transcript: Transcript, context: RoutingContext) -> ScreenNeed {
+        // Only the model decides these, whatever the grammar would make of them.
+        if transcript.goesOn == .perhaps { return .wholeScreen }
         let need = lightestNeed(transcript, context: context)
         guard need == .wholeScreen else { return need }
         if OrdinalReference.parse(transcript.text) != nil || fastPath.webSearchQuery(in: transcript) != nil
@@ -222,6 +224,7 @@ extension TurnRouterEngine: ScreenlessRouting {
     }
 
     public func needsNoModel(_ transcript: Transcript, on snapshot: AccessibilitySnapshot, context: RoutingContext) -> Bool {
+        if transcript.goesOn == .perhaps { return false }
         let decision = fastPath.evaluate(
             transcript: transcript, sessionOpen: context.sessionOpen, snapshot: snapshot,
             lastActionLine: RouterSessionContext(context).lastActionLine)

@@ -477,6 +477,64 @@ struct WakeControllerTests {
         await controller.settleForTesting()
     }
 
+    /// "Line it up" right after something was done says nothing of whom it is for: only the model can tell.
+    @Test("what may go on with the last request opens marked, in silence or said by somebody near", arguments: [
+        (false as Bool?, nil as MeasuredVoice?, true), (true, .room, true), (nil, .silence, true),
+        (true, nil, false), (nil, nil, false), (true, .loudspeaker, false), (true, .partly, false),
+    ])
+    func whatMayGoOn(playing: Bool?, measured: MeasuredVoice?, opens: Bool) async {
+        let inFront = Locked(false)
+        var asked: [String] = []
+        controller.isForTheAssistant = { _, _ in false }
+        controller.isNamedInFront = { _ in inFront.value }
+        controller.mayGoOn = { asked.append($0); return $0 == "alinha pela esquerda" }
+        controller.measure = { _ in measured }
+        bench.playing.value = playing
+        await bench.turnOn()
+        func say(_ request: String) async { await controller.called(WakeActivation(source: .followUp, phrase: nil, request: request, soundWhileSaid: playing)) }
+        await say("alinha pela esquerda")
+        #expect(bench.opened.map(\.goesOn) == (opens ? [.perhaps] : []))
+        #expect(bench.opened.allSatisfy { !$0.isJudgedRequest && $0.origin == .openMicrophone }, "nobody judged that it is for the assistant")
+        await say("o jogo de ontem foi bom")
+        #expect(bench.opened.count == (opens ? 1 : 0), "and what may not is set aside, as it was")
+        // A name on the screen says it without a model.
+        inFront.value = true
+        asked = []
+        await say("alinha pela esquerda")
+        #expect(bench.opened.count == (opens ? 2 : 0) && (!opens || bench.opened.last?.goesOn == nil && bench.opened.last?.isJudgedRequest == true))
+        #expect(playing != false || asked.isEmpty)
+        controller.shutdown()
+        await controller.settleForTesting()
+    }
+
+    /// Refused by the filter with nothing running: what may take back what was done goes to the model, and a stop to nobody.
+    @Test("right after something done, only what is more than a stop goes on", arguments: [
+        ("pode cancelar", true), ("chega mais", true), ("can you cancel it", true),
+        ("para", false), ("chega", false), ("cancela", false), ("stop", false), ("cancel", false), ("that's enough", false),
+    ])
+    func aStopSaidAloneOpensNothing(_ said: String, opens: Bool) async {
+        let conversation = RecentConversation()
+        conversation.note(.init(said: "marca o dentista na sexta", outcome: .did(["press cmd+n"])), at: .now)
+        controller.isForTheAssistant = { _, _ in false }
+        controller.mayGoOn = { conversation.mayGoOn($0, locale: "pt-BR") }
+        await bench.turnOn()
+        await controller.called(WakeActivation(source: .followUp, phrase: nil, request: said, soundWhileSaid: false))
+        #expect(bench.opened.map(\.goesOn) == (opens ? [.perhaps] : []))
+        controller.shutdown()
+        await controller.settleForTesting()
+    }
+
+    @Test func aCallByNameAndWhatPassesTheFilterAreNotInDoubt() async {
+        controller.isForTheAssistant = { request, _ in request == "abre as Notas" }
+        controller.mayGoOn = { _ in true }
+        await bench.turnOn()
+        await controller.called(WakeActivation(source: .followUp, phrase: nil, request: "abre as Notas"))
+        await controller.called(WakeActivation(source: .followUp, phrase: "Versailles", request: "alinha pela esquerda"))
+        #expect(bench.opened.count == 2 && bench.opened.allSatisfy { $0.goesOn == nil })
+        controller.shutdown()
+        await controller.settleForTesting()
+    }
+
     @Test("what the open window sets aside is written only when asked for", arguments: [true, false])
     func discardedWordsInTheLog(asked: Bool) async {
         let written = Locked<[String]>([])

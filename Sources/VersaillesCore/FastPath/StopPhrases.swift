@@ -80,6 +80,18 @@ public enum StopPhrases: Sendable {
         isBareAssistantStop(normalized: TextNormalizer.normalize(text), config: .default)
     }
 
+    /// Whether `text` only stops, however politely: "chega", "cancela isso", "can you stop, please". With nothing running there is
+    /// nothing to stop, and no model is asked about it. "Pode cancelar esse" and "chega mais pra cá" say something else too.
+    public static func onlyStops(_ text: String) -> Bool {
+        let words = TextNormalizer.words(TextNormalizer.normalize(text)).map { recognizerSpellings[$0] ?? $0 }
+        if isStopSaidAlone(words) || FastPathConfig.defaultStopPhrases.contains(words.joined(separator: " ")) { return true }
+        let said = words.filter { stopVerbs.contains($0) || !(asking.contains($0) || insisting.contains($0) || misheardStopTail.contains($0)) }
+        // Leave to cancel, or to pause, is of something else than what the assistant does.
+        let isAsked = !asking.isDisjoint(with: words)
+        return !said.isEmpty && said.allSatisfy { isAsked ? ["para", "parar", "pare", "stop"].contains($0) : stopVerbs.contains($0) }
+    }
+    private static let asking: Set<String> = ["pode", "voce", "consegue", "can", "could", "you"]
+
     /// "Cancela a reunião das três", "cancel my two o'clock with Dana": what is cancelled is a thing, and not what the
     /// assistant does ("isso", "o pedido", "a ação", "everything"). In doubt it is no thing.
     static func cancelsSomethingElse(_ words: [String]) -> Bool {

@@ -162,6 +162,9 @@ struct WritingRequestTests {
         ("troca o título por Manhã", "titulo", []), ("escreve esse texto nas notas", "texto", []), ("continue the story", "story", []), ("faz um resumo do texto", "texto", []),
         ("traduz o texto da página", "texto", ["pagina"]), ("melhora a lista de compras", "lista", ["compras"]), ("corrige meu texto", "texto", ["meu"]),
         ("troca o texto por um aviso", "texto", ["aviso"]), ("summarize the email from Ana", "email", ["ana"]), ("traduz a frase: manda um abraço", "frase", ["manda", "abraco"]),
+        ("translate the text into English", "text", []), ("translate the email from Ana into English", "email", ["ana"]),
+        ("traduz o texto pro inglês e deixa em maiúsculas", "texto", []), ("translate the poem into Spanish and put it in capitals", "poem", []),
+        ("corrige o texto da Ana e da Bia", "texto", ["ana", "bia"]),
     ] as [(String, String, [String])])
     func theTextItNamesIsTold(_ said: String, _ name: String, _ told: [String]) {
         #expect(read(said)?.pointed == name && read(said)?.told == told, "\(read(said)?.told ?? [])")

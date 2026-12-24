@@ -216,7 +216,9 @@ public struct WritingRequest: Hashable, Sendable {
     private static func named(_ words: [String], by verb: String) -> (String, [String])? {
         if pointsAtAText(words), let last = words.last, isText(last) { return (last, []) }
         guard let index = noun(in: words), let first = words[..<index].first(where: { !["me", "mim", "pra", "para"].contains($0) }), definite.contains(first) else { return nil }
-        let owner = words[..<index].filter(["meu", "minha", "my"].contains), after = words[(index + 1)...]
+        // "… e deixa em maiúsculas": what else is to be done tells nothing of it.
+        let next = words.indices.dropFirst(index + 1).first { ["e", "and"].contains(words[$0]) && $0 + 1 < words.count && CalledByName.imperatives.contains(words[$0 + 1]) }
+        let owner = words[..<index].filter(["meu", "minha", "my"].contains), after = words[(index + 1)..<(next ?? words.count)]
         // "Refaz o poema sem rimas", "troca o título por outro nome".
         let saysHow = redoing.contains(verb) && ["com", "sem", "with", "without"].contains(after.first)
             || replacing.contains(verb) && titles.contains(words[index]) && ["por", "para", "pra", "for", "with", "to"].contains(after.first)
@@ -835,7 +837,7 @@ public struct WritingRequest: Hashable, Sendable {
     /// Not between the article and the noun it goes with: "um bolo com texto".
     private static let function: Set<String> = [
         "de", "do", "da", "dos", "das", "com", "sem", "para", "pra", "pro", "no", "na", "em", "num", "numa", "ao", "aos", "e", "que", "sobre", "por", "of", "with",
-        "for", "to", "in", "on", "and", "about", "from",
+        "for", "to", "in", "into", "on", "and", "about", "from",
     ]
     private static let numbers: Set<String> = [
         "um", "uma", "1", "2", "3", "4", "5", "dois", "duas", "tres", "quatro", "cinco", "one", "two", "three", "four", "five",

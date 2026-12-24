@@ -248,7 +248,7 @@ public struct PlannerPromptBuilder: Sendable {
         }
         /// What was written, and where. The one the request is about has a room of its own.
         func written(_ text: RecentConversation.Text) -> String? {
-            guard text == about || text.app != nil else { return nil }
+            guard text == about || text.app != nil || text.isOfThePerson else { return nil }
             var words = shown(text.whole, 130)
             if text == about {
                 words = "THE TEXT " + quoted(shortened(privacyRedactor.redactText(text.whole).text, maxCharacters: Self.earlierTextLimit))

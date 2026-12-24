@@ -77,6 +77,25 @@ enum NoteRequest {
 
     private static func isTo(_ word: String) -> Bool { ["pra", "pro", "para", "for"].contains(word) }
 
+    /// Where the words to keep start in `words` (normalized, without the call), or the place they go when that comes first:
+    /// after the verb and what may stand between them.
+    static func start(in words: [String]) -> Int? {
+        var rest = words[...].drop(while: leadIns.contains)
+        // It takes words only from the front.
+        rest = rest.suffix(TextNormalizer.words(FastPathEngine.stripRequestLeadIns(rest.joined(separator: " "))).count)
+        if rest.first == "me" { rest = rest.dropFirst() }
+        rest = rest.drop { wishes.contains($0) || ["eu", "de"].contains($0) }
+        guard let opening = openings.first(where: { rest.starts(with: $0) }) else { return nil }
+        rest = rest.dropFirst(opening.count)
+        return rest.drop(while: fillers.contains).startIndex
+    }
+
+    /// "Que", "dizendo": they open what is to be kept, and are not of it.
+    static func opensWhatIsKept(_ word: String) -> Bool { introducing.contains(word) }
+
+    /// "E", "então", "por favor", before a verb.
+    static func isLeadIn(_ word: String) -> Bool { leadIns.contains(word) || politeOpenings.contains(word) || ["favor", "me", "you"].contains(word) }
+
     /// "Tudo que ele falar", "o que ela disser", "what he says": an order to whoever is listening to that person.
     private static func isWhatSomebodySays(_ kept: [String]) -> Bool {
         let rest = kept.drop { ["tudo", "do", "de", "o", "que", "of", "everything", "all", "what", "whatever", "that"].contains($0) }

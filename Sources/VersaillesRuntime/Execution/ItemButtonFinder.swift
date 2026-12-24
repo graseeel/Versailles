@@ -57,15 +57,8 @@ struct ItemButtonFinder {
         self.snapshot = snapshot
         let elements = snapshot.elements
         self.elements = elements
-        let indexes = Dictionary(elements.indices.map { (elements[$0].id, $0) }, uniquingKeysWith: { first, _ in first })
-        var open: [Int] = [], children = Array(repeating: [Int](), count: elements.count)
-        let holders: [Int?] = elements.indices.map { index in
-            while let last = open.last, elements[last].depth >= elements[index].depth { open.removeLast() }
-            defer { open.append(index) }
-            let holder = elements[index].parent.flatMap { indexes[$0] } ?? (elements[index].depth > 0 ? open.last : nil)
-            // A tree that names itself as its own parent is no tree.
-            return holder == index ? nil : holder
-        }
+        let holders = Self.holders(of: elements)
+        var children = Array(repeating: [Int](), count: elements.count)
         for (index, holder) in holders.enumerated() { if let holder { children[holder].append(index) } }
         self.holders = holders
         self.children = children
@@ -583,6 +576,18 @@ struct ItemButtonFinder {
 
     private func chain(_ index: Int) -> [Int] { Self.chain(from: index, holders) }
 
+    static func holders(of elements: [ScreenElement]) -> [Int?] {
+        let indexes = Dictionary(elements.indices.map { (elements[$0].id, $0) }, uniquingKeysWith: { first, _ in first })
+        var open: [Int] = []
+        return elements.indices.map { index in
+            while let last = open.last, elements[last].depth >= elements[index].depth { open.removeLast() }
+            defer { open.append(index) }
+            let holder = elements[index].parent.flatMap { indexes[$0] } ?? (elements[index].depth > 0 ? open.last : nil)
+            // A tree that names itself as its own parent is no tree.
+            return holder == index ? nil : holder
+        }
+    }
+
     static func chain(from index: Int, _ holders: [Int?]) -> [Int] {
         var chain: [Int] = [], next = holders[index]
         while let holder = next, chain.count < 64 {
@@ -593,7 +598,7 @@ struct ItemButtonFinder {
     }
 
     /// The part of the page inside what scrolls and the window: some browsers give the page its whole length.
-    private static func visibleArea(_ elements: [ScreenElement], _ holders: [Int?]) -> Rect? {
+    static func visibleArea(_ elements: [ScreenElement], _ holders: [Int?]) -> Rect? {
         guard let page = elements.firstIndex(where: { $0.rawRole == "AXWebArea" }) else {
             return elements.first { $0.rawRole == "AXWindow" }?.frame
         }
@@ -612,5 +617,5 @@ struct ItemButtonFinder {
     }
 
     /// A menu's own items are never taken for the button that opens it.
-    private static let pressed: Set<ElementRole> = [.button, .checkbox, .popUpButton, .radio, .link]
+    static let pressed: Set<ElementRole> = [.button, .checkbox, .popUpButton, .radio, .link]
 }

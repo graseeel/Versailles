@@ -79,6 +79,13 @@ Tudo o que compõe protocolos de plataforma fica no alvo portátil `VersaillesRu
      - A quebra que separa o texto novo do que já estava lá é digitada como a tecla Return, e a trava vê só o texto. Por isso ela só é usada onde um Return passaria sem pergunta (`StepGate.lineBreaks`). Numa caixa baixa, numa conversa e num campo de página que não é um documento, vira um espaço.
      - Onde um texto com quebra de linha é perguntado, o ciclo espera o texto inteiro e a pergunta é uma só. Nos outros lugares ele é digitado conforme chega.
      - Um ditado ("escreva obrigado") logo depois de um texto do app começa em linha nova, se o cursor ainda estiver no fim dele.
+   - **Item novo em qualquer app (24/12/2026):** "cria uma nota com o título X e escreve um poema" é feito por passos locais, com qualquer app na frente. O lugar é escolhido antes do ⌘N ([`fastpath.md`](fastpath.md) §3.9).
+     - **Sem o modelo para abrir nem para criar.** Só com título, nenhuma chamada. Com um texto a escrever, uma, pedida enquanto o app abre. Com fala que pode ter saído do alto-falante, ela só é pedida depois que a trava deixou o primeiro passo.
+     - **A pílula** diz "Abrindo as Notas…". Um app já aberto tem 3 s para vir para a frente, e um fechado tem 8 s. Se não vem, o ⌘N não é mandado.
+     - **Nunca na nota de antes.** Antes da primeira letra, o campo em foco tem de ser o do item novo: no app que recebeu o ⌘N, e vazio ou só com o que este pedido digitou. A tela é lida de novo por até 1,5 s. Se isso não se confirma, nada é digitado: o texto vai inteiro para a pílula, que diz que o item não abriu. Vale também para o que o modelo quiser digitar num pedido de nota nova (`openItemWriteRefusal`).
+     - **Um documento** pode abrir numa escolha de modelos. Aí quem segue é o modelo, que vê a tela.
+     - **Outro app na frente** no meio do caminho encerra o pedido com um aviso. Nada é digitado nele, e o nosso não volta por cima. Isso é visto antes de cada pedaço do texto.
+     - **Trechos com o atalho apertado:** "cria uma nota" pode rodar antes de a pessoa dizer o resto. O que o trecho criou ou abriu fica guardado para o resto da mesma fala (`SpokenPart`), e só para ela.
 4. **Cada passo**, em ordem:
    1. Validação: `Action.validate()`, e cada `@eN` precisa existir no snapshot vigente.
    2. `SafetyGate` decide entre três saídas:

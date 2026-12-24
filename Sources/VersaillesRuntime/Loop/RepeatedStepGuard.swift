@@ -11,10 +11,14 @@ enum RepeatedStepGuard {
         var scene: StepScene
         /// Whether the screen read after it was another one.
         var changedScreen: Bool
+        /// How much of the picture changed with it, from 0 to 1; nil when nobody measured it.
+        var pictureChange: Double?
         /// The planner answer it came from. Within one answer the model wrote the repetition on purpose.
         var round: Int
         /// Chosen by the model, and not one of the request's own local steps.
         var byModel = true
+        /// Its line in the history the model is shown.
+        var stepID: UUID?
     }
 
     enum Kind: Equatable, Sendable {
@@ -32,6 +36,8 @@ enum RepeatedStepGuard {
     ) -> Bool {
         guard let last, let kind = kind(of: action, scene: scene, focusTakesText: focusTakesText),
               let asked = timesAsked(request) else { return false }
+        // "Marca o arroz e o feijão": the second box may come to stand where the first one was.
+        if isBox(scene), clauses(of: request).count > 1 { return false }
         let repeatsLast = isSame(action, scene, last)
         // "Apagar" in the dialog that "Apagar" opened answers it: it is still the first one.
         if repeatsLast, scene.isInDialog, !last.scene.isInDialog { return false }
@@ -72,26 +78,37 @@ enum RepeatedStepGuard {
             guard modifiers.contains(.command) else {
                 return combo.key == "delete" && modifiers.isEmpty && !focusTakesText ? .once : nil
             }
-            if ["n", "t", "w", "q"].contains(combo.key) { return .onceIfItWorked }
+            if ["n", "t", "w", "q", "v"].contains(combo.key) { return .onceIfItWorked }
             return combo.key == "return" || combo.key == "delete" && !focusTakesText ? .once : nil
         case .click(.element, .left, _), .performElementAction:
-            // The tab just chosen is the one in front: choosing it again is never what is left.
-            if scene.targetRole == .tab { return .onceIfItWorked }
+            // The tab just chosen is the one in front: choosing it again is never what is left. A box pressed again is as it was.
+            if scene.targetRole == .tab || isBox(scene) { return .onceIfItWorked }
             guard let role = scene.targetRole, [.button, .menuItem, .link].contains(role), let name = scene.targetName else { return nil }
             let asked = ConfirmationCategoryPolicy.requestedCategories(in: name)
             if !asked.isDisjoint(with: [.sendOrPublish, .payOrBuy, .deleteRecoverably, .deletePermanently]) { return .once }
             return words(name).first.map(makingWords.contains) == true ? .onceIfItWorked : nil
+        case .typeText:
+            return .onceIfItWorked
         default:
             return nil
         }
     }
 
+    private static func isBox(_ scene: StepScene) -> Bool { scene.targetRole == .checkbox || scene.targetRole == .radio }
+
     private static func isSame(_ action: Action, _ scene: StepScene, _ last: Worked) -> Bool {
         switch (action, last.action) {
         case (.click(.element, _, _), .click(.element, _, _)), (.click(.element, _, _), .performElementAction),
              (.performElementAction, .click(.element, _, _)), (.performElementAction, .performElementAction):
-            // The number of an element is another one on every screen: the same control is told by its name.
-            return scene.targetName != nil && scene.targetName == last.scene.targetName && scene.targetRole == last.scene.targetRole
+            // The number of an element is another one on every screen: the same control is told by its name. A box is told by
+            // its place: "Mark as completed" is "Mark as incomplete" once pressed, and a list has the same name on every box.
+            guard scene.targetRole == last.scene.targetRole else { return false }
+            if isBox(scene) { return PlannerRoundPolicy.isSamePlace(scene.targetFrame, last.scene.targetFrame) }
+            return scene.targetName != nil && scene.targetName == last.scene.targetName
+        case let (.typeText(text, _), .typeText(typed, _)):
+            return text == typed && scene.targetRole == last.scene.targetRole && scene.targetName == last.scene.targetName
+                // A field may grow with what is written in it, but its corner stays.
+                && PlannerRoundPolicy.isSameCorner(scene.targetFrame, last.scene.targetFrame)
         default:
             return action == last.action
         }
@@ -235,7 +252,11 @@ enum RepeatedStepGuard {
     private static func actsOnPlural(_ clause: [String]) -> Bool {
         guard let verb = clause.first, !writingWords.contains(verb) else { return false }
         let object = clause.dropFirst().prefix { !prepositions.contains($0) }
-        if object.contains(where: pluralWords.contains) { return true }
+        // "Mark the first one as done": there "as" is the English word. The article has a plural, or a number, right after it.
+        if object.indices.contains(where: { index in
+            let next = object[(index + 1)...].first ?? ""
+            return pluralWords.contains(object[index]) && (object[index] != "as" || next.hasSuffix("s") || Int(next) != nil)
+        }) { return true }
         // "the old drafts": English marks the plural only in the noun.
         return object.indices.contains { index in
             ["the", "my", "his", "her", "our", "their"].contains(object[index])

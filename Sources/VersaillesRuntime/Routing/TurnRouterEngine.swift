@@ -201,6 +201,11 @@ public struct TurnRouterEngine: TurnRouting, Sendable {
         // Every request is taken in, whatever answers it: a position said alone points at the one before.
         let listed = lastList.take(for: transcript.text, opened: fast.actions)
 
+        if fast.route != .ignore, !fast.stop,
+           let decision = await windowDecision(transcript, on: snapshot, generation: context.snapshotGeneration, metrics: metrics, started: started) {
+            return decision
+        }
+
         // A name that sounds like an installed app but is none for sure is answered with a question. It never
         // goes to the screen, where something carrying a similar name (a tab, a contact) could be clicked.
         if let clarification = fast.clarification {
@@ -546,6 +551,30 @@ public struct TurnRouterEngine: TurnRouting, Sendable {
 
     private static func isCalculator(_ app: AppRef?) -> Bool {
         app?.bundleID?.lowercased().contains("calculator") == true
+    }
+
+    /// The steps that place or hide a window (`WindowRequest`).
+    func windowSteps(_ transcript: Transcript, on snapshot: AccessibilitySnapshot?, generation: UInt64? = nil) -> [ActionStep]? {
+        citedApplications.flatMap { WindowRequest.actions(for: transcript.text, front: snapshot?.app, applications: $0) }?.map { action in
+            ActionStep(id: UUID(), action: action, origin: .fastPath,
+                       provenance: Self.provenance(for: action, snapshot: snapshot, snapshotGeneration: generation))
+        }
+    }
+
+    /// The item of the menu is pressed here for the window in front, as for full screen: a key would wait for a click whenever
+    /// nobody can tell what has the focus, which no window needs. An application that has to come to the front is a step.
+    private func windowDecision(_ transcript: Transcript, on snapshot: AccessibilitySnapshot?, generation: UInt64?, metrics: RoutingMetrics,
+                                started: ContinuousClock.Instant) async -> RouteDecision? {
+        guard var steps = windowSteps(transcript, on: snapshot, generation: generation) else { return nil }
+        var metrics = metrics, missing: WindowHalf?
+        if let menuCommand, let app = snapshot?.app, case let .press(keys)? = steps.first?.action, let half = WindowHalf(keys) {
+            metrics.pressedMenuItem = await half.place(app, by: menuCommand)
+            if metrics.pressedMenuItem { steps.removeFirst() } else { missing = half }
+        }
+        metrics.totalDuration = started.duration(to: ContinuousClock.now)
+        guard let missing else { return .steps(steps, metrics: metrics, route: .local) }
+        let told = PlannerAnswer(text: SpokenMessages.windowNotPlaced(missing), readsScreen: false)
+        return .planned(Self.stream(of: [.control(.answer(told))]), metrics: metrics)
     }
 
     /// The steps of a request that needs no model: an ordinal the screen settles, or a search that names no site.
@@ -1596,6 +1625,7 @@ extension TurnRouterEngine: TurnRouter, EarlyRoundPlanning {
             guard transcript.mentionedApplications.isEmpty,
                   evaluate(partial: transcript, context: context).actions.isEmpty,
                   localScreenSteps(transcript, on: snapshot, generation: context.snapshotGeneration) == nil,
+                  windowSteps(transcript, on: snapshot) == nil,
                   !typesIntoAField(transcript, evaluate(partial: transcript, context: context), on: snapshot),
                   !snapshot.elements.isEmpty || SearchSites.webSearchPage(forUtterance: transcript.text) == nil else {
                 return .localRoute

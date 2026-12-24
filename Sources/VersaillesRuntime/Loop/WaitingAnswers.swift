@@ -46,6 +46,9 @@ struct WaitingAnswers {
         return idle >= Self.limit || unchanged >= Self.limitUnchanged || inARow >= Self.limitInAll
     }
 
+    /// The last answer waited for nothing: the screen is the same, and nothing on it says that something is coming.
+    var wasForNothing: Bool { idle > 0 && unchanged > 0 }
+
     /// What there is on `screen` to act on or to read, without its numbers: a clock and the time of a video only tick.
     private static func names(on screen: AccessibilitySnapshot) -> Set<String> {
         Set(screen.elements.compactMap { element in

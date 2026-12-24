@@ -35,9 +35,61 @@ struct RepeatedStepGuardTests {
         #expect(refuses(click("e9"), button(name), after: click("e4"), button(name), changed: false))
     }
 
+    @Test("The English \"as\" is no plural", arguments: [("mark the first one as done", 1), ("save it as a draft", 1), ("apaga as notas", nil), ("apaga as 2 notas", 2)])
+    func theEnglishAs(request: String, times: Int?) { #expect(RepeatedStepGuard.timesAsked(request) == times) }
+
     @Test func theDeleteKeyOutsideAText() {
         #expect(refuses(press("delete", []), after: press("delete", [])))
         #expect(!refuses(press("delete", []), after: press("delete", []), typing: true))
+    }
+
+    private func box(_ name: String, y: Double, _ role: ElementRole = .checkbox) -> StepScene {
+        var scene = button(name, role)
+        scene.targetFrame = Rect(x: 40, y: y, width: 16, height: 16)
+        return scene
+    }
+
+    @Test("A box just pressed is told by its place: its name says its state", arguments: [ElementRole.checkbox, .radio])
+    func aBoxOnce(_ role: ElementRole) {
+        let marked = box("Marcar como concluído", y: 100, role), now = box("Marcar como pendente", y: 100, role)
+        #expect(refuses(click("e9"), now, after: click("e4"), marked, request: "marca o primeiro como feito"))
+        #expect(refuses(click("e9"), now, after: click("e4"), marked, request: "mark the first one as done"))
+        #expect(!refuses(click("e9"), box("Marcar como concluído", y: 140, role), after: click("e4"), marked), "the box below")
+        #expect(!refuses(click("e9"), now, after: click("e4"), marked, changed: false), "a lost click may be tried again")
+        #expect(!refuses(click("e9"), now, after: click("e4"), marked, request: "marca os três primeiros"))
+        #expect(!refuses(click("e9"), now, after: click("e4"), marked, request: "marca o arroz e o feijão"), "the list may have moved up")
+        #expect(!refuses(click("e9"), button("Pagas", role), after: click("e4"), button("Pagas", role)), "no place, no proof")
+    }
+
+    private func type(_ text: String, _ id: String? = "e18") -> Action { .typeText(text: text, into: id.map { .element(ElementID(rawValue: $0)) }) }
+
+    @Test func theSameTextInTheSameFieldOnce() {
+        let field = box("Texto do post", y: 100, .textArea), request = "põe uma estrela no começo"
+        #expect(refuses(type("⭐️ "), field, after: type("⭐️ ", "e20"), field, request: request))
+        #expect(refuses(type("⭐️ ", nil), after: type("⭐️ ", nil), request: "put a star at the start"))
+        #expect(!refuses(type("🌙 "), field, after: type("⭐️ "), field, request: request))
+        #expect(!refuses(type("10"), box("", y: 160, .textField), after: type("10"), box("", y: 100, .textField), request: request), "another field")
+        #expect(!refuses(type("⭐️ "), field, after: type("⭐️ "), field, changed: false, request: request))
+        #expect(!refuses(type("⭐️ "), field, after: type("⭐️ "), field, request: "põe três estrelas no começo"))
+        #expect(!refuses(type("⭐️ "), field, after: type("⭐️ "), field, request: "put two stars at the start"))
+    }
+
+    @Test("What was pasted is not pasted again", arguments: ["cola na nota", "copia o título e cola no Notas", "paste it in the note"])
+    func pastedOnce(_ request: String) {
+        #expect(refuses(press("v"), after: press("v"), request: request))
+        #expect(!refuses(press("v"), after: press("v"), changed: false, request: request), "it went nowhere")
+        #expect(!refuses(press("v"), after: click("e4"), request: request), "in another place")
+        #expect(!refuses(press("v"), after: press("v"), request: "cola duas vezes") && !refuses(press("v"), after: press("v"), request: "paste it again"))
+    }
+
+    @Test func aTextOrABoxAgainInTheLoop() async {
+        let typed = TimedPlannerModel(rounds: [["type \"⭐️ \" @e2"], ["type \"⭐️ \" @e2"], ["done"]], screen: Self.anotherWindow)
+        let run = await typed.run("põe uma estrela no começo")
+        #expect(run.typedTexts == ["⭐️ "])
+        #expect(run.shownErrors.isEmpty)
+        #expect(typed.plannerNotes.compactMap { $0 }.contains { $0.contains("did not run") && !$0.contains("⭐️") })
+        let both = await TimedPlannerModel(rounds: [["type \"a\" @e2", "type \"a\" @e2"], ["done"]], screen: Self.anotherWindow).run("escreve duas vezes a")
+        #expect(both.typedTexts == ["a", "a"])
     }
 
     @Test func whatIsRepeatedByNatureGoesOn() {

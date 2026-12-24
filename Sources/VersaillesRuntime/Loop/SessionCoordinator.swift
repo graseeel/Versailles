@@ -154,6 +154,8 @@ public actor SessionCoordinator {
         public var mayTakeWordsInDoubt: (@Sendable () async -> Bool)?
         /// The applications that are open, for a new item that the one in front does not make. Nil: only those installed are known.
         public var openApplications: (any OpenApplicationsListing)?
+        /// How many times something was put in the clipboard, never what is in it. Nil: nobody can tell whether a copy worked.
+        public var clipboardChanges: (@Sendable () -> Int)?
 
         public init(
             router: any TurnRouter,
@@ -174,13 +176,15 @@ public actor SessionCoordinator {
             recentRequest: RecentRequest = RecentRequest(),
             measureVoice: (@Sendable (_ words: String, _ times: [UInt64]) async -> MeasuredVoice?)? = nil,
             mayTakeWordsInDoubt: (@Sendable () async -> Bool)? = nil,
-            openApplications: (any OpenApplicationsListing)? = nil
+            openApplications: (any OpenApplicationsListing)? = nil,
+            clipboardChanges: (@Sendable () -> Int)? = nil
         ) {
             self.router = router
             self.openApplications = openApplications
             self.recentRequest = recentRequest
             self.measureVoice = measureVoice
             self.mayTakeWordsInDoubt = mayTakeWordsInDoubt
+            self.clipboardChanges = clipboardChanges
             self.mediaPlayback = mediaPlayback
             self.gate = gate
             self.executor = executor
@@ -3919,6 +3923,7 @@ public actor SessionCoordinator {
         var lastActed: Action?
         // The same step with where it was taken, so that a new round does not do it again.
         var worked: [RepeatedStepGuard.Worked] = []
+        var screenBeforeLastActed: AccessibilitySnapshot?
         var repeatRefused = false
         // The screen before the last page was opened, and whether its results were already waited for.
         var screenBeforeOpening: AccessibilitySnapshot?
@@ -3929,6 +3934,8 @@ public actor SessionCoordinator {
         // "Quanto custa isso?", and what goes on with an answer. Words in return for anything else ("que barulho") are only talk.
         let mayBeAnswered = transcript.text.contains("?") || StandaloneQuestion.searchWords(transcript.text).isQuestion
             || turnEarlier.last.map { $0.isAboutAnAnswer || $0.asks } == true
+        // What the model ends with is held against what was seen: one new round for the whole request.
+        var ends = EndCheck.Watch(request: transcript.text, copiesBefore: dependencies.clipboardChanges?(), after: turnEarlier.last)
 
         while let stream = currentStream, !Task.isCancelled, activeTurnGeneration == generation {
             if timeSource.now() >= turnDeadline {
@@ -3954,6 +3961,7 @@ public actor SessionCoordinator {
             var clickedThePage = false
             let screenWhenAnswered = currentObservation?.snapshot
             waits.see(screenWhenAnswered)
+            ends.asked(round: iteration, on: screenWhenAnswered)
             // Read ahead only where the next round can be asked for early.
             let answer = asksAhead ? PlannerAnswerAhead(stream) : nil
             var stepsTaken = 0
@@ -4039,9 +4047,15 @@ public actor SessionCoordinator {
                         break
                     }
 
+                    // A refusal, a failure or a step already told about is what the end of this request says. Words that may be for
+                    // somebody else in the room are never pushed on: a question about them is the careful end.
+                    let mayDoubt = onlyAnswer == nil && untoldRefusal == nil && unrecoveredFailure == nil && !foundDoneWhileSpeaking
+                        && transcript.goesOn != .perhaps
                     if case let .answering(answer) = plannedStep {
-                        // A step refused on the way is what the person will be told: no answer is begun over it.
-                        guard untoldRefusal == nil, unreadableLines.isEmpty else { continue }
+                        // A step refused on the way is what the person will be told: no answer is begun over it. Nor is one that
+                        // will be asked for again.
+                        guard untoldRefusal == nil, unreadableLines.isEmpty,
+                              !mayDoubt || ends.isSpent || doubt(.answer(answer.text), ends, worked: worked) == nil else { continue }
                         await showAnswer(answer, isComplete: false, generation: generation)
                         continue
                     }
@@ -4077,6 +4091,16 @@ public actor SessionCoordinator {
                             heldAfterUnreadable.removeAll()
                             unreadableLines.removeAll()
                         }
+                    }
+
+                    // An end the screen does not bear out never reaches the person: one new round. `done` waits for the
+                    // answer to be over.
+                    if mayDoubt, !ends.isSpent, let end = EndCheck.End(plannedStep), let found = doubt(end, ends, worked: worked) {
+                        diagnose("planner round=\(iteration) end doubted reason=\(found.name); one new round")
+                        pendingPlannerNote = PlannerRoundPolicy.joinedNotes(pendingPlannerNote, ends.spend(on: found, of: plannedStep))
+                        consecutiveNoProgress = 0
+                        shouldReplan = true
+                        break reading
                     }
 
                     switch plannedStep {
@@ -4243,6 +4267,7 @@ public actor SessionCoordinator {
                             resultsAwaited = false
                         }
                         let doneBefore = executedSteps
+                        let screenBeforeStep = currentObservation?.snapshot
                         // Silent before a request to play: from the first step that acts on, sound is the proof that it is done.
                         let asksToPlay = soundBefore == false && step.origin == .planner
                             && PlaybackRequest.asks(transcript.text, opened: opened)
@@ -4252,6 +4277,7 @@ public actor SessionCoordinator {
                             return
                         }
                         let mayStartTheMedia = mayStartTheMedia(step.action)
+                        let copiesBeforeStep = step.origin == .planner && EndCheck.copies(step.action) ? dependencies.clipboardChanges?() : nil
                         // A local step of a compound request came from no prompt at all: no screen text
                         // went into it, exactly as for the same step on the `.local` route.
                         let flow = await runSingleStep(
@@ -4289,11 +4315,26 @@ public actor SessionCoordinator {
                                 waitedThisAnswer = true
                             } else {
                                 lastActed = step.action
+                                screenBeforeLastActed = screenBeforeStep
                                 worked.append(RepeatedStepGuard.Worked(
                                     action: step.action, scene: turnScenes[step.id] ?? StepScene(),
-                                    changedScreen: lastStepChangedScreen, round: iteration, byModel: step.origin != .fastPath
+                                    changedScreen: lastStepChangedScreen, pictureChange: currentObservation?.changeRatio,
+                                    round: iteration, byModel: step.origin != .fastPath, stepID: step.id
                                 ))
                                 actedThisAnswer = true
+                            }
+                            if let copiesBeforeStep, onlyAnswer == nil, await !wasCopied(since: copiesBeforeStep) {
+                                // The rest of the answer would paste, somewhere else, what was in the clipboard before.
+                                guard canContinueGeneration(generation) else { return }
+                                guard !ends.isSpent else {
+                                    await tellNotDone(.nothingCopied, round: iteration, generation: generation)
+                                    return
+                                }
+                                diagnose("planner round=\(iteration) nothing copied; one new round")
+                                turnScenes[step.id]?.effect = .noEffect
+                                pendingPlannerNote = PlannerRoundPolicy.joinedNotes(pendingPlannerNote, ends.spend(on: .nothingCopied, of: .control(.done)))
+                                shouldReplan = true
+                                break
                             }
                             if asksToPlay, mayStartTheMedia {
                                 actedOnThePage = true
@@ -4306,6 +4347,15 @@ public actor SessionCoordinator {
                                     return
                                 }
                                 guard canContinueGeneration(generation) else { return }
+                            }
+                            // Also after a wait: the page asked for may have been still loading.
+                            if OnePressRequest.isDone(transcript.text, by: worked.last, on: screenBeforeLastActed,
+                                                      leaving: currentObservation?.snapshot) {
+                                diagnose("planner round=\(iteration) the one press asked for is done; turn finished")
+                                launchDetachedTeardownIfActive(generation: generation)
+                                await emitTiming(stage: .turnFinished, detail: "done")
+                                await transition(to: .idle, detail: nil, expectedGeneration: generation)
+                                return
                             }
                             if let turnSkip, step.origin != .fastPath,
                                turnSkip.isDone(on: currentObservation?.snapshot, at: timeSource.now()) {
@@ -4664,6 +4714,28 @@ public actor SessionCoordinator {
                     await transition(to: .idle, detail: nil, expectedGeneration: generation)
                     return
                 }
+            } else if sawTerminal, onlyAnswer == nil, untoldRefusal == nil, unrecoveredFailure == nil, !foundDoneWhileSpeaking,
+                      let first = doubt(.done, ends, worked: worked) {
+                // The screen may be a moment behind: it is read again before it is held against the model.
+                if first.isReadOnTheScreen {
+                    _ = await readScreenAnew(generation: generation)
+                    guard canContinueGeneration(generation) else { return }
+                }
+                let found = doubt(.done, ends, worked: worked)
+                if let found, !ends.isSpent {
+                    diagnose("planner round=\(iteration) done doubted reason=\(found.name); one new round")
+                    if case .nothingWritten = found, let step = EndCheck.writing(worked)?.stepID, let at = worked.lastIndex(where: { $0.stepID == step }) {
+                        // It may be tried again, in the right place this time.
+                        worked[at].changedScreen = false
+                        turnScenes[step]?.effect = .noEffect
+                    }
+                    pendingPlannerNote = PlannerRoundPolicy.joinedNotes(pendingPlannerNote, ends.spend(on: found, of: .control(.done)))
+                    consecutiveNoProgress = 0
+                    sawTerminal = false
+                } else if let found, found.message != nil {
+                    await tellNotDone(found, round: iteration, generation: generation)
+                    return
+                }
             }
 
             if sawTerminal {
@@ -4716,6 +4788,9 @@ public actor SessionCoordinator {
             var waitedEnough = false
             if waitedThisAnswer, !actedThisAnswer {
                 waitedEnough = waits.waited(before: screenWhenAnswered, after: currentObservation?.snapshot)
+                if waits.wasForNothing {
+                    pendingPlannerNote = PlannerRoundPolicy.joinedNotes(pendingPlannerNote, PlannerRoundPolicy.waitedForNothingNote(after: lastActed))
+                }
             } else {
                 waits.acted()
             }
@@ -4775,6 +4850,10 @@ public actor SessionCoordinator {
                     transcript: transcript,
                     context: nextContext
                 ) else {
+                    if let end = ends.takeBack() {
+                        currentStream = AsyncThrowingStream { $0.yield(end); $0.finish() }
+                        continue
+                    }
                     if keptSteps != nil {
                         // No model to ask for the unreadable step: the kept steps do not run without it.
                         launchDetachedTeardownIfActive(generation: generation)
@@ -4853,6 +4932,31 @@ public actor SessionCoordinator {
         currentObservation = next
         await emitTiming(stage: .snapshotUpdated, detail: "reobserve")
         return true
+    }
+
+    private func doubt(_ end: EndCheck.End, _ ends: EndCheck.Watch, worked: [RepeatedStepGuard.Worked]) -> EndCheck.Doubt? {
+        ends.doubt(end, now: currentObservation?.snapshot, worked: worked, copies: dependencies.clipboardChanges?())
+    }
+
+    /// The model had its one more round, and it is still not done: the person hears that, and never "Pronto".
+    private func tellNotDone(_ doubt: EndCheck.Doubt, round: Int, generation: UInt64) async {
+        diagnose("planner round=\(round) still not done reason=\(doubt.name); told the person")
+        launchDetachedTeardownIfActive(generation: generation)
+        await presentFailure(doubt.message ?? SpokenMessages.plannerGaveNoAction(), generation: generation)
+        guard canContinueGeneration(generation) else { return }
+        await emitTiming(stage: .turnFinished, detail: "failed")
+        await transition(to: .idle, detail: nil, expectedGeneration: generation)
+    }
+
+    /// Whether something was put in the clipboard since `count`. The application writes there a moment after the keys: only a
+    /// copy that did not happen is waited for.
+    private func wasCopied(since count: Int) async -> Bool {
+        guard let changes = dependencies.clipboardChanges else { return true }
+        for _ in 0..<5 {
+            if changes() != count { return true }
+            guard (try? await timeSource.sleep(timeSource.now().advanced(by: .milliseconds(100)))) != nil else { return true }
+        }
+        return changes() != count
     }
 
     /// Reads the screen until the results of the page opened for `url` are there and stop growing between two
@@ -4996,6 +5100,7 @@ public actor SessionCoordinator {
         guard let element, !SurfaceClassifier.isSecureTextField(element),
               observation?.metadata?.secureElementIDs.contains(element.id) != true else { return scene }
         scene.targetRole = element.role
+        scene.targetFrame = element.frame
         scene.isInDialog = snapshot.map { DialogText.holds(element, in: $0) } ?? false
         scene.targetName = [element.label, element.title, element.placeholder, element.role == .staticText ? element.value : nil]
             .compactMap { $0?.trimmingCharacters(in: .whitespacesAndNewlines) }.first { !$0.isEmpty }
@@ -5651,6 +5756,8 @@ public actor SessionCoordinator {
                     message = SpokenMessages.textNotKept()
                 } else if reason.contains(ExistingTextProtection.unseenTextReason) {
                     message = SpokenMessages.textChangedMeanwhile()
+                } else if let half = ActionExecutor.windowNotPlaced(reason) {
+                    message = SpokenMessages.windowNotPlaced(half)
                 }
                 return .failure(reason: reason, userMessage: message)
             }

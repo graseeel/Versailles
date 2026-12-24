@@ -152,6 +152,8 @@ private enum TargetResolutionError: Error {
     case focusUnanswered(ElementID)
     /// The text was written, and right after it the field did not hold it (N3).
     case textNotKept(ElementID)
+    /// The application, or this macOS, has no such item in the Window menu.
+    case noWindowCommand(WindowHalf)
 }
 
 private extension ApprovedElementError {
@@ -387,6 +389,7 @@ public struct ActionExecutor: Sendable {
     private let clock: any Clock<Duration>
     private let pointerClock: any Clock<Duration>
     private let typingPacing: TypingPacing
+    private let menuCommand: (any MenuCommandPressing)?
     private let style: @Sendable () -> ActionStyle
     private let interruptSession: InterruptSession
     private let trail = PointerTrail()
@@ -400,6 +403,8 @@ public struct ActionExecutor: Sendable {
     ///   - clock: paces the typing, the drag and the waits for the target app to come to the front.
     ///   - pointerClock: times the short wait a real click gives the visible cursor (`pointerArrivalCap`).
     ///   - typingPacing: how text is typed: blocks with no wait by default, see `TypingPacing`.
+    ///   - menuCommand: presses the menu item that stands for the keys of a window's place (`WindowHalf`). Without one the
+    ///     keys are sent.
     ///   - style: the person's "Como escrever" and "Onde agir" choices; read once at the start of every step.
     ///   - logSink: where a drag given up halfway is noted ("drag cancelled"). Without one nothing is logged.
     public init(
@@ -414,6 +419,7 @@ public struct ActionExecutor: Sendable {
         clock: any Clock<Duration> = ContinuousClock(),
         pointerClock: any Clock<Duration> = ContinuousClock(),
         typingPacing: TypingPacing = TypingPacing(),
+        menuCommand: (any MenuCommandPressing)? = nil,
         style: @escaping @Sendable () -> ActionStyle = { ActionStyle.load() },
         logSink: (any LogSink)? = nil
     ) {
@@ -428,6 +434,7 @@ public struct ActionExecutor: Sendable {
         self.clock = clock
         self.pointerClock = pointerClock
         self.typingPacing = typingPacing
+        self.menuCommand = menuCommand
         self.style = style
         self.logSink = logSink
         self.interruptSession = InterruptSession(configuration: configuration)
@@ -947,6 +954,12 @@ public struct ActionExecutor: Sendable {
             }
             try await bringToFront(app)
             try Task.checkCancellation()
+            if let menuCommand, let half = WindowHalf(combo) {
+                await tracker.use(.accessibility)
+                guard await half.place(app, by: menuCommand) else { throw TargetResolutionError.noWindowCommand(half) }
+                await tracker.markEffectApplied()
+                return
+            }
             await tracker.use(.keys)
             try await input.execute(.press(combo))
             await tracker.markEffectApplied()
@@ -2121,6 +2134,10 @@ public struct ActionExecutor: Sendable {
         reason.hasPrefix(textNotKeptReason)
     }
 
+    /// The place a window could not be put in, when `reason` says that there is no command for it.
+    static func windowNotPlaced(_ reason: String) -> WindowHalf? { WindowHalf.allCases.first { noWindowCommandReason($0) == reason } }
+    private static func noWindowCommandReason(_ half: WindowHalf) -> String { "The Window menu has no command for the \(half) half of the screen" }
+
     /// Reads the field once more right after writing into it (N3): the step fails when the text is not
     /// there. From a retest: a field that loses the focus and clears itself got "Pronto" with nothing in it.
     ///
@@ -2415,6 +2432,8 @@ public struct ActionExecutor: Sendable {
                 return "The application did not answer whether \(id.rawValue) still has the focus, so nothing more was typed"
             case let .textNotKept(id):
                 return "\(textNotKeptReason): \(id.rawValue)"
+            case let .noWindowCommand(half):
+                return noWindowCommandReason(half)
             }
         }
         if let versaillesError = error as? VersaillesError {

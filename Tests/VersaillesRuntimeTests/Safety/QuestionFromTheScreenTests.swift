@@ -150,9 +150,9 @@ struct QuestionFromTheScreenTests {
 
     private static let enter = Action.pressing("return")
     private static let sentToPedro = asks(("Enviar o texto escrito em Mensagens?", "Send the text written in Mensagens?"),
-                                          drawn: ("Enviar “Vou sim” para Pedro em Mensagens?", "Send “Vou sim” to Pedro in Mensagens?"))
+                                          drawn: ("Enviar “Vou sim” para Pedro?", "Send “Vou sim” to Pedro?"))
     private static let sentToNobodyKnown = asks(("Enviar o texto escrito em Mensagens?", "Send the text written in Mensagens?"),
-                                                drawn: ("Enviar “Vou sim” em Mensagens?", "Send “Vou sim” in Mensagens?"))
+                                                drawn: ("Enviar “Vou sim”? Não consegui ler para quem.", "Send “Vou sim”? I couldn't read who gets it."))
     private static let onlyTheKey = asks("Apertar Return no campo “Mensagem” em Mensagens?", "Press Return in the “Mensagem” field in Mensagens?")
 
     @Test("Return in a conversation")
@@ -192,7 +192,7 @@ struct QuestionFromTheScreenTests {
     func typedMessage() async {
         let typed = Action.typeText(text: "Vou sim\n", into: nil)
         let whole = Self.asks(("Enviar “Vou sim” em Mensagens?", "Send “Vou sim” in Mensagens?"),
-                              drawn: ("Enviar “Vou sim” para Pedro em Mensagens?", "Send “Vou sim” to Pedro in Mensagens?"))
+                              drawn: ("Enviar “Vou sim” para Pedro?", "Send “Vou sim” to Pedro?"))
         #expect(await Self.conversation("").answer(typed) == whole)
         #expect(await Self.conversation("Oi").answer(typed, replaces: true) == whole)
         // Beside something already written it is not the whole message, and with a line break inside it is more than one.
@@ -219,7 +219,8 @@ struct QuestionFromTheScreenTests {
     func letter() async {
         func sent(_ whom: String?) -> StepScreen.Answer {
             Self.asks(("Enviar o texto escrito em Mail?", "Send the text written in Mail?"),
-                      drawn: ("Enviar “Segue o orçamento.”\(whom.map { " para \($0)" } ?? "") em Mail?", "Send “Segue o orçamento.”\(whom.map { " to \($0)" } ?? "") in Mail?"))
+                      drawn: ("Enviar o e-mail “Orçamento”\(whom.map { " para \($0)?" } ?? "? Não consegui ler para quem.")",
+                              "Send the email “Orçamento”\(whom.map { " to \($0)?" } ?? "? I couldn't read who gets it.")"))
         }
         for step in [Action.on("send"), .click(target: .element(ElementID(rawValue: "send")), button: .left, count: 1), .pressing("cmd+shift+d")] {
             #expect(await Self.letter().answer(step) == sent("Ana Lima"))
@@ -228,7 +229,19 @@ struct QuestionFromTheScreenTests {
             for copy in ["<hidden len=6>", nil, "\u{FFFC}"] as [String?] { #expect(await Self.letter(copy: copy).answer(step) == sent(nil), "\(copy ?? "-")") }
             for to in ["", "<hidden len=8>", "\u{FFFC}", nil] as [String?] { #expect(await Self.letter(to: to).answer(step) == sent(nil), "\(to ?? "-")") }
         }
-        #expect(await Self.letter(body: "<hidden len=20>").answer(.on("send")) == Self.asks("Clicar no botão “Enviar” em Mail?", "Click the “Enviar” button in Mail?"))
+        // The subject and who gets it tell the letter, though its text cannot be read.
+        #expect(await Self.letter(body: "<hidden len=20>").answer(.on("send")) == Self.asks(
+            ("Clicar no botão “Enviar” em Mail?", "Click the “Enviar” button in Mail?"),
+            drawn: ("Enviar o e-mail “Orçamento” para Ana Lima?", "Send the email “Orçamento” to Ana Lima?")))
+        func about(_ subject: String?) async -> StepScreen.Answer {
+            await Self.letter().with { screen in for index in screen.nodes.indices where screen.nodes[index].id == "subject" { screen.nodes[index].value = subject } }.answer(.on("send"))
+        }
+        let said = ("Enviar o texto escrito em Mail?", "Send the text written in Mail?")
+        #expect(await about("") == Self.asks(said, drawn: ("Enviar “Segue o orçamento.” para Ana Lima, sem assunto?", "Send “Segue o orçamento.” to Ana Lima, with no subject?")))
+        // One that cannot be read is not taken for none.
+        for subject in ["<hidden len=9>", nil] as [String?] {
+            #expect(await about(subject) == Self.asks(said, drawn: ("Enviar “Segue o orçamento.” para Ana Lima?", "Send “Segue o orçamento.” to Ana Lima?")), "\(subject ?? "-")")
+        }
         #expect(await Self.letter(button: "Enviar depois").answer(.on("send")) == Self.asks("Clicar no botão “Enviar depois” em Mail?", "Click the “Enviar depois” button in Mail?"))
     }
 

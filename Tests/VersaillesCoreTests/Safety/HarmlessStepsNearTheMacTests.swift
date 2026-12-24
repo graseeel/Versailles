@@ -213,23 +213,40 @@ struct CopyAndPasteAskedForTests {
 struct ClosingTheOthersTests {
     private static let page = Near.element("Notícias", .group, in: Near.safari)
 
-    @Test("asked for, it does not ask", arguments: [
+    private static let several = [
         "Fecha as outras.", "fecha as outras abas", "pode fechar os outros", "fecha o resto", "fecha todas as outras", "fecha as demais",
         "Close the others.", "close the other tabs", "close the rest", "close all the other ones", "close the rest of the tabs",
-    ])
-    func asked(said: String) throws {
+    ]
+
+    /// The tab in front may be the one to keep, with a form half filled in.
+    @Test("what closes one at a time asks", arguments: several)
+    func oneAtATime(said: String) throws {
         let press = try Near.key("w", [.command])
+        let button = Near.element("Fechar aba", .button, in: Near.safari)
+        let cross = Near.element(nil, .button, in: Near.safari, subrole: "AXCloseButton")
         for speaker in Near.speakers {
-            #expect(Near.verdict(press, on: Self.page, in: Near.safari, by: speaker, said: said) == .allow, "\(speaker)")
+            #expect(Near.verdict(press, on: Self.page, in: Near.safari, by: speaker, said: said) == .confirm, "\(speaker)")
+            #expect(Near.verdict(Near.click, on: button, in: Near.safari, by: speaker, said: said) == .confirm, "\(speaker)")
+            #expect(Near.verdict(Near.click, on: cross, in: Near.safari, by: speaker, said: said) == .confirm, "\(speaker)")
         }
-        #expect(RequestIntent(said).timesAsked(.closeOrQuit) == nil, "one tab after another")
+    }
+
+    @Test("this tab, this one and the next, or as many as were said, close as ever", arguments: [
+        "fecha a aba", "fecha essa e a próxima", "fecha as três abas", "fecha a outra aba", "fecha essa aba e as outras", "fecha essa aba e fecha as outras",
+        "close the tab", "close this one and the next", "close the three tabs", "close the other tab", "close this tab and the others",
+        "close this tab and close the others",
+    ])
+    func theseAreClosed(said: String) throws {
+        let press = try Near.key("w", [.command])
+        for speaker in Near.speakers { #expect(Near.verdict(press, on: Self.page, in: Near.safari, by: speaker, said: said) == .allow, "\(speaker)") }
         #expect(Near.verdict(press, on: Self.page, in: Near.safari, by: .person, said: said, origin: .untrusted) != .allow)
         #expect(Near.verdict(press, on: Self.page, in: Near.safari, by: .anyone, said: said, injection: 0.9) != .allow)
     }
 
-    @Test("by the menu, or by Safari's own key", arguments: ["Fecha as outras.", "fecha as outras abas", "Close the others.", "close the other tabs"])
+    @Test("by the menu, or by Safari's own key, all at once", arguments: several)
     func menu(said: String) throws {
         let inEnglish = said.lowercased().hasPrefix("close")
+        #expect(RequestIntent(said).timesAsked(.closeOrQuit) == nil)
         let item = Near.element(inEnglish ? "Close Other Tabs" : "Fechar Outras Abas", .menuItem, in: Near.safari)
         let key = try Near.key("w", [.command, .option])
         for speaker in Near.speakers {

@@ -5198,7 +5198,8 @@ public actor SessionCoordinator {
         afterwards: AfterStep = .reobserve,
         next: NextRoundAhead? = nil,
         asking question: String? = nil,
-        mayDecideAgain: Bool = false
+        mayDecideAgain: Bool = false,
+        approved: AskedAboutSending? = nil
     ) async -> StepFlowResult {
         guard !Task.isCancelled, activeTurnGeneration == generation else {
             return .stopTurnInterrupted
@@ -5495,18 +5496,41 @@ public actor SessionCoordinator {
             if let question, evaluation?.reasons.contains(where: { $0 == .payment || $0 == .purchase }) != true {
                 (asked.summary, asked.shown) = (question, nil)
             }
-            let outcome = await runConfirmation(
-                request: asked,
-                evaluation: evaluation,
-                voiceAllowed: voiceAllowed,
-                expectedTerms: expectedTerms,
-                generation: generation
-            )
+            // A post has its own way to know that it is still the one asked about.
+            let sending = question == nil ? askedAboutSending(step, asked, reasons: evaluation?.reasons ?? [], target: approvedTarget, context: gateContext) : nil
+            async let hasChanged = watchFields(of: sending)
+            let outcome = if let sending, sending.message != nil, sending == approved { ConfirmationOutcome.approved } else {
+                await runConfirmation(
+                    request: asked,
+                    evaluation: evaluation,
+                    voiceAllowed: voiceAllowed,
+                    expectedTerms: expectedTerms,
+                    generation: generation
+                )
+            }
             guard !Task.isCancelled, activeTurnGeneration == generation else {
                 return .stopTurnInterrupted
             }
             switch outcome {
             case .approved:
+                if let sending, sending != approved, await hasChanged?() == true {
+                    guard !Task.isCancelled, activeTurnGeneration == generation else { return .stopTurnInterrupted }
+                    diagnose("what was asked about changed; judged again")
+                    guard let whole = try? await dependencies.observer.readNow() else {
+                        guard !Task.isCancelled, activeTurnGeneration == generation else { return .stopTurnInterrupted }
+                        return .failure(reason: "screen not read", userMessage: appText("Não consegui observar a tela.", "I couldn't read the screen."))
+                    }
+                    guard !Task.isCancelled, activeTurnGeneration == generation else { return .stopTurnInterrupted }
+                    currentObservation = whole
+                    // Another reading numbers its elements anew. A key goes to whatever has the focus.
+                    guard Self.elementReferences(in: step.action).isEmpty else {
+                        return .failure(reason: "changed under the question", userMessage: SpokenMessages.targetChanged(), targetChanged: true)
+                    }
+                    return await runSingleStep(
+                        step, turnDeadline: turnDeadline, executedSteps: &executedSteps, generation: generation,
+                        screenTextInPrompt: screenTextInPrompt, reobserveAfter: reobserveAfter, picture: picture, afterwards: afterwards, next: next,
+                        mayDecideAgain: mayDecideAgain, approved: sending)
+                }
                 lastApproved = (step.id, asked.summary)
             case .declined:
                 let skipped: ActionOutcome = .skipped(reason: "confirmation declined")
@@ -6580,6 +6604,35 @@ public actor SessionCoordinator {
     }
 
     // MARK: - Confirmation Flow
+
+    /// What a yes to a step that sends is for: the question as it was drawn and, whole, the message it may show only the beginning of.
+    private struct AskedAboutSending: Equatable {
+        var question: String
+        var message: StepSurroundings.OutgoingMessage?
+        /// Where that is written, to be asked again.
+        var fields: [ScreenElement]
+        /// In a window with no page, its title says with whom the conversation is.
+        var hasTitle: Bool
+
+        static func == (one: Self, other: Self) -> Bool { one.question == other.question && one.message == other.message }
+    }
+
+    private func askedAboutSending(
+        _ step: ActionStep, _ request: ConfirmationRequest, reasons: [SafetyReason], target: ScreenElement?, context: StepGateContext
+    ) -> AskedAboutSending? {
+        guard !Set(reasons).isDisjoint(with: [.send, .submit, .sharing]), let target, let snapshot = context.snapshot else { return nil }
+        let focus = snapshot.elements.first { $0.id == snapshot.focusedElement }
+        return AskedAboutSending(
+            question: request.onScreen,
+            message: StepSurroundingsReader.read(step, target: target, focus: focus, flows: context.sensitiveFlows, again: context.again, in: snapshot).outgoing,
+            fields: StepSurroundingsReader.fieldsSent(by: step, from: target, in: snapshot),
+            hasTitle: ScreenTree(snapshot).page(of: target) == nil)
+    }
+
+    private func watchFields(of sending: AskedAboutSending?) async -> (@Sendable () async -> Bool)? {
+        guard let sending else { return nil }
+        return await dependencies.observer.watchFields(sending.fields, title: sending.hasTitle)
+    }
 
     private func runConfirmation(
         request asked: ConfirmationRequest,

@@ -39,9 +39,12 @@ enum FieldFinder {
 
     /// The field with the keyboard focus, when it takes ordinary text.
     static func focused(on snapshot: AccessibilitySnapshot) -> ScreenElement? {
-        guard let field = snapshot.elements.first(where: { $0.id == snapshot.focusedElement }) ?? snapshot.elements.first(where: \.isFocused),
-              isTextField(field), field.isEnabled, takesOrdinaryText(field, in: snapshot) else { return nil }
-        return field
+        withTheFocus(on: snapshot).flatMap { $0.isEnabled && takesOrdinaryText($0, in: snapshot) ? $0 : nil }
+    }
+
+    /// The same, whatever it takes: what may not go there is for the gate to say.
+    static func withTheFocus(on snapshot: AccessibilitySnapshot) -> ScreenElement? {
+        (snapshot.elements.first { $0.id == snapshot.focusedElement } ?? snapshot.elements.first(where: \.isFocused)).flatMap { isTextField($0) ? $0 : nil }
     }
 
     /// Whether the field searches: Return there starts the search and sends nothing to anyone.
@@ -146,9 +149,18 @@ extension TurnRouterEngine {
         return value.contains(where: \.isNewline) || value.split(whereSeparator: \.isWhitespace).count > 12
     }
 
+    /// Whether the grammar would type with no field to take it: in many sites and applications each letter is then a command. Where the words go
+    /// is for the model, which opens the answer, the note or the field.
+    func typesIntoNoField(_ fast: FastPathDecision, on snapshot: AccessibilitySnapshot?, context: RouterSessionContext) -> Bool {
+        guard let snapshot, !context.writesInAnItem, fast.route == .local, fast.actions.contains(where: { if case .typeText(_, nil) = $0 { true } else { false } }) else { return false }
+        return FieldFinder.withTheFocus(on: snapshot) == nil
+    }
+
     /// A dictation too long for the grammar, typed where the cursor is when that is a field for ordinary text.
+    /// So is what somebody is to be told, when there is no text model to put it in other words.
     func dictationSteps(_ transcript: Transcript, on snapshot: AccessibilitySnapshot?, generation: UInt64?) -> [ActionStep]? {
-        guard let snapshot, let text = fastPath.longDictation(in: transcript), FieldFinder.focused(on: snapshot) != nil else { return nil }
+        guard let snapshot, let text = fastPath.longDictation(in: transcript) ?? (generator == nil ? fastPath.wordsTold(in: transcript) : nil),
+              FieldFinder.focused(on: snapshot) != nil else { return nil }
         let action = Action.typeText(text: text, into: nil)
         return [ActionStep(id: UUID(), action: action, origin: .fastPath,
                            provenance: Self.provenance(for: action, snapshot: snapshot, snapshotGeneration: generation))]

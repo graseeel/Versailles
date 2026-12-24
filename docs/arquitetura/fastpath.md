@@ -228,10 +228,20 @@ escreve olá mundo        → type "olá mundo"
   - `isOfAText`: as palavras só se dizem de um texto, então valem para o que a pessoa tem no campo mesmo sem um texto do app antes. "Maior" e "mais claro" também se dizem da letra e da tela, e ficam de fora.
   - O que está errado num texto vale pelo texto: "corrige os erros", "revisa a ortografia do resumo", "fix the typos" e "proofread it" são lidos como "corrige o texto", ou como o texto que vem depois. "Arruma", "ajeita" e "conserta" só com um texto nomeado: "arruma a mesa" fica de fora.
   - `isOfAPart`: "troca o título pra Maré", "apaga a última linha", "tira o emoji", "troca amanhã por sexta", "não é equipe, é fornecedores" mudam uma parte e mais nada. As palavras do título e as que trocam são dadas, então podem ser "reunião" ou "agenda"; com outra ordem depois ("… e depois salva"), o pedido não é inteiro. "Apaga a luz", "a linha do tempo" e "título em negrito" ficam de fora. "Não, melhor amanhã cedo" só vale logo depois de um texto.
+  - Outra língua é o mesmo texto, trocado: "passa isso pro espanhol", "vira pro inglês", "põe em francês" e "put this in Spanish" são "traduz isso".
   - "O próximo parágrafo" e "the second stanza", com um verbo de escrever ou fazer, continuam o texto. "Refaz o primeiro parágrafo" refaz.
   - "E faz", "re faz" e "re do", sozinhos e logo depois de um texto, são "refaz" ouvido errado (`meant`).
   - O que fazer com o pedido é com o ciclo ([`ciclo.md`](ciclo.md) §2).
-- **O que se dita e o que se escreve** (`WordsToWrite`). "Escreve que eu ligo mais tarde" digita "Eu ligo mais tarde"; "que pena", "que horas são?" e "that story" ficam inteiros. Sinal dito pelo nome vira o sinal ("vírgula", "ponto final", "nova linha", "question mark"), numa lista fechada. "Dois pontos", "colon" e "period" também são coisas: só valem entre pausas. Aspas, só em par. "Uma vírgula", "nova linha de produtos" e o que está entre aspas ficam como foram ditos.
+- **O que é texto e o que só diz como** (`DictatedWords`). Depois de "escreve", "digita", "write" e "type" vêm as palavras do texto, e às vezes também o que não é dele. A leitura é por classes fechadas de palavras e, na dúvida, o pedido vai ao modelo.
+  - Contar a alguém não é ditar: "escreve pra ela que eu chego mais tarde", "escreve que eu ligo depois", "uma resposta dizendo que…", "write him that…" → `planner`, que escreve a frase. "Que pena" e "escreve: que dia lindo" são o texto. Sem modelo de texto, com o cursor num campo, entra a frase contada: "Eu chego mais tarde" (`FastPathEngine.wordsTold`).
+  - Apontar também não: "isso do lado do total", "o valor", "a frase que eu falei", "the total" → `planner`. "O valor subiu" e "isso aqui: leite" são ditado.
+  - Um lugar antes de dois-pontos sai do texto: "no canal: reunião às dez" digita "reunião às dez" onde está o cursor. "Embaixo", "no fim" e "below" abrem uma linha no fim; "em cima", "no começo" e "at the top", no começo (`FastPathDecision.textPlacement`). "No assunto:" é outro campo → `planner`. "Lista: arroz e feijão" não perde nada.
+  - Sem os dois-pontos, só o sentido diz onde o lugar acaba: "no chat tô chegando", "embaixo, ligar pro João" e "oi no chat" → `planner`, e "bom dia em inglês" também. "No final, deu tudo certo" e "a festa é no canal" são ditado.
+  - "…, não manda", "mas segura", "sem enviar" e "but don't send it", no fim, saem do texto, e nada é enviado. "Escreve: não manda isso pra ninguém" fica inteiro. "… e manda" → `planner`.
+  - Sem um campo de texto em foco, nada é digitado: em muitos sites e apps cada letra é um atalho. O pedido vai ao modelo, que abre o campo certo (`TurnRouterEngine.typesIntoNoField`).
+  - "Anota quanto custa a obra" pede a resposta, e não a pergunta escrita: o modelo recebe a dica de achar a resposta na tela e escrevê-la (`WritingRequest.keepsAnAnswer`, `RequestHints`).
+  - Quando o modelo escreve o que a pessoa disse, a dica lembra que a ordem não é texto, que escrever não é enviar e se há um campo em foco (`WritingRequest.saysWhatToWrite`).
+- **Como se escreve** (`WordsToWrite`). "Escreve: que eu ligo mais tarde" digita "Eu ligo mais tarde"; "que pena", "que horas são?" e "that story" ficam inteiros. Sinal dito pelo nome vira o sinal ("vírgula", "ponto final", "nova linha", "question mark"), numa lista fechada. "Dois pontos", "colon" e "period" também são coisas: só valem entre pausas. Aspas, só em par. "Uma vírgula", "nova linha de produtos" e o que está entre aspas ficam como foram ditos.
 - O nome do app num texto ditado sai como se escreve ("enviado do Versalhes" → "enviado do Versailles"). O lugar continua: "Palácio de Versalhes" (`SpokenName.written(in:)`).
 
 ### 3.5 Clicar em "rótulo" no snapshot AX atual
@@ -388,6 +398,8 @@ O que é de aba só vale com um navegador na frente (`FastPathApplicationResolvi
 "Fecha essa" se diz também de uma gaveta: só fecha a aba com o nome na fala ou com o atalho segurado. "Fechá-la", "nova alba" e "novada" também, e "essa" com uma palavra só parecida com "aba" ("fecha essa, Ana"). "Vai para o Mail", com maiúscula e o app instalado, é o app, mesmo com um vídeo em tela cheia.
 
 O imperativo formal ("minimize a janela", "atualize a página") é o mesmo pedido (`FormalOrder`). "Volta a página" e "avança uma página" são ⌘[ e ⌘] com um navegador ou o Finder na frente; num documento seguem para o modelo (`PageHistory`).
+
+Número aproximado é o número: "volta uns vinte segundos", "go back about ten seconds", "aumenta o volume uns dez por cento" (cada tecla do volume é um dezesseis avos). "Mais uns dez segundos", sem um pulo antes, é conversa. Com som tocando, um número assim só vale para quem chamou o app (`MediaCommands.saysALooseAmount`).
 
 ## 5. Regras de escalonamento
 

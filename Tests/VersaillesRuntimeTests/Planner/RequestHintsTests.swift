@@ -214,6 +214,31 @@ struct RequestHintsTests {
     @Test("At the start of the text", arguments: ["põe um título no começo", "escreve a data no início", "add a title at the top", "write the date at the beginning"])
     func atTheStart(_ request: String) { #expect(note(request)?.contains("press cmd+up, then type") == true) }
 
+    @Test("The answer is what is written down", arguments: [
+        "anota quanto custa a obra e quem escreveu", "Anota aí que horas começa.", "anota na nota quem ganhou", "põe na minha lista quando termina", "anota o que falta comprar",
+        "Versailles, anota quanto custa a obra", "jot down when it starts", "write down who wrote it", "make a note of how much it costs", "add to my note where it is",
+    ])
+    func answering(_ request: String) { #expect(note(request)?.contains("is the answer, never the question") == true) }
+
+    @Test("Asked to write, it does not send, and types no order about the text", arguments: [
+        "escreve pra ela que eu chego mais tarde", "Escreve aí que eu topo, mas não manda", "escreve o total", "digita oi, tudo bem?", "escreve quem avisa amigo é",
+        "write her that I'm running late", "type the total", "write I'm in, but don't send it",
+    ])
+    func writing(_ request: String) {
+        #expect(note(request)?.contains("To write is not to send") == true && note(request)?.contains("never the question") == false)
+    }
+
+    @Test("With no field in focus, it is told to find one before it types", arguments: ["escreve oi, tudo bem?", "digita comprar pão", "anota quanto custa a obra", "write the total", "jot down when it starts"])
+    func noFieldInFocus(_ request: String) {
+        func texts(_ focused: Bool) -> String {
+            let field = ScreenElement(id: ElementID(rawValue: "e1"), role: .textArea, rawRole: "AXTextArea", label: "Mensagem", frame: Rect(x: 0, y: 0, width: 300, height: 40), isFocused: focused)
+            let snapshot = AccessibilitySnapshot(app: AppRef(name: "Conversa", pid: 9), elements: [field], capturedAt: Self.now, focusedElement: focused ? field.id : nil)
+            return PlannerPromptBuilder().makeRequest(transcript: PlannerTestFixtures.transcript(request), snapshot: snapshot).messages.flatMap(\.content)
+                .compactMap { part in if case let .text(text) = part { text } else { nil } }.joined()
+        }
+        #expect(texts(false).contains("No listed field has the focus") && !texts(true).contains("No listed field has the focus"))
+    }
+
     @Test("Going up or down a page", arguments: [
         "desce até a tabela", "volta lá pro começo", "vai pro fim da página", "rola até os comentários", "scroll to the comments", "go back to the top", "go down a bit",
     ])
@@ -224,6 +249,8 @@ struct RequestHintsTests {
         "chama a atenção dele", "volta pra aba da receita", "marca a segunda como lida",
         "marca o segundo", "abre a agenda de hoje", "põe um alarme pra amanhã", "set an alarm for seven", "mark the second one as done",
         "make a copy of this file", "go back to the recipe", "back up my files", "open the link",
+        "anota que a reunião mudou", "anota: quando chover, fechar a janela", "anota quando der", "anota comprar pão", "quanto custa a obra", "escreve um poema sobre o mar", "escreve mais", "write a poem", "põe a música que ele gosta",
+        "jot down buy milk", "write down: who dares wins", "take a note when you can", "when does it start",
     ])
     func nothingToSay(_ request: String) { #expect(note(request) == nil) }
 

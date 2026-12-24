@@ -681,6 +681,19 @@ struct TurnRouterDecisionTests {
         #expect(steps.first?.provenance?.snapshotGeneration == 7)
     }
 
+    /// A text model puts it in other words. With none, what somebody is to be told is typed as it was said.
+    @Test func whatIsToldIsTypedOnlyWithNoTextModel() async throws {
+        let snapshot = RoutingFixtures.snapshot(named: "notes-editor"), context = RouterSessionContext(sessionOpen: true)
+        let transcript = RoutingFixtures.transcript("Versailles, escreve pra ela que eu chego tarde")
+        let alone = try await TurnRouterEngine().route(transcript: transcript, snapshot: snapshot, screenImage: nil, context: context, speculated: nil)
+        if case let .steps(steps, _, _) = alone {
+            #expect(steps.map(\.action) == [.typeText(text: "Eu chego tarde", into: nil)])
+        } else { Issue.record("\(alone.turnRoute.rawValue)") }
+        let generator = FakeGeneratorProvider(events: [.textDelta("done\n"), .finished(GenerationUsage(model: "fake", total: .zero))])
+        let written = try await TurnRouterEngine(generator: generator).route(transcript: transcript, snapshot: snapshot, screenImage: nil, context: context, speculated: nil)
+        guard case .planned = written else { Issue.record("\(written.turnRoute.rawValue)"); return }
+    }
+
     @Test func localCommandWithoutBoxFallsBackToPlannerNotEmptySteps() async throws {
         let snapshot = snapshotWithButton()
         // Faithful fake: no image passed -> target_box is NOT asked -> no box answer (RT1).

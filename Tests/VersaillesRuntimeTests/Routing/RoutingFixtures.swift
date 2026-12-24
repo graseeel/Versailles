@@ -10,7 +10,7 @@ enum RoutingFixtures {
     static func snapshot(named name: String?) -> AccessibilitySnapshot? {
         guard let name else { return nil }
         func el(_ id: String, _ title: String, _ label: String? = nil, _ ph: String? = nil, enabled: Bool = true) -> ScreenElement {
-            ScreenElement(id: ElementID(rawValue: id), role: .button, rawRole: "AXButton", title: title, label: label ?? title, value: nil, placeholder: ph, frame: Rect(x: 0, y: 0, width: 10, height: 10), isEnabled: enabled, isFocused: false, actions: ["AXPress"])
+            ScreenElement(id: ElementID(rawValue: id), role: ph == nil ? .button : .textField, rawRole: ph == nil ? "AXButton" : "AXTextField", title: title, label: label ?? title, value: nil, placeholder: ph, frame: Rect(x: 0, y: 0, width: 10, height: 10), isEnabled: enabled, isFocused: false, actions: ["AXPress"])
         }
         switch name {
         case "mail-compose-pt":

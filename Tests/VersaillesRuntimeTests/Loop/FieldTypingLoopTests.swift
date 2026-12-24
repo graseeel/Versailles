@@ -204,6 +204,43 @@ struct FieldTypingLoopTests {
         #expect(run.actions.isEmpty && run.modelCalls > 0, "no focus")
     }
 
+    // MARK: Short ones, and where they go
+
+    static let note = field("n", "Notas", role: .textArea, rawRole: "AXTextArea", value: "Pão", focused: true)
+
+    /// In the window of a site each letter may be a command. With no field to take them, the words are the model's to place.
+    @Test("with no field in focus nothing is typed here", arguments: ["escreve bom dia", "digita olá mundo", "type hello world", "escreve no chat: tô chegando", "escreve \"bom dia\""])
+    func noFieldNoTyping(_ text: String) async {
+        var button = ScreenElement(id: ElementID(rawValue: "b"), role: .button, rawRole: "AXButton", label: "Curtir", frame: Rect(x: 100, y: 200, width: 80, height: 28), depth: 2, app: Self.app)
+        for focused in [false, true] {
+            button.isFocused = focused
+            let run = await Self.run(text, on: [button])
+            #expect(run.actions.isEmpty && run.modelCalls > 0, "\(text)")
+            #expect(run.wholeReadings > 0, "the model sees the whole screen")
+        }
+        let run = await Self.run(text, on: [Self.note])
+        #expect(run.steps.count == 1 && run.modelCalls == 0, "\(text)")
+    }
+
+    @Test("the place that was said goes with the words, and no model is asked", arguments: [
+        ("escreve embaixo: ligar pro João", "ligar pro João", .atEnd), ("escreve no começo: Compras", "Compras", .atTop), ("escreve no canal: reunião às dez", "reunião às dez", nil),
+        ("escreve eu topo, mas não manda", "eu topo", nil), ("write at the end: call John", "call John", .atEnd), ("write I'm in, but don't send it", "I'm in", nil),
+    ] as [(String, String, TextPlacement?)])
+    func placed(_ text: String, typed: String, place: TextPlacement?) async {
+        let run = await Self.run(text, on: [Self.note])
+        #expect(run.actions == [.typeText(text: typed, into: nil)] && run.modelCalls == 0, "\(text)")
+        #expect(run.steps.first?.textPlacement == place, "\(text)")
+    }
+
+    @Test("what only says what to write is the model's, with a field in focus too", arguments: [
+        "escreve pra ela que eu chego mais tarde", "Escreve aí que eu topo, mas não manda", "escreve isso do lado do total", "escreve o valor", "escreve no assunto: reunião",
+        "write her that I'm running late", "write the total",
+    ])
+    func toldAndPointedAt(_ text: String) async {
+        let run = await Self.run(text, on: [Self.note])
+        #expect(run.actions.isEmpty && run.modelCalls > 0, "\(text)")
+    }
+
     // MARK: What stays blocked
 
     /// The label is what the page wants; the role, the placeholder and the help tell on it.

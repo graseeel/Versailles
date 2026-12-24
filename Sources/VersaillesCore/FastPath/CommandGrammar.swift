@@ -1152,26 +1152,32 @@ public struct CommandGrammar: Sendable {
         guard let first = words.first, typeVerbs.contains(first) else { return nil }
         // "Escreva nas notas", "escreve aqui um poema", "escreve outra versão", "escreve mais": where it goes and what to write are not
         // the text. "Escreve: mais" says that it is.
-        if originalRemainder.map(WritingRequest.isMarkedAsText) != true, WritingRequest.isNoDictation(words, isPlace: {
-            appResolver?.resolveExactApplication(named: $0) != nil || appResolver?.knownSite(named: $0) != nil
-        }) { return .noMatch(.openEndedTask) }
+        if originalRemainder.map(WritingRequest.isMarkedAsText) != true, WritingRequest.isNoDictation(words, isPlace: isPlace) {
+            return .noMatch(.openEndedTask)
+        }
+        let dictated = originalRemainder.flatMap(dictated)
+        let isPlaced = if case .words(_, _?)? = dictated { true } else { false }
 
         // Named-field targeting ("digita X no campo de busca", "escreve '...' no campo de notas"):
         // the FastPath does not aim -> decision.
-        if normalized.contains(" no campo") || normalized.contains(" em campo") || normalized.contains("into the field") {
+        if !isPlaced, normalized.contains(" no campo") || normalized.contains(" em campo") || normalized.contains("into the field") {
             return .decision(.unresolvedTarget)
         }
         // "na busca", "in the Name field": the place is never typed as if it were part of the text.
-        if let originalRemainder, FieldTypingRequest.read(originalRemainder)?.isCertain == true {
+        if !isPlaced, let originalRemainder, FieldTypingRequest.read(originalRemainder)?.isCertain == true {
             return .decision(.unresolvedTarget)
         }
+        // "Pra ela que eu chego tarde", "isso do lado do total": what to write, and never the text.
+        if dictated == .told { return .noMatch(.openEndedTask) }
         // Long composed text ("escreve um e-mail para o chefe...") -> planner (§5).
         if let originalTail = originalRemainder {
             // The remainder still carries the type verb ("digita olá mundo"):
             // drop it so the literal tail is exactly the dictated text.
             var tail = originalTail.trimmingCharacters(in: .whitespaces)
             let verbTokens = tail.split(separator: " ", maxSplits: 1, omittingEmptySubsequences: false)
-            if verbTokens.count == 2 {
+            if case let .words(text, _)? = dictated {
+                tail = text
+            } else if verbTokens.count == 2 {
                 let head = TextNormalizer.normalize(String(verbTokens[0]))
                 if ["digita", "digite", "escreve", "escreva", "type", "write"].contains(head) {
                     tail = String(verbTokens[1]).trimmingCharacters(in: .whitespaces)
@@ -1203,6 +1209,30 @@ public struct CommandGrammar: Sendable {
             }
         }
         return .noMatch(.openEndedTask)
+    }
+
+    private func isPlace(_ name: String) -> Bool {
+        appResolver?.resolveExactApplication(named: name) != nil || appResolver?.knownSite(named: name) != nil
+    }
+
+    /// What comes after the verb of `request`, told apart; nil of "Escreve: …", which is all of it the text.
+    private func dictated(_ request: String) -> DictatedWords? {
+        let said = request.trimmingCharacters(in: .whitespaces).split(separator: " ", maxSplits: 1)
+        guard said.count == 2, !said[0].hasSuffix(":") else { return nil }
+        let verb = TextNormalizer.normalize(String(said[0]))
+        guard FieldTypingRequest.typingVerbs.contains(verb) else { return nil }
+        return DictatedWords.read(said[1].trimmingCharacters(in: .whitespaces), isWriting: ["escreve", "escreva", "write"].contains(verb), isPlace: isPlace)
+    }
+
+    /// Where the words of `actions` go, when they were dictated with a place: "embaixo: ligar pro João".
+    func placement(of actions: [Action], dictatedIn request: String?) -> TextPlacement? {
+        guard case .typeText? = actions.first, case let .words(_, place?)? = request.flatMap(dictated) else { return nil }
+        return switch place {
+        case .here: nil
+        case .line: .ownLine
+        case .end: .atEnd
+        case .top: .atTop
+        }
     }
 
     private func unquote(_ text: String) -> String {

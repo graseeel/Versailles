@@ -171,3 +171,49 @@ enum NoteRequest {
         "whiteboard", "blackboard", "wall", "hand",
     ]
 }
+
+extension WritingRequest {
+    /// Whether what is to be kept is the answer to a question, and not the words of it: "anota quanto custa a obra e quem escreveu", "jot down when it
+    /// starts", "põe na nota quem escreveu". After a colon or a "que" the words themselves are: "anota: quando chover, fechar a janela".
+    public static func keepsAnAnswer(_ request: String) -> Bool {
+        guard !request.contains(where: ":?".contains) else { return false }
+        return asksForAnAnswer(CalledByName.words(FastPathEngine().withoutTheCall(request)))
+    }
+
+    /// Whether `request` says the words to write, or tells them: "escreve oi", "escreve pra ela que eu chego tarde", "type the total". "Escreve um
+    /// poema" has them made.
+    public static func saysWhatToWrite(_ request: String) -> Bool {
+        let words = Array(CalledByName.words(FastPathEngine().withoutTheCall(request)).drop(while: NoteRequest.isLeadIn))
+        guard words.count > 1, FieldTypingRequest.typingVerbs.contains(words[0]), NoteRequest.start(in: words) == nil else { return false }
+        return !isNoDictation(words) { _ in false } && !WrittenComposition.isComposition(words.dropFirst().joined(separator: " "))
+    }
+
+    /// The same of its words, with no name before them.
+    static func asksForAnAnswer(_ words: [String]) -> Bool {
+        var rest = words.drop(while: NoteRequest.isLeadIn)
+        if let start = NoteRequest.start(in: words) {
+            // It takes the "que" of "que horas" for the one that ties.
+            rest = words[(start > 0 && words[start - 1] == "que" ? start - 1 : start)...]
+        } else if let verb = rest.first, puttingAnAnswer.contains(verb) {
+            rest = rest.dropFirst()
+        } else { return false }
+        // Where it goes: "na nota", "in my notes", "embaixo do título".
+        rest = rest.drop { !questions.contains($0) && !["que", "o", "a"].contains($0) && (placing.contains($0) || OpenMicrophoneFilter.screenThings.contains($0) || atAnEnd([$0]) == 0) }
+        guard let first = rest.first, let next = rest.dropFirst().first else { return false }
+        if ["o", "a"].contains(first), next == "que" { return true }
+        if first == "que" { return ["horas", "hora", "dia", "dias", "data", "tamanho", "cor", "ano"].contains(next) }
+        // "Quando der", "when you can" say when to do it.
+        return questions.contains(first) && !(["quando", "when"].contains(first) && ["der", "puder", "quiser", "eu", "you", "possible"].contains(next))
+    }
+
+    private static let puttingAnAnswer = ActionVerbs.forms(["colocar", "botar", "registrar", "salvar", "guardar", "adicionar", "acrescentar"]).union([
+        "poe", "ponha", "inclui", "inclua", "put", "add", "save", "record", "note",
+    ])
+    private static let questions: Set<String> = [
+        "quanto", "quanta", "quantos", "quantas", "quem", "quando", "onde", "qual", "quais", "como", "how", "who", "whose", "when", "where", "which", "what",
+    ]
+    private static let placing: Set<String> = [
+        "ai", "aqui", "la", "ali", "em", "no", "na", "nos", "nas", "num", "numa", "nessa", "nesta", "nesse", "neste", "minha", "meu", "minhas", "meus", "uma", "um", "nova", "novo",
+        "in", "on", "to", "my", "the", "an", "new", "this", "down", "here", "there", "of", "at",
+    ]
+}

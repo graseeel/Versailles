@@ -79,9 +79,11 @@ struct ItemFlow {
             stage = .publishing
             return .run(Self.press(button))
         case (.comment, _):
-            // A field that only lost the focus still has the words: they were not sent.
+            // A field that only lost the focus still has the words: they were not sent. Neither a page read halfway nor one without
+            // the item says that they were.
             let written = Self.folded(request.text ?? "")
-            return screen.elements.contains { Self.isWritten(in: $0) && Self.folded($0.value ?? "") == written } ? .wait : .done
+            let isStillThere = screen.elements.contains { Self.isWritten(in: $0) && Self.folded($0.value ?? "") == written }
+            return isStillThere || screen.truncated || tree.again(item, for: .comment) == nil ? .wait : .done
         case (_, .opening):
             if tree.again(item, for: request.action)?.isDone == !request.undoes { return .done }
             if isOldMenuOpen {
@@ -117,9 +119,12 @@ struct ItemFlow {
     }
 
     private func publishButton(beside field: ScreenElement, on screen: AccessibilitySnapshot, _ tree: ItemButtonFinder) -> ScreenElement? {
-        let own = tree.again(item, for: .comment)?.button.id
-        for around in tree.groups(around: field.id) {
-            let buttons = around.filter { $0.role == .button && $0.id != own && ItemButtonWords.publishes($0) }
+        let own = tree.again(item, for: .comment)
+        for around in tree.groups(around: field.id, upTo: own?.holder) {
+            // With another text written in there, the button may be the one that sends it.
+            let isAlone = !around.contains { $0.id != field.id && Self.isWritten(in: $0) && !Self.isEmpty($0) && $0.value != field.value }
+            guard isAlone else { return nil }
+            let buttons = around.filter { $0.role == .button && $0.id != own?.button.id && ItemButtonWords.publishes($0) }
             guard !buttons.isEmpty else { continue }
             // Two that would send, or one not ready: not this one.
             return buttons.count == 1 && buttons[0].isEnabled ? buttons[0] : nil
@@ -151,6 +156,9 @@ struct ItemFlow {
             for: request, named: item.name, isPerson: item.isPerson, opens: stage == .opening && request.action == .comment,
             preferredLanguages: preferredLanguages)
     }
+
+    /// What `question` asks to do, to know it said back.
+    func act(askedAs question: String) -> ItemAct { ItemAct(request: request, item: item, isAsked: question == self.question()) }
 
     func doneMessage(preferredLanguages: [String] = Locale.preferredLanguages) -> String {
         SpokenMessages.itemDone(request, shown(SpokenMessages.isPortuguese(preferredLanguages)), preferredLanguages: preferredLanguages)
@@ -195,6 +203,7 @@ extension TurnRouterEngine {
                 id: UUID(), action: action, rationale: ItemFlow.rationale, origin: .fastPath,
                 provenance: Self.provenance(for: action, snapshot: snapshot, snapshotGeneration: context.snapshotGeneration))
             step.opensAReply = request.action == .comment
+            step.mayBeAnotherItem = context.chosenItem == nil && finder.mayBeAnother(request, pointer: context.pointer)
             return .steps([step], metrics: metrics, route: .local)
         case let .alreadyDone(item):
             report(.alreadyDone)

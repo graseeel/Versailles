@@ -1181,8 +1181,9 @@ public final class InvocationPanelController {
             answer.text = words
             answer.origin = .wakePhrase
         }
+        let isAnAnswer = await (coordinator as? InvocationCoordinatorAdapter)?.session.isAnswer(answer.text) ?? ConfirmationMatcher.isAnswer(answer.text)
         // Not the rest: whoever is in the room, talk over sound takes no question's place.
-        if answer.conversation == .playing, !StopPhrases.stopsTheAssistant(answer.text), ConfirmationMatcher.isAnswer(answer.text)
+        if answer.conversation == .playing, !StopPhrases.stopsTheAssistant(answer.text), isAnAnswer
             || StopPhrases.isStop(normalized: TextNormalizer.normalize(answer.text), config: .default, isAtWork: true) {
             answer.measured = await conversation?.measure(heard)
         }

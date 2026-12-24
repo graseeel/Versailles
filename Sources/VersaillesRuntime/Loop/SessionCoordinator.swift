@@ -208,6 +208,8 @@ public actor SessionCoordinator {
         /// The question, when the assistant reads it out, and when it was over: the microphone hears it back.
         var aloud: String?
         var aloudUntil: ContinuousClock.Instant?
+        /// What it asks to do to an item, which said back answers it.
+        var act: ItemAct?
     }
 
     /// The person talking to a panel that has its own microphone (`beginPanelSpeech`).
@@ -391,7 +393,7 @@ public actor SessionCoordinator {
     private var recentScreensKept: Int { configuration.maxStepsPerTurn + 4 }
     private var pendingConfirmation: PendingConfirmation?
     /// The last question that ended, and how: an answer that comes late is told from one that was already given.
-    private var endedQuestion: (id: UUID, outcome: ConfirmationOutcome)?
+    private var endedQuestion: (id: UUID, outcome: ConfirmationOutcome, act: ItemAct?)?
     /// The listening for "pare" that an answer with the shortcut held closed, to open again after it.
     private var stopListeningPaused: (transcript: Transcript, generation: UInt64)?
     /// The shortcut is held over a question: its microphone is the only one.
@@ -1026,6 +1028,9 @@ public actor SessionCoordinator {
     /// The question on the screen, for whoever takes a moment to read an answer to it (``handleAnswer(_:to:)``).
     public var pendingQuestion: UUID? { pendingConfirmation?.id }
 
+    /// Whether `text` can only be an answer to that question.
+    public func isAnswer(_ text: String) -> Bool { ConfirmationMatcher.isAnswer(text, to: pendingConfirmation?.act) }
+
     /// What is said now answers something: a confirmation, or the model's question that ended the turn before.
     public var isAsking: Bool {
         pendingConfirmation != nil || openQuestion.map { timeSource.now() < $0.expiresAt } == true
@@ -1068,9 +1073,21 @@ public actor SessionCoordinator {
         return question.reply(to: answer.text, isOpen: transcript.origin == .openMicrophone && words == nil).map { (answer, $0) }
     }
 
+    /// "Não, o da Débora" to a question about an item refuses it and does the same to another one, as if it had been chosen: who
+    /// asked first still counts, and the gate asks again.
+    private func another(_ transcript: Transcript, than act: ItemAct?) -> ItemAnswered? {
+        guard let act, let own = act.item, let screen = currentObservation?.snapshot, let asked = currentRequestText,
+              let request = act.another(in: transcript.text, isOpen: transcript.origin == .openMicrophone) else { return nil }
+        let finder = ItemButtonFinder(screen)
+        guard !finder.mayBeAnother(request), case let .press(item) = finder.find(request),
+              finder.again(own, for: request.action)?.button.id != item.button.id,
+              let question = ItemQuestion(request, said: asked, by: currentSpeaker, items: [own, item], on: screen) else { return nil }
+        return ItemAnswered(question: question, reply: .picks(.item(item)), heard: transcript)
+    }
+
     /// Words said to the question `id`. It may be gone when they get here: an answer is then nobody's, and no request.
     public func handleAnswer(_ transcript: Transcript, to id: UUID) async {
-        guard pendingConfirmation?.id == id || !ConfirmationMatcher.isAnswer(transcript.text)
+        guard pendingConfirmation?.id == id || !ConfirmationMatcher.isAnswer(transcript.text, to: endedQuestion?.id == id ? endedQuestion?.act : nil)
             || StopPhrases.stopsTheAssistant(transcript.text) else {
             return diagnose("confirmation answer ignored reason=theQuestionIsGone")
         }
@@ -1231,7 +1248,7 @@ public actor SessionCoordinator {
 
         // Words that answer it are for the assistant.
         let isUnaddressed = transcript.goesOn == .perhaps
-        let whichOne = isUnaddressed ? nil : answerToWhichOne(transcript)
+        var whichOne = isUnaddressed ? nil : answerToWhichOne(transcript)
 
         // Stop and exact confirmation replies are handled before turn startup. The transcript
         // event is published in these branches here; for a new turn it is published inside the
@@ -1298,12 +1315,13 @@ public actor SessionCoordinator {
             var transcript = transcript
             // Said with the name, in a microphone that heard the name too: the rest is the answer.
             if transcript.origin == .openMicrophone,
-               let words = WakePhraseDetector(settings: .load()).wordsAfterTheName(in: transcript.text), ConfirmationMatcher.isAnswer(words) {
+               let words = WakePhraseDetector(settings: .load()).wordsAfterTheName(in: transcript.text), ConfirmationMatcher.isAnswer(words, to: pending.act) {
                 transcript.text = words
                 transcript.origin = .wakePhrase
             }
             let classification = ConfirmationMatcher.classify(
                 transcript.text,
+                to: pending.act,
                 evaluation: pending.evaluation,
                 voiceAllowed: pending.voiceAllowed,
                 expectedTerms: pending.expectedTerms
@@ -1349,6 +1367,7 @@ public actor SessionCoordinator {
                 await sayHowToAnswer(pending.id, reason: "notByVoice")
                 return
             case .bargeIn:
+                whichOne = another(transcript, than: pending.act)
                 // Compound or unrelated text counts as "não" for the pending action and then
                 // starts a fresh turn with that same sentence. Record the decline before the
                 // generation bump below: once the new turn owns the generation, the old turn's
@@ -1446,7 +1465,7 @@ public actor SessionCoordinator {
             Self.preparedRoute(pending, appliesToFinalTranscript: transcript.text) ? pending.route : nil
         }
         let publishesBargeInInterruption = previousTurnTask != nil
-        let turnTask = Task { [weak self] in
+        let turnTask = Task { [weak self, whichOne] in
             guard let self else { return }
             await self.executeTurn(
                 transcript: transcript,
@@ -1506,7 +1525,7 @@ public actor SessionCoordinator {
     private func missing(_ origin: RequestOrigin, _ words: String, measured: MeasuredVoice?, _ pending: PendingConfirmation) -> MissingProof? {
         func counts(_ origin: RequestOrigin) -> Bool {
             SpokenApproval.counts(origin, inSilence: measured == .silence, inTheRoom: measured == .room, requestedBy: currentSpeaker,
-                                  evaluation: pending.evaluation, words: words)
+                                  evaluation: pending.evaluation, words: words, act: pending.act)
         }
         if counts(origin) { return nil }
         return pending.evaluation?.voiceApproval == .byName && counts(.wakePhrase) ? .theName : .notKnownToBeThePerson
@@ -1617,14 +1636,14 @@ public actor SessionCoordinator {
                 await sayHowToAnswer(id, reason: "noWords")
                 return .taken
             }
-            let reading = ConfirmationMatcher.classify(transcript.text, evaluation: pending.evaluation,
+            let reading = ConfirmationMatcher.classify(transcript.text, to: pending.act, evaluation: pending.evaluation,
                                                        voiceAllowed: pending.voiceAllowed, expectedTerms: pending.expectedTerms)
             guard stops || reading != .bargeIn else { return .request }
             await processIncomingTranscript(transcript, awaitCompletion: false)
             return .taken
         }
         guard questionExpired(id) else { return .closed }
-        return !said || stops || ConfirmationMatcher.isAnswer(transcript.text) ? .expired : .request
+        return !said || stops || ConfirmationMatcher.isAnswer(transcript.text, to: endedQuestion?.act) ? .expired : .request
     }
 
     /// Whether the question ended because nobody answered in time.
@@ -2651,6 +2670,18 @@ public actor SessionCoordinator {
                 }
             }
 
+            // What other people will read is not chosen on half a page: it is read once more, and what is still in doubt is asked.
+            if case let .item(request)? = turnIntent, turnChosenItem == nil, routingObservation.snapshot.truncated,
+               ItemButtonFinder(routingObservation.snapshot).mayBeAnother(request, pointer: await pointerForItem()),
+               let again = try? await dependencies.observer.readNow() {
+                try Task.checkCancellation()
+                routingObservation = again
+                currentObservation = again
+                diagnose("item page read again cut=\(again.snapshot.truncated)")
+                route = nil
+                await dependencies.router.cancelSpeculation()
+            }
+
             // A single-use second decision: when the first action of a batch was refused because its target
             // changed, nothing has been done yet, so the request is routed again from the new screen.
             let redecisionReason = try await routeAndExecute(
@@ -3251,6 +3282,8 @@ public actor SessionCoordinator {
 
     /// The step the person last said yes to.
     private var lastApprovedStep: UUID?
+    /// The step being run on an item: a question about it knows what it asks.
+    private var itemStep: (id: UUID, flow: ItemFlow)?
 
     /// Where the person points, for "esse": asked only for a request about an item.
     private func pointerForItem() async -> Point? {
@@ -3277,6 +3310,20 @@ public actor SessionCoordinator {
         if !isKept, activeTurnGeneration == generation { turnReply = nil }
     }
 
+    /// The model may be the one that finds the item. The question says whose it is all the same, and half a page is as little to go by.
+    /// Only for what other people will read: a button that follows may charge, and the gate's own question shows what is on it.
+    private func knowingTheItem(_ step: ActionStep, pressing button: ScreenElement?, asking question: String?) -> (step: ActionStep, question: String?) {
+        guard question == nil, step.origin == .planner, case let .item(request)? = turnIntent, request.action.publishes, let button,
+              let screen = currentObservation?.snapshot, let flow = ItemFlow(request, button: button.id, on: screen),
+              request.action == .comment || flow.item.isDone == request.undoes else {
+            return (step, question)
+        }
+        var known = step
+        known.mayBeAnotherItem = ItemButtonFinder(screen).mayBeAnother(request, pointer: turnPointer)
+        itemStep = (step.id, flow)
+        return (known, flow.question())
+    }
+
     /// Presses the button of an item and goes on with what it opens (`ItemFlow`), with no model. Each step has its own
     /// verdict, and those after the first are held to what the person asked, as the model's are. What does not show up
     /// ends the turn with words that say how far it went. Returns a reason when the request should be decided again.
@@ -3293,8 +3340,11 @@ public actor SessionCoordinator {
         var next: ActionStep? = opening
         // A quick reading may leave a draft out: held on it, the press is decided again on the whole screen.
         if observationIsControls { next?.opensAReply = false }
+        // A comment asks once, when it is sent.
+        if request.action == .comment { next?.mayBeAnotherItem = false }
         while let step = next {
             next = nil
+            itemStep = (step.id, flow)
             let result = await runSingleStep(
                 step, turnDeadline: turnDeadline, executedSteps: &executedSteps, generation: generation,
                 reobserveAfter: false, asking: flow.question())
@@ -3321,6 +3371,7 @@ public actor SessionCoordinator {
                 var following = self.step(on: action, origin: .planner)
                 // The menu's "Repostar" is the act the person has just said yes to.
                 following.finishesWhatWasApproved = flow.stage == .choosing && lastApprovedStep == opening.id
+                following.mayBeAnotherItem = flow.stage == .publishing && opening.mayBeAnotherItem
                 next = following
             case .done:
                 await presentNotice(flow.doneMessage(), generation: generation, state: .acting)
@@ -4884,7 +4935,8 @@ public actor SessionCoordinator {
             screenTextInPrompt: screenTextInPrompt,
             pointHits: pointHits
         )
-        let decision = await dependencies.gate.evaluate(step: step, context: gateContext)
+        let (known, itsQuestion) = knowingTheItem(step, pressing: resolvedElement, asking: question)
+        let decision = await dependencies.gate.evaluate(step: known, context: gateContext)
         await emitTiming(stage: .gateEvaluated, detail: Self.gateDetail(for: decision))
 
         guard !Task.isCancelled, activeTurnGeneration == generation else {
@@ -4947,6 +4999,8 @@ public actor SessionCoordinator {
             return .failure(reason: refusal.reason, userMessage: refusal.userMessage, refused: true)
         }
 
+        // Not before: a step judged again on another reading, above, looks for its item there.
+        let question = itsQuestion
         switch decision {
         case .allow:
             break
@@ -5373,7 +5427,7 @@ public actor SessionCoordinator {
         guard !isOwnVoice(answer.words, began: answer.began, over: pending) else {
             return diagnose("confirmation answer ignored reason=ownVoice")
         }
-        switch ConfirmationMatcher.classify(answer.words, evaluation: pending.evaluation, voiceAllowed: pending.voiceAllowed,
+        switch ConfirmationMatcher.classify(answer.words, to: pending.act, evaluation: pending.evaluation, voiceAllowed: pending.voiceAllowed,
                                             expectedTerms: pending.expectedTerms) {
         case .approve:
             guard answer.began >= pending.since else {
@@ -6043,7 +6097,12 @@ public actor SessionCoordinator {
         )
         let shouldSpeak = configuration.speakReplies && !configuration.silentMode
         pendingConfirmation?.aloud = shouldSpeak ? request.summary : nil
-        await dependencies.stopListener?.expectAnswer(ExpectedAnswer(aloud: shouldSpeak ? request.summary : nil))
+        let act = itemStep.flatMap { $0.id == asked.step.id ? $0.flow.act(askedAs: asked.summary) : nil }
+            ?? SafetyStepGate.resolveElement(for: asked.step, in: currentObservation?.snapshot).flatMap(ItemAct.init(of:))
+        pendingConfirmation?.act = act
+        var expected = ExpectedAnswer(aloud: shouldSpeak ? request.summary : nil)
+        expected.act = act
+        await dependencies.stopListener?.expectAnswer(expected)
 
         await transition(to: .awaitingConfirmation, detail: request.summary, expectedGeneration: generation)
         await dependencies.eventBus.publish(.confirmationRequested(request))
@@ -6104,7 +6163,7 @@ public actor SessionCoordinator {
             outcomeContinuation.yield(.cancelled)
         }
 
-        endedQuestion = (request.id, outcome)
+        endedQuestion = (request.id, outcome, act)
         overlayTask.cancel()
         invitation.cancel()
         endListeningForAnswer()

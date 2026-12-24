@@ -97,4 +97,52 @@ struct AXMenuCommandTests {
         let bar = FakeBar([[], [.init(title: "Enter Full Screen Picture in Picture")]])
         #expect(run(bar).result == .notPressed)
     }
+
+    // MARK: - An item of a submenu
+
+    /// A menu bar as a tree: an item with children opens a submenu.
+    private final class TreeBar: CommandMenuBar {
+        struct Item { var title: String; var enabled = true; var items: [Item] = [] }
+        let menus: [Item]
+        private(set) var pressed: [String] = []
+        init(_ menus: [Item]) { self.menus = menus }
+
+        func topMenus() -> [Item]? { menus }
+        func directItems(of topMenu: Item) -> [Item]? { topMenu.items }
+        func title(of item: Item) -> String? { item.title }
+        func isEnabled(_ item: Item) -> Bool { item.enabled }
+        func press(_ item: Item) -> AXMenuCommand.PressAnswer {
+            pressed.append(item.title)
+            return .done
+        }
+    }
+
+    private static func bar(_ submenu: String, _ items: [TreeBar.Item]) -> TreeBar {
+        TreeBar([.init(title: "Apple", items: [.init(title: submenu, items: items)]), .init(title: "Formatar", items: [.init(title: "Esquerda"), .init(title: "Left")]),
+                 .init(title: "Janela", items: [.init(title: "Minimizar"), .init(title: submenu, items: items)]), .init(title: "Ajuda")])
+    }
+
+    private func place(_ bar: TreeBar, pastDeadline: Bool = false) -> AXMenuCommand.Search {
+        AXMenuCommand.press(titles: ["Left", "Esquerda", "À esquerda"], submenus: ["Move & Resize", "Mover e Redimensionar"], in: bar, isPastDeadline: { pastDeadline })
+    }
+
+    @Test(arguments: [("Mover e Redimensionar", "Esquerda"), ("Mover e redimensionar", "À esquerda"), ("Move & Resize", "Left")])
+    func pressesTheItemOfTheSubmenu(_ submenu: String, _ item: String) {
+        let bar = Self.bar(submenu, [.init(title: "Direita"), .init(title: item)])
+        #expect(place(bar).result == .pressed)
+        #expect(bar.pressed == [item])
+    }
+
+    @Test func withoutTheSubmenuNothingIsPressed() {
+        let bar = Self.bar("Organizar", [.init(title: "Esquerda")])
+        #expect(place(bar).reason == .notFound)
+        #expect(bar.pressed.isEmpty, "the same word aligns a text in another menu")
+    }
+
+    @Test func aDisabledItemOfTheSubmenuAndNoTimeLeft() {
+        #expect(place(Self.bar("Move & Resize", [.init(title: "Left", enabled: false)])).reason == .disabled)
+        let bar = Self.bar("Move & Resize", [.init(title: "Left")])
+        #expect(place(bar, pastDeadline: true).reason == .timedOut)
+        #expect(bar.pressed.isEmpty)
+    }
 }

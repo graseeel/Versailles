@@ -265,6 +265,12 @@ enum PlannerRoundPolicy {
         return samePlace(lhs, rhs)
     }
 
+    /// Whether two frames begin at the same point, or neither is known.
+    static func isSameCorner(_ lhs: Rect?, _ rhs: Rect?) -> Bool {
+        guard let lhs, let rhs else { return lhs == nil && rhs == nil }
+        return abs(lhs.origin.x - rhs.origin.x) <= samePlaceTolerance && abs(lhs.origin.y - rhs.origin.y) <= samePlaceTolerance
+    }
+
     private static func samePlace(_ lhs: Rect, _ rhs: Rect) -> Bool {
         abs(lhs.origin.x - rhs.origin.x) <= samePlaceTolerance
             && abs(lhs.origin.y - rhs.origin.y) <= samePlaceTolerance
@@ -334,17 +340,19 @@ enum PlannerRoundPolicy {
         var answer: String
     }
 
+    /// Words quoted in a note: one line, no quotes of their own, 300 characters at most.
+    static func oneLine(_ text: String) -> String {
+        let flat = text.components(separatedBy: .newlines).joined(separator: " ")
+            .replacingOccurrences(of: "\"", with: "'")
+            .trimmingCharacters(in: .whitespaces)
+        return flat.count > 300 ? String(flat.prefix(299)) + "…" : flat
+    }
+
     /// M17: what the planner is told when this turn answers its own question: the request it is given is the one
     /// the question was about; the question and the person's answer follow. Each piece is cut to one short line.
     static func answeredQuestionNote(_ exchanges: [Exchange]) -> String? {
         guard !exchanges.isEmpty else { return nil }
-        func line(_ text: String) -> String {
-            let flat = text.components(separatedBy: .newlines).joined(separator: " ")
-                .replacingOccurrences(of: "\"", with: "'")
-                .trimmingCharacters(in: .whitespaces)
-            return flat.count > 300 ? String(flat.prefix(299)) + "…" : flat
-        }
-        let shown = exchanges.suffix(3).map { "You asked: \"\(line($0.question))\" The person answered: \"\(line($0.answer))\"" }
+        let shown = exchanges.suffix(3).map { "You asked: \"\(oneLine($0.question))\" The person answered: \"\(oneLine($0.answer))\"" }
         return "This turn continues the request above, which ended with your question. "
             + shown.joined(separator: " ") + " "
             + "Do the request with that answer, from this screen. If the answer is a new request instead, do that one."
@@ -397,7 +405,7 @@ enum PlannerRoundPolicy {
     /// The new answer's own `done` means "my part is done": it is dropped, and the kept steps run after it (with
     /// the kept `done`, if the first answer had one). An `ask` or a `cannot` ends the turn as usual, and the kept
     /// steps are dropped. If the new answer writes a long text itself, a kept long text is dropped, so the text
-    /// is never typed twice.
+    /// is never typed twice, and neither is any other step it wrote again.
     static func answerThenKept(
         _ answer: AsyncThrowingStream<PlannedStep, Error>,
         kept: [PlannedStep]
@@ -406,6 +414,7 @@ enum PlannerRoundPolicy {
             let task = Task {
                 do {
                     var answerWroteLongText = false
+                    var written: [Action] = []
                     reading: for try await step in answer {
                         switch step {
                         case .control(.done):
@@ -416,6 +425,7 @@ enum PlannerRoundPolicy {
                             return
                         case let .action(action):
                             if writesLongText(action.action) { answerWroteLongText = true }
+                            written.append(action.action)
                             continuation.yield(step)
                         case .lineError, .answering:
                             continuation.yield(step)
@@ -423,8 +433,12 @@ enum PlannerRoundPolicy {
                     }
                     try Task.checkCancellation()
                     for step in kept {
-                        if answerWroteLongText, case let .action(action) = step, writesLongText(action.action) {
-                            continue
+                        if case let .action(action) = step {
+                            if answerWroteLongText, writesLongText(action.action) { continue }
+                            if let again = written.firstIndex(of: action.action) {
+                                written.remove(at: again)
+                                continue
+                            }
                         }
                         continuation.yield(step)
                     }
@@ -445,6 +459,16 @@ enum PlannerRoundPolicy {
     }
 
     // The messages of the new try after a late answer (M1) are in `TextModelRetry`.
+
+    /// Told in the round after a wait that brought nothing: asked again with the same words, the model waits again, over a screen
+    /// that has the control it needs. Nil when what was opened last may still be on its way.
+    static func waitedForNothingNote(after last: Action?) -> String? {
+        switch last {
+        case .openURL, .openApplication, .activate: nil
+        default: "The wait is over and the screen is the same: nothing on it is still loading, and these are all its controls. Do now what is left, "
+            + "or write only done if nothing is."
+        }
+    }
 
     /// Said when the model only waited, again and again, and nothing came.
     static func waitedForNothingMessage(preferredLanguages: [String] = Locale.preferredLanguages) -> String {

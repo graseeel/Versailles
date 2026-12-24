@@ -263,9 +263,10 @@ struct InvokedRouter: TurnRouter, InvocationFastPathProviding, DirectTextWriting
             screenImage: context.screenImage, context: session,
             speculated: preparedRoute) {
         // A menu item already did it (`screenIntentDecision`): there is nothing to run and nothing to explain.
-        case let .steps(steps, _, .local) where steps.isEmpty
-            && engine.fastPath.evaluate(transcript: transcript, sessionOpen: context.sessionOpen, snapshot: snapshot,
-                                        lastActionLine: context.history.last?.redactedLine).intent != nil:
+        case let .steps(steps, metrics, .local) where steps.isEmpty
+            && (metrics.pressedMenuItem || engine.fastPath.evaluate(
+                transcript: transcript, sessionOpen: context.sessionOpen, snapshot: snapshot,
+                lastActionLine: context.history.last?.redactedLine).intent != nil):
             return .local(steps: [], spokenReply: nil)
         case let .steps(steps, _, .local) where steps.isEmpty:
             return .local(steps: [], spokenReply: setAsideReply(transcript, context: context, snapshot: snapshot))
@@ -432,6 +433,7 @@ public struct SessionAssembly: Sendable {
                                       applicationResolver: installedApplications,
                                       textInserter: AXTextInserter(),
                                       pointerGuide: AzougueCursorGuide(),
+                                      menuCommand: AXMenuCommand(),
                                       logSink: StderrLogSink())
         // A recording says nothing of the microphone of this Mac.
         let isRecording = mayOpenStopMicrophone != nil
@@ -456,7 +458,8 @@ public struct SessionAssembly: Sendable {
             newItemMenuProbe: AXNewItemMenuProbe(), stopListener: stopListener,
             mediaPlayback: mediaPlayback, recentRequest: recentRequest,
             measureVoice: { await VoiceInTheRoom.measure($0, at: $1) }, mayTakeWordsInDoubt: mayTakeWordsInDoubt,
-            openApplications: WorkspaceOpenApplications()),
+            openApplications: WorkspaceOpenApplications(),
+            clipboardChanges: { NSPasteboard.general.changeCount }),
             configuration: .init(silentMode: silent, reopenListeningOnAsk: reopenListeningOnAsk,
                                  answerShortcut: answerShortcut),
             applicationResolver: installedApplications.map(RoutingServices.resolver))

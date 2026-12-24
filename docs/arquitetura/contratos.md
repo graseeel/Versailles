@@ -156,7 +156,7 @@ Formato texto, uma ação por linha, à moda do Freefall:
 - `click 640,380 right x2`
 - `type "voos para Lisboa" @e7`
 - `press cmd+t`
-- `scroll @e3 0,-400`
+- `scroll @e3 0,-400` (`dy` negativo desce). Na leitura também vale a palavra, que é a que o modelo aprende quando o pedido é de rolar: `scroll @e3 down`, `up`, `top` ou `bottom`
 - `open "Safari"`
 - `open-url https://…`
 - `wait 300`
@@ -482,3 +482,10 @@ As fixtures ficam em `Tests/Fixtures/`. Inclua pelo menos um snapshot AX realist
 - `OpenApplicationsListing` (Runtime) e `SessionCoordinator.Dependencies.openApplications`: os apps abertos, o usado por último primeiro. Sem ele, só contam os instalados.
 - `SessionCoordinatorConfiguration.launchedApplicationFrontTimeout` (Runtime): a espera por um app que estava fechado.
 - `RouterSessionContext.plannerHint` (Runtime): o `RoutingContext.plannerHint` também na primeira rodada. Um rascunho feito sem ele não serve.
+- `RecentConversation.Text.start`, `isMoreOfTheLast` e `isOfThePerson` (Runtime): onde o texto começa no campo, se continua o de antes e se é da pessoa, só com a mudança que ela pediu.
+- `ScrollWay` (Core): para onde vai uma rolagem dita em palavra (`down`, `up`, `top`, `bottom`) e quantos pontos ela anda. A linha canônica continua em números.
+- `StepScene.targetFrame` (Core): onde estava o elemento do passo, para reconhecer o mesmo controle quando o nome dele muda com o estado (uma caixa marcada).
+- `SessionCoordinator.Dependencies.clipboardChanges` (Runtime): quantas vezes algo foi copiado, nunca o quê. Serve para saber se um `cmd+c` copiou mesmo. Sem ele, ninguém duvida da cópia.
+- `MenuCommandPressing.pressMenuItem(titledAnyOf:inSubmenuTitledAnyOf:in:timeout:)` (Runtime): o mesmo para um item de um submenu ("Mover e Redimensionar" → "Esquerda"). Quem não implementa responde `notPressed`.
+- `ActionExecutor(menuCommand:)` (Runtime): põe a janela na metade da tela pelo item do menu Janela quando o passo é a tecla do macOS para isso (`WindowHalf`). Sem ele, a tecla é enviada.
+- `RoutingMetrics.pressedMenuItem` (Runtime): um item de menu já fez o pedido, ou o começo dele. Sem passos a dar, não há o que explicar.

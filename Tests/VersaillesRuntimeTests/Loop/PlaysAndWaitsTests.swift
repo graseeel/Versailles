@@ -347,4 +347,18 @@ struct WaitingAnswersTests {
         #expect(await router.continuationContexts.count == 1)
         #expect(await harness.overlay.states.filter { $0.0 == .error }.compactMap(\.1) == [PlannerRoundPolicy.waitedForNothingMessage()])
     }
+
+    @Test("the answer after a wait for nothing is told that nothing is coming, with no round more")
+    func toldThatNothingIsComing() async {
+        let told = PlannerRoundPolicy.waitedForNothingNote(after: nil)
+        for (screens, note) in [(["Lembrete"], told), (["Lembrete", "Lembrete", "Lembrete com data"], nil), (["Lembrete", "Lembrete", "Carregando…"], nil)] {
+            let model = TimedPlannerModel(rounds: [["click @a"], ["wait 500"], ["done"]], screen: { index in
+                LoopTestFixtures.snapshot(elements: [item("a", .link, "Título"), item("s", .staticText, screens[min(index.map { $0 + 1 } ?? 0, screens.count - 1)])])
+            })
+            #expect(await model.run("me lembra de pagar o aluguel").shownErrors.isEmpty)
+            #expect(model.plannerNotes == [nil, nil, note], "\(screens)")
+        }
+        #expect(PlannerRoundPolicy.waitedForNothingNote(after: .openURL(URL(string: "https://example.com")!)) == nil, "a page may still be on its way")
+        #expect(PlannerRoundPolicy.waitedForNothingNote(after: .openApplication(name: "Mail")) == nil)
+    }
 }

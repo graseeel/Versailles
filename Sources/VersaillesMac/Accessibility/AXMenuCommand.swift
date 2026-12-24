@@ -10,8 +10,9 @@ import VersaillesRuntime
 /// cursor does not move.
 ///
 /// Reads only the direct items of each top menu, left to right, never the Apple menu (the system's) and never a
-/// submenu. Titles compare without case, accents or a trailing ellipsis (`ScreenIntentResolver.normalizedName`).
-/// A disabled item is skipped: an enabled one further on may still match.
+/// submenu, unless one is asked for by its title ("Mover e Redimensionar" → "Esquerda"). Titles compare without case,
+/// accents or a trailing ellipsis (`ScreenIntentResolver.normalizedName`). A disabled item is skipped: an enabled one
+/// further on may still match.
 ///
 /// Bounded by `timeout` in total, like `AXNewItemMenuProbe`: each accessibility call gets only the time left, and the
 /// caller has `.notPressed` as soon as the time is up before the press. A press already sent whose answer is unclear
@@ -23,8 +24,19 @@ public struct AXMenuCommand: MenuCommandPressing {
     public init() {}
 
     public func pressMenuItem(titledAnyOf titles: [String], in app: AppRef, timeout: Duration) async -> MenuCommandOutcome {
+        await press(titles, submenus: [], in: app, seconds: AXNewItemMenuProbe.boundedSeconds(timeout))
+    }
+
+    public func pressMenuItem(
+        titledAnyOf titles: [String], inSubmenuTitledAnyOf submenus: [String], in app: AppRef, timeout: Duration
+    ) async -> MenuCommandOutcome {
+        guard !submenus.isEmpty else { return .notPressed }
+        let seconds = Double(timeout.components.seconds) + Double(timeout.components.attoseconds) / 1e18
+        return await press(titles, submenus: submenus, in: app, seconds: max(0.01, min(1, seconds)))
+    }
+
+    private func press(_ titles: [String], submenus: [String], in app: AppRef, seconds: Double) async -> MenuCommandOutcome {
         guard app.pid > 0, !titles.isEmpty, AXIsProcessTrusted() else { return .notPressed }
-        let seconds = AXNewItemMenuProbe.boundedSeconds(timeout)
         let started = ContinuousClock.now
         let deadline = started.advanced(by: .milliseconds(Int((seconds * 1000).rounded())))
         let pid = app.pid
@@ -32,7 +44,7 @@ public struct AXMenuCommand: MenuCommandPressing {
             let once = ResumeOnce(continuation)
             let pressing = OSAllocatedUnfairLock(initialState: false)
             Self.queue.async {
-                once.resume(Self.press(titles: titles, in: AXCommandMenuBar(pid: pid, deadline: deadline),
+                once.resume(Self.press(titles: titles, submenus: submenus, in: AXCommandMenuBar(pid: pid, deadline: deadline),
                                        isPastDeadline: { ContinuousClock.now >= deadline },
                                        willPress: { pressing.withLock { $0 = true } }))
             }
@@ -75,14 +87,26 @@ public struct AXMenuCommand: MenuCommandPressing {
     }
 
     /// Presses the first enabled direct item of the top menus (the Apple menu, index 0, is never read) whose title
-    /// is one of `titles`.
-    static func press<Bar: CommandMenuBar>(titles: [String], in bar: Bar, isPastDeadline: () -> Bool,
+    /// is one of `titles`; with `submenus`, of the submenu that has one of those titles.
+    static func press<Bar: CommandMenuBar>(titles: [String], submenus: [String] = [], in bar: Bar, isPastDeadline: () -> Bool,
                                            willPress: () -> Void = {}) -> Search {
-        let wanted = Set(titles.map(ScreenIntentResolver.normalizedName).filter { !$0.isEmpty })
-        guard let menus = bar.topMenus() else { return Search(result: .notPressed, reason: .noMenuBar) }
-        var search = Search(result: .notPressed, reason: .notFound)
+        let wanted = names(titles)
+        guard let top = bar.topMenus() else { return Search(result: .notPressed, reason: .noMenuBar) }
+        var menus = Array(top.dropFirst())
+        if !submenus.isEmpty {
+            let holders = names(submenus)
+            var holder: Bar.Element?
+            // The Window menu is one of the last.
+            for menu in menus.reversed() where holder == nil && !isPastDeadline() {
+                holder = bar.directItems(of: menu)?.first { item in
+                    !isPastDeadline() && bar.title(of: item).map { holders.contains(ScreenIntentResolver.normalizedName($0)) } == true
+                }
+            }
+            menus = [holder].compactMap { $0 }
+        }
+        var search = Search(result: .notPressed, reason: isPastDeadline() ? .timedOut : .notFound)
         var sawDisabled = false
-        for menu in menus.dropFirst() {
+        for menu in menus {
             guard !isPastDeadline() else { return Search(result: .notPressed, reason: .timedOut, menusRead: search.menusRead, itemsRead: search.itemsRead) }
             guard let items = bar.directItems(of: menu) else { continue }
             search.menusRead += 1
@@ -116,6 +140,10 @@ public struct AXMenuCommand: MenuCommandPressing {
         if sawDisabled { search.reason = .disabled }
         return search
     }
+
+    private static func names(_ titles: [String]) -> Set<String> {
+        Set(titles.map(ScreenIntentResolver.normalizedName).filter { !$0.isEmpty })
+    }
 }
 
 /// What the menu command needs from an app's menu bar.
@@ -123,7 +151,7 @@ protocol CommandMenuBar {
     associatedtype Element
     /// The top menus, left to right (the Apple menu first); nil when the app has no menu bar to read.
     func topMenus() -> [Element]?
-    /// The direct items of a top menu: the items of its menu, not those of their submenus.
+    /// The direct items of a top menu, or of an item that opens a submenu: the items of its menu, not those of their submenus.
     func directItems(of topMenu: Element) -> [Element]?
     func title(of item: Element) -> String?
     func isEnabled(_ item: Element) -> Bool

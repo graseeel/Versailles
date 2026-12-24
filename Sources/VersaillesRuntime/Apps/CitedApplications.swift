@@ -34,6 +34,15 @@ public struct CitedApplicationFinder: Sendable {
         self.openBundleIDs = openBundleIDs
     }
 
+    /// The application `name`, as written, is the whole name of; the one in front too. One that is not open counts only when
+    /// it was written as a name, as in `cited`.
+    func application(named name: String) -> CitedApplication? {
+        guard let application = applications.application(wholeNamed: name) else { return nil }
+        let isOpen = openBundleIDs().contains(application.bundleID)
+        guard isOpen || name.first?.isUppercase == true else { return nil }
+        return CitedApplication(displayName: application.displayName, bundleID: application.bundleID, isOpen: isOpen)
+    }
+
     /// In the order they were said, the longest name first where two start at the same word. Whole names only: a word
     /// that merely starts or resembles an app's name is not a citation.
     ///

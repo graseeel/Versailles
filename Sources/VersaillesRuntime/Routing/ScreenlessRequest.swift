@@ -229,6 +229,7 @@ extension TurnRouterEngine: ScreenlessRouting {
             transcript: transcript, sessionOpen: context.sessionOpen, snapshot: snapshot,
             lastActionLine: RouterSessionContext(context).lastActionLine)
         guard decision.clarification == nil, !decision.stop else { return false }
+        if decision.route != .ignore, windowSteps(transcript, on: snapshot) != nil { return true }
         if let request = fieldTyping(transcript, decision, on: snapshot), let plan = plan(request, on: snapshot, generation: nil) {
             if case .model = plan { return false }
             return true

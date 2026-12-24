@@ -352,9 +352,12 @@ struct PlannerStreamCore {
     private var openQuotedLines: [String] = []
     private var openQuotedBytes = 0
     private var hasReadStep = false
+    private var hasInvalidLine = false
     /// The first sentence of an answer that has no step yet. If none comes, the answer was only words, and that is
     /// an unreadable answer, not an empty one.
     private var unansweredCommentary: String?
+    /// The reason of a `cannot` written as a note. If nothing else comes, it is all the person can be told.
+    private var notedReason: String?
     private(set) var isTerminal = false
     /// The note said "fact", or "talk": what is answered does not come from the screen.
     private var notedFact = false
@@ -492,8 +495,14 @@ struct PlannerStreamCore {
         if batch.failure == nil, !batch.isTerminal, !openQuotedLines.isEmpty {
             releaseOpenQuotedLines(into: &batch)
         }
-        if batch.failure == nil, !batch.isTerminal, !hasReadStep, let commentary = unansweredCommentary {
-            recordInvalidLine(commentary, reason: "only words, no plan line", into: &batch)
+        if batch.failure == nil, !batch.isTerminal, !hasReadStep {
+            if let commentary = unansweredCommentary {
+                recordInvalidLine(commentary, reason: "only words, no plan line", into: &batch)
+            } else if let reason = notedReason, !hasInvalidLine {
+                isTerminal = true
+                batch.isTerminal = true
+                batch.steps.append(.control(isUnaddressed ? .notForIt : .cannot(reason)))
+            }
         }
 
         buffer.removeAll(keepingCapacity: false)
@@ -649,13 +658,15 @@ struct PlannerStreamCore {
         return inQuotes || escaping
     }
 
-    private mutating func processLine(_ line: String, into batch: inout PlannerParseBatch) {
+    private mutating func processLine(_ written: String, into batch: inout PlannerParseBatch) {
+        let line = Self.withoutLabel(written)
         if isIgnoredNoise(line) {
             consecutiveInvalidLines = 0
             // The bare word: "# fact: the box shows …" is a note about the screen, whatever it calls itself.
             if line.hasPrefix("#") {
-                let note = line.drop(while: { $0 == "#" || $0 == " " }).lowercased()
-                (notedFact, notedTalk) = (["fact", "talk"].contains(note), note == "talk")
+                let note = String(line.drop(while: { $0 == "#" || $0 == " " }))
+                (notedFact, notedTalk) = (["fact", "talk"].contains(note.lowercased()), note.lowercased() == "talk")
+                notedReason = reason(inNote: note) ?? notedReason
             }
             if Self.opensQuotation(line) { endAtQuotation(line, into: &batch) }
             return
@@ -693,7 +704,8 @@ struct PlannerStreamCore {
             return
         }
 
-        guard let written = Action(line: line) ?? Self.scrollWithoutPoint(line) else {
+        guard let written = Action(line: line) ?? Self.scrollWithoutPoint(line) ?? Self.openWithActivateFields(line)
+            ?? Self.typeWithTargetFirst(line) ?? actionOnNamedElement(line) else {
             recordInvalidLine(line, reason: "not a canonical action line or planner control", into: &batch)
             return
         }
@@ -816,6 +828,7 @@ struct PlannerStreamCore {
         into batch: inout PlannerParseBatch
     ) {
         consecutiveInvalidLines += 1
+        hasInvalidLine = true
         batch.steps.append(.lineError(PlannerLineError(
             lineNumber: lineNumber,
             reason: reason,
@@ -849,13 +862,72 @@ struct PlannerStreamCore {
         return isSentenceOpening || !commandWords.contains(letters)
     }
 
-    /// `scroll X,Y 0,-600`: the grammar's own `X,Y` copied where a point goes. The model does it when no place in
-    /// particular is meant, so it is the scroll without a target, `scroll focused 0,-600`. Only for a scroll: a click or
-    /// a drag with no point has nothing to act on and stays an unreadable line.
+    /// `scroll X,Y down`: the grammar's own `X,Y` copied where a point goes. The model does it when no place in
+    /// particular is meant, so it is the scroll without a target, `scroll focused down`, and so is a bare `scroll down`.
+    /// Only for a scroll: a click or a drag with no point has nothing to act on and stays an unreadable line.
     private static func scrollWithoutPoint(_ line: String) -> Action? {
         let words = line.split(whereSeparator: \.isWhitespace)
-        guard words.count == 3, words[0].lowercased() == "scroll", words[1].lowercased() == "x,y" else { return nil }
-        return Action(line: "scroll focused \(words[2])")
+        guard let way = words.last, words.first?.lowercased() == "scroll",
+              words.count == 3 ? words[1].lowercased() == "x,y" : words.count == 2 && ScrollWay(rawValue: String(way)) != nil
+        else { return nil }
+        return Action(line: "scroll focused \(way)")
+    }
+
+    /// `open "Notas" com.apple.Notes 516`: the fields of `activate` written after `open`. The app is the one named first.
+    private static func openWithActivateFields(_ line: String) -> Action? {
+        guard line.lowercased().hasPrefix("open "),
+              case let .activate(app)? = Action(line: "activate" + line.dropFirst(4)), !app.name.isEmpty else { return nil }
+        return .openApplication(name: app.name)
+    }
+
+    /// `type @e5 "text"`: the place before the words, as `set-value` has it. Of two quoted texts neither is the place.
+    private static func typeWithTargetFirst(_ line: String) -> Action? {
+        guard line.lowercased().hasPrefix("type "), line.last == "\"", let text = line.firstIndex(of: "\"") else { return nil }
+        let target = line[..<text].dropFirst(5).trimmingCharacters(in: .whitespaces)
+        return target.isEmpty ? nil : Action(line: "type \(line[text...]) \(target)")
+    }
+
+    /// `action: click @e10`: the step after a word that only says it is one. The word alone, with nothing after it, still
+    /// announces a quotation.
+    private static func withoutLabel(_ line: String) -> String {
+        line.range(of: #"^action:\s+(?=\S)"#, options: [.regularExpression, .caseInsensitive]).map { String(line[$0.upperBound...]) } ?? line
+    }
+
+    /// `click button "Add Time"`: written the way `<history>` tells the steps done, by role and name, which the model picks up
+    /// from there. It is the one element of this screen called so; with two of them, or none, the line stays unreadable.
+    private func actionOnNamedElement(_ line: String) -> Action? {
+        guard let head = line.range(of: #"^(?:click|scroll|element-action|set-value|type "(?:[^"\\]|\\.)*") "#, options: .regularExpression),
+              let named = line.range(of: #"^(?:[A-Za-z]+ )?"(?:[^"\\]|\\.)+""#, options: .regularExpression, range: head.upperBound..<line.endIndex)
+        else { return nil }
+        let step = line[..<head.upperBound], rest = line[named.upperBound...]
+        // `click checkbox "Done" @e16`, `click menuItem "Tomorrow" (@e23)`: the reference is there, and the name only tells it.
+        if let reference = rest.range(of: #"^ \(?@\w+\)?"#, options: .regularExpression) {
+            return Action(line: "\(step)\(rest[reference].filter { !" ()".contains($0) })\(rest[reference.upperBound...])")
+        }
+        let words = line[named].split(separator: "\"", maxSplits: 1, omittingEmptySubsequences: false)
+        let role = words[0].trimmingCharacters(in: .whitespaces).lowercased()
+        // `type "a" "b"` does not say which of the two is a place.
+        guard !role.isEmpty || !step.hasPrefix("type") else { return nil }
+        let name = Self.normalizedScreenText(words[1].dropLast().replacingOccurrences(of: "\\\"", with: "\"")).lowercased()
+        var found = elements.filter { element in
+            guard role.isEmpty || PlannerPromptBuilder.displayName(element.role).lowercased() == role else { return false }
+            let own = [element.label, element.title, element.placeholder, element.role == .staticText ? element.value : nil]
+                .compactMap { $0.map(Self.normalizedScreenText) }.first { !$0.isEmpty }?.lowercased()
+            // A long name comes cut, as it was shown.
+            return own == name || name.last == "…" && own?.hasPrefix(name.dropLast()) == true
+        }
+        // The control, not the words drawn in it.
+        if found.count > 1, role.isEmpty { found = found.filter { Self.controlRoles.contains($0.role) } }
+        guard found.count == 1 else { return nil }
+        return Action(line: "\(step)@\(found[0].id.rawValue)\(rest)")
+    }
+
+    /// `# cannot "REASON"` and `# cannot: REASON`: the control written as a note. `# cannot find it here; …` is only a note.
+    private func reason(inNote note: String) -> String? {
+        if case let .valid(.cannot(reason)) = parseControl(note) { return reason }
+        guard note.lowercased().hasPrefix("cannot:") else { return nil }
+        let reason = note.dropFirst(7).trimmingCharacters(in: CharacterSet(charactersIn: "\"").union(.whitespaces))
+        return reason.isEmpty ? nil : reason
     }
 
     private static func startsWithCommand(_ line: String) -> Bool {

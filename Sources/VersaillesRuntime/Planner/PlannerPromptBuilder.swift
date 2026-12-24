@@ -68,6 +68,8 @@ public struct PlannerPromptBuilder: Sendable {
     public var privacyRedactor: PrivacyRedactor
     /// Tells what a request asks of the last text; the router's own, which knows the applications.
     var fastPath = FastPathEngine()
+    /// For the day and the hour a request about time is told (`RequestHints`).
+    var calendar = Calendar.autoupdatingCurrent
 
     public init(
         configuration: PlannerPromptConfiguration = PlannerPromptConfiguration(),
@@ -125,8 +127,8 @@ public struct PlannerPromptBuilder: Sendable {
         // N2: a request that names withheld data (a password, a card) also carries the fixed sentence that
         // the model may neither ask for it nor use it, on every round, the first one included.
         let withheld = PlannerRoundPolicy.withheldDataNote(WithheldRequestData.kinds(in: transcript.text))
-        let told = PlannerRoundPolicy.joinedNotes(PlannerRoundPolicy.joinedNotes(citedApplicationsNote(citedApplications), withheld), hint)
-        let notes = PlannerRoundPolicy.joinedNotes(told, note)
+        let hints = RequestHints.note(for: transcript.text, now: transcript.updatedAt, calendar: calendar)
+        let notes = [citedApplicationsNote(citedApplications), withheld, hint, hints, note].reduce(nil, PlannerRoundPolicy.joinedNotes)
         if let note = notes?.trimmingCharacters(in: .whitespacesAndNewlines),
            !note.isEmpty {
             userContent.append(.text("<runtime>\n\(note)\n</runtime>"))
@@ -856,6 +858,10 @@ public struct PlannerPromptBuilder: Sendable {
         guard var line = entry.redactedLine else { return nil }
         // Hidden first: cut in the middle, a secret is no longer recognized.
         func shown(_ text: String) -> String { quoted(shortened(privacyRedactor.redactText(text).text, maxCharacters: 60)) }
+        // In the word the model writes: the numbers of a scroll done would teach it back the sign it gets wrong.
+        if case let .scroll(_, dx, dy)? = Action(line: line), let way = ScrollWay(dx: dx, dy: dy), let space = line.lastIndex(of: " ") {
+            line.replaceSubrange(space..., with: " \(way.rawValue)")
+        }
         if let name = entry.scene?.targetName, let role = entry.scene?.targetRole,
            let reference = line.range(of: #"@[^\s"]+"#, options: .regularExpression) {
             line.replaceSubrange(reference, with: "\(Self.displayName(role)) \(shown(name))")

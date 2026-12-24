@@ -379,6 +379,96 @@ private extension SettingsLine {
     }
 }
 
+/// With Ctrl+Shift, which writes nothing on any keyboard.
+@Suite struct WindowsShortcutSettingsTests {
+    /// Windows, where other programs have the `taken` ones.
+    private static func bench(saved: String? = nil, taken: Set<String> = []) throws -> (Bench, Asked) {
+        let asked = Asked(), bench = try Bench {
+            $0.setShortcut = { shortcut, name in
+                asked.note("\(shortcut.text) \(name)")
+                return !taken.contains(shortcut.text)
+            }
+        }
+        if let saved { bench.defaults.set(saved, forKey: WindowsShortcut.defaultsKey) }
+        return (bench, asked)
+    }
+
+    private static func page(_ bench: Bench) async -> (keys: [String]?, problem: String?, canRestore: Bool) {
+        let lines = await bench.settings.lines, first = lines.firstIndex { if case .page(.shortcut, _, _) = $0 { true } else { false } }!
+        let page = lines[first...].dropFirst().prefix { if case .page = $0 { false } else { true } }
+        return (page.lazy.compactMap { if case let .keys(names) = $0 { names } else { nil } }.first,
+                page.lazy.compactMap { if case let .status(.bad, why) = $0 { why } else { nil } }.first, page.contains { $0.id == "shortcut.restore" })
+    }
+
+    @Test func theAppOpensWithTheSavedOnesInForce() async throws {
+        let (bench, asked) = try Self.bench(saved: "6,120")
+        defer { bench.end() }
+        PillThemeSettings(theme: .dark).save(to: bench.defaults)
+        await bench.settings.start()
+        #expect(asked.take() == ["6,120 Ctrl+Shift+F9"] && bench.asked.take() == ["theme dark"])
+        #expect(await Self.page(bench) == (["Ctrl", "Shift", "F9"], nil, true))
+    }
+
+    @Test func theFactoryOnesAreForWhoRecordedNone() async throws {
+        let (bench, asked) = try Self.bench(taken: ["3,32"])
+        defer { bench.end() }
+        await bench.settings.start()
+        #expect(asked.take() == ["3,32 Ctrl+Alt+Espaço", "6,32 Ctrl+Shift+Espaço"])
+        #expect(await Self.page(bench) == (["Ctrl", "Shift", "Espaço"], nil, false))
+    }
+
+    @Test func aSavedOneThatAnotherProgramTookIsSaidAndKept() async throws {
+        let (bench, _) = try Self.bench(saved: "6,120", taken: ["6,120"])
+        defer { bench.end() }
+        await bench.settings.start()
+        #expect(await Self.page(bench) == (["Ctrl", "Alt", "Espaço"], "Outro programa já usa Ctrl+Shift+F9. Tente outra combinação.", true))
+        #expect(bench.defaults.string(forKey: WindowsShortcut.defaultsKey) == "6,120", "for when that program is gone")
+        await bench.take("shortcut.restore\t")
+        #expect(await Self.page(bench) == (["Ctrl", "Alt", "Espaço"], nil, false))
+    }
+
+    @Test func theOneRecordedIsInForceAndSaved() async throws {
+        let (bench, asked) = try Self.bench()
+        defer { bench.end() }
+        await bench.settings.start()
+        await bench.take("shortcut.record\t", "shortcut.record\t6,120")
+        #expect(asked.take().last == "6,120 Ctrl+Shift+F9")
+        #expect(await Self.page(bench) == (["Ctrl", "Shift", "F9"], nil, true))
+        #expect(bench.defaults.string(forKey: WindowsShortcut.defaultsKey) == "6,120")
+        await bench.take("shortcut.record\t3,32")
+        #expect(await Self.page(bench) == (["Ctrl", "Alt", "Espaço"], nil, false))
+        #expect(bench.defaults.string(forKey: WindowsShortcut.defaultsKey) == nil)
+    }
+
+    @Test(arguments: [
+        ("2,67", "Essa combinação é do Windows ou dos programas. Use duas entre Ctrl, Alt e Shift com outra tecla, ou só uma de F1 a F11."),
+        ("6,120", "Outro programa já usa Ctrl+Shift+F9. Tente outra combinação."),
+        ("6,0", "Outro programa já usa essa combinação com Ctrl+Shift. Tente outra."),
+    ]) func aRefusedOneChangesNothingAndTheReasonIsThereUntilTheNextAnswer(_ pressed: String, _ why: String) async throws {
+        let (bench, _) = try Self.bench(taken: ["6,120"])
+        defer { bench.end() }
+        await bench.settings.start()
+        await bench.take("shortcut.record\t\(pressed)")
+        #expect(await Self.page(bench) == (["Ctrl", "Alt", "Espaço"], why, false))
+        #expect(bench.defaults.string(forKey: WindowsShortcut.defaultsKey) == nil)
+        let refused = await bench.settings.lines
+        await bench.take("shortcut.record\t")
+        #expect(await bench.settings.lines == refused, "with other lines the window makes the page again, and gives up the recording")
+        await bench.take("shortcut.record\t5,121")
+        #expect(await Self.page(bench) == (["Alt", "Shift", "F10"], nil, true))
+    }
+
+    @Test func withoutAnyThePageSaysSo() async throws {
+        let (bench, _) = try Self.bench(taken: ["3,32", "6,32"])
+        defer { bench.end() }
+        await bench.settings.start()
+        #expect(await Self.page(bench) == (nil, nil, false))
+        #expect(await bench.settings.lines.contains(.row("Nenhum", "Outros programas já usam os de fábrica. Grave um seu.")))
+        await bench.take("shortcut.record\t6,120", "shortcut.restore\t")
+        #expect(await Self.page(bench) == (["Ctrl", "Shift", "F9"], "Outro programa já usa Ctrl+Alt+Espaço. Tente outra combinação.", true), "the recorded one stays")
+    }
+}
+
 /// Provedores: nothing changes before the button, and then all of it or nothing.
 @Suite struct WindowsProviderSettingsTests {
     @Test func whoNeverChoseOneStartsWithQuebraGalho() async throws {

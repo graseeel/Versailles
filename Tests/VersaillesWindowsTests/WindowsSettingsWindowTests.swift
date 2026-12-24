@@ -24,11 +24,16 @@ final class HiddenSettings: @unchecked Sendable {
 
     init(_ page: [SettingsLine], _ section: SettingsSection? = nil) {
         host.onAction = { [weak self] action in
-            guard let self, case let .settingsChanged(change) = action else { return }
-            lock.withLock { changes.append(change.replacingOccurrences(of: "\t", with: "=")) }
+            switch action {
+            case let .settingsChanged(change): self?.note(change.replacingOccurrences(of: "\t", with: "="))
+            case .hotkeyPressed: self?.note("hotkey")
+            default: break
+            }
         }
         open(page, section)
     }
+
+    private func note(_ change: String) { lock.withLock { changes.append(change) } }
 
     func open(_ page: [SettingsLine], _ section: SettingsSection? = nil) {
         host.openSettings(SettingsLine.encode(page), section: section, hidden: true)
@@ -45,7 +50,7 @@ final class HiddenSettings: @unchecked Sendable {
         while ContinuousClock().measure({ _ = host.invocationGivesWay() }) >= .seconds(1) {}
     }
 
-    /// What the window told since the last time, `id=value` each. A click gives the focus, and with it the window is the
+    /// What the window told since the last time, `id=value` each, and `hotkey`. A click gives the focus, and with it the window is the
     /// active one of its own thread: not what these tests ask about.
     func heard() -> [String] {
         lock.withLock { defer { changes = [] }; return changes }.filter { $0 != "window.activated=" }

@@ -199,7 +199,8 @@ void versailles_win_ui_settings_set_test_result(void* handle, const char* messag
 // The line under "Voz neste computador" and the menu of its button: one item per line, "flags<TAB>command<TAB>label",
 // flags being c (checked) and d (disabled); an empty line is a separator.
 void versailles_win_ui_settings_set_voice(void* handle, const char* status_utf8, const char* menu_utf8);
-int versailles_win_ui_set_hotkey(void* handle, unsigned int modifiers, unsigned int vk);
+// The keys that open the bar (MOD_*, VK_*), and the name the bar shows. 0 when another program has them: the ones before stay.
+int versailles_win_ui_set_hotkey(void* handle, unsigned int modifiers, unsigned int vk, const char* name_utf8);
 
 #ifdef __cplusplus
 }

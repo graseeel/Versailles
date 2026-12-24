@@ -200,8 +200,10 @@ struct UiEngine {
     // Shell state
     HICON trayIconHandle = nullptr;
     bool trayAdded = false;
+    int hotkeyId = HOTKEY_ID;       // or the one after it: the next shortcut is registered before this one goes
     UINT registeredHotkeyVk = 0;
     UINT registeredHotkeyMods = 0;
+    std::wstring hotkeyName;
 
     // Invocation bar
     HWND invocationHwnd = nullptr;
@@ -2111,11 +2113,9 @@ void drawInvocation(UiEngine* e, HWND hwnd, Graphics& g) {
     line.SetLineAlignment(StringAlignmentCenter);
     const std::wstring title = !e->invocationStatusText.empty() ? wideFromUtf8(e->invocationStatusText)
         : e->invocationListening ? L"Ouvindo. Fale ou digite." : L"Pronto. Fale ou digite.";
-    const wchar_t* shortcut = !e->registeredHotkeyVk ? L""
-        : e->registeredHotkeyMods & MOD_SHIFT ? L"Ctrl+Shift+Space" : L"Ctrl+Alt+Space";
     const REAL width = L.btnVoice.left - 60 * s;
     g.DrawString(title.c_str(), -1, &fonts.title, RectF(54 * s, 11 * s, width, 21 * s), &line, &primary);
-    g.DrawString(shortcut, -1, &fonts.hint, RectF(54 * s, 31 * s, width, 17 * s), &line, &secondary);
+    g.DrawString(e->hotkeyName.c_str(), -1, &fonts.hint, RectF(54 * s, 31 * s, width, 17 * s), &line, &secondary);
 
     GraphicsPath field;
     roundRectPath(field, RectF(L.field.left + s / 2, L.field.top + s / 2, L.field.right - L.field.left - s, L.field.bottom - L.field.top - s), 14 * s);
@@ -3338,9 +3338,7 @@ LRESULT CALLBACK hostProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lParam) {
         }
         return 0;
     case WM_HOTKEY:
-        if (e && wParam == HOTKEY_ID) {
-            fireAction(e, 4, "");
-        }
+        if (e && !settings::tookHotkey(LOWORD(lParam), HIWORD(lParam))) fireAction(e, 4, "");
         return 0;
     case WM_WTSSESSION_CHANGE:
         if (e && (wParam == WTS_SESSION_LOCK || wParam == WTS_CONSOLE_DISCONNECT || wParam == WTS_REMOTE_DISCONNECT)) {
@@ -3482,6 +3480,7 @@ DWORD WINAPI uiThreadProc(LPVOID param) {
             if (!RegisterHotKey(e->hostHwnd, HOTKEY_ID, mods, VK_SPACE)) continue;
             e->registeredHotkeyMods = mods;
             e->registeredHotkeyVk = VK_SPACE;
+            e->hotkeyName = mods & MOD_SHIFT ? L"Ctrl+Shift+Space" : L"Ctrl+Alt+Space";
             break;
         }
         createInvocationBar(e);
@@ -3500,7 +3499,7 @@ DWORD WINAPI uiThreadProc(LPVOID param) {
     // Cleanup (timers die with their windows).
     settings::close();
     if (e->registeredHotkeyVk) {
-        UnregisterHotKey(e->hostHwnd, HOTKEY_ID);
+        UnregisterHotKey(e->hostHwnd, e->hotkeyId);
     }
     removeTrayIcon(e);
     if (e->trayIconHandle) {
@@ -3867,26 +3866,25 @@ void versailles_win_ui_settings_set_voice(void* handle, const char* status_utf8,
     });
 }
 
-int versailles_win_ui_set_hotkey(void* handle, unsigned int modifiers, unsigned int vk) {
+int versailles_win_ui_set_hotkey(void* handle, unsigned int modifiers, unsigned int vk, const char* name_utf8) {
     UiEngine* e = static_cast<UiEngine*>(handle);
-    if (!e || !e->hostHwnd) return 0;
-    HANDLE done = CreateEventW(nullptr, TRUE, FALSE, nullptr);
-    int result = 0;
-    postCommand(e, [e, modifiers, vk, done, &result] {
-        if (e->registeredHotkeyVk) {
-            UnregisterHotKey(e->hostHwnd, HOTKEY_ID);
-            e->registeredHotkeyVk = 0;
-        }
-        if (vk != 0 && RegisterHotKey(e->hostHwnd, HOTKEY_ID, modifiers, vk)) {
+    if (!e || !e->hostHwnd || !vk) return 0;
+    auto answer = std::make_shared<std::promise<int>>();
+    auto done = answer->get_future();
+    postCommand(e, [e, modifiers, vk, name = wideFromUtf8(name_utf8 ? name_utf8 : ""), answer] {
+        if (vk != e->registeredHotkeyVk || modifiers != e->registeredHotkeyMods) {
+            const int next = e->hotkeyId == HOTKEY_ID ? HOTKEY_ID + 1 : HOTKEY_ID;
+            if (!RegisterHotKey(e->hostHwnd, next, modifiers, vk)) return answer->set_value(0);
+            if (e->registeredHotkeyVk) UnregisterHotKey(e->hostHwnd, e->hotkeyId);
+            e->hotkeyId = next;
             e->registeredHotkeyMods = modifiers;
             e->registeredHotkeyVk = vk;
-            result = 1;
         }
-        SetEvent(done);
+        e->hotkeyName = name;
+        if (e->invocationHwnd) InvalidateRect(e->invocationHwnd, nullptr, FALSE);
+        answer->set_value(1);
     });
-    WaitForSingleObject(done, 3000);
-    CloseHandle(done);
-    return result;
+    return done.wait_for(std::chrono::seconds(3)) == std::future_status::ready ? done.get() : 0;
 }
 
 } // extern "C"

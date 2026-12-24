@@ -297,8 +297,6 @@ public final class WindowsSessionAssembly: @unchecked Sendable {
 
     /// `UserDefaults` key mirroring the settings window's silent-mode toggle.
     public static let silentModeDefaultsKey = "Versailles.silentMode"
-    /// `UserDefaults` key for the invocation hotkey (`"modifiers,vk"` decimal).
-    public static let hotkeyDefaultsKey = "Versailles.hotkey"
 
     private let includeConsoleHostsAsOwn: Bool
     private let secrets: any SecretStore

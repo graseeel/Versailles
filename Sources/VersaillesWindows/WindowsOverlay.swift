@@ -247,14 +247,10 @@ public final class WindowsUIHost: @unchecked Sendable {
         withHandle { versailles_win_ui_update_settings($0, description) }
     }
 
-    /// `modifiers`/`vk` are Win32 `MOD_*`/`VK_*` values.
-    @discardableResult
-    public func setHotkey(modifiers: UInt32, vk: UInt32) -> Bool {
-        lock.lock()
-        let handle = self.handle
-        lock.unlock()
-        guard let handle else { return false }
-        return versailles_win_ui_set_hotkey(handle, modifiers, vk) != 0
+    /// The keys that open the bar. False when another program has them: the ones before stay. `name`: what the bar shows.
+    func setShortcut(_ shortcut: WindowsShortcut, name: String) -> Bool {
+        guard let handle = lock.withLock({ handle }) else { return false }
+        return versailles_win_ui_set_hotkey(handle, shortcut.modifiers, shortcut.key, name) != 0
     }
 }
 

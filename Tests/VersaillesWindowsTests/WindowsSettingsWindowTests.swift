@@ -2,7 +2,19 @@ import CWinNative
 import CWinUIA
 import Foundation
 import Testing
+import VersaillesRuntime
 @testable import VersaillesWindows
+
+/// The window of that class of this process: the person may have their own Versailles open.
+func ownWindow(_ name: String) -> HWND? {
+    var window: HWND?, pid: DWORD = 0
+    while true {
+        window = name.withCString(encodedAs: UTF16.self) { FindWindowExW(nil, window, $0, nil) }
+        guard let window else { return nil }
+        GetWindowThreadProcessId(window, &pid)
+        if pid == GetCurrentProcessId() { return window }
+    }
+}
 
 /// Settings, opened beyond every screen and never active: nothing of it reaches the person's desktop.
 final class HiddenSettings: @unchecked Sendable {
@@ -39,16 +51,7 @@ final class HiddenSettings: @unchecked Sendable {
         lock.withLock { defer { changes = [] }; return changes }.filter { $0 != "window.activated=" }
     }
 
-    /// Of this process: the person may have their own Versailles open.
-    var window: HWND? {
-        var window: HWND?, pid: DWORD = 0
-        while true {
-            window = "VersaillesSettingsWindow".withCString(encodedAs: UTF16.self) { FindWindowExW(nil, window, $0, nil) }
-            guard let window else { return nil }
-            GetWindowThreadProcessId(window, &pid)
-            if pid == GetCurrentProcessId() { return window }
-        }
-    }
+    var window: HWND? { ownWindow("VersaillesSettingsWindow") }
 
     /// The controls of the page, from top to bottom.
     func controls(_ kind: String) -> [HWND] {
@@ -427,6 +430,30 @@ extension WindowsPillTests {
             #expect(abs(Int(width()) - before * scale / 96) <= 2, "\(width()) at \(scale)")
         }
         #expect(settings.text(settings.controls("EDIT")[0]) == "depois")
+    }
+
+    /// Whatever Windows uses, the bar is dark or light as chosen, at once.
+    @Test func theBarFollowsTheChosenTheme() throws {
+        let host = WindowsUIHost()
+        defer { host.stop() }
+        func brightness(_ theme: PillTheme) throws -> Int {
+            host.setTheme(theme)
+            host.overlayAnswer("Paris", isComplete: true)
+            _ = host.invocationGivesWay()
+            let window = try #require(ownWindow("VersaillesAnswer"))
+            SetWindowDisplayAffinity(window, DWORD(WDA_NONE)) // it leaves itself out of every picture of the screen
+            var r = RECT()
+            GetWindowRect(window, &r)
+            let screen = GetDC(nil), dc = CreateCompatibleDC(screen), bitmap = CreateCompatibleBitmap(screen, r.right - r.left, r.bottom - r.top)
+            defer { DeleteDC(dc); DeleteObject(bitmap); ReleaseDC(nil, screen) }
+            SelectObject(dc, bitmap)
+            #expect(PrintWindow(window, dc, UINT(PW_RENDERFULLCONTENT)))
+            var sum = 0
+            for x in stride(from: (r.right - r.left) / 4, to: (r.right - r.left) * 3 / 4, by: 7) { sum += Int(GetPixel(dc, x, (r.bottom - r.top) / 2) & 0xFF) }
+            return sum
+        }
+        let (dark, light) = (try brightness(.dark), try brightness(.light))
+        #expect(light > dark)
     }
 
     @Test func closingLeavesNothingBehind() throws {

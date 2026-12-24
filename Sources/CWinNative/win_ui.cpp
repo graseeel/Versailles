@@ -3787,6 +3787,19 @@ void versailles_win_ui_invocation_set_status(void* handle, const char* status_ut
     });
 }
 
+void versailles_win_ui_set_theme(void* handle, int theme) {
+    UiEngine* e = static_cast<UiEngine*>(handle);
+    if (!e) return;
+    postCommand(e, [e, theme] {
+        liquid::barTheme = theme;
+        // The pill and the answer draw themselves again all the time; the bar's glass, only when it comes.
+        if (!e->invocationShown) return;
+        ShowWindow(e->invocationHwnd, SW_HIDE);
+        positionInvocationBar(e->invocationHwnd);
+        RedrawWindow(e->invocationHwnd, nullptr, nullptr, RDW_INVALIDATE | RDW_ALLCHILDREN);
+    });
+}
+
 void versailles_win_ui_open_settings(void* handle, const char* description_utf8, const char* section_utf8, int hidden) {
     UiEngine* e = static_cast<UiEngine*>(handle);
     if (!e) return;

@@ -2,6 +2,7 @@ import CWinNative
 import Foundation
 import VersaillesCore
 import VersaillesPlatform
+import VersaillesRuntime
 
 /// One action delivered by the native Win32 shell (tray menu, global hotkey,
 /// invocation bar, settings window, pill buttons).
@@ -228,6 +229,11 @@ public final class WindowsUIHost: @unchecked Sendable {
 
     public func settingsSetTestResult(message: String, ok: Bool) {
         withHandle { versailles_win_ui_settings_set_test_result($0, message, ok ? 1 : 0) }
+    }
+
+    /// The theme of the bar, the pill and the answer.
+    public func setTheme(_ theme: PillTheme) {
+        withHandle { versailles_win_ui_set_theme($0, theme == .liquidGlass ? 0 : theme == .dark ? 1 : 2) }
     }
 
     /// Opens Settings, or brings it to the front with what was typed in it. `section`: nil keeps the one it shows.

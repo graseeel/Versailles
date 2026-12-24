@@ -138,6 +138,8 @@ Copy-Item $releaseExe $stagedExe -Force
 Copy-Item $iconPath (Join-Path $StageDir "AppIcon.ico") -Force
 Copy-Item (Join-Path $RepoRoot "LICENSE") (Join-Path $StageDir "LICENSE") -Force
 Copy-Item (Join-Path $RepoRoot "NOTICE") (Join-Path $StageDir "NOTICE") -Force
+# Settings > General reads it.
+Set-Content (Join-Path $StageDir "version.txt") $Version -Encoding ascii
 
 # Compute transitive runtime DLL closure from Swift runtime and VC++ redist dirs.
 # Anything not present in those directories is treated as a Windows OS system DLL.

@@ -21,7 +21,9 @@ inline bool personalize(const wchar_t* name, DWORD otherwise) {
     return value != 0;
 }
 inline bool windowsIsLight() { return personalize(L"AppsUseLightTheme", 0); }
-inline bool lightTheme() { return windowsIsLight(); }
+// The person's choice for the bar, the pill and the answer: 0 as Windows, 1 dark, 2 light. Of the UI thread.
+inline int barTheme = 0;
+inline bool lightTheme() { return barTheme == 0 ? windowsIsLight() : barTheme == 2; }
 inline bool transparency() { return personalize(L"EnableTransparency", 1); }
 
 // What is on the screen in a rectangle.

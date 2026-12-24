@@ -20,9 +20,10 @@ struct SpokenAmount: Hashable, Sendable {
             if times.contains(one) || ["minuto", "minute"].contains(one) { return [7, 12, 24, 30, 52, 60, 365].contains(number) }
             return money == nil && [100, 1000].contains(number)
         }
-        /// "Duas horas" and "mais 20", "dois quilos" and "mais 300": the smaller unit, which people leave out. `value`: how much there is.
+        /// "Duas horas" and "mais 20", "dois quilos" and "mais 300", "cinco metros" and "mais 50": the smaller unit, which people leave out.
+        /// `value`: how much there is.
         func leavesOut(_ number: Decimal, of value: Decimal) -> Bool {
-            guard isPaidBy || ["km", "quilômetro", "kilometer"].contains(one), number >= 10 else { return false }
+            guard isPaidBy || lengths.contains(one), number >= 10 else { return false }
             return ["hora", "hour"].contains(one) || number >= abs(value)
         }
     }
@@ -30,6 +31,8 @@ struct SpokenAmount: Hashable, Sendable {
         "kg", "g", "quilo", "quilograma", "grama", "tonelada", "libra", "kilo", "kilogram", "gram", "ton", "pound", "ounce",
     ]
     private static let volumes: Set<String> = ["l", "ml", "litro", "mililitro", "liter", "milliliter", "gallon", "cup"]
+    /// Those that are told with a smaller one after them.
+    private static let lengths: Set<String> = ["km", "m", "quilômetro", "metro", "milha", "kilometer", "meter", "mile", "yard", "foot"]
     private static let times: Set<String> = ["hora", "dia", "semana", "mês", "ano", "hour", "day", "week", "month", "year"]
 
     /// `text`: lowercase, with no accents. Nil when a word is neither a part of the number nor of its unit.

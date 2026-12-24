@@ -87,7 +87,7 @@ struct RecentConversationTests {
         #expect(chain(["quanto é 20 vezes 30", "menos 200", "e a metade", "mais 10%"]) == ["600 − 200 = 400", "400 ÷ 2 = 200", "200 + 10% = 220"])
         #expect(chain(["50 reais mais 40 reais", "menos 12 e 50", "dividido por 2"]).first == "nil")
         #expect(chain(["50 reais mais 40 reais", "menos 12,50", "dividido por 4"]) == ["R$ 90,00 − R$ 12,50 = R$ 77,50", "R$ 77,50 ÷ 4 ≈ R$ 19,38"])
-        #expect(chain(["2 metros vezes 3", "mais 50"]) == ["6 metros + 50 metros = 56 metros"])
+        #expect(chain(["2 metros vezes 3", "mais 5", "mais 50"]) == ["6 metros + 5 metros = 11 metros", "nil"])
         #expect(chain(["90 times 52", "with a 20% tip"], locale: "en-US") == ["4,680 + 20% = 5,616"])
         #expect(chain(["Quanto é 1250 menos 18 por cento?", "menos 10 por cento", "Divide por 3"])
             == ["1.025 − 10% = 922,5", "922,5 ÷ 3 = 307,5"])

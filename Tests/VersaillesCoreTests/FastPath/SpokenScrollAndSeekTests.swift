@@ -135,3 +135,35 @@ extension SpokenScrollAndSeekTests {
         #expect(FastPathEngine.isATimeOfTheMedia(text) == isOne)
     }
 }
+
+/// Which one of several, how loud, and the time of day are no point of the media.
+extension SpokenScrollAndSeekTests {
+    @Test("a number right after what plays says which of them, and never how far into it", arguments: [
+        "Coloca o episódio 5.", "coloca o vídeo 3", "bota a música 22", "volta pra música 2", "vai pro episódio 4", "põe a faixa 7", "coloca o vídeo número 3",
+        "go to episode 5", "skip to track 4", "jump to song 12", "put the video 3",
+    ])
+    func whichOfThem(_ text: String) {
+        for typed in [false, true] { #expect(intent(text, typed: typed) == nil, "\(text) typed=\(typed)") }
+    }
+
+    @Test("how far into it, in hundredths", arguments: [
+        ("vai para 30% do vídeo", 0.3), ("vai pra 30 do vídeo", 0.3), ("coloca o vídeo em 30", 0.3), ("coloca o episódio em 5 por cento", 0.05), ("vai para 5% da música", 0.05),
+        ("go to 40 of the video", 0.4), ("skip to 75 percent", 0.75), ("take the video to 20 percent", 0.2),
+    ])
+    func inHundredths(_ text: String, _ fraction: Double) {
+        for typed in [false, true] { #expect(intent(text, typed: typed) == .seek(fraction: fraction), "\(text) typed=\(typed)") }
+    }
+
+    @Test("the sound once more, and an hour of the day, leave the media where it is", arguments: [
+        "coloca o áudio de novo", "bota o som de novo", "põe o áudio outra vez", "put the audio on again", "put the sound on again",
+        "start the movie at 8:30", "start the video at 9 30", "start the movie at 8",
+    ])
+    func noPointOfIt(_ text: String) {
+        for typed in [false, true] {
+            switch intent(text, typed: typed) {
+            case .seek?, .seekTo?, .skip?: Issue.record("\(text) typed=\(typed) moved the media")
+            default: break
+            }
+        }
+    }
+}

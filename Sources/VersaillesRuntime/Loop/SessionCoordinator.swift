@@ -2288,6 +2288,8 @@ public actor SessionCoordinator {
         let first = ObserverValueWaiter<PageRead?>()
         let asking = Task {
             if let tree = await dependencies.observer.tree() { return first.complete(.tree(tree)) }
+            // Given up on, it does not read the whole of the page instead.
+            guard !Task.isCancelled else { return }
             first.complete((try? await screenForNewRequest()).map { .whole($0.update, lacksPicture: $0.lacksPicture) })
         }
         let limit = Task { [timeSource] in
@@ -2972,7 +2974,10 @@ public actor SessionCoordinator {
                 route = nil
                 await dependencies.router.cancelSpeculation()
             }
-            let need = isUnaddressed || inAPost.isMeant ? nil : PlayerControls.need(of: transcript)
+            // What only plays on needs no bar: "coloca a música de novo", with the player stopped.
+            var playsOn = FastPathEngine().whenStopped(transcript) == .playsOn
+            if playsOn { playsOn = ScreenIntentResolver.isStopped(on: initialObservation.snapshot, audioPlaying: await dependencies.mediaPlayback?.isAudioPlaying()) }
+            let need = isUnaddressed || inAPost.isMeant || playsOn ? nil : PlayerControls.need(of: transcript)
             turnIsAboutPlayer = need != nil
             if let need, PlayerControls.isMissing(need, in: initialObservation.snapshot),
                need != .relativePosition || PlayerControls.player(in: initialObservation.snapshot) != nil {
@@ -3560,6 +3565,9 @@ public actor SessionCoordinator {
             return await actOnItem(request, opening: step, turnDeadline: turnDeadline, executedSteps: &executedSteps,
                                    mayRedecide: mayRedecide, generation: generation)
         }
+        // A player that was stopped when the request came, and is to play from the point it is taken to.
+        let playsFromThere = steps.count == 1 && steps[0].origin == .fastPath && FastPathEngine().whenStopped(transcript) == .playsFromThere
+            && ScreenIntentResolver.playButton(on: currentObservation?.snapshot) != nil
         // The tab a close by name is about, as it was on the screen the request was routed from.
         let tabToClose = steps.contains { $0.rationale == TabCommands.closeRationale }
             ? elementPressed(by: steps.first?.action) : nil
@@ -3618,7 +3626,7 @@ public actor SessionCoordinator {
                 await transition(to: .idle, detail: nil, expectedGeneration: generation)
                 return nil
             }
-            let afterwards = AfterStep(after: step, next: index + 1 < steps.count ? steps[index + 1] : nil)
+            let afterwards = playsFromThere ? .reobserve : AfterStep(after: step, next: index + 1 < steps.count ? steps[index + 1] : nil)
             var result = await runSingleStep(
                 step, turnDeadline: turnDeadline, executedSteps: &executedSteps, generation: generation,
                 screenTextInPrompt: screenTextInPrompt, picture: false, afterwards: afterwards
@@ -3657,6 +3665,8 @@ public actor SessionCoordinator {
         }
 
         guard !Task.isCancelled, activeTurnGeneration == generation else { return nil }
+        if playsFromThere, await !playFromThere(turnDeadline: turnDeadline, executedSteps: &executedSteps, generation: generation) { return nil }
+        guard !Task.isCancelled, activeTurnGeneration == generation else { return nil }
         if let spokenReply, !spokenReply.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
             // On the pill as well as spoken: what was done ("Pesquisei no navegador"), never silence.
             await presentNotice(spokenReply, generation: generation, state: .acting)
@@ -3668,6 +3678,21 @@ public actor SessionCoordinator {
         await emitTiming(stage: .turnFinished, detail: "done")
         await transition(to: .idle, detail: nil, expectedGeneration: generation)
         return nil
+    }
+
+    /// The media was taken to a point, and is to play from there: the player's own button, once, and only when the screen read after the
+    /// click still says that it is stopped. The bar may have started it, and the button would then pause it. False when the turn ended here.
+    private func playFromThere(turnDeadline: ContinuousClock.Instant, executedSteps: inout Int, generation: UInt64) async -> Bool {
+        guard let button = ScreenIntentResolver.playButton(on: currentObservation?.snapshot) else {
+            diagnose("play from there pressed=no")
+            return true
+        }
+        diagnose("play from there pressed=yes")
+        var press = step(on: .performElementAction(button.id, name: "AXPress"), origin: .fastPath)
+        press.movesThePlayer = ScreenIntentResolver.movesThePlayer(press.action, for: .media(.play), on: currentObservation?.snapshot)
+        let pressed = await runSingleStep(
+            press, turnDeadline: turnDeadline, executedSteps: &executedSteps, generation: generation, picture: false, afterwards: .verifyBehind)
+        return await goesOn(after: pressed, generation: generation)
     }
 
     // MARK: - Play by name
@@ -3718,9 +3743,9 @@ public actor SessionCoordinator {
         diagnose("play by name chosen=\(chosen == nil ? "no" : isAGuess ? "ask" : byName ? "yes" : "first") readings=\(readings)\(why)")
         if isAGuess {
             // Nothing there says anything like it: which one is for the person to say, with the list open.
-            let titles = currentObservation.map { ShownByName($0.snapshot).items.map(\.title) } ?? []
+            let items = currentObservation.map { ShownByName($0.snapshot).items } ?? []
             await endAsking(SpokenMessages.searchOpenedWhichOne(), asked: transcript.text, hint: nil,
-                            offer: ShownByName.Offer(titles: titles), generation: generation)
+                            offer: ShownByName.Offer(items: items), generation: generation)
             return
         }
         guard let chosen else {

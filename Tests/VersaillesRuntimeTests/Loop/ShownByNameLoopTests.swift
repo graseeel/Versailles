@@ -21,7 +21,13 @@ private actor Page: Observer {
 
     private func readSlowly() async throws { if takes > .zero { try await time.sleep(time.now().advanced(by: takes)) } }
 
-    func show(_ screen: AccessibilitySnapshot) { self.screen = screen }
+    /// How many times the page was read, as a tree or whole, before the search.
+    private(set) var readBefore: Int?
+
+    func show(_ screen: AccessibilitySnapshot) {
+        self.screen = screen
+        readBefore = trees + whole
+    }
 
     private func update() -> ObservationUpdate {
         generation += 1
@@ -174,7 +180,9 @@ struct ShownByNameLoopTests {
         await session.coordinator.stop()
     }
 
-    @Test("asked which one, the short answer presses it with no model", arguments: [("o segundo", "click t1"), ("o do Djavan", "click t2"), ("the first one", "click t0"), ("toca o segundo", "click t1")])
+    @Test("asked which one, the short answer presses it with no model", arguments: [
+        ("o segundo", "click t1"), ("o do Djavan", "click t2"), ("the first one", "click t0"), ("toca o segundo", "click t1"), ("a 3", "click t2"), ("número 2", "click t1"),
+    ])
     func theAnswerGoesOn(_ answer: String, _ step: String) async {
         let session = Session(Shelf.page())
         await session.say("coloca esse vídeo do Astronauta ali")
@@ -213,6 +221,7 @@ struct ShownByNameLoopTests {
 
     @Test("asked which one, an order that says it all is done as if nothing had been asked, and the question is over", arguments: [
         "aumenta o volume", "abre o Notas", "próxima aba", "pausa", "volume up", "open Notes", "next tab", "tela cheia",
+        "mais alto", "põe mais baixo", "pra baixo", "mais pra cima", "louder",
     ])
     func anOrderIsNoAnswer(_ order: String) async {
         let session = Session(Shelf.page()), alone = Session(Shelf.page())
@@ -268,6 +277,42 @@ struct ShownByNameLoopTests {
             #expect(await session.done.first == step)
             #expect(await session.router.notes.isEmpty)
             if step == "open" { #expect(session.time.elapsed - start < .seconds(3), "the page was waited for") }
+            await session.coordinator.stop()
+        }
+    }
+
+    @Test func aNameNoneOfThemHasIsSearchedFor() async {
+        let session = Session(Shelf.page(), results: Shelf.results([("Sozinho", "Caetano Veloso")], title: "Caetano Veloso - YouTube"))
+        await session.say("coloca esse vídeo do Astronauta ali")
+        await session.say("Toca Caetano Veloso")
+        #expect(await session.done == ["open", "click t0"])
+        #expect(await session.router.notes.isEmpty)
+        await session.coordinator.stop()
+    }
+
+    @Test("with its search ready, a video is looked for in a page for no longer than that, and in no other window", arguments: [
+        "coloca o vídeo do Came Kit", "toca o vídeo do Came Kit", "bota o clipe do Came Kit", "play the video by Came Kit",
+    ])
+    func itsSearchIsReady(_ text: String) async {
+        let found = Shelf.results([("Gato dorme", "KamiKit")], title: "Came Kit - YouTube")
+        let near = Session(Shelf.page(), results: found)
+        await near.say(text)
+        #expect(await near.done == ["click t0"])
+        #expect(await near.page.trees == 1)
+        #expect(await near.page.whole == 0)
+        await near.coordinator.stop()
+
+        let note = Shelf.element("note", .textField, "Lista", Rect(x: 0, y: 80, width: 900, height: 700))
+        let notes = AccessibilitySnapshot(app: AppRef(bundleID: "dev.test.notes", name: "Notes", pid: 9), windowTitle: "Lista", elements: [note], capturedAt: Date(timeIntervalSince1970: 1_000))
+        for (screen, reads) in [(Shelf.page(), 1), (notes, 0)] {
+            let session = Session(screen, results: found, takes: .seconds(3))
+            let start = session.time.elapsed
+            await session.say(text)
+            #expect(await session.done.first == "open")
+            #expect(session.time.elapsed - start < .seconds(3), "the window was waited for")
+            let read = await session.page.readBefore
+            #expect(read == reads)
+            #expect(await session.router.notes.isEmpty)
             await session.coordinator.stop()
         }
     }

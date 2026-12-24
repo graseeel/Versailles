@@ -219,12 +219,13 @@ extension TurnRouterEngine: ScreenlessRouting {
         // Only the model decides these, whatever the grammar would make of them.
         if transcript.goesOn == .perhaps { return .wholeScreen }
         let need = lightestNeed(transcript, context: context)
-        // "Toca o vídeo da Ana": hers may be in sight, and only what is there tells. What names no video but the one in front is read as it was.
-        if [.nothing, .wholeScreen].contains(need), let video = fastPath.videoRequest(in: transcript), need == .wholeScreen || video.which != .this || video.isOfThePost,
+        // "Toca o vídeo da Ana": hers may be in sight, and only what is there tells. What names no video but the one in front is read as it was,
+        // and what has its search ready waits for the page no longer than any search (`PlayByName.pageWait`).
+        if [.nothing, .wholeScreen].contains(need), need == .wholeScreen || !hasItsSearchReady(transcript), let video = fastPath.videoRequest(in: transcript), need == .wholeScreen || video.which != .this || video.isOfThePost,
            !fastPath.evaluate(transcript: transcript, sessionOpen: context.sessionOpen, snapshot: nil, lastActionLine: nil).stop { return .tree }
         guard need == .wholeScreen else { return need }
         if AskedDeletion.thing(in: transcript.text) != nil { return .tree }
-        if OrdinalReference.parse(transcript.text) != nil || fastPath.webSearchQuery(in: transcript) != nil
+        if OrdinalReference.parse(transcript.text) != nil || OrdinalReference.number(alone: transcript.text) != nil || fastPath.webSearchQuery(in: transcript) != nil
             || fastPath.longDictation(in: transcript) != nil { return .tree }
         let decision = fastPath.evaluate(
             transcript: transcript, sessionOpen: context.sessionOpen, snapshot: nil,
@@ -240,6 +241,7 @@ extension TurnRouterEngine: ScreenlessRouting {
         guard decision.clarification == nil, !decision.stop else { return false }
         if decision.route != .ignore, let video = VideosOnScreen.request(in: transcript), VideosOnScreen(snapshot).find(video, pointer: context.pointer) != nil { return true }
         if decision.route != .ignore, windowSteps(transcript, on: snapshot) != nil { return true }
+        if decision.route != .ignore, decision.intent == nil, decision.actions.isEmpty, numberedStep(transcript, on: snapshot, generation: nil) != nil { return true }
         // Pressed where the page lists it, asked about when it lists two, or searched for: no model in any of them.
         if decision.route != .ignore, decision.intent == nil,
            let play = PlayByName.read(transcript, front: snapshot.app, windowTitle: snapshot.windowTitle), play.covers(decision.actions) {
@@ -254,9 +256,10 @@ extension TurnRouterEngine: ScreenlessRouting {
             if case .model = plan { return false }
             return true
         }
-        if let need = PlayerControls.need(of: transcript), PlayerControls.isMissing(need, in: snapshot) { return false }
+        let asked = decision.intent.map { ScreenIntentResolver.asked($0, by: transcript, on: snapshot, audioPlaying: context.audioPlaying) }
+        if asked == decision.intent, let need = PlayerControls.need(of: transcript), PlayerControls.isMissing(need, in: snapshot) { return false }
         if decision.route == .local {
-            guard let intent = decision.intent, decision.actions.isEmpty else { return !decision.actions.isEmpty && !typesIntoNoField(decision, on: snapshot, context: RouterSessionContext(context)) }
+            guard let intent = asked, decision.actions.isEmpty else { return !decision.actions.isEmpty && !typesIntoNoField(decision, on: snapshot, context: RouterSessionContext(context)) }
             if case let .item(request) = intent { return request.lacksText || context.chosenItem != nil || ItemButtonFinder(snapshot).settles(request, pointer: context.pointer) }
             // As `screenIntentDecision` asks it.
             switch ScreenIntentResolver().resolve(
@@ -273,6 +276,11 @@ extension TurnRouterEngine: ScreenlessRouting {
             || itemDeletionStep(transcript, on: snapshot, generation: nil) != nil { return true }
         reportOrdinal(transcript, on: snapshot)
         return false
+    }
+
+    /// Whether what is to be played is named, and is searched for unless the page in front lists it.
+    private func hasItsSearchReady(_ transcript: Transcript) -> Bool {
+        PlayByName.read(transcript, front: nil).map { $0.namesTheKind && $0.page != nil } == true
     }
 
     private func lightestNeed(_ transcript: Transcript, context: RoutingContext) -> ScreenNeed {
@@ -328,8 +336,9 @@ extension TurnRouterEngine: ScreenlessRouting {
             return !snapshot.truncated && typesIntoAField(transcript, decision, on: snapshot)
         }
         guard decision.route == .local, decision.clarification == nil, !decision.stop, decision.actions.isEmpty,
-              let intent = decision.intent, ScreenlessRequest.namesAControl(intent) else { return false }
-        if let need = PlayerControls.need(of: transcript), PlayerControls.isMissing(need, in: snapshot) { return false }
+              let said = decision.intent, ScreenlessRequest.namesAControl(said) else { return false }
+        let intent = ScreenIntentResolver.asked(said, by: transcript, on: snapshot, audioPlaying: context.audioPlaying)
+        if intent == said, let need = PlayerControls.need(of: transcript), PlayerControls.isMissing(need, in: snapshot) { return false }
         // As `screenIntentDecision` asks it.
         switch ScreenIntentResolver().resolve(
             intent, on: snapshot, audioPlaying: context.audioPlaying,

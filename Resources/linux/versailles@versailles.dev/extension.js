@@ -100,7 +100,7 @@ export default class Versailles extends Extension {
                 fd: invocation.get_message().get_unix_fd_list().get(file), close_fd: true,
             });
             // In the overview the windows are drawn small and elsewhere: what is painted over the passwords would miss them.
-            await this._leaveOverview();
+            await this._leaveOverview(false);
             const camera = new Shell.Screenshot();
             await new Promise((done, failed) => {
                 const take = () => camera.screenshot(cursor, stream, (_c, result) => {
@@ -199,12 +199,12 @@ export default class Versailles extends Extension {
 
     /** The overview takes every click and key; it also opens by itself when the session starts. A question of the system, as
      *  the one for the administrator's password, is only for the person: nothing is pressed, and no picture taken, while one is open. */
-    async _leaveOverview() {
+    async _leaveOverview(forInput = true) {
         if (Main.layoutManager.modalDialogGroup.get_children().some(dialog => dialog.visible)) throw new Error('The system is asking the person something');
         // A menu of the panel left open would take the keys and the clicks.
-        Main.panel.menuManager.activeMenu?.close();
+        if (forInput) Main.panel.menuManager.activeMenu?.close();
         if (!Main.overview.visible) {
-            if (Main.modalCount > 0) throw new Error('The shell has the keyboard');
+            if (forInput && Main.modalCount > 0) throw new Error('The shell has the keyboard');
             return;
         }
         const hidden = new Promise(done => {

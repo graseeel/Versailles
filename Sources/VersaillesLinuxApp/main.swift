@@ -58,7 +58,8 @@ ending.resume()
 Task {
     await settings.start()
     await assembly.start()
-    if await !assembly.hasEnabledProviders() { settings.open(welcome: true) }
+    let isReady = await turnOnExtension()
+    if await !assembly.hasEnabledProviders() { settings.open(welcome: true) } else if !isReady { settings.open() }
 }
 
 dispatchMain()

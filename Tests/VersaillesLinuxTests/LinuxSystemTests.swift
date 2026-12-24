@@ -39,6 +39,37 @@ struct LinuxSystemTests {
         #expect(LinuxHardwareProfileProvider.read(cpu: nil, release: nil).osName == "Linux")
     }
 
+    @Test("The languages of the person come from the environment, and the plain one of the machine is English", arguments: [
+        (["LANG": "pt_BR.UTF-8"], ["pt-BR"]),
+        (["LANG": "en_US.UTF-8", "LANGUAGE": "pt_BR:pt:en"], ["pt-BR", "pt", "en", "en-US"]),
+        (["LANG": "pt_BR.UTF-8", "LC_ALL": "en_GB.UTF-8"], ["en-GB"]),
+        (["LANG": "ca_ES@valencia", "LC_MESSAGES": ""], ["ca-ES"]),
+        (["LANG": "C.UTF-8", "LANGUAGE": "pt_BR"], ["en"]), ([:], ["en"]),
+    ])
+    func languages(_ environment: [String: String], _ expected: [String]) {
+        #expect(Locale.languages(in: environment) == expected)
+    }
+
+    @Test("The history of a browser is found wherever it was installed from, and only of browsers")
+    func history() throws {
+        let home = FileManager.default.temporaryDirectory.appendingPathComponent("casa-\(UUID().uuidString)", isDirectory: true)
+        defer { try? FileManager.default.removeItem(at: home) }
+        let wanted = [
+            ".config/google-chrome/Default/History", ".config/google-chrome/Profile 1/History", ".config/BraveSoftware/Brave-Browser/Default/History",
+            "snap/chromium/common/chromium/Default/History", "snap/firefox/common/.mozilla/firefox/abc.default/places.sqlite",
+            ".mozilla/firefox/xyz.default-release/places.sqlite", ".var/app/com.google.Chrome/config/google-chrome/Default/History",
+        ]
+        for file in wanted + [".config/notes/History", ".config/google-chrome/System Profile/History"] {
+            let place = home.appendingPathComponent(file)
+            try FileManager.default.createDirectory(at: place.deletingLastPathComponent(), withIntermediateDirectories: true)
+            try Data().write(to: place)
+        }
+        let root = home.resolvingSymlinksInPath().path + "/"
+        let found = BrowserHistorySources.locate(home: home).map { $0.path.replacingOccurrences(of: root, with: "") }
+        #expect(Set(found) == Set(wanted))
+        #expect(found.count == wanted.count)
+    }
+
     @Test("Every state of the windows is read, with what a newer extension adds left aside")
     func windows() throws {
         let state = try JSONDecoder().decode(ShellState.self, from: Data("""

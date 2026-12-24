@@ -152,7 +152,8 @@ public final class LinuxUIHost: @unchecked Sendable {
             if settings?.isOpen != true { settings = LinuxSettingsWindow { [weak self] in self?.act(.settingsChanged($0)) } }
             return settings
         }
-        window?.tell(.init(open: description, section: section?.rawValue))
+        // Without the extension nothing works yet, and that page says what to do.
+        window?.tell(.init(open: description, section: (shell.answersNow() ? section : .permissions)?.rawValue))
     }
 
     /// Does nothing while Settings is closed.

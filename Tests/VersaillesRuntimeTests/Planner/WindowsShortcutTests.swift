@@ -25,7 +25,7 @@ import VersaillesProviders
         #expect(try await pressed(written, isWindows: true) == [Action(line: read)])
     }
 
-    #if os(Windows)
+    #if os(Windows) || os(Linux)
     /// Keys only here (`KeyName`): on another system the line is no action at all.
     @Test(arguments: ["press print-screen", "press show-desktop", "press start-menu"])
     func whatTheWindowsKeyDoesIsReadAsWritten(_ line: String) async throws {
@@ -44,8 +44,8 @@ import VersaillesProviders
     }
 
     @Test func theModelIsToldWhichComputerItIs() {
-        func prompt(isWindows: Bool) -> String {
-            PlannerPromptBuilder(configuration: PlannerPromptConfiguration(isWindows: isWindows))
+        func prompt(isWindows: Bool = false, isLinux: Bool = false) -> String {
+            PlannerPromptBuilder(configuration: PlannerPromptConfiguration(isWindows: isWindows, isLinux: isLinux))
                 .makeRequest(transcript: Fixtures.transcript(), snapshot: Fixtures.snapshot())
                 .messages.flatMap(\.content).compactMap { if case let .text(text) = $0 { text } else { nil } }.joined()
         }
@@ -53,5 +53,9 @@ import VersaillesProviders
         #expect(!prompt(isWindows: true).contains("cmd+"))
         #expect(!prompt(isWindows: false).contains("Windows"))
         #expect(prompt(isWindows: false).contains("press cmd+l"))
+        let linux = prompt(isLinux: true)
+        #expect(linux.contains("runs Linux") && linux.contains("press ctrl+l"))
+        #expect(!linux.contains("Windows") && !linux.contains("cmd+"))
+        #expect(!prompt(isWindows: true).contains("Linux") && !prompt().contains("Linux"))
     }
 }

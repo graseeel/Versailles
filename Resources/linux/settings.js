@@ -304,7 +304,7 @@ class Settings {
     }
 }
 
-const app = new Adw.Application({application_id: 'dev.versailles.Settings', flags: Gio.ApplicationFlags.NON_UNIQUE});
+const app = new Adw.Application({application_id: 'dev.versailles.Versailles', flags: Gio.ApplicationFlags.NON_UNIQUE});
 app.connect('activate', () => {
     const style = new Gtk.CssProvider();
     style.load_from_string('.versailles-key { border: 1px solid alpha(currentColor, 0.25); border-bottom-width: 2px; border-radius: 6px; padding: 3px 8px; font-weight: 600; }');

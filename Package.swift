@@ -52,13 +52,13 @@ let shared = [
     "VersaillesMac/System/BrowserHistorySites.swift",
 ]
 // Everything else under Sources, folder by folder, so that SwiftPM does not warn about each file.
-func inside(_ folder: String) -> [String] {
-    ((try? FileManager.default.contentsOfDirectory(atPath: Context.packageDirectory + "/Sources/" + folder)) ?? [])
+func inside(_ folder: String, of root: String = "Sources") -> [String] {
+    ((try? FileManager.default.contentsOfDirectory(atPath: Context.packageDirectory + "/\(root)/" + folder)) ?? [])
         .map { folder.isEmpty ? $0 : folder + "/" + $0 }
 }
 let sharedFolders = Set(shared.map { $0.split(separator: "/").dropLast().joined(separator: "/") })
 func notShared(with layer: String, also more: [String] = []) -> [String] {
-    (inside("") + inside("VersaillesMac") + sharedFolders.sorted().flatMap(inside) + (more.isEmpty ? [] : inside("VersaillesWindows"))).filter {
+    (inside("") + inside("VersaillesMac") + sharedFolders.sorted().flatMap { inside($0) } + (more.isEmpty ? [] : inside("VersaillesWindows"))).filter {
         $0 != layer && $0 != "VersaillesMac" && !sharedFolders.contains($0) && !(shared + more).contains($0)
             && (more.isEmpty || $0 != "VersaillesWindows")
     }
@@ -116,7 +116,7 @@ targets += [
 #endif
 
 #if os(Linux)
-// The desktop part needs the libraries of the desktop (`docs/linux.md`). A computer without them, such as the container of
+// The desktop part needs the libraries of the desktop (`README.md`). A computer without them, such as the container of
 // the CI, still builds and tests everything portable.
 let hasDesktopLibraries = ["glib-2.0/gio/gio.h", "libsecret-1/libsecret/secret.h", "png.h", "turbojpeg.h", "pulse/simple.h", "sqlite3.h"].allSatisfy {
     FileManager.default.fileExists(atPath: "/usr/include/" + $0)
@@ -126,6 +126,7 @@ let sharedWithWindows = [
     "CalledVoiceIO", "OpenConversation", "SettingsPage", "WindowsAudio", "WindowsOverlay", "WindowsParakeet", "WindowsProviderForm",
     "WindowsSessionAssembly", "WindowsSettings", "WindowsSharedSupport", "WindowsTextInserter", "WindowsVoiceModels",
 ].map { "VersaillesWindows/\($0).swift" }
+let sharedTests = ["CalledVoiceIO", "WindowsAudio", "WindowsParakeet", "WindowsSettings", "WindowsVoiceModels"].map { "VersaillesWindowsTests/\($0)Tests.swift" }
 if hasDesktopLibraries {
     targets += [
         .systemLibrary(name: "CLinux", path: "Sources/CLinux", pkgConfig: "libsecret-1"),
@@ -144,9 +145,10 @@ if hasDesktopLibraries {
             name: "VersaillesLinuxTests",
             dependencies: ["VersaillesLinux", "VersaillesCore", "VersaillesPlatform", "VersaillesProviders", "VersaillesRuntime", "VersaillesTestSupport"],
             path: "Tests",
-            exclude: ["Fixtures"] + ["Core", "Mac", "Platform", "Providers", "Runtime"].map { "Versailles\($0)Tests" },
+            exclude: inside("", of: "Tests").filter { !["VersaillesLinuxTests", "VersaillesWindowsTests"].contains($0) }
+                + inside("VersaillesWindowsTests", of: "Tests").filter { !sharedTests.contains($0) },
             // And the tests of what the two systems share.
-            sources: ["VersaillesLinuxTests"] + ["CalledVoiceIO", "WindowsAudio", "WindowsParakeet", "WindowsSettings", "WindowsVoiceModels"].map { "VersaillesWindowsTests/\($0)Tests.swift" }
+            sources: ["VersaillesLinuxTests"] + sharedTests
         ),
     ]
 }

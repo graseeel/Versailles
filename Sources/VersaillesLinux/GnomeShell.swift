@@ -79,7 +79,7 @@ struct ShellState: Decodable, Sendable {
 /// The extension of Versailles in the GNOME Shell (`Resources/linux`), the only one that may see the windows, press keys and
 /// move the mouse on Wayland.
 struct GnomeShell: Sendable {
-    static let name = "dev.versailles.Shell", path = "/dev/versailles/Shell"
+    static let name = "dev.versailles.Shell", path = "/dev/versailles/Shell", extensionID = "versailles@versailles.dev"
     private let bus: SessionBus
 
     init(bus: SessionBus = .session) { self.bus = bus }

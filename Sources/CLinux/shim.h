@@ -24,3 +24,25 @@ static inline gboolean versailles_secret_write(const char *name, const char *lab
 static inline gboolean versailles_secret_remove(const char *name, GError **error) {
     return secret_password_clear_sync(&versailles_secret_schema, NULL, error, "name", name, NULL);
 }
+/// Puts an extension among the ones that are on, in the settings of the shell. 0 when there are none.
+static inline int versailles_extension_turn_on(const char *extension) {
+    // Asking for settings nobody installed ends the program.
+    GSettingsSchema *schema = g_settings_schema_source_lookup(g_settings_schema_source_get_default(), "org.gnome.shell", TRUE);
+    if (!schema) return 0;
+    g_settings_schema_unref(schema);
+    GSettings *shell = g_settings_new("org.gnome.shell");
+    gchar **on = g_settings_get_strv(shell, "enabled-extensions");
+    int done = 1;
+    if (!g_strv_contains((const gchar *const *)on, extension)) {
+        const guint count = g_strv_length(on);
+        on = g_renew(gchar *, on, count + 2);
+        on[count] = g_strdup(extension);
+        on[count + 1] = NULL;
+        done = g_settings_set_strv(shell, "enabled-extensions", (const gchar *const *)on);
+        g_settings_sync();
+    }
+    g_strfreev(on);
+    g_object_unref(shell);
+    return done;
+}
+

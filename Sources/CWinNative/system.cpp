@@ -30,12 +30,6 @@ const PROPERTYKEY kFormFactor = {
     {0x1DA5D803, 0xD492, 0x4EDD, {0x8C, 0x23, 0xE0, 0xC0, 0xFF, 0xEE, 0x7F, 0x0E}}, 0
 };
 
-// Balanced per call: these run on whatever thread asks.
-struct ThreadCOM {
-    const bool owned = SUCCEEDED(CoInitializeEx(nullptr, COINIT_MULTITHREADED));
-    ~ThreadCOM() { if (owned) CoUninitialize(); }
-};
-
 char* utf8Copy(const wchar_t* text) {
     if (!text || !*text) return nullptr;
     const int needed = WideCharToMultiByte(CP_UTF8, 0, text, -1, nullptr, 0, nullptr, nullptr);
@@ -74,7 +68,7 @@ bool endpointVolume(const char* deviceId, ComPtr<IAudioEndpointVolume>& volume) 
 extern "C" {
 
 char* versailles_win_shortcut_target(const char* path_utf8) {
-    ThreadCOM com;
+    useCOM();
     ComPtr<IShellLinkW> link;
     ComPtr<IPersistFile> file;
     if (FAILED(CoCreateInstance(CLSID_ShellLink, nullptr, CLSCTX_INPROC_SERVER, __uuidof(IShellLinkW), ppv(link))) || !link
@@ -96,7 +90,7 @@ char* versailles_win_default_browser(void) {
 }
 
 int versailles_win_audio_processes(int capturing, int audible_only, uint32_t* pids, int capacity) {
-    ThreadCOM com;
+    useCOM();
     ComPtr<IMMDeviceEnumerator> devices;
     ComPtr<IMMDeviceCollection> endpoints;
     UINT count = 0;
@@ -135,7 +129,7 @@ int versailles_win_audio_processes(int capturing, int audible_only, uint32_t* pi
 }
 
 char* versailles_win_output_to_lower(void) {
-    ThreadCOM com;
+    useCOM();
     ComPtr<IMMDeviceEnumerator> devices;
     ComPtr<IMMDevice> device;
     ComPtr<IPropertyStore> properties;
@@ -160,7 +154,7 @@ char* versailles_win_output_to_lower(void) {
 }
 
 float versailles_win_output_volume(const char* device_id_utf8) {
-    ThreadCOM com;
+    useCOM();
     ComPtr<IAudioEndpointVolume> volume;
     float level = -1;
     if (!endpointVolume(device_id_utf8, volume) || FAILED(volume->GetMasterVolumeLevelScalar(&level))) return -1;
@@ -168,7 +162,7 @@ float versailles_win_output_volume(const char* device_id_utf8) {
 }
 
 int versailles_win_set_output_volume(const char* device_id_utf8, float level) {
-    ThreadCOM com;
+    useCOM();
     ComPtr<IAudioEndpointVolume> volume;
     return level >= 0 && level <= 1 && endpointVolume(device_id_utf8, volume)
         && SUCCEEDED(volume->SetMasterVolumeLevelScalar(level, nullptr)) ? 1 : 0;

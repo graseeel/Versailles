@@ -49,11 +49,6 @@ bool createDeviceEnumerator(ComPtr<IMMDeviceEnumerator>& enumerator) {
                                       __uuidof(IMMDeviceEnumerator), ppv(enumerator))) && enumerator;
 }
 
-bool ensureThreadCOM() {
-    const HRESULT hr = CoInitializeEx(nullptr, COINIT_MULTITHREADED);
-    return hr == S_OK;
-}
-
 // Parsed view of a WAVEFORMATEX / WAVEFORMATEXTENSIBLE we can consume.
 struct PcmFormat {
     int sampleRate = 0;
@@ -170,7 +165,7 @@ struct AudioInputState {
 
 DWORD WINAPI audioInputThreadProc(LPVOID param) {
     auto* state = static_cast<AudioInputState*>(param);
-    const bool didInitCOM = ensureThreadCOM();
+    useCOM();
 
     ComPtr<IMMDeviceEnumerator> enumerator;
     ComPtr<IMMDevice> device;
@@ -286,7 +281,6 @@ done:
     client.reset();
     device.reset();
     enumerator.reset();
-    if (didInitCOM) CoUninitialize();
     return 0;
 }
 
@@ -300,7 +294,6 @@ struct AudioOutputState {
     WAVEFORMATEX* mixWfx = nullptr;
     PcmFormat mixFormat;
     UINT32 bufferFrames = 0;
-    bool didInitCOM = false;
     int srcRate = 0;
     int srcChannels = 0;
 };
@@ -388,7 +381,7 @@ void versailles_win_audio_input_stop(void* handle) {
 
 int versailles_win_has_microphone(void) {
     try {
-        if (!ensureThreadCOM()) return 0;
+        useCOM();
         ComPtr<IMMDeviceEnumerator> enumerator;
         ComPtr<IMMDevice> device;
         int result = 0;
@@ -401,9 +394,6 @@ int versailles_win_has_microphone(void) {
                 }
             }
         }
-        device.reset();
-        enumerator.reset();
-        CoUninitialize();
         return result;
     } catch (...) {
         return 0;
@@ -416,7 +406,7 @@ void* versailles_win_audio_output_open(int sample_rate, int channels) {
         auto* state = new AudioOutputState();
         state->srcRate = sample_rate;
         state->srcChannels = channels;
-        state->didInitCOM = ensureThreadCOM();
+        useCOM();
 
         ComPtr<IMMDeviceEnumerator> enumerator;
         ComPtr<IMMDevice> device;
@@ -438,7 +428,6 @@ void* versailles_win_audio_output_open(int sample_rate, int channels) {
         if (state->mixWfx) { CoTaskMemFree(state->mixWfx); state->mixWfx = nullptr; }
         state->render.reset();
         state->client.reset();
-        if (state->didInitCOM) { CoUninitialize(); state->didInitCOM = false; }
         delete state;
         return nullptr;
     } catch (...) {
@@ -535,7 +524,6 @@ void versailles_win_audio_output_close(void* handle) {
             CoTaskMemFree(state->mixWfx);
             state->mixWfx = nullptr;
         }
-        if (state->didInitCOM) CoUninitialize();
         delete state;
     } catch (...) {
     }
@@ -622,7 +610,7 @@ int versailles_win_sapi_synthesize(
         *out_samples = nullptr;
         *out_sample_count = 0;
         *out_sample_rate = 0;
-        const bool didInitCOM = ensureThreadCOM();
+        useCOM();
         int result = 2;
 
         ComPtr<ISpVoice> voice;
@@ -728,7 +716,6 @@ done:
         memAuto.reset();
         memStream.reset();
         voice.reset();
-        if (didInitCOM) CoUninitialize();
         return result;
     } catch (...) {
         return 2;

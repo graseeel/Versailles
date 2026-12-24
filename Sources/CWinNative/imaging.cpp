@@ -17,14 +17,6 @@
 
 namespace {
 
-// Creates the thread COM apartment if this thread does not already have
-// one. Returns true when this call initialized it (caller must
-// CoUninitialize); false when COM was already up or unavailable.
-bool ensureThreadCOM() {
-    const HRESULT hr = CoInitializeEx(nullptr, COINIT_MULTITHREADED);
-    return hr == S_OK;
-}
-
 int encodePngOrJpeg(const uint8_t* rgba, int width, int height, int format, float quality,
                     uint8_t** out_data, size_t* out_size) {
     const bool isPng = format == 0;
@@ -156,10 +148,8 @@ int versailles_win_encode_image(
         if (format != 0 && format != 1) return 1;
         *out_data = nullptr;
         *out_size = 0;
-        const bool didInit = ensureThreadCOM();
-        const int result = encodePngOrJpeg(rgba, width, height, format, quality, out_data, out_size);
-        if (didInit) CoUninitialize();
-        return result;
+        useCOM();
+        return encodePngOrJpeg(rgba, width, height, format, quality, out_data, out_size);
     } catch (...) {
         return 2;
     }

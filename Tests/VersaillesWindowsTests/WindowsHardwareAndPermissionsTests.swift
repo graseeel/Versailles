@@ -1,7 +1,9 @@
+import CWinNative
 import Foundation
 import Testing
 import VersaillesCore
 import VersaillesPlatform
+import WinSDK
 @testable import VersaillesWindows
 
 @Suite("WindowsHardwareProfileProvider")
@@ -21,6 +23,20 @@ struct WindowsHardwareProfileTests {
 
 @Suite("WindowsPermissionsProvider")
 struct WindowsPermissionsTests {
+    /// Swift runs this on any of its threads, and some already use COM for something else.
+    @Test func whetherThereIsAMicrophoneDoesNotDependOnTheThread() async {
+        func answer(after preparing: @escaping @Sendable () -> Void) async -> Int32 {
+            await withCheckedContinuation { asked in
+                Thread {
+                    preparing()
+                    asked.resume(returning: versailles_win_has_microphone())
+                }.start()
+            }
+        }
+        let fresh = await answer {}, used = await answer { _ = CoInitializeEx(nil, DWORD(COINIT_MULTITHREADED.rawValue)) }
+        #expect(fresh == used)
+    }
+
     /// Collects the URIs `openSystemSettings` would open.
     private final class URIOpenerBox: @unchecked Sendable {
         private let lock = NSLock()

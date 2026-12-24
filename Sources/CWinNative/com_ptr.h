@@ -4,6 +4,9 @@
 #ifndef VERSAILLES_WIN_NATIVE_COM_PTR_H
 #define VERSAILLES_WIN_NATIVE_COM_PTR_H
 
+#include <windows.h>
+#include <combaseapi.h>
+
 template <typename T>
 struct ComPtr {
     T* ptr = nullptr;
@@ -42,6 +45,13 @@ struct ComPtr {
 template <typename T>
 void** ppv(ComPtr<T>& p) {
     return reinterpret_cast<void**>(p.out());
+}
+
+// Before anything of COM. Swift calls from any of its threads and goes on in another after each await, so none can be told to
+// enter an apartment and leave it: all are in the multithreaded one, which stays for as long as the process lives.
+inline void useCOM() {
+    static const HRESULT once = [] { CO_MTA_USAGE_COOKIE forGood; return CoIncrementMTAUsage(&forGood); }();
+    (void)once;
 }
 
 #endif // VERSAILLES_WIN_NATIVE_COM_PTR_H

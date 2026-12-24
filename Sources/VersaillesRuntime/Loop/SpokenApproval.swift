@@ -26,13 +26,13 @@ enum SpokenApproval {
     /// somebody near it. False when nobody can tell.
     static func counts(
         _ origin: RequestOrigin, inSilence: Bool, inTheRoom: Bool = false, requestedBy speaker: RequestSpeaker,
-        evaluation: SafetyEvaluation?, words: String = ""
+        evaluation: SafetyEvaluation?, words: String = "", act: ItemAct? = nil
     ) -> Bool {
         let isNotThisMac = inTheRoom || inSilence && speaker != .loudspeaker
         return switch origin {
         case .typed, .shortcut: true
         case .wakePhrase: isNotThisMac && evaluation.map { $0.voiceApproval >= .byName } != false
-        case .openMicrophone: isNotThisMac && evaluation?.voiceApproval == .alone && ConfirmationMatcher.isAnswerAlone(words)
+        case .openMicrophone: isNotThisMac && evaluation?.voiceApproval == .alone && ConfirmationMatcher.isAnswerAlone(words, to: act)
         }
     }
 

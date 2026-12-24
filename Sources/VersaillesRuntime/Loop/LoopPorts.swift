@@ -658,6 +658,8 @@ public enum StopListeningActivity: Hashable, Sendable {
 public struct ExpectedAnswer: Hashable, Sendable {
     /// What the assistant reads out while the question waits; nil when it says nothing.
     public var aloud: String?
+    /// What it asks to do to an item, which said back answers it.
+    var act: ItemAct?
 
     public init(aloud: String? = nil) { self.aloud = aloud }
 }

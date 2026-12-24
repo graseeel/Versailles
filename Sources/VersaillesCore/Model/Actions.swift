@@ -529,6 +529,9 @@ public struct ActionStep: Hashable, Codable, Sendable {
     /// For typing: where the text goes in the field, when that is not simply where the cursor is. Set by the loop, never decoded,
     /// as above: a model cannot name a text to be replaced.
     public var textPlacement: TextPlacement?
+    /// The page was read halfway, and what other people will read may be about an item that the reading left out: the gate asks
+    /// first. Set by the router, never decoded, as above. It only adds a question.
+    public var mayBeAnotherItem: Bool = false
 
     private enum CodingKeys: String, CodingKey {
         case id, action, rationale, risk, origin, provenance

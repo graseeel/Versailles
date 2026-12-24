@@ -57,7 +57,7 @@ enum DeletingKeyGuard {
     /// while the focus is in its editor, where Delete removes a letter.
     static func landing(for subject: ScreenElement, in snapshot: AccessibilitySnapshot) -> Landing? {
         guard let live = same(subject, in: snapshot),
-              let focused = snapshot.elements.first(where: \.isFocused) else { return nil }
+              let focused = snapshot.elements.first(where: \.isFocused), !isInAText(insteadOf: focused, in: snapshot) else { return nil }
         let item = live
         if focused.id == live.id { return Landing(holder: focused, item: item) }
         let byID = Dictionary(snapshot.elements.map { ($0.id, $0) }, uniquingKeysWith: { first, _ in first })
@@ -71,6 +71,11 @@ enum DeletingKeyGuard {
             steps += 1
         }
         return nil
+    }
+
+    /// Whether the application says that the cursor is in a text while `focused` claims the focus too, as the chosen line does in the notes.
+    private static func isInAText(insteadOf focused: ScreenElement, in snapshot: AccessibilitySnapshot) -> Bool {
+        FieldFinder.withTheFocus(on: snapshot).map { $0.id != focused.id } == true
     }
 
     /// Whether `action` selects text in the field with the focus: ⌘A, or ⇧ with an arrow, Home or End.
@@ -103,7 +108,7 @@ enum DeletingKeyGuard {
             return Landing(holder: live, item: live)
         }
         guard isFirst, !snapshot.truncated, snapshot.offscreenLeftOut != true,
-              let list = snapshot.elements.first(where: \.isFocused), list.role == .list,
+              let list = snapshot.elements.first(where: \.isFocused), list.role == .list, !isInAText(insteadOf: list, in: snapshot),
               observation.metadata?.ownVersaillesElementIDs.contains(list.id) != true else { return nil }
         let byID = Dictionary(snapshot.elements.map { ($0.id, $0) }, uniquingKeysWith: { first, _ in first })
         // Of a selected row, not also the cells in it.
@@ -127,7 +132,12 @@ enum DeletingKeyGuard {
     /// Whether the key would take all the text this request selected in `field` for the item it asks to delete: the model clicked in the
     /// text of a note, and ⌘A and Delete there delete no note.
     static func takesTextForAnItem(asked request: String?, selectedIn field: ScreenElement?, on observation: ObservationUpdate) -> Bool {
-        field != nil && AskedDeletion.isOfAnItem(request, among: names(ofRowsIn: observation.snapshot).map(\.value))
+        field != nil && asksForAnItem(request, on: observation.snapshot)
+    }
+
+    /// Whether the words ask to delete a thing kept on its own, by what it is or by its name in a list of `snapshot`.
+    static func asksForAnItem(_ request: String?, on snapshot: AccessibilitySnapshot) -> Bool {
+        AskedDeletion.isOfAnItem(request, among: names(ofRowsIn: snapshot).map(\.value))
     }
 
     private static func names(ofRowsIn snapshot: AccessibilitySnapshot) -> [ElementID: String] {

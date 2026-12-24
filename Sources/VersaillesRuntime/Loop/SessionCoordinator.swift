@@ -3457,6 +3457,10 @@ public actor SessionCoordinator {
                                   executedSteps: &executedSteps, generation: generation)
             return nil
         }
+        if let step = steps.first, step.rationale == ItemDeletion.rationale {
+            return await deleteItem(transcript.text, opening: step, turnDeadline: turnDeadline, executedSteps: &executedSteps,
+                                    mayRedecide: mayRedecide, generation: generation)
+        }
         if case let .item(request)? = turnIntent, let step = steps.first, step.rationale == ItemFlow.rationale {
             return await actOnItem(request, opening: step, turnDeadline: turnDeadline, executedSteps: &executedSteps,
                                    mayRedecide: mayRedecide, generation: generation)
@@ -3684,6 +3688,10 @@ public actor SessionCoordinator {
     private var lastApproved: (step: UUID, question: String)?
     /// The step being run on an item: a question about it knows what it asks.
     private var itemStep: (id: UUID, flow: ItemFlow)?
+    /// What that yes was for, for the other ways of doing the same (`deleteItem`).
+    private var lastYes: SafetyEvaluation?
+    /// Nothing of the last step reached the application: another way of doing it is no repetition.
+    private var lastStepSentNothing = false
     /// The step on an item that got its yes and is judged again on a new reading, and what the yes was for.
     private var approvedItemStep: (id: UUID, evaluation: SafetyEvaluation?)?
 
@@ -3958,6 +3966,109 @@ public actor SessionCoordinator {
                   (try? await timeSource.sleep(timeSource.now().advanced(by: ItemFlow.pollInterval))) != nil else { break }
         }
         return false
+    }
+
+    /// "Apaga essa nota" (`ItemDeletion`), with no model: what the item or its application offers to delete it, one way after another while
+    /// nothing was sent, and then its list, until it is not there. Returns a reason when the request should be decided again.
+    private func deleteItem(
+        _ request: String, opening: ActionStep, turnDeadline: ContinuousClock.Instant,
+        executedSteps: inout Int, mayRedecide: Bool, generation: UInt64
+    ) async -> String? {
+        guard var screen = currentObservation?.snapshot, var item = ItemDeletion(request, on: screen) else {
+            turnUntoldFailure = SpokenMessages.targetChanged()
+            await endWithUntoldFailure(generation: generation)
+            return nil
+        }
+        var way = item.next(on: screen)?.way
+        var step = opening
+        while true {
+            // What a refusal before the step leaves as it is.
+            lastStepSentNothing = true
+            let result = await runSingleStep(
+                step, turnDeadline: turnDeadline, executedSteps: &executedSteps, generation: generation, reobserveAfter: false)
+            guard canContinueGeneration(generation) else { return nil }
+            if step.id == opening.id, mayRedecide, case let .failure(reason, userMessage, true, _) = result {
+                turnUntoldFailure = userMessage
+                return reason
+            }
+            let isChoosing = way == nil
+            var next: (way: ItemDeletion.Way, action: Action)?
+            var isAsked = false
+            switch result {
+            case .failure where lastStepSentNothing:
+                next = isChoosing ? nil : item.next(after: way, on: screen)
+            case .continueTurn, .failure:
+                // An answer that never came may be of something done.
+                let started = item
+                var isDone = false
+                await watchTheList(turnDeadline: turnDeadline, generation: generation) { now in
+                    screen = now
+                    if isChoosing {
+                        guard let chosen = started.chosen(on: now) else { return false }
+                        item = chosen
+                        isDone = true
+                    } else {
+                        isDone = started.isGone(from: now)
+                        isAsked = !isDone && ItemDeletion.isAsking(now)
+                    }
+                    return isDone || isAsked
+                }
+                guard canContinueGeneration(generation) else { return nil }
+                if isDone, !isChoosing {
+                    diagnose("item deletion way=\(way.map { "\($0)" } ?? "-") outcome=gone")
+                    let place = ItemLists(screen).whereDeletedThingsStay
+                    let canUndo = place == nil ? await dependencies.executor.offersToUndoADeletion(in: item.app) : false
+                    await presentNotice(item.doneMessage(place: place, canUndo: canUndo), generation: generation, state: .acting)
+                    guard canContinueGeneration(generation) else { return nil }
+                    launchDetachedTeardownIfActive(generation: generation)
+                    await emitTiming(stage: .turnFinished, detail: "done")
+                    await transition(to: .idle, detail: nil, expectedGeneration: generation)
+                    return nil
+                }
+                next = isDone ? item.next(on: screen) : nil
+            default:
+                _ = await goesOn(after: result, generation: generation)
+                return nil
+            }
+            guard let next else {
+                diagnose("item deletion way=\(way.map { "\($0)" } ?? "choosing") outcome=\(isAsked ? "asked" : lastStepSentNothing ? "notSent" : "stillThere")")
+                turnUntoldFailure = isAsked ? item.askingMessage() : item.failedMessage()
+                await endWithUntoldFailure(generation: generation)
+                return nil
+            }
+            var following = self.step(on: next.action, origin: opening.origin)
+            // The question was about deleting this item, by whatever way.
+            if lastApproved?.step == step.id { approvedItemStep = (following.id, lastYes) }
+            following.mayBeAnotherItem = opening.mayBeAnotherItem && lastApproved?.step != step.id
+            if next.way == .key { turnSubject = item.row }
+            (way, step) = (next.way, following)
+        }
+    }
+
+    /// Reads the screen until `isDone`, for as long as an item may take to leave its list.
+    private func watchTheList(turnDeadline: ContinuousClock.Instant, generation: UInt64, until isDone: (AccessibilitySnapshot) -> Bool) async {
+        let ceiling = min(turnDeadline, timeSource.now().advanced(by: ItemDeletion.wait))
+        while canContinueGeneration(generation) {
+            if let update = try? await dependencies.observer.readNow(), canContinueGeneration(generation) {
+                currentObservation = update
+                if isDone(update.snapshot) { return }
+            }
+            guard timeSource.now() < ceiling,
+                  (try? await timeSource.sleep(timeSource.now().advanced(by: ItemDeletion.pollInterval))) != nil else { return }
+        }
+    }
+
+    /// The item a refused Delete key was meant for, deleted by an action of its own. In the notes the line stays chosen while the cursor is in
+    /// the text, where the key takes a letter. Only when the words ask to delete a thing kept on its own, and nothing of a text was selected.
+    private func ownDeletion(insteadOf step: ActionStep) -> ActionStep? {
+        guard case let .press(combo) = step.action, combo.modifiers.isSubset(of: [.command]), turnSelectedField == nil,
+              let screen = currentObservation?.snapshot else { return nil }
+        let action = if let turnSubject {
+            DeletingKeyGuard.asksForAnItem(currentRequestText, on: screen) ? ItemDeletion.ownAction(ofTheLineWith: turnSubject, on: screen) : nil
+        } else {
+            ItemDeletion(currentRequestText, on: screen)?.action(.own, on: screen)
+        }
+        return action.map { self.step(on: $0, origin: step.origin) }
     }
 
     /// Opens the search, presses the result asked by position and hands the model only what has no local way.
@@ -5690,6 +5801,12 @@ public actor SessionCoordinator {
                 await landingAsked(of: combo, isFirst: executedSteps == 0)
             }
             guard !Task.isCancelled, activeTurnGeneration == generation else { return .stopTurnInterrupted }
+            if landing == nil, let own = ownDeletion(insteadOf: step) {
+                diagnose("deleting key replaced by the item's own action")
+                return await runSingleStep(
+                    own, turnDeadline: turnDeadline, executedSteps: &executedSteps, generation: generation,
+                    screenTextInPrompt: screenTextInPrompt, reobserveAfter: reobserveAfter, picture: picture, afterwards: afterwards, next: next)
+            }
             guard let landing else {
                 diagnose("step refused action=press reason=deletingKeyOffSubject subject="
                     + (turnSubject == nil ? "none" : "notFocusedOrSelected"))
@@ -5891,7 +6008,7 @@ public actor SessionCoordinator {
                         screenTextInPrompt: screenTextInPrompt, reobserveAfter: reobserveAfter, picture: picture, afterwards: afterwards, next: next,
                         asking: isTheSame ? given : nil, mayDecideAgain: mayDecideAgain)
                 }
-                lastApproved = (step.id, asked.summary)
+                (lastApproved, lastYes) = ((step.id, asked.summary), evaluation)
                 if let itemStep, itemStep.id == step.id, itemStep.flow.stage != .writing {
                     guard let again = await onTheItemAskedAbout(step, generation: generation) else {
                         return canContinueGeneration(generation) ? .stopTurnCleanly : .stopTurnInterrupted
@@ -6030,6 +6147,7 @@ public actor SessionCoordinator {
                 gateContext.focusedApp.map { ContinuousGlide.Wheel(point: point, app: $0) }
             }
         }
+        lastStepSentNothing = executionResult.outcome != .success && !executionResult.effectApplied
         let observationBefore = currentObservation
         turnScenes[step.id] = scene(of: step.action, element: resolvedElement, on: observationBefore)
         lastStepChangedScreen = true

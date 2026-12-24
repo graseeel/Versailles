@@ -98,6 +98,25 @@ struct AXMenuCommandTests {
         #expect(run(bar).result == .notPressed)
     }
 
+    // MARK: - What the menu offers, with nothing pressed
+
+    @Test(arguments: [
+        ("Desfazer Apagar Nota", true, true), ("Undo Delete Reminder", true, true), ("Desfazer apagar", true, true),
+        ("Desfazer Digitação", true, false), ("Desfazer", true, false), ("Refazer Apagar Nota", true, false), ("Desfazer Apagar Nota", false, false),
+    ])
+    func offersToTakeADeletionBack(_ title: String, _ isEnabled: Bool, _ offers: Bool) {
+        let bar = FakeBar([[.init(title: "Sobre este Mac")], [.init(title: "Novo")], [.init(title: nil), .init(title: title, enabled: isEnabled), .init(title: "Apagar")]])
+        #expect(AXMenuCommand.offers(["desfazer apagar", "undo delete"], in: bar, isPastDeadline: { false }) == offers, "\(title)")
+        #expect(bar.pressed.isEmpty)
+    }
+
+    @Test func offersNothingFromTheAppleMenuNorLateNorWithoutAMenuBar() {
+        let undo = FakeBar.Item(title: "Desfazer Apagar Nota")
+        #expect(!AXMenuCommand.offers(["desfazer apagar"], in: FakeBar([[undo], []]), isPastDeadline: { false }))
+        #expect(!AXMenuCommand.offers(["desfazer apagar"], in: FakeBar([[], [undo]]), isPastDeadline: { true }))
+        #expect(!AXMenuCommand.offers(["desfazer apagar"], in: FakeBar(nil), isPastDeadline: { false }))
+    }
+
     // MARK: - An item of a submenu
 
     /// A menu bar as a tree: an item with children opens a submenu.

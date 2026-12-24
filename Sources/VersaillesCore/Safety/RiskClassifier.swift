@@ -156,6 +156,10 @@ public enum RiskClassifier {
             if context.target.surroundings.isOrdinarySlider, ["axincrement", "axdecrement"].contains(SafetyTextAnalysis.normalized(name)) {
                 return (.low, [])
             }
+            // An item's own way to be deleted ("lixo", in the notes): what a Delete on its row does.
+            if AskedDeletion.deletes(name) {
+                return deletesForGood(name, context) ? (.high, [.permanentDelete]) : (.medium, [.possibleDataLoss])
+            }
             return (.medium, [.unknownTarget])
         case let .press(combo):
             return classifyPress(combo, step: step, context: context, policy: policy)
@@ -479,7 +483,7 @@ public enum RiskClassifier {
         case "delete" where combo.modifiers.isEmpty && isListItem(context.target.element),
              "forward-delete" where combo.modifiers.isEmpty && isListItem(context.target.element):
             // On a selected note, message or reminder the key deletes the item, not a letter (G4, 21/12/2026).
-            return (.medium, [.possibleDataLoss])
+            return context.target.surroundings.isAmongDeletedItems ? (.high, [.permanentDelete]) : (.medium, [.possibleDataLoss])
         case "q" where combo.modifiers == [.command]:
             return (.medium, [.possibleDataLoss])
         case "escape" where combo.modifiers.contains(.command) && combo.modifiers.contains(.option):
@@ -857,7 +861,16 @@ public enum RiskClassifier {
 
     /// Whether what is around Cmd+Delete says that it deletes for good.
     static func saysForGood(_ context: SafetyContext) -> Bool {
-        containsAny(elementAndWindowText(context), ["permanent", "permanentemente", "empty trash", "esvaziar lixeira"])
+        context.target.surroundings.isAmongDeletedItems
+            || containsAny(elementAndWindowText(context), ["permanent", "permanentemente", "empty trash", "esvaziar lixeira"])
+    }
+
+    /// Whether an item's own action called `name` leaves no way back: by its name, by where the item is, or because a whole conversation goes
+    /// with it, which the applications of messages keep nowhere.
+    static func deletesForGood(_ name: String, _ context: SafetyContext) -> Bool {
+        saysForGood(context) || containsAny(SafetyTextAnalysis.normalized(name), [
+            "imediatamente", "immediately", "permanente", "permanentemente", "permanently", "para sempre", "forever", "definitivamente", "esvaziar", "empty",
+        ]) || context.target.sensitiveFlows.contains(.messaging) && ConfirmationQuestion.itemNoun(for: context.target.app) == nil
     }
 
     private static func elementAndWindowText(_ context: SafetyContext) -> String {

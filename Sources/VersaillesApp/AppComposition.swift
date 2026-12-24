@@ -1055,6 +1055,7 @@ final class AppComposition {
         // Loaded before the recording starts, as in an app that has been open for a while.
         await model.prewarmVoice()
         voiceTest = hooks
+        VoiceInTheRoom.hearsARecording(true)
         return nil
     }
 
@@ -1103,6 +1104,7 @@ final class AppComposition {
         for task in voiceTestObservers { task.cancel() }
         voiceTestObservers = []
         voiceTest = nil
+        VoiceInTheRoom.hearsARecording(false)
     }
 
     private func observe(_ current: SessionCoordinator, events: EventBus, for test: AgentTestHooks) async {

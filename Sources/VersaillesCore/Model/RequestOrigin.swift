@@ -58,6 +58,14 @@ public enum MeasuredVoice: String, Hashable, Sendable {
     public var isSomebodyNear: Bool { self == .room || self == .silence }
 }
 
+/// Words with no name, said right after something was done, asked or answered: the model is told what that was, whatever they say.
+public enum GoingOn: String, Hashable, Sendable {
+    /// They are for the assistant.
+    case surely
+    /// Nothing in them says whom they are for. Only the model decides, and it may answer that they are not for it.
+    case perhaps
+}
+
 /// Who the safety gate may take the words of a request for.
 public enum RequestSpeaker: String, Hashable, Codable, Sendable {
     /// The person at this Mac.

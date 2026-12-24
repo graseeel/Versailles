@@ -12,6 +12,8 @@ public enum PlannerControl: Hashable, Sendable {
     case cannot(String)
     /// The request was a question, and this is the answer: words for the person, never an instruction.
     case answer(PlannerAnswer)
+    /// The words were for somebody else in the room. Read only when the request offered it (`GoingOn.perhaps`).
+    case notForIt
 }
 
 /// The words that answer a question.
@@ -48,7 +50,7 @@ public enum PlannedStep: Hashable, Sendable {
     /// A valid canonical action, always originated by the planner and carrying snapshot
     /// provenance in `ActionStep.provenance`.
     case action(ActionStep)
-    /// A terminal planner control (`done`, `ask`, `cannot` or `answer`).
+    /// A terminal planner control (`done`, `ask`, `cannot`, `answer` or `not-for-me`).
     case control(PlannerControl)
     /// The answer so far, while its line is still being written. The whole one follows as `.control(.answer)`.
     case answering(PlannerAnswer)
@@ -148,6 +150,8 @@ public struct StreamingPlanParser: Sendable {
     /// The image the request being answered carried. Without one, a line with an `X,Y` is invalid: the model had
     /// nothing to read the numbers from.
     public var screenImage: PlannerScreenImage?
+    /// Whether the request being answered offered `PlannerControl.notForIt`. Without it, the word is a line that says nothing.
+    private var offersWayOut = false
 
     public init(
         configuration: StreamingPlanParserConfiguration = StreamingPlanParserConfiguration(),
@@ -161,6 +165,7 @@ public struct StreamingPlanParser: Sendable {
     func answering(_ request: GenerationRequest, imageFrameInPoints: Rect?) -> StreamingPlanParser {
         var parser = self
         parser.screenImage = PlannerScreenImage(in: request, frameInPoints: imageFrameInPoints)
+        parser.offersWayOut = PlannerPromptBuilder.offersWayOut(request)
         return parser
     }
 
@@ -172,6 +177,7 @@ public struct StreamingPlanParser: Sendable {
     ) -> AsyncThrowingStream<PlannedStep, Error> {
         let configuration = self.configuration
         let screenImage = self.screenImage
+        let offersWayOut = self.offersWayOut
         return AsyncThrowingStream(bufferingPolicy: .unbounded) { continuation in
             let upstream = Self.forwardThrowing(events)
             let task = Task {
@@ -181,6 +187,7 @@ public struct StreamingPlanParser: Sendable {
                     snapshotGeneration: snapshotGeneration,
                     configuration: configuration,
                     screenImage: screenImage,
+                    offersWayOut: offersWayOut,
                     continuation: continuation,
                     cancelUpstream: upstream.cancel
                 )
@@ -199,6 +206,7 @@ public struct StreamingPlanParser: Sendable {
     ) -> AsyncThrowingStream<PlannedStep, Error> {
         let configuration = self.configuration
         let screenImage = self.screenImage
+        let offersWayOut = self.offersWayOut
         return AsyncThrowingStream(bufferingPolicy: .unbounded) { continuation in
             let upstream = Self.forwardNonThrowing(events)
             let task = Task {
@@ -208,6 +216,7 @@ public struct StreamingPlanParser: Sendable {
                     snapshotGeneration: snapshotGeneration,
                     configuration: configuration,
                     screenImage: screenImage,
+                    offersWayOut: offersWayOut,
                     continuation: continuation,
                     cancelUpstream: upstream.cancel
                 )
@@ -256,6 +265,7 @@ public struct StreamingPlanParser: Sendable {
         snapshotGeneration: UInt64,
         configuration: StreamingPlanParserConfiguration,
         screenImage: PlannerScreenImage?,
+        offersWayOut: Bool,
         continuation: AsyncThrowingStream<PlannedStep, Error>.Continuation,
         cancelUpstream: @Sendable () -> Void
     ) async {
@@ -264,7 +274,8 @@ public struct StreamingPlanParser: Sendable {
             snapshot: snapshot,
             snapshotGeneration: snapshotGeneration,
             configuration: configuration,
-            screenImage: screenImage
+            screenImage: screenImage,
+            offersWayOut: offersWayOut
         )
         do {
             var stopAfterFinishedEvent = false
@@ -326,6 +337,7 @@ struct PlannerStreamCore {
     let snapshotGeneration: UInt64
     let configuration: StreamingPlanParserConfiguration
     let screenImage: PlannerScreenImage?
+    private let offersWayOut: Bool
     private var buffer: [UInt8] = []
     private var drainOffset = 0
     private var scanOffset = 0
@@ -346,6 +358,7 @@ struct PlannerStreamCore {
     private(set) var isTerminal = false
     /// The note said "fact", or "talk": what is answered does not come from the screen.
     private var notedFact = false
+    private var notedTalk = false
     /// The part of the open answer already handed over.
     private var answeredSoFar = ""
 
@@ -353,10 +366,12 @@ struct PlannerStreamCore {
         snapshot: AccessibilitySnapshot,
         snapshotGeneration: UInt64,
         configuration: StreamingPlanParserConfiguration,
-        screenImage: PlannerScreenImage? = nil
+        screenImage: PlannerScreenImage? = nil,
+        offersWayOut: Bool = false
     ) {
         self.snapshotGeneration = snapshotGeneration
         self.screenImage = screenImage
+        self.offersWayOut = offersWayOut
         self.elements = snapshot.elements
         var elementsByID: [ElementID: ScreenElement] = [:]
         elementsByID.reserveCapacity(snapshot.elements.count)
@@ -411,6 +426,8 @@ struct PlannerStreamCore {
         let line = (openQuotedLines + [written]).joined(separator: "\n")
         guard let text = Self.answerText(in: line.trimmingCharacters(in: .whitespacesAndNewlines), isWhole: false),
               !text.isEmpty, text != answeredSoFar else { return }
+        // Not a word of what may turn out to be no answer.
+        if isUnaddressed, !text.contains(" ") || UncertainAnswer.mayDecline(text) || isNoAnswer(text) { return }
         answeredSoFar = text
         batch.steps.append(.answering(PlannerAnswer(text: text, readsScreen: !notedFact)))
     }
@@ -636,7 +653,10 @@ struct PlannerStreamCore {
         if isIgnoredNoise(line) {
             consecutiveInvalidLines = 0
             // The bare word: "# fact: the box shows …" is a note about the screen, whatever it calls itself.
-            if line.hasPrefix("#") { notedFact = ["fact", "talk"].contains(line.drop(while: { $0 == "#" || $0 == " " }).lowercased()) }
+            if line.hasPrefix("#") {
+                let note = line.drop(while: { $0 == "#" || $0 == " " }).lowercased()
+                (notedFact, notedTalk) = (["fact", "talk"].contains(note), note == "talk")
+            }
             if Self.opensQuotation(line) { endAtQuotation(line, into: &batch) }
             return
         }
@@ -879,6 +899,7 @@ struct PlannerStreamCore {
         if lowered == "done" {
             return .valid(.done)
         }
+        if isUnaddressed, lowered.trimmingCharacters(in: .punctuationCharacters) == PlannerPromptBuilder.notForItLine { return .valid(.notForIt) }
         let keyword: String
         if lowered == "ask" || lowered.hasPrefix("ask ") || lowered.hasPrefix("ask\t") {
             keyword = "ask"
@@ -887,7 +908,7 @@ struct PlannerStreamCore {
         } else if let text = Self.answerText(in: line, isWhole: true) {
             let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
             return trimmed.isEmpty ? .invalid("answer requires one quoted non-empty text")
-                : .valid(.answer(PlannerAnswer(text: trimmed, readsScreen: !notedFact)))
+                : .valid(isUnaddressed && isNoAnswer(trimmed) ? .notForIt : .answer(PlannerAnswer(text: trimmed, readsScreen: !notedFact)))
         } else {
             return .notControl
         }
@@ -944,8 +965,15 @@ struct PlannerStreamCore {
         guard index == line.endIndex, !trimmedQuestion.isEmpty else {
             return .invalid("\(keyword) requires exactly one quoted non-empty text")
         }
-        return .valid(keyword == "ask" ? .ask(trimmedQuestion) : .cannot(trimmedQuestion))
+        return .valid(keyword == "ask" ? .ask(trimmedQuestion) : isUnaddressed ? .notForIt : .cannot(trimmedQuestion))
     }
+
+    /// Nobody said that the words are for the assistant, and no step says so yet. After one, the way out is no longer there.
+    private var isUnaddressed: Bool { offersWayOut && !hasReadStep }
+
+    /// Small talk, or an answer that it does not know: whoever talks to somebody else is not interrupted with that. The same for a
+    /// `cannot`.
+    private func isNoAnswer(_ text: String) -> Bool { notedTalk || UncertainAnswer.refuses(text) }
 
     private func elementReferences(in action: Action) -> [ElementID] {
         func targetElement(_ target: ActionTarget) -> ElementID? {

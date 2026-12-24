@@ -51,6 +51,8 @@ public struct Transcript: Hashable, Codable, Sendable {
     /// (`MeasuredVoice.isSomebodyNear`), they are read as words said in silence, by whoever decides whether they are for the
     /// assistant and by the safety gate. Nil: nobody can tell.
     public var measured: MeasuredVoice?
+    /// Set only for words with no name said right after an exchange, and never written down.
+    public var goesOn: GoingOn?
 
     /// `origin`: when not given, the keyboard provider's text is typed and anything else is overheard speech.
     public init(

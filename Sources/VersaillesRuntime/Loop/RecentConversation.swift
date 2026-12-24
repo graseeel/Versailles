@@ -17,6 +17,11 @@ public final class RecentConversation: Sendable {
     static let questionWindow: Duration = .seconds(20)
     /// With no name, how long after an exchange "valeu" and "muito bom" are still said to the assistant.
     static let courtesyWindow: Duration = .seconds(15)
+    /// With no name, how long after an exchange any words may still be about it.
+    static let goingOnWindow: Duration = .seconds(25)
+    static let goingOnWords = 10
+    /// This many in a row were for somebody else: people are talking there.
+    static let notForItLimit = 2
     static let kept = 3
 
     /// What this Mac can go on from by itself.
@@ -44,6 +49,21 @@ public final class RecentConversation: Sendable {
         var text: Text?
 
         var isAnswer: Bool { if case .answered = outcome { true } else { false } }
+        /// What was answered, asked or done.
+        var told: [String] {
+            switch outcome {
+            case let .answered(text), let .asked(text): [text]
+            case let .did(steps): steps
+            case .notDone: []
+            }
+        }
+        var asks: Bool {
+            switch outcome {
+            case .asked: true
+            case let .answered(text): text.trimmingCharacters(in: .whitespacesAndNewlines).hasSuffix("?")
+            case .did, .notDone: false
+            }
+        }
         /// A question that was searched for is still what the next one goes on with, and "there" is not the search page.
         var isAboutAnAnswer: Bool {
             guard case let .did(steps) = outcome else { return isAnswer }
@@ -72,6 +92,8 @@ public final class RecentConversation: Sendable {
     private struct Kept {
         var exchanges: [Exchange] = []
         var at: ContinuousClock.Instant?
+        /// How many words in a row, since the last exchange, the model said were not for it.
+        var notForIt = 0
         /// How many times small talk was answered, for the next reply to be another.
         var replies = 0
         /// How many times all of it was forgotten.
@@ -120,8 +142,13 @@ public final class RecentConversation: Sendable {
             if !Self.isRecent(kept.at, now, Self.window) { kept = Kept(replies: kept.replies, forgotten: kept.forgotten) }
             kept.exchanges = (kept.exchanges + [exchange]).suffix(Self.kept)
             kept.at = now
+            kept.notForIt = 0
         }
     }
+
+    /// The model said that words let in by `mayGoOn` are not for it. Nothing else of them is kept, and they do not make the last
+    /// exchange any newer.
+    func noteNotForIt() { box.with { $0.notForIt += 1 } }
 
     public func forget() { box.with { $0 = Kept(replies: $0.replies, forgotten: $0.forgotten + 1) } }
     var timesForgotten: Int { box.with { $0.forgotten } }
@@ -219,25 +246,55 @@ public final class RecentConversation: Sendable {
         return true
     }
 
+    // MARK: - With no name, for the model to tell
+
+    /// Whether an exchange ended a moment ago: words with no name are then told to the model with it, whatever they say.
+    func isRightAfter(now: ContinuousClock.Instant) -> Bool {
+        !exchanges(now: now).isEmpty && box.with { Self.isRecent($0.at, now, Self.goingOnWindow) }
+    }
+
+    /// Whether words that this Mac took for nobody's request ("alinha à direita", "qual é o mais novo?") may still go on with the last
+    /// exchange. If so they go to the model, with it and with the screen, and the model may answer that they are not for it
+    /// (`GoingOn.perhaps`).
+    ///
+    /// What is clearly for somebody in the room does not leave this Mac, and neither do secrets, a stop said alone, nor a sound, a yes
+    /// or a no that answers nothing.
+    public func mayGoOn(_ request: String, locale: String, now: ContinuousClock.Instant = .now) -> Bool {
+        let exchanges = exchanges(now: now)
+        guard let last = exchanges.last, isRightAfter(now: now), box.with({ $0.notForIt < Self.notForItLimit }) else { return false }
+        let words = TextNormalizer.words(TextNormalizer.normalize(request))
+        guard !words.isEmpty, !StopPhrases.onlyStops(request), request.split(whereSeparator: \.isWhitespace).count <= Self.goingOnWords,
+              last.asks || !(words.allSatisfy(Self.saysNothingAlone.contains) || words == ["isso"]) else { return false }
+        // "Valeu, muito bom".
+        let isOnlyCourtesy = request.split(separator: ",").allSatisfy { SmallTalk.read(String($0)) != nil }
+        return !isOnlyCourtesy && goesOn(request, locale: locale, now: now) != false && !Self.isSensitive([request])
+            && !OpenMicrophoneFilter.isForTheRoom(request, after: .init(of: exchanges.flatMap { [$0.said] + $0.told }))
+    }
+
+    private static let saysNothingAlone: Set<String> = [
+        "ah", "ha", "e", "eh", "ih", "oh", "uh", "hum", "hm", "hmm", "uhum", "aham", "ahn", "mm", "mhm", "uhm", "umm", "er", "huh", "ue", "uai", "ai", "opa", "eita",
+        "nossa", "poxa", "puxa", "caramba", "wow", "oops", "ouch", "gosh", "ei", "hey", "sim", "nao", "yes", "yeah", "yep", "no", "nope", "claro", "sure", "right",
+        "ta", "ok", "okay", "certo", "beleza", "ja", "bom", "bem", "legal", "ne", "hein", "entao", "well", "so", "all", "alright", "good", "my",
+        "eu", "tambem", "me", "too", "either", "neither",
+    ]
+
     // MARK: - What is not kept
 
     static func isSensitive(_ exchange: Exchange) -> Bool {
-        let told: [String] = switch exchange.outcome {
-        case let .answered(text), let .asked(text): [text]
-        case let .did(steps): steps
-        case .notDone: []
-        }
-        // Naming a password or a document is enough, whatever is asked about it, and in the answer as much as in the request.
-        let documents: Set<String> = ["rg", "cnh", "cnpj", "passaporte", "passport"]
         // The rules read one paragraph, and what was typed may have many.
         let typed = exchange.text?.whole.split(whereSeparator: \.isWhitespace).joined(separator: " ")
-        let all = [exchange.said] + told + [typed].compactMap { $0 }
-        for text in all {
+        return isSensitive([exchange.said] + exchange.told + [typed].compactMap { $0 })
+    }
+
+    private static func isSensitive(_ texts: [String]) -> Bool {
+        // Naming a password or a document is enough, whatever is asked about it, and in the answer as much as in the request.
+        let documents: Set<String> = ["rg", "cnh", "cnpj", "passaporte", "passport"]
+        for text in texts {
             let words = Set(TextNormalizer.words(TextNormalizer.normalize(text)))
             if WithheldRequestData.isNamed(in: words) || !words.isDisjoint(with: documents) { return true }
         }
         let redactor = PrivacyRedactor()
-        return all.contains {
+        return texts.contains {
             redactor.redactText($0).report.replacements > 0 || AnswerText.withoutPasswords($0) != $0
                 || $0.contains(AnswerText.hidden) || $0.contains("<redacted:")
         }

@@ -410,7 +410,7 @@ enum PlannerRoundPolicy {
                         switch step {
                         case .control(.done):
                             break reading
-                        case .control(.ask), .control(.cannot), .control(.answer):
+                        case .control(.ask), .control(.cannot), .control(.answer), .control(.notForIt):
                             continuation.yield(step)
                             continuation.finish()
                             return

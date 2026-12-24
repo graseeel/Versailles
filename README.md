@@ -110,14 +110,17 @@ in System Settings.
   both. If you choose cloud transcription, your audio goes to that provider.
 - **Models see what they need.** Your decision and text providers can receive
   your request, text from the screen and screenshots.
-  When a request goes on from the last one ("and how many people live there?"),
-  the text provider also gets your last three exchanges, at most two minutes old.
-  If you ask to change a text the app just wrote, or to go on with it, the
-  provider gets that text too. They stay in memory, never in a file, and
-  passwords and cards are left out.
+  When a request goes on from the last one ("and how many people live there?")
+  or comes right after it without the name, the text provider also gets your
+  last three exchanges, at most two minutes old. If you ask to change a text the
+  app just wrote, or to go on with it, the provider gets that text too. They stay
+  in memory, never in a file, and passwords and cards are left out.
 - **Listening for the name is off by default.** When on, the microphone stays
   open (macOS shows the orange dot) and audio is checked on the Mac until you
-  call.
+  call. For 25 seconds after a request, a short phrase without the name, even one
+  said to somebody else, may go to the text provider, as text and with the
+  screen, to tell whether it was for the app. What is clearly for somebody in the
+  room stays on the Mac.
 - **The Mac's sound cleans the microphone.** With the microphone open (also
   while it waits for its name) and another app playing through a speaker, the
   app captures the Mac's sound too. It stays in memory: it is not saved to a file

@@ -273,7 +273,8 @@ struct InvokedRouter: TurnRouter, InvocationFastPathProviding, DirectTextWriting
         case let .unableToDecide(message, _): return .local(steps: [], spokenReply: message)
         // A request made with the shortcut or the keyboard is set aside only when it is noise or half a sentence.
         // The person called on purpose, so it is answered on the pill, never with silence ("thinking" then idle
-        // in 60 ms, nothing done and nothing said).
+        // in 60 ms, nothing done and nothing said). Not words that nobody said were for the assistant.
+        case .ignored where transcript.goesOn == .perhaps: return .ignore
         case .ignored: return .local(steps: [], spokenReply: setAsideReply(transcript, context: context, snapshot: snapshot))
         case let .continuous(request, _): return .continuous(request)
         case .steps: return .ignore

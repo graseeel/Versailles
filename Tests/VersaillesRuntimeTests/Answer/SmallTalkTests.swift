@@ -199,6 +199,32 @@ struct SmallTalkTurnTests {
         #expect(room.model.requests.isEmpty)
     }
 
+    /// "Era só isso, obrigada" may be for whoever is at the door. With no name and no shortcut, the word back is only shown.
+    @Test("a courtesy is answered aloud only to who called", arguments: [
+        ("era só isso, obrigada", "pt-BR"), ("tá bom, obrigada", "pt-BR"), ("ficou ótimo, obrigada", "pt-BR"), ("boa, obrigada, viu", "pt-BR"), ("não era isso, mas obrigada", "pt-BR"),
+        ("valeu", "pt-BR"), ("arrasou", "pt-BR"), ("great, thank you", "en-US"), ("that's all, thanks", "en-US"),
+    ])
+    func aCourtesyInTheRoom(_ said: String, _ locale: String) async {
+        for origin in RequestOrigin.allCases {
+            let router = TurnRouterEngine(fastPath: FastPathEngine()), harness = LoopTestHarness(router: FakeTurnRouter(routeHandler: { try await router.route(transcript: $0, context: $1) }))
+            var heard = LoopTestFixtures.transcript(said)
+            (heard.locale, heard.origin, heard.soundWhileSaid, heard.isJudgedRequest) = (locale, origin, false, origin == .openMicrophone)
+            await harness.coordinator.runTurn(transcript: heard)
+            #expect(await harness.overlay.answers.count == 1, "\(origin)")
+            #expect(await harness.voice.spokenTexts.count == (origin == .openMicrophone ? 0 : 1), "\(origin)")
+        }
+    }
+
+    /// What was asked is told as any answer is, and so is a courtesy with the name in it.
+    @Test("in the room, a question and the name get a word aloud", arguments: ["quem é você?", "valeu, Versailles", "Versailles, era só isso, obrigada"])
+    func aQuestionInTheRoomIsAnsweredAloud(_ said: String) async {
+        let router = TurnRouterEngine(fastPath: FastPathEngine()), harness = LoopTestHarness(router: FakeTurnRouter(routeHandler: { try await router.route(transcript: $0, context: $1) }))
+        var heard = LoopTestFixtures.transcript(said)
+        (heard.origin, heard.soundWhileSaid, heard.isJudgedRequest) = (.openMicrophone, false, true)
+        await harness.coordinator.runTurn(transcript: heard)
+        #expect(await harness.voice.spokenTexts.count == 1)
+    }
+
     @Test func aJokeIsTheModels() async {
         let room = Room(["# talk\nanswer \"O que o zero disse ao oito? Belo cinto!\""])
         #expect(await room.say("me conta uma piada").answers.last == "O que o zero disse ao oito? Belo cinto!")

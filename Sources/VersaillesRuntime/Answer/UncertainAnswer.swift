@@ -140,9 +140,14 @@ enum UncertainAnswer {
         return nil
     }
 
+    /// The same as words, for who only wants to know what they are of: "previsão do tempo em Gramado", after "e no domingo?" too.
+    static func askedAbout(_ earlier: [RecentConversation.Exchange]) -> String {
+        subject(in: earlier).map { $0.said + "\n" + $0.words } ?? ""
+    }
+
     private static func namesAnotherPlace(_ words: StandaloneQuestion.SearchWords) -> Bool {
         let named = TextNormalizer.words(TextNormalizer.normalize(words.naming))
-        return !words.isQuestion && words.naming == words.own && named.count > 1 && ["em", "no", "na", "nos", "nas", "de", "do", "da", "in", "of", "at"].contains(named[0])
+        return !words.isQuestion && words.naming == words.own && named.count > 1 && !StandaloneQuestion.saysOnlyADay(words.naming) && ["em", "no", "na", "nos", "nas", "de", "do", "da", "in", "of", "at"].contains(named[0])
     }
 
     /// "Quer que eu pesquise?" and "posso ajudar em algo mais?" ask for nothing that is missing.

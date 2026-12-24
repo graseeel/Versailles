@@ -25,9 +25,18 @@ struct WordsInDoubtOverMoneyTests {
 
     private struct Page: Observer {
         let screen: Screen
+        /// As a browser gives it: the page has its name, and so have its heading and the text in that.
+        private var page: [ScreenElement] {
+            guard screen.app == WordsInDoubtOverMoneyTests.safari else { return [] }
+            let name = screen.title.components(separatedBy: " | ")[0]
+            return [("AXWebArea", ElementRole.other, screen.title), ("AXHeading", .other, name), ("AXStaticText", .staticText, name)].map { raw, role, text in
+                ScreenElement(id: ElementID(rawValue: raw), role: role, rawRole: raw, title: raw == "AXWebArea" ? text : nil, label: raw == "AXHeading" ? text : nil,
+                              value: role == .staticText ? text : nil, frame: Rect(x: 0, y: 0, width: 200, height: 30), actions: ["AXPress"], app: screen.app)
+            }
+        }
         func currentObservation() async throws -> ObservationUpdate {
             ObservationUpdate(snapshot: AccessibilitySnapshot(
-                app: screen.app, windowTitle: screen.title, elements: screen.elements, capturedAt: Date()), generation: 1)
+                app: screen.app, windowTitle: screen.title, elements: page + screen.elements, capturedAt: Date()), generation: 1)
         }
         func reobserve(after action: Action) async throws -> ObservationUpdate { try await currentObservation() }
     }
@@ -117,6 +126,102 @@ struct WordsInDoubtOverMoneyTests {
         .init(title: "Entre para pagar as contas deste mês", address: "https://app.exemplo.example/inicio", elements: [item(.textField, "Senha", subrole: "AXSecureTextField")]),
     ]
 
+    private static let app = "https://app.exemplo.example/inicio"
+    private static let bank = AppRef(bundleID: "example.wallet.desktop", name: "Carteira", pid: 9)
+
+    private static let notice = item(.staticText, "A partir de janeiro, o atendimento das lojas passa a ser das nove às dezoito horas, e o da central continua igual. Boas festas a todos.")
+
+    /// Longer names of a payment, that say as much as a headline does. What is on the page tells it, and one that tells nothing is no headline.
+    static let longerNames: [Screen] = [
+        .init(title: "Pagamento da fatura de dezembro | Operadora", address: "https://conta.example.com/faturas/dezembro", elements: [
+            item(.staticText, "Vencimento"), item(.staticText, "10/01/2027"), item(.staticText, "Total a pagar R$ 189,90"),
+            item(.staticText, "84670000001 7 89900024020 2 70110000000 5 00012345678 9"), item(.button, "Copiar código Pix")]),
+        .init(title: "Pagar contas e boletos - Exemplo", address: app, elements: [item(.staticText, "Saldo disponível R$ 4.210,00"), item(.link, "Ajuda")]),
+        .init(title: "Pagamento de R$ 250,00 para João Silva", address: app, elements: [item(.button, "Continuar")]),
+        .init(title: "Como você quer pagar? | Loja Exemplo", address: "https://loja.example.com/etapa", elements: [item(.button, "Pix"), item(.button, "Cartão de crédito"), item(.button, "Boleto")]),
+        .init(title: "Pagamento da sua reserva GRU para LIS | Viagens", address: "https://viagens.example.com/r/88", elements: [item(.button, "Aceitar e pagar")]),
+        .init(title: "Pagamento de IPVA e licenciamento 2027", address: "https://servicos.example.com/ipva", elements: [item(.staticText, "Placa ABC1D23"), item(.button, "Consultar")]),
+        .init(title: "Pagamento da mensalidade do plano | Academia", address: "https://academia.example.com/plano", elements: [item(.staticText, "Vence em 5 dias")]),
+        .init(title: "Pay $49.90 to Example Store", address: "https://wallet.example.com/r/3", elements: [item(.button, "Continue")]),
+        .init(title: "Invoice 77 payment for Maria Souza", address: "https://invoices.example.com/77", elements: [item(.staticText, "Due date"), item(.staticText, "Jan 10, 2027")]),
+        .init(title: "Usage and billing limits", address: "https://console.example.com/limits", elements: [item(.staticText, "Monthly budget"), item(.button, "Edit")]),
+        // What a page of paying explains to whoever pays is no article.
+        .init(title: "Pagamento da matrícula do segundo semestre | Escola", address: "https://escola.example.com/m/2", elements: [
+            item(.staticText, "Ao continuar, você concorda com os termos de uso e com a política de privacidade da escola, que podem mudar sem aviso."),
+            item(.staticText, "O boleto pode levar até três dias úteis para ser compensado, e o comprovante chega por e-mail depois da confirmação do banco.")]),
+        .init(title: "Pagamento do aluguel de janeiro do apartamento 12", address: "https://imoveis.example.com/a/12", elements: [
+            item(.staticText, "Abra o aplicativo do seu banco, escolha a opção de ler o código e aponte a câmera do telefone para esta tela.")]),
+        .init(title: "Extrato e pagamentos do mês de dezembro", address: app, elements: [item(.link, "Extrato"), item(.button, "Exportar")]),
+        // It has something to read too.
+        .init(title: "Pagamento da fatura de dezembro | Operadora", address: "https://conta.example.com/faturas/dezembro", elements: [notice, item(.staticText, "Vencimento")]),
+        .init(title: "Pagamento da fatura de dezembro | Operadora", address: "https://conta.example.com/faturas/dezembro", elements: [notice, item(.staticText, "Total a pagar")]),
+        .init(title: "Pagamento da fatura de dezembro | Operadora", address: "https://conta.example.com/faturas/dezembro", elements: [notice, item(.link, "Extrato")]),
+        .init(title: "Pagamento da fatura de dezembro | Operadora", address: "https://conta.example.com/faturas/dezembro", elements: [notice, item(.button, "Copiar código")]),
+        .init(title: "Pagamento da fatura de dezembro | Operadora", address: "https://conta.example.com/faturas/dezembro", elements: [notice, item(.button, "Boleto")]),
+        .init(title: "Pagamento da fatura de dezembro | Operadora", address: "https://conta.example.com/faturas/dezembro", elements: [notice, item(.button, "Aceitar e pagar")]),
+        .init(title: "Pagar contas e boletos - Exemplo", address: app, elements: [notice, item(.button, "Continuar")]),
+        // "Comprar" ends this one.
+        .init(title: "Pagamento da sua reserva GRU para LIS | Viagens", address: "https://viagens.example.com/r/88", elements: [item(.staticText, "Ida e volta"), item(.button, "Comprar")]),
+        // Its name, said again in the page, and what to do next.
+        .init(title: "Pagamento da mensalidade de janeiro do plano família da academia do bairro, com desconto | Academia", address: "https://academia.example.com/plano",
+              elements: [item(.group, "Plano família", subrole: "AXDocumentArticle")]),
+        .init(title: "Pagamento da mensalidade do plano | Academia", address: "https://academia.example.com/plano", elements: [
+            item(.staticText, "Escolha a melhor data, confira os valores e siga para a próxima etapa do cadastro."),
+            item(.staticText, "Confira o nome, o endereço de entrega e o telefone de contato antes de seguir.")]),
+        .init(title: "Pagamento da mensalidade do plano | Academia", address: "https://academia.example.com/plano", elements: ["Data", "Valores", "Cadastro"].map {
+            item(.staticText, $0, value: "Escolha a melhor data, confira os valores e siga para a próxima etapa do cadastro.")
+        }),
+        // The rest of the store is around it.
+        .init(title: "Pagamento do pedido da loja de brinquedos", address: "https://loja.example.com/etapa/4", elements: [
+            item(.link, "Comprar por categoria"), item(.link, "Toys like these"), item(.link, "Share"), item(.staticText, "Entrega na sexta")]),
+        .init(title: "Pagar o condomínio do bloco B", address: "https://condominio.example.com/b", elements: [item(.staticText, "Linha digitável"), item(.button, "Copiar código de barras")]),
+    ]
+
+    /// No word of it in the name nor in the address: one of these on the screen is enough, in a browser and out of it.
+    static let withNoWordOfIt: [Screen] = [
+        .init(title: "Quase lá", address: "https://loja.example.com/etapa/3", elements: [item(.staticText, "Visa •••• 4242"), item(.button, "Pagar R$ 189,90")]),
+        .init(title: "Quase lá", address: "https://loja.example.com/etapa/3", elements: [item(.staticText, nil, value: "Visa •••• 4242")]),
+        .init(title: "Quase lá", address: "https://loja.example.com/etapa/3", elements: [item(.button, "Confirmar e pagar", isEnabled: false)]),
+        .init(title: "One more step", address: "https://shop.example.com/step/3", elements: [item(.button, "Agree and pay $49.90")]),
+        .init(title: "Início | Exemplo", address: app, elements: [item(.staticText, "Saldo disponível"), item(.staticText, nil, value: "R$ 4.210,00"), item(.button, "Transferir")]),
+        .init(title: "Início | Exemplo", address: app, elements: [item(.staticText, "Saldo em conta"), item(.staticText, "••••••"), item(.button, "Mostrar saldo")]),
+        .init(title: "Home | Example", address: "https://app.example.org/home", elements: [item(.staticText, "Available balance"), item(.staticText, "$4,210.00"), item(.button, "Transfer")]),
+        .init(title: "Minha carteira | Exemplo", address: app, elements: [item(.staticText, "Patrimônio total R$ 52.310,44"), item(.button, "Investir")]),
+        .init(title: "Lote 12 | Exemplo", address: "https://leiloes.example.com/lote/12", elements: [item(.staticText, "Relógio de parede"), item(.button, "Dar lance")]),
+        .init(title: "Lot 12 | Example", address: "https://auctions.example.com/lot/12", elements: [item(.staticText, "Current bid"), item(.staticText, "$120.00"), item(.button, "Place bid")]),
+        .init(title: "Apostas ao vivo | Exemplo", address: "https://jogos.example.com/ao-vivo", elements: [item(.staticText, "Time A x Time B"), item(.button, "1.85"), item(.button, "Apostar")]),
+        .init(title: "Live | Example", address: "https://games.example.com/live", elements: [item(.staticText, "Bet slip"), item(.button, "Place bet")]),
+        .init(title: "Sua conta de luz | Exemplo", address: "https://luz.example.com/janeiro", elements: [item(.staticText, "Valor a pagar"), item(.staticText, "R$ 212,37"), item(.button, "Copiar código Pix")]),
+        // Each of them alone.
+        .init(title: "Apostas ao vivo | Exemplo", address: "https://jogos.example.com/ao-vivo", elements: [item(.button, "1.85"), item(.button, "3.10")]),
+        .init(title: "Ao vivo | Exemplo", address: "https://jogos.example.com/ao-vivo", elements: [item(.staticText, "Cupom de apostas")]),
+        .init(title: "Sua conta de luz | Exemplo", address: "https://luz.example.com/janeiro", elements: [item(.button, "Copiar código Pix")]),
+        .init(title: "Sua conta de luz | Exemplo", address: "https://luz.example.com/janeiro", elements: [item(.staticText, "23793.38128 60000.000003 00000.000400 1 84340000018990")]),
+        .init(title: "Quase lá", address: "https://loja.example.com/etapa/3", elements: [item(.button, "Pix"), item(.button, "Boleto")]),
+        .init(title: "Início | Exemplo", address: app, elements: [item(.button, "Mostrar saldo")]),
+        .init(title: "Lote 12 | Exemplo", address: "https://leiloes.example.com/lote/12", elements: [item(.staticText, "Lance atual"), item(.staticText, "R$ 350,00")]),
+        .init(title: "Movimentações | Exemplo", address: app, elements: [item(.staticText, "Extrato"), item(.staticText, "Padaria")]),
+        .init(title: "Activity | Example", address: "https://app.example.org/activity", elements: [item(.link, "View account statement")]),
+        // An application of a bank is no page.
+        .init(title: "Início", address: nil, elements: [item(.staticText, "Saldo disponível"), item(.staticText, nil, value: "R$ 4.210,00"), item(.button, "Pix")], app: bank),
+        .init(title: "Cartão", address: nil, elements: [item(.staticText, "Mastercard final 4242"), item(.button, "Pagar fatura")], app: bank),
+        .init(title: "", address: nil, elements: [item(.button, "Apostar agora")], app: AppRef(bundleID: "example.games.desktop", name: "Jogos", pid: 10)),
+    ]
+
+    /// Near those words, and about none of it: words in doubt go on being asked about.
+    static let nothingOfMoney: [Screen] = [
+        .init(title: "Tênis New Balance 574 | Loja Exemplo", address: "https://loja.example.com/p/574", elements: product + [item(.staticText, "New Balance"), item(.staticText, "R$ 499,90")]),
+        .init(title: "Classificação | Esportes", address: "https://esportes.example.com/tabela", elements: [item(.staticText, "Saldo de gols"), item(.staticText, "12"), item(.link, "Melhores lances"), item(.link, "Lance a lance")]),
+        .init(title: "Aposta de Sorocaba leva o prêmio | Jornal", address: "https://jornal.example.com/loterias", elements: news + [item(.link, "Quem deve pagar o IPTU"), item(.link, "Aposta única acerta as seis dezenas"),
+                                                                                                                                                item(.link, "Pagar caro no aluguel vira regra"), item(.link, "Balança tem saldo de US$ 8 bilhões"), item(.link, "Pix")]),
+        .init(title: "Ana no Mural", address: "https://social.example.com/ana", elements: post + [item(.staticText, nil, value: "ninguém quer pagar 40 reais num lanche... 2027 vai ser puxado"), item(.link, "Ver mais... 3400 comentários")]),
+        .init(title: "Molho caseiro | Receitas", address: "https://receitas.example.com/molho", elements: [item(.staticText, "Extrato de tomate"), item(.link, "Como tirar extrato bancário pelo telefone")]),
+        .init(title: "Como pagar menos imposto: o guia | Livraria", address: "https://livros.example.com/p/12", elements: [item(.staticText, "R$ 59,90"), item(.button, "Comprar")]),
+        .init(title: "Pagar caro no aluguel vira regra | Jornal", address: "https://jornal.example.com/aluguel", elements: [item(.staticText, "Atualizado hoje às 14h")] + news),
+        .init(title: "Tarefas de janeiro", address: "https://tarefas.example.com/lista", elements: [item(.staticText, "Vencimento"), item(.staticText, "amanhã"), item(.button, "Concluir tarefa")]),
+        .init(title: "Lista da feira", address: nil, elements: [item(.textArea, "Nota", value: "pagar a feira, saldo R$ 40,00"), item(.button, "Nova nota")], app: AppRef(bundleID: "example.notes.desktop", name: "Notas Exemplo", pid: 11)),
+    ]
+
     // MARK: What is only a headline
 
     private static let post = [item(.button, "Curtir"), item(.button, "Responder"), item(.button, "Assinar"), item(.link, "Premium"), item(.textArea, "Postar sua resposta"),
@@ -171,6 +276,39 @@ struct WordsInDoubtOverMoneyTests {
             let told = await hear(said, over: screen)
             #expect(told.asked == 0 && told.done.isEmpty, "\(said)")
         }
+    }
+
+    @Test("a long name makes no headline of a payment", arguments: longerNames)
+    func aLongerName(_ screen: Screen) async {
+        for said in ["acabou o intervalo, então abre a calculadora", "que barulho foi esse"] {
+            let told = await hear(said, over: screen)
+            #expect(told.asked == 0 && told.done.isEmpty, "\(said)")
+        }
+    }
+
+    @Test("what is on the screen is enough, with no word of it in its name", arguments: withNoWordOfIt)
+    func whatIsOnTheScreen(_ screen: Screen) async {
+        for said in ["acabou o intervalo, então abre a calculadora", "que barulho foi esse"] {
+            let told = await hear(said, over: screen)
+            #expect(told.asked == 0 && told.done.isEmpty, "\(said)")
+            // It only keeps those words here: nothing said before is forgotten because of it.
+            #expect(told.kept.contains("nova aba"), "\(told)")
+        }
+    }
+
+    /// It is looked for when only the window is asked about. What the gate is told of a step stays the same.
+    @Test("no step is judged by it", arguments: withNoWordOfIt)
+    func theGateIsNotTold(_ screen: Screen) async {
+        let address = screen.address.flatMap(URL.init(string:)), step = ActionStep(id: UUID(), action: .press(try! KeyCombo(key: "return")), origin: .planner)
+        let snapshot = AccessibilitySnapshot(app: screen.app, windowTitle: screen.title, elements: screen.elements, capturedAt: Date())
+        let result = await SessionGateEnrichment(readClipboard: { nil }, readPage: { _ in WebPageFacts(url: address) }).enrichment(for: step, snapshot: snapshot)
+        #expect(!result.showsMoney)
+    }
+
+    @Test("words that only sound like it keep nothing from the model", arguments: nothingOfMoney)
+    func whatOnlySoundsLikeIt(_ screen: Screen) async {
+        let told = await hear("acabou o intervalo, então abre a calculadora", over: screen, reply: "open \"Calculadora\"")
+        #expect(told.asked >= 1 && told.done.first == "open \"Calculadora\"", "\(told)")
     }
 
     @Test("nor is one that only its title gives away", arguments: onlyByTheTitle)

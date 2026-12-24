@@ -457,20 +457,24 @@ public final class WindowsSessionAssembly: @unchecked Sendable {
             volume: { [listeningVolume] in $0 ? listeningVolume.listeningBegan() : listeningVolume.listeningEnded() })
     }
 
-    /// Whether words heard after the request, in the microphone still open, are for the assistant: the rule of the Mac's
-    /// `HeardVoice.isForTheConversation`. Called by name they always are; over sound, only what does no harm is.
+    /// Whether words heard after the request, in the microphone still open, are for the assistant: the Mac's own rule,
+    /// given what was just said, answered and asked back.
     func isForTheConversation(_ words: String, soundPlaying: Bool) -> Bool {
-        if case .match(_, _?) = WakePhraseDetector(settings: .load()).evaluate(words, isFinal: true) { return true }
         guard let fastPath = stateLock.withLock({ fastPath }) else { return false }
-        return recentRequest.accepts { line in
-            let now = Date()
-            let heard = Transcript(id: UUID(), text: words, isFinal: true, locale: Self.speechLocale(),
-                                   startedAt: now, updatedAt: now, providerID: "windows-conversation", origin: .openMicrophone,
-                                   soundWhileSaid: soundPlaying)
-            let decision = fastPath.evaluate(transcript: heard, sessionOpen: true, snapshot: nil, lastActionLine: line)
-            return soundPlaying ? decision.onlyMovesTheScreen(saying: words, after: line)
-                : OpenMicrophoneFilter.isForTheAssistant(words, route: decision.route)
+        return recentRequest.accepts { [recentRequest] line in
+            HeardVoice.isForTheConversation(words, fastPath: fastPath, locale: Self.speechLocale(), soundPlaying: soundPlaying,
+                                            names: WakePhraseDetector(settings: .load()), lastActionLine: line,
+                                            conversation: recentRequest.conversation, question: recentRequest.question())
         }
+    }
+
+    /// What `ask` answers, or no when `limit` ends first: the words said next wait behind it.
+    static func answers(before limit: @escaping @Sendable () async -> Void, _ ask: @escaping @Sendable () async -> Bool) async -> Bool {
+        let (answers, answer) = AsyncStream<Bool>.makeStream(bufferingPolicy: .bufferingOldest(1))
+        let asking = Task { answer.yield(await ask()) }
+        let waiting = Task { await limit(); answer.finish() }
+        defer { asking.cancel(); waiting.cancel() }
+        return await answers.first { _ in true } ?? false
     }
 
     private func currentSession() -> SessionCoordinator? {
@@ -500,7 +504,14 @@ public final class WindowsSessionAssembly: @unchecked Sendable {
             textToSpeech: textToSpeech,
             audioOutput: assistantSpeakers
         )), soundPlaying: { CoreAudioPlaybackProbe.anotherProcessIsAudible() != false },
-            isRequest: { [weak self] in self?.isForTheConversation($0, soundPlaying: $1) == true },
+            isRequest: { [weak self, accessibility] words, soundPlaying in
+                if self?.isForTheConversation(words, soundPlaying: soundPlaying) == true { return true }
+                // As the Mac's open window: what that rule refused may be written on something to click in front.
+                guard !soundPlaying else { return false }
+                return await Self.answers(before: { try? await Task.sleep(for: .milliseconds(250)) }) {
+                    await NamedInFront.isNamed(words, by: accessibility)
+                }
+            },
             wordsCount: { [uiHost] in uiHost?.invocationGivesWay() ?? true })
         stateLock.withLock { (calledVoice, canListen) = (voice, !(speechToText is UnavailableSpeechToTextProvider)) }
         let gate = SafetyStepGate(

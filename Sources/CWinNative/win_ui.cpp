@@ -20,6 +20,7 @@
 #include <dwmapi.h>
 #include <gdiplus.h>
 #include <shellapi.h>
+#include <wtsapi32.h>
 
 #include <atomic>
 #include <cmath>
@@ -39,6 +40,7 @@
 #pragma comment(lib, "dwmapi.lib")
 #pragma comment(lib, "comctl32.lib")
 #pragma comment(lib, "shell32.lib")
+#pragma comment(lib, "wtsapi32.lib")
 
 namespace {
 
@@ -3362,7 +3364,16 @@ LRESULT CALLBACK hostProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lParam) {
             fireAction(e, 4, "");
         }
         return 0;
+    case WM_WTSSESSION_CHANGE:
+        if (e && (wParam == WTS_SESSION_LOCK || wParam == WTS_CONSOLE_DISCONNECT || wParam == WTS_REMOTE_DISCONNECT)) {
+            fireAction(e, 15, "");
+        }
+        return 0;
+    case WM_POWERBROADCAST:
+        if (e && wParam == PBT_APMSUSPEND) fireAction(e, 15, "");
+        return TRUE;
     case WM_DESTROY:
+        WTSUnRegisterSessionNotification(hwnd);
         PostQuitMessage(0);
         return 0;
     }
@@ -3438,6 +3449,8 @@ DWORD WINAPI uiThreadProc(LPVOID param) {
         0, 0, 10, 10,
         nullptr, nullptr, hostClass.hInstance, nullptr
     );
+    // Windows says when the session is locked: nothing runs while it waits.
+    WTSRegisterSessionNotification(e->hostHwnd, NOTIFY_FOR_THIS_SESSION);
 
     registerOverlayClasses();
 

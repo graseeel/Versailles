@@ -32,6 +32,8 @@ public enum WindowsUIAction: Sendable, Equatable {
     case invocationListeningStopped
     /// An item of the voice menu in Settings (`WindowsVoiceModels.Command`).
     case voiceMenu(String)
+    /// Nobody is at the computer any more: it was locked, went to sleep or has another user.
+    case personLeft
 }
 
 /// Owns the native Win32 UI thread created by `versailles_win_ui_start`.
@@ -92,6 +94,7 @@ public final class WindowsUIHost: @unchecked Sendable {
         case 12: action = .invocationCancelled
         case 13: action = .invocationListeningStopped
         case 14: action = .voiceMenu(text)
+        case 15: action = .personLeft
         default: return
         }
         lock.lock()

@@ -4,7 +4,7 @@ import WinSDK
 import VersaillesCore
 import VersaillesPlatform
 import VersaillesProviders
-import VersaillesRuntime
+@testable import VersaillesRuntime
 @testable import VersaillesWindows
 
 /// In-memory `SecretStore` stub for `ChainedSecretStore` tests.
@@ -184,6 +184,51 @@ struct WindowsSessionAssemblySettingsTests {
         #expect(assembly.isForTheConversation("rola para baixo", soundPlaying: true))
         #expect(assembly.isForTheConversation("Versailles, abre o navegador", soundPlaying: true))
         await assembly.stop()
+    }
+
+    @Test("a few words go on with what was just answered, in silence and until it is forgotten", .timeLimit(.minutes(2)))
+    func openMicrophoneGoesOn() async throws {
+        let (assembly, _, _, dir) = try makeAssembly()
+        defer { try? FileManager.default.removeItem(at: dir) }
+        await assembly.start()
+        #expect(!assembly.isForTheConversation("menos 200", soundPlaying: false), "nothing to go on with yet")
+        let sum = try #require(SpokenArithmetic.answer("quanto é 500 mais 300", locale: "pt-BR"))
+        assembly.recentRequest.conversation.note(
+            .init(said: "quanto é 500 mais 300", outcome: .answered(sum.text), thread: .sum(sum.value)), at: .now)
+        #expect(assembly.isForTheConversation("menos 200", soundPlaying: false))
+        #expect(!assembly.isForTheConversation("menos 200", soundPlaying: true), "a video says such things too")
+        assembly.recentRequest.conversation.forget()
+        #expect(!assembly.isForTheConversation("menos 200", soundPlaying: false))
+        await assembly.stop()
+    }
+
+    @Test("the open microphone answers which one was meant", .timeLimit(.minutes(2)))
+    func openMicrophoneAnswersWhichOne() async throws {
+        let (assembly, _, _, dir) = try makeAssembly()
+        defer { try? FileManager.default.removeItem(at: dir) }
+        await assembly.start()
+        #expect(!assembly.isForTheConversation("o da Débora", soundPlaying: false))
+        let items = ["Débora Lima", "Caio Prado"].map { name in
+            ItemButtonFinder.Item(
+                holder: nil, button: ScreenElement(id: ElementID(rawValue: name), role: .button, rawRole: "Button", label: "Curtir"), isDone: false,
+                name: name, isPerson: true, opening: TextNormalizer.words(TextNormalizer.normalize(name)),
+                words: TextNormalizer.words(TextNormalizer.normalize(name)), frame: nil)
+        }
+        let screen = AccessibilitySnapshot(app: AppRef(bundleID: "exemplo", name: "Exemplo", pid: 1), windowTitle: "Exemplo", elements: items.map(\.button), capturedAt: Date())
+        let request = try #require(ItemRequest.read("curte esse post"))
+        assembly.recentRequest.ask(ItemQuestion(request, said: "curte esse post", by: .person, items: items, on: screen), at: .now)
+        #expect(assembly.isForTheConversation("o da Débora", soundPlaying: false))
+        #expect(!assembly.isForTheConversation("o da Débora", soundPlaying: true))
+        await assembly.stop()
+    }
+
+    @Test("a screen that takes too long to read is a no")
+    func answersOnlyInTime() async {
+        // Neither ends by itself: only being given up on ends it.
+        let forever: @Sendable () async -> Void = { try? await Task.sleep(for: .seconds(3600)) }
+        #expect(await WindowsSessionAssembly.answers(before: forever) { true })
+        #expect(await !WindowsSessionAssembly.answers(before: forever) { false })
+        #expect(await !WindowsSessionAssembly.answers(before: {}) { await forever(); return true })
     }
 
     private func settingsObject(_ json: String) -> [String: Any] {

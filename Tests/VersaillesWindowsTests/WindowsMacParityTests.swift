@@ -209,7 +209,8 @@ import VersaillesPlatform
     }
 }
 
-@Suite struct WindowsPillTests {
+// One after the other: a program has one window host, and a second one takes over what the first draws.
+@Suite(.serialized) struct WindowsPillTests {
     /// The native window of this process with that class, if it is on the screen.
     private func shown(_ name: String) -> Bool {
         var window: HWND?
@@ -228,6 +229,27 @@ import VersaillesPlatform
             try? await Task.sleep(for: .milliseconds(50))
         }
         return false
+    }
+
+    /// Windows tells the host window, and so does this test: what was said must not wait for whoever comes next.
+    @Test func lockingTheComputerSaysThatThePersonLeft() async throws {
+        let host = WindowsUIHost(), (actions, action) = AsyncStream<WindowsUIAction>.makeStream()
+        defer { host.stop() }
+        host.onAction = { action.yield($0) }
+        var window: HWND?, pid: DWORD = 0
+        repeat {
+            let next: HWND = try #require("VersaillesUIHost".withCString(encodedAs: UTF16.self) { FindWindowExW(nil, window, $0, nil) })
+            GetWindowThreadProcessId(next, &pid)
+            window = next
+        } while pid != GetCurrentProcessId()
+        func tell(_ message: Int32, _ what: Int32) { SendMessageW(window, UINT(message), WPARAM(what), 0) }
+        tell(WM_WTSSESSION_CHANGE, WTS_SESSION_UNLOCK)
+        tell(WM_WTSSESSION_CHANGE, WTS_SESSION_LOCK)
+        tell(WM_POWERBROADCAST, PBT_APMSUSPEND)
+        action.finish()
+        var heard: [WindowsUIAction] = []
+        for await one in actions { heard.append(one) }
+        #expect(heard == [.personLeft, .personLeft], "coming back says nothing")
     }
 
     @Test func thePillAndTheAnswerReallyAppearAndLeave() async {

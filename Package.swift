@@ -44,6 +44,7 @@ var targets: [Target] = [
 #if os(Windows)
 // The parts of the Mac layer that touch no Apple framework, or guard the ones that do: one copy of each rule.
 let shared = [
+    "VersaillesMac/AppShell/HeardVoice.swift",
     "VersaillesMac/AppShell/SessionGateEnrichment.swift",
     "VersaillesMac/AppShell/WebPageContext.swift",
     "VersaillesMac/Audio/ListeningVolume.swift",
@@ -86,6 +87,7 @@ targets += [
             .linkedLibrary("comctl32"),
             .linkedLibrary("shlwapi"),
             .linkedLibrary("winsqlite3"),
+            .linkedLibrary("wtsapi32"),
         ]
     ),
     .target(name: "VersaillesWindows", dependencies: ["VersaillesCore", "VersaillesPlatform", "VersaillesProviders", "VersaillesRuntime", "CWinUIA", "CWinNative"], path: "Sources", exclude: notShared, sources: ["VersaillesWindows"] + shared),

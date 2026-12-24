@@ -3,6 +3,9 @@ import VersaillesCore
 import VersaillesPlatform
 import VersaillesRuntime
 
+/// What the Mac's `HeardVoice` is to its panel. Here that file is compiled only for its rule of the open conversation.
+public protocol InvocationVoiceControlling: Sendable {}
+
 /// The session's voice, as the Mac's `CalledVoice` and its open conversation do it. The sentence said after pressing
 /// Falar is marked as a request (`RequestOrigin.shortcut`). What the same microphone hears next goes on to the session
 /// only when it is for the assistant (`isRequest`), answers its question or stops it: talk with somebody else in the
@@ -13,7 +16,7 @@ final class CalledVoiceIO: VoiceIO, @unchecked Sendable {
 
     private let base: any VoiceIO
     private let soundPlaying: @Sendable () async -> Bool
-    private let isRequest: @Sendable (_ words: String, _ soundPlaying: Bool) -> Bool
+    private let isRequest: @Sendable (_ words: String, _ soundPlaying: Bool) async -> Bool
     /// Before the session gets words. False: the person types instead.
     private let wordsCount: @Sendable () -> Bool
     private let lock = NSLock()
@@ -26,7 +29,7 @@ final class CalledVoiceIO: VoiceIO, @unchecked Sendable {
     private var asking = false
 
     init(_ base: any VoiceIO, soundPlaying: @escaping @Sendable () async -> Bool = { false },
-         isRequest: @escaping @Sendable (_ words: String, _ soundPlaying: Bool) -> Bool = { _, _ in true },
+         isRequest: @escaping @Sendable (_ words: String, _ soundPlaying: Bool) async -> Bool = { _, _ in true },
          wordsCount: @escaping @Sendable () -> Bool = { true }) {
         self.base = base
         self.soundPlaying = soundPlaying
@@ -91,7 +94,7 @@ final class CalledVoiceIO: VoiceIO, @unchecked Sendable {
         if answers, ConfirmationMatcher.isAnswer(heard.text) { return transcript }
         let playsNow = await soundPlaying()
         let playing = lock.withLock { heardSound } || playsNow
-        guard isRequest(heard.text, playing) else {
+        guard await isRequest(heard.text, playing) else {
             WindowsTrace.log("conversation: not a request, ignored chars=\(heard.text.count) sound=\(playing)")
             return nil
         }

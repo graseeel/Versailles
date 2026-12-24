@@ -148,6 +148,7 @@ int versailles_win_set_output_volume(const char* device_id_utf8, float level);
 //  12 = invocation cancelled
 //  13 = the listening invocation bar is typed into or closed: stop listening
 //  14 = an item of the voice menu in Settings (payload = its command)
+//  15 = nobody is at the computer any more: locked, asleep or another user
 typedef void (*versailles_win_ui_action_callback)(
     int action_id,
     const char* payload_utf8,

@@ -702,15 +702,7 @@ public final class AXAccessibilityReader: AccessibilityReader, @unchecked Sendab
         guard environment.isProcessTrusted() else {
             throw VersaillesError.permissionDenied(.accessibility)
         }
-        let entry = state.read { value -> (recorded: ScreenElement, handle: AXUIElement)? in
-            if let pinned = value.pinned.first(where: { $0.recorded.id == element.id }) {
-                return (pinned.recorded, pinned.handle)
-            }
-            guard let recorded = value.latestSnapshot?.elements.first(where: { $0.id == element.id }),
-                  let handle = value.handles[element.id] else { return nil }
-            return (recorded, handle)
-        }
-        guard let entry else { return .notRead }
+        guard let entry = recordedField(element) else { return .notRead }
         guard !WrittenFieldReading.isSecure(rawRole: entry.recorded.rawRole, subrole: entry.recorded.subrole),
               !WrittenFieldReading.isSecure(rawRole: element.rawRole, subrole: element.subrole) else { return .notRead }
         try requireExternal(entry.handle, operation: "re-read written field", element: element.id)
@@ -732,6 +724,42 @@ public final class AXAccessibilityReader: AccessibilityReader, @unchecked Sendab
             focusedInApplication = CFEqual(focused, entry.handle)
         }
         return Self.writtenFieldReading(draft: read.draft, focusedInApplication: focusedInApplication)
+    }
+
+    private func recordedField(_ element: ScreenElement) -> (recorded: ScreenElement, handle: AXUIElement)? {
+        state.read { value in
+            if let pinned = value.pinned.first(where: { $0.recorded.id == element.id }) {
+                return (pinned.recorded, pinned.handle)
+            }
+            guard let recorded = value.latestSnapshot?.elements.first(where: { $0.id == element.id }),
+                  let handle = value.handles[element.id] else { return nil }
+            return (recorded, handle)
+        }
+    }
+
+    /// By the handle `pin` gave the field, like `readWrittenField`. What was asked for is read back: an editor may put the cursor
+    /// elsewhere, or count its text in another way, and what is typed next takes the place of what is selected.
+    public func place(_ placement: TextPlacement, in element: ScreenElement) async throws -> TextSelection? {
+        guard environment.isProcessTrusted() else {
+            throw VersaillesError.permissionDenied(.accessibility)
+        }
+        guard let entry = recordedField(element),
+              !WrittenFieldReading.isSecure(rawRole: entry.recorded.rawRole, subrole: entry.recorded.subrole),
+              !WrittenFieldReading.isSecure(rawRole: element.rawRole, subrole: element.subrole) else { return nil }
+        try requireExternal(entry.handle, operation: "place the cursor", element: element.id)
+        let attributes = AXAttributeReader(
+            messagingTimeout: axMessagingTimeout,
+            timeBudget: AccessibilityTimeBudget(limitNanoseconds: Self.placingNanoseconds, nowNanoseconds: nowNanoseconds),
+            requests: requests
+        )
+        guard let value = attributes.string(entry.handle, "AXValue"), !WrittenFieldReading.isMasked(value) else { return nil }
+        let selected = attributes.selectedRange(of: entry.handle)
+        if case .beside = placement, selected == nil { return nil }
+        let place = placement.selection(in: value, selected: selected)
+        guard attributes.select(place.range, in: entry.handle), attributes.selectedRange(of: entry.handle) == place.range else { return nil }
+        guard place.range.isEmpty || attributes.string(entry.handle, "AXSelectedText").map({ place.isWhat($0, selectedIn: value) }) == true
+        else { return nil }
+        return place
     }
 
     public func focusedElementNow(in app: AppRef) async throws -> ScreenElement? {
@@ -866,6 +894,8 @@ public final class AXAccessibilityReader: AccessibilityReader, @unchecked Sendab
 
     /// The longest the reading after writing may take (N3).
     static let writtenFieldReadNanoseconds: UInt64 = 100_000_000
+    /// The longest `place` may take, with its five requests: a long document is read whole.
+    static let placingNanoseconds: UInt64 = 300_000_000
 
     /// The reading of a field read again after writing: nothing from a secure or masked field; otherwise its value,
     /// and whether it has the focus (its own word, or the application's focused element, when that was asked).
@@ -1780,6 +1810,22 @@ struct AXAttributeReader {
             return nil
         }
         return AccessibilityGeometry.rect(position: position, size: size)
+    }
+
+    /// What is selected in a field, in the units of `NSString`; empty where the cursor is.
+    func selectedRange(of element: AXUIElement) -> Range<Int>? {
+        guard let value = copyAttribute(element, "AXSelectedTextRange"), CFGetTypeID(value) == AXValueGetTypeID() else { return nil }
+        var range = CFRange()
+        guard AXValueGetValue(value as! AXValue, .cfRange, &range), range.location >= 0, range.length >= 0 else { return nil }
+        return range.location..<(range.location + range.length)
+    }
+
+    /// Whether the application took it, which says nothing of what is selected then.
+    func select(_ range: Range<Int>, in element: AXUIElement) -> Bool {
+        var wanted = CFRange(location: range.lowerBound, length: range.count)
+        guard OwnProcessAccessibility.permitsRequest(to: element, operation: "set AXSelectedTextRange"),
+              let value = AXValueCreate(.cfRange, &wanted), applyBudgetedTimeout(to: element) else { return false }
+        return requests.setAttribute(element, "AXSelectedTextRange", value) == .success
     }
 
     func actionNames(_ element: AXUIElement) -> [String] {

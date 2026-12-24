@@ -124,6 +124,7 @@ public struct TurnRouterEngine: TurnRouting, Sendable {
         self.decisionProvider = decisionProvider
         self.generator = generator
         self.plannerPromptBuilder = plannerPromptBuilder
+        self.plannerPromptBuilder.fastPath = fastPath
         self.planParser = planParser
         self.decisionBatchBuilder = decisionBatchBuilder
     }
@@ -162,7 +163,7 @@ public struct TurnRouterEngine: TurnRouting, Sendable {
                 generation: context.snapshotGeneration,
                 historyCount: context.actionHistory.count,
                 report: onSpeculation,
-                asksAlike: { [self] in asksAlike($0, final: transcript, on: snapshot) && plannerPromptBuilder.tells(context.earlier, for: transcript.text, in: $0) }
+                asksAlike: { [self] in asksAlike($0, final: transcript, on: snapshot) && plannerPromptBuilder.tells(context.earlier, for: transcript.text, in: $0, on: snapshot) }
             )
             : nil
         // A draft this final has no use for (the grammar, the screen or the decision model closed it) is cancelled
@@ -963,7 +964,7 @@ public struct TurnRouterEngine: TurnRouting, Sendable {
         // A request prepared while the person spoke may carry an earlier image, or one that may no longer leave the
         // Mac, and the frame here is this one's: an `X,Y` read from one and placed by the other would land elsewhere,
         // so the request is built again.
-        if let prefetched, PlannerScreenImage.image(in: prefetched) == image, plannerPromptBuilder.tells(context.earlier, for: transcript.text, in: prefetched) {
+        if let prefetched, PlannerScreenImage.image(in: prefetched) == image, plannerPromptBuilder.tells(context.earlier, for: transcript.text, in: prefetched, on: snapshot) {
             generationRequest = prefetched
         } else {
             if prefetched != nil { metrics.reusedSpeculation = false }
@@ -1458,7 +1459,7 @@ extension TurnRouterEngine: TurnRouter, EarlyRoundPlanning {
         let image = await sendable(picture, context.pictureCheck)
         return plannerPromptBuilder.makeRequest(
             transcript: transcript, snapshot: snapshot, screenImage: image, actionHistory: context.history,
-            note: context.plannerNote, canTurnThinkingOff: generator.canTurnThinkingOff,
+            note: context.plannerNote, hint: context.plannerHint, canTurnThinkingOff: generator.canTurnThinkingOff,
             citedApplications: cited(in: transcript, on: snapshot), earlier: context.earlier
         )
     }

@@ -58,6 +58,14 @@ Tudo o que compõe protocolos de plataforma fica no alvo portátil `VersaillesRu
    - **decisão:** um `DecisionRequest` em lote (o `state` define a semântica de todas as perguntas), e a resposta vira passos;
    - **planejador:** o `StreamingPlanParser` emite `PlannedStep` conforme as linhas fecham;
    - **ignorar:** nada acontece; a sessão volta a `idle` ou continua aberta.
+   - **Texto pedido por voz (`WritingPlan`, 23/12/2026):** resolvido antes da rota, sem plano e sem rascunho pago.
+     - "Escreva um poema", com um campo de várias linhas em foco (120 pontos de altura ou mais; nunca busca, senha nem terminal), é escrito ali pelo modelo de texto, em linha própria. Sem esse campo, segue como qualquer pedido, e a resposta fica na pílula. Se depende da tela ("um resumo desta página"), diz em que ponto do texto ("no começo da nota") ou pede mais que escrever ("… e envia"), quem planeja é o modelo, avisado do campo (`RoutingContext.plannerHint`). O que ele digita ali também começa em linha própria, a não ser que ele mova o cursor antes.
+     - O último texto que o app escreveu ou respondeu fica na memória da conversa (`contratos.md` §6.1). "Escreva nas notas" digita esse texto inteiro. "Maior" e "refaz" põem o novo no lugar dele. "Continua" escreve depois dele. Com outro app na frente, o planejador recebe o texto inteiro.
+     - Só sai do campo o texto que o próprio app digitou: ele tem de estar lá como foi digitado, uma vez só, e o Mac tem de confirmar a seleção. Poucas palavras numa linha só podem ser da pessoa, em outra nota: elas só saem com o cursor ainda logo depois delas. Na dúvida, o novo vai abaixo. Um texto novo que não chegou ao fim não substitui nada.
+     - "Faça uma lista maior", com só um poema na conversa, não mexe no poema: a lista vai abaixo.
+     - Um pedido que é de outra coisa na tela segue como qualquer outro (`WritingPlan.isOfTheScreen`), e o planejador não recebe o último texto: "resume esse e-mail" depois de um poema, "traduz o texto da página", "corrige o texto" num documento da pessoa, "continua" com um player ou um botão "Continuar" na tela, "adiciona mais um" numa loja. O texto guardado tem o nome do que o pedido deixou, não do que ele apontou: "resume esse e-mail" deixa um resumo, e "traduz esse e-mail", logo depois, ainda é o da tela. Com a pessoa ainda no campo onde o app escreveu, é do texto do app.
+     - A quebra que separa o texto novo do que já estava lá não passa pela trava. Numa caixa baixa, onde ela seria a tecla Return e poderia enviar, vira um espaço.
+     - Um ditado ("escreva obrigado") logo depois de um texto do app começa em linha nova, se o cursor ainda estiver no fim dele.
 4. **Cada passo**, em ordem:
    1. Validação: `Action.validate()`, e cada `@eN` precisa existir no snapshot vigente.
    2. `SafetyGate` decide entre três saídas:

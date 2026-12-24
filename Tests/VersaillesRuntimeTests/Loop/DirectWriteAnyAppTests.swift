@@ -175,7 +175,8 @@ struct DirectWriteAnyAppTests {
     }
 
     @Test func withoutACreatedItemNothingIsLogged() async {
-        let result = await run("e escreve um parágrafo", screen: document(), created: nil)
+        // With a field for it in focus it is written there (`WritingPlan`).
+        let result = await run("e escreve um parágrafo", screen: document(focused: false), created: nil)
         #expect(!result.lines.contains { $0.hasPrefix("direct write") }, "\(result.lines)")
     }
 

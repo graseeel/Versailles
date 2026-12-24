@@ -391,17 +391,6 @@ public final class WindowsAccessibilityReader: AccessibilityReader, @unchecked S
         })
     }
 
-    /// Frames of secure text fields currently on screen, for screenshot
-    /// masking. Best-effort: an unavailable UIA tree yields an empty list.
-    public func secureFieldRects(in app: AppRef? = nil) async -> [Rect] {
-        guard let snapshot = try? await snapshot(AccessibilityQuery(
-            app: app, maxElements: 400, maxDepth: 12, interactiveOnly: false, includeOffscreen: false
-        )) else { return [] }
-        return snapshot.elements.compactMap { element in
-            element.subrole == "AXSecureTextField" ? element.frame : nil
-        }
-    }
-
     private func appRef(pid: Int32, fallbackName: String) -> AppRef {
         processAppRef(pid: pid, fallbackName: fallbackName)
     }

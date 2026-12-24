@@ -3,7 +3,51 @@ import Foundation
 import Testing
 import VersaillesCore
 import VersaillesPlatform
+import WinSDK
 @testable import VersaillesWindows
+
+/// A window that, like a browser's, has its page only after it was asked for a while. Out of the screen.
+private final class SlowPage: @unchecked Sendable {
+    /// One look at an empty window takes three.
+    nonisolated(unsafe) private static var questionsToGo = 45
+    private(set) var window: HWND?
+
+    init() {
+        let ready = DispatchSemaphore(value: 0)
+        Thread.detachNewThread { [self] in
+            LoadLibraryW(wideString("Msftedit.dll"))
+            wideString("Chrome_WidgetWin_test").withUnsafeBufferPointer { name in
+                var kind = WNDCLASSW()
+                kind.lpszClassName = name.baseAddress
+                kind.hInstance = GetModuleHandleW(nil)
+                kind.lpfnWndProc = { window, message, wide, long in
+                    if message == UINT(WM_GETOBJECT) {
+                        SlowPage.questionsToGo -= 1
+                        if SlowPage.questionsToGo == 0 { PostMessageW(window, UINT(WM_APP), 0, 0) }
+                    } else if message == UINT(WM_APP) {
+                        // Windows tells a rich text of many lines as a document.
+                        let page = CreateWindowExW(0, wideString("RICHEDIT50W"), nil, DWORD(WS_CHILD | WS_VISIBLE | ES_MULTILINE), 0, 0, 100, 100,
+                                                   window, nil, GetModuleHandleW(nil), nil)
+                        _ = CreateWindowExW(0, wideString("BUTTON"), nil, DWORD(WS_CHILD | WS_VISIBLE), 0, 0, 20, 20,
+                                            page, nil, GetModuleHandleW(nil), nil)
+                    } else if message == UINT(WM_DESTROY) {
+                        PostQuitMessage(0)
+                    }
+                    return DefWindowProcW(window, message, wide, long)
+                }
+                RegisterClassW(&kind)
+                window = CreateWindowExW(DWORD(WS_EX_NOACTIVATE | WS_EX_TOOLWINDOW), name.baseAddress, nil, DWORD(WS_POPUP) | DWORD(WS_VISIBLE),
+                                         -9000, -9000, 100, 100, nil, nil, GetModuleHandleW(nil), nil)
+            }
+            ready.signal()
+            var message = MSG()
+            while GetMessageW(&message, nil, 0, 0) { DispatchMessageW(&message) }
+        }
+        ready.wait()
+    }
+
+    func close() { PostMessageW(window, UINT(WM_CLOSE), 0, 0) }
+}
 
 @Suite("WindowsAccessibilityReader own-process detection")
 struct WindowsAccessibilityOwnProcessTests {
@@ -22,6 +66,16 @@ struct WindowsAccessibilityOwnProcessTests {
 
 @Suite("WindowsAccessibilityReader streams and pinning")
 struct WindowsAccessibilityStreamTests {
+    /// Its first reading found a window with no page, and its first picture showed the password fields.
+    @Test func aBrowserIsWaitedForUntilItShowsItsPage() throws {
+        let browser = SlowPage()
+        defer { browser.close() }
+        let window = try #require(browser.window)
+        let text = try #require(versailles_uia_snapshot_for_window(UInt(bitPattern: window), 50, 0, 8, 0, 1))
+        defer { versailles_uia_free(text) }
+        #expect(String(cString: text).contains("Document"))
+    }
+
     /// The rows of the lists of older programs have no identity of their own.
     @Test func whatHasNoIdentityIsKnownByItsPlace() {
         #expect(versailles_uia_is_descendant_of("42,1", "42,1/5") == 1)

@@ -272,10 +272,6 @@ func runAgent(_ arguments: [String]) async throws -> Int {
         overlay = cliOverlay
         pointerGuide = WindowsPointerGuide(host: host)
     }
-    // Secure-field rectangles masked out of every screenshot before it can
-    // reach a provider; refreshed each step from the live UIA tree.
-    let secureRects = SecureRectsBox()
-    screen.secureRectsProvider = { secureRects.rects }
 
     // Esc×2 (or the overlay stop button) interrupts the loop between steps.
     let interruptWatcher = Task {
@@ -374,15 +370,12 @@ func runAgent(_ arguments: [String]) async throws -> Int {
             return 0
         }
         await overlay?.show(state: .thinking, detail: "step \(step)")
-        // Mask secure fields (password boxes) out of the frame before any
-        // provider can see them; refreshed from the live tree each step.
-        secureRects.update(await reader.secureFieldRects(in: scopedApp))
         // Scoped runs capture only the target window: a provider must
         // never receive the rest of the monitor (other apps, terminals).
         // Failure here aborts before any provider call (no full-screen fallback).
         let frame: ScreenFrame
         if let scopedApp {
-            frame = try screen.captureWindow(pid: scopedApp.pid, maxDimension: config.maxDimension, format: captureFormat, maskRects: secureRects.rects)
+            frame = try screen.captureWindow(pid: scopedApp.pid, maxDimension: config.maxDimension, format: captureFormat)
         } else {
             frame = try await screen.capture(config)
         }
@@ -1042,20 +1035,6 @@ func speak(_ arguments: [String]) async throws -> Int {
 }
 
 // MARK: - Helpers
-
-/// Thread-safe box feeding `WindowsScreenSource.secureRectsProvider`.
-final class SecureRectsBox: @unchecked Sendable {
-    private let lock = NSLock()
-    private var storage: [Rect] = []
-
-    var rects: [Rect] {
-        lock.withLock { storage }
-    }
-
-    func update(_ newRects: [Rect]) {
-        lock.withLock { storage = newRects }
-    }
-}
 
 /// Forward reference so the overlay's stop callback (wired before the
 /// assembly exists) can reach it; `@unchecked Sendable` like the assembly.

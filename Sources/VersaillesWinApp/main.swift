@@ -56,6 +56,7 @@ host.onAction = { action in
     case .hotkeyPressed:
         let listens = assembly.hearsSpeech
         host.showInvocation(focusVoice: listens)
+        assembly.personCalled()
         if listens { Task { await assembly.listenForTheBar() } }
     case .invocationListeningStopped:
         Task { await assembly.endListening() }

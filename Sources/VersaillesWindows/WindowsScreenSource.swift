@@ -1,26 +1,47 @@
+import CWinUIA
 import Foundation
 import WinSDK
 import VersaillesCore
 import VersaillesPlatform
 
-/// What shows on screen of the windows of password managers: painted over in every picture. What another window covers is
-/// left alone, unless that window may be see-through.
-func passwordManagerRects() -> [Rect] {
-    let windows = collectWindows().filter { $0.isVisible && !IsIconic($0.handle) }
+/// What is painted over in every picture: the password fields of the windows that show, and the windows of password managers.
+/// What another window covers is left alone, unless that window may be see-through.
+///
+/// Asked for each picture, and not kept up to date meanwhile: that read the window in front once a second, a tenth of a
+/// processor for as long as the app was open, and scrambled the rows that `WindowsAccessibilityReader` was reading.
+func hiddenRects() -> [Rect] {
     // Front to back: `covers` is what is in front of the window being looked at.
-    var covers: [Rect] = [], shown: [Rect] = []
-    for window in windows where window.frame.size.width > 0 && window.frame.size.height > 0 {
+    var covers: [Rect] = [], hidden: [Rect] = [], toAsk: [HWND] = []
+    for window in collectWindows() where window.isVisible && window.frame.size.width > 0 && window.frame.size.height > 0 {
+        // One of another desktop, or a Store app put to sleep, is as visible as the others.
+        var cloaked: DWORD = 0
+        _ = DwmGetWindowAttribute(window.handle, DWORD(DWMWA_CLOAKED.rawValue), &cloaked, DWORD(MemoryLayout<DWORD>.size))
+        guard cloaked == 0, !IsIconic(window.handle) else { continue }
+        let shown = covers.reduce([window.frame]) { left, cover in left.flatMap { uncovered($0, by: cover) } }
         let app = window.appRef
         if KnownApplications.isPasswordManager(app.bundleID, name: app.name) {
-            shown += covers.reduce([window.frame]) { left, cover in left.flatMap { uncovered($0, by: cover) } }
-        } else {
-            var cloaked: DWORD = 0
-            _ = DwmGetWindowAttribute(window.handle, DWORD(DWMWA_CLOAKED.rawValue), &cloaked, DWORD(MemoryLayout<DWORD>.size))
-            let isLayered = GetWindowLongPtrW(window.handle, GWL_EXSTYLE) & LONG_PTR(WS_EX_LAYERED) != 0
-            if cloaked == 0, !isLayered { covers.append(window.frame) }
+            hidden += shown
+            continue
+        }
+        // The desktop and its bar have nothing to type in.
+        if !shown.isEmpty, !["Shell_TrayWnd", "Progman"].contains(windowClass(window.handle)) { toAsk.append(window.handle) }
+        if GetWindowLongPtrW(window.handle, GWL_EXSTYLE) & LONG_PTR(WS_EX_LAYERED) == 0 { covers.append(window.frame) }
+    }
+    return hidden + passwordFields(in: toAsk)
+}
+
+/// Asked of all at the same time: each is another program, which takes from 1 to 250 ms.
+func passwordFields(in windows: [HWND]) -> [Rect] {
+    let asked = windows.map { UInt(bitPattern: $0) }, lock = NSLock()
+    nonisolated(unsafe) var found: [Rect] = []
+    DispatchQueue.concurrentPerform(iterations: asked.count) { index in
+        var numbers = [Double](repeating: 0, count: 4 * 64)
+        let count = Int(versailles_uia_password_rects(asked[index], &numbers, 64))
+        lock.withLock {
+            found += (0..<count).map { Rect(x: numbers[4 * $0], y: numbers[4 * $0 + 1], width: numbers[4 * $0 + 2], height: numbers[4 * $0 + 3]) }
         }
     }
-    return shown
+    return found
 }
 
 /// The parts of `rect` outside `cover`.
@@ -38,9 +59,8 @@ import CWinNative
 /// Screen capture on Windows via GDI `BitBlt` + `GetDIBits`, encoded with
 /// WIC (PNG/JPEG). Points are pixels: the frame size is the encoded image
 /// size before any `maxDimension` downscale, and `scale` is the ratio
-/// between the two. Secure-field rects from `secureRectsProvider` (or the
-/// `maskRects` argument of `captureWindow`) are painted opaque before
-/// encoding so credentials never reach a provider.
+/// between the two. Password fields and password managers (`hiddenRects`)
+/// are painted opaque before encoding so credentials never reach a provider.
 public final class WindowsScreenSource: ScreenSource, @unchecked Sendable {
     private struct RawCapture {
         var rgba: [UInt8]
@@ -57,13 +77,7 @@ public final class WindowsScreenSource: ScreenSource, @unchecked Sendable {
     private var activity: CaptureActivity = .idle
     private var nextFrameID: UInt64 = 1
 
-    /// Screen-space rectangles (secure text fields) painted opaque into
-    /// every captured frame before downscale/encoding.
-    public var secureRectsProvider: (@Sendable () -> [Rect])?
-
-    public init(secureRectsProvider: (@Sendable () -> [Rect])? = nil) {
-        self.secureRectsProvider = secureRectsProvider
-    }
+    public init() {}
 
     public func displays() async throws -> [DisplayInfo] {
         let monitors = collectDisplays()
@@ -211,18 +225,13 @@ public final class WindowsScreenSource: ScreenSource, @unchecked Sendable {
             width32: monitor.width, height32: monitor.height,
             displayIndex: index, showsCursor: config.showsCursor
         )
-        if let provider = secureRectsProvider {
-            let rects = provider()
-            if !rects.isEmpty {
-                Self.maskRects(rects, in: &raw.rgba, width: raw.width, height: raw.height, originX: raw.originX, originY: raw.originY)
-            }
-        }
+        Self.maskRects(hiddenRects(), in: &raw.rgba, width: raw.width, height: raw.height, originX: raw.originX, originY: raw.originY)
         return raw
     }
 
     /// Captures only one window's rectangle. Scoped (--app-pid) runs use
     /// this so a provider never receives the rest of the monitor.
-    public func captureWindow(pid: Int32, maxDimension: Int, format: CaptureFormat = .png, maskRects: [Rect] = []) throws -> ScreenFrame {
+    public func captureWindow(pid: Int32, maxDimension: Int, format: CaptureFormat = .png) throws -> ScreenFrame {
         guard let window = largestVisibleWindow(pid: pid), window.frame.size.width > 0, window.frame.size.height > 0 else {
             throw VersaillesError.system(operation: "capture.window", code: 0)
         }
@@ -240,9 +249,8 @@ public final class WindowsScreenSource: ScreenSource, @unchecked Sendable {
             displayIndex: displayIndex,
             window: window.handle
         )
-        if !maskRects.isEmpty {
-            Self.maskRects(maskRects, in: &raw.rgba, width: raw.width, height: raw.height, originX: raw.originX, originY: raw.originY)
-        }
+        // Of the window itself: what covers it is not in the picture.
+        Self.maskRects(passwordFields(in: [window.handle]), in: &raw.rgba, width: raw.width, height: raw.height, originX: raw.originX, originY: raw.originY)
         let config = CaptureConfiguration(display: nil, maxDimension: maxDimension, format: format, idleFPS: 1, activeFPS: 2, changeThreshold: 0, excludeOwnWindows: false, showsCursor: false)
         return makeFrame(raw, config: config, changeRatio: nil)
     }

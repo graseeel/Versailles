@@ -248,20 +248,6 @@ struct WindowsInvokedRouter: TurnRouter, DirectTextWriting, EarlyRoundPlanning, 
     }
 }
 
-/// Thread-safe box for the secure-field rectangles the screen source masks.
-final class SecureFieldRectCache: @unchecked Sendable {
-    private let lock = NSLock()
-    private var storage: [Rect] = []
-
-    var rects: [Rect] {
-        lock.withLock { storage }
-    }
-
-    func update(_ newRects: [Rect]) {
-        lock.withLock { storage = newRects }
-    }
-}
-
 /// Wires the full `VersaillesRuntime` pipeline on Windows: screen observer,
 /// safety gate, executor, voice pipeline, router and session coordinator.
 ///
@@ -301,7 +287,6 @@ public final class WindowsSessionAssembly: @unchecked Sendable {
     private let includeConsoleHostsAsOwn: Bool
     let secrets: any SecretStore
     let configurationStore: ConfigurationStore
-    private let secureRects = SecureFieldRectCache()
     /// Lowers the sound of the computer while the person speaks, and gives it back.
     private let listeningVolume = ListeningVolume()
     private var listeningTask: Task<Void, Never>?
@@ -310,7 +295,6 @@ public final class WindowsSessionAssembly: @unchecked Sendable {
     private let sessionLock = NSLock()
     private let stateLock = NSLock()
     private var session: SessionCoordinator?
-    private var secureRectsTask: Task<Void, Never>?
     private var silentMode: Bool
     private var calledVoice: CalledVoiceIO?
     private var canListen = false
@@ -378,7 +362,6 @@ public final class WindowsSessionAssembly: @unchecked Sendable {
         // As in the Mac app: the first notification is often only the start of a change.
         observation.notificationsEndWait = false
         screenObserver = ScreenObserver(accessibilityReader: accessibility, screenSource: screen, configuration: observation)
-        screen.secureRectsProvider = { [secureRects] in secureRects.rects + passwordManagerRects() }
         catalog.setMissHandler { [weak self] in self?.readApplications() }
         readApplications()
     }
@@ -403,17 +386,14 @@ public final class WindowsSessionAssembly: @unchecked Sendable {
         await ensureSession()
     }
 
-    /// Stops the active session (terminal for that coordinator) and the
-    /// secure-field refresh loop. The assembly can `start()` again.
+    /// Stops the active session (terminal for that coordinator).
+    /// The assembly can `start()` again.
     public func stop() async {
         let current = sessionLock.withLock { () -> SessionCoordinator? in
             let current = session
             session = nil
             return current
         }
-        secureRectsTask?.cancel()
-        secureRectsTask = nil
-        secureRects.update([])
         listeningTask?.cancel()
         listeningVolume.giveBackBeforeQuitting()
         if let current {
@@ -455,7 +435,6 @@ public final class WindowsSessionAssembly: @unchecked Sendable {
             await conversation?.end()
         }
         await coordinator.start(monitorVoice: true)
-        startSecureRectsRefresh()
     }
 
     private func openConversation(over voice: CalledVoiceIO, _ coordinator: SessionCoordinator) -> OpenConversation {
@@ -690,18 +669,6 @@ public final class WindowsSessionAssembly: @unchecked Sendable {
         }
     }
 
-    private func startSecureRectsRefresh() {
-        secureRectsTask?.cancel()
-        secureRectsTask = Task { [weak self] in
-            while !Task.isCancelled {
-                guard let self else { return }
-                let rects = await self.accessibility.secureFieldRects(in: nil)
-                self.secureRects.update(rects)
-                try? await Task.sleep(nanoseconds: 1_000_000_000)
-            }
-        }
-    }
-
     // MARK: - High-level API
 
     /// Runs one finalized text turn to completion (typed into the invocation
@@ -767,6 +734,12 @@ public final class WindowsSessionAssembly: @unchecked Sendable {
 
     /// There is a recognizer for what the person says.
     public var hearsSpeech: Bool { stateLock.withLock { canListen } }
+
+    /// The bar opened. A browser has its page to read only some time after it is asked: asked now, it is there by the time the
+    /// person ends the phrase.
+    public func personCalled() {
+        DispatchQueue.global(qos: .utility).async { _ = hiddenRects() }
+    }
 
     /// The bar opened to speak or type: listens at once, unless a request is under way.
     public func listenForTheBar() async {

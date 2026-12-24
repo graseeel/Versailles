@@ -38,6 +38,8 @@ char* versailles_uia_element_by_runtime_id(const char* runtime_id);
 char* versailles_uia_focused_element(void);
 // The page shown in a window, as single-element JSON, or NULL.
 char* versailles_uia_page_address(uintptr_t hwnd);
+// Where the password fields of a window are, wherever in it: x, y, width and height each. How many were written.
+int versailles_uia_password_rects(uintptr_t hwnd, double* rects, int capacity);
 int versailles_uia_same_window(const char* one_runtime_id, const char* other_runtime_id);
 int versailles_uia_is_descendant_of(const char* ancestor_runtime_id, const char* descendant_runtime_id);
 

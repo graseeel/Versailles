@@ -164,6 +164,56 @@ std::unique_lock<std::recursive_mutex> rowsTurn(IUIAutomationElement* window) {
     return one ? std::unique_lock<std::recursive_mutex>(rowsCursor()) : std::unique_lock<std::recursive_mutex>();
 }
 
+// A browser, and a program made with one, has its page in the tree only some time after it is first asked (0.8 s for a long
+// page), and takes it out again when nobody asks for a while. Not waited for, the first reading finds a window with no page,
+// and the first picture shows the password fields. When it was asked a short while ago there is nothing to wait for.
+void awaitPage(IUIAutomation* uia, IUIAutomationElement* root, HWND window) {
+    DWORD pid = 0;
+    const auto look = [](HWND window, LPARAM pid) -> BOOL {
+        wchar_t name[20] = L"";
+        GetClassNameW(window, name, ARRAYSIZE(name));
+        if (!IsWindowVisible(window) || (wcsncmp(name, L"Chrome_WidgetWin_", 17) != 0 && wcscmp(name, L"MozillaWindowClass") != 0)) return TRUE;
+        GetWindowThreadProcessId(window, reinterpret_cast<DWORD*>(pid));
+        return FALSE;
+    };
+    if (look(window, reinterpret_cast<LPARAM>(&pid))) EnumChildWindows(window, look, reinterpret_cast<LPARAM>(&pid));
+    if (pid == 0) return;
+    static std::mutex mutex;
+    static std::unordered_map<DWORD, ULONGLONG> lastAsked;
+    const ULONGLONG start = GetTickCount64();
+    {
+        std::lock_guard<std::mutex> lock(mutex);
+        const auto known = lastAsked.find(pid);
+        if (known != lastAsked.end() && start - known->second < 20000) {
+            known->second = start;
+            return;
+        }
+    }
+    VARIANT document;
+    document.vt = VT_I4;
+    document.lVal = UIA_DocumentControlTypeId;
+    ComPtr<IUIAutomationCondition> isDocument;
+    ComPtr<IUIAutomationTreeWalker> walker;
+    if (FAILED(uia->CreatePropertyCondition(UIA_ControlTypePropertyId, document, isDocument.out()))
+        || FAILED(uia->get_ControlViewWalker(walker.out())) || !walker) return;
+    while (GetTickCount64() - start < 2000) {
+        ComPtr<IUIAutomationElement> page, inside;
+        if (SUCCEEDED(root->FindFirst(TreeScope_Descendants, isDocument.get(), page.out())) && page
+            && SUCCEEDED(walker->GetFirstChildElement(page.get(), inside.out())) && inside) break;
+        Sleep(20);
+    }
+    std::lock_guard<std::mutex> lock(mutex);
+    lastAsked[pid] = GetTickCount64();
+}
+
+// A window, with the page it shows.
+bool windowElement(IUIAutomation* uia, uintptr_t hwnd, ComPtr<IUIAutomationElement>& root) {
+    const HWND window = reinterpret_cast<HWND>(hwnd);
+    if (!uia || !window || FAILED(uia->ElementFromHandle(window, root.out())) || !root) return false;
+    awaitPage(uia, root.get(), window);
+    return true;
+}
+
 std::string placeId(const std::string& holder, int place) { return holder.empty() ? "" : holder + "/" + std::to_string(place); }
 
 std::string elementId(IUIAutomationTreeWalker* walker, IUIAutomationElement* element, int depth = 0) {
@@ -1026,10 +1076,8 @@ extern "C" {
 
 char* versailles_uia_snapshot_for_window(uintptr_t hwnd, int max_elements, int max_in_page, int max_depth, int interactive_only, int include_offscreen) {
     try {
-        IUIAutomation* uia = sharedUIA();
-        if (!uia || hwnd == 0) return nullptr;
         ComPtr<IUIAutomationElement> root;
-        if (FAILED(uia->ElementFromHandle(reinterpret_cast<HWND>(hwnd), root.out())) || !root) return nullptr;
+        if (!windowElement(sharedUIA(), hwnd, root)) return nullptr;
         return snapshotJson(root.get(), max_elements, max_in_page, max_depth, interactive_only, include_offscreen);
     } catch (...) {
         return nullptr;
@@ -1194,7 +1242,7 @@ char* versailles_uia_page_address(uintptr_t hwnd) {
     try {
         IUIAutomation* uia = sharedUIA();
         ComPtr<IUIAutomationElement> root;
-        if (!uia || hwnd == 0 || FAILED(uia->ElementFromHandle(reinterpret_cast<HWND>(hwnd), root.out())) || !root) return nullptr;
+        if (!windowElement(uia, hwnd, root)) return nullptr;
         VARIANT type, no;
         type.vt = VT_I4;
         type.lVal = UIA_DocumentControlTypeId;
@@ -1211,6 +1259,40 @@ char* versailles_uia_page_address(uintptr_t hwnd) {
         return isWebDocument(node) ? dupJson(elementJson(node)) : nullptr;
     } catch (...) {
         return nullptr;
+    }
+}
+
+int versailles_uia_password_rects(uintptr_t hwnd, double* rects, int capacity) {
+    try {
+        IUIAutomation* uia = sharedUIA();
+        ComPtr<IUIAutomationElement> root;
+        ComPtr<IUIAutomationCacheRequest> cache;
+        ComPtr<IUIAutomationCondition> isPassword;
+        ComPtr<IUIAutomationElementArray> fields;
+        VARIANT yes;
+        yes.vt = VT_BOOL;
+        yes.boolVal = VARIANT_TRUE;
+        // Windows answers for a program that stopped answering only after a long wait.
+        if (IsHungAppWindow(reinterpret_cast<HWND>(hwnd)) || !windowElement(uia, hwnd, root)
+            || FAILED(uia->CreateCacheRequest(cache.out())) || FAILED(cache->AddProperty(UIA_BoundingRectanglePropertyId))
+            || FAILED(uia->CreatePropertyCondition(UIA_IsPasswordPropertyId, yes, isPassword.out()))) return 0;
+        const auto turn = rowsTurn(root.get());
+        if (FAILED(root->FindAllBuildCache(TreeScope_Descendants, isPassword.get(), cache.get(), fields.out())) || !fields) return 0;
+        int length = 0, count = 0;
+        fields->get_Length(&length);
+        for (int i = 0; i < length && count < capacity; ++i) {
+            ComPtr<IUIAutomationElement> field;
+            RECT rect{};
+            if (FAILED(fields->GetElement(i, field.out())) || !cachedRect(field.get(), rect) || rect.right <= rect.left || rect.bottom <= rect.top) continue;
+            double* out = rects + 4 * count++;
+            out[0] = rect.left;
+            out[1] = rect.top;
+            out[2] = rect.right - rect.left;
+            out[3] = rect.bottom - rect.top;
+        }
+        return count;
+    } catch (...) {
+        return 0;
     }
 }
 

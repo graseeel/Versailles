@@ -2,6 +2,7 @@ import CWinNative
 import CWinUIA
 import Foundation
 import Testing
+import VersaillesCore
 import VersaillesRuntime
 @testable import VersaillesWindows
 
@@ -173,6 +174,21 @@ extension WindowsPillTests {
             "RadioButton | Primeira", "RadioButton | Segunda | chosen",
             "RadioButton | Letra X | Explica X | chosen", "RadioButton | Letra Y | Padrão",
         ])
+    }
+
+    /// In whichever window, in front or not: the key typed in Settings is one.
+    @Test func aPictureOfTheScreenHidesPasswordFields() throws {
+        let settings = HiddenSettings(sample())
+        defer { settings.host.stop() }
+        let fields = settings.controls("EDIT").map { field in
+            var frame = RECT()
+            GetWindowRect(field, &frame)
+            return Rect(x: Double(frame.left), y: Double(frame.top), width: Double(frame.right - frame.left), height: Double(frame.bottom - frame.top))
+        }
+        try #require(fields.count == 2)
+        let hidden = hiddenRects()
+        #expect(!hidden.contains(fields[0]))
+        #expect(hidden.contains(fields[1]))
     }
 
     @Test func tabGoesOverThePageAndComesBack() throws {

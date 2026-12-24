@@ -33,6 +33,9 @@ public protocol FastPathApplicationResolving: Sendable {
     /// is the one the person chose for the system, not whichever browser a model thinks of first (L8, 21/12/2026:
     /// Safari opened while Ardia was the default).
     func defaultBrowser() -> FastPathApplication?
+    /// The application the person chose for e-mail in the system, for "cria um e-mail" said elsewhere; nil when the platform
+    /// does not say. Asked of the system alone: nothing of theirs is read.
+    func defaultMailApplication() -> FastPathApplication?
     /// The home page of a site this Mac's browsers already know (their history) by `name`, a short spoken name
     /// written as normalized words ("x", "mercado livre"); nil when none does. Only for a name that is no
     /// installed app: "abre o X" opens the site the person visits, with no list of sites in the product.
@@ -58,6 +61,7 @@ public extension FastPathApplicationResolving {
     func isApplicationNameContinued(_ name: String) -> Bool? { nil }
     func tiedApplications(for name: String) -> [FastPathApplication] { [] }
     func defaultBrowser() -> FastPathApplication? { nil }
+    func defaultMailApplication() -> FastPathApplication? { nil }
     func knownSite(named name: String) -> URL? { nil }
     func firstKnownSitesArrived() async -> Bool { false }
     func isApplicationRunning(bundleID: String) -> Bool? { nil }
@@ -74,6 +78,7 @@ public struct DefaultBrowserApplicationResolver: FastPathApplicationResolving {
     private let platformSitesArrived: (@Sendable () async -> Bool)?
     private let platformIsRunning: (@Sendable (String) -> Bool?)?
     private let platformFront: (@Sendable () -> String?)?
+    private let platformMail: (@Sendable () -> FastPathApplication?)?
 
     public init(
         base: any FastPathApplicationResolving,
@@ -81,7 +86,8 @@ public struct DefaultBrowserApplicationResolver: FastPathApplicationResolving {
         knownSite: (@Sendable (String) -> URL?)? = nil,
         firstKnownSitesArrived: (@Sendable () async -> Bool)? = nil,
         isRunning: (@Sendable (String) -> Bool?)? = nil,
-        frontBundleID: (@Sendable () -> String?)? = nil
+        frontBundleID: (@Sendable () -> String?)? = nil,
+        defaultMail: (@Sendable () -> FastPathApplication?)? = nil
     ) {
         self.base = base
         self.platformDefaultBrowser = defaultBrowser
@@ -89,7 +95,10 @@ public struct DefaultBrowserApplicationResolver: FastPathApplicationResolving {
         self.platformSitesArrived = firstKnownSitesArrived
         self.platformIsRunning = isRunning
         self.platformFront = frontBundleID
+        self.platformMail = defaultMail
     }
+
+    public func defaultMailApplication() -> FastPathApplication? { asCataloged(platformMail?()) ?? base.defaultMailApplication() }
 
     public func frontBundleID() -> String? { platformFront?() ?? base.frontBundleID() }
 
@@ -106,13 +115,15 @@ public struct DefaultBrowserApplicationResolver: FastPathApplicationResolving {
         platformIsRunning?(bundleID) ?? base.isApplicationRunning(bundleID: bundleID)
     }
 
-    /// The default browser as the catalog names it, so the step opens the same app the catalog would.
-    public func defaultBrowser() -> FastPathApplication? {
-        guard let browser = platformDefaultBrowser() else { return nil }
-        if let known = base.resolveExactApplication(named: browser.displayName), known.bundleID == browser.bundleID {
+    public func defaultBrowser() -> FastPathApplication? { asCataloged(platformDefaultBrowser()) }
+
+    /// An application the system named, as the catalog names it, so the step opens the same app the catalog would.
+    private func asCataloged(_ application: FastPathApplication?) -> FastPathApplication? {
+        guard let application else { return nil }
+        if let known = base.resolveExactApplication(named: application.displayName), known.bundleID == application.bundleID {
             return known
         }
-        return browser
+        return application
     }
 
     public func resolveApplication(named name: String) -> FastPathApplication? { base.resolveApplication(named: name) }

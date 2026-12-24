@@ -210,6 +210,7 @@ public struct WritingRequest: Hashable, Sendable {
         guard let head = name.first, name.count <= 3 else { return nil }
         let said = name.joined(separator: " ")
         if ["campo", "field", "box"].contains(said) { return .here }
+        if let keeper = keepers[said] { return .named(keeper) }
         if places.contains(said) { return .named(said) }
         return !CommandGrammar.isCommonWord(head) && !languages.contains(head) && isPlace(said) ? .named(said) : nil
     }
@@ -596,6 +597,13 @@ public struct WritingRequest: Hashable, Sendable {
             || isText(last) && joints.contains { ofTheText.contains($0) || definite.contains($0) }
     }
 
+    /// Whether `request` points at something the person is looking at, or that is kept somewhere: "um resumo desta página", "uma lista com
+    /// isso". The text for it has to be read first, and nothing of it is written from the words alone.
+    public static func pointsAtTheScreen(_ request: String) -> Bool {
+        let words = joined(CalledByName.words(request))
+        return !pointing.union(elsewhere).isDisjoint(with: words) || pointsAtAText(words)
+    }
+
     // MARK: - Words
 
     /// How large a part of a text is: whole lines of it, sentences of a line, or words of a sentence.
@@ -754,6 +762,8 @@ public struct WritingRequest: Hashable, Sendable {
         "nota", "notas", "bloco de notas", "documento", "doc", "arquivo", "texto", "email", "corpo do email", "mensagem", "post", "postagem", "publicacao",
         "legenda", "comentario", "editor", "note", "notes", "document", "file", "text", "text field", "text box", "body", "message", "caption", "comment",
     ]
+    /// The application, said by what it is for.
+    static let keepers = ["app de notas": "notas", "aplicativo de notas": "notas", "notes app": "notes"]
     private static let hereWords: Set<[String]> = [
         ["aqui"], ["ai"], ["ali"], ["aqui", "embaixo"], ["aqui", "mesmo"], ["ai", "embaixo"], ["ai", "mesmo"], ["here"], ["there"], ["right", "here"],
         ["down", "here"], ["over", "here"], ["over", "there"], ["below"], ["abaixo"], ["embaixo"],

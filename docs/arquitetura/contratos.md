@@ -474,3 +474,11 @@ As fixtures ficam em `Tests/Fixtures/`. Inclua pelo menos um snapshot AX realist
 - `ActionStep.replacement` e `ActionStep.replacedText` (Core): o que o passo tira do campo e o que põe no lugar. É o texto inteiro, ou só o trecho que muda no texto da pessoa. Para a trava, é trocar o que o campo guarda. A pílula mostra os dois (`ConfirmationQuestion.shown`); a voz e o que fica guardado só citam o que entra (`text`), porque o que sai foi lido da tela.
 - `SensitiveFlow.plainReturn` junto de `.messaging` (Core): o corpo de um e-mail, num app do sistema que se declara de trabalho. O que se escreve vai para pessoas, mas Return só quebra a linha.
 - `Transcript.isJudgedRequest` numa conversa em silêncio: `true` nas falas depois da primeira, que a janela aberta julgou. A primeira é da pessoa que apertou o atalho.
+- `ItemApplication` e `ItemApplications` (Core): a tabela dos apps que fazem nota, documento, arquivo, planilha e apresentação. Ver [`fastpath.md`](fastpath.md) §3.9.
+- `NewItemButton.makes(_:label:isMail:)` (Core): se o rótulo de um botão é de criar aquele tipo de item. Lê a frase inteira, e nunca o site.
+- `TextPlace` e `FastPathEngine.textPlace(in:)` (Core): um texto que tem o lugar dito ("nas notas", "no Word", "num documento"), com o título, se houver.
+- `WritingRequest.pointsAtTheScreen(_:)` (Core): se o texto pedido depende do que está na tela ou guardado em outro lugar.
+- `FastPathApplicationResolving.defaultMailApplication()` (Core): o app que a pessoa escolheu para e-mail. `nil` quando o sistema não diz. Nada das mensagens é lido.
+- `OpenApplicationsListing` (Runtime) e `SessionCoordinator.Dependencies.openApplications`: os apps abertos, o usado por último primeiro. Sem ele, só contam os instalados.
+- `SessionCoordinatorConfiguration.launchedApplicationFrontTimeout` (Runtime): a espera por um app que estava fechado.
+- `RouterSessionContext.plannerHint` (Runtime): o `RoutingContext.plannerHint` também na primeira rodada. Um rascunho feito sem ele não serve.

@@ -8,7 +8,7 @@ public struct FastPathEngine: Sendable {
 
     /// Tunables.
     public var config: FastPathConfig
-    private let appResolver: (any FastPathApplicationResolving)?
+    let appResolver: (any FastPathApplicationResolving)?
 
     var grammar: CommandGrammar {
         CommandGrammar(config: config, appResolver: appResolver)
@@ -580,12 +580,12 @@ public struct FastPathEngine: Sendable {
             return FastPathDecision(addressed: true, stop: false, route: .local, actions: [.press(combo)],
                                     reason: reason, actionItemKinds: [item.kind])
         }
+        let itemWords = TextNormalizer.words(bodyNormalized)
+        let itemOriginal = originalRemainderAfterWake(original: original, stripped: stripped, bodyNormalized: bodyNormalized)
+        let item = CompoundRequest.sayingTheWriting(words: itemWords, original: itemOriginal) ?? (itemWords, itemOriginal)
         // "cria uma nota chamada Tarefas para mim": the shortcut at once, then the title written straight into the
         // new item, whole, as after an opening (`CompoundRequest.titledNewItem`).
-        if let titled = CompoundRequest.titledNewItem(
-            words: TextNormalizer.words(bodyNormalized),
-            original: originalRemainderAfterWake(original: original, stripped: stripped, bodyNormalized: bodyNormalized)
-        ) {
+        if let titled = CompoundRequest.titledNewItem(words: item.words, original: item.original, maker: maker) {
             return FastPathDecision(addressed: true, stop: false, route: .planner, actions: [titled.action],
                                     reason: .compositeCommand, remainder: titled.remainder,
                                     directWriteTitle: titled.directWriteTitle, actionItemKinds: [titled.kind])
@@ -593,8 +593,9 @@ public struct FastPathEngine: Sendable {
         // "no TextEdit, cria um documento novo e escreve …" (M8): the app named as a place comes forward, the new
         // item is made at once, and only the rest goes on, so the text never lands in the document already open.
         if let split = CompoundRequest.newItemThenRest(
-            words: TextNormalizer.words(bodyNormalized),
-            original: originalRemainderAfterWake(original: original, stripped: stripped, bodyNormalized: bodyNormalized),
+            words: item.words,
+            original: item.original,
+            maker: maker,
             parse: { prefix, originalPrefix in
                 grammar.parse(normalized: prefix, originalRemainder: originalPrefix, snapshot: snapshot, lastActionLine: lastActionLine)
             }
@@ -675,8 +676,8 @@ public struct FastPathEngine: Sendable {
             // shortcuts right after it run now, in order; the rest goes to the model with the screen they
             // leave. Nothing of the request is dropped.
             if reason == .compositeCommand, let split = CompoundRequest.leadingLocalSteps(
-                words: bodyWords,
-                original: bodyOriginal,
+                words: item.words,
+                original: item.original,
                 parse: { prefix, originalPrefix in
                     grammar.parse(
                         normalized: prefix, originalRemainder: originalPrefix,

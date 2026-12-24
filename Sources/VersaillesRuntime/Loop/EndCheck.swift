@@ -282,7 +282,7 @@ enum EndCheck {
 
     /// "Encaminha pra Beatriz", and nothing was written: the message is open, with the cursor in an empty field.
     private static func leftBlank(_ words: [String], _ seen: Seen) -> Bool {
-        guard RequestHints.writesToSomeone(words), !Set(words).isDisjoint(with: ["pra", "pro", "pras", "pros", "para", "ao", "to"]),
+        guard RequestHints.writesToSomeone(words) || RequestHints.makesAMail(words), !Set(words).isDisjoint(with: ["pra", "pro", "pras", "pros", "para", "ao", "to", "for"]),
               let now = seen.now, seen.worked.last?.byModel == true, !seen.worked.contains(where: { writes($0.action) }) else { return false }
         return now.elements.contains { ($0.isFocused || $0.id == now.focusedElement) && FieldFinder.isTextField($0) && ($0.value ?? "").isEmpty }
     }
@@ -315,7 +315,7 @@ enum EndCheck {
             default: return false
             }
         }
-        guard seen.worked.last?.byModel == true, let verb = verb(words), making.contains(verb) else { return false }
+        guard seen.worked.last?.byModel == true, let verb = verb(words), making.contains(verb) || RequestHints.later(words) != nil else { return false }
         // "Coloca o Spotify": the application is what was asked.
         return !names.map(RequestHints.words).contains { name in !name.isEmpty && words.indices.contains { words[$0...].starts(with: name) } }
     }

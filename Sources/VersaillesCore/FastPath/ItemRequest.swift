@@ -36,6 +36,8 @@ public struct ItemRequest: Hashable, Sendable, Codable {
     }
 
     public static let last = -1
+    /// The `rationale` of the step that presses the button of an item, by which the gate knows it (`NamedClose.rationale`).
+    public static let rationale = "item button"
 
     public var action: Action
     /// "Descurte", "tira dos salvos", "deixa de seguir".

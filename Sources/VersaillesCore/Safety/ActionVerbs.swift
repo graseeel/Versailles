@@ -68,7 +68,7 @@ enum ActionVerbs {
 
     /// The kinds of verb a label can open with.
     enum LabelKind {
-        case send, pay, delete, destroy, clear, empty, close, install, copy, confirm, download, commit
+        case send, pay, delete, destroy, clear, empty, close, install, copy, confirm, download, commit, follow
 
         fileprivate var words: Set<String> {
             switch self {
@@ -85,6 +85,7 @@ enum ActionVerbs {
             case .confirm: return ActionVerbs.labelConfirm
             case .download: return ActionVerbs.labelDownload
             case .commit: return ActionVerbs.labelCommit
+            case .follow: return ActionVerbs.labelFollow
             }
         }
     }
@@ -100,6 +101,8 @@ enum ActionVerbs {
     /// Takes an offer or a call, starts one, enters a meeting, follows or cuts somebody off, or writes over what was there.
     private static let labelCommit = forms(["aceitar", "atender", "ligar", "participar", "ingressar", "bloquear", "substituir"])
         .union(["accept", "answer", "call", "join", "block", "replace", "overwrite", "seguir", "siga", "follow"])
+    /// For free, unless the rest of the label says more (`PaidFollow`).
+    private static let labelFollow = forms(["inscrever"]).union(["seguir", "siga", "follow", "subscribe"])
 
     /// Longest text of a link or a list item still read as a command; past it, it is a headline or a content.
     private static let commandWordLimit = 6

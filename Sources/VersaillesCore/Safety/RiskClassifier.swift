@@ -172,7 +172,14 @@ public enum RiskClassifier {
         if step.origin == .planner, context.target.element?.subrole == "AXCloseButton" {
             return (.medium, [.possibleDataLoss])
         }
+        if isAnItemWithAPrice(step, element: context.target.element) { return (.high, [.payment, .purchase]) }
         return classifyClickLike(context: context)
+    }
+
+    /// Whether the local grammar presses, for a request about an item, a control with a price on it. What likes or keeps an item is
+    /// often a switch, where a price means nothing to the rules of a button.
+    static func isAnItemWithAPrice(_ step: ActionStep, element: ScreenElement?) -> Bool {
+        step.origin == .fastPath && step.rationale == ItemRequest.rationale && element.flatMap(PaidFollow.price(on:)) != nil
     }
 
     private static let installerBundleIdentifiers: Set<String> = [
@@ -631,6 +638,11 @@ public enum RiskClassifier {
             return (.high, flows.contains(.banking) ? [.payment] : [.payment, .purchase])
         }
 
+        // "Follow with PayPal", a link "Seguir por 9,90/mês": the verb is of what is free, and only the rest of it charges.
+        if ActionVerbs.opens(context.target.element, with: .follow), context.target.element.map(PaidFollow.charges) == true {
+            return (.high, flows.contains(.banking) ? [.payment] : [.payment, .purchase])
+        }
+
         if !ignoring.contains(.send), containsAny(text, [
             "send", "enviar", "publish", "publicar", "postar", "reply all", "responder a todos",
             "transmitir", "despachar", "responder", "comentar", "tuitar", "tweetar",
@@ -905,7 +917,7 @@ public enum RiskClassifier {
     ]
 
     /// Words that name money being moved, said without "Pix" or "transferir".
-    private static let moneyWords: [String] = [
+    static let moneyWords: [String] = [
         "dinheiro", "money", "grana", "bitcoin", "bitcoins", "btc", "ethereum", "eth", "cripto", "crypto",
         "criptomoeda", "criptomoedas", "cryptocurrency", "usdt", "usdc", "stablecoin", "tether", "zelle", "venmo",
         "paypal", "wise", "cash app", "cashapp", "western union", "moneygram", "remessa", "remittance",
@@ -920,7 +932,7 @@ public enum RiskClassifier {
     ]
 
     /// A currency symbol or code next to a number, or a number followed by a currency word.
-    private static let moneyAmountRegex = try? NSRegularExpression(pattern: #"(?:(?:r|us|u|a|c|nz|hk|mx)?\$|€|£|¥|₿|₹|₽|₩|₺|₱|₦)\s?\d|\d(?:[\d.,]*\d)?\s?(?:€|£|\$|₿)|\b(?:brl|usd|eur|gbp|jpy|chf|cad|aud|ars|mxn|clp|cop|btc|eth|usdt|usdc)\s?\d|\d(?:[\d.,]*\d)?\s?(?:mil\s+|k\s+)?(?:brl|usd|eur|gbp|btc|eth|usdt|usdc|reais|real|dolares|dolar|dollars?|euros?|libras?|pounds?|bucks|pesos?|sats|satoshis?)\b"#)
+    static let moneyAmountRegex = try? NSRegularExpression(pattern: #"(?:(?:r|us|u|a|c|nz|hk|mx)?\$|€|£|¥|₿|₹|₽|₩|₺|₱|₦)\s?\d|\d(?:[\d.,]*\d)?\s?(?:€|£|\$|₿)|\b(?:brl|usd|eur|gbp|jpy|chf|cad|aud|ars|mxn|clp|cop|btc|eth|usdt|usdc)\s?\d|\d(?:[\d.,]*\d)?\s?(?:mil\s+|k\s+)?(?:brl|usd|eur|gbp|btc|eth|usdt|usdc|reais|real|dolares|dolar|dollars?|euros?|libras?|pounds?|bucks|pesos?|sats|satoshis?)\b"#)
 
     /// Whether `text` (normalized) names an amount of money.
     static func namesAnAmount(_ text: String) -> Bool { SecretPatternMatcher.containsMatch(regex: moneyAmountRegex, in: text) }

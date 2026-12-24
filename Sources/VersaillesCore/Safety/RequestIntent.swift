@@ -149,6 +149,14 @@ struct RequestIntent {
     /// The person asked to grant access, authorize, approve, release or withdraw.
     var asksToGrantOrApprove: Bool { asksWith(ActionVerbs.grant) }
 
+    /// The person asked to pay with a verb that says so. "Se inscreve" and "subscribe" also follow somebody, for free.
+    var asksToPay: Bool {
+        acts.contains(.pay) && clauses.contains { clause in
+            !clause.negated && clause.head.map(Self.following.contains) == false && Self.asked(by: clause).acts.contains(.pay)
+        }
+    }
+    private static let following = ActionVerbs.forms(["inscrever"]).union(["subscribe"])
+
     /// The person asked to erase a disk, a volume or a whole device (`PermanentErasure`), and did not just ask about it
     /// ("como formatar o mac").
     var asksToEraseForGood: Bool { asksToErase { _ in true } }

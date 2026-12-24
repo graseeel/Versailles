@@ -163,6 +163,9 @@ public enum ConfirmationCategoryPolicy {
         switch step.origin {
         case .user:
             askedByPerson = true
+        case .fastPath where RiskClassifier.isAnItemWithAPrice(step, element: context.target.element):
+            // "Segue a Ana", "salva esse": nobody asked for what the button costs.
+            askedByPerson = false
         case .fastPath where !reasons.contains(.contaminatedSession) && DialogPurpose.of(step.action, target: context.target) == nil:
             // The local grammar turned the person's words into this step, in a clean session.
             askedByPerson = true
@@ -383,7 +386,7 @@ public enum ConfirmationCategoryPolicy {
         // "Clica em ok" names the button, not what the dialog does.
         switch DialogPurpose.of(step.action, target: context.target) {
         case .erase: return intent.acts.contains(.deletePermanently)
-        case .pay: return intent.acts.contains(.pay)
+        case .pay: return intent.asksToPay
         case .sendToMany: return intent.acts.isSuperset(of: [.send, .toEveryone])
         case nil: break
         }
@@ -415,6 +418,9 @@ public enum ConfirmationCategoryPolicy {
             return intent.categories.contains(category) && context.target.element.map { writing.contains($0.role) } == true
         case .deleteRecoverably where !intent.acts.contains(.deleteRecoverably):
             return intent.acts.contains(.clear) && PermanentErasure.clears(context.target.element)
+        case .payOrBuy where !intent.asksToPay && PaidFollow.pays(context.target):
+            // "Se inscreve" and "subscribe" are to follow somebody, until what is pressed says that it charges.
+            return false
         case .payOrBuy, .deletePermanently, .deleteRecoverably, .copyAndPaste, .terminalAndSystemSettings,
              .passwordManagersAndInstallers:
             return intent.categories.contains(category)

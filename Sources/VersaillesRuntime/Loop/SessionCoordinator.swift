@@ -5061,8 +5061,11 @@ public actor SessionCoordinator {
 
         case let .confirm(request, evaluation, voiceAllowed, expectedTerms):
             var asked = request
-            // Only the words of the question: whether to ask, and what a yes allows, are the gate's.
-            if let question { (asked.summary, asked.shown) = (question, nil) }
+            // Only the words of the question: whether to ask, and what a yes allows, are the gate's. About money, the words too: they
+            // show the button, and "Seguir Ana?" would hide what it charges.
+            if let question, evaluation?.reasons.contains(where: { $0 == .payment || $0 == .purchase }) != true {
+                (asked.summary, asked.shown) = (question, nil)
+            }
             let outcome = await runConfirmation(
                 request: asked,
                 evaluation: evaluation,

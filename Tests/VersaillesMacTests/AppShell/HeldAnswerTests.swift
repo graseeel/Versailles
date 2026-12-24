@@ -82,8 +82,9 @@ struct HeldAnswerTests {
     private actor Router: TurnRouter {
         private let steps: Int
         init(steps: Int = 1) { self.steps = steps }
-        /// Requests that stay with the router until `letGo`.
+        /// Requests that stay with the router until `letGo`, and the ones that another cut short there.
         private var held: Set<String> = []
+        private(set) var cutShort: [String] = []
         func hold(_ request: String) { held.insert(request) }
         func letGo(_ request: String) { held.remove(request) }
         private(set) var requests: [String] = []
@@ -93,7 +94,12 @@ struct HeldAnswerTests {
             requests.append(transcript.text)
             arrivals.append(transcript.providerID == LiveSpeechCoordinator.clauseProviderID ? "pause: \(transcript.text)" : transcript.text)
             let first = requests.count == 1
-            while held.contains(transcript.text) { try await Task.sleep(for: .milliseconds(5)) }
+            while held.contains(transcript.text) {
+                do { try await Task.sleep(for: .milliseconds(5)) } catch {
+                    cutShort.append(transcript.text)
+                    throw error
+                }
+            }
             return .planner(stream: AsyncThrowingStream { [count = steps] steps in
                 for _ in 0..<(first ? count : 0) {
                     steps.yield(.action(ActionStep(id: UUID(), action: .openApplication(name: "Notas"), risk: .low, origin: .planner)))
@@ -707,6 +713,30 @@ struct HeldAnswerTests {
         let arrived = await arrivals(bench, controller, until: "rola para baixo")
         #expect(arrived == requests + ["rola para baixo"], "what reached the router: \(arrived)")
         #expect(!controller.isShowingFailure, "nothing of it was done")
+        controller.cancel()
+        await bench.session.stop()
+    }
+
+    @Test("a request that waited since before the question does not cut short the one said over it, nor does the next one")
+    func anotherWaitsInTheQueue() async {
+        let bench = await Bench(.possibleDataLoss, asks: false)
+        await bench.router.hold("fecha o documento")
+        await bench.router.hold("vai para o topo")
+        let (controller, voice) = await conversation(bench, asks: false, first: "fecha o documento")
+        // Said while the first one still thinks.
+        voice.hear("tela cheia", final: true)
+        await Self.until { controller.waitingRequestsForTesting == 1 }
+        await bench.router.letGo("fecha o documento")
+        await Self.until { bench.overlay.isAsking }
+        voice.hear("vai para o topo", pause: true)
+        voice.hear("vai para o topo", final: true)
+        await Self.until { await bench.router.requests.count >= 2 }
+        voice.hear("rola para baixo", final: true)
+        await Self.until { controller.waitingRequestsForTesting == 2 || controller.waitingRequestsForTesting == 0 }
+        await bench.router.letGo("vai para o topo")
+        let arrived = await arrivals(bench, controller, until: "rola para baixo")
+        #expect(arrived == ["vai para o topo", "tela cheia", "rola para baixo"], "what reached the router: \(arrived)")
+        #expect(await bench.router.cutShort.isEmpty)
         controller.cancel()
         await bench.session.stop()
     }

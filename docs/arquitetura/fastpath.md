@@ -326,13 +326,13 @@ Quando a gramática não reconhece uma frase curta, o pedido é lido de novo pel
 | Onde | O que lê | Exemplo |
 |---|---|---|
 | `HeardOrder` | O mesmo som com outra grafia, e "abre"/"fecha" com o nome exato de um app | "Abriu notas" → abre o Notas |
-| `NearOrder` | Som próximo, até seis palavras, só o que se desfaz | "Cola para baixo" → rola; "Fecha saba" → fecha essa aba |
+| `NearOrder` | Som próximo, até seis palavras, só o que se desfaz | "Cola para baixo" → rola; "Fecha saba" e "Fechaba" → fecha essa aba |
 | `MisheardVerb` | O verbo de rolar ou de pular, com o resto exato | "Uma dez segundos" → pula dez segundos |
 | `PlayerRequest.isHeardWrong` | O que só vale com um tocador na tela | "Ela é cheia" → tela cheia |
 
 O que é de aba só vale com um navegador na frente (`FastPathApplicationResolving.frontBundleID`). Volume, enviar, apagar, comprar e sair nunca são deduzidos pelo som. Com som tocando, só depois de a voz ter sido medida como da pessoa.
 
-"Fecha essa" se diz também de uma gaveta: só fecha a aba com o nome na fala ou com o atalho segurado. "Vai para o Mail", com maiúscula e o app instalado, é o app, mesmo com um vídeo em tela cheia.
+"Fecha essa" se diz também de uma gaveta: só fecha a aba com o nome na fala ou com o atalho segurado. "Fechá-la", "nova alba" e "novada" também, e "essa" com uma palavra só parecida com "aba" ("fecha essa, Ana"). "Vai para o Mail", com maiúscula e o app instalado, é o app, mesmo com um vídeo em tela cheia.
 
 O imperativo formal ("minimize a janela", "atualize a página") é o mesmo pedido (`FormalOrder`). "Volta a página" e "avança uma página" são ⌘[ e ⌘] com um navegador ou o Finder na frente; num documento seguem para o modelo (`PageHistory`).
 
@@ -364,6 +364,8 @@ O FastPath decide localmente só o que é **certo**. Todo o resto escala exatame
 | Pergunta/conversa dirigida ao agente ("conta uma piada") | `planner` | Resposta em linguagem natural é do gerador (que pode responder sem agir). |
 | Fala claramente para terceiros, TV, citação | `ignore` | §1.3. Nenhuma rede. |
 | Fragmento trivial em sessão ("um", "é", "hmm") | `ignore` | Custo zero, sessão continua (§1.2). |
+| Ordem com uma negação ou uma parada antes, na mesma oração ("acho que não rola para baixo", "chega de tela cheia") | `planner` se chamado; senão `ignore` | A gramática faz as últimas palavras de algumas frases, e o que vem antes pode pedir o contrário (`DeniedOrder`). Com vírgula ou ponto depois do "não", vale a ordem. "Rola para baixo de novo" também: antes do "de" já há uma ordem inteira, e nada a para. |
+| Ordem com o "não" logo depois, sem pausa e sem pergunta ("rola para baixo não", "faz isso não") | o da mesma ordem com o "não" antes | Em português ele também nega no fim. `restored` o põe antes do verbo, onde todos que leem o pedido o procuram. Só quando a ordem é feita na hora e não leva palavras da pessoa: "escreve que hoje não", "vai para a aba agora não" e o nome de um app que termina assim ficam inteiros. Com vírgula ou "?" vale a ordem, e em inglês nada muda. |
 | Digitar texto livre longo / compor mensagem | `planner` | `type "…"` local só vale para texto curto ditado literalmente (§3.4). |
 
 **Contas, horas e data** não vão ao modelo. A gramática continua mandando essas frases para `planner`, e o roteador responde antes de chamar alguém: `SpokenArithmetic` (contas) e `SpokenClock` (horas e data, aqui ou em uma cidade ou país). O pedido inteiro tem de ser a pergunta. Cidades vêm dos fusos do sistema (`VVV`, no idioma do pedido e em inglês) e países do `zone.tab`, só quando todos os fusos do país mostram a mesma hora. Lugar desconhecido, nome que vale para duas horas diferentes ou país com várias seguem para o modelo.

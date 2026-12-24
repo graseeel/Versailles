@@ -7,10 +7,11 @@ import VersaillesCore
 struct SecondHearingTests {
     private let names = WakePhraseDetector(phrases: ["Versailles", "Oi Versailles"])
 
-    /// `grammar`: what is done at once. In the window only what is in `asked` is for the assistant.
+    /// `grammar`: what is done at once, also when it is written wrong. In the window only what is in `asked` is for the assistant.
     private func choose(_ first: String, _ second: String?, named: Bool = true, grammar: Set<String> = [], asked: Set<String>? = nil)
         -> SecondHearing.Choice {
-        SecondHearing.choose(first: first, second: second, calledByName: named, names: names,
+        let names = WakePhraseDetector(phrases: ["Versailles", "Oi Versailles"], isOrder: { grammar.contains($0) })
+        return SecondHearing.choose(first: first, second: second, calledByName: named, names: names,
                              actsAtOnce: { grammar.contains($0) }, isRequest: { asked?.contains($0) ?? true })
     }
 
@@ -76,6 +77,109 @@ struct SecondHearingTests {
     @Test func theNameRewrittenHasToBeHeardByTheSecond() {
         #expect(choose("Versil fecha o YouTube", "Versailles, fecha o YouTube.") == .init(request: "fecha o YouTube.", source: .second))
         #expect(choose("Ver se fecha a porta", "Fecha a porta.") == .init(request: nil, source: .first))
+    }
+
+    @Test("a mention is a call too when the grammar does at once what is left", arguments: [
+        ("Versalhes malvada", "Novada.", "Novada."), ("Versalhes Peixala", "fechá-la.", "fechá-la."),
+        // Not done at once, or with no name in either.
+        ("Versalhes malvada", "Malvada.", nil), ("Versalhes é uma novata", "É uma novata.", nil), ("Uma malvada", "Novada.", nil),
+    ] as [(String, String, String?)])
+    func aMentionDoneAtOnce(first: String, second: String, request: String?) {
+        #expect(choose(first, second, grammar: ["Novada.", "fechá-la."]).request == request)
+    }
+
+    /// The grammar of the app, with a browser in front.
+    private struct Browser: FastPathApplicationResolving {
+        func resolveApplication(named name: String) -> FastPathApplication? { nil }
+        func resolveExactApplication(named name: String) -> FastPathApplication? { nil }
+        func frontBundleID() -> String? { "com.apple.Safari" }
+    }
+    private static let engine = FastPathEngine(appResolver: Browser())
+    private func chooseByTheGrammar(_ first: String, _ second: String) -> SecondHearing.Choice {
+        let grammar = SecondHearing.Grammar(Self.engine, locale: "pt-BR")
+        return SecondHearing.choose(first: first, second: second, calledByName: true,
+                                    names: WakePhraseDetector(phrases: ["Versailles"], isOrder: { Self.engine.isAnOrderHeardWrong($0) }),
+                                    actsAtOnce: grammar.doesAtOnce, isRequest: { _ in true })
+    }
+
+    @Test("talk about the name that the grammar could do is still talk", arguments: [
+        "escreve mais um capítulo da sua história.", "segue o Paris.", "curtiu o post do Davi.", "abre as portas ao público.", "opened a new tab.",
+    ])
+    func talkThatTheGrammarCouldDo(told: String) {
+        let whole = told.prefix(1).uppercased() + told.dropFirst()
+        for (first, second) in [("Versalhes " + told, "Versace " + told), ("Versalhes " + told, whole), ("Versailles " + told, "Versace " + told)] {
+            #expect(chooseByTheGrammar(first, second) == .init(request: nil, source: .first), "\(first) | \(second)")
+        }
+    }
+
+    @Test("what the detector takes for a request after the name is one here too", arguments: [
+        ("Versalhes malvada", "Novada.", "Novada."), ("Versalhes Peixala", "Versace fechá-la.", "fechá-la."),
+        ("Versalhes malvada anterior", "Versace, página anterior.", "página anterior."), ("Versalhes bola", "Rola para baixo.", "Rola para baixo."),
+    ])
+    func whatTheDetectorTakes(first: String, second: String, request: String) {
+        #expect(chooseByTheGrammar(first, second) == .init(request: request, source: .second))
+    }
+
+    // MARK: The name only in the sound
+
+    private static let atOnce: Set<String> = ["abre as notas", "tira o som", "tira o som.", "abre o Safari", "Abre o Safari."]
+    private func choose(known: String?, _ second: String, score: Float = 0.95) -> SecondHearing.BySound {
+        SecondHearing.chooseByTheSound(first: known, second: second, score: score, names: names, actsAtOnce: { Self.atOnce.contains($0) })
+    }
+
+    @Test("two recognizers that wrote nearly the same sounds heard the same request", arguments: [
+        // The request written wrong, and the name as something else, as itself or left out.
+        ("abre as notas", "Vê Sales. Abri as notas."), ("abre as notas", "Versales. Abri as notas."), ("abre as notas", "Vêçalhes. Abri as notas."),
+        ("tira o som.", "Versailles, tiro som."), ("tira o som", "Tiro som."), ("fecha a", "Vessales fecha."), ("fecha a.", "Vê Salles. Peixa."),
+        ("mute", "For sales, moot."), ("new tab", "For sales, knew tap."),
+        // The same words, which the grammar does not do.
+        ("manda um oi pra Ana", "Manda um oi pra Ana."),
+    ])
+    func theSameSounds(known: String, second: String) { #expect(choose(known: known, second) == .kept, "\(second)") }
+
+    /// Not sure enough of the name for what only the model would do.
+    @Test("what the second one wrote is not that request", arguments: [
+        // Talk about the name, which the first one did not write.
+        ("abre as portas", "Versailles abriu as portas."), ("abre às nove", "Versailles abre às nove."), ("abre as portas", "Nessa abriu as portas."),
+        // A "não", a stop, who does it and somebody else.
+        ("fecha a loja", "Nessa não fecha a loja."), ("toca a música", "Nessa para de tocar a música."), ("close the shop", "Nessa don't close the shop."),
+        ("fecha a loja", "Ela fecha a loja."), ("fecha a loja", "Vê ela fecha a loja."), ("fecha a loja", "Rafael fecha a loja."),
+        // Something else, however near.
+        ("abre a loja", "Nessa ficou cara."), ("fecha a loja", "Nessa a gente vai jantar."), ("tira o som", "Nessa vira a noite."),
+        // A long sentence, which both write nearly the same whatever it says.
+        ("passa com uma grande reforma", "Versailles passa por uma grande reforma."), ("add security after a break in", "First I adds security after a break-in."),
+    ])
+    func anotherThing(known: String, second: String) { #expect(choose(known: known, second, score: 0.8) == .nothing, "\(second)") }
+
+    @Test func theSecondOneComesFirst() {
+        #expect(choose(known: "abre as portas", "Versailles, abre o Safari") == .byName(phrase: "Versailles", request: "abre o Safari"))
+        #expect(choose(known: "abre as portas", "Nessa abre o Safari") == .bySound("abre o Safari"))
+        #expect(choose(known: "abre as portas", "Versailles.") == .kept)
+        // The name alone, and nothing known.
+        #expect(choose(known: nil, "Nessa.") == .kept && choose(known: nil, "Nessa abri um.") == .nothing)
+        #expect(choose(known: nil, "Versailles fica na França.") == .nothing)
+    }
+
+    // MARK: Called, and not understood
+
+    @Test("a short order that both missed is asked for again, only when the sound is surely the name", arguments: [
+        ("Versalhes, malba.", "Versalhes, malvada."), ("Versailles, A.", "Vê Salles."), ("Versalhes Malaba.", "Versalhes. Oh."),
+        ("Versailles, a new tub.", "Versailles, anew."), ("Versailles pours the video.", "Versailles pours a video."),
+    ])
+    func askedForAgain(first: String, second: String) {
+        #expect(SecondHearing.isACallMisheard(first: first, second: second, score: 0.93, names: names))
+        #expect(!SecondHearing.isACallMisheard(first: first, second: second, score: 0.92, names: names))
+    }
+
+    @Test("something else in either text is no call", arguments: [
+        "Versailles é lindo.", "Versalhes passa por uma grande reforma.", "Versailles custou uma fortuna.", "Versailles recebeu visitantes.",
+        "Versailles is beautiful.", "Versailles was built.", "Versailles closed this tab.", "is beautiful", "passa por uma grande reforma",
+        // Denied, and said to somebody else.
+        "Versailles não abre.", "Versailles doesn't open.", "Rafael, abre aqui.", "Ei Siri, toca.", "Hey Siri, play.",
+    ])
+    func anotherSubject(text: String) {
+        #expect(!SecondHearing.isACallMisheard(first: text, second: "Versalhes. Oh.", score: 0.99, names: names))
+        #expect(!SecondHearing.isACallMisheard(first: "Versalhes. Oh.", second: text, score: 0.99, names: names))
     }
 
     @Test func aNameAloneIsNoRequest() {

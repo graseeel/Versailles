@@ -113,20 +113,41 @@ public final class SecondReader {
             ShortcutTrace.log("second hearing: \(result) read=\(heard != nil) after=\(after) ms", category: "wake")
         }
         // The name alone opens the pill whoever says it; a request does not.
-        if measured == .loudspeaker, choice(actsAtOnce: { _ in false }, isRequest: { _ in true }).request != nil {
+        if measured == .loudspeaker, choice(actsAtOnce: { actsAtOnce($0, isByName) }, isRequest: { _ in true }).request != nil {
             log("loudspeaker")
             call.measured = measured
             return call
         }
-        let choice = choice(actsAtOnce: isDoneNow, isRequest: { asks($0, measured) })
-        log(choice.source == .second ? "used" : "kept")
-        guard choice.source == .second else { return call }
+        // Of a mention only the second words can ask something.
+        let choice = choice(actsAtOnce: { isMention ? actsAtOnce($0, isByName) : isDoneNow($0) }, isRequest: { asks($0, measured) })
+        guard choice.source == .second else {
+            // Over sound, both texts have to be somebody's here.
+            let isSaidHere = call.soundWhileSaid == false || first?.isSomebodyNear == true && measured?.isSomebodyNear == true
+            guard isMention, call.wasTakenBack, isSaidHere, let second,
+                  SecondHearing.isACallMisheard(first: call.written, second: second, score: call.nameScore, names: names) else {
+                log("kept")
+                return call
+            }
+            log("not understood")
+            call.measured = measured
+            return Self.toAskAgain(call)
+        }
+        log("used")
         call.request = choice.request
         call.measured = measured
         // They were of the words that do not stand.
         call.wordTimes = nil
         call.isUnfinished = false
         call.isMention = false
+        return call
+    }
+
+    /// `call` with nothing asked, as the name alone would be by its sound: whatever is said next counts for no more than that.
+    private static func toAskAgain(_ call: WakeActivation) -> WakeActivation {
+        var call = call
+        (call.phrase, call.request, call.wordTimes, call.sound) = (nil, nil, nil, nil)
+        (call.isMention, call.mayHoldTheName, call.isUnfinished) = (false, false, false)
+        (call.isByTheSound, call.isNotUnderstood) = (true, true)
         return call
     }
 
@@ -168,10 +189,9 @@ public final class SecondReader {
 
     /// A call that the sound of the name made, with the words that stand; nil when they ask nothing, or this Mac said them.
     ///
-    /// This recognizer's words come first. The name written in them makes it a call by name; without it, what follows their
-    /// first words is asked, by the same rule as Apple's (`NameInTheSound.request`). Late, or with nobody able to tell who said
-    /// them, Apple's stand. A stop waits for nobody.
-    func hearByTheSound(_ call: WakeActivation, isOverSound: Bool, names: WakePhraseDetector, closed: ContinuousClock.Instant,
+    /// `SecondHearing.chooseByTheSound` says which. Late, or with nobody able to tell who said this recognizer's, Apple's stand. A
+    /// stop waits for nobody. `wasShown`: the pill came for this call, and stays to ask again when neither text was understood.
+    func hearByTheSound(_ call: WakeActivation, isOverSound: Bool, wasShown: Bool, names: WakePhraseDetector, closed: ContinuousClock.Instant,
                         clock: any WakeClock) async -> WakeActivation? {
         // With no request in what Apple wrote, nobody sees anything waiting.
         let known = call.mayHoldTheName ? nil : call.request
@@ -194,7 +214,6 @@ public final class SecondReader {
             log("kept")
             return first
         }
-        let text = heard.reading.text
         var called = call
         called.sound = nil
         called.mayHoldTheName = false
@@ -202,39 +221,28 @@ public final class SecondReader {
         // They were of the words that do not stand.
         called.wordTimes = nil
         called.isUnfinished = false
-        if case .match(let phrase, let request) = names.evaluate(text, isFinal: true) {
-            guard let request else {
-                log("kept")
-                return first
-            }
+        switch SecondHearing.chooseByTheSound(first: known, second: heard.reading.text, score: call.nameScore, wordTimes: heard.reading.wordTimes,
+                                              voiceBegan: call.voiceBegan, names: names, actsAtOnce: { actsAtOnce($0, true) }) {
+        case .kept:
+            log("kept")
+            return first
+        case let .byName(phrase, request):
             (called.phrase, called.request, called.isByTheSound) = (phrase, request, false)
             log("called by name")
             return called
-        }
-        // Written there, and only talked about.
-        if names.onlyMentionsTheName(text) || names.wordsAfterTheName(in: text) != nil {
-            log("a mention")
-            return nil
-        }
-        let acts = { [actsAtOnce] in actsAtOnce($0, true) }
-        if let request = NameInTheSound.request(in: text, score: call.nameScore, wordTimes: heard.reading.wordTimes, voiceBegan: call.voiceBegan,
-                                                actsAtOnce: acts) {
+        case let .bySound(request):
             called.request = request
             log("called")
             return called
+        case .nothing:
+            guard wasShown, !isOverSound || heard.measured?.isSomebodyNear == true,
+                  SecondHearing.isACallMisheard(first: call.written, second: heard.reading.text, score: call.nameScore, names: names) else {
+                log("no request")
+                return nil
+            }
+            log("not understood")
+            return Self.toAskAgain(called)
         }
-        // The name left out, and the same request.
-        if let known, NameInTheSound.saysTheSame(text, known) {
-            log("kept")
-            return first
-        }
-        // Still the name alone.
-        if known == nil, NameInTheSound.mayBeTheNameAlone(text) {
-            log("kept")
-            return first
-        }
-        log("no request")
-        return nil
     }
 
     private func answer(of hearing: Hearing, within limit: Duration, clock: any WakeClock) async -> (reading: Reading, measured: MeasuredVoice?)? {

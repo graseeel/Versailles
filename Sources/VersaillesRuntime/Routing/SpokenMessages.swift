@@ -458,6 +458,18 @@ public enum SpokenMessages: Sendable {
             : "The new version left out part of your text, so I did not change it. Try asking another way."
     }
 
+    /// The Return meant for a field of a bar would have fallen in the text.
+    static func returnNotSent(preferredLanguages: [String] = Locale.preferredLanguages) -> String {
+        isPortuguese(preferredLanguages)
+            ? "Não apertei Return: o cursor já tinha voltado para o texto, e ele seria apagado."
+            : "I didn't press Return: the cursor was already back in the text, which would have been erased."
+    }
+
+    /// The new version is the text there is: there was nothing to correct, or the part they named is not in it.
+    static func nothingToChange(preferredLanguages: [String] = Locale.preferredLanguages) -> String {
+        isPortuguese(preferredLanguages) ? "Não achei nada para mudar no texto." : "I found nothing to change in the text."
+    }
+
     /// What the new text was to take the place of is not there as it was read.
     static func textChangedMeanwhile(preferredLanguages: [String] = Locale.preferredLanguages) -> String {
         isPortuguese(preferredLanguages)

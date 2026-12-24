@@ -547,7 +547,7 @@ public struct ActionStep: Hashable, Codable, Sendable {
         case let .instead(old, _):
             guard let change = TextChange.difference(from: old, to: text), !change.range.isEmpty else { return nil }
             return (String(decoding: Array(TextPlacement.withoutBlanks(old).utf16)[change.range], as: UTF16.self), change.text)
-        case .ownLine, .after, .unlessThere, .beside, nil:
+        case .ownLine, .after, .unlessThere, .beside, .atTop, .afterSelected, .apart, .cursor, nil:
             return nil
         }
     }

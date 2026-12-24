@@ -40,6 +40,14 @@ struct WritingRequestTests {
     ])
     func whatIsDictatedMayTellOfTheFamily(_ said: String) { #expect(OpenMicrophoneFilterTests.passes(said)) }
 
+    /// The words of a title, and the ones to swap, are given whatever they name; another order after them is one, and so is a thing to look up.
+    @Test(arguments: [
+        ("Põe o título Reunião de quarta.", true), ("Troca o título pra Agenda de maio", true), ("Troca reunião por encontro", true), ("Não é reunião, é encontro", true), ("Add a title: Monday meeting.", true),
+        ("Põe o título Antes e depois", true), ("Põe o título Compras e salva", false), ("Troca o título pra Maré e depois envia", false), ("Troca o título pelo nome do arquivo", false),
+        ("Change the title to the name of the file", false), ("Põe o título Compras e apaga a última linha", false),
+    ])
+    func theWordsTheyGiveAreGiven(_ said: String, _ isWhole: Bool) { #expect(FastPathEngine().writing(in: said, afterText: true)?.isWhole == isWhole) }
+
     /// Only the place: never the text itself.
     @Test(arguments: [
         "Escreva nas notas.", "escreve na nota", "Escreva aqui", "escreve aí", "Digita no documento", "escreva no e-mail", "Escreve isso no post", "digite isso aqui",
@@ -171,6 +179,58 @@ struct WritingRequestTests {
         #expect(read("traduz o texto do leite")?.fits(list, askedAs: asked) == true && read("troca pão por bolo")?.fits(list, askedAs: asked) == true)
         #expect(read("troca chá por bolo")?.fits(list, askedAs: asked) == false)
     }
+
+    // MARK: - Only a part of it
+
+    /// The rest of the text stays, word for word.
+    @Test(arguments: [
+        "Troca o título pra Maré.", "Põe o título conta do jantar.", "coloca o título Compras de sexta", "Add a title: Quarterly review.", "change the title to Tides", "dá um título pra isso",
+        "give it a title", "rename the title to Tides", "põe conta do jantar como título", "Traduz o título pro inglês.", "deixa o título mais curto", "make the title shorter",
+        "Apaga o título", "coloca o título em inglês", "põe um título no começo", "troca o título do poema",
+        "Apaga a última estrofe.", "tira a segunda linha", "apaga as duas últimas linhas", "remove the last two lines", "corta a última frase do texto", "tira os emojis", "Lose the emoji.",
+        "take out the second paragraph", "get rid of the hashtags", "tira a palavra talvez", "apaga a parte que fala do bolo", "leave out the part about the cake",
+        "Põe um solzinho no começo.", "coloca um coração no final da mensagem", "add a smiley at the end", "bota três corações embaixo", "put a sun at the top",
+    ])
+    func aPartOfTheTextIsNamed(_ said: String) {
+        let asked = read(said)
+        #expect(asked?.kind == .remake && asked?.isOfAPart == true && asked?.isOfAText == true && asked?.isWhole == true, "\(String(describing: asked))")
+        #expect(read(said, afterText: false).map { !$0.isOfAPart } != false)
+    }
+
+    /// The words to be taken out say whether it is about the text.
+    @Test(arguments: [
+        ("Troca amanhã por sexta.", "amanha"), ("muda sábado pra domingo", "sabado"), ("change Monday to Friday", "monday"), ("replace team with suppliers", "team"),
+        ("Ih, não é equipe, é fornecedores.", "equipe"), ("It's not the team, it's the suppliers", "team"), ("not Monday but Friday", "monday"), ("tira o leite", "leite"), ("tira o leite da lista", "leite"),
+        ("remove the milk from the list", "milk"),
+    ])
+    func aWordOfTheTextIsNamed(_ said: String, _ out: String) {
+        let asked = read(said)
+        #expect(asked?.swapped == out && asked?.isOfAPart == true && asked?.isOfAText == false, "\(String(describing: asked))")
+    }
+
+    /// "O último item" is one of a list that was just written, or of a cart on the screen.
+    @Test(arguments: ["apaga o último item", "remove the last item", "tira o segundo", "remove the last one", "tira os dois últimos itens da lista"])
+    func anItemIsOfTheListJustWritten(_ said: String) {
+        let asked = read(said)
+        #expect(asked?.isOfAPart == true && asked?.isLoose == true && asked?.isOfAText == false && asked?.mayBeOf == .page && asked?.swapped == nil, "\(String(describing: asked))")
+    }
+
+    /// The last words were to be others: only right after a text.
+    @Test(arguments: ["Não, melhor amanhã cedo.", "Quer dizer, sexta.", "Na verdade, às dez", "I mean Friday", "Actually, Friday.", "make that Friday"])
+    func theLastWordsArePutRight(_ said: String) {
+        let asked = read(said)
+        #expect(asked?.isOfAPart == true && asked?.isLoose == true && asked?.isOfAText == false && asked?.swapped == nil, "\(String(describing: asked))")
+    }
+
+    /// Of the letters, of the screen, of the house, of a talk, of the place the cursor is in, or of all of it.
+    @Test(arguments: [
+        "Põe o título em negrito.", "aumenta o título", "deixa o título maior", "coloca o título no centro", "muda o título pra vermelho", "make the title bold", "change the title font to Arial",
+        "make the title bigger", "Apaga a última mensagem.", "apaga essa nota", "apaga tudo", "apaga isso", "apaga o texto", "apaga essa frase", "apaga a linha do tempo",
+        "apaga a luz", "apaga o fogão", "remove the last item from the cart", "tira esse item do carrinho", "tira o som", "tira a foto", "delete the last email", "Põe uma música no começo.", "põe um timer no fim do dia", "coloca o vídeo no começo", "põe a mesa no final",
+        "Melhor assim.", "melhor não", "melhor esperar", "melhor a gente ir", "na verdade eu gosto", "na verdade, abre o Safari", "better now", "actually, open Safari", "I mean it",
+        "muda a janela pra direita", "troca a música por outra", "change the volume to 50",
+    ])
+    func whatIsNoPartOfATextIsNot(_ said: String) { #expect(read(said)?.isOfAPart != true, "\(String(describing: read(said)))") }
 
     /// "Não, mais curto" is another try; the rest forbids, or is of something else.
     @Test func whatIsForbiddenIsNotAsked() {

@@ -153,4 +153,76 @@ struct ExistingTextProtectionTests {
             #expect(!ExistingTextProtection.requestAllowsReplacing(request), "\(String(describing: request))")
         }
     }
+
+    // MARK: - What a model writes over it
+
+    private typealias Protection = ExistingTextProtection
+    private static let there = "Oi, time!\nA versão \u{201C}nova\u{201D} sai amanhã.\nAté lá."
+    private static let field = ElementID(rawValue: "d1")
+
+    private func place(_ action: Action, _ said: String, selected words: String? = nil, cursor: Protection.Cursor = .asTheyLeftIt, isATitle: Bool = false, mayBeNobody: Bool = false) -> Protection.Place {
+        let range = words.flatMap { Self.there.range(of: $0) }.map { $0.lowerBound.utf16Offset(in: Self.there)..<$0.upperBound.utf16Offset(in: Self.there) }
+        var asked = Protection.Asked(said, mayBeNobody: mayBeNobody, cursor: cursor)
+        asked.isForATitle = isATitle
+        return Protection.place(for: action, over: FieldText(whole: Self.there, selected: range ?? 0..<0), asked: asked)
+    }
+
+    @Test func aWholeNewVersionTakesThePlaceOfTheTextOnlyAsAskedFor() {
+        let new = Self.there.replacingOccurrences(of: "amanhã", with: "sexta")
+        #expect(place(.setValue(Self.field, value: new), "Troca amanhã por sexta.") == .at(.instead(of: Self.there)))
+        #expect(place(.setValue(Self.field, value: "Oi, time!"), "Troca amanhã por sexta.") == .refused)
+        #expect(place(.setValue(Self.field, value: "A Bia ligou."), "Coloca que a Bia ligou.") == .below)
+        #expect(place(.setValue(Self.field, value: "Entrega"), "Põe o título Entrega.", isATitle: true) == .at(.atTop))
+        #expect(place(.setValue(Self.field, value: "A Bia ligou."), "Substitui o texto por a Bia ligou.") == .at(.instead(of: Self.there)))
+        #expect(place(.setValue(Self.field, value: new), "Troca amanhã por sexta.", mayBeNobody: true) == .asItIs)
+        #expect(place(.setValue(Self.field, value: " "), "Troca amanhã por sexta.") == .asItIs)
+    }
+
+    /// "Substitui amanhã por sexta" asks for one word to be another, and "substitui o texto" for all of it.
+    @Test(arguments: [("Substitui amanhã por sexta e deixa em negrito.", "sexta", false), ("Replace amanhã with sexta and make it bold.", "sexta", false), ("Substitui o texto por sexta.", "sexta", true)])
+    func aPartTheyNameIsNotTheWholeText(_ said: String, _ new: String, _ isAll: Bool) {
+        let asked = Protection.Asked(said, writing: FastPathEngine().writing(in: said, afterText: true))
+        #expect(Protection.place(for: .setValue(Self.field, value: new), over: FieldText(whole: Self.there, selected: 0..<0), asked: asked) == (isAll ? .at(.instead(of: Self.there)) : .refused))
+    }
+
+    @Test func whatIsSelectedGivesWayOnlyAsAskedFor() {
+        let line = "A versão \u{201C}nova\u{201D} sai amanhã."
+        func typed(_ text: String) -> Action { .typeText(text: text, into: .focused) }
+        #expect(place(typed("A versão \"nova\" sai sexta."), "Coloca sexta aí.", selected: line) == .at(.instead(of: line)))
+        #expect(place(typed("Reunião"), "Substitui por reunião.", selected: line) == .at(.instead(of: line)))
+        #expect(place(typed("A Bia ligou."), "Coloca que a Bia ligou.", selected: line) == .at(.ownLine))
+        #expect(place(typed("A versão"), "Corrige isso.", selected: line) == .refused)
+        // With only the cursor there, it goes where that is, apart from the words beside it. What the model begins with a blank or a sign is as it wants it.
+        #expect(place(typed("A Bia ligou."), "Coloca que a Bia ligou.") == .at(.apart))
+        for text in [" A Bia ligou.", "\nA Bia ligou.", ", e a Bia ligou.", "\u{201D}", "s", "ão"] { #expect(place(typed(text), "Coloca que a Bia ligou.") == .asItIs, "\(text)") }
+        #expect(place(typed("A Bia ligou."), "Coloca que a Bia ligou.", cursor: .wrote) == .asItIs, "it goes on with its own text")
+        // A sentence does not go on from words that end none; a name may.
+        for (text, whole, wanted) in [("A Bia ligou.", "Comprar pão", TextPlacement.ownLine), ("A Bia ligou.", "Comprei o pão.", .apart), ("Bia Souza Lima", "Falei com a", .apart), ("hoje de manhã.", "Falei com a Bia", .apart)] {
+            let end = whole.utf16.count, asked = Protection.Asked("Coloca isso aí.")
+            #expect(Protection.place(for: typed(text), over: FieldText(whole: whole, selected: end..<end), asked: asked) == .at(wanted), "\(whole) \(text)")
+        }
+        #expect(place(typed("🌊"), "Coloca uma onda.") == .at(.apart) && place(typed("10"), "Coloca 10.") == .at(.apart))
+        // The model went and selected a word to change it, and never a whole line of theirs.
+        #expect(place(typed("sexta"), "Bota sexta aí.", selected: "amanhã", cursor: .selecting) == .at(.instead(of: "amanhã")))
+        #expect(place(typed("sexta"), "Bota sexta aí.", selected: Self.there, cursor: .selecting) == .at(.ownLine))
+        // What may be a sound of this Mac takes the place of nothing.
+        #expect(place(typed("Reunião"), "Substitui por reunião.", selected: line, mayBeNobody: true) == .at(.afterSelected))
+    }
+
+    @Test func aTitleGoesAboveUnlessTheModelPutTheCursorThere() {
+        let title = Action.typeText(text: "Entrega\n", into: .element(Self.field)), said = "Põe o título Entrega."
+        for cursor in [Protection.Cursor.asTheyLeftIt, .clicked] {
+            #expect(place(title, said, cursor: cursor, isATitle: true) == .at(.atTop) && place(title, said, selected: "Oi, time!", cursor: cursor, isATitle: true) == .at(.atTop))
+        }
+        #expect(place(title, said, cursor: .atTheTop, isATitle: true) == .at(.apart) && place(title, said, cursor: .wrote, isATitle: true) == .asItIs)
+        #expect(place(.typeText(text: "Entrega\nOi", into: .focused), said, isATitle: true) == .at(.apart), "a title is one line")
+    }
+
+    @Test func theStepsOfARequestTellWhereTheCursorIs() throws {
+        func after(_ key: String, _ modifiers: Set<Modifier> = []) throws -> Protection.Cursor? { Protection.Cursor(after: .press(try KeyCombo(key: key, modifiers: modifiers))) }
+        #expect(try after("a", [.command]) == .selecting && after("up", [.shift]) == .selecting && after("right", [.shift, .option]) == .selecting)
+        #expect(try after("up", [.command]) == .atTheTop && after("home", [.control]) == .atTheTop && after("up") == .clicked && after("down", [.command]) == .clicked)
+        #expect(try after("return") == nil && after("b", [.command]) == nil)
+        #expect(Protection.Cursor(after: .typeText(text: "oi", into: nil)) == .wrote && Protection.Cursor(after: .wait(milliseconds: 1)) == nil)
+    }
 }

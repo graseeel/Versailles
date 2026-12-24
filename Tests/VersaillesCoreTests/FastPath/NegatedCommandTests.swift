@@ -188,7 +188,7 @@ struct NegatedCommandTests {
 
     @Test("what is written, looked for or named keeps its last word")
     func aNoInTheLastWordOfTheContent() {
-        #expect(decision("escreve que hoje não").actions == [.typeText(text: "que hoje não", into: nil)])
+        #expect(decision("escreve que hoje não").actions == [.typeText(text: "Hoje não", into: nil)])
         #expect(decision("digita talvez não").actions == [.typeText(text: "talvez não", into: nil)])
         #expect(decision("escreve não").actions == [.typeText(text: "não", into: nil)])
         #expect(decision("escreve isso não").actions == [.typeText(text: "isso não", into: nil)])

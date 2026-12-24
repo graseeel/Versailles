@@ -16,6 +16,10 @@ set -eu
 
 cd "$(CDPATH= cd -- "$(dirname -- "$0")/.." && pwd)"
 
+# Swift Testing starts every test of a target at once. The Runtime ones are thousands: on a CI runner with three cores
+# some waited minutes for a turn in the middle of a request, and its time limit ran out. 64 at a time also finish sooner.
+export SWT_EXPERIMENTAL_MAXIMUM_PARALLELIZATION_WIDTH="${SWT_EXPERIMENTAL_MAXIMUM_PARALLELIZATION_WIDTH:-64}"
+
 # Says where the tests stopped, if they do. `exec` keeps this process number, so it knows which run is its own.
 scripts/where-tests-stop.sh $$ &
 

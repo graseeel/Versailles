@@ -459,6 +459,29 @@ extension SearchSites {
         return nil
     }
 
+    /// "Na internet", "on the web": the person said where to search.
+    public static func saysTheWeb(_ utterance: String) -> Bool {
+        let words = TextNormalizer.words(TextNormalizer.normalize(utterance))
+        return theWeb.contains { phrase in words.indices.contains { words[$0...].starts(with: phrase) } }
+    }
+
+    /// Whether the browser's window is a search engine's: its home page or a page of its results, by the title.
+    public static func isSearchEnginePage(title: String?, in app: AppRef) -> Bool {
+        guard let title else { return false }
+        var parts = [PageName.pageTitle(of: title, in: app) ?? title]
+        for separator in PageName.marks { parts = parts.flatMap { $0.components(separatedBy: separator) } }
+        let named = parts.map { TextNormalizer.words(TextNormalizer.normalize($0)) }.filter { !$0.isEmpty }
+        return (named.suffix(2) + named.prefix(1)).contains { part in
+            searchEngines.contains(part) || part.suffix(2) == ["at", "duckduckgo"]
+        }
+    }
+    /// What the engines call themselves in a window title.
+    private static let searchEngines: Set<[String]> = [
+        ["google"], ["pesquisa", "google"], ["google", "search"], ["pesquisa", "do", "google"], ["busca", "google"], ["bing"],
+        ["microsoft", "bing"], ["duckduckgo"], ["brave", "search"], ["yahoo", "search"], ["yahoo", "search", "results"], ["ecosia"],
+        ["startpage"], ["startpage", "search", "results"], ["kagi"], ["kagi", "search"],
+    ]
+
     /// What to search on the web, in the person's own words; nil unless the request is clearly that and nothing more.
     ///
     /// "Pesquisa", "search for" and "look up" ask for it by themselves. "Procura", "busca" and "find" are also said of

@@ -742,6 +742,7 @@ public struct LiveSpeechCoordinator: Sendable {
         guard let verb = words.first else { return false }
         // "aperta command q. Não": the grammar no longer reads the shortcut, and it is still the one asked for.
         return closingVerbs.contains(verb) || StopPhrases.cancelsSomethingElse(words)
+            || StopPhrases.isRequestAtRest(normalized: TextNormalizer.normalize(segment.text), config: .default)
             || (pressVerbs.contains(verb) && words.contains { ["w", "q", "delete", "backspace"].contains($0) })
     }
 
@@ -1028,8 +1029,10 @@ public struct LiveSpeechCoordinator: Sendable {
         }
         // Nothing ran early: the unchanged final flow sees every word, including deferred risky clauses.
         if acted.isEmpty { return [LiveSpeechRequest(kind: .finalTurn(transcript), detail: localizedText("Concluindo o pedido", "Finishing the request"))] }
-        // "Cancela… a reunião das três": the pause made a stop of the first word, and the whole is a request.
-        if acted.count == 1, acted[0].clause == .other, acted[0].action == nil, StopPhrases.cancelsSomethingElse(LiveSpeechTokens(transcript.text).words),
+        // "Cancela… a reunião das três", "chega… mais perto": the pause made a stop of the first word, and the whole is a request.
+        if acted.count == 1, acted[0].clause == .other, acted[0].action == nil,
+           StopPhrases.cancelsSomethingElse(LiveSpeechTokens(transcript.text).words)
+            || StopPhrases.isRequestAtRest(normalized: TextNormalizer.normalize(transcript.text), config: .default),
            StopPhrases.isStop(normalized: TextNormalizer.normalize(acted[0].segment.text), config: .default) {
             return [LiveSpeechRequest(kind: .finalTurn(transcript), detail: localizedText("Concluindo o pedido", "Finishing the request"))]
         }

@@ -157,6 +157,10 @@ enum SpokenArithmetic {
         for (pattern, sign, by) in shares where matches(pattern) != nil {
             return told("\(from) \(sign) \(by)", sign == "÷" ? base.value / by : base.value * by)
         }
+        if let said = matches(ways)?.first(where: { !$0.isEmpty }), let count = read(said), count.unit == nil, count.value >= 2,
+           count.value == rounded(count.value, places: 0) {
+            return told("\(from) ÷ \(formatted(count, commaIsDecimal: commaIsDecimal))", base.value / count.value)
+        }
         for (pattern, sign) in percentages {
             guard let said = matches(pattern)?.first, let percent = read(said), percent.unit == nil, percent.value > 0 else { continue }
             let part = base.value * percent.value / 100, amount = formatted(percent, commaIsDecimal: commaIsDecimal)
@@ -239,6 +243,10 @@ enum SpokenArithmetic {
         ("(?:o )?dobro\(that)|dobra\(that)|dobrando|(?:double|twice)\(that)", "×", 2),
         ("(?:o )?triplo\(that)|triplica\(that)|triple\(that)", "×", 3),
     ]
+    /// "Split that three ways", "divide isso em três partes": the number says how many shares.
+    private static let ways = "(?:split|divide)\(that)(?: the (?:bill|total|check))? (.+) ways|"
+        + "(?:split|divide)\(that)(?: the (?:bill|total|check))? (?:in|into) (.+?)(?: (?:equal )?(?:parts|shares))?|"
+        + "(?:divide|dividir|divida|racha|rachar)\(that)(?: a conta)? em (.+?)(?: partes(?: iguais)?)?"
     private static let percentages: [(String, String)] = {
         let percent = "(.+?) ?(?:%|por cento|percent)"
         return [

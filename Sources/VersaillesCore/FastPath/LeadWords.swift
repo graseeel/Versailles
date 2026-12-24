@@ -7,11 +7,11 @@ import Foundation
 enum LeadWords {
     /// How many words may be dropped from the start, the fewest first. "Vai" is an order too ("vai pra baixo"): it is
     /// dropped only right before another order in the imperative ("vai abre").
-    static func cuts(_ words: [String]) -> [Int] {
+    static func cuts(_ words: [String], alsoDropping more: Set<String> = []) -> [Int] {
         var cuts: [Int] = []
         var index = 0
         while index < words.count, cuts.count < longest {
-            guard let length = length(words[index...]) else { break }
+            guard let length = length(words[index...], alsoDropping: more) else { break }
             index += length
             guard index < words.count else { break }
             cuts.append(index)
@@ -21,11 +21,15 @@ enum LeadWords {
 
     private static let longest = 5
 
-    private static func length(_ words: ArraySlice<String>) -> Int? {
+    /// "Chega, para a música": enough of what was going on, and an order. Only the fast path drops it; the safety gate reads
+    /// the request as it was said.
+    static let enough: Set<String> = ["chega", "ja chega"]
+
+    private static func length(_ words: ArraySlice<String>, alsoDropping more: Set<String>) -> Int? {
         guard let first = words.first else { return nil }
         let next = words.dropFirst().first ?? ""
-        if pairs.contains(first + " " + next) { return 2 }
-        if single.contains(first) { return 1 }
+        if pairs.contains(first + " " + next) || more.contains(first + " " + next) { return 2 }
+        if single.contains(first) || more.contains(first) { return 1 }
         if goes.contains(first), isImperative(next) { return 1 }
         return nil
     }

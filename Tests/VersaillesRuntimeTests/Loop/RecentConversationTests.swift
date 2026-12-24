@@ -111,6 +111,28 @@ struct RecentConversationTests {
         #expect(await RecentConversation(clock: testClock()).answer(heard, locale: "pt-BR", now: after(5)) == nil)
     }
 
+    /// "Split that three ways" went on to the window filter and was ignored.
+    @Test(arguments: [
+        ("Split that three ways.", "en-US", "600 ÷ 3 = 200"), ("split it 4 ways", "en-US", "600 ÷ 4 = 150"),
+        ("Split the bill three ways", "en-US", "600 ÷ 3 = 200"), ("split it into four equal parts", "en-US", "600 ÷ 4 = 150"),
+        ("Divide isso em três.", "pt-BR", "600 ÷ 3 = 200"),
+        ("divide a conta em 3 partes iguais", "pt-BR", "600 ÷ 3 = 200"), ("Racha em quatro", "pt-BR", "600 ÷ 4 = 150"),
+        ("Divide por 3.", "pt-BR", "600 ÷ 3 = 200"),
+    ])
+    func aSumIsSplitIntoShares(_ heard: String, _ locale: String, _ told: String) async {
+        let conversation = await ConversationSentencesTests.conversation(after: "conta600")
+        #expect(conversation.goesOn(heard, locale: locale, now: after(5)) == true)
+        #expect(await conversation.answer(heard, locale: locale, now: after(5))?.text == told)
+    }
+
+    @Test(arguments: [
+        "divide a tela em três", "divide em três colunas", "split the screen two ways", "split that one way", "split it 2.5 ways",
+        "divide isso em partes", "split that both ways", "split that into two columns",
+    ])
+    func splittingSomethingElseIsNoSum(_ heard: String) {
+        #expect(SpokenArithmetic.goOn(heard, from: .init(value: 600), locale: heard.hasPrefix("split") ? "en-US" : "pt-BR") == nil, "\(heard)")
+    }
+
     @Test(arguments: ["Em menos 12 anos.", "Em menos de 10 minutos.", "Em menos de uma hora", "Em Londres.", "Em 200.", "menos de 10% de 50", "-200 pico quanto."])
     func whatOnlyLooksLikeASumIsNone(_ heard: String) async {
         let conversation = await ConversationSentencesTests.conversation(after: "conta600")

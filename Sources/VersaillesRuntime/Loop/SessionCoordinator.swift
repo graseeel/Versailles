@@ -1250,13 +1250,18 @@ public actor SessionCoordinator {
         return ItemAnswered(question: question, reply: .picks(.item(item)), heard: transcript)
     }
 
-    /// Words said to the question `id`. It may be gone when they get here: an answer is then nobody's, and no request.
-    public func handleAnswer(_ transcript: Transcript, to id: UUID) async {
+    /// Words said to the question `id`. It may be gone when they get here: an answer is then nobody's, and no request. Returns the turn
+    /// of a request that took its place, for whoever has another one waiting.
+    @discardableResult
+    public func handleAnswer(_ transcript: Transcript, to id: UUID) async -> Task<Void, Never>? {
         guard pendingConfirmation?.id == id || !ConfirmationMatcher.isAnswer(transcript.text, to: endedQuestion?.id == id ? endedQuestion?.act : nil)
             || StopPhrases.stopsTheAssistant(transcript.text) else {
-            return diagnose("confirmation answer ignored reason=theQuestionIsGone")
+            diagnose("confirmation answer ignored reason=theQuestionIsGone")
+            return nil
         }
+        let before = activeTurnGeneration
         await handleTranscript(transcript)
+        return activeTurnGeneration == before ? nil : activeTurnTask
     }
 
     /// Resolves the currently pending confirmation from a physical/UI action if one is active.

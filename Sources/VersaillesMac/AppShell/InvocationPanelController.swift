@@ -364,6 +364,8 @@ public final class InvocationPanelController {
     /// The request of the live speech queue (an early clause or the final) that is running in the session now.
     private var liveSpeechRunning: Transcript?
     private var liveSpeechTurnRunning: Bool { liveSpeechRunning != nil }
+    /// A request said over the question of the one running took its place: the session runs it, and the queue waits for it as for its own.
+    private var liveSpeechTakeover: (words: Transcript, turn: Task<Task<Void, Never>?, Never>)?
     /// A stop said while holding, on its way to the session. Nothing queued starts before it arrives.
     private var liveSpeechStopTask: Task<Void, Never>?
     /// The session ignored a clause said while holding: the end says so instead of closing as done.
@@ -1374,10 +1376,16 @@ public final class InvocationPanelController {
             words = rest
         }
         if !waiting.isEmpty { ShortcutTrace.log("live: final over a question; taken from the queue=\(waiting.count)") }
-        let answer = await markedAsAnswer(words)
+        // Known to the queue before anything is waited for: the request that asked may end at any moment.
+        let marked = Task { await markedAsAnswer(words) }
+        let handed = Task { () -> Task<Void, Never>? in
+            let answer = await marked.value
+            return isOpen ? await session.handleAnswer(answer, to: question) : nil
+        }
+        liveSpeechTakeover = (words, handed)
+        let answer = await marked.value
+        _ = await handed.value
         startNextUtterance()
-        guard isOpen, !Task.isCancelled else { return }
-        await session.handleAnswer(answer, to: question)
         // Left alone, as words that a video may have said are: what was asked at the pause still waits its turn.
         guard !waiting.isEmpty, await session.pendingQuestion == question, await !session.isAnswer(answer.text),
               isOpen, !Task.isCancelled else { return }
@@ -1645,6 +1653,12 @@ public final class InvocationPanelController {
                     } else {
                         await coordinator.runTurn(transcript: transcript)
                     }
+                    while let (words, handed) = liveSpeechTakeover {
+                        liveSpeechTakeover = nil
+                        guard let turn = await handed.value else { continue }
+                        liveSpeechRunning = words
+                        await turn.value
+                    }
                     liveSpeechRunning = nil
                     conversationPillShowsTurn = false
                     liveSpeechIgnoredRequest = ignored ? request : nil
@@ -1885,6 +1899,7 @@ public final class InvocationPanelController {
         liveSpeechFinalHandled = false
         liveSpeechCreatedItem = nil
         liveSpeechStopTask = nil
+        liveSpeechTakeover = nil
     }
 
     private func makeTranscript(

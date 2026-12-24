@@ -97,6 +97,13 @@ struct LinkAddressTests {
         #expect(await asked(.press(try KeyCombo(key: "return")), on: screen).isEmpty)
         #expect(await asked(.performElementAction(try Self.element(.link, "Notícias", in: screen).id, name: "AXPress"), on: screen).isEmpty)
         #expect(await asked(.performElementAction(try Self.element(.button, "Post", in: screen).id, name: "AXPress"), on: screen).isEmpty)
+        // Return follows the link in focus, and the space bar only scrolls.
+        var focused = screen
+        focused.focusedElement = post
+        #expect(await asked(.press(try KeyCombo(key: "return")), on: focused) == ["Post"])
+        #expect(await asked(.press(try KeyCombo(key: "space")), on: focused).isEmpty)
+        focused.focusedElement = try Self.element(.link, "Notícias", in: screen).id
+        #expect(await asked(.press(try KeyCombo(key: "return")), on: focused).isEmpty)
         // Not a page: an application with a link in it.
         var native = screen
         native.app = AppRef(bundleID: "com.example.app", name: "App", pid: 900_000)
@@ -116,14 +123,17 @@ struct LinkAddressTests {
 
     // MARK: From the page to the gate
 
-    private static func runs(_ role: ElementRole, address: String?, speaker: RequestSpeaker = .anyone) async throws -> Bool {
-        let (reader, screen) = try await Page(address: address).read()
-        let step = ActionStep(id: UUID(), action: .performElementAction(try element(role, "Post", in: screen).id, name: "AXPress"), origin: .fastPath)
+    private static func runs(_ role: ElementRole, address: String?, speaker: RequestSpeaker = .anyone, byReturn: Bool = false) async throws -> Bool {
+        let page = try await Page(address: address).read(), reader = page.reader
+        var screen = page.screen
+        let target = try element(role, "Post", in: screen).id
+        if byReturn { screen.focusedElement = target }
+        let step = ActionStep(id: UUID(), action: byReturn ? .press(try KeyCombo(key: "return")) : .performElementAction(target, name: "AXPress"), origin: .fastPath)
         let facts = await SessionGateEnrichment(
             readClipboard: { nil }, readPage: { _ in WebPageFacts(url: URL(string: home)) }, readDeclaration: { _ in nil },
             readAddress: { await reader.address(of: $0) }).enrichment(for: step, snapshot: screen)
         var context = StepGateContext(
-            snapshot: screen, focusedApp: screen.app, url: facts.url, sensitiveFlows: facts.sensitiveFlows, userRequestText: "Clique em post",
+            snapshot: screen, focusedApp: screen.app, url: facts.url, sensitiveFlows: facts.sensitiveFlows, userRequestText: byReturn ? "Aperta o enter" : "Clique em post",
             turnID: UUID(), speaker: speaker, isWebPage: facts.isWebPage)
         context.linkAddress = facts.linkAddress
         return await GateScreen.gate().evaluate(step: step, context: context) == .allow
@@ -136,5 +146,14 @@ struct LinkAddressTests {
         }
         #expect(try await !Self.runs(.link, address: "https://site.example/compose/post", speaker: .loudspeaker))
         #expect(try await !Self.runs(.button, address: "https://site.example/compose/post"))
+    }
+
+    @Test func returnOnTheLinkInFocusIsTheClickOnIt() async throws {
+        #expect(try await Self.runs(.link, address: "https://site.example/compose/post", byReturn: true))
+        for address in [nil, Self.home + "#", "https://site.example/posts/12/publish"] {
+            #expect(try await !Self.runs(.link, address: address, byReturn: true), "\(address ?? "-")")
+        }
+        #expect(try await !Self.runs(.link, address: "https://site.example/compose/post", speaker: .loudspeaker, byReturn: true))
+        #expect(try await !Self.runs(.button, address: "https://site.example/compose/post", byReturn: true))
     }
 }

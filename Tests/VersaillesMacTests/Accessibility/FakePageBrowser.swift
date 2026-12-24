@@ -38,6 +38,8 @@ final class FakePageBrowser: @unchecked Sendable {
     var microsecondsPerRequest: UInt64 = 200
     /// Runs before each request, with how many were made.
     var beforeRequest: ((Int) -> Void)?
+    /// Runs after a request that named the children of an element, with that element.
+    var afterListing: ((Node) -> Void)?
     var focused: Node?
     private(set) var window: Node!
     private(set) var requests = 0
@@ -152,7 +154,9 @@ final class FakePageBrowser: @unchecked Sendable {
         if node.isSilent { return (nil, .cannotComplete) }
         switch name {
         case "AXRole": return (node.role as CFString, .success)
-        case "AXChildren": return (node.children.filter { !$0.isGone }.map(\.handle) as CFArray, .success)
+        case "AXChildren":
+            defer { afterListing?(node) }
+            return (node.children.filter { !$0.isGone }.map(\.handle) as CFArray, .success)
         case "AXParent": return node.parent.map { ($0.handle, .success) } ?? (nil, .noValue)
         default: return node.attributes[name].map { ($0, .success) } ?? (nil, .noValue)
         }

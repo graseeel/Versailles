@@ -778,7 +778,8 @@ public final class AXAccessibilityReader: AccessibilityReader, @unchecked Sendab
         }
     }
 
-    public func address(of approved: ScreenElement) async -> URL? {
+    /// Where to ask `approved` more, in a short reading of its own. Nil when it is no longer the element approved.
+    private func stillThere(_ approved: ScreenElement, to operation: String, within limit: UInt64) -> (handle: AXUIElement, attributes: AXAttributeReader)? {
         guard approved.app?.pid != ownProcessID, environment.isProcessTrusted() else { return nil }
         let entry = state.read { value -> (recorded: ScreenElement, handle: AXUIElement)? in
             if let pinned = value.pinned.first(where: { $0.recorded.id == approved.id }) { return (pinned.recorded, pinned.handle) }
@@ -786,15 +787,28 @@ public final class AXAccessibilityReader: AccessibilityReader, @unchecked Sendab
                   let handle = value.handles[approved.id] else { return nil }
             return (recorded, handle)
         }
-        guard let entry, (try? requireExternal(entry.handle, operation: "read link address", element: approved.id)) != nil else { return nil }
+        guard let entry, (try? requireExternal(entry.handle, operation: operation, element: approved.id)) != nil else { return nil }
         let attributes = AXAttributeReader(
             messagingTimeout: axMessagingTimeout,
-            timeBudget: AccessibilityTimeBudget(limitNanoseconds: Self.writtenFieldReadNanoseconds, nowNanoseconds: nowNanoseconds),
+            timeBudget: AccessibilityTimeBudget(limitNanoseconds: limit, nowNanoseconds: nowNanoseconds),
             requests: requests
         )
-        // A page draws itself again all the time: an id of the last reading may name another link by now.
+        // A page draws itself again all the time: an id of the last reading may name another element by now.
         guard let live = liveElement(at: entry.handle, id: approved.id, recorded: entry.recorded, attributes: attributes),
               ElementIdentity.mismatch(approved: approved, live: live, approvedValueIsRedacted: true) == nil else { return nil }
+        return (entry.handle, attributes)
+    }
+
+    public func surroundings(of approved: ScreenElement) async -> AccessibilitySnapshot? {
+        guard let app = approved.app,
+              let (handle, attributes) = stillThere(approved, to: "read around", within: AccessibilityNeighborhoodWalk.nanoseconds) else { return nil }
+        var walk = AccessibilityNeighborhoodWalk(control: handle, app: app, attributes: attributes)
+        return walk.read(as: approved.id).map { AccessibilitySnapshot(app: app, windowTitle: nil, elements: $0, capturedAt: Date()) }
+    }
+
+    public func address(of approved: ScreenElement) async -> URL? {
+        guard let entry = stillThere(approved, to: "read link address", within: Self.writtenFieldReadNanoseconds) else { return nil }
+        let attributes = entry.attributes
         return attributes.url(entry.handle, "AXURL")
     }
 

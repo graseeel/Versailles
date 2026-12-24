@@ -181,9 +181,10 @@ public struct SessionGateEnrichment: StepGateContextEnrichmentProvider {
         return !id.hasPrefix("com.apple.") && !KnownApplications.isBrowser(id)
     }
 
-    /// The element a step clicks or presses.
+    /// The element a step clicks or presses. Return follows the link in focus.
     private static func pressed(_ action: Action, in snapshot: AccessibilitySnapshot) -> ScreenElement? {
         switch action {
+        case let .press(combo) where combo.key == "return": snapshot.elements.first { snapshot.focusedElement == nil ? $0.isFocused : $0.id == snapshot.focusedElement }
         case let .click(.element(id), _, _): element(withID: id, in: snapshot)
         case let .performElementAction(id, name) where name == "AXPress": element(withID: id, in: snapshot)
         default: nil

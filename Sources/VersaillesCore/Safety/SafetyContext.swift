@@ -80,6 +80,10 @@ public struct TargetContext: Sendable, Hashable, Codable {
     public var isInsidePage = false
     /// What the dialog or the sheet around the target says, or the one open in front when the step is a key.
     public var dialogText: String?
+    /// That dialog only tells something: it asks nothing, and "OK" is all there is to press.
+    public var dialogOnlyTells = false
+    /// The button that Return in the field in focus stands for, when that button does more than send (`ComposerNeighborhood`).
+    public var returnButton: ScreenElement?
     /// The screen may be taking a payment: a field for a card, the card it charges, how it is paid. Only looked for around a button
     /// that subscribes to a plan (`SubscriptionButton`), and true when nobody looked or when part of the screen is missing.
     public var mayTakeAPayment = true
@@ -140,6 +144,7 @@ public struct TargetContext: Sendable, Hashable, Codable {
         case isShellSurface, isSystemSettingsSurface, isPasswordManagerSurface
         case isFocusedElementSecure, focusedElementFrame, isWebPage, editsDocuments, isInsideNotice, returnSendsNothing
         case wasOpenedByThisRequest, followsSensitiveApplication, dialogText, isInsidePage, mayTakeAPayment, opensAnotherPage, mayDoMoreThanSend
+        case returnButton, dialogOnlyTells
     }
 
     public init(from decoder: Decoder) throws {
@@ -169,6 +174,8 @@ public struct TargetContext: Sendable, Hashable, Codable {
         self.mayTakeAPayment = try container.decodeIfPresent(Bool.self, forKey: .mayTakeAPayment) ?? true
         self.opensAnotherPage = try container.decodeIfPresent(Bool.self, forKey: .opensAnotherPage) ?? false
         self.mayDoMoreThanSend = try container.decodeIfPresent(Bool.self, forKey: .mayDoMoreThanSend) ?? true
+        self.returnButton = try container.decodeIfPresent(ScreenElement.self, forKey: .returnButton)
+        self.dialogOnlyTells = try container.decodeIfPresent(Bool.self, forKey: .dialogOnlyTells) ?? false
     }
 }
 

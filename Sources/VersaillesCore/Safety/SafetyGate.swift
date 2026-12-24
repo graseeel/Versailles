@@ -26,7 +26,30 @@ public struct SafetyGate: Sendable {
     ///   - speaker: Who may have said those words. When it may be anyone, what would run because the words asked for
     ///     it is asked first, if it sends, pays, deletes, quits, copies or pastes.
     ///   - asksWithoutShortcut: Whether what sends or publishes waits when the words were said without the shortcut (Ajustes).
-    public func evaluate(step: ActionStep, context: SafetyContext, taint: TaintState,
+    public func evaluate(
+        step: ActionStep, context: SafetyContext, taint: TaintState, bundleIdentifier: String? = nil, applicationDisplayName: String? = nil,
+        applicationNameFromUserRequest: Bool = false, asksBefore: Set<ConfirmationCategory>? = nil, requestText: String? = nil,
+        speaker: RequestSpeaker = .person, asksWithoutShortcut: Bool = true
+    ) -> SafetyEvaluation {
+        func judge(_ step: ActionStep, on target: TargetContext) -> SafetyEvaluation {
+            var context = context
+            context.target = target
+            // The address of a link is the site's own word: a model's step takes the person's too.
+            if step.origin == .planner, target.opensAnotherPage {
+                context.target.opensAnotherPage = ConfirmationCategoryPolicy.asksForAPageToWriteOn(step, context: context, requestText: requestText)
+            }
+            return outcome(
+                step: step, context: context, taint: taint, bundleIdentifier: bundleIdentifier, applicationDisplayName: applicationDisplayName,
+                applicationNameFromUserRequest: applicationNameFromUserRequest, asksBefore: asksBefore, requestText: requestText, speaker: speaker,
+                asksWithoutShortcut: asksWithoutShortcut)
+        }
+        let itself = judge(step, on: context.target)
+        guard let click = KeyOnAButton.click(for: step, on: context.target, requestText: requestText) else { return itself }
+        return KeyOnAButton.stricter(itself, judge(click.step, on: click.target))
+    }
+
+    /// The step by itself, whatever a key of it presses.
+    private func outcome(step: ActionStep, context: SafetyContext, taint: TaintState,
                          bundleIdentifier: String? = nil,
                          applicationDisplayName: String? = nil,
                          applicationNameFromUserRequest: Bool = false,

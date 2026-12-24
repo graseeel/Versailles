@@ -557,8 +557,8 @@ public enum RiskClassifier {
             return (.low, [])
         }
         // In a browser no page address or flow is observed, so a text field may be a chat or an
-        // e-mail composer. Return there may send; it asks unless the person asked to send.
-        if SafetyTextAnalysis.isWebSurface(context.target), isTextInput(context.target.element) {
+        // e-mail composer. Return there may send; it asks unless the person asked to send. On a box to tick it sends the form.
+        if SafetyTextAnalysis.isWebSurface(context.target), isTextInput(context.target.element) || [.checkbox, .radio].contains(context.target.element?.role) {
             return (.medium, [.send])
         }
         // An application that is not known to edit documents may be a conversation, whatever its name: the Return

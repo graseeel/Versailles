@@ -127,6 +127,7 @@ struct CalledByNameTests {
 
     @Test("said of the name, without the comma, or after a name that only sounds like it, it is still none", arguments: [
         "Versailles, aquele app, abre a pílula sozinho.", "Versailles, que eu instalei ontem, abre o site errado.", "Versailles, o palácio dos reis, abre as portas ao público.",
+        "Versailles, eu fui lá ontem, abre às nove.", "Versailles, eu testei ontem, manda a mensagem errada às vezes.",
         "Versailles, terminou a obra, abre as portas ao público.", "Versailles, eu acho, abre o site do mercado.", "Versailles acabou o café aqui em casa, abre o site do mercado.",
         "Versalhes, acabou o café aqui em casa, abre o site do mercado.", "Versailles, that old palace, open the map.",
     ])

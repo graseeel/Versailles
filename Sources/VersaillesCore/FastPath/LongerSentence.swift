@@ -118,6 +118,8 @@ public enum LongerSentence {
             // "Abre às nove", "abre amanhã", "abre a pílula sozinho": what it opens has to be said, and nothing of how it does it.
             !clause.isJoined && clause.words.count > 2 && (CalledByName.opensWithAnOrder(clause.text) || orders(clause.words)) && !CalledByName.isWhatThePlaceDoes(clause.words)
                 && (givesWhat.contains(clause.words[1]) || ["turn", "switch"].contains(clause.words[0])) && byItself.isDisjoint(with: clause.words)
+                // "Às" loses its accent in `words`.
+                && (clause.words[1] != "as" || clause.text.lowercased().contains(" as "))
                 && !OpenMicrophoneFilter.isForTheRoom(clause.text, after: .init())
         } && !callsSomebody(clauses)
     }
@@ -143,7 +145,10 @@ public enum LongerSentence {
         "o", "a", "os", "as", "um", "uma", "uns", "umas", "esse", "essa", "este", "esta", "isso", "meu", "minha", "meus", "minhas", "mais", "outro", "outra", "no", "na", "pra", "para",
         "the", "a", "an", "my", "me", "some", "this", "that", "it", "another", "for", "up", "down",
     ]
-    private static let byItself: Set<String> = ["sozinho", "sozinha", "sempre", "nunca", "toda", "todo", "todos", "todas", "always", "never", "itself", "own", "every", "whenever"]
+    private static let byItself: Set<String> = [
+        "sozinho", "sozinha", "sempre", "nunca", "toda", "todo", "todos", "todas", "vezes", "errado", "errada", "errados", "erradas",
+        "always", "never", "itself", "own", "every", "whenever", "sometimes", "wrong",
+    ]
 
     // MARK: - Clauses
 

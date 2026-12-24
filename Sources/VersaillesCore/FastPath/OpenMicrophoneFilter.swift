@@ -144,13 +144,14 @@ public enum OpenMicrophoneFilter {
         return words.contains { $0 != "tudo" && (isOfAPage($0) || maybeOfAPage.contains($0)) && !(isAtHome && windows.contains($0)) }
     }
     private static let windows: Set<String> = ["janela", "janelas", "window", "windows"]
-    /// "A janela do quarto", "the bedroom window", wherever it is in the sentence.
+    /// "Fecha a janela do quarto", "open the bedroom window", wherever it is in the sentence, and not "procura o preço da janela do quarto".
     private static func hasAWindowOfTheHouse(_ words: [String]) -> Bool {
-        words.indices.contains { index in
+        !windowVerbs.isDisjoint(with: words) && words.indices.contains { index in
             guard windows.contains(words[index]) else { return false }
             return index > 0 && rooms.contains(words[index - 1]) || index + 2 < words.count && ["do", "da"].contains(words[index + 1]) && rooms.contains(words[index + 2])
         }
     }
+    private static let windowVerbs = ActionVerbs.forms(["abrir", "fechar", "reabrir", "trancar", "encostar", "limpar"]).union(["open", "close", "shut", "reopen", "lock", "clean"])
     private static let rooms: Set<String> = ["quarto", "cozinha", "banheiro", "sala", "garagem", "carro", "bedroom", "kitchen", "bathroom", "garage", "car"]
 
     // MARK: - What the screen has to say

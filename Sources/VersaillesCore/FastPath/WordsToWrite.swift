@@ -29,7 +29,7 @@ public enum WordsToWrite {
     static func capital(_ text: String) -> String { text.prefix(1).uppercased() + text.dropFirst() }
 
     /// After "que", what makes an exclamation or a question of it.
-    private static let exclaimed: Set<String> = [
+    static let exclaimed: Set<String> = [
         "pena", "bom", "boa", "bons", "boas", "legal", "lindo", "linda", "lindos", "lindas", "maravilha", "maravilhoso", "maravilhosa", "delicia", "saudade", "saudades",
         "vergonha", "absurdo", "horror", "otimo", "otima", "maximo", "chato", "chata", "triste", "engracado", "engracada", "fofo", "fofa", "incrivel", "sorte", "azar",
         "alegria", "alivio", "orgulho", "susto", "loucura", "nojo", "raiva", "preguica", "calor", "frio", "beleza", "massa", "show", "feio", "feia", "dia", "horas", "hora",

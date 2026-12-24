@@ -16,7 +16,7 @@ enum RequestHints {
         if callsToAnEvent(request, words) { hints.append(inviting) }
         let later = later(words), isEvent = later == nil && asksForAnEventInTime(words)
         switch later {
-        case .reminder(inTime: true): hints.append(clock(now, calendar) + inReminders + reminding + (dayAsked(words, now, calendar) ?? ""))
+        case .reminder(inTime: true): hints.append(clock(now, calendar) + inReminders + reminding + (saysAnotherDay(words) ? "" : dayAsked(words, now, calendar) ?? ""))
         case .reminder(inTime: false): hints.append(inReminders + "Never say you cannot.")
         case .timer: hints.append("This is a timer" + inTheClock)
         case .alarm: hints.append("This is an alarm" + inTheClock)
@@ -25,9 +25,9 @@ enum RequestHints {
         if later != nil || isEvent {
             if correctsTheTime(request, words) { hints.append(lastOneCounts) }
         } else {
-            let isTheirs = UncertainAnswer.isOfThePerson(request)
-            if isTheirs { hints.append(theirThings) }
-            if asksWhatTimeOrDay(words) { hints.append(clock(now, calendar) + (isTheirs ? "" : tellingTheTime(words, now, calendar))) }
+            let isTheirs = UncertainAnswer.isOfThePerson(request), isToBeTold = isToBeTold(request), isKnownHere = isToBeTold && !isTheirs && lookedUp.isDisjoint(with: words.filter { !courtesy.contains($0) }.dropFirst())
+            if isTheirs, isToBeTold { hints.append(theirThings) }
+            if asksWhatTimeOrDay(words) { hints.append(clock(now, calendar) + (isKnownHere ? tellingTheTime(words, now, calendar) : "")) }
             if !isTheirs, asksTheWay(words) { hints.append(directions) }
         }
         if renamesAFile(words) { hints.append(renaming) }
@@ -35,11 +35,28 @@ enum RequestHints {
         if writesAtTheStart(words) { hints.append(atTheStart) }
         if WritingRequest.keepsAnAnswer(request) {
             hints.append(isInAField ? answering : answering + inNoField)
-        } else if WritingRequest.saysWhatToWrite(request) {
+        } else if later == nil, WritingRequest.saysWhatToWrite(request) {
             hints.append(writing + (isInAField ? inTheField : inNoField))
         }
         return hints.isEmpty ? nil : hints.joined(separator: "\n")
     }
+
+    /// Whether what the request is about is asked, looked for or read ("procura o e-mail da Ana", "me diz que horas são"), and not only named in an
+    /// order to do something else: "abre o link que a Ana me mandou", "avisa a Ana que a nossa reunião acabou", "escreve a data de hoje aqui".
+    private static func isToBeTold(_ request: String) -> Bool {
+        let words = words(FastPathEngine().withoutTheCall(request))
+        guard let at = words.firstIndex(where: { !courtesy.contains($0) && !leadingUp.contains($0) }), CalledByName.isVerbOfAnOrder(words[at]) else { return true }
+        return lookingFor.contains(words[at])
+            || telling.contains(words[at]) && (words[..<at].contains("me") || !matches(words[at...].joined(separator: " "), tellingSomebody))
+    }
+    private static let telling: Set<String> = ["diz", "diga", "fala", "fale", "conta", "conte", "tell", "say", "give"]
+    /// "Diz pra Ana que", "fala à minha mãe que", "tell Mark that"; "diz pra mim", "fala a data" and "tell us" ask.
+    private static let tellingSomebody = #"^\w+(?: ai)? (?:(?:pra|para|pros?|pras|aos?)\b(?! (?:mim|(?:a )?gente|nos)\b)|a (?:el[ea]s?|\w+(?: \w+)? (?:que|se))\b)|^(?:tell|give)\b(?! (?:me|us|what|when|if|how)\b)|^say that\b"#
+    private static let lookingFor: Set<String> = [
+        "procura", "procure", "procurar", "busca", "busque", "buscar", "acha", "ache", "achar", "encontra", "encontre", "encontrar", "localiza", "localize", "le", "leia", "ler",
+        "ve", "veja", "ver", "olha", "olhe", "mostra", "mostre", "mostrar", "lista", "liste", "listar", "confere", "confira", "checa", "cheque", "verifica", "verifique", "resume", "resuma",
+        "calcula", "calcule", "calculate", "count", "find", "locate", "look", "read", "see", "show", "list", "check", "summarize",
+    ]
 
     // MARK: - Copying
 
@@ -129,14 +146,16 @@ enum RequestHints {
     }
 
     static func later(_ words: [String]) -> Later? {
-        let isTimed = saysWhen(words), text = words.joined(separator: " "), isCount = matches(text, fromNow)
+        let isTimed = saysWhen(words), text = words.joined(separator: " "), isCount = matches(text, fromNow), isNamed = !Set(words).isDisjoint(with: ["lembrete", "reminder"])
+        // "Escreve me avisa às cinco que eu desço": somebody else is to read it.
+        let opening = words.lazy.filter { !courtesy.contains($0) }.prefix(2)
+        guard isNamed || !opening.contains(where: ["escreve", "escreva", "digita", "digite", "responde", "responda", "write", "type", "reply"].contains) else { return nil }
         if let (before, after) = split(text, at: waking), isTimed, isAsked(before), !hasACondition(after) { return isCount ? .timer : .alarm }
         if let (before, _) = split(text, at: notForgetting), isAsked(before) { return .reminder(inTime: isTimed) }
         if let (before, after) = split(text, at: calling), isTimed, isAsked(before), !hasACondition(after),
            goesOnToTheTime(after, isCall: text.contains("me cham") || text.contains("call me")) {
             return isCount && !saysWhatFor(words) ? .timer : .reminder(inTime: true)
         }
-        let isNamed = !Set(words).isDisjoint(with: ["lembrete", "reminder"])
         guard isNamed || !Set(words).isDisjoint(with: ["lembra", "lembre", "lembrar", "remind"]),
               !isNamed || !finding.contains(words.first { !courtesy.contains($0) } ?? "") else { return nil }
         if isTimed { return isCount && !isNamed && !saysWhatFor(words) ? .timer : .reminder(inTime: true) }
@@ -265,6 +284,12 @@ enum RequestHints {
         ["no"], ["wait"], ["actually"], ["sorry"], ["i", "mean"], ["make", "it"], ["make", "that"], ["or", "rather"],
     ]
 
+    /// "Me lembra amanhã de pagar o boleto do dia 15": the day with a number is of what is to be remembered, and not of the reminder.
+    private static func saysAnotherDay(_ words: [String]) -> Bool {
+        // "Na segunda, dia 28" is one day.
+        words.indices.contains { days.subtracting(["dia", "semana", "week"]).contains(words[$0]) && !["dia", "the"].contains(words.dropFirst($0 + 1).first) } || has(["do", "dia"], words) || has(["from", "the"], words) || has(["of", "the"], words)
+    }
+
     /// Whether the request is a reminder for a day or an hour.
     static func asksForAReminderInTime(_ words: [String]) -> Bool { later(words) == .reminder(inTime: true) }
 
@@ -384,12 +409,14 @@ enum RequestHints {
             "battery", "photo", "picture",
         ])
     }
+    /// When they are is not counted from the clock: it has to be looked up.
+    private static let lookedUp: Set<String> = ["jogo", "partida", "show", "voo", "reuniao", "carnaval", "pascoa", "match", "concert", "flight", "meeting", "easter"]
     private static let dayName = #"(?:segunda|terca|quarta|quinta|sexta|sabado|domingo|feriado|dia util|fim de semana)"#
     private static let asking = [
         #"\bque horas? (?:que )?(?:sao|e|eram|seriam|vao ser|serao)(?: (?:agora|mesmo|ai|la))*(?:$| (?:em|no|na|nos|nas) )"#, #"\bqual (?:e )?a (?:hora|data)(?:$| (?:certa|exata|atual|agora|em|no|na|de hoje)\b)"#,
         #"\b(?:data|dia) de hoje\b"#, #"\bfuso\b"#, #"\bem que (?:dia|mes|ano|semana) (?:estamos|a gente)\b"#,
         #"\bque (?:dia|data)(?: da semana| do mes)? (?:e|foi|era|sera|vai ser)(?:$| (?:hoje|amanha|ontem|depois|daqui|agora|mesmo|ha|o dia|dia|\d+)\b)"#, #"\bque dia(?: da semana)? (?:cai|caiu|vai cair)\b|\b(?:cai|caiu|cair) em que dia\b"#,
-        #"\bdaqui a .*\bque dia\b"#, #"\bquanto(?: tempo)? (?:ainda )?falta (?:ainda )?(?:pra|pro|pras|pros|para|ate)\b"#, #"\bfaltam? (?:quant[oa]s? \w+|quanto tempo|muito) (?:pra|pro|pras|pros|para|ate)\b"#,
+        #"\bdaqui a .*\bque dia\b"#, #"\bquanto(?: tempo)? (?:ainda )?falta (?:ainda )?(?:pra|pro|pras|pros|para|ate)\b(?! (?!dar\b|ser\b)\w{2,}[aei]r\b)"#, #"\bfaltam? (?:quant[oa]s? \w+|quanto tempo|muito) (?:pra|pro|pras|pros|para|ate)\b"#,
         #"\bquant[oa]s (?:dias|semanas|meses|horas|minutos)(?: que)? (?:faltam?|ate|faz|fazem|pro|pra|tem ate|se passaram)\b"#,
         #"\b(?:ja|ainda) (?:e|ta|esta|sao|passou|passa|passaram|deu|deram|da)\b.*\b(?:tarde|cedo|tempo|horas?|meio dia|meia noite|d[ao]s \d+|\d+ e meia|"# + dayName + #")\b"#,
         #"\b(?:muito tarde|muito cedo|tarde demais|cedo demais)\b"#, #"^(?:hoje|amanha|ontem) (?:ja )?(?:e|foi|vai ser|sera|cai) (?:"# + dayName + #"|que dia)\b"#,
@@ -398,7 +425,7 @@ enum RequestHints {
         #"\bwhat day (?:is|was) (?:the \d+(?:st|nd|rd|th)|"# + monthName + #")\b"#,
         #"\b(?:today s|todays) date\b|\b(?:what is|what s|tell me) the date\b(?! of| for)"#, #"\bwhat (?:year|month) is it\b"#, #"\bhow (?:long|many (?:days|weeks|months|hours|minutes))\b.*\b(?:until|till|til|since|ago|from now)\b"#,
         #"\bhow many (?:days|weeks|months|hours|minutes)(?: \w+)? (?:left|to go)\b"#, #"\bis it (?:(?:already|still|too|really|almost) )*(?:late|early|past|after|before|noon|midnight|\d+|\w+day|the weekend)\b"#,
-        #"\bis (?:today|tomorrow) (?:a )?\w+"#,
+        #"\bis (?:today|tomorrow) (?!s\b)(?:a )?\w+"#,
     ].joined(separator: "|")
 
     // MARK: - What is the person's own
@@ -423,13 +450,15 @@ enum RequestHints {
             "conclusao", "acordo", "resultado", "peso", "meta", "valor", "seguidores", "sucesso", "natal", "ano", "carnaval", "pascoa", "ferias", "aniversario",
             "settings", "preferences", "screen", "page", "tab", "folder", "file", "window", "level", "inbox", "website", "end", "top", "bottom", "profile", "document", "option",
             "button", "mode", "version", "next", "previous", "copy", "conclusion", "followers", "christmas", "year",
+            "parte", "trecho", "secao", "coluna", "planilha", "lixeira", "carrinho", "conta", "comentarios", "fotos", "mensagens",
+            "part", "section", "column", "spreadsheet", "trash", "cart", "checkout", "account", "comments", "photos", "messages", "desktop",
         ])
     }
     private static let toAPlace = #"(?:there\b|home\b|to\b(?! (?:\d|(?:sleep|know|be|see|meet|play|do|have|use|make|talk|speak|learn)\b)))"#
     private static let way = [
         #"\bcomo (?:e que )?(?:(?:eu|a gente|se|que eu) )?(?:(?:faco|faz|fazer) )?(?:(?:pra|para) )?(?:(?:chego|chega|chegar) (?:em|no|na|nos|nas|ao|a|ate|pro|pra|para|la|de)|(?:volto|voltar) (?:pra|para) casa)\b(?! \d)"#,
         #"\bcomo (?:e que )?(?:(?:eu|a gente|se|que eu) )?(?:(?:faco|faz|fazer) )?(?:(?:pra|para) )?(?:vou|vai|ir) (?:daqui|de casa|de carro|de onibus|de metro|a pe|ate|pro|pra|para o|para a|ao)\b"#,
-        #"\b(?:rota|trajeto|itinerario|caminho)(?: \w+){0,3}? (?:pra|pro|para|ate|daqui|de casa)\b"#, #"\bquanto tempo\b.*\b(?:daqui|de casa|de carro|a pe|de onibus|de metro)\b"#,
+        #"\b(?:rota|trajeto|itinerario|caminho)(?: \w+){0,3}? (?:pra|pro|para|ate|daqui|de casa)\b(?! (?:\w{2,}[aei]r|ver|ler|ter|dar|ser)\b)"#, #"\bquanto tempo\b.*\b(?:daqui|de casa|de carro|a pe|de onibus|de metro)\b"#,
         #"\bhow (?:do|can|would|should) (?:i|we) (?:get|go|drive|walk) (?:from .+ )?"# + toAPlace, #"\bhow to get "# + toAPlace,
         #"\b(?:directions?|route) (?:from .+ )?(?:to|home)\b"#,
         #"\b(?:fastest|quickest|shortest|best) way (?:home|there|to (?:the|my))\b|\b(?:show|tell|find) me the way (?:home|there|to)\b"#, #"\bhow (?:far|long)\b.*\b(?:from here|get to|drive to|walk to|by car|by bus)\b"#,

@@ -553,8 +553,9 @@ public struct ActionStep: Hashable, Codable, Sendable {
     /// as above: a model cannot name a text to be replaced.
     public var textPlacement: TextPlacement?
     /// For typing with a `textPlacement`: the text may start on a new line, since the Return key there does nothing else
-    /// (`RiskClassifier.returnOnlyBreaksTheLine`). Without it a space keeps the text apart from what is there. Set by the loop, never
-    /// decoded, as above.
+    /// (`RiskClassifier.returnOnlyBreaksTheLine`). Without it a space keeps the text apart from what is there. In a change of the person's
+    /// own text (`TextPlacement.instead`) it is about each of its line breaks: without it they never go out as Return, but as
+    /// Shift-Return, and only into a text that has some. Set by the loop, never decoded, as above.
     public var mayBreakTheLine: Bool = false
     /// What other people will see may be about another item than the one asked for: the page was read halfway, or a model chose somebody
     /// else's. The gate asks first. Set by the router and by the loop, never decoded, as above. It only adds a question.
@@ -569,11 +570,20 @@ public struct ActionStep: Hashable, Codable, Sendable {
             return old.trimmingCharacters(in: .whitespacesAndNewlines) == text ? nil : (old, text)
         case let .instead(old, _):
             guard let change = TextChange.difference(from: old, to: text), !change.range.isEmpty else { return nil }
-            return (String(decoding: Array(TextPlacement.withoutBlanks(old).utf16)[change.range], as: UTF16.self), change.text)
+            return (String(decoding: Array(TextPlacement.withoutBlanks(old).utf16)[change.range], as: UTF16.self), Self.withoutReturns(change.text))
         case .ownLine, .after, .unlessThere, .beside, .atTop, .afterSelected, .apart, .cursor, nil:
             return nil
         }
     }
+
+    /// The action as it goes out, for whoever counts or tells what is typed and pressed. Of a change in the person's own text only the one
+    /// stretch that is another is typed, and none of its line breaks is a Return that could send it (`mayBreakTheLine`): each is a space here.
+    public var typed: Action {
+        guard case let .typeText(text, into) = action, case let .instead(old, _)? = textPlacement else { return action }
+        return .typeText(text: Self.withoutReturns(TextChange.difference(from: old, to: text)?.text ?? text), into: into)
+    }
+
+    private static func withoutReturns(_ text: String) -> String { String(text.map { $0.isNewline ? " " : $0 }) }
 
     /// The text this step takes out of a field.
     public var replacedText: String? { replacement?.old }

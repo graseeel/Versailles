@@ -49,7 +49,7 @@ public enum SafetyBlockMessage {
                 "I couldn't tell which app this would happen in, so I didn't do it.", languages)
         }
         let action = SafetyTextAnalysis.actionDescription(
-            step.action, applicationDisplayName: applicationDisplayName, preferredLanguages: languages)
+            step.typed, applicationDisplayName: applicationDisplayName, preferredLanguages: languages)
         return localizedText(
             "Não posso \(action): a segurança do Versailles bloqueou essa ação.",
             "I can't \(action): Versailles blocked that action for safety.", languages)

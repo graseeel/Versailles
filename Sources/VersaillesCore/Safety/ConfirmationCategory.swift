@@ -413,7 +413,7 @@ public enum ConfirmationCategoryPolicy {
         }
         switch category {
         case .sendOrPublish:
-            if context.target.sensitiveFlows.isEmpty, pressesReturn(step.action),
+            if context.target.sensitiveFlows.isEmpty, pressesReturn(step),
                intent.asksForReturn(inTallBox: (context.target.element?.frame?.size.height ?? 0) >= RiskClassifier.tallBox,
                                     mayHoldATask: SafetyTextAnalysis.mayHoldATask(context.target)) { return true }
             return messageActs(of: step.action, element: context.target.element).isSubset(of: intent.acts)
@@ -439,10 +439,10 @@ public enum ConfirmationCategoryPolicy {
     }
 
     /// Return, alone or as a line break of a text. Cmd+Return is a shortcut to send.
-    private static func pressesReturn(_ action: Action) -> Bool {
-        switch action {
+    private static func pressesReturn(_ step: ActionStep) -> Bool {
+        switch step.action {
         case let .press(combo): return combo.key == "return" && !combo.modifiers.contains(.command)
-        case let .typeText(text, _), let .setValue(_, text): return SafetyTextAnalysis.returnKeyCount(in: text) > 0
+        case .typeText, .setValue: return SafetyTextAnalysis.returnKeyCount(of: step) > 0
         default: return false
         }
     }

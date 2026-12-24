@@ -111,6 +111,13 @@ public enum TypingPlan: Hashable, Sendable {
         return .groups(groups, interval: interval)
     }
 
+    /// All of `text`, however long, in blocks for the focus to be checked before each one, with no wait. The checks are at most about
+    /// ``TypingPacing/maxBurstGroups``: beyond that the blocks are larger.
+    static func checkedBlocks(_ text: String, pacing: TypingPacing) -> [String] {
+        let text = text.precomposedStringWithCanonicalMapping
+        return blocks(Array(text), maxUnits: max(pacing.maxGroupUTF16Units, text.utf16.count / pacing.maxBurstGroups + 1))
+    }
+
     /// The fewest blocks of whole characters, each at most `maxUnits` UTF-16 code units, with every line break
     /// and Tab on its own. A character that would cross the limit (an emoji's surrogate pair, a letter with its
     /// accent) starts the next block instead of being split.

@@ -11,6 +11,9 @@ public struct ItemRequest: Hashable, Sendable, Codable {
 
         /// It reaches other people: with two items that fit, none is chosen for the person.
         public var publishes: Bool { self == .repost || self == .comment }
+
+        /// Others see it was done: when a model finds the item, somebody else's than who was said is asked about first.
+        public var isSeenByOthers: Bool { publishes || self == .follow }
     }
 
     /// A comment was asked for and nobody said what to write.
@@ -26,6 +29,9 @@ public struct ItemRequest: Hashable, Sendable, Codable {
         case about([String])
         /// 1-based, in the order of the screen, or `last`.
         case position(Int)
+
+        /// Whose it is, when that was said.
+        public var name: [String]? { if case let .of(name) = self { name } else { nil } }
     }
 
     /// What the person called it, to answer with the same word.
@@ -113,6 +119,107 @@ extension ItemRequest {
         }
         return nil
     }
+
+    /// What `text` says of `action` when `read` does not take it whole, and whose item it says that is: "curte e reposta o post da Joana",
+    /// "comenta que lindo no post da Joana", "follow Joana on Instagram". Only to compare with the item that a model chose.
+    public static func mention(of action: Action, in text: String, isTyped: Bool = false) -> (request: ItemRequest, owners: [[String]]) {
+        let own = all(in: text).filter { $0.action == action }
+        // "Reposta esse post e segue a Joana": the post is not hers. "Reposta e curte o post da Joana": it is.
+        let isSaid = own.contains { $0.which != .this || $0.thing != .item }
+        return (own.first ?? ItemRequest(action: action), isSaid ? own.compactMap(\.which.name) : owners(in: text, isTyped: isTyped))
+    }
+
+    /// Each part of `text` that is a request, or only says another item for the one before: "reposta o post do Davi e o da Joana". The
+    /// answer to a question comes on a line of its own.
+    private static func all(in text: String) -> [ItemRequest] {
+        var all: [ItemRequest] = []
+        for line in text.split(whereSeparator: \.isNewline) {
+            let said = LiveSpeechTokens(String(line))
+            var start = 0
+            for (index, token) in said.tokens.enumerated() {
+                let joins = CompoundRequest.connectors.contains(token.word), end = joins ? index : index + 1
+                guard joins || token.punctuationAfter || end == said.tokens.count else { continue }
+                defer { start = index + 1 }
+                guard start < end else { continue }
+                let part = said.text(of: start..<end)
+                if let request = read(part) {
+                    all.append(request)
+                } else if var same = all.last {
+                    switch ItemAnswer.read(part, for: same.action, isOpen: false) {
+                    case let .which(which)?: same.which = which
+                    // "Segue o Davi e a Joana", and not "segue o Davi e abre o Safari".
+                    case let .loosely(which)? where same.which.name != nil && which.name?.first.map(CalledByName.imperatives.contains) == false: same.which = which
+                    default: continue
+                    }
+                    all.append(same)
+                }
+            }
+        }
+        return all
+    }
+
+    /// The names in `text` of whom an item is said to be, or who is to be followed or answered. A name has a capital; in small letters it is
+    /// one word after "post da", before "'s post", or from who types.
+    private static func owners(in text: String, isTyped: Bool) -> [[String]] {
+        let said = LiveSpeechTokens(writtenForPost: text), words = said.words
+        func isCapital(_ index: Int) -> Bool { words.indices.contains(index) && said.text[said.tokens[index].range].first?.isUppercase == true }
+        func joins(_ index: Int, to next: Int) -> Bool { isCapital(index) || words.indices.contains(index) && linking.contains(words[index]) && isCapital(next) }
+        var owners: [[String]] = []
+        func add(_ range: ClosedRange<Int>, isMarked: Bool) {
+            let own = words[range].filter { !linking.contains($0) }
+            guard isAName(words[range]), !own.isEmpty, isMarked || isCapital(range.lowerBound), own.count > 1 || !isNobody(own[0]) else { return }
+            owners.append(own)
+        }
+        func addName(from start: Int, isMarked: Bool) {
+            guard words.indices.contains(start) else { return }
+            var end = start
+            while isCapital(start), !said.tokens[end].punctuationAfter, joins(end + 1, to: end + 2) { end += 1 }
+            add(start...end, isMarked: isMarked)
+        }
+        // The first word has the capital of the sentence.
+        func addName(upTo last: Int, isMarked: Bool) {
+            guard words.indices.contains(last) else { return }
+            var start = last
+            while isCapital(last), start > 1, joins(start - 1, to: start - 2) { start -= 1 }
+            add(start...last, isMarked: isMarked)
+        }
+        // "Comenta que amei a foto da Joana" tells what to write; "comenta que lindo no post da Joana" ends saying where.
+        let verb = words.firstIndex { answering.contains($0) || commenting.contains($0) }
+        let dictated = verb.flatMap { verb in
+            words.indices.first { $0 > verb && (dictating.contains(words[$0]) || said.text[said.tokens[$0 - 1].range.upperBound...].first == ":") }
+        } ?? words.count
+        for index in words.indices {
+            let isPlace = index < dictated || words[..<index].suffix(3).contains { ["no", "na", "ao", "on", "to", "in"].contains($0) }
+            if isPlace, let count = (noun(words[index...], for: .repost) ?? noun(words[index...], for: .follow))?.1,
+               let mark = words.dropFirst(index + count).first, owning.contains(mark) {
+                // "Comentário de parabéns", "foto de perfil".
+                addName(from: index + count + 1, isMarked: !["de", "from"].contains(mark))
+            }
+            if isPlace, words[index] == "s", words[(index + 1)...].prefix(3).contains(where: { noun([$0], for: .repost) != nil }) {
+                addName(upTo: index - 1, isMarked: true)
+            }
+            guard index < dictated else { continue }
+            if posting.contains(words[index]) { addName(upTo: index - 1, isMarked: isTyped) }
+            let isFollow = following.contains(words[index])
+            if isFollow || answering.contains(words[index]) {
+                addName(from: words.indices.first { $0 > index && !leading.contains(words[$0]) } ?? words.count, isMarked: isFollow && isTyped)
+            }
+        }
+        return owners
+    }
+
+    /// "Segue ela", "a foto de perfil".
+    private static func isNobody(_ word: String) -> Bool {
+        people.contains(word) || pointing.contains(word) || pronouns.contains(word) || noun([word], for: .repost) != nil || accounts.contains(word)
+    }
+
+    private static let owning: Set<String> = ["do", "da", "de", "dos", "das", "by", "from"]
+    private static let posting: Set<String> = [
+        "postou", "publicou", "compartilhou", "escreveu", "tuitou", "tweetou", "posted", "published", "shared", "wrote", "tweeted",
+    ]
+    private static let dictating: Set<String> = ["que", "dizendo", "falando", "com", "that", "saying", "with"]
+    private static let commenting = ActionVerbs.forms(["comentar"]).union(["comment"])
+    private static let following: Set<String> = ["segue", "siga", "seguir", "follow", "unfollow"]
 
     /// The follow `text` takes back with the word that also stops the assistant: "para de seguir a Ana Luz", "stop following this
     /// account". It is a request, as "deixa de seguir" is. "Para de seguir" alone says no more than "para". The text as it was said,

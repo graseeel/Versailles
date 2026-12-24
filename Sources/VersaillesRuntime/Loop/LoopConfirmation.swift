@@ -87,7 +87,10 @@ public enum ConfirmationMatcher: Sendable {
     static func isAnswer(_ text: String, to act: ItemAct?) -> Bool { isAnswer(text) || act?.answer(in: text) != nil }
 
     static func isAnswerAlone(_ text: String, to act: ItemAct?) -> Bool {
-        isAnswerAlone(text) || act?.answer(in: text).map { isAnswerAlone($0) } == true
+        let worth = act?.answer(in: text)
+        // "Pode responder" names an act of any question that sends something: to this one, it is worth what `act` makes of it.
+        if act?.isAsked == true, let worth { return isAnswerAlone(worth) }
+        return isAnswerAlone(text) || worth.map { isAnswerAlone($0) } == true
     }
 
     /// Whether `text` can only be an answer to a question: an approval, alone or naming what is approved ("pode mandar"), or a

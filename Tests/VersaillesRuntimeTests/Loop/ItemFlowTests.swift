@@ -367,13 +367,14 @@ struct ItemFlowTests {
         #expect(await session.page.published == ["0: Que dia bonito", "0: Boa semana", "1: Que dia bonito", "0: Que dia bonito"])
     }
 
-    /// The question of all of it is known by the words of its act, as when it is asked at the end.
+    /// The question of all of it is known by the words of its act, as when it is asked at the end. "Pode comentar" is also said to somebody
+    /// else, so it is worth a yes only with the name or the shortcut.
     @Test func theQuestionOfAllOfItIsAnsweredByItsAct() throws {
         let feed = PostScreens.feed(), button = try #require(feed.elements.first { PostScreens.name($0.id) == "reply.0" })
         let flow = try #require(ItemFlow(ItemRequest(action: .comment, text: "Que dia bonito"), button: button.id, on: feed))
         for question in [flow.question(), flow.question(ofAll: true)] {
             let asked = try #require(question)
-            #expect(flow.act(askedAs: asked).answer(in: "pode comentar") == "confirmar")
+            #expect(flow.act(askedAs: asked).answer(in: "pode comentar") == "confirmar?")
         }
         #expect(flow.question() != flow.question(ofAll: true))
         #expect(flow.act(askedAs: "Pagar R$ 10?").answer(in: "pode comentar") == "ok")

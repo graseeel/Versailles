@@ -112,6 +112,16 @@ struct SumReadTwoWaysTests {
         ("600 dividido por 3", "mais um"), ("600 dividido por 3", "e menos 1?"), ("100 vezes 6", "dividido por 3 mais 1"),
         // Interest is for every month there is to pay.
         ("20 vezes 90 | em 10 vezes", "e com 2% de juros?"), ("20 vezes 90 | em 10 vezes", "mais 2% de juros"), ("1000 com 2% de juros", "e em 10 vezes?"),
+        // Five percent more of the same, or of what it came to.
+        ("50 reais com 10% de gorjeta", "mais 5%"), ("120 reais com 10% de gorjeta", "mais 2%"), ("15% de 80", "mais 5%"), ("15% de 80", "e mais 5%?"),
+        ("50 com 10% de gorjeta", "mais 5% de gorjeta"), ("50 com 10% de gorjeta | e com 15%?", "mais 5%"), ("1000 com 2% de juros", "mais 1% de juros"),
+        ("50 com 10% de gorjeta", "menos 5%"), ("15% de 80", "tira 5%"), ("200 com 10% de desconto", "menos 5% de desconto"),
+        // Another price, or that many to share it.
+        ("60 reais vezes 5", "e por 50?"), ("50 reais vezes 3", "e por 40?"), ("80 vezes 4", "e por 70?"), ("20 vezes 90", "por 4"),
+        // One more of them, or one more real; and another number of them, or that many times all of it.
+        ("60 reais vezes 5", "mais um"), ("3 vezes 40 reais", "mais dois"), ("60 reais vezes 5", "menos 1"), ("20 vezes 90", "e vezes 95?"), ("60 reais vezes 5", "e vezes 12?"),
+        // Reais, and centimeters.
+        ("100 dólares mais 20 dólares", "vezes 5,42"), ("500 reais mais 42 reais", "dividido por 5,42"), ("2 metros mais 3 metros", "mais 50"), ("2 metros vezes 3", "menos 20"),
         // Each of them, and only once.
         ("3 vezes 600 reais", "mais 100 pra cada um"), ("3 vezes 600 reais", "menos 50 cada"), ("3 vezes 600 reais", "vezes 2 cada"),
         ("3 vezes 600 reais", "mais 100 pra cada"), ("3 vezes 600 reais", "mais 100 por pessoa"), ("3 vezes 600 reais", "mais 10% pra cada um, fica quanto?"),
@@ -126,7 +136,8 @@ struct SumReadTwoWaysTests {
     }
 
     @Test(arguments: [("3 times 600", "plus 5 each"), ("3 times 600", "minus 50 per person"), ("100 divided by 3", "and divided by 4?"), ("100 divided by 3", "split it 4 ways"),
-                      ("1000 with 2% interest", "and in 10 payments?")])
+                      ("1000 with 2% interest", "and in 10 payments?"), ("50 with a 10% tip", "plus 5%"), ("50 with a 10% tip", "another 5% tip"), ("15% of 80", "plus 5%"),
+                      ("20 times 90", "and times 95?"), ("100 euros plus 20 euros", "times 1.08"), ("5 feet plus 1 foot", "plus 10")])
     func soItIsInEnglish(_ first: String, _ said: String) async {
         let talk = Talk(first, "en-US")
         #expect(await talk.say(said) == nil)
@@ -141,6 +152,9 @@ struct SumReadTwoWaysTests {
         ("qual é a parcela do carro?", "R$ 1.200,00.", "e em 48 vezes?"), ("quanto é o rodízio por pessoa?", "R$ 100,00.", "e por 4 pessoas?"),
         ("mil e oitocentos pra dez dá quanto", "180.", "e por doze?"), ("quanto fica esse tênis de 200 com 10% de desconto?", "R$ 180,00.", "e com 15% de desconto?"),
         ("quanto fica esse tênis de 200 com 10% de desconto?", "R$ 180,00.", "e com 15%?"),
+        // It multiplied, or told what one costs.
+        ("quanto é 60 reais vezes 5 na feira", "R$ 300,00.", "e por 50?"), ("quanto custa uma pizza grande?", "R$ 60,00.", "e por 4?"), ("quanto custa um pastel?", "R$ 12,00.", "mais um"),
+        ("quanto é uma gorjeta de 10% em 50 reais", "R$ 55,00.", "mais 5%"),
     ])
     func whatTheModelDividedIsForTheModel(_ question: String, _ answer: String, _ said: String) async {
         let talk = Talk(model: answer, to: question)
@@ -196,7 +210,8 @@ struct SumReadTwoWaysTests {
     }
 
     @Test(arguments: [("100 vezes 6", "e por 4 pessoas?", "600 ÷ 4 = 150"), ("100 vezes 6", "e por quatro pessoas?", "600 ÷ 4 = 150"), ("100 vezes 6", "e dividido por 3 pessoas", "600 ÷ 3 = 200"),
-                      ("100 vezes 6", "e por 100?", "600 ÷ 100 = 6")])
+                      ("500 mais 100", "e por 100?", "600 ÷ 100 = 6"),
+                      ("60 reais vezes 5", "e por 4 pessoas?", "R$ 300,00 ÷ 4 = R$ 75,00"), ("80 vezes 4", "e por 10 partes?", "320 ÷ 10 = 32")])
     func aFewPeopleDivideIt(_ first: String, _ said: String, _ told: String) async {
         let talk = Talk(first)
         #expect(await talk.say(said) == told)
@@ -253,6 +268,11 @@ struct SumReadTwoWaysTests {
         ("1,200 reais vezes 3", "pt-BR"), ("5000 reais menos 1,200 reais", "pt-BR"), ("10% de 1,200 reais", "pt-BR"), ("1,200 mais 300", "pt-BR"),
         // "Cem e cinquenta" is a hundred and fifty cents.
         ("100 e 50 vezes 3", "pt-BR"), ("20 e 5 vezes 2", "pt-BR"), ("200 50 vezes 2", "pt-BR"), ("cem e cinquenta vezes 3", "pt-BR"),
+        // What turns one money into another, or miles into kilometers.
+        ("10 milhas vezes 1,6", "pt-BR"), ("16 km dividido por 1,6", "pt-BR"), ("10 inches times 2.54", "en-US"),
+        ("100 dólares vezes 5,42", "pt-BR"), ("5,42 vezes 100 dólares", "pt-BR"), ("100 euros vezes 6,1", "pt-BR"), ("542 reais dividido por 5,42", "pt-BR"), ("100 dollars times 5.42", "en-US"),
+        // Said, all of it may be divided; written, only the last.
+        ("50 mais 30 dividido por 2", "pt-BR"), ("50 reais mais 30 reais dividido por 2", "pt-BR"), ("100 menos 20 dividido por 4", "pt-BR"), ("50 plus 30 divided by 2", "en-US"),
         ("3 vezes 600 mais 100 cada um", "pt-BR"), ("3 vezes 50 reais cada", "pt-BR"), ("3 times 50 plus 10 each", "en-US"),
     ])
     func aWholeSumInDoubtIsForTheModel(_ said: String, _ locale: String) {
@@ -263,7 +283,8 @@ struct SumReadTwoWaysTests {
         ("100:25", "100 ÷ 25 = 4"), ("1/2 mais 1/4", "1 ÷ 2 + 1 ÷ 4 = 0,75"), ("0,125 vezes 8", "0,125 × 8 = 1"), ("2,500 quilos mais 1,250 quilo", "2,5 quilos + 1,25 quilo = 3,75 quilos"),
         ("5 metros vezes 3", "5 metros × 3 = 15 metros"), ("10 quilos dividido por 4", "10 quilos ÷ 4 = 2,5 quilos"), ("3 vezes 20 minutos", "3 × 20 minutos = 60 minutos"),
         ("1800 reais dividido por 3, quanto pra cada um?", "R$ 1.800,00 ÷ 3 = R$ 600,00"), ("2 mil e 500 mais 1", "2.500 + 1 = 2.501"), ("cento e vinte vezes 2", "120 × 2 = 240"),
-        ("duzentos e cinquenta vezes 2", "250 × 2 = 500"),
+        ("duzentos e cinquenta vezes 2", "250 × 2 = 500"), ("100 dólares vezes 5", "US$ 100,00 × 5 = US$ 500,00"), ("40 reais vezes 2,5", "R$ 40,00 × 2,5 = R$ 100,00"),
+        ("12,50 dólares vezes 3", "US$ 12,50 × 3 = US$ 37,50"), ("2,5 metros vezes 4", "2,5 metros × 4 = 10 metros"), ("50 + 30 / 2", "50 + 30 ÷ 2 = 65"), ("30 dividido por 2 mais 50", "30 ÷ 2 + 50 = 65"),
     ])
     func whatIsInNoDoubtIsWorkedOutHere(_ said: String, _ told: String) {
         #expect(SpokenArithmetic.answer("quanto é " + said, locale: "pt-BR")?.text == told)

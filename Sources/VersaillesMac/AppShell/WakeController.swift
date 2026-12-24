@@ -152,6 +152,8 @@ public final class WakeController {
 
     /// Opens the app for a call; false when it cannot open now (another request is running, onboarding). Over the empty typing
     /// field it is true at once, and the request starts when the field is gone, or ``callGivenUp()`` says that it does not.
+    /// For words in doubt (`WakeActivation.goesOn`) nothing opens yet: true when the model is asked, and
+    /// ``wordsInDoubtTaken()`` follows if it takes them.
     public var open: (WakeActivation) -> Bool = { _ in false }
     /// The open window after a request started (until when) or ended (nil).
     public var windowChanged: (ContinuousClock.Instant?) -> Void = { _ in }
@@ -585,6 +587,36 @@ public final class WakeController {
         enqueue { await listener.requestStarted(closingAfter: opened) }
     }
 
+    /// How long words in doubt wait for what a voice is saying: a call has its name written by then.
+    static let limitForACall: Duration = .seconds(1)
+
+    /// Whether nobody calls right now, for the words in doubt that the model takes: whoever calls goes first. In silence it is
+    /// known at once.
+    public func nobodyCalls() async -> Bool {
+        let limit = environment.clock.now + Self.limitForACall
+        while true {
+            let state = await listener?.state
+            guard settings.isActive, !showsCall else { return false }
+            if !requestRunning, state != .recognizing, state != .busy { return true }
+            guard environment.clock.now < limit, (try? await environment.clock.sleep(for: .milliseconds(50))) != nil else {
+                return !requestRunning && state == .recognizing
+            }
+        }
+    }
+
+    /// The words in doubt are a request after all, and it runs already. As after any call that said what it wants, the listening
+    /// gives way to the microphone of "pare", and what was heard since those words is still somebody's.
+    public func wordsInDoubtTaken() {
+        requestRunning = true
+        requestsStarted += 1
+        ending?.cancel()
+        ending = nil
+        guard let listener else { return }
+        let opened = environment.tail == nil || environment.closesMicrophoneFirst ? nil
+            : Self.wait(for: handovers.begin(), in: environment, limit: environment.bridgeLimit)
+        enqueue { await listener.requestStarted(closingAfter: opened) }
+    }
+
     /// Returns once the request's microphone is open and follows this one, or is not coming.
     nonisolated private static func wait(for handover: WakeHandover, in environment: Environment, limit: Duration)
         -> @Sendable () async -> Void {
@@ -959,6 +991,11 @@ public final class WakeController {
             ShortcutTrace.log("call refused: the app is busy", level: .warning, category: "wake")
             finishRequest(madeRequest: false)
             return false
+        }
+        // Nobody's request yet: the listening goes on with what was left of the window, and hears whoever calls meanwhile.
+        if activation.goesOn == .perhaps {
+            finishRequest(madeRequest: false)
+            return true
         }
         // Only now: a shortcut pressed meanwhile keeps the app, and hears nothing of the call.
         if activation.isUnfinished { environment.tail?.hearTheCallAgain() }

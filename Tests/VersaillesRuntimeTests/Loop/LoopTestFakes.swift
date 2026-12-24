@@ -170,8 +170,12 @@ actor FakeObserver: Observer {
     }
 
     func endActiveObservation() async {
+        await endHold?.enterAndWait()
         endCount += 1
     }
+    private var endHold: LoopLatch?
+    /// Letting go of the screen takes until `latch` opens.
+    func holdEnd(on latch: LoopLatch) { endHold = latch }
 
     /// What `readiness` answers, made from the application asked about; nil: this observer cannot tell.
     private var readinessAnswer: (@Sendable (AppRef) -> StepReadiness)?
@@ -752,7 +756,8 @@ struct LoopTestHarness {
         diagnostics: (@Sendable (String) -> Void)? = nil,
         mediaPlayback: (any MediaPlaybackProbing)? = nil,
         newItemMenuProbe: (any NewItemMenuProbing)? = nil,
-        recentRequest: RecentRequest = RecentRequest()
+        recentRequest: RecentRequest = RecentRequest(),
+        gateContextEnrichmentProvider: (any StepGateContextEnrichmentProvider)? = nil
     ) {
         let (activityStream, activityContinuation) = AsyncStream.makeStream(
             of: UserInputEvent.self,
@@ -781,6 +786,7 @@ struct LoopTestHarness {
                 journal: journal,
                 eventBus: eventBus,
                 userActivity: activityStream,
+                gateContextEnrichmentProvider: gateContextEnrichmentProvider,
                 diagnostics: diagnostics,
                 newItemMenuProbe: newItemMenuProbe,
                 mediaPlayback: mediaPlayback,

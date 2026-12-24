@@ -280,6 +280,18 @@ struct ConversationTurnTests {
         let model: Model
         /// Asked instead of `model`.
         var other: (any GeneratorProvider)?
+        /// What the page in front is about, and what holds that when only the page is asked about.
+        var flows: Set<SensitiveFlow> = [], telling: LoopLatch?
+        /// Holds the screen after a step, which comes with the request already over.
+        var reading: LoopLatch?
+        private var last: LoopTestHarness?
+        private struct Page: StepGateContextEnrichmentProvider {
+            let flows: Set<SensitiveFlow>, telling: LoopLatch?
+            func enrichment(for step: ActionStep, snapshot: AccessibilitySnapshot?) async -> StepGateContextEnrichment {
+                if case .wait = step.action { await telling?.enterAndWait() }
+                return .init(sensitiveFlows: flows)
+            }
+        }
         var snapshot = AccessibilitySnapshot(app: AppRef(bundleID: "dev.test.notes", name: "Notes", pid: 3), elements: [
             ScreenElement(id: ElementID(rawValue: "b"), role: .button, rawRole: "AXButton", label: "Nova nota",
                           frame: Rect(x: 0, y: 0, width: 50, height: 20), actions: ["AXPress"]),
@@ -289,16 +301,18 @@ struct ConversationTurnTests {
         func say(_ text: String, locale: String = "pt-BR", origin: RequestOrigin = .shortcut, goesOn: GoingOn? = nil) async -> (answers: [String], steps: [String]) {
             var engine = TurnRouterEngine(fastPath: FastPathEngine(), generator: other ?? model)
             engine.spokenClock = testClock()
-            let router = engine, executor = FakeStepExecutor(), overlay = LoopFakeOverlay()
+            let router = engine, executor = FakeStepExecutor(), overlay = LoopFakeOverlay(), observer = FakeObserver(snapshot: snapshot)
+            if let reading { await observer.holdReobserve(on: reading) }
             let harness = LoopTestHarness(
-                time: time, observer: FakeObserver(snapshot: snapshot),
+                time: time, observer: observer,
                 router: FakeTurnRouter(routeHandler: { try await router.route(transcript: $0, context: $1) }),
-                executor: executor, overlay: overlay, recentRequest: recent)
+                executor: executor, overlay: overlay, recentRequest: recent, gateContextEnrichmentProvider: flows.isEmpty ? nil : Page(flows: flows, telling: telling))
             let now = Date()
             var transcript = Transcript(
                 id: UUID(), text: text, isFinal: true, locale: locale, startedAt: now, updatedAt: now, providerID: "apple-speech",
                 origin: origin, soundWhileSaid: false, isJudgedRequest: origin == .openMicrophone && goesOn == nil)
             transcript.goesOn = goesOn
+            last = harness
             await harness.coordinator.runTurn(transcript: transcript)
             shown = await overlay.states.map(\.0)
             return (await overlay.answers.map(\.text), await executor.executedSteps.compactMap { try? $0.action.line })

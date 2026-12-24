@@ -72,6 +72,31 @@ struct KeyOnAButtonTests {
         }
     }
 
+    @Test("the click that only opens answers for the key, and for nothing else that is asked about the key")
+    func onlyOpens() throws {
+        let key = ActionStep(id: UUID(), action: try #require(Action(line: "press return")), origin: .planner)
+        var there = Self.target(.button, "Responder")
+        there.surroundings.onlyOpens = true
+        let goes = Self.judge(Self.click, nil, on: there, by: .person)
+        var asks = goes
+        (asks.verdict, asks.reasons) = (.confirm, [.contaminatedSession])
+        #expect(goes.verdict == .allow && KeyOnAButton.onlyOpens(asks, goes, by: key, on: there))
+
+        for change in [{ $0.verdict = .block }, { $0.risk = .medium }, { $0.reasons = [.contaminatedSession, .send] }] as [(inout SafetyEvaluation) -> Void] {
+            var more = asks
+            change(&more)
+            #expect(!KeyOnAButton.onlyOpens(more, goes, by: key, on: there), "\(more.verdict) \(more.risk) \(more.reasons)")
+        }
+        // The click asks too, the step is a text, nobody saw what opens, or it is another button.
+        #expect(!KeyOnAButton.onlyOpens(asks, asks, by: key, on: there))
+        var typing = key, unseen = there, other = there
+        typing.action = .typeText(text: "oi, tudo bem", into: .focused)
+        unseen.surroundings.onlyOpens = false
+        other.element = Self.element(.button, "Enviar")
+        #expect(!KeyOnAButton.onlyOpens(asks, goes, by: typing, on: there))
+        for place in [unseen, other] { #expect(!KeyOnAButton.onlyOpens(asks, goes, by: key, on: place)) }
+    }
+
     @Test("a text typed on a button presses it with its spaces and its line breaks")
     func typedOnAButton() throws {
         func presses(_ line: String, _ role: ElementRole) throws -> Bool {

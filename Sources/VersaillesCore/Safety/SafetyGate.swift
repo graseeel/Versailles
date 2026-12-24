@@ -43,9 +43,15 @@ public struct SafetyGate: Sendable {
                 applicationNameFromUserRequest: applicationNameFromUserRequest, asksBefore: asksBefore, requestText: requestText, speaker: speaker,
                 asksWithoutShortcut: asksWithoutShortcut)
         }
-        let itself = judge(step, on: context.target)
+        var alone = context.target
+        let before = KeyOnAButton.clickBeforeTyping(step, on: context.target)
+        // What is around the place tells of the click, and nothing of the text.
+        if before != nil { alone.surroundings = StepSurroundings() }
+        var itself = judge(step, on: alone)
+        if let before { itself = KeyOnAButton.stricter(itself, judge(before.step, on: before.target)) }
         guard let click = KeyOnAButton.click(for: step, on: context.target, requestText: requestText) else { return itself }
-        return KeyOnAButton.stricter(itself, judge(click.step, on: click.target))
+        let clicked = judge(click.step, on: click.target)
+        return KeyOnAButton.onlyOpens(itself, clicked, by: step, on: click.target) ? clicked : KeyOnAButton.stricter(itself, clicked)
     }
 
     /// The step by itself, whatever a key of it presses.

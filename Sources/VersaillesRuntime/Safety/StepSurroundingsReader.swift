@@ -20,7 +20,7 @@ struct StepSurroundingsReader {
         _ step: ActionStep, target: ScreenElement?, focus: ScreenElement?, flows: Set<SensitiveFlow>, again: StepReread?,
         in snapshot: AccessibilitySnapshot?
     ) -> StepSurroundings {
-        guard let snapshot, let part = Part(step.action) else { return StepSurroundings() }
+        guard let snapshot, let part = Part(step.action, on: target) else { return StepSurroundings() }
         return StepSurroundingsReader(
             step: step, target: target, focus: focus, flows: flows, again: again, snapshot: snapshot, tree: ScreenTree(snapshot)
         ).read(part)
@@ -30,8 +30,11 @@ struct StepSurroundingsReader {
     private enum Part {
         case deletes, writes, presses, moves
 
-        init?(_ action: Action) {
+        init?(_ action: Action, on target: ScreenElement?) {
             switch action {
+            // The click that comes before a text, and a key on a button that only opens.
+            case .typeText where KeyOnAButton.clickBeforeTyping(action, on: target) != nil: self = .presses
+            case .press where target.map { OpeningButton.kind(of: $0) != nil && KeyOnAButton.presses(action, $0) } == true: self = .presses
             case let .press(combo) where StepSurroundingsReader.deletes(combo): self = .deletes
             case let .press(combo) where StepSurroundingsReader.isReturn(combo) || StepSurroundingsReader.isPaste(combo)
                 || combo.key == "d" && combo.modifiers == [.command, .shift]: self = .writes
@@ -58,11 +61,15 @@ struct StepSurroundingsReader {
             }
         case .presses:
             guard let target else { break }
+            // The button of a dialog may take the key instead, and in a reading cut short nobody knows of one.
+            if case .press = step.action, !isWhole || isADialogOpen { break }
             switch OpeningButton.kind(of: target) {
             case .writing: around.onlyOpens = opensWhereToWrite(target)
             case .sharing: around.onlyOpens = opensTheMenuThatShares(target)
             case nil: break
             }
+            // The text goes to what the click opens, and a Return in it may send that.
+            if case .typeText = step.action, KeyOnAButton.typesReturn(step.action) { around.onlyOpens = false }
             if !around.onlyOpens { around.outgoing = sent(by: target) }
         case .moves:
             around.movesAPlayer = target.map(movesAPlayer) ?? false

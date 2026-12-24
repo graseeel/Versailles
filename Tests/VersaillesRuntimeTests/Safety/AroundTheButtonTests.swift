@@ -157,6 +157,21 @@ struct AroundTheButtonTests {
         }
     }
 
+    @Test("a text sent to the button goes when the click goes, with the question off too")
+    func typedOnTheButton() async {
+        let typing = Action.typeText(text: "oi", into: .element(ElementID(rawValue: "1/b")))
+        let terms = PostScreens.text("t", "Ao postar, você aceita o regulamento", at: 420, 270)
+        for screen in [Self.post(), Self.post(inside: [terms]), Self.cut(Self.post())] {
+            for speaker in Self.everybody {
+                for asks in [true, false] {
+                    func goes(_ action: Action) async -> Bool { await Self.runs(action, on: screen, said: "clica em postar", by: speaker, asks: asks, readAround: { _ in Self.post() }) }
+                    #expect(await goes(typing) == goes(Self.click), "\(speaker) \(asks)")
+                }
+            }
+        }
+        for speaker in Self.near { #expect(await Self.runs(typing, on: Self.post(), said: "clica em postar", by: speaker)) }
+    }
+
     // MARK: What the dialog says
 
     @Test("a dialog where one writes is not one that lets somebody in")

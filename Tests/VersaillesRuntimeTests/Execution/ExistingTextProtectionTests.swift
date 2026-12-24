@@ -24,6 +24,7 @@ private func document(value: String?, role: ElementRole = .textArea, rawRole: St
 
 private struct Harness {
     let accessibility: FakeAccessibilityReader
+    let input = FakeInputDriver()
     let executor: ActionExecutor
     let logSink = FakeLogSink()
     let element: ScreenElement
@@ -36,7 +37,7 @@ private struct Harness {
         )
         accessibility = FakeAccessibilityReader(snapshots: [snapshot], frontmost: textEdit)
         executor = ActionExecutor(
-            input: FakeInputDriver(),
+            input: input,
             applications: FakeApplicationController(runningApplications: [textEdit]),
             accessibility: accessibility,
             eventBus: EventBus(),
@@ -58,6 +59,8 @@ private struct Harness {
     }
 
     var writtenValues: [String?] { accessibility.recordedActions().map(\.value) }
+    /// The whole text was selected and deleted, as a person does, so that Undo brings it back.
+    var wasErased: Bool { if case let .press(combo)? = input.recordedPrimitives().last { combo.key == "delete" && combo.modifiers.isEmpty } else { false } }
 }
 
 @Suite("A set-value keeps the text a document already has")
@@ -152,6 +155,39 @@ struct ExistingTextProtectionTests {
         ] as [String?] {
             #expect(!ExistingTextProtection.requestAllowsReplacing(request), "\(String(describing: request))")
         }
+    }
+
+    // MARK: - Emptying it
+
+    private static func isMarked(_ request: String?, to value: String = "", inDoubt: Bool = false, mayBeNobody: Bool = false) -> Bool {
+        ExistingTextProtection.marked(
+            ActionStep(id: UUID(), action: .setValue(ElementID(rawValue: "d1"), value: value), origin: .planner),
+            request: request, mayBeNobody: mayBeNobody, mayBeForAnother: inDoubt).userAskedToReplaceText
+    }
+
+    @Test("emptying the field they said, in any words", arguments: ["esvazia essa caixa", "esvazia esse campo", "tira tudo que eu escrevi", "clear this box", "empty the field"])
+    func emptying(_ request: String) async {
+        #expect(Self.isMarked(request))
+        #expect(Self.isMarked(request, inDoubt: true), "the field is said")
+        #expect(!Self.isMarked(request, mayBeNobody: true), "over the sound of this Mac")
+        #expect(!Self.isMarked(request, to: "Outro texto"), "to empty is not to write something else over it")
+        let harness = Harness(element: document(value: existing))
+        #expect(await harness.setValue("", request: request).outcome == .success)
+        #expect(harness.wasErased)
+    }
+
+    @Test("words that only point at it are enough from whoever is near, and not in doubt", arguments: ["esvazia isso", "empty it"])
+    func pointingAtIt(_ request: String) {
+        #expect(Self.isMarked(request))
+        #expect(!Self.isMarked(request, inDoubt: true))
+    }
+
+    @Test("a blank value nobody asked for", arguments: ["esvazia a lixeira", "esvazia a caixa de entrada", "não esvazia essa caixa", "escreve um rascunho", "empty the trash", nil] as [String?])
+    func notEmptying(_ request: String?) async {
+        #expect(!Self.isMarked(request))
+        let harness = Harness(element: document(value: existing))
+        #expect(await harness.setValue("", request: request ?? "").outcome != .success)
+        #expect(!harness.wasErased && harness.writtenValues.isEmpty)
     }
 
     // MARK: - What a model writes over it

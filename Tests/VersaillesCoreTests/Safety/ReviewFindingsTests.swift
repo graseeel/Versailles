@@ -95,7 +95,7 @@ struct ReviewFindingsTests {
     @Test(arguments: [
         "read this blog post", "check the top comment", "did she send a reply?", "check my order status",
         "show my last purchase", "find an empty slot", "is the folder empty?", "find a cafe close to me",
-        "make a copy", "vê quando sai o resultado", "mostra o histórico de compra",
+        "find the copy", "vê quando sai o resultado", "mostra o histórico de compra",
         "ele comenta sobre isso no vídeo?", "resume o e-mail onde ele pede pra eu pagar",
     ])
     func wordsUsedAsNounsOrDescriptionsDoNotAsk(_ request: String) {

@@ -394,6 +394,11 @@ public final class RecentConversation: Sendable {
         return WritingRequest.isSame(asked.pointed ?? asked.noun, as: text.noun) != false && reaches(text, asked, in: request, now: now, with: engine)
     }
 
+    /// Whether `request` is of a text with another name: "traduz a lista", of a poem.
+    static func namesAnother(_ text: Text, _ request: String, with engine: FastPathEngine) -> Bool {
+        engine.writing(in: request, afterText: true).map { WritingRequest.isSame($0.pointed ?? $0.noun, as: text.noun) == false } == true
+    }
+
     /// "Continua o poema", "troca mar por lua", "escreve mais nas notas". "Continua escrevendo" says neither.
     private static func saysWhich(_ asked: WritingRequest, in request: String, with engine: FastPathEngine) -> Bool {
         if asked.noun != nil || asked.pointed != nil || asked.swapped != nil { return true }

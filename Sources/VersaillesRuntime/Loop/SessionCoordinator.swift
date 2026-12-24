@@ -5555,6 +5555,7 @@ public actor SessionCoordinator {
             if case .instead = place {
                 step.takesOnlyItsOwnText = isOnlyItsOwn(place) && isInReach(place)
                 step.replacesFieldText = !step.takesOnlyItsOwnText
+                step.isOfAnotherText = isOnlyItsOwn(place) && isOfAnotherText(place)
             }
         case .refused:
             guard activeTurnGeneration == generation else { return .stopTurnInterrupted }
@@ -5710,6 +5711,14 @@ public actor SessionCoordinator {
 
         case let .confirm(request, evaluation, voiceAllowed, expectedTerms):
             if hasItsYes(step, for: evaluation) { break }
+            // "…, mas ainda não manda": what they asked for is done, and this is what they said not to do. Nothing is said or asked.
+            if RefusedStep.isRefused(step, on: approvedTarget, reasons: evaluation?.reasons ?? [], requestText: currentRequestText) {
+                diagnose("step skipped action=\(LoopDiagnostics.verb(of: step.action)) reason=refusedByThem")
+                let skipped: ActionOutcome = .skipped(reason: "the person said not to do it")
+                await dependencies.journal.record(step: step, outcome: skipped, duration: .zero, effectApplied: false)
+                await dependencies.eventBus.publish(.stepFinished(step, skipped))
+                return .stopTurnCleanly
+            }
             var asked = request
             // Only the words of the question: whether to ask, and what a yes allows, are the gate's. About money, the words too: they
             // show the button, and "Seguir Ana?" would hide what it charges.
@@ -5886,7 +5895,7 @@ public actor SessionCoordinator {
             await dependencies.observer.listenBeforeAction()
         }
         // Hand over the very element the gate evaluated; the executor acts on it or refuses.
-        var marked = ExistingTextProtection.marked(step, request: currentRequestText, mayBeNobody: currentSpeaker == .loudspeaker)
+        var marked = ExistingTextProtection.marked(step, request: currentRequestText, mayBeNobody: currentSpeaker == .loudspeaker, mayBeForAnother: currentSpeaker == .overheard)
         marked.mayBreakTheLine = mayBreakTheLine
         let target = scroll != nil && observationIsUnanswered ? nil : approvedTarget
         var executionResult = if reobserveAfter, afterwards.endsTheRequest, AfterStep.isClick(step.action) {
@@ -6126,7 +6135,8 @@ public actor SessionCoordinator {
         isExecutingStep = true
         defer { isExecutingStep = false }
         return await dependencies.executor.executeStep(
-            ExistingTextProtection.marked(step, request: currentRequestText, mayBeNobody: currentSpeaker == .loudspeaker), approvedTarget: moved,
+            ExistingTextProtection.marked(
+                step, request: currentRequestText, mayBeNobody: currentSpeaker == .loudspeaker, mayBeForAnother: currentSpeaker == .overheard), approvedTarget: moved,
             approvedDropTarget: nil, approvedApplication: application, openURLWith: nil, scrollPoint: nil)
     }
 
@@ -7809,6 +7819,7 @@ public actor SessionCoordinator {
                 // What the assistant typed itself is changed as it is written again: with no question. What they dictated is theirs.
                 step.takesOnlyItsOwnText = turnOwnTextIsThere && placement.map(isOnlyItsOwn) == true
                 if case .instead? = placement, !step.takesOnlyItsOwnText { step.replacesFieldText = true }
+                step.isOfAnotherText = placement.map { isOnlyItsOwn($0) && isOfAnotherText($0) } == true
             }
             // The whole write counts as one step of the turn, however many pieces it arrives in.
             var stepCounter = executedSteps
@@ -8702,6 +8713,12 @@ public actor SessionCoordinator {
     /// about, or one in their reach.
     private func isInReach(_ place: TextPlacement) -> Bool {
         texts(takenBy: place).contains { $0 == turnText || $0 == turnOwnText || turnTextsInReach.contains($0) }
+    }
+
+    /// Whether the words name a text, and none of those that `place` takes the place of is called that.
+    private func isOfAnotherText(_ place: TextPlacement) -> Bool {
+        let those = texts(takenBy: place), engine = FastPathEngine(appResolver: applicationResolver)
+        return !those.isEmpty && those.allSatisfy { RecentConversation.namesAnother($0, currentRequestText ?? "", with: engine) }
     }
 
     /// The texts that are all of what `place` takes the place of.

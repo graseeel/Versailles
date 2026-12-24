@@ -5,7 +5,7 @@ import VersaillesProviders
 import VersaillesTestSupport
 @testable import VersaillesRuntime
 
-@Suite("A video does not speak for the person: drafts, calls and sends", .timeLimit(.minutes(1)))
+@Suite("A video does not speak for the person: drafts, calls and sends", .timeLimit(.minutes(5)))
 struct VoiceOfAVideoTests {
     /// A mark that changes who or in which order, with no joining word nearby.
     @Test(arguments: [

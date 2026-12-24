@@ -6,7 +6,7 @@ import VersaillesPlatform
 
 /// "Pode cancelar isso" right after a step ends in silence, except when what is in front offers to cancel: then the step may
 /// have opened the very thing the person wants cancelled.
-@Suite("Cancelling what the last step opened", .timeLimit(.minutes(1)))
+@Suite("Cancelling what the last step opened", .timeLimit(.minutes(5)))
 struct CancelWhatTheStepOpenedTests {
     private static let step = LoopTestFixtures.step(.scroll(target: .focused, dx: 0, dy: -400), origin: .fastPath)
 

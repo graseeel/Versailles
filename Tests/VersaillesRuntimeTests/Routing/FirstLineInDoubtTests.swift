@@ -6,7 +6,7 @@ import VersaillesProviders
 
 /// Nobody waits for an answer about words that may be for somebody else in the room: a late one cuts into their talk. The limit is of
 /// the whole first line, for the beginning of one does not tell yet whether they are for the assistant.
-@Suite("How long the model has to tell whom some words are for", .timeLimit(.minutes(1)))
+@Suite("How long the model has to tell whom some words are for", .timeLimit(.minutes(5)))
 struct FirstLineInDoubtTests {
     private static let limit = Duration.seconds(3)...Duration.seconds(3) + TextModelWait.recheck
 

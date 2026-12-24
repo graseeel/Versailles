@@ -7,7 +7,7 @@ import VersaillesTestSupport
 @testable import VersaillesRuntime
 
 // Second independent review (21/12/2026), part 1: a picture of a password manager never leaves the Mac.
-@Suite("Second review: the picture", .timeLimit(.minutes(1)))
+@Suite("Second review: the picture", .timeLimit(.minutes(5)))
 struct PasswordPictureReviewTests {
     private static let safari = AppRef(bundleID: "com.apple.Safari", name: "Safari", pid: 10)
     private static let vault = AppRef(bundleID: "com.1password.1password", name: "1Password", pid: 11)

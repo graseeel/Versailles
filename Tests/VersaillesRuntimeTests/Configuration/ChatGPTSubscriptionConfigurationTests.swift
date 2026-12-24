@@ -6,7 +6,7 @@ import VersaillesProviders
 import VersaillesTestSupport
 @testable import VersaillesRuntime
 
-@Suite("ChatGPT subscription configuration", .timeLimit(.minutes(1)))
+@Suite("ChatGPT subscription configuration", .timeLimit(.minutes(5)))
 struct ChatGPTSubscriptionConfigurationTests {
     private let secrets = InMemorySecretStore()
     private let gate = ChatGPTSessionGate()

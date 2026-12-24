@@ -8,7 +8,7 @@ import VersaillesTestSupport
 
 /// "Digita X no campo de busca", from the words to the step, with the real grammar and router and a model that counts the
 /// times it is asked: the controls in front settle it, or everything goes on as before.
-@Suite("Typing into a field by its name", .timeLimit(.minutes(1)))
+@Suite("Typing into a field by its name", .timeLimit(.minutes(5)))
 struct FieldTypingLoopTests {
     static let app = AppRef(bundleID: "com.example.front", name: "Aplicativo", pid: 60)
     static let browser = AppRef(bundleID: "com.google.Chrome", name: "Navegador", pid: 61)

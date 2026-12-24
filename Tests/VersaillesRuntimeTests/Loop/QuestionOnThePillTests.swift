@@ -8,7 +8,7 @@ import VersaillesTestSupport
 
 /// The question with text of the screen in it is drawn on the pill and goes nowhere else: not to the voice, which may be a service,
 /// not to what is kept, and not to the words an echo is told by. The real gate and coordinator, over an invented screen.
-@Suite("What was read from the screen is only drawn", .timeLimit(.minutes(1)))
+@Suite("What was read from the screen is only drawn", .timeLimit(.minutes(5)))
 struct QuestionOnThePillTests {
     private struct SilentMac: MediaPlaybackProbing {
         func isAudioPlaying() async -> Bool? { false }

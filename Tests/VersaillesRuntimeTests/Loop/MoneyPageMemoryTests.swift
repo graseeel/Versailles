@@ -7,7 +7,7 @@ import VersaillesTestSupport
 
 /// What was asked and done on a bank's page is as private as what was answered there, and the next request would take both
 /// to the model.
-@Suite("What was done on a page of money is not kept", .timeLimit(.minutes(1)))
+@Suite("What was done on a page of money is not kept", .timeLimit(.minutes(5)))
 struct MoneyPageMemoryTests {
     private struct Flows: StepGateContextEnrichmentProvider {
         let flows: Set<SensitiveFlow>

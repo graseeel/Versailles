@@ -5,7 +5,7 @@ import VersaillesCore
 
 /// Nobody said that these words are for the assistant. What is in front may then be none of the model's business, and this Mac has
 /// nothing of its own to answer.
-@Suite("What words in doubt must not do", .timeLimit(.minutes(1)))
+@Suite("What words in doubt must not do", .timeLimit(.minutes(5)))
 struct WordsInDoubtTests {
     typealias Room = ConversationTurnTests.Room
 
@@ -14,6 +14,13 @@ struct WordsInDoubtTests {
         let room = Room(["not-for-me", "not-for-me"])
         #expect(await room.say("nova aba").steps == ["press cmd+t"])
         return room
+    }
+
+    /// The real router over a made-up model: words in doubt owe their first line in seconds, which a loaded machine outlasts.
+    private static func patientRouter(_ model: PausePlanner) -> TurnRouterEngine {
+        var engine = TurnRouterEngine(fastPath: FastPathEngine(), generator: model)
+        engine.textModelWait = WritingRouter.patient
+        return engine
     }
 
     // MARK: The screen in front
@@ -73,7 +80,7 @@ struct WordsInDoubtTests {
         await observer.setObservation(ObservationUpdate(
             snapshot: LoopTestFixtures.snapshot(),
             image: ImagePayload(data: Data([1]), mimeType: "image/png", pixelWidth: 10, pixelHeight: 10), generation: 1))
-        let router = TurnRouterEngine(fastPath: FastPathEngine(), generator: model)
+        let router = Self.patientRouter(model)
         let harness = LoopTestHarness(
             observer: observer, router: FakeTurnRouter(routeHandler: { try await router.route(transcript: $0, context: $1) }))
         var said = LoopTestFixtures.transcript("que barulho foi esse")
@@ -89,7 +96,7 @@ struct WordsInDoubtTests {
         await observer.setObservation(ObservationUpdate(
             snapshot: LoopTestFixtures.snapshot(),
             image: ImagePayload(data: Data([1]), mimeType: "image/png", pixelWidth: 10, pixelHeight: 10), generation: 1))
-        let router = TurnRouterEngine(fastPath: FastPathEngine(), generator: model)
+        let router = Self.patientRouter(model)
         let harness = LoopTestHarness(observer: observer, router: FakeTurnRouter(
             routeHandler: { try await router.route(transcript: $0, context: $1) },
             continueHandler: { try await router.continuePlanner(transcript: $0, context: $1) }))

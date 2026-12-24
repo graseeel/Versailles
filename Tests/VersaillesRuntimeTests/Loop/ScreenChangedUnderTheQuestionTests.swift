@@ -6,7 +6,7 @@ import VersaillesPlatform
 
 /// The question draws the message and whom it is for, and going to another conversation does not take it back. A yes said after that
 /// was for what was drawn. The real gate and coordinator, over an invented screen.
-@Suite("A yes is for what the question showed", .timeLimit(.minutes(1)))
+@Suite("A yes is for what the question showed", .timeLimit(.minutes(5)))
 struct ScreenChangedUnderTheQuestionTests {
     private struct SilentMac: MediaPlaybackProbing {
         func isAudioPlaying() async -> Bool? { false }

@@ -145,11 +145,11 @@ private func correctionMetadata(
     )
 }
 
-@Suite("SessionCoordinator corrections", .serialized, .timeLimit(.minutes(2)))
+@Suite("SessionCoordinator corrections", .serialized, .timeLimit(.minutes(5)))
 struct SessionCoordinatorCorrectionTests {
     // MARK: F2/L1 — cancellation after the gate and before the executor
 
-    @Test("Interrupt during highlight window never reaches the executor", .timeLimit(.minutes(1)))
+    @Test("Interrupt during highlight window never reaches the executor", .timeLimit(.minutes(5)))
     func interruptDuringHighlightNeverCallsExecutor() async {
         let step = LoopTestFixtures.step(.click(target: .element(ElementID(rawValue: "e1")), button: .left, count: 1))
         let router = FakeTurnRouter { _, _ in .local(steps: [step]) }

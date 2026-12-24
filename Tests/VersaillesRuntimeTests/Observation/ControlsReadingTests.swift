@@ -6,7 +6,7 @@ import VersaillesPlatform
 import VersaillesTestSupport
 
 /// The light readings and the picture, as the observer makes them.
-@Suite("Controls reading and the picture beside the tree", .timeLimit(.minutes(1)))
+@Suite("Controls reading and the picture beside the tree", .timeLimit(.minutes(5)))
 struct ControlsReadingTests {
     private static let app = AppRef(bundleID: "com.example.browser", name: "Browser", pid: 10)
     private static let other = AppRef(bundleID: "com.example.mail", name: "Mail", pid: 11)

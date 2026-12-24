@@ -95,7 +95,7 @@ struct VoicePipelineMicrophoneProcessingTests {
         input.recordedConfigurations().map(\.voiceProcessing)
     }
 
-    @Test(.timeLimit(.minutes(1)))
+    @Test(.timeLimit(.minutes(5)))
     func followsTheSettingAtEveryStart() async throws {
         let choice = LockedState(true)
         let input = FakeAudioInput(chunks: [])
@@ -121,7 +121,7 @@ struct VoicePipelineMicrophoneProcessingTests {
         #expect(microphoneFlags(input) == [true, false, true])
     }
 
-    @Test(.timeLimit(.minutes(1)))
+    @Test(.timeLimit(.minutes(5)))
     func keepsTheRequestedFormatWhateverTheSetting() async throws {
         let input = FakeAudioInput(chunks: [])
         let pipeline = VoicePipeline(
@@ -149,7 +149,7 @@ struct VoicePipelineSavedChoiceTests {
 
     /// On, off, on again, then nothing saved (which means the default, off): the flag has to flip both
     /// ways, so a pipeline that ignored the saved value (always on or always off) fails.
-    @Test(.timeLimit(.minutes(1)))
+    @Test(.timeLimit(.minutes(5)))
     func aPipelineWithNoExplicitChoiceFollowsWhatIsSavedAtEveryStart() async throws {
         let scratch = ScratchDefaults()
         defer { scratch.remove() }

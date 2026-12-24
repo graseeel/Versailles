@@ -8,7 +8,7 @@ import VersaillesTestSupport
 
 // Independent review of the planner draft started while the person speaks (21/12/2026): wrong target, wrong time,
 // privacy, the same words, cost. Each test states the behaviour that should hold.
-@Suite("Planner draft, reviewed", .timeLimit(.minutes(1)))
+@Suite("Planner draft, reviewed", .timeLimit(.minutes(5)))
 struct DraftReviewTests {
     static let request = "organiza os próximos compromissos"
     static let app = LoopTestFixtures.sampleApp

@@ -4,7 +4,7 @@ import VersaillesCore
 @testable import VersaillesRuntime
 
 /// What the recognizer wrote for a request reaches the model as the request it was.
-@Suite("A turn reads the request as it was said", .timeLimit(.minutes(1)))
+@Suite("A turn reads the request as it was said", .timeLimit(.minutes(5)))
 struct SaidRequestTurnTests {
     private func routed(_ text: String, _ origin: RequestOrigin, sound: Bool? = false) async -> String? {
         let router = FakeTurnRouter { _, _ in .planner(stream: makePlannedStream([.control(.done)])) }

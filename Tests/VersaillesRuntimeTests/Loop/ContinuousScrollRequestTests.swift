@@ -164,11 +164,10 @@ enum ContinuousTestTime {
         let deadline = realTimeout.map { ContinuousClock.now.advanced(by: $0) }
         while !Task.isCancelled, deadline.map({ ContinuousClock.now < $0 }) ?? true {
             if await condition() { return true }
-            if time.sleeperCount >= sleepers {
-                time.advance(by: step)
-            } else {
-                try? await Task.sleep(for: .milliseconds(1))
-            }
+            if time.sleeperCount >= sleepers { time.advance(by: step) }
+            // On every turn, moved or not: what was just woken, and whatever is awaited, needs the thread this loop is on. With more
+            // sleepers than the two it looks for, a loop that only moved time never let go of it.
+            try? await Task.sleep(for: .milliseconds(1))
         }
         return await condition()
     }

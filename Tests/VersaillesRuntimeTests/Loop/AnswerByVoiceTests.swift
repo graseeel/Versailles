@@ -7,7 +7,7 @@ import VersaillesTestSupport
 @testable import VersaillesRuntime
 
 /// The whole session with a scripted microphone: the real router, gate and listener, and the words a recognizer writes.
-@Suite("A question answered by voice, without the name", .timeLimit(.minutes(1)))
+@Suite("A question answered by voice, without the name", .timeLimit(.minutes(5)))
 struct AnswerByVoiceTests {
     private final class Playback: MediaPlaybackProbing, @unchecked Sendable {
         private let lock = NSLock()

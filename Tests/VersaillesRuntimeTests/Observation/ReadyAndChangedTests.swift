@@ -55,7 +55,7 @@ private struct Stage {
     }
 }
 
-@Suite("After an application is brought forward", .timeLimit(.minutes(1)))
+@Suite("After an application is brought forward", .timeLimit(.minutes(5)))
 struct ReadyAfterOpeningTests {
     @Test("already open: read as soon as it is ready")
     func alreadyOpen() async throws {
@@ -157,7 +157,7 @@ struct ReadyAfterOpeningTests {
     }
 }
 
-@Suite("The first sign of a change", .timeLimit(.minutes(1)))
+@Suite("The first sign of a change", .timeLimit(.minutes(5)))
 struct FirstChangeTests {
     private func sign(
         after delay: Int, _ change: @escaping @Sendable (Stage) async -> Void

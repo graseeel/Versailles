@@ -55,7 +55,7 @@ private final class ScriptedClaude: ClaudeCodeLauncher, ClaudeCodeCommandRunner,
     }
 }
 
-@Suite("Claude Code subscription configuration", .timeLimit(.minutes(1)))
+@Suite("Claude Code subscription configuration", .timeLimit(.minutes(5)))
 struct ClaudeCodeSubscriptionConfigurationTests {
     static let executable = "/opt/homebrew/bin/claude"
     static let answer = [

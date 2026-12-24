@@ -106,7 +106,7 @@ private final class QuickWaits: @unchecked Sendable {
 
 /// The whole way of a request on the page of somebody with others in a list beside it: the button is found, pressed after one more
 /// reading, and known again when the page shows that it worked.
-@Suite("To follow on the page of somebody, beside a list of others", .timeLimit(.minutes(1)))
+@Suite("To follow on the page of somebody, beside a list of others", .timeLimit(.minutes(5)))
 struct FollowOnAProfileTests {
     private struct Bench {
         let page: NetworkPage

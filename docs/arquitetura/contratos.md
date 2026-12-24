@@ -388,10 +388,12 @@ As fixtures ficam em `Tests/Fixtures/`. Inclua pelo menos um snapshot AX realist
 - `ActionStep.opensAReply` (Core): o clique só abre onde se escreve o comentário. O roteador marca, e a trava desmarca se a tela mostra um diálogo ou um texto escrito num campo. Nunca é decodificado.
 - `ActionStep.finishesWhatWasApproved` (Core): o passo termina o mesmo ato a que a pessoa acabou de dizer sim (o "Repostar" do menu). O ciclo marca. Nunca é decodificado.
 - `ItemRequest.lacksText` e `ItemRequest.isGuess` (Core): comentário sem texto, e verbo que só vale se a tela confirmar.
+- `FastPathEngine.stopsFollowing(_:isTyped:)` e `ItemRequest.isFollow(takenBackBy:)` (Core): o pedido de deixar de seguir que começa com a palavra da parada ("para de seguir a Ana Luz"), e se ele desfaz o "seguir" que está em andamento. Aí a frase é uma parada. O nome se reconhece pela maiúscula; digitado, e sem nada para parar (`isTyped`), pode vir sem ela.
 - `SpokenName.written(in:)` (Core): o nome do app como se escreve, num texto ditado para outras pessoas.
 - `ItemAnswer` (Core): o que foi dito em resposta a "Qual: …?". Diz qual item, nunca o que fazer. `loosely` é um nome sem marca de dono ou "esse" sozinho.
 - `InvocationTurnCoordinating.dropWhichOne()` (Mac): "para" numa conversa sem nada rodando. A pergunta deixa de esperar.
 - `ItemQuestion` (Runtime): a pergunta em aberto e o pedido dela. `RecentRequest.question(now:)` devolve a que ainda vale, e `isAnswered(by:)` diz se uma fala do microfone aberto a responde.
+- `RecentRequest.isAnswered(byName:now:)` (Runtime): se o que veio depois do nome do app responde à pergunta em aberto. Uma vírgula na frente diz que houve pausa depois do nome.
 - `RecentRequest.forgetLine()` (Runtime): a janela aberta acabou sozinha. Esquece só a última ação. `forget()`, quando a pessoa encerra a conversa, esquece também a pergunta.
 - `HeardVoice.isForTheAssistant(…question:)` e `isForTheConversation(…question:)` (Mac): a pergunta em aberto, se houver.
 - `RequestSpeaker.lessTrusted(_:)` (Core): quem conta quando um pede e outro responde, a "Qual: …?" ou a uma pergunta do modelo (`SessionCoordinator.OpenQuestion.speaker`), na ordem `person`, `caller`, `anyone`, `overheard`, `loudspeaker`.
@@ -401,6 +403,10 @@ As fixtures ficam em `Tests/Fixtures/`. Inclua pelo menos um snapshot AX realist
 - `PageLink` (Core), `TargetContext.opensAnotherPage` (Core), `StepGateContextEnrichment.linkAddress` e `StepGateContext.linkAddress` (Runtime): o link que diz publicar e só abre outra página.
 - `ElementRole.isPressed` e `ScreenElement.isPressable` (Core): o que um clique aciona, mesmo que o app não ofereça `AXPress`.
 - `WakeController.callBegan` (Mac): uma vez por chamada mostrada, antes do primeiro `callHeard`. Serve para adiantar o que o pedido vai precisar.
+- `WakeEvent.requestIsTyped` e `WakeListener.requestIsTyped()` (Runtime): o campo de digitar do app está aberto. A escuta volta só para o nome, sem janela. A janela que o campo interrompeu espera ele fechar.
+- `WakeController.requestIsTyped()` e `callGivenUp()` (Mac): o mesmo aviso, vindo do app; e a chamada aceita no lugar do campo que acabou não abrindo nada.
+- `InvocationPanelModel.givesWay(to:isAnswer:)` (Mac): se o campo de digitar dá lugar a uma chamada pelo nome. Com texto escrito, nunca.
+- `NextOpening.replaceTyping(…gaveUp:)` (Mac): avisa que nada vai abrir no lugar do campo.
 - `AXAccessibilityReader.prepareApplicationInFront()` (Mac): liga a árvore do app da frente antes da primeira leitura. Não lê nada.
 - `WritingRequest` e `FastPathEngine.writing(in:afterText:)` (Core): o que se pede de um texto. Ver [`fastpath.md`](fastpath.md) §3.4.
 - `OpenMicrophoneFilter.isSaidToSomebody(_:)` (Core): as palavras são sobre um texto e para alguém da sala.

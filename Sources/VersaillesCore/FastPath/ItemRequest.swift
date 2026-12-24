@@ -108,6 +108,32 @@ extension ItemRequest {
         return nil
     }
 
+    /// The follow `text` takes back with the word that also stops the assistant: "para de seguir a Ana Luz", "stop following this
+    /// account". It is a request, as "deixa de seguir" is. "Para de seguir" alone says no more than "para". The text as it was said,
+    /// since a name is told by its capitals; who types (`isTyped`) may leave them out.
+    static func stopsFollowing(_ text: String, isTyped: Bool = false) -> ItemRequest? {
+        let said = LiveSpeechTokens(text), start = afterLeadIns(said.words)
+        let own = Array(said.words[start..<beforeCourtesy(said.words, from: start)])
+        guard own.first.map(stopping.contains) == true,
+              let object = follows.lazy.compactMap({ $0.object(of: own) }).first,
+              // "Para de seguir, Ana" is said to her.
+              !said.tokens[start + object.startIndex - 1].punctuationAfter else { return nil }
+        if let request = read(text) { return request }
+        // "A Ana Luz e abre o Safari", "a Ana luz": there is more to do, or part of the name was written as the word it also is. The
+        // model does it, as after "deixa de seguir".
+        let name = object.prefix { !["e", "and"].contains($0) }
+        guard name.contains(where: { !linking.contains($0) }),
+              isTyped ? isAName(name) : isWrittenAsAName(name, said: said, at: start, onlyTheFirst: true) else { return nil }
+        return ItemRequest(action: .follow, undoes: true, which: .of(name.filter { !linking.contains($0) }), thing: .account)
+    }
+
+    /// Whether `undone` may be this very follow: the same name or part of it, or whoever is in front.
+    public func isFollow(takenBackBy undone: ItemRequest) -> Bool {
+        guard action == .follow, !undoes else { return false }
+        guard case let .of(name) = which, case let .of(other) = undone.which else { return true }
+        return Set(name).isSubset(of: other) || Set(other).isSubset(of: name)
+    }
+
     // MARK: - What is asked
 
     /// The words of an order: before the item, and after it when the item goes in the middle ("adiciona esse post aos
@@ -177,12 +203,13 @@ extension ItemRequest {
         Opening(action: .repost, undoes: true, before: [["unrepost", "unretweet"]]),
     ]
 
+    private static let stopping: Set<String> = ActionVerbs.forms(["parar"]).union(["stop"])
     private static let follows: [Opening] = {
         let follow: Set<String> = ["segue", "siga", "seguir"], join = ActionVerbs.forms(["inscrever"])
         return [
-            Opening(action: .follow, undoes: true, before: [ActionVerbs.forms(["deixar", "parar"]), ["de"], follow]),
+            Opening(action: .follow, undoes: true, before: [ActionVerbs.forms(["deixar"]).union(stopping), ["de"], follow]),
             Opening(action: .follow, undoes: true, before: [["unfollow", "unsubscribe"]]),
-            Opening(action: .follow, undoes: true, before: [["stop"], ["following"]]),
+            Opening(action: .follow, undoes: true, before: [stopping, ["following"]]),
             Opening(action: .follow, undoes: true, before: [ActionVerbs.forms(["cancelar"]), one, ["inscricao"]]),
             Opening(action: .follow, before: [follow.union(["follow", "subscribe"])]),
             Opening(action: .follow, before: [["se", "me"], join]),
@@ -190,7 +217,7 @@ extension ItemRequest {
         ]
     }()
 
-    private static let heardAsPast: Set<String> = ["curtiu", "salvo", "respondi"]
+    static let heardAsPast: Set<String> = ["curtiu", "salvo", "respondi"]
     private static let heardForUnlike: Set<String> = ["discute", "descute"]
 
     private static let answering = ActionVerbs.forms(["responder"]).union(["reply", "respondi"])
@@ -277,7 +304,8 @@ extension ItemRequest {
     }
 
     /// For following somebody with no noun ("segue a Débora Lima", "follow @debora"): with a capital in every word, or an "@".
-    private static func isWrittenAsAName(_ words: ArraySlice<String>, said: LiveSpeechTokens, at start: Int) -> Bool {
+    /// `onlyTheFirst`: the first of them is enough.
+    private static func isWrittenAsAName(_ words: ArraySlice<String>, said: LiveSpeechTokens, at start: Int, onlyTheFirst: Bool = false) -> Bool {
         guard isAName(words) else { return false }
         let name = Array(words)
         guard let place = (start...max(start, said.words.count - name.count)).last(where: { place in
@@ -285,7 +313,8 @@ extension ItemRequest {
         }) else { return false }
         let tokens = said.tokens[place..<(place + name.count)]
         if let first = tokens.first?.range.lowerBound, first > said.text.startIndex, said.text[said.text.index(before: first)] == "@" { return true }
-        return tokens.allSatisfy { linking.contains($0.word) || said.text[$0.range].first?.isUppercase == true }
+        let own = tokens.filter { !linking.contains($0.word) }
+        return (onlyTheFirst ? own.prefix(1) : own[...]).allSatisfy { said.text[$0.range].first?.isUppercase == true }
     }
 
     /// The noun that opens `words`, and how many of them it takes.

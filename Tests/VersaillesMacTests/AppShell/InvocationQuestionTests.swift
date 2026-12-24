@@ -55,11 +55,39 @@ private struct FinderObserver: Observer {
     }
 }
 
+/// Two posts with the same button, for a request that names neither.
+private struct TwoPostsObserver: Observer {
+    private var page: AccessibilitySnapshot {
+        let app = AppRef(bundleID: "dev.test.browser", name: "Browser", pid: 3)
+        func element(_ id: String, _ role: ElementRole, _ raw: String, _ label: String, _ frame: Rect, in parent: String?, depth: Int) -> ScreenElement {
+            ScreenElement(id: ElementID(rawValue: id), role: role, rawRole: raw, subrole: raw == "AXGroup" ? "AXDocumentArticle" : nil, label: label,
+                          frame: frame, actions: ["AXPress"], parent: parent.map(ElementID.init(rawValue:)), depth: depth, app: app)
+        }
+        var elements = [
+            element("window", .window, "AXWindow", "Início", Rect(x: 0, y: 0, width: 1_440, height: 900), in: nil, depth: 0),
+            element("page", .other, "AXWebArea", "Início", Rect(x: 0, y: 80, width: 1_440, height: 820), in: "window", depth: 1),
+        ]
+        for (index, name) in ["Davi Rocha", "Caio Prado"].enumerated() {
+            let top = 120 + Double(index) * 300
+            elements += [
+                element("post.\(index)", .group, "AXGroup", "\(name) @\(name.prefix(4)) 2 h Um texto", Rect(x: 400, y: top, width: 600, height: 260), in: "page", depth: 2),
+                element("words.\(index)", .staticText, "AXStaticText", "Um texto do post \(index + 1)", Rect(x: 420, y: top + 60, width: 400, height: 20), in: "post.\(index)", depth: 3),
+                element("repost.\(index)", .popUpButton, "AXPopUpButton", "6 reposts. Repost", Rect(x: 420, y: top + 220, width: 60, height: 30), in: "post.\(index)", depth: 3),
+            ]
+        }
+        return AccessibilitySnapshot(app: app, windowTitle: "Início", elements: elements, capturedAt: Date())
+    }
+
+    func currentObservation() async throws -> ObservationUpdate { ObservationUpdate(snapshot: page) }
+    func reobserve(after action: Action) async throws -> ObservationUpdate { ObservationUpdate(snapshot: page) }
+}
+
 @MainActor private final class PanelCalls {
     var controller: InvocationPanelController?
     var presented = 0
     var dismissed = 0
     var pillYields = 0
+    var typing: [Bool] = []
 }
 
 @Suite(.serialized, .timeLimit(.minutes(5))) @MainActor
@@ -72,7 +100,8 @@ struct InvocationQuestionTests {
         let session: SessionCoordinator
     }
 
-    private func fixture(first: PlannerControl = .ask(question), idleTimeout: Duration = .seconds(10)) async -> Fixture {
+    /// `onTwoPosts`: the application's own router, over that page.
+    private func fixture(first: PlannerControl = .ask(question), idleTimeout: Duration = .seconds(10), onTwoPosts: Bool = false) async -> Fixture {
         let calls = PanelCalls()
         let router = AskingRouter(first: first)
         let pipeline = VoicePipeline(dependencies: .init(audioInput: FakeAudioInput(), speechToText: FakeSpeechToText()))
@@ -82,11 +111,11 @@ struct InvocationQuestionTests {
         })
         let session = SessionCoordinator(
             dependencies: .init(
-                router: router,
+                router: onTwoPosts ? await RoutingServices(registry: ProviderRegistry()).makeRouter() : router,
                 gate: SafetyStepGate(preferencesStore: InMemoryConfirmationPreferencesStore()),
                 executor: ActionExecutor(input: FakeInputDriver(), applications: FakeApplicationController(),
                                          accessibility: FakeAccessibilityReader()),
-                observer: FinderObserver(), voice: pipeline, overlay: overlay,
+                observer: onTwoPosts ? TwoPostsObserver() : FinderObserver(), voice: pipeline, overlay: overlay,
                 journal: ActionJournal(), eventBus: EventBus()),
             // The panel's sessions never reopen the microphone to ask (`SessionAssembly.makeSession`).
             configuration: .init(silentMode: true, reopenListeningOnAsk: false))
@@ -95,7 +124,7 @@ struct InvocationQuestionTests {
             model: model, voice: await InvocationVoiceAdapter(pipeline: pipeline),
             coordinator: InvocationCoordinatorAdapter(session: session), idleTimeout: idleTimeout,
             present: { calls.presented += 1 }, dismiss: { calls.dismissed += 1 }, announce: { _ in },
-            sessionPillYields: { calls.pillYields += 1 })
+            sessionPillYields: { calls.pillYields += 1 }, typingChanged: { calls.typing.append($0) })
         calls.controller = controller
         return Fixture(controller: controller, model: model, router: router, calls: calls, session: session)
     }
@@ -115,6 +144,7 @@ struct InvocationQuestionTests {
         #expect(f.calls.presented == 2)
         #expect(f.calls.pillYields == 1)
         #expect(f.calls.dismissed == 0)
+        #expect(f.calls.typing == [true, false, true], "the field, its text on the way, and the field again")
         await f.session.stop()
     }
 
@@ -138,6 +168,20 @@ struct InvocationQuestionTests {
         #expect(f.model.question == nil)
         #expect(f.controller.pendingQuestionForTesting == nil)
         #expect(f.calls.dismissed == 1)
+        await f.session.stop()
+    }
+
+    /// The question of the app itself, with no model: "Qual: Davi Rocha ou Caio Prado?"
+    @Test func whichOneWaitsInTheTypingFieldToo() async {
+        let f = await fixture(onTwoPosts: true)
+        f.controller.open(voiceSkippedInOnboarding: true)
+        f.model.draft = "dá RT nesse post"
+        f.model.submit()
+        await waitUntil { f.controller.pendingQuestionForTesting != nil || f.model.phase == .hidden }
+
+        #expect(f.model.phase == .typing && f.model.draft.isEmpty && f.calls.dismissed == 0)
+        #expect(f.model.question?.contains("Davi Rocha") == true && f.model.question?.contains("Caio Prado") == true)
+        #expect(!f.controller.hasIdleTimer)
         await f.session.stop()
     }
 

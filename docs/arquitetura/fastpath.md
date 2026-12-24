@@ -76,6 +76,8 @@ Não-endereçado (conversa paralela, TV, terceiros), sinais que o corpus exercit
 
 - o verbo só se diz de uma tela ("clica", "digita", "descurte"), ou é um verbo do dia a dia dito de algo de uma página ("curte este post", "escolhe a segunda opção"; "curte a praia" e "escolhe logo" não);
 - quem é chamado no fim não faz parte do pedido: "fecha a porta, pessoal" chama alguém, "plano pessoal" e "a mais cara" não;
+- é um comentário ditado num item claro ("comenta nesse post: você arrasou"): o que vem depois do item é para quem lê o comentário e não diz com quem se fala. "Comenta nesse post, gente" chama alguém;
+- pede para deixar de seguir e mais nada: "para de seguir a Ana Luz". "Para de seguir ela" se diz a quem está na sala;
 - a regra de texto recusou, mas o que foi dito está escrito em algo que se clica na janela da frente (`NamedInFront`). A tela só é lida neste Mac, em silêncio ou com a voz medida como de alguém na sala, por no máximo 250 ms; depois disso vale a regra de texto.
 
 Os verbos novos ficam em `CalledByName.pageOrders`, fora de `imperatives`, que o portão de segurança também lê.
@@ -96,6 +98,7 @@ Notas:
 
 - **"never mind"** em inglês é ambíguo (pode ser "esquece o que eu disse" = cancelar o pedido, ou só encerrar a conversa). Tratamos como **parar** quando há trabalho em curso e como fechar a sessão quando não há — nunca como comando novo.
 - **"espera"** sozinho para e pausa; "espera, abre o Safari" (pausa + comando novo) é tratado como parar o anterior e **ignorar** o resto do enunciado neste turno — o comando novo, se a pessoa ainda quiser, ela repete. Parar é atômico: não se executa metade de um enunciado de parada.
+- **"Para de seguir a Ana Luz"** e "stop following this account" não param nada: pedem para deixar de seguir (§3.8), em qualquer origem. "Para de seguir" sozinho, "para de rolar" e "para de me seguir" param. Se o que está em andamento é seguir aquela mesma pessoa, a frase é a parada dele. O nome se reconhece pela maiúscula. Digitado sem ela ("para de seguir a ana luz"), só é pedido quando não há nada para parar: "para de seguir os links" se escreve igual.
 - A parada **fecha a sessão** (§1.2)? Não por padrão: parar o trabalho não é o mesmo que dispensar o agente. "para" interrompe a ação e mantém a sessão aberta (a pessoa pode dizer "continua" ou repetir); "chega" / "pode parar" / "stop" com o agente ocioso fecha a sessão. O match de parada emite `AgentEvent.interrupted(.voice)` (`contratos.md` §4) e o ciclo decide o destino da sessão.
 - **Falsos positivos a evitar** (o corpus inclui): "para onde fica o café?" (para = preposição), "espera ele responder" (espera = aguarda alguém, dirigido a terceiro), citação ("ele disse 'para!'") — nenhuma dessas é parada. A regra exige posição de verbo no início do enunciado (ou após o marcador de turno) e, idealmente, que o agente esteja trabalhando; com o agente ocioso e sem sessão, "para" só fecha a sessão se já houver sessão aberta.
 
@@ -238,6 +241,8 @@ Mapeamento dos cliques locais do corpus: nas fixtures pt, `Enviar=e12`, `Salvar=
   - **Conversa não responde.** Agradecimento, elogio, saudação (`SmallTalk.isTalk`) e pausa nunca são o nome de um autor, mesmo que ele se chame "Bom Dia Brasil". O nome é o do autor: palavra do texto do post não serve. Produto e e-mail são chamados pelo título.
   - **Nome solto** no microfone aberto ("Caio", "a luz", sem "do", "by" ou "'s") só vale se for o primeiro nome ou o nome inteiro. Ele e "esse" sozinho contam para a trava como `.overheard`, no máximo: repostar, comentar e seguir perguntam uma vez, também com o ajuste desligado.
   - **"Para", "pare", "pausa" e "stop"** encerram a pergunta e fazem o que fariam sem ela.
+  - **Com o nome do app antes** ("Versailles, o do Caio") vale o mesmo, também com a janela já fechada. Sem pausa depois do nome, um nome solto não responde ("Versailles Caio"). Dizer o nome do app não aumenta a confiança em quem falou.
+  - **Quem digitou** fica com o campo aberto para responder.
   - No microfone aberto, ela passa em silêncio ou com a voz medida como de alguém na sala. Com som sem medida, não.
   - A tela é lida outra vez. Em outro app ou outra página, a pergunta não vale mais. Na mesma página, o item tem de ser o mesmo (`ItemButtonFinder.still`): o mesmo autor e o texto idêntico, com os números, sem a hora do post e as contagens da barra (`ItemContent`). Se nenhum é idêntico, vale o que está no mesmo lugar e só difere no que a página escreve, como "Mostrar mais". Se saiu, o app diz isso e não escolhe outro.
 - **Já feito** não é clicado de novo, porque desfaria.
@@ -245,6 +250,7 @@ Mapeamento dos cliques locais do corpus: nas fixtures pt, `Enviar=e12`, `Salvar=
 - **"Comenta nesse post" e uma pausa:** `SpokenSentence.isComplete` é falso, e a escuta espera o resto. Se nada vier, a resposta é uma dica de como pedir.
 - **Nome do app no comentário:** `SpokenName.written(in:)` corrige "usando Versalhes" e deixa "fui a Versalhes".
 - **Palavras trocadas pelo reconhecedor:** "o posto do Davi", "curtiu o primeiro post", "retweita". "Discute esse post" só é descurtir se o item já está curtido (`isGuess`).
+- **Chamado pelo nome**, o pedido abre nas duas línguas: "follow Ana Luz", "like Ana's video", "se inscreve nesse canal". Um palpite (`isGuess`) ou o passado ("curtiu o vídeo da Ana") não abrem: o nome do app é também o de um lugar, e isso pode ser notícia.
 - **"Salva", "salva isso" e "salva o arquivo"** não são de item.
 - **Microfone aberto com som no Mac:** `onlyMovesTheScreen` é falso para item. Vídeo pede curtida o tempo todo.
 

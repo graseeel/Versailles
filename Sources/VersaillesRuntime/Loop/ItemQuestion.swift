@@ -99,6 +99,15 @@ public struct ItemQuestion: Sendable {
     /// Whether words heard by the open microphone, with no name, answer it.
     public func isAnswered(by text: String) -> Bool { reply(to: text, isOpen: true) != nil }
 
+    /// Whether words said after the name answer it. A comma opens them when there was a pause after it. With none, "Versailles não…",
+    /// "Versailles de cima…" and "Versailles este ano…" go on about the name.
+    func isAnswered(byName words: String) -> Bool {
+        guard reply(to: words, isOpen: false) != nil else { return false }
+        if words.hasPrefix(",") { return true }
+        if case .loosely? = ItemAnswer.read(words, for: request.action, isOpen: false) { return false }
+        return CalledByName.reading(of: words, paused: false) != .about
+    }
+
     /// Whether `screen` is still the page of the question.
     func isAbout(_ screen: AccessibilitySnapshot) -> Bool {
         guard screen.app.bundleID == app else { return false }
@@ -134,10 +143,10 @@ struct ItemAnswered: Sendable {
     }
 
     /// `answering`: who may have said the answer. A name alone or "esse", in an open microphone, may have been said to anybody:
-    /// what other people will see is then asked about, whatever was chosen in Ajustes.
+    /// what other people will see is then asked about, whatever was chosen in Ajustes. The assistant's name before it changes nothing of that.
     func speaker(_ answering: RequestSpeaker) -> RequestSpeaker {
         let asked = answering.lessTrusted(question.speaker)
-        guard heard.origin == .openMicrophone, case .loosely? = ItemAnswer.read(heard.text, for: question.request.action, isOpen: true) else { return asked }
+        guard heard.origin == .openMicrophone, case .loosely? = ItemAnswer.read(heard.text, for: question.request.action, isOpen: false) else { return asked }
         return asked.lessTrusted(.overheard)
     }
 }

@@ -1047,14 +1047,25 @@ public actor SessionCoordinator {
     private func answerToWhichOne(_ transcript: Transcript) -> ItemAnswered? {
         guard transcript.measured != .loudspeaker else { return nil }
         let isOpen = transcript.origin == .openMicrophone
-        guard let question = dependencies.recentRequest.takeQuestion(now: timeSource.now(), wasOpen: isOpen), pendingConfirmation == nil,
+        // Called by name, the words were taken a moment ago too.
+        guard let question = dependencies.recentRequest.takeQuestion(now: timeSource.now(), wasOpen: isOpen || transcript.origin == .wakePhrase),
+              pendingConfirmation == nil,
               !isOpen || transcript.isDeliberate || transcript.measured?.isSomebodyNear == true
                 || transcript.conversation == nil && transcript.soundWhileSaid == false,
-              let reply = question.reply(to: transcript.text, isOpen: isOpen),
+              let (answer, reply) = Self.reply(to: question, in: transcript),
               // "Para tudo" takes the request back by stopping, as with no question.
-              reply != .refuses || !Self.isImmediateStopCommand(normalized: TextNormalizer.normalize(transcript.text)) else { return nil }
+              reply != .refuses || !Self.isImmediateStopCommand(normalized: TextNormalizer.normalize(answer.text)) else { return nil }
         diagnose("which one answered refused=\(reply == .refuses)")
-        return ItemAnswered(question: question, reply: reply, heard: transcript)
+        return ItemAnswered(question: question, reply: reply, heard: answer)
+    }
+
+    /// "Versailles, o do Caio" is "o do Caio", said to the assistant and to nobody else in the room. Where it was heard stays what it
+    /// was: the name makes nobody more trusted.
+    private static func reply(to question: ItemQuestion, in transcript: Transcript) -> (answer: Transcript, reply: ItemQuestion.Reply)? {
+        var answer = transcript
+        let words = WakePhraseDetector(settings: .load()).wordsAfterTheName(in: transcript.text)
+        if let words { answer.text = words }
+        return question.reply(to: answer.text, isOpen: transcript.origin == .openMicrophone && words == nil).map { (answer, $0) }
     }
 
     /// Words said to the question `id`. It may be gone when they get here: an answer is then nobody's, and no request.
@@ -1229,7 +1240,8 @@ public actor SessionCoordinator {
         // pause what is playing (a turn of its own, below), and any other ends right here.
         var pausesPlayer = false
         // Read once: with something running or a question on the screen, "cancela" stops whatever comes after it.
-        let stops = StopPhrases.isStop(normalized: normalized, config: .default, isAtWork: hasWorkToStop)
+        let unfollows = asksToUnfollow(transcript)
+        let stops = !unfollows && StopPhrases.isStop(normalized: normalized, config: .default, isAtWork: hasWorkToStop)
         if stops, !isAtWork, whichOne == nil {
             var isBare = StopPhrases.isBarePause(normalized: normalized, config: .default)
             // "pare" just after the assistant's last step is for the assistant, which already finished: the key
@@ -1254,9 +1266,9 @@ public actor SessionCoordinator {
             }
         }
 
-        // A sentence of a video that starts as a stop does ("espera que eu vou te mostrar") stops nothing.
+        // A sentence of a video that starts as a stop does ("espera que eu vou te mostrar") stops nothing, and asks for nothing.
         let isBareStop = StopPhrases.stopsTheAssistant(transcript.text)
-        if transcript.measured == .loudspeaker, !isBareStop, stops {
+        if transcript.measured == .loudspeaker, !isBareStop, stops || unfollows {
             diagnose("stop ignored reason=loudspeaker")
             return
         }
@@ -1264,7 +1276,7 @@ public actor SessionCoordinator {
         // 1. Unambiguous stop commands ("para", "pare", "interrompe", "stop", "halt", "abort")
         // always interrupt immediately, even while confirmation is pending: there, a longer one that a video may have said
         // does not.
-        var stopsNow = !pausesPlayer && whichOne == nil && Self.isImmediateStopCommand(normalized: normalized)
+        var stopsNow = !pausesPlayer && whichOne == nil && !unfollows && Self.isImmediateStopCommand(normalized: normalized)
         if stopsNow, !isBareStop, pendingConfirmation != nil { stopsNow = await !mayBeThisMacsOwnSound(transcript) }
         if stopsNow {
             openQuestion = nil
@@ -1581,8 +1593,9 @@ public actor SessionCoordinator {
         let said = transcript.text.contains { $0.isLetter || $0.isNumber }
         let isAsked = pendingConfirmation?.id == id && endedQuestion?.id != id
         let normalized = TextNormalizer.normalize(transcript.text)
-        let stops = StopPhrases.isStop(normalized: normalized, config: .default, isAtWork: isAsked)
-            || StopPhrases.isRequestAtRest(normalized: normalized, config: .default)
+        let stops = !asksToUnfollow(transcript)
+            && (StopPhrases.isStop(normalized: normalized, config: .default, isAtWork: isAsked)
+                || StopPhrases.isRequestAtRest(normalized: normalized, config: .default))
         if let pending = pendingConfirmation, isAsked {
             guard said else {
                 await sayHowToAnswer(id, reason: "noWords")
@@ -1686,8 +1699,7 @@ public actor SessionCoordinator {
     private func prepareRoute(forPartial transcript: Transcript) async {
         // What is said now answers the model's question: it goes on with that request, in a call of its own. A plan
         // drafted from these words alone would never be used, and a "não" is not sent anywhere.
-        let answersWhichOne = dependencies.recentRequest.question(now: timeSource.now())?
-            .reply(to: transcript.text, isOpen: transcript.origin == .openMicrophone) != nil
+        let answersWhichOne = dependencies.recentRequest.question(now: timeSource.now()).flatMap { Self.reply(to: $0, in: transcript) } != nil
         if answersWhichOne || openQuestion.map({ timeSource.now() < $0.expiresAt }) == true {
             pendingPreparedRoute = nil
             await dependencies.router.cancelSpeculation()
@@ -2970,11 +2982,14 @@ public actor SessionCoordinator {
         // about which app was meant). It goes on the pill, not only to the speaker, which may be off.
         if steps.isEmpty, let reply = spokenReply?.trimmingCharacters(in: .whitespacesAndNewlines), !reply.isEmpty {
             guard !Task.isCancelled, activeTurnGeneration == generation else { return nil }
-            keepTheQuestion(about: transcript)
+            let asks = keepTheQuestion(about: transcript)
+            if asks { await rememberAsking(reply, generation: generation) }
+            guard canContinueGeneration(generation) else { return nil }
             launchDetachedTeardownIfActive(generation: generation)
             await presentFailure(reply, generation: generation)
             guard canContinueGeneration(generation) else { return nil }
-            await emitTiming(stage: .turnFinished, detail: "replied")
+            // As the model's question: the typing field waits for the answer.
+            await emitTiming(stage: .turnFinished, detail: asks ? "ask" : "replied")
             await transition(to: .idle, detail: nil, expectedGeneration: generation)
             return nil
         }
@@ -3218,10 +3233,22 @@ public actor SessionCoordinator {
     }
 
     /// The turn ends asking which item: a short answer goes on with it (`ItemQuestion`). An answer is not asked about again.
-    private func keepTheQuestion(about transcript: Transcript) {
+    /// Returns whether a question waits.
+    private func keepTheQuestion(about transcript: Transcript) -> Bool {
         guard turnChosenItem == nil, case let .item(request)? = turnIntent, !request.lacksText, let screen = currentObservation?.snapshot,
-              case let .several(items) = ItemButtonFinder(screen).find(request, pointer: turnPointer) else { return }
-        dependencies.recentRequest.ask(ItemQuestion(request, said: transcript.text, by: currentSpeaker, items: items, on: screen), at: timeSource.now())
+              case let .several(items) = ItemButtonFinder(screen).find(request, pointer: turnPointer),
+              let question = ItemQuestion(request, said: transcript.text, by: currentSpeaker, items: items, on: screen) else { return false }
+        dependencies.recentRequest.ask(question, at: timeSource.now())
+        return true
+    }
+
+    /// The conversation keeps that this was asked. Not the words, when they are of the ones it never keeps: it would forget
+    /// everything, and with it the question, before anybody answers.
+    private func rememberAsking(_ question: String, generation: UInt64) async {
+        turnReply = .asked(question)
+        var isKept = !RecentConversation.isSensitive(.init(said: "", outcome: .asked(question), thread: nil))
+        if isKept { isKept = await !isAboutMoney() }
+        if !isKept, activeTurnGeneration == generation { turnReply = nil }
     }
 
     /// Presses the button of an item and goes on with what it opens (`ItemFlow`), with no model. Each step has its own
@@ -7322,6 +7349,16 @@ public actor SessionCoordinator {
         let fallbackSeconds = Double(fallback.components.seconds) + Double(fallback.components.attoseconds) / 1e18
         let chosen = min(remainingSeconds, fallbackSeconds > 0 ? fallbackSeconds : remainingSeconds)
         return .nanoseconds(Int64(chosen * 1_000_000_000))
+    }
+
+    /// "Para de seguir a Ana Luz": a request as "deixa de seguir" is, and it stops nothing. While following her is what is being
+    /// done, it stops that.
+    private func asksToUnfollow(_ transcript: Transcript) -> Bool {
+        // Typed without capitals, "a ana luz" reads as "o cursor" does: with anything to stop, it is a stop.
+        let isTyped = transcript.origin == .typed && !hasWorkToStop
+        guard let undone = FastPathEngine().stopsFollowing(transcript.text, isTyped: isTyped) else { return false }
+        guard activeTurnTask != nil, turnRequest?.generation == activeTurnGeneration, case let .item(request)? = turnIntent else { return true }
+        return !request.isFollow(takenBackBy: undone)
     }
 
     private static func isImmediateStopCommand(normalized: String) -> Bool {

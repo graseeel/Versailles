@@ -1029,10 +1029,12 @@ public struct LiveSpeechCoordinator: Sendable {
         }
         // Nothing ran early: the unchanged final flow sees every word, including deferred risky clauses.
         if acted.isEmpty { return [LiveSpeechRequest(kind: .finalTurn(transcript), detail: localizedText("Concluindo o pedido", "Finishing the request"))] }
-        // "Cancela… a reunião das três", "chega… mais perto": the pause made a stop of the first word, and the whole is a request.
+        // "Cancela… a reunião das três", "chega… mais perto", "para de seguir… a Ana Luz": the pause made a stop of the first words, and the
+        // whole is a request.
         if acted.count == 1, acted[0].clause == .other, acted[0].action == nil,
            StopPhrases.cancelsSomethingElse(LiveSpeechTokens(transcript.text).words)
-            || StopPhrases.isRequestAtRest(normalized: TextNormalizer.normalize(transcript.text), config: .default),
+            || StopPhrases.isRequestAtRest(normalized: TextNormalizer.normalize(transcript.text), config: .default)
+            || fastPath.stopsFollowing(transcript.text) != nil,
            StopPhrases.isStop(normalized: TextNormalizer.normalize(acted[0].segment.text), config: .default) {
             return [LiveSpeechRequest(kind: .finalTurn(transcript), detail: localizedText("Concluindo o pedido", "Finishing the request"))]
         }

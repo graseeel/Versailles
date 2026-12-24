@@ -221,7 +221,7 @@ public final class RecentConversation: Sendable {
 
     // MARK: - What is not kept
 
-    private static func isSensitive(_ exchange: Exchange) -> Bool {
+    static func isSensitive(_ exchange: Exchange) -> Bool {
         let told: [String] = switch exchange.outcome {
         case let .answered(text), let .asked(text): [text]
         case let .did(steps): steps

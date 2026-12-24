@@ -48,8 +48,11 @@ struct OrdinaryClickTests {
     func item(_ item: Item, _ enabled: Bool) async throws {
         for afterReading in [true, false] {
             let one = element(item.role, item.raw, item.label, value: item.value, enabled: enabled, app: item.app)
-            let decision = try await decide("click @x", app: item.app, [one], request: "abre o site da wikipedia", afterReading: afterReading)
-            #expect(decision == .allow, "after reading: \(afterReading), \(decision)")
+            // A text for what looks disabled asks by itself.
+            for line in enabled ? ["click @x", #"type "oi" @x"#] : ["click @x"] {
+                let decision = try await decide(line, app: item.app, [one], request: "abre o site da wikipedia", afterReading: afterReading)
+                #expect(decision == .allow, "\(line), after reading: \(afterReading), \(decision)")
+            }
         }
     }
 
@@ -62,9 +65,11 @@ struct OrdinaryClickTests {
 
     @Test("a disabled item that says a command still asks", arguments: [(ElementRole.row, "AXRow", "Comprar agora"), (.button, "AXButton", "Enviar"), (.row, "AXRow", "Excluir conta")])
     func disabledCommand(_ role: ElementRole, _ raw: String, _ label: String) async throws {
-        let decision = try await decide("click @x", app: "com.example.shop", [element(role, raw, label, enabled: false, app: "com.example.shop")],
-                                        request: "resume isso", afterReading: true)
-        #expect(decision != .allow)
+        for line in ["click @x", #"type "oi" @x"#] {
+            let decision = try await decide(line, app: "com.example.shop", [element(role, raw, label, enabled: false, app: "com.example.shop")],
+                                            request: "resume isso", afterReading: true)
+            #expect(decision != .allow, "\(line)")
+        }
     }
 
     @Test("a click in a text only puts the cursor there, whatever the text says", arguments: [

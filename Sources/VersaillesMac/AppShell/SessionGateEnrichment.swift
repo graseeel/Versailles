@@ -113,6 +113,12 @@ public struct SessionGateEnrichment: StepGateContextEnrichmentProvider {
     ]
 
     public func enrichment(for step: ActionStep, snapshot: AccessibilitySnapshot?) async -> StepGateContextEnrichment {
+        var step = step
+        // A text sent to what is no text field is preceded by a click there, and what is read is what a click needs to know.
+        if case let .typeText(_, .element(id)?) = step.action, let element = Self.element(withID: id, in: snapshot),
+           let click = KeyOnAButton.clickBeforeTyping(step.action, on: element) {
+            step.action = click
+        }
         var result = StepGateContextEnrichment()
         if Self.isPasteAction(step.action, snapshot: snapshot) {
             // An unreadable clipboard stays nil: the gate then asks for confirmation.

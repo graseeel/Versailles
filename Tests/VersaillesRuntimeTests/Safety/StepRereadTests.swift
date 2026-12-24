@@ -37,6 +37,10 @@ struct StepRereadTests {
             // Fewer than the screen shows: they are not all there.
             #expect(await Self.ask(action, on: Self.mail()) { $0.setTextFields([]) }.again == nil)
         }
+        // A key asks where a part was not read, and nobody is asked again for it.
+        var focused = Self.mail()
+        focused.nodes[1].kids[0].isFocused = true
+        for key in ["return", "space"] { #expect(await Self.ask(.pressing(key), on: focused) { $0.setTextFields([Self.field("")]) }.asked.isEmpty) }
     }
 
     @Test("nothing is asked for a page read whole, for another button, or for another way to press")

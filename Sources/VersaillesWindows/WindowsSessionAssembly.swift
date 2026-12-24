@@ -319,6 +319,8 @@ public final class WindowsSessionAssembly: @unchecked Sendable {
     private var parakeet: WindowsParakeet?
     private let voiceModels = WindowsVoiceModels()
     private var fastPath: FastPathEngine?
+    private var rebuilding: Task<Void, Never>?
+    private var needsRebuild = false
 
     /// - Parameters:
     ///   - uiHost: native shell; when nil the overlay is effectively headless.
@@ -732,12 +734,28 @@ public final class WindowsSessionAssembly: @unchecked Sendable {
         await voiceModels.perform(command)
     }
 
-    /// Another model from now on: the session is built again, once the request under way ends.
-    private func voiceModelChanged() async {
-        while let state = await currentSession()?.state, ![.idle, .interrupted, .error].contains(state) {
-            try? await Task.sleep(for: .milliseconds(300))
+    /// Provider, voice, language or words changed: the session is built again, once the request under way ends. Changes that
+    /// come while it waits are in the same building.
+    @discardableResult
+    func sessionPartsChanged() -> Task<Void, Never> {
+        stateLock.withLock {
+            needsRebuild = true
+            if let rebuilding { return rebuilding }
+            let task = Task {
+                repeat {
+                    while let state = await currentSession()?.state, ![.idle, .interrupted, .error].contains(state) {
+                        try? await Task.sleep(for: .milliseconds(300))
+                    }
+                    stateLock.withLock { needsRebuild = false }
+                    await reloadConfiguration()
+                } while stateLock.withLock {
+                    if !needsRebuild { rebuilding = nil }
+                    return needsRebuild
+                }
+            }
+            rebuilding = task
+            return task
         }
-        await reloadConfiguration()
     }
 
     /// There is a recognizer for what the person says.
@@ -828,7 +846,7 @@ public final class WindowsSessionAssembly: @unchecked Sendable {
     /// Flat JSON describing the current configuration for
     /// `WindowsUIHost.showSettings`.
     public func settingsStateJSON() async -> String {
-        await voiceModels.connect(changed: { [weak self] in await self?.voiceModelChanged() },
+        await voiceModels.connect(changed: { [weak self] in await self?.sessionPartsChanged().value },
                                   show: { [uiHost] in uiHost?.settingsSetVoice(status: $0, menu: $1) })
         await voiceModels.refresh()
         let configuration = (try? configurationStore.load()) ?? ProvidersConfiguration()

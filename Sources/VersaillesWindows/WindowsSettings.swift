@@ -1,6 +1,7 @@
 import Foundation
 import VersaillesCore
 import VersaillesPlatform
+import VersaillesProviders
 import VersaillesRuntime
 
 /// Settings: what each page says and what each change does. The window only knows lines (`SettingsLine`).
@@ -15,6 +16,11 @@ public actor WindowsSettings {
         var computer: @Sendable () async -> HardwareInfo? = { nil }
         /// Of an installed app; a build made by hand has none.
         var version: String?
+        /// Provider, words, voice and language are parts the session is built with. The task ends when it is built again.
+        var sessionPartsChanged: @Sendable () -> Task<Void, Never> = { Task {} }
+        /// The person's yes to the notice about their Claude plan.
+        var acceptsClaudeRisk: @Sendable () async -> Bool = { false }
+        var test: @Sendable (ConfiguredProvider) async -> ProviderConnectionReport
     }
 
     private enum Event { case open(welcome: Bool), change(String) }
@@ -22,14 +28,24 @@ public actor WindowsSettings {
     nonisolated(unsafe) let defaults: UserDefaults
     let languages: [String]
     let outside: Outside
+    private let store: ConfigurationStore
+    private let secrets: any SecretStore
     private let events: AsyncStream<Event>.Continuation
     private var welcome = false
     private var microphone = PermissionStatus.unknown
     private var computer: HardwareInfo?
 
+    /// The provider as it is saved, and as the person left the fields. `draft` is nil while they are the same.
+    private var saved = WindowsProviderForm(), draft: WindowsProviderForm?
+    private var isUnreadable = false, hasSavedKey = false
+    private var form: WindowsProviderForm { draft ?? saved }
+    /// What the last save or test said, until something changes.
+    private var result: SettingsLine?
+    private(set) var test: Task<Void, Never>?
+
     /// `settings`: a suite of its own instead of the app's, in tests.
-    init(outside: Outside, settings: String? = nil, languages: [String] = Locale.preferredLanguages) {
-        (self.outside, self.languages) = (outside, languages)
+    init(store: ConfigurationStore, secrets: any SecretStore, outside: Outside, settings: String? = nil, languages: [String] = Locale.preferredLanguages) {
+        (self.store, self.secrets, self.outside, self.languages) = (store, secrets, outside, languages)
         defaults = settings.flatMap { UserDefaults(suiteName: $0) } ?? .standard
         let (events, event) = AsyncStream<Event>.makeStream()
         self.events = event
@@ -72,7 +88,15 @@ public actor WindowsSettings {
         let on = value == "1"
         switch id {
         case "window.activated": await look()
-        case "window.closed": return welcome = false
+        case "window.closed":
+            welcome = false
+            return await edit { $0 = saved }
+        case "provider.type": await edit { $0.choose(value) }
+        case "provider.model": await edit { $0.model = value }
+        case "provider.key": await edit { $0.key = value.trimmingCharacters(in: .whitespacesAndNewlines) }
+        case "provider.address": await edit { $0.address = value }
+        case "provider.decides": await edit { $0.decides = on }
+        case "provider.save": await save()
         case "typing": TypingMode(rawValue: value).map { TypingSettings(mode: $0).save(to: defaults) }
         case "visibility": ActionVisibility(rawValue: value).map { ActionVisibilitySettings(visibility: $0).save(to: defaults) }
         case "confirm.restore": confirmations.save(.default)
@@ -93,6 +117,7 @@ public actor WindowsSettings {
     private func look() async {
         microphone = await outside.microphone()
         if computer == nil { computer = await outside.computer() }
+        await readProvider()
     }
 
     private var confirmations: UserDefaultsConfirmationPreferencesStore { .init(defaults: defaults) }
@@ -102,6 +127,137 @@ public actor WindowsSettings {
         var preferences = confirmations.load()
         if on { preferences.asksBefore.insert(category) } else { preferences.asksBefore.remove(category) }
         confirmations.save(preferences)
+    }
+}
+
+// MARK: - The provider
+
+extension WindowsSettings {
+    private func readProvider() async {
+        let configuration = try? store.loadIfPresent() ?? ProvidersConfiguration()
+        isUnreadable = configuration == nil
+        saved = WindowsProviderForm(configuration ?? ProvidersConfiguration())
+        // Once another provider takes its place, nothing else says which server its key is for. The one of this page has the last word.
+        for entry in (configuration?.providers ?? []) + [saved.saved].compactMap({ $0 }) {
+            if let ref = entry.secretRef { defaults.set(entry.baseURL?.absoluteString ?? "", forKey: Self.addressKey(ref)) }
+        }
+        await lookForKey()
+    }
+
+    /// Of the provider that is chosen, not only of the saved one.
+    private func lookForKey() async { hasSavedKey = await hasKey(form, in: (try? store.load()) ?? ProvidersConfiguration()) }
+
+    /// One is saved that may go to the address of these fields.
+    private func hasKey(_ form: WindowsProviderForm, in configuration: ProvidersConfiguration) async -> Bool {
+        guard let ref = form.secretRef(in: configuration),
+              form.mayUse(ref, in: configuration, typedFor: defaults.string(forKey: Self.addressKey(ref))) else { return false }
+        return (try? await secrets.secret(for: ref)) ?? nil != nil
+    }
+
+    /// Where the address a key was typed for is kept.
+    private static func addressKey(_ ref: SecretRef) -> String { "Versailles.keyAddress.\(ref.name)" }
+
+    private func edit(_ change: (inout WindowsProviderForm) -> Void) async {
+        var form = form
+        change(&form)
+        draft = form == saved ? nil : form
+        // A test of what the fields no longer say is about something else.
+        test?.cancel()
+        (test, result) = (nil, nil)
+        await lookForKey()
+    }
+
+    /// All of it or nothing, and then the test.
+    private func save() async {
+        guard test == nil else { return }
+        guard let before = try? store.loadIfPresent() ?? ProvidersConfiguration() else { return isUnreadable = true }
+        let form = form, ref = form.secretRef(in: before)
+        do {
+            let after = try form.apply(to: before, hasKey: await hasKey(form, in: before))
+            if form.kind.entry.type == .claudeCodeSubscription, !(await outside.acceptsClaudeRisk()) {
+                return refuse("Sem aceitar o risco, nada foi salvo.", "Without accepting the risk, nothing was saved.")
+            }
+            try store.save(after)
+            if let ref, !form.key.isEmpty {
+                do { try await secrets.setSecret(Secret(form.key), for: ref) } catch {
+                    try store.save(before)
+                    return refuse("O Windows não guardou a chave, e nada foi alterado.", "Windows did not store the key, and nothing was changed.")
+                }
+            }
+        } catch WindowsProviderForm.Problem.noModel {
+            return refuse("Escolha ou digite o modelo antes de salvar.", "Choose or enter the model before saving.")
+        } catch WindowsProviderForm.Problem.model {
+            return refuse("Esse nome de modelo não é aceito. Use letras, números e . _ : / @ + -, sem espaços.",
+                          "That model name is not accepted. Use letters, numbers and . _ : / @ + -, without spaces.")
+        } catch WindowsProviderForm.Problem.address {
+            return refuse("Endereço não aceito. Use https://, sem espaços. http:// só vale para este computador.",
+                          "Address not accepted. Use https://, without spaces. http:// only works for this computer.")
+        } catch {
+            return refuse("Não deu para salvar. Veja se há espaço no disco e tente de novo.", "Could not save. Check the space on the disk and try again.")
+        }
+        draft = nil
+        await readProvider()
+        _ = outside.sessionPartsChanged()
+        guard let entry = saved.saved else { return }
+        result = .status(.plain, text("Testando…", "Testing…"))
+        test = Task {
+            let report = await outside.test(entry)
+            guard !Task.isCancelled else { return }
+            (test, result) = (nil, .status(report.isSuccess ? .ok : .bad, report.messagePtBR))
+            outside.update(SettingsLine.encode(lines))
+        }
+    }
+
+    private func refuse(_ portuguese: String, _ english: String) { result = .status(.bad, text(portuguese, english)) }
+
+    private var providerStatus: SettingsLine {
+        if isUnreadable {
+            let file = store.fileURL.path.replacingOccurrences(of: "/", with: "\\")
+            return .status(.bad, text("Não deu para ler os provedores salvos, então nada muda. O arquivo é \(file)",
+                                      "The saved providers could not be read, so nothing changes. The file is \(file)"))
+        }
+        return result ?? .status(.plain, draft == nil ? "" : text("Ainda não salvo", "Not saved yet"))
+    }
+
+    private var providersPage: [SettingsLine] {
+        let form = form, kind = form.kind
+        var lines: [SettingsLine] = [
+            .page(.providers, title: text("Provedores", "Providers"),
+                  detail: text("Quem entende o pedido e escreve as respostas. Pode receber seu comando, textos e imagens da tela.",
+                               "Who understands the request and writes the answers. It may get your command, texts and images of the screen.")),
+        ]
+        if welcome {
+            lines.append(.note(text("Boas-vindas ao Versailles! Escolha seu provedor, cole a chave e clique em Salvar e testar. Depois, veja o atalho na seção Atalho.",
+                                    "Welcome to Versailles! Choose your provider, paste the key and click Save and test. Then see your shortcut in the Shortcut section.")))
+        }
+        lines += [
+            .group(text("Seu provedor", "Your provider")),
+            .row(text("Provedor", "Provider")),
+            .list("provider.type", value: form.label, width: 318, form.choices.map { .init(value: $0.label, title: text($0.portuguese, $0.english)) }),
+            .row(text("Modelo", "Model")),
+            .text("provider.model", value: form.model, width: 318, hint: text("Nome do modelo", "Model name")),
+        ]
+        if kind.hasKey {
+            lines += [
+                .row(text("Chave de API", "API key"), text("Fica guardada no Gerenciador de Credenciais do Windows.", "Kept in the Windows Credential Manager.")),
+                .secret("provider.key", typed: !form.key.isEmpty,
+                        hint: hasSavedKey ? text("Chave salva. Deixe em branco para manter.", "Key saved. Leave blank to keep it.") : ""),
+            ]
+        }
+        if kind.hasAddress {
+            lines += [
+                .row(text("Endereço da API", "API address")),
+                .text("provider.address", value: form.address, width: 318, hint: kind.label == "openAICompatible" ? "https://" : text("Endereço padrão", "Default address")),
+            ]
+        }
+        if form.service != nil {
+            lines += [
+                .row(text("Usar a mesma chave para decidir", "Use the same key to decide"),
+                     text("Decidir é escolher o que fazer na tela.", "Deciding is choosing what to do on the screen.")),
+                .toggle("provider.decides", form.decides),
+            ]
+        }
+        return lines + [.row(""), providerStatus, .button("provider.save", text("Salvar e testar", "Save and test"), .main)]
     }
 }
 
@@ -133,14 +289,6 @@ extension WindowsSettings {
     ) -> SettingsLine {
         .option(id, value: value.rawValue, on: value.rawValue == now.rawValue, title: title, detail: detail,
                 badge: value.rawValue == factory.rawValue ? text("Padrão", "Default") : "", sample: sample, word: sample == .none ? "" : text("Ouvindo", "Listening"))
-    }
-
-    private var providersPage: [SettingsLine] {
-        [.page(.providers, title: text("Provedores", "Providers"),
-               detail: text("Quem entende o pedido e escreve as respostas. Pode receber seu comando, textos e imagens da tela.",
-                            "Who understands the request and writes the answers. It may get your command, texts and images of the screen."))]
-            + (welcome ? [.note(text("Boas-vindas ao Versailles! Escolha seu provedor, cole a chave e clique em Salvar e testar. Depois, veja o atalho na seção Atalho.",
-                                     "Welcome to Versailles! Choose your provider, paste the key and click Save and test. Then see your shortcut in the Shortcut section."))] : [])
     }
 
     private var voicePage: [SettingsLine] {

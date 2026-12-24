@@ -653,7 +653,8 @@ public struct FastPathEngine: Sendable {
         ) {
         case let .local(actions):
             let reason = stripped.hasWakeWord ? FastPathReason.wakeWord : FastPathReason.openSessionCommand
-            return FastPathDecision(addressed: true, stop: false, route: .local, actions: actions, reason: reason)
+            return FastPathDecision(addressed: true, stop: false, route: .local, actions: actions, reason: reason,
+                                    textPlacement: grammar.placement(of: actions, dictatedIn: bodyOriginal))
         case let .intent(intent):
             // Resolved on the screen by the caller: no canonical line here. A volume command says so in its reason.
             let reason: FastPathReason = switch intent {

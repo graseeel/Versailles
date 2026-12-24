@@ -137,6 +137,8 @@ extension FastPathEngine {
             return nil
         }
         guard !words[kept].allSatisfy(TextPlace.pointers.contains) else { return nil }
+        // "Anota nas notas quanto custa a obra" asks for the answer, which is on the screen.
+        if !isIntroduced, WritingRequest.asksForAnAnswer(["anota"] + (start == place.lowerBound ? words[place.upperBound...] : words[kept])) { return nil }
         // "Anota nas notas uma lista de presentes" asks for the list.
         if !isIntroduced, WrittenComposition.isComposition(words[kept].joined(separator: " ")) {
             guard WritingRequest.read(["escreve"] + words[kept], afterText: false)?.isWhole == true else { return nil }

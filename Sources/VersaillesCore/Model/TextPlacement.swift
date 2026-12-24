@@ -20,6 +20,8 @@ public enum TextPlacement: Hashable, Sendable {
     case beside(String)
     /// On a line of its own above everything: a title.
     case atTop
+    /// On a line of its own below everything.
+    case atEnd
     /// Right after what is selected, which stays as it is.
     case afterSelected
     /// Where the cursor is, apart from the words on its two sides and never inside one: on a line of its own in a list.
@@ -66,6 +68,7 @@ public enum TextPlacement: Hashable, Sendable {
             return TextSelection(range: start..<end, before: isGlued ? "\n" : "", foundText: isGlued)
         case .atTop:
             return TextSelection(range: 0..<0, before: "", after: isEmpty ? "" : "\n", foundText: true)
+        case .atEnd: return TextPlacement.ownLine.selection(in: value, selected: nil)
         case .afterSelected:
             let chosen = (selected ?? units.count..<units.count).clamped(to: units.indices)
             guard let last = units[chosen].lastIndex(where: Self.isInk) else { return TextSelection(range: chosen.upperBound..<chosen.upperBound, before: "", foundText: true) }

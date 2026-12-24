@@ -7,7 +7,8 @@ import VersaillesCore
 ///
 /// Fixed words and the clock, chosen by the verbs of the person's own words: never what they said, nor anything of the screen.
 enum RequestHints {
-    static func note(for request: String, now: Date, calendar: Calendar) -> String? {
+    /// `isInAField`: whether a field that takes text has the focus on the screen.
+    static func note(for request: String, isInAField: Bool = true, now: Date, calendar: Calendar) -> String? {
         let words = words(request)
         var hints: [String] = []
         if keepsAnAddress(words) { hints.append(keepingTheAddress) } else if copies(words) { hints.append(copying) }
@@ -32,6 +33,11 @@ enum RequestHints {
         if renamesAFile(words) { hints.append(renaming) }
         if scrolls(words) { hints.append(scrolling) }
         if writesAtTheStart(words) { hints.append(atTheStart) }
+        if WritingRequest.keepsAnAnswer(request) {
+            hints.append(isInAField ? answering : answering + inNoField)
+        } else if WritingRequest.saysWhatToWrite(request) {
+            hints.append(writing + (isInAField ? inTheField : inNoField))
+        }
         return hints.isEmpty ? nil : hints.joined(separator: "\n")
     }
 
@@ -470,6 +476,18 @@ enum RequestHints {
     static func isMadeHere(_ words: [String]) -> Bool {
         writesToSomeone(words) || makesAMail(words) || later(words) != nil || asksForAnEventInTime(words) || renamesAFile(words)
     }
+
+    /// "Anota quanto custa a obra", "jot down when it starts".
+    private static let answering = "<user> asks for something to be written down, and not told: never write answer, nor a # screen line. What is typed is the "
+        + "answer, never the question. Find it on this screen (scroll to it if it is not here) and put it in the first line, \"# write: …\", for it is gone once "
+        + "another app is in front. Then type it where they say, else in a new note: open the notes app and press cmd+n."
+    /// "Escreve pra ela que eu chego tarde", "write the total", and "escreve oi" with no field to take it.
+    private static let writing = "<user> says what to write. What they would tell somebody (\"that I'm late\", \"que eu topo\"), write as they would say it to them; "
+        + "what is shown here (\"the total\"), write as it is shown. An order about it (\"mas não manda\", \"don't send it\") is for you, and is never typed. To "
+        + "write is not to send: once it is typed write done, unless they say to send."
+    private static let inTheField = " With no place said it goes in the field with the focus: ask nothing."
+    private static let inNoField = " No listed field has the focus, and with nothing to take them letters are commands: never type first. An open document takes "
+        + "them as it is; else click the field it is for, then type; with neither on this screen, open the notes app and press cmd+n, then type."
 
     // MARK: - Words
 

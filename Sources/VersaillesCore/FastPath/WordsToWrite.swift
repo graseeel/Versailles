@@ -26,7 +26,7 @@ public enum WordsToWrite {
         return capital(String(rest))
     }
 
-    private static func capital(_ text: String) -> String { text.prefix(1).uppercased() + text.dropFirst() }
+    static func capital(_ text: String) -> String { text.prefix(1).uppercased() + text.dropFirst() }
 
     /// After "que", what makes an exclamation or a question of it.
     private static let exclaimed: Set<String> = [

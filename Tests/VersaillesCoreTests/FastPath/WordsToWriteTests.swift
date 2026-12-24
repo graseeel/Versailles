@@ -13,12 +13,13 @@ struct WordsToWriteTests {
         return text
     }
 
-    // MARK: - "Escreve que…"
+    // MARK: - "Escreve: que…"
 
+    /// With no colon it is told, and a model puts it in words (`DictatedWordsTests`).
     @Test(arguments: [
-        ("Escreve que eu ligo mais tarde.", "Eu ligo mais tarde."), ("escreve que a versão nova sai amanhã", "A versão nova sai amanhã"), ("Digita que cheguei", "Cheguei"),
-        ("escreva que não vou", "Não vou"), ("escreve que Ana chegou", "Ana chegou"), ("escreve que dia 10 eu viajo", "Dia 10 eu viajo"), ("escreve que isso não dá certo", "Isso não dá certo"),
-        ("Write that I'll call later.", "I'll call later."), ("write that the meeting moved", "The meeting moved"), ("type that we are late", "We are late"), ("write that Bia called", "Bia called"),
+        ("Escreve: que eu ligo mais tarde.", "Eu ligo mais tarde."), ("escreve: que a versão nova sai amanhã", "A versão nova sai amanhã"), ("Digita: que cheguei", "Cheguei"),
+        ("escreva: que não vou", "Não vou"), ("escreve: que Ana chegou", "Ana chegou"), ("escreve: que dia 10 eu viajo", "Dia 10 eu viajo"), ("escreve no chat: que isso não dá certo", "Isso não dá certo"),
+        ("Write: that I'll call later.", "I'll call later."), ("write: that the meeting moved", "The meeting moved"), ("type: that we are late", "We are late"), ("write here: that Bia called", "Bia called"),
     ])
     func theWordThatTiesTheTextToTheOrderGoes(_ said: String, _ text: String) { #expect(typed(said) == text) }
 
@@ -34,7 +35,7 @@ struct WordsToWriteTests {
     @Test(arguments: [
         ("Escreve uma lista de compras", nil), ("escreve uma lista de filmes pra ver", nil), ("escreve um convite pra minha festa", nil), ("escreve uma mensagem de aniversário", nil),
         ("Write a packing list for the beach", nil), ("write an invitation to my party", nil), ("write a birthday message", nil),
-        ("escreve que a lista de compras tá pronta", "A lista de compras tá pronta"), ("escreve que mandei um convite", "Mandei um convite"), ("write that the packing list is ready", "The packing list is ready"),
+        ("escreve: que a lista de compras tá pronta", "A lista de compras tá pronta"), ("escreve: que mandei um convite", "Mandei um convite"), ("write: that the packing list is ready", "The packing list is ready"),
     ] as [(String, String?)])
     func whatIsToBeMadeIsNotDictated(_ said: String, _ text: String?) { #expect(typed(said) == text) }
 
@@ -45,7 +46,7 @@ struct WordsToWriteTests {
         ("digita oi, vírgula, tudo bem, ponto de interrogação", "oi, tudo bem?"), ("escreve cheguei ponto final vou dormir", "cheguei. Vou dormir"), ("Escreve até amanhã, ponto final.", "até amanhã."),
         ("escreve leite nova linha pão", "leite\nPão"), ("escreve oi Ana, novo parágrafo, vou de noite", "oi Ana\n\nVou de noite"), ("digita que legal exclamação", "que legal!"),
         ("escreve ele disse abre aspas vou fecha aspas e foi", "ele disse \"vou\" e foi"), ("escreve pão ponto e vírgula leite", "pão; leite"), ("escreve deu 3 vírgula 5", "deu 3,5"),
-        ("escreve que eu vou vírgula sim", "Eu vou, sim"),
+        ("escreve: que eu vou vírgula sim", "Eu vou, sim"),
         ("Write agenda, colon, budget and team.", "agenda: budget and team."), ("type hi Bia comma how are you question mark", "hi Bia, how are you?"), ("write see you tomorrow, period.", "see you tomorrow."),
         ("write milk new line bread", "milk\nBread"), ("type he said open quote yes close quote", "he said \"yes\""), ("write great exclamation point", "great!"), ("write stop full stop go", "stop. Go"),
     ])

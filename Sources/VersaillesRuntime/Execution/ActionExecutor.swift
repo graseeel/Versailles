@@ -1025,7 +1025,14 @@ public struct ActionExecutor: Sendable {
             try Task.checkCancellation()
             var text = asked, atOnce = false, byKeys = false, takesAway = false
             var lineBreak: KeyCombo? = Self.returnKey, cursor: CursorLeft?, wasSelected: TextPlacement?
-            if case let .instead(old, _)? = textPlacement, !text.isEmpty {
+            if case .instead("", _)? = textPlacement, !text.isEmpty {
+                guard !ControlCharacterPolicy.containsForbidden(text) else { throw TargetResolutionError.controlCharacter }
+                // A text that was all taken away goes back there, and only while nothing else is. Its lines were in this box.
+                guard try await fieldInFront(field, context: context).value?.allSatisfy(\.isWhitespace) == true else {
+                    throw VersaillesError.invalidInput(ExistingTextProtection.unseenTextReason)
+                }
+                if !mayBreakTheLine { lineBreak = Self.softReturnKey }
+            } else if case let .instead(old, _)? = textPlacement, !text.isEmpty {
                 guard !ControlCharacterPolicy.containsForbidden(text) else { throw TargetResolutionError.controlCharacter }
                 // A text that has lines got them there, with the key that a message box leaves for that. In any other, none is known.
                 if !mayBreakTheLine { lineBreak = [old, field.value ?? ""].contains(where: Self.hasLines) ? Self.softReturnKey : nil }
@@ -1079,7 +1086,7 @@ public struct ActionExecutor: Sendable {
                 await tracker.markEffectApplied()
                 return
             }
-            let key = await asThisMacTakesIt(combo, in: app, approved: approvedTarget)
+            let key = await asThisMacTakesIt(combo, in: app)
             try Task.checkCancellation()
             await tracker.use(.keys)
             try await input.execute(.press(key))
@@ -2127,13 +2134,22 @@ public struct ActionExecutor: Sendable {
 
     /// The start and the end of a text, asked for with the keys of other systems: Command or Control with Home or End. In a text of a Mac
     /// those only scroll, so the cursor stays where it was and what is typed next goes in there. The ones that move it have the arrows. A
-    /// sheet, a list and a page take the others as they come, and a shell goes to its marks with the arrows.
-    private func asThisMacTakesIt(_ combo: KeyCombo, in app: AppRef, approved: ScreenElement?) async -> KeyCombo {
+    /// sheet, a list and a page take the others as they come, a shell goes to its marks with the arrows and the file manager opens what is
+    /// selected. In a box with nothing in it the arrow may be for the last message sent. With no answer about the focus, nobody knows which it is.
+    private func asThisMacTakesIt(_ combo: KeyCombo, in app: AppRef) async -> KeyCombo {
         guard let arrow = ["home": "up", "end": "down"][combo.key], !combo.modifiers.isDisjoint(with: [.command, .control]),
-              !combo.modifiers.contains(.option), !KnownApplications.isTerminal(app.bundleID),
-              let focused = await focusedNow(in: app) ?? approved, focused.role != .comboBox, Self.takesText(focused) else { return combo }
+              !combo.modifiers.contains(.option), !KnownApplications.isTerminal(app.bundleID), app.bundleID?.lowercased() != "com.apple.finder",
+              let focused = await focusedNow(in: app), focused.role != .comboBox, Self.takesText(focused),
+              focused.value?.contains(where: { !$0.isWhitespace }) == true, !Self.isOfACell(focused) else { return combo }
         return (try? KeyCombo(
             key: Self.movesWithHomeAndEnd(app) ? combo.key : arrow, modifiers: combo.modifiers.subtracting([.control]).union([.command]))) ?? combo
+    }
+
+    /// Whether a box is where a cell of a sheet is written, called by its place: "B12", "Célula AA7".
+    private static func isOfACell(_ box: ScreenElement) -> Bool {
+        [box.title, box.label, box.help].contains { name in
+            name?.split(separator: " ").last.map { $0.wholeMatch(of: /[A-Z]{1,3}[1-9][0-9]*/) != nil } == true
+        }
     }
 
     private func focusedNow(in app: AppRef) async -> ScreenElement? { try? await accessibility.focusedElementNow(in: app) }

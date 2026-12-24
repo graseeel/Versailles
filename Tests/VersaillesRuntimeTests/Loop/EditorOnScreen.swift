@@ -34,8 +34,17 @@ final class EditorOnScreen: AccessibilityReader, InputDriver, TextInserter, @unc
         var applies = false
     }
 
+    /// What is around the text: the window, the page in it, the name over it and the row that is open in a list beside it.
+    struct Scene: Sendable {
+        var title = "Sem título", window: UInt64?, page: UInt64?
+        var header: String?, row: String?
+        /// Over the text, below the header.
+        var messages: [String] = []
+    }
+
     private struct State {
         var fields: [Field], focused: String?
+        var scene = Scene(), answersFocus = true
         var front: AppRef?
         var applied: [String: String] = [:]
         var undone: [(key: String, text: String, selected: Range<Int>)] = []
@@ -101,6 +110,13 @@ final class EditorOnScreen: AccessibilityReader, InputDriver, TextInserter, @unc
     /// The cursor goes to the start of the text, as in a document that was just opened.
     func goToTheTop() { with { state in if let at = state.fields.firstIndex(where: { $0.key == "body" }) { state.fields[at].selected = 0..<0 } } }
     func focus(on key: String?) { with { $0.focused = key } }
+    /// The person opens another note, another conversation or another tab, with the cursor at the end of what is there.
+    func open(_ text: String, _ scene: Scene? = nil) {
+        change { _ in text }
+        with { state in if let scene { state.scene = scene } }
+    }
+    /// The application is too busy to say where the focus is.
+    func stopsAnsweringTheFocus() { with { $0.answersFocus = false } }
     /// Another application comes to the front by itself.
     func leave(to app: AppRef) { with { $0.front = app } }
     /// What happens as soon as this many blocks of text were typed, before the next key.
@@ -250,7 +266,7 @@ final class EditorOnScreen: AccessibilityReader, InputDriver, TextInserter, @unc
     /// The application in front and its window, read in short. Nothing gets another number: a step may still point at the last reading.
     var glance: ObservationUpdate {
         with { ObservationUpdate(snapshot: AccessibilitySnapshot(
-            app: $0.front ?? app, windowTitle: "Sem título", elements: [], capturedAt: Date(timeIntervalSince1970: 1_700_000_000))) }
+            app: $0.front ?? app, windowTitle: $0.scene.title, elements: [], capturedAt: Date(timeIntervalSince1970: 1_700_000_000))) }
     }
 
     /// The window as the session gets it: a value the planner may not see says only how long it is.
@@ -264,9 +280,18 @@ final class EditorOnScreen: AccessibilityReader, InputDriver, TextInserter, @unc
                 state.ids[id] = (field.key, element)
                 elements.append(element)
             }
+            let scene = state.scene, body = state.fields.first { $0.key == "body" }?.frame ?? Rect(x: 0, y: 0, width: 0, height: 0)
+            for (index, text) in ([scene.header].compactMap { $0 } + scene.messages).enumerated() {
+                elements.append(ScreenElement(id: ElementID(rawValue: "t\(index)"), role: .staticText, rawRole: "AXStaticText", value: text,
+                                              frame: Rect(x: body.origin.x + 10, y: Double(index) * 4, width: 120, height: 4), app: app))
+            }
+            if let row = scene.row {
+                elements.append(ScreenElement(id: ElementID(rawValue: "r"), role: .row, rawRole: "AXRow", label: row, frame: Rect(x: 0, y: 200, width: 150, height: 40), isSelected: true, app: app))
+            }
             var snapshot = AccessibilitySnapshot(
-                app: app, windowTitle: "Sem título", elements: elements, capturedAt: Date(timeIntervalSince1970: 1_700_000_000),
-                focusedElement: elements.first(where: \.isFocused)?.id)
+                app: app, windowTitle: scene.title, elements: elements, capturedAt: Date(timeIntervalSince1970: 1_700_000_000),
+                focusedElement: elements.first(where: \.isFocused)?.id, pageFingerprint: scene.page)
+            snapshot.windowIdentity = scene.window
             let hidden = ObservationValuePolicy.classify(snapshot)
             let metadata = ObservationMetadataExtractor.make(
                 snapshot: snapshot, frontmost: .external(app), image: nil, ownProcessID: own.pid, ownBundleIdentifiers: ["dev.versailles.app"], valueClassification: hidden)
@@ -289,7 +314,10 @@ final class EditorOnScreen: AccessibilityReader, InputDriver, TextInserter, @unc
     }
 
     func focusedElementNow(in app: AppRef) async throws -> ScreenElement? {
-        with { state in state.fields.first { $0.key == state.focused }.map { element($0, id: ElementID(rawValue: "focus"), state) } }
+        try with { state in
+            guard state.answersFocus else { throw VersaillesError.timeout }
+            return state.fields.first { $0.key == state.focused }.map { element($0, id: ElementID(rawValue: "focus"), state) }
+        }
     }
 
     func pin(_ approved: ScreenElement) async throws -> ScreenElement {

@@ -104,16 +104,16 @@ struct TextAsItWasTests {
         #expect(editor.messages.isEmpty)
     }
 
-    /// All of it was taken away as they asked, and is there again. Where its line breaks may send it, the gate asks as it does of any text.
+    /// All of it was taken away as they asked, and is there again, with nobody asked. In a chat its lines go back as lines, and send nothing.
     @Test func whatWasErasedComesBack() async {
         for (text, isAChat) in [(Self.note, false), ("Oi Bia, chego às dez.", true), (Self.note, true)] {
-            let editor = EditorOnScreen(text, height: isAChat ? 60 : 600, corrections: .none, returnSends: isAChat), mayBeSent = isAChat && text == Self.note
+            let editor = EditorOnScreen(text, height: isAChat ? 60 : 600, corrections: .none, returnSends: isAChat)
             let desk = Desk(editor, plans: ["press cmd+a\npress delete\ndone"])
             await desk.say("apaga tudo", approves: true)
             #expect(editor.text.isEmpty, "\(desk.steps)")
             await desk.say("volta como estava")
-            #expect(editor.text == (mayBeSent ? "" : text) && editor.messages.isEmpty, "\(editor.text) \(desk.notices)")
-            #expect(desk.asked.isEmpty == !mayBeSent && desk.model.requests.count <= 1)
+            #expect(editor.text == text && editor.messages.isEmpty, "\(editor.text) \(desk.notices)")
+            #expect(desk.asked.isEmpty && desk.model.requests.count <= 1)
         }
     }
 
@@ -262,12 +262,12 @@ struct TextAsItWasTests {
     }
 
     @Test func aTextWithASecretIsNotKept() {
-        let app = AppRef(bundleID: "com.example.editor", name: "Editor", pid: 720)
-        #expect(ChangedText(before: "Senha do cofre: 4471-azul", after: "Senha do cofre: 4471-verde", app: app) == nil)
-        #expect(ChangedText(before: "Cartão 4111 1111 1111 1111", after: "Cartão novo", app: app) == nil)
-        #expect(ChangedText(before: " \n", after: "Oi", app: app) == nil && ChangedText(before: "Oi", after: "Oi", app: app) == nil)
-        #expect(ChangedText(before: "Dinheiro ou cartão", after: "Dinheiro", app: app) != nil)
-        #expect(ChangedText(before: String(repeating: "mar ", count: 15_001), after: "mar", app: app) == nil, "too long to keep")
+        let place = ChangedText.Place(app: AppRef(bundleID: "com.example.editor", name: "Editor", pid: 720))
+        #expect(ChangedText(before: "Senha do cofre: 4471-azul", after: "Senha do cofre: 4471-verde", at: place) == nil)
+        #expect(ChangedText(before: "Cartão 4111 1111 1111 1111", after: "Cartão novo", at: place) == nil)
+        #expect(ChangedText(before: " \n", after: "Oi", at: place) == nil && ChangedText(before: "Oi", after: "Oi", at: place) == nil)
+        #expect(ChangedText(before: "Dinheiro ou cartão", after: "Dinheiro", at: place) != nil)
+        #expect(ChangedText(before: String(repeating: "mar ", count: 15_001), after: "mar", at: place) == nil, "too long to keep")
     }
 
     // MARK: - Who asks
@@ -312,7 +312,7 @@ struct TextAsItWasTests {
         let now = { desk.time.source.now() }
         #expect(conversation.goesOn("Volta como estava.", locale: "pt-BR", now: now()) != true)
         await desk.say("Deixa mais formal.")
-        #expect(conversation.goesOn("Volta como estava.", locale: "pt-BR", now: now()) == true && conversation.goesOn("Put it back.", locale: "en-US", now: now()) == true)
+        #expect(conversation.goesOn("Volta como estava.", locale: "pt-BR", now: now()) == true && conversation.goesOn("Put the text back.", locale: "en-US", now: now()) == true)
         #expect(conversation.goesOn("Volta pra casa.", locale: "pt-BR", now: now()) != true)
         desk.time.advance(by: .seconds(40))
         #expect(conversation.goesOn("Volta como estava.", locale: "pt-BR", now: now()) != true)
@@ -320,19 +320,26 @@ struct TextAsItWasTests {
 
     // MARK: - By itself
 
-    private static let app = AppRef(bundleID: "com.example.editor", name: "Editor", pid: 720)
-    private static func change(_ before: String, _ after: String) -> ChangedText { ChangedText(before: before, after: after, app: app)! }
+    private static let here = ChangedText.Place(app: AppRef(bundleID: "com.example.editor", name: "Editor", pid: 720))
+    private static func change(_ before: String, _ after: String) -> ChangedText { ChangedText(before: before, after: after, at: here)! }
 
     @Test func goingBackStopsWhereTheTextIsAnother() throws {
         let one = Self.change("Um texto qualquer", "Dois textos quaisquer"), two = Self.change("Dois textos quaisquer", "Três textos quaisquer")
-        let last = try #require(ChangedText.goBack(.last, from: "Três textos quaisquer", in: Self.app, after: [one, two]))
+        let last = try #require(ChangedText.goBack(.last, from: "Três textos quaisquer", in: Self.here, after: [one, two]))
         #expect(last.whole == "Dois textos quaisquer" && last.left == [one])
-        let first = try #require(ChangedText.goBack(.first, from: "Três textos quaisquer\n", in: Self.app, after: [one, two]))
+        let first = try #require(ChangedText.goBack(.first, from: "Três textos quaisquer\n", in: Self.here, after: [one, two]))
         #expect(first.whole == "Um texto qualquer" && first.left.isEmpty)
-        #expect(ChangedText.goBack(.last, from: "Nada disso", in: Self.app, after: [one, two]) == nil)
-        #expect(ChangedText.goBack(.last, from: "Três textos quaisquer, e outros Três textos quaisquer", in: Self.app, after: [one, two]) == nil, "nobody can say which")
-        #expect(ChangedText.goBack(.last, from: "Três textos quaisquer", in: AppRef(bundleID: "com.example.other", name: "Outro", pid: 9), after: [one, two]) == nil)
-        #expect(ChangedText.goBack(.last, from: "Dois textos quaisquer", in: Self.app, after: [one, two])?.whole == "Um texto qualquer", "the last one was undone by hand")
+        #expect(ChangedText.goBack(.last, from: "Nada disso", in: Self.here, after: [one, two]) == nil)
+        #expect(ChangedText.goBack(.last, from: "Três textos quaisquer, e outros Três textos quaisquer", in: Self.here, after: [one, two]) == nil, "nobody can say which")
+        #expect(ChangedText.goBack(.last, from: "Três textos quaisquer", in: .init(app: AppRef(bundleID: "com.example.other", name: "Outro", pid: 9)), after: [one, two]) == nil)
+        #expect(ChangedText.goBack(.last, from: "Dois textos quaisquer", in: Self.here, after: [one, two])?.whole == "Um texto qualquer", "the last one was undone by hand")
+    }
+
+    /// The last change is of this text, and too much of it is another by now: the one before it is no way back from here.
+    @Test func whatWasBeforeIsNoWayBack() {
+        let one = Self.change("Ana traz a torta e Léo traz o suco", "Ana traz o bolo e Léo traz o suco"), two = Self.change(one.after, "Ana traz o bolo de cenoura e Léo traz o suco de uva amanhã")
+        #expect(ChangedText.goBack(.last, from: "Ana traz o bolo e Léo traz o suco, de tarde", in: Self.here, after: [one, two]) == nil)
+        #expect(ChangedText.goBack(.last, from: one.after, in: Self.here, after: [one, two])?.whole == one.before, "undone by hand")
     }
 
     /// A word as short as a number may be another one by now: "3 chaves" is no "sala 3".
@@ -344,8 +351,8 @@ struct TextAsItWasTests {
     /// A picture is one sign that nobody can type.
     @Test func whatHasAPictureIsLeftToTheKeys() {
         let taken = Self.change("Antes \u{FFFC} da foto, um texto", "Antes, um texto")
-        #expect(ChangedText.goBack(.last, from: "Antes, um texto", in: Self.app, after: [taken]) == nil)
+        #expect(ChangedText.goBack(.last, from: "Antes, um texto", in: Self.here, after: [taken]) == nil)
         let beside = Self.change("Foto \u{FFFC} e um texto comprido", "Foto \u{FFFC} e um texto curto")
-        #expect(ChangedText.goBack(.last, from: "Foto \u{FFFC} e um texto curto", in: Self.app, after: [beside])?.whole == "Foto \u{FFFC} e um texto comprido")
+        #expect(ChangedText.goBack(.last, from: "Foto \u{FFFC} e um texto curto", in: Self.here, after: [beside])?.whole == "Foto \u{FFFC} e um texto comprido")
     }
 }

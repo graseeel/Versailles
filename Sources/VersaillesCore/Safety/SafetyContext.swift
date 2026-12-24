@@ -75,6 +75,8 @@ public struct TargetContext: Sendable, Hashable, Codable {
     public var returnSendsNothing: Bool
     /// This request opened or brought forward `app`, which is in front.
     public var wasOpenedByThisRequest = false
+    /// The last Cmd+C of this same request was in `app`. The loop says so, never the model, and it is not encoded.
+    public var wasCopiedFromByThisRequest = false
     /// A password manager or a terminal was in front a moment ago: what it showed may be on its way somewhere.
     public var followsSensitiveApplication = false
     /// The target is part of the page itself, not of the browser around it. Also when nobody could tell the two apart.

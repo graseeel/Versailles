@@ -521,6 +521,8 @@ public actor SessionCoordinator {
     private var pendingPreparedRoute: PendingPreparedRoute?
     /// The application the current turn opened locally, for the turn's own shortcuts that follow it.
     private var turnOpenedApplication: AppRef?
+    /// Where this turn's last Cmd+C was: what a Cmd+V would paste came from there.
+    private var turnCopiedIn: AppRef?
     /// The screen the turn's last local step acted on: nobody waits for the one after it, and the place is still that one. Nil after a
     /// step that goes somewhere else.
     private var turnActedOn: ObservationUpdate?
@@ -2574,6 +2576,7 @@ public actor SessionCoordinator {
         endPhrase()
         var executedSteps = 0
         turnOpenedApplication = nil
+        turnCopiedIn = nil
         turnActedOn = nil
         turnLaunchedIt = false
         refusedShortcut = nil
@@ -5949,6 +5952,9 @@ public actor SessionCoordinator {
             noteTexts(of: step, into: resolvedElement)
             typedIntoHiddenFields.record(step.action, into: resolvedElement, metadata: resolvedMetadata)
             turnCursor = .init(after: step.action) ?? turnCursor
+            if case let .press(combo) = step.action, combo.modifiers == [.command], ["c", "x"].contains(combo.key) {
+                turnCopiedIn = combo.key == "c" ? gateContext.focusedApp : nil
+            }
             keepTyped(marked, into: resolvedElement, result: executionResult, frontApplication: gateContext.focusedApp)
             if DeletingKeyGuard.choosesItem(step.action), let approvedTarget { turnSubject = approvedTarget }
             switch step.action {
@@ -6763,6 +6769,7 @@ public actor SessionCoordinator {
         context.frontApplicationWasOpenedByThisRequest = turnOpenedApplication.map {
             Self.sameApplication(metadata?.focusedApp ?? snapshot?.app, $0)
         } ?? false
+        context.frontApplicationWasCopiedFromByThisRequest = turnCopiedIn.map { Self.sameApplication(metadata?.focusedApp ?? snapshot?.app, $0) } ?? false
         context.linkAddress = enrichment?.linkAddress
         context.again = enrichment?.again
         context.followsSensitiveApplication = sensitiveApplicationSeenAt.map {

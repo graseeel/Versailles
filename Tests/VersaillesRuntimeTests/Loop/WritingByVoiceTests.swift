@@ -731,19 +731,19 @@ struct WritingByVoiceTests {
         #expect(desk.asked.isEmpty && Self.lines(editor.text) == Self.lines(Self.long), "\(desk.asked) \(editor.text)")
     }
 
-    /// Words that may be for somebody else ask before anything of it goes, whichever way the model writes it, and what a loudspeaker may have
-    /// said takes none of it.
+    /// Words that may be for somebody else change it too, whichever way the model writes it: it is the assistant's own, and Undo brings it back.
+    /// What a loudspeaker may have said takes none of it.
     @Test(arguments: changes.filter { $0.to == short || $0.to.contains("\n\n") && $0.from.hasPrefix("Areia") || $0.from.hasPrefix("Sand") }, ["type", "set-value"])
-    func wordsInDoubtAskAndSoundTakesNothing(_ change: Change, verb: String) async {
+    func wordsInDoubtChangeItsOwnTextAndSoundTakesNothing(_ change: Change, verb: String) async {
         let text = "\"" + change.to.replacingOccurrences(of: "\n", with: "\\n") + "\""
         let plan = verb == "type" ? "press cmd+a\ntype \(text) focused\ndone" : "set-value @e1 \(text)\ndone"
-        for (inDoubt, approves) in [(true, false), (true, true), (false, false)] {
+        for inDoubt in [true, false] {
             let editor = EditorOnScreen(corrections: .none), desk = Desk(editor, plans: [plan], texts: [change.from, change.to])
             await desk.say(change.first, locale: change.locale, origin: .openMicrophone)
             let held = editor.text.trimmingCharacters(in: .newlines)
-            await desk.say(change.said, locale: change.locale, origin: .openMicrophone, overSound: !inDoubt, inDoubt: inDoubt, approves: approves)
-            #expect(desk.asked.count == 1 || !inDoubt, "\(desk.asked) \(desk.steps)")
-            #expect(approves ? Self.lines(editor.text) == Self.lines(change.to) : editor.text.hasPrefix(held), "\(editor.text)")
+            await desk.say(change.said, locale: change.locale, origin: .openMicrophone, overSound: !inDoubt, inDoubt: inDoubt)
+            #expect(desk.asked.isEmpty || !inDoubt, "\(desk.asked) \(desk.steps)")
+            #expect(inDoubt ? Self.lines(editor.text) == Self.lines(change.to) : editor.text.hasPrefix(held), "\(editor.text)")
         }
     }
 

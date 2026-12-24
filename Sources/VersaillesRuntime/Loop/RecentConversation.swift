@@ -28,8 +28,8 @@ public final class RecentConversation: Sendable {
 
     /// What this Mac can go on from by itself.
     enum Thread: Hashable, Sendable {
-        /// The exact value, not the rounded one that was shown.
-        case sum(SpokenAmount)
+        /// The exact value, not the rounded one that was shown, and what it did last, for another number to be said in the place of that one.
+        case sum(SpokenAmount, last: SpokenArithmetic.Step = .init())
         /// `heardIn`: the language the names of places are looked up in.
         case clock(ClockQuestion, heardIn: String)
     }
@@ -324,19 +324,22 @@ public final class RecentConversation: Sendable {
     // MARK: - Going on, with no model
 
     /// What the next words may go on from: what this Mac kept, or the number the answer came to, whoever worked it out.
-    private static func thread(after exchange: Exchange?, locale: String) -> Thread? {
-        if let thread = exchange?.thread { return thread }
+    private static func thread(after exchanges: [Exchange], locale: String) -> Thread? {
+        guard let exchange = exchanges.last else { return nil }
+        if let thread = exchange.thread { return thread }
         // A code read out loud, or asked for, is no amount.
-        guard let exchange, case let .answered(text) = exchange.outcome, !hasACode(exchange.said), !namesACode(exchange.said + " " + text) else { return nil }
-        return SpokenArithmetic.outcome(of: text, locale: locale).map { .sum($0) }
+        guard case let .answered(text) = exchange.outcome, !hasACode(exchange.said), !namesACode(exchange.said + " " + text),
+              let value = SpokenArithmetic.outcome(of: text, locale: locale) else { return nil }
+        // The model had the conversation: "quanto mesmo?" is still of what was divided before it.
+        return .sum(value, last: .init(kinds: exchanges.reduce(into: []) { $0.formUnion(SpokenArithmetic.step(asked: $1.said, locale: locale).kinds) }))
     }
 
     /// What this Mac answers to words that only go on with the last exchange; nil when they do not, or not for sure.
     func answer(_ request: String, locale: String, now: ContinuousClock.Instant) async -> (text: String, thread: Thread)? {
-        switch Self.thread(after: exchanges(now: now).last, locale: locale) {
-        case let .sum(value):
-            guard let result = SpokenArithmetic.goOn(request, from: value, locale: locale) else { return nil }
-            return (result.text, .sum(result.value))
+        switch Self.thread(after: exchanges(now: now), locale: locale) {
+        case let .sum(value, last):
+            guard let result = SpokenArithmetic.goOn(request, from: value, after: last, locale: locale) else { return nil }
+            return (result.text, .sum(result.value, last: result.last))
         case let .clock(question, language):
             guard let next = question.goOn(request), let told = await clock.answer(next, locale: language) else { return nil }
             return (told, .clock(next, heardIn: language))
@@ -347,8 +350,8 @@ public final class RecentConversation: Sendable {
 
     /// Whether `answer` may have something to say: no draft of the model is worth paying for then.
     func mayAnswer(_ request: String, locale: String, now: ContinuousClock.Instant) -> Bool {
-        switch Self.thread(after: exchanges(now: now).last, locale: locale) {
-        case let .sum(value): SpokenArithmetic.goOn(request, from: value, locale: locale) != nil
+        switch Self.thread(after: exchanges(now: now), locale: locale) {
+        case let .sum(value, last): SpokenArithmetic.goOn(request, from: value, after: last, locale: locale) != nil
         case let .clock(question, language): question.goOn(request).map { clock.places.isKnown($0, language: language) } ?? false
         case nil: false
         }
@@ -356,7 +359,7 @@ public final class RecentConversation: Sendable {
 
     /// What `said` leaves to go on from, now that `answer` was given to it.
     func thread(of said: String, answered answer: String, locale: String, wakeWords: Set<String>) -> Thread? {
-        if let sum = SpokenArithmetic.answer(said, locale: locale), sum.text == answer { return .sum(sum.value) }
+        if let sum = SpokenArithmetic.answer(said, locale: locale), sum.text == answer { return .sum(sum.value, last: sum.last) }
         if let question = ClockQuestion.read(said, wakeWords: wakeWords) { return .clock(question, heardIn: question.language(heard: locale)) }
         return nil
     }
@@ -426,7 +429,14 @@ public final class RecentConversation: Sendable {
         if isWithin(Self.questionWindow), !changes(now: now).isEmpty, !box.with({ $0.didMore }), engine.goingBack(in: request) != nil { return true }
         if let (asked, text) = Self.writing(request, after: exchanges(now: now), with: engine), let text, asked.kind != .compose,
            Self.reaches(text, asked, in: request, now: now, with: engine), !OpenMicrophoneFilter.isSaidToSomebody(request) { return true }
-        if mayAnswer(request, locale: locale, now: now) { return !SpokenArithmetic.isOffered(request) }
+        if case let .sum(value, step)? = Self.thread(after: exchanges(now: now), locale: locale) {
+            // Of a number the model told, only a sum or a price goes on: "mais 10 minutos", after "são 20 minutos", is said to somebody there.
+            // What can be read two ways is for the assistant too, and the model tells which.
+            if last.thread != nil || SpokenArithmetic.isASumOrAPrice(last.said, answered: value, locale: locale),
+               SpokenArithmetic.next(request, from: value, after: step, locale: locale) != nil { return !SpokenArithmetic.isOffered(request) }
+        } else if mayAnswer(request, locale: locale, now: now) {
+            return !SpokenArithmetic.isOffered(request)
+        }
         if case let .clock(question, _)? = last.thread, let place = question.goOn(request)?.place, StandaloneQuestion.isAroundHere(place) { return false }
         // "Lá venta amanhã", "e no sábado": of what was just answered or searched for. A sum has neither place nor day, and the clock has its own.
         if last.thread == nil, last.isAnswer || last.searchedFor != nil, isWithin(Self.questionWindow),

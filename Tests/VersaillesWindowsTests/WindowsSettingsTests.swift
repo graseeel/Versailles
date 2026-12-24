@@ -8,7 +8,7 @@ import VersaillesTestSupport
 @testable import VersaillesWindows
 
 /// What the pages asked of the rest of the app, in order.
-private final class Asked: @unchecked Sendable {
+final class Asked: @unchecked Sendable {
     private let lock = NSLock()
     private var all: [String] = []
     func note(_ what: String) { lock.withLock { all.append(what) } }
@@ -16,7 +16,7 @@ private final class Asked: @unchecked Sendable {
 }
 
 /// Settings that save apart from the person's, with a provider that always answers.
-private struct Bench {
+struct Bench {
     let suite = "ajustes-\(UUID().uuidString)"
     let asked = Asked()
     let store: ConfigurationStore

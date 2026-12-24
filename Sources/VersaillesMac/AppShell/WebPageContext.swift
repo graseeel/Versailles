@@ -132,23 +132,88 @@ enum WebPageClassifier {
 
     // MARK: Only a headline
 
-    /// Whether the word of paying is surely only of a headline: a post, the news, a product. What a model would be shown is looked at
-    /// whole, and any doubt says no: an address nobody read, a name that says little more than where one pays, a password, a card, the
-    /// summary of an order, or a button that pays, even one that waits for the form.
+    /// Whether the word of paying is surely only of a headline: a post, the news, a product. The page has to show that it is one of those:
+    /// "Pagamento da fatura de dezembro" is as long as a headline. What a model would be shown is looked at whole, and any doubt says no: an
+    /// address nobody read, a name that says little more than where one pays, a password, a card, a bill, the summary of an order, or a
+    /// button that pays, even one that waits for the form.
     static func isOnlyAHeadline(url: URL?, title: String?, snapshot: AccessibilitySnapshot) -> Bool {
-        guard let url, let title, !addressParts(url).contains(where: { isTheNameOfAPayment($0) }), !isTheTitleOfAPayment(title) else { return false }
+        guard let url, let title, !addressParts(url).contains(where: { isTheNameOfAPayment($0) }), !isTheTitleOfAPayment(title),
+              isToBeRead(snapshot.elements, title: title) || isACartOfSomething(title), !MoneyOnScreen.mayBeShown(in: snapshot.elements, title: title) else { return false }
         return !snapshot.elements.contains { element in
-            ComposerNeighborhood.isPayButton(element, offers: false) || asksHowToPay(element) || tellsOfAPayment(element)
+            isAPayButton(element) || asksHowToPay(element) || tellsOfAPayment(element)
                 || isTextInput(element) && (element.subrole == "AXSecureTextField" || PaymentAndIdentityData.isBlockedField(element, flows: [.checkout])
                     || ConfirmationCategoryPolicy.isPaymentDetail(element))
+        }
+    }
+
+    /// The page and its headings have no role of their own, and "Pagar caro no aluguel vira regra" is the name of both.
+    private static func isAPayButton(_ element: ScreenElement) -> Bool {
+        ComposerNeighborhood.isPayButton(element, offers: false)
+            && (!["AXWebArea", "AXHeading"].contains(element.rawRole) || normalized([element.title, element.label].compactMap { $0 }.joined(separator: " ")).split(separator: " ").count <= 3)
+    }
+
+    /// Whether the page shows that it is one to read or to look at: a post with its own buttons, a product with the one that puts it in a
+    /// cart, or text that runs on.
+    private static func isToBeRead(_ elements: [ScreenElement], title: String) -> Bool {
+        var isLiked = false, isAnswered = false, read = 0, told: Set<String> = []
+        // "Pagamento da sua reserva": there "Comprar" ends it, and only a cart is of a product.
+        let opensWithPaying = parts(of: title).contains { normalized($0).split(separator: " ").first.map { checkoutWords.subtracting(carts).contains(String($0)) } == true }
+        let isAnArticle = elements.contains { $0.subrole == "AXDocumentArticle" }
+        for element in elements where !isTextInput(element) {
+            if [.button, .link].contains(element.role) {
+                let words = normalized([element.title, element.label].compactMap { $0 }.joined(separator: " ")).split(separator: " ").map(String.init)
+                guard let first = words.first, words.count <= 14 else { continue }
+                // "Adicionar ao carrinho", "adicione à sacola", "add to cart".
+                if !carts.isDisjoint(with: words), first == "add" || ["adicion", "coloc"].contains(where: first.hasPrefix) { return true }
+                // A link with these is a part of the site: "Comprar por categoria", "shoes like these".
+                guard element.role == .button else { continue }
+                if words.count <= 6, !opensWithPaying, ["comprar", "compre", "buy"].contains(first) { return true }
+                isLiked = isLiked || !likes.isDisjoint(with: words)
+                isAnswered = isAnswered || !answers.isDisjoint(with: words)
+                if isLiked, isAnswered { return true }
+            } else if element.role == .staticText, let text = element.value ?? element.label ?? element.title, !title.contains(text), told.insert(text).inserted {
+                // The name of the page is there again as its heading. What to do next is said in short sentences.
+                let words = wordsRunningOn(text)
+                read += words
+                if words >= (isAnArticle ? paragraph : 20) || read >= 40 { return true }
+            }
+        }
+        return false
+    }
+    private static let likes: Set<String> = ["curtir", "gostei", "like", "upvote"]
+    private static let answers: Set<String> = ["responder", "comentar", "repostar", "compartilhar", "reply", "comment", "repost", "share"]
+    private static let paragraph = 12
+
+    /// How many words `text` has, when it is a paragraph that tells something. What a page of paying says at its foot is to whoever pays ("ao
+    /// continuar, você concorda…", "o boleto pode levar três dias"), and is none.
+    private static func wordsRunningOn(_ text: String) -> Int {
+        guard text.contains(where: { ".,;:!?".contains($0) }) else { return 0 }
+        let words = normalized(text).split(separator: " ").map(String.init)
+        return words.count >= paragraph && toWhoPays.isDisjoint(with: words) && !words.contains(where: SubscriptionButton.isAWayToPay) ? words.count : 0
+    }
+    private static let toWhoPays: Set<String> = [
+        "voce", "seu", "sua", "seus", "suas", "you", "your", "termos", "terms", "privacidade", "privacy", "continuar", "continue", "clique", "click", "abaixo", "below", "tela", "screen",
+        "comprovante", "receipt", "vencimento", "fatura", "invoice", "reembolso", "refund",
+    ]
+
+    /// "Meu carrinho de brinquedo", "sacola de pano": that cart is a thing, and no money is in its name. "Carrinho de compras" is the other one.
+    private static func isACartOfSomething(_ title: String) -> Bool {
+        let said = title.split(whereSeparator: \.isWhitespace).map(String.init), words = said.map(normalized)
+        guard Set(tokens(of: title)).intersection(checkoutWords).isSubset(of: carts) else { return false }
+        return said.indices.dropLast(2).contains { index in
+            carts.contains(words[index]) && words[index + 1] == "de" && said[index + 2].first?.isLowercase == true
+                && !besideCheckout.contains(words[index + 2]) && !["pedidos", "produtos", "itens"].contains(words[index + 2])
         }
     }
 
     /// "Pagamento | Loja", "Carrinho (3) - Loja", "Loja: Finalizar compra", "Pagar boleto - Banco". After a colon only the bare name counts:
     /// "Pagamento por aproximação: como funciona" is a headline.
     private static func isTheTitleOfAPayment(_ title: String) -> Bool {
-        let parts = title.replacingOccurrences(of: #"\s[-–—/·•:»]+\s|\s*\|\s*"#, with: "\n", options: .regularExpression).split(separator: "\n")
-        return parts.contains { isTheNameOfAPayment(String($0)) || $0.split(separator: ":").contains { isTheNameOfAPayment(String($0), besides: 0) } }
+        parts(of: title).contains { isTheNameOfAPayment($0) || $0.split(separator: ":").contains { isTheNameOfAPayment(String($0), besides: 0) } }
+    }
+
+    private static func parts(of title: String) -> [String] {
+        title.replacingOccurrences(of: #"\s[-–—/·•:»]+\s|\s*\|\s*"#, with: "\n", options: .regularExpression).split(separator: "\n").map(String.init)
     }
 
     /// Whether `part` has a word of paying and says at most `besides` other things, which a headline does ("Quem deve pagar o IPTU"). A cart
@@ -157,7 +222,7 @@ enum WebPageClassifier {
         let words = normalized(part).split(separator: " ").map(String.init).filter { !$0.contains(where: \.isNumber) }
         let paying = words.filter(checkoutWords.contains)
         guard !paying.isEmpty else { return false }
-        let others = words.filter { !checkoutWords.contains($0) && !besideCheckout.contains($0) && !linking.contains($0) && !SubscriptionButton.isAWayToPay($0) }
+        let others = words.filter { !checkoutWords.contains($0) && !besideCheckout.contains($0) && !linking.contains($0) && !SubscriptionButton.isAWayToPay($0) && !["boletos", "cartoes", "cards"].contains($0) }
         return others.count <= (paying.allSatisfy(carts.contains) ? 0 : besides)
     }
 

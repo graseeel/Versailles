@@ -127,6 +127,8 @@ public struct SessionGateEnrichment: StepGateContextEnrichmentProvider {
         }
         guard let snapshot else { return result }
         result.again = await readAgain(step.action, snapshot)
+        // A wait touches nothing: the window alone is asked about.
+        if case .wait = step.action { result.showsMoney = MoneyOnScreen.isShown(in: snapshot.elements, title: snapshot.windowTitle) }
         let isWebPage = WebPageReader.isBrowser(snapshot.app, snapshot: snapshot)
         var isConversationApp = snapshot.app.bundleID.map(Self.messagingBundles.contains) ?? false
         var mayBeConversation = false

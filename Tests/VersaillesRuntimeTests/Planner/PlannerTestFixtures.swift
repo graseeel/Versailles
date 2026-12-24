@@ -140,7 +140,7 @@ func withPlannerTestTimeout<T: Sendable>(
     // Deadlock guard only: generous so scheduling stalls under parallel test
     // load cannot turn a live parser into a spurious timeout failure. A truly
     // wedged operation still fails, just later.
-    _ duration: Duration = .seconds(5),
+    _ duration: Duration = SignalWait.limit,
     operation: @escaping @Sendable () async throws -> T
 ) async throws -> T {
     try await withThrowingTaskGroup(of: PlannerTestRace<T>.self) { group in

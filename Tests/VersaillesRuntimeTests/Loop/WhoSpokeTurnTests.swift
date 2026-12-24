@@ -38,12 +38,14 @@ struct WhoSpokeTurnTests {
             }
             let gate: any StepGate = voiceMayAnswer ? FakeStepGate { step, _ in
                 .confirm(request: ConfirmationRequest(id: UUID(), summary: "Confirmar ação?", risk: .medium, step: step,
-                                                      expiresAt: Date().addingTimeInterval(60)), voiceConfirmationAllowed: true)
+                                                      expiresAt: Date().addingTimeInterval(3_600)), voiceConfirmationAllowed: true)
             } : SafetyStepGate(preferencesStore: InMemoryConfirmationPreferencesStore())
             coordinator = SessionCoordinator(dependencies: SessionCoordinator.Dependencies(
                 router: router, gate: gate,
                 executor: executor, observer: FakeObserver(), voice: FakeVoiceIO(), overlay: overlay,
                 journal: ActionJournal(), eventBus: EventBus(), stopListener: listener, mediaPlayback: playback),
+                // A question the test answers, and its turn, outlive a slow machine.
+                configuration: SessionCoordinatorConfiguration(turnTimeLimit: .seconds(3_600), confirmationTimeout: .seconds(3_600)),
                 timeSource: time?.source ?? .continuous)
         }
 

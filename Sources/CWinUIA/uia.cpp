@@ -153,7 +153,8 @@ std::string runtimeIdString(IUIAutomationElement* element, bool cached = false) 
 // what holds it: "<id of the holder>/<place>".
 //
 // A Windows Forms program tells its rows one after the other from a single cursor, which every reader moves: two readings at
-// the same time each get some of the rows. So in this process only one goes at a time.
+// the same time each get some of the rows. So in this process only one goes at a time, and what starts at the desktop goes
+// through every window.
 std::recursive_mutex& rowsCursor() {
     static std::recursive_mutex mutex;
     return mutex;
@@ -162,7 +163,9 @@ std::recursive_mutex& rowsCursor() {
 std::unique_lock<std::recursive_mutex> rowsTurn(IUIAutomationElement* window) {
     BSTR framework = nullptr;
     window->get_CurrentFrameworkId(&framework);
-    const bool one = framework && wcscmp(framework, L"WinForm") == 0;
+    UIA_HWND handle = nullptr;
+    window->get_CurrentNativeWindowHandle(&handle);
+    const bool one = (framework && wcscmp(framework, L"WinForm") == 0) || handle == GetDesktopWindow();
     SysFreeString(framework);
     return one ? std::unique_lock<std::recursive_mutex>(rowsCursor()) : std::unique_lock<std::recursive_mutex>();
 }
@@ -951,6 +954,7 @@ bool resolveElement(const std::string& runtimeId, ComPtr<IUIAutomationElement>& 
     if (FAILED(uia->get_ControlViewWalker(walker.out())) || !walker) return false;
     ComPtr<IUIAutomationElement> root;
     if (FAILED(uia->GetRootElement(root.out())) || !root) return false;
+    const auto turn = rowsTurn(root.get());
     int budget = 20000;
     if (!findByRuntimeId(walker.get(), root.get(), runtimeId, budget, found)) return false;
     elementHandleCache().put(runtimeId, found.get());
@@ -1256,6 +1260,7 @@ char* versailles_uia_page_address(uintptr_t hwnd) {
             || FAILED(uia->CreatePropertyCondition(UIA_IsOffscreenPropertyId, no, isShown.out()))
             || FAILED(uia->CreateAndCondition(isDocument.get(), isShown.get(), both.out()))) return nullptr;
         ComPtr<IUIAutomationElement> page;
+        const auto turn = rowsTurn(root.get());
         if (FAILED(root->FindFirst(TreeScope_Subtree, both.get(), page.out())) || !page) return nullptr;
         auto cache = makeCacheRequest(uia);
         NodeInfo node = readNode(page.get(), cache.get(), 0, "", "");

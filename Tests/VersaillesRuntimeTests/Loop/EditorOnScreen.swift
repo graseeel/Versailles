@@ -173,7 +173,8 @@ final class EditorOnScreen: AccessibilityReader, InputDriver, TextInserter, @unc
         if !["return", "enter"].contains(combo.key) { state.isTyping = false }
         switch combo.key {
         case "a" where isCommand: state.fields[at].selected = 0..<end
-        case "z" where isCommand: Self.undo(&state)
+        // With Shift it does again what was undone, and nothing was.
+        case "z" where isCommand: if !combo.modifiers.contains(.shift) { Self.undo(&state) }
         case "up" where isCommand: state.fields[at].selected = 0..<0
         case "down" where isCommand: state.fields[at].selected = end..<end
         case "right": state.fields[at].selected = field.selected.isEmpty ? min(end, field.selected.upperBound + 1)..<min(end, field.selected.upperBound + 1) : field.selected.upperBound..<field.selected.upperBound

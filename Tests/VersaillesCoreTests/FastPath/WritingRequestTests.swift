@@ -340,4 +340,41 @@ struct WritingRequestTests {
         #expect(asked?.kind == .remake && asked?.fits("O mar acorda cedo", askedAs: "") == true && asked?.fits("A marca é boa", askedAs: "") == false)
         #expect(read("replace sea with moon")?.fits("The sea wakes", askedAs: "") == true)
     }
+
+    // MARK: - What is wrong in a text
+
+    /// It stands for the text, or for the one named after it.
+    @Test(arguments: [
+        ("Corrige os erros.", "Corrige o texto."), ("corrige os erros de português", "corrige o texto"), ("Corrige a ortografia.", "Corrige o texto."), ("corrija a gramática e a pontuação", "corrija o texto"),
+        ("Corrige a ortografia do texto", "Corrige o texto"), ("corrige os erros desse resumo", "corrige esse resumo"), ("corrige os erros disso", "corrige isso"), ("corrige o meu português", "corrige o texto"),
+        ("corrige os erros e deixa mais formal", "corrige o texto e deixa mais formal"), ("Você pode corrigir os erros?", "Você pode corrigir o texto?"),
+        ("Fix the typos.", "Fix the text."), ("fix the spelling", "fix the text"), ("Fix the grammar and the punctuation.", "Fix the text."), ("correct all the mistakes", "correct the text"),
+        ("fix any spelling mistakes", "fix the text"), ("fix the typos in the summary", "fix the summary"), ("fix the grammar in it", "fix it"), ("Fix my English", "Fix the text"),
+    ])
+    func whatIsWrongInATextIsTheText(_ said: String, _ same: String) {
+        for afterText in [true, false] { #expect(FastPathEngine().writing(in: said, afterText: afterText) == FastPathEngine().writing(in: same, afterText: afterText), "\(afterText)") }
+        #expect(FastPathEngine().writing(in: said, afterText: true)?.kind == .remake)
+    }
+
+    /// "The English summary" is a text with its own name, and "my English" is of the text there is.
+    @Test func aTextMayBeToldByItsLanguage() {
+        for (said, noun) in [("Fix the English summary", "summary"), ("Fix my French poem", "poem"), ("Fix my English", "text")] {
+            #expect(FastPathEngine().writing(in: said, afterText: true)?.noun == noun, "\(said)")
+        }
+    }
+
+    @Test(arguments: ["Revisa o texto.", "revise o texto", "Arruma o texto.", "ajeita o resumo", "conserta esse parágrafo", "Proofread the text.", "revisa os erros de digitação", "arruma a pontuação"])
+    func otherVerbsThatPutATextRight(_ said: String) {
+        let asked = FastPathEngine().writing(in: said, afterText: true)
+        #expect(asked?.kind == .remake && asked?.isOfAText == true && asked?.isWhole == true && asked?.told.isEmpty == true, "\(String(describing: asked))")
+    }
+
+    /// Of a machine, of a room, of a day: no text is changed.
+    @Test(arguments: [
+        "Corrige o erro da impressora", "corrige o erro", "arruma a mesa", "arruma isso", "Arruma o quarto da Ana", "conserta o carro", "revisa a agenda de amanhã", "corrige os erros do carro",
+        "Fix the printer", "fix the error on my car", "fix the errors in the engine", "fix the sink",
+    ])
+    func whatIsNoTextIsNotChanged(_ said: String) {
+        for afterText in [true, false] { #expect(FastPathEngine().writing(in: said, afterText: afterText) == nil, "\(afterText)") }
+    }
 }

@@ -1,3 +1,4 @@
+import CWinNative
 import Foundation
 import Testing
 import VersaillesCore
@@ -50,6 +51,17 @@ struct WindowsScreenSourceTests {
         #expect(bytes.count >= signature.count)
         #expect(Array(bytes.prefix(signature.count)) == signature)
         #expect(frame.image.data.count < frame.image.pixelWidth * frame.image.pixelHeight * 4)
+    }
+
+    @Test func aLowerQualityIsASmallerPicture() {
+        let pixels = (0..<256 * 256 * 4).map { UInt8(truncatingIfNeeded: $0 &* 2_654_435_761 >> 13) }
+        func size(_ quality: Float) -> Int {
+            var bytes: UnsafeMutablePointer<UInt8>?, count = 0
+            versailles_win_encode_image(pixels, 256, 256, 1, quality, &bytes, &count)
+            versailles_win_free(bytes)
+            return count
+        }
+        #expect(size(0.3) > 0 && size(0.3) < size(0.9))
     }
 
     @Test("maskRects fills target pixels and leaves the rest untouched")

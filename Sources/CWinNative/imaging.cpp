@@ -65,27 +65,20 @@ int encodePngOrJpeg(const uint8_t* rgba, int width, int height, int format, floa
         return 2;
     }
 
-    if (!isPng) {
-        // JPEG quality lives on the encoder's property bag; clamp to the
-        // range the codec accepts.
-        ComPtr<IPropertyBag2> options;
-        if (SUCCEEDED(encoder->QueryInterface(IID_IPropertyBag2, ppv(options))) && options) {
-            PROPBAG2 propBag{};
-            propBag.pstrName = const_cast<LPOLESTR>(L"ImageQuality");
-            VARIANT value;
-            VariantInit(&value);
-            value.vt = VT_R4;
-            value.fltVal = std::clamp(quality, 0.05f, 1.0f);
-            options->Write(1, &propBag, &value);
-            VariantClear(&value);
-        }
-    }
-
     ComPtr<IWICBitmapFrameEncode> frame;
-    if (FAILED(encoder->CreateNewFrame(frame.out(), nullptr)) || !frame) {
+    ComPtr<IPropertyBag2> options;
+    if (FAILED(encoder->CreateNewFrame(frame.out(), options.out())) || !frame) {
         return 2;
     }
-    if (FAILED(frame->Initialize(nullptr)) ||
+    if (!isPng && options) {
+        PROPBAG2 name{};
+        name.pstrName = const_cast<LPOLESTR>(L"ImageQuality");
+        VARIANT value;
+        value.vt = VT_R4;
+        value.fltVal = std::clamp(quality, 0.05f, 1.0f);
+        options->Write(1, &name, &value);
+    }
+    if (FAILED(frame->Initialize(options.get())) ||
         FAILED(frame->SetSize(static_cast<UINT>(width), static_cast<UINT>(height)))) {
         return 2;
     }

@@ -1168,7 +1168,7 @@ public struct TurnRouterEngine: TurnRouting, Sendable {
         // the coordinator's element-reference validation treats
         // generation-0 provenance as cannot-freshness-check (fail-closed in
         // the gate), never as clean evidence.
-        let parser = planParser.answering(generationRequest, imageFrameInPoints: screenImageFrameInPoints)
+        let parser = planParser.answering(generationRequest, to: transcript.text, imageFrameInPoints: screenImageFrameInPoints)
         let stream = parser.parse(
             guardedGeneration(generator, generationRequest, round: 0, isInDoubt: transcript.goesOn == .perhaps),
             snapshot: snapshot,
@@ -1480,7 +1480,7 @@ extension TurnRouterEngine: TurnRouter, EarlyRoundPlanning {
         guard let snapshot = context.snapshot else { return nil }
         recordPlannerText(transcript)
         let request = await roundRequest(transcript: transcript, snapshot: snapshot, context: context, for: generator)
-        let parser = planParser.answering(request, imageFrameInPoints: context.screenImageFrameInPoints)
+        let parser = planParser.answering(request, to: transcript.text, imageFrameInPoints: context.screenImageFrameInPoints)
         let ask = { @Sendable in guardedGeneration(generator, request, round: context.iteration) }
         return parser.parse(
             context.earlyRound?.take(for: request, on: snapshot, orElse: ask) ?? ask(),
@@ -1578,7 +1578,7 @@ extension TurnRouterEngine: TurnRouter, EarlyRoundPlanning {
                 partialText: text,
                 historyCount: context.history.count,
                 events: events,
-                parser: planParser.answering(request, imageFrameInPoints: context.screenImageFrameInPoints),
+                parser: planParser.answering(request, to: text, imageFrameInPoints: context.screenImageFrameInPoints),
                 snapshot: snapshot,
                 snapshotGeneration: context.snapshotGeneration
             )

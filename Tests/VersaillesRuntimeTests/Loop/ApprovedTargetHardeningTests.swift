@@ -727,6 +727,91 @@ extension ApprovedTargetCoordinatorTests {
     }
 }
 
+/// `drag @e1 @e3`: the points are the middles of the two, and the step says which elements they are.
+extension ApprovedTargetCoordinatorTests {
+    private static func drag(from: Rect = archiveFrame, to: Rect = subjectFrame, naming ids: [String] = ["e1", "e3"]) -> FakeTurnRouter {
+        FakeTurnRouter { _, context in
+            guard context.replanReason == nil else { return .ignore }
+            return .local(steps: [LoopTestFixtures.step(.drag(from: from.center, to: to.center), provenance: StepProvenance(
+                referencedElementIDs: ids.map(ElementID.init(rawValue:)), snapshotGeneration: context.snapshotGeneration ?? 0
+            ))], spokenReply: nil)
+        }
+    }
+
+    @Test func aDragBetweenElementsAsksAndGoes() async {
+        for isApproved in [true, false] {
+            let harness = Harness(reader: liveReader(), router: Self.drag()) { await Self.gate.evaluate(step: $0, context: $1) }
+            await harness.overlay.setConfirmationBehavior(isApproved ? .approve() : .deny())
+
+            await harness.run()
+
+            let asked = await harness.overlay.confirmationRequests
+            #expect(asked.count == 1 && asked.first?.summary.contains("Arquivar") == true, "\(asked.map(\.summary))")
+            #expect(harness.input.recordedPrimitives().last == (isApproved ? .mouseUp(button: .left, at: subjectFrame.center) : nil))
+        }
+    }
+
+    @Test(arguments: [0, 2])
+    func aDragBetweenElementsStopsWhenEitherIsAnotherOne(_ changed: Int) async {
+        let reader = liveReader()
+        let harness = Harness(reader: reader, router: Self.drag()) { _, _ in
+            reader.withState { $0.nodes[changed].element.title = "Lixeira" }
+            return .allow
+        }
+
+        await harness.run()
+
+        #expect(harness.input.recordedPrimitives().isEmpty)
+    }
+
+    /// From the line of the model to the mouse, with the real reader of the plan, the real gate and the real executor.
+    @Test func theLineOfTheModelTakesAFileToAFolder() async {
+        func row(_ key: String, _ text: String, _ parent: String, y: Double) -> [Node] {
+            let row = ScreenElement(id: ElementID(rawValue: "template"), role: .row, rawRole: "AXRow", frame: Rect(x: 0, y: y, width: 900, height: 24))
+            var name = node(text, .staticText, frame: Rect(x: 30, y: y + 4, width: 90, height: 16), actions: [])
+            (name.element.parent, name.element.depth) = (ElementID(rawValue: parent), 1)
+            return [Node(key: key, element: row), name]
+        }
+        let nodes = row("linha 1", "contas.txt", "e1", y: 100) + row("linha 2", "Projetos", "e3", y: 124)
+        let engine = TurnRouterEngine(
+            fastPath: FastPathEngine(), generator: ScriptedTextModel(rounds: [[.text("drag @e1 @e3\ndone\n")]]), plannerSpeculationEnabled: false)
+        let harness = Harness(
+            reader: LiveTreeAccessibilityReader(app: LoopTestFixtures.sampleApp, nodes: nodes, focusedKey: nil),
+            router: FakeTurnRouter(
+                routeHandler: { try await engine.route(transcript: $0, context: $1) },
+                continueHandler: { try await engine.continuePlanner(transcript: $0, context: $1) })
+        ) { await Self.gate.evaluate(step: $0, context: $1) }
+        var said = LoopTestFixtures.transcript("arrasta o contas.txt para a pasta Projetos")
+        said.origin = .shortcut
+
+        await harness.coordinator.runTurn(transcript: said)
+
+        let asked = await harness.overlay.confirmationRequests
+        #expect(asked.count == 1 && asked.first?.summary.contains("contas.txt") == true, "\(asked.map(\.summary))")
+        let sent = harness.input.recordedPrimitives()
+        #expect(sent.first == .moveMouse(to: Point(x: 75, y: 112)))
+        #expect(sent.last == .mouseUp(button: .left, at: Point(x: 75, y: 136)))
+    }
+
+    /// The row has no name of its own, so only the text in it tells that the list moved on. It is also where the row is taken.
+    @Test func aRowThatNowShowsAnotherFileIsNotDragged() async {
+        for isAnother in [true, false] {
+            let row = Node(key: "linha", element: ScreenElement(id: ElementID(rawValue: "template"), role: .row, rawRole: "AXRow", frame: archiveFrame))
+            var name = node("contas.txt", .staticText, frame: Rect(x: 104, y: 144, width: 40, height: 16), actions: [])
+            (name.element.parent, name.element.depth) = (ElementID(rawValue: "e1"), 1)
+            let reader = LiveTreeAccessibilityReader(app: LoopTestFixtures.sampleApp, nodes: [row, name, node("Projetos", frame: subjectFrame)], focusedKey: nil)
+            let harness = Harness(reader: reader, router: Self.drag(from: Rect(x: 104, y: 144, width: 40, height: 16))) { _, _ in
+                if isAnother { reader.withState { $0.nodes[1].element.title = "fotos.zip" } }
+                return .allow
+            }
+
+            await harness.run()
+
+            #expect(harness.input.recordedPrimitives().isEmpty == isAnother)
+        }
+    }
+}
+
 private final class Changes: @unchecked Sendable {
     private let lock = NSLock()
     private var value = 0

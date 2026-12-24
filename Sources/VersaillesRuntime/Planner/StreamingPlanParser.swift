@@ -152,6 +152,8 @@ public struct StreamingPlanParser: Sendable {
     public var screenImage: PlannerScreenImage?
     /// Whether the request being answered offered `PlannerControl.notForIt`. Without it, the word is a line that says nothing.
     private var offersWayOut = false
+    /// Whether the request being answered asked for words (`AnswerInProse`). Without it, bare words are lines that say nothing.
+    private var asksForWords = false
 
     public init(
         configuration: StreamingPlanParserConfiguration = StreamingPlanParserConfiguration(),
@@ -161,11 +163,12 @@ public struct StreamingPlanParser: Sendable {
         self.screenImage = screenImage
     }
 
-    /// This parser, for the answer to `request`, whose image (if any) covers `frameInPoints`.
-    func answering(_ request: GenerationRequest, imageFrameInPoints: Rect?) -> StreamingPlanParser {
+    /// This parser, for the answer to `request`, whose image (if any) covers `frameInPoints`. `said`: the person's own words.
+    func answering(_ request: GenerationRequest, to said: String? = nil, imageFrameInPoints: Rect?) -> StreamingPlanParser {
         var parser = self
         parser.screenImage = PlannerScreenImage(in: request, frameInPoints: imageFrameInPoints)
         parser.offersWayOut = PlannerPromptBuilder.offersWayOut(request)
+        parser.asksForWords = said.map(AnswerInProse.isAsked) ?? false
         return parser
     }
 
@@ -178,6 +181,7 @@ public struct StreamingPlanParser: Sendable {
         let configuration = self.configuration
         let screenImage = self.screenImage
         let offersWayOut = self.offersWayOut
+        let asksForWords = self.asksForWords
         return AsyncThrowingStream(bufferingPolicy: .unbounded) { continuation in
             let upstream = Self.forwardThrowing(events)
             let task = Task {
@@ -188,6 +192,7 @@ public struct StreamingPlanParser: Sendable {
                     configuration: configuration,
                     screenImage: screenImage,
                     offersWayOut: offersWayOut,
+                    asksForWords: asksForWords,
                     continuation: continuation,
                     cancelUpstream: upstream.cancel
                 )
@@ -207,6 +212,7 @@ public struct StreamingPlanParser: Sendable {
         let configuration = self.configuration
         let screenImage = self.screenImage
         let offersWayOut = self.offersWayOut
+        let asksForWords = self.asksForWords
         return AsyncThrowingStream(bufferingPolicy: .unbounded) { continuation in
             let upstream = Self.forwardNonThrowing(events)
             let task = Task {
@@ -217,6 +223,7 @@ public struct StreamingPlanParser: Sendable {
                     configuration: configuration,
                     screenImage: screenImage,
                     offersWayOut: offersWayOut,
+                    asksForWords: asksForWords,
                     continuation: continuation,
                     cancelUpstream: upstream.cancel
                 )
@@ -266,6 +273,7 @@ public struct StreamingPlanParser: Sendable {
         configuration: StreamingPlanParserConfiguration,
         screenImage: PlannerScreenImage?,
         offersWayOut: Bool,
+        asksForWords: Bool,
         continuation: AsyncThrowingStream<PlannedStep, Error>.Continuation,
         cancelUpstream: @Sendable () -> Void
     ) async {
@@ -275,7 +283,8 @@ public struct StreamingPlanParser: Sendable {
             snapshotGeneration: snapshotGeneration,
             configuration: configuration,
             screenImage: screenImage,
-            offersWayOut: offersWayOut
+            offersWayOut: offersWayOut,
+            asksForWords: asksForWords
         )
         do {
             var stopAfterFinishedEvent = false
@@ -332,12 +341,14 @@ struct PlannerParseBatch {
 
 struct PlannerStreamCore {
     let elementsByID: [ElementID: ScreenElement]
-    private let elements: [ScreenElement]
+    private let snapshot: AccessibilitySnapshot
+    private var elements: [ScreenElement] { snapshot.elements }
     let screenTextValues: Set<String>
     let snapshotGeneration: UInt64
     let configuration: StreamingPlanParserConfiguration
     let screenImage: PlannerScreenImage?
     private let offersWayOut: Bool
+    private let asksForWords: Bool
     private var buffer: [UInt8] = []
     private var drainOffset = 0
     private var scanOffset = 0
@@ -364,18 +375,26 @@ struct PlannerStreamCore {
     private var notedTalk = false
     /// The part of the open answer already handed over.
     private var answeredSoFar = ""
+    /// The note said that words for the person come next (`AnswerInProse`), and those written bare so far, held until it is known
+    /// whether a step comes after them.
+    private var notedWords = false
+    private var prose: [String] = []
+    /// One of them opens a quotation: all that follows may be words of the screen, and none of it is a step.
+    private var proseQuotes = false
 
     init(
         snapshot: AccessibilitySnapshot,
         snapshotGeneration: UInt64,
         configuration: StreamingPlanParserConfiguration,
         screenImage: PlannerScreenImage? = nil,
-        offersWayOut: Bool = false
+        offersWayOut: Bool = false,
+        asksForWords: Bool = false
     ) {
         self.snapshotGeneration = snapshotGeneration
         self.screenImage = screenImage
         self.offersWayOut = offersWayOut
-        self.elements = snapshot.elements
+        self.asksForWords = asksForWords
+        self.snapshot = snapshot
         var elementsByID: [ElementID: ScreenElement] = [:]
         elementsByID.reserveCapacity(snapshot.elements.count)
         for element in snapshot.elements {
@@ -495,6 +514,7 @@ struct PlannerStreamCore {
         if batch.failure == nil, !batch.isTerminal, !openQuotedLines.isEmpty {
             releaseOpenQuotedLines(into: &batch)
         }
+        if batch.failure == nil, !batch.isTerminal, !prose.isEmpty { endWithProse(into: &batch) }
         if batch.failure == nil, !batch.isTerminal, !hasReadStep {
             if let commentary = unansweredCommentary {
                 recordInvalidLine(commentary, reason: "only words, no plan line", into: &batch)
@@ -584,6 +604,10 @@ struct PlannerStreamCore {
     }
 
     private mutating func process(_ rawLine: String, into batch: inout PlannerParseBatch) {
+        if proseQuotes {
+            prose.append(rawLine.trimmingCharacters(in: .whitespacesAndNewlines))
+            return
+        }
         if !openQuotedLines.isEmpty {
             openQuotedLines.append(rawLine)
             openQuotedBytes += rawLine.utf8.count + 1
@@ -667,12 +691,30 @@ struct PlannerStreamCore {
                 let note = String(line.drop(while: { $0 == "#" || $0 == " " }))
                 (notedFact, notedTalk) = (["fact", "talk"].contains(note.lowercased()), note.lowercased() == "talk")
                 notedReason = reason(inNote: note) ?? notedReason
+                // "# screen: the open note @e8" sorts the question too.
+                let sort = note.lowercased().prefix { $0.isLetter }
+                if AnswerInProse.notes.contains(String(sort)) { notedWords = true } else if sort == "changes" { releaseProse(into: &batch) }
             }
             if Self.opensQuotation(line) { endAtQuotation(line, into: &batch) }
             return
         }
 
-        switch parseControl(line) {
+        let control = parseControl(line)
+        switch control {
+        case .valid(.done) where !prose.isEmpty:
+            endWithProse(into: &batch)
+        case .notControl where mayBeProse(line):
+            prose.append(line)
+            proseQuotes = Self.opensQuotation(line)
+            return
+        case .invalid, .notControl:
+            releaseProse(into: &batch)
+        case .valid:
+            break
+        }
+        if batch.failure != nil || batch.isTerminal { return }
+
+        switch control {
         case let .valid(control):
             consecutiveInvalidLines = 0
             isTerminal = true
@@ -704,9 +746,20 @@ struct PlannerStreamCore {
             return
         }
 
-        guard let written = Action(line: line) ?? Self.scrollWithoutPoint(line) ?? Self.openWithActivateFields(line)
-            ?? Self.typeWithTargetFirst(line) ?? actionOnNamedElement(line) else {
-            recordInvalidLine(line, reason: "not a canonical action line or planner control", into: &batch)
+        if let ends = DragByReference.ends(in: line) {
+            do {
+                let named = ends.compactMap { if case let .element(id) = $0 { id } else { nil } }
+                append(try drag(between: ends), citing: named, into: &batch)
+            } catch {
+                recordInvalidLine(line, reason: error.reason, into: &batch)
+            }
+            return
+        }
+
+        guard !CopiedMarker.stands(in: line),
+              let written = Action(line: line) ?? Self.scrollWithoutPoint(line) ?? Self.openWithActivateFields(line)
+                ?? Self.typeWithTargetFirst(line) ?? actionOnNamedElement(line) ?? KeyByAnotherName.press(in: line) else {
+            recordInvalidLine(line, reason: Self.whatIsWrong(with: line), into: &batch)
             return
         }
 
@@ -741,7 +794,10 @@ struct PlannerStreamCore {
             recordInvalidLine(line, reason: "disabled element reference", into: &batch)
             return
         }
+        append(action, citing: references, into: &batch)
+    }
 
+    private mutating func append(_ action: Action, citing references: [ElementID], into batch: inout PlannerParseBatch) {
         consecutiveInvalidLines = 0
         let provenance = StepProvenance(
             referencedElementIDs: references,
@@ -750,6 +806,48 @@ struct PlannerStreamCore {
         )
         hasReadStep = true
         batch.steps.append(.action(ActionStep(id: UUID(), action: action, origin: .planner, provenance: provenance)))
+    }
+
+    /// Why the line could not be read, in words that say how to write it.
+    private static func whatIsWrong(with line: String) -> String {
+        switch line.split(maxSplits: 1, whereSeparator: \.isWhitespace).first?.lowercased() {
+        case "open-url": "an address goes whole, from https:// on, with the words to search for in the place of TERMS"
+        case "press": "no such key; one key by its canonical name, after its modifiers"
+        default: "not a canonical action line or planner control"
+        }
+    }
+
+    // MARK: Words with no `answer "…"` around them
+
+    /// Words for the person, where they were asked for and the note says that they come (`AnswerInProse`). A line shaped like a step is
+    /// none, and neither is one that names an element by its reference, which says nothing to the person.
+    private func mayBeProse(_ line: String) -> Bool {
+        guard asksForWords, notedWords, !isUnaddressed, !hasReadStep, !hasInvalidLine, !Self.startsWithCommand(line),
+              line.range(of: #"@e\d"#, options: .regularExpression) == nil else { return false }
+        return line.range(of: #"^[a-z-]+ ["“@]"#, options: .regularExpression) == nil
+    }
+
+    /// The whole answer was a note and words: they are the answer, unless they only say what comes next ("vou procurar o resultado").
+    private mutating func endWithProse(into batch: inout PlannerParseBatch) {
+        while let last = prose.last, last.isEmpty || last.lowercased() == "done" { prose.removeLast() }
+        // "A nota diz:", and nothing after it.
+        if proseQuotes, prose.count < 2 { return endAtQuotation(prose.first ?? "", into: &batch) }
+        let text = prose.joined(separator: "\n")
+        if !proseQuotes, EndCheck.endsInAPromise(text) { return releaseProse(into: &batch) }
+        isTerminal = true
+        batch.isTerminal = true
+        batch.steps.append(.control(.answer(PlannerAnswer(text: text, readsScreen: !notedFact))))
+    }
+
+    /// A step comes after them: they were no answer, and count as they would with nobody waiting for words.
+    private mutating func releaseProse(into batch: inout PlannerParseBatch) {
+        notedWords = false
+        let held = prose
+        prose = []
+        for line in held {
+            processLine(line, into: &batch)
+            if batch.failure != nil || batch.isTerminal { return }
+        }
     }
 
     // MARK: Coordinates
@@ -761,15 +859,6 @@ struct PlannerStreamCore {
     /// `action` with every `X,Y` the model wrote turned from a pixel of the image it saw into a global point.
     /// An action without coordinates comes back as it is. Scroll distances are not positions and stay as written.
     private func placedOnScreen(_ action: Action) throws(CoordinateProblem) -> Action {
-        func place(_ pixel: Point) throws(CoordinateProblem) -> Point {
-            guard let screenImage else {
-                throw CoordinateProblem(reason: "X,Y without a screen image to read it from; use an element reference")
-            }
-            guard let point = screenImage.globalPoint(atPixel: pixel) else {
-                throw CoordinateProblem(reason: "X,Y outside the \(screenImage.pixelWidth)x\(screenImage.pixelHeight) screen image")
-            }
-            return point
-        }
         switch action {
         case let .click(.point(pixel), button, count):
             let point = try place(pixel)
@@ -786,6 +875,35 @@ struct PlannerStreamCore {
              .setValue, .wait:
             return action
         }
+    }
+
+    private func place(_ pixel: Point) throws(CoordinateProblem) -> Point {
+        guard let screenImage else {
+            throw CoordinateProblem(reason: "X,Y without a screen image to read it from; use an element reference")
+        }
+        guard let point = screenImage.globalPoint(atPixel: pixel) else {
+            throw CoordinateProblem(reason: "X,Y outside the \(screenImage.pixelWidth)x\(screenImage.pixelHeight) screen image")
+        }
+        return point
+    }
+
+    private func drag(between ends: [ActionTarget]) throws(CoordinateProblem) -> Action {
+        var points: [Point] = []
+        for end in ends {
+            switch end {
+            case let .point(pixel): points.append(try place(pixel))
+            case .focused: throw CoordinateProblem(reason: "a drag goes from one element or X,Y to another")
+            case let .element(id):
+                guard let element = elementsByID[id] else { throw CoordinateProblem(reason: "unknown element reference") }
+                if let problem = DragByReference.problem(with: element) { throw CoordinateProblem(reason: problem) }
+                points.append(DragByReference.grip(of: element, in: snapshot) ?? Point(x: .nan, y: .nan))
+            }
+        }
+        let action = Action.drag(from: points[0], to: points[1])
+        guard points[0] != points[1], (try? action.validate()) != nil else {
+            throw CoordinateProblem(reason: "a drag goes from one place to another")
+        }
+        return action
     }
 
     /// The control whose icon or text is at `point`; nil when what is there is no part of a control.

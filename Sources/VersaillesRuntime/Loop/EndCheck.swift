@@ -428,6 +428,25 @@ enum EndCheck {
         #"\bmas nao\b"#, #"\bi (?:can|could|do|did) ?(?:not|n t|t)\b"#, #"\bi m (?:not able|unable)\b"#, #"\bthere (?:is|s) no\b"#, #"\bnot possible\b"#,
         #"\bbut not\b"#, #"\b(?:is|are|does|do) ?(?:not|n t) (?:shown|visible|listed|here|on this|in this|appear|show)\b"#,
     ]
+    /// Whether an answer still being written says, in its first sentence, that it cannot or that it did not find it; or is at the words that
+    /// say so, with the next one still to come. Shown at once, it would be on screen while the rest of it takes it back (`Doubt.offered`).
+    static func mayRefuse(_ text: String) -> Bool {
+        // "Desculpe. Não encontrei…": the next one is the sentence.
+        let text = text.replacingOccurrences(of: #"^\W*(?:desculp[ea]|lamento|sinto muito|(?:i[’']m )?sorry)[.!…]\s+"#, with: "", options: [.regularExpression, .caseInsensitive])
+        guard let end = text.range(of: sentenceEnd, options: .regularExpression) else { return matches(refusing + beginningToRefuse, text) }
+        return matches(refusing, String(text[..<end.lowerBound]))
+    }
+    private static let sentenceEnd = #"[.!?…](?=\s)|\n"#
+    private static let beginningToRefuse = [
+        #"^(?:desculp[ea]|infelizmente|lamento|sinto muito|sorry|unfortunately|i m sorry)\b"#,
+        #"(?:^|\W)(?:nao(?: foi| e)?|not?|cannot|i(?: m| am)?|i (?:can|could|do|did)(?: ?n)?|(?:is|are|does|do)(?: ?n)?|there(?: is| s)?)(?: \w*)?$"#,
+    ]
+    /// Whether the last thing `text` says is what it is about to do, which nobody then does.
+    static func endsInAPromise(_ text: String) -> Bool {
+        var last = text.trimmingCharacters(in: .whitespacesAndNewlines)[...]
+        while let end = last.range(of: sentenceEnd, options: .regularExpression) { last = last[end.upperBound...] }
+        return matches(promising, String(last))
+    }
     /// What the person would do on this very screen, and the application can.
     private static let sending = [
         #"\b(?:role|desca|suba|altere|troque|mude|clique|selecione|busque|pesquise|procure|acesse)\b"#,

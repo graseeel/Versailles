@@ -90,16 +90,14 @@ struct PlannerRoundTraceTests {
         #expect(model.account.calls == 1)
     }
 
-    @Test("An answer of unreadable lines only is not answered with another answer")
-    func unreadableAnswerEndsTheTurn() async {
-        let model = TimedPlannerModel(rounds: [
-            ["Claro! Vou escrever o texto agora.", "Aqui está o que farei:"],
-            ["Claro! Vou escrever o texto agora.", "Aqui está o que farei:"],
-        ])
+    @Test("An answer of unreadable lines only is asked for again once, never twice")
+    func unreadableAnswerIsAskedForOnceMore() async {
+        let model = TimedPlannerModel(rounds: Array(repeating: ["Claro! Vou escrever o texto agora.", "Aqui está o que farei:"], count: 3))
         let run = await model.run("escreve um poema no documento aberto")
 
         #expect(run.executedVerbs.isEmpty)
-        #expect(model.account.calls == 1)
+        #expect(run.shownErrors == [SpokenMessages.plannerGaveNoAction()])
+        #expect(model.account.calls == 2)
     }
 
     @Test("A step for the screen before the change still ends the answer, and the next round plans it again")

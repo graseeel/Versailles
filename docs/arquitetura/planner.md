@@ -112,6 +112,8 @@ O parser:
 - processa também uma última linha não terminada quando o stream termina ou `.finished` chega;
 - varre o buffer de forma **linear**: mantém cursor de varredura e contagem incremental de bytes, sem revarrer o que já foi examinado a cada delta (F5 — uma linha de 20 mil caracteres em deltas de 1 caractere parseia em menos de 100 ms);
 - ignora linhas vazias, comentários iniciados por `#` ou `//` e cercas de código iniciadas por ```` ``` ````; **linha de ruído zera o contador de linhas inválidas consecutivas** (F11 — linhas inválidas “seguidas” significa sem nenhuma linha válida ou de ruído entre elas);
+- aceita três formas de fora da gramática da ação, porque só podem dizer uma coisa: a tecla pelo símbolo (`press cmd+=`, `KeyByAnotherName`); o arrastar entre dois itens (`drag @e40 @e32`, `DragByReference`), que vira uma ação entre dois pontos e guarda as duas referências na proveniência; e, numa pergunta ou conversa, uma resposta que é só uma frase (`AnswerInProse`);
+- nunca usa como endereço uma marca copiada das instruções, como `TERMS` (`CopiedMarker`);
 - conta como inválida qualquer outra linha que não seja ação canônica ou controle válido;
 - valida cada referência `.element` contra o `AccessibilitySnapshot` vigente passado pelo chamador. Referência a elemento que existe mas está **desabilitado** também vira erro de linha (F13); a validação é contra o snapshot inteiro, incluindo elementos que a poda não mostrou ao modelo;
 - usa `Action.init?(line:)` e chama `validate()` antes de emitir a ação;

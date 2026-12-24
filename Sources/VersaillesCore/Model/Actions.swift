@@ -529,9 +529,31 @@ public struct ActionStep: Hashable, Codable, Sendable {
     /// For typing: where the text goes in the field, when that is not simply where the cursor is. Set by the loop, never decoded,
     /// as above: a model cannot name a text to be replaced.
     public var textPlacement: TextPlacement?
+    /// For typing with a `textPlacement`: the text may start on a new line, since the Return key there does nothing else
+    /// (`RiskClassifier.returnOnlyBreaksTheLine`). Without it a space keeps the text apart from what is there. Set by the loop, never
+    /// decoded, as above.
+    public var mayBreakTheLine: Bool = false
     /// The page was read halfway, and what other people will read may be about an item that the reading left out: the gate asks
     /// first. Set by the router, never decoded, as above. It only adds a question.
     public var mayBeAnotherItem: Bool = false
+
+    /// What this step takes out of a field, and what it puts in its place: a whole text of the assistant's, or the one stretch that changes
+    /// in a text of the person's (`TextChange.difference`). Nil when it takes nothing away, as when a correction found nothing wrong.
+    public var replacement: (old: String, new: String)? {
+        guard case let .typeText(text, _) = action else { return nil }
+        switch textPlacement {
+        case let .replacing(old, _):
+            return old.trimmingCharacters(in: .whitespacesAndNewlines) == text ? nil : (old, text)
+        case let .instead(old, _):
+            guard let change = TextChange.difference(from: old, to: text), !change.range.isEmpty else { return nil }
+            return (String(decoding: Array(TextPlacement.withoutBlanks(old).utf16)[change.range], as: UTF16.self), change.text)
+        case .ownLine, .after, .unlessThere, .beside, nil:
+            return nil
+        }
+    }
+
+    /// The text this step takes out of a field.
+    public var replacedText: String? { replacement?.old }
 
     private enum CodingKeys: String, CodingKey {
         case id, action, rationale, risk, origin, provenance

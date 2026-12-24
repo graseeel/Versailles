@@ -229,6 +229,7 @@ public struct ClaudeCodeGenerator: GeneratorProvider, Sendable {
         var inputTokens: Int?
         var outputTokens: Int?
         var cachedInputTokens: Int?
+        var stopReason: String?
         var errorCode: String?
         var limitRejected = false
 
@@ -236,7 +237,7 @@ public struct ClaudeCodeGenerator: GeneratorProvider, Sendable {
             GenerationUsage(
                 model: model, inputTokens: inputTokens, outputTokens: outputTokens,
                 timeToFirstToken: firstText, total: startedAt.duration(to: .now),
-                cachedInputTokens: cachedInputTokens
+                cachedInputTokens: cachedInputTokens, wasCut: GeneratorSupport.wasCut(stoppedBy: stopReason)
             )
         }
     }
@@ -310,6 +311,9 @@ public struct ClaudeCodeGenerator: GeneratorProvider, Sendable {
                 }
                 if state.firstText == nil { state.firstText = state.startedAt.duration(to: .now) }
                 return .text(text)
+            case "message_delta":
+                if let reason = (event["delta"] as? [String: Any])?["stop_reason"] as? String { state.stopReason = reason }
+                return .none
             default:
                 return .none
             }

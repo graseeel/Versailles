@@ -272,6 +272,35 @@ struct WithoutTheShortcutTests {
         #expect(try await Self.presses(line, "manda oi pra Ana", by: .anyone, asks: false, held: "", replaces: true))
     }
 
+    @Test("a text in the place of the one written before is asked about when anybody may have said it", arguments: [Set([SensitiveFlow.documentEditing, .plainReturn]), []])
+    func aTextInThePlaceOfAnother(_ flows: Set<SensitiveFlow>) async {
+        func types(_ text: String, _ placement: TextPlacement?, by speaker: RequestSpeaker, held: String? = "O mar acorda cedo") async -> StepGateDecision {
+            let app = AppRef(bundleID: "com.example.notes", name: "Notas", pid: 41)
+            let body = ScreenElement(id: ElementID(rawValue: "f"), role: .textArea, rawRole: "AXTextArea", label: "Corpo", value: held,
+                                     frame: Rect(x: 0, y: 0, width: 600, height: 400), isFocused: true, app: app)
+            var step = ActionStep(id: UUID(), action: .typeText(text: text, into: .focused), rationale: ActionStep.directWriteRationale, origin: .planner)
+            step.textPlacement = placement
+            let snapshot = AccessibilitySnapshot(app: app, windowTitle: "Nota", elements: [body], capturedAt: Date(timeIntervalSince1970: 1), focusedElement: body.id)
+            return await SafetyStepGate(preferencesStore: InMemoryConfirmationPreferencesStore()).evaluate(
+                step: step, context: StepGateContext(snapshot: snapshot, focusedApp: app, resolvedElement: body, sensitiveFlows: flows,
+                                                     userRequestText: "faz um poema maior", turnID: UUID(), speaker: speaker))
+        }
+        let old = TextPlacement.replacing("O mar acorda cedo")
+        for speaker in [RequestSpeaker.anyone, .overheard, .loudspeaker] {
+            guard case let .confirm(asked, _, _, _) = await types("A lua responde", old, by: speaker) else { Issue.record("\(speaker)"); continue }
+            #expect(asked.shown?.contains("O mar acorda cedo") == true && asked.shown?.contains("A lua responde") == true, "\(asked.shown ?? "-")")
+            #expect(asked.summary.contains("A lua responde") && !asked.summary.contains("O mar acorda cedo"), "what was read in the field is only shown")
+            #expect(await types("A lua responde", old, by: speaker, held: nil) != .allow, "what was not read may be there")
+            // What takes nothing away is typed as it was: more of the text, another one below it, and the same one again.
+            for placement in [TextPlacement.after("O mar acorda cedo"), .ownLine, .unlessThere("A lua responde"), .beside("O mar acorda cedo"), nil] {
+                #expect(await types("A lua responde", placement, by: speaker) == .allow, "\(speaker) \(String(describing: placement))")
+            }
+            #expect(await types("O mar acorda cedo", old, by: speaker) == .allow, "corrected, with nothing wrong in it")
+            #expect(await types("A lua responde", old, by: speaker, held: "") == .allow, "nothing is there")
+        }
+        for speaker in [RequestSpeaker.person, .caller] { #expect(await types("A lua responde", old, by: speaker) == .allow, "\(speaker)") }
+    }
+
     // MARK: What still asks
 
     @Test("a click that was the model's own idea")

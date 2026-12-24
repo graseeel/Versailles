@@ -87,3 +87,40 @@ private func evaluate(_ action: Action, origin: ActionOrigin, flows: Set<Sensiti
     #expect(card.risk == .blocked)
     #expect(card.reasons.contains(.paymentOrIdentityData))
 }
+
+/// A line break nobody was shown is put before a new text only where the key, pressed there, asks nothing.
+@Suite("Where Return only breaks the line")
+struct PlainLineBreakTests {
+    private static let conversation = AppRef(bundleID: "com.example.chat", name: "Conversas", pid: 8), notes = AppRef(bundleID: "com.apple.Notes", name: "Notas", pid: 9)
+
+    private static func isPlain(
+        _ flows: Set<SensitiveFlow>, app: AppRef = conversation, role: ElementRole = .textArea, label: String = "Texto", height: Double = 400, isWebPage: Bool = false,
+        isShell: Bool = false
+    ) -> Bool {
+        let field = ScreenElement(id: ElementID(rawValue: "f"), role: role, rawRole: role == .textArea ? "AXTextArea" : "AXTextField", label: label,
+                                  frame: Rect(x: 0, y: 0, width: 600, height: height), isEnabled: true, isFocused: true, app: app)
+        let target = TargetContext(app: app, windowTitle: "Ana", element: field, sensitiveFlows: flows, isShellSurface: isShell, isWebPage: isWebPage)
+        return RiskClassifier.returnOnlyBreaksTheLine(in: SafetyContext(target: target, now: Date(timeIntervalSince1970: 1)))
+    }
+
+    @Test func whereItSendsOrNobodyKnows() {
+        #expect(!isPlainAnywhere([.messaging]), "a chat, however tall")
+        #expect(!Self.isPlain([], isWebPage: true) && !Self.isPlain([.messaging], isWebPage: true) && !Self.isPlain([.messaging], app: Self.notes, isWebPage: true))
+        #expect(!Self.isPlain([]), "it may be a chat")
+        #expect(!Self.isPlain([.checkout]) && !Self.isPlain([.sensitiveForm]) && !Self.isPlain([.checkout, .plainReturn]))
+        // No question is asked there, and the line is gone from the field all the same.
+        #expect(!Self.isPlain([], app: Self.notes, role: .textField, label: "Buscar") && !Self.isPlain([.plainReturn], role: .textField, label: "Search"))
+        #expect(!Self.isPlain([.plainReturn], app: AppRef(bundleID: "com.apple.Terminal", name: "Terminal", pid: 10), isShell: true))
+    }
+
+    private func isPlainAnywhere(_ flows: Set<SensitiveFlow>) -> Bool {
+        [40.0, 119, 120, 480].contains { height in [Self.conversation, Self.notes].contains { Self.isPlain(flows, app: $0, height: height) } }
+    }
+
+    @Test func inAnEditorAndInAnEMail() {
+        #expect(Self.isPlain([.documentEditing]) && Self.isPlain([.documentEditing, .plainReturn]) && Self.isPlain([], app: Self.notes))
+        #expect(Self.isPlain([.messaging, .plainReturn]), "the text of an e-mail")
+        // Asked about as before: what is said of the key says nothing of what goes to people.
+        #expect(evaluate(.typeText(text: "oi\n", into: .element(messagingField().id)), origin: .planner, flows: [.messaging, .plainReturn]).verdict == .confirm)
+    }
+}

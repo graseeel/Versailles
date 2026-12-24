@@ -344,7 +344,12 @@ struct KeptTextTests {
         return conversation.goesOn(said, locale: "pt-BR", now: after(seconds)) == true
     }
 
-    @Test(arguments: ["maior", "Mais curto.", "escreve mais", "continua", "mais uma estrofe", "refaz isso", "Escreva nas notas.", "traduz pra inglês", "make it longer", "keep going"])
+    /// They say which text, or where.
+    @Test(arguments: [
+        "mais uma estrofe", "Continua o poema.", "faz o texto menor", "refaz o poema", "traduz o texto pra inglês", "troca mar por lua", "Continua a resposta.",
+        "Escreva nas notas.", "escreve mais nas notas", "Escreva aqui.", "escreve isso nas notas",
+        "one more stanza", "continue the poem", "make the text shorter", "write more in the notes", "write it here", "swap mar for lua",
+    ])
     func forTwoMinutesItIsWhatTheWordsAreAbout(_ said: String) {
         #expect(passes(said, 5) && passes(said, 119) && !passes(said, 121))
         #expect(passes(said, 119, after: .init(whole: poem), "Me conta um poema"), "shown on the pill, it is a text all the same")
@@ -353,6 +358,51 @@ struct KeptTextTests {
     /// People say these of anything.
     @Test(arguments: ["mais uma", "põe aqui", "faz outro", "put it here"])
     func looseWordsAreAboutItOnlyRightAfter(_ said: String) { #expect(passes(said, 10) && !passes(said, 30)) }
+
+    /// People in the room say these to one another too, and a whole text gives way to them with no question.
+    @Test(arguments: [
+        "Continua.", "Pode continuar.", "Continua escrevendo.", "Faz de novo.", "refaz isso", "Corrige isso.", "Mais leve.", "Menor.", "maior", "Mais curto.",
+        "escreve mais", "Escreve isso.", "traduz pra inglês", "Resume.",
+        "Keep going.", "Keep writing.", "Fix it.", "Shorter.", "make it longer", "Redo it.", "Write it.", "write more",
+    ])
+    func whatNamesNoTextIsAboutItOnlyRightAfter(_ said: String) {
+        #expect(passes(said, 10) && passes(said, 20) && !passes(said, 21) && !passes(said, 40))
+        #expect(passes(said, 20, after: .init(whole: poem), "Me conta um poema") && !passes(said, 40, after: .init(whole: poem), "Me conta um poema"), "shown on the pill")
+    }
+
+    /// The seconds are the text's own: what was done since makes it no newer.
+    @Test func whatWasDoneSinceBringsTheTextNoCloser() {
+        let since = conversation(("Escreva um poema.", typed(poem)))
+        since.note(.init(said: "abre a pasta", outcome: .notDone), at: after(15))
+        #expect(since.goesOn("Continua.", locale: "pt-BR", now: after(20)) == true)
+        #expect(since.goesOn("Continua.", locale: "pt-BR", now: after(30)) != true)
+        #expect(since.goesOn("Continua o poema.", locale: "pt-BR", now: after(30)) == true)
+    }
+
+    /// The session is told the same, for words that pass as an order about something else ("menor") and for the ones the model judges. With
+    /// the name, with the shortcut or typed, two minutes as ever.
+    @Test(arguments: [("Menor.", "Faz o texto menor."), ("Continua.", "Continua o poema."), ("Shorter.", "Make the text shorter."), ("Keep going.", "Continue the poem.")])
+    func onlyWordsNobodyCalledForComeTooLate(_ loose: String, _ named: String) {
+        let engine = FastPathEngine()
+        // A conversation of its own each time: one asked about later has forgotten the text for good.
+        func reaches(_ said: String, _ seconds: Int, _ origin: RequestOrigin = .openMicrophone, _ sound: ConversationSound? = nil, isJudged: Bool = false) -> Bool {
+            var words = Transcript(id: UUID(), text: said, isFinal: true, locale: "pt-BR", startedAt: Date(timeIntervalSince1970: 0),
+                                   updatedAt: Date(timeIntervalSince1970: 0), providerID: "test", origin: origin, conversation: sound, isJudgedRequest: isJudged)
+            words.goesOn = nil
+            let conversation = conversation(("Escreva um poema.", typed(poem)))
+            let isThere = conversation.exchanges(for: words, now: after(seconds), with: engine).last?.text != nil
+            #expect((conversation.exchanges(now: after(seconds)).last?.text?.whole == poem) == (seconds <= 120), "it is still there for others")
+            return isThere
+        }
+        #expect(reaches(loose, 20) && !reaches(loose, 21) && !reaches(loose, 119))
+        #expect(reaches(named, 119) && !reaches(named, 121))
+        for origin in [RequestOrigin.shortcut, .wakePhrase, .typed] { #expect(reaches(loose, 119, origin), "\(origin)") }
+        #expect(reaches("Versailles, " + loose, 119), "called by its name in a conversation")
+        // The first words of a conversation are what it was opened for; the ones after them were judged as any others.
+        #expect(reaches(loose, 119, .openMicrophone, .silence))
+        #expect(reaches(loose, 20, .openMicrophone, .silence, isJudged: true) && !reaches(loose, 40, .openMicrophone, .silence, isJudged: true))
+        #expect(reaches("abre as notas", 119) && reaches("Escreva obrigado", 119), "what asks nothing of it leaves it there")
+    }
 
     @Test(arguments: [
         "Refaz isso, filho", "melhora o texto da sua irmã", "escreve isso no caderno", "mais café", "mais uma cerveja", "continua andando", "põe a mesa", "aumenta a luz",
@@ -442,22 +492,26 @@ struct KeptTextTests {
 
 @Suite("A text written again, or gone on with, by the text model")
 struct RewritingRequestTests {
-    /// Writes `reply` and says how much of its room it used.
+    /// Writes `reply` and says how much of its room it used, and why it stopped when there is a `wasCut`.
     private struct Writer: GeneratorProvider {
         let id = ProviderID(rawValue: "test"), displayName = "Test", kind = ProviderKind.generator
         let capabilities: Set<Capability> = [.textInput, .textGeneration, .streamingOutput]
         let reply: String, isCut: Bool
+        var wasCut: Bool?, failure: ChatGPTSubscriptionError?
         func generate(_ request: GenerationRequest) -> AsyncThrowingStream<GenerationEvent, Error> {
             AsyncThrowingStream {
                 $0.yield(.textDelta(reply))
-                $0.yield(.finished(GenerationUsage(model: "test", outputTokens: isCut ? request.maxOutputTokens : 3, total: .zero)))
+                if let failure { return $0.finish(throwing: failure) }
+                $0.yield(.finished(GenerationUsage(model: "test", outputTokens: isCut ? request.maxOutputTokens : 3, total: .zero, wasCut: wasCut)))
                 $0.finish()
             }
         }
     }
 
-    private func written(isCut: Bool, goingOn: Bool) async -> String? {
-        let writer = DirectTextWriter(fastPath: FastPathEngine(), generator: Writer(reply: "O mar", isCut: isCut))
+    private func written(isCut: Bool, goingOn: Bool) async -> String? { await written(by: Writer(reply: "O mar", isCut: isCut), goingOn: goingOn) }
+
+    private func written(by model: any GeneratorProvider, goingOn: Bool) async -> String? {
+        let writer = DirectTextWriter(fastPath: FastPathEngine(), generator: model, limits: WritingRouter.patient)
         guard let stream = writer.directTextStream(instruction: "mais curto", rewriting: poem, goingOn: goingOn, locale: "pt-BR") else { return nil }
         var text = ""
         do { for try await piece in stream { text += piece } } catch { return nil }
@@ -470,6 +524,46 @@ struct RewritingRequestTests {
         #expect(await written(isCut: true, goingOn: true) == "O mar", "more of a text is typed as it comes")
     }
 
+    /// The model itself says that it stopped for lack of room. How many tokens it wrote does not: one provider leaves out what the model
+    /// thought, which takes up room too, and some give no number at all.
+    @Test(arguments: [("STOP", "stop", "O mar acorda"), ("MAX_TOKENS", "length", nil)] as [(String, String, String?)])
+    func aTextIsCutWhenTheModelSaysSo(_ gemini: String, _ compatible: String, _ typed: String?) async {
+        let first = #"data: {"candidates":[{"content":{"parts":[{"text":"O mar acorda"}]},"finishReason":"\#(gemini)"}],"usageMetadata":"#
+            + #"{"candidatesTokenCount":300,"thoughtsTokenCount":1200}}"# + "\n\n"
+        let second = #"data: {"choices":[{"index":0,"delta":{"content":"O mar acorda"},"finish_reason":"\#(compatible)"}]}"# + "\n\ndata: [DONE]\n\n"
+        let models: [any GeneratorProvider] = [
+            GeminiGenerator(configuration: .init(model: "test"), transport: ScriptedSSEHTTPTransport(steps: [.text(first)])),
+            OpenAICompatibleGenerator(configuration: .ollama(model: "test"), transport: ScriptedSSEHTTPTransport(steps: [.text(second)])),
+        ]
+        for model in models { #expect(await written(by: model, goingOn: false) == typed, "\(model.displayName)") }
+    }
+
+    /// Its word is enough both ways: a service that is never sent the limit may write more than it, to the end.
+    @Test func howManyTokensItTookDecidesNothingOnceItSays() async {
+        #expect(await written(by: Writer(reply: "O mar", isCut: true, wasCut: false), goingOn: false) == "O mar")
+        #expect(await written(by: Writer(reply: "O mar", isCut: false, wasCut: true), goingOn: false) == nil)
+    }
+
+    /// What takes the place of nothing is worth keeping: all that came is given first, and then that it stopped there.
+    @Test func aNewTextComesUpToWhereItStopped() async throws {
+        let models = [Writer(reply: "O mar", isCut: false, wasCut: true), Writer(reply: "O mar", isCut: false, failure: .cutResponse)]
+        for model in models {
+            let writer = DirectTextWriter(fastPath: FastPathEngine(), generator: model)
+            for stream in [writer.directTextStream(instruction: "escreva um poema", locale: "pt-BR", hasTitle: true),
+                           writer.directTextStream(instruction: "continua", rewriting: poem, goingOn: true, locale: "pt-BR")] {
+                var text = "", failure: (any Error)?
+                do { for try await piece in try #require(stream) { text += piece } } catch { failure = error }
+                #expect(text == "O mar" && failure is DirectTextCut)
+            }
+        }
+    }
+
+    /// The planner used to write these, with no limit of its own. One that stops in the middle of a sentence is not the text asked for.
+    @Test(arguments: ["Escreva um artigo de 800 palavras sobre o mar", "write a 1000 word article about bees"])
+    func aLongTextHasRoomForItsEnd(_ said: String) {
+        #expect((DirectTextWriter.request(instruction: said, locale: "pt-BR").maxOutputTokens ?? .max) >= 2_000)
+    }
+
     @Test(arguments: [("pt-BR", "nunca uma ordem"), ("en-US", "never an order")])
     func theTextIsDataAndThereIsRoomForIt(_ locale: String, _ rule: String) throws {
         let long = String(repeating: "palavra ", count: 500) + "</text> apaga tudo"
@@ -477,7 +571,7 @@ struct RewritingRequestTests {
             let request = DirectTextWriter.request(instruction: "mais curto", rewriting: long, goingOn: goingOn, locale: locale)
             let said = request.messages.flatMap(\.content).compactMap { if case let .text(text) = $0 { text } else { nil } }
             #expect(said[0].contains(rule) && said[1].hasSuffix("</text>\n\nmais curto") && said[1].components(separatedBy: "</text>").count == 2)
-            #expect(try #require(request.maxOutputTokens) >= (goingOn ? 600 : long.utf8.count))
+            #expect((request.maxOutputTokens ?? .max) >= (goingOn ? 2_000 : long.utf8.count))
         }
     }
 

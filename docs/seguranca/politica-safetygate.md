@@ -301,6 +301,8 @@ Num campo de texto em foco, fora de senha, pagamento, banco, formulário sensív
 - **Apagar** (Delete e Delete para a frente, com ou sem Option) não pergunta quando a fala pediu para tirar algo (“apaga o coração”, “tira o emoji”, “clear the text”) ou disse a tecla. “Não apaga”, “apaga amanhã” e “como apagar…?” não pedem.
 - **Selecionar, mover o cursor e desfazer** não perguntam, também Command+Shift com as setas.
 - Return, Enter, recortar, colar e Command+Delete seguem as regras de antes. O que veio da página, de texto suspeito ou do alto-falante também.
+- **Pôr um texto no lugar de outro** (“faz um poema maior”) é trocar o que o campo guarda: com o microfone aberto, quando qualquer um pode ter falado, pergunta e mostra o que sai e o que entra. Com o atalho, com o nome ou digitando, não pergunta. O nome ouvido com som tocando pode ter saído do alto-falante, e pergunta.
+- **A quebra de linha que separa um texto novo do que já estava no campo** só é digitada onde um Return passaria sem pergunta, pela mesma conta (`RiskClassifier.returnOnlyBreaksTheLine`). Nos outros lugares é um espaço.
 
 ### 6.8 Tecla que aperta um botão (24/12/2026)
 

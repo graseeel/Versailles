@@ -24,6 +24,11 @@ public struct DirectWritePlan: Sendable, Equatable {
     }
 }
 
+/// Ends a text that stopped before its own end, after all of it that came: the model ran out of room, or what was left was held back.
+public struct DirectTextCut: Error, Hashable, Sendable {
+    public init() {}
+}
+
 /// Writes new text for a request whose rest only asks for text, without planning the screen.
 ///
 /// Discovered on the turn router (`router as? any DirectTextWriting`), which already owns the request's
@@ -34,7 +39,7 @@ public protocol DirectTextWriting: Sendable {
     func directWritingInstruction(for transcript: Transcript, snapshot: AccessibilitySnapshot?) -> String?
     /// Writing instruction plus any title attached to the new-item clause itself.
     func directWritingPlan(for transcript: Transcript, snapshot: AccessibilitySnapshot?) -> DirectWritePlan?
-    /// The text, piece by piece as the model writes it; nil without a text model.
+    /// The text, piece by piece as the model writes it, and `DirectTextCut` after them when it is not whole; nil without a text model.
     func directTextStream(instruction: String, locale: String) -> AsyncThrowingStream<String, Error>?
     /// The text stream when the coordinator may already have typed a new-item title on the first line.
     func directTextStream(instruction: String, locale: String, hasTitle: Bool) -> AsyncThrowingStream<String, Error>?
@@ -77,8 +82,8 @@ public struct DirectTextWriter: DirectTextWriting {
     /// One log line per call, same format as the planner's (`planner call … round=write`).
     public var onCall: (@Sendable (TextModelCallReport) -> Void)?
 
-    /// Upper bound for one written piece of text; a shopping list or a short note fits well within it.
-    public static let maxOutputTokens = 600
+    /// Room for a text that takes the place of a short one. What the model thinks before it writes takes up of it too.
+    static let rewritingRoom = 4_096
 
     public init(
         fastPath: FastPathEngine,
@@ -114,12 +119,12 @@ public struct DirectTextWriter: DirectTextWriting {
     }
 
     public func directTextStream(instruction: String, rewriting text: String, goingOn: Bool, locale: String) -> AsyncThrowingStream<String, Error>? {
-        stream(Self.request(instruction: instruction, rewriting: text, goingOn: goingOn, locale: locale), refusesACutText: !goingOn,
+        stream(Self.request(instruction: instruction, rewriting: text, goingOn: goingOn, locale: locale), mayTakeAPlace: !goingOn,
                without: TextMarks(around: text, asked: instruction))
     }
 
     public func directTextStream(instruction: String, revising text: String, isAgain: Bool, locale: String) -> AsyncThrowingStream<String, Error>? {
-        stream(Self.request(instruction: instruction, revising: text, isAgain: isAgain, locale: locale), refusesACutText: true,
+        stream(Self.request(instruction: instruction, revising: text, isAgain: isAgain, locale: locale), mayTakeAPlace: true,
                without: TextMarks(around: text, asked: instruction))
     }
 
@@ -136,7 +141,13 @@ public struct DirectTextWriter: DirectTextWriting {
                     for isAgain in [false, true] {
                         guard let stream = isAgain ? ask(true) : first else { break }
                         var new = ""
-                        for try await piece in stream { new += piece }
+                        do {
+                            for try await piece in stream { new += piece }
+                        } catch let cut as DirectTextCut {
+                            // Half of it takes no place, and asked for again it has no more room. An excuse is told all the same.
+                            continuation.yield(new)
+                            return continuation.finish(throwing: cut)
+                        }
                         // What is no text at all is told as it is (`WritingExcuse`).
                         guard TextChange.loses(old, in: new, for: intent), WritingExcuse.read(new, asked: instruction, isWhole: true) == .text else {
                             continuation.yield(new)
@@ -152,9 +163,9 @@ public struct DirectTextWriter: DirectTextWriting {
         }
     }
 
-    /// `refusesACutText`: one that ran out of room takes the place of nothing, so it ends with an error. `marks`: the ones the request
-    /// has, which are no part of the reply.
-    private func stream(_ request: GenerationRequest, refusesACutText: Bool = false, without marks: TextMarks? = nil) -> AsyncThrowingStream<String, Error>? {
+    /// `mayTakeAPlace`: the text of another one, which half a text must not take. So what the model did not say is guessed: it used up its room.
+    /// `marks`: the ones the request has, which are no part of the reply.
+    private func stream(_ request: GenerationRequest, mayTakeAPlace: Bool = false, without marks: TextMarks? = nil) -> AsyncThrowingStream<String, Error>? {
         guard let generator else { return nil }
         // Inside `TextModelRetry.$isSecondAttempt` (the coordinator's one new try) this is the next text model.
         let (stream, called) = TextModelRetry.generate(generator, request)
@@ -168,21 +179,25 @@ public struct DirectTextWriter: DirectTextWriting {
         )
         return AsyncThrowingStream { continuation in
             let task = Task {
-                var marks = marks
+                var marks = marks, isCut = false
                 do {
-                    for try await event in upstream {
-                        switch event {
-                        case let .textDelta(text):
-                            let text = marks?.take(text) ?? text
-                            if !text.isEmpty { continuation.yield(text) }
-                        case let .finished(usage):
-                            if refusesACutText, let written = usage.outputTokens, let room = request.maxOutputTokens, written >= room {
-                                throw VersaillesError.decoding("The new text was cut")
+                    do {
+                        for try await event in upstream {
+                            switch event {
+                            case let .textDelta(text):
+                                let text = marks?.take(text) ?? text
+                                if !text.isEmpty { continuation.yield(text) }
+                            case let .finished(usage):
+                                let hasUsedItsRoom = if let written = usage.outputTokens, let room = request.maxOutputTokens { written >= room } else { false }
+                                if usage.wasCut ?? (mayTakeAPlace && hasUsedItsRoom) { isCut = true }
                             }
                         }
+                    } catch ChatGPTSubscriptionError.cutResponse {
+                        isCut = true
                     }
+                    // What waited to be known for no mark is of the text, cut or not.
                     if let last = marks?.end(), !last.isEmpty { continuation.yield(last) }
-                    continuation.finish()
+                    continuation.finish(throwing: isCut ? DirectTextCut() : nil)
                 } catch {
                     continuation.finish(throwing: error)
                 }
@@ -213,7 +228,8 @@ public struct DirectTextWriter: DirectTextWriting {
                 ChatMessage(role: .system, content: [.text(system)]),
                 ChatMessage(role: .user, content: [.text(instruction)]),
             ],
-            maxOutputTokens: maxOutputTokens
+            // As when the planner writes it: "an article of 800 words" has to fit.
+            maxOutputTokens: PlannerPromptConfiguration().maxOutputTokens
         )
     }
 
@@ -239,7 +255,7 @@ public struct DirectTextWriter: DirectTextWriting {
         }
         return GenerationRequest(
             messages: messages(system, text: text, instruction: instruction),
-            maxOutputTokens: goingOn ? maxOutputTokens : room(for: text)
+            maxOutputTokens: goingOn ? PlannerPromptConfiguration().maxOutputTokens : room(for: text)
         )
     }
 
@@ -270,7 +286,7 @@ public struct DirectTextWriter: DirectTextWriting {
     }
 
     /// A token has more than two bytes in either language: all of the text fits, and as much again.
-    private static func room(for text: String) -> Int { max(1_500, text.utf8.count) }
+    private static func room(for text: String) -> Int { max(rewritingRoom, text.utf8.count) }
 }
 
 /// Reads the title of the menu item whose shortcut is Command-N in an application.

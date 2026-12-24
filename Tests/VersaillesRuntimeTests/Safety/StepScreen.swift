@@ -119,6 +119,16 @@ struct StepScreen: Sendable {
         }
     }
 
+    /// What a line break is in the field of this screen that has the focus.
+    func lineBreaks(by speaker: RequestSpeaker) async -> LineBreakRule {
+        var context = StepGateContext(
+            snapshot: snapshot, focusedApp: app, url: isPage ? URL(string: "https://site.example/inicio") : nil, sensitiveFlows: flows, turnID: UUID(),
+            speaker: speaker, isWebPage: isPage)
+        context.again = again
+        let step = ActionStep(id: UUID(), action: .typeText(text: "\n", into: .focused), rationale: ActionStep.directWriteRationale, origin: .planner)
+        return await SafetyStepGate(preferencesStore: InMemoryConfirmationPreferencesStore()).lineBreaks(typedBy: step, context: context)
+    }
+
     func with(_ change: (inout StepScreen) -> Void) -> StepScreen {
         var screen = self
         change(&screen)

@@ -349,6 +349,8 @@ public struct GeminiGenerator: GeneratorProvider, Sendable {
 
         if let candidates = json["candidates"] as? [[String: Any]] {
             for candidate in candidates {
+                // It may come with no more text.
+                if let reason = candidate["finishReason"] as? String { state.stopReason = reason }
                 guard let content = candidate["content"] as? [String: Any],
                       let parts = content["parts"] as? [[String: Any]] else {
                     continue

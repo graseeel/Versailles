@@ -145,8 +145,8 @@ public enum TextIntent: Hashable, Sendable {
         !cased.isDisjoint(with: how) && how.contains(where: ["tudo", "todo", "toda", "todos", "todas", "all", "everything"].contains)
     }
     private static let cased: Set<String> = ["maiuscula", "maiusculas", "maiusculo", "maiusculos", "minuscula", "minusculas", "minusculo", "minusculos", "uppercase", "lowercase", "caps"]
-    /// Whether that is all that `request` asks for.
-    static func onlyLaysOut(_ request: String) -> Bool { !request.isEmpty && FastPathEngine().writing(in: request, afterText: true)?.layout != nil }
+    /// The one that `request` asks for, when that is all it asks for.
+    static func layout(of request: String) -> TextLayout? { request.isEmpty ? nil : FastPathEngine().writing(in: request, afterText: true)?.layout }
     private static let laying: Set<String> = [
         "embaixo", "debaixo", "abaixo", "baixo", "lado", "linha", "linhas", "ordem", "alfabetica", "alfabetico", "coluna", "colunas", "topico", "topicos", "lista", "itens", "item", "virgula", "virgulas",
         "maiuscula", "maiusculas", "maiusculo", "maiusculos", "minuscula", "minusculas", "minusculo", "minusculos", "caixa", "alta", "baixa", "letra", "letras", "alfabeticamente", "numeros", "numerado", "numerada", "numerados",
@@ -281,9 +281,14 @@ public enum TextChange {
         loses(old, in: new, for: intent) || (intent == nil || intent == .erase) && takesAnotherItem(new, from: old, said: said) || changesAnItem(new, from: old, said: said)
     }
 
-    /// Whether they asked only for a list to be laid out another way ("em ordem alfabética"), and `new` says something more, less or else than it did.
+    /// Whether they asked only for a list to be laid out another way ("em ordem alfabética"), and `new` says something more, less or else than it did,
+    /// or has what was under one thing under another. One more thing in it leaves the others where they were too.
     private static func changesAnItem(_ new: String, from old: String, said: String) -> Bool {
-        ListInText(old) != nil && !ListInText.isSame(old, new) && TextIntent.onlyLaysOut(said)
+        guard ListInText.isIn(old) else { return false }
+        guard let layout = TextIntent.layout(of: said) else {
+            return FastPathEngine().addition(in: said, goingOn: true) != nil && !(ListInText.keepsAll(of: old, in: new) && ListInText.keepsLevels(of: old, in: new))
+        }
+        return !ListInText.isSame(old, new) || layout.shape != .line && !ListInText.keepsLevels(of: old, in: new)
     }
 
     /// What becomes of the text there is when a model writes another one over it.
@@ -301,7 +306,7 @@ public enum TextChange {
         // All of it is still there, with something more. In a long list one line is few of the words.
         let left = kept(old, in: new), mayLose = intent == .shorten || intent == .erase
         let takesAnother = (intent == nil || intent == .erase) && takesAnotherItem(new, from: old, said: said)
-        if intent == .revise, changesAnItem(new, from: old, said: said) { return .losesSome }
+        if intent == .revise || intent == .add, changesAnItem(new, from: old, said: said) { return .losesSome }
         if left >= 0.95, !takesAnother, mayLose || !loses(old, in: new, for: intent) { return .inItsPlace }
         if takesOnlyWhatWasSaid(new, from: old, said: said, isToGo: intent == .erase) { return takesAnother ? .losesSome : .inItsPlace }
         func holds(_ text: String) -> Bool { !words(new).isEmpty && " \(words(text).joined(separator: " ")) ".contains(" \(words(new).joined(separator: " ")) ") }

@@ -364,13 +364,78 @@ struct NewItemNotTriedBlindTests {
         #expect(room.plansAsked == 0)
     }
 
-    @Test("\"Here\" in a browser opens nothing else, and no window of it", arguments: ["Cria uma nota aqui", "Create a note here"])
-    func hereInABrowser(words: String) async {
+    @Test("\"Here\" in an application that makes no items points at nothing: the note goes where it goes without the word", arguments: [
+        ("Cria uma nota aqui", "Notas"), ("cria uma nota aqui pra mim", "Notas"), ("Aqui, cria uma nota", "Notas"), ("Create a note here", "Notas"),
+        ("make a note here please", "Notas"), ("Faz uma planilha aqui", "Numbers"), ("Cria uma apresentação aqui", "Keynote"),
+    ])
+    func hereInABrowser(words: String, app: String) async {
+        for front in [ItemMac.browser, ItemMac.finder, ItemMac.terminal] {
+            let room = room(front: front)
+            await room.say(words)
+            #expect(room.mac.done == ["abre \(app)", "cmd+n \(app)"], "\(front.ref.name): \(room.mac.done) \(room.lines)")
+            #expect(room.plansAsked == 0)
+        }
+    }
+
+    @Test("With a title or a text, they go in the note made there")
+    func hereWithATitle() async {
+        let room = room(front: ItemMac.browser)
+        await room.say("Cria uma nota aqui com o título Teste")
+        #expect(room.mac.pages("Notas") == [ItemMac.oldNote, "Teste"], "\(room.mac.done) \(room.lines)")
+    }
+
+    @Test("What has to be read first is planned by the model, told where the note is made", arguments: [
+        "Cria uma nota aqui com o resumo dessa página", "Create a note here with a summary of this page",
+    ])
+    func hereWithASummary(words: String) async {
         let room = room(front: ItemMac.browser)
         await room.say(words)
-        #expect(room.mac.done.isEmpty, "\(room.mac.done) \(room.lines)")
         let told = room.model.requests.first.map(WritingByVoiceTests.Model.says) ?? ""
-        #expect(told.contains(#"has no "note" item"#) && !told.contains("is installed and makes it"), "\(room.lines) \(told.suffix(700))")
+        #expect(told.contains(#""Notas" is installed and makes it: open it"#) && !told.contains("cannot \"REASON\", short"), "\(room.lines) \(told.suffix(700))")
+        #expect(room.mac.done.isEmpty, "\(room.mac.done)")
+    }
+
+    @Test("A file or a document \"here\" may be one of the folder or of the page, which the model sees", arguments: ["Cria um arquivo aqui", "Cria um documento aqui", "Create a file here"])
+    func hereAFile(words: String) async {
+        for front in [ItemMac.finder, ItemMac.browser, ItemMac.terminal] {
+            // There is one to make it in, and it is not opened.
+            let room = room(front: front, others: [ItemMac.closed(ItemMac.pagesApp), ItemMac.closed(ItemMac.textEdit)])
+            await room.say(words)
+            #expect(room.mac.done.isEmpty && room.plansAsked == 1, "\(front.ref.name): \(room.mac.done) \(room.lines)")
+        }
+    }
+
+    /// What is kept in a password manager is no matter for an open note.
+    @Test("\"Here\" in a password manager opens no other application")
+    func hereInAPasswordManager() async {
+        let room = room(front: ItemMac.App("Cofre", "com.1password.1password", pid: 620, menu: "Novo Item"))
+        await room.say("Cria uma nota aqui")
+        #expect(room.mac.done.isEmpty && room.plansAsked == 1, "\(room.mac.done) \(room.lines)")
+    }
+
+    @Test("To add something here is to put it in what is open, which the model sees", arguments: [
+        ("Adiciona uma planilha aqui", "Excel"), ("adiciona aqui uma planilha nova", "Excel"), ("Aqui, adiciona uma planilha", "Excel"), ("adicione um arquivo aqui por favor", "Word"),
+        ("Add a file here", "Word"), ("add a document right here", "Word"), ("adiciona uma nota aqui", "Oficina"), ("Add a note here", "Ardia"),
+    ])
+    func addedHere(words: String, front: String) async {
+        let fronts = [ItemMac.editor("Excel", "com.microsoft.Excel", pid: 621, menu: "Nova Pasta de Trabalho"),
+                      ItemMac.editor("Word", "com.microsoft.Word", pid: 622, menu: "Novo Documento"), Self.workshop(menu: "Novo…"), ItemMac.browser]
+        let room = room(front: fronts.first { $0.ref.name == front }!)
+        await room.say(words)
+        #expect(room.mac.done.isEmpty && room.plansAsked == 1, "\(room.mac.done) \(room.lines)")
+        // Nothing sends it to another application, and nothing keeps it from the text that is open.
+        let told = room.model.requests.first.map(WritingByVoiceTests.Model.says) ?? ""
+        #expect(!told.contains("App fact"), "\(told.suffix(700))")
+    }
+
+    @Test("To make one here, or a new one, is as it was", arguments: [
+        ("Cria uma planilha aqui", "cmd+n Excel"), ("Faz uma planilha aqui", "cmd+n Excel"), ("Nova planilha aqui", "cmd+n Excel"), ("Adiciona uma planilha", "cmd+n Excel"),
+        ("Create a spreadsheet here", "cmd+n Excel"),
+    ])
+    func madeHere(words: String, done: String) async {
+        let room = room(front: ItemMac.editor("Excel", "com.microsoft.Excel", pid: 621, menu: "Nova Pasta de Trabalho"))
+        await room.say(words)
+        #expect(room.mac.done == [done] && room.plansAsked == 0, "\(room.mac.done) \(room.lines)")
     }
 
     @Test("An application opened by the request is the one they pointed at")

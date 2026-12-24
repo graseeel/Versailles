@@ -5,7 +5,7 @@ import VersaillesCore
 /// menu for a repost, the field and then the button that publishes for a comment. The loop runs the steps, each behind the
 /// safety gate; here is only which one comes next. At most one press sends anything.
 struct ItemFlow {
-    static let rationale = "item button"
+    static let rationale = ItemRequest.rationale
     /// How long each step may take to show on the screen.
     static let wait: Duration = .seconds(2)
     static let pollInterval: Duration = .milliseconds(80)
@@ -218,6 +218,10 @@ extension TurnRouterEngine {
                 // No other one is chosen in its place, by this Mac or by a model.
                 report(.alreadyDone)
                 return .unableToDecide(message: SpokenMessages.chosenItemGone(), metrics: metrics)
+            }
+            if let button = finder.charging(request, pointer: context.pointer) {
+                report(.charges)
+                return .unableToDecide(message: SpokenMessages.itemCharges(button), metrics: metrics)
             }
             report(.planner)
             return nil

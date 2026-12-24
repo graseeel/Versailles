@@ -673,6 +673,14 @@ public enum SpokenMessages: Sendable {
         isPortuguese(preferredLanguages) ? "Esse não está mais na tela. Não fiz nada." : "That one is no longer on the screen. I did nothing."
     }
 
+    /// The only button that would do it charges for it, so it was not pressed. `button` is shown with its price.
+    static func itemCharges(_ button: ScreenElement, preferredLanguages: [String] = Locale.preferredLanguages) -> String {
+        let name = PrivacyRedactor().redactText(ConfirmationQuestion.shownName(of: button) ?? "").text
+        return isPortuguese(preferredLanguages)
+            ? "O botão “\(name)” é pago, então não cliquei. Se quiser mesmo, diga “clica em” e o nome dele."
+            : "The “\(name)” button is paid, so I didn't click it. If you do want it, say “click” and its name."
+    }
+
     /// The button was pressed and the screen has not changed in the time it usually takes.
     static func itemNotConfirmed(preferredLanguages: [String] = Locale.preferredLanguages) -> String {
         isPortuguese(preferredLanguages) ? "Cliquei no botão, mas a tela ainda não mostrou a mudança. Confira antes de repetir."

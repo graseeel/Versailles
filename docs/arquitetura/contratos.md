@@ -391,6 +391,11 @@ As fixtures ficam em `Tests/Fixtures/`. Inclua pelo menos um snapshot AX realist
 - `ItemRequest` e `ScreenIntent.item(ItemRequest)` (Core): uma ação sobre um item da tela, resolvida por quem tem a tela. Ver [`fastpath.md`](fastpath.md) §3.8.
 - `RoutingContext.pointer` e `RouterSessionContext.pointer` (Runtime): onde está o mouse, em pontos globais. Só é lido num pedido sobre um item; nos outros é `nil`.
 - `ConfirmationQuestion.text(for:named:isPerson:opens:)` (Core): a pergunta sobre um item, com o autor e o texto. Muda só as palavras; quem decide se pergunta é o SafetyGate.
+- `PaidFollow` (Core): se um botão que segue também cobra (`charges`), o preço escrito nele (`price(on:)`) e se um diálogo vende o que o botão dele assina (`isSold(_:by:)`). Ver [`fastpath.md`](fastpath.md) §3.8.
+- `ItemRequest.rationale` (Core): o `rationale` do passo que aperta o botão de um item, por onde a trava o reconhece.
+- `ConfirmationQuestion.shownName(of:)` (Core): o nome de um botão como a pergunta o mostra. O preço fica, mesmo que o nome seja cortado ou que só a ajuda o diga.
+- `ScreenIntentReport.Outcome.charges` (Runtime): o único botão para o pedido é pago, e não foi apertado.
+- A pergunta de um item (`ConfirmationQuestion.text(for:…)`) não toma o lugar da pergunta da trava quando esta vê pagamento ou compra.
 - `ActionStep.opensAReply` (Core): o clique só abre onde se escreve o comentário. O roteador marca, e a trava desmarca se a tela mostra um diálogo ou um texto escrito num campo. Nunca é decodificado.
 - `ActionStep.finishesWhatWasApproved` (Core): o passo termina o mesmo ato a que a pessoa acabou de dizer sim (o "Repostar" do menu). O ciclo marca. Nunca é decodificado.
 - `ItemRequest.lacksText` e `ItemRequest.isGuess` (Core): comentário sem texto, e verbo que só vale se a tela confirmar.

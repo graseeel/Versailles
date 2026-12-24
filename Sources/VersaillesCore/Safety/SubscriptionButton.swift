@@ -129,5 +129,5 @@ public enum SubscriptionButton {
         "metodo de pagamento", "metodos de pagamento", "meio de pagamento", "meios de pagamento", "payment method", "payment methods", "resumo do pedido", "resumo da compra",
         "order summary",
     ]
-    private static let waysToPay: Set<String> = ["pix", "boleto", "cartao", "card", "paypal", "credito", "debito", "credit", "debit"]
+    static let waysToPay: Set<String> = ["pix", "boleto", "cartao", "card", "paypal", "credito", "debito", "credit", "debit"]
 }

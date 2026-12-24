@@ -30,6 +30,8 @@ struct ItemButtonFinder {
         var content = ItemContent()
         /// It is an item like the others, and its button is off or not there: it takes its place, and is never pressed.
         var isLacking = false
+        /// Its button follows and charges for it: it takes its place too, and is never pressed.
+        var charges = false
     }
 
     enum Found: Hashable {
@@ -70,17 +72,43 @@ struct ItemButtonFinder {
         let hasPage = elements.contains { $0.rawRole == "AXWebArea" }
         var readings: [Int: ItemButtonWords.Reading] = [:]
         for (index, element) in elements.enumerated() where Self.pressed.contains(element.role) && element.isEnabled {
-            guard let reading = ItemButtonWords.reading(of: element),
+            guard let reading = ItemButtonWords.reading(of: element), case let around = Self.chain(from: index, holders),
                   // The browser's own "Add to bookmarks" keeps the page, not an item of it.
-                  !hasPage || Self.chain(from: index, holders).contains(where: { elements[$0].rawRole == "AXWebArea" }) else { continue }
+                  !hasPage || around.contains(where: { elements[$0].rawRole == "AXWebArea" }),
+                  // "Seguindo" in the menu of a site opens whom the person follows, and says nothing of whoever the page is about.
+                  reading != .init(action: .follow, says: .undoes) || !around.contains(where: { elements[$0].subrole == "AXLandmarkNavigation" })
+            else { continue }
             readings[index] = reading
         }
+        // "Inscrever-se" in the sheet that shows the price. A dialog with a list of people has one for each, and sells nothing.
+        let inDialog = readings.keys.filter { index in
+            readings[index]?.action == .follow && Self.chain(from: index, holders).contains { Self.isDialog(elements[$0]) }
+        }
+        if inDialog.count == 1, let index = inDialog.first, readings[index]?.says == .offers, let dialog = DialogText.around(elements[index], in: snapshot),
+           PaidFollow.isSold(elements[index], by: dialog) { readings[index]?.says = .charges }
         self.readings = readings
         area = Self.visibleArea(elements, holders)
     }
 
     /// The pointer is where the person points at, when it is over the page; nil when nobody asked where it is.
     func find(_ request: ItemRequest, pointer: Point? = nil) -> Found {
+        let fitting = fitting(request, pointer: pointer)
+        guard let item = fitting.first else { return .none }
+        guard fitting.count == 1 else { return .several(ItemQuestion.named(fitting)) }
+        return found(item, for: request)
+    }
+
+    /// The button that would do what was asked, when it charges for it: `find` settles nothing with it, and it is only told about.
+    func charging(_ request: ItemRequest, pointer: Point? = nil) -> ScreenElement? {
+        fitting(request, pointer: pointer).first.flatMap { $0.charges && !request.undoes ? $0.button : nil }
+    }
+
+    /// Whether no model has to read the screen for `request`: there is a button to press, or something to ask or to tell.
+    func settles(_ request: ItemRequest, pointer: Point? = nil) -> Bool {
+        find(request, pointer: pointer) != .none || charging(request, pointer: pointer) != nil
+    }
+
+    private func fitting(_ request: ItemRequest, pointer: Point?) -> [Item] {
         let items = withLacking(items(for: request.action), for: request.action)
         let fitting: [Item]
         switch request.which {
@@ -89,12 +117,19 @@ struct ItemButtonFinder {
         case let .about(words): fitting = named(words, among: items, byOpening: false, for: request.action)
         case let .position(position): fitting = placed(position, among: items)
         }
-        guard let item = fitting.first else { return .none }
-        guard fitting.count == 1 else { return .several(ItemQuestion.named(fitting)) }
-        return found(item, for: request)
+        let free = fitting.filter { !$0.charges }
+        guard free.count < fitting.count else { return fitting }
+        if free.isEmpty { return [fitting[0]] }
+        // "Seguindo" answers by itself, and nobody stops following by paying. Any other may be of somebody else, who is not followed
+        // for being free: the model tells them apart, and the gate asks before what charges.
+        return request.undoes || isFollowed(free) ? free : []
     }
 
+    /// Whether the only one of `free` says that it is done, whatever else is sold there.
+    private func isFollowed(_ free: [Item]) -> Bool { free.count == 1 && free[0].isDone == true }
+
     private func found(_ item: Item, for request: ItemRequest) -> Found {
+        if item.charges, !request.undoes { return .none }
         // The second post is the second even when it cannot be reposted: the third is not what was asked.
         if item.isLacking { return .none }
         if request.action == .comment { return .press(item) }
@@ -173,7 +208,24 @@ struct ItemButtonFinder {
         }
         // "Responder" beside a field sends what is written in it: it opens nothing, and that text may be a draft.
         if action == .comment { buttons = buttons.filter { !sendsAField($0, among: buttons) } }
-        return buttons
+        return withoutPaidNeighbors(buttons)
+    }
+
+    /// `buttons` without those that charge right beside another one, about the same person: whoever sells also has "Seguir" or
+    /// "Seguindo" there, and of two prices one is enough to tell.
+    private func withoutPaidNeighbors(_ buttons: [Int]) -> [Int] {
+        let paid = buttons.filter { readings[$0]?.says == .charges }
+        guard !paid.isEmpty, buttons.count > 1 else { return buttons }
+        var kept = buttons.filter { !paid.contains($0) }
+        for button in paid {
+            let place = declaredItem(of: button)
+            let isBeside = kept.contains { other in
+                // Each with something to read of its own is about somebody else.
+                declaredItem(of: other) == place && (repeatedGroup(of: button, beside: [other]) == nil || repeatedGroup(of: other, beside: [button]) == nil)
+            }
+            if !isBeside { kept.append(button) }
+        }
+        return kept.sorted()
     }
 
     /// `items` and, in the order of the screen, those like them with no such button to press.
@@ -289,7 +341,8 @@ struct ItemButtonFinder {
         let own = holder.flatMap { index in [elements[index].label, elements[index].title].compactMap { $0 }.first { !$0.isEmpty } }
         let named = ItemButtonWords.named(by: element)
         let (title, isPerson) = Self.title(own: own, texts: texts)
-        let name = title.isEmpty && !named.isEmpty ? named.joined(separator: " ") : title
+        // After the verb of one that charges comes the price.
+        let name = title.isEmpty && reading?.says != .charges ? named.joined(separator: " ") : title
         let isPressed: Bool? = switch element.value?.lowercased() {
         case "1", "true": true
         case "0", "false": false
@@ -299,6 +352,7 @@ struct ItemButtonFinder {
         case .undoes: true
         case .names: isPressed
         case .offers: isPressed ?? false
+        case .charges: false
         case nil: nil
         }
         return Item(
@@ -307,7 +361,7 @@ struct ItemButtonFinder {
             opening: ItemButtonWords.words(title) + named, words: onlyNames ? [] : ItemButtonWords.words(([own ?? ""] + texts).joined(separator: " ")) + named,
             frame: holder.flatMap { elements[$0].frame } ?? element.frame,
             handle: Self.handle(in: own), common: onlyNames ? [] : Self.common(in: [own ?? ""] + texts),
-            content: onlyNames ? ItemContent() : ItemContent(label: own, texts: texts))
+            content: onlyNames ? ItemContent() : ItemContent(label: own, texts: texts), charges: reading?.says == .charges)
     }
 
     private static func handle(in own: String?) -> [String] {
@@ -371,6 +425,9 @@ struct ItemButtonFinder {
         // Even the only one read has to be in sight, as beside others. The page's own button is about all of it, however far down it is.
         if items.count == 1, items[0].holder != nil || snapshot.truncated, let area, partInSight(of: items[0], area) <= 0.15 { return [] }
         if items.count == 1 { return items }
+        let free = items.filter { !$0.charges }
+        // What a page also sells has a place of its own on it, which may be under the pointer.
+        if free.count < items.count, isFollowed(free) { return free }
         guard let area else { return items }
         let places = ListInSight(items.map(\.button), in: snapshot)?.places
         let shown = items.enumerated().compactMap { index, item -> (item: Item, part: Double)? in
@@ -387,7 +444,7 @@ struct ItemButtonFinder {
         }
         // Being in the middle is a guess, and what other people will read is not sent on a guess.
         let near = shown.sorted { distance($0.item, to: area.center) < distance($1.item, to: area.center) }
-        guard !request.action.publishes, isClearlyNearest(near.map(\.item), area: area) else { return near.map(\.item) }
+        guard !request.action.publishes, free.count == items.count, isClearlyNearest(near.map(\.item), area: area) else { return near.map(\.item) }
         return [near[0].item]
     }
 

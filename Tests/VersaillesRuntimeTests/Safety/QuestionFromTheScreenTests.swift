@@ -255,6 +255,24 @@ struct QuestionFromTheScreenTests {
         #expect(said == drawn && said.contains("“Responder”"))
     }
 
+    @Test("Return beside a button of the field says which button")
+    func returnBesideAButton() async {
+        func form(_ button: String) -> StepScreen {
+            StepScreen.page([StepScreen.group("form", frame: Rect(x: 0, y: 90, width: 600, height: 60), [
+                StepScreen.line("name", "Nome completo", "Ana Lima", at: 0, 100).with { $0.isFocused = true }, StepScreen.button("go", button, at: 320, 100),
+            ])])
+        }
+        for name in ["Aceitar contrato", "Excluir", "Enviar convite", "Sign document"] {
+            for action in [Self.enter, .typeText(text: "Ana Lima\n", into: nil)] {
+                guard case let .asks(said, drawn) = await form(name).answer(action, by: .caller) else { Issue.record("no question: \(name)"); continue }
+                #expect(said == drawn && said.hasPrefix(localizedText("Clicar no botão “\(name)” em ", "Click the “\(name)” button in ")), "\(said)")
+            }
+        }
+        // One that only sends keeps the question about what goes.
+        guard case let .asks(said, _) = await form("Enviar").answer(Self.enter, by: .caller) else { Issue.record("no question"); return }
+        #expect(!said.contains("“Enviar”"), "\(said)")
+    }
+
     // MARK: Selected text
 
     private static func note(_ selected: StepSurroundings.SelectedText, value: String? = "Era uma vez um rei") -> StepScreen {

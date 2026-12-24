@@ -31,7 +31,7 @@ public struct SafetyGate: Sendable {
         applicationNameFromUserRequest: Bool = false, asksBefore: Set<ConfirmationCategory>? = nil, requestText: String? = nil,
         speaker: RequestSpeaker = .person, asksWithoutShortcut: Bool = true
     ) -> SafetyEvaluation {
-        func judge(_ step: ActionStep, on target: TargetContext) -> SafetyEvaluation {
+        func judge(_ step: ActionStep, on target: TargetContext, asAQuestion: Bool = false) -> SafetyEvaluation {
             var context = context
             context.target = target
             // The address of a link is the site's own word: a model's step takes the person's too.
@@ -41,7 +41,7 @@ public struct SafetyGate: Sendable {
             return outcome(
                 step: step, context: context, taint: taint, bundleIdentifier: bundleIdentifier, applicationDisplayName: applicationDisplayName,
                 applicationNameFromUserRequest: applicationNameFromUserRequest, asksBefore: asksBefore, requestText: requestText, speaker: speaker,
-                asksWithoutShortcut: asksWithoutShortcut)
+                asksWithoutShortcut: asksWithoutShortcut, asAQuestion: asAQuestion)
         }
         var alone = context.target
         let before = KeyOnAButton.clickBeforeTyping(step, on: context.target)
@@ -50,11 +50,15 @@ public struct SafetyGate: Sendable {
         var itself = judge(step, on: alone)
         if let before { itself = KeyOnAButton.stricter(itself, judge(before.step, on: before.target)) }
         guard let click = KeyOnAButton.click(for: step, on: context.target, requestText: requestText) else { return itself }
-        let clicked = judge(click.step, on: click.target)
-        return KeyOnAButton.onlyOpens(itself, clicked, by: step, on: click.target) ? clicked : KeyOnAButton.stricter(itself, clicked)
+        var clicked = judge(click.step, on: click.target)
+        if KeyOnAButton.onlyOpens(itself, clicked, by: step, on: click.target) { return clicked }
+        // The key waits in a field: the person is asked about the button it presses, and the yes has to be enough for that too.
+        let asksOfTheButton = context.target.returnButton != nil && KeyOnAButton.waitsAsAKey(itself)
+        if asksOfTheButton, clicked.verdict == .allow { clicked = judge(click.step, on: click.target, asAQuestion: true) }
+        return KeyOnAButton.stricter(itself, clicked, namesTheButton: asksOfTheButton)
     }
 
-    /// The step by itself, whatever a key of it presses.
+    /// The step by itself, whatever a key of it presses. `asAQuestion`: what would be asked about it, if it waited.
     private func outcome(step: ActionStep, context: SafetyContext, taint: TaintState,
                          bundleIdentifier: String? = nil,
                          applicationDisplayName: String? = nil,
@@ -62,7 +66,8 @@ public struct SafetyGate: Sendable {
                          asksBefore: Set<ConfirmationCategory>? = nil,
                          requestText: String? = nil,
                          speaker: RequestSpeaker = .person,
-                         asksWithoutShortcut: Bool = true) -> SafetyEvaluation {
+                         asksWithoutShortcut: Bool = true,
+                         asAQuestion: Bool = false) -> SafetyEvaluation {
         // Where a link goes is believed only on a page nobody suspects, and for somebody who is there to see it.
         var context = context
         let isSuspected = step.origin == .untrusted || CommonActionPolicy.hasStrongContamination(taint)
@@ -206,7 +211,7 @@ public struct SafetyGate: Sendable {
             preferenceChanged = true
         }
         // Nobody is sure that it is the item asked for.
-        if verdict == .allow, step.mayBeAnotherItem {
+        if verdict == .allow, step.mayBeAnotherItem || asAQuestion {
             verdict = .confirm
             preferenceChanged = true
         }

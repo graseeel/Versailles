@@ -283,19 +283,29 @@ public struct SafetyStepGate: StepGate {
         // Where the key is known to send nothing, no button is its own. In a list of choices it may only choose, or send the form.
         let maySend = KeyOnAButton.typesReturn(step.action) && (!own.isEmpty || KeyOnAButton.sendsItsForm(target.element))
         if maySend { target.returnButton = ComposerNeighborhood.returnButton(for: target, in: snapshot) }
+        // What was left out may be that button, or be beside it. Only what is around the element is read again, once, and only where it
+        // may decide: for the button of a field, whoever speaks.
+        let isCut = snapshot.truncated || snapshot.offscreenLeftOut == true
+        let isLookingForIt = isCut && maySend && target.returnButton == nil && target.element.map(ComposerNeighborhood.mayHaveAButton) == true
+        var piece = isLookingForIt ? await around(target.element) : nil
+        if let piece { target.returnButton = ComposerNeighborhood.returnButton(for: target, in: piece) }
         if let click = KeyOnAButton.click(for: step, on: target, requestText: nil) { own += reasons(click.step, click.target) }
         let before = KeyOnAButton.clickBeforeTyping(step, on: target)
         if let before { own += reasons(before.step, before.target) }
         guard maySendUnasked, own.contains(.send) || own.contains(.submit) else { return target }
 
         target.mayDoMoreThanSend = target.returnButton != nil || Self.sendingMayDoMore(around: target.element, on: snapshot, focused: focused)
-        guard snapshot.truncated, !target.mayDoMoreThanSend else { return target }
-        // The part that was cut may be the one beside the button. Only that part is read again, and in doubt it asks.
-        target.mayDoMoreThanSend = true
-        guard let element = target.element, let piece = await readAround?(element), !piece.truncated else { return target }
-        if maySend { target.returnButton = ComposerNeighborhood.returnButton(for: target, in: piece) }
-        target.mayDoMoreThanSend = target.returnButton != nil || Self.sendingMayDoMore(around: element, on: piece, focused: nil)
+        guard isCut, !target.mayDoMoreThanSend else { return target }
+        if !isLookingForIt { piece = await around(target.element) }
+        // In doubt about something in sight it asks. What is out of sight never comes whole in a heavy page: only what was read of it counts.
+        target.mayDoMoreThanSend = snapshot.truncated && piece?.truncated != false
+            || piece.map { Self.sendingMayDoMore(around: target.element, on: $0, focused: nil) } == true
         return target
+    }
+
+    private func around(_ element: ScreenElement?) async -> AccessibilitySnapshot? {
+        guard let element, let readAround else { return nil }
+        return await readAround(element)
     }
 
     /// Whether what is around `element` says that sending pays, erases, accepts or lets somebody in, or was not read beside it.

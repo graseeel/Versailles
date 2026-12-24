@@ -358,6 +358,15 @@ Configuração e registro:
   - `SessionCoordinator.stop(quietly: true)` encerra uma sessão que só julgou: não mexe na pílula, na voz nem no microfone, que já podem ser de outro, e só volta depois de soltar a tela.
 - Nada disso autoriza nada: a trava de segurança e a confirmação só leem o pedido de agora.
 
+### 6.2 Som que ninguém ouve (24/12/2026)
+
+Saída de som aberta não é som: uma aba esquecida pode abrir a saída a cada minuto e não tocar nada.
+
+- `MediaPlaybackProbing.isAnySoundPlaying()` diz se há algo que se possa ouvir. É `false` com a saída em uso muda ou no volume zero, quando o aparelho diz isso com certeza, e enquanto a captura do som do Mac ouve só silêncio. Sem captura e sem essa certeza, vale a saída aberta.
+- `MeasuredVoice.silence`: a captura cobriu a fala inteira e os 3 s antes dela, e tudo o que ouviu ficou abaixo de −80 dBFS. Antes de a captura começar, vale ter visto todas as saídas fechadas. Na caixa interna do Mac basta olhar desde esse instante: o que tocou antes já acabou. Um som de até 1 s, que já acabou e pega no máximo um terço da voz das palavras, não muda isso. O começo da captura, que ninguém ouviu, pode pegar até metade, se durou no máximo 0,6 s e depois dele só veio silêncio. Cada palavra conta com no máximo 0,5 s de voz, porque o tempo dela pode trazer a pausa de antes e o silêncio de depois. Na dúvida não há medida, e vale como som tocando.
+- Também é dúvida o que a captura pode não ouvir: quem toca usa o microfone ao mesmo tempo (uma ligação), quem toca é um serviço do sistema e não um app, ou a saída está aberta há mais de 10 s e nunca deu som, ou deu e a tela está sendo mantida acesa (um filme).
+- `Transcript.wasSaidInSilence` (Core): nada tocava enquanto as palavras foram ditas, ou foi medido que só tocava silêncio. É o que a gramática local lê em "próxima", em "nova janela" e nos pedidos ouvidos errado. Não é o contrário de `soundWhileSaid == true`: `nil` é ninguém ter olhado.
+
 ## 7. VersaillesTestSupport
 
 Um alvo portátil, só usado pelos testes, com um fake de cada protocolo:

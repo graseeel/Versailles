@@ -346,15 +346,17 @@ struct MusicFilterTests {
         lane.close()
     }
 
-    /// What a capture gives without its permission.
-    @Test("zeros of a capture that never heard anything prove nothing", arguments: [false, true])
+    /// What a tap gives without its permission. With Screen Recording the system says whether it is allowed, and they are silence.
+    @Test("zeros of a capture that never heard anything prove silence only when it may hear", arguments: [false, true])
     func zerosFromTheStart(isScreen: Bool) async {
         mac.givesZeros.value = true
         mac.saysWhenRefused.value = isScreen
         let (filter, lane) = start()
         await turnOn(filter, lane)
         for _ in 0..<20 { hear(lane, filter, gain: 0) }
-        #expect(filter.isFiltering && lastWords(filter, from: .request) != .silence)
+        #expect(filter.isFiltering && lastWords(filter, from: .request) != .silence, "nobody knows what played before")
+        for _ in 0..<30 { hear(lane, filter, gain: 0) }
+        #expect((lastWords(filter, from: .request) == .silence) == isScreen)
         lane.close()
     }
 

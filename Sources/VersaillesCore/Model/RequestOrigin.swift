@@ -47,7 +47,8 @@ public enum ConversationSound: String, Hashable, Codable, Sendable {
 public enum MeasuredVoice: String, Hashable, Sendable {
     /// Somebody near this Mac said all of them, over what it was playing.
     case room
-    /// The output was open and played nothing, from a little before them to their end.
+    /// The output was open and played nothing that could be heard, from a little before them to their end; an alert too short to
+    /// say them does not count.
     case silence
     /// The words are the ones this Mac was playing at that moment: nobody asked for anything.
     case loudspeaker

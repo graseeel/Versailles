@@ -32,6 +32,26 @@ struct SmallTalkTests {
     ])
     func anythingMoreIsNot(_ said: String) { #expect(SmallTalk.read(said) == nil, "\(said)") }
 
+    /// People thank and praise in one breath, with or without a comma from the recognizer, and close with "só isso".
+    @Test(arguments: [
+        ("valeu, ficou perfeito", SmallTalk.Kind.thanks, true), ("Valeu ficou perfeito", .thanks, true), ("perfeito, obrigada", .thanks, true), ("tá ótimo, valeu", .thanks, true),
+        ("muito bom, obrigado mesmo", .thanks, true), ("obrigado, tá perfeito", .thanks, true), ("mandou bem, valeu", .thanks, true), ("show, brigadão", .thanks, true),
+        ("era só isso, obrigado", .thanks, true), ("é isso, valeu", .thanks, true), ("nossa, que incrível, muito obrigada pela ajuda", .thanks, true),
+        ("arrasou, ficou perfeito", .praise, true), ("não era isso, mas valeu", .notThat, true), ("não era isso, obrigado", .notThat, true),
+        ("great, thank you", .thanks, false), ("Thanks, that's perfect", .thanks, false), ("that's all, thanks", .thanks, false), ("awesome job, thank you so much", .thanks, false),
+        ("I love it, thanks", .thanks, false), ("perfect, well done", .praise, false), ("that's it, thank you", .thanks, false),
+    ])
+    func oneAfterTheOther(_ said: String, _ kind: SmallTalk.Kind, _ portuguese: Bool) {
+        #expect(SmallTalk.read(said) == SmallTalk(kind: kind, portuguese: portuguese), "\(said)")
+    }
+
+    @Test(arguments: [
+        "valeu, ficou perfeito o bolo", "obrigado, mãe", "perfeito, obrigada, agora abre a janela", "valeu, ficou perfeito?", "obrigado, até amanhã", "valeu, te vejo lá",
+        "ficou ótimo o seu cabelo, obrigada", "é isso", "só isso", "that's all", "that's it", "thanks, mom", "great, thank you for coming", "perfect, see you tomorrow", "ficou ótimo, mas e o outro", "valeu e boa viagem",
+        "awesome game, thanks", "thanks, all of you were great", "bom", "show",
+    ])
+    func andWithAnythingElseIsNot(_ said: String) { #expect(SmallTalk.read(said) == nil, "\(said)") }
+
     /// Short, in the language it was said in, and never the same twice; nobody's name but its own.
     @Test func theReplies() {
         for kind in SmallTalk.Kind.allCases {
@@ -73,6 +93,40 @@ struct SmallTalkTests {
         for said in ["oi", "bom dia", "tudo bem?"] { #expect(await passes(said, 1) == nil, "\(said)") }
         #expect(RecentConversation().goesOn("valeu", locale: "pt-BR") == nil)
     }
+
+    /// "Quem é você?" is no exchange to go on from, and it was answered: the thanks are for whoever told.
+    @Test func afterTalkingAboutItselfToo() {
+        let start = ContinuousClock.now
+        func passes(_ said: String, _ seconds: Double, after kind: SmallTalk.Kind = .whoItIs, locale: String = "pt-BR") -> Bool? {
+            let conversation = RecentConversation()
+            _ = conversation.reply(to: SmallTalk(kind: kind, portuguese: true), now: start)
+            return conversation.goesOn(said, locale: locale, now: start.advanced(by: .milliseconds(Int(seconds * 1000))))
+        }
+        for said in ["obrigado", "valeu, ficou perfeito", "muito bom!", "ah, valeu"] {
+            #expect(passes(said, 15) == true, "\(said)")
+            #expect(passes(said, 15.1) == nil, "\(said)")
+        }
+        #expect(passes("thank you", 5, after: .whatItDoes, locale: "en-US") == true)
+        #expect(passes("o que você sabe fazer?", 20) == true)
+        #expect(passes("o que você sabe fazer?", 20.1) == nil)
+        #expect(passes("me conta uma piada", 20) == true && passes("me conta uma piada", 20.1) == nil)
+        // Nothing was said that these could go on with, and a greeting still needs the name.
+        for said in ["e em Londres?", "menos 200", "e quantos habitantes tem?", "lá venta amanhã", "bom dia", "tudo bem?", "obrigado por ter vindo, viu", "que barulho foi esse"] {
+            #expect(passes(said, 1) == nil, "\(said)")
+        }
+        // The thanks were answered, and people who thank each other go on.
+        #expect(passes("valeu", 1, after: .thanks) == nil && passes("valeu", 1, after: .praise) == nil)
+    }
+
+    @Test func untilTheConversationIsOver() {
+        let conversation = RecentConversation(), now = ContinuousClock.now
+        _ = conversation.reply(to: SmallTalk(kind: .whoItIs, portuguese: true), now: now)
+        // A page that lets nothing be kept has nothing to do with it.
+        conversation.forgetExchanges()
+        #expect(conversation.goesOn("obrigado", locale: "pt-BR", now: now) == true)
+        conversation.forget()
+        #expect(conversation.goesOn("obrigado", locale: "pt-BR", now: now) == nil)
+    }
 }
 
 @Suite("Small talk in a session")
@@ -95,6 +149,53 @@ struct SmallTalkTurnTests {
         _ = await room.say("Quanto é 20 vezes 30?")
         #expect(await room.say("muito bom", origin: .openMicrophone).answers.count == 1)
         #expect(await room.say("menos 200", origin: .openMicrophone).answers.last == "600 − 200 = 400")
+        #expect(room.model.requests.isEmpty)
+    }
+
+    /// The application goes on listening after a turn it saw think or act (`requestMade`), and closes after any other. What the app
+    /// answers alone is an answer like the rest.
+    @Test("whatever is answered leaves the window open", arguments: [
+        ("quem é você?", "pt-BR", nil), ("o que você sabe fazer?", "pt-BR", nil), ("obrigado", "pt-BR", nil), ("valeu, ficou perfeito", "pt-BR", nil),
+        ("bom dia", "pt-BR", nil), ("não era isso", "pt-BR", nil), ("what can you do?", "en-US", nil), ("thanks", "en-US", nil),
+        ("menos 200", "pt-BR", "Quanto é 20 vezes 30?"), ("e em Londres?", "pt-BR", "Que horas são em Tóquio?"), ("minus 200", "en-US", "What is 20 times 30?"),
+    ] as [(String, String, String?)])
+    func theWindowStaysOpen(_ said: String, _ locale: String, _ before: String?) async {
+        let room = Room()
+        if let before { #expect(await room.say(before, locale: locale).answers.count == 1) }
+        for origin in [RequestOrigin.wakePhrase, .openMicrophone] {
+            #expect(await room.say(said, locale: locale, origin: origin).answers.count == 1)
+            #expect(room.shown.first == .thinking && room.shown.last == .idle, "\(room.shown)")
+        }
+        #expect(room.model.requests.isEmpty)
+    }
+
+    /// "Versailles recebeu visitantes" is about the name, and "Versailles, arrasou" is said to it. Over the sound of this Mac it may be a
+    /// video's, as before.
+    @Test("praise after the name is for it, unless this Mac plays something", arguments: [
+        ("arrasou", false, 1), ("valeu, ficou perfeito", false, 1), ("mandou bem", false, 1), ("recebeu dez milhões de visitantes", false, 0),
+        ("ficou ótimo depois da obra", false, 0), ("arrasou", true, 0), ("valeu, ficou perfeito", true, 0),
+    ])
+    func praiseAfterTheName(_ said: String, _ sound: Bool, _ answers: Int) async {
+        let model = PausePlanner([.text("not-for-me\n")]), router = TurnRouterEngine(fastPath: FastPathEngine(), generator: model)
+        let harness = LoopTestHarness(router: FakeTurnRouter(routeHandler: { try await router.route(transcript: $0, context: $1) }))
+        var heard = LoopTestFixtures.transcript(said)
+        (heard.origin, heard.soundWhileSaid) = (.wakePhrase, sound)
+        await harness.coordinator.runTurn(transcript: heard)
+        #expect(await harness.overlay.answers.count == answers && model.starts == 0)
+    }
+
+    /// In the open window, right after "quem é você?": heard, answered in a word or two and asked of no model.
+    @Test("the thanks for it are heard and answered", arguments: [
+        ("quem é você?", "obrigado", "pt-BR", ["De nada!", "Imagina!", "Por nada!"]), ("o que você sabe fazer?", "valeu, ficou perfeito", "pt-BR", ["De nada!", "Imagina!", "Por nada!"]),
+        ("who are you?", "great, thank you", "en-US", ["You’re welcome!", "Anytime!", "No problem!"]),
+    ])
+    func theThanksAreAnswered(_ asked: String, _ thanks: String, _ locale: String, _ replies: [String]) async {
+        let room = Room()
+        _ = await room.say(asked, locale: locale, origin: .wakePhrase)
+        room.time.advance(by: .seconds(8))
+        #expect(room.recent.conversation.goesOn(thanks, locale: locale, now: room.time.source.now()) == true)
+        let told = await room.say(thanks, locale: locale, origin: .openMicrophone).answers
+        #expect(told.count == 1 && replies.contains(told.last ?? ""), "\(told)")
         #expect(room.model.requests.isEmpty)
     }
 

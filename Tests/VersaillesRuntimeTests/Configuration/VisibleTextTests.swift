@@ -8,7 +8,7 @@ struct VisibleTextTests {
     private static let allowed: [(file: String, literal: String, reason: String)] = [
         ("ShortcutEditor.swift", "espaço", "a key name that is read, not shown"),
         ("InvocationPanelController.swift", "para de ouvir", "what the person may say, not a sentence of the app"),
-    ]
+    ] + ["uma", "para", "seu", "sua"].map { ("WebPageContext.swift", $0, "a word of the title of a page, read and never shown") }
 
     @Test(arguments: ["VersaillesMac", "VersaillesApp"])
     func noSentenceOnTheScreensIsPortugueseOnly(target: String) throws {

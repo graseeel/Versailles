@@ -154,21 +154,26 @@ public enum ComposerNeighborhood {
 
     /// Whether the screen has a button to buy, to pay or to finish an order: Return in a form is that button.
     public static func hasPayButton(in snapshot: AccessibilitySnapshot) -> Bool {
-        snapshot.elements.contains { element in
-            guard [.button, .link, .other].contains(element.role), element.isEnabled else { return false }
-            // The first word decides for almost every button; only then the whole label is read.
-            let opens = [element.title, element.label].contains { text in
-                guard let word = text?.split(whereSeparator: { !$0.isLetter }).first?.lowercased() else { return false }
-                return buying.contains(word) || finishing.contains(word)
-            }
-            guard opens else { return false }
-            let words = RequestIntent.words(SafetyTextAnalysis.visibleLabel(element))
-            guard let first = words.first, words.count <= payWords else { return false }
-            return buying.contains(first) || (finishing.contains(first) && !purchases.isDisjoint(with: words))
+        snapshot.elements.contains { $0.isEnabled && isPayButton($0) }
+    }
+
+    /// Whether it is one of those, even while it waits for the form and cannot be pressed. `offers`: whether "Comprar", beside a product,
+    /// counts. Nothing is paid there yet.
+    public static func isPayButton(_ element: ScreenElement, offers: Bool = true) -> Bool {
+        guard [.button, .link, .other].contains(element.role) else { return false }
+        // The first word decides for almost every button; only then the whole label is read.
+        let opens = [element.title, element.label].contains { text in
+            guard let word = text?.split(whereSeparator: { !$0.isLetter }).first?.lowercased() else { return false }
+            return buying.contains(word) || finishing.contains(word)
         }
+        guard opens else { return false }
+        let words = RequestIntent.words(SafetyTextAnalysis.visibleLabel(element))
+        guard let first = words.first, words.count <= payWords else { return false }
+        return buying.contains(first) && (offers || !offering.contains(first)) || (finishing.contains(first) && !purchases.isDisjoint(with: words))
     }
 
     private static let payWords = 6
+    private static let offering: Set<String> = ActionVerbs.forms(["comprar"]).union(["buy"])
     private static let buying: Set<String> = ActionVerbs.forms(["comprar", "pagar"]).union(["buy", "pay", "checkout"]).subtracting(["compra"])
     static let finishing: Set<String> = ActionVerbs.forms(["finalizar", "concluir", "confirmar", "fechar", "fazer"])
         .union(["place", "complete", "confirm", "finish"])

@@ -112,6 +112,16 @@ public enum SubscriptionButton {
     }
     private static let cardWords = 6
 
+    /// Whether a sentence, however long, tells of a card by its last numbers: "em 3x no Visa •••• 4242", "no cartão com final 4242". "Que
+    /// venha... 2027" has none.
+    public static func namesACard(_ text: String) -> Bool {
+        guard text.contains(where: \.isNumber) else { return false }
+        if matches(text, masked) { return true }
+        let name = SafetyTextAnalysis.normalized(text)
+        return (matches(text, hiddenNumber) || matches(name, endOfACard))
+            && (isAWayToPay(text) || !RequestIntent.words(name).contains { matches($0, #"^(19|20)\d\d$"#) })
+    }
+
     /// Whether an option to choose is a way to pay.
     public static func isAWayToPay(_ option: String) -> Bool {
         !waysToPay.isDisjoint(with: RequestIntent.words(SafetyTextAnalysis.normalized(option)))
@@ -125,9 +135,10 @@ public enum SubscriptionButton {
 
     private static func matches(_ text: String, _ pattern: String) -> Bool { text.range(of: pattern, options: .regularExpression) != nil }
 
+    private static let masked = #"[•●∙·*]{2,}[-\s]*\d{4}"#
     /// "•••• 4242", "....4242", "… 4242", "XXXX-XXXX-XXXX-4242", "1234 1234 1234 1234". Dots also end a sentence: after them only
     /// four digits count, not "… 10000 pessoas".
-    private static let hiddenNumber = #"[•●∙·*]{2,}[-\s]*\d{4}|(?:\.{3,}|…|\b[xX]{2,})[-\s]*\d{4}(?!\d)|\d{4}[ -]\d{4}[ -]\d{4}[ -]\d{4}"#
+    private static let hiddenNumber = masked + #"|(?:\.{3,}|…|\b[xX]{2,})[-\s]*\d{4}(?!\d)|\d{4}[ -]\d{4}[ -]\d{4}[ -]\d{4}"#
     /// "Final 4242", "terminado em 4242", "ending in 4242".
     private static let endOfACard = #"\b(final|finais|terminad[oa]|termina|ending|ends|digitos|digits)( em| in| with)?:? *\d{4}\b"#
     private static let chargedToday = #"\b(cobra(d[oa]s?|nca|r|mos|remos)|charged?|total|pag(ar?|ue|o))\b.{0,40}\b(hoje|today)\b|\b(hoje|today)\b.{0,40}\b(cobra(d[oa]s?|nca|r|mos|remos)|charged?|total)\b"#

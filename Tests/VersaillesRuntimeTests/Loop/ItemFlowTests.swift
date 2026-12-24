@@ -661,6 +661,8 @@ extension ItemFlowTests {
         await session.say("Dá RT nesse post")
         await session.say(answer)
         #expect(await session.shown.contains(SessionCoordinator.declinedMessage))
+        // It was heard and answered: the application goes on listening after it, as after any request.
+        #expect(await session.overlay.states.filter { $0.0 == .thinking }.count == 2)
         #expect(session.recent.question(now: session.waits.source.now()) == nil)
         await session.say("o do Caio")
         #expect(await session.page.pressed == [])

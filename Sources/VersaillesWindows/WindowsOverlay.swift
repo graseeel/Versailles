@@ -27,6 +27,8 @@ public enum WindowsUIAction: Sendable, Equatable {
     case invocationCancelled
     /// The bar that was listening is typed into or closed.
     case invocationListeningStopped
+    /// The bar came, by the shortcut or from the icon.
+    case invocationOpened
     /// Nobody is at the computer any more: it was locked, went to sleep or has another user.
     case personLeft
     /// Something done in the Settings window: `"id\tvalue"`.
@@ -87,6 +89,7 @@ public final class WindowsUIHost: @unchecked Sendable {
         case 9: action = .quitRequested
         case 12: action = .invocationCancelled
         case 13: action = .invocationListeningStopped
+        case 14: action = .invocationOpened
         case 15: action = .personLeft
         case 16: action = .settingsChanged(text)
         default: return

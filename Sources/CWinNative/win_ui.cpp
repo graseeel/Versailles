@@ -956,27 +956,56 @@ void stopInvocationListening(UiEngine* e) {
     fireAction(e, 13, "");
 }
 
+// What was typed goes, whole.
+void submitInvocation(UiEngine* e) {
+    std::wstring words(static_cast<size_t>(GetWindowTextLengthW(e->invocationEdit)) + 1, L'\0');
+    words.resize(static_cast<size_t>(GetWindowTextW(e->invocationEdit, words.data(), static_cast<int>(words.size()))));
+    stopInvocationListening(e);
+    // Hidden first: the request must find the person's app in front, not this bar.
+    hideInvocationBar(e);
+    if (!words.empty()) fireAction(e, 5, utf8FromWide(words).c_str());
+}
+
+// Esc, the button and the shortcut that opened it: nothing is asked for.
+void closeInvocation(UiEngine* e) {
+    stopInvocationListening(e);
+    fireAction(e, 12, "");
+    hideInvocationBar(e);
+}
+
+// The field has one line, and Windows would paste only the first of a text with more. All go: a line end alone would be there and
+// not be drawn, so each has a space before it.
+std::wstring clipboardLines() {
+    std::wstring lines;
+    if (const HANDLE copied = GetClipboardData(CF_UNICODETEXT)) {
+        if (const auto* text = static_cast<const wchar_t*>(GlobalLock(copied))) {
+            for (size_t i = 0, end = GlobalSize(copied) / sizeof(wchar_t); i < end && text[i]; ++i) {
+                if (text[i] == L'\n') lines += L" \n";
+                else if (text[i] != L'\r') lines += text[i];
+            }
+            GlobalUnlock(copied);
+        }
+    }
+    return lines;
+}
+
 LRESULT CALLBACK invocationEditSubclassProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lParam, UINT_PTR, DWORD_PTR refData) {
     UiEngine* e = reinterpret_cast<UiEngine*>(refData);
     if (msg == WM_KEYDOWN && e) {
         if (wParam == VK_RETURN) {
-            wchar_t buffer[2048]{};
-            GetWindowTextW(hwnd, buffer, 2047);
-            std::string text = utf8FromWide(buffer);
-            stopInvocationListening(e);
-            // Hidden first: the request must find the person's app in front, not this bar.
-            hideInvocationBar(e);
-            if (!text.empty()) {
-                fireAction(e, 5, text.c_str());
-            }
+            submitInvocation(e);
             return 0;
         }
         if (wParam == VK_ESCAPE) {
-            stopInvocationListening(e);
-            fireAction(e, 12, "");
-            postCommand(e, [e] { hideInvocationBar(e); });
+            closeInvocation(e);
             return 0;
         }
+    }
+    if (msg == WM_PASTE && OpenClipboard(hwnd)) {
+        const std::wstring lines = clipboardLines();
+        CloseClipboard();
+        SendMessageW(hwnd, EM_REPLACESEL, TRUE, reinterpret_cast<LPARAM>(lines.c_str()));
+        return 0;
     }
     if (msg == WM_CHAR && (wParam == VK_RETURN || wParam == VK_ESCAPE)) return 0; // no beep
     if (msg == WM_PAINT && GetWindowTextLengthW(hwnd) == 0) {
@@ -1067,23 +1096,27 @@ void giveFocusBack(UiEngine* e) {
 
 void showInvocationBar(UiEngine* e, int focusVoice) {
     if (!e->invocationHwnd) return;
-    SetWindowTextW(e->invocationEdit, L"");
-    const int state = e->pillState;
-    e->invocationHears = focusVoice && (!e->pillVisible.load() || state <= 1 || state >= 6);
-    if (e->invocationHears) {
-        // It takes the pill's place.
-        e->invocationStatusText.clear();
-        KillTimer(e->pillHwnd, IDT_PILL_ANIM);
-        KillTimer(e->pillHwnd, IDT_PILL_READ);
-        ShowWindow(e->pillHwnd, SW_HIDE);
-        e->pillVisible.store(false);
-        e->pillOnScreen = e->pillHolding = false;
-        hideAnswer(e);
+    // One that is there comes to the front as it is, with what was typed, unless it is now asked to listen.
+    if (!e->invocationShown || (focusVoice && !e->invocationListening)) {
+        SetWindowTextW(e->invocationEdit, L"");
+        const int state = e->pillState;
+        e->invocationHears = focusVoice && (!e->pillVisible.load() || state <= 1 || state >= 6);
+        if (e->invocationHears) {
+            // It takes the pill's place.
+            e->invocationStatusText.clear();
+            KillTimer(e->pillHwnd, IDT_PILL_ANIM);
+            KillTimer(e->pillHwnd, IDT_PILL_READ);
+            ShowWindow(e->pillHwnd, SW_HIDE);
+            e->pillVisible.store(false);
+            e->pillOnScreen = e->pillHolding = false;
+            hideAnswer(e);
+        }
+        setInvocationListening(e, e->invocationHears);
+        positionInvocationBar(e->invocationHwnd);
+        ShowWindow(e->invocationHwnd, SW_SHOW);
+        e->invocationShown = true;
+        fireAction(e, 14, "");
     }
-    setInvocationListening(e, e->invocationHears);
-    positionInvocationBar(e->invocationHwnd);
-    ShowWindow(e->invocationHwnd, SW_SHOW);
-    e->invocationShown = true;
     SetForegroundWindow(e->invocationHwnd);
     SetFocus(e->invocationEdit);
 }
@@ -1214,12 +1247,7 @@ LRESULT CALLBACK invocationBarProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lP
             return 0;
         }
         if (id == ID_INV_SEND) {
-            wchar_t buffer[2048]{};
-            GetWindowTextW(eng->invocationEdit, buffer, 2047);
-            std::string text = utf8FromWide(buffer);
-            stopInvocationListening(eng);
-            hideInvocationBar(eng);
-            if (!text.empty()) fireAction(eng, 5, text.c_str());
+            submitInvocation(eng);
             return 0;
         }
         if (id == ID_INV_VOICE && eng->invocationListening) {
@@ -1234,9 +1262,7 @@ LRESULT CALLBACK invocationBarProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lP
             return 0;
         }
         if (id == ID_INV_CLOSE) {
-            stopInvocationListening(eng);
-            fireAction(eng, 12, "");
-            hideInvocationBar(eng);
+            closeInvocation(eng);
             return 0;
         }
     }
@@ -1546,7 +1572,10 @@ LRESULT CALLBACK hostProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lParam) {
         }
         return 0;
     case WM_HOTKEY:
-        if (e && !settings::tookHotkey(LOWORD(lParam), HIWORD(lParam))) fireAction(e, 4, "");
+        if (!e || settings::tookHotkey(LOWORD(lParam), HIWORD(lParam))) return 0;
+        // As on the Mac, the shortcut also closes what it opened.
+        if (e->invocationShown) closeInvocation(e);
+        else fireAction(e, 4, "");
         return 0;
     case WM_WTSSESSION_CHANGE:
         if (e && (wParam == WTS_SESSION_LOCK || wParam == WTS_CONSOLE_DISCONNECT || wParam == WTS_REMOTE_DISCONNECT)) {

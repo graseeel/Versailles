@@ -32,6 +32,19 @@ private final class HiddenBar: @unchecked Sendable {
 }
 
 extension WindowsPillTests {
+    /// Over 2,047 characters it went out cut in the middle of a word, and nobody was told.
+    @Test func aLongRequestGoesWhole() throws {
+        let bar = HiddenBar()
+        defer { bar.host.stop() }
+        let field = try #require(bar.controls("EDIT").first), request = String(repeating: "um relatório ", count: 400) + "fim"
+        for send in [{ SendMessageW(field, UINT(WM_KEYDOWN), WPARAM(VK_RETURN), 0) },
+                     { SendMessageW(bar.controls("BUTTON")[0], UINT(BM_CLICK), 0, 0) }] {
+            _ = request.withCString(encodedAs: UTF16.self) { SetWindowTextW(field, $0) }
+            _ = send()
+            #expect(bar.heard() == [.invocationTextSubmitted(request)])
+        }
+    }
+
     /// Whoever cannot see the bar hears them.
     @Test(arguments: [(["pt-BR"], ["Enviar", "Falar", "Fechar"]), (["en-US", "pt-BR"], ["Send", "Speak", "Close"])])
     func theBarSpeaksTheLanguageOfThePerson(_ languages: [String], _ names: [String]) {

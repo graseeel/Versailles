@@ -67,9 +67,12 @@ IUIAutomation* sharedUIA() {
         IUIAutomation* raw = nullptr;
         if (SUCCEEDED(CoCreateInstance(CLSID_CUIAutomation, nullptr, CLSCTX_INPROC_SERVER, IID_IUIAutomation, reinterpret_cast<void**>(&raw)))) {
             uia.ptr = raw;
-            // Two threads that make the first question at the same time: one of them gets an error. This is the first.
+            // Two threads that make the first question at the same time: one of them gets an error, and for the walker a null
+            // pointer that Windows then follows, which ends the process. These are the first.
             ComPtr<IUIAutomationElement> first;
             raw->GetRootElement(first.out());
+            ComPtr<IUIAutomationTreeWalker> walker;
+            raw->get_ControlViewWalker(walker.out());
         }
     });
     return uia.get();

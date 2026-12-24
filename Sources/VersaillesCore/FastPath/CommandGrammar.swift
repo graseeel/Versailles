@@ -99,9 +99,7 @@ public struct CommandGrammar: Sendable {
         }
 
         // "Avança" on a screen with a button that goes on is that button, not the browser's way forward.
-        if Self.forwardPhrases.contains(joined), let snapshot, Self.showsAStepForward(on: snapshot) {
-            return .decision(.unresolvedTarget)
-        }
+        if Self.forwardPhrases.contains(joined), let snapshot, let step = Self.stepForward(on: snapshot) { return step }
 
         // --- navigation phrases (exact / contains-key-phrase)
         if let action = navigationAction(normalized: normalized, words: words) { return .local([action]) }
@@ -375,33 +373,69 @@ public struct CommandGrammar: Sendable {
     private static let nextWords: Set<String> = ["proximo", "proxima", "seguinte", "next"]
     private static let steps: Set<String> = ["passo", "etapa", "pergunta", "questao", "step", "stage", "question"]
 
-    /// Whether the person sees a button that goes on ("Continuar", "Próximo passo", "Next"). The arrows of a browser and of
+    /// What going forward is on a screen with buttons that go on. The only one there, in view and with nothing else in its
+    /// name, gets the same click as when it is asked for by name. Which of two, what "Continuar com Google" is for, and one
+    /// the person does not see are for the model. Nil with no such button.
+    private static func stepForward(on screen: AccessibilitySnapshot) -> CommandMatch? {
+        let found = stepsForward(on: screen)
+        guard let step = found.first else { return nil }
+        guard found.count == 1, onlyGoesOn(step), VisibleWindow(screen).shows(step) else { return .decision(.unresolvedTarget) }
+        return .local([.click(target: .element(step.id), button: .left, count: 1)])
+    }
+
+    /// The buttons that go on ("Continuar", "Próximo passo", "Next") and that the person sees. The arrows of a browser and of
     /// the file manager are in their toolbars and do not count; in a browser only the page's own do. With a player in view
-    /// none does: its "next" is another video, which nobody asked for.
-    private static func showsAStepForward(on screen: AccessibilitySnapshot) -> Bool {
+    /// none does: its "next" is another video, which nobody asked for. Where there is something to fill in, the form's own
+    /// step counts as a link that only says "Próximo" and as a button out of sight too: going forward in the browser
+    /// instead may lose what was filled in.
+    private static func stepsForward(on screen: AccessibilitySnapshot) -> [ScreenElement] {
         let window = VisibleWindow(screen)
         let isBrowser = KnownApplications.isBrowser(screen.app.bundleID)
-        return window.elements.contains { element in
-            guard element.isEnabled, isAStepForward(element), window.shows(element) else { return false }
+        func isOfThePage(_ element: ScreenElement) -> Bool {
             let holders = window.holders(of: element).map(\.rawRole)
             return !holders.contains("AXToolbar") && (!isBrowser || holders.contains("AXWebArea"))
-        } && PlayerOnScreen.presence(among: window.elements.filter(window.shows)) != .player
+        }
+        let isAForm = window.elements.contains { isToFillIn($0) && isOfThePage($0) }
+        let found = window.elements.filter { element in
+            guard element.isEnabled, isAStepForward(element, inAForm: isAForm), isOfThePage(element) else { return false }
+            return window.shows(element) || isAForm && element.role == .button && hasASize(element)
+        }
+        return found.isEmpty || PlayerOnScreen.isPlainlyThere(among: window.elements.filter(window.shows)) ? [] : found
+    }
+
+    /// A field the person writes in; a search field is none.
+    private static func isToFillIn(_ element: ScreenElement) -> Bool {
+        element.isEnabled && [.textField, .textArea, .comboBox].contains(element.role) && !SafetyTextAnalysis.isSearchField(element)
+    }
+
+    private static func hasASize(_ element: ScreenElement) -> Bool {
+        element.frame.map { $0.size.width > 0 && $0.size.height > 0 } ?? false
     }
 
     /// A name with a key ("Próximo (SHIFT+n)") is a command of a player or of a reader.
-    private static func isAStepForward(_ element: ScreenElement) -> Bool {
+    private static func isAStepForward(_ element: ScreenElement, inAForm: Bool) -> Bool {
         guard element.role == .button || element.role == .link else { return false }
         let names = [element.title, element.label].compactMap { $0 }
+        let isLink = element.role == .link && !inAForm
         return names.allSatisfy { ShortcutHint.removed(from: $0) == $0 }
-            && names.contains { goesOn(TextNormalizer.words(TextNormalizer.normalize($0)), isLink: element.role == .link) }
+            && names.contains { goesOn(TextNormalizer.words(TextNormalizer.normalize($0)), isLink: isLink) }
     }
 
-    /// "Próximo post" and "Next article" are somewhere else to go, and so is a link that only says "Próximo": the next page
-    /// of a list. "Continue lendo", "Continue reading" stay in the same text.
+    /// "Próximo post" and "Next article" are somewhere else to go, and so is a link that only says "Próximo" outside a form:
+    /// the next page of a list. "Continue lendo", "Continue reading" stay in the same text.
     private static func goesOn(_ name: [String], isLink: Bool) -> Bool {
         guard let first = name.first, name.count <= 3 else { return false }
         if nextWords.contains(first) { return name.count == 1 ? !isLink : steps.contains(name[1]) }
         return goingOn.contains(first) && !(name.count > 1 && ["ndo", "ing"].contains(where: name[1].hasSuffix))
+    }
+
+    /// Whether every name of it says that it goes on and nothing else: "Continuar", "Próximo passo". Any other word ("Continuar
+    /// assinatura", "Continue anyway") says what it goes on with.
+    private static func onlyGoesOn(_ element: ScreenElement) -> Bool {
+        [element.title, element.label].compactMap { $0 }.map { TextNormalizer.words(TextNormalizer.normalize($0)) }.allSatisfy { name in
+            guard let first = name.first else { return true }
+            return (goingOn.contains(first) || nextWords.contains(first)) && (name.count == 1 || name.count == 2 && steps.contains(name[1]))
+        }
     }
 
     private func navigationAction(normalized: String, words: [String]) -> Action? {

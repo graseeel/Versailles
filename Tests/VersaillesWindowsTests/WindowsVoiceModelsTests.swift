@@ -88,19 +88,8 @@ extension WindowsVoiceModels {
         #expect(models.inUse == nil)
     }
 
-    @Test func theMenuSaysWhatCanBeDone() {
-        let all = WindowsVoiceModel.all
-        let empty = WindowsVoiceModels.menu(models: all, installed: [], inUse: nil, phase: .idle)
-        #expect(empty.status == "Nenhum modelo baixado")
-        #expect(empty.menu.contains("\tget:parakeet-v3\tBaixar Parakeet v3") && !empty.menu.contains("remove:"))
-
-        let one = WindowsVoiceModels.menu(models: all, installed: ["parakeet-v3"], inUse: "parakeet-v3", phase: .downloading("fluid-speech-pro", percent: 42))
-        #expect(one.status == "Baixando: 42%")
-        #expect(one.menu.contains("c\tuse:parakeet-v3\t") && one.menu.contains("\tcancel\t") && !one.menu.contains("get:"))
-    }
-
     @Test(arguments: ["use:a", "get:a", "remove:a", "cancel", "off"])
-    func everyCommandOfTheMenuIsKnown(_ text: String) { #expect(WindowsVoiceModels.Command(text) != nil) }
+    func everyCommandOfThePageIsKnown(_ text: String) { #expect(WindowsVoiceModels.Command(text) != nil) }
 
     @Test(arguments: ["", "use", "cancel:a", "rm:a"])
     func anythingElseIsNot(_ text: String) { #expect(WindowsVoiceModels.Command(text) == nil) }

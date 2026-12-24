@@ -31,17 +31,13 @@ if GetLastError() == ERROR_ALREADY_EXISTS {
 
 let host = WindowsUIHost(enableShell: true)
 let assembly = WindowsSessionAssembly(uiHost: host, includeConsoleHostsAsOwn: false)
+let settings = WindowsSettings(assembly: assembly, host: host)
 
 // Microphone level drives the pill's listening animation.
 Task {
     for await level in assembly.microphone.level {
         host.setAudioLevel(level)
     }
-}
-
-func showSettings(onboarding: Bool) async {
-    let stateJSON = await assembly.settingsStateJSON()
-    host.showSettings(initialStateJSON: stateJSON, onboarding: onboarding)
 }
 
 func shutdown() async {
@@ -70,30 +66,24 @@ host.onAction = { action in
     case .stopRequested:
         Task { await assembly.interrupt() }
     case .openSettings:
-        Task { await showSettings(onboarding: false) }
+        settings.open()
     case .openOnboarding:
-        Task { await showSettings(onboarding: true) }
-    case .settingsSaved(let json):
-        Task { await assembly.applySettings(json: json) }
-    case .settingsTestConnection(let json):
-        Task { await assembly.testConnection(json: json) }
-    case .voiceMenu(let command):
-        Task { await assembly.performVoiceMenu(command) }
+        settings.open(welcome: true)
+    case .settingsChanged(let change):
+        settings.heard(change)
     case .personLeft:
         assembly.recentRequest.conversation.forget()
     case .quitRequested:
         Task { await shutdown() }
-    case .invocationCancelled, .confirmationResolved, .settingsChanged:
+    case .invocationCancelled, .confirmationResolved:
         break
     }
 }
 
 Task {
+    await settings.start()
     await assembly.start()
-    let hasProviders = await assembly.hasEnabledProviders()
-    if !hasProviders {
-        await showSettings(onboarding: true)
-    }
+    if await !assembly.hasEnabledProviders() { settings.open(welcome: true) }
 }
 
 // The native UI thread owns its own message loop; park the main thread so

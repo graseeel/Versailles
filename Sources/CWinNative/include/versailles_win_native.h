@@ -143,11 +143,8 @@ int versailles_win_set_output_volume(const char* device_id_utf8, float level);
 //   7 = tray open settings
 //   8 = tray open onboarding
 //   9 = tray quit
-//  10 = settings saved (payload = JSON object)
-//  11 = settings test connection (payload = JSON object)
 //  12 = invocation cancelled
 //  13 = the listening invocation bar is typed into or closed: stop listening
-//  14 = an item of the voice menu in Settings (payload = its command)
 //  15 = nobody is at the computer any more: locked, asleep or another user
 //  16 = something done in the Settings window (payload = "id<TAB>value"; also "window.activated" and "window.closed")
 typedef void (*versailles_win_ui_action_callback)(
@@ -194,11 +191,6 @@ void versailles_win_ui_set_theme(void* handle, int theme);
 void versailles_win_ui_open_settings(void* handle, const char* description_utf8, const char* section_utf8, int hidden);
 // Does nothing while the window is closed. What is being typed stays.
 void versailles_win_ui_update_settings(void* handle, const char* description_utf8);
-void versailles_win_ui_show_settings(void* handle, const char* initial_state_json_utf8, int onboarding_mode);
-void versailles_win_ui_settings_set_test_result(void* handle, const char* message_utf8, int ok);
-// The line under "Voz neste computador" and the menu of its button: one item per line, "flags<TAB>command<TAB>label",
-// flags being c (checked) and d (disabled); an empty line is a separator.
-void versailles_win_ui_settings_set_voice(void* handle, const char* status_utf8, const char* menu_utf8);
 // The keys that open the bar (MOD_*, VK_*), and the name the bar shows. 0 when another program has them: the ones before stay.
 int versailles_win_ui_set_hotkey(void* handle, unsigned int modifiers, unsigned int vk, const char* name_utf8);
 

@@ -3,6 +3,7 @@ import VersaillesCore
 import VersaillesPlatform
 import VersaillesProviders
 import VersaillesRuntime
+import WinSDK
 
 /// Settings: what each page says and what each change does. The window only knows lines (`SettingsLine`).
 public actor WindowsSettings {
@@ -75,7 +76,36 @@ public actor WindowsSettings {
         }
     }
 
+    public init(assembly: WindowsSessionAssembly, host: WindowsUIHost) {
+        let permissions = WindowsPermissionsProvider()
+        self.init(store: assembly.configurationStore, secrets: assembly.secrets, voice: assembly.voiceModels, outside: Outside(
+            open: { host.openSettings($0, section: $1) },
+            update: { host.updateSettings($0) },
+            setTheme: { host.setTheme($0) },
+            microphone: { await permissions.status(.microphone) },
+            openMicrophoneSettings: { await permissions.openSystemSettings(for: .microphone) },
+            computer: { await WindowsHardwareProfileProvider().current() },
+            version: Self.installedVersion(),
+            sessionPartsChanged: { assembly.sessionPartsChanged() },
+            acceptsClaudeRisk: { Self.askAboutClaudeRisk() },
+            setSilent: { await assembly.setSilentMode($0) },
+            setShortcut: { host.setShortcut($0, name: $1) },
+            test: { await ProviderConnectionTester(secretStore: assembly.secrets, transport: URLSessionTransport()).test($0) }))
+    }
+
     deinit { events.finish() }
+
+    /// The person's yes to using their Claude plan here, asked once, with the notice the Mac app shows. "No" is the default.
+    private static func askAboutClaudeRisk() -> Bool {
+        let consent = ClaudeCodeRiskConsent()
+        if consent.isAccepted { return true }
+        let text = ClaudeCodeRiskNotice.body() + "\n\n" + ClaudeCodeRiskNotice.acceptButton() + "?"
+        let answer = MessageBoxW(nil, wideString(text), wideString(ClaudeCodeRiskNotice.title()),
+                                 UINT(MB_YESNO) | UINT(MB_ICONWARNING) | UINT(MB_DEFBUTTON2) | UINT(MB_SETFOREGROUND) | UINT(MB_TOPMOST))
+        guard answer == IDYES else { return false }
+        consent.accept()
+        return true
+    }
 
     /// What `scripts/package-windows.ps1` wrote beside the program.
     static func installedVersion(beside program: URL? = Bundle.main.executableURL) -> String? {
@@ -85,7 +115,7 @@ public actor WindowsSettings {
     }
 
     /// What is in force from the moment the app opens.
-    func start() {
+    public func start() {
         outside.setTheme(PillThemeSettings.load(from: defaults).theme)
         shortcut = ([savedShortcut].compactMap { $0 }.filter { $0.refusal() == nil } + WindowsShortcut.factory).first(where: isMine)
     }

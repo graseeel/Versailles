@@ -103,7 +103,6 @@ actor WindowsVoiceModels {
     private(set) var job: Task<Void, Never>?
     private var changed: (@Sendable () -> Task<Void, Never>)?
     private var moved: (@Sendable () -> Void)?
-    private var show: (@Sendable (_ status: String, _ menu: String) -> Void)?
 
     /// `settings`: a suite of its own instead of the app's, in tests.
     init(root: URL? = FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask).first?
@@ -117,11 +116,6 @@ actor WindowsVoiceModels {
     /// `moved`: `phase` is another one.
     func connect(changed: @escaping @Sendable () -> Task<Void, Never>, moved: @escaping @Sendable () -> Void) {
         (self.changed, self.moved) = (changed, moved)
-    }
-
-    /// `show`: what the old window says.
-    func connect(changed: @escaping @Sendable () -> Task<Void, Never>, show: @escaping @Sendable (_ status: String, _ menu: String) -> Void) {
-        (self.changed, self.show) = (changed, show)
     }
 
     nonisolated func folder(of model: WindowsVoiceModel) -> URL? {
@@ -161,13 +155,7 @@ actor WindowsVoiceModels {
             phase = .removing(id)
             job = Task { await self.end(of: model, self.remove(model)) }
         }
-        refresh()
-    }
-
-    func refresh() {
         moved?()
-        let (status, menu) = Self.menu(models: models, installed: Set(models.filter(isInstalled).map(\.id)), inUse: inUse?.id, phase: phase)
-        show?(status, menu)
     }
 
     @discardableResult
@@ -179,7 +167,7 @@ actor WindowsVoiceModels {
 
     private func end(of model: WindowsVoiceModel, _ failure: Failure?) {
         (phase, job) = (failure.map { .failed(model.id, $0) } ?? .idle, nil)
-        refresh()
+        moved?()
     }
 
     private func download(_ model: WindowsVoiceModel) async -> Failure? {
@@ -265,7 +253,7 @@ actor WindowsVoiceModels {
         let now = Phase.downloading(model.id, percent: Int(min(99, percent)))
         guard now != phase else { return }
         phase = now
-        refresh()
+        moved?()
     }
 
     private static func tool(_ program: String, _ arguments: String, in folder: URL, tick: @Sendable () async -> Void = {}) async throws -> Int32 {
@@ -294,32 +282,6 @@ actor WindowsVoiceModels {
     private static func size(of folder: URL) -> Int64 {
         ((try? FileManager.default.contentsOfDirectory(atPath: folder.path)) ?? [])
             .reduce(0) { $0 + bytes(at: folder.appendingPathComponent($1)) }
-    }
-
-    // MARK: - What Settings shows
-
-    /// The line under "Voz neste computador" and the menu of its button (`versailles_win_ui_settings_set_voice`).
-    static func menu(models: [WindowsVoiceModel], installed: Set<String>, inUse: String?, phase: Phase) -> (status: String, menu: String) {
-        func name(_ id: String?) -> String? { models.first { $0.id == id }?.name }
-        var items = models.map { model -> String in
-            if installed.contains(model.id) { return "\(model.id == inUse ? "c" : "")\tuse:\(model.id)\t\(title(model))" }
-            if phase.model == model.id { return "d\t\t\(title(model)) (baixando)" }
-            return "\(phase.model == nil ? "" : "d")\tget:\(model.id)\tBaixar \(title(model)) (\(model.downloadBytes / 1_000_000) MB)"
-        }
-        items.append("\(inUse == nil ? "c" : "")\toff\tNão usar")
-        let removable = models.filter { installed.contains($0.id) }.map { "\tremove:\($0.id)\tRemover \($0.name) deste computador" }
-        let last = (phase.model == nil ? [] : ["\tcancel\tCancelar o download"]) + removable
-        if !last.isEmpty { items += [""] + last }
-        let status = switch phase {
-        case let .downloading(_, percent): "Baixando: \(percent)%"
-        case let .failed(_, failure): failure.text()
-        case .idle, .removing: name(inUse) ?? (installed.isEmpty ? "Nenhum modelo baixado" : "Desligada")
-        }
-        return (status, items.joined(separator: "\n"))
-    }
-
-    private static func title(_ model: WindowsVoiceModel) -> String {
-        model == .parakeet ? "\(model.name) – rápido" : model == .fluidPro ? "\(model.name) – mais preciso, mais lento" : model.name
     }
 }
 

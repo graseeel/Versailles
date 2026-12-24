@@ -32,6 +32,11 @@ struct ItemButtonFinder {
         var isLacking = false
         /// Its button follows and charges for it, or may: it takes its place too, and is never pressed.
         var charges = false
+
+        /// Whether it is by who was said, spelled so or only sounding like it.
+        func isCalled(_ name: [String]) -> Bool {
+            name.allSatisfy { opening.contains($0) || handle.contains($0) } || ItemButtonFinder.sounds(name, like: self)
+        }
     }
 
     enum Found: Hashable {
@@ -152,11 +157,46 @@ struct ItemButtonFinder {
         return area.maxY - last.maxY > 0.15 * area.size.height
     }
 
+    /// Whether `item`, which a model chose for "o post da Joana", is somebody else's and says nothing of what was said either. "O post da
+    /// receita" is one with that word in it, and one that only thanks Joana is not hers. `request`: the words as they were heard or typed.
+    func isAnothers(_ item: Item, than said: [String], in request: String?) -> Bool {
+        // "Da Débora no Instagram", "da Débora de ontem": what comes after the name is not part of it.
+        let owner = said.prefix { !Self.pastTheName.contains($0) }.filter { !Self.days.contains($0) }
+        // "O post de hoje" is nobody's.
+        if owner.isEmpty || item.isCalled(owner) { return false }
+        // The page's own button may stand alone, and the title says first whose page it is.
+        if item.holder == nil {
+            let page = ItemButtonWords.words(snapshot.windowTitle ?? "").drop { $0.allSatisfy(\.isNumber) }
+            if owner.count <= page.count, zip(owner, page).allSatisfy(Self.isSame) { return false }
+        }
+        // Not the label of the item: it puts the author and the time before the words, and where they begin cannot be told.
+        let around = item.holder.flatMap(index(of:)) ?? index(of: item.button.id).flatMap(contentAround)
+        let texts = around.map { self.texts(in: $0) } ?? []
+        // "O post da receita da Débora" says both what is in it and whose it is.
+        return !owner.allSatisfy { word in
+            item.isCalled([word]) || item.common.contains(word)
+                || item.words.contains(word) && !WrittenName.isName(word, in: texts, request: request)
+        }
+    }
+
+    private static let pastTheName: Set<String> = ["no", "na", "nos", "nas", "em", "sobre", "com", "in", "on", "at", "about", "with"]
+    private static let days: Set<String> = ["hoje", "ontem", "agora", "today", "yesterday", "now"]
+
     /// The item of `button`, on this reading, for the same action.
     func item(of button: ElementID, for action: ItemRequest.Action) -> Item? {
         guard let index = index(of: button) else { return nil }
         let page = page(for: elements[index])
         return page.items(for: action).first { $0.button.id == button } ?? page.outside(for: action).first { $0.button.id == button }
+    }
+
+    /// The button of an item that is at `point`. What was hit there may be the picture or the words inside of it.
+    func button(at point: Point, hitting hit: ElementID?, for action: ItemRequest.Action) -> ScreenElement? {
+        let buttons = itemsAndThePage(for: action).map(\.button)
+        if let hit, let index = index(of: hit) {
+            let around = Set([hit] + chain(index).map { elements[$0].id })
+            return buttons.first { around.contains($0.id) }
+        }
+        return buttons.first { $0.frame?.contains(point) == true }
     }
 
     /// `item` on this reading, by what it is and not by its number, which a new reading gives anew. The list may have moved: what
@@ -203,7 +243,6 @@ struct ItemButtonFinder {
     /// follow after the press.
     private func candidates(for item: Item, _ action: ItemRequest.Action, behindDialogs: Bool = false) -> [Item] {
         let listed = items(for: action, behindDialogs: behindDialogs)
-        guard item.holder == nil || action == .follow else { return listed }
         let own = outside(for: action, behindDialogs: behindDialogs)
         // Where both have it, as it was read before.
         return item.holder == nil ? Self.joined(own, listed) : Self.joined(listed, own)
@@ -351,6 +390,8 @@ struct ItemButtonFinder {
         return loose.map { item(button: $0, holder: contentAround($0), isAlone: true, onlyNames: false) }
     }
 
+    private func itemsAndThePage(for action: ItemRequest.Action) -> [Item] { items(for: action) + outside(for: action) }
+
     /// The nearest thing around `button` that says it is an item and has something to read besides its buttons.
     private func declaredItem(of button: Int) -> Int? {
         chain(button).prefix { elements[$0].rawRole != "AXWebArea" }.first { holder in
@@ -427,8 +468,10 @@ struct ItemButtonFinder {
         return ItemButtonWords.words(String(own[own.index(after: at)...].prefix { !$0.isWhitespace }))
     }
 
+    /// "@joana" names somebody in small letters, too.
     private static func common(in texts: [String]) -> Set<String> {
-        Set(texts.flatMap { $0.split { !$0.isLetter && !$0.isNumber } }.filter { $0.first?.isUppercase == false }.flatMap { ItemButtonWords.words(String($0)) })
+        Set(texts.flatMap { $0.split { !$0.isLetter && !$0.isNumber && $0 != "@" } }.filter { $0.first?.isUppercase == false && !$0.contains("@") }
+            .flatMap { ItemButtonWords.words(String($0)) })
     }
 
     private func hasText(_ holder: Int) -> Bool { !texts(in: holder, upTo: 1).isEmpty }
@@ -636,12 +679,13 @@ struct ItemButtonFinder {
 
     /// Whether `words` are the name of who wrote `item`, said and not spelled.
     static func sounds(_ words: [String], like item: Item) -> Bool {
-        func same(_ said: String, _ written: String) -> Bool { said == written || AppNameMatcher.isSamePersonName(said, written) }
         guard !words.isEmpty else { return false }
-        if item.isPerson { return words.allSatisfy { word in item.opening.contains { same(word, $0) } } }
+        if item.isPerson { return words.allSatisfy { word in item.opening.contains { isSame(word, $0) } } }
         // The first text may be the post itself, which thanks or quotes somebody: a name only when it opens it.
-        return words.count <= item.opening.count && zip(words, item.opening).allSatisfy(same)
+        return words.count <= item.opening.count && zip(words, item.opening).allSatisfy(isSame)
     }
+
+    private static func isSame(_ said: String, _ written: String) -> Bool { said == written || AppNameMatcher.isSamePersonName(said, written) }
 
     /// By place, among those the person can see. "O último" of a list that goes on is not known.
     private func placed(_ position: Int, among items: [Item]) -> [Item] {

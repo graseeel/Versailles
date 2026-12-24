@@ -16,12 +16,12 @@ struct HeardVoiceTests {
         func interrupt() async {}
     }
 
-    @Test(arguments: [RequestOrigin.wakePhrase, .openMicrophone])
-    func thePanelRunsItOnceWithoutAMicrophone(origin: RequestOrigin) async {
+    @Test(arguments: [(RequestOrigin.wakePhrase, nil as GoingOn?), (.openMicrophone, nil), (.openMicrophone, .perhaps)])
+    func thePanelRunsItOnceWithoutAMicrophone(origin: RequestOrigin, goesOn: GoingOn?) async {
         let coordinator = Coordinator(), model = InvocationPanelModel()
         var presented = 0
         let controller = InvocationPanelController(
-            model: model, voice: HeardVoice(request: "abre o YouTube", origin: origin, locale: "pt-BR"),
+            model: model, voice: HeardVoice(request: "abre o YouTube", origin: origin, locale: "pt-BR", goesOn: goesOn),
             coordinator: coordinator, idleTimeout: UnexercisedClocks.idleTimeout, audioLimit: .seconds(60),
             watchdogSleep: UnexercisedClocks.watchdogSleep,
             present: { presented += 1 }, dismiss: {}, announce: { _ in },
@@ -31,6 +31,7 @@ struct HeardVoiceTests {
         try? await Task.sleep(for: .milliseconds(30))
         #expect(await coordinator.transcripts.map(\.text) == ["abre o YouTube"])
         #expect(await coordinator.transcripts.first?.origin == origin)
+        #expect(await coordinator.transcripts.first?.goesOn == goesOn)
         #expect(presented == 1)
         await controller.shutdown()
     }

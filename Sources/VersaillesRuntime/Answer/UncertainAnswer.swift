@@ -106,6 +106,11 @@ enum UncertainAnswer {
             && all.range(of: answersAnyway, options: .regularExpression) == nil
     }
 
+    /// The same, and whatever else it says that it cannot do: nothing to tell whoever did not ask the assistant.
+    static func refuses(_ text: String) -> Bool {
+        declines(text) || TextNormalizer.normalize(text).range(of: #"^(?:eu )?nao (?:consigo|posso)\b|^i (?:can ?t|cannot|can not)\b"#, options: .regularExpression) != nil
+    }
+
     private static func firstSentence(_ text: String) -> Substring {
         let text = Substring(text.trimmingCharacters(in: .whitespacesAndNewlines))
         guard let end = text.range(of: #"[.!?](?=\s)|\n"#, options: .regularExpression) else { return text }

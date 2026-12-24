@@ -340,9 +340,12 @@ Configuração e registro:
 ### 6.1 Memória curta da conversa (23/12/2026)
 
 - `RecentConversation` (Runtime): as 3 últimas trocas, só na memória, por até 2 minutos depois da última. Acaba quando o app fecha, a tela é bloqueada ou o chamado por voz é desligado. Vai junto do `RecentRequest`, que continua com a regra dele (repetir uma ação, 10 segundos).
-- `RoutingContext.earlier` e `RouterSessionContext.earlier`: essas trocas, para o planejador. O pedido ao modelo ganha um bloco `<earlier>` próprio, antes de `<user>` e depois do texto fixo. Sem troca recente, ou quando o pedido diz tudo por si ("abre a pasta de downloads"), ele é o mesmo de antes, byte a byte.
+- `RoutingContext.earlier` e `RouterSessionContext.earlier`: essas trocas, para o planejador. O pedido ao modelo ganha um bloco `<earlier>` próprio, antes de `<user>` e depois do texto fixo. Sem troca recente, ou quando o pedido diz tudo por si ("abre a pasta de downloads"), ele é o mesmo de antes, byte a byte. A exceção é a fala sem o nome dita até 25 s depois da última troca: essa leva o bloco sempre, mesmo dizendo tudo por si.
 - Uma pergunta que se apoia na anterior ("e qual é a moeda de lá?") nunca vira busca só com as palavras soltas (`UncertainAnswer.searchPage(for:after:)`). A busca junta as palavras da pessoa nas duas perguntas, nunca as da resposta nem as da tela, com as mesmas recusas de antes. Sem uma pergunta anterior que diga o assunto, não há busca de reserva.
 - `RecentConversation.Text`: o texto que a troca deixou, inteiro, digitado ou só mostrado, com o app em que foi digitado e como foi pedido (poema, lista). Vale 2 minutos a partir dele, mesmo que a conversa continue. Tem as mesmas recusas: com senha, banco ou documento no texto, nada da conversa fica. O modelo só recebe o texto inteiro quando o pedido é sobre ele; nos outros, vai o começo.
+- `Transcript.goesOn` (Core) e `WakeActivation.goesOn` (Runtime), do tipo `GoingOn` (24/12/2026): a fala não tem o nome e veio logo depois de uma troca. `surely`: é para o app. `perhaps`: o filtro da janela aberta recusou, e só o modelo diz se é com ele. Nunca é gravado. Não muda quem falou: continua `RequestSpeaker.anyone`, e o que não se desfaz pergunta.
+- `RecentConversation.mayGoOn(_:locale:now:)` e `WakeController.mayGoOn` (Mac): se uma fala recusada pode ir ao modelo. Regras em [`fastpath.md`](fastpath.md) §1.
+- `PlannerControl.notForIt`: a linha `not-for-me`. Só vale na resposta a um pedido que a ofereceu e antes do primeiro passo. A oferta vai num bloco depois do pedido; o texto fixo não muda. A sessão termina sem mostrar, falar nem guardar nada (`noteNotForIt()` só conta).
 - Nada disso autoriza nada: a trava de segurança e a confirmação só leem o pedido de agora.
 
 ## 7. VersaillesTestSupport

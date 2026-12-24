@@ -156,6 +156,17 @@ public struct TurnRouterEngine: TurnRouting, Sendable {
         context: RouterSessionContext,
         speculated: PreparedRoute?
     ) async throws -> RouteDecision {
+        // Nobody knows whom these words are for: nothing is done, searched for or drafted from them before the model takes them.
+        if transcript.goesOn == .perhaps {
+            var metrics = RoutingMetrics()
+            guard generator != nil, snapshot != nil else { return .ignored(metrics: metrics) }
+            metrics.usedPlannerFallback = true
+            return try await plannerDecision(
+                transcript: transcript, snapshot: snapshot, screenImage: screenImage,
+                screenImageFrameInPoints: screenImageFrameInPoints ?? context.screenImageFrameInPoints,
+                context: context, prefetched: nil, metrics: &metrics, started: .now, clock: ContinuousClock()
+            )
+        }
         let draft = plannerSpeculationEnabled && generator != nil
             ? await plannerSpeculation.claim(
                 for: transcript, prepared: speculated, snapshot: snapshot,
@@ -163,7 +174,7 @@ public struct TurnRouterEngine: TurnRouting, Sendable {
                 generation: context.snapshotGeneration,
                 historyCount: context.actionHistory.count,
                 report: onSpeculation,
-                asksAlike: { [self] in asksAlike($0, final: transcript, on: snapshot) && plannerPromptBuilder.tells(context.earlier, for: transcript.text, in: $0, on: snapshot) }
+                asksAlike: { [self] in asksAlike($0, final: transcript, on: snapshot) && plannerPromptBuilder.tells(context.earlier, for: transcript, in: $0, on: snapshot) }
             )
             : nil
         // A draft this final has no use for (the grammar, the screen or the decision model closed it) is cancelled
@@ -919,7 +930,7 @@ public struct TurnRouterEngine: TurnRouting, Sendable {
     ) async throws -> RouteDecision {
         // A plain web search ("pesquisa X") needs no screen: with the window in front unreadable, it opens in the
         // browser. Nothing is typed anywhere; the step is the page's address only.
-        if snapshot?.elements.isEmpty != false, let page = SearchSites.webSearchPage(forUtterance: transcript.text) {
+        if snapshot?.elements.isEmpty != false, transcript.goesOn != .perhaps, let page = SearchSites.webSearchPage(forUtterance: transcript.text) {
             let action = Action.openURL(page)
             let step = ActionStep(
                 id: UUID(), action: action, rationale: SearchSites.browserSearchRationale, origin: .fastPath,
@@ -964,7 +975,7 @@ public struct TurnRouterEngine: TurnRouting, Sendable {
         // A request prepared while the person spoke may carry an earlier image, or one that may no longer leave the
         // Mac, and the frame here is this one's: an `X,Y` read from one and placed by the other would land elsewhere,
         // so the request is built again.
-        if let prefetched, PlannerScreenImage.image(in: prefetched) == image, plannerPromptBuilder.tells(context.earlier, for: transcript.text, in: prefetched, on: snapshot) {
+        if let prefetched, PlannerScreenImage.image(in: prefetched) == image, plannerPromptBuilder.tells(context.earlier, for: transcript, in: prefetched, on: snapshot) {
             generationRequest = prefetched
         } else {
             if prefetched != nil { metrics.reusedSpeculation = false }
@@ -1131,6 +1142,8 @@ public struct TurnRouterEngine: TurnRouting, Sendable {
             snapshotGeneration: snapshotGeneration ?? 0
         )
         metrics.totalDuration = started.duration(to: clock.now)
+        // A talk of the room is never what is searched for.
+        if transcript.goesOn == .perhaps { return .planned(stream, metrics: metrics) }
         return .planned(UncertainAnswer.searched(stream, for: transcript.text, earlier: earlier, generation: snapshotGeneration ?? 0), metrics: metrics)
     }
 
@@ -1472,6 +1485,8 @@ extension TurnRouterEngine: TurnRouter, EarlyRoundPlanning {
     /// side by side, and the draft is cancelled when the decision model closes the request. Without the mark nothing
     /// is paid for.
     public func speculate(transcript partial: Transcript, context: RoutingContext) async -> PreparedRoute? {
+        // What may be for somebody else reaches the model once, whole.
+        guard partial.goesOn != .perhaps else { return nil }
         // With the shortcut the person is asking the assistant: read as the final will be, so that a request the
         // grammar does not know is drafted instead of taken for someone else's conversation. "hum" and "ok" are still
         // nothing. Only the reading: nothing runs before the real final.

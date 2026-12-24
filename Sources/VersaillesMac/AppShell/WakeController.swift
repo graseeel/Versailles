@@ -172,6 +172,9 @@ public final class WakeController {
     /// Whether words heard in the open window, without the name, are for the assistant, given whether this Mac plays
     /// sound (nil: unknown).
     public var isForTheAssistant: (_ request: String, _ soundPlaying: Bool?) -> Bool = { _, _ in true }
+    /// Whether words refused by ``isForTheAssistant`` and by ``isNamedInFront`` may still go on with what was just done
+    /// (`RecentConversation.mayGoOn`): the model then says whom they are for. Asked as ``isNamedInFront`` is.
+    public var mayGoOn: (_ request: String) -> Bool = { _ in false }
     /// What the microphone says of the words of a call heard while this Mac plays. Measured, they are judged as in silence,
     /// here and by the safety gate (`Transcript.measured`).
     public var measure: (WakeActivation) async -> MeasuredVoice? = { _ in nil }
@@ -848,7 +851,7 @@ public final class WakeController {
             func mayAsk(_ words: String) -> Bool { playing == false || isForTheAssistant(words, false) || isForTheAssistant(words, playing) }
             let firstMayAsk = stops || mayAsk(request)
             let begun = playing != false && !stops ? reader?.begin(activation) : nil
-            if playing != false, !stops, reader != nil || firstMayAsk {
+            if playing != false, !stops, reader != nil || firstMayAsk || mayGoOn(request) {
                 activation.measured = await measure(activation)
                 guard started == requestsStarted else { return false }
                 guard settings.isActive else {
@@ -882,6 +885,11 @@ public final class WakeController {
                     requestRunning = false
                     return false
                 }
+                if !isRequest, mayGoOn(activation.request ?? request) {
+                    ShortcutTrace.log("may go on with the last request; the model tells", category: "wake")
+                    activation.goesOn = .perhaps
+                    isRequest = true
+                }
             }
             guard isRequest else {
                 ShortcutTrace.log("not for the assistant; the window goes on", category: "wake")
@@ -890,7 +898,7 @@ public final class WakeController {
                 finishRequest(madeRequest: false)
                 return false
             }
-            activation.isJudgedRequest = isAsInSilence(activation.measured)
+            activation.isJudgedRequest = isAsInSilence(activation.measured) && activation.goesOn == nil
         } else if activation.request.map(StopPhrases.stopsTheAssistant) != true {
             let started = requestsStarted, isOverSound = activation.soundWhileSaid == true
             let begun = isOverSound ? reader?.begin(activation) : nil

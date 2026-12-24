@@ -369,6 +369,13 @@ Vale para `person`, `caller` e `anyone`, em lugar comum e sem texto suspeito na 
 
 **O que a pessoa disse para não fazer não vira pergunta** (`RefusedStep`). “Escreve que estou chegando, mas ainda não manda”: se o modelo tenta enviar, o passo não roda, nada é dito, e o pedido termina ali. Vale com qualquer voz, porque só impede. Precisa que o passo faça só aquele ato (enviar, publicar ou pagar) e que a negação seja dele inteiro: “não manda pro Beto” fala só do Beto, e pergunta. “Responder”, que pode só abrir onde escrever, e uma tela com ordens também perguntam.
 
+### 6.11 Apagar um item (24/12/2026)
+
+- **A ação da própria linha** (“lixo”, nas Notas) e o comando do menu valem o mesmo que a tecla Delete naquele item: `medium`, com `possibleDataLoss`, na categoria de apagar com volta. Pedido pela pessoa, não pergunta. Com `loudspeaker` e sem o atalho, pergunta, como qualquer exclusão.
+- **O que já está onde ficam as coisas apagadas** (“Apagadas Recentemente”, “Lixo”) não volta mais: `high`, com `permanentDelete`. Pergunta sempre, e a pergunta diz “para sempre”. Vale para a ação da linha e para as teclas (`StepSurroundings.isAmongDeletedItems`). Também é assim com uma ação que diz “imediatamente” e com uma conversa inteira num app de mensagens, que não guarda o que apaga.
+- **“Apaga tudo” e “apaga todas as notas”** perguntam a cada item, ou uma vez para os que estiverem escolhidos: a fala sozinha não solta exclusão nenhuma. “Apaga tudo isso” e “a nota toda” não mudam, nem “apaga tudo” dentro de um texto.
+- **O “sim” vale para o item**, por qualquer dos caminhos que o app oferecer, e não para outro.
+
 CPF, cartão, senha e conta de banco continuam bloqueados em todos os casos.
 
 ## 7. Regras de contaminação (taint)

@@ -408,6 +408,71 @@ struct RequestIntent {
         }
     }
 
+    /// The one thing the words ask to delete, and nothing else (`AskedDeletion.thing`). A word that is no courtesy has to be of its name:
+    /// otherwise it is something more that they asked, or another way of telling which one.
+    var thingToDelete: AskedDeletion.Thing? {
+        let own = clauses.indices.filter { !Self.asked(by: clauses[$0]).acts.isEmpty }
+        guard acts == [.deleteRecoverably], own.count == 1, let verb = clauses[own[0]].head, !ActionVerbs.uninstall.contains(verb),
+              !clauses.contains(where: \.negated) else { return nil }
+        // "Pão e leite" comes in two clauses, and "essa nota aí, apaga ela" too.
+        let said = clauses.indices.flatMap { $0 == own[0] ? Array(clauses[$0].afterHead) : clauses[$0].tokens }
+        // "A última", "a de ontem", "a outra" are told by what no name says.
+        let others = [Self.pluralDeterminers, Self.piecesOfText, Self.whichOne, Self.elsewhere.subtracting(["todo", "toda"]), Self.tellingWhen]
+        guard others.allSatisfy({ $0.isDisjoint(with: said) }), !Self.saysAll(said) else { return nil }
+        // "Joga no lixo" is to delete it, and "apaga a do lixo" says where it is.
+        if ActionVerbs.delete.contains(verb), !Self.trashWords.union(["bin"]).isDisjoint(with: said) { return nil }
+        var name = Self.telling(said).filter { !Self.courtesies.contains($0) && !Self.goingAway.contains($0) && !Self.selected.contains($0) && !Self.called.contains($0) }
+        var called = name.first.flatMap(AskedDeletion.Kind.called)
+        if called != nil { name.removeFirst() } else if name.count > 1, let last = name.last.flatMap(AskedDeletion.Kind.called) {
+            // "The groceries note".
+            called = last
+            name.removeLast()
+        }
+        guard name.isEmpty else { return .init(kind: called, name: name, said: said) }
+        // "Aquela" is some other one, seen or spoken of before.
+        guard Set(["aquele", "aquela", "aquilo"]).isDisjoint(with: said) else { return nil }
+        // "Apaga uma nota", "delete a note": any of them. In Portuguese that "a" is "the".
+        let isAnyOne = said.contains { ["um", "uma", "algum", "alguma", "an", "some", "any"].contains($0) } || said.contains("a") && Self.inEnglish.contains(verb)
+        let points = !Self.pointing.isDisjoint(with: said) || !Self.selected.isDisjoint(with: said)
+        return points || called != nil && !isAnyOne ? .init(kind: called, name: [], said: said) : nil
+    }
+
+    /// The words ask to delete all there is: "apaga tudo", "apaga todas as notas". Not all of what they point at ("tudo isso", "all of these").
+    var asksToDeleteAll: Bool {
+        clauses.contains { clause in
+            !clause.negated && !Self.asked(by: clause).acts.isDisjoint(with: [.deleteRecoverably, .clear, .deletePermanently]) && Self.saysAll(clause.tokens)
+                && Self.pointing.union(["esses", "essas", "estes", "estas", "these", "those"]).subtracting(["it"]).isDisjoint(with: clause.tokens)
+        }
+    }
+
+    /// "A nota toda" is one of them, whole.
+    private static func saysAll(_ said: [String]) -> Bool {
+        said.indices.contains { index in
+            everything.contains(said[index]) && !(["todo", "toda"].contains(said[index]) && index > 0 && AskedDeletion.Kind.called(said[index - 1]) != nil)
+        }
+    }
+
+    /// The words of a name without its articles, prepositions and conjunctions.
+    static func naming(_ name: String) -> [String] {
+        words(normalize(name)).filter { word in ![determiners, prepositions, conjunctions].contains { $0.contains(word) } }
+    }
+
+    /// The words that tell one name from another.
+    static func telling(_ name: String) -> [String] { telling(words(normalize(name))) }
+    private static func telling(_ said: [String]) -> [String] {
+        said.filter { word in ![determiners, fillers, closingWords, conjunctions, prepositions, trashWords, ["in", "into", "bin", "com", "with"]].contains { $0.contains(word) } }
+    }
+    static let courtesies: Set<String> = vocatives.union([
+        "rapidinho", "vai", "vamos", "anda", "obrigado", "obrigada", "valeu", "gentileza", "faz", "fazendo", "ne", "ta", "beleza", "bora", "thanks", "thank",
+        "open", "go", "ahead", "one", "inteira", "inteiro", "completa", "completo", "whole", "entire",
+    ])
+    private static let everything: Set<String> = ["tudo", "todo", "toda", "todos", "todas", "cada", "all", "both", "every", "everything", "each"]
+    private static let tellingWhen: Set<String> = [
+        "hoje", "ontem", "anteontem", "amanha", "antiga", "antigo", "velha", "velho", "nova", "novo", "recente", "mais", "menos", "baixo", "cima",
+        "today", "yesterday", "tomorrow", "old", "oldest", "new", "newest", "latest", "recent", "most", "least", "top", "bottom", "below", "above",
+    ]
+    private static let inEnglish: Set<String> = ["delete", "remove", "erase", "trash", "discard", "throw", "toss", "put", "move", "bin", "drag"]
+
     /// "Isso", "esse arquivo", "this one", "the selected file".
     private static func pointsAtOne(_ said: ArraySlice<String>) -> Bool {
         let object = object(of: said)

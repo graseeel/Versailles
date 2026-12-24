@@ -530,3 +530,8 @@ As fixtures ficam em `Tests/Fixtures/`. Inclua pelo menos um snapshot AX realist
 - `RoutingMetrics.pressedMenuItem` (Runtime): um item de menu já fez o pedido, ou o começo dele. Sem passos a dar, não há o que explicar.
 - `TextPlacement.atEnd` (Core): numa linha só dele, depois de tudo o que o campo tem, onde quer que esteja o cursor.
 - `FastPathDecision.textPlacement` (Core): onde entra o ditado que disse um lugar antes dos dois-pontos ("embaixo: ligar pro João"). `nil` é onde está o cursor. O roteador copia para o `ActionStep.textPlacement`.
+- `AskedDeletion.thing(in:)`, `Kind` e `Thing` (Core): a única coisa que a fala pede para apagar, pelo tipo e pelo nome. `nil` quando é mais de uma, um pedaço de texto ou outro pedido junto. Ver [`fastpath.md`](fastpath.md) §3.10.
+- `AskedDeletion.isCommand(_:)` e `isWhereDeletedThingsStay(_:)` (Core): se um comando apaga só o item dele ("lixo", "Mover para o Lixo"), e se um lugar é o das coisas apagadas. Leem palavras, nunca o app.
+- `StepSurroundings.isAmongDeletedItems` (Core): o passo apaga algo que já está no Lixo ou em Apagadas. Dali nada volta.
+- `ItemDeletion` (Runtime): qual item da janela é, o que o app oferece para apagá-lo e se ele saiu da lista. O passo do menu leva o nome `Menu:Delete …`, e o `ActionExecutor` só aperta o menu se o item julgado ainda for o escolhido.
+- `MenuCommandPressing.offersMenuItem(beginningWithAnyOf:in:timeout:)` e `StepExecutor.offersToUndoADeletion(in:)` (Runtime): se o menu do app oferece desfazer o que acabou de apagar. Não apertam nada. Quem não implementa responde `false`.

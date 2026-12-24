@@ -125,7 +125,8 @@ public enum ConfirmationQuestion {
             if isAList(target.element) {
                 let noun = itemNoun(for: target.app), items = target.surroundings.selectedItems
                 let named = selectedItems(target, noun: noun ?? (items?.count == 1 ? "o item" : nil), english: false)
-                return "Apagar \(named)\(noun != nil && items?.firstName != nil ? "" : inPlace)?"
+                let forGood = target.surroundings.isAmongDeletedItems ? " para sempre" : ""
+                return "Apagar\(forGood) \(named)\(noun != nil && items?.firstName != nil ? "" : inPlace)?"
             }
             if let named = item.named { return "Apagar \(named)\(inPlace)?" }
             return "Apertar \(keyName(combo))\(inPlace)?"
@@ -156,8 +157,9 @@ public enum ConfirmationQuestion {
         case let .performElementAction(_, name):
             let actionName = elementActionName(name)
             if deletes(actionName) {
-                if let named = item.named { return "Apagar \(named)\(item.impliesApplication ? "" : inPlace)?" }
-                return "Apagar um item\(inPlace)?"
+                let forGood = RiskClassifier.deletesForGood(name, context) ? " para sempre" : ""
+                if let named = item.named { return "Apagar\(forGood) \(named)\(item.impliesApplication ? "" : inPlace)?" }
+                return "Apagar\(forGood) um item\(inPlace)?"
             }
             let on = item.named.map { " \(preposition(for: item))\($0)" } ?? ""
             switch actionName {
@@ -403,7 +405,7 @@ public enum ConfirmationQuestion {
             if isAList(target.element) {
                 let noun = target.app?.bundleID.flatMap { englishItemNouns[$0.lowercased()] }, items = target.surroundings.selectedItems
                 let named = selectedItems(target, noun: noun.map { "the \($0)" } ?? (items?.count == 1 ? "the item" : nil), english: true)
-                return "Delete \(named)\(noun != nil && items?.firstName != nil ? "" : anyPlace)?"
+                return "Delete \(named)\(noun != nil && items?.firstName != nil ? "" : anyPlace)\(target.surroundings.isAmongDeletedItems ? " forever" : "")?"
             }
             if let named { return "Delete \(named)\(anyPlace)?" }
             return "Press \(keyName(combo, english: true))\(anyPlace)?"
@@ -430,7 +432,7 @@ public enum ConfirmationQuestion {
         case let .performElementAction(_, name):
             let actionName = elementActionName(name)
             if deletes(actionName) {
-                return "Delete \(named ?? "an item")\(place)?"
+                return "Delete \(named ?? "an item")\(place)\(RiskClassifier.deletesForGood(name, context) ? " forever" : "")?"
             }
             switch actionName {
             case "AXPress", "AXConfirm", "AXPick", nil:
@@ -594,7 +596,8 @@ public enum ConfirmationQuestion {
         guard !trimmed.isEmpty else { return nil }
         if trimmed.hasPrefix("Name:") {
             var name = trimmed.dropFirst("Name:".count)
-            if let end = name.range(of: " Target:") { name = name[..<end.lowerBound] }
+            // macOS puts each part on a line of its own.
+            if let end = name.range(of: #"\s+Target:"#, options: .regularExpression) { name = name[..<end.lowerBound] }
             return cut(String(name), limit: nameLimit)
         }
         return cut(trimmed, limit: nameLimit)

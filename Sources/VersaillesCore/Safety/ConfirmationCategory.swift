@@ -410,6 +410,7 @@ public enum ConfirmationCategoryPolicy {
            intent.asksToPress(committingNames(of: step, category: category, context: context)) { return true }
         if isClickLike(step.action), [.sendOrPublish, .payOrBuy, .deleteRecoverably, .closeOrQuit, .copyAndPaste].contains(category),
            intent.asksToPress(committingNames(of: step, category: category, context: context)) { return true }
+        if category == .payOrBuy, isClickLike(step.action), intent.asksForTheSame(as: context.target.element) { return true }
         if isClickLike(step.action), category != .deletePermanently {
             // The words are the name of the thing to open, not a command.
             if context.target.sensitiveFlows.isDisjoint(with: [.checkout, .banking]) || !intent.asksToOpenAResult,

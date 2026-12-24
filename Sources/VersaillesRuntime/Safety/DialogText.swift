@@ -83,6 +83,48 @@ enum DialogText {
         return snapshot
     }
 
+    /// Whether something is being written in the dialog around `element`: it is where a message is made, not only a question.
+    static func holdsAField(around element: ScreenElement?, in snapshot: AccessibilitySnapshot) -> Bool {
+        dialog(around: element, in: snapshot) { writing.contains($0.role) }.map { !$0.inside.isEmpty } ?? false
+    }
+
+    /// Whether two readings of a dialog, `elapsed` apart, ask the same. A clock or a countdown in it goes on while the person answers, by no more
+    /// than the time that went by. Any other word or number, a price, how many, a name or the hour of an appointment, is another question.
+    static func asksTheSame(_ before: String, _ now: String, after elapsed: Duration) -> Bool {
+        if before == now { return true }
+        let before = before.split(whereSeparator: \.isWhitespace).map(String.init), now = now.split(whereSeparator: \.isWhitespace).map(String.init)
+        guard before.count == now.count else { return false }
+        // The reading the question was made of is a little older than the question.
+        let most = Int(elapsed.components.seconds) + 5
+        return before.indices.allSatisfy { index in
+            if before[index] == now[index] { return true }
+            let next = index + 1 < now.count ? now[index + 1] : ""
+            if let one = seconds(before[index], before: next), let other = seconds(now[index], before: next) { return abs(one - other) <= most }
+            // "2 segundos", "1 segundo".
+            guard index > 0, seconds(before[index - 1], before: before[index]) != nil else { return false }
+            return unit(before[index]) != nil && unit(before[index]) == unit(now[index])
+        }
+    }
+
+    /// How many seconds a word of a countdown or of a clock is: "0:12", "14h32", "12s", or "12" before "segundos".
+    private static func seconds(_ word: String, before next: String) -> Int? {
+        let word = word.trimmingCharacters(in: .alphanumerics.inverted).lowercased()
+        if let count = Int(word), count >= 0 { return unit(next).map { count * $0 } }
+        if word.hasSuffix("s"), let count = Int(word.dropLast()), count >= 0 { return count }
+        let parts = word.split(omittingEmptySubsequences: false, whereSeparator: ":h".contains).map { Int($0) }
+        guard (2...3).contains(parts.count), parts.dropFirst().allSatisfy({ $0.map((0..<60).contains) == true }), let first = parts[0], first >= 0 else { return nil }
+        return parts.dropFirst().reduce(first) { $0 * 60 + ($1 ?? 0) }
+    }
+
+    /// The seconds in a unit of time.
+    private static func unit(_ word: String) -> Int? {
+        switch word.trimmingCharacters(in: .alphanumerics.inverted).lowercased() {
+        case "s", "seg", "segs", "segundo", "segundos", "sec", "secs", "second", "seconds": 1
+        case "min", "mins", "minuto", "minutos", "minute", "minutes": 60
+        default: nil
+        }
+    }
+
     /// Whether `element` is inside a dialog, a sheet or a popover of `snapshot`.
     static func holds(_ element: ScreenElement, in snapshot: AccessibilitySnapshot) -> Bool {
         let byID = Dictionary(snapshot.elements.map { ($0.id, $0) }, uniquingKeysWith: { first, _ in first })

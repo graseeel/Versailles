@@ -428,8 +428,24 @@ public final class RecentConversation: Sendable {
               last.asks || !(words.allSatisfy(Self.saysNothingAlone.contains) || words == ["isso"]) else { return false }
         // "Valeu, muito bom", "ah, oi!". After a question, "ok, valeu" may be its answer.
         let isOnlyTalk = request.split(separator: ",").allSatisfy { SmallTalk.read(String($0)) != nil } || !last.asks && SmallTalk.read(request) != nil
-        return !isOnlyTalk && goesOn(request, locale: locale, now: now) != false && !Self.isSensitive([request]) && !Self.mayNameAPaper(words)
+        return !isOnlyTalk && !Self.readsACode(request, afterAQuestion: last.asks) && goesOn(request, locale: locale, now: now) != false && !Self.isSensitive([request]) && !Self.mayNameAPaper(words)
             && !OpenMicrophoneFilter.isForTheRoom(request, after: .init(of: exchanges.flatMap { [$0.said] + $0.told }))
+    }
+
+    /// A code read aloud to somebody: nothing but digits, written or said one by one, or three and more that end what "é" says; and the words
+    /// said only of one. "E menos 200", "são 200 pessoas" and "abre a página 12" are none, nor a year or an amount that answers a question.
+    private static func readsACode(_ request: String, afterAQuestion: Bool) -> Bool {
+        let words = request.lowercased().split { !$0.isLetter && !$0.isNumber }.map(String.init)
+        if !Set(words).isDisjoint(with: ["token", "dígito", "dígitos", "digit", "digits", "combinação", "combination"]) { return true }
+        func isNumber(_ word: String) -> Bool {
+            word.allSatisfy(\.isNumber) || ["um", "uma", "meia", "one"].contains(word)
+                || TextNormalizer.normalizeNumberWords(TextNormalizer.normalize(word)).allSatisfy(\.isNumber)
+        }
+        let isSaid: Set<String> = ["é", "são", "is", "are", "s"], numbers = words.filter(isNumber)
+        let digits = numbers.reduce(0) { $0 + ($1.allSatisfy(\.isNumber) ? $1.count : 1) }
+        if words.allSatisfy({ isNumber($0) || isSaid.contains($0) || $0 == "it" }) { return digits >= 4 && !(afterAQuestion && numbers.count == 1 && digits == 4) }
+        guard digits >= 3, let verb = words.indices.dropLast().first(where: { isSaid.contains(words[$0]) && isNumber(words[$0 + 1]) }) else { return false }
+        return words[(verb + 1)...].allSatisfy { isNumber($0) || ["viu", "tá", "ok", "hein", "né", "ouviu", "traço", "barra", "ponto", "dash"].contains($0) }
     }
 
     private static let saysNothingAlone: Set<String> = [

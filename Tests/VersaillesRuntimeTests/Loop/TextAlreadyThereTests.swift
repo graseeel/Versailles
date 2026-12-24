@@ -95,7 +95,9 @@ struct TextAlreadyThereTests {
         await desk.say(change.said, locale: change.locale)
         #expect(Self.plain(editor.text) == Self.plain(change.now), "\(desk.steps) \(desk.notices)")
         #expect(desk.asked.isEmpty && desk.model.requests.count == 1)
-        #expect(try #require(desk.told(0)).contains(WritingPlan.hint(toChange: change.was, in: ScreenElement(id: ElementID(rawValue: "e1"), role: .textArea, rawRole: "AXTextArea", isFocused: true))), "it knows what the field holds")
+        let hint = WritingPlan.hint(toChange: change.was, in: ScreenElement(id: ElementID(rawValue: "e1"), role: .textArea, rawRole: "AXTextArea", isFocused: true))
+        let told = try #require(desk.told(0))
+        #expect(hint.split(separator: WritingPlan.dataFollows).count == 2 && hint.split(separator: WritingPlan.dataFollows).allSatisfy(told.contains), "it knows what the field holds")
     }
 
     /// Written twice in the same answer, as it was: the second time there is nothing to change.
@@ -147,7 +149,9 @@ struct TextAlreadyThereTests {
             await desk.say(said, locale: locale)
             #expect(Self.plain(editor.text) == Self.plain(now) && editor.text(in: "to").isEmpty, "\(desk.steps) \(desk.notices)")
             #expect(desk.asked.isEmpty && desk.model.requests.count == 1)
-            #expect(try #require(desk.told(0)).contains(WritingPlan.hint(toChange: was, in: ScreenElement(id: ElementID(rawValue: "e2"), role: .textArea, rawRole: "AXTextArea"))))
+            let hint = WritingPlan.hint(toChange: was, in: ScreenElement(id: ElementID(rawValue: "e2"), role: .textArea, rawRole: "AXTextArea"))
+            let told = try #require(desk.told(0))
+            #expect(hint.split(separator: WritingPlan.dataFollows).count == 2 && hint.split(separator: WritingPlan.dataFollows).allSatisfy(told.contains))
         }
     }
 

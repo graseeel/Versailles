@@ -27,10 +27,19 @@ public enum PageLink {
         let path = address.path.split { "/:".contains($0) }.map { String($0.prefix { !".;".contains($0) }) }
         // What it is about may come last: "/posts/publish/12".
         guard let order = path.last(where: { !$0.contains(where: \.isNumber) }), isAnOrder(order) else { return false }
-        return path.count > 1 || !query.isEmpty || !publishing.contains(SafetyTextAnalysis.normalized(order))
+        return path.count > 1 || !query.isEmpty || !publishing.contains(verb(of: order))
     }
 
-    private static func isAnOrder(_ word: String) -> Bool { orders.contains(SafetyTextAnalysis.normalized(word)) }
+    private static func isAnOrder(_ piece: String) -> Bool { orders.contains(verb(of: piece)) }
+    /// "publicar-agora", "publish_now", "publishPost": what a piece does is its first word. "how-to-publish" is a page.
+    private static func verb(of piece: String) -> String {
+        var first = ""
+        for character in piece {
+            if "-_".contains(character) || character.isUppercase && first.last?.isLowercase == true { break }
+            first.append(character)
+        }
+        return SafetyTextAnalysis.normalized(first)
+    }
     private static let publishing = ActionVerbs.forms(["publicar", "enviar"]).union(["publish", "send"])
     /// Not "post", "reply", "comment" and "submit", which are also the names of what is written and of where.
     private static let orders = publishing.union(ActionVerbs.forward).union(ActionVerbs.delete).union(ActionVerbs.destroy)

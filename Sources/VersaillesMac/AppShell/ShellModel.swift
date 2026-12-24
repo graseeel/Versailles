@@ -641,7 +641,7 @@ public final class ShellModel {
     }
 
     public func routingServices(applications: (any FastPathApplicationResolving)? = nil) async -> RoutingServices {
-        guard state.currentStep == .completed, !state.fastPathOnlyMode, state.configuredDecisionKeyPresent else {
+        guard mayAskModels else {
             var local = RoutingServices(registry: ProviderRegistry(), applications: applications)
             if state.fastPathOnlyMode, state.configuredDecisionKeyPresent { local.missingDecision = .localMode }
             return local
@@ -650,6 +650,11 @@ public final class ShellModel {
         return RoutingServices(registry: await factory.build(configuration: .init(providers: entries)).registry,
                                applications: applications)
     }
+
+    private var mayAskModels: Bool { state.currentStep == .completed && !state.fastPathOnlyMode && state.configuredDecisionKeyPresent }
+
+    /// Whether a request may reach a text model, told without reading a key or a file.
+    public var hasTextModel: Bool { mayAskModels && configuration.providers.contains { $0.effectiveKind == .generator && $0.enabled } }
 
     /// After launch (and so after an app update): refills the Core ML compiled cache if needed.
     public func warmSpeechCacheIfNeeded() async { await parakeet.warmCompiledCacheIfNeeded() }

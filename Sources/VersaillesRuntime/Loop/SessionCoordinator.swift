@@ -1229,7 +1229,9 @@ public actor SessionCoordinator {
             return
         }
 
-        let whichOne = answerToWhichOne(transcript)
+        // Words that answer it are for the assistant.
+        let isUnaddressed = transcript.goesOn == .perhaps
+        let whichOne = isUnaddressed ? nil : answerToWhichOne(transcript)
 
         // Stop and exact confirmation replies are handled before turn startup. The transcript
         // event is published in these branches here; for a new turn it is published inside the
@@ -1241,7 +1243,9 @@ public actor SessionCoordinator {
         var pausesPlayer = false
         // Read once: with something running or a question on the screen, "cancela" stops whatever comes after it.
         let unfollows = asksToUnfollow(transcript)
-        let stops = !unfollows && StopPhrases.isStop(normalized: normalized, config: .default, isAtWork: hasWorkToStop)
+        // "Pode cancelar esse", right after something done, may be of that: the model reads it. A stop said alone never comes marked
+        // (`mayGoOn`).
+        let stops = !unfollows && !isUnaddressed && StopPhrases.isStop(normalized: normalized, config: .default, isAtWork: hasWorkToStop)
         if stops, !isAtWork, whichOne == nil {
             var isBare = StopPhrases.isBarePause(normalized: normalized, config: .default)
             // "pare" just after the assistant's last step is for the assistant, which already finished: the key
@@ -1384,10 +1388,12 @@ public actor SessionCoordinator {
 
         // "Resumo que está escrito aqui": from here on, the model and the safety gate read it as it was said. The answer to a
         // question stays as it was heard.
-        let goesOn = continuedQuestion == nil && !pausesPlayer && whichOne == nil
+        let said = continuedQuestion == nil && whichOne == nil ? rightAfter(transcript) : transcript
+        // Nor is an order read into words that nobody knows whom they are for.
+        let goesOn = isUnaddressed || continuedQuestion == nil && !pausesPlayer && whichOne == nil
             && dependencies.recentRequest.conversation.mayAnswer(transcript.text, locale: transcript.locale, now: timeSource.now())
         let heard = continuedQuestion == nil && !goesOn && whichOne == nil
-            ? FastPathEngine().restored(transcript, inABrowser: applicationResolver?.isBrowserInFront()) : transcript
+            ? FastPathEngine().restored(said, inABrowser: applicationResolver?.isBrowserInFront()) : said
         // "mais 10" right after a skip: from here on, the request is the whole one it stands for.
         let transcript = whichOne?.transcript ?? (continuedQuestion != nil || pausesPlayer || goesOn ? heard : FastPathEngine().wholeRequest(
             heard, after: dependencies.recentRequest.line(now: timeSource.now())) ?? heard)
@@ -1461,6 +1467,16 @@ public actor SessionCoordinator {
         if awaitCompletion {
             await turnTask.value
         }
+    }
+
+    /// `transcript`, marked when it has no name and comes right after an exchange: the model is then told of it. The same for a draft
+    /// and for the final, or the draft would never be used.
+    private func rightAfter(_ transcript: Transcript) -> Transcript {
+        guard transcript.goesOn == nil, transcript.origin == .openMicrophone,
+              dependencies.recentRequest.conversation.isRightAfter(now: timeSource.now()) else { return transcript }
+        var transcript = transcript
+        transcript.goesOn = .surely
+        return transcript
     }
 
     /// What a yes that does not count is short of.
@@ -1780,7 +1796,7 @@ public actor SessionCoordinator {
         context.earlier = dependencies.recentRequest.conversation.exchanges(now: timeSource.now())
         context.pictureCheck = pictureCheck(for: observation)
         context.speech = panelSpeech?.id ?? ownSpeech
-        return await dependencies.router.speculate(transcript: transcript, context: context)
+        return await dependencies.router.speculate(transcript: rightAfter(transcript), context: context)
     }
 
     // MARK: - Observation Integration
@@ -2205,7 +2221,7 @@ public actor SessionCoordinator {
         // Starting returns at once: nothing waits for the notifications to be registered.
         // The words may say that a light reading is enough: the whole one, started now, would only hold it up.
         let needsWholeScreen: Bool
-        if createdItemApplication == nil, continuedQuestion == nil, let router = dependencies.router as? any ScreenlessRouting {
+        if createdItemApplication == nil, continuedQuestion == nil, transcript.goesOn != .perhaps, let router = dependencies.router as? any ScreenlessRouting {
             let context = RoutingContext(history: await currentTurnHistory(), sessionOpen: true)
             needsWholeScreen = router.screenNeed(transcript, context: context) == .wholeScreen
                 && FastPathEngine().playerRequest(transcript) == nil
@@ -2408,18 +2424,22 @@ public actor SessionCoordinator {
         if createdItemApplication == nil, continuedQuestion == nil, !transcript.continuesLastAction,
            await answerSmallTalk(transcript, turnID: turnID, generation: generation) { return }
 
-        // Read before what may be of a player or of the screen: "continua", after some text, is of the text.
-        let writing = createdItemApplication == nil && turnConversation == nil && whichOne == nil && !transcript.continuesLastAction
+        // Read before what may be of a player or of the screen: "continua", after some text, is of the text. Never of words that nobody
+        // said are for the assistant: only the model takes those.
+        let isUnaddressed = transcript.goesOn == .perhaps
+        let writing = createdItemApplication == nil && turnConversation == nil && whichOne == nil && !transcript.continuesLastAction && !isUnaddressed
             ? whatIsAskedOfAText(transcript) : nil
 
         // "Vai pro meio", "pula 10": about the media only if a player is there, which the screen says.
         // "Vai para o Mail" said of the app stays the app's, even over a video in full screen.
-        let asked = createdItemApplication == nil && turnConversation == nil && writing == nil
+        let asked = createdItemApplication == nil && turnConversation == nil && writing == nil && !isUnaddressed
             ? FastPathEngine().playerRequest(transcript).flatMap { $0.isHeardWrong && Self.endsWithAnAppsName(transcript.text, applicationResolver) ? nil : $0 } : nil
         let asSaid = transcript
         var transcript = transcript
 
-        await transition(to: .thinking, detail: nil, expectedGeneration: generation)
+        // Words that may be for somebody else are a request once the model takes them (`executePlannerLoop`). Until then nothing says
+        // that there is one: an answer being read stays, and the open window is not renewed.
+        if !isUnaddressed { await transition(to: .thinking, detail: nil, expectedGeneration: generation) }
         // Logged from here, not from the main thread that logs "session state=thinking": the two apart show a busy
         // main thread (field test 1.6, 21/12/2026: 3.0 s from the Enter to "thinking").
         diagnoseMark("thinking")
@@ -2560,9 +2580,10 @@ public actor SessionCoordinator {
                     return
                 }
             }
-            turnIsAboutPlayer = PlayerControls.need(of: transcript) != nil
-            if let need = PlayerControls.need(of: transcript),
-               PlayerControls.isMissing(need, in: initialObservation.snapshot),
+            // Nor does the pointer move for them.
+            let need = isUnaddressed ? nil : PlayerControls.need(of: transcript)
+            turnIsAboutPlayer = need != nil
+            if let need, PlayerControls.isMissing(need, in: initialObservation.snapshot),
                need != .relativePosition || PlayerControls.player(in: initialObservation.snapshot) != nil {
                 var revealed = false
                 if let player = PlayerControls.player(in: initialObservation.snapshot) {
@@ -2684,6 +2705,7 @@ public actor SessionCoordinator {
             await emitTiming(stage: .turnFinished, turnID: turnID, detail: cancellationFinishDetail(generation: generation))
         } catch {
             guard !Task.isCancelled, activeTurnGeneration == generation else { return }
+            if isUnaddressed, state == .idle { return await endUnaddressed(generation: generation) }
             launchDetachedTeardownIfActive(generation: generation)
             await publishFailure(error, detail: appText("Não consegui concluir o pedido.", "I couldn't complete the request."), expectedGeneration: generation)
             await emitTiming(stage: .turnFinished, turnID: turnID, detail: "error")
@@ -2869,6 +2891,10 @@ public actor SessionCoordinator {
             guard canContinueGeneration(generation) else { return nil }
             if turnUntoldFailure != nil {
                 await endWithUntoldFailure(generation: generation)
+                return nil
+            }
+            if transcript.goesOn == .perhaps {
+                await endUnaddressed(generation: generation)
                 return nil
             }
             launchDetachedTeardownIfActive(generation: generation)
@@ -3463,6 +3489,17 @@ public actor SessionCoordinator {
         return TabSearch.comparable(was) == TabSearch.comparable(now)
     }
 
+    /// The words were for somebody else in the room. Nothing is shown, said or kept of them, and the open window goes on.
+    private func endUnaddressed(generation: UInt64) async {
+        guard canContinueGeneration(generation) else { return }
+        dependencies.recentRequest.conversation.noteNotForIt()
+        launchDetachedTeardownIfActive(generation: generation)
+        await emitTiming(stage: .turnFinished, detail: "ignored")
+        guard canContinueGeneration(generation) else { return }
+        currentRequestText = nil
+        await endRequestWithNothingToDo()
+    }
+
     private func executePlannerLoop(
         transcript: Transcript,
         initialStream: AsyncThrowingStream<PlannedStep, Error>,
@@ -3550,6 +3587,11 @@ public actor SessionCoordinator {
         var screenBeforeOpening: AccessibilitySnapshot?
         var resultsAwaited = false
         var waits = WaitingAnswers(request: transcript.text)
+        // Nobody knows yet whether the words are for the assistant: the first line of the model that serves them says that they are.
+        var isUnaddressed = transcript.goesOn == .perhaps
+        // "Quanto custa isso?", and what goes on with an answer. Words in return for anything else ("que barulho") are only talk.
+        let mayBeAnswered = transcript.text.contains("?") || StandaloneQuestion.searchWords(transcript.text).isQuestion
+            || turnEarlier.last.map { $0.isAboutAnAnswer || $0.asks } == true
 
         while let stream = currentStream, !Task.isCancelled, activeTurnGeneration == generation {
             if timeSource.now() >= turnDeadline {
@@ -3612,6 +3654,16 @@ public actor SessionCoordinator {
                         await emitTiming(stage: .firstPlannerLine, detail: "iter:\(iteration)")
                     }
 
+                    if isUnaddressed {
+                        switch plannedStep {
+                        case .control(.notForIt), .control(.done), .lineError: break
+                        case .answering where !mayBeAnswered, .control(.answer) where !mayBeAnswered: break reading
+                        case .action, .answering, .control:
+                            isUnaddressed = false
+                            await transition(to: .thinking, detail: nil, expectedGeneration: generation)
+                        }
+                    }
+
                     switch plannedStep {
                     case let .action(step) where keptStepIDs.contains(step.id):
                         // Kept from an earlier answer (M8): already counted in that answer's reply line.
@@ -3634,6 +3686,9 @@ public actor SessionCoordinator {
                         replyFromModel = true
                         replyVerbs.append("answer")
                         replyCharacters += answer.text.count
+                    case .control(.notForIt):
+                        replyFromModel = true
+                        replyVerbs.append(PlannerPromptBuilder.notForItLine)
                     case .lineError:
                         replyFromModel = true
                         replyVerbs.append("invalid")
@@ -3682,7 +3737,7 @@ public actor SessionCoordinator {
                     }
 
                     switch plannedStep {
-                    case .control(.done):
+                    case .control(.done), .control(.notForIt):
                         sawTerminal = true
                         break
 
@@ -3992,6 +4047,8 @@ public actor SessionCoordinator {
                 return
             } catch {
                 guard !Task.isCancelled, activeTurnGeneration == generation else { return }
+                // With no model to tell, they are for nobody here, as they were.
+                if isUnaddressed { return await endUnaddressed(generation: generation) }
                 var message = SpokenMessages.textModelFailure(error)
                 if TextModelRetry.isLate(error) {
                     if lateRetryRound == replyRound {
@@ -4042,6 +4099,8 @@ public actor SessionCoordinator {
             // Release the consumed stream promptly before starting the next iteration.
             currentStream = nil
             answer?.stop()
+            // Not for it, or an answer with nothing in it.
+            if isUnaddressed { return await endUnaddressed(generation: generation) }
 
             // The same key over and over: what was asked is done, and the model does not see it. Nothing to tell the person.
             if !sawTerminal, !shouldReplan, unreadableLines.isEmpty,

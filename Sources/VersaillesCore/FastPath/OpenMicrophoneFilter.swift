@@ -61,11 +61,19 @@ public enum OpenMicrophoneFilter {
         if CalledByName.isAPageOrder(words) || CalledByName.gives(words) { return true }
         // "Sign here for me", "log the hours".
         if ["sign", "log"].contains(words[0]) { return words.dropFirst().contains(where: ["in", "out", "into", "up", "off"].contains) }
-        guard words.count > 1, CalledByName.imperatives.contains(words[0]) else { return false }
+        guard words.count > 1, CalledByName.imperatives.contains(words[0]), !onlyTells(words) else { return false }
         // A form is filled; a glass is too.
         let namesTheScreen = words.dropFirst().contains(where: isOfAPage) || words[0] == "fill" && namesAPage(Array(words.dropFirst()))
         if CalledByName.opensWithAnOrder(words.joined(separator: " ")) { return namesTheScreen || !withHands.contains(words[0]) }
         return namesTheScreen
+    }
+
+    /// "Faz dias que…", "faz uns dois anos", "faz sentido": nobody is asked for anything.
+    private static func onlyTells(_ words: [String]) -> Bool {
+        guard words[0] == "faz", !words.contains(where: isOfAPage) else { return false }
+        let told = TextNormalizer.words(TextNormalizer.normalizeNumberWords(words.dropFirst().joined(separator: " ")))
+            .first { $0.first?.isNumber != true && !["um", "uma", "uns", "umas", "mais", "de", "quase", "muito", "muitos"].contains($0) }
+        return ["tempo", "minutos", "hora", "horas", "dia", "dias", "semana", "semanas", "mes", "meses", "ano", "anos", "sentido", "parte", "falta", "diferenca"].contains(told)
     }
 
     /// "Me lembra de ligar para o banco amanhã": what is to be done, and "me" first. "Me lembra a escola" and "ela me lembra de
@@ -91,7 +99,7 @@ public enum OpenMicrophoneFilter {
     /// window of the bedroom.
     private static func isOfTheScreenOnly(_ words: [String]) -> Bool {
         var things = screenThings.subtracting(["som", "sound", "volume", "foto", "fotos", "photo", "photos"])
-        if let last = words.last, house.contains(last) { things.subtract(["janela", "janelas", "window", "windows"]) }
+        if let last = words.last, house.contains(last) { things.subtract(windows) }
         return !things.isDisjoint(with: words)
     }
 
@@ -119,8 +127,9 @@ public enum OpenMicrophoneFilter {
     static func namesAPage(_ words: [String]) -> Bool {
         let isAtHome = words.last.map { house.contains($0) || outside.contains($0) } == true
         // "Recolhe tudo do chão".
-        return words.contains { $0 != "tudo" && (isOfAPage($0) || maybeOfAPage.contains($0)) && !(isAtHome && ["janela", "janelas", "window", "windows"].contains($0)) }
+        return words.contains { $0 != "tudo" && (isOfAPage($0) || maybeOfAPage.contains($0)) && !(isAtHome && windows.contains($0)) }
     }
+    private static let windows: Set<String> = ["janela", "janelas", "window", "windows"]
 
     // MARK: - What the screen has to say
 
@@ -169,6 +178,123 @@ public enum OpenMicrophoneFilter {
         "up", "down", "on", "now", "here", "there", "it", "home", "away", "ahead",
     ]
     private static let consequences = SaidRequest.withConsequence.subtracting(ActionVerbs.pay)
+
+    // MARK: - Clearly for somebody in the room
+
+    /// What the last exchanges were about, for the words that go on with them.
+    public struct Subject: Hashable, Sendable {
+        /// A message or an e-mail: "avisa ela que…" may be for who reads it.
+        public var isAMessage: Bool
+        /// Things of a house: a shopping list, what has to be fixed.
+        public var isTheHouse: Bool
+
+        public init(isAMessage: Bool = false, isTheHouse: Bool = false) { (self.isAMessage, self.isTheHouse) = (isAMessage, isTheHouse) }
+
+        /// `texts`: what was said, answered and done.
+        public init(of texts: [String]) {
+            let said = texts.map(CalledByName.words)
+            isAMessage = said.contains { $0.first { !leadIns.contains($0) } == "text" || !messaging.isDisjoint(with: $0) }
+            isTheHouse = said.contains { !house.isDisjoint(with: $0) }
+        }
+    }
+
+    /// Whether words refused above are clearly for somebody in the room: they call a person, say "you", or are about the family,
+    /// the house or the body. Only that: "Alinha à direita." and "Qual é o mais novo?" do not say whom they are for, and may go on
+    /// with what was just done.
+    public static func isForTheRoom(_ text: String, after subject: Subject) -> Bool {
+        if callsBetweenCommas(text) { return true }
+        var words = CalledByName.words(text)
+        while let first = words.first, words.count > 1, leadIns.contains(first) || ["nao", "no", "sim", "yes", "isso"].contains(first) { words.removeFirst() }
+        guard let first = words.first else { return false }
+        if words.count == 1, vocatives.contains(first) || family.contains(first) { return true }
+        if telling.contains(first) {
+            let told = words.dropFirst().first { !["pra", "para", "pro", "com", "ao", "a", "o", "to"].contains($0) } ?? ""
+            // After a message it is what to write, and that may be about anything: "avisa ela que o almoço esfriou".
+            if subject.isAMessage { return yours.contains(told) }
+            if ["ele", "ela", "eles", "elas", "him", "her", "them", "everyone", "everybody"].contains(told) || family.contains(told) { return true }
+        }
+        // "Manda pro pai também": who a message is for.
+        let isWrittenTo = subject.isAMessage && words.count > 1 && ["pra", "pro", "para", "da", "do", "to", "from"].contains(words[words.count - 2])
+        let relatives = subject.isAMessage ? yours : yours.union(["o", "a", "os", "as", "the", "pro", "pra", "ao", "meu", "minha", "meus", "minhas", "my", "nosso", "nossa", "our"])
+        if zip(words, words.dropFirst()).contains(where: { relatives.contains($0) && family.contains($1) }) { return true }
+        if !isWrittenTo && endsCallingSomebody(words, in: text) || addressesSomebody(words) || speaksOfUs(words) || asksToBeFollowed(words) { return true }
+        if opensByDegrees(words) || onlyTells(words) { return true }
+        // "Querem suco?": what is offered to who is there.
+        if words.count > 1, ["quer", "querem", "want", "wanna"].contains(first), words[1] != "dizer", text.hasSuffix("?") { return true }
+        // "Reabre a janela do quarto" has a window of the house.
+        let isAtHome = words.last.map(house.contains) == true
+        if words.contains(where: { $0 != "tudo" && isOfAPage($0) && !(isAtHome && windows.contains($0)) }) { return false }
+        // "Vai buscar", "go get": somebody is sent. "Vai nevar?" and "go further" send nobody.
+        if let next = words.dropFirst().first {
+            if first == "go", ["get", "ask", "wash", "play", "outside", "upstairs", "downstairs", "home"].contains(next) { return true }
+            if ["vai", "va"].contains(first), next == "buscar" || next.count > 2 && next.hasSuffix("r") && !CalledByName.imperatives.contains(next),
+               !["chover", "nevar", "ventar", "ter", "fazer"].contains(next) { return true }
+        }
+        return ofTheBody.contains(first) || !bodyParts.isDisjoint(with: words) || zip(words, words.dropFirst()).contains { $0 == "com" && felt.contains($1) }
+            || CommandGrammar.goesHome(words) || !subject.isTheHouse && namesTheHouse(words)
+    }
+
+    /// "Avisa que eu já saí", "tell her it's ready": something to say to somebody else.
+    public static func passesOn(_ text: String) -> Bool { CalledByName.words(text).first { !leadIns.contains($0) }.map(telling.contains) == true }
+
+    /// "Tchau, gente, boa noite", "valeu, mano, até amanhã". "Bem, …" only starts to talk, and the last one is `endsCallingSomebody`.
+    private static func callsBetweenCommas(_ text: String) -> Bool {
+        text.split(separator: ",").dropLast().contains { piece in
+            let words = CalledByName.words(String(piece))
+            return words.count == 1 && words[0] != "bem" && (vocatives.contains(words[0]) || family.contains(words[0]))
+        }
+    }
+
+    /// Not when it says how to get somewhere, what goes in the calendar, or where a file is thrown.
+    private static func namesTheHouse(_ words: [String]) -> Bool {
+        words.indices.contains { index in
+            let word = words[index], before = index > 0 ? words[index - 1] : ""
+            // The one of the television is just "o controle"; "o controle de volume" and "remote access" are others.
+            if ["controle", "remote"].contains(word), index + 1 == words.count, ["o", "the"].contains(before) { return true }
+            guard house.contains(word) else { return ["casa", "home"].contains(word) && ["em", "pra", "para", "at"].contains(before) }
+            if ["carro", "onibus", "car", "bus"].contains(word), ["de", "by"].contains(before) { return false }
+            if meals.contains(word), !scheduling.isDisjoint(with: words[..<index]) { return false }
+            // "Move pro lixo", "drag it to the trash", but "leva o lixo".
+            if ["lixo", "trash"].contains(word) { return !(["no", "pro", "ao", "to"].contains(before) || before == "the" && index > 1 && ["in", "to"].contains(words[index - 2])) }
+            return true
+        }
+    }
+
+    /// "Vamos", "a gente", "we": who speaks and who listens. "Vamos pro próximo" may be said to the assistant.
+    private static func speaksOfUs(_ words: [String]) -> Bool {
+        words.indices.contains { index in
+            switch words[index] {
+            case "vamos", "bora": index + 1 == words.count || !["pro", "pra", "para", "ao"].contains(words[index + 1])
+            case "gente": index > 0 && words[index - 1] == "a"
+            default: ["we", "we're", "we'll", "we've"].contains(words[index])
+            }
+        }
+    }
+
+    private static let yours: Set<String> = ["seu", "sua", "seus", "suas", "teu", "tua", "teus", "tuas", "your"]
+    private static let telling: Set<String> = [
+        "pergunta", "pergunte", "fala", "fale", "diz", "diga", "pede", "peca", "avisa", "avise", "chama", "chame", "conta", "conte", "tell", "ask", "remind", "call",
+    ]
+    private static let messaging: Set<String> = [
+        "mensagem", "mensagens", "conversa", "conversas", "recado", "e-mail", "e-mails", "email", "emails", "mail", "gmail", "outlook", "whatsapp", "telegram", "messenger",
+        "message", "messages", "chat", "responde", "responda", "reply", "encaminha", "encaminhe", "forward", "manda", "mande", "envia", "envie", "send",
+    ]
+    /// What only a body does: things on a page are also held, picked, set and cleaned.
+    private static let ofTheBody: Set<String> = [
+        "senta", "sente", "sentem", "levanta", "levante", "vem", "venha", "come", "coma", "bebe", "beba", "corre", "corra", "dorme", "durma", "acalma", "lava", "lave",
+        "veste", "abraca", "sit", "stand", "eat", "drink", "hurry", "wash", "calm", "feed", "sleep", "wear",
+    ]
+    private static let bodyParts: Set<String> = [
+        "mao", "maos", "braco", "bracos", "perna", "pernas", "cabeca", "ombro", "ombros", "dente", "dentes", "cabelo", "nariz", "barriga", "joelho",
+        "arm", "arms", "leg", "legs", "shoulder", "shoulders", "teeth", "hair", "nose", "belly", "knee",
+        "fome", "sono", "febre", "hungry", "thirsty", "sleepy", "tired", "fever", "headache",
+    ]
+    /// "Tô com sede": alone, a "sede" is also where a company is, and "frio" is the weather.
+    private static let felt: Set<String> = ["sede", "frio", "calor", "medo", "dor", "pressa", "preguica"]
+    private static let meals: Set<String> = ["cafe", "almoco", "janta", "jantar", "coffee", "lunch", "dinner", "breakfast"]
+    private static let scheduling: Set<String> = [
+        "cria", "crie", "criar", "marca", "marque", "marcar", "agenda", "agende", "agendar", "adiciona", "adicione", "acrescenta", "acrescente", "add", "create", "schedule", "book",
+    ]
 
     // MARK: - For the people there
 
@@ -240,10 +366,8 @@ public enum OpenMicrophoneFilter {
         }
         // "Tirar o som da rua", "mudar de casa": what people talk of doing. "Abrir a pasta Trabalho" is of the screen.
         if HeardOrder.isInfinitive(first), !opensAnApp, !isOfTheScreenOnly(words), let last = words.last, house.contains(last) || outside.contains(last) { return true }
-        // A window of the house opens by degrees; one of the screen does not.
         if ["abre", "abra", "fecha", "feche", "open", "close"].contains(first) {
-            let joined = words.joined(separator: " ")
-            if ["um pouco", "um pouquinho", "a bit", "a little", "a crack"].contains(where: joined.contains) { return true }
+            if opensByDegrees(words) { return true }
             // "Abre um negócio".
             if words.count == 3, !opensAnApp, CommandGrammar.isCommonWord(third), !isOfAPage(third), !maybeOfAPage.contains(third) { return true }
         }
@@ -282,6 +406,13 @@ public enum OpenMicrophoneFilter {
         let asked = Array(words.drop(while: politeOpenings.contains))
         return isForFamily(asked) || addressesSomebody(asked) || NoteRequest.isOnPaper(asked)
             || hasACommaBeforeTheLastWord(text) && vocatives.contains(asked.last ?? "")
+    }
+
+    /// A window of the house opens by degrees; one of the screen does not.
+    private static func opensByDegrees(_ words: [String]) -> Bool {
+        let joined = words.joined(separator: " ")
+        return ["abre", "abra", "fecha", "feche", "open", "close"].contains(words[0])
+            && ["um pouco", "um pouquinho", "a bit", "a little", "a crack"].contains(where: joined.contains)
     }
 
     /// "sua mãe", "your brother", "seu pai".

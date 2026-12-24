@@ -190,6 +190,12 @@ struct TextPlacementTests {
         #expect(field("", .atTop, "Maré") == "Maré" && field(" \n", .atTop, "Maré") == "Maré \n")
     }
 
+    /// Whatever the cursor is in, and with no blank line added.
+    @Test func whatGoesAtTheEndIsOnItsOwnLineBelowEverything() {
+        for selected in [nil, 0..<0, 1..<2, 9..<9] { #expect(field("Pão\nLeite", .atEnd, "Ovos", selected: selected) == "Pão\nLeite\nOvos") }
+        #expect(field("Pão\n", .atEnd, "Ovos", selected: 0..<0) == "Pão\nOvos" && field("", .atEnd, "Ovos") == "Ovos")
+    }
+
     /// Beside what is selected, on the same line, with a space on each side that needs one.
     @Test func whatIsSelectedStaysBesideTheNewWords() {
         #expect(field("Pão e leite", .afterSelected, "fresco", selected: 0..<3) == "Pão fresco e leite")

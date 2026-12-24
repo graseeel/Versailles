@@ -3274,6 +3274,7 @@ public actor SessionCoordinator {
         turnPointer = await pointerForItem()
         routingContext.pointer = turnPointer
         routingContext.chosenItem = turnChosenItem
+        routingContext.writesInAnItem = turnItem != nil
         // "mais" right after a scroll of an earlier turn scrolls again, for `RecentRequest.window` only.
         routingContext.recentRequestLine = dependencies.recentRequest.line(now: timeSource.now())
         turnMediaPosition = await mediaPosition(on: observation.snapshot)
@@ -8791,9 +8792,9 @@ public actor SessionCoordinator {
                 (kept.isDictated, kept.isOfThePerson, kept.isAdded, kept.hasTitle) = (typed.isDictated, typed.isOfThePerson, typed.isAdded, typed.hasTitle)
                 kept.isALineOfItsOwn = typed.isALineOfItsOwn
                 start = turnTextPlace?.start
-            case nil, .beside?, .afterSelected?, .apart?:
+            case nil, .beside?, .afterSelected?, .apart?, .ownLine?, .atTop?, .atEnd?:
                 (kept.isDictated, kept.isAdded) = (step.origin == .fastPath, step.textPlacement == .apart)
-            case .after?, .ownLine?, .replacing?, .unlessThere?, .atTop?, .cursor?:
+            case .after?, .replacing?, .unlessThere?, .cursor?:
                 break
             }
         case let .press(combo):

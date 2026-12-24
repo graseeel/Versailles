@@ -59,8 +59,10 @@ extension FieldTypingRequest {
         guard let verb = said.words.first, ["digita", "digite", "type"].contains(verb), said.tokenOfWord.count > 1,
               said.tokenOfWord[1] > said.tokenOfWord[0], said.quote(after: said.tokenOfWord[0]) == nil,
               said.ending(before: said.words.count, notBefore: nil) == nil,
-              said.isLiteral(1..<said.words.count, verb: verb) else { return nil }
-        return said.text(tokens: (said.tokenOfWord[0] + 1)..<said.tokens.count, trimming: CharacterSet(charactersIn: " :"))
+              said.isLiteral(1..<said.words.count, verb: verb),
+              let text = said.text(tokens: (said.tokenOfWord[0] + 1)..<said.tokens.count, trimming: CharacterSet(charactersIn: " :")) else { return nil }
+        // "Digita que eu…", "digita embaixo: …", "…, mas não manda": not only the words.
+        return said.tokens[said.tokenOfWord[0]].hasSuffix(":") || DictatedWords.read(text, isWriting: false) == .words(text, at: nil) ? text : nil
     }
 
     /// The name of a field, in the form `Field` carries it.
@@ -88,7 +90,7 @@ extension FieldTypingRequest {
     fileprivate static let joiners: Set<String> = ["e", "and", "depois", "then", "entao"]
     fileprivate static let orders = CalledByName.imperatives.union(LiveSpeechSegmenter.actionVerbs).union(["da"])
     /// What a person has, not what is typed: "meu e-mail", "o nome", "the password".
-    fileprivate static let thingsToLookUp: Set<String> = [
+    static let thingsToLookUp: Set<String> = [
         "nome", "sobrenome", "email", "e", "endereco", "telefone", "celular", "cep", "cpf", "cnpj", "rg", "senha", "data", "idade",
         "aniversario", "numero", "cartao", "codigo", "link", "url", "usuario", "login", "texto", "conteudo", "resultado", "mesmo",
         "mesma", "valor", "titulo", "name", "surname", "mail", "address", "phone", "password", "date", "age", "birthday", "number",
@@ -303,6 +305,13 @@ extension FastPathEngine {
         guard transcript.mentionedApplications.isEmpty, let request = body(of: transcript).original.flatMap(FieldTypingRequest.read) else { return nil }
         if case let .perhapsNamed(name) = request.field, isApplicationOrSite(name) { return nil }
         return request
+    }
+
+    /// The words that "escreve pra ela que eu chego tarde" tells of: "Eu chego tarde". For when there is no text model, which writes them better.
+    public func wordsTold(in transcript: Transcript) -> String? {
+        guard transcript.mentionedApplications.isEmpty, let said = body(of: transcript).original?.split(separator: " ", maxSplits: 1), said.count == 2,
+              FieldTypingRequest.typingVerbs.contains(TextNormalizer.normalize(String(said[0]))) else { return nil }
+        return DictatedWords.clause(of: String(said[1]))
     }
 
     /// More words to type than the grammar takes as dictation, with no field said; nil for anything else.

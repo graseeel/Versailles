@@ -69,6 +69,14 @@ struct TextAlreadyThereTests {
         #expect(editor.text == change.now)
     }
 
+    /// However the other language is asked for, the text is that one now, and not the two of them.
+    @Test(arguments: [("Traduz pro espanhol.", "pt-BR"), ("Passa isso pro espanhol.", "pt-BR"), ("Vira pro espanhol.", "pt-BR"), ("Põe em espanhol.", "pt-BR"), ("Put this in Spanish.", "en-US")])
+    func anotherLanguageTakesThePlaceOfTheOldOne(_ said: String, _ locale: String) async {
+        let old = "Nossa loja faz dez anos hoje.", new = "Nuestra tienda cumple diez años hoy.", editor = EditorOnScreen(old), desk = Desk(editor, plans: ["type \"\(new)\" focused\ndone"], texts: [new])
+        await desk.say(said, locale: locale)
+        #expect(editor.text == new, "\(desk.steps) \(desk.notices)")
+    }
+
     // MARK: - What a planner writes over it
 
     /// A picture in the text, which no text model can write again: there the planner is the one that changes it, told of the text.
@@ -287,15 +295,16 @@ struct TextAlreadyThereTests {
         var testDescription: String { said.map(\.words).joined(separator: " ") }
     }
     private static let talks = [
-        Talk(said: [("Escreve que a versão nova sai amanhã.", "A versão nova sai amanhã."), ("Troca amanhã por sexta.", "A versão nova sai sexta.")], texts: ["A versão nova sai sexta."]),
-        Talk(said: [("Escreve que a nossa loja faz dez anos hoje.", "A nossa loja faz dez anos hoje."), ("Agora em inglês.", "Our store turns ten today."), ("Não, em português mesmo.", "A nossa loja faz dez anos hoje.")],
+        Talk(said: [("Escreve que a versão nova sai amanhã.", "A versão nova sai amanhã."), ("Troca amanhã por sexta.", "A versão nova sai sexta.")],
+             plans: ["type \"A versão nova sai amanhã.\" focused\ndone"], texts: ["A versão nova sai sexta."]),
+        Talk(said: [("Escreve: A nossa loja faz dez anos hoje.", "A nossa loja faz dez anos hoje."), ("Agora em inglês.", "Our store turns ten today."), ("Não, em português mesmo.", "A nossa loja faz dez anos hoje.")],
              texts: ["Our store turns ten today.", "A nossa loja faz dez anos hoje."]),
-        Talk(said: [("Escreve que eu te ligo de noite.", "Eu te ligo de noite."), ("Não, melhor amanhã cedo.", "Eu te ligo amanhã cedo.")], texts: ["Eu te ligo amanhã cedo."]),
+        Talk(said: [("Escreve: Eu te ligo de noite.", "Eu te ligo de noite."), ("Não, melhor amanhã cedo.", "Eu te ligo amanhã cedo.")], texts: ["Eu te ligo amanhã cedo."]),
         Talk(was: "Reunião de segunda\n", said: [("Escreve pauta, dois pontos, orçamento, prazo e equipe.", "Reunião de segunda\npauta: orçamento, prazo e equipe."),
                                                  ("Ih, não é equipe, é fornecedores.", "Reunião de segunda\npauta: orçamento, prazo e fornecedores.")], texts: ["pauta: orçamento, prazo e fornecedores."]),
         Talk(locale: "en-US", said: [("Write a packing list for the beach.", "Towel\nHat\nWater\nBeach chair"), ("Lose the hat.", "Towel\nWater\nBeach chair"), ("Make it shorter.", "Towel\nWater")],
              texts: ["Towel\nHat\nWater\nBeach chair", "Towel\nWater\nBeach chair", "Towel\nWater"]),
-        Talk(locale: "en-US", said: [("Write that I'll call later.", "I'll call later."), ("Make it friendlier.", "I'll call you later! 😊"), ("Shorter.", "Call you later! 😊")],
+        Talk(locale: "en-US", said: [("Write: I'll call later.", "I'll call later."), ("Make it friendlier.", "I'll call you later! 😊"), ("Shorter.", "Call you later! 😊")],
              texts: ["I'll call you later! 😊", "Call you later! 😊"]),
         // The planner types what is to be added with no look at where the cursor is.
         Talk(locale: "en-US", said: [("Write a packing list for the beach.", "Towel\nHat\nWater"), ("Add sunscreen.", "Towel\nHat\nWater\nSunscreen"), ("Make it shorter.", "Towel\nSunscreen")],
@@ -353,7 +362,7 @@ struct TextAlreadyThereTests {
     /// Changed by hand since it was dictated, it is all theirs: the words are of what the field holds now.
     @Test func whatTheyChangedByHandIsWhatIsRead() async throws {
         let editor = EditorOnScreen(corrections: .none), desk = Desk(editor, texts: ["Prezados, a nova versão será lançada amanhã às dez."])
-        await desk.say("Escreve que a versão nova sai amanhã.")
+        await desk.say("Escreve: que a versão nova sai amanhã.")
         editor.change { $0.replacingOccurrences(of: "amanhã", with: "amanhã às dez") }
         await desk.say("Mais formal.")
         #expect(editor.text == "Prezados, a nova versão será lançada amanhã às dez.", "\(desk.steps)")

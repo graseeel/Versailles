@@ -2042,7 +2042,7 @@ public struct ActionExecutor: Sendable {
         await context.tracker.use(.keys)
         try await input.execute(.press(Self.documentEndKey))
         await context.tracker.markEffectApplied()
-        let isNew = switch placement { case .ownLine, .unlessThere, .afterSelected, .apart: true; case .replacing, .instead, .after, .beside, .atTop, .cursor: false }
+        let isNew = switch placement { case .ownLine, .unlessThere, .afterSelected, .apart, .atEnd: true; case .replacing, .instead, .after, .beside, .atTop, .cursor: false }
         return TextSelection(range: 0..<0, before: isNew ? "\n" : "\n\n", foundText: false)
     }
 

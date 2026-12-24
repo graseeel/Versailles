@@ -37,7 +37,7 @@ enum MediaCommands {
         let words = trimmingSoftTail(expandingFullScreen(input))
         guard !words.isEmpty else { return nil }
         // "só mais 10 segundos" and "just 10 more seconds" ask somebody to wait.
-        return order(words) ?? (["so", "just"].contains(input.first) ? nil : bareSkip(words) ?? bareCaptions(words))
+        return order(words) ?? (["so", "just"].contains(input.first) ? nil : bareSkip(words, isRough: withoutRoughly(input) != input) ?? bareCaptions(words))
     }
 
     /// The same, for what has a word of its own at the start.
@@ -77,7 +77,7 @@ enum MediaCommands {
     }
 
     static func trimmingSoftTail(_ words: [String]) -> [String] {
-        var result = words
+        var result = withoutRoughly(words)
         while let last = result.last, softTail.contains(last), result.count > 1 { result.removeLast() }
         // Lead-ins the engine does not strip ("just", "por favor" kept by a different order).
         while let first = result.first, ["just", "so", "entao", "ok", "okay"].contains(first), result.count > 1 {
@@ -87,6 +87,46 @@ enum MediaCommands {
         if result.count > 1, result[0] == "please" { result.removeFirst() }
         return result
     }
+
+    /// "Uns vinte segundos", "about ten seconds", "mais ou menos um minuto": said roughly, it is asked for as that number.
+    private static func withoutRoughly(_ words: [String]) -> [String] {
+        var rest = words[...], kept: [String] = []
+        while let word = rest.first {
+            let after = pastRoughly(rest)
+            if after.count < rest.count, isAnAmount(after) {
+                rest = after
+            } else {
+                kept.append(word)
+                rest = rest.dropFirst()
+            }
+        }
+        return kept
+    }
+
+    /// Whether `text` says an amount roughly, or a volume by its number: "uns vinte segundos", "o volume em 10 por cento".
+    static func saysALooseAmount(_ text: String) -> Bool {
+        let words = TextNormalizer.words(TextNormalizer.normalize(text))
+        if withoutRoughly(words) != words { return true }
+        return words.contains { Int($0) != nil } && words.contains(where: volumeNouns.contains)
+    }
+
+    /// "Uns", and the two of "tipo uns".
+    private static func pastRoughly(_ words: ArraySlice<String>) -> ArraySlice<String> {
+        roughly.first { words.starts(with: $0) }.map { pastRoughly(words.dropFirst($0.count)) } ?? words
+    }
+
+    /// "20 segundos", "meio minuto", "half a minute", "10 por cento". "Umas três músicas" are three of them, and no amount.
+    private static func isAnAmount(_ words: ArraySlice<String>) -> Bool {
+        guard let number = words.first, let measure = words.dropFirst().first(where: { $0 != "more" }) else { return false }
+        if unit(measure) != nil { return count(number) != nil || ["meio", "meia"].contains(number) }
+        if number == "half" { return ["a", "an"].contains(measure) }
+        return Int(number) != nil && (["percent", "porcento"].contains(measure) || words.dropFirst().starts(with: ["por", "cento"]))
+    }
+
+    private static let roughly: [[String]] = [
+        ["uns"], ["umas"], ["mais", "ou", "menos"], ["cerca", "de"], ["coisa", "de"], ["tipo"], ["quase"], ["aproximadamente"],
+        ["about"], ["around"], ["like"], ["roughly"], ["approximately"], ["more", "or", "less"], ["maybe"],
+    ]
 
     /// True when every word is in `allowed`.
     private static func only(_ words: [String], _ allowed: Set<String>) -> Bool {
@@ -315,11 +355,18 @@ enum MediaCommands {
               only(Array(rest[..<noun]), determiners.union(volumeAmounts)) else { return nil }
         // "baixa o áudio" may be a download; "baixa o som" is not.
         if ["baixa", "baixar", "baixe"].contains(words[0]), rest[noun] == "audio" { return nil }
-        let after = Array(rest[(noun + 1)...])
+        var after = Array(rest[(noun + 1)...]), asked: Int?
+        // "10 por cento", "by 10 percent": how much, each key being a sixteenth. "Pra 50 por cento" is where to stop.
+        if let first = after.first, ["em", "by"].contains(first) { after.removeFirst() }
+        if let number = after.first.flatMap(Int.init), (1...100).contains(number) {
+            asked = max(1, (number * 16 + 50) / 100)
+            after.removeFirst()
+            if after.starts(with: ["por", "cento"]) { after.removeFirst(2) } else if ["percent", "porcento"].contains(after.first) { after.removeFirst() }
+        }
         guard only(after, determiners.union(volumeAmounts).union(belonging).union(mediaNouns).union(["mac", "computador"]))
         else { return nil }
-        let size = ["pouco", "pouquinho", "bit", "little"].contains(where: rest.contains) ? 1
-            : ["muito", "bastante", "bem", "lot"].contains(where: rest.contains) ? 4 : 2
+        let size = asked ?? (["pouco", "pouquinho", "bit", "little"].contains(where: rest.contains) ? 1
+            : ["muito", "bastante", "bem", "lot"].contains(where: rest.contains) ? 4 : 2)
         return .volume(steps: up ? size : -size)
     }
 
@@ -492,13 +539,14 @@ enum MediaCommands {
 
     /// "mais 10 segundos" and "10 segundos pra frente", said with nothing before them. "Mais cinco minutos" is what people
     /// tell each other, so with no direction only seconds count; after a skip, `FollowUpRequest` takes any time.
-    private static func bareSkip(_ words: [String]) -> ScreenIntent? {
+    /// "Mais uns dez segundos" is as much of a talk.
+    private static func bareSkip(_ words: [String], isRough: Bool) -> ScreenIntent? {
         guard let length = length(words) else { return nil }
         switch length.way {
         case .forward: return .skip(seconds: length.seconds)
         case .back: return .skip(seconds: -length.seconds)
         case .more, .less:
-            guard length.seconds >= shortestBareSkip, words.allSatisfy({ (unit($0) ?? 1) == 1 }) else { return nil }
+            guard !isRough, length.seconds >= shortestBareSkip, words.allSatisfy({ (unit($0) ?? 1) == 1 }) else { return nil }
             return .skip(seconds: length.way == .more ? length.seconds : -length.seconds)
         }
     }

@@ -122,9 +122,17 @@ struct WritingRequestTests {
         "traduz pra inglês", "em inglês", "faz outra versão", "troca por um mais curto", "troca o título", "refaz sem rimas", "acrescenta um título",
         "longer", "a bit shorter", "make it longer", "make it more formal", "rewrite it", "redo that", "make a longer one", "translate it into Spanish",
         "make another version", "summarize it", "swap the title", "make the poem longer", "less formal, please",
+        "Passa isso pro espanhol", "passa o texto pro inglês", "vira pro inglês", "põe em francês", "coloca isso em inglês", "put this in Spanish", "turn it into English",
         "faz um título pro poema", "Coloca um título", "põe um título no texto", "Crie um título", "write a title for it", "put a title on the poem",
     ])
     func afterATextItIsWrittenAgain(_ said: String) { #expect(read(said)?.kind == .remake) }
+
+    /// The same verbs, of anything else.
+    @Test(arguments: [
+        "passa o café pro João", "vira a página", "passa pro próximo", "põe a música em inglês", "põe legenda em inglês", "coloca em tela cheia", "turn it off", "put it in the bag",
+        "turn the subtitles into Spanish",
+    ])
+    func whatHasNoTextToTurnIsNotWrittenAgain(_ said: String) { #expect(read(said)?.kind != .remake) }
 
     @Test(arguments: [
         "escreve mais", "Continua", "continue", "continua o texto", "mais uma estrofe", "Mais duas estrofes", "acrescenta mais uma estrofe", "acrescenta um parágrafo",
@@ -138,8 +146,8 @@ struct WritingRequestTests {
 
     /// With no text named, these are said as much of what is on the screen.
     @Test func whatIsSaidOfOtherThingsTooSaysSo() {
-        for said in ["Continua.", "continue", "continua isso", "keep going", "Resume.", "resume it"] { #expect(read(said)?.mayBeOf == .video, "\(said)") }
-        for said in ["traduz isso", "resume isso", "Corrige.", "translate it into Spanish", "escreva um resumo disso", "adiciona mais um", "mais uma", "faz outro", "one more"] {
+        for said in ["Continua.", "continue", "continua isso", "keep going", "Resume.", "resume it", "põe em francês"] { #expect(read(said)?.mayBeOf == .video, "\(said)") }
+        for said in ["traduz isso", "resume isso", "Corrige.", "translate it into Spanish", "escreva um resumo disso", "adiciona mais um", "mais uma", "faz outro", "one more", "passa isso pro espanhol"] {
             #expect(read(said)?.mayBeOf == .page, "\(said)")
         }
         for said in ["continua o texto", "keep writing", "escreve mais", "mais uma estrofe", "refaz isso", "maior", "mais curto", "escreva um poema", "põe aqui", "traduz o poema"] {

@@ -402,6 +402,15 @@ public struct TurnRouterEngine: TurnRouting, Sendable {
                 metrics: &metrics, started: started, clock: clock
             )
 
+        case .local where typesIntoNoField(fast, on: snapshot, context: context):
+            metrics.usedPlannerFallback = true
+            return try await plannerDecision(
+                transcript: transcript, snapshot: snapshot, screenImage: screenImage,
+                screenImageFrameInPoints: screenImageFrameInPoints ?? context.screenImageFrameInPoints,
+                context: context, prefetched: nil, draft: draft,
+                metrics: &metrics, started: started, clock: clock
+            )
+
         case .local:
             let actions: [Action]
             if let speculated,
@@ -420,12 +429,14 @@ public struct TurnRouterEngine: TurnRouting, Sendable {
             }
             let steps = actions.enumerated().map { index, action in
                 let kind = index < fast.actionItemKinds.count ? fast.actionItemKinds[index] : nil
-                return ActionStep(
+                var step = ActionStep(
                     id: UUID(), action: action,
                     rationale: kind.map { ActionStep.newItemRationale(for: $0) },
                     origin: .fastPath,
                     provenance: Self.provenance(for: action, snapshot: snapshot, snapshotGeneration: context.snapshotGeneration)
                 )
+                step.textPlacement = fast.textPlacement
+                return step
             }
             metrics.totalDuration = started.duration(to: clock.now)
             return .steps(steps, metrics: metrics, route: .local)

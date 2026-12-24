@@ -188,14 +188,14 @@ struct NegatedCommandTests {
 
     @Test("what is written, looked for or named keeps its last word")
     func aNoInTheLastWordOfTheContent() {
-        #expect(decision("escreve que hoje não").actions == [.typeText(text: "Hoje não", into: nil)])
+        #expect(decision("escreve acho que hoje não").actions == [.typeText(text: "acho que hoje não", into: nil)])
         #expect(decision("digita talvez não").actions == [.typeText(text: "talvez não", into: nil)])
         #expect(decision("escreve não").actions == [.typeText(text: "não", into: nil)])
         #expect(decision("escreve isso não").actions == [.typeText(text: "isso não", into: nil)])
         #expect(FastPathEngine().webSearchQuery(in: heard("pesquisa por que não")) == FastPathEngine().webSearchQuery(in: heard("pesquisa por que não.")))
         #expect(FastPathEngine().webSearchQuery(in: heard("pesquisa por que não"))?.hasSuffix("não") == true)
         #expect(decision("vai para a aba agora não") == decision("vai para a aba agora não."))
-        for text in ["anota: amanhã não", "anota que amanhã não", "responde que não", "manda mensagem para a Ana dizendo que não", "clica em não", "aperta o botão não",
+        for text in ["anota: amanhã não", "anota que amanhã não", "escreve que hoje não", "responde que não", "manda mensagem para a Ana dizendo que não", "clica em não", "aperta o botão não",
                      "cria uma pasta chamada hoje não", "me diz por que não", "me lembra que amanhã não", "abre o talvez não", "comenta nesse post não",
                      "comenta isso não", "responde isso não", "pesquisa isso não"] {
             #expect(FastPathEngine().withTheNoFirst(heard(text)) == nil, "\(text)")

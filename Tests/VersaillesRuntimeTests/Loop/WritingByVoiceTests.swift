@@ -751,9 +751,9 @@ struct WritingByVoiceTests {
     /// not by words that may be for somebody else.
     @Test(arguments: [("Deixa mais curto.", "Escreva um poema.", "Digita: comprar pão, leite e café", "pt-BR"), ("Make it shorter.", "Write a poem.", "Type: buy bread, milk and coffee", "en-US")])
     func whatIsTheirsChangesAsTheyAsk(_ said: String, _ first: String, _ dictated: String, _ locale: String) async {
-        let list = "Comprar pão, leite e café\nLigar pra Ana amanhã cedo"
+        let list = "Comprar pão, leite e café\nLigar pra Ana amanhã cedo", placed = dictated.replacingOccurrences(of: ":", with: locale == "pt-BR" ? " embaixo:" : " below:")
         for (what, before, requests, change) in [
-            ("theirs", list, [], nil), ("dictated", "", [dictated], nil),
+            ("theirs", list, [], nil), ("dictated", "", [dictated], nil), ("dictated below", "", [placed], nil),
             ("changed by hand", "", [first], { (text: String) in text.replacingOccurrences(of: "e chama a lua", with: "e o barco volta pra casa") }),
         ] as [(String, String, [String], ((String) -> String)?)] {
             for inDoubt in [false, true] {

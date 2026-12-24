@@ -36,6 +36,10 @@ struct PlayerCommandWordsTests {
         ("avança 15 segundos", .skip(seconds: 15)), ("volta dez segundos no vídeo", .skip(seconds: -10)),
         ("pula um minuto", .skip(seconds: 60)), ("skip back 10 seconds", .skip(seconds: -10)),
         ("go back 30 seconds", .skip(seconds: -30)), ("vai 10 segundos pra frente", .skip(seconds: 10)),
+        // Said roughly, it is that number.
+        ("volta uns vinte segundos", .skip(seconds: -20)), ("Avança uns dois minutos", .skip(seconds: 120)), ("volta mais ou menos um minuto", .skip(seconds: -60)),
+        ("go back about ten seconds", .skip(seconds: -10)), ("skip like 30 seconds", .skip(seconds: 30)), ("uns dez segundos pra frente", .skip(seconds: 10)), ("avança tipo uns trinta segundos", .skip(seconds: 30)),
+        ("aumenta o volume uns dez por cento", .volume(steps: 2)), ("abaixa o som vinte por cento", .volume(steps: -3)), ("turn the volume up about 10 percent", .volume(steps: 2)),
     ])
     func theCommandIsLocal(_ text: String, _ intent: ScreenIntent) {
         let decision = decide(text)
@@ -48,6 +52,7 @@ struct PlayerCommandWordsTests {
         "muta a conversa", "muta o microfone", "vai para o próximo", "próximo passo do projeto", "próxima página",
         "baixa a música", "o volume está muito alto", "espera um segundo", "30 segundos", "vai 10 segundos",
         "volta a música", "baixa o áudio", "baixa o áudio do vídeo",
+        "mais uns dez segundos", "faltam uns vinte segundos", "volta umas três músicas", "aumenta uns dez por cento", "abaixa o volume pra uns 20 por cento", "like ten seconds",
     ])
     func otherRequestsAreNotPlayerCommands(_ text: String) {
         #expect(decide(text).intent == nil)

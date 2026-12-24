@@ -717,6 +717,45 @@ public struct OrdinalTargeting: Sendable {
         return all.filter { !groups.contains($0.element.id) }.sorted { $0.index < $1.index }
     }
 
+    /// The videos and songs in sight, in reading order: the titles read out with a length, or else the pictures with a length
+    /// drawn on them. No ads. Empty when the page has no such list, whatever words are on it.
+    static func playable(in snapshot: AccessibilitySnapshot) -> [Candidate] {
+        var list = readingOrder(timedTitles(in: snapshot))
+        if list.isEmpty {
+            let media = readingOrder(mediaItems(in: snapshot))
+            list = media.filter { hasDuration($0, in: media, snapshot: snapshot) }
+        }
+        guard !list.isEmpty else { return [] }
+        let ads = advertisementIndexes(in: list, snapshot: snapshot)
+        let places = ListInSight(list.map(\.element), in: snapshot)?.places
+        return list.indices.filter { index in
+            !ads.contains(index) && places.map { [.inSight, .unclear].contains($0[index]) } != false
+        }.map { list[$0] }
+    }
+
+    /// The short lines drawn in the card of each item, inside it or right under it: whose it is, among others. A text with a number
+    /// says how many saw it, or when. Two cards side by side never share a line.
+    static func lines(of list: [Candidate], snapshot: AccessibilitySnapshot) -> [[String]] {
+        let own = Set(list.flatMap { [$0.element.id, $0.picture?.id, $0.title?.id].compactMap { $0 } })
+        let extents = list.map(\.extent)
+        var lines = list.map { _ in [String]() }
+        for element in snapshot.elements where [.link, .staticText].contains(element.role) && !own.contains(element.id) {
+            guard let frame = element.frame, frame.size.width > 0, frame.size.height > 0,
+                  let text = LocalTargetWords.visibleText(element) ?? element.value,
+                  element.role == .link || !text.contains(where: \.isNumber),
+                  TextNormalizer.words(TextNormalizer.normalize(text)).count <= 6 else { continue }
+            let near = extents.indices.filter { index in
+                let card = extents[index]
+                return frame.minX >= card.minX - 8 && frame.minX <= max(card.maxX, card.minX + 60)
+                    && frame.minY >= card.minY - 4 && frame.minY <= card.maxY + 60
+            }
+            // The one it is under, when two are near.
+            guard let index = near.max(by: { extents[$0].minY < extents[$1].minY }), !lines[index].contains(text) else { continue }
+            lines[index].append(text)
+        }
+        return lines
+    }
+
     /// Whether a title names a channel or a list and not one video: by its own words, or by a short line beside it
     /// (a count of subscribers, the button to subscribe, "Playlist").
     private static func isGroup(_ title: String, beside elements: [ScreenElement]) -> Bool {

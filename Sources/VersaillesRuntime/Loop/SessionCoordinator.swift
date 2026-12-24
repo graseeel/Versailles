@@ -610,6 +610,8 @@ public actor SessionCoordinator {
         var expiresAt: ContinuousClock.Instant
         /// What the model is told with the answer, for a question of the assistant's own (`WritingPlan.hint`).
         var hint: String?
+        /// The videos or songs it asked about: an answer that says which one needs no model.
+        var offer: ShownByName.Offer?
     }
 
     /// A new item that the request asks for, made by its own shortcut.
@@ -2187,6 +2189,7 @@ public actor SessionCoordinator {
     /// window and the focus are enough to judge them, and the tree is read only behind the step. Nil: the screen is read
     /// as usual.
     private func glanceForNewRequest(_ transcript: Transcript) async -> (update: ObservationUpdate, isUnanswered: Bool)? {
+        pageMayListIt = false
         guard let router = dependencies.router as? any ScreenlessRouting else { return nil }
         var context = RoutingContext(history: await currentTurnHistory(), sessionOpen: true)
         if PlayerControls.playsOrPauses(transcript) {
@@ -2203,6 +2206,12 @@ public actor SessionCoordinator {
               || PlayByName.read(transcript, front: glance.update.snapshot.app, windowTitle: glance.update.snapshot.windowTitle) != nil
         else {
             diagnose("glance used=no")
+            return nil
+        }
+        if !glance.isUnanswered, ScreenlessRequest.mayListMedia(glance.update.snapshot), PlayByName.read(transcript, front: nil)?.page != nil {
+            // Something to play, over a page: what it lists comes before any search.
+            pageMayListIt = true
+            diagnose("glance used=no reason=mayBeListed")
             return nil
         }
         // Where the request before this one leaves the screen changes nothing for this one.
@@ -2251,6 +2260,9 @@ public actor SessionCoordinator {
         noteWhatIsAsked(transcript)
     }
 
+    /// The page in front may already list what is to be played: its tree is read, and no more than that.
+    private var pageMayListIt = false
+
     /// The player's button or bar, or a tab by its title: the controls in front are read first, and used when the one
     /// asked for is clearly among them (`ScreenlessRouting.settles`). Then, and for an item by its place, the whole tree with
     /// no picture, used when no model has to be asked. Nil: the screen is read whole, as usual.
@@ -2261,7 +2273,7 @@ public actor SessionCoordinator {
             context.audioPlaying = await dependencies.mediaPlayback?.isAudioPlaying()
         }
         let need = router.screenNeed(transcript, context: context)
-        guard need == .controls || need == .tree else { return nil }
+        guard need == .controls || need == .tree || pageMayListIt else { return nil }
         for isControls in need == .controls ? [true, false] : [false] {
             let started = timeSource.now()
             let read = isControls ? await dependencies.observer.controls() : await dependencies.observer.tree()
@@ -2814,6 +2826,13 @@ public actor SessionCoordinator {
                 await dependencies.router.cancelSpeculation()
                 var asked = transcript
                 asked.text = requestText
+                if let offer = conversation.offer, let play = PlayByName.read(asked, front: nil), let screen = currentObservation?.snapshot,
+                   let video = offer.picked(by: transcript.text, on: screen) {
+                    diagnose("play which one answered")
+                    await playShown(video.element, of: play, transcript: asked, turnDeadline: turnDeadline,
+                                    executedSteps: &executedSteps, generation: generation)
+                    return
+                }
                 diagnose("planner continues after a question exchanges=\(conversation.exchanges.count)")
                 turnWritesWhereTheyAre = conversation.hint != nil
                 await handOffToPlanner(
@@ -3435,6 +3454,11 @@ public actor SessionCoordinator {
         // about which app was meant). It goes on the pill, not only to the speaker, which may be off.
         if steps.isEmpty, let reply = spokenReply?.trimmingCharacters(in: .whitespacesAndNewlines), !reply.isEmpty {
             guard !Task.isCancelled, activeTurnGeneration == generation else { return nil }
+            if let play = PlayByName.read(transcript, front: nil),
+               let offer = currentObservation.flatMap({ ShownByName($0.snapshot).offer(for: play) }), offer.question() == reply {
+                await endAsking(reply, asked: transcript.text, hint: nil, offer: offer, generation: generation)
+                return nil
+            }
             let asks = keepTheQuestion(about: transcript)
             if asks { rememberAsking(reply) }
             launchDetachedTeardownIfActive(generation: generation)
@@ -3449,6 +3473,13 @@ public actor SessionCoordinator {
            let play = PlayByName.read(transcript, front: nil) {
             await playNamed(play, opening: step, transcript: transcript, turnDeadline: turnDeadline,
                             executedSteps: &executedSteps, generation: generation)
+            return nil
+        }
+        if let step = steps.first, step.rationale == PlayByName.shownRationale, let play = PlayByName.read(transcript, front: nil),
+           case let .click(.element(id), _, _) = step.action,
+           let video = currentObservation?.snapshot.elements.first(where: { $0.id == id }) {
+            await playShown(video, of: play, by: step, transcript: transcript, turnDeadline: turnDeadline,
+                            executedSteps: &executedSteps, generation: generation, screenTextInPrompt: screenTextInPrompt)
             return nil
         }
         if let step = steps.first, step.rationale == SearchThenOrder.rationale, case let .openURL(page) = step.action,
@@ -3592,7 +3623,7 @@ public actor SessionCoordinator {
         }
 
         var watch = PlayByName.Watch(play)
-        var byName = true
+        var byName = true, isAGuess = false
         let ceiling = min(turnDeadline, timeSource.now().advanced(by: PlayByName.resultsWait))
         var chosen: ScreenElement?
         var readings = 0
@@ -3606,6 +3637,7 @@ public actor SessionCoordinator {
                     break watching
                 case let .first(element):
                     (chosen, byName) = (element, false)
+                    isAGuess = !play.resembles(element, on: update.snapshot)
                     break watching
                 case .none:
                     break watching
@@ -3619,24 +3651,55 @@ public actor SessionCoordinator {
         }
         guard canContinueGeneration(generation) else { return }
         let why = chosen == nil ? " reason=\(watch.miss.rawValue)" : ""
-        diagnose("play by name chosen=\(chosen == nil ? "no" : byName ? "yes" : "first") readings=\(readings)\(why)")
+        diagnose("play by name chosen=\(chosen == nil ? "no" : isAGuess ? "ask" : byName ? "yes" : "first") readings=\(readings)\(why)")
+        if isAGuess {
+            // Nothing there says anything like it: which one is for the person to say, with the list open.
+            let titles = currentObservation.map { ShownByName($0.snapshot).items.map(\.title) } ?? []
+            await endAsking(SpokenMessages.searchOpenedWhichOne(), asked: transcript.text, hint: nil,
+                            offer: ShownByName.Offer(titles: titles), generation: generation)
+            return
+        }
         guard let chosen else {
             await handOffToPlanner(transcript: transcript, turnDeadline: turnDeadline, executedSteps: &executedSteps,
                                    generation: generation, note: PlayByName.resultsNote)
             return
         }
 
+        await press(chosen, of: play, by: step(on: .click(target: .element(chosen.id), button: .left, count: 1), origin: .planner),
+                    soundBefore: soundBefore, transcript: transcript, turnDeadline: turnDeadline, executedSteps: &executedSteps,
+                    generation: generation, noteIfNotPressed: PlayByName.resultsNote)
+    }
+
+    /// Presses what the page in front already lists (`ShownByName`) and waits for it to play. No search is opened.
+    private func playShown(
+        _ video: ScreenElement, of play: PlayByName, by chosen: ActionStep? = nil, transcript: Transcript,
+        turnDeadline: ContinuousClock.Instant, executedSteps: inout Int, generation: UInt64, screenTextInPrompt: Bool = false
+    ) async {
+        let soundBefore = await dependencies.mediaPlayback?.isAudioPlaying()
+        guard canContinueGeneration(generation) else { return }
+        diagnose("play by name chosen=shown")
+        await press(video, of: play, by: chosen ?? step(on: .click(target: .element(video.id), button: .left, count: 1), origin: .planner),
+                    soundBefore: soundBefore, transcript: transcript, turnDeadline: turnDeadline, executedSteps: &executedSteps,
+                    generation: generation, screenTextInPrompt: screenTextInPrompt)
+    }
+
+    /// The press on what was chosen, and the wait for it to play. What does not go so is the planner's.
+    private func press(
+        _ chosen: ScreenElement, of play: PlayByName, by press: ActionStep, soundBefore: Bool?, transcript: Transcript,
+        turnDeadline: ContinuousClock.Instant, executedSteps: inout Int, generation: UInt64, noteIfNotPressed: String? = nil,
+        screenTextInPrompt: Bool = false
+    ) async {
         let results = currentObservation?.snapshot
         let pressed = await runSingleStep(
-            step(on: .click(target: .element(chosen.id), button: .left, count: 1), origin: .planner),
-            turnDeadline: turnDeadline, executedSteps: &executedSteps, generation: generation, reobserveAfter: false)
+            press, turnDeadline: turnDeadline, executedSteps: &executedSteps, generation: generation,
+            screenTextInPrompt: screenTextInPrompt, reobserveAfter: false)
         // The press did not happen (the page moved under the choice, say) and nothing refused it: the screen as it
         // is now is the model's.
         if case .failure(_, _, _, false) = pressed {
             _ = await readScreenAnew(generation: generation)
             guard canContinueGeneration(generation) else { return }
             await handOffToPlanner(transcript: transcript, turnDeadline: turnDeadline, executedSteps: &executedSteps,
-                                   generation: generation, note: PlayByName.resultsNote)
+                                   generation: generation, note: noteIfNotPressed)
             return
         }
         guard await goesOn(after: pressed, generation: generation) else { return }
@@ -4330,6 +4393,8 @@ public actor SessionCoordinator {
         let stepsBefore = executedSteps
         // A click of this request landed on something that may start the media.
         var actedOnThePage = false
+        // The same, with something else sounding before the request.
+        var pressedOverSound = false
         // "Toca Queen e abre o Notas": the sound does not end this one, and one click left over from before it is forgiven.
         let restAfterPlaying = soundBefore == false ? PlaybackRequest.orderAfterPlaying(transcript.text) : nil
         let soundIsAllItAsks = PlaybackRequest.asksOnlyToPlay(transcript.text)
@@ -4696,6 +4761,9 @@ public actor SessionCoordinator {
                         let asksToPlay = soundBefore == false && step.origin == .planner
                             && PlaybackRequest.asks(transcript.text, opened: opened)
                         let waitsForSound = asksToPlay && soundIsAllItAsks
+                        // With something else sounding, only the screen tells: what was pressed opened and plays.
+                        let playsOverSound = soundBefore == true && soundIsAllItAsks && step.origin == .planner
+                            && PlaybackRequest.asks(transcript.text, opened: opened)
                         if waitsForSound, actedOnThePage, await dependencies.mediaPlayback?.isAudioPlaying() == true {
                             await finishPlaying(round: iteration, generation: generation)
                             return
@@ -4772,6 +4840,13 @@ public actor SessionCoordinator {
                                 }
                                 guard canContinueGeneration(generation) else { return }
                             }
+                            if playsOverSound, mayStartTheMedia {
+                                pressedOverSound = true
+                                if PlaybackRequest.hasOpened(soundBefore: true, screenBefore: screenBefore, screen: currentObservation?.snapshot) {
+                                    await finishPlaying(round: iteration, generation: generation)
+                                    return
+                                }
+                            }
                             // Also after a wait: the page asked for may have been still loading.
                             if OnePressRequest.isDone(transcript.text, by: worked.last, on: screenBeforeLastActed,
                                                       leaving: currentObservation?.snapshot) {
@@ -4816,6 +4891,13 @@ public actor SessionCoordinator {
                                 soundBefore: false, screenBefore: screenBefore, acted: true, turnDeadline: turnDeadline,
                                 generation: generation, wait: PlaybackRequest.clickWait
                             ) {
+                                await finishPlaying(round: iteration, generation: generation)
+                                return
+                            }
+                            // Nor is a click too many an error when what was pressed is open and plays, seen and not heard.
+                            if waitsForSound && actedOnThePage || playsOverSound && pressedOverSound,
+                               await readScreenAnew(generation: generation),
+                               PlaybackRequest.hasOpened(soundBefore: pressedOverSound, screenBefore: screenBefore, screen: currentObservation?.snapshot) {
                                 await finishPlaying(round: iteration, generation: generation)
                                 return
                             }
@@ -8837,10 +8919,12 @@ public actor SessionCoordinator {
     }
 
     /// Ends the turn with a question of the assistant's own: as after one of the model's, the next request is its answer.
-    private func endAsking(_ question: String, asked request: String, hint: String?, generation: UInt64) async {
-        turnReply = .asked(question)
-        openQuestion = OpenQuestion(request: request, exchanges: [], question: question, speaker: currentSpeaker,
-                                    expiresAt: timeSource.now().advanced(by: Self.openQuestionLifetime), hint: hint)
+    /// With an `offer`, its titles are for the person alone: what is kept for the model is that it was asked which one.
+    private func endAsking(_ question: String, asked request: String, hint: String?, offer: ShownByName.Offer? = nil, generation: UInt64) async {
+        let kept = offer == nil ? question : ShownByName.Offer.neutralQuestion
+        turnReply = .asked(kept)
+        openQuestion = OpenQuestion(request: request, exchanges: [], question: kept, speaker: currentSpeaker,
+                                    expiresAt: timeSource.now().advanced(by: Self.openQuestionLifetime), hint: hint, offer: offer)
         await speakReply(question, generation: generation)
         guard canContinueGeneration(generation) else { return }
         await emitTiming(stage: .turnFinished, detail: "ask")

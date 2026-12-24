@@ -124,6 +124,17 @@ enum PlaybackRequest {
             || !trackAddresses(screen).subtracting(screenBefore.map(trackAddresses) ?? []).isEmpty
     }
 
+    /// Whether the media pressed for this request is open and plays by what the screen shows, whatever sounds: a pause button that was
+    /// not there before it. Over a sound that was there already, the address of one track that was not is enough too.
+    static func hasOpened(soundBefore: Bool, screenBefore: AccessibilitySnapshot?, screen: AccessibilitySnapshot?) -> Bool {
+        guard let screen else { return false }
+        func pauses(_ screen: AccessibilitySnapshot) -> Bool {
+            !ScreenIntentResolver.buttons(in: screen.elements, named: ScreenControlVocabulary.pause).isEmpty
+        }
+        if pauses(screen), screenBefore.map(pauses) != true { return true }
+        return soundBefore && !trackAddresses(screen).subtracting(screenBefore.map(trackAddresses) ?? []).isEmpty
+    }
+
     /// How many results of the page opened for `url` are on screen: links and buttons with a name, inside the web
     /// content when the screen says where it is, that were not there `before` it was opened. Zero until one of
     /// them holds two of the words searched (one, when only one was), so the header of a page still loading does

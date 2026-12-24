@@ -1,22 +1,31 @@
 import Foundation
 import VersaillesCore
 
-/// "coloca a música Easy On Me da Adele": something to play, named. The video search of the site table is opened and
-/// the result that carries the name is pressed, or the first real one when none does (a name heard wrong, which the site
-/// already searched with its spelling corrected), with no model. Anything less clear is the model's.
+/// "coloca a música Easy On Me da Adele": something to play, named. The one the page in front already lists is pressed
+/// (`ShownByName`). With none there, the video search of the site table is opened and the result that carries the name is pressed,
+/// or the first real one when none does (a name heard wrong, which the site already searched with its spelling corrected), with
+/// no model. Anything less clear is the model's.
 struct PlayByName: Equatable {
     /// What is searched, in the person's own words.
     let query: String
-    /// The search results of the table's video site.
-    let page: URL
+    /// The search results of the table's video site. Nil when none is to be opened: the words only point at what is there.
+    let page: URL?
     /// The site's name, as its own result pages write it in their title.
     let site: String
     /// The words say it is something played ("a música …") or where ("no <site>"). Without either, "toca X" may also
     /// mean the thing called X on screen.
     let namesTheKind: Bool
+    /// "Esse vídeo do …", "… ali", "… que está aparecendo": it is in view, and nothing else will do.
+    let isPointed: Bool
+    /// "No <site>" was said: another site's page is not where it is.
+    let isPlaced: Bool
+    /// Said as one thing ("o vídeo do …"): with several in view, the person knows which. "Toca <artista>" takes any.
+    let asksWhich: Bool
 
     /// The mark of the step that opens the search: the loop waits for the results behind it.
     static let rationale = "play by name"
+    /// The mark of the step that presses what the page in front lists: the loop waits for it to play.
+    static let shownRationale = "play what is shown"
     /// The longest the results are waited for, between short readings.
     static let resultsWait: Duration = .milliseconds(5_000)
     static let pollInterval: Duration = .milliseconds(150)
@@ -55,31 +64,35 @@ struct PlayByName: Equatable {
         if !placed, playerBundles.contains(front?.bundleID?.lowercased() ?? "") || showsMusicService(windowTitle) {
             return nil
         }
-        guard let site,
-              PlaybackRequest.asks(transcript.text, opened: placed ? [.openURL(site.home)] : []) else { return nil }
+        guard let site else { return nil }
 
         // "põe pra tocar X" and "coloca X pra tocar": how it was asked is no part of the name.
         if index + 1 < end, ["pra", "para"].contains(folded[index]), folded[index + 1] == "tocar" { index += 2 }
+        // "Bota aí pra mim aquele vídeo do …": nor what comes between the verb and the thing. "Por Supuesto" is a name.
+        if let thing = folded[index..<end].firstIndex(where: { !endings.contains($0) }), thing > index,
+           !["pra", "para", "por"].contains(folded[thing - 1]), words[index].first?.isLowercase == true,
+           [determiners, indefiniteArticles, demonstratives, mediaNouns].contains(where: { $0.contains(folded[thing]) }) { index = thing }
         while end > index, endings.contains(folded[end - 1]) { end -= 1 }
         if end - 2 >= index, ["pra", "para"].contains(folded[end - 2]), folded[end - 1] == "tocar" {
             end -= 2
             while end > index, endings.contains(folded[end - 1]) { end -= 1 }
         }
-        var indefinite = false
-        while index < end, determiners.contains(folded[index]) || indefiniteArticles.contains(folded[index]) {
-            indefinite = indefinite || indefiniteArticles.contains(folded[index])
-            index += 1
-        }
-        var named = false
-        while index < end, mediaNouns.contains(folded[index]) || (named && ["chamada", "chamado"].contains(folded[index])) {
-            named = true
-            index += 1
-        }
+        // "… que está aparecendo", "… ali em cima", "… aqui": where it is, which is no part of its name either.
+        let place = Self.placeInView(words, folded, index..<end)
+        // "Coloca o vídeo do … que está na tela" puts nothing on the screen.
+        guard PlaybackRequest.asks(place.map { words[..<$0.start].joined(separator: " ") } ?? transcript.text,
+                                   opened: placed ? [.openURL(site.home)] : []) else { return nil }
+        var stop = place?.start ?? end
+        while stop > index, endings.contains(folded[stop - 1]) { stop -= 1 }
+        let named = Self.name(words, folded, index..<stop)
+        // "Toca Estou Aqui" is the name of a song: a place alone points only with something it is the place of.
+        let isPlace = place.map { $0.pointsAlone || named.isPointed || named.isKind } == true
+        let isPointed = named.isPointed || isPlace
+        if isPlace { end = stop }
+        index = named.start
+        if named.isPointed, end - index > 1, mediaNouns.contains(folded[end - 1]) || folded[end - 1] == "one" { end -= 1 }
         // "uma música" is any one; "uma música da Adele" says whose.
-        if indefinite {
-            guard index < end, ["do", "da", "de", "of", "by"].contains(folded[index]) else { return nil }
-            index += 1
-        }
+        if named.isIndefinite, !named.isWhose { return nil }
         guard index < end else { return nil }
         let rest = folded[index..<end]
         // Words that point ("essa", "a próxima", "mais alto"), the person's own things and "a primeira música" are no
@@ -90,15 +103,101 @@ struct PlayByName: Equatable {
               !(ordinals.contains(folded[index]) && rest.dropFirst().allSatisfy({ mediaNouns.contains($0) }))
         else { return nil }
         let query = words[index..<end].joined(separator: " ")
-        return site.searchURL(for: query).map {
-            PlayByName(query: query, page: $0, site: site.names[0], namesTheKind: named || placed)
+        guard let page = site.searchURL(for: query) else { return nil }
+        // "O vídeo do casamento" may be the person's own: one word that says whose or of what is looked for in view and searched nowhere.
+        let isOnlyInView = isPointed || named.isWhose && !named.isIndefinite && rest.count == 1
+        return PlayByName(
+            query: query, page: isOnlyInView ? nil : page, site: site.names[0], namesTheKind: named.isKind || placed,
+            isPointed: isPointed, isPlaced: placed, asksWhich: isPointed || named.isDefinite && (named.isKind || named.isWhose))
+    }
+
+    /// The answer to "Qual deles?", as the name of one of them: "o do KamiKit", "esse da Adele aí".
+    init(answer: String) {
+        let words = Self.allWords(answer).filter { !Self.verbs.contains($0) && !Self.endings.contains($0) }
+        let start = Self.name(words, words, words.startIndex..<words.endIndex).start
+        self.init(query: words[start...].joined(separator: " "), page: nil, site: "", namesTheKind: true, isPointed: true,
+                  isPlaced: false, asksWhich: true)
+    }
+
+    init(query: String, page: URL?, site: String, namesTheKind: Bool, isPointed: Bool = false, isPlaced: Bool = false, asksWhich: Bool = false) {
+        (self.query, self.page, self.site, self.namesTheKind) = (query, page, site, namesTheKind)
+        (self.isPointed, self.isPlaced, self.asksWhich) = (isPointed, isPlaced, asksWhich)
+    }
+
+    /// What comes before the name itself: "o", "uma", "esse vídeo ali do", "that one by".
+    private struct Opening {
+        var start: Int
+        var isPointed = false, isDefinite = false, isIndefinite = false, isKind = false
+        /// "… do KamiKit", "… by Adele": the name is whose it is, or what it is about.
+        var isWhose = false
+    }
+
+    private static func name(_ words: [String], _ folded: [String], _ range: Range<Int>) -> Opening {
+        var opening = Opening(start: range.lowerBound)
+        func word(_ offset: Int = 0) -> String? { opening.start + offset < range.upperBound ? folded[opening.start + offset] : nil }
+        while let one = word() {
+            // "Toca Esse Cara Sou Eu" and "Aquele Abraço" are names: what points goes before a thing or whose it is.
+            if demonstratives.contains(one) {
+                guard let next = word(1) else { break }
+                if !(mediaNouns.contains(next) || whose.contains(next) || next == "one" || placeWords.contains(next)) {
+                    if word(2).map(whose.contains) == true, words[opening.start + 1].first?.isLowercase == true {
+                        // "Aquele som do …", "that clip of …": any thing at all, not written as a name.
+                        opening.start += 1
+                    } else if word(2) == nil || !["this", "that"].contains(one) || !mediaNouns.contains(folded[range.upperBound - 1]) { break }
+                }
+                opening.isPointed = true
+            } else if determiners.contains(one) {
+                opening.isDefinite = true
+            } else if indefiniteArticles.contains(one) {
+                opening.isIndefinite = true
+            } else { break }
+            opening.start += 1
         }
+        while let one = word() {
+            let isOne = one == "one" && opening.start > range.lowerBound
+            if mediaNouns.contains(one) || isOne {
+                opening.isKind = opening.isKind || !isOne
+            } else if placeWords.contains(one), opening.isPointed || opening.isKind, word(1).map(whose.contains) == true {
+                opening.isPointed = opening.isPointed || one != "ai"
+            } else if !(opening.isKind && ["chamada", "chamado"].contains(one)) { break }
+            opening.start += 1
+        }
+        // "Toca do Djavan" too, but not "De Volta pro Aconchego".
+        if let one = word(), whose.contains(one), word(1) != nil,
+           opening.start > range.lowerBound || word(2) == nil || words[opening.start].first?.isLowercase == true {
+            opening.isWhose = true
+            opening.start += 1
+        }
+        return opening
+    }
+
+    /// Where the words at the end that say where it is begin. `pointsAlone`: they say so whatever comes before.
+    private static func placeInView(_ words: [String], _ folded: [String], _ range: Range<Int>) -> (start: Int, pointsAlone: Bool)? {
+        func rest(after index: Int, isAll set: Set<String>) -> Bool { folded[(index + 1)..<range.upperBound].allSatisfy(set.contains) }
+        if let that = range.dropFirst().first(where: { ["que", "that"].contains(folded[$0]) && $0 + 1 < range.upperBound && rest(after: $0, isAll: inView) }) {
+            return (that, true)
+        }
+        if range.count > 2, folded[range.upperBound - 1] == "tela", folded[range.upperBound - 2] == "da" { return (range.upperBound - 2, true) }
+        // A name is written with a capital: "Muhammad Ali".
+        guard var start = range.first(where: {
+            placeWords.contains(folded[$0]) && words[$0].first?.isLowercase == true && rest(after: $0, isAll: placeDetails)
+        }), folded[start] != "la" || start + 1 < range.upperBound else { return nil }
+        let pointsAlone = folded[start] == "ali" || start + 1 < range.upperBound
+        while start > range.lowerBound, ["bem", "logo", "over", "right", "up", "down"].contains(folded[start - 1]) { start -= 1 }
+        return (start, pointsAlone)
     }
 
     /// Whether these local actions are no more than this request: nothing, or opening this same search, which the
     /// grammar does by itself when the site is named.
     func covers(_ actions: [Action]) -> Bool {
-        actions.isEmpty || actions == [.openURL(page)]
+        guard case let .openURL(url)? = actions.first, actions.count == 1 else { return actions.isEmpty }
+        // The grammar searches the site named with the words as they came ("esse vídeo do …").
+        return url == page || isPlaced && url.query() != nil && (page == nil || page?.host() == url.host())
+    }
+
+    /// Whether what `snapshot` lists may be it: any page, or the site's own when it was named.
+    func mayBeListed(on snapshot: AccessibilitySnapshot) -> Bool {
+        !isPlaced || Self.spoken(snapshot.windowTitle ?? "").contains(Self.spoken(site))
     }
 
     /// "toca Enviar" with an "Enviar" on screen is that control.
@@ -178,6 +277,12 @@ struct PlayByName: Equatable {
         return items[first].element
     }
 
+    /// Whether `result` says anything like what was asked for, in its title or in its card (`ShownByName.resembles`).
+    func resembles(_ result: ScreenElement, on snapshot: AccessibilitySnapshot) -> Bool {
+        let item = ShownByName(snapshot).items.first { $0.element.id == result.id }
+        return ShownByName.resembles(item ?? .init(element: result, title: Self.shownTitle(result), lines: []), query)
+    }
+
     /// Marked as a short by its own words or by a line of its own beside it.
     private func isShort(_ title: String, beside elements: [ScreenElement]) -> Bool {
         if !Self.shortMarks.isDisjoint(with: Self.allWords(title)) { return true }
@@ -203,8 +308,10 @@ struct PlayByName: Equatable {
     }
 
     /// The words of a result for the pill: its title without the length read after it, on one line.
-    static func shownTitle(_ element: ScreenElement) -> String {
-        let text = (LocalTargetWords.visibleText(element) ?? "")
+    static func shownTitle(_ element: ScreenElement) -> String { shownTitle(LocalTargetWords.visibleText(element) ?? "") }
+
+    static func shownTitle(_ words: String) -> String {
+        let text = words
             .components(separatedBy: .controlCharacters).joined(separator: " ")
             .split(whereSeparator: \.isWhitespace).joined(separator: " ")
         guard OrdinalTargeting.endsWithLength(text),
@@ -213,7 +320,7 @@ struct PlayByName: Equatable {
     }
 
     /// A karaoke, cover or live version, by what its title says, when the name asked for does not say so.
-    private func isOtherVersion(_ title: String) -> Bool {
+    func isOtherVersion(_ title: String) -> Bool {
         let text = Self.spoken(title), asked = Self.spoken(query)
         return Self.versionMarks.contains { text.contains(" " + $0 + " ") && !asked.contains(" " + $0 + " ") }
     }
@@ -339,11 +446,28 @@ struct PlayByName: Equatable {
     private static let mediaNouns: Set<String> = [
         "musica", "musicas", "cancao", "video", "videos", "clipe", "clip", "song", "songs",
     ]
+    private static let demonstratives: Set<String> = [
+        "esse", "essa", "esses", "essas", "este", "esta", "estes", "estas", "aquele", "aquela", "aqueles", "aquelas",
+        "this", "that", "these", "those",
+    ]
+    private static let whose: Set<String> = ["do", "da", "de", "dos", "das", "of", "by", "from"]
+    private static let placeWords: Set<String> = ["ali", "aqui", "ai", "la", "here", "there"]
+    /// What may come after a place: "ali em cima", "aqui na tela", "aí do lado".
+    private static let placeDetails: Set<String> = [
+        "em", "no", "na", "do", "da", "de", "cima", "baixo", "embaixo", "lado", "meio", "canto", "direita", "esquerda", "tela",
+        "on", "the", "screen", "left", "right", "top", "bottom", "side",
+    ]
+    /// All that is said of a thing in view: "que está aparecendo na tela", "que eu estou vendo ali", "that is showing on the screen".
+    private static let inView: Set<String> = placeWords.union(placeDetails).union([
+        "esta", "ta", "estao", "tao", "aparece", "aparecem", "aparecendo", "apareceu", "mostrando", "eu", "estou", "to", "vendo", "vejo",
+        "minha", "frente", "agora", "is", "are", "i", "am", "im", "can", "see", "seeing", "showing", "shown", "up", "my", "now",
+    ])
     /// Words that point at something on the screen or in the player instead of naming it.
     private static let pointing: Set<String> = [
         "esse", "essa", "este", "esta", "isso", "isto", "aquele", "aquela", "this", "that", "it", "de", "novo", "again",
         "proximo", "proxima", "anterior", "qualquer", "outra", "outro", "next", "previous", "que", "tocar", "play",
         "mais", "menos", "alto", "alta", "baixo", "baixa", "do", "da", "desde", "o", "a", "comeco", "inicio", "louder", "pra", "para",
+        "esquerda", "direita", "cima", "meio", "lado", "fim", "final", "left", "right", "top", "bottom", "middle",
     ]
     private static let possessives: Set<String> = ["meu", "minha", "meus", "minhas", "my"]
     private static let ordinals: Set<String> = [
@@ -389,7 +513,7 @@ struct PlayByName: Equatable {
         " " + allWords(text).joined(separator: " ") + " "
     }
 
-    private static func terms(_ text: String) -> [String] {
+    static func terms(_ text: String) -> [String] {
         allWords(text).filter { !fillers.contains($0) }
     }
 }

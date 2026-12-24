@@ -40,10 +40,16 @@ struct PlaysAndEndsTests {
         .action(LoopTestFixtures.step(.click(target: .element(ElementID(rawValue: id)), button: .left, count: 1), origin: .planner))
     }
 
+    /// The page the click on `video` opens, playing.
+    private static let opened = LoopTestFixtures.snapshot(elements: [item("pause", .button, "Pausar"), item("title", .staticText, "Debussy - Suite Bergamasque")])
+
     /// `first`: the model's first answer. The click on `video` starts the sound when `starts`, or `late`: only while the next
-    /// one is tried. The one on `other` always fails.
-    private func run(_ request: String, first: [PlannedStep], starts: Bool = true, late: Bool = false, before: Bool = false) async -> (LoopTestHarness, rounds: Int) {
-        let sound = SoundOfAClick(playing: before)
+    /// one is tried; with `opens`, it brings the page of the video. The one on `other` always fails.
+    private func run(
+        _ request: String, first: [PlannedStep], starts: Bool = true, late: Bool = false, before: Bool = false, opens: Bool = false,
+        on screen: AccessibilitySnapshot = screen
+    ) async -> (LoopTestHarness, rounds: Int) {
+        let sound = SoundOfAClick(playing: before), observer = FakeObserver(snapshot: screen)
         let executor = FakeStepExecutor(customHandler: { step in
             if case .click(.element(ElementID(rawValue: "other")), _, _) = step.action {
                 if late { await sound.start() }
@@ -51,11 +57,12 @@ struct PlaysAndEndsTests {
                                              effectApplied: false)
             }
             if starts, !late, case .click(.element(ElementID(rawValue: "video")), _, _) = step.action { await sound.start() }
+            if opens { await observer.setSnapshot(Self.opened) }
             return ActionExecutionResult(step: step, outcome: .success, duration: .zero, effectApplied: true)
         })
         let router = FakeTurnRouter(routeHandler: { _, _ in .planner(stream: makePlannedStream(first)) },
                                     continueHandler: { _, _ in makePlannedStream([Self.click("other")]) })
-        let harness = LoopTestHarness(observer: FakeObserver(snapshot: Self.screen), router: router, executor: executor, mediaPlayback: sound)
+        let harness = LoopTestHarness(observer: observer, router: router, executor: executor, mediaPlayback: sound)
         await withTimePassing(harness.time) { await harness.coordinator.runTurn(transcript: LoopTestFixtures.transcript(request)) }
         let rounds = await router.continuationContexts.count
         return (harness, rounds)
@@ -80,6 +87,33 @@ struct PlaysAndEndsTests {
         #expect(rounds == 0)
         #expect(await harness.overlay.states.filter { $0.0 == .error }.isEmpty)
         #expect(await harness.coordinator.state == .idle)
+    }
+
+    @Test("over another sound, what was pressed is open and plays: no other click, no other question, no error", arguments: [
+        "Coloque essa música.", "toca essa música aí", "play that song", "coloca esse vídeo",
+    ])
+    func whatOpenedOverAnotherSoundEndsIt(request: String) async {
+        for first in [[Self.click("video")], [Self.click("video"), Self.click("other")]] {
+            let (harness, rounds) = await run(request, first: first, before: true, opens: true)
+            #expect(rounds == 0)
+            #expect(await harness.executor.executedSteps.count == 1)
+            #expect(await harness.overlay.states.filter { $0.0 == .error }.isEmpty)
+            #expect(await harness.coordinator.state == .idle)
+        }
+    }
+
+    @Test("a click too many is no error when the video is open and plays, though nothing is heard yet", arguments: ["Coloque essa música.", "play that song"])
+    func aClickTooManyOverAVideoThatPlays(request: String) async {
+        let (harness, rounds) = await run(request, first: [Self.click("video"), Self.click("other")], starts: false, opens: true)
+        #expect(rounds == 0)
+        #expect(await harness.overlay.states.filter { $0.0 == .error }.isEmpty)
+    }
+
+    @Test("a player that was there before proves nothing")
+    func thePauseButtonOfAnotherPlayer() async {
+        let bar = LoopTestFixtures.snapshot(elements: [item("video", .link, "Debussy - Suite Bergamasque"), item("other", .link, "Outro"), item("pause", .button, "Pausar")])
+        let (_, rounds) = await run("Coloque essa música.", first: [Self.click("video")], before: true, on: bar)
+        #expect(rounds > 0)
     }
 
     @Test func aClickThatPlaysNothingGoesOnAsBefore() async {

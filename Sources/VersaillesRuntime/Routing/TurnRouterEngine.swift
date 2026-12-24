@@ -305,19 +305,35 @@ public struct TurnRouterEngine: TurnRouting, Sendable {
             return decision
         }
 
-        // Something to play, named: the video search opens now and the loop presses the result (`PlayByName`).
+        // Something to play, named or pointed at: the one the page in front lists is pressed. With none there, the video search
+        // opens now and the loop presses the result (`PlayByName`).
         if fast.route != .ignore, !fast.stop, fast.intent == nil, fieldTyping?.isCertain != true,
            let play = PlayByName.read(transcript, front: snapshot?.app, windowTitle: snapshot?.windowTitle),
-           play.covers(fast.actions),
-           play.namesTheKind || snapshot.map({ !play.isOnScreen($0) }) == true {
-            let action = Action.openURL(play.page)
-            let step = ActionStep(
-                id: UUID(), action: action, rationale: PlayByName.rationale, origin: .fastPath,
-                provenance: Self.provenance(for: action, snapshot: snapshot,
-                                            snapshotGeneration: context.snapshotGeneration)
-            )
-            metrics.totalDuration = started.duration(to: clock.now)
-            return .steps([step], metrics: metrics, route: .local)
+           play.covers(fast.actions) {
+            if let snapshot, let decision = try await shownDecision(
+                play, transcript, on: snapshot, screenImage: screenImage, context: context, metrics: metrics, started: started) {
+                return decision
+            }
+            if play.isPointed, generator != nil {
+                // In view, and in no list that can be read: the model looks for it. No search is opened.
+                metrics.usedPlannerFallback = true
+                return try await plannerDecision(
+                    transcript: transcript, snapshot: snapshot, screenImage: screenImage,
+                    screenImageFrameInPoints: screenImageFrameInPoints ?? context.screenImageFrameInPoints,
+                    context: context, prefetched: nil, draft: draft,
+                    metrics: &metrics, started: started, clock: clock
+                )
+            }
+            if let page = play.page, play.namesTheKind || snapshot.map({ !play.isOnScreen($0) }) == true {
+                let action = Action.openURL(page)
+                let step = ActionStep(
+                    id: UUID(), action: action, rationale: PlayByName.rationale, origin: .fastPath,
+                    provenance: Self.provenance(for: action, snapshot: snapshot,
+                                                snapshotGeneration: context.snapshotGeneration)
+                )
+                metrics.totalDuration = started.duration(to: clock.now)
+                return .steps([step], metrics: metrics, route: .local)
+            }
         }
 
         // "continua rolando pra baixo até eu falar pare": the loop repeats the step; no model is asked.
@@ -665,6 +681,58 @@ public struct TurnRouterEngine: TurnRouting, Sendable {
         let action = Action.click(target: .element(id), button: .left, count: 1)
         return ActionStep(id: UUID(), action: action, origin: .planner,
                           provenance: Self.provenance(for: action, snapshot: snapshot, snapshotGeneration: generation))
+    }
+
+    /// The one of the videos and songs in view that `play` names, pressed; or the question of which. Nil when the page lists none
+    /// that may be it.
+    private func shownDecision(
+        _ play: PlayByName, _ transcript: Transcript, on snapshot: AccessibilitySnapshot, screenImage: ImagePayload?,
+        context: RouterSessionContext, metrics: RoutingMetrics, started: ContinuousClock.Instant
+    ) async throws -> RouteDecision? {
+        guard play.mayBeListed(on: snapshot) else { return nil }
+        let shown = ShownByName(snapshot)
+        var metrics = metrics, pressed: (item: ShownByName.Item, route: RouterRouteKind)?
+        let found = shown.find(play), offer = shown.offer(for: play)
+        if case let .one(item) = found {
+            pressed = (item, .local)
+        } else if offer == nil {
+            return nil
+        } else if found == .none, let item = try await itemPointedAt(shown.items, by: transcript, screenImage: screenImage, context: context, metrics: &metrics) {
+            pressed = (item, .decision)
+        }
+        metrics.totalDuration = started.duration(to: ContinuousClock().now)
+        guard let pressed else { return .unableToDecide(message: offer?.question() ?? "", metrics: metrics) }
+        let action = Action.click(target: .element(pressed.item.element.id), button: .left, count: 1)
+        let step = ActionStep(id: UUID(), action: action, rationale: PlayByName.shownRationale, origin: .planner,
+                              provenance: Self.provenance(for: action, snapshot: snapshot, snapshotGeneration: context.snapshotGeneration))
+        return .steps([step], metrics: metrics, route: pressed.route)
+    }
+
+    /// Asked of the decision model once, with the picture of the screen, only when the person pointed and nothing in view sounds
+    /// like what was heard. Nil when it is not sure, does not answer in the time any decision has, or there is none.
+    private func itemPointedAt(
+        _ items: [ShownByName.Item], by transcript: Transcript, screenImage: ImagePayload?, context: RouterSessionContext,
+        metrics: inout RoutingMetrics
+    ) async throws -> ShownByName.Item? {
+        guard let provider = decisionProvider else { return nil }
+        let image = await sendable(decisionScreenImage(screenImage), context.pictureCheck)
+        let request = decisionBatchBuilder.makePointedRequest(transcript, among: items, screenImage: image)
+        let info = DecisionCallReport.imageSummary(for: request)
+        let asked = decisionClock.now()
+        var outcome = DecisionCallReport.Outcome.ok, response: DecisionResponse?
+        do {
+            response = try await withDecisionTimeout(provider: provider, request: request)
+        } catch {
+            metrics.decisionTimedOut = error is RoutingTimeout
+            outcome = Task.isCancelled ? .cancelled : error is RoutingTimeout ? .timedOut : .failed(TextModelCallReport.kind(of: error))
+        }
+        let elapsed = decisionClock.now() - asked
+        metrics.decisionDuration = elapsed
+        onDecisionCall?(DecisionCallReport(
+            providerID: provider.id.rawValue, model: response?.usage.model, duration: elapsed, hasImage: info.hasImage,
+            imageBytes: info.bytes, imageWidth: info.width, imageHeight: info.height, outcome: outcome))
+        try Task.checkCancellation()
+        return response.flatMap { decisionBatchBuilder.pointedItem(from: $0, among: items) }
     }
 
     /// The search results a request with a second order asks for first: of a site of the table, or of the web when
@@ -1657,9 +1725,10 @@ extension TurnRouterEngine: TurnRouter, EarlyRoundPlanning {
             return fast.route == .planner ? .noScreen : .localRoute
         case let .probableRoute(prepared):
             guard prepared.route == .planner || prepared.route == .decision else { return .localRoute }
-            // A named thing to play needs no model, so no call is started while the name is still being said.
-            guard PlayByName.read(transcript, front: context.snapshot?.app,
-                                  windowTitle: context.snapshot?.windowTitle) == nil else { return .localRoute }
+            // A named thing to play needs no model, so no call is started while the name is still being said. One that is only
+            // looked for in view may still need it.
+            if let play = PlayByName.read(transcript, front: context.snapshot?.app, windowTitle: context.snapshot?.windowTitle),
+               play.page != nil || play.isPointed { return .localRoute }
             guard let snapshot = context.snapshot else { return .noScreen }
             // A compound request ("abre o Notas e …") first runs its local step and plans the rest from the screen
             // it leaves; an ordinal or a page's own search closes on the screen; a plain web search with nothing

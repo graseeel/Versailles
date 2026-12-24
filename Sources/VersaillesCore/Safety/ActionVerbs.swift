@@ -102,7 +102,7 @@ enum ActionVerbs {
     private static let labelCommit = forms(["aceitar", "atender", "ligar", "participar", "ingressar", "bloquear", "substituir"])
         .union(["accept", "answer", "call", "join", "block", "replace", "overwrite", "seguir", "siga", "follow"])
     /// For free, unless the rest of the label says more (`PaidFollow`).
-    private static let labelFollow = forms(["inscrever"]).union(["seguir", "siga", "follow", "subscribe"])
+    static let labelFollow = forms(["inscrever"]).union(["seguir", "siga", "follow", "subscribe"])
 
     /// Longest text of a link or a list item still read as a command; past it, it is a headline or a content.
     private static let commandWordLimit = 6

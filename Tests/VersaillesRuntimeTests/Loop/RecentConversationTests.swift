@@ -301,15 +301,19 @@ struct ConversationTurnTests {
         var flows: Set<SensitiveFlow> = [], telling: LoopLatch?
         /// What the page under the step was about, when that is not what comes after it.
         var flowsUnderTheStep: Set<SensitiveFlow>?
+        /// Those of `flows` that only the name of the page suggests.
+        var hinted: Set<SensitiveFlow> = []
         /// Holds the screen after a step, which comes with the request already over.
         var reading: LoopLatch?
         private var last: LoopTestHarness?
         private struct Page: StepGateContextEnrichmentProvider {
-            let flows: Set<SensitiveFlow>, underTheStep: Set<SensitiveFlow>?, telling: LoopLatch?
+            let flows: Set<SensitiveFlow>, underTheStep: Set<SensitiveFlow>?, hinted: Set<SensitiveFlow>, telling: LoopLatch?
             func enrichment(for step: ActionStep, snapshot: AccessibilitySnapshot?) async -> StepGateContextEnrichment {
-                guard case .wait = step.action else { return .init(sensitiveFlows: underTheStep ?? flows) }
-                await telling?.enterAndWait()
-                return .init(sensitiveFlows: flows)
+                let isAlone = if case .wait = step.action { true } else { false }
+                var page = StepGateContextEnrichment(sensitiveFlows: isAlone ? flows : underTheStep ?? flows)
+                page.hintedFlows = hinted
+                if isAlone { await telling?.enterAndWait() }
+                return page
             }
         }
         var snapshot = AccessibilitySnapshot(app: AppRef(bundleID: "dev.test.notes", name: "Notes", pid: 3), elements: [
@@ -328,7 +332,8 @@ struct ConversationTurnTests {
             let harness = LoopTestHarness(
                 time: time, observer: observer,
                 router: FakeTurnRouter(routeHandler: { try await router.route(transcript: $0, context: $1) }),
-                executor: executor, overlay: overlay, recentRequest: recent, gateContextEnrichmentProvider: flows.isEmpty ? nil : Page(flows: flows, underTheStep: flowsUnderTheStep, telling: telling))
+                executor: executor, overlay: overlay, recentRequest: recent,
+                gateContextEnrichmentProvider: flows.isEmpty ? nil : Page(flows: flows, underTheStep: flowsUnderTheStep, hinted: hinted, telling: telling))
             let now = Date()
             var transcript = Transcript(
                 id: UUID(), text: text, isFinal: true, locale: locale, startedAt: now, updatedAt: now, providerID: "apple-speech",

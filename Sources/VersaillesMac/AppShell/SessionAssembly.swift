@@ -357,7 +357,7 @@ public struct SessionAssembly: Sendable {
                 input: any InputDriver, applications: any ApplicationController,
                 microphone: any AudioInput, speakers: any AudioOutput, overlay: any Overlay,
                 observer: (any Observer)? = nil,
-                gateEnrichment: any StepGateContextEnrichmentProvider = SessionGateEnrichment(),
+                gateEnrichment: (any StepGateContextEnrichmentProvider)? = nil,
                 installedApplications: (any FastPathApplicationResolving)? = nil,
                 acceptsInput: @escaping @MainActor @Sendable (UserInputEvent, Point?) -> Bool = { _, _ in true },
                 confirmationPreferences: any ConfirmationPreferencesStore = UserDefaultsConfirmationPreferencesStore(),
@@ -380,7 +380,7 @@ public struct SessionAssembly: Sendable {
         listening = SharedMicrophone(microphone, tail: tail, mayOpen: mayOpenStopMicrophone ?? Self.microphoneIsAllowed)
         self.speakers = AssistantSpeakers(speakers, tail: tail)
         self.overlay = overlay
-        self.gateEnrichment = gateEnrichment
+        self.gateEnrichment = gateEnrichment ?? SessionGateEnrichment(readAddress: { await accessibility.address(of: $0) })
         self.installedApplications = installedApplications
         self.acceptsInput = acceptsInput
     }

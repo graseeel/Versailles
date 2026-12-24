@@ -750,6 +750,26 @@ public final class AXAccessibilityReader: AccessibilityReader, @unchecked Sendab
         }
     }
 
+    public func address(of approved: ScreenElement) async -> URL? {
+        guard approved.app?.pid != ownProcessID, environment.isProcessTrusted() else { return nil }
+        let entry = state.read { value -> (recorded: ScreenElement, handle: AXUIElement)? in
+            if let pinned = value.pinned.first(where: { $0.recorded.id == approved.id }) { return (pinned.recorded, pinned.handle) }
+            guard let recorded = value.latestSnapshot?.elements.first(where: { $0.id == approved.id }),
+                  let handle = value.handles[approved.id] else { return nil }
+            return (recorded, handle)
+        }
+        guard let entry, (try? requireExternal(entry.handle, operation: "read link address", element: approved.id)) != nil else { return nil }
+        let attributes = AXAttributeReader(
+            messagingTimeout: axMessagingTimeout,
+            timeBudget: AccessibilityTimeBudget(limitNanoseconds: Self.writtenFieldReadNanoseconds, nowNanoseconds: nowNanoseconds),
+            requests: requests
+        )
+        // A page draws itself again all the time: an id of the last reading may name another link by now.
+        guard let live = liveElement(at: entry.handle, id: approved.id, recorded: entry.recorded, attributes: attributes),
+              ElementIdentity.mismatch(approved: approved, live: live, approvedValueIsRedacted: true) == nil else { return nil }
+        return attributes.url(entry.handle, "AXURL")
+    }
+
     /// The handles are taken now, so that a reading that numbers the screen again changes nothing here.
     public func signs(of elements: [ElementID]) async -> (@Sendable () async -> [ElementSigns?])? {
         guard environment.isProcessTrusted() else { return nil }

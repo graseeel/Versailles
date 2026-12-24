@@ -52,7 +52,7 @@ O Versailles é responsável por:
 | ID | Adversário / origem do erro | Vetores principais | Observações |
 |---|---|---|---|
 | ADV1 | Página, e-mail, documento ou notificação maliciosa | instruções embutidas em texto visível ou invisível; links falsos; botões enganosos; comandos escondidos em OCR/AX | principal vetor de injeção de prompt |
-| ADV2 | Terceiros no ambiente, TV, rádio ou vídeo | comandos de voz dirigidos ao agente; confirmações falsas como “sim, confirma”; áudio sobreposto ao usuário | particularmente relevante em sessão de microfone aberto |
+| ADV2 | Terceiros no ambiente, TV, rádio ou vídeo | comandos de voz dirigidos ao agente; confirmações falsas como “sim, confirma”; áudio sobreposto ao usuário | particularmente relevante em sessão de microfone aberto; quem desliga a pergunta de publicar e enviar sem o atalho (política do SafetyGate, 6.6) aceita que alguém perto do Mac publique ou envie, e o que o Mac toca continua perguntando |
 | ADV3 | Provedor remoto comprometido, malicioso ou com vazamento | retenção indevida, vazamento de evidências, respostas manipuladas, modelo trocado, custo abusivo | BYOK reduz dependência de um único fornecedor, mas não elimina exposição |
 | ADV4 | Malware local ou processo hostil no mesmo usuário | leitura de arquivos, Keychain, memória, eventos de input, capturas e logs; adulteração do app | defesa completa fora de escopo; retenção mínima reduz impacto |
 | ADV5 | Erro do próprio agente | clique errado, mira imprecisa, alvo AX incorreto, alucinação do planejador, interpretação ambígua, ação sobre frame velho | não exige adversário externo; precisa de gate, verificação e interrupção |

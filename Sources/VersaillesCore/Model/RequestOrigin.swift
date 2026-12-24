@@ -67,6 +67,9 @@ public enum RequestSpeaker: String, Hashable, Codable, Sendable {
     case caller
     /// Somebody near a microphone that was left open: the person, or somebody else in the room.
     case anyone
+    /// The same, when nobody can tell whether this Mac was playing, or whether the words were for the assistant at all. It asks
+    /// all that `anyone` does, whatever the person chose in Ajustes.
+    case overheard
     /// Possibly what this Mac was playing: a video, a call, a voice message. It asks all that `anyone` does, and before
     /// pressing any button not known to be harmless.
     case loudspeaker
@@ -80,7 +83,8 @@ public enum RequestSpeaker: String, Hashable, Codable, Sendable {
         case .person: 0
         case .caller: 1
         case .anyone: 2
-        case .loudspeaker: 3
+        case .overheard: 3
+        case .loudspeaker: 4
         }
     }
 }

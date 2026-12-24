@@ -217,7 +217,7 @@ struct ItemFlowTests {
         }
 
         var shown: [String] { get async { await overlay.states.compactMap(\.1) } }
-        var questions: [String] { get async { await overlay.confirmationRequests.map(\.summary) } }
+        var questions: [String] { get async { await overlay.confirmationRequests.map(\.onScreen) } }
     }
 
     enum Way: CaseIterable, Sendable {

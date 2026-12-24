@@ -195,9 +195,17 @@ public enum InterruptSource: String, CaseIterable, Hashable, Codable, Sendable {
 public struct ConfirmationRequest: Hashable, Codable, Sendable {
     public var id: UUID
     public var summary: String
+    /// `summary` with text of the screen in it, when there is some: only for what is drawn on this Mac. It is not encoded, and
+    /// goes to no voice, event or report.
+    public var shown: String?
     public var risk: RiskLevel
     public var step: ActionStep
     public var expiresAt: Date
+
+    /// The question as it is drawn.
+    public var onScreen: String { shown ?? summary }
+
+    private enum CodingKeys: String, CodingKey { case id, summary, risk, step, expiresAt }
 
     public init(id: UUID, summary: String, risk: RiskLevel, step: ActionStep, expiresAt: Date) {
         self.id = id

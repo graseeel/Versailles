@@ -55,6 +55,8 @@ public struct SafetyStepGateInput: Sendable {
     public var followsSensitiveApplication = false
     /// `StepGateContext.linkAddress`.
     public var linkAddress: URL?
+    /// `StepGateContext.again`.
+    public var again: StepReread?
 
     public init(
         snapshot: AccessibilitySnapshot? = nil,
@@ -211,6 +213,7 @@ public struct SafetyStepGate: StepGate {
         input.frontApplicationWasOpenedByThisRequest = context.frontApplicationWasOpenedByThisRequest
         input.followsSensitiveApplication = context.followsSensitiveApplication
         input.linkAddress = context.linkAddress
+        input.again = context.again
         return await evaluate(step: step, input: input)
     }
 
@@ -418,6 +421,8 @@ public struct SafetyStepGate: StepGate {
         target.isInsidePage = input.isWebPage && Self.isInsidePage(element, in: input.snapshot)
         target.dialogText = input.snapshot.flatMap { DialogText.around(element, in: $0) }
         target.opensAnotherPage = input.isWebPage && element?.role == .link && PageLink.opensAnotherPage(input.linkAddress, from: input.url)
+        target.surroundings = StepSurroundingsReader.read(
+            step, target: element, focus: focusedSnapshotElement, flows: input.sensitiveFlows, again: input.again, in: input.snapshot)
         if SubscriptionButton.opensAPlan(element) { target.mayTakeAPayment = Self.mayTakeAPayment(input.snapshot) }
         let preferences = preferencesStore.load()
         // The rest of the screen is worth reading only when it may decide: for a step that sends, with the question off.
@@ -560,12 +565,14 @@ public struct SafetyStepGate: StepGate {
     /// re-applies the redactor so the contract "nothing secret ever reaches overlay or voice"
     /// does not depend on a single layer.
     private func redacted(_ request: ConfirmationRequest) -> ConfirmationRequest {
-        ConfirmationRequest(
+        var clean = ConfirmationRequest(
             id: request.id,
             summary: redactor.redactText(request.summary).text,
             risk: request.risk,
             step: request.step,
             expiresAt: request.expiresAt
         )
+        clean.shown = request.shown.map { redactor.redactText($0).text }
+        return clean
     }
 }

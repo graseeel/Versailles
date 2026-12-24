@@ -49,6 +49,8 @@ struct WebPageSearch: Hashable, Sendable {
         case controls = "AXControlSearchKey"
         case links = "AXLinkSearchKey"
         case texts = "AXStaticTextSearchKey"
+        case textFields = "AXTextFieldSearchKey"
+        case frames = "AXFrameSearchKey"
     }
 
     var kind = Kind.everything

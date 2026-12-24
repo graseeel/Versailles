@@ -7407,8 +7407,10 @@ public actor SessionCoordinator {
     }
 
     /// Where `step`, a Command-N of the request's own, makes its item: in the application in front, when the table of the known ones
-    /// or its menu says so (`ItemApplications.isMade`); by a button of the page in front; else in the application for that kind
-    /// (`NewItemPlace`). One that nobody knows and whose menu does not say gets the shortcut, as ever; with `isCertain`, it does not.
+    /// or its menu says so (`ItemApplications.says`); by a button of the page in front; else in the application for that kind
+    /// (`NewItemPlace`). A note, a sheet, a presentation or an e-mail goes to no application on a guess
+    /// (`ItemApplications.needsSaying`), unless the person pointed at it: "abre o X e …", "… aqui". A document or a file there
+    /// gets the shortcut unless its menu names another thing (`ItemApplications.isMade`); with `isCertain`, it has to say so.
     ///
     /// `onlyMakes`: all that is left to do is the item itself, with its title and a text that the words of the request are enough for.
     private func itemPlace(
@@ -7423,18 +7425,33 @@ public actor SessionCoordinator {
         let mayGo = ItemApplications.kinds.contains(kind) || isMail
         // A window of the assistant's own makes nothing.
         let isOurs = mayGo && AgentProcessIdentity().matches(front)
+        let saidHere = turnOpenedApplication == nil && ItemApplications.saysHere(transcript.text)
         if !isOurs {
             let title = await commandNMenuTitle(of: front, from: probe)
             guard canContinueGeneration(generation) else { return .here }
             if title == nil { diagnose("newItem menu probe unavailable app=\(front.bundleID ?? "?") kind=\(kind.rawValue)") }
             let isKnown = ItemApplications.kinds(madeBy: front.bundleID).contains(kind) || title.map { ItemApplications.menuItem($0, names: kind) } == true
-            if isKnown || !isCertain && ItemApplications.isMade(kind, by: front.bundleID, menuItem: title, isMail: isMail) { return .here }
+            if isKnown { return .here }
+            if !isCertain {
+                if turnOpenedApplication != nil || saidHere || !ItemApplications.needsSaying(kind, isMail: isMail) {
+                    if ItemApplications.isMade(kind, by: front.bundleID, menuItem: title, isMail: isMail) { return .here }
+                } else if ItemApplications.says(kind, by: front.bundleID, menuItem: title, isMail: isMail)
+                            // Their mail application, unless it is one that makes none: a browser set for mail.
+                            || isMail && ItemApplications.isMade(kind, by: front.bundleID, menuItem: title, isMail: true)
+                                && Self.sameApplication(applicationResolver?.defaultMailApplication().map(Self.reference(to:)), front) {
+                    return .here
+                }
+            }
         }
         diagnose("newItem menu mismatch app=\(front.bundleID ?? "?") kind=\(kind.rawValue)")
         if kind == .message, !isMail { return .model(note: NewItemPlace.messageNote(application: front.name), isPossible: true) }
         guard mayGo else { return .model(note: Self.missingItemNote(application: front.name, kind: kind), isPossible: false) }
         if turnOpenedApplication == nil, !isOurs, let button = await pageButton(for: kind, isMail: isMail, in: front, generation: generation) {
             return .model(note: NewItemPlace.pageNote(kind: kind, button: button), isPossible: true)
+        }
+        // "Aqui", and the one in front makes none: no other application is opened over it.
+        if saidHere {
+            return .model(note: isMail ? NewItemPlace.messageNote(application: front.name) : Self.missingItemNote(application: front.name, kind: kind), isPossible: isMail)
         }
         let (maker, titles) = await NewItemPlace(resolver: applicationResolver, listing: dependencies.openApplications, probe: probe, timeSource: timeSource)
             .choose(kind, isMail: isMail, besides: front, knowing: commandNMenuTitleCache)

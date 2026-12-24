@@ -75,6 +75,17 @@ struct NewItemRequestTests {
         #expect(decision.actions == [.press(cmdN)], "\(text): \(decision.actions)")
     }
 
+    @Test("Saying where keeps the request whole and local", arguments: [
+        "cria uma nota aqui", "Cria uma nota aqui mesmo.", "cria aqui uma nota", "aqui, cria uma nota", "cria uma nota nova aqui, por favor",
+        "cria uma nota por favor aqui", "cria uma nota nesse app", "faz uma nota neste aplicativo", "create a note here",
+        "new note in this app", "make a new note right here please",
+    ])
+    func sayingWhereIsStillCommandN(_ text: String) {
+        let decision = evaluate(text)
+        #expect(decision.route == .local, "\(text): \(decision.route)")
+        #expect(decision.actions == [.press(cmdN)] && decision.actionItemKinds == [.note], "\(text): \(decision.actions)")
+    }
+
     @Test(arguments: [
         "nova aba", "aba nova", "abre uma nova aba", "abre outra aba", "nova guia", "outra guia",
         "abre uma nova guia", "cria uma guia", "cria uma aba", "new tab", "open a new tab", "open another tab",

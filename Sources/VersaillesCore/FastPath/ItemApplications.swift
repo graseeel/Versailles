@@ -61,6 +61,31 @@ public enum ItemApplications {
             || KnownApplications.runsCommands(bundleID) || KnownApplications.isPasswordManager(bundleID)
     }
 
+    // MARK: - What is not tried blind
+
+    /// The kinds whose shortcut goes to an application the person did not point at only when it says it makes them
+    /// (`says`): in another one, Command-N opens something else, a new chat for a note.
+    public static func needsSaying(_ kind: NewItemKind, isMail: Bool = false) -> Bool {
+        [.note, .spreadsheet, .presentation].contains(kind) || kind == .message && isMail
+    }
+
+    /// Whether the application says it makes `kind`: the table has it, or its menu names it. A menu read with no Command-N and
+    /// one that did not answer both say nothing.
+    public static func says(_ kind: NewItemKind, by bundleID: String?, menuItem: String?, isMail: Bool = false) -> Bool {
+        if kinds(madeBy: bundleID).contains(kind) { return true }
+        if isMail, kind == .message, let bundleID, mailApplications.contains(bundleID.lowercased()) { return true }
+        return menuItem.map { names(kind, in: TextNormalizer.words(TextNormalizer.normalize($0))) } ?? false
+    }
+
+    /// The mail applications of the Mac and of Office. Not rows of the table, which choose where to open: an e-mail goes to
+    /// the application the person chose for it.
+    private static let mailApplications: Set<String> = ["com.apple.mail", "com.microsoft.outlook"]
+
+    /// Whether the words say the item goes in the application in front (`NewItemRequest.saysHere`).
+    public static func saysHere(_ text: String) -> Bool {
+        NewItemRequest.saysHere(TextNormalizer.words(TextNormalizer.normalize(text)))
+    }
+
     // MARK: - The menu
 
     /// Whether the application in front makes `kind` with Command-N. `menuItem`: how its menu calls that item, nil when it
@@ -68,7 +93,7 @@ public enum ItemApplications {
     ///
     /// A title that names another thing, known here ("Nova janela") or not ("New Playlist"), is of another thing. One that
     /// names nothing ("Novo…"), or no title at all, leaves it to what the application is known for; of one nobody knows,
-    /// the shortcut is tried, as it always was.
+    /// the shortcut is tried. For the kinds of `needsSaying` this is only of an application the person pointed at.
     public static func isMade(_ kind: NewItemKind, by bundleID: String?, menuItem: String?, isMail: Bool = false) -> Bool {
         guard kinds.contains(kind) || kind == .message && isMail else {
             return menuItem.map { NewItemKind.menuItemTitleMatches($0, requested: kind) } ?? true

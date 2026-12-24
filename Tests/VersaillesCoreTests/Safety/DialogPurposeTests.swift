@@ -103,7 +103,8 @@ struct DictatedShortcutTests {
     @Test("the verb instead of the keys runs as before")
     func byTheVerb() throws {
         #expect(try verdict("press cmd+shift+d", "Mensagem", role: .textArea, in: mail, said: "envia o e-mail") == .allow)
-        #expect(try verdict("press cmd+delete", "nota.pdf", role: .row, origin: .fastPath, clean: true, said: "apaga esse arquivo") == .allow)
+        let finder = AppRef(bundleID: "com.apple.finder", name: "Finder", pid: 6)
+        #expect(try verdict("press cmd+delete", "nota.pdf", role: .row, in: finder, origin: .fastPath, clean: true, said: "apaga esse arquivo") == .allow)
         #expect(try verdict("press opt+cmd+l", "x", role: .row, origin: .fastPath, clean: true, said: "abre a pasta downloads") == .allow)
     }
 }

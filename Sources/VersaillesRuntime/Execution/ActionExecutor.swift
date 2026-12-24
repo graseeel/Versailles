@@ -664,6 +664,7 @@ public struct ActionExecutor: Sendable {
                         mayBreakTheLine: step.mayBreakTheLine,
                         readsBackText: step.rationale != ActionStep.directWriteRationale,
                         mayHover: BarGoal(of: step, on: approvedTarget) == nil,
+                        deleting: step.deletedItem,
                         style: style,
                         tracker: tracker,
                         pointer: pointer
@@ -945,6 +946,7 @@ public struct ActionExecutor: Sendable {
         mayBreakTheLine: Bool = false,
         readsBackText: Bool = true,
         mayHover: Bool = true,
+        deleting deletedItem: AskedDeletion.Item? = nil,
         style: ActionStyle,
         tracker: StepMetadataTracker,
         pointer: StepPointer
@@ -1091,7 +1093,8 @@ public struct ActionExecutor: Sendable {
             // Keystrokes go to whichever application is in front, not to the one that owns the element.
             try await bringTargetToFront(approvedTarget)
             _ = try await awaitFocus(focused, sameElement: acts, forKey: true)
-            // The wait for the focus can take long enough for another application to come forward.
+            // The wait for the focus can take long enough for another application to come forward, or another item to be chosen.
+            if let deletedItem { try await requireSame(deletedItem) }
             try await requireFront(approvedTarget)
             await tracker.use(.keys)
             try await input.execute(.press(combo))
@@ -1121,13 +1124,15 @@ public struct ActionExecutor: Sendable {
             await tracker.markEffectApplied()
 
         case let .performElementAction(elementID, name):
+            if let deletedItem { try await requireSame(deletedItem) }
             let element = try await pinElement(elementID, approvedTarget: approvedTarget)
             try Task.checkCancellation()
             await tracker.use(.accessibility)
             if let titles = ItemDeletion.menuTitles(for: name) {
                 // The menu takes what is chosen now, which has to be the very item that was judged.
-                guard let menuCommand, element.isSelected, let app = element.app ?? approvedApplication else {
-                    throw VersaillesError.unsupported("The item is not the one chosen in its list, or there is no menu to press")
+                guard element.isSelected else { throw ApprovedElementError.changed(elementID, attribute: "selection") }
+                guard let menuCommand, let app = element.app ?? approvedApplication else {
+                    throw VersaillesError.unsupported("There is no menu to press")
                 }
                 switch await menuCommand.pressMenuItem(titledAnyOf: titles, in: app, timeout: ItemDeletion.menuTimeout) {
                 case .pressed: await tracker.markEffectApplied()
@@ -2751,6 +2756,33 @@ public struct ActionExecutor: Sendable {
             throw TargetResolutionError.targetNotApproved(id)
         }
         return try await accessibility.pin(approvedTarget)
+    }
+
+    /// Fails unless what is about to be deleted is still what was judged: the line still says what it said and, for what takes whatever is chosen,
+    /// that line is chosen, with no other. Only those few elements are asked.
+    private func requireSame(_ item: AskedDeletion.Item) async throws {
+        if let list = item.list {
+            let isInSight = item.firstText == nil
+            switch await accessibility.selection(in: list) {
+            case let .items(count, first)?:
+                // A list that says nothing is chosen, with a line that is, speaks of something else.
+                guard count == item.count || count == 0 && isInSight, isInSight || ElementIdentity.isSameValue(item.firstText, first, approvedIsRedacted: true) else {
+                    throw ApprovedElementError.changed(list.id, attribute: "selection")
+                }
+            default:
+                guard isInSight else { throw ApprovedElementError.changed(list.id, attribute: "selection") }
+            }
+        }
+        if let line = item.line {
+            guard try await accessibility.pin(line).isSelected else { throw ApprovedElementError.changed(line.id, attribute: "selection") }
+        }
+        // Its name, and half of the rest: the time of a note goes on changing.
+        var changed = 0
+        for (place, text) in item.texts.enumerated() {
+            if let live = try? await accessibility.pin(text), ElementIdentity.isSameValue(text.value, live.value, approvedIsRedacted: true) { continue }
+            changed += 1
+            guard place > 0, changed * 2 <= item.texts.count - 1 else { throw ApprovedElementError.changed(text.id, attribute: "text of the item") }
+        }
     }
 
     private func pinEnabledElement(_ id: ElementID, approvedTarget: ScreenElement?) async throws -> ScreenElement {

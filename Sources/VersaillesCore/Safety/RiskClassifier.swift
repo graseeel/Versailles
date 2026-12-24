@@ -701,7 +701,7 @@ public enum RiskClassifier {
             "pedir agora", "pedir ja", "peca agora", "peca ja", "pedir de novo", "pedir novamente", "pedir comida",
             "order now", "reorder",
         ]) || ActionVerbs.opens(context.target.element, with: .pay) || isBareOrderLabel(context.target.element)
-            || signs(context.target.element) || offersMoney(context.target.element) || (paymentFlow && containsAny(text, ["accept", "aceitar", "confirm", "confirmar"])) {
+            || signs(context.target.element) || offersMoney(context.target.element) || cancelsWhatIsBooked(context.target.element) || (paymentFlow && containsAny(text, ["accept", "aceitar", "confirm", "confirmar"])) {
             return (.high, flows.contains(.banking) ? [.payment] : [.payment, .purchase])
         }
 
@@ -975,12 +975,33 @@ public enum RiskClassifier {
         commands(element, upTo: .max).contains { SendingPlace.signs($0) && (isAButton(element) || $0[0] == "sign" && !["of", "language"].contains($0.dropFirst().first)) }
     }
 
+    /// "Cancelar consulta", "Cancel my flight": what was booked or signed up for ends at the press, as with "Cancelar pedido", and the place may
+    /// not come back. "Cancelar" alone gives up, and so do "Cancelar edição do evento" and "Cancel event editing": what is cancelled is the
+    /// first noun, and in English the last one.
+    static func cancelsWhatIsBooked(_ element: ScreenElement?) -> Bool {
+        commands(element).contains { words in
+            guard ActionVerbs.cancel.contains(words[0]) else { return false }
+            let thing = words.dropFirst().drop { ["o", "a", "os", "as", "sua", "seu", "minha", "meu", "esta", "este", "essa", "esse", "the", "my", "your", "this"].contains($0) }
+                .prefix { !["de", "do", "da", "dos", "das", "com", "em", "no", "na", "para", "of", "for", "with", "on", "at", "in"].contains($0) }
+            return thing.first.map(booked.contains) == true || thing.last.map(bookedInEnglish.contains) == true
+        }
+    }
+    private static let booked: Set<String> = [
+        "consulta", "consultas", "reuniao", "reunioes", "evento", "eventos", "compromisso", "agendamento", "viagem", "corrida", "passagem", "passagens", "voo", "voos",
+        "ingresso", "ingressos", "matricula", "inscricao", "plano", "hospedagem", "aula",
+    ]
+    private static let bookedInEnglish: Set<String> = [
+        "appointment", "appointments", "meeting", "meetings", "event", "events", "booking", "bookings", "reservation", "trip", "ride", "flight", "flights", "ticket",
+        "tickets", "membership", "plan", "enrollment", "registration", "stay", "class",
+    ]
+
     /// "Dar lance", "Place your bid", "Make an offer": it buys, if the other side takes it. The verb and the thing together.
     private static func offersMoney(_ element: ScreenElement?) -> Bool {
         commands(element).contains { offering.contains($0[0]) && !offers.isDisjoint(with: $0.dropFirst()) }
     }
-    private static let offering: Set<String> = ["dar", "dê", "dá", "fazer", "faz", "faça", "place", "make"]
-    private static let offers: Set<String> = ["lance", "lances", "oferta", "ofertas", "bid", "bids", "offer", "offers"]
+    static let offering: Set<String> = ["dar", "dê", "dá", "fazer", "faz", "faça", "place", "make"]
+    private static let offers: Set<String> = Set(["lance", "lances", "oferta", "ofertas", "bid", "bids", "offer", "offers"]).union(bets)
+    static let bets: Set<String> = ["aposta", "apostas", "bet", "bets"]
 
     /// "Adicionar membro", "Make admin": "convidar" in other words. "Adicionar tarefa" adds a thing, and "Torne-se membro" is about
     /// the person.

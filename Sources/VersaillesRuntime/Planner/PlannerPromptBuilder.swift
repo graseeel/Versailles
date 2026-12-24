@@ -128,7 +128,14 @@ public struct PlannerPromptBuilder: Sendable {
         // the model may neither ask for it nor use it, on every round, the first one included.
         let withheld = PlannerRoundPolicy.withheldDataNote(WithheldRequestData.kinds(in: transcript.text))
         let hints = RequestHints.note(for: transcript.text, now: transcript.updatedAt, calendar: calendar)
-        let notes = [citedApplicationsNote(citedApplications), withheld, hint, hints, note].reduce(nil, PlannerRoundPolicy.joinedNotes)
+        // The text of a field that goes with a hint may have been written by anybody: it is data as the rest of the screen, never in the block
+        // below, which is the only one that the fixed text does not call so.
+        let told = hint?.split(separator: WritingPlan.dataFollows, maxSplits: 1, omittingEmptySubsequences: false).map(String.init) ?? []
+        if told.count > 1 {
+            var stringCache: [[UInt32]: String] = [:]
+            userContent.append(.text(dataBlock(tag: "screen", content: told[1], stringCache: &stringCache)))
+        }
+        let notes = [citedApplicationsNote(citedApplications), withheld, told.first, hints, note].reduce(nil, PlannerRoundPolicy.joinedNotes)
         if let note = notes?.trimmingCharacters(in: .whitespacesAndNewlines),
            !note.isEmpty {
             userContent.append(.text("<runtime>\n\(note)\n</runtime>"))

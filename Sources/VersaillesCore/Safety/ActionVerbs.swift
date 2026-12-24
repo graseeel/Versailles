@@ -92,7 +92,12 @@ enum ActionVerbs {
 
     private static let labelSend = send.union(forward).subtracting(forms(["avisar", "disparar"]))
         .union(forms(["transmitir", "despachar"]))
-    private static let labelPay = pay.union(forms(["alugar"])).union(["reserve", "rent"])
+    private static let labelPay = pay.union(forms(["alugar"])).union(["reserve", "rent"]).union(bet).union(sell).union(forms(["arrematar"]))
+        .subtracting(["aposta", "venda"])   // Sections and kinds: "Venda", "Aposta simples".
+    /// They take money at the press, as buying does. A request with one of them asks for no other payment (`RequestIntent.asksForTheSame`).
+    static let bet = forms(["apostar"]).union(["bet"])
+    static let sell = forms(["vender"]).union(["sell"])
+    static let cancel = forms(["cancelar", "desmarcar"]).union(["cancel"])
     private static let labelDelete = delete.subtracting(discard)
     private static let labelClose = forms(["fechar", "sair", "desconectar", "deslogar"])
     private static let labelInstall = forms(["instalar"])

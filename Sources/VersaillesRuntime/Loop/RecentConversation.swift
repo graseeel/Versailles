@@ -163,9 +163,11 @@ public final class RecentConversation: Sendable {
         var ended = 0
         /// How many times only the exchanges up to then were (`forgetExchanges`).
         var cleared = 0
+        /// What was changed in a text, oldest first, and whether something else was done since.
+        var changes: [ChangedText] = [], didMore = false
 
         /// Only the counts stay, and that it was talked to.
-        mutating func drop() { (exchanges, at, notForIt) = ([], nil, 0) }
+        mutating func drop() { (exchanges, at, notForIt, changes, didMore) = ([], nil, 0, [], false) }
     }
 
     private final class Box: @unchecked Sendable {
@@ -225,7 +227,8 @@ public final class RecentConversation: Sendable {
 
     /// `begun`: `timesForgotten` when the request began. One that was still running when the screen was locked is not kept
     /// either. `cleared`: `timesCleared` when it ended, for one noted later than that: what was forgotten meanwhile stays forgotten.
-    func note(_ exchange: Exchange, at now: ContinuousClock.Instant, begun: Int? = nil, cleared: Int? = nil) {
+    /// `changes`: the ones of a text that there are now to go back from; nil when it did nothing to one.
+    func note(_ exchange: Exchange, at now: ContinuousClock.Instant, begun: Int? = nil, cleared: Int? = nil, changes: [ChangedText]? = nil) {
         guard !Self.isSensitive(exchange) else { return forget() }
         var exchange = exchange
         if let text = exchange.text {
@@ -247,7 +250,32 @@ public final class RecentConversation: Sendable {
             kept.exchanges = (kept.exchanges + [exchange]).suffix(Self.kept)
             kept.at = now
             kept.notForIt = 0
+            if let changes {
+                (kept.changes, kept.didMore) = (changes.suffix(ChangedText.kept), false)
+            } else if case let .did(steps) = exchange.outcome, !steps.allSatisfy({ $0 == "press cmd+z" }) {
+                kept.didMore = true
+            }
         }
+    }
+
+    // MARK: - A text as it was
+
+    /// What was changed in a text, oldest first; empty once the time passed.
+    func changes(now: ContinuousClock.Instant) -> [ChangedText] {
+        box.with { Self.isRecent($0.at, now, Self.window) ? $0.changes : [] }
+    }
+    /// Nobody knows any more what a text was: a change of it was stopped halfway.
+    func forgetChanges() { box.with { $0.changes = [] } }
+
+    /// What `said` asks to have back of the last change. With something else done since, only words that name a text are of it; and words
+    /// nobody called for are, only right after it.
+    func goingBack(_ said: Transcript, now: ContinuousClock.Instant, with engine: FastPathEngine) -> GoingBack? {
+        guard !changes(now: now).isEmpty, let going = engine.goingBack(in: said.text) else { return nil }
+        let isRightAfter = box.with { Self.isRecent($0.at, now, Self.questionWindow) }, hasMore = box.with { $0.didMore }
+        if hasMore, WritingRequest.noun(naming: TextNormalizer.words(TextNormalizer.normalize(said.text))[...]) == nil { return nil }
+        guard isRightAfter || said.origin != .openMicrophone || said.conversation == .silence && !said.isJudgedRequest
+                || Addressing.stripWake(normalized: TextNormalizer.normalize(said.text), original: said.text, config: engine.config).hasWakeWord else { return nil }
+        return going
     }
 
     /// The model said that words let in by `mayGoOn` are not for it. Nothing else of them is kept, and they do not make the last
@@ -395,6 +423,7 @@ public final class RecentConversation: Sendable {
         if isTalking(Self.questionWindow), SmallTalk.asksToTalk(request) { return true }
         guard let last else { return nil }
         let engine = FastPathEngine()
+        if isWithin(Self.questionWindow), !changes(now: now).isEmpty, !box.with({ $0.didMore }), engine.goingBack(in: request) != nil { return true }
         if let (asked, text) = Self.writing(request, after: exchanges(now: now), with: engine), let text, asked.kind != .compose,
            Self.reaches(text, asked, in: request, now: now, with: engine), !OpenMicrophoneFilter.isSaidToSomebody(request) { return true }
         if mayAnswer(request, locale: locale, now: now) { return !SpokenArithmetic.isOffered(request) }

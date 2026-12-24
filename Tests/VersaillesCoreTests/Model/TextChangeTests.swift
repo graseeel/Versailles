@@ -330,6 +330,74 @@ struct TextChangeTests {
         #expect(TextChange.fit(new, over: Self.note, for: TextIntent(said), said: said) == fit)
     }
 
+    /// One thing out of a short list, with the "e" that the last two get: one word is new, however few there are.
+    @Test(arguments: [
+        ("Tira o ovo", "Pão, ovo, uva", "Pão e uva"), ("tira o feijão da lista", "arroz, feijão, leite, café", "arroz, leite e café"), ("tira o feijão da lista", "arroz\nfeijão\nleite", "arroz\nleite"),
+        ("tira a água da lista de compras", "Pão, ovo, uva, sal, chá, mel, água", "Pão, ovo, uva, sal, chá e mel"), ("remove the beans", "rice, beans, milk", "rice and milk"),
+        ("take the beans off the list", "rice, beans, milk", "rice and milk"), ("corta o Caio dessa lista", "Ana, Caio, Bia", "Ana e Bia"), ("deixa só o arroz", "arroz, feijão, leite", "arroz"),
+    ])
+    func oneThingOfAListGoes(_ said: String, _ old: String, _ new: String) {
+        #expect(TextChange.fit(new, over: old, for: TextIntent(said), said: said) == .inItsPlace)
+    }
+
+    /// What goes is what they named, in whatever words, and what comes in is what they said.
+    @Test(arguments: [
+        ("Tira o leite e põe café e açúcar", "Lista: arroz, feijão e leite", "Lista: arroz, feijão, café e açúcar"), ("já comprei o leite", "arroz\nfeijão\nleite", "arroz\nfeijão"),
+        ("não precisa mais do leite", "arroz\nfeijão\nleite", "arroz\nfeijão"), ("risca o leite", "arroz\nfeijão\nleite", "arroz\nfeijão"), ("I don't need the milk anymore", "rice\nbeans\nmilk", "rice\nbeans"),
+        ("cross out the milk", "rice\nbeans\nmilk", "rice\nbeans"), ("já paguei a luz", "pagar luz\nlevar o Thor no veterinário\ncomprar ração", "levar o Thor no veterinário\ncomprar ração"),
+    ])
+    func whatTheyNamedMayGo(_ said: String, _ old: String, _ new: String) {
+        #expect(TextChange.fit(new, over: old, for: TextIntent(said), said: said) == .inItsPlace)
+    }
+
+    /// And nothing else does: another line, all of the list, or the order typed over it.
+    @Test(arguments: [
+        ("já comprei o leite", "arroz\nfeijão\nleite\ncafé", "arroz"), ("já paguei a luz", "pagar luz\nlevar o Thor no veterinário\ncomprar ração", "comprar ração"),
+        ("tira o leite", "Lista: arroz, feijão e leite", "tira o leite"), ("acrescenta café", "arroz\nfeijão\nleite", "arroz\ncafé"), ("tira o leite", "arroz\nfeijão\nleite", "Baleias dormem de pé no mar"),
+        ("põe café", "arroz\nfeijão\nleite", "feijão\ncafé"), ("põe em ordem alfabética", "arroz\nfeijão\nleite\ncafé", "arroz\ncafé"), ("um por linha", "Ana, Caio, Bia e Davi", "Ana\nBia"),
+    ])
+    func whatNobodyNamedStays(_ said: String, _ old: String, _ new: String) {
+        #expect(TextChange.fit(new, over: old, for: TextIntent(said), said: said) != .inItsPlace)
+    }
+
+    /// "Põe um embaixo do outro" names nothing to put in: it is the same text in other lines. "Põe o leite embaixo do arroz" does.
+    @Test(arguments: [
+        ("põe um embaixo do outro", TextIntent.revise), ("Coloca um por linha.", .revise), ("um item por linha", .revise), ("põe em ordem alfabética", .revise), ("bota tudo em maiúsculas", .revise),
+        ("separa em linhas", .revise), ("numera os itens", .revise), ("put each one on its own line", .revise), ("one per line", .revise), ("sort it alphabetically", .revise),
+        ("põe o leite embaixo do arroz", .add), ("coloca mais uma linha com o total", .add), ("põe uma linha", .add), ("bota café na lista", .add), ("put milk on the list", .add), ("add a line", .add),
+    ])
+    func theSameWordsInOtherLines(_ said: String, _ intent: TextIntent) { #expect(TextIntent(said) == intent) }
+
+    /// "macarrão" typed at the top by mistake is glued to the word there, and comes apart again.
+    @Test func whatIsLaidOutAnotherWayIsStillThere() {
+        let glued = "macarrãoLista de compras: arroz, feijão e leite.", said = "põe um embaixo do outro"
+        #expect(TextChange.fit("Lista de compras:\narroz\nfeijão\nleite\nmacarrão", over: glued, for: TextIntent(said), said: said) == .inItsPlace)
+        #expect(TextChange.fit("Lista:\narroz", over: glued, for: TextIntent(said), said: said) == .losesSome)
+    }
+
+    /// Lines that became a sentence are all in it, and one that nothing tells is gone.
+    @Test func linesInOneSentence() {
+        let old = "Reunião adiada.\nNova data: quinta.\nTragam os papéis."
+        #expect(!TextChange.loses(old, in: "Olá, pessoal! A reunião foi adiada para quinta-feira. Por favor, tragam os papéis. Obrigado!", for: .revise))
+        #expect(TextChange.loses(old, in: "Olá, pessoal! A reunião foi adiada. Por favor, tragam os papéis. Obrigado!", for: .revise))
+    }
+
+    /// "Tira as gírias" changes words, and leaves out nothing of what was said.
+    @Test func whatGoesMayBeAWayOfSpeaking() {
+        let old = "E aí mano, bora fechar o rolê de sexta? Tamo junto.", said = "tira as gírias"
+        #expect(TextChange.fit("Olá, vamos confirmar o encontro de sexta? Estamos juntos.", over: old, for: TextIntent(said), said: said) == .inItsPlace)
+        #expect(TextChange.fit("Olá, tudo bem com você?", over: old, for: TextIntent(said), said: said) == .losesSome)
+    }
+
+    /// With no word of how, a third of the words tell that it is the same text; new words, and the very ones they said, are another.
+    @Test func theSameToldAnotherWay() {
+        let old = "Preciso do relatório hoje.", kinder = "Oi! Tudo bem? Quando puder, me manda o relatório ainda hoje, por favor? Obrigado!"
+        #expect(TextChange.tellsTheSame(kinder, as: old, said: "tá muito seco") && TextChange.tellsTheSame(kinder, as: old, said: "too blunt"))
+        #expect(!TextChange.tellsTheSame(kinder, as: old, said: "escreve um pedido do relatório"), "they asked for another text")
+        #expect(!TextChange.tellsTheSame("Comprar pão e leite", as: old, said: "tá muito seco") && !TextChange.tellsTheSame("macarrão", as: "arroz\nfeijão\nleite", said: "e macarrão"))
+        #expect(!TextChange.tellsTheSame("Hoje", as: "Oi", said: "hum"))
+    }
+
     // MARK: - Of the same text
 
     /// Most of a text, in another one: the same, changed by hand. A few words may be of any.

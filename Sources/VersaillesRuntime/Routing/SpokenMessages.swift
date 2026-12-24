@@ -669,6 +669,17 @@ public enum SpokenMessages: Sendable {
         }
     }
 
+    /// Whether `text` only lets the person know that there was nothing to do, or nowhere to do it: it answers no question.
+    static func isNotice(_ text: String) -> Bool {
+        if [alreadyPlaying(), alreadySo(), noCaptions(), notFoundOnTheScreen()].contains(text) { return true }
+        return ItemRequest.Action.allCases.contains { action in
+            [false, true].contains { undoes in
+                let around = itemAlreadySo(ItemRequest(action: action, undoes: undoes), "\n").components(separatedBy: "\n")
+                return around.count == 1 ? text == around[0] : text.hasPrefix(around[0]) && text.hasSuffix(around[1])
+            }
+        }
+    }
+
     /// Pressing again would take it back, so nothing was pressed.
     static func itemAlreadySo(_ request: ItemRequest, _ item: String, preferredLanguages: [String] = Locale.preferredLanguages) -> String {
         let pt = isPortuguese(preferredLanguages)

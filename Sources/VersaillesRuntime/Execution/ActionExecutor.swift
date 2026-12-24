@@ -508,6 +508,14 @@ public struct ActionExecutor: Sendable {
         await input.pointerSurroundings()
     }
 
+    public func isSelected(_ element: ScreenElement) async -> Bool? {
+        let live = try? await accessibility.pin(element)
+        // An item that is gone or changed is not the one that was selected.
+        guard Self.takesTextInBlocks(element) else { return live?.isSelected ?? false }
+        guard let live, let selection = try? await accessibility.place(.beside(""), in: live) else { return nil }
+        return !selection.range.isEmpty
+    }
+
     /// The same, and for a scroll without a target the point the wheel goes to (`ScrollAreaChooser`):
     /// `approvedTarget` is then the area to scroll, which needs no keyboard focus.
     public func executeStep(

@@ -864,6 +864,8 @@ LRESULT CALLBACK controlProc(HWND window, UINT message, WPARAM w, LPARAM l, UINT
 }
 
 LRESULT CALLBACK fieldProc(HWND window, UINT message, WPARAM w, LPARAM l, UINT_PTR, DWORD_PTR) {
+    // Windows also asks when only a strip, or nothing, changed. The hint goes over the whole field, so all of it has to be clean.
+    if (message == WM_PAINT) InvalidateRect(window, nullptr, TRUE);
     const LRESULT answer = DefSubclassProc(window, message, w, l);
     if (!g) return answer;
     if (message == WM_CAPTURECHANGED) resume();

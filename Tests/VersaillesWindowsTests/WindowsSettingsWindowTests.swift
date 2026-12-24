@@ -373,6 +373,31 @@ extension WindowsPillTests {
         #expect(fields.map(picture) == empty)
     }
 
+    /// Windows also asks a field to paint itself when only a strip of it, or nothing at all, changed.
+    @Test func theHintIsNotWrittenOverItself() throws {
+        let settings = HiddenSettings([.page(.providers, title: "Primeira"), .row("Um texto"), .text("text", value: "", width: 200, hint: "Padrão")])
+        defer { settings.host.stop() }
+        let window = try #require(settings.window), field = settings.controls("EDIT")[0]
+        var frame = RECT(), place = RECT()
+        GetWindowRect(window, &frame)
+        GetWindowRect(field, &place)
+        let screen = GetDC(nil), dc = CreateCompatibleDC(screen), bitmap = CreateCompatibleBitmap(screen, frame.right - frame.left, frame.bottom - frame.top)
+        defer { DeleteDC(dc); DeleteObject(bitmap); ReleaseDC(nil, screen) }
+        SelectObject(dc, bitmap)
+        func greens(_ x: LONG, _ y: LONG) -> [Int] { (0..<1440).map { Int(GetPixel(dc, x + LONG($0 % 80), y + LONG($0 / 80)) >> 8 & 0xFF) } }
+        func ink(_ greens: [Int]) -> Int { greens.map { abs($0 - greens[0]) }.reduce(0, +) }
+        SendMessageW(field, UINT(WM_PRINT), WPARAM(UInt(bitPattern: dc)), LPARAM(PRF_CLIENT | PRF_ERASEBKGND))
+        let once = greens(0, 0)
+        let shown = (0..<10).map { _ in
+            DwmFlush()
+            PrintWindow(window, dc, UINT(PW_RENDERFULLCONTENT))
+            return greens(place.left - frame.left, place.top - frame.top)
+        }
+        // A picture may come before the hint is there, so the one with the most ink counts. Windows may round a color by one.
+        let most = try #require(shown.max { ink($0) < ink($1) })
+        #expect(ink(once) > 0 && zip(once, most).allSatisfy { abs($0 - $1) <= 2 }, "\(ink(once)) and \(shown.map(ink))")
+    }
+
     @Test func nothingTypedIsLostByOpeningAgainOrClosing() throws {
         let settings = HiddenSettings(sample())
         defer { settings.host.stop() }

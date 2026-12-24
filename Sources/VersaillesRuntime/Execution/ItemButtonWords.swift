@@ -11,6 +11,8 @@ enum ItemButtonWords {
         case names
         /// Pressing it takes the action back: it is done already.
         case undoes
+        /// Pressing it does the action and charges for it ("Subscribe · $4.99/month"), which nobody asked for (`PaidFollow`).
+        case charges
     }
 
     struct Reading: Hashable {
@@ -24,6 +26,10 @@ enum ItemButtonWords {
         let parts = names.flatMap(parts(of:))
         guard !parts.contains(where: isTheOpposite) else { return nil }
         let reading = parts.lazy.compactMap(reading(of:)).first
+        // What charges may come long after the verb, or after a mark, where the rest of a label is somebody's name.
+        if reading.map({ $0.action == .follow && $0.says == .offers }) != false, parts.contains(where: opensByFollowing), PaidFollow.charges(element) {
+            return Reading(action: .follow, says: .charges)
+        }
         // "Reply: Thanks!" is an answer ready to go: it sends its own words, and opens nothing.
         if reading?.action == .comment, !parts.allSatisfy({ Self.reading(of: $0)?.action == .comment }) || element.value?.contains(where: \.isLetter) == true {
             return nil
@@ -33,7 +39,7 @@ enum ItemButtonWords {
 
     /// The same button as `action`, in a menu or in the dialog it opened.
     static func does(_ action: ItemRequest.Action, undoing: Bool, _ element: ScreenElement) -> Bool {
-        guard let reading = reading(of: element), reading.action == action else { return false }
+        guard let reading = reading(of: element), reading.action == action, reading.says != .charges else { return false }
         return undoing ? reading.says == .undoes : reading.says != .undoes
     }
 
@@ -85,7 +91,7 @@ enum ItemButtonWords {
     static let counted: Set<String> = [
         "curtida", "curtidas", "gosto", "gostos", "like", "likes", "resposta", "respostas", "reply", "replies", "comentario", "comentarios",
         "comment", "comments", "repost", "reposts", "retweet", "retweets", "salvo", "salvos", "item", "itens", "bookmark", "bookmarks", "save", "saves",
-        "star", "stars", "estrela", "estrelas", "seguidor", "seguidores", "follower", "followers", "inscrito", "inscritos", "subscriber", "subscribers",
+        "star", "stars", "estrela", "estrelas", "seguidor", "seguidores", "follower", "followers", "seguindo", "following", "inscrito", "inscritos", "subscriber", "subscribers",
         "compartilhamento", "compartilhamentos", "share", "shares", "visualizacao", "visualizacoes", "view", "views", "pessoas", "people", "favorito", "favoritos",
     ]
 
@@ -115,6 +121,14 @@ enum ItemButtonWords {
             return rest.count <= 6 && rest.first.map { !["para", "com", "comprando", "adiante", "lendo", "without", "sem"].contains($0) } ?? true
         }
         return rest.allSatisfy(objects.contains)
+    }
+
+    /// Whether `words` begin as a button that follows somebody, however long they go on. "Seguir para o pagamento" and "Seguir com a
+    /// compra" go on with something else; "Seguir com Pix" does not.
+    private static func opensByFollowing(_ words: [String]) -> Bool {
+        guard let phrase = offers[.follow]?.first(where: { words.starts(with: $0) }) else { return false }
+        guard phrase == ["seguir"], let next = words.dropFirst().first else { return true }
+        return !["para", "comprando", "adiante", "lendo"].contains(next) && (next != "com" || SubscriptionButton.isAWayToPay(words.joined(separator: " ")))
     }
 
     private static let objects: Set<String> = [

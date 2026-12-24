@@ -432,8 +432,7 @@ public enum ConfirmationQuestion {
                 if SafetyTextAnalysis.isFocusedKeyboardAction(action) { named = "an unknown target field" }
                 return
             }
-            guard let name = ConfirmationQuestion.cut(ConfirmationQuestion.name(of: element), limit: ConfirmationQuestion.nameLimit)
-            else { return }
+            guard let name = ConfirmationQuestion.shownName(of: element) else { return }
             let quotedName = "“\(name)”"
             switch element.role {
             case .row, .cell:
@@ -466,9 +465,7 @@ public enum ConfirmationQuestion {
         var impliesApplication = false
 
         init(target: TargetContext) {
-            guard let element = target.element,
-                  let name = ConfirmationQuestion.cut(ConfirmationQuestion.name(of: element), limit: ConfirmationQuestion.nameLimit)
-            else { return }
+            guard let element = target.element, let name = ConfirmationQuestion.shownName(of: element) else { return }
             let quotedName = "“\(name)”"
             switch element.role {
             case .row, .cell:
@@ -515,6 +512,15 @@ public enum ConfirmationQuestion {
         default:
             return nil
         }
+    }
+
+    /// The name of `element` as a question shows it. The price stays, also when a long name is cut or only the help says it: it is
+    /// what the person answers about.
+    public static func shownName(of element: ScreenElement) -> String? {
+        let name = name(of: element), shown = cut(name, limit: nameLimit)
+        guard [.button, .link, .checkbox, .radio, .popUpButton, .menuItem].contains(element.role),
+              let price = PaidFollow.price(on: element), shown?.contains(price) != true else { return shown }
+        return [cut(name, limit: nameLimit - price.count - 3), price].compactMap { $0 }.joined(separator: " · ")
     }
 
     /// Apps whose list items have a name of their own, keyed by lowercased bundle identifier.

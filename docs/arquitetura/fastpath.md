@@ -286,7 +286,11 @@ Mapeamento dos cliques locais do corpus: nas fixtures pt, `Enviar=e12`, `Salvar=
   - **Quem digitou** fica com o campo aberto para responder.
   - No microfone aberto, ela passa em silêncio ou com a voz medida como de alguém na sala. Com som sem medida, não.
   - A tela é lida outra vez. Em outro app ou outra página, a pergunta não vale mais. Na mesma página, o item tem de ser o mesmo (`ItemButtonFinder.still`): o mesmo autor e o texto idêntico, com os números, sem a hora do post e as contagens da barra (`ItemContent`). Se nenhum é idêntico, vale o que está no mesmo lugar e só difere no que a página escreve, como "Mostrar mais". Se saiu, o app diz isso e não escolhe outro.
-- **Já feito** não é clicado de novo, porque desfaria.
+- **Já feito** não é clicado de novo, porque desfaria. "1.234 seguindo" é uma contagem, e o "Seguindo" do menu do site (`AXLandmarkNavigation`) é uma página: nenhum dos dois diz que a pessoa já segue.
+- **Seguir não paga** (`PaidFollow`, Core). O botão que segue e cobra não é clicado: tem valor ("Subscribe · $4.99/month"), outro verbo de pagar ("Inscrever-se e pagar") ou um meio de pagar ("Subscribe with PayPal"). Conta o rótulo inteiro, com o que vem depois de "·", o título, o valor e a ajuda. Conta também "Inscrever-se" sozinho num diálogo que mostra um preço por mês.
+  - Se é o único, a pílula diz que é pago, com o rótulo, e nenhum modelo é chamado. "Clica em…" e o nome dele continua valendo, com as regras de pagar.
+  - Ao lado de "Seguir", vale o grátis. Ao lado de "Seguindo", a resposta é que a pessoa já segue. Um grátis e um pago em partes diferentes da página podem ser de duas pessoas: o modelo lê.
+  - Quem é seguido pode ter nome de preço ou de meio de pagar: "Follow 50 Cent", "Follow PayPal" e "Seguir · 1.234 seguidores" continuam um clique.
 - **Texto do comentário:** só o que foi ditado: o que vem depois do item ("comenta nesse post, que lindo"), depois de dois-pontos, entre aspas ou depois de "dizendo", "escrevendo", "com", "saying". "Comenta que eu adorei", "comenta elogiando a foto" e "comenta uma piada" pedem um texto novo e vão ao modelo.
 - **"Comenta nesse post" e uma pausa:** `SpokenSentence.isComplete` é falso, e a escuta espera o resto. Se nada vier, a resposta é uma dica de como pedir.
 - **Nome do app no comentário:** `SpokenName.written(in:)` corrige "usando Versalhes" e deixa "fui a Versalhes".

@@ -20,9 +20,11 @@ struct WritingByVoiceTests {
         let capabilities: Set<Capability> = [.textInput, .textGeneration, .streamingOutput], canTurnThinkingOff = true
         private let lock = NSLock()
         private var plans: [String], texts: [String], kept: [GenerationRequest] = []
-        /// Runs out of room while it writes, from that text on.
-        private let cutsFrom: Int
-        init(plans: [String], texts: [String], cutsFrom: Int = .max) { (self.plans, self.texts, self.cutsFrom) = (plans, texts, cutsFrom) }
+        /// Runs out of room while it writes, from that text on, and may say so.
+        private let cutsFrom: Int, saysSo: Bool
+        init(plans: [String], texts: [String], cutsFrom: Int = .max, saysSo: Bool = false) {
+            (self.plans, self.texts, self.cutsFrom, self.saysSo) = (plans, texts, cutsFrom, saysSo)
+        }
         var requests: [GenerationRequest] { lock.withLock { kept } }
 
         static func says(_ request: GenerationRequest) -> String {
@@ -40,8 +42,11 @@ struct WritingByVoiceTests {
                 for piece in reply.split(separator: " ", omittingEmptySubsequences: false).joined(separator: "\u{0} ").split(separator: "\u{0}") {
                     $0.yield(.textDelta(String(piece)))
                 }
-                $0.yield(.textDelta("\n"))
-                if isCut { $0.yield(.finished(GenerationUsage(model: "test", outputTokens: request.maxOutputTokens, total: .zero))) }
+                if isCut {
+                    $0.yield(.finished(GenerationUsage(model: "test", outputTokens: request.maxOutputTokens, total: .zero, wasCut: saysSo ? true : nil)))
+                } else {
+                    $0.yield(.textDelta("\n"))
+                }
                 $0.finish()
             }
         }
@@ -83,7 +88,8 @@ struct WritingByVoiceTests {
             return lock.withLock {
                 let place = step.textPlacement?.selection(in: kept, selected: cursor..<cursor), range = place?.range ?? cursor..<cursor
                 let isThere = if case .unlessThere? = step.textPlacement { place?.foundText == true } else { false }
-                let text = Array((isThere ? "" : (place?.before ?? "") + typed).utf16)
+                let before = place.map { $0.before.isEmpty || step.mayBreakTheLine ? $0.before : " " } ?? ""
+                let text = Array((isThere ? "" : before + typed).utf16)
                 var units = Array(kept.utf16)
                 units.replaceSubrange(range, with: text)
                 (kept, cursor) = (String(decoding: units, as: UTF16.self), range.lowerBound + text.count)
@@ -119,6 +125,19 @@ struct WritingByVoiceTests {
         }
     }
 
+    /// What the app in front says of itself. A note is an editor: Return only breaks its lines.
+    private struct Editor: StepGateContextEnrichmentProvider {
+        func enrichment(for step: ActionStep, snapshot: AccessibilitySnapshot?) async -> StepGateContextEnrichment {
+            StepGateContextEnrichment(sensitiveFlows: snapshot?.app.bundleID == browser.bundleID ? [] : [.documentEditing, .plainReturn])
+        }
+    }
+
+    /// Nothing plays on this Mac, so whoever says the name is somebody there.
+    private struct Silence: MediaPlaybackProbing {
+        func isAudioPlaying() async -> Bool? { false }
+        func isAnySoundPlaying() async -> Bool? { false }
+    }
+
     private struct Eyes: Observer {
         let note: Note
         func currentObservation() async throws -> ObservationUpdate { note.screen }
@@ -131,17 +150,22 @@ struct WritingByVoiceTests {
         private(set) var notices: [String] = []
         /// What the last request did.
         private(set) var done: [Action] = []
-        init(note: Note = Note(), plans: [String] = [], texts: [String] = [], cutsFrom: Int = .max) {
-            (self.note, model) = (note, Model(plans: plans, texts: texts, cutsFrom: cutsFrom))
+        /// Whether a text gives way to another when the last request asks if it may, what it asked on the pill, and what a voice would say of it.
+        var says = true
+        private(set) var asked: [String] = [], askedAloud: [String] = []
+        init(note: Note = Note(), plans: [String] = [], texts: [String] = [], cutsFrom: Int = .max, saysSo: Bool = false) {
+            (self.note, model) = (note, Model(plans: plans, texts: texts, cutsFrom: cutsFrom, saysSo: saysSo))
         }
         /// What the model was told in one of its requests, from 0; nil when it had not so many.
         func told(_ index: Int) -> String? { model.requests.dropFirst(index).first.map(Model.says) }
 
         /// Whether the open window takes the words at all.
-        func passes(_ text: String, locale: String = "pt-BR") -> Bool {
-            if let goesOn = recent.conversation.goesOn(text, locale: locale, now: time.source.now()) { return goesOn }
-            let route = FastPathEngine().evaluate(transcript: heard(text, locale), sessionOpen: true, snapshot: nil, lastActionLine: nil).route
-            return OpenMicrophoneFilter.isForTheAssistant(text, route: route)
+        func passes(_ text: String, locale: String = "pt-BR") -> Bool { takes(heard(text, locale)) }
+
+        private func takes(_ words: Transcript) -> Bool {
+            if let goesOn = recent.conversation.goesOn(words.text, locale: words.locale, now: time.source.now()) { return goesOn }
+            let route = FastPathEngine().evaluate(transcript: words, sessionOpen: true, snapshot: nil, lastActionLine: nil).route
+            return OpenMicrophoneFilter.isForTheAssistant(words.text, route: route)
         }
 
         private func heard(_ text: String, _ locale: String, overSound: Bool = false) -> Transcript {
@@ -158,7 +182,37 @@ struct WritingByVoiceTests {
                 Issue.record("not for the assistant: \(text)")
                 return []
             }
-            let note = note, overlay = LoopFakeOverlay(confirmationBehavior: .deny())
+            return await run(heard(text, locale, overSound: overSound))
+        }
+
+        /// Words said in the room, as the open window hears them: whether it takes them, or asks the model whom they are for.
+        func hear(_ text: String, locale: String = "pt-BR", after wait: Duration) async -> Bool {
+            time.advance(by: wait)
+            (notices, done, asked) = ([], [], [])
+            var words = heard(text, locale)
+            // The window marks as judged only what it took.
+            words.isJudgedRequest = false
+            if takes(words) {
+                words.isJudgedRequest = true
+            } else {
+                guard recent.conversation.mayGoOn(text, locale: locale, now: time.source.now()) else { return false }
+                words.goesOn = .perhaps
+            }
+            await run(words)
+            return true
+        }
+
+        /// Words no window judges: said with the name, or with the shortcut.
+        func call(_ text: String, _ origin: RequestOrigin, _ conversation: ConversationSound? = nil, isJudged: Bool = false, after wait: Duration) async {
+            time.advance(by: wait)
+            var words = heard(text, "pt-BR")
+            (words.origin, words.conversation, words.isJudgedRequest) = (origin, conversation, isJudged)
+            await run(words)
+        }
+
+        @discardableResult
+        private func run(_ transcript: Transcript) async -> [String] {
+            let note = note, overlay = LoopFakeOverlay(confirmationBehavior: says ? .approve() : .deny())
             let executor = FakeStepExecutor(customHandler: {
                 var result = ActionExecutionResult(step: $0, outcome: .success, duration: .zero)
                 result.foundItsText = note.apply($0)
@@ -171,12 +225,14 @@ struct WritingByVoiceTests {
                         pids: [own.pid], bundleIDPrefixes: ["dev.versailles"], processNames: ["Versailles"]
                     ), preferencesStore: InMemoryConfirmationPreferencesStore()),
                     executor: executor, observer: Eyes(note: note), voice: FakeVoiceIO(), overlay: overlay, journal: ActionJournal(), eventBus: EventBus(),
-                    recentRequest: recent
+                    gateContextEnrichmentProvider: Editor(), mediaPlayback: Silence(), recentRequest: recent
                 ),
                 configuration: SessionCoordinatorConfiguration(interruptedDisplayDuration: .milliseconds(1), speakReplies: false),
                 timeSource: time.source)
-            await coordinator.runTurn(transcript: heard(text, locale, overSound: overSound))
-            #expect(await overlay.confirmationRequests.map(\.summary).isEmpty, "writing in a note asks for nothing")
+            await coordinator.runTurn(transcript: transcript)
+            let questions = await overlay.confirmationRequests
+            #expect(questions.allSatisfy { $0.step.replacedText != nil }, "writing in a note asks for nothing: \(questions.map(\.summary))")
+            (asked, askedAloud) = (questions.map { $0.shown ?? $0.summary }, questions.map(\.summary))
             notices = await overlay.states.compactMap(\.1)
             done = await executor.executedSteps.map(\.action)
             return await overlay.answers.map(\.text)
@@ -269,12 +325,36 @@ struct WritingByVoiceTests {
     }
 
     /// Cut in the middle, it would take the place of a whole one.
-    @Test func aNewTextThatDidNotEndReplacesNothing() async {
-        let room = Room(texts: [Self.short, "O mar acorda"], cutsFrom: 1)
+    @Test(arguments: [false, true]) func aNewTextThatDidNotEndReplacesNothing(saysSo: Bool) async {
+        let room = Room(texts: [Self.short, "O mar acorda"], cutsFrom: 1, saysSo: saysSo)
         await room.say("Escreva um poema.")
         await room.say("Faça um poema maior.")
-        #expect(Self.lines(room.note.text) == Self.lines(Self.short))
+        #expect(Self.lines(room.note.text) == Self.lines(Self.short) && room.asked.isEmpty)
         #expect(room.notices.contains(SpokenMessages.alreadyWritten()) == false && room.notices.isEmpty == false)
+        #expect(room.notices.last == SpokenMessages.textModelFailure(DirectTextCut()) && !room.notices.contains(SpokenMessages.textStoppedShort()))
+    }
+
+    /// What came of a new one stays, and the pill says that it is not all there and which word brings the rest. The rest goes on with the
+    /// same sentence.
+    @Test(arguments: [("Escreva um texto longo sobre o mar.", "pt-BR"), ("Write a long text about the sea.", "en-US")])
+    func aNewTextThatStoppedShortStaysAndGoesOnFromThere(_ said: String, _ locale: String) async throws {
+        let room = Room(note: Note("Comprar pão"), texts: ["O mar acorda cedo\ne chama", "a lua\npara", "dançar"], cutsFrom: 0, saysSo: true)
+        await room.say(said, locale: locale)
+        #expect(room.note.text == "Comprar pão\nO mar acorda cedo\ne chama" && room.notices.last == SpokenMessages.textStoppedShort(), "\(room.notices)")
+        let words = SpokenMessages.textStoppedShort(preferredLanguages: [locale]).components(separatedBy: CharacterSet(charactersIn: "“”"))
+        await room.say(try #require(words.count == 3 ? words[1] : nil), locale: locale)
+        #expect(room.note.text == "Comprar pão\nO mar acorda cedo\ne chama a lua\npara" && room.notices.last == SpokenMessages.textStoppedShort())
+        await room.call("Continua.", .shortcut, after: .seconds(100))
+        #expect(room.note.text == "Comprar pão\nO mar acorda cedo\ne chama a lua\npara dançar" && room.asked.isEmpty)
+    }
+
+    /// A whole one ends in silence, and what goes on with it has a line of its own.
+    @Test func aWholeTextIsNotSaidToHaveStopped() async {
+        let room = Room(texts: [Self.short, "A lua responde"])
+        await room.say("Escreva um poema.")
+        #expect(!room.notices.contains(SpokenMessages.textStoppedShort()))
+        await room.say("Continua.")
+        #expect(Self.lines(room.note.text) == Self.lines(Self.short, "A lua responde") && !room.notices.contains(SpokenMessages.textStoppedShort()))
     }
 
     // MARK: - The same text all along
@@ -380,6 +460,227 @@ struct WritingByVoiceTests {
         #expect(room.note.text == "Compras\nComprar pão")
     }
 
+    // MARK: - In a conversation
+
+    /// What is known of the place: a chat, unless told otherwise.
+    struct Place: StepGateContextEnrichmentProvider {
+        var flows: Set<SensitiveFlow> = [.messaging], isWebPage = false
+        func enrichment(for step: ActionStep, snapshot: AccessibilitySnapshot?) async -> StepGateContextEnrichment {
+            StepGateContextEnrichment(sensitiveFlows: flows, isWebPage: isWebPage)
+        }
+    }
+
+    /// Writes `first`, and `rest` once a question is up. A text asked about only when it is whole has none before its end, so that is
+    /// waited for during a number of turns, and never by the clock.
+    private struct Writer: GeneratorProvider {
+        let id = ProviderID(rawValue: "test"), displayName = "Test", kind = ProviderKind.generator
+        let capabilities: Set<Capability> = [.textInput, .textGeneration, .streamingOutput]
+        let first: String, rest: String?, overlay: LoopFakeOverlay
+        func generate(_ request: GenerationRequest) -> AsyncThrowingStream<GenerationEvent, Error> {
+            AsyncThrowingStream { continuation in
+                continuation.yield(.textDelta(first))
+                guard let rest else { return continuation.finish() }
+                Task {
+                    // Time enough to ask about the first piece alone. Not a number of turns, which with many tests at once take longer than
+                    // the app waits for a model.
+                    let end = ContinuousClock.now + .milliseconds(100)
+                    while ContinuousClock.now < end, await overlay.confirmationRequests.isEmpty { await Task.yield() }
+                    continuation.yield(.textDelta(rest))
+                    continuation.finish()
+                }
+            }
+        }
+    }
+
+    /// What goes to the keyboard, and the texts asked about, when `said` is said in a tall box of `place` that holds `draft`. With the
+    /// real gate and the real executor; every question is answered `yes`.
+    private static func sent(
+        _ said: String, over draft: String = "", first: String, rest: String? = nil, yes: Bool = false, in place: Place = Place(), locale: String = "pt-BR"
+    ) async -> (keys: [InputPrimitive], asked: [String]) {
+        let note = Note(draft, height: 160, app: AppRef(bundleID: "com.example.chat", name: "Conversas", pid: 713)), screen = note.screen.snapshot
+        let input = FakeInputDriver(), overlay = LoopFakeOverlay(confirmationBehavior: yes ? .approve() : .deny())
+        let executor = ActionExecutor(
+            input: input, applications: FakeApplicationController(runningApplications: [screen.app]),
+            accessibility: FakeAccessibilityReader(snapshots: [screen], frontmost: screen.app), clock: RecordingClock(),
+            style: { ActionStyle(typingMode: .fastTyping, visibility: .foreground) })
+        let coordinator = SessionCoordinator(
+            dependencies: .init(
+                router: WritingRouter(engine: TurnRouterEngine(fastPath: FastPathEngine(), generator: Writer(first: first, rest: rest, overlay: overlay))),
+                gate: SafetyStepGate(ownProcessIdentity: AgentProcessIdentity(
+                    pids: [own.pid], bundleIDPrefixes: ["dev.versailles"], processNames: ["Versailles"]
+                ), preferencesStore: InMemoryConfirmationPreferencesStore()),
+                executor: executor, observer: Eyes(note: note), voice: FakeVoiceIO(), overlay: overlay, journal: ActionJournal(), eventBus: EventBus(),
+                gateContextEnrichmentProvider: place),
+            configuration: SessionCoordinatorConfiguration(interruptedDisplayDuration: .milliseconds(1), speakReplies: false),
+            timeSource: ManualTimeSource().source)
+        let now = Date(timeIntervalSince1970: 1_700_000_000)
+        await coordinator.runTurn(transcript: Transcript(
+            id: UUID(), text: said, isFinal: true, locale: locale, startedAt: now, updatedAt: now, providerID: "apple-speech", origin: .shortcut,
+            soundWhileSaid: false))
+        let asked = await overlay.confirmationRequests.map { if case let .typeText(text, _) = $0.step.action { text } else { "" } }
+        return (input.recordedPrimitives(), asked)
+    }
+
+    /// A long draft makes the box of a chat as tall as an editor, and there Return still sends it. The gate was shown a text with no
+    /// line break: the one that goes before it is asked about first, or is not pressed.
+    @Test(arguments: [("Escreva um poema.", "pt-BR"), ("Escreva uma frase de despedida.", "pt-BR"), ("Write a poem.", "en-US"), ("Write a closing sentence.", "en-US")])
+    func aDraftInATallBoxOfAChatIsNotSent(_ said: String, _ locale: String) async throws {
+        let send = InputPrimitive.press(try KeyCombo(key: "return"))
+        // A page may send with it too, and so may an application that nobody knows.
+        for place in [Place(), Place(flows: [], isWebPage: true), Place(flows: [])] {
+            let empty = await Self.sent(said, first: "Até logo", in: place, locale: locale)
+            #expect(empty.keys == [.typeText("Até logo")] && empty.asked.isEmpty, "typing there asks for nothing")
+            let draft = await Self.sent(said, over: "Oi, Ana. Sobre o prazo", first: "Até logo", in: place, locale: locale)
+            #expect(!draft.keys.contains(send), "the draft was sent, with \(draft.asked.count) questions asked")
+            #expect(draft.keys.last == .typeText(" Até logo") && draft.asked.isEmpty)
+        }
+    }
+
+    /// In the text of an e-mail, which goes to people too, and in an editor the key sends nothing: what is written has a line of its own.
+    @Test(arguments: [[.messaging, .plainReturn], [.documentEditing, .plainReturn], [.documentEditing]] as [Set<SensitiveFlow>])
+    func inAnEMailAndInAnEditorItHasALineOfItsOwn(_ flows: Set<SensitiveFlow>) async throws {
+        let send = InputPrimitive.press(try KeyCombo(key: "return"))
+        for (said, locale) in [("Escreva uma frase de despedida.", "pt-BR"), ("Write a closing sentence.", "en-US")] {
+            let draft = await Self.sent(said, over: "Oi, Ana. Sobre o prazo", first: "Até logo", in: Place(flows: flows), locale: locale)
+            #expect(draft.keys.suffix(2) == [send, .typeText("Até logo")] && draft.asked.isEmpty)
+        }
+    }
+
+    /// Where a line break is asked about, the question is about all of the text. Its lines arrive one after another, and asked about
+    /// as they do the first question would come with the text half written, and each piece would bring one more.
+    @Test func aTextIsAskedAboutOnceAndWhole() async {
+        let sent = await Self.sent("Escreva um poema.", first: "O mar acorda cedo\n", rest: "e chama a lua\npara dançar", yes: true)
+        #expect(sent.asked == ["O mar acorda cedo\ne chama a lua\npara dançar"])
+    }
+
+    /// The same in the text of an e-mail, on a page or not, and in English, and with a no: nothing of it was typed before the question.
+    @Test(arguments: [Place(), Place(flows: [.messaging, .plainReturn]), Place(flows: [.messaging], isWebPage: true), Place(flows: [], isWebPage: true)])
+    func nothingIsTypedBeforeTheQuestion(_ place: Place) async {
+        let sent = await Self.sent("Write a poem.", first: "The sea wakes early\n", rest: "and calls the moon", in: place, locale: "en-US")
+        #expect(sent.asked == ["The sea wakes early\nand calls the moon"] && sent.keys.isEmpty)
+    }
+
+    /// Where no line break is asked about, it is still typed as it comes, with nobody asked.
+    @Test(arguments: [[.documentEditing, .plainReturn], [.documentEditing], []] as [Set<SensitiveFlow>])
+    func inAnEditorATextIsTypedAsItComes(_ flows: Set<SensitiveFlow>) async throws {
+        let send = InputPrimitive.press(try KeyCombo(key: "return"))
+        let sent = await Self.sent("Escreva um poema.", first: "O mar acorda cedo\n", rest: "e chama a lua", in: Place(flows: flows))
+        #expect(sent.keys == [.typeText("O mar acorda cedo"), send, .typeText("e chama a lua")] && sent.asked.isEmpty)
+    }
+
+    // MARK: - Words for somebody else in the room
+
+    /// People say these of anything, and forty seconds after the poem they are for somebody there. The window takes most of them, as it takes
+    /// any order, and still nothing is done, shown or asked of a model, which would see the poem in the note and write more of it. What it does
+    /// not take ends there.
+    @Test(arguments: [
+        ("Continua.", "pt-BR"), ("Pode continuar.", "pt-BR"), ("Faz de novo.", "pt-BR"), ("Mais leve.", "pt-BR"), ("Menor.", "pt-BR"),
+        ("Continue.", "en-US"), ("Keep going.", "en-US"), ("Smaller.", "en-US"), ("Redo it.", "en-US"),
+    ])
+    func whatIsSaidToSomebodyElseChangesNothing(_ said: String, _ locale: String) async {
+        let room = Room(plans: [#"type "e mais" focused"#], texts: [Self.short, Self.long])
+        await room.say("Escreva um poema.")
+        for seconds in [40, 60] {
+            #expect(await room.hear(said, locale: locale, after: .seconds(seconds)) == !["Mais leve.", "Keep going."].contains(said))
+            #expect(Self.lines(room.note.text) == Self.lines(Self.short) && room.done.isEmpty && room.notices.isEmpty && room.asked.isEmpty)
+            #expect(room.model.requests.count == 1, "only the poem was asked for")
+        }
+        #expect(room.recent.conversation.exchanges(now: room.time.source.now()).map(\.said) == ["Escreva um poema."], "nothing is kept of them")
+    }
+
+    /// These are said of a text and of nothing else, so at any time they are about the one the person is in, whoever wrote it. It gives way to
+    /// another only with a yes.
+    @Test(arguments: [
+        ("Corrige isso.", "pt-BR"), ("Traduz isso.", "pt-BR"), ("Mais curto.", "pt-BR"), ("Fix it.", "en-US"), ("Shorter.", "en-US"),
+    ])
+    func whatIsSaidOnlyOfATextAsksBeforeItChanges(_ said: String, _ locale: String) async {
+        for (seconds, approves) in [(40, false), (100, false), (40, true)] {
+            let editor = EditorOnScreen(corrections: .none), desk = Desk(editor, texts: [Self.short, Self.other])
+            await desk.say("Escreva um poema.", origin: .openMicrophone)
+            #expect(Self.lines(editor.text) == Self.lines(Self.short) && desk.asked.isEmpty)
+            await desk.say(said, locale: locale, after: .seconds(seconds), origin: .openMicrophone, approves: approves)
+            #expect(desk.asked.count == 1 && Self.lines(editor.text) == Self.lines(approves ? Self.other : Self.short), "\(seconds) \(desk.asked) \(editor.text)")
+        }
+    }
+
+    /// More of it takes nothing away, so nobody is asked.
+    @Test(arguments: [("Escreve mais.", "pt-BR"), ("Write more.", "en-US")])
+    func moreOfTheTextThereIsAddedAtAnyTime(_ said: String, _ locale: String) async {
+        for seconds in [15, 40, 100] {
+            let editor = EditorOnScreen(corrections: .none), desk = Desk(editor, texts: [Self.short, "A lua responde"])
+            await desk.say("Escreva um poema.", origin: .openMicrophone)
+            await desk.say(said, locale: locale, after: .seconds(seconds), origin: .openMicrophone)
+            #expect(Self.lines(editor.text) == Self.lines(Self.short, "A lua responde") && desk.asked.isEmpty, "\(seconds) \(editor.text)")
+        }
+    }
+
+    /// With something else there that they may be of, they are the request they always were, and it is told of no poem.
+    @Test(arguments: [
+        ("Continua.", "pt-BR", "Reproduzir"), ("Continue.", "en-US", "Continue"), ("Corrige isso.", "pt-BR", nil), ("Traduz isso.", "pt-BR", nil), ("Fix it.", "en-US", nil),
+    ] as [(String, String, String?)])
+    func whatTheScreenAnswersForIsStillARequest(_ said: String, _ locale: String, _ button: String?) async {
+        let room = Room(plans: [button == nil ? "done" : "click @e4\ndone"], texts: [Self.short, Self.long])
+        await room.say("Escreva um poema.")
+        room.note.goBehind(browser)
+        room.note.show("O mar visto de dentro")
+        if let button { room.note.addButton(button) }
+        #expect(await room.hear(said, locale: locale, after: .seconds(40)))
+        #expect(room.model.requests.count == 2 && room.told(1)?.contains("THE TEXT") == false && Self.lines(room.note.text) == Self.lines(Self.short))
+        #expect(room.done.map { try? $0.line } == (button == nil ? [] : ["click @e4"]))
+    }
+
+    /// What the window does not take goes to the model for a few seconds more, which may say that it is for somebody else, and is told of no
+    /// text to go on with.
+    @Test(arguments: [("Mais leve.", "pt-BR"), ("Keep going.", "en-US")])
+    func theModelSaysWhomTheyAreFor(_ said: String, _ locale: String) async {
+        let room = Room(plans: ["not-for-me"], texts: [Self.short, Self.long])
+        await room.say("Escreva um poema.")
+        #expect(await room.hear(said, locale: locale, after: .seconds(22)))
+        #expect(Self.lines(room.note.text) == Self.lines(Self.short) && room.done.isEmpty && room.asked.isEmpty)
+        #expect(room.model.requests.count(where: Model.writes) == 1 && room.told(1)?.contains(PlannerPromptBuilder.notForItLine) == true)
+        #expect(room.told(1)?.contains("THE TEXT") == false)
+    }
+
+    /// They are of the poem right after it, with the name or the shortcut, and when they say what they are about.
+    @Test func whatIsForItStillGoesOnWithIt() async {
+        let more = "A lua responde", all = Self.lines(Self.short, more)
+        for (said, seconds) in [("Continua.", 20), ("Continua o poema.", 100), ("Escreve mais nas notas.", 100), ("Write more in the notes.", 100)] {
+            let room = Room(texts: [Self.short, more])
+            await room.say("Escreva um poema.")
+            #expect(await room.hear(said, after: .seconds(seconds)) && Self.lines(room.note.text) == all, "\(said)")
+        }
+        for (origin, sound) in [(RequestOrigin.shortcut, nil), (.wakePhrase, nil), (.typed, nil), (.openMicrophone, .silence)] as [(RequestOrigin, ConversationSound?)] {
+            let room = Room(texts: [Self.short, more])
+            await room.say("Escreva um poema.")
+            await room.call("Continua.", origin, sound, after: .seconds(100))
+            #expect(Self.lines(room.note.text) == all, "\(origin)")
+        }
+    }
+
+    /// Anybody may have said it, and the poem is all gone: the question says what goes and what comes.
+    @Test(arguments: [("Faça um poema maior.", "pt-BR"), ("Make the poem longer.", "en-US")])
+    func aTextGivesWayToAnotherOnlyWithAYes(_ said: String, _ locale: String) async {
+        for says in [false, true] {
+            let room = Room(texts: [Self.short, Self.other])
+            await room.say("Escreva um poema.")
+            #expect(room.asked.isEmpty, "the first one takes no place")
+            room.says = says
+            await room.say(said, locale: locale)
+            #expect(room.asked.count == 1 && Self.lines(room.note.text) == Self.lines(says ? Self.other : Self.short))
+            let question = room.asked.first ?? ""
+            #expect(question.contains("O mar acorda cedo") && question.contains("A chuva desce"), "\(question)")
+            #expect(question.hasPrefix(localizedText("Trocar “", "Replace “")) && question.contains(localizedText("” por “", "” with “")), "\(question)")
+            #expect(room.askedAloud.allSatisfy { $0.contains("A chuva desce") && !$0.contains("O mar") }, "what was read in the note is only shown")
+        }
+        // Whoever is known to be the person is not asked, and going on with a text takes nothing away.
+        for origin in [RequestOrigin.shortcut, .wakePhrase, .typed] {
+            let room = Room(texts: [Self.short, Self.other])
+            await room.say("Escreva um poema.")
+            await room.call(said, origin, after: .seconds(5))
+            #expect(room.asked.isEmpty && Self.lines(room.note.text) == Self.lines(Self.other), "\(origin)")
+        }
+    }
+
     // MARK: - What is of the screen
 
     /// "Continua" over a paused video is of the video: the model looks for the button, and is told of no poem behind it.
@@ -461,6 +762,15 @@ struct WritingByVoiceTests {
 /// The app's own wiring of the engine, as `InvokedRouter` does it.
 struct WritingRouter: TurnRouter, DirectTextWriting {
     let engine: TurnRouterEngine
+    /// With many tests at once a model that answers right away may wait seconds for its turn, and none of these is about a slow one.
+    static let patient = TextModelWaitLimits(firstText: .seconds(600), betweenText: .seconds(600), firstTextBeforeNewTry: .seconds(600))
+
+    init(engine: TurnRouterEngine) {
+        var engine = engine
+        engine.textModelWait = Self.patient
+        self.engine = engine
+    }
+
     private var writer: DirectTextWriter { DirectTextWriter(fastPath: engine.fastPath, generator: engine.generator, limits: engine.textModelWait) }
     func route(transcript: Transcript, context: RoutingContext) async throws -> TurnRoute { try await engine.route(transcript: transcript, context: context) }
     func continuePlanner(transcript: Transcript, context: RoutingContext) async throws -> AsyncThrowingStream<PlannedStep, Error>? {

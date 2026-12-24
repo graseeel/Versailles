@@ -1313,7 +1313,8 @@ public final class InvocationPanelController {
         let isVoiceInTheRoom = overSound && transcript.measured == .room
         let isRequest = overSound ? isRequestOverSound(transcript)
             : stopsWhatRuns(transcript.text) || conversation?.isRequest(transcript.text, false) != false
-        if isVoiceInTheRoom, isRequest { transcript.isJudgedRequest = true }
+        // After the ones the pill was opened for, so are the words of a silent room (`RecentConversation.exchanges(for:)`).
+        if isRequest, isVoiceInTheRoom || !overSound && conversationHadRequest { transcript.isJudgedRequest = true }
         if !acted, conversationHadRequest || overSound, !isRequest {
             ShortcutTrace.log("conversation: not a request, ignored chars=\(transcript.text.count) sound=\(overSound)")
             transcripts.record(.discarded, transcript.text)

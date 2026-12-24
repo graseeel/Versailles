@@ -20,28 +20,30 @@ public enum ConfirmationQuestion {
     /// Longest name shown before "and 4 more items": a longer one with no spaces takes both lines, and the count is what matters.
     static let firstNameLimit = 24
 
-    /// The question as it is said and kept. `reasons` tell whether the step is sure to send something.
+    /// The question as it is said and kept. `replaced`: the text that goes, and the one that comes in its place (`ActionStep.replacement`).
+    /// `reasons` tell whether the step is sure to send something.
     public static func text(
-        for action: Action, context: SafetyContext, reasons: [SafetyReason] = [],
+        for action: Action, replacing replaced: (old: String, new: String)? = nil, context: SafetyContext, reasons: [SafetyReason] = [],
         preferredLanguages languages: [String] = Locale.preferredLanguages
     ) -> String {
-        question(action, context, reasons, quotesTheScreen: false, languages)
+        question(action, replacing: replaced, context, reasons, quotesTheScreen: false, languages)
     }
 
-    /// The same question with what was read from the screen in it: the message that goes and who gets it, the text that is erased.
-    /// Only for the pill, which shows it on the Mac it was read from. A voice may be a service that takes what it reads, and an
+    /// The same question with what was read from the screen in it: the message that goes and who gets it, the text that is erased or gives
+    /// way to another. Only for the pill, which shows it on the Mac it was read from. A voice may be a service that takes what it reads, and an
     /// answer is told from the echo of what was read aloud: a message with "não" or "pode mandar" in it would hide one. Nil when
     /// it is the same.
     public static func shown(
-        for action: Action, context: SafetyContext, reasons: [SafetyReason] = [],
+        for action: Action, replacing replaced: (old: String, new: String)? = nil, context: SafetyContext, reasons: [SafetyReason] = [],
         preferredLanguages languages: [String] = Locale.preferredLanguages
     ) -> String? {
-        let shown = question(action, context, reasons, quotesTheScreen: true, languages)
-        return shown == text(for: action, context: context, reasons: reasons, preferredLanguages: languages) ? nil : shown
+        let shown = question(action, replacing: replaced, context, reasons, quotesTheScreen: true, languages)
+        return shown == text(for: action, replacing: replaced, context: context, reasons: reasons, preferredLanguages: languages) ? nil : shown
     }
 
     private static func question(
-        _ action: Action, _ context: SafetyContext, _ reasons: [SafetyReason], quotesTheScreen: Bool, _ languages: [String]
+        _ action: Action, replacing replaced: (old: String, new: String)?, _ context: SafetyContext, _ reasons: [SafetyReason],
+        quotesTheScreen: Bool, _ languages: [String]
     ) -> String {
         let isEnglish = localizedText("pt", "en", languages) == "en"
         var context = context
@@ -49,6 +51,7 @@ public enum ConfirmationQuestion {
             context.target.surroundings.selectedItems?.firstName = nil
         }
         let question = sending(context.target, reasons, quotesTheScreen: quotesTheScreen, english: isEnglish)
+            ?? inThePlace(of: replaced, action, context, quotesTheScreen: quotesTheScreen, english: isEnglish)
             ?? overASelection(action, context.target, quotesTheScreen: quotesTheScreen, english: isEnglish)
             ?? (isEnglish ? english(action, context: context) : portuguese(action, context: context))
         return PrivacyRedactor().redactText(question).text
@@ -276,6 +279,29 @@ public enum ConfirmationQuestion {
     private static let doingMore: Set<SafetyReason> = [
         .payment, .purchase, .permanentDelete, .massDelete, .possibleDataLoss, .install, .sharing, .upload, .grantOrApprove, .submit,
     ]
+
+    /// The question about a text that takes the place of another one in the field. The one that goes is quoted on the pill alone, as what was
+    /// read there, and elsewhere only the beginning of the new one is said. Nil when none goes.
+    private static func inThePlace(
+        of replaced: (old: String, new: String)?, _ action: Action, _ context: SafetyContext, quotesTheScreen: Bool, english: Bool
+    ) -> String? {
+        let target = context.target, limit = quotesTheScreen ? messageLimit : valueLimit
+        guard let replaced, let old = excerpt(replaced.old, limit: limit) else { return nil }
+        let showsValue = !SafetyTextAnalysis.isSecureTextField(target) && !target.isFocusedElementSecure
+        let gone = quotesTheScreen && showsValue ? "“\(old)”" : english ? "the text" : "o texto"
+        let new = (showsValue ? quoted(excerpt(replaced.new, limit: limit)) : nil) ?? (english ? "some text" : "um texto")
+        // The keys of a new line say nothing where they do nothing else.
+        let returns = RiskClassifier.returnOnlyBreaksTheLine(in: context) ? 0 : SafetyTextAnalysis.returnKeyCount(in: replaced.new)
+        let place = placeName(target).map { english ? " in \($0)" : " em \($0)" } ?? ""
+        if english {
+            let then = returns == 0 ? "" : " and press Return" + (returns == 1 ? "" : " \(returns) times")
+            return "Replace \(gone) with \(new)\(EnglishItem(action: action, target: target).named.map { " in \($0)" } ?? "")\(place)\(then)?"
+        }
+        var item = Item(target: target)
+        if item.named == nil, target.element == nil { item.named = "um campo de destino desconhecido" }
+        let then = returns == 0 ? "" : " e apertar Return" + (returns == 1 ? "" : " \(returns) vezes")
+        return "Trocar \(gone) por \(new)\(item.named.map { " \(preposition(for: item))\($0)" } ?? "")\(place)\(then)?"
+    }
 
     /// The question about a step that takes the place of the text selected in the field, or erases it. Nil when nothing is
     /// known to be selected there.

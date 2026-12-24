@@ -96,15 +96,16 @@ struct DirectWriteAnyAppTests {
         var typed: String
         var writingRequests: [GenerationRequest]
         var lines: [String]
+        var shown: [String]
     }
 
-    private func run(_ rest: String, screen: ObservationUpdate, created: AppRef? = createdInEditor) async -> Run {
+    private func run(_ rest: String, screen: ObservationUpdate, created: AppRef? = createdInEditor, wasCut: Bool? = nil) async -> Run {
         let writing: [GenerationEvent] = ["Primeira linha\n", "Segunda linha"].map { .textDelta($0) }
-            + [.finished(GenerationUsage(model: "fake", inputTokens: 0, outputTokens: 6, total: .zero))]
+            + [.finished(GenerationUsage(model: "fake", inputTokens: 0, outputTokens: 6, total: .zero, wasCut: wasCut))]
         let generator = FakeGeneratorProvider(rules: [{ isWritingRequest($0) ? writing : [.textDelta("done\n")] }])
         let engine = TurnRouterEngine(fastPath: FastPathEngine(), generator: generator)
         let executor = FakeStepExecutor(customHandler: { ActionExecutionResult(step: $0, outcome: .success, duration: .zero) })
-        let lines = Lines()
+        let lines = Lines(), overlay = LoopFakeOverlay()
         let coordinator = SessionCoordinator(
             dependencies: .init(
                 router: EngineRouter(engine: engine),
@@ -112,7 +113,7 @@ struct DirectWriteAnyAppTests {
                     pids: [versailles.pid], bundleIDPrefixes: ["dev.versailles"], processNames: ["Versailles"]
                 ), preferencesStore: InMemoryConfirmationPreferencesStore()),
                 executor: executor, observer: FixedObserver(screen),
-                voice: FakeVoiceIO(), overlay: LoopFakeOverlay(), journal: ActionJournal(), eventBus: EventBus(),
+                voice: FakeVoiceIO(), overlay: overlay, journal: ActionJournal(), eventBus: EventBus(),
                 diagnostics: { lines.append($0) }
             ),
             configuration: SessionCoordinatorConfiguration(
@@ -129,7 +130,8 @@ struct DirectWriteAnyAppTests {
             if case let .typeText(text, _) = step.action { return text }
             return nil
         }.joined()
-        return Run(typed: typed, writingRequests: generator.recordedRequests().filter(isWritingRequest), lines: lines.all)
+        return Run(typed: typed, writingRequests: generator.recordedRequests().filter(isWritingRequest), lines: lines.all,
+                   shown: await overlay.states.compactMap(\.1))
     }
 
     @Test(arguments: [
@@ -154,6 +156,13 @@ struct DirectWriteAnyAppTests {
         let result = await run("e escreve um parágrafo sobre o projeto", screen: document(value: "<hidden len=0>"))
         #expect(result.typed == "Primeira linha\nSegunda linha")
         #expect(result.lines.contains("direct write start app=com.example.editor source=liveSpeech"), "\(result.lines)")
+    }
+
+    /// It stays in the new note, and the pill says that it is not all there.
+    @Test(arguments: [nil, false, true] as [Bool?]) func aTextThatStoppedShortSaysSo(wasCut: Bool?) async {
+        let result = await run("e escreve um parágrafo sobre o projeto", screen: document(), wasCut: wasCut)
+        #expect(result.typed == "Primeira linha\nSegunda linha" && result.lines.contains { $0.hasSuffix(" cut") } == (wasCut == true))
+        #expect(result.shown.contains(SpokenMessages.textStoppedShort()) == (wasCut == true), "\(result.shown)")
     }
 
     @Test func anotherAppInFrontIsLoggedAsTheReason() async {

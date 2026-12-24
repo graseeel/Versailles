@@ -131,6 +131,7 @@ public struct TextModelCallReport: Hashable, Sendable {
 
     /// A short tag for an error: its kind and HTTP status, never its message (which can quote a server).
     public static func kind(of error: Error) -> String {
+        if error is DirectTextCut { return "cut" }
         guard let error = error as? VersaillesError else { return "other" }
         return switch error {
         case let .http(status, _): "http-\(status)"

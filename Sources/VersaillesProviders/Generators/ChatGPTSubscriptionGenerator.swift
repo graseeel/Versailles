@@ -187,9 +187,11 @@ public struct ChatGPTSubscriptionGenerator: GeneratorProvider, Sendable {
             state.inputTokens = GeneratorSupport.intValue(usage?["input_tokens"])
             state.outputTokens = GeneratorSupport.intValue(usage?["output_tokens"])
             state.cachedInputTokens = GeneratorSupport.intValue((usage?["input_tokens_details"] as? [String: Any])?["cached_tokens"])
+            state.stopReason = "completed"
             return .init(events: [.finished(state.makeUsage())], isDone: true)
         case "response.incomplete":
-            throw ChatGPTSubscriptionError.incompleteResponse
+            let reason = (response?["incomplete_details"] as? [String: Any])?["reason"] as? String
+            throw GeneratorSupport.wasCut(stoppedBy: reason) == true ? ChatGPTSubscriptionError.cutResponse : .incompleteResponse
         case "response.failed":
             let error = response?["error"] as? [String: Any]
             throw ChatGPTSubscriptionError.inference(status: nil, body: error?["code"] as? String ?? "")

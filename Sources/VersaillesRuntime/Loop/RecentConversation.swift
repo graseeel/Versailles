@@ -13,7 +13,7 @@ import VersaillesCore
 /// never makes anything be done.
 public final class RecentConversation: Sendable {
     public static let window: Duration = .seconds(120)
-    /// With no name, how long after an answer a short question is still about it.
+    /// With no name, how long after an answer a short question is still about it, and after a text the words that do not name it.
     static let questionWindow: Duration = .seconds(20)
     /// With no name, how long after an exchange "valeu" and "muito bom" are still said to the assistant.
     static let courtesyWindow: Duration = .seconds(15)
@@ -87,6 +87,8 @@ public final class RecentConversation: Sendable {
         var start: Int?
         /// It goes on with the text there was before, and is still called what that one is.
         var isMoreOfTheLast = false
+        /// It stopped in the middle of a line, before its end: what goes on with it is of that line.
+        var isCut = false
         /// "Poema": what it was asked for as. Set as it is kept (`note`).
         fileprivate(set) var noun: String?
         fileprivate(set) var at: ContinuousClock.Instant?
@@ -135,6 +137,36 @@ public final class RecentConversation: Sendable {
             for index in kept.exchanges.indices where !Self.isRecent(kept.exchanges[index].text?.at, now, Self.window) { kept.exchanges[index].text = nil }
             return kept.exchanges
         }
+    }
+
+    /// What `said` may go on from. Words nobody called for may be somebody's talk in the room: once too late for what they say
+    /// (`comesTooLate`), the text they would change is not there for them.
+    func exchanges(for said: Transcript, now: ContinuousClock.Instant, with engine: FastPathEngine) -> [Exchange] {
+        var exchanges = exchanges(now: now)
+        guard comesTooLate(said, on: nil, now: now, with: engine) != nil else { return exchanges }
+        for index in exchanges.indices { exchanges[index].text = nil }
+        return exchanges
+    }
+
+    /// Whether `said` can only be of the last text, and comes too late for it: "continua", a minute after the poem, with nothing on the
+    /// `screen` that goes on. The open window takes it as it takes any order, and it was said to somebody there.
+    func isForSomebodyThere(_ said: Transcript, on screen: AccessibilitySnapshot?, now: ContinuousClock.Instant, with engine: FastPathEngine) -> Bool {
+        guard let (asked, text) = comesTooLate(said, on: screen, now: now, with: engine) else { return false }
+        // "Põe no YouTube" is a request by itself, and so is "traduz isso" before a page, once an answer is gone from the pill.
+        if case .named? = asked.place { return false }
+        return asked.mayBeOf != .page || text.app != nil
+    }
+
+    /// What `said` asks of the last text, when nobody was called for it and it comes too late (`reaches`). `screen`: as in `writing`.
+    private func comesTooLate(
+        _ said: Transcript, on screen: AccessibilitySnapshot?, now: ContinuousClock.Instant, with engine: FastPathEngine
+    ) -> (asked: WritingRequest, text: Text)? {
+        // A conversation is opened with the shortcut, for its first words: the window judged only the ones after them.
+        guard said.origin == .openMicrophone, said.conversation != .silence || said.isJudgedRequest,
+              !Addressing.stripWake(normalized: TextNormalizer.normalize(said.text), original: said.text, config: engine.config).hasWakeWord,
+              let (asked, text) = Self.writing(said.text, after: exchanges(now: now), with: engine, on: screen), let text, asked.kind != .compose,
+              !Self.reaches(text, asked, in: said.text, now: now, with: engine) else { return nil }
+        return (asked, text)
     }
 
     /// `begun`: `timesForgotten` when the request began. One that was still running when the screen was locked is not kept
@@ -272,13 +304,33 @@ public final class RecentConversation: Sendable {
             if talk.isAboutIt, isWithin(Self.questionWindow) { return true }
         }
         if isWithin(Self.questionWindow), SmallTalk.asksToTalk(request) { return true }
-        if let (asked, text) = Self.writing(request, after: exchanges(now: now), with: FastPathEngine()), text != nil, asked.kind != .compose,
-           !asked.isLoose || isWithin(Self.questionWindow), !OpenMicrophoneFilter.isSaidToSomebody(request) { return true }
+        let engine = FastPathEngine()
+        if let (asked, text) = Self.writing(request, after: exchanges(now: now), with: engine), let text, asked.kind != .compose,
+           Self.reaches(text, asked, in: request, now: now, with: engine), !OpenMicrophoneFilter.isSaidToSomebody(request) { return true }
         if mayAnswer(request, locale: locale, now: now) { return !SpokenArithmetic.isOffered(request) }
         if case let .clock(question, _)? = last.thread, let place = question.goOn(request)?.place, StandaloneQuestion.isAroundHere(place) { return false }
         guard last.isAnswer, isWithin(Self.questionWindow),
               StandaloneQuestion.goesOnWithAnAnswer(request, needsQuestionWord: last.thread != nil) else { return nil }
         return true
+    }
+
+    /// Whether words with no name still go on with `text`. People say "continua", "faz de novo" and "menor" of anything, so they are of the
+    /// text only right after it. Later the words have to say which text they are of, or where it goes.
+    private static func reaches(_ text: Text, _ asked: WritingRequest, in request: String, now: ContinuousClock.Instant, with engine: FastPathEngine) -> Bool {
+        isRecent(text.at, now, questionWindow) || !asked.isLoose && saysWhich(asked, in: request, with: engine)
+    }
+
+    /// "Continua o poema", "troca mar por lua", "escreve mais nas notas". "Continua escrevendo" says neither.
+    private static func saysWhich(_ asked: WritingRequest, in request: String, with engine: FastPathEngine) -> Bool {
+        if asked.noun != nil || asked.pointed != nil || asked.swapped != nil { return true }
+        let words = TextNormalizer.words(TextNormalizer.normalize(request))
+        switch asked.place {
+        case .named?: return true
+        // "Escreve isso" is done where the person is too, and nobody said so.
+        case .here?: return engine.writing(in: words.filter { !["isso", "isto", "it", "this", "that"].contains($0) }.joined(separator: " "), afterText: true)?.place != nil
+        // What was answered is a text as well.
+        case nil: return words.contains("resposta") || words.contains("answer")
+        }
     }
 
     // MARK: - With no name, for the model to tell

@@ -494,11 +494,29 @@ public enum StepGateDecision: Hashable, Sendable {
     case block(reason: String)
 }
 
+/// What a line break is in the field a step types into, said before there is a text to judge (`StepGate.lineBreaks`). Each one is
+/// typed as the Return key.
+public struct LineBreakRule: Hashable, Sendable {
+    /// The key only breaks the line there, and nobody is asked about it: one may go before a text, though the gate never saw it.
+    public var isPlain: Bool
+    /// A text with one is not simply typed there, so it has to be whole when it is asked about.
+    public var isAsked: Bool
+
+    public init(isPlain: Bool = false, isAsked: Bool = false) { (self.isPlain, self.isAsked) = (isPlain, isAsked) }
+}
+
 /// Gate port invoked for every action step before execution.
 ///
 /// Plugs the official `SafetyStepGate` into `SafetyGate` directly into the coordinator.
 public protocol StepGate: Sendable {
     func evaluate(step: ActionStep, context: StepGateContext) async -> StepGateDecision
+    /// What a line break is where `step`, a text with one in it, would be typed. Nothing is allowed or recorded by it. From a gate that
+    /// does not tell (the default) no line break is plain, and each text is judged as it comes.
+    func lineBreaks(typedBy step: ActionStep, context: StepGateContext) async -> LineBreakRule
+}
+
+extension StepGate {
+    public func lineBreaks(typedBy step: ActionStep, context: StepGateContext) async -> LineBreakRule { LineBreakRule() }
 }
 
 /// A text the assistant typed, as the field holds it now.

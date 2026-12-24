@@ -44,6 +44,9 @@ public enum SpokenName {
         return diphthongs.contains(ending) || isPortuguese(ending) ? .loose : nil
     }
 
+    /// Whether one word, normalized, is the Portuguese name with only its "l" lost: "versais".
+    static func isClippedName(_ word: String) -> Bool { ending(of: word, onset: "v").map(isClipped) == true }
+
     /// Whether two or three words in a row, normalized, are the name as recognizers split it: "there's I", "ver sai".
     public static func likeness(ofSplit words: [String]) -> Likeness? {
         guard words.count > 1, let last = words.last, let endings = split[words.dropLast().joined(separator: " ").filter { $0 != "'" }] else { return nil }

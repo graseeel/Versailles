@@ -47,7 +47,8 @@ struct TextPlacementExecutionTests {
     }
 
     private static func run(
-        _ value: String, _ placement: TextPlacement?, answers: Bool = true, text: String = "Novo", height: Double = 480, losesText: Bool = false
+        _ value: String, _ placement: TextPlacement?, answers: Bool = true, text: String = "Novo", height: Double = 480, losesText: Bool = false,
+        mayBreakTheLine: Bool = true
     ) async -> Run {
         let field = ScreenElement(id: ElementID(rawValue: "body"), role: .textArea, rawRole: "AXTextArea", label: "Corpo", value: value,
                                   frame: Rect(x: 40, y: 80, width: 640, height: height), isFocused: true, app: app)
@@ -57,6 +58,7 @@ struct TextPlacementExecutionTests {
         var step = ActionStep(id: UUID(), action: .typeText(text: text, into: .focused), rationale: losesText ? nil : ActionStep.directWriteRationale,
                               origin: .planner)
         step.textPlacement = placement
+        step.mayBreakTheLine = mayBreakTheLine
         let result = await executor.executeStep(step, approvedTarget: field)
         return Run(result: result, input: input.recordedPrimitives(), asked: reader.asked)
     }
@@ -105,7 +107,12 @@ struct TextPlacementExecutionTests {
         for (placement, answers) in [(TextPlacement.ownLine, true), (.after("O mar"), true), (.beside("O mar"), true), (.replacing("O sol"), true), (.after("O mar"), false)] {
             let run = await Self.run("O mar", placement, answers: answers, height: 60)
             #expect(run.typed == " Novo", "\(placement)")
+            // A draft of many lines makes it as tall as an editor. Only the gate can say that Return sends nothing there.
+            let tall = await Self.run("O mar", placement, answers: answers, mayBreakTheLine: false)
+            #expect(tall.typed == " Novo" && tall.result.outcome == .success, "\(placement)")
         }
+        let empty = await Self.run("", .ownLine, mayBreakTheLine: false)
+        #expect(empty.typed == "Novo", "with nothing there it starts as it is")
     }
 
     @Test func aDictatedLineGoesBesideTheTextAndMovesNothing() async {

@@ -517,6 +517,17 @@ public enum RiskClassifier {
     /// From this height, in points, a text box holds several lines: an editor, not the line of a chat.
     public static let tallBox = 120.0
 
+    /// Whether the Return key in the text box of `context` only breaks the line, by what is said of that key pressed there. A line
+    /// break is typed as it, and one that keeps a new text apart from a draft would send the draft, with nobody asked.
+    public static func returnOnlyBreaksTheLine(in context: SafetyContext, policy: SafetyPolicy = .default) -> Bool {
+        // No question there, and the search runs.
+        guard !SafetyTextAnalysis.isSearchField(context.target.element), let key = try? KeyCombo(key: "return") else { return false }
+        var context = context
+        // An e-mail goes to people, so what is written in it is asked about. The key still only breaks its lines.
+        if context.target.returnSendsNothing { context.target.sensitiveFlows.remove(.messaging) }
+        return classify(step: ActionStep(id: UUID(), action: .press(key), origin: .planner), context: context, policy: policy).risk <= .low
+    }
+
     /// The Return key, or a text with one in a box too short to be an editor: each line break is typed as that key.
     private static func isReturnKey(_ action: Action, in element: ScreenElement?) -> Bool {
         switch action {

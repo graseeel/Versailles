@@ -62,8 +62,9 @@ struct ShellState: Decodable, Sendable {
     var pointer: [Double]
     var overview: Bool
 
-    /// The window that has the keyboard. With the overview open none does, though the shell gives it back to the last one.
-    var front: ShellWindow? { windows.first { $0.focused } }
+    /// The window that has the keyboard. None does in the overview, which is how a session starts, nor while a balloon of a
+    /// program is open: it is then the one on top.
+    var front: ShellWindow? { windows.first { $0.focused } ?? windows.first { $0.shown && $0.isMain } }
 
     /// The window of a program to read: the one with the keyboard, else the one in front of its others.
     func window(of pid: Int32) -> ShellWindow? {

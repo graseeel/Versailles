@@ -111,10 +111,13 @@ func main() async throws {
     }
 }
 
-do { try await main() } catch let refused as Refused {
+do {
+    try await main()
+    leave(0)
+} catch let refused as Refused {
     FileHandle.standardError.write(Data((refused.words + "\n").utf8))
-    exit(2)
+    leave(2)
 } catch {
     FileHandle.standardError.write(Data("\(error)\n".utf8))
-    exit(1)
+    leave(1)
 }

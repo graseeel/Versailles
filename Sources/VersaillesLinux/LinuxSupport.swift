@@ -54,3 +54,9 @@ public final class SingleInstance: @unchecked Sendable {
         lock.withLock { self.subscription = subscription }
     }
 }
+
+/// Ends the program without taking its libraries apart first: the voice engine may still be opening its files.
+public func leave(_ code: Int32) -> Never {
+    fflush(nil)
+    _exit(code)
+}

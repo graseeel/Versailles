@@ -20,10 +20,10 @@ Task {
 
 @Sendable func shutdown() async {
     // "Quit" always ends it, whatever a request under way is waiting for.
-    DispatchQueue.global().asyncAfter(deadline: .now() + 3) { exit(0) }
+    DispatchQueue.global().asyncAfter(deadline: .now() + 3) { leave(0) }
     await assembly.stop()
     host.stop()
-    exit(0)
+    leave(0)
 }
 
 host.onAction = { action in

@@ -48,6 +48,11 @@ struct LinuxSystemTests {
         #expect(state.front?.id == 7)
         #expect(state.window(of: 40)?.id == 7)
         #expect(state.window(of: 41) == nil)
+        var overview = state
+        overview.windows[0].focused = false
+        #expect(overview.front?.id == 7, "the one on top gets the keyboard back")
+        overview.windows[0].shown = false
+        #expect(overview.front == nil)
     }
 
     @Test("Without the extension the page says how to turn it on, and nothing is said when it is on")

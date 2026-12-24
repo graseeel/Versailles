@@ -99,6 +99,8 @@ export default class Versailles extends Extension {
             const stream = new GioUnix.OutputStream({
                 fd: invocation.get_message().get_unix_fd_list().get(file), close_fd: true,
             });
+            // In the overview the windows are drawn small and elsewhere: what is painted over the passwords would miss them.
+            await this._leaveOverview();
             const camera = new Shell.Screenshot();
             await new Promise((done, failed) => {
                 const take = () => camera.screenshot(cursor, stream, (_c, result) => {
@@ -196,10 +198,15 @@ export default class Versailles extends Extension {
     }
 
     /** The overview takes every click and key; it also opens by itself when the session starts. A question of the system, as
-     *  the one for the administrator's password, is only for the person: nothing is pressed while one is open. */
+     *  the one for the administrator's password, is only for the person: nothing is pressed, and no picture taken, while one is open. */
     async _leaveOverview() {
         if (Main.layoutManager.modalDialogGroup.get_children().some(dialog => dialog.visible)) throw new Error('The system is asking the person something');
-        if (!Main.overview.visible) return;
+        // A menu of the panel left open would take the keys and the clicks.
+        Main.panel.menuManager.activeMenu?.close();
+        if (!Main.overview.visible) {
+            if (Main.modalCount > 0) throw new Error('The shell has the keyboard');
+            return;
+        }
         const hidden = new Promise(done => {
             const signal = Main.overview.connect('hidden', () => {
                 Main.overview.disconnect(signal);
@@ -208,6 +215,9 @@ export default class Versailles extends Extension {
         });
         Main.overview.hide();
         await Promise.race([hidden, later(1000)]);
+        if (Main.overview.visible) throw new Error('The overview stayed open');
+        // The program in front gets the keyboard back, and says again which field takes text: what comes before is lost.
+        await later(250);
     }
 
     _shown(sender) { return sender === this._program ? this._ui : null; }

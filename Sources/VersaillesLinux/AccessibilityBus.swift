@@ -19,6 +19,9 @@ final class AccessibilityBus: Sendable {
 
     private actor Connection {
         private var opening: Task<SessionBus, Error>?
+        /// Windows that had nothing inside even after they were asked for it.
+        var empty: Set<Accessible> = []
+        func leave(_ window: Accessible) { empty.insert(window) }
         /// The names on the bus whose process is known.
         var processes: [String: Int32] = [:]
 
@@ -268,6 +271,26 @@ final class AccessibilityBus: Sendable {
     /// The object of a window the shell tells of. One of another container (Flatpak) has another process on the bus: it is
     /// then known by its title and size.
     func window(for window: ShellWindow) async -> Window? {
+        guard let found = await match(for: window) else { return nil }
+        await wake(found.object)
+        return found
+    }
+
+    /// Chrome, and what is built with it, shows an empty window until a program asks for what screen readers ask for: the
+    /// attributes. Everything that looks into a window comes through here, the search for passwords to paint over included.
+    private func wake(_ window: Accessible) async {
+        async let attributes = ask(window, Interface.accessible, "GetAttributes")
+        let children = await children(of: window)
+        _ = try? await attributes
+        guard children.isEmpty, await !connection.empty.contains(window) else { return }
+        for _ in 0..<20 {
+            try? await Task.sleep(for: .milliseconds(50))
+            if await !self.children(of: window).isEmpty { return }
+        }
+        await connection.leave(window)
+    }
+
+    private func match(for window: ShellWindow) async -> Window? {
         let all = await together(await programs()) { ($0, await self.process(of: $0)) }
         let own = all.filter { $0.1 == window.pid }.map(\.0)
         for programs in [own, own.isEmpty ? all.map(\.0) : []] where !programs.isEmpty {

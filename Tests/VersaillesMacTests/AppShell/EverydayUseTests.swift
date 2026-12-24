@@ -108,15 +108,19 @@ struct EverydayUseTests {
 
     @Test("a button named after the thing the person asked to open runs; the same button unasked does not")
     func citedName() async throws {
-        let calendar = AppRef(bundleID: "com.apple.iCal", name: "Calendário", pid: 11)
-        let event = element("e", .button, "AXButton", "Pagar aluguel, dia inteiro", (300, 300, 150, 20), in: "w", app: calendar)
-        #expect(try await decide("click @e", "abre o pagar aluguel", app: calendar, [event]) == .allow)
-        expectAsks(try await decide("click @e", "o que tem hoje", app: calendar, [event]), "unasked")
+        let agenda = AppRef(bundleID: "com.example.agenda", name: "Agenda", pid: 11)
+        let event = element("e", .button, "AXButton", "Pagar aluguel, dia inteiro", (300, 300, 150, 20), in: "w", app: agenda)
+        #expect(try await decide("click @e", "abre o pagar aluguel", app: agenda, [event]) == .allow)
+        expectAsks(try await decide("click @e", "o que tem hoje", app: agenda, [event]), "unasked")
+        // In the Calendar it is known to be an event, and the press only opens it, whatever its name.
+        let calendar = AppRef(bundleID: "com.apple.iCal", name: "Calendário", pid: 12)
+        let known = element("e", .button, "AXButton", "Pagar aluguel, dia inteiro", (300, 300, 150, 20), in: "w", app: calendar)
+        #expect(try await decide("click @e", "o que tem hoje", app: calendar, [known]) == .allow)
         let buy = element("b", .button, "AXButton", "Comprar agora", (300, 300, 150, 20), in: "w", app: chrome)
         for request in ["mostra como comprar agora", "abre a página comprar agora", "lê o texto comprar agora"] {
             expectAsks(try await decide("click @b", request, app: chrome, url: "https://site.example/", [buy]), Comment(rawValue: request))
         }
-        expectAsks(try await decide("click @e", "não abre o pagar aluguel", app: calendar, [event]), "denied")
+        expectAsks(try await decide("click @e", "não abre o pagar aluguel", app: agenda, [event]), "denied")
     }
 
     @Test("Space, Cmd+O, Cmd+Down and scrolling ask nowhere", arguments: ["press space", "press cmd+o", "press cmd+down", "scroll focused 0,-300"])

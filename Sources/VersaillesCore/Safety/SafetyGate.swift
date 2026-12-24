@@ -174,7 +174,7 @@ public struct SafetyGate: Sendable {
             )
             // Personal data the person dictated is typed without a question; taken from a page, it asks.
             if verdict == .confirm, !preferenceChanged, step.origin != .untrusted, !strongContamination,
-               ConfirmationCategoryPolicy.isDictatedPersonalData(step, reasons: reasons, requestText: requestText) {
+               ConfirmationCategoryPolicy.isDictatedPersonalData(step, reasons: reasons, requestText: requestText, target: context.target, speaker: speaker) {
                 verdict = .allow
                 preferenceChanged = true
             }

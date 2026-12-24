@@ -117,7 +117,7 @@ enum ActionVerbs {
     static func opens(_ element: ScreenElement?, with kind: LabelKind) -> Bool {
         guard let element else { return false }
         let isContent = [.link, .staticText].contains(element.role)
-        let isItem = [.row, .cell, .list].contains(element.role) && ItemName.isName(element)
+        let isItem = [.row, .cell, .list].contains(element.role) && ItemName.isName(element) || ItemName.isTheirs(element)
         return [element.title, element.label].contains { text in
             guard let text else { return false }
             var words = text.split(whereSeparator: { !$0.isLetter && !$0.isNumber }).map(String.init)

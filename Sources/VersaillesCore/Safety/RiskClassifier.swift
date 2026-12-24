@@ -152,8 +152,8 @@ public enum RiskClassifier {
             if SafetyTextAnalysis.normalized(name) == "axpress" {
                 return classifyClick(step: step, context: context)
             }
-            // More or less of a player's sound, or another moment of what it plays: the same control takes it back.
-            if context.target.surroundings.movesAPlayer, ["axincrement", "axdecrement"].contains(SafetyTextAnalysis.normalized(name)) {
+            // A little more or less of a sound, of the light or of the size of a picture: the same control takes it back.
+            if context.target.surroundings.isOrdinarySlider, ["axincrement", "axdecrement"].contains(SafetyTextAnalysis.normalized(name)) {
                 return (.low, [])
             }
             return (.medium, [.unknownTarget])

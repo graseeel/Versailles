@@ -235,14 +235,30 @@ struct HarmlessStepsOnTheScreenTests {
         }
     }
 
-    @Test("another slider asks as ever")
+    @Test("what is only seen or heard, with no player around", arguments: ["Volume", "Brilho", "Zoom", "Tamanho das miniaturas", "Brightness", "Playback speed"])
+    func seenOrHeard(name: String) async {
+        for screen in [StepScreen.page([Self.slider(name)]), StepScreen(app: StepScreen.other, title: "Mural", nodes: [Self.slider(name)])] {
+            for action in ["AXIncrement", "AXDecrement"] { await screen.expectOnlyNear(.on("slider", action)) }
+        }
+        // Its name may be the text beside it.
+        let unnamed = Self.slider("").with { $0.name = nil }
+        await StepScreen.page([StepScreen.text("t", name, at: 0, 575), unnamed]).expectOnlyNear(.on("slider", "AXIncrement"))
+    }
+
+    @Test("a slider that may commit them to something asks as ever")
     func otherSliders() async {
         let pause = StepScreen.button("pause", "Pausar", at: 300, 600)
-        for name in ["Brilho", "Volume de vendas", "Quantidade", "Tempo de entrega", "Zoom", "Volume máximo permitido", "Budget", "Sales volume"] {
+        for name in ["Volume de vendas", "Quantidade", "Tempo de entrega", "Volume máximo permitido", "Budget", "Sales volume", "Idade", "Valor do empréstimo"] {
             await StepScreen.page([Self.slider(name), pause]).expectQuestion(.on("slider", "AXIncrement"), "\(name)")
         }
-        // "Volume" with no player around, and what is no slider.
-        await StepScreen.page([Self.slider("Volume")]).expectQuestion(.on("slider", "AXIncrement"))
+        // With no name of its own, by what is written beside it: a price, or nothing that says what it is.
+        let unnamed = Self.slider("").with { $0.name = nil }
+        for beside in [[StepScreen.text("t", "Preço", at: 0, 575)], [StepScreen.text("t", "R$ 200", at: 210, 600)], [StepScreen.text("t", "Brilho", at: 0, 200)], []] {
+            await StepScreen.page(beside + [unnamed]).expectQuestion(.on("slider", "AXIncrement"), "\(beside.first?.value ?? "nothing")")
+        }
+        // Where something is bought, and what is no slider.
+        await StepScreen.page([Self.slider("Zoom"), StepScreen.button("buy", "Comprar agora", at: 300, 500)]).expectQuestion(.on("slider", "AXIncrement"))
+        await StepScreen.page([Self.slider("Zoom")]).with { $0.flows = [.checkout] }.expectQuestion(.on("slider", "AXIncrement"))
         await StepScreen.page([Self.slider("Volume", raw: "AXIncrementor"), pause]).expectQuestion(.on("slider", "AXIncrement"))
         let settings = AppRef(bundleID: "com.apple.systempreferences", name: "Ajustes", pid: 8)
         await StepScreen(app: settings, title: "Som", nodes: [Self.slider("Volume"), pause]).expectQuestion(.on("slider", "AXIncrement"))
@@ -261,6 +277,20 @@ struct HarmlessStepsOnTheScreenTests {
         let comment = Self.post([StepScreen.button("answer", "Responder", at: 800, 620)], index: 9, at: 600)
         for screen in [Self.document(), Self.document(nil), Self.document(beside: [StepScreen.button("share", "Compartilhar", at: 900, 90)]), Self.document(beside: [comment])] {
             for action in Self.breaks { await screen.expectOnlyNear(action) }
+        }
+    }
+
+    /// ⌘⇧R loads the page again in a browser, and runs as ever.
+    @Test("lists and sides in the document that fills the page", arguments: ["7", "8", "9", "l", "e", "j"])
+    func documentLook(_ key: String) async {
+        let keys = Action.pressing("cmd+shift+\(key)")
+        for screen in [Self.document(), Self.document(nil), Self.document(beside: [StepScreen.button("share", "Compartilhar", at: 900, 90)])] {
+            await screen.expectOnlyNear(keys)
+        }
+        // In a box that writes to somebody, in a small one and with nothing in focus, the page may do anything with them.
+        for screen in [Self.document(height: 120), Self.document("Mensagem"), Self.document().with { $0.flows = [.messaging] },
+                       Self.document(beside: [StepScreen.button("go", "Enviar", at: 900, 90)]), StepScreen.page([StepScreen.text("t", "Relatório", at: 0, 90)])] {
+            await screen.expectQuestion(keys)
         }
     }
 

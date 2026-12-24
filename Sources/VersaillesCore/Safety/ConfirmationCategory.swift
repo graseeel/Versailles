@@ -199,14 +199,16 @@ public enum ConfirmationCategoryPolicy {
         // The person chose not to be asked: somebody near the Mac sends and publishes like the shortcut.
         if !asksWithoutShortcut, speaker == .caller || speaker == .anyone, onlyReachesOthers(step, reasons: reasons, context: context) {
             return speaker == .anyone
-                && asksWhenAnyoneMayHaveSpoken(step, askedBy: speaker, reasons: reasons.filter { !reachingOthers.contains($0) }, context: context)
+                && asksWhenAnyoneMayHaveSpoken(
+                    step, askedBy: speaker, reasons: reasons.filter { !reachingOthers.contains($0) }, context: context, requestText: requestText)
         }
         return switch speaker {
         case .person: false
         case .caller: !calledInSilence.isDisjoint(with: reasons)
-        case .anyone, .overheard: asksWhenAnyoneMayHaveSpoken(step, askedBy: speaker, reasons: reasons, context: context)
+        case .anyone, .overheard: asksWhenAnyoneMayHaveSpoken(step, askedBy: speaker, reasons: reasons, context: context, requestText: requestText)
         case .loudspeaker:
-            asksWhenAnyoneMayHaveSpoken(step, askedBy: speaker, reasons: reasons, context: context) || mayCommitUnseen(step, context: context)
+            asksWhenAnyoneMayHaveSpoken(step, askedBy: speaker, reasons: reasons, context: context, requestText: requestText)
+                || mayCommitUnseen(step, context: context)
         }
     }
 
@@ -224,19 +226,19 @@ public enum ConfirmationCategoryPolicy {
     /// Whether a step waits for a question when its request may have come from a loudspeaker: it sends, publishes,
     /// pays, buys, approves, deletes, quits, signs out, leaves without saving, copies, cuts or pastes; it accepts,
     /// calls, joins, blocks or replaces; it types over what a field holds or into a payment's, or puts a text in the place of
-    /// another, unless that one is the assistant's own and the words were for it; or it hands an address to an app that is no
-    /// browser (`tel:`). Clicking, typing, opening, scrolling, playing, searching and closing a window or a tab do not.
+    /// another, unless all of that one stays in it, or the words were for it and that one is the assistant's own or was to change;
+    /// or it hands an address to an app that is no browser (`tel:`). Clicking, typing, opening, scrolling, playing, searching and closing a window or a tab do not.
     ///
     /// Judged by what the step does, not by its category: a step of the local grammar runs with reasons that fit no
     /// category, and those are asked too.
     private static func asksWhenAnyoneMayHaveSpoken(
-        _ step: ActionStep, askedBy speaker: RequestSpeaker, reasons: [SafetyReason], context: SafetyContext
+        _ step: ActionStep, askedBy speaker: RequestSpeaker, reasons: [SafetyReason], context: SafetyContext, requestText: String?
     ) -> Bool {
         let own = Set(reasons).subtracting(contextReasons)
         if !own.isDisjoint(with: lastingReasons) { return true }
         if own.contains(.possibleDataLoss) { return !closesOnlyASurface(step.action, target: context.target) }
         if SafetyTextAnalysis.isPasteInvocation(step.action, element: context.target.element) { return true }
-        if changesWhatThePersonFilledIn(step, field: context.target.element, askedBy: speaker) { return true }
+        if changesWhatThePersonFilledIn(step, field: context.target.element, askedBy: speaker, requestText: requestText) { return true }
         if case let .openURL(url) = step.action {
             return !SafetyTextAnalysis.isOrdinaryWebURL(url)
         }
@@ -249,7 +251,9 @@ public enum ConfirmationCategoryPolicy {
 
     /// Typing over what a field holds, or into one that says how much is paid and to whom: the person may send it later
     /// without seeing that it changed. A search is typed over all the time.
-    private static func changesWhatThePersonFilledIn(_ step: ActionStep, field: ScreenElement?, askedBy speaker: RequestSpeaker) -> Bool {
+    private static func changesWhatThePersonFilledIn(
+        _ step: ActionStep, field: ScreenElement?, askedBy speaker: RequestSpeaker, requestText: String?
+    ) -> Bool {
         guard let field, !SafetyTextAnalysis.isSearchField(field) else { return false }
         let takesSome: Bool
         switch step.action {
@@ -257,9 +261,11 @@ public enum ConfirmationCategoryPolicy {
         case .setValue: takesSome = step.replacesFieldText || step.takesOnlyItsOwnText
         default: return false
         }
-        // What the assistant has just written is no work of the person's: whoever talks to it may have it changed. Words that may be for
-        // somebody else, or a loudspeaker's, may not.
-        let isFree = step.takesOnlyItsOwnText && speaker == .anyone
+        // What the assistant has just written is no work of the person's: whoever talks to it may have it changed, and may have a text of the
+        // person's put as they ask, which Undo brings back. Words that may be for somebody else, or a loudspeaker's, may not. With all of what
+        // was there still in it, nothing is taken away: that is writing.
+        let isFree = speaker == .anyone && (step.takesOnlyItsOwnText || WrittenOver.isAsked(step, requestText: requestText))
+            || speaker != .loudspeaker && WrittenOver.keepsAll(step, field: field)
         // A value that was not read may be there.
         if takesSome, !isFree, field.value?.isEmpty != true { return true }
         return isPaymentDetail(field)
@@ -509,10 +515,17 @@ public enum ConfirmationCategoryPolicy {
     }
 
     /// Whether the personal data a step types (e-mail addresses, phone, CPF or other long numbers) is all in
-    /// the person's own words, so it was dictated, not taken from a page.
-    public static func isDictatedPersonalData(_ step: ActionStep, reasons: [SafetyReason], requestText: String?) -> Bool {
-        guard Set(reasons).subtracting(contextReasons) == [.personalDataInput],
-              let requestText, let payload = SafetyTextAnalysis.typedPayload(step.action) else { return false }
+    /// the person's own words, so it was dictated, not taken from a page. An address and a phone number said aloud ("arroba", "ponto",
+    /// "nove oito…") count in the field for them, in an ordinary form, and never with this Mac playing something.
+    public static func isDictatedPersonalData(
+        _ step: ActionStep, reasons: [SafetyReason], requestText: String?, target: TargetContext? = nil, speaker: RequestSpeaker = .loudspeaker
+    ) -> Bool {
+        let own = Set(reasons).subtracting(contextReasons)
+        guard let requestText, let payload = SafetyTextAnalysis.typedPayload(step.action) else { return false }
+        // Eleven digits in a row look like a CPF. A valid one was refused long before this.
+        if own == [.personalDataInput] || own == [.sensitiveDataInput], speaker != .loudspeaker, target?.sensitiveFlows.isEmpty == true,
+           SpokenData.isSaid(payload, for: target?.element, in: requestText) { return true }
+        guard own == [.personalDataInput] else { return false }
         let pieces = personalDataPieces(in: payload)
         guard !pieces.emails.isEmpty || !pieces.numbers.isEmpty else { return false }
         // Compared piece by piece (a number must be a whole number of the request, not a run of

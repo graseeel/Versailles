@@ -12,9 +12,10 @@ public struct StepSurroundings: Sendable, Hashable {
     /// Beside a button that may only open ("Responder") there is what it would send: a text, an attachment, the answer picked in a question,
     /// whoever was chosen to receive it. It releases nothing: one request then sends once.
     public var hasSomethingToSend = false
-    /// The control is the volume or the position of a player.
-    public var movesAPlayer = false
-    /// The text in focus is a document that fills its page, and no button there sends, buys or accepts anything.
+    /// The control is the volume or the position of a player, or another slider that only changes what is seen or heard (`OrdinarySlider`).
+    public var isOrdinarySlider = false
+    /// The text in focus is a document that fills its page, and no button there sends, buys or accepts anything. Read for a line break and
+    /// for the keys that change how a text looks.
     public var isInADocument = false
 
     /// What is selected in the text that takes the step.
@@ -74,7 +75,7 @@ extension TargetContext {
     mutating func settleSurroundings(believed: Bool) {
         guard believed else {
             surroundings.onlyOpens = false
-            surroundings.movesAPlayer = false
+            surroundings.isOrdinarySlider = false
             surroundings.isInADocument = false
             return
         }

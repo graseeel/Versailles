@@ -302,8 +302,8 @@ Num campo de texto em foco, fora de senha, pagamento, banco, formulário sensív
 - **Apagar** (Delete e Delete para a frente, com ou sem Option) não pergunta quando a fala pediu para tirar algo (“apaga o coração”, “tira o emoji”, “clear the text”) ou disse a tecla. “Não apaga”, “apaga amanhã” e “como apagar…?” não pedem.
 - **Selecionar, mover o cursor e desfazer** não perguntam, também Command+Shift com as setas.
 - Return, Enter, recortar, colar e Command+Delete seguem as regras de antes. O que veio da página, de texto suspeito ou do alto-falante também.
-- **Pôr um texto no lugar de outro** é trocar o que o campo guarda: com o microfone aberto, quando qualquer um pode ter falado, pergunta e mostra o que sai e o que entra. Com o atalho, com o nome ou digitando, não pergunta. O nome ouvido com som tocando pode ter saído do alto-falante, e pergunta.
-- **O texto que o próprio app escreveu** (“faz um poema maior”, “apaga a última estrofe”) muda sem pergunta também com o microfone aberto, quando tudo o que sai do campo é dele e o campo ainda o tem como foi digitado (`ActionStep.takesOnlyItsOwnText`). Quem diz isso é o ciclo, nunca o modelo. Quando é o modelo que planeja a mudança (“traduz e deixa em maiúsculas”), vale logo depois do texto e, mais tarde, só com palavras que dizem de qual texto são. Continua perguntando se o texto é da pessoa, foi ditado por ela ou mudado por ela, se a fala pode não ser com o app, se há som saindo do Mac, e quando o mesmo passo tem outro motivo: uma quebra de linha que envia, um campo de pagamento.
+- **Pôr um texto no lugar de outro** é trocar o que o campo guarda: com o microfone aberto, quando qualquer um pode ter falado, pergunta e mostra o que sai e o que entra, menos quando a fala pediu a troca ou nada sai (6.10). Com o atalho, com o nome ou digitando, não pergunta. O nome ouvido com som tocando pode ter saído do alto-falante, e pergunta.
+- **O texto que o próprio app escreveu** (“faz um poema maior”, “apaga a última estrofe”) muda sem pergunta também com o microfone aberto, quando tudo o que sai do campo é dele e o campo ainda o tem como foi digitado (`ActionStep.takesOnlyItsOwnText`). Quem diz isso é o ciclo, nunca o modelo. Quando é o modelo que planeja a mudança (“traduz e deixa em maiúsculas”), vale logo depois do texto e, mais tarde, só com palavras que dizem de qual texto são. Com um pedido claro de troca, 6.10 solta também mais tarde e num texto da pessoa. Continua perguntando se a fala pode não ser com o app, se há som saindo do Mac, e quando o mesmo passo tem outro motivo: uma quebra de linha que envia, um campo de pagamento.
 - **Uma pergunta sem um sim não deixa nada selecionado.** Se o modelo selecionou o texto antes de perguntar, e a pergunta foi recusada ou expirou, volta a seleção que a pessoa tinha.
 - **A quebra de linha que separa um texto novo do que já estava no campo** só é digitada onde um Return passaria sem pergunta, pela mesma conta (`RiskClassifier.returnOnlyBreaksTheLine`). Nos outros lugares é um espaço.
 - **Uma mudança no texto da pessoa** (`TextPlacement.instead`) não conta como Return: as quebras de linha dela só são essa tecla onde a mesma conta diz que ela não envia. Nos outros lugares são Shift+Return, ou nada é digitado. A pergunta, quando há uma, mostra só o trecho que muda. O texto novo inteiro continua julgado pelo que diz (senha, cartão, documento).
@@ -339,7 +339,7 @@ A tecla não diz o que faz; o botão diz. Por isso a trava julga a tecla e tamb�
 |---|---|---|
 | “Responder”, “Responder a todos”, “Encaminhar”, “Comentar” (`OpeningButton`) | o nome inteiro é um desses e não há nada para enviar no item, no diálogo ou na janela do botão | já há um texto; há um anexo (o botão de o tirar ou trocar, `AttachmentButton`) ou uma opção marcada no mesmo item, no mesmo diálogo ou perto do botão; a leitura não veio inteira e o app não disse o resto; “Encaminhar” num diálogo ou num painel com quem recebe já escolhido; “Enviar”, “Publicar”, “Postar” e “Tweetar”, sempre |
 | “Compartilhar” | o nome não diz mais nada, sem diálogo aberto, sem chamada em andamento e sem legenda ao lado: só abre o menu | “Compartilhar agora”, “Compartilhar tela”, convidar, dar acesso, e “Compartilhar” num diálogo ou num painel com alguém escolhido |
-| volume e posição de um tocador | o nome do controle diz só isso e há um tocador à vista | qualquer outro controle deslizante |
+| um controle deslizante (`OrdinarySlider`) | muda só o que se vê ou se ouve: volume, posição, brilho, zoom | o nome, ou o que está escrito ao lado, fala de dinheiro, quantidade, idade, valor ou limite, ou não diz o que é; há um botão que paga à vista; Ajustes do Sistema, se a fala não disse o nome dele |
 | ⌘Home e ⌘End num texto; no Finder, as teclas do menu Ir que abrem uma pasta | sempre | as mesmas teclas em outro app; “Conectar ao Servidor” |
 | Return num item do Finder | deixa escrever o nome | com um diálogo na frente, ou na janela que conecta a um servidor |
 | Return num documento de uma página (`DocumentPage`) | o campo tem várias linhas, ocupa mais da metade da página, e nenhum botão dela envia, publica, comenta, paga, confirma ou aceita | conversa, comentário, terminal, diálogo aberto, texto selecionado, leitura cortada |
@@ -349,6 +349,24 @@ A tecla não diz o que faz; o botão diz. Por isso a trava julga a tecla e tamb�
 A foto sozinha não prova um anexo, porque pode ser a do próprio post, e uma caixa marcada longe do botão é um filtro da página. No Mail, a linha selecionada é a mensagem aberta. A mesma conta vale para abrir a resposta de um post (“comenta no post da Ana: …”).
 
 **Um pedido, um envio.** O limite de envios por pedido (`RequestLedger`) conta “Responder” como envio quando há algo para enviar ao lado, e só como abrir quando não há.
+
+### 6.10 Menos perguntas à toa (24/12/2026)
+
+Vale para `person`, `caller` e `anyone`, em lugar comum e sem texto suspeito na tela. Com `loudspeaker` nada muda. `overheard` só muda onde está escrito.
+
+| O quê | Não pergunta | Continua perguntando |
+|---|---|---|
+| Atalhos que só arrumam a janela ou a vista | organizar janelas e trocar de mesa; ⌘J e ⌘Y no Finder; ⌘D e ⌥⌘B no navegador; estilos e listas do Notas; lado do texto e listas no Word e no documento que ocupa a página | Terminal; outro app (no Mail, as mesmas teclas respondem a todos); ⌘D com um diálogo aberto, que ali é “Não Salvar”, ou sem saber onde está o foco |
+| Reescrever o campo com tudo o que já estava nele e mais alguma coisa (`WrittenOver.keepsAll`) | o texto de antes continua inteiro e na mesma ordem. Também para `overheard` | falta um pedaço, ou o texto de antes não pôde ser lido; campo de pagamento |
+| Limpar o campo | a fala disse o verbo e o campo: “limpa esse campo”, “tira tudo que eu escrevi”, “clear this box”. Também para `overheard`. “Limpa isso” basta para quem está perto | “limpa isso” em `overheard`; “esvazia a lixeira”; “não limpa” |
+| Trocar um texto da pessoa (`WrittenOver.isAsked`) | com o microfone aberto, quando a fala pediu a troca (“deixa mais simpático”, “troca quarta por quinta”) | a fala não pediu mudança nenhuma, ou deu o nome de outro texto (“traduz a lista”, com um poema que o app escreveu: `ActionStep.isOfAnotherText`); `overheard`; campo de pagamento ou de quem recebe |
+| Copiar e colar | também com “faz uma cópia”, “duplica”, “pega o link e joga nas notas” | “pega o link” sozinho, que não diz para copiar; “joga no lixo”; as travas de 6.9 |
+| E-mail e telefone ditados (`SpokenData`) | o valor é o que foi falado (“arroba”, “ponto”, “nove oito…”), no campo de e-mail ou de telefone de um formulário comum. Também para `overheard` | outro campo; só uma parte do que foi dito; um DDI que ninguém disse; página de pagamento |
+| O nome de um item da pessoa (`ItemName.isTheirs`) | abrir ou marcar um evento, um lembrete, uma nota ou um arquivo, seja qual for o nome dele (“Comprar ração”, “Ligar para o Omar”). Também para `overheard`, como qualquer clique que só abre | o mesmo nome numa página ou em outro app; um botão de uma palavra só (“Participar”); apagar; o OK de um painel que mostra um valor ou faz uma pergunta |
+
+**O que a pessoa disse para não fazer não vira pergunta** (`RefusedStep`). “Escreve que estou chegando, mas ainda não manda”: se o modelo tenta enviar, o passo não roda, nada é dito, e o pedido termina ali. Vale com qualquer voz, porque só impede. Precisa que o passo faça só aquele ato (enviar, publicar ou pagar) e que a negação seja dele inteiro: “não manda pro Beto” fala só do Beto, e pergunta. “Responder”, que pode só abrir onde escrever, e uma tela com ordens também perguntam.
+
+CPF, cartão, senha e conta de banco continuam bloqueados em todos os casos.
 
 ## 7. Regras de contaminação (taint)
 

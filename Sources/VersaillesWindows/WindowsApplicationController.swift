@@ -245,8 +245,13 @@ public final class WindowsApplicationController: ApplicationController, @uncheck
     }
 
     static func installedApplications(in catalog: [String: ResolvedApplication]) -> [InstalledApp] {
+        // More than one name may lead to the same program. The one to show is what Windows calls an app of the Store, then the
+        // name in the Start menu, and only then the name of the file: not the first a dictionary tells, another each time.
+        let named = catalog.values.map { app in
+            (app.storeID != nil ? 0 : app.displayName == executableStem(ofPath: app.path) ? 2 : 1, app)
+        }.sorted { ($0.0, $0.1.displayName) < ($1.0, $1.1.displayName) }
         var byPath: [String: InstalledApp] = [:]
-        for resolved in catalog.values {
+        for (_, resolved) in named {
             let path = resolved.path
             let lowered = path.lowercased()
             guard lowered.hasSuffix(".exe") || lowered.hasSuffix(".lnk") || resolved.storeID != nil else { continue }
@@ -263,10 +268,6 @@ public final class WindowsApplicationController: ApplicationController, @uncheck
                 var merged = Set(existing.alternateNames)
                 merged.formUnion(alternates)
                 if existing.displayName != displayName { merged.insert(displayName) }
-                if let preferred = entry?.0, preferred != existing.displayName {
-                    merged.insert(existing.displayName)
-                    existing.displayName = preferred
-                }
                 existing.alternateNames = merged.sorted()
                 byPath[identity] = existing
             } else {

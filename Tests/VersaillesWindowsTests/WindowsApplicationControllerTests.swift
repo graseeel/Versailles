@@ -117,6 +117,31 @@ struct WindowsApplicationNamesTests {
         #expect(Self.catalog.resolve(name: "editor do registro")?.displayName == "Registry Editor")
     }
 
+    /// In Portuguese Windows itself says "Calculadora", and so does the assistant: never the name in the table of this app.
+    @Test func whatWindowsCallsAnAppOfTheStoreIsTheNameToShow() {
+        let old = Resolved(path: #"C:\Windows\System32\calc.exe"#, displayName: "Calculator", isShortcut: false)
+        let app = Resolved(path: #"C:\Program Files\WindowsApps\Calc_1\CalculatorApp.exe"#, displayName: "Calculadora", isShortcut: false, storeID: "Calc_x!App")
+        let apps = WindowsApplicationController.installedApplications(in: WindowsApplicationController.together(
+            store: ["calculadora": app], system: ["calc": old, "calculator": old]))
+        #expect(apps.map(\.displayName) == ["Calculadora"])
+        #expect(apps.first?.alternateNames.contains("Calculator") == true)
+    }
+
+    /// The same program is there by its file ("ex1.exe") and by its name in the Start menu or in the Store. Which one was
+    /// shown changed from one opening of the app to the next: twenty of each, so that it cannot be right by luck.
+    @Test(arguments: [nil, "Exemplo_x!App"])
+    func aProgramIsShownByItsNameAndNotByItsFile(_ storeID: String?) {
+        var catalog: [String: Resolved] = [:]
+        for number in 1...20 {
+            let path = #"C:\Exemplo\ex\#(number).exe"#
+            catalog["ex\(number).exe"] = Resolved(path: path, displayName: "ex\(number)", isShortcut: false)
+            catalog["exemplo \(number)"] = Resolved(path: path, displayName: "Exemplo \(number)", isShortcut: false, storeID: storeID)
+        }
+        let apps = WindowsApplicationController.installedApplications(in: catalog)
+        #expect(Set(apps.map(\.displayName)) == Set((1...20).map { "Exemplo \($0)" }))
+        #expect(apps.allSatisfy { app in app.alternateNames.contains { $0.hasPrefix("ex") && !$0.hasSuffix(".exe") } })
+    }
+
     @Test func aManifestSaysTheProgramOfEachOfItsApps() {
         let manifest = #"""
         <Package><Identity Name="Exemplo" Version="1.0.0.0"/>

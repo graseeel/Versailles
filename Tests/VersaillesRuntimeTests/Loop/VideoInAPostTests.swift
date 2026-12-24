@@ -15,6 +15,8 @@ private actor Feed: Observer {
     var hover: Int?
     /// The controls never show up.
     var isBare = false
+    /// Those that are no longer on the page, as when it is scrolled.
+    var gone: Set<Int> = []
     /// What was done on the page, by the name of the post.
     private(set) var done: [String] = []
     private var generation = 0
@@ -67,7 +69,7 @@ private actor Feed: Observer {
 
     func snapshot() -> AccessibilitySnapshot {
         generation += 1
-        let nodes = posts.enumerated().map { index, post -> PostScreens.Node in
+        let nodes = posts.enumerated().filter { !gone.contains($0.offset) }.map { index, post -> PostScreens.Node in
             var node = PostScreens.article(index, post)
             guard videos.contains(index) else { return node }
             let frame = Self.frame(post)
@@ -193,6 +195,9 @@ struct VideoInAPostTests {
         ("Clica no vídeo da Débora", "play 0"), ("Clica no vídeo de baixo", "play 2"), ("Dá play no vídeo do post de baixo", "play 2"), ("Dá play no segundo vídeo", "play 2"),
         ("Dá play no vídeo que fala do telescópio", "play 2"), ("Dá play no do Caio", "play 2"), ("Play the bottom video", "play 2"), ("Put the video by Caio in full screen", "full 2"),
         ("Make the top video full screen", "full 0"), ("Dá play no post da Débora", "play 0"),
+        ("Coloca o vídeo do Caio", "play 2"), ("Bota o vídeo da Débora aí pra mim", "play 0"), ("Põe o vídeo de baixo", "play 2"), ("Ei, coloca aí o vídeo do Caio Prado", "play 2"),
+        ("Você pode colocar o vídeo que fala do telescópio?", "play 2"), ("Bote o segundo vídeo, por favor", "play 2"), ("Put on the video by Caio", "play 2"),
+        ("Can you put Débora's video on?", "play 0"), ("Put on the bottom video", "play 2"),
     ])
     func theVideoThatWasSaid(_ said: String, _ done: String) async {
         let session = Session()
@@ -248,7 +253,7 @@ struct VideoInAPostTests {
     }
 
     /// Nobody in sight has it: the words are what they were, and the pointer stays where it is.
-    @Test(arguments: ["Dá play no vídeo da Marina", "Toca o vídeo do Davi"])
+    @Test(arguments: ["Dá play no vídeo da Marina", "Toca o vídeo do Davi", "Coloca o vídeo da Marina", "Bota o vídeo do Davi", "Put on the video by Marina"])
     func aVideoThatIsNotThere(_ said: String) async {
         let session = Session()
         await session.say(said)
@@ -379,6 +384,130 @@ struct VideoInAPostTests {
         #expect(await session.router.askedModel == 0)
     }
 
+    /// The other one was so already, by the person's own hand: nothing is pressed there, what the wrong one got comes off all the same, and both are said.
+    @Test(arguments: [
+        ("Curte o post do Davi", "Não, o de baixo"), ("Dá um like no post do Davi", "Não, era o do Caio"), ("Curte o do Davi", "Não, o que fala do telescópio"),
+        ("Like the post by Davi", "No, the bottom one"), ("Give the post by Davi a like", "No, I meant Caio's"),
+        ("Salva o post do Davi", "Não, o terceiro"), ("Guarda o post do Davi nos favoritos", "Não, eu queria o do Caio"), ("Bookmark the post by Davi", "No, the third one"),
+    ])
+    func theWrongOneIsTakenBackAllTheSame(_ first: String, _ said: String) async {
+        let session = Session()
+        await session.feed.set { ($0.posts[2].liked, $0.posts[2].saved) = (true, true) }
+        await session.say(first)
+        let isALike = await session.feed.posts[1].liked
+        await session.say(said)
+        #expect(await session.feed.done == (isALike ? ["like 1", "unlike 1"] : ["save 1", "unsave 1"]), "\(said)")
+        #expect(await session.shown.last == localizedText(
+            "O post de Caio Prado já estava \(isALike ? "curtido" : "salvo"). Desfiz no de Davi Rocha.",
+            "The post by Caio Prado was already \(isALike ? "liked" : "saved"). I undid the one by Davi Rocha."), "\(said)")
+        #expect(await session.router.askedModel == 0)
+    }
+
+    /// The same for what was taken off: the like of the wrong one is given back.
+    @Test func aLikeTakenOffTheWrongOneIsGivenBack() async {
+        let session = Session()
+        await session.feed.set { $0.posts[1].liked = true }
+        await session.say("Descurte o post do Davi")
+        await session.say("Não, o de baixo")
+        #expect(await session.feed.done == ["unlike 1", "like 1"])
+        #expect(await session.shown.last == localizedText(
+            "O post de Caio Prado não estava curtido. Desfiz no de Davi Rocha.", "The post by Caio Prado wasn't liked. I undid the one by Davi Rocha."))
+    }
+
+    /// Both had it from the person: nothing is pressed, in either. The one the correction left alone is not taken from by the next one.
+    @Test func whatThePersonLikedIsNeverTakenBack() async {
+        let both = Session()
+        await both.feed.set { ($0.posts[1].liked, $0.posts[2].liked) = (true, true) }
+        await both.say("Curte o post do Davi")
+        await both.say("Não, o de baixo")
+        #expect(await both.feed.done.isEmpty)
+        let back = Session()
+        await back.feed.set { $0.posts[2].liked = true }
+        await back.say("Curte o post do Davi")
+        await back.say("Não, o de baixo")
+        await back.say("Não, o de cima")
+        #expect(await back.feed.done == ["like 1", "unlike 1", "like 1"])
+        #expect(await back.router.askedModel == 0)
+    }
+
+    /// The wrong one left the page, and what it got may still be there: that is said, since nobody else would.
+    @Test(arguments: [true, false])
+    func whatCouldNotBeTakenBackIsSaid(_ isSoAlready: Bool) async {
+        let session = Session()
+        await session.feed.set { $0.posts[2].liked = isSoAlready }
+        await session.say("Curte o post do Davi")
+        await session.feed.set { $0.gone = [1] }
+        await session.say("Não, o do Caio")
+        #expect(await session.feed.done == (isSoAlready ? ["like 1"] : ["like 1", "like 2"]))
+        let told = await session.shown.last
+        #expect(told?.hasSuffix(localizedText("Não consegui desfazer no de Davi Rocha.", "I couldn't undo the one by Davi Rocha.")) == true)
+        #expect(told?.contains("Caio Prado") == true)
+    }
+
+    /// The person took it off the wrong one meanwhile: there is nothing to take back, nor to tell of it.
+    @Test func whatWasUndoneByHandIsNotDoneAgain() async {
+        let session = Session()
+        await session.feed.set { $0.posts[2].liked = true }
+        await session.say("Curte o post do Davi")
+        await session.feed.set { $0.posts[1].liked = false }
+        await session.say("Não, o de baixo")
+        #expect(await session.feed.done == ["like 1"])
+        #expect(await !session.shown.contains { $0.lowercased().contains(localizedText("desf", "undo")) })
+    }
+
+    @Test func whatIsSaidOfBoth() throws {
+        let like = ItemRequest(action: .like), unlike = ItemRequest(action: .like, undoes: true), photo = ItemRequest(action: .save, thing: .photo)
+        func so(_ request: ItemRequest, _ language: String) -> String {
+            SpokenMessages.itemWasAlreadySo(request, request.item(named: "Ana Prado", isPerson: true, portuguese: language == "pt-BR"), preferredLanguages: [language])
+        }
+        #expect(so(like, "pt-BR") == "O post de Ana Prado já estava curtido." && so(like, "en-US") == "The post by Ana Prado was already liked.")
+        #expect(so(unlike, "pt-BR") == "O post de Ana Prado não estava curtido." && so(unlike, "en-US") == "The post by Ana Prado wasn't liked.")
+        #expect(so(photo, "pt-BR") == "A foto de Ana Prado já estava salva." && so(photo, "en-US") == "The photo by Ana Prado was already saved.")
+        func back(_ wrong: String, _ isUndone: Bool, _ language: String) -> String { SpokenMessages.itemTakenBack(from: wrong, isUndone: isUndone, preferredLanguages: [language]) }
+        #expect(back("Davi", true, "pt-BR") == "Desfiz no de Davi." && back("Davi", true, "en-US") == "I undid the one by Davi.")
+        #expect(back("", true, "pt-BR") == "Desfiz no outro." && back("", false, "en-US") == "I couldn't undo the other one.")
+        #expect(back("Davi", false, "pt-BR") == "Não consegui desfazer no de Davi.")
+    }
+
+    /// Two of the others have what was said: that is a doubt, and which one is asked. The one that was denied loses it at once.
+    @Test(arguments: [
+        ("Não, o que fala do jogo", "o do Caio", 2), ("Não, era o sobre o jogo", "o de cima", 0), ("Não, o que tem o jogo", "o segundo", 2),
+        ("No, the one about the jogo", "the first one", 0), ("No, I meant the one that mentions jogo", "Caio's", 2), ("Não, o outro", "o de baixo", 2),
+    ])
+    func twoThatFitAreAsked(_ said: String, _ answer: String, _ chosen: Int) async {
+        let session = Session()
+        await session.feed.set { ($0.posts[0].words, $0.posts[2].words) = ("O jogo de ontem só acabou nos pênaltis", "Quem mais ficou sem voz no jogo?") }
+        await session.say("Curte o post do Davi")
+        await session.say(said)
+        #expect(await session.feed.done == ["like 1", "unlike 1"], "\(said)")
+        #expect(await session.shown.last == localizedText(
+            "Desfiz no de Davi Rocha. Qual: o de Débora Lima ou o de Caio Prado?", "I undid the one by Davi Rocha. Which one: the one by Débora Lima or the one by Caio Prado?"), "\(said)")
+        await session.say(answer)
+        #expect(await session.feed.done == ["like 1", "unlike 1", "like \(chosen)"], "\(said)")
+        #expect(await session.router.askedModel == 0, "\(said)")
+    }
+
+    /// Two by the same person are told apart by their place, and with none chosen nothing more is pressed.
+    @Test func twoByTheSamePersonAreAskedByTheirPlace() async {
+        for (answer, done) in [("o segundo", ["like 1", "unlike 1", "like 2"]), ("nenhum", ["like 1", "unlike 1"])] {
+            let session = Session()
+            await session.feed.set { ($0.posts[0].author, $0.posts[0].handle) = ("Caio Prado", "caio") }
+            await session.say("Curte o post do Davi")
+            await session.say("Não, o do Caio")
+            await session.say(answer)
+            #expect(await session.feed.done == done, "\(answer)")
+        }
+    }
+
+    /// Of two by the same person, the one that was not done is the only other one.
+    @Test func theOtherByTheSamePersonIsNoDoubt() async {
+        let session = Session()
+        await session.feed.set { ($0.posts[1].author, $0.posts[1].handle) = ("Caio Prado", "caio") }
+        await session.say("Curte o segundo post")
+        await session.say("Não, o do Caio")
+        #expect(await session.feed.done == ["like 1", "like 2", "unlike 1"])
+    }
+
     /// Without the "não" it is another request, and "o de baixo" of the last one is nobody.
     @Test(arguments: ["Curte o do Caio", "Não, obrigado", "Não", "Não, esse mesmo", "O de baixo"])
     func whatCorrectsNothing(_ said: String) async {
@@ -396,6 +525,16 @@ struct VideoInAPostTests {
         for said in ["não, o de baixo", "não, o do Caio", "no, the top one"] { #expect(kept.isAnswered(by: said), "\(said)") }
         for said in ["o de baixo", "o do Caio", "não", "não, o jogo acabou", "não, amanhã eu vou", "não, Caio", "esse", "o segundo"] { #expect(!kept.isAnswered(by: said), "\(said)") }
         #expect(await session.coordinator.isAsking == false)
+    }
+
+    /// With two others, "não, o outro" is said of anything in the room. What a post talks about is not.
+    @Test func aDoubtIsOnlyAskedOfWhatIsSurelyThePosts() async throws {
+        let session = Session()
+        await session.feed.set { ($0.posts[0].words, $0.posts[2].words) = ("O jogo de ontem só acabou nos pênaltis", "Quem mais ficou sem voz no jogo?") }
+        await session.say("Curte o post do Davi")
+        let kept = try #require(session.recent.question(now: session.waits.source.now()))
+        for said in ["não, o que fala do jogo", "no, the one about the jogo"] { #expect(kept.isAnswered(by: said), "\(said)") }
+        for said in ["não, o outro", "no, the other one", "o que fala do jogo", "não, o jogo", "não, o que fala da chuva"] { #expect(!kept.isAnswered(by: said), "\(said)") }
     }
 
     /// A repost has its question, where the correction already was; nothing is kept after it.

@@ -31,7 +31,7 @@ public struct VideoRequest: Hashable, Sendable {
             // Two sentences are two requests.
             token.punctuationAfter && text[token.range.upperBound...].first.map { ".;!?:".contains($0) } == true
         }) else { return nil }
-        for (act, object) in acts(in: Array(words[start..<end])) where !object.isEmpty {
+        for (act, object) in acts(in: Array(words[start..<end])) where !object.isEmpty && !startsOver(object) {
             if let which = video(object, for: act) { return VideoRequest(act, which.which, isOfThePost: which.isOfThePost, isUnpointed: which.isUnpointed) }
         }
         return nil
@@ -44,11 +44,14 @@ public struct VideoRequest: Hashable, Sendable {
         var act: Act
         var before: [Set<String>]
         var after: [Set<String>] = []
+        /// Anything is put somewhere: only a video that is named, and with nothing but which one it is, is put on.
+        var onlyAVideo = false
 
         func object(of words: [String]) -> [String]? {
             guard words.count > before.count + after.count, zip(before, words).allSatisfy({ $0.contains($1) }),
                   zip(after, words.suffix(after.count)).allSatisfy({ $0.contains($1) }) else { return nil }
-            return Array(words[before.count..<(words.count - after.count)])
+            let object = Array(words[before.count..<(words.count - after.count)])
+            return onlyAVideo && !VideoRequest.saysWhichVideo(object) ? nil : object
         }
     }
 
@@ -75,7 +78,25 @@ public struct VideoRequest: Hashable, Sendable {
         Opening(act: .unmute, before: [putting], after: [["com"], sound]),
         Opening(act: .click, before: [["clica", "clique", "clicar", "click"]]),
         Opening(act: .click, before: [giving, ["clique", "click", "clic"]]), Opening(act: .click, before: [giving, article, ["clique", "click", "clic"]]),
+        // Last: "coloca o vídeo da Ana sem som" is one of those above.
+        Opening(act: .play, before: [ActionVerbs.forms(["colocar", "botar"]).union(["poe", "ponha", "por"])], onlyAVideo: true),
+        Opening(act: .play, before: [["put"], ["on"]], onlyAVideo: true), Opening(act: .play, before: [["put"]], after: [["on"]], onlyAVideo: true),
     ]
+
+    /// "O vídeo da Ana", "esse vídeo", "o vídeo 2", "the video by Ana". "O vídeo no meio", "o vídeo lá em cima" and "o vídeo com legenda" say
+    /// where it goes, or how.
+    private static func saysWhichVideo(_ words: [String]) -> Bool {
+        guard let noun = words.firstIndex(where: videos.contains) else { return false }
+        guard let next = words.dropFirst(noun + 1).first else { return true }
+        return ["de", "do", "da", "dos", "das", "desse", "deste", "daquele", "dessa", "desta", "daquela", "que", "sobre", "by", "from", "of", "about", "that", "in", "at", "below", "above",
+                "numero", "number"].contains(next) || Int(next) != nil
+    }
+
+    /// "O vídeo do começo", "o vídeo de novo", "the video from the start": from where it plays, and not whose it is.
+    private static func startsOver(_ words: [String]) -> Bool {
+        guard let last = words.last, words.count > 2, videos.contains(words[words.count - 3]) || words.suffix(4).first.map(videos.contains) == true else { return false }
+        return ["novo", "volta", "comeco", "comecinho", "inicio", "zero", "start", "beginning"].contains(last)
+    }
 
     private static func acts(in words: [String]) -> [(Act, [String])] {
         if let object = shownWhole(MediaCommands.expandingFullScreen(words)) { return [(.fullScreen, object)] }

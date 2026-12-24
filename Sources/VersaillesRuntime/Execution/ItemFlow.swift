@@ -210,6 +210,15 @@ struct ItemFlow {
         SpokenMessages.itemDone(request, shown(SpokenMessages.isPortuguese(preferredLanguages)), preferredLanguages: preferredLanguages)
     }
 
+    /// What became of the one that a correction said no to.
+    enum TakenBack {
+        case undone
+        /// Somebody had already undone it: there is nothing to tell.
+        case unneeded
+        /// It is not on this reading, or the press did not show: it may still be there, and nobody else would say so.
+        case failed
+    }
+
     /// The same, after it was taken from `wrong`.
     func movedMessage(from wrong: ItemButtonFinder.Item, preferredLanguages: [String] = Locale.preferredLanguages) -> String {
         SpokenMessages.itemMoved(request, shown(SpokenMessages.isPortuguese(preferredLanguages)), from: wrong.isPerson ? wrong.name : "", preferredLanguages: preferredLanguages)
@@ -238,6 +247,23 @@ struct ItemFlow {
         case (.repost, .opening): SpokenMessages.repostChoiceMissing(preferredLanguages: preferredLanguages)
         default: SpokenMessages.itemNotConfirmed(preferredLanguages: preferredLanguages)
         }
+    }
+}
+
+extension SpokenMessages {
+    /// "O post de Caio Prado já estava curtido.": what a correction asked for was so before. `item` is `ItemRequest.item(named:…)`.
+    static func itemWasAlreadySo(_ request: ItemRequest, _ item: String, preferredLanguages: [String] = Locale.preferredLanguages) -> String {
+        let named = item.prefix(1).uppercased() + item.dropFirst()
+        guard isPortuguese(preferredLanguages) else {
+            return "\(named) \(request.undoes ? "wasn't" : "was already") \(request.action == .save ? "saved" : "liked")."
+        }
+        return "\(named) \(request.undoes ? "não" : "já") estava \(request.action == .save ? "salv" : "curtid")\(item.hasPrefix("a ") ? "a" : "o")."
+    }
+
+    /// "Desfiz no de Davi Rocha.", or that it could not be done. `wrong` is empty when it has no name.
+    static func itemTakenBack(from wrong: String, isUndone: Bool, preferredLanguages: [String] = Locale.preferredLanguages) -> String {
+        if isPortuguese(preferredLanguages) { return "\(isUndone ? "Desfiz" : "Não consegui desfazer") \(wrong.isEmpty ? "no outro" : "no de \(wrong)")." }
+        return "\(isUndone ? "I undid" : "I couldn't undo") \(wrong.isEmpty ? "the other one" : "the one by \(wrong)")."
     }
 }
 

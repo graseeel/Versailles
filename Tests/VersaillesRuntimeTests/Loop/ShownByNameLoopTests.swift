@@ -140,7 +140,7 @@ private struct Session {
 @Suite("Play by name: what the page already lists", .timeLimit(.minutes(5)))
 struct ShownByNameLoopTests {
     @Test("the video in view is pressed: no search, no model, one reading", arguments: [
-        ("coloca a música Oceano do Djavan", "click t2", 1, 0), ("coloque esse vídeo do Came Kit ali", "click t0", 0, 1), ("play that KamiKit video", "click t0", 0, 1),
+        ("coloca a música Oceano do Djavan", "click t2", 1, 0), ("coloque esse vídeo do Came Kit ali", "click t0", 1, 0), ("play that KamiKit video", "click t0", 0, 1),
     ])
     func theOneInViewIsPressed(_ text: String, _ step: String, _ trees: Int, _ whole: Int) async {
         let session = Session(Shelf.page())

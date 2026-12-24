@@ -685,6 +685,9 @@ enum SafetyTextAnalysis {
         text.reduce(0) { $1.isNewline ? $0 + 1 : $0 }
     }
 
+    /// The same of what `step` types, or sets as a value (`ActionStep.typed`).
+    static func returnKeyCount(of step: ActionStep) -> Int { typedPayload(step.typed).map(returnKeyCount(in:)) ?? 0 }
+
     /// A payload-free, user-facing action label suitable for confirmations and logs.
     static func actionDescription(
         _ action: Action, applicationDisplayName: String? = nil,

@@ -73,6 +73,8 @@ enum UntypedText: Error {
     case losesSome
     /// It is the text there is, word for word.
     case changesNothing
+    /// It has a new line, and in that box the only keys for one may send the whole. The text, for the person to copy.
+    case maySend(String)
 }
 
 /// The production `DirectTextWriting`: the router's FastPath for the split, its text model for the words.
@@ -183,7 +185,7 @@ public struct DirectTextWriter: DirectTextWriting {
         )
         return AsyncThrowingStream { continuation in
             let task = Task {
-                var marks = marks, isCut = false
+                var marks = marks, isCut = false, hasEnded = false
                 do {
                     do {
                         for try await event in upstream {
@@ -192,6 +194,7 @@ public struct DirectTextWriter: DirectTextWriting {
                                 let text = marks?.take(text) ?? text
                                 if !text.isEmpty { continuation.yield(text) }
                             case let .finished(usage):
+                                hasEnded = true
                                 let hasUsedItsRoom = if let written = usage.outputTokens, let room = request.maxOutputTokens { written >= room } else { false }
                                 if usage.wasCut ?? (mayTakeAPlace && hasUsedItsRoom) { isCut = true }
                             }
@@ -199,6 +202,8 @@ public struct DirectTextWriter: DirectTextWriting {
                     } catch ChatGPTSubscriptionError.cutResponse {
                         isCut = true
                     }
+                    // One that only stopped, with no word of an end, may be half of it too.
+                    if mayTakeAPlace, !hasEnded { isCut = true }
                     // What waited to be known for no mark is of the text, cut or not.
                     if let last = marks?.end(), !last.isEmpty { continuation.yield(last) }
                     continuation.finish(throwing: isCut ? DirectTextCut() : nil)

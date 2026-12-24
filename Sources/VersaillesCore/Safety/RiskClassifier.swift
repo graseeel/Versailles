@@ -129,8 +129,9 @@ public enum RiskClassifier {
         case let .typeText(text, _):
             let typed = classifyTextInput(text, step: step, context: context, policy: policy)
             // Every line break is sent as the Return key (`TypingPlan`), so it can send or submit like
-            // `press(return)`. A shell line is already judged as a whole by `classifyShellInput`.
-            guard SafetyTextAnalysis.returnKeyCount(in: text) > 0, !context.target.isShellSurface else {
+            // `press(return)`; but never in a change of the person's own text (`ActionStep.typed`). A shell line is already judged as
+            // a whole by `classifyShellInput`.
+            guard SafetyTextAnalysis.returnKeyCount(of: step) > 0, !context.target.isShellSurface else {
                 return typed
             }
             let pressed = classifyReturn(step: step, context: context, policy: policy)

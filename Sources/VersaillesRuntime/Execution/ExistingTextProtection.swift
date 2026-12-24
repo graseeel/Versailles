@@ -43,6 +43,9 @@ public enum ExistingTextProtection {
     public static let unseenTextReason =
         "The field has text that was not there when the step was checked, so nothing was typed over it"
 
+    /// The reason given when a change in the person's own text has a line break that only a key which may send it could type.
+    public static let lineBreakReason = "A line break there could send the text, so nothing was typed"
+
     /// Decides one `set-value` on `element` as read live right before acting.
     public static func decide(newValue: String, element: ScreenElement, replacingAllowed: Bool) -> Decision {
         guard !replacingAllowed, isMultiline(element) else { return .replace }

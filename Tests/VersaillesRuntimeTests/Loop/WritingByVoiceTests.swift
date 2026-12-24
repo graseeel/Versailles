@@ -42,11 +42,8 @@ struct WritingByVoiceTests {
                 for piece in reply.split(separator: " ", omittingEmptySubsequences: false).joined(separator: "\u{0} ").split(separator: "\u{0}") {
                     $0.yield(.textDelta(String(piece)))
                 }
-                if isCut {
-                    $0.yield(.finished(GenerationUsage(model: "test", outputTokens: request.maxOutputTokens, total: .zero, wasCut: saysSo ? true : nil)))
-                } else {
-                    $0.yield(.textDelta("\n"))
-                }
+                if !isCut { $0.yield(.textDelta("\n")) }
+                $0.yield(.finished(GenerationUsage(model: "test", outputTokens: isCut ? request.maxOutputTokens : nil, total: .zero, wasCut: isCut && saysSo ? true : nil)))
                 $0.finish()
             }
         }

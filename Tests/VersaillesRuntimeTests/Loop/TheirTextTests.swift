@@ -212,6 +212,30 @@ struct TheirTextTests {
         #expect(DirectWriteText.cleaned("a\u{F700}b\u{F747}c\u{F748}\u{E000}\u{7}", atStart: true) == "abc\u{F748}\u{E000}")
     }
 
+    /// One that did not come to its end takes the place of nothing, whatever was asked for: a shorter text says nothing of what it lost.
+    /// Every service says it in its own way, and one of them by saying nothing.
+    @Test(arguments: [
+        ("Deixa mais curto.", "pt-BR"), ("Resume esse texto.", "pt-BR"), ("Corrige o texto.", "pt-BR"), ("Make it shorter.", "en-US"), ("Summarize this text.", "en-US"),
+    ])
+    func aVersionThatStoppedShortTakesThePlaceOfNothing(_ said: String, _ locale: String) async {
+        func sse(_ lines: String...) -> ScriptedSSEHTTPTransport { ScriptedSSEHTTPTransport(steps: [.text(lines.map { "data: \($0)\n\n" }.joined())]) }
+        func gemini(_ reason: String?) -> GeminiGenerator {
+            let end = reason.map { #","finishReason":"\#($0)""# } ?? ""
+            return GeminiGenerator(configuration: .init(model: "test"), transport: sse(#"{"candidates":[{"content":{"parts":[{"text":"Oi Ana, vou à"}]}\#(end)}]}"#))
+        }
+        func compatible(_ reason: String) -> OpenAICompatibleGenerator {
+            OpenAICompatibleGenerator(configuration: .ollama(model: "test"), transport: sse(
+                #"{"choices":[{"index":0,"delta":{"content":"Oi Ana, vou à"},"finish_reason":"\#(reason)"}]}"#, "[DONE]"))
+        }
+        let cut: [any GeneratorProvider] = [gemini("MAX_TOKENS"), gemini("OTHER"), gemini(nil), compatible("length"), compatible("content_filter")]
+        for (index, model) in cut.enumerated() {
+            let editor = EditorOnScreen(Self.mine), desk = Desk(editor, generator: model)
+            await desk.say(said, locale: locale)
+            #expect(editor.text == Self.mine && editor.sent.isEmpty, "\(index)")
+            #expect(desk.notices.contains { $0 == SpokenMessages.textModelFailure(DirectTextCut()) }, "\(index): \(desk.notices)")
+        }
+    }
+
     /// An excuse in the place of the new version is no version.
     @Test func anExcuseTakesThePlaceOfNothing() async {
         let excuse = "Não recebi o texto. Cole o conteúdo aqui para eu corrigir.", editor = EditorOnScreen(Self.mine), desk = Desk(editor, texts: [excuse])
@@ -248,7 +272,11 @@ struct TheirTextTests {
             init(_ editor: EditorOnScreen, _ change: @escaping @Sendable (String) -> String) { (self.editor, self.change) = (editor, change) }
             func generate(_ request: GenerationRequest) -> AsyncThrowingStream<GenerationEvent, Error> {
                 editor.change(change)
-                return AsyncThrowingStream { $0.yield(.textDelta("Oi Ana, vou à feira.")); $0.finish() }
+                return AsyncThrowingStream {
+                    $0.yield(.textDelta("Oi Ana, vou à feira."))
+                    $0.yield(.finished(GenerationUsage(model: "test", total: .zero, wasCut: false)))
+                    $0.finish()
+                }
             }
         }
         let below = EditorOnScreen(Self.mine)

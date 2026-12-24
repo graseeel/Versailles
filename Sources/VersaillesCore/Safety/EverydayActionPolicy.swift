@@ -19,13 +19,15 @@ enum EverydayActionPolicy {
     /// - Parameters:
     ///   - strongContamination: an injection signal or any contamination stronger than screen reading.
     ///   - requestText: the person's own words for this turn.
+    ///   - speaker: who may have said them.
     static func runsWithoutQuestion(
         _ step: ActionStep,
         risk: RiskLevel,
         reasons: [SafetyReason],
         context: SafetyContext,
         strongContamination: Bool,
-        requestText: String?
+        requestText: String?,
+        speaker: RequestSpeaker
     ) -> Bool {
         let target = context.target
         if step.origin != .untrusted, !strongContamination, target.app != nil, !target.isSystemSecurityDialog,
@@ -59,7 +61,7 @@ enum EverydayActionPolicy {
                 && risk == .low && own.isEmpty && isHarmlessControl(target)
         case let .press(combo):
             // An unknown focus is the only thing that may be wrong with the key.
-            return own.isSubset(of: [.unknownTarget]) && isHarmlessKey(combo, context: context, requestText: requestText)
+            return own.isSubset(of: [.unknownTarget]) && isHarmlessKey(combo, context: context, requestText: requestText, speaker: speaker)
         default:
             return false
         }
@@ -119,7 +121,9 @@ enum EverydayActionPolicy {
     /// Player marks, and more or less of something.
     private static let playerSymbols = Set("+−-▶►⏵⏸⏯⏹⏺⏭⏮⏩⏪🔇🔈🔉🔊⛶".unicodeScalars)
 
-    private static func isHarmlessKey(_ combo: KeyCombo, context: SafetyContext, requestText: String?) -> Bool {
+    private static func isHarmlessKey(
+        _ combo: KeyCombo, context: SafetyContext, requestText: String?, speaker: RequestSpeaker
+    ) -> Bool {
         let target = context.target
         let isShortcut = CommonActionPolicy.isCommonShortcut(combo, in: target.app, webPage: target.isWebPage)
             || isReversibleShortcut(combo)
@@ -127,11 +131,15 @@ enum EverydayActionPolicy {
         // Moving around or finding something in a conversation sends nothing.
         if isShortcut || isNavigation { return target.sensitiveFlows.isSubset(of: [.messaging]) }
 
-        // "Aperta delete" in a text takes away a letter or a word.
-        if ["delete", "forward-delete"].contains(combo.key), combo.modifiers.isSubset(of: [.option]),
-           target.element.map({ textRoles.contains($0.role) }) == true, target.sensitiveFlows.isSubset(of: [.messaging]) {
-            return RequestIntent(requestText).dictates(combo)
+        let isInText = target.element.map { textRoles.contains($0.role) } == true && target.sensitiveFlows.isSubset(of: [.messaging])
+        let isNear = [.person, .caller, .anyone].contains(speaker)
+        // "Aperta delete" in a text takes away a letter or a word, and so does "apaga o coração". Undo brings it back.
+        if ["delete", "forward-delete"].contains(combo.key), combo.modifiers.isSubset(of: [.option]), isInText {
+            let intent = RequestIntent(requestText)
+            return intent.dictates(combo) || isNear && intent.asksToTakeAway
         }
+        // Selecting to the end of the line or of the text.
+        if isInText, isNear, combo.modifiers == [.command, .shift], ["up", "down", "left", "right"].contains(combo.key) { return true }
 
         // Return sends or submits and Delete deletes. A character written in the text box of a conversation is
         // the message, not its sending.

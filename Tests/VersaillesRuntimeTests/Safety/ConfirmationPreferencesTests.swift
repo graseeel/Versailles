@@ -53,7 +53,53 @@ struct ConfirmationPreferencesTests {
         #expect(UserDefaultsConfirmationPreferencesStore(defaults: defaults).load().asksBefore == [.payOrBuy])
     }
 
+    @Test func whatWasSavedBeforeTheChoiceAboutTheShortcutReadsAsOn() throws {
+        func decode(_ json: String) throws -> ConfirmationPreferences { try JSONDecoder().decode(ConfirmationPreferences.self, from: Data(json.utf8)) }
+        #expect(ConfirmationPreferences.default.asksWithoutShortcut)
+        #expect(try decode(#"{"asksBefore":["payOrBuy"]}"#).asksWithoutShortcut)
+        // Only a plain "false" turns it off, and a value nobody understands does not lose the rest.
+        for value in ["null", "0", #""false""#, "[]"] {
+            let read = try decode(#"{"asksBefore":["payOrBuy"],"asksWithoutShortcut":\#(value)}"#)
+            #expect(read.asksWithoutShortcut && read.asksBefore == [.payOrBuy], "\(value)")
+        }
+        #expect(try !decode(#"{"asksBefore":["payOrBuy"],"asksWithoutShortcut":false}"#).asksWithoutShortcut)
+    }
+
+    @Test func theChoiceAboutTheShortcutIsSavedAlone() {
+        let (defaults, suite) = freshDefaults()
+        defer { defaults.removePersistentDomain(forName: suite) }
+        let store = UserDefaultsConfirmationPreferencesStore(defaults: defaults)
+        var chosen = ConfirmationPreferences.default
+        chosen.asksWithoutShortcut = false
+        store.save(chosen)
+        #expect(store.load() == chosen && chosen != .default)
+        #expect(store.load().asksBefore == ConfirmationPreferences.default.asksBefore)
+        store.save(.default)
+        #expect(store.load() == .default)
+    }
+
+    @Test func whoAsksBeforeEverySendAsksWithoutTheShortcutToo() {
+        for chosen in [true, false] {
+            #expect(ConfirmationPreferences(asksBefore: [.sendOrPublish], asksWithoutShortcut: chosen).asksWhenSaidWithoutShortcut)
+            #expect(ConfirmationPreferences(asksBefore: [.payOrBuy], asksWithoutShortcut: chosen).asksWhenSaidWithoutShortcut == chosen)
+        }
+    }
+
     // MARK: Texts
+
+    @Test func theLineAboutTheShortcutIsNamedAfterTheOneAboveIt() {
+        typealias Strings = ConfirmationPreferencesStrings
+        for locale in OnboardingLocale.allCases {
+            #expect(Strings.withoutShortcutTitle(locale: locale).hasPrefix(Strings.title(.sendOrPublish, locale: locale) + ", "))
+        }
+        #expect(Strings.withoutShortcutTitle(locale: .ptBR) == "Enviar ou publicar, quando eu falar sem o atalho")
+        #expect(Strings.withoutShortcutTitle(locale: .en) == "Send or publish, when I speak without the shortcut")
+        #expect(Strings.withoutShortcutDetails(isCovered: false, locale: .ptBR)
+            == "Desligado, qualquer pessoa perto do Mac pode publicar ou enviar por você.")
+        #expect(Strings.withoutShortcutDetails(isCovered: false, locale: .en) == "When this is off, anyone near the Mac can post or send for you.")
+        #expect(Strings.withoutShortcutDetails(isCovered: true, locale: .ptBR) == "Já incluído em “Enviar ou publicar”.")
+        #expect(Strings.withoutShortcutDetails(isCovered: true, locale: .en) == "Already covered by the line above.")
+    }
 
     @Test func everyCategoryHasATitleAndAnExampleInBothLanguages() {
         for locale in OnboardingLocale.allCases {

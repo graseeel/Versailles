@@ -34,6 +34,17 @@ enum DialogText {
         return text.isEmpty ? nil : String(text.prefix(limit))
     }
 
+    /// `snapshot` without the text inside `field`, the one in focus: what the person is writing there is not what the screen says.
+    static func withoutTheDraft(in field: ScreenElement?, of snapshot: AccessibilitySnapshot) -> AccessibilitySnapshot {
+        guard let field, [.textField, .textArea, .comboBox].contains(field.role),
+              let place = snapshot.elements.firstIndex(where: { $0.id == field.id }) else { return snapshot }
+        var snapshot = snapshot
+        let inside = snapshot.elements[(place + 1)...].prefix { $0.depth > field.depth }.indices
+        let kept = snapshot.elements[inside].filter { $0.role != .staticText }
+        snapshot.elements.replaceSubrange(inside, with: kept)
+        return snapshot
+    }
+
     /// Whether `element` is inside a dialog, a sheet or a popover of `snapshot`.
     static func holds(_ element: ScreenElement, in snapshot: AccessibilitySnapshot) -> Bool {
         let byID = Dictionary(snapshot.elements.map { ($0.id, $0) }, uniquingKeysWith: { first, _ in first })

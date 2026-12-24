@@ -134,10 +134,10 @@ struct ItemAnswered: Sendable {
     }
 
     /// `answering`: who may have said the answer. A name alone or "esse", in an open microphone, may have been said to anybody:
-    /// what other people will see is then asked about.
+    /// what other people will see is then asked about, whatever was chosen in Ajustes.
     func speaker(_ answering: RequestSpeaker) -> RequestSpeaker {
         let asked = answering.lessTrusted(question.speaker)
         guard heard.origin == .openMicrophone, case .loosely? = ItemAnswer.read(heard.text, for: question.request.action, isOpen: true) else { return asked }
-        return asked.lessTrusted(.anyone)
+        return asked.lessTrusted(.overheard)
     }
 }

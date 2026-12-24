@@ -115,6 +115,7 @@ O resultado da avaliação é imutável para aquele passo. Se o contexto muda �
 | clicar botão/link de rótulo neutro dentro de fluxo sensível conhecido — checkout, banco, envio, exclusão, instalação ou concessão de acesso | pelo menos `medium`; `high` se avançar/confirmar o fluxo | rótulo benigno não rebaixa o risco quando o contexto já é sensível |
 | executar ação AX (`performElementAction`) | o mesmo risco do efeito equivalente | `AXPress` segue o rótulo/contexto do alvo como um clique; ação customizada ou desconhecida não vira `low` só por ser indireta e segue a regra de incerteza |
 | clicar “enviar”, “send”, “publicar”, “postar”, “responder a todos” ou equivalente | `high` | comunicação externa é irreversível na prática |
+| clicar um link com um desses nomes, quando o endereço do próprio link é outra página | `low` | o link só abre onde se escreve (`PageLink`). O endereço é lido só do alvo, na hora do clique, e tem de ser `http(s)`, sem “#”, sem usuário ou senha, sem arquivo para baixar e com outro caminho ou outro site. Pergunta como antes: botão, link sem endereço ou da mesma página (também com outra consulta depois do “?”), nome que paga, aceita, apaga, instala ou convida, página de pagamento, de banco ou de conversa, fala que pode ser do alto-falante, texto suspeito |
 | clicar “salvar post”, “like comment”, “traduzir post”, “ocultar tweet” | `low` | o post é a coisa, não o ato: o verbo não publica nada (`HarmlessClick.isDoneToAPost`). “Post reply”, “Save and post” e “Save comment” seguem na linha de cima |
 | clicar em “responder” só para abrir o comentário que a pessoa pediu | `high`, sem pergunta | nada sai nesse clique; a pergunta vem ao publicar, com o autor e o texto. Com diálogo aberto ou texto em algum campo, pergunta como antes |
 | submeter formulário comum sem pagamento/credencial/exclusão | `medium` | pode criar ou alterar dados, mas não é necessariamente irreversível |
@@ -264,6 +265,31 @@ Se essa comodidade não for implementada, a política permanece válida sem ela.
 | N3b | “Fechar aviso de cookies”, “Close newsletter popup”, “Fechar oferta”, “Close consent dialog” são dispensar (risco baixo, sem pergunta). “Fechar conta” continua perguntando |
 | N4 | Negação no fim da oração (“manda não”, “responde não”) cancela o pedido; “responde que não” e “manda um não” continuam sendo pedido. Pedido condicional (“só se”, “somente se”, “caso”, “if”, “unless”, “a menos que”, “quando eu”) não libera nada no pedido todo |
 | N4b | O que vem depois de “anota” é o texto da nota, com ou sem dois-pontos: “anota comprar o presente e pagar a conta” não libera “Pagar”. No infinitivo é sempre texto, e o que vem depois de “que” também (“anota que ele paga a conta”), menos o que fala da própria nota (“… e manda pro João”). No imperativo é pedido (“anota o valor e paga a conta”). Em inglês as duas formas são iguais: é pedido depois de uma coisa (“write down the price and buy the shoes”) e texto depois de outro verbo (“write down buy milk and pay the bill”) |
+
+### 6.6 Publicar e enviar sem o atalho (23/12/2026)
+
+O ajuste “Enviar ou publicar, quando eu falar sem o atalho” (`ConfirmationPreferences.asksWithoutShortcut`) fica logo abaixo de “Enviar ou publicar”, vem ligado, e preferência antiga sem o campo conta como ligada.
+
+| Quem pode ter falado (`RequestSpeaker`) | Ligado | Desligado |
+|---|---|---|
+| `person`: atalho, texto digitado, conversa aberta em silêncio | não pergunta | não pergunta |
+| `caller` e `anyone`: nome chamado ou microfone aberto, em silêncio ou com a voz medida como da sala | pergunta | não pergunta |
+| `overheard`: microfone aberto sem ninguém saber se havia som, ou resposta solta que podia ser para outra pessoa | pergunta | pergunta |
+| `loudspeaker`: som tocando sem medida, ou voz medida como do alto-falante | pergunta | pergunta |
+
+- Desligado, a voz de perto faz o que o atalho faz, nunca mais. Só vale para passo cujas razões são `send` e `submit`, que a fala pediu, numa página comum ou numa conversa.
+- Continua perguntando: o que o modelo decidiu sozinho; botão que também paga, aceita, apaga, instala, copia ou convida (“Enviar pedido”, “Aceitar e enviar”); botão que só confirma (“Confirmar”); lugar em que enviar faz mais do que enviar (abaixo); texto suspeito, também de antes na sessão; um segundo envio no mesmo pedido.
+- **Lugar em que enviar faz mais** (`SendingPlace`, só lido com o ajuste desligado e quando o passo envia): diálogo que fala em cobrança, em exclusão sem volta ou em termos; tela com campo de cartão, de valor ou de documento, ou com opção de Pix, boleto ou cartão; formulário que diz que a pessoa concorda com algo ao enviar. O texto que a pessoa escreve no campo em foco não conta, e o que está no navegador em volta da página também não. Fora de diálogo, texto solto sobre pagamento não conta, porque posts e mensagens dizem de tudo. O que ficou fora da leitura da tela não é visto.
+- Pagar, comprar, excluir para sempre, permissões, termos, instalador e gerenciador de senhas não dependem deste ajuste. Com “Enviar ou publicar” ligado, enviar e publicar perguntam sempre, também com o atalho, e este ajuste aparece e conta como ligado, também para formulário. Desligado o de cima, volta a valer o que a pessoa tinha escolhido.
+- Entre quem pediu e quem respondeu, conta o menos confiável.
+
+### 6.7 Editar o texto em que a pessoa está (23/12/2026)
+
+Num campo de texto em foco, fora de senha, pagamento, banco, formulário sensível, Terminal e Ajustes do Sistema:
+
+- **Apagar** (Delete e Delete para a frente, com ou sem Option) não pergunta quando a fala pediu para tirar algo (“apaga o coração”, “tira o emoji”, “clear the text”) ou disse a tecla. “Não apaga”, “apaga amanhã” e “como apagar…?” não pedem.
+- **Selecionar, mover o cursor e desfazer** não perguntam, também Command+Shift com as setas.
+- Return, Enter, recortar, colar e Command+Delete seguem as regras de antes. O que veio da página, de texto suspeito ou do alto-falante também.
 
 ## 7. Regras de contaminação (taint)
 

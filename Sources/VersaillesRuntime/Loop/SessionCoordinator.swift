@@ -5740,6 +5740,7 @@ public actor SessionCoordinator {
         context.frontApplicationWasOpenedByThisRequest = turnOpenedApplication.map {
             Self.sameApplication(metadata?.focusedApp ?? snapshot?.app, $0)
         } ?? false
+        context.linkAddress = enrichment?.linkAddress
         context.followsSensitiveApplication = sensitiveApplicationSeenAt.map {
             timeSource.now() - $0 < Self.sensitiveApplicationMemory
         } ?? false

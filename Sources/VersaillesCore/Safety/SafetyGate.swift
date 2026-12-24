@@ -25,13 +25,21 @@ public struct SafetyGate: Sendable {
     ///     these words ask for that kind of action.
     ///   - speaker: Who may have said those words. When it may be anyone, what would run because the words asked for
     ///     it is asked first, if it sends, pays, deletes, quits, copies or pastes.
+    ///   - asksWithoutShortcut: Whether what sends or publishes waits when the words were said without the shortcut (Ajustes).
     public func evaluate(step: ActionStep, context: SafetyContext, taint: TaintState,
                          bundleIdentifier: String? = nil,
                          applicationDisplayName: String? = nil,
                          applicationNameFromUserRequest: Bool = false,
                          asksBefore: Set<ConfirmationCategory>? = nil,
                          requestText: String? = nil,
-                         speaker: RequestSpeaker = .person) -> SafetyEvaluation {
+                         speaker: RequestSpeaker = .person,
+                         asksWithoutShortcut: Bool = true) -> SafetyEvaluation {
+        // Where a link goes is believed only on a page nobody suspects, and for somebody who is there to see it.
+        var context = context
+        if step.origin == .untrusted || speaker == .loudspeaker || CommonActionPolicy.hasStrongContamination(taint)
+            || context.injectionProbability.map({ !($0 < policy.injectionLogThreshold) }) == true {
+            context.target.opensAnotherPage = false
+        }
         let absoluteReasons = AbsoluteBlockDetector.evaluate(step: step, context: context)
         let stateIsContaminated: Bool
         if case .contaminated = taint {
@@ -146,13 +154,14 @@ public struct SafetyGate: Sendable {
             if verdict == .confirm,
                EverydayActionPolicy.runsWithoutQuestion(step, risk: risk, reasons: reasons, context: context,
                                                         strongContamination: strongContamination,
-                                                        requestText: requestText) {
+                                                        requestText: requestText, speaker: speaker) {
                 verdict = .allow
                 preferenceChanged = true
             }
         }
         // The words may be a video's: what cannot be taken back waits for the person.
-        if verdict == .allow, ConfirmationCategoryPolicy.asks(step, askedBy: speaker, reasons: reasons, context: context, requestText: requestText) {
+        if verdict == .allow, ConfirmationCategoryPolicy.asks(step, askedBy: speaker, reasons: reasons, context: context, requestText: requestText,
+                                                                 asksWithoutShortcut: asksWithoutShortcut) {
             verdict = .confirm
             preferenceChanged = true
         }

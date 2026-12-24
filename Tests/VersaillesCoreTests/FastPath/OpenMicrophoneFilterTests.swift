@@ -78,7 +78,7 @@ struct OpenMicrophoneFilterTests {
         ] { #expect(!passes(text), "\(text)") }
         for text in [
             "liga pro Caio", "manda uma mensagem pro Caio e pergunta se ele vem", "fecha a janela do Safari", "fecha a janela do Mercado Livre", "close this window",
-            "write it down for me", "write that you forgot the milk", "abre as notas e escreve pão", "open the sheet and feed the column with zeros",
+            "procura o preço da janela do quarto", "mostra a janela do quarto na planta", "write it down for me", "write that you forgot the milk", "abre as notas e escreve pão", "open the sheet and feed the column with zeros",
         ] { #expect(passes(text), "\(text)") }
     }
 

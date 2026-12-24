@@ -95,7 +95,7 @@ enum UncertainAnswer {
     /// "Anota nas minhas notas: quem leva o bolo?": nothing is asked.
     private static let toBeWritten = #"^(?:\w+ )?(?:escrev[ae]|anot[ae]|cri[ae]|coloc[ae]|coloque|poe|adicion[ae]|mand[ae]|envi[ae]|respond[ae]|write|note|add|create|put|send|reply|make)\b"#
     /// How it is done, which is better, the weather, a score: asked of anybody.
-    private static let ofAnybody = #"\b(?:previsao|weather|forecast|precos?|prices?|gols?|goals?)\b|\bcomo\b(?! (?:ta|tao|esta|estao|ficou|foi)\b)|\bpor ?que\b(?! horas)|\b(?:melhor|melhores|best)\b|\bquanto custa|\bhow (?:do|does|to|can|should|much)\b|\bwhy\b|\b(?:onde|o que|qual \w+|where to|what to) \w+[aei]r\b"#
+    private static let ofAnybody = #"\b(?:previsao|weather|forecast|precos?|prices?|gols?|goals?)\b|\bcomo\b(?! (?:ta|tao|esta|estao|ficou|foi)\b)|\bpor ?que\b(?! horas)|\b(?:melhor|melhores|best|necessari[oa]s?|exigid[oa]s?|needed|required)\b|\bi need (?:for|to)\b|\b(?:voo|flight) \w{2} ?\d{2,4}\b|\bquanto custa|\bhow (?:do|does|to|can|should|much)\b|\bwhy\b|\b(?:onde|o que|qual \w+|where to|what to) \w+[aei]r\b"#
 
     /// Whether `request` asks for what only the person has and nobody on the web knows: a message that came, what was arranged with them, their
     /// next appointment, a file of theirs. Narrower than `isAboutOwnThings`: a search is refused by it, so "como recuperar arquivos apagados" is not

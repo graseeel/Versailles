@@ -190,19 +190,23 @@ extension WritingRequest {
 
     /// The same of its words, with no name before them.
     static func asksForAnAnswer(_ words: [String]) -> Bool {
-        var rest = words.drop(while: NoteRequest.isLeadIn)
+        var rest = words.drop(while: NoteRequest.isLeadIn), afterPut: Int?
         if let start = NoteRequest.start(in: words) {
             // It takes the "que" of "que horas" for the one that ties.
             rest = words[(start > 0 && words[start - 1] == "que" ? start - 1 : start)...]
         } else if let verb = rest.first, puttingAnAnswer.contains(verb) {
+            // "Coloca o que eu copiei na nota" is pasted.
+            guard Set(words).isDisjoint(with: ["copiei", "copied", "copiado"]) else { return false }
             rest = rest.dropFirst()
+            afterPut = rest.startIndex
         } else { return false }
         // Where it goes: "na nota", "in my notes", "embaixo do título".
         rest = rest.drop { !questions.contains($0) && !["que", "o", "a"].contains($0) && (placing.contains($0) || OpenMicrophoneFilter.screenThings.contains($0) || atAnEnd([$0]) == 0) }
         guard let first = rest.first, let next = rest.dropFirst().first else { return false }
         if ["o", "a"].contains(first), next == "que" { return true }
         if first == "que" { return ["horas", "hora", "dia", "dias", "data", "tamanho", "cor", "ano"].contains(next) }
-        // "Quando der", "when you can" say when to do it.
+        // "Salva como PDF" and "save when done" say how and when to do it, and so do "quando der" and "when you can".
+        if let afterPut, first == "como" || rest.startIndex == afterPut && ["quando", "when"].contains(first) { return false }
         return questions.contains(first) && !(["quando", "when"].contains(first) && ["der", "puder", "quiser", "eu", "you", "possible"].contains(next))
     }
 

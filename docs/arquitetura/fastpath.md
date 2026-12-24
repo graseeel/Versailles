@@ -222,9 +222,11 @@ escreve olá mundo        → type "olá mundo"
   - `isWhole` é falso quando as palavras não bastam para escrever: o que elas pedem tem de ser lido antes ("uma lista dos e-mails", "com os dados da página"), ou pedem mais que escrever ("… e envia").
   - Uma ordem sobre o texto nunca vira o texto (`isOrderToWrite`): "escreve mais", "escreve de novo", "escreve melhor", "write it again" e, em inglês, "type more" e "type it again". Continuam ditado "digita mais", "escreve mais amor" e o que vem depois de dois-pontos ou entre aspas ("escreve: mais").
   - `isOfAText`: as palavras só se dizem de um texto, então valem para o que a pessoa tem no campo mesmo sem um texto do app antes. "Maior" e "mais claro" também se dizem da letra e da tela, e ficam de fora.
+  - `isOfAPart`: "troca o título pra Maré", "apaga a última linha", "tira o emoji", "troca amanhã por sexta", "não é equipe, é fornecedores" mudam uma parte e mais nada. As palavras do título e as que trocam são dadas, então podem ser "reunião" ou "agenda"; com outra ordem depois ("… e depois salva"), o pedido não é inteiro. "Apaga a luz", "a linha do tempo" e "título em negrito" ficam de fora. "Não, melhor amanhã cedo" só vale logo depois de um texto.
   - "O próximo parágrafo" e "the second stanza", com um verbo de escrever ou fazer, continuam o texto. "Refaz o primeiro parágrafo" refaz.
   - "E faz", "re faz" e "re do", sozinhos e logo depois de um texto, são "refaz" ouvido errado (`meant`).
   - O que fazer com o pedido é com o ciclo ([`ciclo.md`](ciclo.md) §2).
+- **O que se dita e o que se escreve** (`WordsToWrite`). "Escreve que eu ligo mais tarde" digita "Eu ligo mais tarde"; "que pena", "que horas são?" e "that story" ficam inteiros. Sinal dito pelo nome vira o sinal ("vírgula", "ponto final", "nova linha", "question mark"), numa lista fechada. "Dois pontos", "colon" e "period" também são coisas: só valem entre pausas. Aspas, só em par. "Uma vírgula", "nova linha de produtos" e o que está entre aspas ficam como foram ditos.
 - O nome do app num texto ditado sai como se escreve ("enviado do Versalhes" → "enviado do Versailles"). O lugar continua: "Palácio de Versalhes" (`SpokenName.written(in:)`).
 
 ### 3.5 Clicar em "rótulo" no snapshot AX atual

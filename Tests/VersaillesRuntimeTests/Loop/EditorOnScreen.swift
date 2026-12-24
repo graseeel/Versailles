@@ -67,6 +67,8 @@ final class EditorOnScreen: AccessibilityReader, InputDriver, TextInserter, @unc
     var text: String { text(in: "body") }
     func text(in key: String) -> String { with { $0.fields.first { $0.key == key }?.text ?? "" } }
     var focused: String? { with { $0.focused } }
+    /// What is before the cursor in the text.
+    var beforeTheCursor: String { with { state in state.fields.first { $0.key == "body" }.map { String(decoding: Array($0.text.utf16)[..<$0.selected.upperBound], as: UTF16.self) } ?? "" } }
     /// What a bar was told to apply to the text, by the name of its field.
     var applied: [String: String] { with { $0.applied } }
     /// Keys and clicks that went out, in few words.

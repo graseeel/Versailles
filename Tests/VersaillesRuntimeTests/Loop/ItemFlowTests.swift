@@ -483,6 +483,14 @@ struct ItemFlowTests {
         #expect(await session.page.published == ["2: Estou usando Versailles."])
     }
 
+    /// This "que" is of the comment, and not of the order.
+    @Test(arguments: ["Comenta no post do Caio: que lua linda", "Comenta no post do Caio que lua linda"])
+    func aCommentThatOpensWithQueGoesWhole(_ said: String) async {
+        let session = Session()
+        await session.say(said)
+        #expect(await session.page.published == ["2: Que lua linda"])
+    }
+
     @Test func aCommentWithNoWordsGetsAHint() async {
         let session = Session()
         await session.say("Comenta nesse post")

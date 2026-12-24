@@ -18,6 +18,14 @@ public enum TextPlacement: Hashable, Sendable {
     case unlessThere(String)
     /// Where the cursor is, on a new line when that is right after this text, which the assistant typed there.
     case beside(String)
+    /// On a line of its own above everything: a title.
+    case atTop
+    /// Right after what is selected, which stays as it is.
+    case afterSelected
+    /// Where the cursor is, apart from the words on its two sides and never inside one: on a line of its own in a list.
+    case apart
+    /// The cursor alone, at this place in UTF-16 units: where the person had it.
+    case cursor(Int)
 
     /// What to select in a field that holds `value`, where `selected` is what is selected now. In UTF-16 units, as
     /// accessibility counts.
@@ -56,7 +64,35 @@ public enum TextPlacement: Hashable, Sendable {
             let end = min(max(selected?.upperBound ?? units.count, 0), units.count), start = min(max(selected?.lowerBound ?? end, 0), end)
             let isGlued = start == end && Self.ranges(of: text, in: value).contains { $0.upperBound == end }
             return TextSelection(range: start..<end, before: isGlued ? "\n" : "", foundText: isGlued)
+        case .atTop:
+            return TextSelection(range: 0..<0, before: "", after: isEmpty ? "" : "\n", foundText: true)
+        case .afterSelected:
+            let chosen = (selected ?? units.count..<units.count).clamped(to: units.indices)
+            guard let last = units[chosen].lastIndex(where: Self.isInk) else { return TextSelection(range: chosen.upperBound..<chosen.upperBound, before: "", foundText: true) }
+            // A whole paragraph is selected with the break at its end, which stays after the new words.
+            let place = last + 1, isInAWord = place < units.count && Self.isOfAWord(units[place])
+            return TextSelection(range: place..<place, before: " ", after: isInAWord ? " " : "", foundText: true)
+        case .apart:
+            var place = min(max(selected?.upperBound ?? units.count, 0), units.count)
+            let start = units[..<place].lastIndex(where: Self.isLineBreak).map { $0 + 1 } ?? 0, end = units[place...].firstIndex(where: Self.isLineBreak) ?? units.count
+            let isInAList = Self.isALine(units[start..<end], ofAListIn: units)
+            guard units[start..<place].contains(where: Self.isInk) else {
+                return TextSelection(range: place..<place, before: "", after: !units[place..<end].contains(where: Self.isInk) ? "" : isInAList ? "\n" : " ", foundText: true)
+            }
+            if isInAList { return TextPlacement.ownLine.selection(in: value, selected: place..<place) }
+            while place < end, Self.isOfAWord(units[place]), Self.isOfAWord(units[place - 1]) { place += 1 }
+            let isBeforeAWord = place < end && Self.isOfAWord(units[place])
+            return TextSelection(range: place..<place, before: Self.isSpace(units[place - 1]) ? "" : " ", after: isBeforeAWord ? " " : "", foundText: true)
+        case let .cursor(place):
+            let place = min(max(place, 0), units.count)
+            return TextSelection(range: place..<place, before: "", foundText: true)
         }
+    }
+
+    /// A short line that ends no sentence, among others: what is added there goes on a line of its own.
+    private static func isALine(_ line: ArraySlice<UInt16>, ofAListIn units: [UInt16]) -> Bool {
+        guard units.split(whereSeparator: isLineBreak).count(where: { $0.contains(where: isInk) }) > 1, let last = line.last(where: isInk) else { return false }
+        return line.split(whereSeparator: isSpace).count <= 8 && !".!?:;,\u{2026}".utf16.contains(last)
     }
 
     /// Whether `text` is all that `value` holds, whatever blanks are around it.
@@ -83,14 +119,17 @@ public enum TextPlacement: Hashable, Sendable {
         return exact.isEmpty ? TypedText.ranges(of: text, in: value, allowing: .none) : exact
     }
 
-    /// A few words, or two short lines, may be the person's own, in another note: only the cursor still right after them says they were
-    /// just typed, and never when what was typed began somewhere else.
+    /// A few words, or two short lines, may be the person's own, in another note: only the cursor still right after them, or in them where
+    /// they were typed, says they were just typed, and never when what was typed began somewhere else.
     private static func isSurelyItsOwn(_ range: Range<Int>, in units: [UInt16], from start: Int?, cursor: Int?) -> Bool {
         if range.count >= 40 { return true }
         func isBlank(from start: Int, to end: Int) -> Bool {
             (0...units.count).contains(start) && (start...units.count).contains(end) && !units[start..<end].contains(where: isInk)
         }
-        return cursor.map { isBlank(from: range.upperBound, to: $0) } == true && start.map { isBlank(from: $0, to: range.lowerBound) } != false
+        let beginsThere = start.map { isBlank(from: $0, to: range.lowerBound) }
+        // A word of it was changed since, and the cursor was left there. A note that was just opened has the cursor before everything.
+        if beginsThere == true, let cursor, cursor > range.lowerBound, cursor < range.upperBound { return true }
+        return cursor.map { isBlank(from: range.upperBound, to: $0) } == true && beginsThere != false
     }
 
     /// `text` without the blanks at its two ends, by the same rule as in the field.
@@ -146,15 +185,13 @@ public enum TextPlacement: Hashable, Sendable {
 public struct TextSelection: Hashable, Sendable {
     /// In UTF-16 units. Empty: only the cursor goes there, and nothing is taken away.
     public var range: Range<Int>
-    /// Keeps the new text apart from what comes before it.
-    public var before: String
+    /// Keeps the new text apart from what comes before it, and from what comes after it.
+    public var before: String, after: String
     /// False: the text it was to go by is not there as it was typed, so the new one goes below everything.
     public var foundText: Bool
 
-    public init(range: Range<Int>, before: String, foundText: Bool) {
-        self.range = range
-        self.before = before
-        self.foundText = foundText
+    public init(range: Range<Int>, before: String, after: String = "", foundText: Bool) {
+        (self.range, self.before, self.after, self.foundText) = (range, before, after, foundText)
     }
 
     /// Whether `selected`, which the application says is selected now, is what this was to select in `value`.

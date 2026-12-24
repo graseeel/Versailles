@@ -143,6 +143,35 @@ extension CommandGrammar {
         }
     }
 
+    // MARK: - hide
+
+    private static let hideVerbs: Set<String> = ["esconde", "esconda", "esconder", "oculta", "oculte", "ocultar", "hide"]
+
+    /// "Esconde o Safari", "hide Safari": that app comes to the front and gets Cmd+H. Only a running app by its whole
+    /// name; the rest ("esconde as fotos", "hide the comments") is the model's, which sees the screen. Nil then.
+    func hideCommand(words: [String]) -> CommandMatch? {
+        var rest = Self.withoutCourtesy(words)
+        guard rest.count >= 2, Self.hideVerbs.contains(rest.removeFirst()) else { return nil }
+        rest = Self.strippingThisComputer(rest)
+        var article: String?
+        if let first = rest.first, ["o", "a", "os", "as", "the"].contains(first), rest.count > 1 { article = rest.removeFirst() }
+        var isSaidToBeAnApp = false
+        if rest.count > 1, ["app", "aplicativo", "programa"].contains(rest[0]) {
+            rest.removeFirst()
+            isSaidToBeAnApp = true
+        }
+        if rest.count > 1, rest.last == "app" {
+            rest.removeLast()
+            isSaidToBeAnApp = true
+        }
+        // "As fotos" and "the photos" are things shown, unless they are said to be an app.
+        if !isSaidToBeAnApp, let article, article != "o", article != "a" { return nil }
+        guard let app = appResolver?.application(wholeNamed: rest.joined(separator: " ")),
+              appResolver?.isApplicationRunning(bundleID: app.bundleID) == true,
+              let combo = try? KeyCombo(key: "h", modifiers: [.command]) else { return nil }
+        return .local([.openApplication(name: app.displayName), .press(combo)])
+    }
+
     // MARK: - folders
 
     /// The system's file manager, by the identifier that does not change with the language.

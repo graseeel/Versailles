@@ -540,13 +540,17 @@ public struct TurnRouterEngine: TurnRouting, Sendable {
     func localScreenSteps(
         _ transcript: Transcript, on snapshot: AccessibilitySnapshot?, generation: UInt64?
     ) -> [ActionStep]? {
-        if let query = fastPath.webSearchQuery(in: transcript),
-           case let .page(page) = WebSearchRouting.place(for: query, utterance: transcript.text, on: snapshot) {
-            let action = Action.openURL(page)
-            return [ActionStep(
-                id: UUID(), action: action, rationale: SearchSites.browserSearchRationale, origin: .fastPath,
-                provenance: Self.provenance(for: action, snapshot: snapshot, snapshotGeneration: generation)
-            )]
+        if let query = fastPath.webSearchQuery(in: transcript) {
+            switch WebSearchRouting.place(for: query, utterance: transcript.text, on: snapshot) {
+            case let .page(page)?:
+                let action = Action.openURL(page)
+                return [ActionStep(
+                    id: UUID(), action: action, rationale: SearchSites.browserSearchRationale, origin: .fastPath,
+                    provenance: Self.provenance(for: action, snapshot: snapshot, snapshotGeneration: generation)
+                )]
+            case .screenDecides?: return nil
+            case .inFront?, nil: break
+            }
         }
         return dictationSteps(transcript, on: snapshot, generation: generation)
             ?? decisionBatchBuilder.localSteps(transcript: transcript, snapshot: snapshot, snapshotGeneration: generation)

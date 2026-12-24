@@ -37,9 +37,11 @@ public enum CalledByName {
         if opensWish(words) || opensQuestion(words, paused: paused, asks: asks) || opensCommandWithoutVerb(words, paused: paused) {
             return .request
         }
-        if isAPageOrder(words) || gives(words) { return .request }
+        if isAPageOrder(words) || gives(words) || putsOnASide(words) { return .request }
         if imperatives.contains(first) {
-            return !asks && (tells(words) || isWhatThePlaceDoes(words)) ? .about : .request
+            guard !asks, tells(words) || isWhatThePlaceDoes(words) else { return .request }
+            // "Set…" and "put…" may still end on a side of the screen: the words heard so far settle nothing.
+            return ["set", "put"].contains(first) ? .unclear : .about
         }
         // "Versailles, aceita", and nothing else. "Versailles, assina acordo com patrocinador novo" is news.
         if paused, words.count == 1, pageOrders.contains(first) { return .request }
@@ -375,6 +377,18 @@ public enum CalledByName {
 
     private static func isTime(_ word: String) -> Bool {
         word.first?.isNumber == true || times.contains(word)
+    }
+
+    /// "Put Safari on the left", "set Notes on the right half of the screen": a window sent to a side. A statement about
+    /// the past does not end there.
+    private static func putsOnASide(_ words: [String]) -> Bool {
+        guard let verb = words.first, ["set", "put"].contains(verb) else { return false }
+        var rest = words[...]
+        if rest.last == "please" || rest.last == "now" { rest = rest.dropLast() }
+        if rest.suffix(3) == ["of", "the", "screen"] { rest = rest.dropLast(3) }
+        if rest.last == "side" || rest.last == "half" { rest = rest.dropLast() }
+        guard rest.count > 4, rest.last == "left" || rest.last == "right" else { return false }
+        return rest.dropLast().suffix(2) == ["on", "the"]
     }
 
     /// English verbs whose past is written like the order: "Versailles set the standard", "put France on the map".

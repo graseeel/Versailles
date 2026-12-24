@@ -277,7 +277,7 @@ public struct FastPathEngine: Sendable {
     private func withoutLeadWords(_ transcript: Transcript) -> [Transcript] {
         let normalized = TextNormalizer.normalize(transcript.text)
         let stripped = Addressing.stripWake(normalized: normalized, original: transcript.text, config: config)
-        let cuts = LeadWords.cuts(stripped.words)
+        let cuts = LeadWords.cuts(stripped.words, alsoDropping: LeadWords.enough)
         guard !cuts.isEmpty else { return [] }
         let tokens = LiveSpeechTokens(transcript.text).tokens
         let before = TextNormalizer.words(normalized).count - stripped.words.count

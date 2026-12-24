@@ -1572,7 +1572,9 @@ public actor SessionCoordinator {
     public func answer(_ transcript: Transcript, to id: UUID) async -> HeldAnswerEnding {
         let said = transcript.text.contains { $0.isLetter || $0.isNumber }
         let isAsked = pendingConfirmation?.id == id && endedQuestion?.id != id
-        let stops = StopPhrases.isStop(normalized: TextNormalizer.normalize(transcript.text), config: .default, isAtWork: isAsked)
+        let normalized = TextNormalizer.normalize(transcript.text)
+        let stops = StopPhrases.isStop(normalized: normalized, config: .default, isAtWork: isAsked)
+            || StopPhrases.isRequestAtRest(normalized: normalized, config: .default)
         if let pending = pendingConfirmation, isAsked {
             guard said else {
                 await sayHowToAnswer(id, reason: "noWords")

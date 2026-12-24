@@ -36,6 +36,7 @@ struct StepSurroundingsReader {
             case .typeText where KeyOnAButton.clickBeforeTyping(action, on: target) != nil: self = .presses
             case .press where target.map { OpeningButton.kind(of: $0) != nil && KeyOnAButton.presses(action, $0) } == true: self = .presses
             case let .press(combo) where StepSurroundingsReader.deletes(combo): self = .deletes
+            case let .performElementAction(_, name) where AskedDeletion.deletes(name): self = .deletes
             case let .press(combo) where StepSurroundingsReader.isReturn(combo) || StepSurroundingsReader.isPaste(combo)
                 || combo.key == "d" && combo.modifiers == [.command, .shift]: self = .writes
             case let .press(combo) where combo.modifiers == [.command, .shift] && DocumentPage.stylingKeys.contains(combo.key): self = .styles
@@ -52,6 +53,9 @@ struct StepSurroundingsReader {
         var around = StepSurroundings()
         switch part {
         case .deletes:
+            around.isAmongDeletedItems = isAmongDeletedItems
+            // An action of its own is for that item alone, whatever is selected.
+            guard case .press = step.action else { break }
             around.selectedText = selectedText
             around.selectedItems = selectedItems
         case .writes:
@@ -84,6 +88,16 @@ struct StepSurroundingsReader {
         }
         if let target, let message = around.outgoing { around.outgoing = withTheRest(message, around: target) }
         return around
+    }
+
+    /// The window, or a place chosen in the list beside this one, is where deleted things stay.
+    private var isAmongDeletedItems: Bool {
+        if AskedDeletion.isWhereDeletedThingsStay(snapshot.windowTitle) { return true }
+        guard let target, !Self.isTextInput(target) else { return false }
+        let own = Set(([target] + tree.holders(of: target)).map(\.id)), names = ListRowName.names(in: snapshot.elements)
+        return snapshot.elements.contains { other in
+            other.isSelected && !own.contains(other.id) && AskedDeletion.isWhereDeletedThingsStay(names[other.id] ?? ConfirmationQuestion.name(of: other))
+        }
     }
 
     // MARK: - What is selected

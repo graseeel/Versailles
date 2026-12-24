@@ -35,6 +35,17 @@ public struct AXMenuCommand: MenuCommandPressing {
         return await press(titles, submenus: submenus, in: app, seconds: max(0.01, min(1, seconds)))
     }
 
+    public func offersMenuItem(beginningWithAnyOf beginnings: [String], in app: AppRef, timeout: Duration) async -> Bool {
+        guard app.pid > 0, AXIsProcessTrusted() else { return false }
+        let pid = app.pid, deadline = ContinuousClock.now.advanced(by: .milliseconds(Int((AXNewItemMenuProbe.boundedSeconds(timeout) * 1000).rounded())))
+        // Each call waits only for the time left, so this ends by itself.
+        return await withCheckedContinuation { continuation in
+            Self.queue.async {
+                continuation.resume(returning: Self.offers(beginnings, in: AXCommandMenuBar(pid: pid, deadline: deadline), isPastDeadline: { ContinuousClock.now >= deadline }))
+            }
+        }
+    }
+
     private func press(_ titles: [String], submenus: [String], in app: AppRef, seconds: Double) async -> MenuCommandOutcome {
         guard app.pid > 0, !titles.isEmpty, AXIsProcessTrusted() else { return .notPressed }
         let started = ContinuousClock.now
@@ -139,6 +150,19 @@ public struct AXMenuCommand: MenuCommandPressing {
         }
         if sawDisabled { search.reason = .disabled }
         return search
+    }
+
+    /// Whether the first direct item of the top menus whose title begins with one of `beginnings` is enabled.
+    static func offers<Bar: CommandMenuBar>(_ beginnings: [String], in bar: Bar, isPastDeadline: () -> Bool) -> Bool {
+        let wanted = names(beginnings)
+        for menu in (bar.topMenus() ?? []).dropFirst() where !isPastDeadline() {
+            for item in bar.directItems(of: menu) ?? [] {
+                guard !isPastDeadline() else { return false }
+                guard let title = bar.title(of: item).map(ScreenIntentResolver.normalizedName), wanted.contains(where: title.hasPrefix) else { continue }
+                return bar.isEnabled(item)
+            }
+        }
+        return false
     }
 
     private static func names(_ titles: [String]) -> Set<String> {

@@ -19,6 +19,8 @@ public struct StepSurroundings: Sendable, Hashable {
     /// The text in focus is a document that fills its page, and no button there sends, buys or accepts anything. Read for a line break and
     /// for the keys that change how a text looks.
     public var isInADocument = false
+    /// What the step deletes is in the Trash, or in another place where deleted things stay: from there nothing comes back.
+    public var isAmongDeletedItems = false
 
     /// What is selected in the text that takes the step.
     public var selectedText = SelectedText.unknown

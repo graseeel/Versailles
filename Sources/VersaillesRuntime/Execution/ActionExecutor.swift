@@ -551,6 +551,10 @@ public struct ActionExecutor: Sendable {
         return !selection.range.isEmpty
     }
 
+    public func offersToUndoADeletion(in app: AppRef) async -> Bool {
+        await menuCommand?.offersMenuItem(beginningWithAnyOf: ItemDeletion.undoTitles, in: app, timeout: ItemDeletion.menuTimeout) ?? false
+    }
+
     /// The same, and for a scroll without a target the point the wheel goes to (`ScrollAreaChooser`):
     /// `approvedTarget` is then the area to scroll, which needs no keyboard focus.
     public func executeStep(
@@ -1118,6 +1122,20 @@ public struct ActionExecutor: Sendable {
             let element = try await pinElement(elementID, approvedTarget: approvedTarget)
             try Task.checkCancellation()
             await tracker.use(.accessibility)
+            if let titles = ItemDeletion.menuTitles(for: name) {
+                // The menu takes what is chosen now, which has to be the very item that was judged.
+                guard let menuCommand, element.isSelected, let app = element.app ?? approvedApplication else {
+                    throw VersaillesError.unsupported("The item is not the one chosen in its list, or there is no menu to press")
+                }
+                switch await menuCommand.pressMenuItem(titledAnyOf: titles, in: app, timeout: ItemDeletion.menuTimeout) {
+                case .pressed: await tracker.markEffectApplied()
+                case .unconfirmed:
+                    await tracker.markEffectApplied()
+                    throw TargetResolutionError.actionUnconfirmed(elementID, action: name)
+                case .notPressed: throw VersaillesError.unsupported("The menu of the application has no command that deletes the chosen item")
+                }
+                return
+            }
             do {
                 try await accessibility.perform(name, on: element.id)
             } catch VersaillesError.timeout {

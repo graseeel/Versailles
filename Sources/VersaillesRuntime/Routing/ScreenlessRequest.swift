@@ -218,6 +218,7 @@ extension TurnRouterEngine: ScreenlessRouting {
         if [.nothing, .wholeScreen].contains(need), let video = fastPath.videoRequest(in: transcript), need == .wholeScreen || video.which != .this || video.isOfThePost,
            !fastPath.evaluate(transcript: transcript, sessionOpen: context.sessionOpen, snapshot: nil, lastActionLine: nil).stop { return .tree }
         guard need == .wholeScreen else { return need }
+        if AskedDeletion.thing(in: transcript.text) != nil { return .tree }
         if OrdinalReference.parse(transcript.text) != nil || fastPath.webSearchQuery(in: transcript) != nil
             || fastPath.longDictation(in: transcript) != nil { return .tree }
         let decision = fastPath.evaluate(
@@ -253,7 +254,8 @@ extension TurnRouterEngine: ScreenlessRouting {
             }
         }
         guard [.planner, .decision].contains(decision.route), decision.actions.isEmpty else { return false }
-        if localScreenSteps(transcript, on: snapshot, generation: nil, earlier: context.earlier) != nil { return true }
+        if localScreenSteps(transcript, on: snapshot, generation: nil, earlier: context.earlier) != nil
+            || itemDeletionStep(transcript, on: snapshot, generation: nil) != nil { return true }
         reportOrdinal(transcript, on: snapshot)
         return false
     }

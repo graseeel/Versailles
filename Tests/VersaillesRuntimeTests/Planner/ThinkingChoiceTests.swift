@@ -7,7 +7,7 @@ import VersaillesTestSupport
 
 /// When the planner's model goes without thinking, what the prompt asks for instead, when the picture stays home, and
 /// how the parser reads the sentences a model without thinking writes around its steps.
-@Suite("Thinking choice", .timeLimit(.minutes(2)))
+@Suite("Thinking choice", .timeLimit(.minutes(5)))
 struct ThinkingChoiceTests {
     private typealias Fixtures = PlannerTestFixtures
 

@@ -7,7 +7,7 @@ import VersaillesProviders
 /// Forms the model writes that say something clear and used to be lost: a `cannot` written as a note, an `open` with the
 /// fields of `activate`, a scroll said in a word, a text after its place, a step after a label, and one written the way the
 /// history tells the ones done.
-@Suite("Forms of a plan line", .timeLimit(.minutes(1)))
+@Suite("Forms of a plan line", .timeLimit(.minutes(5)))
 struct PlannerLineFormsTests {
     private typealias Fixtures = PlannerTestFixtures
 

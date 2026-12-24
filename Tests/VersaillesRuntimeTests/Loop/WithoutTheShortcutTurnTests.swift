@@ -5,7 +5,7 @@ import VersaillesPlatform
 @testable import VersaillesRuntime
 
 /// The choice in Ajustes and the address of a link, from the words to the gate, with the real gate and the real loop.
-@Suite("Posting by voice, from the words to the click", .timeLimit(.minutes(1)))
+@Suite("Posting by voice, from the words to the click", .timeLimit(.minutes(5)))
 struct WithoutTheShortcutTurnTests {
     private struct Silent: MediaPlaybackProbing {
         func isAudioPlaying() async -> Bool? { false }

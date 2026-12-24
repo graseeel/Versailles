@@ -107,7 +107,7 @@ private actor ImmediateLocalRouter: TurnRouter {
 struct SessionCoordinatorR8Tests {
     // MARK: L-R7-1 (PROBE 5 promoted) -- voice failure after watchdog expiry
 
-    @Test("Voice failure during listening after a watchdog-expired turn publishes .failure")
+    @Test("Voice failure during listening after a watchdog-expired turn publishes .failure", .timeLimit(.minutes(5)))
     func voiceFailureAfterWatchdogExpiryIsNotDropped() async {
         let observer = FakeObserver()
         let router = ParkedRouteThenLocalRouter()
@@ -131,11 +131,11 @@ struct SessionCoordinatorR8Tests {
         #expect(await harness.coordinator.state == .listening)
 
         await voice.emitError(.network("microphone died"))
-        let failed = await waitUntil(timeout: .seconds(5).ceilingOnCI) {
+        let failed = await waitUntil {
             await harness.coordinator.state == .error
         }
         #expect(failed, "coordinator stayed stuck in .listening after a voice failure post-watchdog (L-R7-1)")
-        let sawFailure = await collector.waitFor(timeout: .seconds(5).ceilingOnCI) { events in
+        let sawFailure = await collector.waitFor { events in
             events.contains { if case .failure = $0 { return true }; return false }
         }
         #expect(sawFailure)

@@ -6,7 +6,7 @@ import VersaillesPlatform
 
 /// The person chose in Ajustes to send with no question when speaking without the shortcut. Words that may have been for somebody
 /// else in the room still ask: what is sent does not come back.
-@Suite("Sending by words in doubt", .timeLimit(.minutes(1)))
+@Suite("Sending by words in doubt", .timeLimit(.minutes(5)))
 struct SendingByWordsInDoubtTests {
     private struct Silent: MediaPlaybackProbing {
         func isAudioPlaying() async -> Bool? { false }

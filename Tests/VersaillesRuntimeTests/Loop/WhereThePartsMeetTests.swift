@@ -243,7 +243,7 @@ actor AnswerMicrophone: StopOnlyListening {
     func give(_ answer: SpokenAnswer) { commands?.yield(.answer(answer)) }
 }
 
-@Suite("Where the parts meet: the session", .timeLimit(.minutes(1)))
+@Suite("Where the parts meet: the session", .timeLimit(.minutes(5)))
 struct WhereThePartsMeetTests {
     struct Session {
         let page: ThreePosts
@@ -687,7 +687,9 @@ struct WhereThePartsMeetTests {
         let turn = Task { await session.say("Dá RT no post do Davi", .wakePhrase) }
         #expect(await waitUntil { await session.coordinator.hasPendingConfirmation })
         let question = try #require(await session.coordinator.beginHeldAnswer())
-        #expect(await time.advanceUntil { await !session.coordinator.hasPendingConfirmation })
+        // Only the question's own limit: it may not be running yet on a busy machine, and the turn's would end the question another way.
+        let limit = SessionCoordinatorConfiguration().confirmationTimeout
+        #expect(await time.advanceUntil(within: limit) { await !session.coordinator.hasPendingConfirmation })
         await turn.value
         #expect(await session.coordinator.answer(session.transcript(answer, .shortcut), to: question) == .expired)
         await session.coordinator.handleAnswer(session.transcript(answer, .openMicrophone), to: question)

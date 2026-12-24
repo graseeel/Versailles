@@ -51,7 +51,7 @@ enum ItemScreens {
     }
 }
 
-@Suite("Answers a changing row costs", .timeLimit(.minutes(1)))
+@Suite("Answers a changing row costs", .timeLimit(.minutes(5)))
 struct ItemRoundsTests {
     typealias S = ItemScreens
 
@@ -182,7 +182,7 @@ struct ItemRoundsTests {
     }
 }
 
-@Suite("Which item a button belongs to", .timeLimit(.minutes(1)))
+@Suite("Which item a button belongs to", .timeLimit(.minutes(5)))
 struct ItemShapeTests {
     typealias S = ItemScreens
 

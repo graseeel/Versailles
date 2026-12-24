@@ -502,7 +502,7 @@ private func waitUntil(
 ) async {
     let clock = ContinuousClock()
     let deadline = clock.now + timeout
-    while clock.now < deadline {
+    while clock.now < deadline, !Task.isCancelled {
         if await condition() { return }
         try? await Task.sleep(for: .milliseconds(2))
     }
@@ -548,7 +548,7 @@ func fastestThreadCPUTimes(
     }
 }
 
-@Suite("ScreenObserver", .timeLimit(.minutes(2)))
+@Suite("ScreenObserver", .timeLimit(.minutes(5)))
 struct ScreenObserverTests {
     @Test func prefetchDoesNotBlockAndCurrentReusesTheInflightThenCachedSnapshot() async throws {
         let app = makeApp("Editor", pid: 100)

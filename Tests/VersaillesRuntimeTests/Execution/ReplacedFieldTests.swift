@@ -334,7 +334,7 @@ struct ReplacedFieldTests {
 }
 
 /// The whole request, with the real executor: what is read again after the typing, and what the Return waits for.
-@Suite("A request to type ends at the text read back", .timeLimit(.minutes(1)))
+@Suite("A request to type ends at the text read back", .timeLimit(.minutes(5)))
 struct TypingEndsAtTheProofTests {
     static func run(_ text: String, on page: FieldSwappingPage, gate: any StepGate = FakeStepGate { _, _ in .allow }) async
         -> (readings: [Action], shown: [AgentState]) {

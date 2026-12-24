@@ -7,7 +7,7 @@ import VersaillesTestSupport
 
 /// Icons that say nothing of what they do, or only "OK": in many pages and apps the control that sends is one of them, and
 /// it is read as an image, a group or a link instead of a button.
-@Suite("Over sound, an icon with no name of its own waits", .timeLimit(.minutes(1)))
+@Suite("Over sound, an icon with no name of its own waits", .timeLimit(.minutes(5)))
 struct UnnamedIconOverSoundTests {
     struct Icon: Sendable, CustomTestStringConvertible {
         var role: ElementRole

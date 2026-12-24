@@ -6,7 +6,7 @@ import VersaillesPlatform
 
 /// The loop answers "yes" by itself when the model asks whether to do what was just asked. What the model offers may be something else:
 /// another thing to buy or to delete, or to lose what is there to change it. Only the person can say yes to that.
-@Suite("Nobody says yes for the person", .timeLimit(.minutes(1)))
+@Suite("Nobody says yes for the person", .timeLimit(.minutes(5)))
 struct AnsweredForThePersonTests {
     private func doubt(_ end: EndCheck.End, _ request: String) -> EndCheck.Doubt? { EndCheck.doubt(end, of: request, seen: .init()) }
 

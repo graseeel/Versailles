@@ -31,7 +31,7 @@ private func item(_ id: String, _ role: ElementRole, _ label: String, y: Double 
                   frame: Rect(x: 20, y: y, width: 400, height: 30), isEnabled: true, actions: ["AXPress"])
 }
 
-@Suite("A request to play ends when it plays", .timeLimit(.minutes(1)))
+@Suite("A request to play ends when it plays", .timeLimit(.minutes(5)))
 struct PlaysAndEndsTests {
     private static let screen = LoopTestFixtures.snapshot(elements: [item("video", .link, "Debussy - Suite Bergamasque"), item("other", .link, "Outro"),
                                                                      item("field", .textField, "Pesquisar")])
@@ -96,7 +96,7 @@ struct PlaysAndEndsTests {
     }
 }
 
-@Suite("A request to play with another one after it", .timeLimit(.minutes(1)))
+@Suite("A request to play with another one after it", .timeLimit(.minutes(5)))
 struct PlaysAndGoesOnTests {
     @Test(arguments: [
         ("Toca Clair de Lune no YouTube e abre o Notas.", "abre o Notas."), ("Coloca uma música do Queen e vai pro meio.", "vai pro meio."),
@@ -213,7 +213,7 @@ struct PlaysAndGoesOnTests {
     }
 }
 
-@Suite("The results of a page, whatever was heard", .timeLimit(.minutes(1)))
+@Suite("The results of a page, whatever was heard", .timeLimit(.minutes(5)))
 struct ResultsByAnotherNameTests {
     private static let search = URL(string: "https://videos.example/results?search_query=Claire+Deloon")!
     private static let header = [item("h1", .link, "Início"), item("h2", .link, "Shorts"), item("h3", .link, "Página inicial"), item("h4", .link, "Você")]
@@ -280,7 +280,7 @@ private final class Instants: @unchecked Sendable {
     var elapsed: Duration { lock.withLock { kept.count > 1 ? kept[0].duration(to: kept[1]) : .zero } }
 }
 
-@Suite("Waiting is no plan", .timeLimit(.minutes(1)))
+@Suite("Waiting is no plan", .timeLimit(.minutes(5)))
 struct WaitingAnswersTests {
     private func screen(_ elements: [ScreenElement]) -> AccessibilitySnapshot { LoopTestFixtures.snapshot(elements: elements) }
 

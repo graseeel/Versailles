@@ -896,7 +896,12 @@ struct WritingByVoiceTests {
 struct WritingRouter: TurnRouter, DirectTextWriting {
     let engine: TurnRouterEngine
     /// With many tests at once a model that answers right away may wait seconds for its turn, and none of these is about a slow one.
-    static let patient = TextModelWaitLimits(firstText: .seconds(600), betweenText: .seconds(600), firstTextBeforeNewTry: .seconds(600))
+    /// Words in doubt have a ceiling of their own, which a made-up model on the real clock must not meet either.
+    static let patient: TextModelWaitLimits = {
+        var limits = TextModelWaitLimits(firstText: .seconds(600), betweenText: .seconds(600), firstTextBeforeNewTry: .seconds(600))
+        limits.firstLineInDoubt = .seconds(600)
+        return limits
+    }()
 
     init(engine: TurnRouterEngine) {
         var engine = engine

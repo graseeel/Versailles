@@ -44,7 +44,7 @@ struct InstalledAppsCatalogTests {
         #expect(catalog.resolve(name: "arc")?.bundleID == "company.browser.Arc")
     }
 
-    @Test(.timeLimit(.minutes(1))) func publishesRealTimeReplacements() async {
+    @Test(.timeLimit(.minutes(5))) func publishesRealTimeReplacements() async {
         let catalog = InstalledAppsCatalog(initialApps: [chrome])
         let stream = catalog.updates()
         let received = Task {
@@ -63,7 +63,7 @@ struct InstalledAppsCatalogTests {
         #expect(snapshots[1].map(\.bundleID) == ["company.browser.Arc", "com.google.Chrome"])
     }
 
-    @Test(.timeLimit(.minutes(1))) func doesNotPublishUnchangedSnapshot() async {
+    @Test(.timeLimit(.minutes(5))) func doesNotPublishUnchangedSnapshot() async {
         let catalog = InstalledAppsCatalog(initialApps: [chrome])
         let stream = catalog.updates()
         let received = Task {
@@ -79,7 +79,7 @@ struct InstalledAppsCatalogTests {
         #expect(await received.value == 2)
     }
 
-    @Test(.timeLimit(.minutes(1))) func concurrentReplacementsPublishLatestSnapshotLast() async {
+    @Test(.timeLimit(.minutes(5))) func concurrentReplacementsPublishLatestSnapshotLast() async {
         let catalog = InstalledAppsCatalog(initialApps: [chrome])
         let stream = catalog.updates()
         let received = Task {

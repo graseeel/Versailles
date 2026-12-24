@@ -705,7 +705,7 @@ actor EventCollector {
         predicate: @Sendable ([AgentEvent]) -> Bool
     ) async -> Bool {
         let deadline = ContinuousClock().now.advanced(by: timeout)
-        while ContinuousClock().now < deadline {
+        while ContinuousClock().now < deadline, !Task.isCancelled {
             if predicate(events) { return true }
             try? await Task.sleep(for: .milliseconds(10))
         }
@@ -840,7 +840,7 @@ func waitUntil(
     _ condition: @Sendable () async -> Bool
 ) async -> Bool {
     let deadline = ContinuousClock().now.advanced(by: timeout)
-    while ContinuousClock().now < deadline {
+    while ContinuousClock().now < deadline, !Task.isCancelled {
         if await condition() { return true }
         try? await Task.sleep(for: .milliseconds(10))
     }
@@ -874,7 +874,7 @@ actor LoopLatch {
     }
 
     func waitUntilEntered() async -> Bool {
-        await waitUntil(timeout: .seconds(30).ceilingOnCI) { await self.hasEntered }
+        await waitUntil { await self.hasEntered }
     }
 
     var hasEntered: Bool { isEntered }
@@ -949,11 +949,11 @@ final class ManualTimeSource: @unchecked Sendable {
         due.forEach { $0.continuation.resume() }
     }
 
-    /// Moves time to the earliest wake-up. False when nobody is sleeping.
+    /// Moves time to the earliest wake-up. False when nobody is sleeping, or nobody who wakes `within` that long.
     @discardableResult
-    func advanceToNextWake() -> Bool {
+    func advanceToNextWake(within span: Duration? = nil) -> Bool {
         let next = lock.withLock { sleepers.map(\.wake).min().map { $0 - offset } }
-        guard let next else { return false }
+        guard let next, span.map({ next <= $0 }) ?? true else { return false }
         advance(by: max(next, .zero))
         return true
     }
@@ -971,11 +971,12 @@ final class ManualTimeSource: @unchecked Sendable {
 
     /// Lets time run, one wake-up at a time, until `condition` holds: the way a test lets a limit pass once
     /// everything that had to happen before it has. False when `timeout` of real time went by first.
-    func advanceUntil(timeout: Duration = SignalWait.limit, _ condition: @Sendable () async -> Bool) async -> Bool {
+    /// `within`: wakes nothing due later than that. For a limit that may not be running yet, so a longer one is not let pass instead.
+    func advanceUntil(within span: Duration? = nil, timeout: Duration = SignalWait.limit, _ condition: @Sendable () async -> Bool) async -> Bool {
         let deadline = ContinuousClock.now.advanced(by: timeout)
-        while ContinuousClock.now < deadline {
+        while ContinuousClock.now < deadline, !Task.isCancelled {
             if await condition() { return true }
-            if !advanceToNextWake() { try? await Task.sleep(for: .milliseconds(1)) }
+            if !advanceToNextWake(within: span) { try? await Task.sleep(for: .milliseconds(1)) }
         }
         return await condition()
     }

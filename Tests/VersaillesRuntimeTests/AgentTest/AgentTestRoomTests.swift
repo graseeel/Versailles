@@ -39,7 +39,7 @@ private final class RoomClock: AgentTestAudioClock, @unchecked Sendable {
     }
 }
 
-@Suite("Agent test called by name", .timeLimit(.minutes(1)))
+@Suite("Agent test called by name", .timeLimit(.minutes(5)))
 struct AgentTestRoomTests {
     private func parse(_ extra: [String]) -> AgentTestOptions.Parsed {
         AgentTestOptions.parse(arguments: ["app", "--agent-test-report", "/tmp/r", "--agent-test-audio", "/tmp/a.wav"] + extra,

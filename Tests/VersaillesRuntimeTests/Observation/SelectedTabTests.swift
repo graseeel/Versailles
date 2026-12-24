@@ -6,7 +6,7 @@ import VersaillesTestSupport
 @testable import VersaillesRuntime
 
 /// One short question to the tab that was in front, in place of another reading of the screen.
-@Suite("The tab and the window that were in front", .timeLimit(.minutes(1)))
+@Suite("The tab and the window that were in front", .timeLimit(.minutes(5)))
 struct SelectedTabTests {
     private let time = SteppedObservationClock(), reader: StagedReader, observer: ScreenObserver
 

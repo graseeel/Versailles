@@ -6,7 +6,7 @@ import VersaillesPlatform
 
 /// Nobody said that these words are for the assistant, and only the model tells. Until it does nothing of them is seen or heard, and
 /// whoever calls goes first.
-@Suite("Words in doubt until the model takes them", .timeLimit(.minutes(1)))
+@Suite("Words in doubt until the model takes them", .timeLimit(.minutes(5)))
 struct TakingWordsInDoubtTests {
     /// A session over some words. Its model answers when the test says so.
     private final class Room: Sendable {

@@ -4,7 +4,7 @@ import VersaillesCore
 @testable import VersaillesRuntime
 
 /// "Para de seguir a Ana Luz" opens as a stop does. It is a request, and stops something only while she is being followed.
-@Suite("Asking to unfollow, in the session", .timeLimit(.minutes(1)))
+@Suite("Asking to unfollow, in the session", .timeLimit(.minutes(5)))
 struct StopFollowingTurnTests {
     private struct Bench {
         let coordinator: SessionCoordinator

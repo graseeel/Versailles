@@ -11,7 +11,7 @@ private func settings(followUp: Bool = true) -> WakeSettings {
 
 private func eventually(_ condition: () async -> Bool, timeout: Duration = SignalWait.limit) async -> Bool {
     let deadline = ContinuousClock.now + timeout
-    while ContinuousClock.now < deadline {
+    while ContinuousClock.now < deadline, !Task.isCancelled {
         if await condition() { return true }
         try? await Task.sleep(for: .milliseconds(2))
     }

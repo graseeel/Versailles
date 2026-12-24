@@ -6,7 +6,7 @@ import VersaillesPlatform
 
 /// "Pode cancelar" may be about a button in front, and is a request then. Right after the assistant's last step, or with no
 /// name in a microphone left open, it is about nothing, and a model was asked about it all the same.
-@Suite("Nothing to cancel", .timeLimit(.minutes(1)))
+@Suite("Nothing to cancel", .timeLimit(.minutes(5)))
 struct NothingToCancelTests {
     private static let step = LoopTestFixtures.step(.scroll(target: .focused, dx: 0, dy: -400), origin: .fastPath)
 

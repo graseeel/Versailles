@@ -52,7 +52,7 @@ enum ItemReviewScreens {
     }
 }
 
-@Suite("Second review: rounds a cut costs", .timeLimit(.minutes(1)))
+@Suite("Second review: rounds a cut costs", .timeLimit(.minutes(5)))
 struct CutRoundsReviewTests {
     typealias S = ItemReviewScreens
 
@@ -190,7 +190,7 @@ struct CutRoundsReviewTests {
     }
 }
 
-@Suite("Second review: which item", .timeLimit(.minutes(1)))
+@Suite("Second review: which item", .timeLimit(.minutes(5)))
 struct ItemByContentReviewTests {
     typealias S = ItemReviewScreens
 

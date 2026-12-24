@@ -30,8 +30,12 @@ public enum OpenMicrophoneFilter {
         let reading = StandaloneQuestion.reading(words.joined(separator: " ") + (text.hasSuffix("?") ? "?" : ""))
         if reading == .forTheAssistant { return true }
         let isDictation = dictating.contains(first)
-        // What is dictated may say anything: "escreve que eu te ligo depois".
-        let isTheirs = isDictation ? isForFamily(Array(words.prefix(3))) || NoteRequest.isOnPaper(words)
+        // "Faça um poema maior", "encurta esse parágrafo": nobody there is asked for it, unless they are named.
+        if !isDictation, WritingRequest.read(words, afterText: false, asks: text.hasSuffix("?"))?.namesText == true {
+            return !isSaidToSomebody(words, in: text)
+        }
+        // What is dictated may say anything: "escreve que eu te ligo depois". "Escreve pra sua mãe" says who does it.
+        let isTheirs = isDictation ? isForFamily(whomItIsFor(words)) || NoteRequest.isOnPaper(words)
             : isForSomebody(words, in: text, searchesSomewhere: searchesSomewhere, opensAnApp: route == .local && endsWithAName(text))
         if isTheirs { return false }
         if searchesSomewhere { return true }
@@ -213,6 +217,9 @@ public enum OpenMicrophoneFilter {
         let named = Set(fetches ? words.dropFirst() : words[...])
         if !searchesSomewhere, !named.contains(where: isOfAPage), !named.isDisjoint(with: fetches ? house.union(family) : house) { return true }
         if endsCallingSomebody(words, in: text) || asksToBeFollowed(words) { return true }
+        // "Faz um bolo maior": only a text, or a thing of the screen, is made again another way.
+        if WritingRequest.making.contains(first), naming.contains(next), words.contains(where: WritingRequest.isComparative),
+           !words.contains(where: { isOfAPage($0) || WritingRequest.isText($0) }) { return true }
         // "me passa o sal", "pass the pepper": handing something over.
         if ["passa", "passe", "pass"].contains(first) || (first == "me" && ["passa", "passe", "da", "traz", "alcanca", "empresta"].contains(next)) {
             return Set(words).isDisjoint(with: screenThings.union(["proxima", "proximo", "next"]))
@@ -250,12 +257,29 @@ public enum OpenMicrophoneFilter {
         return addressesSomebody(words)
     }
 
+    /// "Refaz isso, filho", "melhora o texto da sua irmã", "escreve isso no caderno": about a text, and for somebody there.
+    public static func isSaidToSomebody(_ text: String) -> Bool { isSaidToSomebody(CalledByName.words(text), in: text) }
+
+    private static func isSaidToSomebody(_ words: [String], in text: String) -> Bool {
+        let asked = Array(words.drop(while: politeOpenings.contains))
+        return isForFamily(asked) || addressesSomebody(asked) || NoteRequest.isOnPaper(asked)
+            || hasACommaBeforeTheLastWord(text) && vocatives.contains(asked.last ?? "")
+    }
+
     /// "sua mãe", "your brother", "seu pai".
     private static func isForFamily(_ words: [String]) -> Bool {
         words.indices.dropLast().contains { index in
             ["seu", "sua", "seus", "suas", "teu", "tua", "teus", "tuas", "your", "o", "a", "the", "pro", "pra", "ao"].contains(words[index])
                 && family.contains(words[index + 1])
         }
+    }
+
+    /// The first words of what is dictated, up to whom it is for: "escreve pra sua mãe", "escreva para o seu pai". With only an
+    /// article, "escreve o seu pai chegou" is what to write.
+    private static func whomItIsFor(_ words: [String]) -> [String] {
+        let way = words.dropFirst().prefix(while: towards.contains)
+        let isWay = way.contains { !["o", "a", "the"].contains($0) } || words.count == way.count + 3
+        return Array(words.prefix(3 + (isWay ? way.count : 0)))
     }
 
     /// A "you" the order or the statement is said to. "você" also opens a polite request to the assistant ("você pode…"),
@@ -279,6 +303,10 @@ public enum OpenMicrophoneFilter {
         "agora", "entao", "ai", "ok", "okay", "ei", "e", "and", "now", "so", "then", "actually", "please", "bom", "depois", "wait",
         "na", "verdade", "also", "tambem",
     ]
+    private static let politeOpenings: Set<String> = [
+        "voce", "vc", "pode", "poderia", "podia", "consegue", "can", "could", "would", "you", "please", "por", "favor",
+    ]
+    private static let towards: Set<String> = ["pra", "para", "pro", "ao", "o", "a", "to", "the"]
     private static let dictating: Set<String> = [
         "escreve", "escreva", "digita", "digite", "responde", "responda", "anota", "anote", "write", "type", "reply", "note", "traduz", "traduza",
         "translate", "corrige", "corrija",

@@ -504,7 +504,7 @@ public enum RiskClassifier {
     }
 
     /// From this height, in points, a text box holds several lines: an editor, not the line of a chat.
-    static let tallBox = 120.0
+    public static let tallBox = 120.0
 
     /// The Return key, or a text with one in a box too short to be an editor: each line break is typed as that key.
     private static func isReturnKey(_ action: Action, in element: ScreenElement?) -> Bool {

@@ -423,6 +423,11 @@ public enum SpokenMessages: Sendable {
         isPortuguese(preferredLanguages) ? "Escrevendo" : "Writing"
     }
 
+    /// "Escreva nas notas", with the text there as it was written.
+    static func alreadyWritten(preferredLanguages: [String] = Locale.preferredLanguages) -> String {
+        isPortuguese(preferredLanguages) ? "Já está escrito aqui." : "It is already written here."
+    }
+
     public static func directWriteStopped(preferredLanguages: [String] = Locale.preferredLanguages) -> String {
         isPortuguese(preferredLanguages)
             ? "Comecei a escrever, mas o modelo de texto parou de responder. Confira o que ficou escrito."

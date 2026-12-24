@@ -40,12 +40,32 @@ public final class RecentConversation: Sendable {
         var said: String
         var outcome: Outcome
         var thread: Thread?
+        /// The text it left, typed or only shown.
+        var text: Text?
 
         var isAnswer: Bool { if case .answered = outcome { true } else { false } }
         /// A question that was searched for is still what the next one goes on with, and "there" is not the search page.
         var isAboutAnAnswer: Bool {
             guard case let .did(steps) = outcome else { return isAnswer }
             return steps.count == 1 && steps[0].hasPrefix("open-url ") && StandaloneQuestion.searchWords(said).isQuestion
+        }
+    }
+
+    /// A text the assistant wrote, whole: what "escreva nas notas", "faz maior" and "continua" are about.
+    struct Text: Hashable, Sendable {
+        var whole: String
+        /// Where it was typed; nil when it was only shown.
+        var app: AppRef?
+        /// Some of it may be what a page says.
+        var isFromScreen = false
+        /// The person's own words, typed as they were said.
+        var isDictated = false
+        /// "Poema": what it was asked for as. Set as it is kept (`note`).
+        fileprivate(set) var noun: String?
+        fileprivate(set) var at: ContinuousClock.Instant?
+
+        init(whole: String, app: AppRef? = nil, isFromScreen: Bool = false) {
+            (self.whole, self.app, self.isFromScreen) = (whole, app, isFromScreen)
         }
     }
 
@@ -77,6 +97,8 @@ public final class RecentConversation: Sendable {
                 kept = Kept(replies: kept.replies, forgotten: kept.forgotten)
                 return []
             }
+            // What came after it makes no text last longer.
+            for index in kept.exchanges.indices where !Self.isRecent(kept.exchanges[index].text?.at, now, Self.window) { kept.exchanges[index].text = nil }
             return kept.exchanges
         }
     }
@@ -85,7 +107,15 @@ public final class RecentConversation: Sendable {
     /// either.
     func note(_ exchange: Exchange, at now: ContinuousClock.Instant, begun: Int? = nil) {
         guard !Self.isSensitive(exchange) else { return forget() }
-        box.with { kept in
+        var exchange = exchange
+        if let text = exchange.text {
+            let whole = text.whole.trimmingCharacters(in: .whitespacesAndNewlines)
+            exchange.text = whole.isEmpty ? nil : text
+            exchange.text?.whole = whole
+            exchange.text?.at = now
+            exchange.text?.noun = text.isDictated ? nil : Self.noun(of: text, asked: exchange.said, after: exchanges(now: now))
+        }
+        box.with { [exchange] kept in
             if let begun, begun != kept.forgotten { return }
             if !Self.isRecent(kept.at, now, Self.window) { kept = Kept(replies: kept.replies, forgotten: kept.forgotten) }
             kept.exchanges = (kept.exchanges + [exchange]).suffix(Self.kept)
@@ -136,6 +166,34 @@ public final class RecentConversation: Sendable {
         return nil
     }
 
+    // MARK: - Text
+
+    /// What `request` asks of a text and the text it is about; nil for any other request. With other things done since, only
+    /// words that can be about nothing else reach the last text: "abre as notas" may come before "escreva nas notas". `screen`: what
+    /// is there now, once it was read; the words may be about that instead.
+    static func writing(
+        _ request: String, after exchanges: [Exchange], with engine: FastPathEngine, on screen: AccessibilitySnapshot? = nil
+    ) -> (asked: WritingRequest, text: Text?)? {
+        let done = exchanges.filter { $0.outcome != .notDone }, texts = done.filter { $0.text != nil }
+        if let asked = texts.isEmpty ? nil : engine.writing(in: request, afterText: true) {
+            // "Faz um poema maior", or "escreve nas notas", with a line dictated after the poem.
+            let named = WritingRequest.sort(of: asked.pointed ?? asked.noun).flatMap { sort in texts.last { WritingRequest.sort(of: $0.text?.noun) == sort } }
+            let written = asked.kind == .put ? texts.last { $0.text?.isDictated == false } : nil
+            if let left = named ?? written ?? texts.last, let text = left.text, asked.fits(text.whole, askedAs: left.said), !WritingPlan.isOfTheScreen(asked, about: text, on: screen),
+               done.last?.text != nil || asked.namesText || asked.kind == .put && !asked.isLoose,
+               // "Mais" and "menos" are of the sum and of the time.
+               left.thread == nil || asked.kind == .put || asked.kind == .compose { return (asked, text) }
+        }
+        return engine.writing(in: request, afterText: false).map { ($0, nil) }
+    }
+
+    /// "Mais curto" and "escreve mais" leave a poem too, when that is what there was.
+    private static func noun(of text: Text, asked request: String, after exchanges: [Exchange]) -> String? {
+        let writing = writing(request, after: exchanges, with: FastPathEngine())
+        if let asked = writing?.asked, asked.kind == .compose { return asked.noun }
+        return writing?.text?.noun ?? WritingRequest.noun(leftBy: request, isOfTheScreen: text.isFromScreen)
+    }
+
     // MARK: - With no name, in a silent room
 
     /// Whether words heard with no name go on with the last exchange. A sum and a place pass for being only that; any other
@@ -152,6 +210,8 @@ public final class RecentConversation: Sendable {
             if talk.isAboutIt, isWithin(Self.questionWindow) { return true }
         }
         if isWithin(Self.questionWindow), SmallTalk.asksToTalk(request) { return true }
+        if let (asked, text) = Self.writing(request, after: exchanges(now: now), with: FastPathEngine()), text != nil, asked.kind != .compose,
+           !asked.isLoose || isWithin(Self.questionWindow), !OpenMicrophoneFilter.isSaidToSomebody(request) { return true }
         if mayAnswer(request, locale: locale, now: now) { return !SpokenArithmetic.isOffered(request) }
         if case let .clock(question, _)? = last.thread, let place = question.goOn(request)?.place, StandaloneQuestion.isAroundHere(place) { return false }
         guard last.isAnswer, isWithin(Self.questionWindow),
@@ -169,12 +229,15 @@ public final class RecentConversation: Sendable {
         }
         // Naming a password or a document is enough, whatever is asked about it, and in the answer as much as in the request.
         let documents: Set<String> = ["rg", "cnh", "cnpj", "passaporte", "passport"]
-        for text in [exchange.said] + told {
+        // The rules read one paragraph, and what was typed may have many.
+        let typed = exchange.text?.whole.split(whereSeparator: \.isWhitespace).joined(separator: " ")
+        let all = [exchange.said] + told + [typed].compactMap { $0 }
+        for text in all {
             let words = Set(TextNormalizer.words(TextNormalizer.normalize(text)))
             if WithheldRequestData.isNamed(in: words) || !words.isDisjoint(with: documents) { return true }
         }
         let redactor = PrivacyRedactor()
-        return ([exchange.said] + told).contains {
+        return all.contains {
             redactor.redactText($0).report.replacements > 0 || AnswerText.withoutPasswords($0) != $0
                 || $0.contains(AnswerText.hidden) || $0.contains("<redacted:")
         }

@@ -32,7 +32,7 @@ struct DraftReviewTests {
 
     /// The real router and the real safety gate; only the model, the screen and the hands are scripted.
     func makeSession(
-        _ answers: [ReviewPlanner.Answer], realGate: Bool = false,
+        _ answers: [ReviewPlanner.Answer], realGate: Bool = false, recent: RecentRequest = RecentRequest(),
         reobserve: (@Sendable (Action, Int) -> ObservationUpdate)? = nil
     ) -> Session {
         let generator = ReviewPlanner(answers)
@@ -43,7 +43,7 @@ struct DraftReviewTests {
         let gate: any StepGate = realGate ? SafetyStepGate(taintTracker: TaintTracker(), preferencesStore: InMemoryConfirmationPreferencesStore()) : FakeStepGate()
         let coordinator = SessionCoordinator(dependencies: SessionCoordinator.Dependencies(
             router: engine, gate: gate, executor: executor, observer: observer,
-            voice: FakeVoiceIO(), overlay: overlay, journal: ActionJournal(), eventBus: EventBus()))
+            voice: FakeVoiceIO(), overlay: overlay, journal: ActionJournal(), eventBus: EventBus(), recentRequest: recent))
         return Session(coordinator: coordinator, observer: observer, generator: generator, executor: executor,
                        overlay: overlay, log: log)
     }

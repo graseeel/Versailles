@@ -13,15 +13,33 @@ enum AnswerText {
     /// `isComplete` false: `text` is still being written. What is not settled yet stays back: the word being written,
     /// and a number until something else follows it, so a card number is never on screen for an instant.
     static func visible(_ text: String, isComplete: Bool, redactor: PrivacyRedactor = PrivacyRedactor()) -> String {
-        var text = plain(text)
-        if let key = text.range(of: "-----BEGIN") { text = String(text[..<key.lowerBound]) }
+        var text = withoutKeys(plain(text))
         if !isComplete { text = settled(text) }
-        text = withoutPasswords(redactor.redactText(text).text)
-            .replacingOccurrences(of: #"<redacted:[a-z-]+>"#, with: hidden, options: .regularExpression)
-            .trimmingCharacters(in: .whitespaces)
+        text = withoutSecrets(text, redactor)
         guard text.count > maximumCharacters else { return text }
         let cut = text.prefix(maximumCharacters - 1)
         return cut[..<(cut.lastIndex(of: " ") ?? cut.endIndex)] + "…"
+    }
+
+    /// All of an answer, in its lines, for when it is wanted in a field: as clean as what the pill shows, and not cut.
+    static func whole(_ text: String, redactor: PrivacyRedactor = PrivacyRedactor()) -> String {
+        let lines = withoutKeys(text).split(omittingEmptySubsequences: false, whereSeparator: \.isNewline)
+            .map { plain(String($0)).trimmingCharacters(in: .whitespaces) }
+        // The rules for secrets read one paragraph: an answer that has one stays in one.
+        let paragraph = lines.filter { !$0.isEmpty }.joined(separator: " "), shown = withoutSecrets(paragraph, redactor)
+        guard shown == paragraph else { return shown }
+        return lines.joined(separator: "\n").replacingOccurrences(of: #"\n{3,}"#, with: "\n\n", options: .regularExpression)
+            .trimmingCharacters(in: .newlines)
+    }
+
+    private static func withoutKeys(_ text: String) -> String {
+        text.range(of: "-----BEGIN").map { String(text[..<$0.lowerBound]) } ?? text
+    }
+
+    private static func withoutSecrets(_ text: String, _ redactor: PrivacyRedactor) -> String {
+        withoutPasswords(redactor.redactText(text).text)
+            .replacingOccurrences(of: #"<redacted:[a-z-]+>"#, with: hidden, options: .regularExpression)
+            .trimmingCharacters(in: .whitespaces)
     }
 
     /// One paragraph, with no control character, no invisible one that reorders or hides text, and no markdown.

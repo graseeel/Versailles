@@ -342,6 +342,7 @@ Configuração e registro:
 - `RecentConversation` (Runtime): as 3 últimas trocas, só na memória, por até 2 minutos depois da última. Acaba quando o app fecha, a tela é bloqueada ou o chamado por voz é desligado. Vai junto do `RecentRequest`, que continua com a regra dele (repetir uma ação, 10 segundos).
 - `RoutingContext.earlier` e `RouterSessionContext.earlier`: essas trocas, para o planejador. O pedido ao modelo ganha um bloco `<earlier>` próprio, antes de `<user>` e depois do texto fixo. Sem troca recente, ou quando o pedido diz tudo por si ("abre a pasta de downloads"), ele é o mesmo de antes, byte a byte.
 - Uma pergunta que se apoia na anterior ("e qual é a moeda de lá?") nunca vira busca só com as palavras soltas (`UncertainAnswer.searchPage(for:after:)`). A busca junta as palavras da pessoa nas duas perguntas, nunca as da resposta nem as da tela, com as mesmas recusas de antes. Sem uma pergunta anterior que diga o assunto, não há busca de reserva.
+- `RecentConversation.Text`: o texto que a troca deixou, inteiro, digitado ou só mostrado, com o app em que foi digitado e como foi pedido (poema, lista). Vale 2 minutos a partir dele, mesmo que a conversa continue. Tem as mesmas recusas: com senha, banco ou documento no texto, nada da conversa fica. O modelo só recebe o texto inteiro quando o pedido é sobre ele; nos outros, vai o começo.
 - Nada disso autoriza nada: a trava de segurança e a confirmação só leem o pedido de agora.
 
 ## 7. VersaillesTestSupport
@@ -401,3 +402,10 @@ As fixtures ficam em `Tests/Fixtures/`. Inclua pelo menos um snapshot AX realist
 - `ElementRole.isPressed` e `ScreenElement.isPressable` (Core): o que um clique aciona, mesmo que o app não ofereça `AXPress`.
 - `WakeController.callBegan` (Mac): uma vez por chamada mostrada, antes do primeiro `callHeard`. Serve para adiantar o que o pedido vai precisar.
 - `AXAccessibilityReader.prepareApplicationInFront()` (Mac): liga a árvore do app da frente antes da primeira leitura. Não lê nada.
+- `WritingRequest` e `FastPathEngine.writing(in:afterText:)` (Core): o que se pede de um texto. Ver [`fastpath.md`](fastpath.md) §3.4.
+- `OpenMicrophoneFilter.isSaidToSomebody(_:)` (Core): as palavras são sobre um texto e para alguém da sala.
+- `TextPlacement`, `TextSelection` e `ActionStep.textPlacement` (Core): onde o texto digitado entra no campo em foco, em relação ao que já está lá. Só o que o próprio app digitou pode dar lugar a outro texto. O ciclo marca. Nunca é decodificado.
+- `AccessibilityReader.place(_:in:)` (Platform): põe o cursor ou a seleção no lugar e confere de volta. `nil` quando não há certeza do que ficou selecionado: aí o executor vai para o fim do texto e escreve abaixo.
+- `RoutingContext.plannerHint` (Runtime): o que o ciclo sabe do pedido e a lista da tela não diz. Vai no mesmo bloco do `plannerNote`, sem ligar o raciocínio nem a imagem, porque nada deu errado.
+- `ActionExecutionResult.foundItsText` (Runtime): se o texto que servia de referência ainda estava no campo.
+- `DirectTextWriting.directTextStream(instruction:rewriting:goingOn:locale:)` (Runtime): o texto refeito, ou só o que vem depois dele. `nil` em quem não sabe fazer isso.

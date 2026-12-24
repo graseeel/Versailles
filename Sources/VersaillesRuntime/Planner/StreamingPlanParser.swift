@@ -430,7 +430,9 @@ struct PlannerStreamCore {
         for character in written {
             if escaping {
                 switch character {
-                case "n", "t", "r": text.append(" ")
+                // The pill joins the lines (`AnswerText`); the field the text may be asked for in next keeps them.
+                case "n": text.append("\n")
+                case "t", "r": text.append(" ")
                 default: text.append(character)
                 }
                 escaping = false

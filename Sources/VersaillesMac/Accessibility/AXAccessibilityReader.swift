@@ -759,11 +759,10 @@ public final class AXAccessibilityReader: AccessibilityReader, @unchecked Sendab
         let words = place.range.isEmpty ? place.words(in: value) : place.range
         let isThere = words.map { isSelected($0) && isWhat(attributes, selects: $0, of: value, in: field) } != false
             && (!place.range.isEmpty || isSelected(place.range))
-        if case .unlessThere = placement, place.foundText {
-            // Not typed again, and what is typed next must not take the place of the words selected to look.
-            if !isThere, let selected { _ = attributes.select(selected, in: field) }
-            return place
-        }
+        // With nothing to be typed there, the next key of the person must not take the place of the words selected to look.
+        if !isThere, let selected { _ = attributes.select(selected, in: field) }
+        // Not typed again, wherever the cursor is.
+        if case .unlessThere = placement, place.foundText { return place }
         return isThere ? place : nil
     }
 

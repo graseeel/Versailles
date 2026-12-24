@@ -88,8 +88,17 @@ enum WritingPlan: Hashable {
         return text.utf16.count > mostRevised ? .tooLong : .revise(text)
     }
 
+    /// Whether nothing in `text` is for its owner alone: no key, no card, no number of a document, by the rule of the gate, and no password beside
+    /// its name nor in the line under it. It is told by the value: "dinheiro ou cartão" and "renovar o passaporte" are of any list.
     static func isFreeToLeave(_ text: String) -> Bool {
-        PrivacyRedactor().redactText(text).report.replacements == 0 && AnswerText.withoutPasswords(text) == text
+        let lines = text.split(whereSeparator: \.isNewline).map(String.init)
+        guard PrivacyRedactor().redactText(text).report.replacements == 0, !PaymentAndIdentityData.containsBlockedValue(text),
+              lines.allSatisfy({ AnswerText.withoutPasswords($0) == $0 }), !PlainPassword.isNoted(in: lines) else { return false }
+        // "CVV", and "123" under it.
+        return !zip(lines, lines.dropFirst()).contains { name, value in
+            !name.contains(where: \.isNumber) && value.contains(where: \.isNumber) && name.split(whereSeparator: \.isWhitespace).count <= 6
+                && PaymentAndIdentityData.containsBlockedValue(name + " " + value)
+        }
     }
 
     /// What comes before the end of the paragraph the cursor is in, from the start of a line. With the cursor before everything, or

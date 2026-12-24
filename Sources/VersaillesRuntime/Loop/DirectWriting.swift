@@ -150,6 +150,7 @@ public struct DirectTextWriter: DirectTextWriting {
                             continuation.yield(new)
                             return continuation.finish(throwing: cut)
                         }
+                        new = BareText.read(new, for: old, asked: instruction)
                         // What is no text at all is told as it is (`WritingExcuse`).
                         guard TextChange.loses(old, in: new, for: intent), WritingExcuse.read(new, asked: instruction, isWhole: true) == .text else {
                             if TextChange.difference(from: old, to: new) == nil { return continuation.finish(throwing: UntypedText.changesNothing) }
@@ -355,7 +356,8 @@ enum DirectWriteText {
             switch scalar.value {
             case 0x09, 0x0A: scalars.append(scalar)
             case 0x0D: continue
-            case 0x00...0x1F, 0x7F, 0xF700...0xF8FF: continue
+            // The codes of the arrows and of F1 to F35. What comes after them is drawn by some font: the sign of a maker, of a team.
+            case 0x00...0x1F, 0x7F, 0xF700...0xF747: continue
             default: scalars.append(scalar)
             }
         }

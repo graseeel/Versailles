@@ -12,6 +12,7 @@ O atalho (ou "Digitar comando…") abre um painel onde a pessoa fala ou digita. 
 - Enter só envia texto não vazio, já sem espaços nas pontas.
 - Esc ou o atalho fecham de qualquer estado e cancelam o envio em andamento.
 - Sem entrada, fecha: em `ready`, com o microfone aberto, em 10 s; em `text`, com o campo vazio, em 2 min enquanto ele tem o teclado e em 10 s contados de quando o perde. Voltou o teclado, 2 min de novo. Com texto no campo não há prazo. O prazo é conferido contra o relógio injetado, então um timer atrasado não fecha a sessão.
+- **O campo vazio dá lugar à voz:** com "Acionar pela voz" ligado, a escuta pelo nome volta enquanto o campo está aberto. "Versailles, abre o Safari" fecha o campo e roda; só o nome abre o microfone. Com texto escrito a chamada é recusada, e o texto fica. Sobre uma pergunta do app, só passa a resposta a "Qual deles?".
 
 ## Ligação no app
 

@@ -8,6 +8,7 @@ import Foundation
 public enum OpenMicrophoneFilter {
     /// `route`: what the local grammar makes of the words.
     public static func isForTheAssistant(_ text: String, route: FastPathRoute) -> Bool {
+        if dictatesAComment(text) { return true }
         // "Ó, abre o YouTube", "Resumo que está escrito aqui na tela": judged as what was asked, as the grammar read it.
         let said = SaidRequest.reading(text, called: false)
         // "Abriu notas", "Vai para a terceira água": the command it was heard for, which the grammar found.
@@ -42,6 +43,17 @@ public enum OpenMicrophoneFilter {
         if reading == .forSomebodyElse, !isDictation, !isAnOrderOnScreen(words) { return route == .local }
         return route != .ignore || isAnOrderOnScreen(words) || isAChangeOfSize(words)
     }
+
+    /// "Comenta nesse post: você arrasou": the words after the item are for whoever reads the comment, and say nothing of who hears
+    /// the request. The item has to be clear: "comenta: …" may be said to anybody, and "comenta nesse post, gente" is.
+    private static func dictatesAComment(_ text: String) -> Bool {
+        guard let comment = ItemRequest.read(text), let dictated = comment.text, comment.thing != .item else { return false }
+        if case let .of(owner) = comment.which, isForFamily(owner) { return false }
+        return !CalledByName.words(dictated).allSatisfy(calling.contains)
+    }
+    private static let calling: Set<String> = vocatives.union([
+        "voce", "voces", "vc", "tu", "you", "all", "everybody", "everyone", "meu", "minha", "meus", "minhas", "my", "tambem", "too",
+    ])
 
     /// An order the assistant is asked for. A verb that also only calls for attention, or that hands work to somebody, needs
     /// a thing of the screen.
@@ -214,7 +226,9 @@ public enum OpenMicrophoneFilter {
         if isForFamily(words) || CommandGrammar.goesHome(words) { return true }
         // "Busca" and "search" are also things of the screen, but not as the order: "busca as crianças na escola".
         let fetches = ["busca", "busque", "search"].contains(first)
-        let named = Set(fetches ? words.dropFirst() : words[...])
+        var named = Set(fetches ? words.dropFirst() : words[...])
+        // "Segue a Ana Luz": a name is no thing of the house.
+        if let follow = ItemRequest.read(text), follow.action == .follow, case let .of(name) = follow.which { named.subtract(name) }
         if !searchesSomewhere, !named.contains(where: isOfAPage), !named.isDisjoint(with: fetches ? house.union(family) : house) { return true }
         if endsCallingSomebody(words, in: text) || asksToBeFollowed(words) { return true }
         // "Faz um bolo maior": only a text, or a thing of the screen, is made again another way.
@@ -244,6 +258,10 @@ public enum OpenMicrophoneFilter {
         // "stop kicking the chair", but "stop scrolling".
         let stopped = first == "stop" ? next : first == "para" && next == "de" ? third : ""
         if stopped.hasSuffix("ing") || stopped.hasSuffix("r") {
+            // "Para de seguir a Ana Luz": her profile, when that is all of it. "Stop following her" is said to whoever does it.
+            if let undone = ItemRequest.stopsFollowing(text), undone == ItemRequest.read(text) {
+                return text.contains("?") || !Set(words).isDisjoint(with: ["ele", "ela", "him", "her", "them"])
+            }
             return !["scrolling", "playing", "reading", "recording", "talking", "typing", "rolar", "descer", "subir", "tocar", "ler", "falar",
                      "gravar", "digitar", "rodar"].contains(stopped)
         }

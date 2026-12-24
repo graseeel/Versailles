@@ -180,17 +180,16 @@ struct UnwrittenCallTests {
         await listener.shutdown()
     }
 
-    /// Esc, or an app that could not open: the listening for the name does not take the call for a new one.
-    @Test func aCallGivenUpBeforeItsMicrophoneIsNotHeardAgain() async throws {
+    /// Esc, an app that could not open, or a request typed instead: the listening for the name does not take the call for a new one.
+    @Test(arguments: [false, true]) func aCallGivenUpBeforeItsMicrophoneIsNotHeardAgain(isTyped: Bool) async throws {
         let listener = await listening()
         _ = try await call(Self.name + [(0.18, Self.quiet), (1.5, Self.voice)], written: "Versalhes.", listener)
-        let end = audio.now
         tail.hearTheCallAgain()
-        await listener.requestDismissed()
+        if isTyped { await listener.requestIsTyped() } else { await listener.requestDismissed() }
         tail.opening(.wake)
-        audio.hear(0.02, Self.quiet)
+        // The first sound of the microphone brings all that is still to be heard.
         let next = tail.take(TailedAudio.chunk(Self.quiet, endingAt: audio.now + step), level: 0, from: .wake, keeps: true)
-        #expect(try #require(next.first).start >= end - Self.sinceTheEnd)
+        #expect(try #require(next.first).start >= audio.now - Self.sinceTheEnd)
         await listener.shutdown()
     }
 

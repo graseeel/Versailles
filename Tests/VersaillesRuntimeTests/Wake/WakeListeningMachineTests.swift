@@ -63,7 +63,7 @@ struct WakeListeningMachineTests {
         for event: WakeEvent in [
             .voiceStarted, .transcript("Versailles abre o Mail", isFinal: false),
             .transcript("Versailles abre o Mail", isFinal: true), .voiceEnded, .tick,
-            .requestStarted, .requestFinished, .endFollowUp, .recognizerFailed,
+            .requestStarted, .requestIsTyped, .requestFinished, .endFollowUp, .recognizerFailed,
         ] {
             effects += machine.handle(event)
         }

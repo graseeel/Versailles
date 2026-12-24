@@ -81,6 +81,102 @@ struct WakeRequestDismissedTests {
     }
 }
 
+/// The typing field is open and may wait for minutes: the name calls, as with nothing open, and only the name.
+@Suite("Wake: with the typing field open")
+struct WakeWhileTypingTests {
+    let clock = ManualWakeClock()
+
+    /// `after`: the field opened over an open window, this long after it did.
+    private func typing(after: Duration? = nil) -> WakeListeningMachine {
+        var machine = WakeListeningMachine(settings: settings(), clock: clock)
+        _ = machine.start()
+        if let after {
+            _ = machine.handle(.requestStarted)
+            _ = machine.handle(.requestFinished)
+            clock.advance(by: after)
+        }
+        _ = machine.handle(.requestStarted)
+        #expect(machine.handle(.requestIsTyped) == [.startListening], "no window: it would be in the same place as the field")
+        #expect(machine.state == .dormant && !machine.needsTicks, "and only the gate runs")
+        return machine
+    }
+
+    private func hear(_ text: String, _ machine: inout WakeListeningMachine) -> [WakeEffect] {
+        _ = machine.handle(.voiceStarted)
+        _ = machine.handle(.transcript(text, isFinal: false))
+        let effects = machine.handle(.transcript(text, isFinal: true))
+        return effects + machine.handle(.voiceEnded)
+    }
+
+    @Test(arguments: [("Versailles, abre o Safari", "abre o Safari"), ("Versailles, open Safari", "open Safari")])
+    func theNameCalls(text: String, request: String) {
+        var machine = typing()
+        let call = WakeActivation(source: .wakePhrase, phrase: "Versailles", request: request)
+        #expect(hear(text, &machine) == [.cancelRecognizer, .stopListening, .openVoiceMode(call)])
+        #expect(machine.state == .busy)
+        #expect(machine.handle(.requestIsTyped) == [.startListening], "refused, with the field still there")
+        #expect(machine.state == .dormant)
+    }
+
+    @Test(arguments: ["abre o Safari", "open Safari"])
+    func wordsWithoutTheNameAreNoRequest(text: String) {
+        var machine = typing(after: .seconds(20))
+        #expect(!hear(text, &machine).contains { if case .openVoiceMode = $0 { true } else { false } })
+        #expect(machine.state == .dormant)
+    }
+
+    @Test func whatWasTypedClosesTheMicrophoneAndEndsAsAnyRequest() {
+        var machine = typing()
+        #expect(machine.handle(.requestStarted) == [.stopListening])
+        #expect(machine.state == .busy)
+        #expect(machine.handle(.requestFinished) == [.startListening, .followUpOpened(until: clock.now + .seconds(60))])
+    }
+
+    /// Typed, answered with a question, and the field closed over it: the listening is back already.
+    @Test func theWindowOfARequestOpensWhenTheFieldCloses() {
+        var machine = typing()
+        #expect(machine.handle(.requestFinished) == [.followUpOpened(until: clock.now + .seconds(60))])
+        #expect(machine.state == .followUp(until: clock.now + .seconds(60)))
+    }
+
+    @Test(arguments: [false, true]) func theWindowTheFieldInterruptedWaitsForItToClose(refusedACall: Bool) {
+        let until = clock.now + .seconds(60)
+        var machine = typing(after: .seconds(20))
+        if refusedACall {
+            _ = hear("Versailles, abre o Safari", &machine)
+            #expect(machine.handle(.requestIsTyped) == [.startListening])
+        }
+        clock.advance(by: .seconds(20))
+        #expect(machine.handle(.requestDismissed) == [.followUpOpened(until: until)], "its own deadline, and the listening is back already")
+        #expect(machine.state == .followUp(until: until))
+        #expect(machine.handle(.endFollowUp) == [.followUpClosed])
+        #expect(machine.handle(.requestDismissed).isEmpty, "once")
+    }
+
+    @Test func aWindowThatExpiredBehindTheFieldDoesNotComeBack() {
+        var machine = typing(after: .seconds(20))
+        clock.advance(by: .seconds(41))
+        #expect(machine.handle(.requestDismissed).isEmpty)
+        #expect(machine.state == .dormant)
+    }
+
+    @Test func theFieldClosesWithoutCuttingWhatIsBeingSaid() {
+        var machine = typing(after: .seconds(20))
+        _ = machine.handle(.voiceStarted)
+        _ = machine.handle(.transcript("Versailles, abre", isFinal: false))
+        #expect(machine.handle(.requestDismissed).isEmpty)
+        #expect(machine.handle(.transcript("Versailles, abre o Safari", isFinal: true))
+            .contains(.openVoiceMode(WakeActivation(source: .wakePhrase, phrase: "Versailles", request: "abre o Safari"))))
+    }
+
+    @Test func turnedOffWhileTypingItStaysOff() {
+        var machine = typing(after: .seconds(20))
+        #expect(machine.handle(.settingsChanged(WakeSettings(isEnabled: false))) == [.stopListening])
+        #expect(machine.handle(.requestDismissed).isEmpty)
+        #expect(machine.state == .disabled)
+    }
+}
+
 /// A microphone that can fail and that records when it was told to step aside.
 private final class HandoverAudio: WakeAudioSource, @unchecked Sendable {
     let log = Box<[String]>([])

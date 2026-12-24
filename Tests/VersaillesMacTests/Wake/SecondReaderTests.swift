@@ -205,6 +205,52 @@ struct SecondReaderTests {
         await bench.turnOff()
     }
 
+    /// The typing field is open, and the name calls.
+    private func openTheTypingField() async {
+        controller.requestStarted(opensMicrophone: false)
+        controller.requestIsTyped()
+        await waitWhile {
+            bench.clock.advance(by: .milliseconds(20))
+            return controller.requestRunning
+        }
+    }
+
+    /// The typing field closes a moment later, and its end is not the one of the request.
+    @Test func heardWithTheTypingFieldOpenItKeepsTheAppUntilTheRequestStarts() async {
+        bench.answers.value = "Versailles, abre o Safari."
+        await bench.turnOn()
+        await openTheTypingField()
+        controller.mentioned(unnamed("Nessa abre o Safari"))
+        await waitWhile { bench.opened.isEmpty }
+        controller.requestEnded(madeRequest: false)
+        #expect(bench.opened.count == 1 && controller.requestRunning)
+        controller.callGivenUp()
+        #expect(!controller.requestRunning)
+        await bench.turnOff()
+    }
+
+    /// Closed by the person as the name is said, or while the words are still judged: the listening its end would bring back is the
+    /// one that heard the call.
+    @Test(arguments: [true, false]) func theEndOfTheFieldIsNotTheOneOfTheCallBeingJudged(isFirst: Bool) async {
+        bench.takes.value = .milliseconds(650)
+        await bench.turnOn()
+        await openTheTypingField()
+        if isFirst {
+            controller.requestEnded(madeRequest: false)
+            await waitWhile { bench.clock.pending(atLeast: .milliseconds(350)) == 0 }
+        }
+        async let call: Void = controller.called(sentence("Versailles, abre um app", request: "abre um app"))
+        await waitWhile { bench.reads.value.isEmpty }
+        if !isFirst { controller.requestEnded(madeRequest: false) }
+        await waitWhile {
+            bench.clock.advance(by: .milliseconds(20))
+            return bench.opened.isEmpty
+        }
+        await call
+        #expect(bench.opened.count == 1 && controller.requestRunning)
+        await bench.turnOff()
+    }
+
     @Test("over sound: what this Mac said is not read, and a name in it is no call", arguments: [
         (MeasuredVoice.loudspeaker, nil, 0, false), (.room, .loudspeaker, 1, false), (.room, nil, 1, false), (.room, .room, 1, true), (nil, nil, 1, false), (nil, .room, 1, true),
     ] as [(MeasuredVoice?, MeasuredVoice?, Int, Bool)])

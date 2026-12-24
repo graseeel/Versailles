@@ -138,6 +138,10 @@ public enum ConfirmationCategoryPolicy {
         requestText: String?,
         applicationNameFromUserRequest: Bool
     ) -> (verdict: SafetyVerdictKind, changed: Bool) {
+        if verdict != .block, asksBefore.contains(.sendOrPublish), reasons.contains(.send) {
+            // On: whatever sends asks, also by a key and also when the step does something more.
+            return (.confirm, verdict != .confirm)
+        }
         guard verdict != .block,
               let category = category(of: step, risk: risk, reasons: reasons, context: context,
                                       bundleIdentifier: bundleIdentifier) else {
@@ -210,11 +214,8 @@ public enum ConfirmationCategoryPolicy {
     private static func onlyReachesOthers(_ step: ActionStep, reasons: [SafetyReason], context: SafetyContext) -> Bool {
         let own = Set(reasons).subtracting(contextReasons), target = context.target
         guard !own.isEmpty, own.isSubset(of: reachingOthers), target.sensitiveFlows.isSubset(of: [.messaging]), !target.mayDoMoreThanSend else { return false }
-        guard !RiskClassifier.isTextInput(target.element) else { return true }
         // A button, pressed by a click or by a key: "Enviar pedido" and "Submit and delete" say more than that they send.
-        guard !RiskClassifier.takesSomethingOn(target) else { return false }
-        let (risk, rest) = RiskClassifier.classifyClickLike(context: context, ignoring: [.send, .submit, .sharing])
-        return risk <= .low && rest.isEmpty || rest == [.sensitiveFlow] && target.sensitiveFlows == [.messaging]
+        return RiskClassifier.isTextInput(target.element) || !SendingPlace.doesMoreThanSend(button: context)
     }
 
     /// Whether a step waits for a question when its request may have come from a loudspeaker: it sends, publishes,
@@ -418,6 +419,12 @@ public enum ConfirmationCategoryPolicy {
              .passwordManagersAndInstallers:
             return intent.categories.contains(category)
         }
+    }
+
+    /// Whether the person's words lead to the page that a link opens: they name the link, ask to send, or to write what others read.
+    static func asksForAPageToWriteOn(_ step: ActionStep, context: SafetyContext, requestText: String?) -> Bool {
+        askedFor(.sendOrPublish, step: step, context: context, requestText: requestText, applicationNameFromUserRequest: false)
+            || RequestIntent(requestText).asksToWriteForOthers
     }
 
     /// Return, alone or as a line break of a text. Cmd+Return is a shortcut to send.

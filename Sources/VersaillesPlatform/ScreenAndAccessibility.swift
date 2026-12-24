@@ -290,6 +290,10 @@ public protocol AccessibilityReader: Sendable {
     /// each, on the very elements, whatever is read meanwhile. In the order given, nil for one that does not answer.
     /// Nil from readers that cannot (the default).
     func signs(of elements: [ElementID]) async -> (@Sendable () async -> [ElementSigns?])?
+    /// What stands around `approved`, an element of the last reading, read now: its dialog, its form or what is beside it, with whatever
+    /// holds them up to the window. `approved` keeps its id there. Nil when it is no longer the one approved, when that part could not be
+    /// read whole in a moment, and from readers that cannot (the default).
+    func surroundings(of approved: ScreenElement) async -> AccessibilitySnapshot?
     /// The address of the link `approved`, an element of the last reading, asked of it now and only of it. Nil when it is no
     /// longer the one approved, when it has none, and from readers that cannot (the default).
     func address(of approved: ScreenElement) async -> URL?
@@ -324,6 +328,7 @@ extension AccessibilityReader {
     public func windowInFront(of app: AppRef, at point: Point?) async -> Rect? { nil }
     public func windowCover(over element: ScreenElement) async -> WindowCover? { nil }
     public func windowCover(overFrontWindowOf app: AppRef) async -> WindowCover? { nil }
+    public func surroundings(of approved: ScreenElement) async -> AccessibilitySnapshot? { nil }
     public func isAnotherControl(at point: Point, inside element: ScreenElement) async -> Bool {
         guard let hit = try? await self.element(at: point) else { return true }
         return hit.id != element.id && hit.role.isControl

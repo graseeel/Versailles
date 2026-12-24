@@ -11,13 +11,14 @@ struct PageLinkGateTests {
 
     private func runs(
         _ label: String = "Post", _ said: String = "Clique em post.", _ speaker: RequestSpeaker = .anyone, to address: String? = "https://site.example/compose/post",
-        role: ElementRole = .link, origin: ActionOrigin = .fastPath, flows: Set<SensitiveFlow> = [], injection: Double? = nil, isWeb: Bool = true,
+        role: ElementRole = .link, origin: ActionOrigin = .fastPath, flows: Set<SensitiveFlow> = [], injection: Double? = nil, isWeb: Bool = true, inAFrame: Bool = false,
         before: Set<ConfirmationCategory>? = nil, taint: TaintTracker = TaintTracker()
     ) async -> Bool {
         let link = PostScreens.Node(id: "l", role: role, raw: role == .link ? "AXLink" : "AXButton", label: label, frame: Rect(x: 20, y: 300, width: 200, height: 40))
         let gate = SafetyStepGate(taintTracker: taint, preferencesStore: InMemoryConfirmationPreferencesStore(before.map { .init(asksBefore: $0) } ?? .default))
+        let nodes = inAFrame ? [PostScreens.group("s", Rect(x: 0, y: 280, width: 400, height: 90), raw: "AXWebArea", [link])] : [link]
         var context = StepGateContext(
-            snapshot: PostScreens.screen("Início", [link]), focusedApp: PostScreens.app, screenTextInPrompt: origin == .planner, injectionProbability: injection,
+            snapshot: PostScreens.screen("Início", nodes), focusedApp: PostScreens.app, screenTextInPrompt: origin == .planner, injectionProbability: injection,
             url: URL(string: Self.page), sensitiveFlows: flows, userRequestText: said, turnID: UUID(), speaker: speaker, isWebPage: isWeb)
         context.linkAddress = address.flatMap(URL.init(string:))
         return await gate.evaluate(step: LoopTestFixtures.step(.performElementAction(ElementID(rawValue: "1/l"), name: "AXPress"), origin: origin), context: context) == .allow
@@ -41,6 +42,12 @@ struct PageLinkGateTests {
     func aLinkWithNoPageOfItsOwnAsks(_ address: String?) async {
         #expect(await !runs(to: address))
         #expect(await runs("Post", "Clique em post.", .person, to: address), "with the shortcut it runs as before")
+    }
+
+    /// The address known is the one of the page outside: the link may lead to the very page it is in.
+    @Test func aLinkInAPageInsideThePageAsks() async {
+        #expect(await !runs(inAFrame: true))
+        #expect(await runs("Post", "Clique em post.", .person, inAFrame: true), "with the shortcut it runs as before")
     }
 
     @Test("what a loudspeaker or a suspicious page asks for is not made easier")
@@ -82,6 +89,31 @@ struct PageLinkGateTests {
             #expect(evaluate(true, .anyone, origin, 0.1, taint).verdict == .allow)
             #expect(evaluate(false, .anyone, origin, 0.1, taint).verdict == .confirm)
         }
+    }
+
+    /// The address is what the site says of itself, so a click that nobody asked for is not released by it.
+    @Test("a link the model follows, when the words lead to writing and when they do not", arguments: [
+        ("clica em postar", true), ("posta isso", true), ("faz um post sobre café", true), ("escreve um comentário", true), ("write a new post about coffee", true), ("cria uma publicação", true),
+        ("resume a página", false), ("abre as configurações", false), ("não faz um post", false), ("faz um resumo do post", false), ("escreve o meu nome", false), ("abre a mensagem", false),
+        ("open the comment", false), (nil, false),
+    ] as [(String?, Bool)])
+    func aLinkOfTheModel(_ said: String?, _ leads: Bool) async {
+        for speaker in Self.near { #expect(await runs("Postar", said ?? "", speaker, origin: .planner) == leads, "\(speaker)") }
+    }
+
+    /// Opening the page to write on and publishing are one request: only the second is a sending.
+    @Test func openingThePageIsNotTheSending() async {
+        let gate = SafetyStepGate(preferencesStore: InMemoryConfirmationPreferencesStore()), turn = UUID()
+        func runs(_ node: PostScreens.Node, to address: String? = nil) async -> Bool {
+            var context = StepGateContext(
+                snapshot: PostScreens.screen("Início", [node]), focusedApp: PostScreens.app, screenTextInPrompt: true, url: URL(string: Self.page),
+                userRequestText: "posta que a festa é sábado", turnID: turn, speaker: .person, isWebPage: true)
+            context.linkAddress = address.flatMap(URL.init(string:))
+            return await gate.evaluate(step: LoopTestFixtures.step(.performElementAction(ElementID(rawValue: "1/l"), name: "AXPress"), origin: .planner), context: context) == .allow
+        }
+        #expect(await runs(PostScreens.link("l", "Postar", at: 20, 300), to: "https://site.example/compose/post"))
+        #expect(await runs(PostScreens.button("l", "Postar", at: 900, 300)))
+        #expect(await !runs(PostScreens.button("l", "Postar", at: 900, 300)), "one request publishes once")
     }
 
     @Test(arguments: [

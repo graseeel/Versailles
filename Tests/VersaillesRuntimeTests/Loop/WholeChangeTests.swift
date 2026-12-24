@@ -76,6 +76,18 @@ struct WholeChangeTests {
         #expect(editor.text == Self.mine)
     }
 
+    /// The last key went out, and the session has yet to read how it went when the stop comes. The pill still says that only half of it is
+    /// there, and the step is written down before anything else goes on.
+    @Test(arguments: [true, false]) func aStopBeforeTheResultIsReadWaitsForIt(_ isCut: Bool) async {
+        let search = EditorOnScreen.Field(key: "search", role: .textField, rawRole: "AXTextField", label: "Buscar", frame: Rect(x: 0, y: 0, width: 300, height: 24))
+        let editor = EditorOnScreen(Self.mine, others: [search], corrections: .none, takesInsertion: false), desk = Desk(editor, texts: [Self.english])
+        if isCut { editor.after(block: 1) { editor.focus(on: "search") } }
+        await desk.say("Traduz isso pro inglês.", stopsBeforeTheResult: true)
+        #expect((editor.text != Self.english) == isCut && editor.stopping != nil)
+        #expect((desk.notices.last == SpokenMessages.stoppedHalfway()) == isCut, "\(desk.notices)")
+        #expect(desk.steps.count == 1 && (desk.steps.last?.outcome == .success) != isCut, "\(desk.steps)")
+    }
+
     @Test func whatIsSaidIsInBothLanguages() {
         #expect(SpokenMessages.stoppedHalfway(preferredLanguages: ["pt-BR"]) == "Parei no meio da troca. ⌘Z traz o texto de antes.")
         #expect(SpokenMessages.stoppedHalfway(preferredLanguages: ["en-US"]) == "I stopped halfway through. ⌘Z brings the old text back.")

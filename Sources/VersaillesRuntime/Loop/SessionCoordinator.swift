@@ -346,6 +346,11 @@ public actor SessionCoordinator {
     /// The assistant's own text this turn goes on with, as the field holds it: what is typed after it is more of it, and what is typed
     /// after the person's is not.
     private var turnOwnText: RecentConversation.Text?
+    /// The texts there were when the request began, by which it is told whose words a step takes out of a field: the model may be told of none
+    /// of them (`write`), and they are still whose they were.
+    private var turnTexts: [RecentConversation.Text] = []
+    /// The ones that the words may change with nobody asked (`RecentConversation.mayChange`).
+    private var turnTextsInReach: Set<RecentConversation.Text> = []
     /// Whether the field was seen to hold it, as it was typed: one that they changed, or that nobody can read, may be the person's by now.
     private var turnOwnTextIsThere = false
     /// What was selected in a field before the model selected some of it, to be selected again when what that was for gets no yes.
@@ -2584,6 +2589,8 @@ public actor SessionCoordinator {
         turnSkip = nil
         noteWhatIsAsked(continuedQuestion == nil && !pausesPlayer ? transcript : nil)
         turnEarlier = whatCameBefore(transcript)
+        turnTexts = turnEarlier.compactMap(\.text)
+        turnTextsInReach = textsInReach(of: transcript)
         turnTimesForgotten = dependencies.recentRequest.conversation.timesForgotten
         turnReply = nil
         turnReadItsPageAgain = false
@@ -3096,9 +3103,14 @@ public actor SessionCoordinator {
             let steps = await currentTurnHistory().filter { $0.outcome == .success }.compactMap(shortLine)
             outcome = steps.isEmpty ? .notDone : .did(Array(steps.prefix(4)))
         }
-        if var typed = turnText, let left = await textLeft(of: typed, with: textBefore(typed, asked: said.text), typedIn: turnTextPlace) {
+        turnText?.keepOwner(from: turnEarlier.compactMap(\.text))
+        let earlier = turnText.flatMap { textBefore($0, asked: said.text) }
+        if var typed = turnText, let left = await textLeft(of: typed, with: earlier?.whole, typedIn: turnTextPlace) {
             (typed.whole, typed.start, typed.isMoreOfTheLast) = (left.whole, left.start, left.isMoreOfAnother)
-            if left.isMoreOfAnother { typed.hasTitle = turnEarlier.last { $0.text?.app == typed.app && $0.text?.isDictated == false }?.text?.hasTitle == true }
+            if left.isMoreOfAnother, let earlier {
+                // A line more in a text of the person's leaves it theirs, and the title above it is still its title.
+                (typed.isOfThePerson, typed.hasTitle) = (typed.isOfThePerson || earlier.isOfThePerson, earlier.hasTitle)
+            }
             turnText = typed
         }
         if turnText?.isAPieceOfAnother == true { turnText = nil }
@@ -5536,7 +5548,7 @@ public actor SessionCoordinator {
             // Only the title, for the whole of the text.
             if place == .atTop, case let .setValue(id, title) = step.action { step.action = .typeText(text: title, into: .element(id)) }
             if case .instead = place {
-                step.takesOnlyItsOwnText = isOnlyItsOwn(place)
+                step.takesOnlyItsOwnText = isOnlyItsOwn(place) && isInReach(place)
                 step.replacesFieldText = !step.takesOnlyItsOwnText
             }
         case .refused:
@@ -5895,6 +5907,8 @@ public actor SessionCoordinator {
             turnSelectedField = selects ? observationBefore.flatMap(DeletingKeyGuard.textField) : nil
         }
 
+        // A stop that waits for a change of text waits until here, where it is known how that ended, and never for the voice further on.
+        (dependencies.executor as? any ChangingText)?.resultWasRead()
         if Task.isCancelled || activeTurnGeneration != generation {
             turnStoppedHalfway = executionResult.stoppedHalfway
             return .stopTurnInterrupted
@@ -8460,6 +8474,9 @@ public actor SessionCoordinator {
             let whole = AnswerText.whole(text)
             await dependencies.overlay.showAnswer(whole, isComplete: true)
             (turnReply, turnText) = (.answered(AnswerText.visible(text, isComplete: true)), .init(whole: whole, isFromScreen: true))
+            // Still of whoever wrote the one it was to take the place of.
+            turnText?.isOfThePerson = turnOwnText?.isOfThePerson != false
+            turnText?.isDictated = turnOwnText?.isDictated == true
             await speakReply(SpokenMessages.newTextToCopy(), generation: generation)
         case let .excuse(words):
             diagnose("direct write untyped reason=excuse chars=\(words.count)")
@@ -8593,15 +8610,31 @@ public actor SessionCoordinator {
     /// Whether what `place` takes the place of is only what the assistant wrote there: whoever talks to it may have that changed, and is not
     /// asked. The person's own words, and what they dictated, never are.
     private func isOnlyItsOwn(_ place: TextPlacement) -> Bool {
+        let those = texts(takenBy: place)
+        return !those.isEmpty && those.allSatisfy { !$0.isOfThePerson && !$0.isDictated }
+    }
+
+    /// Whether the words may be of the text that `place` takes the place of: one written for this very request, the one they were found to be
+    /// about, or one in their reach.
+    private func isInReach(_ place: TextPlacement) -> Bool {
+        texts(takenBy: place).contains { $0 == turnText || $0 == turnOwnText || turnTextsInReach.contains($0) }
+    }
+
+    /// The texts that are all of what `place` takes the place of.
+    private func texts(takenBy place: TextPlacement) -> [RecentConversation.Text] {
         let old: String
         switch place {
         case let .instead(text, _), let .replacing(text, _): old = text
-        default: return false
+        default: return []
         }
-        let those = ([turnText, turnOwnText] + turnEarlier.map(\.text)).compactMap { $0 }.filter { text in
+        return ([turnText, turnOwnText].compactMap { $0 } + turnTexts).filter { text in
             [text, text.belowItsTitle].contains { $0.map { TextPlacement.isAll($0.whole, of: old) } == true }
         }
-        return !those.isEmpty && those.allSatisfy { !$0.isOfThePerson && !$0.isDictated }
+    }
+
+    private func textsInReach(of transcript: Transcript) -> Set<RecentConversation.Text> {
+        let now = timeSource.now(), engine = FastPathEngine(appResolver: applicationResolver)
+        return Set(turnTexts.filter { RecentConversation.mayChange($0, transcript.text, now: now, with: engine) })
     }
 
     /// What the model selected for a step that got no yes is let go: they may type next, over all of their text.
@@ -8638,21 +8671,24 @@ public actor SessionCoordinator {
             case let .after(before)? where result.foundItsText == true && before == turnOwnText?.whole:
                 let between = step.mayBreakTheLine ? TextPlacement.separator(after: before) : " "
                 kept.whole = before.trimmingCharacters(in: .whitespacesAndNewlines) + between + text
-                (kept.isOfThePerson, kept.hasTitle) = (turnOwnText?.isOfThePerson == true, turnOwnText?.hasTitle == true)
+                kept.isOfThePerson = turnOwnText?.isOfThePerson == true || turnOwnText?.isDictated == true
+                kept.hasTitle = turnOwnText?.hasTitle == true
                 start = turnOwnText?.start
             case let .replacing(old, _)? where result.foundItsText == true && old == turnOwnText?.belowItsTitle?.whole:
                 // The title is still above it.
                 guard let own = turnOwnText else { break }
                 kept.whole = own.whole.dropLast(old.count) + text
                 (kept.hasTitle, start) = (true, own.start)
-            case .instead?:
-                kept.isOfThePerson = turnOwnText?.isOfThePerson != false
-                (kept.isDictated, kept.hasTitle) = (turnOwnText?.isDictated == true, turnOwnText?.keepsATitle(as: text) == true)
+            case let .instead(old, _)?:
+                kept.isOfThePerson = turnOwnText?.isOfThePerson ?? !isOnlyItsOwn(.instead(of: old))
+                (kept.isDictated, kept.isALineOfItsOwn) = (turnOwnText?.isDictated == true, turnOwnText?.isALineOfItsOwn == true)
+                kept.hasTitle = turnOwnText?.keepsATitle(as: text) == true
             case nil where typed != nil && (into == nil || into == .focused || field.id == last):
                 guard let typed else { break }
                 kept.whole = typed.whole + text
                 kept.isFromScreen = kept.isFromScreen || typed.isFromScreen
                 (kept.isDictated, kept.isOfThePerson, kept.isAdded, kept.hasTitle) = (typed.isDictated, typed.isOfThePerson, typed.isAdded, typed.hasTitle)
+                kept.isALineOfItsOwn = typed.isALineOfItsOwn
                 start = turnTextPlace?.start
             case nil, .beside?, .afterSelected?, .apart?:
                 (kept.isDictated, kept.isAdded) = (step.origin == .fastPath, step.textPlacement == .apart)
@@ -8668,8 +8704,11 @@ public actor SessionCoordinator {
             (kept.whole, start) = (value, 0)
         case let .setValue(_, value):
             // All of the text, as they asked for it to be: theirs still, unless all of it was the assistant's.
-            guard case .instead? = step.textPlacement else { return }
-            (kept.whole, kept.isOfThePerson, start) = (value, step.replacesFieldText, 0)
+            guard case let .instead(old, _)? = step.textPlacement else { return }
+            (kept.whole, kept.isOfThePerson, start) = (value, !isOnlyItsOwn(.instead(of: old)), 0)
+            if let said = turnEarlier.last(where: { $0.text.map { $0.isDictated && TextPlacement.isAll($0.whole, of: old) } == true })?.text {
+                (kept.isDictated, kept.isALineOfItsOwn) = (true, said.isALineOfItsOwn)
+            }
         default:
             return
         }
@@ -8706,10 +8745,10 @@ public actor SessionCoordinator {
 
     /// The assistant's text that `typed` may be more of ("põe protetor também", below a list): the last one of the same application. Nil when
     /// the request was for another text, and when the words are the person's own.
-    private func textBefore(_ typed: RecentConversation.Text, asked request: String) -> String? {
+    private func textBefore(_ typed: RecentConversation.Text, asked request: String) -> RecentConversation.Text? {
         guard !typed.isDictated, typed.app != nil, let last = turnEarlier.last(where: { $0.text?.app == typed.app && $0.text?.isDictated == false })?.text else { return nil }
         let writing = RecentConversation.writing(request, after: turnEarlier, with: FastPathEngine(appResolver: applicationResolver))
-        return writing?.asked.kind == .compose ? nil : last.whole
+        return writing?.asked.kind == .compose ? nil : last
     }
 
     /// `text` as the field it was typed in holds it (`StepExecutor.textLeft`), together with the `earlier` one it goes on with. `place`: it

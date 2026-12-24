@@ -11,10 +11,26 @@ struct SpokenApprovalTests {
     private final class Playback: MediaPlaybackProbing, @unchecked Sendable {
         private let lock = NSLock()
         private var playing: Bool?
+        private var heard = 0
         init(_ playing: Bool?) { self.playing = playing }
         func play(_ now: Bool?) { lock.withLock { playing = now } }
+        /// How many looks found sound.
+        var timesHeard: Int { lock.withLock { heard } }
         func isAudioPlaying() async -> Bool? { lock.withLock { playing } }
-        func isAnySoundPlaying() async -> Bool? { lock.withLock { playing } }
+        func isAnySoundPlaying() async -> Bool? {
+            lock.withLock {
+                if playing == true { heard += 1 }
+                return playing
+            }
+        }
+    }
+
+    /// What the coordinator wrote in its diagnostics.
+    private final class Lines: @unchecked Sendable {
+        private let lock = NSLock()
+        private var lines: [String] = []
+        func append(_ line: String) { lock.withLock { lines.append(line) } }
+        var setAnAnswerAside: Bool { lock.withLock { lines.contains { $0.hasPrefix("confirmation answer ignored") } } }
     }
 
     /// The real router and the real gate, with one button on the screen.
@@ -22,6 +38,9 @@ struct SpokenApprovalTests {
         let coordinator: SessionCoordinator
         let executor = FakeStepExecutor(), overlay = LoopFakeOverlay(confirmationBehavior: .hang), listener = FakeStopListener()
         let playback: Playback
+        /// The question waits for its answer on this time, which no test moves that far: a slow machine cannot end it.
+        private let time = ManualTimeSource()
+        private let lines = Lines()
 
         init(_ label: String, playing: Bool?) async {
             playback = Playback(playing)
@@ -33,10 +52,13 @@ struct SpokenApprovalTests {
                 focusedApp: app, elementOwners: [button.id: app], containsScreenReadText: true))
             let observer = FakeObserver(snapshot: snapshot, reobserveHandler: { _, _ in read })
             await observer.setObservation(read)
+            // The question also carries its deadline as a date: far enough that no wait before it is shown reaches it.
+            let gate = SafetyStepGate(confirmationTimeout: .seconds(3_600), preferencesStore: InMemoryConfirmationPreferencesStore())
             coordinator = SessionCoordinator(dependencies: SessionCoordinator.Dependencies(
-                router: TurnRouterEngine(), gate: SafetyStepGate(preferencesStore: InMemoryConfirmationPreferencesStore()), executor: executor,
+                router: TurnRouterEngine(), gate: gate, executor: executor,
                 observer: observer, voice: FakeVoiceIO(), overlay: overlay, journal: ActionJournal(), eventBus: EventBus(),
-                stopListener: listener, mediaPlayback: playback))
+                diagnostics: { [lines] in lines.append($0) }, stopListener: listener, mediaPlayback: playback),
+                timeSource: time.source)
         }
 
         func said(_ text: String, _ origin: RequestOrigin, sound: Bool? = nil) -> Transcript {
@@ -51,12 +73,16 @@ struct SpokenApprovalTests {
             let request = said("clica em \(label)", .wakePhrase, sound: sound)
             let turn = Task { await coordinator.runTurn(transcript: request) }
             #expect(await waitUntil { await !overlay.confirmationRequests.isEmpty }, "\(label) asks")
+            // The stop-only microphone opens a moment into a request: on the test's time, that moment is let pass.
+            time.advance(by: SessionCoordinator.requestStopDelay)
             return turn
         }
 
-        /// Half a second is far more than an accepted answer takes to run its step.
+        /// What became of the one answer given: true once its step ran, false once the coordinator said it set the
+        /// answer aside, the question still there. Neither is guessed from how long it took.
         func runs() async -> Bool {
-            for _ in 0..<50 where await executor.executedSteps.isEmpty { try? await Task.sleep(for: .milliseconds(10)) }
+            #expect(await waitUntil { await !executor.executedSteps.isEmpty || lines.setAnAnswerAside }, "the answer was dealt with")
+            if await executor.executedSteps.isEmpty { #expect(await coordinator.state == .awaitingConfirmation, "the question stays") }
             return await !executor.executedSteps.isEmpty
         }
     }
@@ -363,7 +389,8 @@ struct SpokenApprovalTests {
         let turn = await bench.ask("Enviar", sound: false)
         #expect(await waitUntil { await bench.listener.isOpen })
         bench.playback.play(true)
-        try? await Task.sleep(for: QuietWatch.interval * 3)
+        // The watch has noted the sound once it looks again: a second look starts after the first was written down.
+        #expect(await waitUntil { bench.playback.timesHeard >= 2 })
         bench.playback.play(false)
         await bench.listener.hearAnswer("pode mandar")
         #expect(await !bench.runs())
@@ -382,7 +409,8 @@ struct SpokenApprovalTests {
         #expect(await bench.overlay.hints == [SpokenMessages.howToConfirm(shortcut: nil, saying: nil)])
         #expect(await bench.coordinator.state == .awaitingConfirmation)
         if let question = await bench.overlay.confirmationRequests.first { await bench.coordinator.resolveConfirmation(id: question.id, approved: true) }
-        #expect(await bench.runs(), "the button still answers")
+        // Answers were set aside before this: only the step says the button's was taken.
+        #expect(await waitUntil { await !bench.executor.executedSteps.isEmpty }, "the button still answers")
         await turn.value
         await bench.coordinator.stop()
         #expect(SpokenMessages.howToConfirm(shortcut: nil, saying: "pode", preferredLanguages: ["pt-BR"]) == "Para confirmar, clique no botão")

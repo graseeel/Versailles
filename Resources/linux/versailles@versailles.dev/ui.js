@@ -52,7 +52,10 @@ export class Interface {
         this.setTheme('system');
         Main.layoutManager.connectObject('monitors-changed', () => this._place(), this);
         global.display.connectObject('accelerator-activated', (_d, action) => {
-            if (this._shortcuts.has(action)) this._tell('shortcut');
+            if (!this._shortcuts.has(action)) return;
+            // As on the Mac, the shortcut also closes what it opened.
+            if (this._bar.visible) this._cancelBar();
+            else this._tell('shortcut');
         }, this);
         if (icon) this._buildIcon();
     }
@@ -410,10 +413,7 @@ export class Interface {
     }
 
     openBar({voice}) {
-        if (this._bar.visible) {
-            this._cancelBar();
-            return;
-        }
+        if (this._bar.visible) return;
         this._barHears = voice;
         this._entry.text = '';
         this._setBarListening(false);

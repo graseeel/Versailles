@@ -195,6 +195,10 @@ public struct RoutingContext: Sendable {
     var chosenItem: ItemButtonFinder.Item? = nil
     /// This request made an item, and what is dictated goes in it: whether it is there is for the loop to say.
     var writesInAnItem = false
+    /// How its list calls the line that "esse arquivo" is about, when `snapshot` hides that. For the grammar alone, never for a model.
+    var chosenName: String? = nil
+    /// The list was asked for that name already: without one, the request is for the model.
+    var isChosenNameAsked = false
     /// Asked before `screenImage` is sent anywhere; nil when there is nothing to ask.
     public var pictureCheck: ScreenPictureCheck? = nil
     /// The answer already asked for on the screen right after the last action (`EarlyRoundPlanning`).
@@ -621,6 +625,8 @@ public protocol StepExecutor: Sendable {
     func pointerSurroundings() async -> PointerSurroundings
     /// Whether `element` is selected now or, of a text field, whether some text is selected in it. Nil when the application does not say.
     func isSelected(_ element: ScreenElement) async -> Bool?
+    /// What `list` itself says is chosen in it: how many, and what is read first in one of them. Nil when it does not say.
+    func selection(in list: ScreenElement) async -> ElementSelection?
     /// Whether the menu of `app` offers to take back something it has just deleted.
     func offersToUndoADeletion(in app: AppRef) async -> Bool
     /// Whether a continuous scroll goes on by `glide` after a first whole step.
@@ -645,6 +651,9 @@ public protocol StepExecutor: Sendable {
 }
 
 public extension StepExecutor {
+    /// Default for executors that ask the application nothing.
+    func selection(in list: ScreenElement) async -> ElementSelection? { nil }
+
     /// Default for executors that check neither where a drag ends nor the application in front.
     func executeStep(
         _ step: ActionStep,

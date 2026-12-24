@@ -12,6 +12,9 @@ private final class ListWindow: Observer, MenuCommandPressing, @unchecked Sendab
         var title: String
         var more = ["14:50", "pão, leite"]
         var actions: [String] = []
+        /// Tells it from another line that says the very same.
+        var id: String?
+        var key: String { id ?? title }
     }
 
     static let lixo = "Name:lixo\nTarget:0x0\nSelector:(null)"
@@ -69,6 +72,8 @@ private final class ListWindow: Observer, MenuCommandPressing, @unchecked Sendab
     var chosenOutOfSight: Int?
     /// What happens in it while its menu is read.
     var duringTheMenu: ((ListWindow) -> Void)?
+    /// As the Finder in a list: the name is in a field, which the reading hides, and the line is called after the date beside it.
+    var namesAreFields = false
     /// What the line of a conversation has besides its texts.
     var conversation: [(role: ElementRole, raw: String, label: String?, value: String?)] = []
 
@@ -112,14 +117,16 @@ private final class ListWindow: Observer, MenuCommandPressing, @unchecked Sendab
         if isAPage { add("page", .group, "AXWebArea", in: "window", Rect(x: 200, y: 40, width: 300, height: 760)) }
         add("list", .list, "AXTable", in: isAPage ? "page" : "window", Rect(x: 200, y: 40, width: 300, height: 760))
         for (index, line) in (hasLostTheLines ? [] : lines).enumerated() {
-            let y = Double(60 + index * 60), key = "line.\(reusesItsLines ? "#\(index)" : line.title)"
-            add(key, .row, "AXRow", in: "list", Rect(x: 200, y: y, width: 300, height: 56), isSelected: chosen.contains(line.title), actions: isOfferedByTheCell ? [] : line.actions)
+            let y = Double(60 + index * 60), key = "line.\(reusesItsLines ? "#\(index)" : line.key)"
+            add(key, .row, "AXRow", in: "list", Rect(x: 200, y: y, width: 300, height: 56), label: namesAreFields ? line.more.first : nil,
+                isSelected: chosen.contains(line.key), actions: isOfferedByTheCell ? [] : line.actions)
             add("\(key).cell", .cell, "AXCell", in: key, Rect(x: 200, y: y, width: 300, height: 56), actions: isOfferedByTheCell ? line.actions : [])
             // The title comes last in the tree and first on the screen, as in the notes.
             for (place, text) in line.more.enumerated() {
-                add("\(key).\(place)", .staticText, "AXStaticText", in: "\(key).cell", Rect(x: Double(210 + place * 60), y: y + 30, width: 50, height: 16), value: text)
+                add("\(key).\(place)", .staticText, "AXStaticText", in: "\(key).cell", Rect(x: Double((namesAreFields ? 350 : 210) + place * 60), y: y + (namesAreFields ? 8 : 30), width: 50, height: 16), value: text)
             }
-            add("\(key).title", .staticText, "AXStaticText", in: "\(key).cell", Rect(x: 210, y: y + 6, width: 200, height: 18), value: line.title)
+            add("\(key).title", namesAreFields ? .textField : .staticText, namesAreFields ? "AXTextField" : "AXStaticText", in: "\(key).cell",
+                Rect(x: 210, y: y + 6, width: namesAreFields ? 130 : 200, height: 18), value: line.title)
             for (place, part) in conversation.enumerated() {
                 add("\(key).more.\(place)", part.role, part.raw, in: "\(key).cell", Rect(x: Double(460 + place * 16), y: y + 30, width: 14, height: 14), label: part.label, value: part.value)
             }
@@ -132,7 +139,7 @@ private final class ListWindow: Observer, MenuCommandPressing, @unchecked Sendab
         reader.withState { state in
             state.nodes = nodes
             state.focusedKey = focusedOn ?? (isInTheText ? "text" : "list")
-            state.choices = chosenOutOfSight.map { ["list": .items(chosen.count + $0, first: lines.first { chosen.contains($0.title) }?.title)] } ?? [:]
+            state.choices = chosenOutOfSight.map { ["list": .items(chosen.count + $0, first: lines.first { chosen.contains($0.key) }?.title)] } ?? [:]
         }
     }
 
@@ -160,10 +167,10 @@ private final class ListWindow: Observer, MenuCommandPressing, @unchecked Sendab
         let effects = reader.effects, keys = input.recordedPrimitives()
         for effect in effects[seenEffects...] where effect.kind == "perform" {
             let line = effect.key.dropFirst("line.".count).replacingOccurrences(of: ".cell", with: "")
-            let title = line.hasPrefix("#") ? Int(line.dropFirst()).flatMap { lines.indices.contains($0) ? lines[$0].title : nil } ?? "" : line
+            let title = line.hasPrefix("#") ? Int(line.dropFirst()).flatMap { lines.indices.contains($0) ? lines[$0].key : nil } ?? "" : line
             guard effect.value != "AXPress" else {
                 ways.append("escolhe \(title)")
-                (chosen, isInTheText) = ([title], isInTheText && keepsTheCursor)
+                (chosen, isInTheText, focusedOn) = ([title], isInTheText && keepsTheCursor, nil)
                 continue
             }
             ways.append("\(title): \(effect.value.map { ConfirmationWords.plain($0) } ?? "")")
@@ -182,10 +189,10 @@ private final class ListWindow: Observer, MenuCommandPressing, @unchecked Sendab
             leaving[index].readings -= 1
             guard leaving[index].readings < 0 else { continue }
             let title = leaving.remove(at: index).title
-            guard let place = lines.firstIndex(where: { $0.title == title }) else { continue }
+            guard let place = lines.firstIndex(where: { $0.key == title }) else { continue }
             lines.remove(at: place)
             deleted.append(title)
-            chosen = lines.isEmpty ? [] : [lines[min(place, lines.count - 1)].title]
+            chosen = lines.isEmpty ? [] : [lines[min(place, lines.count - 1)].key]
         }
         draw()
     }
@@ -195,6 +202,11 @@ private final class ListWindow: Observer, MenuCommandPressing, @unchecked Sendab
             duringTheMenu?(self)
             guard app == reader.app, let command = menu.first(where: { shown in titles.contains { ScreenIntentResolver.normalizedName($0) == ScreenIntentResolver.normalizedName(shown) } }) else {
                 return .notPressed
+            }
+            // It is about what has the focus.
+            guard focusedOn == nil else {
+                ways.append("menu \(command) em \(focusedOn ?? "")")
+                return .pressed
             }
             ways.append("menu \(command)")
             delete(chosen)
@@ -215,6 +227,10 @@ private final class ListWindow: Observer, MenuCommandPressing, @unchecked Sendab
             let chosenRows = Set(screen.elements.filter { $0.role == .row && $0.isSelected }.map(\.id))
             for index in screen.elements.indices where screen.elements[index].role == .cell && screen.elements[index].parent.map(chosenRows.contains) == true {
                 screen.elements[index].isFocused = true
+            }
+            // A field that nothing names keeps only its length.
+            for index in screen.elements.indices where namesAreFields && screen.elements[index].role == .textField {
+                screen.elements[index].value = screen.elements[index].value.map { "<hidden len=\($0.count)>" }
             }
             return screen
         }
@@ -336,6 +352,7 @@ struct ItemDeletionTests {
         let window: ListWindow
         let router: Router
         let overlay: LoopFakeOverlay
+        let voice = FakeVoiceIO()
         let coordinator: SessionCoordinator
 
         /// `meanwhile`: what happens in the window right after the step of that place was judged.
@@ -349,7 +366,7 @@ struct ItemDeletionTests {
                     router: router, gate: GateAndMeanwhile(meanwhile.mapValues { change in { window.change(change) } }),
                     executor: ActionExecutor(input: window.input, applications: FakeApplicationController(runningApplications: [window.reader.app]),
                                              accessibility: window.reader, menuCommand: window),
-                    observer: window, voice: FakeVoiceIO(), overlay: overlay, journal: ActionJournal(), eventBus: EventBus(),
+                    observer: window, voice: voice, overlay: overlay, journal: ActionJournal(), eventBus: EventBus(),
                     gateContextEnrichmentProvider: WhatTheListsSay(reader: window.reader), mediaPlayback: Sound(isPlaying: sound), recentRequest: RecentRequest()),
                 configuration: SessionCoordinatorConfiguration(interruptedDisplayDuration: .milliseconds(80)),
                 timeSource: ShortWaits().source)
@@ -605,6 +622,16 @@ struct ItemDeletionTests {
             #expect(SpokenMessages.itemDeleted(.listed(by: ListWindow.mail), name: "Fatura", messages: messages, place: "Lixo", preferredLanguages: [language]) == said)
         }
         #expect(SpokenMessages.itemDeleted(kind, name: "Mercado", place: "Trash", preferredLanguages: ["en-US"]) == "Deleted the note “Mercado”. It is in “Trash”.")
+        // What went for good stays nowhere, and nothing brings it back.
+        for (language, one, several, aloud) in [
+            ("pt-BR", "Apaguei para sempre a nota “Mercado”.", "Apaguei para sempre a conversa “Fatura”, com 3 mensagens.", "Apaguei para sempre a conversa."),
+            ("en-US", "Deleted the note “Mercado” forever.", "Deleted the conversation “Fatura”, with 3 messages, forever.", "Deleted the conversation forever."),
+        ] {
+            #expect(SpokenMessages.itemDeleted(kind, name: "Mercado", place: "Lixo", canUndo: true, isForGood: true, preferredLanguages: [language]) == one)
+            for (isSpoken, said) in [(false, several), (true, aloud)] {
+                #expect(SpokenMessages.itemDeleted(.listed(by: ListWindow.mail), name: "Fatura", messages: 3, place: "Lixo", isForGood: true, isSpoken: isSpoken, preferredLanguages: [language]) == said)
+            }
+        }
     }
 
     @Test("the place where it stays is told although it only shows up then")
@@ -1097,6 +1124,309 @@ struct ItemDeletionTests {
             await session.say("apaga todas as notas")
             #expect(await session.questions == [localizedText("Apagar a nota “Dois”?", "Delete the note “Dois”?")])
             #expect(window.deleted == (approves ? ["Dois"] : []))
+        }
+    }
+
+    // MARK: - Lines that say almost the same
+
+    /// Two messages of one bank, on one day and about the same thing. Only how each one begins tells them.
+    private func pix(_ place: String = "Lixo", menu: [String] = [], beginnings: [String?] = ["Maria enviou", "João enviou"], date: String = "Ontem") -> ListWindow {
+        let lines = zip(["maria", "joao"], beginnings).map { id, beginning in
+            ListWindow.Line(title: "Banco", more: [date] + (beginning.map { ["Você recebeu um Pix", $0] } ?? []), id: id)
+        }
+        let window = ListWindow(ListWindow.mail, lines, chosen: ["maria"])
+        (window.places, window.place, window.menu, window.isInTheText) = (["Entrada", "Lixo"], place, menu, false)
+        return window
+    }
+
+    @Test("another message of the same person, day and subject is another one, by the menu and by the key", arguments: [["Apagar"], []], [true, false])
+    func onlyTheBeginningTells(_ menu: [String], _ leaves: Bool) async throws {
+        for beginnings in [["Maria enviou", "João enviou"], [nil, nil]] {
+            for isByAModel in [false, true] {
+                let window = pix(menu: menu, beginnings: beginnings), key = LoopTestFixtures.step(.press(try KeyCombo(key: "delete")))
+                let session = Session(window, steps: isByAModel ? [key] : nil, meanwhile: [0: { window in
+                    if leaves { window.lines.removeFirst() }
+                    window.chosen = ["joao"]
+                }])
+                await session.say("apaga essa mensagem")
+                _ = window.snapshot()
+                #expect(await session.questions.count == 1)
+                #expect(window.deleted == [] && window.ways == [], "\(beginnings) \(isByAModel)")
+                #expect(await session.said == SpokenMessages.targetChanged(), "\(beginnings) \(isByAModel)")
+            }
+        }
+    }
+
+    @Test("so are two reminders of one name and one day", arguments: [["Apagar"], []])
+    func oneNameAndOneDay(_ menu: [String]) async {
+        for (another, goes) in [("b", []), ("a", ["a"])] {
+            let window = ListWindow(ListWindow.reminders, ["a", "b"].map { .init(title: "Pagar luz", more: ["Hoje"], id: $0) }, chosen: ["a"])
+            (window.menu, window.isInTheText) = (menu, false)
+            let session = Session(window, sound: true, meanwhile: [0: { $0.chosen = [another] }])
+            await session.say("apaga esse lembrete", byShortcut: false)
+            _ = window.snapshot()
+            #expect(window.deleted == goes, "\(another)")
+            #expect(await session.questions.count == 1)
+        }
+    }
+
+    @Test("a date that goes on, a message that was read and a note that was changed are the same item")
+    func theSameItemGoesOn() async {
+        // The time alone, the mark of what was not read alone, and both.
+        for (before, after) in [(["há 1 min", "Fatura", "Vence dia 5"], ["há 2 min", "Fatura", "Vence dia 5"]), (["Não lida", "10:32", "Fatura", "Vence dia 5"], ["10:32", "Fatura", "Vence dia 5"]),
+                                (["Não lida", "agora", "Fatura", "Vence dia 5"], ["há 1 min", "Fatura", "Vence dia 5"]), (["23:59", "Fatura"], ["Ontem", "Fatura"])] {
+            let window = mailbox("Lixo", menu: ["Apagar"])
+            window.lines[0].more = before
+            await Session(window, meanwhile: [0: { $0.lines[0].more = after }]).say("apaga essa mensagem")
+            #expect(window.deleted == ["Fatura"], "\(before)")
+        }
+        let note = ListWindow([.init(title: "Mercado", more: ["Ontem", "pão"], id: "outra"), .init(title: "Mercado", more: ["14:50", "pão, leite"], id: "essa")], chosen: ["essa"])
+        (note.menu, note.isInTheText) = (["Apagar Nota"], false)
+        // It goes to the top once it is changed.
+        await Session(note, sound: true, meanwhile: [0: { $0.lines = [.init(title: "Mercado", more: ["14:52", "pão, leite e ovos"], id: "essa"), $0.lines[0]] }]).say("apaga essa nota", byShortcut: false)
+        #expect(note.deleted == ["essa"])
+    }
+
+    @Test("where only the date tells a message, another date is another message")
+    func onlyTheDateTells() async {
+        let window = mailbox("Lixo", menu: ["Apagar"])
+        window.lines[0].more = ["Ontem"]
+        let session = Session(window, meanwhile: [0: { $0.lines[0].more = ["10:32"] }])
+        await session.say("apaga essa mensagem")
+        #expect(window.deleted == [])
+        #expect(await session.said == SpokenMessages.targetChanged())
+    }
+
+    @Test("of two lines that say the very same, the one that was chosen goes", arguments: ["a", "b"], ["own", "menu", "key"])
+    func twins(_ chosen: String, _ way: String) async {
+        for isAsked in [true, false] {
+            let window = ListWindow(["a", "b"].map { .init(title: "Nova nota", more: ["Ontem", "Nenhum texto adicional"], actions: way == "own" ? [ListWindow.lixo] : [], id: $0) }, chosen: [chosen])
+            (window.menu, window.isInTheText) = (way == "menu" ? ["Apagar Nota"] : [], false)
+            // One more arrives above them, while the question waits.
+            let session = Session(window, sound: isAsked, meanwhile: isAsked ? [0: { $0.lines.insert(.init(title: "Chegou agora"), at: 0) }] : [:])
+            await session.say("apaga essa nota", byShortcut: !isAsked)
+            _ = window.snapshot()
+            #expect(window.deleted == [chosen], "\(way) \(isAsked)")
+            #expect(await session.questions.count == (isAsked ? 1 : 0))
+        }
+    }
+
+    // MARK: - Files in a list
+
+    private func files(_ names: [String] = ["IMG_0412.jpg", "IMG_0413.jpg"], chosen: String = "IMG_0412.jpg", isSaid: Bool = true) -> ListWindow {
+        let window = ListWindow(ListWindow.finder, names.map { .init(title: $0, more: ["Hoje, 10:32", "2 MB", "Documento"]) }, chosen: [chosen])
+        (window.title, window.places, window.place) = ("Documentos", ["Recentes", "Documentos"], "Documentos")
+        (window.isInTheText, window.menu, window.namesAreFields) = (false, ["Mover para o Lixo"], true)
+        window.chosenOutOfSight = isSaid ? 0 : nil
+        window.change { _ in }
+        return window
+    }
+
+    @Test("a file in a list is called by its name, and never by its date or by what hides it", arguments: [false, true])
+    func aFileInAList(_ isAsked: Bool) async {
+        let window = files(), session = Session(window, sound: isAsked)
+        await session.say("apaga esse arquivo", byShortcut: !isAsked)
+        #expect(window.deleted == ["IMG_0412.jpg"])
+        #expect(await session.router.askedModel == 0)
+        #expect(await session.questions == (isAsked ? [localizedText("Apagar o item “IMG_0412.jpg” em Finder?", "Delete the item “IMG_0412.jpg” in Finder?")] : []))
+        let shown = await session.shown
+        #expect(shown.contains { $0.contains("“IMG_0412.jpg”") } && !shown.contains { $0.contains("10:32") || $0.contains("hidden") }, "\(shown)")
+        // Only drawn on this Mac: a voice may be a service.
+        let kept = await session.overlay.confirmationRequests.map(\.summary) + session.voice.spokenTexts
+        #expect(!kept.contains { $0.contains("IMG_0412") || $0.contains("10:32") || $0.contains("hidden") }, "\(kept)")
+    }
+
+    @Test("another file of the same date, whose name is as long, is not the one of the question")
+    func anotherFileOfTheSameDate() async throws {
+        for isByAModel in [false, true] {
+            let window = files(), key = LoopTestFixtures.step(.press(try KeyCombo(key: "delete", modifiers: isByAModel ? [.command] : [])))
+            let session = Session(window, sound: true, steps: isByAModel ? [key] : nil, meanwhile: [0: { $0.chosen = ["IMG_0413.jpg"] }])
+            await session.say("apaga esse arquivo", byShortcut: false)
+            _ = window.snapshot()
+            #expect(await session.questions.count == 1)
+            #expect(window.deleted == [] && window.ways == [], "\(isByAModel) \(window.ways)")
+            #expect(await session.said == SpokenMessages.targetChanged(), "\(isByAModel)")
+        }
+        // Nor of what they said, with no question: it is in the very same place, and only the list tells it.
+        let window = files()
+        window.change { $0.reusesItsLines = true }
+        let session = Session(window, meanwhile: [0: { ($0.lines[0].title, $0.chosen) = ("IMG_0499.jpg", ["IMG_0499.jpg"]) }])
+        await session.say("apaga esse arquivo")
+        _ = window.snapshot()
+        #expect(await session.questions.isEmpty)
+        #expect(window.deleted == [] && window.ways == [], "\(window.ways)")
+    }
+
+    @Test("a file of another kind, or one that nobody can name, is not taken for what they said")
+    func notThatFile() async throws {
+        for (said, names, isSaid, goes) in [("apaga essa foto", ["Gastos.xlsx", "Praia.png"], true, false), ("apaga essa planilha", ["Gastos.xlsx", "Praia.png"], true, true),
+                                            ("apaga esse arquivo", ["Gastos.xlsx", "Praia.png"], false, false), ("apaga esse arquivo gastos", ["Gastos.xlsx", "Praia.png"], true, true),
+                                            ("apaga esse arquivo praia", ["Gastos.xlsx", "Praia.png"], true, false)] {
+            let window = files(names, chosen: names[0], isSaid: isSaid), session = Session(window)
+            await session.say(said)
+            _ = window.snapshot()
+            #expect(window.deleted == (goes ? [names[0]] : []) && window.ways.isEmpty == !goes, "\(said) \(window.ways)")
+            #expect(await session.router.askedModel == (goes ? 0 : 1), "\(said)")
+        }
+        // Nor by the key of a model, which read no name either.
+        let window = files(["Gastos.xlsx", "Praia.png"], chosen: "Gastos.xlsx")
+        await Session(window, steps: [LoopTestFixtures.step(.press(try KeyCombo(key: "delete", modifiers: [.command])))]).say("apaga essa foto")
+        _ = window.snapshot()
+        #expect(window.deleted == [] && window.ways == [])
+    }
+
+    // MARK: - Where the menu acts
+
+    @Test("with the focus in another list, the line takes it before the menu does")
+    func theFocusIsInAnotherList() async {
+        let window = mailbox(menu: ["Apagar"])
+        for index in window.lines.indices { window.lines[index].actions = ["AXPress"] }
+        window.change { $0.focusedOn = "places" }
+        await Session(window).say("apaga essa mensagem")
+        #expect(window.ways == ["escolhe Fatura", "menu Apagar"])
+        #expect(window.deleted == ["Fatura"])
+        // The line's own action needs no focus.
+        let own = ListWindow.ofNotes()
+        own.change { $0.focusedOn = "places" }
+        await Session(own).say("apaga essa nota")
+        #expect(own.ways == ["Mercado: lixo"])
+    }
+
+    // MARK: - What the question and the notice say
+
+    @Test("the question is about the whole conversation, with how many messages it has", arguments: [
+        ([(.button, "AXButton", "3 mensagens", nil)], ", com 3 mensagens", ", with 3 messages,"), ([(.other, "AXDisclosureTriangle", nil, nil)], ", com todas as mensagens dela", ", with all of its messages,"),
+    ] as [([(ElementRole, String, String?, String?)], String, String)], [["Apagar"], []])
+    func theQuestionOfAConversation(_ line: ([(ElementRole, String, String?, String?)], String, String), _ menu: [String]) async throws {
+        for isByAModel in [false, true] {
+            let window = mailbox("Lixo", menu: menu), key = LoopTestFixtures.step(.press(try KeyCombo(key: "delete")))
+            window.conversation = line.0.map { (role: $0.0, raw: $0.1, label: $0.2, value: $0.3) }
+            let session = Session(window, steps: isByAModel ? [key] : nil)
+            await session.say("apaga essa mensagem")
+            #expect(await session.questions == [localizedText("Apagar para sempre a conversa “Fatura”\(line.1)?", "Delete the conversation “Fatura”\(line.2) forever?")])
+            #expect(window.deleted == ["Fatura"])
+        }
+    }
+
+    @Test("one more message in the conversation is not what the yes was for", arguments: [["Apagar"], []])
+    func theConversationGrew(_ menu: [String]) async {
+        let window = mailbox("Lixo", menu: menu)
+        window.conversation = [(role: .button, raw: "AXButton", label: "3 mensagens", value: nil)]
+        let session = Session(window, meanwhile: [0: { $0.conversation[0].label = "4 mensagens" }])
+        await session.say("apaga essa mensagem")
+        _ = window.snapshot()
+        #expect(window.deleted == [] && window.ways == [])
+        #expect(await session.said == SpokenMessages.targetChanged())
+    }
+
+    @Test("what went for good is in no place, and a voice says neither a name, a place nor a number")
+    func theNotice() async {
+        for (isForGood, shown, spoken) in [
+            (true, localizedText("Apaguei para sempre a nota “Mercado”.", "Deleted the note “Mercado” forever."), localizedText("Apaguei para sempre a nota.", "Deleted the note forever.")),
+            (false, localizedText("Apaguei a nota “Mercado”. Ela está em “Apagadas Recentemente”.", "Deleted the note “Mercado”. It is in “Apagadas Recentemente”."), localizedText("Apaguei a nota.", "Deleted the note.")),
+        ] {
+            let window = ListWindow.ofNotes()
+            if isForGood { window.place = "Apagadas Recentemente" }
+            let session = Session(window)
+            await session.say("apaga essa nota")
+            #expect(await session.said == shown)
+            // After the question, which is read aloud as it was.
+            #expect(await session.voice.spokenTexts.last == spoken)
+        }
+        let many = mailbox(menu: ["Apagar"])
+        many.conversation = [(role: .button, raw: "AXButton", label: "3 mensagens", value: nil)]
+        let session = Session(many)
+        await session.say("apaga essa mensagem")
+        #expect(await session.voice.spokenTexts == [localizedText("Apaguei a conversa.", "Deleted the conversation.")])
+        // Nor what did not go.
+        let stuck = ListWindow.ofNotes()
+        stuck.isStuck = true
+        let failed = Session(stuck)
+        await failed.say("apaga essa nota")
+        #expect(await failed.voice.spokenTexts == [localizedText("Não consegui apagar a nota.", "I couldn't delete the note.")])
+    }
+
+    @Test("a message that says it is in the Trash is gone for good, wherever it was found", arguments: ["Lixo", "Trash", "Apagadas", "Lixo — iCloud"])
+    func foundInTheTrash(_ place: String) async {
+        for (texts, isThere) in [(["Ontem", "Boleto", "Segue em anexo", place], true), (["Ontem", "Boleto", "Joguei no lixo", "Entrada"], false)] {
+            let window = mailbox(menu: ["Apagar"])
+            window.lines[0].more = texts
+            let session = Session(window, answers: .deny())
+            await session.say("apaga essa mensagem")
+            #expect(await session.questions == (isThere ? [localizedText("Apagar para sempre a mensagem “Fatura”?", "Delete the message “Fatura” forever?")] : []), "\(texts)")
+            #expect(window.deleted.isEmpty == isThere, "\(texts)")
+        }
+    }
+
+    // MARK: - In groups, in a page and in a spreadsheet
+
+    @Test("icons in groups are told from the ones of every group", arguments: ["Relatório.pdf", "Relatório velho.pdf"])
+    func iconsInGroups(_ other: String) {
+        var elements = [ScreenElement(id: ElementID(rawValue: "w"), role: .window, rawRole: "AXWindow", frame: Rect(x: 0, y: 0, width: 900, height: 600))]
+        for (group, name) in [("hoje", "Relatório final.pdf"), ("ontem", other)] {
+            let y = group == "hoje" ? 40.0 : 300.0, list = ElementID(rawValue: group)
+            elements.append(ScreenElement(id: list, role: .list, rawRole: "AXList", frame: Rect(x: 200, y: y, width: 700, height: 250), isFocused: group == "hoje", parent: ElementID(rawValue: "w"), depth: 1))
+            elements.append(ScreenElement(id: ElementID(rawValue: "\(group).1"), role: .image, rawRole: "AXImage", label: name, frame: Rect(x: 220, y: y + 20, width: 100, height: 100),
+                                          isSelected: group == "hoje", actions: ["AXOpen"], parent: list, depth: 2))
+        }
+        let screen = AccessibilitySnapshot(app: ListWindow.finder, windowTitle: "Documentos", elements: elements, capturedAt: Date(timeIntervalSince1970: 0))
+        // Two that fit as much are for the model.
+        #expect(ItemDeletion("apaga o arquivo relatório", on: screen)?.name == (other == "Relatório.pdf" ? "Relatório.pdf" : nil))
+        #expect(ItemDeletion("apaga esse arquivo", on: screen)?.name == "Relatório final.pdf")
+    }
+
+    @Test("in a page too, the line of the question has to be the one chosen still", arguments: [true, false])
+    func inAPage(_ moves: Bool) async throws {
+        let browser = AppRef(bundleID: "com.apple.Safari", name: "Safari", pid: 507)
+        let window = ListWindow(browser, ["Contrato", "Orçamento"].map { .init(title: $0, more: ["10 de dez.", "eu"]) }, chosen: ["Contrato"])
+        (window.isAPage, window.isInTheText, window.title, window.places, window.place) = (true, false, "Meu Drive", ["Início", "Meu Drive"], "Meu Drive")
+        window.change { _ in }
+        let session = Session(window, steps: [LoopTestFixtures.step(.press(try KeyCombo(key: "delete")))], meanwhile: [0: { if moves { $0.chosen = ["Orçamento"] } }])
+        await session.say("apaga esse arquivo")
+        _ = window.snapshot()
+        #expect(await session.questions.count == 1)
+        #expect(window.deleted == (moves ? [] : ["Contrato"]) && window.ways == (moves ? [] : ["tecla"]))
+        #expect(await (session.said == SpokenMessages.targetChanged()) == moves)
+    }
+
+    /// Sheets on the left, each one a line of a single cell, and a table whose lines have three.
+    private func spreadsheet(chosen: Set<String>) -> AccessibilitySnapshot {
+        var elements = [ScreenElement(id: ElementID(rawValue: "w"), role: .window, rawRole: "AXWindow", frame: Rect(x: 0, y: 0, width: 900, height: 600))]
+        func add(_ id: String, _ role: ElementRole, _ raw: String, in parent: String, _ depth: Int, _ frame: Rect, value: String? = nil) {
+            elements.append(ScreenElement(id: ElementID(rawValue: id), role: role, rawRole: raw, value: value, frame: frame, isFocused: chosen.contains(id), isSelected: chosen.contains(id),
+                                          parent: ElementID(rawValue: parent), depth: depth))
+        }
+        add("sheets", .list, "AXOutline", in: "w", 1, Rect(x: 0, y: 40, width: 150, height: 500))
+        for (row, name) in ["Janeiro", "Fevereiro"].enumerated() {
+            add("s\(row)", .row, "AXRow", in: "sheets", 2, Rect(x: 0, y: Double(40 + row * 30), width: 150, height: 28))
+            add("s\(row).cell", .cell, "AXCell", in: "s\(row)", 3, Rect(x: 0, y: Double(40 + row * 30), width: 150, height: 28), value: name)
+        }
+        add("table", .list, "AXTable", in: "w", 1, Rect(x: 200, y: 40, width: 600, height: 500))
+        for row in 1...3 {
+            add("r\(row)", .row, "AXRow", in: "table", 2, Rect(x: 200, y: Double(40 + row * 30), width: 600, height: 28))
+            for (place, column) in ["A", "B", "C"].enumerated() {
+                add("\(column)\(row)", .cell, "AXCell", in: "r\(row)", 3, Rect(x: Double(200 + place * 200), y: Double(40 + row * 30), width: 200, height: 28), value: "\(row * 10)")
+            }
+        }
+        return AccessibilitySnapshot(app: AppRef(bundleID: "com.apple.iWork.Numbers", name: "Numbers", pid: 508), windowTitle: "Gastos", elements: elements, capturedAt: Date(timeIntervalSince1970: 0))
+    }
+
+    @Test("what is in a cell of a spreadsheet goes with no question, and a whole line or a sheet does not", arguments: [
+        ("B2", ["B2"], true), ("B2", ["B2", "B3", "C2"], true), ("r2", ["r2"], false), ("B2", ["r2"], false), ("A2", ["A2", "B2", "C2"], false), ("s1", ["s1"], false), ("s1.cell", ["s1.cell"], false),
+    ] as [(String, Set<String>, Bool)])
+    func inASpreadsheet(_ target: String, _ chosen: Set<String>, _ goes: Bool) async throws {
+        for key in ["delete", "forward-delete"] {
+            var screen = spreadsheet(chosen: chosen)
+            let cell = try #require(screen.elements.first { $0.id.rawValue == target })
+            let context = StepGateContext(snapshot: screen, focusedApp: screen.app, resolvedElement: cell, userRequestText: "apaga o valor das células B2, B3 e B4")
+            let step = LoopTestFixtures.step(.press(try KeyCombo(key: key))), gate = SafetyStepGate(preferencesStore: InMemoryConfirmationPreferencesStore())
+            if case .allow = await gate.evaluate(step: step, context: context) { #expect(goes, "\(target) \(key)") } else { #expect(!goes, "\(target) \(key)") }
+            // In an application that is not known for its spreadsheets nobody knows what goes.
+            screen.app = ListWindow.unknown
+            for index in screen.elements.indices { screen.elements[index].app = ListWindow.unknown }
+            var unknown = context
+            (unknown.snapshot, unknown.focusedApp) = (screen, screen.app)
+            if case .allow = await gate.evaluate(step: step, context: unknown) { Issue.record("\(target) \(key)") }
         }
     }
 }

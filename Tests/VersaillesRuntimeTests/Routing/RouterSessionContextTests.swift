@@ -19,6 +19,7 @@ struct RouterSessionContextTests {
         full.mediaPosition = 70
         full.pointer = Point(x: 3, y: 4)
         full.chosenItem = ItemButtonFinder(PostScreens.feed()).items(for: .like).first
+        full.chosenName = "IMG_0412.jpg"
         full.writesInAnItem = true
         full.earlier = [.init(said: "abre o Safari", outcome: .did(["open \"Safari\""]))]
         full.plannerHint = "App fact"

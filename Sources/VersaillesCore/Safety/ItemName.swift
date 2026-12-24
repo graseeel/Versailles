@@ -49,7 +49,7 @@ enum ItemName {
         if !days.isDisjoint(with: words) || part.contains("dia inteiro") || part.contains("dia todo") || part.contains("all day") { return true }
         return part.range(of: #"\b\d{1,2}(h(\d{2})?|:\d{2}| ?[ap]m)\b"#, options: .regularExpression) != nil
     }
-    private static let days: Set<String> = [
+    static let days: Set<String> = [
         "segunda", "terca", "quarta", "quinta", "sexta", "sabado", "domingo", "monday", "tuesday", "wednesday", "thursday", "friday", "saturday", "sunday",
         "hoje", "amanha", "today", "tomorrow", "janeiro", "fevereiro", "marco", "abril", "maio", "junho", "julho", "agosto", "setembro", "outubro",
         "novembro", "dezembro", "january", "february", "march", "april", "may", "june", "july", "august", "september", "october", "november", "december",

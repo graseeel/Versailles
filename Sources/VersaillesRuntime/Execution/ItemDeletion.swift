@@ -23,6 +23,10 @@ struct ItemDeletion {
     private(set) var row: ScreenElement
     /// How the screen calls it; nil when nothing names it.
     let name: String?
+    /// The reading hides that, as in a list of files: `name` is what the list itself says, nil until somebody asks (`listToAsk`).
+    let isNameHidden: Bool
+    /// It is where deleted things stay: nothing brings it back from there.
+    let isForGood: Bool
     /// Another one, out of sight, may be the one meant.
     let mayBeAnother: Bool
     /// How many messages go with it, when its line stands for a conversation (`ItemLists.messages`).
@@ -35,14 +39,17 @@ struct ItemDeletion {
     private var wasCut: Bool
     private var isAlone: Bool
     private var isBesideAText: Bool
+    /// The menu goes where the focus is: in the list of the item, or in a text of none, beside the one that is open.
+    private var isWhereTheMenuActs: Bool
 
-    /// Nil when the words ask for anything else, or the screen does not settle which one: the model decides, as before.
-    init?(_ request: String?, on screen: AccessibilitySnapshot) {
-        guard let thing = AskedDeletion.thing(in: request), let deletion = Self(thing, on: screen) else { return nil }
+    /// Nil when the words ask for anything else, or the screen does not settle which one: the model decides, as before. `chosenName`: how its list
+    /// calls what is chosen in it, for one whose name the reading hides.
+    init?(_ request: String?, on screen: AccessibilitySnapshot, calling chosenName: String? = nil) {
+        guard let thing = AskedDeletion.thing(in: request), let deletion = Self(thing, on: screen, calling: chosenName) else { return nil }
         self = deletion
     }
 
-    init?(_ thing: AskedDeletion.Thing, on screen: AccessibilitySnapshot) {
+    init?(_ thing: AskedDeletion.Thing, on screen: AccessibilitySnapshot, calling chosenName: String? = nil) {
         // By what the application itself says: in the notes the chosen line claims the focus too, with the cursor in the text.
         isBesideAText = FieldFinder.withTheFocus(on: screen) != nil
         // "Apaga isso", with the cursor in a text, is about the text, and "esse item" may be a line of it. So may a name be, and "essa mensagem",
@@ -50,13 +57,13 @@ struct ItemDeletion {
         if isBesideAText, thing.isUnnamed || thing.kind?.isAMessage == true { return nil }
         guard !screen.elements.contains(where: ItemButtonFinder.isDialog) else { return nil }
 
-        let lists = ItemLists(screen)
+        let lists = ItemLists(screen, calling: chosenName)
         let found: (list: ItemLists.List, row: ScreenElement, mayBeAnother: Bool)
         if thing.name.isEmpty || thing.points {
             // What is chosen on the left holds what is listed on the right.
             guard let list = lists.lastWithAChoice, list.chosen.count == 1 else { return nil }
             // "Essa nota do mercado" is the one they point at, if it is about that: another one may have the very name.
-            guard thing.name.isEmpty || lists.calls(list.chosen[0], thing.name, inPart: !thing.isUnnamed) != nil else { return nil }
+            guard thing.name.isEmpty || lists.isUnknown(list.chosen[0]) || lists.calls(list.chosen[0], thing.name, inPart: !thing.isUnnamed) != nil else { return nil }
             found = (list, list.chosen[0], false)
         } else {
             guard let only = lists.only(named: thing.name, inPart: !thing.isUnnamed) else { return nil }
@@ -70,17 +77,27 @@ struct ItemDeletion {
         app = screen.app
         kind = AskedDeletion.Kind.listed(by: screen.app) ?? thing.kind
         mark = lists.mark(of: found.row, in: found.list)
-        messages = kind?.isAMessage == true ? lists.messages(in: found.row) : nil
-        (alike, count) = (lists.count(named: name), lists.count(named: nil))
+        messages = lists.messages(in: found.row)
+        isNameHidden = lists.hidesTheName(of: found.row)
+        isForGood = StepSurroundingsReader.isAmongDeletedItems(found.row, in: screen)
+        (alike, count) = (lists.count(like: found.row), lists.count(named: nil))
         wasCut = screen.truncated
         isAlone = found.list.chosen.map(\.id) == [found.row.id]
+        isWhereTheMenuActs = lists.isWhereTheMenuActs(found.list)
     }
 
     /// Whether the words may be about the line that holds `element`, by what they call it: "esse PDF" is not the note it is in.
     static func mayBeOf(_ request: String?, theLineWith element: ScreenElement, on screen: AccessibilitySnapshot) -> Bool {
-        let lists = ItemLists(screen)
-        return AskedDeletion.thing(in: request).map { lists.maySay($0, of: lists.place(of: element)?.line ?? element) } ?? true
+        let lists = ItemLists(screen), line = lists.place(of: element)?.line ?? element
+        return AskedDeletion.thing(in: request).map { lists.maySay($0, of: line) && !lists.isUnknown(line) } ?? true
     }
+
+    /// The list that has to say how it calls what is chosen in it before anybody knows whether the words are about that one: the reading hides it.
+    static func listToAsk(_ request: String?, on screen: AccessibilitySnapshot) -> ScreenElement? {
+        ItemDeletion(request, on: screen).flatMap { $0.needsItsName ? $0.mark.list : nil }
+    }
+
+    var needsItsName: Bool { isNameHidden && name == nil }
 
     /// The same item on another reading, which numbers its elements anew, wherever it is by then. Nil when it is not there, and when it was the one
     /// chosen and is not any more: what takes the chosen one would take another.
@@ -90,11 +107,12 @@ struct ItemDeletion {
         guard let (list, line) = lists.find(mark) else { return nil }
         var again = self
         (again.row, again.mark) = (line, lists.mark(of: line, in: list))
-        again.messages = kind?.isAMessage == true ? lists.messages(in: line) : nil
-        (again.alike, again.count) = (lists.count(named: name), lists.count(named: nil))
+        again.messages = lists.messages(in: line)
+        (again.alike, again.count) = (lists.count(like: line), lists.count(named: nil))
         again.wasCut = screen.truncated
         again.isAlone = list?.chosen.map(\.id) == [line.id]
         again.isBesideAText = FieldFinder.withTheFocus(on: screen) != nil
+        again.isWhereTheMenuActs = list.map(lists.isWhereTheMenuActs) == true
         return isAlone && !again.isAlone ? nil : again
     }
 
@@ -104,8 +122,8 @@ struct ItemDeletion {
     func action(_ way: Way, on screen: AccessibilitySnapshot) -> Action? {
         switch way {
         case .own: return Self.ownAction(of: row, on: screen)
-        // The menu takes whatever is chosen.
-        case .menu: return isAlone ? .performElementAction(row.id, name: menuAction) : nil
+        // The menu takes whatever is chosen, where the focus is.
+        case .menu: return isAlone && isWhereTheMenuActs ? .performElementAction(row.id, name: menuAction) : nil
         // The guard of the key says where it would land (`DeletingKeyGuard`).
         case .key:
             guard isAlone, DeletingKeyGuard.landing(for: row, in: screen) != nil, let combo = try? KeyCombo(key: "delete", modifiers: []) else { return nil }
@@ -121,8 +139,8 @@ struct ItemDeletion {
         return nil
     }
 
-    /// Chooses it in the list. Nil when it is already.
-    var choosing: Action? { row.isSelected ? nil : .click(target: .element(row.id), button: .left, count: 1) }
+    /// Chooses it in the list, which takes the focus too. Nil when it is already.
+    var choosing: Action? { row.isSelected && isWhereTheMenuActs ? nil : .click(target: .element(row.id), button: .left, count: 1) }
 
     /// The action of the item's own that deletes it: of its line, or of what its line is made of.
     static func ownAction(of row: ScreenElement, on screen: AccessibilitySnapshot) -> Action? {
@@ -168,7 +186,8 @@ struct ItemDeletion {
         guard screen.app.pid == app.pid, !screen.elements.isEmpty, wasCut || !screen.truncated else { return false }
         let lists = ItemLists(screen)
         // An icon that is not chosen any more is no item of its list for anybody, and it may still be there.
-        if ![.row, .cell].contains(row.role), let name, lists.shows(name, as: row) { return false }
+        if ![.row, .cell].contains(row.role), !isNameHidden, let name, lists.shows(name, as: row) { return false }
+        if isNameHidden { return lists.count(writtenAs: mark.written) < alike }
         return name == nil ? lists.count(named: nil) < count : lists.count(named: name) < alike
     }
 
@@ -177,19 +196,20 @@ struct ItemDeletion {
 
     /// The same item once it was chosen, on another reading, which numbers its elements anew. Nil while it is not.
     func chosen(on screen: AccessibilitySnapshot) -> ItemDeletion? {
-        guard screen.app.pid == app.pid, let again = ItemDeletion(thing, on: screen), again.name == name, again.isAlone else { return nil }
+        guard screen.app.pid == app.pid, let again = ItemDeletion(thing, on: screen, calling: isNameHidden ? name : nil), again.name == name, again.isAlone,
+              again.choosing == nil else { return nil }
         return again
     }
 
     // MARK: - What is said
 
     /// `place`: where it stays now. The window may only show that place once something is in it.
-    func doneMessage(place: String?, canUndo: Bool, preferredLanguages: [String] = Locale.preferredLanguages) -> String {
-        SpokenMessages.itemDeleted(kind, name: name, messages: messages, place: place, canUndo: canUndo, preferredLanguages: preferredLanguages)
+    func doneMessage(place: String?, canUndo: Bool, isSpoken: Bool = false, preferredLanguages: [String] = Locale.preferredLanguages) -> String {
+        SpokenMessages.itemDeleted(kind, name: name, messages: messages, place: place, canUndo: canUndo, isForGood: isForGood, isSpoken: isSpoken, preferredLanguages: preferredLanguages)
     }
 
-    func failedMessage(preferredLanguages: [String] = Locale.preferredLanguages) -> String {
-        SpokenMessages.itemNotDeleted(kind, name: name, preferredLanguages: preferredLanguages)
+    func failedMessage(isSpoken: Bool = false, preferredLanguages: [String] = Locale.preferredLanguages) -> String {
+        SpokenMessages.itemNotDeleted(kind, name: isSpoken ? nil : name, preferredLanguages: preferredLanguages)
     }
 
     func askingMessage(preferredLanguages: [String] = Locale.preferredLanguages) -> String {
@@ -214,36 +234,37 @@ struct ItemsToDelete {
     private let ownAction: String?
     var isOwn: Bool { ownAction != nil }
 
-    /// `focus`: what takes the key. `told`: what the list itself said is chosen in it. Nil when the step deletes no item of a list.
-    init?(_ step: ActionStep, focus: ScreenElement?, told: StepSurroundings.SelectedItems?, on screen: AccessibilitySnapshot?) {
+    /// `focus`: what takes the key. `told`: what the list itself said is chosen in it. `name`: how it calls the one chosen, when the reading hides that.
+    /// Nil when the step deletes no item of a list.
+    init?(_ step: ActionStep, focus: ScreenElement?, told: StepSurroundings.SelectedItems?, name hiddenName: String? = nil, on screen: AccessibilitySnapshot?) {
         guard let screen else { return nil }
         switch step.action {
         case let .performElementAction(id, name) where AskedDeletion.deletes(name) || name.hasPrefix(AskedDeletion.menuCommand):
             guard let element = screen.elements.first(where: { $0.id == id }) else { return nil }
             let lists = ItemLists(screen), (list, line) = lists.place(of: element) ?? (nil, element), isOwn = !name.hasPrefix(AskedDeletion.menuCommand)
-            let mark = lists.mark(of: line, in: list)
+            let mark = lists.mark(of: line, in: list), firstText = mark.isNameHidden ? hiddenName : nil
             (marks, ownAction) = ([mark], isOwn ? name : nil)
-            proof = AskedDeletion.Item(texts: mark.texts.map(\.holder), list: isOwn ? nil : list?.element)
+            proof = AskedDeletion.Item(texts: lists.proof(of: mark), list: isOwn && firstText == nil ? nil : list?.element, firstText: firstText, mayChange: lists.mayChange(mark))
         case let .press(combo) where DeletingKeyGuard.deletes(combo):
-            guard let focus, !FieldFinder.isTextField(focus), case let lists = ItemLists(screen), let list = lists.list(with: focus) else { return nil }
+            // In a page too: the key takes whatever is chosen there by then.
+            guard let focus, !FieldFinder.isTextField(focus), case let lists = ItemLists(screen, inPages: true), let list = lists.list(with: focus) else { return nil }
             let chosen = list.chosen
             guard !chosen.isEmpty || told != nil else { return nil }
             (marks, ownAction) = (chosen.map { lists.mark(of: $0, in: list) }, nil)
             proof = AskedDeletion.Item(
-                line: chosen.first, texts: marks.first?.texts.map(\.holder) ?? [], list: list.element, count: told?.count ?? chosen.count,
-                firstText: chosen.isEmpty ? told?.firstName : nil)
+                line: chosen.first, texts: marks.first.map(lists.proof) ?? [], list: list.element, count: told?.count ?? chosen.count,
+                firstText: marks.first?.isNameHidden != false ? told?.firstName ?? hiddenName : nil, mayChange: marks.first.map(lists.mayChange) ?? 0)
         default: return nil
         }
     }
 
     /// Where they are on another reading: the same item, wherever it is by then or, for what takes whatever is chosen, the very same ones chosen.
     func place(on screen: AccessibilitySnapshot) -> Place {
-        let lists = ItemLists(screen)
+        let lists = ItemLists(screen, inPages: true)
         if let ownAction { return lists.find(marks[0]).flatMap { lists.offers(ownAction, $0.line) }.map { .same($0) } ?? .gone }
         // Chosen out of sight: the list itself is asked right before.
         guard let first = marks.first else { return .same(nil) }
-        guard let list = lists.list(like: first.list), list.chosen.count == marks.count,
-              zip(marks, list.chosen).allSatisfy({ mark, line in lists.isSame(mark, line, in: list) }) else { return .gone }
+        guard let list = lists.list(like: first.list), lists.areChosen(marks, in: list) else { return .gone }
         return .same(list.chosen[0])
     }
 }
@@ -267,13 +288,21 @@ struct ItemLists {
     struct Mark {
         var element: ScreenElement
         var texts: [Written]
+        var isNameHidden: Bool
+        var isChosen: Bool
+        var messages: Int?
         /// Nil for what is in no list.
         var list: ScreenElement?
         /// How many are in the list.
         var count: Int
+        /// What is written in each one of its list that has the same name, in order, and which of them it is.
+        var family: [[String]]
+        var place: Int
+        /// All of it, with the marks of what the reading hides: it tells whether a line left, and never which one this is.
+        var written: [String]
     }
 
-    /// The texts of an item that tell it: a line with more than this is told by the first ones.
+    /// The texts of an item that are looked at once more right before it goes: the first ones.
     private static let maximumTexts = 5
 
     let lists: [List]
@@ -281,11 +310,20 @@ struct ItemLists {
     private let tree: ScreenTree
     private let screen: AccessibilitySnapshot
     private let texts: [ElementID: [Written]]
+    /// The ones whose name the reading hides, with all that is written in each, and how the list calls the one chosen.
+    private let hidden: [ElementID: [String]]
+    private var told: [ElementID: String] = [:]
 
-    init(_ screen: AccessibilitySnapshot) {
+    /// `chosenName`: how the list calls the one chosen in it, when the reading hides that. `inPages`: the lists of a page too, for what is about to be
+    /// deleted there.
+    init(_ screen: AccessibilitySnapshot, calling chosenName: String? = nil, inPages: Bool = false) {
         let tree = ScreenTree(screen)
-        var all: [List] = [], texts: [ElementID: [Written]] = [:]
-        for list in screen.elements where list.role == .list && tree.page(of: list) == nil {
+        var all: [List] = [], texts: [ElementID: [Written]] = [:], hidden: [ElementID: [String]] = [:]
+        // Icons in groups are in a list each. The ones of a group with none chosen are what the chosen one is, whatever that is made of.
+        let icons = screen.elements.filter { icon in
+            icon.isSelected && ![.row, .cell, .button, .list].contains(icon.role) && tree.holders(of: icon).contains { $0.role == .list }
+        }
+        for list in screen.elements where list.role == .list && (inPages || tree.page(of: list) == nil) {
             let inside = tree.inside(list), marked = inside.filter { [.row, .cell].contains($0.role) || $0.isSelected && $0.role != .button }
             let known = Set(marked.map(\.id))
             // The cell of a line is part of it, and what is in a list inside this one is of that one.
@@ -299,9 +337,15 @@ struct ItemLists {
                 items = inside.filter { element in
                     known.contains(element.id) || element.role != .list && tree.holders(of: element).first.map { shelves.contains($0.id) } == true
                 }.filter(isItem)
+            } else if items.isEmpty {
+                items = inside.filter { element in icons.contains { $0.role == element.role && $0.rawRole == element.rawRole } }.filter(isItem)
             }
             guard !items.isEmpty else { continue }
-            for item in items { texts[item.id] = Self.texts(of: item, tree) }
+            for item in items {
+                let said = Self.texts(of: item, tree)
+                texts[item.id] = said.texts
+                if let written = said.hidden { hidden[item.id] = written }
+            }
             all.append(List(element: list, items: items))
         }
         let window = screen.elements.first { $0.rawRole == "AXWindow" }?.frame
@@ -310,10 +354,14 @@ struct ItemLists {
             // A narrow list on the left whose lines say a name and, at most, how many there are.
             return !list.items.allSatisfy { texts[$0.id]?.dropFirst().allSatisfy { $0.text.allSatisfy { $0.isNumber || $0.isPunctuation } } != false }
         }
-        (self.all, self.tree, self.screen, self.texts) = (all, tree, screen, texts)
+        (self.all, self.tree, self.screen, self.texts, self.hidden) = (all, tree, screen, texts, hidden)
+        if let chosenName, let chosen = lastWithAChoice?.chosen, chosen.count == 1, hidden[chosen[0].id] != nil { told[chosen[0].id] = chosenName }
     }
 
-    func name(of item: ScreenElement) -> String? { texts[item.id]?.first?.text }
+    func name(of item: ScreenElement) -> String? { hidden[item.id] == nil ? texts[item.id]?.first?.text : told[item.id] }
+    func hidesTheName(of item: ScreenElement) -> Bool { hidden[item.id] != nil }
+    /// The reading hides its name, and nobody asked for it.
+    func isUnknown(_ item: ScreenElement) -> Bool { hidden[item.id] != nil && told[item.id] == nil }
 
     /// The name of the place where deleted things stay, when another list than the one of `item` has it: an item may be called that too.
     func whereDeletedThingsStay(besides item: ScreenElement? = nil) -> String? {
@@ -340,8 +388,9 @@ struct ItemLists {
     }
 
     /// How many messages the line of an e-mail stands for, when it says that there are several: "3 mensagens", or a number on what opens the
-    /// conversation. Zero when it opens and says no number. Nil for one message, and where nothing says it.
+    /// conversation. Zero when it opens and says no number. Nil for one message, where nothing says it, and where no line is a message.
     func messages(in line: ScreenElement) -> Int? {
+        guard AskedDeletion.Kind.listed(by: screen.app)?.isAMessage == true else { return nil }
         let inside = tree.inside(line)
         if let said = inside.lazy.flatMap({ [$0.label, $0.title, $0.value, $0.help] }).compactMap({ $0 }).compactMap(AskedDeletion.messages(saidBy:)).first { return said }
         func number(_ element: ScreenElement) -> Int? {
@@ -351,15 +400,34 @@ struct ItemLists {
         return inside.lazy.filter { $0.role == .staticText || $0.role == .button || $0.rawRole == "AXDisclosureTriangle" }.compactMap(number).first ?? 0
     }
 
+    private var focus: ScreenElement? { screen.elements.first { $0.id == screen.focusedElement } ?? screen.elements.first(where: \.isFocused) }
+
     /// Whether the focus is on `list`, or on something in it.
     func hasTheFocus(_ list: List) -> Bool {
-        guard let focus = screen.elements.first(where: { $0.id == screen.focusedElement }) ?? screen.elements.first(where: \.isFocused) else { return false }
+        guard let focus else { return false }
         return ([focus] + tree.holders(of: focus)).contains { $0.id == list.element.id }
+    }
+
+    /// Whether a command of the menu would be about what is chosen in `list`: the folder in the column before is chosen too, and "Mover para o Lixo"
+    /// takes the file, where the focus is. With the cursor in a text of no list, what is chosen is what is open there.
+    func isWhereTheMenuActs(_ list: List) -> Bool {
+        guard let focus else { return false }
+        return hasTheFocus(list) || FieldFinder.isTextField(focus) && !tree.holders(of: focus).contains { $0.role == .list }
+    }
+
+    /// What `line` says of where it is, when that is where deleted things stay: the results of a search are of every place. Not its name.
+    func saysItIsDeleted(_ line: ScreenElement) -> Bool {
+        (texts[line.id] ?? []).dropFirst(hidden[line.id] == nil ? 1 : 0).contains { AskedDeletion.isWhereDeletedThingsStay($0.text) }
     }
 
     /// The nearest list that is `element`, or holds it.
     func list(with element: ScreenElement) -> List? {
         ([element] + tree.holders(of: element)).lazy.compactMap { holder in all.first { $0.element.id == holder.id } }.first
+    }
+
+    /// The line that a step on `element` is about: the one that holds it or, when it is the list, the one chosen in it.
+    func line(for element: ScreenElement) -> ScreenElement? {
+        place(of: element)?.line ?? all.first { $0.element.id == element.id }.flatMap { $0.chosen.count == 1 ? $0.chosen[0] : nil }
     }
 
     /// The line that is `element`, or that holds it, and its list.
@@ -403,34 +471,73 @@ struct ItemLists {
     func count(named name: String?) -> Int {
         lists.reduce(0) { sum, list in sum + list.items.filter { name == nil || self.name(of: $0) == name }.count }
     }
+    /// The same for one whose name is hidden: the ones that are written alike, as long as the name is.
+    func count(writtenAs written: [String]) -> Int { lists.reduce(0) { sum, list in sum + list.items.filter { hidden[$0.id] == written }.count } }
+    func count(like item: ScreenElement) -> Int { hidden[item.id].map(count(writtenAs:)) ?? count(named: name(of: item)) }
 
     /// Whether something made as `icon` is, and called `name`, is in a list, chosen or not.
     func shows(_ name: String, as icon: ScreenElement) -> Bool {
         screen.elements.contains { element in
             element.role == icon.role && element.rawRole == icon.rawRole && tree.holders(of: element).contains { $0.role == .list }
-                && Self.texts(of: element, tree).first?.text == name
+                && Self.texts(of: element, tree).texts.first?.text == name
         }
     }
 
     // MARK: - The same one, on another reading
 
     func mark(of item: ScreenElement, in list: List?) -> Mark {
-        Mark(element: item, texts: Array((texts[item.id] ?? Self.texts(of: item, tree)).prefix(Self.maximumTexts)), list: list?.element, count: list?.items.count ?? 0)
+        let own = texts[item.id] ?? Self.texts(of: item, tree).texts, mine = own.map(\.text)
+        let family = list?.items.filter { $0.id == item.id || hidden[$0.id] == nil && texts[$0.id]?.first?.text == mine.first } ?? [item]
+        return Mark(
+            element: item, texts: own, isNameHidden: hidesTheName(of: item), isChosen: item.isSelected, messages: messages(in: item), list: list?.element,
+            count: list?.items.count ?? 0, family: family.map { $0.id == item.id ? mine : said($0) }, place: family.firstIndex { $0.id == item.id } ?? 0, written: hidden[item.id] ?? mine)
     }
 
-    /// Where the item of `mark` is now. The only one like it, in its own list when that is still there.
+    private func said(_ line: ScreenElement) -> [String] { (texts[line.id] ?? []).map(\.text) }
+
+    /// Where the item of `mark` is now, in its own list when that is still there. The line that still says all that it did is the item, whichever is
+    /// chosen by then. With none, it is the one that went on from it, after the others that were beside it are left out. Nil when nobody can tell.
     func find(_ mark: Mark) -> (list: List?, line: ScreenElement)? {
         guard mark.list != nil else {
-            guard let live = DeletingKeyGuard.same(mark.element, in: screen), Self.isSame(mark, Self.texts(of: live, tree)) else { return nil }
+            guard let live = DeletingKeyGuard.same(mark.element, in: screen), goesOn(mark.texts.map(\.text), Self.texts(of: live, tree).texts.map(\.text)) else { return nil }
             return (nil, live)
         }
         let places = list(like: mark.list).map { [$0] } ?? all
-        let same = places.flatMap { list in list.items.filter { isSame(mark, $0, in: list) }.map { (list, $0) } }
-        if same.count > 1 {
-            let whole = same.filter { _, line in texts[line.id]?.prefix(Self.maximumTexts).map(\.text) == mark.texts.map(\.text) }
-            return whole.count == 1 ? (whole[0].0, whole[0].1) : nil
+        // Which file it is only its list knows, and it is asked right before (`AskedDeletion.Item.firstText`).
+        if mark.isNameHidden {
+            guard mark.isChosen, places.count == 1, places[0].chosen.count == 1, hidden[places[0].chosen[0].id] != nil else { return nil }
+            return (places[0], places[0].chosen[0])
         }
-        return same.first.map { ($0.0, $0.1) }
+        let lines = places.flatMap { list in list.items.map { (list: list, line: $0, said: said($0)) } }
+        guard let name = mark.texts.first?.text else {
+            let same = DeletingKeyGuard.same(mark.element, in: screen)?.id
+            return lines.first { $0.line.id == same && $0.said.isEmpty && $0.list.items.count == mark.count }.map { ($0.list, $0.line) }
+        }
+        let mine = mark.family[mark.place]
+        var now = lines.filter { $0.said.first == name && hidden[$0.line.id] == nil }
+        /// The one of the same turn among as many as there were. Of more, the one chosen; of fewer, it may be the one that left.
+        func one(of found: [(list: List, line: ScreenElement, said: [String])], before: [Int]) -> (list: List?, line: ScreenElement)? {
+            let chosen = found.filter(\.line.isSelected)
+            let one = found.count == before.count ? before.firstIndex(of: mark.place).map { found[$0] } : found.count > before.count && mark.isChosen && chosen.count == 1 ? chosen[0] : nil
+            return one.flatMap { messages(in: $0.line) == mark.messages ? ($0.list, $0.line) : nil }
+        }
+        let same = now.filter { $0.said == mine }
+        guard same.isEmpty else { return one(of: same, before: mark.family.indices.filter { mark.family[$0] == mine }) }
+        var before = [mark.place]
+        for index in mark.family.indices where index != mark.place {
+            if let there = now.firstIndex(where: { $0.said == mark.family[index] }) { now.remove(at: there) } else if goesOn(mine, mark.family[index]) { before.append(index) }
+        }
+        return one(of: now.filter { goesOn(mine, $0.said) }, before: before.sorted())
+    }
+
+    /// Whether the ones chosen in `list` are the very ones of `marks`.
+    func areChosen(_ marks: [Mark], in list: List) -> Bool {
+        let chosen = list.chosen
+        guard chosen.count == marks.count else { return false }
+        return zip(marks, chosen).allSatisfy { mark, line in
+            // Of several the list names only the first.
+            mark.isNameHidden ? hidden[line.id] != nil && (marks.count == 1 || hidden[line.id] == mark.written) : find(mark)?.line.id == line.id
+        }
     }
 
     /// The list that was `list`: the one that looks like it, or that has the focus once the window was moved.
@@ -440,18 +547,34 @@ struct ItemLists {
         return all.first(where: hasTheFocus)
     }
 
-    /// Whether `line` is the item of `mark`. What has nothing written in it is told by its place, in a list as long as it was.
-    func isSame(_ mark: Mark, _ line: ScreenElement, in list: List) -> Bool {
-        guard mark.texts.isEmpty else { return Self.isSame(mark, texts[line.id] ?? []) }
-        return texts[line.id]?.isEmpty != false && list.items.count == mark.count && DeletingKeyGuard.same(mark.element, in: screen)?.id == line.id
+    /// Whether a line that said `before` may say `now` and be the same item. Several e-mails are of one person: only the date of one changes, and a mark
+    /// of it ("não lida") comes or goes while its subject and its beginning stay. What else the Mac's own applications list is told by its name, which a
+    /// note keeps while its time and its beginning go on changing. Anywhere else half of the rest has to be the same.
+    private func goesOn(_ before: [String], _ now: [String]) -> Bool {
+        guard before.first == now.first else { return false }
+        let old = before.dropFirst(), new = now.dropFirst(), kept = old.filter(new.contains)
+        switch AskedDeletion.lineIsTold(in: screen.app) {
+        case .byItsName: return true
+        case .byMostOfIt: return kept.count * 2 >= old.count
+        case .byAllButItsDate:
+            let gone = old.filter { !new.contains($0) }, came = new.filter { !old.contains($0) }
+            let steady = kept.filter { !AskedDeletion.saysOnlyWhen($0) }.count, others = (gone + came).filter { !AskedDeletion.saysOnlyWhen($0) }.count
+            return gone.isEmpty && came.isEmpty || steady > 0 && gone.count < 3 && came.count < 3 && others <= (steady > 1 ? 1 : 0)
+        }
     }
 
-    /// By its name, and by half of what else is written in it: the time and the beginning of a note go on changing, and several messages are of one person.
-    private static func isSame(_ mark: Mark, _ now: [Written]) -> Bool {
-        guard mark.texts.first?.text == now.first?.text else { return false }
-        let others = mark.texts.dropFirst().map(\.text), left = now.dropFirst().map(\.text)
-        return others.filter(left.contains).count * 2 >= others.count
+    /// The texts that have to be there still right before the item goes. The date of a message is not one, unless nothing else tells it.
+    func proof(of mark: Mark) -> [ScreenElement] {
+        var texts = mark.texts
+        if AskedDeletion.lineIsTold(in: screen.app) == .byAllButItsDate {
+            let steady = texts.enumerated().filter { $0.offset == 0 || !AskedDeletion.saysOnlyWhen($0.element.text) }.map(\.element)
+            if steady.count > 1 { texts = steady }
+        }
+        return texts.prefix(Self.maximumTexts).map(\.holder)
     }
+
+    /// How many of them, after the name, may say something else by then: the time of a note goes on changing. None of a message.
+    func mayChange(_ mark: Mark) -> Int { AskedDeletion.lineIsTold(in: screen.app) == .byAllButItsDate ? 0 : max(0, min(mark.texts.count, Self.maximumTexts) - 1) / 2 }
 
     /// The part of `line` that offers the action called `name`.
     func offers(_ name: String, _ line: ScreenElement) -> ScreenElement? { ([line] + tree.inside(line)).first { $0.actions.contains(name) } }
@@ -462,23 +585,30 @@ struct ItemLists {
         return [name, ending.map { String(name[..<$0.lowerBound]) }].compactMap { $0.map(AskedDeletion.telling) }.filter { !$0.isEmpty }
     }
 
-    /// What is written in `item` in the order it is read, its name first: the one of a file is in a field, and its date beside it is no name.
-    private static func texts(of item: ScreenElement, _ tree: ScreenTree) -> [Written] {
+    /// What is written in `item` in the order it is read, its name first. A field that comes first has the name, whatever the line is called after what is
+    /// beside it: the one of a file is there, and its date is no name. `hidden`: all of it, when the reading hides that name.
+    private static func texts(of item: ScreenElement, _ tree: ScreenTree) -> (texts: [Written], hidden: [String]?) {
         let inner = tree.inside(item).filter { ($0.role == .staticText || FieldFinder.isTextField($0)) && $0.subrole != "AXSecureTextField" }.compactMap { text in
             (FieldFinder.isTextField(text) ? text.value : ConfirmationQuestion.name(of: text)).map { Written(text: $0, holder: text) }
         }
         let read = ListRowName.ordered(inner.map { .init(text: $0.text, frame: $0.holder.frame) }).compactMap { shown in
             inner.first { $0.text == shown.text && $0.holder.frame == shown.frame }
-        }.filter { $0.text.contains { !$0.isWhitespace } }
-        guard let own = ConfirmationQuestion.name(of: item), !own.allSatisfy(\.isWhitespace) else { return read }
-        return [Written(text: own, holder: item)] + read.filter { $0.text != own }
+        }.filter { $0.text.contains { !$0.isWhitespace } && $0.text != "<hidden len=0>" }
+        // What is hidden says nothing: another one of that length would say the same.
+        let shown = read.filter { StepSurroundingsReader.isReadable($0.text) }
+        if let first = read.first, FieldFinder.isTextField(first.holder) { return (shown, StepSurroundingsReader.isReadable(first.text) ? nil : read.map(\.text)) }
+        guard let own = ConfirmationQuestion.name(of: item), !own.allSatisfy(\.isWhitespace) else { return (shown, nil) }
+        return ([Written(text: own, holder: item)] + shown.filter { $0.text != own }, nil)
     }
 }
 
 extension TurnRouterEngine {
-    /// The first step of "apaga essa nota" when the screen settles which one; nil when it does not: the model reads it.
-    func itemDeletionStep(_ transcript: Transcript, on snapshot: AccessibilitySnapshot?, generation: UInt64?) -> ActionStep? {
-        guard let snapshot, let deletion = ItemDeletion(transcript.text, on: snapshot),
+    /// The first step of "apaga essa nota" when the screen settles which one; nil when it does not: the model reads it. `chosenName`: how the list calls
+    /// the one chosen in it, when the reading hides that; `knowsItsName`: it was asked already, and one that nobody could name is not settled here.
+    func itemDeletionStep(
+        _ transcript: Transcript, on snapshot: AccessibilitySnapshot?, calling chosenName: String? = nil, knowsItsName: Bool = false, generation: UInt64?
+    ) -> ActionStep? {
+        guard let snapshot, let deletion = ItemDeletion(transcript.text, on: snapshot, calling: chosenName), !knowsItsName || !deletion.needsItsName,
               let action = deletion.next(on: snapshot)?.action ?? deletion.choosing else { return nil }
         var step = ActionStep(
             id: UUID(), action: action, rationale: ItemDeletion.rationale, origin: .fastPath,

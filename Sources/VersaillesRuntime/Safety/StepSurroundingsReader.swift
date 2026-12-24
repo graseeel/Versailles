@@ -54,10 +54,16 @@ struct StepSurroundingsReader {
         var around = StepSurroundings()
         switch part {
         case .deletes:
-            around.isAmongDeletedItems = isAmongDeletedItems
-            around.showsWhereDeletedThingsStay = ItemLists(snapshot).whereDeletedThingsStay(besides: target ?? focus) != nil
-            // An action of its own is for that item alone, whatever is selected.
-            guard case .press = step.action else { break }
+            let lists = ItemLists(snapshot)
+            around.isAmongDeletedItems = Self.isAmongDeletedItems(target, in: snapshot, tree: tree)
+            around.showsWhereDeletedThingsStay = lists.whereDeletedThingsStay(besides: target ?? focus) != nil
+            around.messages = target.flatMap { lists.line(for: $0) }.flatMap(lists.messages)
+            // An action of its own is for that item alone, whatever is selected. How its list calls it, when the reading hides that, is for the question.
+            guard case .press = step.action else {
+                around.selectedItems = again?.selectedItems
+                break
+            }
+            around.isACellOfATable = target.map(isACellOfATable) ?? false
             around.selectedText = selectedText
             around.selectedItems = selectedItems
         case .writes:
@@ -93,14 +99,24 @@ struct StepSurroundingsReader {
         return around
     }
 
-    /// The window, or a place chosen in the list beside this one, is where deleted things stay.
-    private var isAmongDeletedItems: Bool {
+    /// The window, a place chosen in the list beside this one, or what the line itself says of its place, is where deleted things stay.
+    static func isAmongDeletedItems(_ target: ScreenElement?, in snapshot: AccessibilitySnapshot, tree: ScreenTree? = nil) -> Bool {
         if AskedDeletion.isWhereDeletedThingsStay(snapshot.windowTitle) { return true }
         guard let target, !Self.isTextInput(target) else { return false }
+        let tree = tree ?? ScreenTree(snapshot), lists = ItemLists(snapshot, inPages: true)
+        if lists.line(for: target).map(lists.saysItIsDeleted) == true { return true }
         let own = Set(([target] + tree.holders(of: target)).map(\.id)), names = ListRowName.names(in: snapshot.elements)
         return snapshot.elements.contains { other in
             other.isSelected && !own.contains(other.id) && AskedDeletion.isWhereDeletedThingsStay(names[other.id] ?? ConfirmationQuestion.name(of: other))
         }
+    }
+
+    /// One cell of a line that has others, and not all of them: what is written in it is all that a key would take. A list of sheets has one in each line.
+    private func isACellOfATable(_ target: ScreenElement) -> Bool {
+        guard target.role == .cell, let line = tree.holders(of: target).first, [.row, .list].contains(line.role) else { return false }
+        let cells = tree.inside(line).filter { $0.role == .cell }
+        guard cells.count > 1 else { return false }
+        return line.role == .list || !cells.allSatisfy(\.isSelected) && (!line.isSelected || cells.contains(where: \.isSelected))
     }
 
     // MARK: - What is selected

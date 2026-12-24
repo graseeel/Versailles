@@ -19,12 +19,19 @@ import VersaillesProviders
         ("press ctrl+v", "press cmd+v"), ("press ctrl+w", "press cmd+w"), ("press ctrl+enter", "press cmd+return"),
         ("press ctrl+shift+delete", "press cmd+shift+delete"), ("press alt+f4", "press cmd+q"), ("press ctrl+f4", "press cmd+w"),
         ("press shift+forward-delete", "press cmd+opt+delete"), ("press ctrl+tab", "press ctrl+tab"), ("press ctrl+up", "press ctrl+up"),
-        ("press print-screen", "press print-screen"), ("press show-desktop", "press show-desktop"), ("press start-menu", "press start-menu"),
         ("press ctrl+alt+s", "press ctrl+opt+s"), ("press f2", "press f2"), ("press cmd+s", "press cmd+s"),
     ])
     func aWindowsShortcutIsReadByItsMacName(_ written: String, _ read: String) async throws {
         #expect(try await pressed(written, isWindows: true) == [Action(line: read)])
     }
+
+    #if os(Windows)
+    /// Keys only here (`KeyName`): on another system the line is no action at all.
+    @Test(arguments: ["press print-screen", "press show-desktop", "press start-menu"])
+    func whatTheWindowsKeyDoesIsReadAsWritten(_ line: String) async throws {
+        #expect(try await pressed(line, isWindows: true) == [try #require(Action(line: line))])
+    }
+    #endif
 
     /// Win+R runs a command and Win+L locks the person out: no way of writing them is a step.
     @Test(arguments: ["press win+r", "press win+l", "press win", "press ctrl+start-menu", "press shift+print-screen"])

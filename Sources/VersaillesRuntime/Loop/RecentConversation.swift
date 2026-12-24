@@ -438,10 +438,12 @@ public final class RecentConversation: Sendable {
         let isOnlyTalk = request.split(separator: ",").allSatisfy { SmallTalk.read(String($0)) != nil } || !last.asks && SmallTalk.read(request) != nil
         guard !isOnlyTalk, !Self.readsACode(request, afterAQuestion: last.asks), goesOn(request, locale: locale, now: now) != false, !Self.isSensitive([request]),
               !Self.mayNameAPaper(words) else { return false }
+        // A longer one leaves for what it asks or lists, and never with a code in the middle.
+        guard length <= Self.goingOnWords || !Self.hasACode(request) else { return false }
         // "Pão, leite e café": of the house, and what was just asked to be written down.
         if Self.asksForAList(last.said), LongerSentence.listsThings(request) { return true }
         let subject = OpenMicrophoneFilter.Subject(of: exchanges.flatMap { [$0.said] + $0.told })
-        if length > Self.goingOnWords { return !Self.hasACode(request) && LongerSentence.asks(request, after: subject) }
+        if length > Self.goingOnWords { return LongerSentence.asks(request, after: subject) }
         return !OpenMicrophoneFilter.isForTheRoom(request, after: subject) || LongerSentence.asksPastARemark(request, after: subject)
     }
 
@@ -453,16 +455,24 @@ public final class RecentConversation: Sendable {
 
     /// A code read aloud in the middle of a longer sentence: many digits, written or said one by one, or a few beside the word for it.
     private static func hasACode(_ request: String) -> Bool {
-        let words = request.split { !$0.isLetter && !$0.isNumber }.map(String.init)
+        let words = request.lowercased().split { !$0.isLetter && !$0.isNumber }.map(String.init)
         var inARow = 0, most = 0
-        for word in words {
-            let isOne = word.count == 1 ? word.first?.isNumber == true : TextNormalizer.normalizeNumberWords(TextNormalizer.normalize(word)).allSatisfy(\.isNumber)
+        // "Quatro um oito meia", "quarenta e um, vinte e oito".
+        for word in words where inARow == 0 || !["e", "and"].contains(word) {
+            let isOne = word.count == 1 ? word.first?.isNumber == true
+                : ["um", "uma", "meia", "one"].contains(word) || TextNormalizer.normalizeNumberWords(TextNormalizer.normalize(word)).allSatisfy(\.isNumber)
             inARow = isOne ? inARow + 1 : 0
             most = max(most, inARow)
         }
+        // "482 913", "48, 29, 13". A date and an amount have signs of their own inside.
+        var together = 0, digits = 0
+        for piece in request.split(whereSeparator: \.isWhitespace).map({ $0.trimmingCharacters(in: .punctuationCharacters) }) {
+            together = !piece.isEmpty && piece.allSatisfy(\.isNumber) ? together + piece.count : 0
+            digits = max(digits, together)
+        }
         let longest = words.filter { $0.allSatisfy(\.isNumber) }.map(\.count).max() ?? 0
         let isNamed = !Set(TextNormalizer.words(TextNormalizer.normalize(request))).isDisjoint(with: ["codigo", "code", "pin", "protocolo"])
-        return longest >= 6 || most >= 4 || isNamed && (longest >= 3 || most >= 3)
+        return max(longest, digits) >= 6 || most >= 4 || isNamed && (longest >= 3 || most >= 3)
     }
 
     /// A code read aloud to somebody: nothing but digits, written or said one by one, or three and more that end what "é" says; and the words

@@ -101,7 +101,7 @@ O resultado da avaliação é imutável para aquele passo. Se o contexto muda �
 | `wait(milliseconds)` | `none` | sem efeito externo; duração absurda pode ser tratada como erro de planejamento, não como risco de segurança |
 | `moveMouse` ou destaque visual sem clique | `low` | pode provocar hover/tooltip, mas não altera estado de forma material |
 | `scroll`, voltar página, recarregar, zoom, navegação comum | `low` | recarregar com formulário não salvo sobe para `medium` quando houver sinal de perda de dados |
-| mudar o volume ou a posição de um tocador (`AXIncrement`, `AXDecrement`) | `low` | o mesmo controle desfaz. O nome dele tem de dizer só isso, com um tocador à vista (6.9); outros controles deslizantes ficam em `medium` |
+| mudar o volume ou a posição de um tocador (`AXIncrement`, `AXDecrement`) | `low` | o mesmo controle desfaz, então nunca pergunta: vale para qualquer voz, com som saindo do Mac e dentro de uma conversa. Só tela suspeita pergunta. O nome dele tem de dizer só isso, com um tocador à vista (6.9); outros controles deslizantes ficam em `medium` |
 | abrir app comum já instalado | `low` | abrir não executa payload além do próprio app; instalador ou app desconhecido não é “comum” |
 | ativar/trazer à frente app comum já existente | `low` | muda foco sem executar payload adicional; interações posteriores têm classificação própria |
 | abrir Terminal, iTerm ou shell equivalente | `low` | somente abrir; digitar/comandos têm classificação própria |
@@ -333,7 +333,7 @@ A tecla não diz o que faz; o botão diz. Por isso a trava julga a tecla e tamb�
 - Senha, cartão e dado pessoal passam pelo mesmo filtro, antes do corte. O campo que a leitura esconde continua escondido. A senha e o código que só as palavras contam (“a senha é …”, “… é o seu código”) também somem da pílula (`PlainPassword`, a mesma lista da conversa curta).
 - **O “sim” vale para o que a pergunta mostrou.** Num passo que envia, os campos que dizem o que vai e para quem são relidos depois do “sim”, só eles, com o teto de tempo de um campo. Se o texto, a seleção ou o título da conversa mudou, a tela é lida outra vez e o passo é julgado de novo, com outra pergunta sobre o que está lá agora. O que não responde não conta como mudança. O pedido sobre um post segue o caminho dele (`ItemFlow`).
 
-**O que não faz mal não pergunta.** Vale para `person`, `caller` e `anyone`, sem texto suspeito na tela. Com `overheard`, com `loudspeaker` ou num passo `.untrusted`, nada muda.
+**O que não faz mal não pergunta.** Vale para `person`, `caller` e `anyone`, sem texto suspeito na tela. Com `overheard`, com `loudspeaker` ou num passo `.untrusted`, nada muda, fora os controles deslizantes, que têm regra própria mais abaixo.
 
 | O quê | Não pergunta | Continua perguntando |
 |---|---|---|
@@ -347,6 +347,8 @@ A tecla não diz o que faz; o botão diz. Por isso a trava julga a tecla e tamb�
 | “Fechar outras abas” | a fala pediu para fechar as outras, e o passo fecha todas de uma vez (o item do menu, ⌥⌘W no Safari) | “fecha a aba”, num botão que fecha várias; “fecha as outras”, num passo que fecha uma só (⌘W, o botão da aba ou da janela): pode ser a que devia ficar |
 
 A foto sozinha não prova um anexo, porque pode ser a do próprio post, e uma caixa marcada longe do botão é um filtro da página. No Mail, a linha selecionada é a mensagem aberta. A mesma conta vale para abrir a resposta de um post (“comenta no post da Ana: …”).
+
+**Controles deslizantes.** Também perguntam os que falam do que é apagado, de quem vê ou entra e de dinheiro que sai (“Excluir mensagens após”, “Privacidade”, “Saque”). Os que não perguntam valem também para `overheard`; com `loudspeaker`, só o volume e a posição de um tocador (`movesAPlayer`), que nunca perguntam, com qualquer voz e também numa conversa. Só uma tela suspeita faz perguntar.
 
 **Um pedido, um envio.** O limite de envios por pedido (`RequestLedger`) conta “Responder” como envio quando há algo para enviar ao lado, e só como abrir quando não há.
 
@@ -362,7 +364,7 @@ Vale para `person`, `caller` e `anyone`, em lugar comum e sem texto suspeito na 
 | Trocar um texto da pessoa (`WrittenOver.isAsked`) | com o microfone aberto, quando a fala pediu a troca (“deixa mais simpático”, “troca quarta por quinta”) | a fala não pediu mudança nenhuma, ou deu o nome de outro texto (“traduz a lista”, com um poema que o app escreveu: `ActionStep.isOfAnotherText`); `overheard`; campo de pagamento ou de quem recebe |
 | Copiar e colar | também com “faz uma cópia”, “duplica”, “pega o link e joga nas notas” | “pega o link” sozinho, que não diz para copiar; “joga no lixo”; as travas de 6.9 |
 | E-mail e telefone ditados (`SpokenData`) | o valor é o que foi falado (“arroba”, “ponto”, “nove oito…”), no campo de e-mail ou de telefone de um formulário comum. Também para `overheard` | outro campo; só uma parte do que foi dito; um DDI que ninguém disse; página de pagamento |
-| O nome de um item da pessoa (`ItemName.isTheirs`) | abrir ou marcar um evento, um lembrete, uma nota ou um arquivo, seja qual for o nome dele (“Comprar ração”, “Ligar para o Omar”). Também para `overheard`, como qualquer clique que só abre | o mesmo nome numa página ou em outro app; um botão de uma palavra só (“Participar”); apagar; o OK de um painel que mostra um valor ou faz uma pergunta |
+| O nome de um item da pessoa (`ItemName.isTheirs`) | abrir ou marcar um evento, um lembrete, uma nota ou um arquivo, seja qual for o nome dele (“Comprar ração”, “Ligar para o Omar”). Também para `overheard`, como qualquer clique que só abre | o mesmo nome numa página ou em outro app; um botão de uma palavra só (“Participar”); uma caixa de marcar que não é a de um lembrete (“Remover itens do Lixo após 30 dias”) ou que dá permissão; apagar; o OK de um painel que mostra um valor ou faz uma pergunta; com `loudspeaker` ou texto suspeito na tela, o nome é lido como em qualquer app |
 
 **O que a pessoa disse para não fazer não vira pergunta** (`RefusedStep`). “Escreve que estou chegando, mas ainda não manda”: se o modelo tenta enviar, o passo não roda, nada é dito, e o pedido termina ali. Vale com qualquer voz, porque só impede. Precisa que o passo faça só aquele ato (enviar, publicar ou pagar) e que a negação seja dele inteiro: “não manda pro Beto” fala só do Beto, e pergunta. “Responder”, que pode só abrir onde escrever, e uma tela com ordens também perguntam.
 

@@ -83,7 +83,7 @@ host.onAction = { action in
         assembly.recentRequest.conversation.forget()
     case .quitRequested:
         Task { await shutdown() }
-    case .invocationCancelled, .confirmationResolved:
+    case .invocationCancelled, .confirmationResolved, .settingsChanged:
         break
     }
 }

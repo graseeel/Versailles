@@ -149,6 +149,7 @@ int versailles_win_set_output_volume(const char* device_id_utf8, float level);
 //  13 = the listening invocation bar is typed into or closed: stop listening
 //  14 = an item of the voice menu in Settings (payload = its command)
 //  15 = nobody is at the computer any more: locked, asleep or another user
+//  16 = something done in the Settings window (payload = "id<TAB>value"; also "window.activated" and "window.closed")
 typedef void (*versailles_win_ui_action_callback)(
     int action_id,
     const char* payload_utf8,
@@ -185,6 +186,12 @@ void versailles_win_ui_show_invocation(void* handle, int focus_voice);
 int versailles_win_ui_invocation_give_way(void* handle);
 void versailles_win_ui_hide_invocation(void* handle);
 void versailles_win_ui_invocation_set_status(void* handle, const char* status_utf8);
+// The Settings window. The description has one line per item, fields apart by a tab (SettingsPage.swift). Opening it again
+// brings it to the front. section: the page to show; NULL or empty keeps the one there is. hidden: beyond every screen and
+// never active, for tests.
+void versailles_win_ui_open_settings(void* handle, const char* description_utf8, const char* section_utf8, int hidden);
+// Does nothing while the window is closed. What is being typed stays.
+void versailles_win_ui_update_settings(void* handle, const char* description_utf8);
 void versailles_win_ui_show_settings(void* handle, const char* initial_state_json_utf8, int onboarding_mode);
 void versailles_win_ui_settings_set_test_result(void* handle, const char* message_utf8, int ok);
 // The line under "Voz neste computador" and the menu of its button: one item per line, "flags<TAB>command<TAB>label",

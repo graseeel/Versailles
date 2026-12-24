@@ -34,6 +34,8 @@ public enum WindowsUIAction: Sendable, Equatable {
     case voiceMenu(String)
     /// Nobody is at the computer any more: it was locked, went to sleep or has another user.
     case personLeft
+    /// Something done in the Settings window: `"id\tvalue"`.
+    case settingsChanged(String)
 }
 
 /// Owns the native Win32 UI thread created by `versailles_win_ui_start`.
@@ -95,6 +97,7 @@ public final class WindowsUIHost: @unchecked Sendable {
         case 13: action = .invocationListeningStopped
         case 14: action = .voiceMenu(text)
         case 15: action = .personLeft
+        case 16: action = .settingsChanged(text)
         default: return
         }
         lock.lock()
@@ -225,6 +228,17 @@ public final class WindowsUIHost: @unchecked Sendable {
 
     public func settingsSetTestResult(message: String, ok: Bool) {
         withHandle { versailles_win_ui_settings_set_test_result($0, message, ok ? 1 : 0) }
+    }
+
+    /// Opens Settings, or brings it to the front with what was typed in it. `section`: nil keeps the one it shows.
+    /// `hidden`: beyond every screen and never active, for tests.
+    func openSettings(_ description: String, section: SettingsSection?, hidden: Bool = false) {
+        withHandle { versailles_win_ui_open_settings($0, description, section?.rawValue, hidden ? 1 : 0) }
+    }
+
+    /// Does nothing while Settings is closed.
+    func updateSettings(_ description: String) {
+        withHandle { versailles_win_ui_update_settings($0, description) }
     }
 
     /// `modifiers`/`vk` are Win32 `MOD_*`/`VK_*` values.

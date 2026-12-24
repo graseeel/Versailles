@@ -13,6 +13,8 @@
 
 #include "versailles_win_native.h"
 #include "dobra.h"
+#include "utf8.h"
+#include "win_settings.h"
 
 #include <windows.h>
 #include <windowsx.h>
@@ -301,30 +303,6 @@ UiEngine* g_engine = nullptr;
 // ---------------------------------------------------------------------------
 // Small helpers
 // ---------------------------------------------------------------------------
-
-std::wstring wideFromUtf8(const char* text) {
-    if (!text || !*text) return {};
-    int needed = MultiByteToWideChar(CP_UTF8, 0, text, -1, nullptr, 0);
-    if (needed <= 0) return {};
-    std::wstring out(static_cast<size_t>(needed), L'\0');
-    MultiByteToWideChar(CP_UTF8, 0, text, -1, out.data(), needed);
-    out.resize(static_cast<size_t>(needed - 1));
-    return out;
-}
-
-std::string utf8FromWide(const std::wstring& text) {
-    if (text.empty()) return {};
-    int needed = WideCharToMultiByte(CP_UTF8, 0, text.c_str(), -1, nullptr, 0, nullptr, nullptr);
-    if (needed <= 0) return {};
-    std::string out(static_cast<size_t>(needed), '\0');
-    WideCharToMultiByte(CP_UTF8, 0, text.c_str(), -1, out.data(), needed, nullptr, nullptr);
-    out.resize(static_cast<size_t>(needed - 1));
-    return out;
-}
-
-std::wstring wideFromUtf8(const std::string& text) {
-    return wideFromUtf8(text.c_str());
-}
 
 void fireAction(UiEngine* engine, int actionId, const char* payload) {
     if (engine && engine->callback) {
@@ -3514,11 +3492,13 @@ DWORD WINAPI uiThreadProc(LPVOID param) {
 
     MSG msg{};
     while (!e->stopRequested.load() && GetMessageW(&msg, nullptr, 0, 0) > 0) {
+        if (settings::dialogMessage(&msg)) continue;
         TranslateMessage(&msg);
         DispatchMessageW(&msg);
     }
 
     // Cleanup (timers die with their windows).
+    settings::close();
     if (e->registeredHotkeyVk) {
         UnregisterHotKey(e->hostHwnd, HOTKEY_ID);
     }
@@ -3805,6 +3785,22 @@ void versailles_win_ui_invocation_set_status(void* handle, const char* status_ut
         e->invocationStatusText = status;
         if (e->invocationHwnd) InvalidateRect(e->invocationHwnd, nullptr, FALSE);
     });
+}
+
+void versailles_win_ui_open_settings(void* handle, const char* description_utf8, const char* section_utf8, int hidden) {
+    UiEngine* e = static_cast<UiEngine*>(handle);
+    if (!e) return;
+    postCommand(e, [e, description = std::string(description_utf8 ? description_utf8 : ""),
+                    section = std::string(section_utf8 ? section_utf8 : ""), hidden] {
+        if (!e->trayIconHandle) e->trayIconHandle = createTrayIcon();
+        settings::open(description, section, hidden != 0, e->trayIconHandle, [e](const std::string& change) { fireAction(e, 16, change.c_str()); });
+    });
+}
+
+void versailles_win_ui_update_settings(void* handle, const char* description_utf8) {
+    UiEngine* e = static_cast<UiEngine*>(handle);
+    if (!e) return;
+    postCommand(e, [description = std::string(description_utf8 ? description_utf8 : "")] { settings::update(description); });
 }
 
 void versailles_win_ui_show_settings(void* handle, const char* initial_state_json_utf8, int onboarding_mode) {

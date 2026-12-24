@@ -597,7 +597,7 @@ struct WritingByVoiceTests {
         for (seconds, approves) in [(40, false), (100, false), (40, true)] {
             let editor = EditorOnScreen(corrections: .none), desk = Desk(editor, texts: [Self.short, new])
             await desk.say("Escreva um poema.", origin: .openMicrophone)
-            #expect(Self.lines(editor.text) == Self.lines(Self.short) && desk.asked.isEmpty)
+            #expect(Self.lines(editor.text) == Self.lines(Self.short) && desk.asked.isEmpty, "\(desk.asked) \(editor.text.debugDescription)")
             await desk.say(said, locale: locale, after: .seconds(seconds), origin: .openMicrophone, approves: approves)
             #expect(desk.asked.count == 1 && Self.lines(editor.text) == Self.lines(approves ? new : Self.short), "\(seconds) \(desk.asked) \(editor.text)")
         }

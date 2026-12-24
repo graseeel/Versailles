@@ -32,6 +32,33 @@ struct NewItemRequestTests {
         )
     }
 
+    // MARK: One more
+
+    /// The words, what was asked before them, and the request they stand for.
+    @Test(arguments: [
+        ("Cria outra.", "Cria uma nota com um poema", "cria outra nota"), ("Versailles, cria outra", "nota nova", "cria outra nota"), ("Abre mais uma, por favor", "Cria uma nota", "abre outra nota"),
+        ("Agora cria uma nova", "Cria outra nota", "cria outra nota"), ("Cria outra", "Anota aí: comprar pão", "cria outra nota"), ("Cria outra", "Anota nas notas: comprar pão", "cria outra nota"),
+        ("Cria outra", "Escreve um poema nas notas", "cria outra nota"), ("Cria outro", "Cria um documento e escreve um poema", "cria outro documento"),
+        ("Cria outro", "Escreve uma carta num documento", "cria outro documento de texto"), ("Abre outra", "Abre uma janela nova", "abre outra janela"), ("Abre outra", "Abre uma aba nova", "abre outra aba"),
+        ("Create another one.", "Create a note with a poem", "create another note"), ("Create one more", "New note", "create another note"), ("Open a new one, please", "Create a new document", "open another document"),
+        ("New one.", "Create a note called Test", "another note"), ("Create another", "Write a poem in Notes", "create another nota"),
+    ])
+    func oneMoreOfTheItemBefore(said: String, earlier: String, whole: String) {
+        #expect(engine.oneMoreItem(said, after: earlier) == whole)
+        #expect(evaluate(whole).actions.count == 1, "\(whole): \(evaluate(whole).actions)")
+    }
+
+    /// Of a text, of another gender, with more said, or after no new item.
+    @Test(arguments: [
+        ("Faz outra", "Cria uma nota com um poema"), ("Escreve outra", "Cria uma nota com um poema"), ("Outra", "Cria uma nota"), ("Mais uma", "Cria uma nota"), ("Cria outro", "Cria uma nota com um poema"),
+        ("Cria outra", "Cria um documento com uma carta"), ("Cria outra estrofe", "Cria uma nota com um poema"), ("Cria outra mais curta", "Cria uma nota com um poema"), ("Cria outra", "Escreve um poema"),
+        ("Cria outra", "Resume a nota"), ("Abre outra", "Abre a nota do mercado"), ("Cria", "Cria uma nota"), ("Make another one", "Create a note with a poem"), ("Another one", "Create a note"),
+        ("Create another one", "Write a poem"), ("Create another verse", "Create a note with a poem"),
+    ])
+    func whatIsNoMoreOfThatItem(said: String, earlier: String) {
+        #expect(engine.oneMoreItem(said, after: earlier) == nil)
+    }
+
     // MARK: Alone
 
     @Test(arguments: [

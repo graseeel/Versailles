@@ -28,8 +28,10 @@ final class ItemMac: @unchecked Sendable {
         /// How long it takes to come to the front once opened. Nil: it never does.
         var opensIn: Duration? = .zero
         /// The texts it holds, and the one the cursor is in. Nil: it is in a list, or nowhere.
-        var pages: [String] = []
-        var cursor: Int?
+        var pages: [String] = [] { didSet { caret = nil } }
+        var cursor: Int? { didSet { caret = nil } }
+        /// How far into that text it is: right after what was typed last. Nil: at the end, as when anything else changed the texts.
+        fileprivate(set) var caret: Int?
         /// The one on the screen.
         var shown = 0
         /// What else is on the screen.
@@ -83,6 +85,8 @@ final class ItemMac: @unchecked Sendable {
     private(set) var lastStepAt = Duration.zero
     /// Runs after each step, with what it was.
     var after: ((ItemMac, Action) -> Void)?
+    /// Runs as the screen is about to be read whole.
+    var whileReading: ((ItemMac) async -> Void)?
 
     init(front: String, _ apps: [App]) {
         self.apps = apps
@@ -193,11 +197,14 @@ final class ItemMac: @unchecked Sendable {
         did("digita \(ownIsInFront ? Self.own.name : app.ref.name)")
         typed += text
         guard !ownIsInFront, let cursor = app.cursor else { return nil }
-        let kept = app.pages[cursor], end = kept.utf16.count
-        let place = placement?.selection(in: kept, selected: end..<end)
+        let kept = app.pages[cursor], caret = app.caret ?? kept.utf16.count
+        let place = placement?.selection(in: kept, selected: caret..<caret), range = place?.range ?? caret..<caret
+        let new = Array(((place?.before ?? "") + text).utf16)
         var units = Array(kept.utf16)
-        units.replaceSubrange(place?.range ?? end..<end, with: Array(((place?.before ?? "") + text).utf16))
+        units.replaceSubrange(range, with: new)
         apps[index].pages[cursor] = String(decoding: units, as: UTF16.self)
+        // A text comes in one piece or in several, by how busy the machine is. As in an editor, the next one goes right after this one.
+        apps[index].caret = range.lowerBound + new.count
         return place?.foundText
     }
 
@@ -232,8 +239,11 @@ final class ItemMac: @unchecked Sendable {
 }
 
 extension ItemMac: Observer {
-    func currentObservation() async throws -> ObservationUpdate { screen }
-    func reobserve(after action: Action) async throws -> ObservationUpdate { screen }
+    func currentObservation() async throws -> ObservationUpdate {
+        await whileReading?(self)
+        return screen
+    }
+    func reobserve(after action: Action) async throws -> ObservationUpdate { try await currentObservation() }
 
     /// As the real one: the window and the field with the focus, with no values and no whole reading.
     func readiness(of app: AppRef, forTyping: Bool) async -> StepReadiness? {

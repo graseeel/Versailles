@@ -80,6 +80,8 @@ public final class RecentConversation: Sendable {
         var isFromScreen = false
         /// The person's own words, typed as they were said.
         var isDictated = false
+        /// Dictated for a place or as a title, and not where they were writing: what is dictated next starts another line.
+        var isALineOfItsOwn = false
         /// The person wrote it, and it has only the change they asked for: it is changed again as theirs (`WritingPlan.revise`), and its
         /// words go in no request that is not about it.
         var isOfThePerson = false
@@ -187,8 +189,8 @@ public final class RecentConversation: Sendable {
         guard !Self.isSensitive(exchange) else { return forget() }
         var exchange = exchange
         if let text = exchange.text {
-            // What was typed is a text whatever it says. What was only shown is one when it answers.
-            let whole = (text.app == nil ? UncertainAnswer.told(in: text.whole, to: exchange.said) : text.whole).trimmingCharacters(in: .whitespacesAndNewlines)
+            // What was typed, or dictated, is a text whatever it says. What was only shown is one when it answers.
+            let whole = (text.app == nil && !text.isDictated ? UncertainAnswer.told(in: text.whole, to: exchange.said) : text.whole).trimmingCharacters(in: .whitespacesAndNewlines)
             exchange.text = whole.isEmpty ? nil : text
             exchange.text?.whole = whole
             exchange.text?.at = now
@@ -287,7 +289,8 @@ public final class RecentConversation: Sendable {
         if let asked = texts.isEmpty ? nil : engine.writing(in: request, afterText: true) {
             // "Faz um poema maior", or "escreve nas notas", with a line dictated after the poem.
             let named = WritingRequest.sort(of: asked.pointed ?? asked.noun).flatMap { sort in texts.last { WritingRequest.sort(of: $0.text?.noun) == sort } }
-            let written = asked.kind == .put ? texts.last { $0.text?.isDictated == false } : nil
+            // One they dictated is where they wanted it, unless it only got to the pill.
+            let written = asked.kind == .put ? texts.last { $0.text?.isDictated == false || $0.text?.app == nil } : nil
             if let left = named ?? written ?? texts.last, let text = left.text, asked.fits(text.whole, askedAs: left.said), !WritingPlan.isOfTheScreen(asked, about: text, on: screen),
                last?.text != nil || asked.namesText || asked.kind == .put && !asked.isLoose,
                // "Mais" and "menos" are of the sum and of the time.

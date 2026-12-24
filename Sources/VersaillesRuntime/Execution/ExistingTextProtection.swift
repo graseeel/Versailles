@@ -198,11 +198,12 @@ public enum ExistingTextProtection {
     }
 
     /// Marks the step with what the person's request allows; only `set-value` uses it. `mayBeNobody`: what may have come from the
-    /// loudspeaker allows nothing.
-    public static func marked(_ step: ActionStep, request: String?, mayBeNobody: Bool = false) -> ActionStep {
-        guard case .setValue = step.action, !mayBeNobody else { return step }
+    /// loudspeaker allows nothing. `mayBeForAnother`: words that may be for somebody else have to say the field they empty.
+    public static func marked(_ step: ActionStep, request: String?, mayBeNobody: Bool = false, mayBeForAnother: Bool = false) -> ActionStep {
+        guard case let .setValue(_, value) = step.action, !mayBeNobody else { return step }
         var marked = step
         marked.userAskedToReplaceText = requestAllowsReplacing(request)
+            || value.allSatisfy(\.isWhitespace) && WrittenOver.isToBeEmptied(request, sayingTheField: mayBeForAnother)
         return marked
     }
 

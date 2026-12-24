@@ -124,7 +124,8 @@ struct RefusalAnswerTests {
         let result = await answer([words]) { [Self.send, .control(.done)] }
         #expect(result.planned == 1)
         #expect(result.sent == 0)
-        #expect(result.asked == 1)
+        // "Melhor não mandar" says it of the very step: there is nothing to ask again.
+        #expect(result.asked == (words == "melhor não mandar" ? 0 : 1))
     }
 
     @Test("a 'no' of two answers ago still counts; a new request with the verb sends")

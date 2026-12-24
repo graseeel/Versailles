@@ -28,7 +28,7 @@ struct StepSurroundingsReader {
 
     /// What of a step the surroundings say something about. Most steps have none, and cost nothing here.
     private enum Part {
-        case deletes, writes, presses, moves
+        case deletes, writes, presses, moves, styles
 
         init?(_ action: Action, on target: ScreenElement?) {
             switch action {
@@ -38,6 +38,7 @@ struct StepSurroundingsReader {
             case let .press(combo) where StepSurroundingsReader.deletes(combo): self = .deletes
             case let .press(combo) where StepSurroundingsReader.isReturn(combo) || StepSurroundingsReader.isPaste(combo)
                 || combo.key == "d" && combo.modifiers == [.command, .shift]: self = .writes
+            case let .press(combo) where combo.modifiers == [.command, .shift] && DocumentPage.stylingKeys.contains(combo.key): self = .styles
             case .typeText, .setValue: self = .writes
             case .click(_, .left, 1): self = .presses
             case .performElementAction(_, "AXPress"): self = .presses
@@ -74,8 +75,11 @@ struct StepSurroundingsReader {
             // The text goes to what the click opens, and a Return in it may send that.
             if case .typeText = step.action, KeyOnAButton.typesReturn(step.action) { around.onlyOpens = false }
             if !around.onlyOpens { around.outgoing = sent(by: target) }
+        case .styles:
+            // A style is for what is selected too, and takes nothing from it.
+            around.isInADocument = target.map { flows.isEmpty && DocumentPage.isADocument($0, in: snapshot, tree: tree) } ?? false
         case .moves:
-            around.movesAPlayer = target.map(movesAPlayer) ?? false
+            around.isOrdinarySlider = target.map { movesAPlayer($0) || isOrdinary($0) } ?? false
         }
         if let target, let message = around.outgoing { around.outgoing = withTheRest(message, around: target) }
         return around
@@ -484,6 +488,22 @@ struct StepSurroundingsReader {
         return ScreenControlVocabulary.mentions(Self.playersOwnWords, in: names)
             || !ScreenIntentResolver.buttons(in: snapshot.elements, named: ScreenControlVocabulary.play.union(ScreenControlVocabulary.pause)).isEmpty
             || snapshot.elements.contains { $0.role == .slider && ScreenControlVocabulary.mentions(Self.playersOwnWords, in: ScreenIntentResolver.names(of: $0)) }
+    }
+
+    /// Whether `slider` only changes what is seen or heard, by its name and by what is written around it (`OrdinarySlider`). With a button that
+    /// pays in sight, it may change what is paid.
+    private func isOrdinary(_ slider: ScreenElement) -> Bool {
+        guard slider.rawRole == "AXSlider", !ComposerNeighborhood.hasPayButton(in: snapshot) else { return false }
+        let holders = tree.holders(of: slider).prefix { $0.role != .window && !ScreenTree.isPage($0) }
+        let texts = snapshot.elements.filter { $0.role == .staticText && Self.isBeside($0, slider) }
+        return OrdinarySlider.isOne(slider, beside: (holders + texts).flatMap { [$0.title, $0.label, $0.value] }.compactMap { $0 })
+    }
+
+    /// On its line, or right over or under it.
+    private static func isBeside(_ text: ScreenElement, _ slider: ScreenElement) -> Bool {
+        guard let one = text.frame, let other = slider.frame else { return true }
+        let across = max(one.minX - other.maxX, other.minX - one.maxX), down = max(one.minY - other.maxY, other.minY - one.maxY)
+        return across <= 0 && down <= 40 || down <= 0 && across <= 160
     }
 
     private static func namesAPlayersSlider(_ name: String) -> Bool {

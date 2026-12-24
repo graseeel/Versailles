@@ -67,6 +67,22 @@ public enum ItemApplications {
         makesNone(bundleID) && !KnownApplications.isPasswordManager(bundleID)
     }
 
+    /// Whether the page of a browser speaks of notes, sheets, documents or presentations, by its title or its address: "aqui" may then be
+    /// the page, which may make one in a way none of its buttons tells.
+    public static func areSpokenOf(by screen: AccessibilitySnapshot) -> Bool {
+        guard KnownApplications.isBrowser(screen.app.bundleID) else { return false }
+        // "Notas" is "nota", and "apresentacoes" is "apresentacao".
+        func words(_ text: String?) -> [String] {
+            TextNormalizer.normalize(text ?? "").split { !$0.isLetter && !$0.isNumber }
+                .map { $0.hasSuffix("coes") ? $0.dropLast(3) + "ao" : String($0.hasSuffix("s") ? $0.dropLast() : $0) }
+        }
+        let title = screen.windowTitle.map { PageName.pageTitle(of: $0, in: screen.app) ?? $0 }, address = PageName.address(on: screen)
+        let site = words(address?.host()), pages = ["note", "sheet", "slide"]
+        return (words(title) + site + words(address?.path())).contains { word in
+            pages.contains(word) || [.note, .spreadsheet, .document, .presentation].contains { menuItem(word, names: $0) }
+        } || site.contains { word in pages.contains(where: word.hasSuffix) } // A site may be called "examplenotes".
+    }
+
     // MARK: - What is not tried blind
 
     /// The kinds whose shortcut goes to an application the person did not point at only when it says it makes them
@@ -175,7 +191,7 @@ public enum NewItemButton {
         let words = TextNormalizer.words(TextNormalizer.normalize(label))
         guard !words.isEmpty, words.count <= 7 else { return false }
         if isMail, kind == .message, words.count == 1, composing.contains(words[0]) { return true }
-        let verbs = NewItemRequest.creatingVerbs.union(composing)
+        let verbs = NewItemRequest.creatingVerbs.union(composing).union(["take"])
         // "Adicionar página" is one more sheet of the document already open.
         let adds = !Set(words).isDisjoint(with: ["adiciona", "adicione", "adicionar", "add"])
         guard ItemApplications.names(kind, in: words), !adds || !NewItemKind.kinds(in: words).isEmpty else { return false }

@@ -166,11 +166,39 @@ struct ItemApplicationsTests {
     }
 }
 
+/// "Aqui", said over a page: it may be the page itself when it is one of notes, sheets, documents or presentations.
+@Suite("Pages that speak of new items")
+struct ItemPagesTests {
+    private static func page(_ title: String, _ address: String?, in app: String = "com.apple.Safari") -> AccessibilitySnapshot {
+        let bar = ScreenElement(id: ElementID(rawValue: "u"), role: .textField, rawRole: "AXTextField", value: address)
+        return AccessibilitySnapshot(app: AppRef(bundleID: app, name: "Navegador", pid: 77), windowTitle: title, elements: [bar], capturedAt: Date(timeIntervalSince1970: 0))
+    }
+
+    @Test("By a whole word of the title or of the address, or by the end of a site's name", arguments: [
+        ("Minhas notas", nil), ("Notes", nil), ("Documentos", nil), ("Suas apresentações - Exemplo", nil), ("Planilhas - Navegador", nil), ("Blank spreadsheet", nil),
+        ("Início", "docs.example.com/u/0"), ("Home", "example.com/presentation/d/1a"), ("Home", "app.examplenotes.com"), ("Home", "sheet.example.com"),
+    ] as [(String, String?)])
+    func spokenOf(_ title: String, _ address: String?) {
+        #expect(ItemApplications.areSpokenOf(by: Self.page(title, address)), "\(title) \(address ?? "")")
+        // A folder or a window of commands with that name is no page.
+        #expect(!ItemApplications.areSpokenOf(by: Self.page(title, address, in: "com.apple.finder")), "\(title) \(address ?? "")")
+    }
+
+    @Test("Another word, or a part of one, says nothing", arguments: [
+        ("Notícias de hoje", "example.com/noticias"), ("Página inicial", "example.com/pages"), ("Notebook em oferta", "example.com/notebook"), ("Anote o pedido", nil),
+        ("Arquivos", "example.com/files"), ("", nil),
+    ] as [(String, String?)])
+    func ofSomethingElse(_ title: String, _ address: String?) {
+        #expect(!ItemApplications.areSpokenOf(by: Self.page(title, address)), "\(title) \(address ?? "")")
+    }
+}
+
 /// The button of a page that makes a new item, read by its label and never by the site.
 @Suite("Buttons that make a new item")
 struct NewItemButtonTests {
     @Test("Every word of the label is known, and it says new", arguments: [
         ("Nova nota", NewItemKind.note), ("Criar nota", .note), ("New note", .note), ("Create a note", .note), ("+ Nova nota", .note), ("Nova nota (N)", .note),
+        ("Criar uma nota…", .note), ("Take a note…", .note),
         ("Novo documento", .document), ("Documento em branco", .document), ("New doc", .document), ("Blank document", .document),
         ("New page", .note), ("New page", .document), ("Nova página", .note), ("Criar planilha", .spreadsheet),
         ("Nova planilha em branco", .spreadsheet), ("New presentation", .presentation), ("Apresentação em branco", .presentation),

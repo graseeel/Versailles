@@ -31,6 +31,7 @@ struct SiteInFrontSearchTests {
     private static let youTube = ("Início - YouTube", "youtube.com")
     private static let gitHub = ("exemplo/projeto: um exemplo", "github.com/exemplo/projeto")
     private static let wikipedia = ("Vulcão – Wikipédia, a enciclopédia livre", "pt.wikipedia.org/wiki/Vulcão")
+    private static let news = ("Notícias de hoje", "example.com/noticias")
     private static let maps = ("Google Maps", "google.com/maps/@-8.05,-34.9,15z")
 
     private static func route(
@@ -84,6 +85,35 @@ struct SiteInFrontSearchTests {
         for field in [nil, ""] {
             let outcome = try await Self.route(said, on: Self.amazon, field: field)
             #expect(outcome.isLocal && outcome.modelCalls == 0, "\(said): \(outcome)")
+        }
+    }
+
+    @Test("An order to search that goes on after which one says what to look for, on any page", arguments: [
+        "pesquisa os melhores do ano", "pesquisa algo pra dor de cabeça", "pesquisa alguma coisa pra fazer em Santos", "pesquisa maior de idade",
+        "pesquisa o mais rápido do mundo", "Pesquisar as piores de 2026", "googla os maiores do mundo", "pesquisa na internet os melhores do ano",
+        "procura na internet algo pra dor de cabeça", "pesquisa os melhores desta semana", "search for bigger than us", "search for something to eat in Porto",
+        "google the best of the year", "look up the fastest in the world",
+    ])
+    func whichOnesOfWhat(_ said: String) async throws {
+        for page in [Self.news, Self.amazon, Self.youTube] {
+            for field in [nil, ""] {
+                let outcome = try await Self.route(said, on: page, field: field)
+                #expect(outcome.isLocal && outcome.modelCalls == 0, "\(said) on \(page.1): \(outcome)")
+            }
+        }
+    }
+
+    @Test("One that stops there, or that only points at something, is still of what is in front", arguments: [
+        "pesquisa um mais barato", "pesquisa outro", "pesquisa os mais novos", "pesquisa um igual a esse", "pesquisa um parecido com esse",
+        "pesquisa um igual a esse celular", "pesquisa um mais barato que esse aí",
+        "search for a cheaper one", "search for something cheaper", "search for something like this one", "search for one like that",
+    ])
+    func whichOneAlone(_ said: String) async throws {
+        for page in [Self.news, Self.amazon] {
+            for field in [nil, ""] {
+                let outcome = try await Self.route(said, on: page, field: field)
+                #expect(outcome.isTheModels, "\(said) on \(page.1): \(outcome)")
+            }
         }
     }
 
@@ -266,6 +296,29 @@ struct SiteInFrontSearchTests {
         }
         let byName = try await Self.route("Versailles, " + said, on: Self.amazon) { Self.overheard($0, isJudged: false) }
         #expect(byName.isLocal && byName.page?.host() == "www.amazon.com.br", "\(said): \(byName)")
+    }
+
+    @Test("After the first words of a conversation, a name with its article may be of somebody in the room", arguments: [
+        "Busca o Pedro na natação", "busca a Marina Lopes", "Procura o Rafael", "Procura a Dona Célia pra mim",
+    ])
+    func namedInAConversation(_ said: String) async throws {
+        for site in [Self.youTube, Self.shop] {
+            for field in [nil, ""] {
+                let later = try await Self.route(said, on: site, field: field) { Self.overheard($0, conversation: .silence) }
+                #expect(later.isTheModels, "\(said): \(later)")
+            }
+            // Its first words, and the ones with the name, are said to the assistant.
+            let first = try await Self.route(said, on: site) { Self.overheard($0, isJudged: false, conversation: .silence) }
+            #expect(first.isLocal && first.page != nil, "\(said): \(first)")
+            let byName = try await Self.route("Versailles, " + said, on: site) { Self.overheard($0, conversation: .silence) }
+            #expect(byName.isLocal && byName.page != nil, "\(said): \(byName)")
+        }
+    }
+
+    @Test("There, a thing is still looked for at once", arguments: ["procura um fone", "busca uma cadeira azul", "pesquisa o Pedro Álvares Cabral", "find a red chair"])
+    func thingInAConversation(_ said: String) async throws {
+        let outcome = try await Self.route(said, on: Self.amazon) { Self.overheard($0, conversation: .silence) }
+        #expect(outcome.isLocal && outcome.modelCalls == 0, "\(said): \(outcome)")
     }
 
     @Test("A search that has no article is as it was", arguments: ["pesquisa fone sem fio", "procura fone sem fio", "search for wireless headphones"])

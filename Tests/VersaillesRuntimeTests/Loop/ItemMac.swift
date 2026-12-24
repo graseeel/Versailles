@@ -36,6 +36,8 @@ final class ItemMac: @unchecked Sendable {
         var shown = 0
         /// What else is on the screen.
         var others: [ScreenElement] = []
+        /// What its window is called. Nil: as the application.
+        var title: String?
         /// How the field of its texts says what it holds: whole, or by its length alone.
         var tellsLengthAlone = false
 
@@ -228,7 +230,7 @@ final class ItemMac: @unchecked Sendable {
                 elements.append(ScreenElement(id: ElementID(rawValue: "e3"), role: .list, rawRole: "AXTable", label: "Lista",
                                               frame: Rect(x: 0, y: 80, width: 280, height: 600), isFocused: true, app: ref))
             }
-            let snapshot = AccessibilitySnapshot(app: ref, windowTitle: ref.name, elements: elements, capturedAt: Date(timeIntervalSince1970: 1_700_000_000),
+            let snapshot = AccessibilitySnapshot(app: ref, windowTitle: app.title ?? ref.name, elements: elements, capturedAt: Date(timeIntervalSince1970: 1_700_000_000),
                                                  focusedElement: elements.first(where: \.isFocused)?.id)
             let metadata = ObservationMetadataExtractor.make(
                 snapshot: snapshot, frontmost: ownIsInFront ? .ownProcess(Self.own) : .external(ref), image: nil,

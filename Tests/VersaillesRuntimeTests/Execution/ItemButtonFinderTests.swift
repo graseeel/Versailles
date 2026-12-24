@@ -62,6 +62,65 @@ struct ItemButtonFinderTests {
         #expect(found("Comenta nesse post: oi", scrolled) == "press reply.1")
     }
 
+    /// Up to the first post, as a reading that ran out of time leaves it; with `none`, up to before it.
+    private func cut(_ screen: AccessibilitySnapshot, none: Bool = false) -> AccessibilitySnapshot {
+        var cut = screen
+        cut.elements = Array(screen.elements.prefix { PostScreens.name($0.id) != (none ? "item.0" : "item.1") })
+        cut.truncated = true
+        return cut
+    }
+
+    /// The same page, further down.
+    private func scrolled(_ screen: AccessibilitySnapshot, by distance: Double) -> AccessibilitySnapshot {
+        var screen = screen
+        let page = screen.elements.firstIndex { $0.rawRole == "AXWebArea" } ?? 0
+        for index in screen.elements.indices where index > page { screen.elements[index].frame?.origin.y -= distance }
+        return screen
+    }
+
+    @Test(arguments: [("Curte esse post", "like"), ("Like this post", "like"), ("Dá RT nesse post", "repost"), ("Repost this post", "repost")])
+    func theOnlyOneOutOfSightIsNotThis(said: String, button: String) {
+        for isCut in [false, true] {
+            func only(_ top: Double, _ height: Double = 260) -> AccessibilitySnapshot {
+                let feed = PostScreens.feed([posts { ($0[0].top, $0[0].height) = (top, height) }[0]])
+                return isCut ? cut(feed) : feed
+            }
+            #expect(found(said, only(300)) == "press \(button).0")
+            #expect(found(said, only(-170)) == "model")
+            // Taller than the page, it is all there is to see.
+            #expect(found(said, only(-3_000, 5_000)) == "press \(button).0")
+        }
+        #expect(found(said, PostScreens.feed([posts { $0[0].top = -170 }[0]]), pointer: Point(x: 600, y: 85)) == "model")
+    }
+
+    /// The channel or the repository is what the page is about, however far down the person is. Of half a page nobody can tell.
+    @Test func theButtonOfThePageItselfMayBeOutOfSight() {
+        for (said, screen, button) in [("Se inscreve nesse canal", PostScreens.video(), "follow"), ("Star this repo", PostScreens.repository(), "save")] {
+            #expect(found(said, scrolled(screen, by: 900)) == "press \(button)")
+            #expect(found(said, cut(screen)) == "press \(button)")
+            #expect(found(said, cut(scrolled(screen, by: 900))) == "model")
+        }
+    }
+
+    @Test func halfAPageMayHaveLeftOutTheOneMeant() throws {
+        func mayBeAnother(_ said: String, _ screen: AccessibilitySnapshot, pointer: Point? = nil) throws -> Bool {
+            ItemButtonFinder(screen).mayBeAnother(try #require(ItemRequest.read(said)), pointer: pointer)
+        }
+        let feed = PostScreens.feed(), under = Point(x: 600, y: 200), away = Point(x: 600, y: 700)
+        for said in ["Dá RT no post da Débora", "Comenta nesse post: oi", "Repost this post", "Reply to the post by Débora saying nice", "Dá RT no segundo post"] {
+            #expect(try mayBeAnother(said, cut(feed)), "\(said)")
+            #expect(try mayBeAnother(said, cut(feed), pointer: away), "\(said)")
+            #expect(try mayBeAnother(said, cut(feed, none: true)), "\(said)")
+            #expect(try !mayBeAnother(said, feed), "\(said)")
+            #expect(try !mayBeAnother(said, cut(PostScreens.feed(posts { $0[0].height = 700 }))), "no room for another: \(said)")
+        }
+        #expect(try !mayBeAnother("Dá RT nesse post", cut(feed), pointer: under))
+        #expect(try !mayBeAnother("Comment on this post: nice", cut(PostScreens.single())), "the page is about it")
+        for said in ["Curte o post da Débora", "Salva esse post", "Like this post", "Dá RT no primeiro post", "Repost the first post", "Comenta nesse post"] {
+            #expect(try !mayBeAnother(said, cut(feed)), "\(said)")
+        }
+    }
+
     @Test func aPageOfOnePostIsAboutThatPost() {
         #expect(found("Curte esse post", PostScreens.single()) == "press like.0")
         #expect(found("Comenta nesse post: oi", PostScreens.single(), pointer: Point(x: 600, y: 700)) == "press reply.0")

@@ -273,7 +273,7 @@ extension TurnRouterEngine: ScreenlessRouting {
         }
         guard [.planner, .decision].contains(decision.route), decision.actions.isEmpty else { return false }
         if localScreenSteps(transcript, on: snapshot, generation: nil, earlier: context.earlier) != nil
-            || itemDeletionStep(transcript, on: snapshot, generation: nil) != nil { return true }
+            || itemDeletionStep(transcript, on: snapshot, calling: context.chosenName, knowsItsName: context.isChosenNameAsked, generation: nil) != nil { return true }
         reportOrdinal(transcript, on: snapshot)
         return false
     }

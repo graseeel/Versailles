@@ -23,6 +23,10 @@ public struct StepSurroundings: Sendable, Hashable {
     public var isAmongDeletedItems = false
     /// The window shows such a place, and the step deletes something outside of it: there is a way back.
     public var showsWhereDeletedThingsStay = false
+    /// The target is one cell of a table whose lines have several, and not the whole of its line.
+    public var isACellOfATable = false
+    /// How many messages go with the line of an e-mail that stands for a conversation; zero when nobody knows how many. Nil for one message.
+    public var messages: Int?
 
     /// What is selected in the text that takes the step.
     public var selectedText = SelectedText.unknown
@@ -87,7 +91,7 @@ extension TargetContext {
     /// Takes what is around the target for true, or forgets what would let the step go. The words of a question stay either way.
     mutating func settleSurroundings(askedBy speaker: RequestSpeaker, isSuspected: Bool) {
         // The window that would say so is the one under suspicion.
-        if isSuspected { surroundings.showsWhereDeletedThingsStay = false }
+        if isSuspected { (surroundings.showsWhereDeletedThingsStay, surroundings.isACellOfATable) = (false, false) }
         // The volume and the place in a video never ask (product rule), whoever spoke, whatever sounds and wherever the player is: the same
         // control takes it back.
         let isAPlayers = surroundings.movesAPlayer && !isSuspected

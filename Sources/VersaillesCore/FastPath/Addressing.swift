@@ -55,6 +55,18 @@ public enum Addressing: Sendable {
         )
     }
 
+    /// How many words call the assistant at the start of `words`: 2 in "ei, Versailles, pode cancelar", 0 when none do.
+    public static func lengthOfTheName(_ words: [String], config: FastPathConfig = .default) -> Int {
+        let said = words.joined(separator: " ")
+        let called = stripWake(normalized: said, original: said, config: config)
+        return called.hasWakeWord ? words.count - called.words.count : 0
+    }
+
+    /// Whether the name is among `words`, at their end too: "pode cancelar, Versailles".
+    public static func saysTheName(_ words: [String], config: FastPathConfig = .default) -> Bool {
+        words.contains(where: config.wakeWordVariants.contains)
+    }
+
     /// Whether the utterance is addressed locally (fastpath.md §1.2, §1.3):
     /// wake word, or open session with a command-shaped utterance.
     public static func isAddressed(
@@ -71,6 +83,9 @@ public enum Addressing: Sendable {
     /// for the agent (imperative verb first, or polite/request lead-ins).
     public static func isCommandShaped(words: [String]) -> Bool {
         guard let first = words.first else { return false }
+        // "Pode cancelar", with no name: said to somebody in the room, or on the phone. A longer one is told with the name
+        // still there (`HeardVoice`): here it would be lost for whoever called.
+        if words.count < 4, !saysTheName(words), StopPhrases.asksOnlyToCancel(normalized: words.joined(separator: " ")) { return false }
         let leads: Set<String> = [
             "por", "pode", "voce", "consegue", "rapido", "agora", "e", "please", "can", "now", "and"
         ]

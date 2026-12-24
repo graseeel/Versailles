@@ -79,6 +79,10 @@ struct WindowsApplicationNamesTests {
             "calc": Resolved(path: #"C:\Windows\System32\calc.exe"#, displayName: "Calculator", isShortcut: false),
             "calculadora": Resolved(path: #"C:\Windows\System32\calc.exe"#, displayName: "Calculator", isShortcut: false),
             "regedit": Resolved(path: #"C:\Windows\regedit.exe"#, displayName: "Registry Editor", isShortcut: false),
+            "winword.exe": Resolved(path: #"C:\Program Files\Office16\WINWORD.EXE"#, displayName: "WINWORD", isShortcut: false),
+            "word": Resolved(path: #"C:\Program Files\Office16\WINWORD.EXE"#, displayName: "Word", isShortcut: false),
+            "excel": Resolved(path: #"C:\Program Files\Office16\EXCEL.EXE"#, displayName: "Excel", isShortcut: false),
+            "powerpoint": Resolved(path: #"C:\Program Files\Office16\POWERPNT.EXE"#, displayName: "PowerPoint", isShortcut: false),
         ]
         func store(_ name: String, _ path: String, _ id: String) -> (String, Resolved) {
             (name.lowercased(), Resolved(path: path, displayName: name, isShortcut: false, storeID: id))
@@ -99,12 +103,15 @@ struct WindowsApplicationNamesTests {
         ("abre as configurações", "Settings"), ("abre os ajustes", "Settings"), ("open settings", "Settings"),
         ("abre as preferências do sistema", "Settings"), ("abre o correio", "Outlook"), ("open mail", "Outlook"),
         ("abre o relógio", "Clock"), ("open the clock", "Clock"),
+        ("abre o Word", "Word"), ("open Word", "Word"), ("abre o Microsoft Word", "Word"), ("abre o Excel", "Excel"),
+        ("open Microsoft Excel", "Excel"), ("abre o PowerPoint", "PowerPoint"), ("abre o Microsoft PowerPoint", "PowerPoint"),
     ])
     func whatWindowsBringsOpensByItsName(_ request: String, _ app: String) {
         #expect(Self.actions(for: request) == [.openApplication(name: app)])
     }
 
-    @Test(arguments: ["abra a calculadora de juros do banco", "open the settings of this page"])
+    @Test(arguments: ["abra a calculadora de juros do banco", "open the settings of this page", "abre o excel de vendas de julho",
+                      "open the word document on the desktop"])
     func aThingThatOnlyStartsLikeAnAppIsNotOne(_ request: String) {
         #expect(Self.actions(for: request).isEmpty)
     }

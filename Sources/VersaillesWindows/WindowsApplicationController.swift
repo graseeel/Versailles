@@ -222,6 +222,11 @@ public final class WindowsApplicationController: ApplicationController, @uncheck
         // "System Settings" and "Mail" are the names the grammar gives to every way of asking for them.
         "systemsettings": ("Settings", ["System Settings", "Ajustes", "Definições", "Configurações", "Definições do Windows", "Configurações do Windows"]),
         "olk": ("Outlook", ["Mail"]),
+        // Of the Office. The grammar's aliases ("word") lead to the names on the Mac, which here are only the other name.
+        "winword": ("Word", ["Microsoft Word"]),
+        "excel": ("Excel", ["Microsoft Excel"]),
+        "powerpnt": ("PowerPoint", ["Microsoft PowerPoint"]),
+        "onenote": ("OneNote", ["Microsoft OneNote"]),
         "windowsterminal": ("Terminal", ["Windows Terminal"]),
         "windowscamera": ("Camera", ["Câmera"]),
         "time": ("Clock", ["Relógio"]),

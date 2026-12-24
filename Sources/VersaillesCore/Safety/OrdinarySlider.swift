@@ -12,15 +12,22 @@ public enum OrdinarySlider {
         let own = [slider.title, slider.label, slider.placeholder, slider.help].compactMap { $0 }
         let all = own + [slider.value].compactMap { $0 } + texts
         guard !all.contains(where: { $0.contains { "$€£¥₿".contains($0) } }) else { return false }
-        return committing.isDisjoint(with: all.flatMap(words)) && !(own.isEmpty ? texts : own).flatMap(words).allSatisfy(saysNothing)
+        return committing.union(lasting).isDisjoint(with: all.flatMap(words)) && !(own.isEmpty ? texts : own).flatMap(words).allSatisfy(saysNothing)
     }
 
     private static func words(_ text: String) -> [String] { RequestIntent.words(SafetyTextAnalysis.normalized(text)) }
 
     private static func saysNothing(_ word: String) -> Bool { naming.contains(word) || word.allSatisfy(\.isNumber) }
     private static let naming: Set<String> = [
-        "controle", "deslizante", "barra", "slider", "control", "bar", "range", "o", "a", "do", "da", "de", "the", "of", "input",
+        "controle", "botao", "deslizante", "barra", "slider", "control", "bar", "range", "o", "a", "do", "da", "de", "the", "of", "input",
     ]
+
+    /// What it deletes and when, who may see or enter, and money that goes out: "Excluir mensagens após", "Privacidade", "Saque".
+    private static let lasting: Set<String> = ActionVerbs.delete.union(ActionVerbs.empty).union([
+        "limpar", "clear", "manter", "guardar", "keep", "retencao", "retention", "privacidade", "privacy", "seguranca", "security", "permitir", "allow",
+        "permissao", "permissoes", "permission", "permissions", "acesso", "access", "compartilhar", "compartilhamento", "share", "sharing", "bloqueio", "lock",
+        "transferencia", "transferir", "transfer", "saque", "sacar", "withdraw", "withdrawal", "deposito", "deposit", "aporte", "resgate", "gasto", "gastos", "spending",
+    ])
 
     private static let committing: Set<String> = [
         // Money.

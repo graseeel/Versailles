@@ -1402,8 +1402,10 @@ public actor SessionCoordinator {
         let pendingSpeculation = self.pendingPreparedRoute
         self.pendingPreparedRoute = nil
 
-        // "Versailles recebeu dez milhões de visitantes": the name was only the subject, and nothing is asked.
-        if transcript.origin == .wakePhrase, CalledByName.tellsAboutTheName(transcript.text) {
+        // "Versailles recebeu dez milhões de visitantes": the name was only the subject, and nothing is asked. Over the sound of this Mac, a
+        // remark with the order only after it may be a video's ("Versailles, acabou o café, abre o site").
+        if transcript.origin == .wakePhrase, CalledByName.tellsAboutTheName(transcript.text) || transcript.mayBeTheLoudspeaker
+            && CalledByName.reading(of: transcript.text, paused: true) != .request && LongerSentence.asksAfterARemark(transcript.text) {
             diagnose("set aside reason=aboutTheName")
             await dependencies.router.cancelSpeculation()
             if activeTurnTask == nil, pendingConfirmation == nil { await endRequestWithNothingToDo() }

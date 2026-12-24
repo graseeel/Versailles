@@ -39,7 +39,7 @@ enum DialogPurpose {
         guard let dialog = target.dialogText, let purpose = read(dialog) else { return nil }
         // In the panel about a reminder or an event of the person's, "Comprar ração" is what it is called. One that asks something, or that
         // shows an amount, may charge.
-        let isAboutAnItem = !target.isWebPage && ItemName.keepsTheirThings(target.app) && !dialog.contains("?")
+        let isAboutAnItem = !target.isWebPage && ItemName.keepsTheirThings(target.element?.app) && !dialog.contains("?")
             && !RiskClassifier.namesAnAmount(SafetyTextAnalysis.normalized(dialog))
         return purpose == .pay && isAboutAnItem ? nil : purpose
     }

@@ -101,8 +101,14 @@ public struct Transcript: Hashable, Codable, Sendable {
     /// Who may have said the words, for the safety gate. A conversation the person opened knows what it heard them
     /// over; for the rest, `soundPlaying` as in `RequestOrigin.speaker(soundPlaying:)`. Sound heard while they were said
     /// counts even when it is over by now, unless they were measured. Somebody in the room of an open conversation, over
-    /// sound, is anyone: what plays may have led them to speak, or spoken with them.
+    /// sound, is anyone: what plays may have led them to speak, or spoken with them. Words that may be for somebody else are
+    /// overheard at most, even when the model takes them: nobody but the model says that they are a request.
     public func speaker(soundPlaying: Bool?) -> RequestSpeaker {
+        let speaker = whoSpoke(soundPlaying: soundPlaying)
+        return goesOn == .perhaps ? speaker.lessTrusted(.overheard) : speaker
+    }
+
+    private func whoSpoke(soundPlaying: Bool?) -> RequestSpeaker {
         switch (conversation, measured) {
         case (.silence, _), (.playing, .silence): .person
         case (.playing, .room): .anyone

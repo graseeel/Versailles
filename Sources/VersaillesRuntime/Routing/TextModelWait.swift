@@ -22,6 +22,11 @@ public struct TextModelWaitLimits: Hashable, Sendable {
     public var betweenText: Duration
     /// `firstText` for a first try, after which one new try follows; never longer than `firstText`.
     public var firstTextBeforeNewTry: Duration
+    /// From the request to the end of the first line, for words that may be for somebody else (`GoingOn.perhaps`): nobody waits for that
+    /// answer, and a late one cuts into a talk.
+    public var firstLineInDoubt: Duration = .seconds(3)
+    /// Whether the first line, and not only its beginning, is due by `firstText`.
+    var owesTheFirstLine = false
 
     public init(firstText: Duration = .seconds(15), betweenText: Duration = .seconds(10),
                 firstTextBeforeNewTry: Duration = .seconds(8)) {
@@ -38,6 +43,14 @@ public struct TextModelWaitLimits: Hashable, Sendable {
         guard !newTry else { return self }
         var limits = self
         limits.firstText = min(firstText, firstTextBeforeNewTry)
+        return limits
+    }
+
+    /// The limits for the call that says whether words in doubt are for the assistant. No new try follows it.
+    var inDoubt: TextModelWaitLimits {
+        var limits = forAttempt(newTry: false)
+        limits.firstText = min(limits.firstText, firstLineInDoubt)
+        limits.owesTheFirstLine = true
         return limits
     }
 }
@@ -238,6 +251,7 @@ enum TextModelWait {
         private var lastText: ContinuousClock.Instant?
         private var firstText: Duration?
         private var characters = 0
+        private var wroteALine = false
         private var model: String?
         private var reasoningEffort: String?
         private var cachedInputTokens: Int?
@@ -258,6 +272,8 @@ enum TextModelWait {
                 if firstText == nil { firstText = startedAt.duration(to: now) }
                 lastText = now
                 characters += text.count
+                // Longer than the word that turns them down, it is a step or an answer, however long its line takes.
+                wroteALine = wroteALine || text.contains(where: \.isNewline) || characters > PlannerPromptBuilder.notForItLine.count + 2
             case let .finished(usage):
                 model = usage.model
                 reasoningEffort = usage.reasoningEffort
@@ -277,7 +293,7 @@ enum TextModelWait {
         /// When the current limit passes; nil once the answer finished or a limit already passed.
         func nextDeadline(_ limits: TextModelWaitLimits) -> ContinuousClock.Instant? {
             guard !finished, !expired else { return nil }
-            if let lastText { return lastText.advanced(by: limits.betweenText) }
+            if let lastText, wroteALine || !limits.owesTheFirstLine { return lastText.advanced(by: limits.betweenText) }
             return startedAt.advanced(by: limits.firstText)
         }
 

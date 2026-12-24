@@ -133,6 +133,8 @@ struct ItemAnswered: Sendable {
     let reply: ItemQuestion.Reply
     /// As it was heard: a request like any other when the page is no longer the one asked about.
     let heard: Transcript
+    /// The assistant's name came before it, so it is for nobody else in the room.
+    var isNamed = false
 
     /// The request asked about, as said by who answered. Who counts for the safety gate is `speaker(_:)`.
     var transcript: Transcript {

@@ -41,6 +41,13 @@ extension WindowsVoiceModels {
         #expect(try Self.models(installed: both, choice: WindowsVoiceModels.off).0.inUse == nil)
     }
 
+    @Test func theChoiceIsThereTheNextTimeTheAppOpens() async throws {
+        let (models, root) = try Self.models()
+        defer { UserDefaults.standard.removePersistentDomain(forName: root.lastPathComponent) }
+        await models.perform(.off)
+        #expect(try UserDefaults.written(root.lastPathComponent)[WindowsVoiceModels.choiceKey] as? String == WindowsVoiceModels.off)
+    }
+
     @Test func aModelWithoutItsLastFileIsNotInstalled() throws {
         let (models, _) = try Self.models(installed: [.parakeet])
         try FileManager.default.removeItem(at: #require(models.folder(of: .parakeet)).appendingPathComponent("encoder.int8.onnx"))

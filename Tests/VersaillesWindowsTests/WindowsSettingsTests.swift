@@ -15,6 +15,15 @@ final class Asked: @unchecked Sendable {
     func take() -> [String] { lock.withLock { defer { all = [] }; return all } }
 }
 
+extension UserDefaults {
+    /// What the next opening of the app finds.
+    static func written(_ suite: String) throws -> [String: Any] {
+        let folder = try #require(ProcessInfo.processInfo.environment["LOCALAPPDATA"])
+        guard let data = try? Data(contentsOf: URL(fileURLWithPath: folder).appendingPathComponent(suite + ".plist")) else { return [:] }
+        return try #require(PropertyListSerialization.propertyList(from: data, format: nil) as? [String: Any])
+    }
+}
+
 /// Settings that save apart from the person's, with a provider that always answers.
 struct Bench {
     let suite = "ajustes-\(UUID().uuidString)"
@@ -134,6 +143,26 @@ private extension SettingsLine {
             #expect(before.count == after.count && zip(before, after).allSatisfy { $0 == $1 || $0.id == id }, "\(id)")
         }
         #expect(changed == Set(Self.read.keys), "the table has what the window has")
+    }
+
+    /// Foundation keeps a change in memory here until it is told to write it: the app opened again as if nothing had been chosen.
+    @Test func whatWasChosenIsThereTheNextTimeTheAppOpens() async throws {
+        let bench = try Bench()
+        defer { bench.end() }
+        await bench.take("theme\tdark", "typing\tpaste")
+        #expect(try UserDefaults.written(bench.suite)[PillThemeSettings.themeKey] as? String == "dark")
+        #expect(try UserDefaults.written(bench.suite)[TypingSettings.typingModeKey] as? String == "paste")
+    }
+
+    /// The volume to give back after a crash is worth nothing in the memory of the app that crashed.
+    @Test func theVolumeToGiveBackIsWrittenBeforeItIsLowered() throws {
+        let bench = try Bench()
+        defer { bench.end() }
+        let record = ListeningVolume.Record.kept(in: bench.defaults)
+        record.save(["saída": .init(before: 0.8, put: 0.16, moving: true)])
+        #expect(try UserDefaults.written(bench.suite)[ListeningVolume.Record.key] != nil)
+        record.save([:])
+        #expect(try UserDefaults.written(bench.suite)[ListeningVolume.Record.key] == nil)
     }
 
     @Test func restoringPutsTheQuestionsBack() async throws {

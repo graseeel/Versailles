@@ -134,6 +134,8 @@ public actor WindowsSettings {
 
     /// One thing done in the window: `"id\tvalue"`.
     func take(_ change: String) async {
+        // Foundation keeps what is set in memory here until it is told to write it.
+        defer { defaults.synchronize() }
         let parts = change.split(separator: "\t", maxSplits: 1, omittingEmptySubsequences: false).map(String.init)
         let (id, value) = (parts[0], parts.count > 1 ? parts[1] : "")
         let on = value == "1"

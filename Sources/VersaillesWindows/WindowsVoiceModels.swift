@@ -161,6 +161,8 @@ actor WindowsVoiceModels {
     @discardableResult
     private func choose(_ id: String) -> Task<Void, Never>? {
         defaults.set(id, forKey: Self.choiceKey)
+        // The download may end long after the window was closed: nothing else would write it.
+        defaults.synchronize()
         if case .failed = phase { phase = .idle }
         return changed?()
     }

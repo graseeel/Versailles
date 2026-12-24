@@ -35,16 +35,24 @@ public actor ListeningVolume {
         var save: @Sendable ([String: Lowered]) -> Void
 
         static let key = "Versailles.loweredVolume"
-        static let standard = Record(
-            load: {
-                UserDefaults.standard.data(forKey: key).flatMap { try? JSONDecoder().decode([String: Lowered].self, from: $0) } ?? [:]
-            },
-            save: { lowered in
-                guard !lowered.isEmpty, let data = try? JSONEncoder().encode(lowered) else {
-                    return UserDefaults.standard.removeObject(forKey: key)
-                }
-                UserDefaults.standard.set(data, forKey: key)
-            })
+        static let standard = kept(in: .standard)
+
+        static func kept(in defaults: UserDefaults) -> Record {
+            // `UserDefaults` is thread safe, but not marked `Sendable`.
+            nonisolated(unsafe) let store = defaults
+            return Record(
+                load: { store.data(forKey: key).flatMap { try? JSONDecoder().decode([String: Lowered].self, from: $0) } ?? [:] },
+                save: { lowered in
+                    #if os(Windows)
+                    // Foundation keeps it in memory here until it is told to write it.
+                    defer { store.synchronize() }
+                    #endif
+                    guard !lowered.isEmpty, let data = try? JSONEncoder().encode(lowered) else {
+                        return store.removeObject(forKey: key)
+                    }
+                    store.set(data, forKey: key)
+                })
+        }
     }
 
     /// `UserDefaults` key of "Abaixar o som enquanto você fala". Absent until the person chooses.

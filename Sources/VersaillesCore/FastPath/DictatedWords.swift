@@ -80,26 +80,30 @@ enum DictatedWords: Equatable {
     }
 
     /// "No chat tô chegando", "embaixo, ligar pro João": with no colon, nothing but the sense tells where the text begins. "No final, deu certo"
-    /// is the text.
+    /// is the text, and so is what says how that place is: "no grupo tem gente nova".
     private static func opensWithAPlace(_ said: LiveSpeechTokens) -> Bool {
         let words = said.words.drop(while: there.contains)
         guard let first = words.first else { return false }
         if let end = words.indices.dropFirst().prefix(4).first(where: { followsAPause($0, in: said) }), !WritingRequest.isOfATextEnd(words[..<end]), ends(Array(words[..<end])) != nil { return true }
         let next = words.dropFirst().first
         // "Embaixo ligar pro João". "Embaixo da mesa" and "below the bridge" are of the text.
-        if ["embaixo", "abaixo", "below", "underneath"].contains(first), let next, !["de", "do", "da", "dos", "das", "the", "of"].contains(next) { return true }
+        if ["embaixo", "abaixo", "below", "underneath"].contains(first), let next, !["de", "do", "da", "dos", "das", "the", "of"].contains(next) { return !thereIsBelow.contains(next) }
         let name = words.dropFirst().drop(while: articles.contains)
         // "In the chat", "in the message box".
-        return prepositions.contains(first) && (1...2).contains { name.count > $0 && fields.contains(name.prefix($0).joined(separator: " ")) }
+        return prepositions.contains(first) && (1...2).contains {
+            name.count > $0 && fields.contains(name.prefix($0).joined(separator: " ")) && !thereIs.contains(name[name.startIndex + $0])
+        }
     }
 
-    /// "Oi no chat", "reunião às dez no canal", "bom dia em inglês": said last, it is as much of the order as of the text ("te vejo no canal"). "A
-    /// festa é no canal" is all of it the text, and so is a long one.
+    /// "Oi no chat", "reunião às dez no canal", "bom dia em inglês": said last, it is as much of the order as of the text. "A festa é no canal" and
+    /// "te vejo no grupo" are all of it the text, and so is a long one.
     private static func closesWithWhereOrHow(_ said: LiveSpeechTokens) -> Bool {
         guard said.words.count <= 8, let last = said.words.last, chats.contains(last) || WritingRequest.isLanguage(last) else { return false }
         var lead = said.words.dropLast()
         if chats.contains(last), let article = lead.last, articles.contains(article) { lead.removeLast() }
         guard let first = lead.popLast(), chats.contains(last) ? prepositions.contains(first) : ["em", "in"].contains(first), !lead.isEmpty else { return false }
+        // "Tô no grupo", "avisei no canal", "manda no chat". In "oi gente no grupo" they are called.
+        if chats.contains(last), lead.first == "to" || lead.indices.contains(where: { speaking.contains(lead[$0]) && (lead[$0] != "gente" || lead[..<$0].last == "a") }) || lead.last.map({ $0.hasSuffix("ei") || CalledByName.isVerbOfAnOrder($0) }) == true { return false }
         return !isAVerb(lead.count - 1, in: said)
     }
 
@@ -122,11 +126,18 @@ enum DictatedWords: Equatable {
         let words = said.words
         if isToSomebody(words.drop(while: there.contains), in: said, isWriting: isWriting) { return true }
         guard let at = words.indices.prefix(10).first(where: { ["que", "that"].contains(words[$0]) || isTelling(words[$0...]) }) else { return false }
-        // "Que pena" and "that sounds good" are the words.
-        guard at > 0 else { return isTelling(words[...]) || WordsToWrite.withoutThat(said.text) != nil }
+        // "Que pena" and "that sounds good" are the words, and so is what a message opens with: "lembrando que amanhã não tem aula".
+        guard at > 0 else { return isTelling(words[...]) && !["lembrando", "confirmando", "confirming"].contains(words[0]) || WordsToWrite.withoutThat(said.text) != nil }
+        // "Ana, que bom te ver".
+        if words[at] == "que", isExclaimed(words[(at + 1)...]) { return false }
         // "Uma resposta curta dizendo que eu topo". "Um cara dizendo que chove" is of the text.
         if at <= 4, isTelling(words[at...]), words[..<at].contains(where: { WritingRequest.isText($0) || ofAForm.contains($0) }) { return true }
         return isOnlyWhereAndToWhom(words[..<at], in: said)
+    }
+
+    /// "Que saudade", "que bom te ver": said in those very words. "Que horas são" asks, and "que bom dia" is a greeting that is told.
+    private static func isExclaimed(_ rest: ArraySlice<String>) -> Bool {
+        rest.first.map(WordsToWrite.exclaimed.subtracting(["dia", "hora", "horas"]).contains) == true && !["dia", "tarde", "noite"].contains(rest.dropFirst().first)
     }
 
     /// What somebody is told, for when no model is there to put it in other words: "Eu chego tarde" of "pra ela que eu chego tarde".
@@ -150,8 +161,9 @@ enum DictatedWords: Equatable {
             if ends(Array(rest)) != nil { return true }
             if rest.starts(with: ["de", "volta"]) { rest = rest.dropFirst(2); continue }
             if there.contains(first) || whom.contains(first) || ["isso", "isto", "por", "favor", "please", "embaixo", "abaixo", "below"].contains(first) { rest = rest.dropFirst(); continue }
-            // To somebody, up to the "que": "para o pessoal da obra que".
-            if isTo(rest) || ["my", "our"].contains(first) || isAName(rest.startIndex, in: said) && rest.count <= 3 { return true }
+            // To somebody, up to the "que": "para o pessoal da obra que". "Ana disse que vem" and "my friend said that" tell it themselves.
+            let saysSo = rest.indices.dropFirst().contains { isAVerb($0, in: said) || shown.contains(said.words[$0]) || CalledByName.isVerbOfAnOrder(said.words[$0]) }
+            if isTo(rest) || !saysSo && (["my", "our"].contains(first) && rest.count == 2 || isAName(rest.startIndex, in: said) && rest.count <= 3) { return true }
             let name = rest.dropFirst().drop(while: articles.contains)
             guard prepositions.contains(first), let thing = name.first, fields.contains(thing) || OpenMicrophoneFilter.screenThings.contains(thing) else { return false }
             rest = name.dropFirst().drop { fields.contains($0) || ["de", "texto", "mensagem"].contains($0) }
@@ -164,14 +176,16 @@ enum DictatedWords: Equatable {
         guard isTo(words) else { return false }
         let person = words.dropFirst().drop(while: owners.contains)
         guard let first = person.first else { return false }
+        // "Pra mim tá bom" and "pra mim tanto faz" are said.
+        if ["mim", "me"].contains(first), person.indices.dropFirst().prefix(2).contains(where: { isAVerb($0, in: said) }) { return false }
         if whom.contains(first) { return isWriting || words.count == 2 }
         return isWriting && (OpenMicrophoneFilter.family.contains(first) || isAName(person.startIndex, in: said))
     }
 
-    /// "Pra", "to", and the "à" of "à minha mãe". "Para de chorar" and "to be" are the words.
+    /// "Pra", "to", and the "à" of "à minha mãe". "Para de chorar", "pra semana que vem" and "to be" are the words.
     private static func isTo(_ words: ArraySlice<String>) -> Bool {
         guard let first = words.first, let next = words.dropFirst().first else { return false }
-        if ["pra", "para", "pro", "pros", "pras", "to"].contains(first) { return !["de", "be", "do"].contains(next) }
+        if ["pra", "para", "pro", "pros", "pras", "to"].contains(first) { return !["de", "be", "do"].contains(next) && !whens.contains(next) }
         return ["a", "ao", "aos"].contains(first) && (whom.contains(next) || ["minha", "meu", "nossa", "nosso"].contains(next))
     }
 
@@ -191,10 +205,9 @@ enum DictatedWords: Equatable {
         guard let first = words.first else { return false }
         // "Aqui o valor da luz".
         if there.contains(first), words.count > 1 { return points(LiveSpeechTokens(said.text(from: 1))) }
-        // "O que eu copiei", "what I said"; "o que é fotossíntese" and "what a day" are the words.
-        for (opening, whose) in [(["o", "que"], ofSomebody), (["aquele", "que"], ofSomebody), (["aquela", "que"], ofSomebody), (["what"], theySay)] where words.starts(with: opening) {
-            guard words.count > opening.count, said.text.last != "?" else { return false }
-            return whose.contains(words[opening.count]) || !shown.isDisjoint(with: words)
+        // "O que eu copiei", "what I said"; "o que você quer jantar" and "what we need is time" are the words.
+        for opening in [["o", "que"], ["aquele", "que"], ["aquela", "que"], ["what"]] where words.starts(with: opening) {
+            return said.text.last != "?" && whereItWasShown(words, in: said) != nil
         }
         let isThis = ["this", "that"].contains(first) && (words.count == 1 || prepositions.contains(words[1]) || besides.contains { words.dropFirst().starts(with: $0) })
         if ["isso", "isto", "aquilo", "it"].contains(first) || isThis { return isOnlyWhich(words.dropFirst(), in: said) }
@@ -206,17 +219,23 @@ enum DictatedWords: Equatable {
         guard words.count > 1, owners.contains(first) else { return false }
         // "A mesma coisa embaixo".
         if ["mesma", "same"].contains(words[1]), words.count > 2, ["coisa", "thing"].contains(words[2]) { return isOnlyWhich(words.dropFirst(3), in: said) }
-        // "A frase que eu falei", "the link I copied".
-        if words.count <= 8, !shown.isDisjoint(with: words[2...]), words[2...].contains(where: ["que", "that", "i", "you", "he", "she"].contains) { return true }
+        // "A frase que eu falei", "the link I copied", and not "minha irmã disse que vem".
+        if words.count <= 8, let at = whereItWasShown(words[2...], in: said), words[2..<at].contains(where: ["que", "that", "i", "you", "he", "she"].contains) { return true }
         if words.dropFirst().starts(with: ["e", "mail"]) { return isOnlyWhich(words.dropFirst(3), in: said) }
         return (toLookUp.contains(words[1]) || FieldTypingRequest.thingsToLookUp.subtracting(["e", "que"]).contains(words[1])) && isOnlyWhich(words.dropFirst(2), in: said)
     }
 
-    /// Whether `rest`, after the thing that is pointed at, only says which one it is or where to put it.
+    /// "Falei", "copied", "na tela": the word that says the thing was said, sent or is on the screen, when nothing is told of it after.
+    private static func whereItWasShown(_ words: ArraySlice<String>, in said: LiveSpeechTokens) -> Int? {
+        words.firstIndex(where: shown.contains).flatMap { at in words[(at + 1)...].indices.contains { isAVerb($0, in: said) } ? nil : at }
+    }
+
+    /// Whether `rest`, after the thing that is pointed at, only says which one it is or where to put it. "Esse fim de semana a gente se vê" goes on.
     private static func isOnlyWhich(_ rest: ArraySlice<String>, in said: LiveSpeechTokens) -> Bool {
         guard let next = rest.first else { return true }
-        if ["que", "that"].contains(next) { return true }
-        guard !rest.indices.contains(where: { isAVerb($0, in: said) }) else { return false }
+        // "O link que você mandou não abre" is said of it.
+        if ["que", "that"].contains(next) { return !rest.contains(where: shown.contains) || whereItWasShown(rest, in: said) != nil }
+        guard !rest.indices.contains(where: { isAVerb($0, in: said) || speaking.contains(said.words[$0]) }) else { return false }
         return ["de", "do", "da", "dos", "das", "of", "dele", "dela", "deles", "delas", "ao", "from"].contains(next) || prepositions.contains(next) || there.contains(next)
             || besides.contains { rest.starts(with: $0) } || rest.count == 1 && ["total", "final", "inteiro", "inteira", "todo", "toda", "certo", "certa", "one", "amount"].contains(next)
     }
@@ -225,7 +244,7 @@ enum DictatedWords: Equatable {
     private static func isAVerb(_ index: Int, in said: LiveSpeechTokens) -> Bool {
         let word = said.words[index], written = said.text[said.tokens[index].range]
         if ["e", "da", "esta"].contains(word) { return ["é", "dá", "está"].contains(written.lowercased()) }
-        return verbs.contains(word) && written.first?.isUppercase == false
+        return (verbs.contains(word) || CalledByName.isPast(word)) && written.first?.isUppercase == false
     }
 
     // MARK: - What to do with it
@@ -248,8 +267,8 @@ enum DictatedWords: Equatable {
             guard isJoined || closing != nil || followsAPause(start, in: said) || isWithout else { continue }
             let isNot = isWithout || ["nao", "nunca", "dont"].contains(rest.first), isNotInTwo = [["don", "t"], ["do", "not"]].contains { rest.starts(with: $0) }
             guard isNot || isNotInTwo else {
-                // "Mas segura". With no "mas" it may be what somebody is told: "tô indo, espera".
-                guard isBut, let verb = rest.first, holding.contains(verb) else { continue }
+                // "Mas segura". With no "mas" it may be what somebody is told: "tô indo, espera"; and "mas espera", "mas deixa" always may.
+                guard isBut, let verb = rest.first, ["segura", "segure", "hold"].contains(verb) else { continue }
                 return isNothingMore(rest.dropFirst(), in: said) ? .from(start) : .perhaps
             }
             rest = rest.dropFirst(isNot ? 1 : 2)
@@ -292,6 +311,9 @@ enum DictatedWords: Equatable {
     private static let there: Set<String> = ["aqui", "ai", "ali", "la", "here", "there", "back"]
     private static let introducing: [[String]] = [["isso"], ["isto"], ["o", "seguinte"], ["assim"], ["this"], ["that"], ["it"], ["the", "following"]]
     private static let following: Set<String> = ["seguinte", "seguintes", "following", "esse", "essa", "este", "esta", "this"]
+    /// After a place, what says how it is there: "no grupo tem gente nova", "abaixo segue a lista".
+    private static let thereIs: Set<String> = ["tem", "tinha", "ha", "has", "there"]
+    private static let thereIsBelow = thereIs.union(["segue", "seguem", "vai", "vao", "ta", "esta", "estao", "assinado", "assinados", "is", "are"])
     private static let articles: Set<String> = ["o", "a", "os", "as", "the"]
     private static let owners: Set<String> = ["o", "a", "os", "as", "meu", "minha", "nosso", "nossa", "seu", "sua", "the", "my", "our", "your"]
     private static let demonstratives: Set<String> = [
@@ -325,13 +347,11 @@ enum DictatedWords: Equatable {
         "dizendo", "avisando", "pedindo", "perguntando", "explicando", "respondendo", "confirmando", "agradecendo", "lembrando", "informando", "convidando", "desejando", "parabenizando",
         "asking", "explaining", "replying", "confirming", "thanking", "reminding", "informing", "inviting", "wishing", "congratulating",
     ]
-    /// After "o que" and "what": whoever said it, or where it is.
-    private static let ofSomebody: Set<String> = [
-        "eu", "ele", "ela", "eles", "elas", "voce", "a", "o", "ta", "esta", "tem", "tava", "estava", "aparece", "falei", "disse", "copiei", "selecionei",
-    ]
-    private static let theySay: Set<String> = ["i", "he", "she", "you", "they", "we"]
+    /// Who speaks and whom they speak to: with one of them it is a sentence of its own.
+    private static let speaking: Set<String> = ["eu", "gente", "voce", "me", "te", "se", "i", "you", "we"]
     private static let shown: Set<String> = [
-        "falei", "disse", "copiei", "selecionei", "mandou", "mandei", "falou", "tela", "selecionado", "selecionada", "copiado", "copiada", "said", "copied", "selected", "sent", "screen",
+        "falei", "disse", "copiei", "selecionei", "mandou", "mandei", "falou", "aparece", "tela", "escrito", "escrita", "selecionado", "selecionada", "copiado", "copiada",
+        "said", "copied", "selected", "sent", "screen", "written",
     ]
     private static let toLookUp: Set<String> = [
         "total", "subtotal", "preco", "soma", "saldo", "quantia", "quantidade", "resposta", "media", "horario", "hora", "time", "price", "sum", "amount", "balance", "answer", "average", "quantity",

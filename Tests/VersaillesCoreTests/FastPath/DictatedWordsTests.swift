@@ -42,7 +42,7 @@ struct DictatedWordsTests {
     @Test(arguments: [
         "escreve no canal reunião às dez", "escreve no chat tô chegando", "escreve aí no grupo todo mundo topa", "escreve embaixo, ligar pro João", "escreve embaixo ligar pro João",
         "digita em cima, Compras", "escreve numa linha nova, comprar pão", "write in the chat I'm on my way", "write below, call John", "type in the message box hello",
-        "escreve oi no chat", "digita reunião às dez no canal", "escreve bom dia em inglês", "type hello in the chat", "write good morning in Spanish",
+        "escreve oi no chat", "escreve oi gente no grupo", "digita reunião às dez no canal", "escreve bom dia em inglês", "type hello in the chat", "write good morning in Spanish",
     ])
     func aPlaceWithNoColonIsForTheModel(_ said: String) { #expect(isLeft(said), "\(decision(said).actionLines)") }
 
@@ -84,6 +84,19 @@ struct DictatedWordsTests {
         ("write now that I think about it, yes", "now that I think about it, yes"),
     ])
     func theSameWordsInATextAreDictated(_ said: String, _ text: String) { #expect(typed(said) == text) }
+
+    /// It opens or ends like an order about the text, and is a sentence as people say it.
+    @Test("a plain sentence is typed at once, with all its words", arguments: [
+        "te vejo no grupo", "tô no grupo", "avisei no canal", "manda no grupo", "no grupo tem gente nova", "na caixa tem seis ovos", "abaixo segue a lista",
+        "João que bom te ver", "aí que susto", "Ana disse que vem", "Pedro acha que sim", "lembrando que amanhã não tem aula", "confirmando nossa reunião de amanhã", "pra semana que vem tá ótimo", "pra mim tá bom", "pra mim tanto faz",
+        "o que você quer jantar", "o que a gente faz amanhã", "o que ele disse não é verdade", "minha irmã disse que vem", "a foto que você mandou ficou linda",
+        "o link que você mandou não abre", "esse fim de semana a gente se vê", "esse tipo de coisa me irrita", "o preço do aluguel aumentou", "tô chegando mas espera", "eu ia falar mas deixa",
+        "see you in the chat", "I'm in the group", "we talked in English", "in the group there is a rule", "what we need is time", "what you did was amazing", "my friend said that he can't come",
+        "the photo you sent is great", "I was going to say it but wait",
+    ])
+    func aPlainSentenceIsTyped(_ text: String) {
+        #expect(typed("escreve \(text)") == text && typed("write \(text)") == text, "\(decision("escreve \(text)").actionLines)")
+    }
 
     // MARK: - Pointed at
 
@@ -166,6 +179,10 @@ struct DictatedWordsTests {
             #expect(FastPathEngine().textPlace(in: kept)?.content == .words(words), "\(kept)")
         }
     }
+
+    /// "Como" and "when" say how it is saved, and what was copied is pasted.
+    @Test(arguments: ["salva como PDF", "coloca como papel de parede", "adiciona como contato", "salva quando terminar", "save when done", "coloca o que eu copiei na nota", "put what I copied in the note"])
+    func howToSaveItIsNoAnswerToKeep(_ said: String) { #expect(!WritingRequest.keepsAnAnswer(said)) }
 
     // MARK: - Longer than the grammar takes
 

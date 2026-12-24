@@ -224,7 +224,7 @@ extension TurnRouterEngine {
             }
             if let button = finder.charging(request, pointer: context.pointer) {
                 report(.charges)
-                return .unableToDecide(message: SpokenMessages.itemCharges(button), metrics: metrics)
+                return .unableToDecide(message: SpokenMessages.itemCharges(button, isKnown: finder.isPaid(button)), metrics: metrics)
             }
             report(.planner)
             return nil

@@ -13,9 +13,11 @@ struct ItemRequestTests {
 
     private static func `case`(
         _ said: String, _ action: ItemRequest.Action, undoes: Bool = false, _ which: ItemRequest.Which = .this,
-        _ thing: ItemRequest.Thing = .post, text: String? = nil
+        _ thing: ItemRequest.Thing = .post, text: String? = nil, subscribes: Bool = false
     ) -> Case {
-        Case(said: said, wanted: ItemRequest(action: action, undoes: undoes, which: which, thing: thing, text: text))
+        var wanted = ItemRequest(action: action, undoes: undoes, which: which, thing: thing, text: text)
+        wanted.subscribes = subscribes
+        return Case(said: said, wanted: wanted)
     }
 
     /// The half the grammar was written with.
@@ -82,13 +84,25 @@ struct ItemRequestTests {
         `case`("Responde ao primeiro post com bom dia, pessoal", .comment, .position(1), text: "Bom dia, pessoal"),
         `case`("Follow @debora", .follow, .of(["debora"]), .account),
         `case`("Deixa de seguir esse perfil", .follow, undoes: true, .this, .account),
-        `case`("Se inscreve nesse canal", .follow, .this, .account),
-        `case`("Unsubscribe from this channel", .follow, undoes: true, .this, .account),
+        `case`("Se inscreve nesse canal", .follow, .this, .account, subscribes: true),
+        `case`("Unsubscribe from this channel", .follow, undoes: true, .this, .account, subscribes: true),
     ]
 
     @Test(arguments: known) func asked(_ item: Case) { #expect(ItemRequest.read(item.said) == item.wanted) }
 
     @Test(arguments: held) func askedInOtherWords(_ item: Case) { #expect(ItemRequest.read(item.said) == item.wanted) }
+
+    /// A page may have a button for each, and only one of them is free.
+    @Test(arguments: [
+        ("Segue esse canal", false), ("Deixa de seguir esse canal", false), ("Para de seguir esse canal", false), ("Follow this channel", false), ("Unfollow this channel", false),
+        ("Se inscreve nesse canal", true), ("Inscreva-se nesse canal", true), ("Cancela a inscrição nesse canal", true), ("Subscribe to this channel", true),
+        // Only the verb says so, not the name of whom to follow.
+        ("Follow Subscribe Weekly", false), ("Subscribe to Follow Weekly", true),
+    ])
+    func followingIsNotSubscribing(said: String, subscribes: Bool) throws {
+        let request = try #require(ItemRequest.read(said))
+        #expect(request.action == .follow && request.subscribes == subscribes)
+    }
 
     /// Close to it, and about something else, about two things, or with words still to be written.
     @Test(arguments: [

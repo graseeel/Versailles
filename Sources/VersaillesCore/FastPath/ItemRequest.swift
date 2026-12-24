@@ -49,6 +49,9 @@ public struct ItemRequest: Hashable, Sendable, Codable {
     /// The verb is what recognizers often write for this one and also a word of its own ("discute" for "descurte"): it is
     /// this one only when the screen says there is something to take back.
     public var isGuess = false
+    /// It was asked with the verb of a subscription ("se inscreve", "subscribe", "cancela a inscrição"). "Segue" and "follow" ask only
+    /// to follow: a page may have a button for each, and the other one charges.
+    public var subscribes = false
 
     public init(action: Action, undoes: Bool = false, which: Which = .this, thing: Thing = .post, text: String? = nil) {
         self.action = action
@@ -105,6 +108,7 @@ extension ItemRequest {
             guard let item = item(object, said: said, at: start, for: opening.action) else { continue }
             var request = ItemRequest(action: opening.action, undoes: opening.undoes, which: item.which, thing: item.thing)
             request.isGuess = heardForUnlike.contains(own[0])
+            request.subscribes = opening.action == .follow && own[..<object.startIndex].contains(where: subscribing.contains)
             return request
         }
         return nil
@@ -206,6 +210,7 @@ extension ItemRequest {
     ]
 
     private static let stopping: Set<String> = ActionVerbs.forms(["parar"]).union(["stop"])
+    private static let subscribing: Set<String> = ActionVerbs.forms(["inscrever"]).union(["inscricao", "subscribe", "unsubscribe"])
     private static let follows: [Opening] = {
         let follow: Set<String> = ["segue", "siga", "seguir"], join = ActionVerbs.forms(["inscrever"])
         return [

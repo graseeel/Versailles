@@ -624,6 +624,9 @@ public protocol StepExecutor: Sendable {
     /// All that `field` holds and what is selected in it, for a request about that very text. Nil for a secret, and when the field
     /// cannot be read.
     func text(in field: ScreenElement) async -> FieldText?
+    /// Selects in `field` what was selected when it was read as `before`, and puts the cursor where it was: for what was asked about and not
+    /// done. Nothing happens when the field holds anything else by now.
+    func selectAgain(_ before: FieldText, in field: ScreenElement) async
     func resetInterruptState() async
     func stopMonitoring()
 }
@@ -698,6 +701,7 @@ public extension StepExecutor {
     /// Default for executors that read no field.
     func textLeft(of typed: String, with earlier: String?, in field: ScreenElement, allowing corrections: TypedText.Corrections) async -> TextLeft? { nil }
     func text(in field: ScreenElement) async -> FieldText? { nil }
+    func selectAgain(_ before: FieldText, in field: ScreenElement) async {}
 }
 
 extension ActionExecutor: StepExecutor {}

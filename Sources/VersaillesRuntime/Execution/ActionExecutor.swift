@@ -2300,6 +2300,12 @@ public struct ActionExecutor: Sendable {
         return FieldText(whole: value, selected: await accessibility.selectedRange(in: live, holding: value))
     }
 
+    public func selectAgain(_ before: FieldText, in field: ScreenElement) async {
+        guard let selected = before.selected, let live = try? await accessibility.pin(field), live.value == before.whole,
+              let place = selected.isEmpty ? .cursor(selected.lowerBound) : TextPlacement.back(to: selected, in: before.whole) else { return }
+        _ = try? await accessibility.place(place, in: live)
+    }
+
     private func hasLeft(_ field: ScreenElement) async -> Bool {
         do {
             _ = try await accessibility.pin(field)

@@ -21,18 +21,17 @@
 #include <mmreg.h>
 #include <mmdeviceapi.h>
 #include <audioclient.h>
-#include <ksmedia.h>
 #include <sapi.h>
 
+#include <algorithm>
 #include <atomic>
-#include <chrono>
 #include <cmath>
 #include <cstdint>
 #include <cstdlib>
 #include <cstring>
+#include <memory>
 #include <mutex>
 #include <string>
-#include <thread>
 #include <vector>
 
 namespace {
@@ -49,100 +48,36 @@ bool createDeviceEnumerator(ComPtr<IMMDeviceEnumerator>& enumerator) {
                                       __uuidof(IMMDeviceEnumerator), ppv(enumerator))) && enumerator;
 }
 
-// Parsed view of a WAVEFORMATEX / WAVEFORMATEXTENSIBLE we can consume.
-struct PcmFormat {
-    int sampleRate = 0;
-    int channels = 0;
-    bool isFloat = false;   // IEEE float (32-bit expected)
-    bool isPcm16 = false;   // integer PCM, 16-bit
-};
-
-PcmFormat describeFormat(const WAVEFORMATEX* wfx) {
-    PcmFormat out;
-    if (!wfx) return out;
-    out.sampleRate = wfx->nSamplesPerSec;
-    out.channels = wfx->nChannels;
-    if (wfx->wFormatTag == WAVE_FORMAT_EXTENSIBLE && wfx->cbSize >= sizeof(WAVEFORMATEXTENSIBLE) - sizeof(WAVEFORMATEX)) {
-        const auto* ext = reinterpret_cast<const WAVEFORMATEXTENSIBLE*>(wfx);
-        if (IsEqualGUID(ext->SubFormat, KSDATAFORMAT_SUBTYPE_IEEE_FLOAT)) {
-            out.isFloat = wfx->wBitsPerSample == 32;
-        } else if (IsEqualGUID(ext->SubFormat, KSDATAFORMAT_SUBTYPE_PCM)) {
-            out.isPcm16 = wfx->wBitsPerSample == 16;
-        }
-    } else if (wfx->wFormatTag == WAVE_FORMAT_IEEE_FLOAT) {
-        out.isFloat = wfx->wBitsPerSample == 32;
-    } else if (wfx->wFormatTag == WAVE_FORMAT_PCM) {
-        out.isPcm16 = wfx->wBitsPerSample == 16;
-    }
-    return out;
+bool defaultEndpoint(EDataFlow flow, ERole role, ComPtr<IMMDevice>& device) {
+    ComPtr<IMMDeviceEnumerator> enumerator;
+    return createDeviceEnumerator(enumerator) && SUCCEEDED(enumerator->GetDefaultAudioEndpoint(flow, role, device.out())) && device;
 }
 
-void reportError(versailles_win_audio_error_callback onError, void* context, int32_t code, const char* message) {
-    if (onError) onError(code, message, context);
+bool microphone(ComPtr<IMMDevice>& device) {
+    return defaultEndpoint(eCapture, eCommunications, device) || defaultEndpoint(eCapture, eConsole, device);
 }
 
-// Reads `frames` interleaved source frames into a float buffer with
-// `dstChannels` channels at `srcRate` (channel conversion happens here).
-void framesToChannelFloats(const uint8_t* src, size_t frames, const PcmFormat& srcFormat,
-                           int dstChannels, std::vector<float>& out) {
-    out.resize(frames * static_cast<size_t>(dstChannels));
-    const int srcChannels = srcFormat.channels;
-    for (size_t f = 0; f < frames; ++f) {
-        const uint8_t* frame = src + f * static_cast<size_t>(srcChannels) * (srcFormat.isFloat ? 4 : 2);
-        float mono = 0.0f;
-        for (int c = 0; c < srcChannels; ++c) {
-            float v;
-            if (srcFormat.isFloat) {
-                std::memcpy(&v, frame + static_cast<size_t>(c) * 4, 4);
-            } else {
-                int16_t s = 0;
-                std::memcpy(&s, frame + static_cast<size_t>(c) * 2, 2);
-                v = static_cast<float>(s) / 32768.0f;
-            }
-            mono += v;
-            // Per-channel copy only pays off when counts already match.
-            if (dstChannels == srcChannels) out[f * dstChannels + c] = v;
-        }
-        mono /= static_cast<float>(srcChannels > 0 ? srcChannels : 1);
-        if (dstChannels == 1) {
-            out[f] = mono;
-        } else if (dstChannels != srcChannels) {
-            for (int c = 0; c < dstChannels; ++c) out[f * dstChannels + c] = mono;
-        }
-    }
+// Opens `device` for 16-bit samples at the rate and channels Swift asked for: Windows converts them to and from what the
+// device uses, and across the seams between one piece and the next.
+HRESULT openClient(IMMDevice* device, int sampleRate, int channels, ComPtr<IAudioClient>& client) {
+    WAVEFORMATEX format{};
+    format.wFormatTag = WAVE_FORMAT_PCM;
+    format.nChannels = static_cast<WORD>(channels);
+    format.nSamplesPerSec = static_cast<DWORD>(sampleRate);
+    format.wBitsPerSample = 16;
+    format.nBlockAlign = static_cast<WORD>(channels * sizeof(int16_t));
+    format.nAvgBytesPerSec = format.nSamplesPerSec * format.nBlockAlign;
+    const HRESULT hr = device->Activate(__uuidof(IAudioClient), CLSCTX_ALL, nullptr, ppv(client));
+    if (FAILED(hr)) return hr;
+    // 200 ms: the loops below sleep for some 15 ms at a time, and what Windows gives by itself is 22.
+    return client->Initialize(AUDCLNT_SHAREMODE_SHARED, AUDCLNT_STREAMFLAGS_AUTOCONVERTPCM | AUDCLNT_STREAMFLAGS_SRC_DEFAULT_QUALITY,
+                              2'000'000, 0, &format, nullptr);
 }
 
-// Linear-interpolating resampler: srcRate -> dstRate, per channel.
-void resampleLinear(const std::vector<float>& src, size_t srcFrames, int channels,
-                    int srcRate, int dstRate, std::vector<float>& dst) {
-    if (srcRate <= 0 || dstRate <= 0 || srcFrames == 0) {
-        dst.clear();
-        return;
-    }
-    const double ratio = static_cast<double>(srcRate) / static_cast<double>(dstRate);
-    const size_t dstFrames = static_cast<size_t>(std::ceil(static_cast<double>(srcFrames) / ratio)) + 1;
-    dst.resize(dstFrames * static_cast<size_t>(channels));
-    for (size_t o = 0; o < dstFrames; ++o) {
-        const double pos = static_cast<double>(o) * ratio;
-        const size_t i0 = std::min(static_cast<size_t>(pos), srcFrames - 1);
-        const size_t i1 = std::min(i0 + 1, srcFrames - 1);
-        const double frac = pos - static_cast<double>(i0);
-        for (int c = 0; c < channels; ++c) {
-            const float a = src[i0 * channels + c];
-            const float b = src[i1 * channels + c];
-            dst[o * channels + c] = static_cast<float>(a + (b - a) * frac);
-        }
-    }
-}
-
-float rmsLevel(const std::vector<float>& samples) {
-    if (samples.empty()) return 0.0f;
+float rmsLevel(const std::vector<int16_t>& samples) {
     double sum = 0.0;
-    for (float v : samples) {
-        const double d = std::min(1.0, std::max(-1.0, static_cast<double>(v)));
-        sum += d * d;
-    }
-    return static_cast<float>(std::min(1.0, std::sqrt(sum / static_cast<double>(samples.size()))));
+    for (int16_t sample : samples) sum += static_cast<double>(sample) * sample;
+    return samples.empty() ? 0.0f : static_cast<float>(std::sqrt(sum / static_cast<double>(samples.size())) / 32768.0);
 }
 
 int16_t floatToPcm16(float v) {
@@ -155,9 +90,8 @@ int16_t floatToPcm16(float v) {
 struct AudioInputState {
     std::atomic<bool> stop{false};
     HANDLE thread = nullptr;
-    DWORD threadId = 0;
-    int targetRate = 0;
-    int targetChannels = 0;
+    int sampleRate = 0;
+    int channels = 0;
     versailles_win_audio_chunk_callback onChunk = nullptr;
     versailles_win_audio_error_callback onError = nullptr;
     void* context = nullptr;
@@ -165,122 +99,38 @@ struct AudioInputState {
 
 DWORD WINAPI audioInputThreadProc(LPVOID param) {
     auto* state = static_cast<AudioInputState*>(param);
+    // After a stop nobody is there to hear of it.
+    const auto fail = [state](int32_t code, const char* message) -> DWORD {
+        if (state->onError && !state->stop.load(std::memory_order_relaxed)) state->onError(code, message, state->context);
+        return 0;
+    };
     useCOM();
-
-    ComPtr<IMMDeviceEnumerator> enumerator;
     ComPtr<IMMDevice> device;
     ComPtr<IAudioClient> client;
     ComPtr<IAudioCaptureClient> capture;
-    WAVEFORMATEX* mixWfx = nullptr;
+    if (!microphone(device)) return fail(1, "audio input: no capture endpoint");
+    if (FAILED(openClient(device.get(), state->sampleRate, state->channels, client))) return fail(5, "audio input: IAudioClient::Initialize failed");
+    if (FAILED(client->GetService(__uuidof(IAudioCaptureClient), ppv(capture))) || !capture) return fail(6, "audio input: IAudioCaptureClient unavailable");
+    if (FAILED(client->Start())) return fail(7, "audio input: IAudioClient::Start failed");
 
-    auto fail = [&](int32_t code, const char* message) {
-        reportError(state->onError, state->context, code, message);
-    };
-
-    if (!createDeviceEnumerator(enumerator)) {
-        fail(1, "audio input: MMDeviceEnumerator unavailable");
-        goto done;
+    std::vector<int16_t> pcm;
+    while (!state->stop.load(std::memory_order_relaxed)) {
+        BYTE* data = nullptr;
+        UINT32 frames = 0;
+        DWORD flags = 0;
+        // Unplugged, most often. This client never hears again.
+        if (FAILED(capture->GetBuffer(&data, &frames, &flags, nullptr, nullptr))) return fail(8, "audio input: GetBuffer failed");
+        if (frames == 0) {
+            Sleep(5);
+            continue;
+        }
+        pcm.assign(static_cast<size_t>(frames) * state->channels, 0);
+        if (data && !(flags & AUDCLNT_BUFFERFLAGS_SILENT)) std::memcpy(pcm.data(), data, pcm.size() * sizeof(int16_t));
+        capture->ReleaseBuffer(frames);
+        if (state->stop.load(std::memory_order_relaxed)) break; // it took so long that who listened may be gone
+        state->onChunk(pcm.data(), pcm.size(), rmsLevel(pcm), state->sampleRate, state->channels, state->context);
     }
-    {
-        HRESULT hr = enumerator->GetDefaultAudioEndpoint(eCapture, eCommunications, device.out());
-        if (FAILED(hr) || !device) {
-            hr = enumerator->GetDefaultAudioEndpoint(eCapture, eConsole, device.out());
-        }
-        if (FAILED(hr) || !device) {
-            fail(1, "audio input: no capture endpoint");
-            goto done;
-        }
-    }
-    if (FAILED(device->Activate(__uuidof(IAudioClient), CLSCTX_ALL, nullptr,
-                                reinterpret_cast<void**>(client.out()))) || !client) {
-        fail(2, "audio input: IAudioClient activation failed");
-        goto done;
-    }
-    if (FAILED(client->GetMixFormat(&mixWfx)) || !mixWfx) {
-        fail(3, "audio input: GetMixFormat failed");
-        goto done;
-    }
-    {
-        const PcmFormat srcFormat = describeFormat(mixWfx);
-        if ((!srcFormat.isFloat && !srcFormat.isPcm16) || srcFormat.sampleRate <= 0 || srcFormat.channels <= 0) {
-            fail(4, "audio input: unsupported mix format");
-            goto done;
-        }
-        if (FAILED(client->Initialize(AUDCLNT_SHAREMODE_SHARED, 0, 0, 0, mixWfx, nullptr))) {
-            fail(5, "audio input: IAudioClient::Initialize failed");
-            goto done;
-        }
-        if (FAILED(client->GetService(__uuidof(IAudioCaptureClient),
-                                      reinterpret_cast<void**>(capture.out()))) || !capture) {
-            fail(6, "audio input: IAudioCaptureClient unavailable");
-            goto done;
-        }
-        if (FAILED(client->Start())) {
-            fail(7, "audio input: IAudioClient::Start failed");
-            goto done;
-        }
-
-        const int targetChannels = state->targetChannels > 0 ? state->targetChannels : 1;
-        std::vector<float> channelFloats;
-        std::vector<float> resampled;
-        std::vector<int16_t> pcm;
-
-        while (!state->stop.load(std::memory_order_relaxed)) {
-            BYTE* data = nullptr;
-            UINT32 frames = 0;
-            DWORD flags = 0;
-            UINT64 devicePosition = 0;
-            UINT64 qpcPosition = 0;
-            const HRESULT hr = capture->GetBuffer(&data, &frames, &flags, &devicePosition, &qpcPosition);
-            if (hr == AUDCLNT_S_BUFFER_EMPTY) {
-                Sleep(5);
-                continue;
-            }
-            if (FAILED(hr)) {
-                if (!state->stop.load(std::memory_order_relaxed)) {
-                    fail(8, "audio input: GetBuffer failed");
-                    Sleep(10);
-                }
-                continue;
-            }
-            if (frames == 0) {
-                capture->ReleaseBuffer(0);
-                continue;
-            }
-
-            const bool silent = (flags & AUDCLNT_BUFFERFLAGS_SILENT) != 0 || data == nullptr;
-            const size_t srcFrameBytes = static_cast<size_t>(srcFormat.channels) * (srcFormat.isFloat ? 4 : 2);
-            std::vector<uint8_t> silenceStorage;
-            const uint8_t* effectiveSrc = data;
-            if (silent) {
-                silenceStorage.assign(frames * srcFrameBytes, 0);
-                effectiveSrc = silenceStorage.data();
-            }
-
-            framesToChannelFloats(effectiveSrc, frames, srcFormat, targetChannels, channelFloats);
-            resampleLinear(channelFloats, frames, targetChannels,
-                           srcFormat.sampleRate, state->targetRate, resampled);
-
-            const size_t outSamples = resampled.size();
-            pcm.resize(outSamples);
-            for (size_t i = 0; i < outSamples; ++i) {
-                pcm[i] = floatToPcm16(resampled[i]);
-            }
-            if (state->onChunk && outSamples > 0) {
-                state->onChunk(pcm.data(), outSamples, rmsLevel(resampled),
-                               state->targetRate, targetChannels, state->context);
-            }
-            capture->ReleaseBuffer(frames);
-        }
-        client->Stop();
-    }
-
-done:
-    if (mixWfx) CoTaskMemFree(mixWfx);
-    capture.reset();
-    client.reset();
-    device.reset();
-    enumerator.reset();
+    client->Stop();
     return 0;
 }
 
@@ -291,50 +141,9 @@ struct AudioOutputState {
     std::mutex mutex;
     ComPtr<IAudioClient> client;
     ComPtr<IAudioRenderClient> render;
-    WAVEFORMATEX* mixWfx = nullptr;
-    PcmFormat mixFormat;
     UINT32 bufferFrames = 0;
-    int srcRate = 0;
-    int srcChannels = 0;
+    size_t channels = 0;
 };
-
-// Converts interleaved int16 input (srcRate/srcChannels) into interleaved
-// float at the mix format's rate/channels.
-void pcm16ToMixFloats(const int16_t* samples, size_t sampleCount, int srcRate, int srcChannels,
-                      const PcmFormat& mix, std::vector<float>& out) {
-    const size_t frames = srcChannels > 0 ? sampleCount / static_cast<size_t>(srcChannels) : 0;
-    std::vector<float> srcFloat(frames * static_cast<size_t>(srcChannels));
-    for (size_t i = 0; i < srcFloat.size(); ++i) {
-        srcFloat[i] = static_cast<float>(samples[i]) / 32768.0f;
-    }
-    PcmFormat srcAsFloat = mix;  // reuse channel logic with float source
-    srcAsFloat.isFloat = true;
-    srcAsFloat.isPcm16 = false;
-    srcAsFloat.sampleRate = srcRate;
-    srcAsFloat.channels = srcChannels;
-
-    // framesToChannelFloats expects raw bytes; feed via a byte view.
-    std::vector<uint8_t> bytes(srcFloat.size() * 4);
-    for (size_t i = 0; i < srcFloat.size(); ++i) {
-        std::memcpy(bytes.data() + i * 4, &srcFloat[i], 4);
-    }
-    std::vector<float> channelFloats;
-    framesToChannelFloats(bytes.data(), frames, srcAsFloat, mix.channels, channelFloats);
-    resampleLinear(channelFloats, frames, mix.channels, srcRate, mix.sampleRate, out);
-}
-
-void quantizeMixFloats(const std::vector<float>& floats, size_t srcOffset, const PcmFormat& mix,
-                       uint8_t* dst, size_t frames) {
-    const size_t total = frames * static_cast<size_t>(mix.channels);
-    if (mix.isFloat) {
-        std::memcpy(dst, floats.data() + srcOffset, total * 4);
-        return;
-    }
-    for (size_t i = 0; i < total; ++i) {
-        const int16_t v = floatToPcm16(floats[srcOffset + i]);
-        std::memcpy(dst + i * 2, &v, 2);
-    }
-}
 
 } // namespace
 
@@ -348,185 +157,99 @@ void* versailles_win_audio_input_start(
     void* context) {
     try {
         if (target_sample_rate <= 0 || !on_chunk) return nullptr;
-        auto* state = new AudioInputState();
-        state->targetRate = target_sample_rate;
-        state->targetChannels = target_channels > 0 ? target_channels : 1;
+        auto state = std::make_unique<AudioInputState>();
+        state->sampleRate = target_sample_rate;
+        state->channels = target_channels > 0 ? target_channels : 1;
         state->onChunk = on_chunk;
         state->onError = on_error;
         state->context = context;
-        state->thread = CreateThread(nullptr, 0, audioInputThreadProc, state, 0, &state->threadId);
-        if (!state->thread) {
-            delete state;
-            return nullptr;
-        }
-        return state;
+        state->thread = CreateThread(nullptr, 0, audioInputThreadProc, state.get(), 0, nullptr);
+        return state->thread ? state.release() : nullptr;
     } catch (...) {
         return nullptr;
     }
 }
 
 void versailles_win_audio_input_stop(void* handle) {
-    try {
-        auto* state = static_cast<AudioInputState*>(handle);
-        if (!state) return;
-        state->stop.store(true, std::memory_order_relaxed);
-        if (state->thread) {
-            WaitForSingleObject(state->thread, 10000);
-            CloseHandle(state->thread);
-        }
-        delete state;
-    } catch (...) {
-    }
+    auto* state = static_cast<AudioInputState*>(handle);
+    if (!state) return;
+    state->stop.store(true, std::memory_order_relaxed);
+    const bool ended = WaitForSingleObject(state->thread, 10000) == WAIT_OBJECT_0;
+    CloseHandle(state->thread);
+    // A driver that holds the thread for longer than that keeps what the thread reads when it comes back.
+    if (ended) delete state;
 }
 
 int versailles_win_has_microphone(void) {
-    try {
-        useCOM();
-        ComPtr<IMMDeviceEnumerator> enumerator;
-        ComPtr<IMMDevice> device;
-        int result = 0;
-        if (createDeviceEnumerator(enumerator)) {
-            if (SUCCEEDED(enumerator->GetDefaultAudioEndpoint(eCapture, eConsole, device.out())) && device) {
-                result = 1;
-            } else {
-                if (SUCCEEDED(enumerator->GetDefaultAudioEndpoint(eCapture, eCommunications, device.out())) && device) {
-                    result = 1;
-                }
-            }
-        }
-        return result;
-    } catch (...) {
-        return 0;
-    }
+    useCOM();
+    ComPtr<IMMDevice> device;
+    return microphone(device) ? 1 : 0;
 }
 
 void* versailles_win_audio_output_open(int sample_rate, int channels) {
     try {
         if (sample_rate <= 0 || channels <= 0) return nullptr;
-        auto* state = new AudioOutputState();
-        state->srcRate = sample_rate;
-        state->srcChannels = channels;
         useCOM();
-
-        ComPtr<IMMDeviceEnumerator> enumerator;
+        auto state = std::make_unique<AudioOutputState>();
+        state->channels = static_cast<size_t>(channels);
         ComPtr<IMMDevice> device;
-        if (!createDeviceEnumerator(enumerator)) goto fail;
-        if (FAILED(enumerator->GetDefaultAudioEndpoint(eRender, eConsole, device.out())) || !device) goto fail;
-        if (FAILED(device->Activate(__uuidof(IAudioClient), CLSCTX_ALL, nullptr,
-                                    reinterpret_cast<void**>(state->client.out()))) || !state->client) goto fail;
-        if (FAILED(state->client->GetMixFormat(&state->mixWfx)) || !state->mixWfx) goto fail;
-        state->mixFormat = describeFormat(state->mixWfx);
-        if ((!state->mixFormat.isFloat && !state->mixFormat.isPcm16) || state->mixFormat.sampleRate <= 0) goto fail;
-        if (FAILED(state->client->Initialize(AUDCLNT_SHAREMODE_SHARED, 0, 0, 0, state->mixWfx, nullptr))) goto fail;
-        if (FAILED(state->client->GetService(__uuidof(IAudioRenderClient),
-                                             reinterpret_cast<void**>(state->render.out()))) || !state->render) goto fail;
-        if (FAILED(state->client->GetBufferSize(&state->bufferFrames)) || state->bufferFrames == 0) goto fail;
-        if (FAILED(state->client->Start())) goto fail;
-        return state;
-
-    fail:
-        if (state->mixWfx) { CoTaskMemFree(state->mixWfx); state->mixWfx = nullptr; }
-        state->render.reset();
-        state->client.reset();
-        delete state;
-        return nullptr;
+        if (!defaultEndpoint(eRender, eConsole, device) || FAILED(openClient(device.get(), sample_rate, channels, state->client))
+            || FAILED(state->client->GetService(__uuidof(IAudioRenderClient), ppv(state->render))) || !state->render
+            || FAILED(state->client->GetBufferSize(&state->bufferFrames)) || state->bufferFrames == 0
+            || FAILED(state->client->Start())) return nullptr;
+        return state.release();
     } catch (...) {
         return nullptr;
     }
 }
 
 int versailles_win_audio_output_write(void* handle, const int16_t* samples, size_t sample_count) {
-    try {
-        auto* state = static_cast<AudioOutputState*>(handle);
-        if (!state || !samples || state->srcChannels <= 0) return -1;
-        if (sample_count == 0) return 0;
-        const size_t frames = sample_count / static_cast<size_t>(state->srcChannels);
-        if (frames == 0) return 0;
-        const size_t consumed = frames * static_cast<size_t>(state->srcChannels);
-
-        std::vector<float> mixFloats;
-        std::lock_guard<std::mutex> lock(state->mutex);
-        pcm16ToMixFloats(samples, consumed, state->srcRate, state->srcChannels,
-                         state->mixFormat, mixFloats);
-        const size_t mixChannels = static_cast<size_t>(state->mixFormat.channels);
-        size_t producedFrames = 0;
-        const size_t totalFrames = mixFloats.size() / mixChannels;
-
-        while (producedFrames < totalFrames && !state->stop.load(std::memory_order_relaxed)) {
-            UINT32 padding = 0;
-            if (FAILED(state->client->GetCurrentPadding(&padding))) return -1;
-            const UINT32 avail = state->bufferFrames > padding ? state->bufferFrames - padding : 0;
-            if (avail == 0) {
-                Sleep(10);
-                continue;
-            }
-            const size_t chunkFrames = std::min<size_t>(avail, totalFrames - producedFrames);
-            BYTE* dest = nullptr;
-            if (FAILED(state->render->GetBuffer(static_cast<UINT32>(chunkFrames), &dest)) || !dest) return -1;
-            quantizeMixFloats(mixFloats, producedFrames * mixChannels, state->mixFormat,
-                              dest, chunkFrames);
-            if (FAILED(state->render->ReleaseBuffer(static_cast<UINT32>(chunkFrames), 0))) return -1;
-            producedFrames += chunkFrames;
+    auto* state = static_cast<AudioOutputState*>(handle);
+    if (!state || !samples) return -1;
+    const size_t frames = sample_count / state->channels;
+    std::lock_guard<std::mutex> lock(state->mutex);
+    for (size_t written = 0; written < frames;) {
+        UINT32 padding = 0;
+        BYTE* room = nullptr;
+        if (state->stop.load(std::memory_order_relaxed) || FAILED(state->client->GetCurrentPadding(&padding))) return -1;
+        const UINT32 count = static_cast<UINT32>(std::min<size_t>(state->bufferFrames - padding, frames - written));
+        if (count == 0) {
+            Sleep(10);
+            continue;
         }
-        if (state->stop.load(std::memory_order_relaxed) || producedFrames < totalFrames) return -1;
-        return static_cast<int>(consumed);
-    } catch (...) {
-        return -1;
+        if (FAILED(state->render->GetBuffer(count, &room)) || !room) return -1;
+        std::memcpy(room, samples + written * state->channels, count * state->channels * sizeof(int16_t));
+        if (FAILED(state->render->ReleaseBuffer(count, 0))) return -1;
+        written += count;
     }
+    return static_cast<int>(frames * state->channels);
 }
 
 void versailles_win_audio_output_drain(void* handle) {
-    try {
-        auto* state = static_cast<AudioOutputState*>(handle);
-        if (!state) return;
-        const double bufferSeconds = state->mixFormat.sampleRate > 0
-            ? static_cast<double>(state->bufferFrames) / state->mixFormat.sampleRate
-            : 1.0;
-        const auto deadline = std::chrono::steady_clock::now() +
-            std::chrono::duration_cast<std::chrono::steady_clock::duration>(
-                std::chrono::duration<double>(bufferSeconds + 0.25));
-        std::lock_guard<std::mutex> lock(state->mutex);
-        while (!state->stop.load(std::memory_order_relaxed)) {
-            UINT32 padding = 0;
-            if (FAILED(state->client->GetCurrentPadding(&padding)) || padding == 0) break;
-            if (std::chrono::steady_clock::now() >= deadline) break;
-            Sleep(10);
-        }
-    } catch (...) {
-    }
+    auto* state = static_cast<AudioOutputState*>(handle);
+    if (!state) return;
+    std::lock_guard<std::mutex> lock(state->mutex);
+    // The buffer holds 200 ms: one that is not empty long after that is of a device that stopped.
+    const ULONGLONG deadline = GetTickCount64() + 1000;
+    UINT32 padding = 0;
+    while (!state->stop.load(std::memory_order_relaxed) && GetTickCount64() < deadline
+           && SUCCEEDED(state->client->GetCurrentPadding(&padding)) && padding > 0) Sleep(10);
+    // Windows still has 50 ms on the way then, which not even its clock counts, and drops them when the client stops.
+    for (int i = 0; i < 8 && !state->stop.load(std::memory_order_relaxed); ++i) Sleep(10);
 }
 
 void versailles_win_audio_output_stop(void* handle) {
-    try {
-        auto* state = static_cast<AudioOutputState*>(handle);
-        if (!state) return;
-        state->stop.store(true, std::memory_order_relaxed);
-        std::lock_guard<std::mutex> lock(state->mutex);
-        if (state->client) {
-            state->client->Stop();
-            state->client->Reset();
-        }
-    } catch (...) {
-    }
+    auto* state = static_cast<AudioOutputState*>(handle);
+    if (!state) return;
+    state->stop.store(true, std::memory_order_relaxed);
+    std::lock_guard<std::mutex> lock(state->mutex);
+    state->client->Stop();
+    state->client->Reset();
 }
 
 void versailles_win_audio_output_close(void* handle) {
-    try {
-        auto* state = static_cast<AudioOutputState*>(handle);
-        if (!state) return;
-        versailles_win_audio_output_stop(state);
-        {
-            std::lock_guard<std::mutex> lock(state->mutex);
-            state->render.reset();
-            state->client.reset();
-        }
-        if (state->mixWfx) {
-            CoTaskMemFree(state->mixWfx);
-            state->mixWfx = nullptr;
-        }
-        delete state;
-    } catch (...) {
-    }
+    versailles_win_audio_output_stop(handle);
+    delete static_cast<AudioOutputState*>(handle);
 }
 
 } // extern "C"

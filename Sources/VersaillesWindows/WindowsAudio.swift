@@ -7,7 +7,7 @@ import VersaillesProviders
 /// Persistent broadcast of capture RMS levels. Lives on
 /// `WindowsAudioInput` (not per-capture) so subscribers attached before
 /// `start()` or across restarts keep receiving levels.
-private final class LevelBroadcast: @unchecked Sendable {
+final class LevelBroadcast: @unchecked Sendable {
     private let lock = NSLock()
     private var continuations: [Foundation.UUID: AsyncStream<Float>.Continuation] = [:]
 
@@ -44,27 +44,48 @@ private final class LevelBroadcast: @unchecked Sendable {
     }
 }
 
+/// The calls that open the microphone and the speakers. A test puts its own in their place.
+struct NativeMicrophone: Sendable {
+    typealias Handle = UnsafeMutableRawPointer
+    var start: @Sendable (_ rate: Int32, _ channels: Int32, _ onChunk: versailles_win_audio_chunk_callback,
+                          _ onError: versailles_win_audio_error_callback, _ context: UnsafeMutableRawPointer) -> Handle? = {
+        versailles_win_audio_input_start($0, $1, $2, $3, $4)
+    }
+    /// Waits for the thread that listens.
+    var stop: @Sendable (Handle) -> Void = { versailles_win_audio_input_stop($0) }
+}
+
+struct NativeSpeakers: Sendable {
+    typealias Handle = UnsafeMutableRawPointer
+    var open: @Sendable (_ rate: Int32, _ channels: Int32) -> Handle? = { versailles_win_audio_output_open($0, $1) }
+    var write: @Sendable (Handle, [Int16]) -> Int32 = { versailles_win_audio_output_write($0, $1, $1.count) }
+    var drain: @Sendable (Handle) -> Void = { versailles_win_audio_output_drain($0) }
+    var stop: @Sendable (Handle) -> Void = { versailles_win_audio_output_stop($0) }
+    var close: @Sendable (Handle) -> Void = { versailles_win_audio_output_close($0) }
+}
+
 /// WASAPI microphone capture. `level` is a broadcast stream: every access
 /// returns an independent subscriber fed the same RMS values.
 public final class WindowsAudioInput: AudioInput, @unchecked Sendable {
-    /// Per-capture state shared with the C callback thread.
-    private final class CaptureContext: @unchecked Sendable {
-        let lock = NSLock()
-        var chunkContinuation: AsyncThrowingStream<AudioChunk, Error>.Continuation?
+    /// What the thread that listens hands on to.
+    private final class Capture: Sendable {
+        let chunks: AsyncThrowingStream<AudioChunk, Error>.Continuation
         let levels: LevelBroadcast
 
-        init(levels: LevelBroadcast) {
+        init(chunks: AsyncThrowingStream<AudioChunk, Error>.Continuation, levels: LevelBroadcast) {
+            self.chunks = chunks
             self.levels = levels
         }
     }
 
+    private let device: NativeMicrophone
     private let lock = NSLock()
-    private var captureHandle: UnsafeMutableRawPointer?
-    private var contextPointer: UnsafeMutableRawPointer?
-    private var context: CaptureContext?
+    private var current: (handle: NativeMicrophone.Handle, capture: Capture)?
     private let levels = LevelBroadcast()
 
-    public init() {}
+    public convenience init() { self.init(device: NativeMicrophone()) }
+
+    init(device: NativeMicrophone) { self.device = device }
 
     public var level: AsyncStream<Float> {
         levels.subscribe()
@@ -72,32 +93,24 @@ public final class WindowsAudioInput: AudioInput, @unchecked Sendable {
 
     public func start(_ config: AudioInputConfiguration) async throws -> AsyncThrowingStream<AudioChunk, Error> {
         stopCapture()
-        let context = CaptureContext(levels: levels)
-        let retained = Unmanaged.passRetained(context).toOpaque()
-        let stream = AsyncThrowingStream<AudioChunk, Error> { continuation in
-            context.lock.withLock {
-                context.chunkContinuation = continuation
-            }
-            continuation.onTermination = { [weak self] _ in
-                self?.stopCapture()
-            }
+        let (stream, chunks) = AsyncThrowingStream<AudioChunk, Error>.makeStream()
+        let capture = Capture(chunks: chunks, levels: levels)
+        chunks.onTermination = { [weak self, weak capture] _ in
+            if let capture { self?.stopCapture(capture) }
         }
-        let handle = versailles_win_audio_input_start(
-            Int32(config.format?.sampleRate ?? 16_000),
-            Int32(config.format?.channelCount ?? 1),
-            Self.chunkCallback,
-            Self.errorCallback,
-            retained
-        )
-        guard let handle else {
-            Unmanaged<CaptureContext>.fromOpaque(retained).release()
-            throw VersaillesError.system(operation: "audio.input.start", code: 0)
+        // Under the lock: a microphone that fails at once is told to a stop that finds what it has to end.
+        let started = lock.withLock { () -> Bool in
+            guard let handle = device.start(
+                Int32(config.format?.sampleRate ?? 16_000),
+                Int32(config.format?.channelCount ?? 1),
+                Self.chunkCallback,
+                Self.errorCallback,
+                Unmanaged.passUnretained(capture).toOpaque()
+            ) else { return false }
+            current = (handle, capture)
+            return true
         }
-        lock.withLock {
-            captureHandle = handle
-            contextPointer = retained
-            self.context = context
-        }
+        guard started else { throw VersaillesError.system(operation: "audio.input.start", code: 0) }
         return stream
     }
 
@@ -105,49 +118,38 @@ public final class WindowsAudioInput: AudioInput, @unchecked Sendable {
         stopCapture()
     }
 
-    /// Stops the WASAPI capture thread and releases the callback context.
-    /// The C side joins its thread before returning, so no callback can run
-    /// afterwards.
-    private func stopCapture() {
-        let (handle, retained): (UnsafeMutableRawPointer?, UnsafeMutableRawPointer?) = lock.withLock {
-            let h = captureHandle
-            let r = contextPointer
-            captureHandle = nil
-            contextPointer = nil
-            context = nil
-            return (h, r)
+    /// `only`: nothing when another capture has taken its place.
+    private func stopCapture(_ only: Capture? = nil) {
+        let ended = lock.withLock { () -> (handle: NativeMicrophone.Handle, capture: Capture)? in
+            guard let current, only == nil || only === current.capture else { return nil }
+            self.current = nil
+            return current
         }
-        if let handle {
-            versailles_win_audio_input_stop(handle)
-        }
-        if let retained {
-            Unmanaged<CaptureContext>.fromOpaque(retained).release()
-        }
+        guard let ended else { return }
+        // Its thread is gone when this returns: nothing reaches the capture any more.
+        device.stop(ended.handle)
+        ended.capture.chunks.finish()
     }
 
     private static let chunkCallback: versailles_win_audio_chunk_callback = { samples, sampleCount, rms, sampleRate, channels, context in
         guard let samples, let context else { return }
-        let box = Unmanaged<CaptureContext>.fromOpaque(context).takeUnretainedValue()
-        box.lock.withLock {
-            if let continuation = box.chunkContinuation {
-                let format = AudioFormat(
-                    sampleRate: Double(sampleRate),
-                    channelCount: Int(channels),
-                    encoding: .pcmInt16
-                )
-                let data = Data(bytes: UnsafeRawPointer(samples), count: Int(sampleCount) * MemoryLayout<Int16>.size)
-                continuation.yield(AudioChunk(format: format, data: data, hostTimeNanos: WindowsAudioInput.nowNanos()))
-            }
-            box.levels.broadcast(rms)
-        }
+        let capture = Unmanaged<Capture>.fromOpaque(context).takeUnretainedValue()
+        let format = AudioFormat(
+            sampleRate: Double(sampleRate),
+            channelCount: Int(channels),
+            encoding: .pcmInt16
+        )
+        let data = Data(bytes: UnsafeRawPointer(samples), count: Int(sampleCount) * MemoryLayout<Int16>.size)
+        capture.chunks.yield(AudioChunk(format: format, data: data, hostTimeNanos: WindowsAudioInput.nowNanos()))
+        capture.levels.broadcast(rms)
     }
 
     private static let errorCallback: versailles_win_audio_error_callback = { code, _, context in
         guard let context else { return }
-        let box = Unmanaged<CaptureContext>.fromOpaque(context).takeUnretainedValue()
-        box.lock.withLock {
-            box.chunkContinuation?.finish(throwing: VersaillesError.system(operation: "audio.input", code: code))
-            box.chunkContinuation = nil
+        let capture = Unmanaged<Capture>.fromOpaque(context).takeUnretainedValue()
+        // Whoever listens stops the microphone as the stream ends, and the stop waits for this very thread.
+        DispatchQueue.global().async {
+            capture.chunks.finish(throwing: VersaillesError.system(operation: "audio.input", code: code))
         }
     }
 
@@ -160,50 +162,42 @@ public final class WindowsAudioInput: AudioInput, @unchecked Sendable {
 /// converts `.pcmFloat32` to Int16; the output handle opens lazily on the
 /// first chunk's format.
 public final class WindowsAudioOutput: AudioOutput, @unchecked Sendable {
+    private let device: NativeSpeakers
     private let lock = NSLock()
-    private var handle: UnsafeMutableRawPointer?
-    private var playing = false
+    /// The replies that sound. A new one may begin while the one it took the place of ends.
+    private var playing: Set<NativeSpeakers.Handle> = []
 
-    public init() {}
+    public convenience init() { self.init(device: NativeSpeakers()) }
+
+    init(device: NativeSpeakers) { self.device = device }
 
     public var isPlaying: Bool {
-        get async { lock.withLock { playing } }
+        get async { lock.withLock { !playing.isEmpty } }
     }
 
     public func play(_ chunks: AsyncThrowingStream<AudioChunk, Error>) async throws {
-        var opened: UnsafeMutableRawPointer?
+        var opened: NativeSpeakers.Handle?
         defer {
             if let opened {
-                versailles_win_audio_output_drain(opened)
-                versailles_win_audio_output_close(opened)
-            }
-            lock.withLock {
-                playing = false
-                handle = nil
+                device.drain(opened)
+                // Before it is closed: `stop` never finds one that is gone.
+                lock.withLock { _ = playing.remove(opened) }
+                device.close(opened)
             }
         }
         for try await chunk in chunks {
             if opened == nil {
-                guard let handle = versailles_win_audio_output_open(
-                    Int32(chunk.format.sampleRate), Int32(chunk.format.channelCount)
-                ) else {
+                guard let handle = device.open(Int32(chunk.format.sampleRate), Int32(chunk.format.channelCount)) else {
                     throw VersaillesError.system(operation: "audio.output.open", code: 0)
                 }
                 opened = handle
-                lock.withLock {
-                    self.handle = handle
-                    playing = true
-                }
+                lock.withLock { _ = playing.insert(handle) }
             }
             let samples = Self.int16Samples(from: chunk)
             guard !samples.isEmpty, let handle = opened else { continue }
-            let written = samples.withUnsafeBufferPointer { buffer in
-                versailles_win_audio_output_write(handle, buffer.baseAddress, buffer.count)
-            }
-            if written < 0 {
-                // -1 means the stream was stopped or a WASAPI error aborted
-                // the write; a user stop() is not an error.
-                if lock.withLock({ playing }) {
+            if device.write(handle, samples) < 0 {
+                // Stopped, which is not an error, or Windows refused it.
+                if lock.withLock({ playing.contains(handle) }) {
                     throw VersaillesError.system(operation: "audio.output.write", code: 0)
                 }
                 break
@@ -212,12 +206,10 @@ public final class WindowsAudioOutput: AudioOutput, @unchecked Sendable {
     }
 
     public func stop() async {
-        let handle = lock.withLock { () -> UnsafeMutableRawPointer? in
-            playing = false
-            return self.handle
-        }
-        if let handle {
-            versailles_win_audio_output_stop(handle)
+        // Under the lock, that a reply takes before it closes what it opened.
+        lock.withLock {
+            playing.forEach(device.stop)
+            playing = []
         }
     }
 

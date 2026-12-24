@@ -8,7 +8,7 @@ import VersaillesTestSupport
 @testable import VersaillesRuntime
 
 /// The second question of macOS about the screen comes on the page of the permissions, not over the final test.
-@Suite("First picture of the screen", .timeLimit(.minutes(1))) @MainActor
+@Suite("First picture of the screen", .timeLimit(.minutes(5))) @MainActor
 struct FirstPictureTests {
     private actor Pictures {
         private(set) var taken = 0

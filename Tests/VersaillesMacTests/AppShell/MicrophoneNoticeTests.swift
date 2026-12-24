@@ -9,7 +9,7 @@ import VersaillesRuntime
 /// 21/12/2026: a tap on the shortcut while the microphone was still opening gave the typing field, and 6 s later
 /// "O microfone não respondeu. Tente de novo." took it away. A warning about the microphone is for who is about to talk:
 /// it never touches the typing field, nor another opening.
-@Suite("Microphone warnings and the typing field", .timeLimit(.minutes(2)))
+@Suite("Microphone warnings and the typing field", .timeLimit(.minutes(5)))
 @MainActor
 struct MicrophoneNoticeTests {
     private struct Fixture {

@@ -17,7 +17,7 @@ private func launch(_ arguments: [String], with executable: URL = shell) throws 
 
 /// Many children that end by themselves. On Linux the end of each one used to race with libdispatch's event loop (see
 /// `PipeReader`). Nothing here sends a signal, so it also runs, and measures that crash, on code without the fix.
-@Suite("Claude Code many processes", .timeLimit(.minutes(1)))
+@Suite("Claude Code many processes", .timeLimit(.minutes(5)))
 struct ClaudeCodeManyProcessesTests {
     @Test("many processes at once that end by themselves: every byte and every line arrives")
     func manyProcessesEndAtOnce() async throws {

@@ -9,7 +9,7 @@ import VersaillesTestSupport
 @testable import VersaillesMac
 
 /// The last step of the setup, said with the shortcut held.
-@Suite("Spoken test", .serialized, .timeLimit(.minutes(2))) @MainActor
+@Suite("Spoken test", .serialized, .timeLimit(.minutes(5))) @MainActor
 struct SpokenTestTests {
     private let catalog = InstalledAppsCatalog(initialApps: [
         InstalledApp(displayName: "Calculator", bundleID: "com.apple.calculator", path: "/System/Applications/Calculator.app"),

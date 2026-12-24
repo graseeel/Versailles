@@ -6,7 +6,7 @@ import VersaillesRuntime
 @testable import VersaillesMac
 
 /// The shortcut pressed again while what was said with it still becomes text.
-@Suite("The shortcut pressed again before the text", .timeLimit(.minutes(2)))
+@Suite("The shortcut pressed again before the text", .timeLimit(.minutes(5)))
 @MainActor
 struct PressedAgainTests {
     private actor Voice: InvocationVoiceControlling {

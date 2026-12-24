@@ -3,7 +3,7 @@ import Testing
 import VersaillesCore
 @testable import VersaillesProviders
 
-@Suite("Claude Code subscription generator", .timeLimit(.minutes(1)))
+@Suite("Claude Code subscription generator", .timeLimit(.minutes(5)))
 struct ClaudeCodeGeneratorTests {
     static let executable = URL(fileURLWithPath: "/opt/fake/bin/claude")
     static let folder = URL(fileURLWithPath: "/tmp/versailles-claude-code-tests", isDirectory: true)

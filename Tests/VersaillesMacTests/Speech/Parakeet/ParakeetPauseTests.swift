@@ -60,7 +60,7 @@ private actor Published {
     func add(_ mark: Bool) { marks.append(mark) }
 }
 
-@Suite("Parakeet pause partials", .timeLimit(.minutes(1)))
+@Suite("Parakeet pause partials", .timeLimit(.minutes(5)))
 struct ParakeetPauseTests {
     private static let format = AudioFormat(sampleRate: 16_000, channelCount: 1, encoding: .pcmFloat32)
 

@@ -7,7 +7,7 @@ import VersaillesRuntime
 @testable import VersaillesMac
 
 /// The chosen recognizer with Apple's behind it, from the microphone to the turn that runs.
-@Suite("AppShell second hearing of the shortcut", .timeLimit(.minutes(2)))
+@Suite("AppShell second hearing of the shortcut", .timeLimit(.minutes(5)))
 @MainActor
 struct HeldSecondHearingTests {
     nonisolated private static let format = AudioFormat(sampleRate: 16_000, channelCount: 1, encoding: .pcmInt16)

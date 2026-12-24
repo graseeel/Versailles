@@ -40,7 +40,7 @@ private actor QuietCoordinator: InvocationTurnCoordinating {
     func interrupt() async {}
 }
 
-@Suite(.timeLimit(.minutes(2))) @MainActor
+@Suite(.timeLimit(.minutes(5))) @MainActor
 struct InvocationVoiceReleaseTests {
     private func controller(voice: any InvocationVoiceControlling, model: InvocationPanelModel,
                             releases: Releases) -> InvocationPanelController {

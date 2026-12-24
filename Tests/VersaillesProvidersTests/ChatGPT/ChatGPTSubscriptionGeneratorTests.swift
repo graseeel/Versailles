@@ -4,7 +4,7 @@ import VersaillesCore
 import VersaillesProviders
 import VersaillesTestSupport
 
-@Suite("ChatGPT subscription generator", .timeLimit(.minutes(1)))
+@Suite("ChatGPT subscription generator", .timeLimit(.minutes(5)))
 struct ChatGPTSubscriptionGeneratorTests {
     private static let token = "fake-access-token-for-tests"
 

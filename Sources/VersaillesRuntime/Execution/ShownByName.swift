@@ -41,9 +41,13 @@ struct ShownByName {
         // A karaoke or a cover is not the song that was named, unless it was pointed at.
         let items = play.isPointed ? items : items.filter { !play.isOtherVersion($0.title) || Set($0.lines.flatMap(PlayByName.terms)).isSuperset(of: name) }
         // One word is in the title of anything: alone, it is looked for inside one only when pointed at, or when it says what the video is about.
-        let isAnywhere = name.count > 1 || play.isPointed || play.page == nil && name[0].count > 4
+        let isAnywhere = name.count > 1 || play.isPointed || play.looksInside && name[0].count > 4
         var found = items.compactMap { item in Self.distance(name, in: item, isAnywhere: isAnywhere).map { (item: item, distance: $0) } }
         var doubt = 0.08
+        // "A música Oceano ali", with an "Oceano" there: its title says that "ali" was no part of it.
+        if found.isEmpty, let before = play.nameBeforeThePlace.map(PlayByName.terms), !before.isEmpty {
+            found = items.compactMap { item in Self.distance(before, in: item, isAnywhere: false).map { (item: item, distance: $0) } }
+        }
         if found.isEmpty {
             found = items.compactMap { item in Self.looseDistance(name, to: item).map { (item: item, distance: $0) } }
             doubt = 0.1
@@ -56,7 +60,9 @@ struct ShownByName {
         if !plain.isEmpty { kept = plain }
         // The same thing twice, or the thing itself was said and not only whose it is: any of them is it.
         if kept.count == 1 || kept.allSatisfy({ $0.title == kept[0].title }) { return .one(kept[0]) }
-        return kept.first { Self.isTheThing($0, name) }.map(Finding.one) ?? .several(kept)
+        if let thing = kept.first(where: { Self.isTheThing($0, name) }) { return .one(thing) }
+        // "Esses vídeos da …": any of them, and there is no search to open.
+        return play.isPlural && play.page == nil ? .one(kept[0]) : .several(kept)
     }
 
     /// Whether anything said sounds like something `item` shows. With nothing alike, the first result of a search is only a guess.
@@ -190,17 +196,67 @@ extension ShownByName {
                 if position == OrdinalReference.last { return shown.count <= Self.named ? shown.last : nil }
                 return shown.indices.contains(position - 1) ? shown[position - 1] : nil
             }
+            if let place = Self.place(answer) {
+                // All of them side by side: "o de baixo" is another one of those in view.
+                return Self.at(place, among: shown) ?? (Self.rows(shown).count == 1 ? Self.at(place, among: ShownByName(snapshot).items) : nil)
+            }
+            // "O da direita", "esse aqui": a side is no name, whatever the titles say.
+            guard Self.sides.isDisjoint(with: PlayByName.terms(answer)), !PlayByName.isNameless(PlayByName.answerWords(answer)) else { return nil }
             guard case let .one(item) = ShownByName(shown).find(PlayByName(answer: answer)) else { return nil }
             return item
         }
     }
 
     /// What the person is asked about for `play`, when the page lists more than one that fits, or none that sounds like what they pointed at.
+    /// Of several things, never which.
     func offer(for play: PlayByName) -> Offer? {
         switch find(play) {
         case .one: return nil
         case let .several(items): return play.asksWhich ? Offer(titles: items.map(\.title)) : nil
-        case .none: return play.isPointed && !items.isEmpty ? Offer(titles: items.map(\.title)) : nil
+        case .none: return play.asksWhich && play.isPointed && !items.isEmpty ? Offer(titles: items.map(\.title)) : nil
         }
+    }
+}
+
+extension ShownByName.Offer {
+    /// Whether `answer` says one of them by its number, its place or the whole of its title, and is no order of its own.
+    func isNamed(by answer: String) -> Bool {
+        let said = PlayByName.terms(answer)
+        return OrdinalReference.position(alone: answer) != nil || Self.place(answer) != nil || titles.contains { PlayByName.terms($0) == said }
+    }
+
+    /// "O de baixo", "o vídeo do meio", "pode ser o de cima", "the top one".
+    private static func place(_ answer: String) -> ItemRequest.Place? {
+        let bare = PlayByName.answerWords(answer).filter { !PlayByName.namesMedia($0) }.joined(separator: " ")
+        for said in [answer, bare] {
+            if case let .which(.place(place))? = ItemAnswer.read(said, for: .like, isOpen: false) { return place }
+        }
+        return nil
+    }
+
+    private static let sides: Set<String> = ["esquerda", "direita", "esquerdo", "direito", "lado", "left", "right", "side"]
+
+    /// The only one in the highest or in the lowest row, or the one with as many before it as after. In a grid the words fit several: nil.
+    private static func at(_ place: ItemRequest.Place, among items: [ShownByName.Item]) -> ShownByName.Item? {
+        let rows = rows(items)
+        switch place {
+        case .top: return rows.count > 1 && rows[0].count == 1 ? rows[0][0] : nil
+        case .bottom: return rows.count > 1 && rows[rows.count - 1].count == 1 ? rows[rows.count - 1][0] : nil
+        case .middle:
+            let middle = rows.count == 1 ? rows[0] : rows.allSatisfy { $0.count == 1 } ? rows.map { $0[0] } : []
+            return middle.count % 2 == 1 && middle.count > 1 ? middle[middle.count / 2] : nil
+        case .other: return nil
+        }
+    }
+
+    /// The items from top to bottom, those side by side together and from left to right. Empty when one has no place.
+    private static func rows(_ items: [ShownByName.Item]) -> [[ShownByName.Item]] {
+        let placed = items.compactMap { item in item.element.frame.map { (item: item, frame: $0) } }
+        guard placed.count == items.count else { return [] }
+        var rows: [[(item: ShownByName.Item, frame: Rect)]] = []
+        for one in placed.sorted(by: { $0.frame.minY < $1.frame.minY }) {
+            if let last = rows.last?.first, OrdinalTargeting.sameRow(last.frame, one.frame) { rows[rows.count - 1].append(one) } else { rows.append([one]) }
+        }
+        return rows.map { $0.sorted { $0.frame.minX < $1.frame.minX }.map(\.item) }
     }
 }

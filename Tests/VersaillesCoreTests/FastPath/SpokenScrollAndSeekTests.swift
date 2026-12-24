@@ -85,3 +85,53 @@ struct SpokenScrollAndSeekTests {
         #expect(evaluate("Pule para o final da música.", typed: false).intent == .seek(fraction: 1))
     }
 }
+
+/// "Coloca o vídeo a partir do minuto 2" and "toca de novo essa música" are of the media that plays, and name nothing to look for.
+extension SpokenScrollAndSeekTests {
+    private func intent(_ text: String, typed: Bool) -> ScreenIntent? {
+        let decision = evaluate(text, typed: typed)
+        #expect(decision.stop == false, "\(text)")
+        return decision.route == .local && decision.actions.isEmpty ? decision.intent : nil
+    }
+
+    @Test("a time to go on from", arguments: [
+        ("Coloca o vídeo a partir do minuto 2.", 120), ("coloca o vídeo desde o minuto 2", 120), ("toca a partir do minuto 2", 120), ("toca a música a partir de 1:30", 90),
+        ("bota o vídeo nos 2 minutos", 120), ("vai aos 3 minutos", 180), ("começa do minuto 2", 120), ("começa o vídeo no minuto 2", 120), ("coloca o vídeo a partir dos 2 minutos", 120),
+        ("play the video from minute 2", 120), ("play from 1:30", 90), ("start the video at minute 2", 120), ("play the song starting at 2 minutes", 120), ("put the video at minute 2", 120),
+    ])
+    func fromATime(_ text: String, _ seconds: Int) {
+        for typed in [false, true] { #expect(intent(text, typed: typed) == .seekTo(seconds: seconds), "\(text) typed=\(typed)") }
+    }
+
+    @Test("a part of it to go on from, and once more from the start", arguments: [
+        ("coloca o vídeo a partir da metade", 0.5), ("toca a música desde o começo", 0), ("toca a música do início", 0), ("play the video from the beginning", 0), ("play the song from the middle", 0.5),
+        ("toca de novo essa música", 0), ("toca a música de novo", 0), ("coloca de novo esse vídeo", 0), ("toca essa música outra vez", 0), ("toca essa música novamente", 0), ("toca mais uma vez essa música", 0),
+        ("recomeça o vídeo", 0), ("reinicia a música", 0), ("play this song again", 0), ("play again this song", 0), ("play the video once more", 0), ("restart the video", 0),
+    ])
+    func fromAPart(_ text: String, _ fraction: Double) {
+        for typed in [false, true] { #expect(intent(text, typed: typed) == .seek(fraction: fraction), "\(text) typed=\(typed)") }
+    }
+
+    @Test("a time that tells when, a name, or another one is no place to go to", arguments: [
+        "toca em 2 minutos", "começa em 2 minutos", "start at 2:30", "toca 4 minutos", "play 4 Minutes", "toca Evidências a partir do minuto 2", "coloca o vídeo do Djavan desde o começo",
+        "coloca o vídeo a partir de 30", "toca de novo", "toca aquela música de novo", "play that song again", "toca outra música de novo", "toca uma música de novo", "recomeça a reunião", "restart the computer",
+        "começa a música", "toca a música", "play the video from the end", "coloca o timer em 2 minutos", "resume o vídeo desde o começo",
+    ])
+    func noneOfThem(_ text: String) {
+        for typed in [false, true] {
+            switch intent(text, typed: typed) {
+            case .seek?, .seekTo?, .skip?: Issue.record("\(text) typed=\(typed) moved the media")
+            default: break
+            }
+        }
+    }
+
+    @Test("what is a time, and what is a name with one in it", arguments: [
+        ("a partir do minuto 2", true), ("a partir de 1:30", true), ("desde o começo", true), ("a partir da metade", true), ("nos 2 minutos", true), ("a partir do minuto 2 em diante", true),
+        ("from minute 2", true), ("from the beginning", true), ("at 2 minutes", true), ("in 10 minutes", true),
+        ("4 Minutes", false), ("2 minutos pro fim do mundo", false), ("desde 1989", false), ("no começo", false), ("Evidências a partir do minuto 2", false), ("from Nerd Cabuloso", false), ("minuto 2", false),
+    ])
+    func times(_ text: String, _ isOne: Bool) {
+        #expect(FastPathEngine.isATimeOfTheMedia(text) == isOne)
+    }
+}

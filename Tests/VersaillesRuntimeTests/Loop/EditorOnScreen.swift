@@ -41,22 +41,27 @@ final class EditorOnScreen: AccessibilityReader, InputDriver, TextInserter, @unc
         var undone: [(key: String, text: String, selected: Range<Int>)] = []
         var isTyping = false
         var ids: [ElementID: (key: String, was: ScreenElement)] = [:]
-        var pins = 0, generation: UInt64 = 0, sent: [String] = []
+        var pins = 0, generation: UInt64 = 0, sent: [String] = [], messages: [String] = []
+        var blocks = 0, meanwhile: (block: Int, act: @Sendable () async -> Void)?, stopping: Task<Void, Never>?
     }
 
     let app: AppRef, corrections: Corrections
     /// Says what is selected, and selects what it is asked to.
     let tellsSelection: Bool
+    /// Takes a whole text at once. A page in a browser does not.
+    let takesInsertion: Bool
+    /// Return alone sends what is in the box, and with Shift it breaks the line, as in a chat.
+    let returnSends: Bool
     private let lock = NSLock()
     private var state: State
 
     init(
         _ text: String = "", others: [Field] = [], label: String? = nil, height: Double = 600, corrections: Corrections = .mac, tellsSelection: Bool = true,
-        app: AppRef = AppRef(bundleID: "com.example.editor", name: "Editor", pid: 720)
+        takesInsertion: Bool = true, returnSends: Bool = false, app: AppRef = AppRef(bundleID: "com.example.editor", name: "Editor", pid: 720)
     ) {
         let end = text.utf16.count
         let body = Field(key: "body", label: label, frame: Rect(x: 200, y: 100, width: 700, height: height), text: text, selected: end..<end)
-        (self.app, self.corrections, self.tellsSelection) = (app, corrections, tellsSelection)
+        (self.app, self.corrections, self.tellsSelection, self.takesInsertion, self.returnSends) = (app, corrections, tellsSelection, takesInsertion, returnSends)
         state = State(fields: others + [body], focused: "body")
     }
 
@@ -73,6 +78,8 @@ final class EditorOnScreen: AccessibilityReader, InputDriver, TextInserter, @unc
     var applied: [String: String] { with { $0.applied } }
     /// Keys and clicks that went out, in few words.
     var sent: [String] { with { $0.sent } }
+    /// What the box sent to the other person.
+    var messages: [String] { with { $0.messages } }
     var selectedText: String { with { state in state.fields.first { $0.key == state.focused }.map { String(decoding: Array($0.text.utf16)[$0.selected], as: UTF16.self) } ?? "" } }
 
     /// The person changes the text with their own hands, and leaves the cursor at the end.
@@ -92,6 +99,17 @@ final class EditorOnScreen: AccessibilityReader, InputDriver, TextInserter, @unc
         }
     }
     func focus(on key: String?) { with { $0.focused = key } }
+    /// Another application comes to the front by itself.
+    func leave(to app: AppRef) { with { $0.front = app } }
+    /// What happens as soon as this many blocks of text were typed, before the next key.
+    func after(block: Int, _ act: @escaping @Sendable () async -> Void) { with { $0.meanwhile = ($0.blocks + block, act) } }
+    /// The "stop" that was said while a text was typed.
+    var stopping: Task<Void, Never>? {
+        get { with { $0.stopping } }
+        set { with { $0.stopping = newValue } }
+    }
+    /// The person clicks, moves the mouse or types.
+    func act(_ event: UserInputEvent) { driver.simulateUserActivity(event) }
     /// Command-Z, as many times as it takes to be where it was before the last thing done.
     func undo() { with { Self.undo(&$0) } }
 
@@ -100,11 +118,24 @@ final class EditorOnScreen: AccessibilityReader, InputDriver, TextInserter, @unc
     private let driver = FakeInputDriver()
     var userActivity: AsyncStream<UserInputEvent> { driver.userActivity }
 
+    /// Text goes out in blocks, as the real driver posts it, and a cancelled task stops between two of them.
     func execute(_ primitive: InputPrimitive) async throws {
+        if case let .typeText(text) = primitive {
+            let characters = Array(text)
+            for start in stride(from: 0, to: characters.count, by: 20) {
+                try Task.checkCancellation()
+                let act: (@Sendable () async -> Void)? = with { state in
+                    for character in characters[start..<min(start + 20, characters.count)] { type(character, &state) }
+                    state.blocks += 1
+                    guard let meanwhile = state.meanwhile, meanwhile.block == state.blocks else { return nil }
+                    return meanwhile.act
+                }
+                await act?()
+            }
+            return
+        }
         with { state in
             switch primitive {
-            case let .typeText(text):
-                for character in text { type(character, &state) }
             case let .press(combo):
                 state.sent.append(((try? Action.press(combo).line) ?? "press ?").replacingOccurrences(of: "press ", with: ""))
                 press(combo, &state)
@@ -179,6 +210,9 @@ final class EditorOnScreen: AccessibilityReader, InputDriver, TextInserter, @unc
         case "down" where isCommand: state.fields[at].selected = end..<end
         case "right": state.fields[at].selected = field.selected.isEmpty ? min(end, field.selected.upperBound + 1)..<min(end, field.selected.upperBound + 1) : field.selected.upperBound..<field.selected.upperBound
         case "left": state.fields[at].selected = field.selected.isEmpty ? max(0, field.selected.lowerBound - 1)..<max(0, field.selected.lowerBound - 1) : field.selected.lowerBound..<field.selected.lowerBound
+        case "return" where returnSends && field.key == "body" && !combo.modifiers.contains(.shift):
+            state.messages.append(field.text)
+            (state.fields[at].text, state.fields[at].selected) = ("", 0..<0)
         case "return", "enter":
             guard field.applies else {
                 correctLastWord(at, &state)
@@ -197,7 +231,7 @@ final class EditorOnScreen: AccessibilityReader, InputDriver, TextInserter, @unc
     func insert(_ text: String, in app: AppRef?, into field: ScreenElement) async throws {
         try with { state in
             guard let at = state.fields.firstIndex(where: { $0.key == state.focused }), state.ids[field.id]?.key == state.focused else { throw TextInsertionError.focusChanged }
-            guard !state.fields[at].applies else { throw TextInsertionError.notApplied("a bar") }
+            guard takesInsertion, !state.fields[at].applies else { throw TextInsertionError.notApplied("a bar, or a page") }
             replace(state.fields[at].selected, with: text, asOne: false, at, &state)
         }
     }
@@ -235,7 +269,7 @@ final class EditorOnScreen: AccessibilityReader, InputDriver, TextInserter, @unc
         }
     }
 
-    func frontmostApplication() async throws -> AppRef? { app }
+    func frontmostApplication() async throws -> AppRef? { with { $0.front } ?? app }
     func snapshot(_ query: AccessibilityQuery) async throws -> AccessibilitySnapshot { screen.snapshot }
     func changes(for app: AppRef?) -> AsyncStream<AccessibilityChange> { AsyncStream { $0.finish() } }
     func perform(_ actionName: String, on element: ElementID) async throws { throw VersaillesError.unsupported("no action") }
@@ -328,18 +362,21 @@ final class Desk {
         func reobserve(after action: Action) async throws -> ObservationUpdate { editor.screen }
     }
 
-    /// What the editor says of itself: it edits documents, and Return only breaks their lines.
+    /// What the editor says of itself: it edits documents, and Return only breaks their lines. A chat says that it is one.
     private struct Declared: StepGateContextEnrichmentProvider {
+        let isChat: Bool
         func enrichment(for step: ActionStep, snapshot: AccessibilitySnapshot?) async -> StepGateContextEnrichment {
-            StepGateContextEnrichment(sensitiveFlows: [.documentEditing, .plainReturn])
+            StepGateContextEnrichment(sensitiveFlows: isChat ? [.messaging] : [.documentEditing, .plainReturn])
         }
     }
 
     /// What was answered on the pill. `answer`: said right after, to what the pill asked. `approves`: what they say when they are asked leave.
+    /// `stopsAt`: they say "stop", click with the mouse or ask for `next`, once this many blocks of text were typed; `meanwhile` happens right
+    /// before.
     @discardableResult
     func say(
         _ text: String, then answer: String? = nil, locale: String = "pt-BR", after wait: Duration = .seconds(20), origin: RequestOrigin = .shortcut,
-        overSound: Bool = false, approves: Bool = false
+        overSound: Bool = false, approves: Bool = false, stopsAt block: Int? = nil, clicking: Bool = false, next: String? = nil, meanwhile: (@Sendable () -> Void)? = nil
     ) async -> [String] {
         time.advance(by: wait)
         let editor = editor, journal = ActionJournal(), overlay = LoopFakeOverlay(confirmationBehavior: approves ? .approve() : .deny())
@@ -348,20 +385,41 @@ final class Desk {
             Transcript(id: UUID(), text: text, isFinal: true, locale: locale, startedAt: now, updatedAt: now, providerID: "apple-speech",
                        origin: origin, soundWhileSaid: overSound, isJudgedRequest: true)
         }
+        let executor = ActionExecutor(
+            input: editor, applications: FakeApplicationController(runningApplications: [editor.app]), accessibility: editor, textInserter: editor,
+            clock: RecordingClock(), style: { ActionStyle(typingMode: .fastTyping, visibility: .foreground) })
         let coordinator = SessionCoordinator(
             dependencies: .init(
                 router: WritingRouter(engine: TurnRouterEngine(fastPath: FastPathEngine(), generator: generator)),
                 gate: SafetyStepGate(
                     ownProcessIdentity: AgentProcessIdentity(pids: [own.pid], bundleIDPrefixes: ["dev.versailles"], processNames: ["Versailles"]),
                     preferencesStore: InMemoryConfirmationPreferencesStore()),
-                executor: ActionExecutor(
-                    input: editor, applications: FakeApplicationController(runningApplications: [editor.app]), accessibility: editor, textInserter: editor,
-                    clock: RecordingClock(), style: { ActionStyle(typingMode: .fastTyping, visibility: .foreground) }),
+                executor: executor,
                 observer: Eyes(editor: editor), voice: FakeVoiceIO(), overlay: overlay, journal: journal, eventBus: EventBus(),
-                gateContextEnrichmentProvider: Declared(), recentRequest: recent),
+                gateContextEnrichmentProvider: Declared(isChat: editor.returnSends), recentRequest: recent),
             configuration: SessionCoordinatorConfiguration(interruptedDisplayDuration: .milliseconds(1), speakReplies: false),
             timeSource: time.source)
+        editor.stopping = nil
+        let nextRequest = next.map(heard)
+        if let block {
+            editor.after(block: block) {
+                meanwhile?()
+                if clicking {
+                    editor.act(.mouseClicked)
+                    while await executor.interruptionSnapshot().handledInputEventCount == 0 { await Task.yield() }
+                } else if let nextRequest {
+                    editor.stopping = Task { await coordinator.runTurn(transcript: nextRequest) }
+                    // Long enough for its first key to go out, if it does not wait.
+                    for _ in 0..<5_000 where editor.sent.isEmpty { await Task.yield() }
+                } else {
+                    editor.stopping = Task { await coordinator.interrupt(source: .voice) }
+                    // By the time the pill says so, the request was cancelled.
+                    while await overlay.states.last?.0 != .interrupted { await Task.yield() }
+                }
+            }
+        }
         await coordinator.runTurn(transcript: heard(text))
+        await editor.stopping?.value
         if let answer { await coordinator.runTurn(transcript: heard(answer)) }
         notices = await overlay.states.compactMap(\.1)
         asked = await overlay.confirmationRequests.map(\.summary)

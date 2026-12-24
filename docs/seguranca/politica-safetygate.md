@@ -304,6 +304,7 @@ Num campo de texto em foco, fora de senha, pagamento, banco, formulário sensív
 - Return, Enter, recortar, colar e Command+Delete seguem as regras de antes. O que veio da página, de texto suspeito ou do alto-falante também.
 - **Pôr um texto no lugar de outro** (“faz um poema maior”) é trocar o que o campo guarda: com o microfone aberto, quando qualquer um pode ter falado, pergunta e mostra o que sai e o que entra. Com o atalho, com o nome ou digitando, não pergunta. O nome ouvido com som tocando pode ter saído do alto-falante, e pergunta.
 - **A quebra de linha que separa um texto novo do que já estava no campo** só é digitada onde um Return passaria sem pergunta, pela mesma conta (`RiskClassifier.returnOnlyBreaksTheLine`). Nos outros lugares é um espaço.
+- **Uma mudança no texto da pessoa** (`TextPlacement.instead`) não conta como Return: as quebras de linha dela só são essa tecla onde a mesma conta diz que ela não envia. Nos outros lugares são Shift+Return, ou nada é digitado. A pergunta, quando há uma, mostra só o trecho que muda. O texto novo inteiro continua julgado pelo que diz (senha, cartão, documento).
 
 ### 6.8 Tecla que aperta um botão (24/12/2026)
 

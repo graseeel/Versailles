@@ -96,8 +96,8 @@ struct ConfirmationQuestionTests {
         func asked(_ placement: TextPlacement, _ new: String, _ language: String, _ place: SafetyContext) -> (said: String, shown: String?) {
             var step = ActionStep(id: UUID(), action: .typeText(text: new, into: .focused), origin: .planner)
             step.textPlacement = placement
-            return (ConfirmationQuestion.text(for: step.action, replacing: step.replacement, context: place, preferredLanguages: [language]),
-                    ConfirmationQuestion.shown(for: step.action, replacing: step.replacement, context: place, preferredLanguages: [language]))
+            return (ConfirmationQuestion.text(for: step.typed, replacing: step.replacement, context: place, preferredLanguages: [language]),
+                    ConfirmationQuestion.shown(for: step.typed, replacing: step.replacement, context: place, preferredLanguages: [language]))
         }
         let poem = "O mar acorda cedo\ne chama a lua", other = "A chuva desce"
         let portuguese = asked(.replacing(poem), other, "pt-BR", place), english = asked(.replacing(poem), other, "en-US", place)
@@ -124,7 +124,10 @@ struct ConfirmationQuestionTests {
         #expect(!asked(.replacing(other), poem, "pt-BR", place).said.contains("Return") && !asked(.replacing(other), poem, "en-US", place).said.contains("Return"))
         // With nothing to take away it is the question of any text.
         #expect(asked(.replacing(poem + "\n"), poem, "pt-BR", place).said.hasPrefix("Escrever “O mar acorda cedo") && asked(.replacing(""), other, "en-US", place).said.hasPrefix("Type “A chuva desce”"))
-        #expect(asked(.instead(of: other), other + " devagar", "pt-BR", place).said.hasPrefix("Escrever “A chuva desce devagar”"))
+        #expect(asked(.instead(of: other), other + " devagar", "pt-BR", place).said.hasPrefix("Escrever “devagar”"), "only what is typed")
+        // Of what the person wrote no Return is pressed, so none is named, and the text is shown on one line.
+        let list = asked(.instead(of: "pão, leite\ncafé"), "pão\nleite\ncafé", "pt-BR", chat)
+        #expect(!list.said.contains("Return") && list.shown?.contains("\n") == false && list.shown?.contains("café") == false)
         let secret = asked(.replacing("hunter2"), "abacaxi", "pt-BR", context(Self.browser, element: element(.textField, label: "Senha", app: Self.browser), secure: true))
         #expect(secret.shown == nil && !secret.said.contains("hunter2") && !secret.said.contains("abacaxi"))
     }

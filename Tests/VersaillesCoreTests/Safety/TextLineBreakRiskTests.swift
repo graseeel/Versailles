@@ -80,6 +80,33 @@ private func evaluate(_ action: Action, origin: ActionOrigin, flows: Set<Sensiti
     #expect(!value.summary.contains("Return"))
 }
 
+/// A change in the person's own text types only what is another, and none of its line breaks is a Return where that may send it.
+@Test func aChangeInThePersonsOwnTextPressesNoReturn() {
+    let draft = "Oi, Ana\nte vejo amanha\nabraço", better = "Oi, Ana\n\nte vejo amanhã\nabraço"
+    func judged(_ placement: TextPlacement?, _ text: String, _ flows: Set<SensitiveFlow> = [.messaging], after taint: TaintState = .clean) -> SafetyEvaluation {
+        var step = ActionStep(id: UUID(), action: .typeText(text: text, into: .element(messagingField().id)), origin: .planner)
+        step.textPlacement = placement
+        return SafetyGate().evaluate(step: step, context: lineBreakContext(flows: flows), taint: taint)
+    }
+    let theirs = judged(.instead(of: draft), better)
+    #expect(theirs.verdict == .allow && theirs.risk == .low && !theirs.reasons.contains(.send) && !theirs.summary.contains("Return"))
+    // The same words as a text of its own, or in the place of the assistant's, do press it.
+    for placement in [nil, TextPlacement.replacing(draft), .after(draft)] {
+        let new = judged(placement, better)
+        #expect(new.verdict == .confirm && new.reasons.contains(.send) && new.summary.contains("Return"))
+    }
+    // All of the new text is still looked at, whatever part of it is typed.
+    let card = judged(.instead(of: "o cartao 4111 1111 1111 1111\nobrigado"), "o cartão 4111 1111 1111 1111\nobrigado")
+    #expect(card.risk == .blocked && card.reasons.contains(.paymentOrIdentityData))
+    // The draft was read from the screen for this, which asks nothing in a conversation. Where it does ask, only what changes is shown.
+    let read = TaintState.contaminated(since: Date(timeIntervalSince1970: 1), reasons: [.externalInstructions])
+    #expect(judged(.instead(of: draft), better, after: read).verdict == .allow)
+    #expect(judged(.replacing(draft), better, after: read).verdict == .confirm)
+    let form = judged(.instead(of: draft), better, [.sensitiveForm], after: read)
+    #expect(form.verdict == .confirm && !form.summary.contains("Return"))
+    #expect(form.shown?.contains("amanhã") == true && form.shown?.contains("abraço") == false)
+}
+
 @Test func textRiskStillWinsWhenItIsHigherThanTheReturn() {
     let field = messagingField().id
     // No sensitive flow and no URL: the Return alone is low, the card number is an absolute block (it was high before).

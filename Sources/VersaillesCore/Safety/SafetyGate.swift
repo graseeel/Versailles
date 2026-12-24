@@ -259,7 +259,7 @@ public struct SafetyGate: Sendable {
             voiceApproval: .needed(for: step, risk: risk, reasons: reasons, context: context, bundleIdentifier: bundleIdentifier)
         )
         if verdict == .confirm {
-            evaluation.shown = ConfirmationQuestion.shown(for: step.action, replacing: step.replacement, context: context, reasons: reasons)
+            evaluation.shown = ConfirmationQuestion.shown(for: step.typed, replacing: step.replacement, context: context, reasons: reasons)
         }
         return evaluation
     }
@@ -378,7 +378,7 @@ public struct SafetyGate: Sendable {
             // Said as is to the person, who would not otherwise guess why a plain text was refused.
             return ControlCharacterPolicy.refusal
         }
-        let action = SafetyTextAnalysis.actionDescription(step.action, applicationDisplayName: applicationDisplayName)
+        let action = SafetyTextAnalysis.actionDescription(step.typed, applicationDisplayName: applicationDisplayName)
         if case .openApplication = step.action {
             // An app open is about the named app, never the frontmost one, so no "em <target>" is added.
             switch verdict {
@@ -394,7 +394,7 @@ public struct SafetyGate: Sendable {
         }
         if verdict == .confirm {
             // A question the person answers with a yes or no, in their words (M10).
-            return ConfirmationQuestion.text(for: step.action, replacing: step.replacement, context: context, reasons: reasons)
+            return ConfirmationQuestion.text(for: step.typed, replacing: step.replacement, context: context, reasons: reasons)
         }
         let target: String
         if verdict != .block,

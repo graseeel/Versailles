@@ -35,9 +35,10 @@ struct StopReasonTests {
         #expect(answer.text == "O mar" && answer.wasCut == wasCut)
     }
 
-    /// The last piece may hold the reason and no text at all.
-    @Test(arguments: [(#","finishReason":"STOP""#, false), (#","finishReason":"MAX_TOKENS""#, true), (#","finishReason":"SAFETY""#, true), ("", nil)] as [(String, Bool?)])
-    func gemini(_ reason: String, _ wasCut: Bool?) async throws {
+    /// The last piece may hold the reason and no text at all. Only one reason is an end, and a stream that stops before it gives any is cut.
+    @Test(arguments: [("STOP", false), ("MAX_TOKENS", true), ("SAFETY", true), ("OTHER", true), ("LANGUAGE", true), ("A_NEW_ONE", true), (nil, true)] as [(String?, Bool)])
+    func gemini(_ said: String?, _ wasCut: Bool) async throws {
+        let reason = said.map { #","finishReason":"\#($0)""# } ?? ""
         let transport = Self.script(
             #"{"candidates":[{"content":{"parts":[{"text":"O mar"}]}}]}"#,
             #"{"candidates":[{"index":0\#(reason)}],"usageMetadata":{"candidatesTokenCount":2,"thoughtsTokenCount":600}}"#)

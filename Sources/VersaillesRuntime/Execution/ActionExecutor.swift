@@ -64,6 +64,8 @@ public struct ActionExecutionResult: Hashable, Sendable {
     public var foundItsText: Bool?
     /// Where the cursor was put for the text, in UTF-16 units of what the field held; nil when nobody can say.
     public var typedFrom: Int?
+    /// A text was typed over, and the new one could not go on to its end: neither of them is whole.
+    public var stoppedHalfway = false
 
     /// Refused before anything reached the screen: it is as it was, and nothing on it is waited for.
     public var wasRefusedUntouched: Bool {
@@ -154,6 +156,10 @@ private enum TargetResolutionError: Error {
     case textNotKept(ElementID)
     /// The application, or this macOS, has no such item in the Window menu.
     case noWindowCommand(WindowHalf)
+    /// The old text was typed over, and the rest of the new one could not follow, for this reason.
+    case stoppedHalfway(String)
+    /// The person's own text would get a line break where nothing tells that a key only breaks the line. No key was sent.
+    case lineBreakMaySend
 }
 
 private extension ApprovedElementError {
@@ -186,6 +192,7 @@ private struct StepExecutionMetadata: Sendable {
     var wheelPoint: Point?
     var foundItsText: Bool?
     var typedFrom: Int?
+    var stoppedHalfway = false
 }
 
 private actor StepMetadataTracker {
@@ -227,6 +234,10 @@ private actor StepMetadataTracker {
 
     func typesFrom(_ place: Int) {
         metadata.typedFrom = place
+    }
+
+    func stopHalfway() {
+        metadata.stoppedHalfway = true
     }
 
     func hidden(behind windows: [Rect]) {
@@ -311,12 +322,27 @@ struct ActionExecutorInterruptionSnapshot: Sendable {
     let handledInputEventCount: Int
 }
 
+/// An executor that ends a change of text whole, whoever stops it (`ActionExecutor.typeGroups`).
+protocol ChangingText: Sendable {
+    /// Whether a text is being typed over another now. Nothing else of the session goes on before the last key of it.
+    var isChangingText: Bool { get }
+}
+
+extension ActionExecutor: ChangingText {
+    var isChangingText: Bool { interruptSession.isChangingText }
+}
+
 /// Owns the persistent user-activity listener and double-Escape detector for an `ActionExecutor`.
 private final class InterruptSession: @unchecked Sendable {
     let state: ExecutorInterruptState
     private let lock = NSLock()
     private var monitorTask: Task<Void, Never>?
     private var pendingActivityStream: AsyncStream<UserInputEvent>?
+    private var changes = 0
+
+    var isChangingText: Bool { lock.withLock { changes > 0 } }
+    func beginChange() { lock.withLock { changes += 1 } }
+    func endChange() { lock.withLock { changes -= 1 } }
 
     init(configuration: ActionExecutorConfiguration) {
         let detector = ExecutionInterruptDetector(
@@ -751,6 +777,7 @@ public struct ActionExecutor: Sendable {
         result.wheelPoint = metadata.wheelPoint
         result.foundItsText = metadata.foundItsText
         result.typedFrom = metadata.typedFrom
+        result.stoppedHalfway = metadata.stoppedHalfway
         result.openedApplicationWasRunning = metadata.openedApplicationWasRunning
         return result
     }
@@ -924,12 +951,16 @@ public struct ActionExecutor: Sendable {
         case let .typeText(asked, target):
             var field = try await focusTarget(target ?? .focused, context: context)
             try Task.checkCancellation()
-            var text = asked, atOnce = false, byKeys = false, cursor: CursorLeft?
+            var text = asked, atOnce = false, byKeys = false, takesAway = false
+            var lineBreak: KeyCombo? = Self.returnKey, cursor: CursorLeft?, wasSelected: TextPlacement?
             if case let .instead(old, _)? = textPlacement, !text.isEmpty {
                 guard !ControlCharacterPolicy.containsForbidden(text) else { throw TargetResolutionError.controlCharacter }
+                // A text that has lines got them there, with the key that a message box leaves for that. In any other, none is known.
+                if !mayBreakTheLine { lineBreak = [old, field.value ?? ""].contains(where: Self.hasLines) ? Self.softReturnKey : nil }
                 // Corrected, and nothing was wrong with it.
-                guard let change = try await placeChange(from: old, to: text, in: field, context: context) else { return }
-                (text, byKeys, atOnce, cursor) = (change.text, change.isAll, !change.isAll, change.cursor)
+                guard let change = try await placeChange(from: old, to: text, in: field, breaksLines: lineBreak != nil, context: context) else { return }
+                (text, byKeys, atOnce, takesAway) = (change.text, change.isAll, !change.isAll, true)
+                (cursor, wasSelected) = (change.cursor, change.wasSelected)
             } else if var textPlacement, !text.isEmpty {
                 guard !ControlCharacterPolicy.containsForbidden(text) else { throw TargetResolutionError.controlCharacter }
                 if case let .replacing(old, _) = textPlacement, old.trimmingCharacters(in: .whitespacesAndNewlines) == text { textPlacement = .unlessThere(text) }
@@ -941,15 +972,23 @@ public struct ActionExecutor: Sendable {
                 func apart(_ blank: String) -> String { breaks || blank.isEmpty ? blank : " " }
                 text = apart(place.before) + text + (text.last?.isWhitespace == true ? "" : apart(place.after))
                 // Half of the new text in the place of the old one would be the loss of it.
-                if case .replacing = textPlacement { atOnce = !place.range.isEmpty }
+                takesAway = !place.range.isEmpty
+                if case .replacing = textPlacement { atOnce = takesAway }
             }
             let selects = replacesFieldText && textPlacement == nil && !text.isEmpty && Self.holdsReplaceableText(field)
             if selects {
                 guard !ControlCharacterPolicy.containsForbidden(text) else { throw TargetResolutionError.controlCharacter }
                 field = try await selectAll(in: field, context: context)
             }
-            let written = try await write(
-                text, into: field, byKeys: selects || byKeys, replaces: replacesFieldText && textPlacement == nil, atOnce: atOnce, context: context)
+            let written: ScreenElement
+            do {
+                written = try await write(
+                    text, into: field, byKeys: selects || byKeys, replaces: replacesFieldText && textPlacement == nil, atOnce: atOnce,
+                    takesAway: takesAway || selects, lineBreak: lineBreak, context: context)
+            } catch TargetResolutionError.lineBreakMaySend {
+                if let wasSelected { _ = try? await accessibility.place(wasSelected, in: field) }
+                throw TargetResolutionError.lineBreakMaySend
+            }
             if let cursor { await putBack(cursor, in: written) }
             if readsBackText {
                 await tracker.setWrittenField(
@@ -1850,9 +1889,11 @@ public struct ActionExecutor: Sendable {
     /// wherever it goes, so `field` must have it before every group.
     /// With `byKeys` the text always goes as keys: it follows a shortcut, and the two arrive in order only by the same way.
     /// `replaces`: the text takes the place of what the field holds. `atOnce`: whole, whatever the person chose, when the field
-    /// lets it. Returns the field that got the text: `field`, or the one the page put in its place.
+    /// lets it. `takesAway`: some text is selected, and the first key takes it away. `lineBreak`: the key for a line break; with none, a
+    /// text that has one is not typed. Returns the field that got the text: `field`, or the one the page put in its place.
     private func write(
-        _ text: String, into field: ScreenElement, byKeys: Bool = false, replaces: Bool = false, atOnce: Bool = false, context: StepContext
+        _ text: String, into field: ScreenElement, byKeys: Bool, replaces: Bool, atOnce: Bool, takesAway: Bool, lineBreak: KeyCombo?,
+        context: StepContext
     ) async throws -> ScreenElement {
         guard !text.isEmpty else { return field }
         // R1: the safety check refuses it first; this holds for any caller that skipped it.
@@ -1879,7 +1920,8 @@ public struct ActionExecutor: Sendable {
         switch plan {
         case let .groups(groups, interval):
             return try await typeGroups(
-                groups, interval: interval > .zero ? interval : nil, into: field, replaces: replaces, context: context)
+                groups, interval: interval > .zero ? interval : nil, into: field, replaces: replaces, takesAway: takesAway,
+                lineBreak: lineBreak, context: context)
 
         case .insertAtOnce:
             inserting: if let textInserter, !byKeys {
@@ -1912,6 +1954,8 @@ public struct ActionExecutor: Sendable {
                 interval: keys == nil ? nil : Self.keyInterval,
                 into: field,
                 replaces: replaces,
+                takesAway: takesAway,
+                lineBreak: lineBreak,
                 context: context
             )
         }
@@ -1997,18 +2041,27 @@ public struct ActionExecutor: Sendable {
     private static func isTall(_ field: ScreenElement) -> Bool { (field.frame?.size.height ?? 0) >= RiskClassifier.tallBox }
 
     /// `value` in the place of `old`, which the field holds, as it is typed: a value set by accessibility is not brought back by Command-Z in
-    /// every editor. False: this one takes nothing but a whole value, or only keys, and one of them would send the text.
+    /// every editor. False: this one takes nothing but a whole value, or only keys, and one of them may send the text.
     private func retype(
         _ value: String, insteadOf old: String, in elementID: ElementID, readsBackText: Bool, context: StepContext
     ) async throws -> Bool {
         guard !ControlCharacterPolicy.containsForbidden(value) else { throw TargetResolutionError.controlCharacter }
         let field = try await focusTarget(.element(elementID), context: context)
         try Task.checkCancellation()
-        guard let change = try await placeChange(
-            from: old, to: value, in: field, selectsAll: Self.isTall(field) || !value.contains(where: \.isNewline), context: context) else { return true }
-        guard !change.text.isEmpty else { return false }
-        let written = try await write(change.text, into: field, byKeys: change.isAll, atOnce: !change.isAll, context: context)
-        if let cursor = change.cursor { await putBack(cursor, in: written) }
+        // The gate was shown a whole value, and no key: only the one that got the lines there is known to break them.
+        let lineBreak = [old, field.value ?? ""].contains(where: Self.hasLines) ? Self.softReturnKey : nil
+        let written: ScreenElement
+        var wasSelected: TextPlacement?
+        do {
+            guard let change = try await placeChange(from: old, to: value, in: field, breaksLines: lineBreak != nil, context: context) else { return true }
+            wasSelected = change.wasSelected
+            written = try await write(
+                change.text, into: field, byKeys: change.isAll, replaces: false, atOnce: !change.isAll, takesAway: true, lineBreak: lineBreak, context: context)
+            if let cursor = change.cursor { await putBack(cursor, in: written) }
+        } catch TargetResolutionError.lineBreakMaySend {
+            if let wasSelected { _ = try? await accessibility.place(wasSelected, in: field) }
+            return false
+        }
         if readsBackText { await context.tracker.setWrittenField(try await confirmWritten(value, into: written, before: field.value, typed: true)) }
         return true
     }
@@ -2025,27 +2078,33 @@ public struct ActionExecutor: Sendable {
 
     /// Selects what `new` changes in `old`, which the person wrote, for that alone to be typed over (`TextChange.difference`). `isAll`: the
     /// application selects nothing it is asked to, and all that the field holds was selected with the keyboard. Nil: nothing changes. What
-    /// is there now has to be what the person asked to be another. An empty text: the keyboard was the only way, and `selectsAll` says it
-    /// is not to be taken.
+    /// is there now has to be what the person asked to be another. `breaksLines`: a key is known that only breaks the line there. With
+    /// none, a new line can only go in with all of the text at once, and `wasSelected` is what to select again when it does not.
     private func placeChange(
-        from old: String, to new: String, in field: ScreenElement, selectsAll: Bool = true, context: StepContext
-    ) async throws -> (text: String, isAll: Bool, cursor: CursorLeft?)? {
+        from old: String, to new: String, in field: ScreenElement, breaksLines: Bool, context: StepContext
+    ) async throws -> (text: String, isAll: Bool, cursor: CursorLeft?, wasSelected: TextPlacement?)? {
         guard let change = TextChange.difference(from: old, to: new) else { return nil }
         let focused = try await fieldInFront(field, context: context)
         let value = focused.value ?? "", selected = await accessibility.selectedRange(in: focused, holding: value)
+        var wasSelected: TextPlacement?
+        if !breaksLines, change.text.contains(where: \.isNewline) {
+            guard let selected, let back = TextPlacement.back(to: selected, in: value) else { throw TargetResolutionError.lineBreakMaySend }
+            wasSelected = back
+        }
         if let place = try? await accessibility.place(.instead(of: old, only: change.range), in: focused) {
             guard place.foundText else { throw VersaillesError.invalidInput(ExistingTextProtection.unseenTextReason) }
             await context.tracker.foundItsText(true)
             await context.tracker.typesFrom(place.range.lowerBound - change.range.lowerBound)
-            return (change.text, false, selected.flatMap { CursorLeft(at: $0.upperBound, in: value, typing: change.text, over: place.range) })
+            let cursor = selected.flatMap { CursorLeft(at: $0.upperBound, in: value, typing: change.text, over: place.range) }
+            return (change.text, false, cursor, wasSelected)
         }
         guard focused.value.map({ TextPlacement.isAll(old, of: $0) }) == true else {
             throw VersaillesError.invalidInput(ExistingTextProtection.unseenTextReason)
         }
-        guard selectsAll else { return ("", true, nil) }
+        guard breaksLines || !new.contains(where: \.isNewline) else { throw TargetResolutionError.lineBreakMaySend }
         _ = try await selectAll(in: focused, context: context)
         await context.tracker.foundItsText(true)
-        return (new, true, nil)
+        return (new, true, nil, nil)
     }
 
     /// Where the person had the cursor, once some of the text around it is another.
@@ -2069,6 +2128,11 @@ public struct ActionExecutor: Sendable {
     private func putBack(_ cursor: CursorLeft, in field: ScreenElement) async {
         guard let live = try? await accessibility.pin(field), live.value.map({ TextPlacement.isAll(cursor.whole, of: $0) }) == true else { return }
         _ = try? await accessibility.place(.cursor(cursor.place), in: live)
+    }
+
+    /// Whether there is a line break between two words of `text`.
+    private static func hasLines(_ text: String) -> Bool {
+        text.trimmingCharacters(in: .whitespacesAndNewlines).contains(where: \.isNewline)
     }
 
     /// The approved field, with the focus and its application in front, before anything is selected in it.
@@ -2245,47 +2309,86 @@ public struct ActionExecutor: Sendable {
         }
     }
 
-    /// Sends `groups` in order, `interval` apart. Before each one, the last checks are that `field` still has
-    /// the focus and its application is still in front; if not, the step stops where it is, and what was sent
-    /// is not sent again.
+    /// Sends `groups` in order, `interval` apart, as `sendGroups` does, once the field is in front and has the focus.
+    ///
+    /// Typing over a text (`takesAway`) ends whole: the first key took the old one away, so a "stop" that comes after it waits for the
+    /// last one, which is a moment later. New text, which takes nothing away, stops where it is.
     private func typeGroups(
         _ groups: [String],
         interval: Duration?,
         into field: ScreenElement,
         replaces: Bool,
+        takesAway: Bool,
+        lineBreak: KeyCombo?,
         context: StepContext
     ) async throws -> ScreenElement {
+        guard lineBreak != nil || !groups.contains(where: { $0.contains(where: \.isNewline) }) else { throw TargetResolutionError.lineBreakMaySend }
+        let lineBreak = lineBreak ?? Self.softReturnKey
         try await bringTargetToFront(context.approvedTarget)
         // A space or a line break typed on a button presses it.
         let acts = groups.contains { $0.contains(where: \.isWhitespace) }
-        var focused = try await awaitFocus(field, sameElement: acts)
+        var focused = try await awaitFocus(field, sameElement: acts), takesAway = takesAway
         if Self.needsSelecting(focused, insteadOf: field, replaces: replaces) {
             focused = try await selectAll(in: focused, isReplacement: true, context: context)
+            takesAway = true
         }
+        // What the person selected themselves goes away as well. A text that goes out in one event has no middle to stop in.
+        if !takesAway, groups.reduce(0, { $0 + $1.utf16.count }) > typingPacing.maxGroupUTF16Units, let value = focused.value, !value.isEmpty,
+           let selected = await accessibility.selectedRange(in: focused, holding: value), !selected.isEmpty { takesAway = true }
         await context.tracker.use(.keys)
+        guard takesAway else {
+            return try await sendGroups(groups, interval: interval, into: focused, sameElement: acts, takesAway: false, lineBreak: lineBreak, context: context)
+        }
+        try await requireFront(context.approvedTarget)
+        // Marked before the last look at a stop: one that comes later finds the change going on, and waits for it.
+        interruptSession.beginChange()
+        defer { interruptSession.endChange() }
+        try Task.checkCancellation()
+        // Checked at every block, however long a line is, to stop right where the focus leaves it.
+        let groups = interval == nil ? TypingPlan.checkedBlocks(groups.joined(), pacing: typingPacing) : groups
+        // Of its own, since what is cancelled is the task that waits for it. The driver looks at that too, between two blocks.
+        let change = Task { [focused] in
+            try await sendGroups(groups, interval: interval, into: focused, sameElement: acts, takesAway: true, lineBreak: lineBreak, context: context)
+        }
+        return try await change.value
+    }
+
+    /// Before each group, the last checks are that `field` still has the focus and its application is still in front; if not, the step
+    /// stops where it is, and what was sent is not sent again. With `takesAway`, that leaves half of a change there, and says so.
+    private func sendGroups(
+        _ groups: [String], interval: Duration?, into field: ScreenElement, sameElement: Bool, takesAway: Bool, lineBreak: KeyCombo,
+        context: StepContext
+    ) async throws -> ScreenElement {
+        var focused = field
         for (index, group) in groups.enumerated() {
-            if index > 0 {
-                if let interval { try await clock.sleep(for: interval) }
-                // Checked against its previous state, so a field that grows with the text stays the same one.
-                focused = try await confirmFocus(focused, sameElement: acts)
+            do {
+                if index > 0 {
+                    if let interval { try await clock.sleep(for: interval) }
+                    // Checked against its previous state, so a field that grows with the text stays the same one.
+                    focused = try await confirmFocus(focused, sameElement: sameElement)
+                }
+                try await requireFront(context.approvedTarget)
+                try Task.checkCancellation()
+                try await sendKeys(group, lineBreak: lineBreak, tracker: context.tracker)
+            } catch where takesAway && index > 0 {
+                await context.tracker.stopHalfway()
+                throw TargetResolutionError.stoppedHalfway(Self.describe(error))
             }
-            try await requireFront(context.approvedTarget)
-            try Task.checkCancellation()
-            try await sendKeys(group, tracker: context.tracker)
         }
         return focused
     }
 
     /// One keyboard burst. Cancellation during it counts as applied: the driver may have posted some of it.
     ///
-    /// A line break goes out as the Return key, not as a Unicode character: fields and chats act on the key.
+    /// A line break goes out as the Return key, not as a Unicode character: fields and chats act on the key. Where that would send the
+    /// person's own text, `lineBreak` is another one.
     /// A Tab goes out as the Tab key, which a note writes as text and a form uses to move to the next field.
-    private func sendKeys(_ text: String, tracker: StepMetadataTracker) async throws {
+    private func sendKeys(_ text: String, lineBreak: KeyCombo, tracker: StepMetadataTracker) async throws {
         do {
             for piece in TypingPlan.splittingLineBreaks(text) {
                 try Task.checkCancellation()
                 if TypingPlan.isLineBreak(piece) {
-                    try await input.execute(.press(Self.returnKey))
+                    try await input.execute(.press(lineBreak))
                 } else if TypingPlan.isTab(piece) {
                     try await input.execute(.press(Self.tabKey))
                 } else {
@@ -2304,6 +2407,8 @@ public struct ActionExecutor: Sendable {
 
     // swiftlint:disable:next force_try
     private static let returnKey = try! KeyCombo(key: "return")
+    // swiftlint:disable:next force_try
+    private static let softReturnKey = try! KeyCombo(key: "return", modifiers: [.shift])
     // swiftlint:disable:next force_try
     private static let selectAllKey = try! KeyCombo(key: "a", modifiers: [.command])
     // swiftlint:disable:next force_try
@@ -2442,6 +2547,10 @@ public struct ActionExecutor: Sendable {
                 return "\(textNotKeptReason): \(id.rawValue)"
             case let .noWindowCommand(half):
                 return noWindowCommandReason(half)
+            case let .stoppedHalfway(reason):
+                return "Stopped halfway through a change of text: \(reason)"
+            case .lineBreakMaySend:
+                return ExistingTextProtection.lineBreakReason
             }
         }
         if let versaillesError = error as? VersaillesError {

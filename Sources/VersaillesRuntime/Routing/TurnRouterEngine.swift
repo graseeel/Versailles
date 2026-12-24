@@ -305,6 +305,13 @@ public struct TurnRouterEngine: TurnRouting, Sendable {
             return decision
         }
 
+        // "Toca a 3", with videos in sight: the third of them. With none, a number is a name as any other.
+        if fast.route != .ignore, !fast.stop, fast.intent == nil, fast.actions.isEmpty, fieldTyping?.isCertain != true, let snapshot,
+           let step = numberedStep(transcript, on: snapshot, generation: context.snapshotGeneration) {
+            metrics.totalDuration = started.duration(to: clock.now)
+            return .steps([step], metrics: metrics, route: .local)
+        }
+
         // Something to play, named or pointed at: the one the page in front lists is pressed. With none there, the video search
         // opens now and the loop presses the result (`PlayByName`).
         if fast.route != .ignore, !fast.stop, fast.intent == nil, fieldTyping?.isCertain != true,
@@ -689,6 +696,18 @@ public struct TurnRouterEngine: TurnRouting, Sendable {
     ) -> ActionStep? {
         guard let snapshot, case let .target(id) = OrdinalTargeting().resolve(reference, on: snapshot) else { return nil }
         let action = Action.click(target: .element(id), button: .left, count: 1)
+        return ActionStep(id: UUID(), action: action, origin: .planner,
+                          provenance: Self.provenance(for: action, snapshot: snapshot, snapshotGeneration: generation))
+    }
+
+    /// The one of the videos in sight that "a 3" or "número 2" says, counted as "o terceiro vídeo" is, or else as they are read. Nil with no
+    /// list of them, or a shorter one.
+    func numberedStep(_ transcript: Transcript, on snapshot: AccessibilitySnapshot, generation: UInt64?) -> ActionStep? {
+        guard let number = OrdinalReference.number(alone: transcript.text) else { return nil }
+        let items = ShownByName(snapshot).items
+        guard items.count >= max(number, 2) else { return nil }
+        if let step = ordinalStep(OrdinalReference(position: number, noun: .video), on: snapshot, generation: generation) { return step }
+        let action = Action.click(target: .element(items[number - 1].element.id), button: .left, count: 1)
         return ActionStep(id: UUID(), action: action, origin: .planner,
                           provenance: Self.provenance(for: action, snapshot: snapshot, snapshotGeneration: generation))
     }
@@ -1880,7 +1899,7 @@ extension TurnRouterEngine {
     /// decision model when two controls fit alike. Nil when the intent is not a one-shot screen command
     /// (continuous scrolling has its own runner).
     func screenIntentDecision(
-        _ intent: ScreenIntent,
+        _ said: ScreenIntent,
         transcript: Transcript,
         snapshot: AccessibilitySnapshot?,
         screenImage: ImagePayload?,
@@ -1891,6 +1910,7 @@ extension TurnRouterEngine {
     ) async throws -> RouteDecision? {
         let clock = ContinuousClock()
         var metrics = initial
+        let intent = ScreenIntentResolver.asked(said, by: transcript, on: snapshot, audioPlaying: context.audioPlaying)
         let kind = ScreenIntentReport.kind(of: intent)
         func report(_ outcome: ScreenIntentReport.Outcome, candidates: Int = 0) {
             onScreenIntent?(ScreenIntentReport(kind: kind, outcome: outcome, candidates: candidates,

@@ -253,6 +253,7 @@ struct SecondReaderTests {
 
     @Test("over sound: what this Mac said is not read, and a name in it is no call", arguments: [
         (MeasuredVoice.loudspeaker, nil, 0, false), (.room, .loudspeaker, 1, false), (.room, nil, 1, false), (.room, .room, 1, true), (nil, nil, 1, false), (nil, .room, 1, true),
+        (.partly, .room, 1, true), (.mixed, .room, 1, true), (.mixed, .partly, 1, true),
     ] as [(MeasuredVoice?, MeasuredVoice?, Int, Bool)])
     func whoSaidTheName(first: MeasuredVoice?, second: MeasuredVoice?, reads: Int, opens: Bool) async {
         bench.answers.value = "Versailles, abre o Safari."
@@ -263,7 +264,7 @@ struct SecondReaderTests {
         controller.mentioned(unnamed("Nessa abre o Safari", sound: true))
         for _ in 0..<20 where bench.opened.isEmpty { try? await Task.sleep(for: .milliseconds(5)) }
         #expect(measured == ["Nessa abre o Safari"] && bench.reads.value.count == reads && bench.opened.count == (opens ? 1 : 0))
-        #expect(bench.opened.allSatisfy { $0.measured == second })
+        #expect(bench.opened.allSatisfy { $0.measured == (first == .mixed ? .mixed : second) }, "with this Mac heard in it once, the second text is no surer")
         await bench.turnOff()
     }
 

@@ -285,8 +285,8 @@ O ajuste “Enviar ou publicar, quando eu falar sem o atalho” (`ConfirmationPr
 |---|---|---|
 | `person`: atalho, texto digitado, conversa aberta em silêncio | não pergunta | não pergunta |
 | `caller` e `anyone`: nome chamado ou microfone aberto, em silêncio ou com a voz medida como da sala | pergunta | não pergunta |
-| `overheard`: microfone aberto sem ninguém saber se havia som, resposta solta que podia ser para outra pessoa, fala em dúvida que o modelo tomou para si, ou ordem com som e sem prova de quem falou, sobre algo que está no Mac (`TargetHere`) | pergunta | pergunta |
-| `loudspeaker`: som tocando sem medida, ou voz medida como do alto-falante | pergunta | pergunta |
+| `overheard`: microfone aberto sem ninguém saber se havia som, resposta solta que podia ser para outra pessoa, ou fala em dúvida que o modelo tomou para si | pergunta | pergunta |
+| `loudspeaker`: som tocando sem medida, voz medida como do alto-falante, ou ordem com som e sem prova de quem falou, sobre algo que está no Mac (`TargetHere`) | pergunta | pergunta |
 
 - Desligado, a voz de perto faz o que o atalho faz, nunca mais. Só vale para passo cujas razões são `send` e `submit`, que a fala pediu, numa página comum ou numa conversa.
 - Continua perguntando: o que o modelo decidiu sozinho; botão que também paga, aceita, assina, oferece, apaga, instala, copia, convida ou dá acesso (“Enviar pedido”, “Aceitar e enviar”, “Enviar convite”, “Sign and send”), igual em português e em inglês; botão que só confirma (“Confirmar”); lugar em que enviar faz mais do que enviar (abaixo); texto suspeito, também de antes na sessão; um segundo envio no mesmo pedido.

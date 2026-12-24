@@ -79,7 +79,7 @@ Não-endereçado (conversa paralela, TV, terceiros), sinais que o corpus exercit
 - é um comentário ditado num item claro ("comenta nesse post: você arrasou"): o que vem depois do item é para quem lê o comentário e não diz com quem se fala. "Comenta nesse post, gente" chama alguém;
 - pede para deixar de seguir e mais nada: "para de seguir a Ana Luz". "Para de seguir ela" se diz a quem está na sala;
 - a regra de texto recusou, mas o que foi dito está escrito em algo que se clica na janela da frente (`NamedInFront`). A tela só é lida neste Mac, em silêncio ou com a voz medida como de alguém na sala, por no máximo 250 ms; depois disso vale a regra de texto.
-- há som saindo do Mac, o microfone não prova quem falou, e a ordem é sobre algo que está aqui agora: a aba com aquele nome está aberta, o app está aberto, o item ou o botão está à vista (`TargetHere`, em [`contratos.md`](contratos.md) §6.3). A trava pergunta o que perguntaria a qualquer pessoa da sala.
+- há som saindo do Mac, o microfone não prova quem falou, e a ordem é sobre algo que está aqui agora: a aba com aquele nome está aberta, o app está aberto, o item ou o botão está à vista (`TargetHere`, em [`contratos.md`](contratos.md) §6.3). A trava pergunta o que perguntaria à caixa de som.
 
 Os verbos novos ficam em `CalledByName.pageOrders`, fora de `imperatives`, que o portão de segurança também lê.
 

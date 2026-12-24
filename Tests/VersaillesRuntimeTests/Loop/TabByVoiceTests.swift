@@ -335,7 +335,7 @@ private struct Harness {
 
 @Suite("Tabs by voice, the whole turn")
 struct TabByVoiceTurnTests {
-    @Test("somebody near this Mac, over a song, closes a tab as in silence", arguments: [MeasuredVoice.room, .silence])
+    @Test("a tab called by its name closes over a song as in silence, whoever asked", arguments: [MeasuredVoice.room, .silence, .partly, .mixed])
     func closingOverASong(measured: MeasuredVoice) async {
         let harness = Harness(elements: browserElements())
         await harness.sayOverASong("fecha o YouTube", measured: measured)

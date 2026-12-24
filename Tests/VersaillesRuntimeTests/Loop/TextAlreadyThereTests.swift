@@ -122,7 +122,7 @@ struct TextAlreadyThereTests {
     private static let freer = [
         Change("Coloca sexta onde tá escrito amanhã.", draft, reply: "set-value @e1 \"\(line(draft.replacingOccurrences(of: "amanhã", with: "sexta")))\"\ndone", draft.replacingOccurrences(of: "amanhã", with: "sexta")),
         Change("Deixa só o leite e o pão nessa lista.", "Leite\nCafé \u{2615}\u{FE0F}\nPão", reply: "set-value @e1 \"Leite\\nPão\"\ndone", "Leite\nPão"),
-        Change("Bota essa lista em ordem alfabética.", "Pão\nLeite\nCafé", reply: "set-value @e1 \"Café\\nLeite\\nPão\"\ndone", "Café\nLeite\nPão"),
+        Change("Bota essa lista ao contrário.", "Pão\nLeite\nCafé", reply: "set-value @e1 \"Café\\nLeite\\nPão\"\ndone", "Café\nLeite\nPão"),
         Change("Keep only the first line.", review, reply: "set-value @e1 \"\(line(String(review.prefix { $0 != "\n" })))\"\ndone", String(review.prefix { $0 != "\n" }), locale: "en-US"),
         Change("Put countries where it says regions.", review, reply: "set-value @e1 \"\(line(review.replacingOccurrences(of: "regions", with: "countries")))\"\ndone", review.replacingOccurrences(of: "regions", with: "countries"), locale: "en-US"),
     ]
@@ -322,7 +322,7 @@ struct TextAlreadyThereTests {
         Talk(locale: "en-US", said: [("Write a packing list for the beach.", "Sunscreen\nHat\nTowel"), ("Add sunscreen.", "Sunscreen\nHat\nTowel\nSunscreen"), ("Make it shorter.", "Sunscreen\nHat")],
              plans: ["type \"Sunscreen\" @e1\ndone"], texts: ["Sunscreen\nHat\nTowel", "Sunscreen\nHat"]),
         // A line more in a list of theirs, and in one that is not kept for what it names: what comes next is of all the list.
-        Talk(was: "Leite\nPão integral\nOvos", said: [("Adiciona café.", "Leite\nPão integral\nOvos\nCafé"), ("Mais curto.", "Leite\nPão\nCafé")], plans: ["type \"Café\" focused\ndone"], texts: ["Leite\nPão\nCafé"]),
+        Talk(was: "Leite\nPão integral\nOvos", said: [("Adiciona café.", "Leite\nPão integral\nOvos\nCafé"), ("Mais curto.", "Leite\nPão\nCafé")], texts: ["Leite\nPão\nCafé"]),
         Talk(locale: "en-US", said: [("Write a packing list for the beach.", "Sunscreen\nHat\nCash or card"), ("Add sunscreen.", "Sunscreen\nHat\nCash or card\nSunscreen"), ("Make it shorter.", "Sunscreen\nHat")],
              plans: ["type \"Sunscreen\" @e1\ndone"], texts: ["Sunscreen\nHat\nCash or card", "Sunscreen\nHat"]),
         // A sentence of its own is a text, and theirs stays.

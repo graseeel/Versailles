@@ -240,6 +240,19 @@ struct NameInTheSoundCallTests {
         await bench.turnOff()
     }
 
+    @Test("of the two measures the one that heard this Mac in the sentence counts for both texts, and no proof takes nothing away", arguments: [
+        ("abre o Safari", MeasuredVoice.room, "Abre o Safari.", MeasuredVoice.mixed, nil), ("abre o Safari", .room, "Abre o Safari.", .partly, "abre o Safari"),
+        ("rola pra baixo", .mixed, "Nessa abre o Notas.", .room, nil), ("rola pra baixo", .partly, "Nessa abre o Notas.", .room, "abre o Notas."),
+    ] as [(String, MeasuredVoice, String, MeasuredVoice, String?)])
+    func measuredTwice(request: String, first: MeasuredVoice, second: String, secondMeasure: MeasuredVoice, asked: String?) async {
+        bench.isChosen = true
+        (bench.measured.value, bench.saidBy.value, bench.answer.value) = (first, secondMeasure, second)
+        await bench.turnOn()
+        await controller.called(call("Nessa " + request, request: request, sound: true))
+        #expect(bench.opened.map(\.request) == (asked.map { [$0] } ?? []) && bench.opened.allSatisfy { $0.measured == .room })
+        await bench.turnOff()
+    }
+
     // MARK: Called, and not understood
 
     /// Set aside as talk about the name, with the pill already on screen.

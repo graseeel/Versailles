@@ -96,7 +96,7 @@ struct OrderWithItsTargetTests {
         #expect(bench.opened.allSatisfy { $0.isJudgedRequest })
         if passes {
             let speaker = try await bench.speaker()
-            #expect(speaker == (bench.measured.value == .room ? .anyone : .overheard))
+            #expect(speaker == (bench.measured.value == .room ? .anyone : .loudspeaker))
         }
         #expect(bench.asked.value.count == (bench.measured.value == .room ? 0 : 1), "nothing is looked for once somebody is proven near")
         await bench.turnOff()
@@ -134,7 +134,7 @@ struct OrderWithItsTargetTests {
         await bench.turnOn(tabs: Self.tabs, buttons: ["Enviar", "Apagar"])
         await bench.say(words)
         let speaker = try await bench.speaker()
-        #expect(speaker == .overheard)
+        #expect(speaker == .loudspeaker)
         await bench.turnOff()
     }
 
@@ -152,6 +152,24 @@ struct OrderWithItsTargetTests {
         await bench.say(first)
         #expect(bench.opened.map(\.request) == runs)
         #expect(bench.opened.allSatisfy { $0.isJudgedRequest && $0.measured == .partly })
+        await bench.turnOff()
+    }
+
+    /// The same sentence, read and measured twice. `mixed`: some of the words were being played, and then only the name of a tab
+    /// is more than a video says by chance.
+    @Test("of two measures of a sentence the one that heard this Mac in it counts, whichever words stand", arguments: [
+        ("clica em continuar", "clica em continuar"), ("clica em continuar", "clica em continuar agora"), ("clica em continuar", "o que ele quer é continuar"),
+        ("clica em continua", "clica em continuar"), ("click continue", "click continue"),
+    ], [(MeasuredVoice.partly, MeasuredVoice.mixed), (.mixed, .partly)])
+    func measuredTwice(texts: (String, String), measures: (MeasuredVoice, MeasuredVoice)) async {
+        (bench.measured.value, bench.second.value) = (measures.0, (texts.1, measures.1))
+        await bench.turnOn(tabs: Self.tabs, buttons: ["Continuar", "Continue"])
+        await bench.say(texts.0)
+        #expect(bench.opened.isEmpty)
+        // The name of a tab still is enough, with the measure that counts.
+        bench.second.value = ("fecha a aba do Clube de Xadrez", measures.1)
+        await bench.say("fecha a aba do clube de xadrez")
+        #expect(bench.opened.count == 1 && bench.opened.map(\.measured) == [.mixed])
         await bench.turnOff()
     }
 

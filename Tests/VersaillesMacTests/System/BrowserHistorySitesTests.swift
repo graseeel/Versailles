@@ -107,6 +107,22 @@ struct BrowserHistorySitesTests {
         building.signal()
     }
 
+    /// Nothing could be read, as when the system refuses every folder: that empty index stands as long as any other,
+    /// and a request starts no new search.
+    @Test func anEmptyIndexIsNotLookedForAgainAtEveryRequest() async {
+        let looked = OSAllocatedCounter()
+        let sites = BrowserHistorySites(sources: { looked.increment(); return [] }, isAllowed: { true })
+        await sites.rebuild()
+        for _ in 0..<3 {
+            sites.refreshIfStale()
+            // A build that started is still on its way or has looked already.
+            #expect(!sites.isBuilding)
+            #expect(sites.site(named: "x") == nil)
+            #expect(await !sites.firstIndexArrived())
+        }
+        #expect(looked.value == 1)
+    }
+
     /// The person's choice (`PrivacySettings.useBrowserHistory`) is read at every call: off, no file is opened and
     /// the index is dropped; on again, the next build finds the sites. No restart in between.
     @Test func theChoiceAppliesWithoutRestartingTheApp() async throws {

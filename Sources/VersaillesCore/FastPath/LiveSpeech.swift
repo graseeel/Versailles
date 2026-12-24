@@ -1088,7 +1088,8 @@ public struct LiveSpeechCoordinator: Sendable {
         // words, and the whole is a request. Not the second one when it stopped something: it was about that.
         if acted.count == 1, let stop = acted[0].stop,
            StopPhrases.asksToCancelSomethingElse(words) || fastPath.stopsFollowing(transcript.text) != nil
-            || !stop.hadWork && StopPhrases.isRequestAtRest(normalized: TextNormalizer.normalize(transcript.text), config: .default) {
+            || !stop.hadWork && StopPhrases.isRequestAtRest(normalized: TextNormalizer.normalize(transcript.text), config: .default,
+                                                             isQuestion: StopPhrases.endsAsAQuestion(transcript.text)) {
             return [LiveSpeechRequest(kind: .finalTurn(transcript), detail: localizedText("Concluindo o pedido", "Finishing the request"))]
         }
         var cursor = 0
@@ -1187,13 +1188,14 @@ public struct LiveSpeechCoordinator: Sendable {
                 turn(of: transcript, in: tokens, from: end)]
     }
 
-    /// What is left goes on with the stop right before it. "Cancela… a reunião das três" is a request, whole; "chega… de
-    /// rolar" was the stop, and what counts is what comes after it.
+    /// What is left goes on with the stop right before it. "Cancela… a reunião das três" and "para de seguir… a Ana Luz" are
+    /// requests, whole; "chega… de rolar" was the stop, and what counts is what comes after it.
     private func restOfTheStop(of transcript: Transcript, in tokens: LiveSpeechTokens, starts: [Int], from cursor: Int) -> [LiveSpeechRequest]? {
         guard let stop = acted.last?.stop, let head = acted.lastIndex(where: { $0.stop?.words == $0.segment.words }) else { return nil }
         let end = LiveSpeechSegmenter.clauseEnd(in: tokens, from: starts[head])
         guard end > cursor else { return nil }
-        if StopPhrases.asksToCancelSomethingElse(Array(tokens.words[starts[head]..<end])) {
+        if StopPhrases.asksToCancelSomethingElse(Array(tokens.words[starts[head]..<end]))
+            || fastPath.stopsFollowing(tokens.text(of: starts[head]..<end)) != nil {
             var whole = turn(of: transcript, in: tokens, from: starts[head])
             whole.skippedClauses = head
             return [whole]

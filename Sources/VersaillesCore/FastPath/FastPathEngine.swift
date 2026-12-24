@@ -460,10 +460,12 @@ public struct FastPathEngine: Sendable {
         //    Checked on the full normalized text (stop after a wake word counts).
         //    "Para de seguir a Ana Luz" stops nothing here: it is asked of an item, below.
         let stopProbe = stripped.words.isEmpty ? normalized : stripped.words.joined(separator: " ")
-        if StopPhrases.isStop(normalized: stopProbe, config: config), stopsFollowing(original, isTyped: transcript.origin == .typed) == nil {
+        let isQuestion = StopPhrases.endsAsAQuestion(original)
+        if StopPhrases.isStop(normalized: stopProbe, config: config, isQuestion: isQuestion),
+           stopsFollowing(original, isTyped: transcript.origin == .typed) == nil {
             return FastPathDecision(addressed: true, stop: true, route: .local, actions: [], reason: .stopPhrase)
         }
-        if stripped.hasWakeWord, StopPhrases.isStop(normalized: normalized, config: config) {
+        if stripped.hasWakeWord, StopPhrases.isStop(normalized: normalized, config: config, isQuestion: isQuestion) {
             return FastPathDecision(addressed: true, stop: true, route: .local, actions: [], reason: .stopPhrase)
         }
 

@@ -209,30 +209,62 @@ typedef struct {
     void *context;
 } Input;
 
+static void hand_on(Input *input, const int16_t *samples, size_t count) {
+    double sum = 0;
+    for (size_t i = 0; i < count; ++i) sum += (double)samples[i] * samples[i];
+    input->on_chunk(samples, count, (float)(sqrt(sum / (double)count) / 32768.0), input->rate, input->channels, input->context);
+}
+
 static void *listen_to_microphone(void *data) {
     Input *input = data;
     char name[256];
-    int error = 1;
-    pa_simple *stream = NULL;
-    const size_t frames = (size_t)input->rate / 50, count = frames * (size_t)input->channels; // 20 ms
-    int16_t *samples = malloc(count * sizeof *samples);
-    if (samples && find_microphone(name)) {
+    Server server = {0};
+    pa_stream *stream = NULL;
+    int entered = 0, heard = 0;
+    const size_t count = (size_t)input->rate / 50 * (size_t)input->channels, whole = count * sizeof(int16_t); // 20 ms
+    size_t filled = 0;
+    int16_t *samples = malloc(whole);
+    if (samples && find_microphone(name)) entered = enter(&server);
+    if (entered) {
         const pa_sample_spec format = {.format = PA_SAMPLE_S16NE, .rate = (uint32_t)input->rate, .channels = (uint8_t)input->channels};
         const pa_buffer_attr sizes = {.maxlength = (uint32_t)-1, .tlength = (uint32_t)-1, .prebuf = (uint32_t)-1, .minreq = (uint32_t)-1,
-                                      .fragsize = (uint32_t)(count * sizeof *samples)};
-        stream = pa_simple_new(NULL, "Versailles", PA_STREAM_RECORD, name, "Voice", &format, NULL, &sizes, &error);
+                                      .fragsize = (uint32_t)whole};
+        stream = pa_stream_new(server.context, "Voice", &format, NULL);
+        // Not moved: when a microphone is unplugged, the sound server would go on with what the computer itself plays, and a
+        // video would be taken for the person. The library's simple way to record cannot say so.
+        heard = stream && pa_stream_connect_record(stream, name, &sizes, PA_STREAM_DONT_MOVE | PA_STREAM_ADJUST_LATENCY) >= 0;
     }
-    int heard = stream != NULL;
+    // A microphone sends sound all the time, silence too. One that is gone just stops, and nobody says so; a wireless one takes
+    // a while to begin.
+    int64_t deadline = now_ms() + 5000;
     while (heard && !atomic_load(&input->stop)) {
-        heard = pa_simple_read(stream, samples, count * sizeof *samples, &error) >= 0;
-        if (!heard || atomic_load(&input->stop)) break;
-        double sum = 0;
-        for (size_t i = 0; i < count; ++i) sum += (double)samples[i] * samples[i];
-        input->on_chunk(samples, count, (float)(sqrt(sum / (double)count) / 32768.0), input->rate, input->channels, input->context);
+        heard = turn(&server, deadline) && PA_STREAM_IS_GOOD(pa_stream_get_state(stream));
+        while (heard && pa_stream_get_state(stream) == PA_STREAM_READY && pa_stream_readable_size(stream) > 0) {
+            const char *piece = NULL;
+            size_t size = 0;
+            heard = pa_stream_peek(stream, (const void **)&piece, &size) >= 0;
+            if (!heard || !size) break;
+            deadline = now_ms() + 1000;
+            for (size_t read = 0; read < size && !atomic_load(&input->stop);) {
+                const size_t part = size - read < whole - filled ? size - read : whole - filled;
+                // A hole in the recording has a length and no sound.
+                if (piece) memcpy((char *)samples + filled, piece + read, part);
+                else memset((char *)samples + filled, 0, part);
+                read += part;
+                filled = (filled + part) % whole;
+                if (!filled) hand_on(input, samples, count);
+            }
+            pa_stream_drop(stream);
+        }
     }
     // After a stop nobody is there to hear of it.
-    if (!heard && input->on_error && !atomic_load(&input->stop)) input->on_error(error, "audio input", input->context);
-    if (stream) pa_simple_free(stream);
+    if (!heard && input->on_error && !atomic_load(&input->stop))
+        input->on_error(1, "audio input", input->context);
+    if (stream) {
+        pa_stream_disconnect(stream);
+        pa_stream_unref(stream);
+    }
+    if (entered) leave(&server);
     free(samples);
     return NULL;
 }

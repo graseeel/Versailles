@@ -81,7 +81,7 @@ public enum PageName {
     private static let counters = #"[(\[]\s*\d[\d.,]*\+?\s*[)\]]|\b\d{1,3}(:\d{2}){1,2}\b|\b\d+([.,]\d+)?\s?%"#
 
     /// What the address field of a browser's own bar says, when it holds an address nobody is typing over.
-    private static func address(on screen: AccessibilitySnapshot) -> URL? {
+    static func address(on screen: AccessibilitySnapshot) -> URL? {
         var pageDepth: Int?
         for element in screen.elements {
             if let depth = pageDepth {

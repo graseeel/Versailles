@@ -46,7 +46,8 @@ public struct RoutingServices: Sendable {
                                                  knownSite: { sites.site(named: $0) },
                                                  firstKnownSitesArrived: { await sites.firstIndexArrived() },
                                                  isRunning: RunningApplication.isRunning,
-                                                 frontBundleID: { NSWorkspace.shared.frontmostApplication?.bundleIdentifier })
+                                                 frontBundleID: { NSWorkspace.shared.frontmostApplication?.bundleIdentifier },
+                                                 defaultMail: DefaultBrowser.mail)
     }
 
     public func makeRouter() async -> any TurnRouter {
@@ -454,7 +455,8 @@ public struct SessionAssembly: Sendable {
             diagnostics: { ShortcutTrace.log($0) }, frontWaiter: WorkspaceFrontApplicationWaiter(),
             newItemMenuProbe: AXNewItemMenuProbe(), stopListener: stopListener,
             mediaPlayback: mediaPlayback, recentRequest: recentRequest,
-            measureVoice: { await VoiceInTheRoom.measure($0, at: $1) }, mayTakeWordsInDoubt: mayTakeWordsInDoubt),
+            measureVoice: { await VoiceInTheRoom.measure($0, at: $1) }, mayTakeWordsInDoubt: mayTakeWordsInDoubt,
+            openApplications: WorkspaceOpenApplications()),
             configuration: .init(silentMode: silent, reopenListeningOnAsk: reopenListeningOnAsk,
                                  answerShortcut: answerShortcut),
             applicationResolver: installedApplications.map(RoutingServices.resolver))

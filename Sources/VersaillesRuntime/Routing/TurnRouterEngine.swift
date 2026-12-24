@@ -962,7 +962,8 @@ public struct TurnRouterEngine: TurnRouting, Sendable {
             metrics.totalDuration = started.duration(to: clock.now)
             return .planned(Self.stream(of: steps), metrics: metrics)
         }
-        if let draft, let stream = draft.take(for: transcript.text, on: snapshot, onCut: { [onSpeculation] in
+        // What was asked while the person spoke does not know what the loop has to tell now, and is asked again.
+        if context.plannerHint == nil, let draft, let stream = draft.take(for: transcript.text, on: snapshot, onCut: { [onSpeculation] in
             onSpeculation?(.cut($0))
         }) {
             onSpeculation?(.reused(saved: draft.headStart))
@@ -977,7 +978,7 @@ public struct TurnRouterEngine: TurnRouting, Sendable {
         // A request prepared while the person spoke may carry an earlier image, or one that may no longer leave the
         // Mac, and the frame here is this one's: an `X,Y` read from one and placed by the other would land elsewhere,
         // so the request is built again.
-        if let prefetched, PlannerScreenImage.image(in: prefetched) == image, plannerPromptBuilder.tells(context.earlier, for: transcript, in: prefetched, on: snapshot) {
+        if context.plannerHint == nil, let prefetched, PlannerScreenImage.image(in: prefetched) == image, plannerPromptBuilder.tells(context.earlier, for: transcript, in: prefetched, on: snapshot) {
             generationRequest = prefetched
         } else {
             if prefetched != nil { metrics.reusedSpeculation = false }
@@ -987,6 +988,7 @@ public struct TurnRouterEngine: TurnRouting, Sendable {
                 snapshot: snapshot,
                 screenImage: image,
                 actionHistory: context.actionHistory,
+                hint: context.plannerHint,
                 canTurnThinkingOff: generator?.canTurnThinkingOff ?? false,
                 citedApplications: cited(in: transcript, on: snapshot),
                 earlier: context.earlier

@@ -134,8 +134,13 @@ struct NewItemRequest: Equatable, Sendable {
     static let blankWords: [[String]] = [["em", "branco"], ["vazia"], ["vazio"], ["blank"], ["empty"]]
     static let politeTails: [[String]] = [["por", "favor"], ["please"], ["pra", "mim"], ["para", "mim"], ["for", "me"]]
 
-    /// The kinds of item, by the words that name each, with shortcut key and generic synonym group.
+    /// The kinds of item, by the words that name each, with shortcut key and generic synonym group. The first that fits is
+    /// taken, so a longer name comes before the one it opens or ends with.
     static let items: [ItemEntry] = [
+        ItemEntry(["documento", "de", "texto"], "n", .other, .document),
+        ItemEntry(["text", "document"], "n", .other, .document),
+        ItemEntry(["arquivo", "de", "texto"], "n", .other, .file),
+        ItemEntry(["text", "file"], "n", .other, .file),
         ItemEntry(["nota"], "n", .note, .note),
         ItemEntry(["note"], "n", .note, .note),
         ItemEntry(["janela"], "n", .window, .window),
@@ -161,7 +166,7 @@ struct NewItemRequest: Equatable, Sendable {
     /// Words that introduce the title of the new item, right after the item.
     static let titleIntroducers: [(words: [String], english: Bool)] = [
         (["com", "o", "titulo"], false), (["com", "titulo"], false), (["com", "o", "nome"], false),
-        (["com", "nome"], false), (["chamada"], false), (["chamado"], false), (["intitulada"], false),
+        (["com", "nome"], false), (["de", "nome"], false), (["chamada"], false), (["chamado"], false), (["intitulada"], false),
         (["intitulado"], false),
         (["with", "the", "title"], true), (["with", "title"], true), (["titled"], true), (["called"], true),
         (["named"], true),
@@ -267,6 +272,17 @@ struct NewItemRequest: Equatable, Sendable {
             if let previous, freshWords.contains(previous) || blankSingles.contains(previous) { return entry.kind }
             if let beforeArticle, creatingVerbs.contains(beforeArticle) { return entry.kind }
             index = after
+        }
+        return nil
+    }
+
+    /// The first title introduced in `range`, which takes all that is left of it.
+    static func title(in words: [String], within range: Range<Int>) -> (start: Int, title: Range<Int>, english: Bool)? {
+        for start in range {
+            if let introducer = titleIntroducers.first(where: { Self.words(words, at: start, are: $0.words) }),
+               start + introducer.words.count < range.upperBound {
+                return (start, (start + introducer.words.count)..<range.upperBound, introducer.english)
+            }
         }
         return nil
     }

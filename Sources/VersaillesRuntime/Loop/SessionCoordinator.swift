@@ -42,6 +42,8 @@ public struct SessionCoordinatorConfiguration: Hashable, Sendable {
     /// Longest wait, by event, for an application the turn just opened to come to the front before one of
     /// the turn's own shortcuts (Cmd+N) is sent to it. Past it, the shortcut is not sent.
     public var openedApplicationFrontTimeout: Duration
+    /// The same for one that was closed: it takes seconds to open, and more on a busy Mac.
+    public var launchedApplicationFrontTimeout: Duration
     /// How long a sentence that explains a stop (a safety refusal) stays on the pill in `.interrupted` before
     /// the session goes back to `.idle`: as long as the pill keeps an error readable. A plain interruption
     /// still uses `interruptedDisplayDuration`.
@@ -70,6 +72,7 @@ public struct SessionCoordinatorConfiguration: Hashable, Sendable {
         highlightStyle: HighlightStyle = .outline,
         terminalCleanupTimeout: Duration = .milliseconds(100),
         openedApplicationFrontTimeout: Duration = .seconds(3),
+        launchedApplicationFrontTimeout: Duration = .seconds(8),
         explanationDisplayDuration: Duration = .seconds(3),
         answerShortcut: String? = nil
     ) {
@@ -90,6 +93,7 @@ public struct SessionCoordinatorConfiguration: Hashable, Sendable {
         self.highlightStyle = highlightStyle
         self.terminalCleanupTimeout = min(max(terminalCleanupTimeout, .zero), .milliseconds(100))
         self.openedApplicationFrontTimeout = max(openedApplicationFrontTimeout, .zero)
+        self.launchedApplicationFrontTimeout = max(launchedApplicationFrontTimeout, .zero)
         self.explanationDisplayDuration = max(explanationDisplayDuration, .zero)
     }
 }
@@ -148,6 +152,8 @@ public actor SessionCoordinator {
         /// Asked once, when the model says that words in doubt (`Transcript.goesOn`) are for the assistant, before anything of
         /// them shows or runs. False: somebody called meanwhile, and goes first. Nil: nobody can.
         public var mayTakeWordsInDoubt: (@Sendable () async -> Bool)?
+        /// The applications that are open, for a new item that the one in front does not make. Nil: only those installed are known.
+        public var openApplications: (any OpenApplicationsListing)?
 
         public init(
             router: any TurnRouter,
@@ -167,9 +173,11 @@ public actor SessionCoordinator {
             mediaPlayback: (any MediaPlaybackProbing)? = nil,
             recentRequest: RecentRequest = RecentRequest(),
             measureVoice: (@Sendable (_ words: String, _ times: [UInt64]) async -> MeasuredVoice?)? = nil,
-            mayTakeWordsInDoubt: (@Sendable () async -> Bool)? = nil
+            mayTakeWordsInDoubt: (@Sendable () async -> Bool)? = nil,
+            openApplications: (any OpenApplicationsListing)? = nil
         ) {
             self.router = router
+            self.openApplications = openApplications
             self.recentRequest = recentRequest
             self.measureVoice = measureVoice
             self.mayTakeWordsInDoubt = mayTakeWordsInDoubt
@@ -497,6 +505,10 @@ public actor SessionCoordinator {
     /// The screen the turn's last local step acted on: nobody waits for the one after it, and the place is still that one. Nil after a
     /// step that goes somewhere else.
     private var turnActedOn: ObservationUpdate?
+    /// It was closed, and still had its windows to make.
+    private var turnLaunchedIt = false
+    /// The shortcut kept from an application that never came forward, and what the turn was told: nobody waits for it twice.
+    private var refusedShortcut: (step: UUID, result: StepFlowResult)?
     /// When the words being heard now began.
     private var speechStart = SpeechStart()
     /// The item this turn's last step chose (clicked, typed into, filled, pressed by accessibility): the only one a
@@ -506,7 +518,21 @@ public actor SessionCoordinator {
     private var turnSubject: ScreenElement?
     /// The application in which the current turn's own "new item" shortcut (Cmd+N) just ran.
     private var turnCreatedItemApplication: AppRef?
-    /// What the planner is told when the app has no item of the requested kind (see `shouldHandOffCommandNToPlanner`).
+    /// The item this request makes with that shortcut, as far as it went.
+    private var turnItem: NewItemMade?
+    /// The text for that item, asked for while the application that takes it still opens.
+    private var turnItemText: ItemText?
+    /// The texts that were in front when that shortcut was pressed: never the new item.
+    private var turnTextsBefore: [ScreenElement] = []
+    /// The field this turn found empty and wrote in: what is there now is its own.
+    private var turnEmptyField: ScreenElement?
+    /// The application in front when the person began this request.
+    private var turnFrontBefore: AppRef?
+    /// What a clause that ran while the person spoke left for the rest of the same request.
+    private var spokenPart: SpokenPart?
+    /// When the last speech ended: what its clauses left is not for the words of the next one.
+    private var lastSpeechEnd = Date.distantPast
+    /// What the planner is told when the app has no item of the requested kind (see `itemPlace`).
     private var turnMissingItemNotice: String?
     /// Cached Command-N menu item titles keyed by application PID.
     private var commandNMenuTitleCache: [pid_t: String] = [:]
@@ -559,6 +585,43 @@ public actor SessionCoordinator {
         var expiresAt: ContinuousClock.Instant
         /// What the model is told with the answer, for a question of the assistant's own (`WritingPlan.hint`).
         var hint: String?
+    }
+
+    /// A new item that the request asks for, made by its own shortcut.
+    private struct NewItemMade {
+        var kind: NewItemKind
+        var application: AppRef
+        /// All that this request typed in it.
+        var holds: String?
+        /// It could not be made, or never showed itself: nothing of this request is typed for it any more.
+        var isLost = false
+    }
+
+    /// What goes in that item.
+    private struct ItemText {
+        var title: String?
+        /// Said word for word, with nothing for a model to write.
+        var words: String?
+        var stream: AsyncThrowingStream<String, Error>?
+        var isFromScreen = false
+        /// What the model was asked (`WritingExcuse`).
+        var asked = ""
+        /// The same text, asked for once more.
+        var again: () -> AsyncThrowingStream<String, Error>? = { nil }
+    }
+
+    /// "Cria uma nota" and "abre as Notas" may run while the person still says "… e escreve um poema": the rest of that speech is
+    /// for the item, or for the application, that its beginning brought.
+    private struct SpokenPart {
+        /// When the clause was cut from the speech, which began before that.
+        var cutAt: Date
+        var item: NewItemMade?
+        var opened: AppRef?
+        var launched = false
+        var frontBefore: AppRef?
+        var filled: ScreenElement?
+        /// The next clause of the same speech is cut within it.
+        static let speech: TimeInterval = 20
     }
 
     /// What the person hears after refusing.
@@ -812,6 +875,7 @@ public actor SessionCoordinator {
     /// the model call started for it end now.
     public func cancelPanelSpeech() async {
         guard !hasLeftQuietly else { return }
+        lastSpeechEnd = Date()
         let speech = panelSpeech
         panelSpeech = nil
         isPanelListening = false
@@ -892,6 +956,7 @@ public actor SessionCoordinator {
     /// The words heard so far ended in a request that came here by another way (`runTurn`).
     public func endUtterance() {
         _ = speechStart.end()
+        lastSpeechEnd = Date()
         // The shortcut came up over a question a clause of it already raised: the answer gets a microphone now.
         isPanelListening = false
         listenForAnswer()
@@ -952,6 +1017,7 @@ public actor SessionCoordinator {
         lastInterruptedGeneration = activeTurnGeneration
         // A plan drafted for a request that stops here is never used; without waiting for its end.
         pendingPreparedRoute = nil
+        turnItemText = nil
         Task { [router = dependencies.router] in await router.cancelSpeculation() }
         let capturedTurnID = activeTurnID
         let taskToCancel = activeTurnTask
@@ -1853,9 +1919,11 @@ public actor SessionCoordinator {
     private func prepareRoute(forPartial transcript: Transcript, on observation: ObservationUpdate?) async -> PreparedRoute? {
         // What is written straight into the field the person is in, or is about a text already written, has no draft either.
         let earlier = whatCameBefore(transcript)
-        if let (asked, text) = RecentConversation.writing(
-            transcript.text, after: earlier, with: FastPathEngine(appResolver: applicationResolver), on: observation?.snapshot),
-           WritingPlan(asked, about: text, on: observation) != .asUsual {
+        let engine = FastPathEngine(appResolver: applicationResolver)
+        let isWritten = RecentConversation.writing(
+            transcript.text, after: earlier, with: engine,
+            on: observation?.snapshot).map { asked, text in WritingPlan(asked, about: text, on: observation) != .asUsual } == true
+        if isWritten || engine.textPlace(in: transcript.text) != nil {
             await dependencies.router.cancelSpeculation()
             return nil
         }
@@ -2443,6 +2511,15 @@ public actor SessionCoordinator {
         var executedSteps = 0
         turnOpenedApplication = nil
         turnActedOn = nil
+        turnLaunchedIt = false
+        refusedShortcut = nil
+        turnItemText = nil
+        turnTextsBefore = []
+        // The beginning of this same request may have run while the rest was being said.
+        let spoken = takeSpokenPart(for: transcript)
+        turnItem = spoken?.item
+        turnEmptyField = spoken?.filled
+        defer { keepSpokenPart(of: transcript, generation: generation) }
         turnSubject = nil
         turnNavigation = nil
         turnUntoldFailure = nil
@@ -2465,7 +2542,7 @@ public actor SessionCoordinator {
         turnFilledField = nil
         turnFoundItsText = false
         turnIsSmallTalk = false
-        turnCreatedItemApplication = createdItemApplication
+        turnCreatedItemApplication = createdItemApplication ?? turnItem.flatMap { $0.isLost ? nil : $0.application }
         // M17: the request this turn serves is the one the question was about, answered now.
         let requestText = continuedQuestion?.request ?? transcript.text
         turnConversation = continuedQuestion.map { asked in
@@ -2476,7 +2553,11 @@ public actor SessionCoordinator {
         }
         let answeredText = continuedQuestion == nil ? transcript.text : requestText + "\n" + transcript.text
         turnRequestedNewItem = NewItemKind.requested(in: answeredText)
-        turnPressedNewItemShortcut = false
+        turnPressedNewItemShortcut = turnItem?.isLost == false
+        if turnRequestedNewItem != nil, turnItem == nil, let opened = spoken?.opened {
+            // "Abre as Notas" ran, and "cria uma nota…" is for what may still be opening.
+            (turnOpenedApplication, turnLaunchedIt) = (opened, spoken?.launched == true)
+        }
         turnRefusedOpenItem = nil
         turnWithheldKinds = WithheldRequestData.kinds(in: answeredText)
         turnWithheldDataNotice = SpokenMessages.withheldData(turnWithheldKinds)
@@ -2534,9 +2615,12 @@ public actor SessionCoordinator {
         // Read before what may be of a player or of the screen: "continua", after some text, is of the text.
         let writing = isANewRequest ? whatIsAskedOfAText(transcript) : nil
 
+        let place = isANewRequest && turnItem == nil ? namedPlace(in: transcript) : nil
+        let isOfAText = writing != nil || place != nil
+
         // "Vai pro meio", "pula 10": about the media only if a player is there, which the screen says.
         // "Vai para o Mail" said of the app stays the app's, even over a video in full screen.
-        let asked = createdItemApplication == nil && turnConversation == nil && writing == nil && !isUnaddressed
+        let asked = createdItemApplication == nil && turnConversation == nil && !isOfAText && !isUnaddressed
             ? FastPathEngine().playerRequest(transcript).flatMap { $0.isHeardWrong && Self.endsWithAnAppsName(transcript.text, applicationResolver) ? nil : $0 } : nil
         let ofTheirText = isANewRequest && asked == nil ? whatIsAskedOfTheirText(transcript) : nil
         let isAboutAText = writing != nil || ofTheirText != nil
@@ -2563,7 +2647,7 @@ public actor SessionCoordinator {
                 observationIsPartial = true
                 observationIsControls = true
                 await emitTiming(stage: .snapshotUpdated, detail: "controls")
-            } else if !mayBeAPlayers, createdItemApplication == nil, turnConversation == nil, !isAboutAText,
+            } else if !mayBeAPlayers, createdItemApplication == nil, turnConversation == nil, !isAboutAText, place == nil,
                let glance = await glanceForNewRequest(transcript) {
                 try Task.checkCancellation()
                 initialObservation = glance.update
@@ -2572,7 +2656,7 @@ public actor SessionCoordinator {
                 observationIsGlance = true
                 observationIsUnanswered = glance.isUnanswered
                 await emitTiming(stage: .snapshotUpdated, detail: "glance")
-            } else if !mayBeAPlayers, createdItemApplication == nil, turnConversation == nil, !isAboutAText,
+            } else if !mayBeAPlayers, createdItemApplication == nil, turnConversation == nil, !isAboutAText, place == nil,
                       let read = await screenWithoutPicture(transcript) {
                 try Task.checkCancellation()
                 initialObservation = read.update
@@ -2588,6 +2672,7 @@ public actor SessionCoordinator {
                 observationLacksPicture = screen.lacksPicture
                 await emitTiming(stage: .snapshotUpdated, detail: "initial")
             }
+            turnFrontBefore = spoken?.frontBefore ?? initialObservation.metadata?.focusedApp ?? initialObservation.snapshot.app
 
             if let whichOne, case let .picks(pick) = whichOne.reply {
                 let screen = initialObservation.snapshot
@@ -2615,10 +2700,20 @@ public actor SessionCoordinator {
                 }
             }
 
+            if turnItem == nil, createdItemApplication == nil, turnRequestedNewItem == nil, let opened = spoken?.opened,
+               let instruction = DirectWriteRequest.instruction(fromRemainder: Self.droppingLeadingConnector(transcript.text)) {
+                // Live speech opened the application, and the rest only writes: it is for a new item there.
+                (turnOpenedApplication, turnLaunchedIt) = (opened, spoken?.launched == true)
+                switch await makePage(for: instruction, of: transcript, turnDeadline: turnDeadline, executedSteps: &executedSteps, generation: generation) {
+                case .ready: break
+                case .ended: return
+                case .model: (turnOpenedApplication, turnLaunchedIt) = (nil, false)
+                }
+            }
             // Live speech already created the note this request writes into: the rest is written
             // straight into it, before any routing, when that app is still in front with an empty editable
             // field in focus. Otherwise the request is routed as usual.
-            if createdItemApplication != nil,
+            if createdItemApplication != nil || turnItem != nil,
                let outcome = await directWriteIfReady(
                    transcript: transcript, turnDeadline: turnDeadline,
                    executedSteps: &executedSteps, generation: generation, afterLiveSpeech: true
@@ -2652,6 +2747,8 @@ public actor SessionCoordinator {
                 return
             }
 
+            if let place, await write(in: place, transcript: transcript, turnID: turnID, turnDeadline: turnDeadline,
+                                      executedSteps: &executedSteps, generation: generation) { return }
             if isAboutAText {
                 var readings = writing == nil ? [] : [whatIsAskedOfAText(transcript, on: currentObservation?.snapshot)].compactMap { $0 }
                 // "Mais um parágrafo" is more of what they have there, before it is a new text.
@@ -2662,13 +2759,15 @@ public actor SessionCoordinator {
                 // "Um poema maior" is a new one, with none there.
                 if let ofTheirText, !readings.contains(where: { $0.asked.kind == .compose }),
                    await askToChange(ofTheirText, transcript: transcript, turnDeadline: turnDeadline, executedSteps: &executedSteps, generation: generation) { return }
-            } else if isANewRequest, dependencies.recentRequest.conversation.isForSomebodyThere(
+            } else if isANewRequest, place == nil, dependencies.recentRequest.conversation.isForSomebodyThere(
                 transcript, on: currentObservation?.snapshot, now: timeSource.now(), with: FastPathEngine(appResolver: applicationResolver)) {
                 // Said too late for the text it would change, and of nothing else that is there: no model is asked whom it was for.
                 diagnose("set aside reason=tooLateForTheText")
                 await dependencies.router.cancelSpeculation()
                 return await endUnaddressed(refused: false, generation: generation)
             }
+            // A model that goes on with the item made while the person spoke is held to it as to one of its own.
+            turnRequestedNewItem = turnRequestedNewItem ?? turnItem?.kind
 
             // A request about a position or a control of a player whose controls are hidden: the pointer brings
             // them back and the screen is read again, before anyone decides on it.
@@ -3077,6 +3176,8 @@ public actor SessionCoordinator {
         routingContext.recentRequestLine = dependencies.recentRequest.line(now: timeSource.now())
         turnMediaPosition = await mediaPosition(on: observation.snapshot)
         routingContext.mediaPosition = turnMediaPosition
+        routingContext.plannerHint = await newItemHint(for: transcript, generation: generation)
+        try Task.checkCancellation()
 
         let route = try await dependencies.router.route(
             transcript: transcript,
@@ -3259,11 +3360,14 @@ public actor SessionCoordinator {
                     return nil
                 }
             }
-            if await shouldHandOffCommandNToPlanner(before: step, generation: generation) {
+            let readiness = await placeNewItem(step, of: transcript, onlyMakes: true, turnDeadline: turnDeadline,
+                                               executedSteps: &executedSteps, generation: generation)
+            if case .ended = readiness { return nil }
+            if case .model = readiness {
                 guard !Task.isCancelled, activeTurnGeneration == generation else { return nil }
                 // The planner is given a screen, waited for and read in full.
-                if observationIsPartial, index > 0,
-                   let updated = try? await reobserveForLoop(after: steps[index - 1].action) {
+                if observationIsPartial,
+                   let updated = try? await (index > 0 ? reobserveForLoop(after: steps[index - 1].action) : currentObservationForLoop()) {
                     guard !Task.isCancelled, activeTurnGeneration == generation else { return nil }
                     currentObservation = updated
                 }
@@ -3275,7 +3379,9 @@ public actor SessionCoordinator {
                 )
                 return nil
             }
-            if openItemWriteRefusal(for: step) != nil {
+            // What was dictated for the item just made goes in it, or nowhere.
+            if await endsWithoutTheItem(step, before: steps[(index + 1)...], generation: generation) { return nil }
+            if await openItemKept(from: step, generation: generation) != nil {
                 // M8: a batch has no new round to make the item first; nothing is written into the one open.
                 diagnose("step refused action=\(LoopDiagnostics.verb(of: step.action)) origin=\(step.origin.rawValue) reason=newItemNotCreated; batch stopped")
                 let outcome: ActionOutcome = .failed(reason: Self.newItemNotCreatedReason)
@@ -4070,7 +4176,7 @@ public actor SessionCoordinator {
                             streamExecutableActions += 1
                             continue
                         }
-                        if let openItem = openItemWriteRefusal(for: step) {
+                        if let openItem = await openItemKept(from: step, generation: generation) {
                             // M8: the request asks for a new item and this step would write into the one already
                             // open, with text in it. It never runs; one new round is told to create the item first.
                             let verb = LoopDiagnostics.verb(of: step.action)
@@ -4118,9 +4224,16 @@ public actor SessionCoordinator {
                             shouldReplan = true
                             break
                         }
-                        if await shouldHandOffCommandNToPlanner(before: step, generation: generation) {
+                        let rest = Self.isNewItemShortcut(step.action) ? restForItem(of: transcript) : nil
+                        switch await placeNewItem(step, of: transcript, onlyMakes: rest != nil, writing: rest, turnDeadline: turnDeadline,
+                                                  executedSteps: &executedSteps, generation: generation) {
+                        case .ready:
+                            break
+                        case .model:
                             guard activeTurnGeneration == generation else { return }
                             continue
+                        case .ended:
+                            return
                         }
                         streamExecutableActions += 1
                         if step.origin != .fastPath { modelStepsRunThisAnswer += 1 }
@@ -4377,6 +4490,12 @@ public actor SessionCoordinator {
                     )
                 }
             }
+
+            // "Abre as Notas e escreve um poema": in a new note, and never in the one it opened on.
+            if !sawTerminal, !shouldReplan, iteration == 0, streamExecutableActions > 0, pendingFailureReplanReason == nil,
+               turnItem == nil, turnOpenedApplication != nil, let instruction = restForItem(of: transcript)?.plan.instruction,
+               case .ended = await makePage(for: instruction, of: transcript, turnDeadline: turnDeadline,
+                                            executedSteps: &executedSteps, generation: generation) { return }
 
             // The request's own local steps are done and only "write …" is left: write it straight into
             // the note they created instead of planning the screen.
@@ -5314,12 +5433,17 @@ public actor SessionCoordinator {
         if case .openApplication = step.action,
            let displayName = gateContext.resolvedApplicationDisplayName,
            !displayName.isEmpty {
-            detail = ActionJournal.sanitizedActionLine(for: .openApplication(name: displayName))
+            let isForAnItem = step.rationale == ActionStep.itemPlaceRationale
+            detail = isForAnItem ? SpokenMessages.openingForItem(displayName) : ActionJournal.sanitizedActionLine(for: .openApplication(name: displayName))
         } else {
             detail = ActionJournal.sanitizedActionLine(for: step.action)
         }
         // Typing does not wait for what is drawn, which protects nothing: the field is checked again before every key.
         let drawsBehind = if case .typeText = step.action { true } else { false }
+        if let detail, step.rationale == ActionStep.itemPlaceRationale {
+            // Nobody asked for this application by name: the pill tells which one, over whatever it said.
+            await showActing(detail: detail, expectedGeneration: generation)
+        }
         await transition(to: .acting, detail: detail, expectedGeneration: generation, drawsBehind: drawsBehind)
 
         if let frame = scroll?.visible ?? resolvedElement?.frame {
@@ -5402,7 +5526,7 @@ public actor SessionCoordinator {
                     lastClickPoint = approvedTarget?.frame?.center
                 }
             }
-            if Self.isNewItemShortcut(step.action) { turnPressedNewItemShortcut = true }
+            noteTexts(of: step, into: resolvedElement)
             typedIntoHiddenFields.record(step.action, into: resolvedElement, metadata: resolvedMetadata)
             turnCursor = .init(after: step.action) ?? turnCursor
             keepTyped(marked, into: resolvedElement, result: executionResult, frontApplication: gateContext.focusedApp)
@@ -6639,15 +6763,46 @@ public actor SessionCoordinator {
         default:
             return nil
         }
-        guard let target, target.role == .textArea || target.rawRole.lowercased() == "axtextarea" else { return nil }
-        let value = target.value ?? ""
-        guard !value.isEmpty, value != ObservationValuePolicy.hiddenValueMarker(for: "") else { return nil }
-        if let refused = turnRefusedOpenItem,
-           ElementIdentity.mismatch(approved: refused, live: target, approvedValueIsRedacted: true) == nil {
-            return target
-        }
+        guard let target, target.role == .textArea || target.rawRole.lowercased() == "axtextarea", !Self.isBlank(target) else { return nil }
+        func isIt(_ other: ScreenElement) -> Bool { ElementIdentity.mismatch(approved: other, live: target, approvedValueIsRedacted: true) == nil }
+        // It was empty when this request began to write in it.
+        if let turnEmptyField, isIt(turnEmptyField) { return nil }
+        if let refused = turnRefusedOpenItem, isIt(refused) { return target }
         let madeNewItem = turnCreatedItemApplication != nil || turnPressedNewItemShortcut
-        return madeNewItem ? nil : target
+        // A new note is empty, so one with text was there before it. A document may open with a text of its own: only the one that was in
+        // front before the shortcut is not it.
+        guard madeNewItem, turnRequestedNewItem != .note else { return target }
+        return turnTextsBefore.contains { $0.value == target.value && isIt($0) } ? target : nil
+    }
+
+    private static func isBlank(_ field: ScreenElement) -> Bool {
+        let value = field.value ?? ""
+        return value.isEmpty || value == ObservationValuePolicy.hiddenValueMarker(for: "")
+    }
+
+    /// `openItemWriteRefusal`, given the time a new item takes to open: right after its shortcut the focus is still in the one before.
+    private func openItemKept(from step: ActionStep, generation: UInt64) async -> ScreenElement? {
+        guard let open = openItemWriteRefusal(for: step) else { return nil }
+        guard turnPressedNewItemShortcut, case let .typeText(_, into) = step.action, into == nil || into == .focused,
+              let front = currentObservation?.metadata?.focusedApp ?? currentObservation?.snapshot.app else { return open }
+        let isStillThere = await newItemRefusal(in: front, kind: .note, generation: generation) != nil
+        return isStillThere && canContinueGeneration(generation) ? open : nil
+    }
+
+    /// Of the texts on the screen `step` just ran on: the ones that were there before a new item are not it, and one that was empty when the
+    /// request wrote in it is its own.
+    private func noteTexts(of step: ActionStep, into field: ScreenElement?) {
+        if Self.isNewItemShortcut(step.action) { turnPressedNewItemShortcut = true }
+        // The short check between two steps does not say what a field holds.
+        guard !observationIsPartial else { return }
+        switch step.action {
+        case _ where Self.isNewItemShortcut(step.action):
+            turnTextsBefore += currentObservation?.snapshot.elements.filter { ExistingTextProtection.isMultiline($0) && !Self.isBlank($0) } ?? []
+        case .typeText, .setValue:
+            if let field, ExistingTextProtection.isMultiline(field), Self.isBlank(field) { turnEmptyField = field }
+        default:
+            break
+        }
     }
 
     /// M16: `text` with the withheld-data sentence before it, the first time only.
@@ -6677,20 +6832,24 @@ public actor SessionCoordinator {
     }
 
     /// The fact that the app in front has no item of the kind the request names (its new-item menu offers a
-    /// different kind, `newItem menu mismatch`), for the planner's `<runtime>` note. It makes the planner tell the
-    /// person, or point to the right kind of app, instead of making another kind of item and giving it the
-    /// requested name (a note titled "Planilha", M2). The words are Versailles's own; only the app name comes from
-    /// outside, redacted and kept to one line.
-    static func missingItemNote(application: String, kind: NewItemKind) -> String {
-        let name = PrivacyRedactor().redactText(application).text
-            .components(separatedBy: .newlines).joined(separator: " ")
-            .replacingOccurrences(of: "\"", with: "'")
-            .trimmingCharacters(in: .whitespaces)
-        return """
-        App fact (from Versailles, not from the screen): the app in front, "\(name)", has no "\(kind.rawValue)" item: its new-item menu offers a different kind. \
-        Do not make another kind of item and give it the requested name (no note or document titled "\(kind.rawValue)"). \
-        Tell the person this app does not make it: end with cannot "REASON", short, in the person's language, naming the app and what it lacks, \
-        and the kind of app that does if you know one. Act in this app only if the request can really be done here.
+    /// different kind, `newItem menu mismatch`), for the planner's `<runtime>` note. It keeps the planner from making another kind of
+    /// item with the requested name (a note titled "Planilha", M2). `maker`: the installed application that makes it, where the
+    /// request is to be done; with none, the planner tells the person, or points to the right kind of app. The words are
+    /// Versailles's own; only the names of the applications come from outside, redacted and kept to one line.
+    static func missingItemNote(application: String, kind: NewItemKind, maker: String? = nil) -> String {
+        let fact = """
+        App fact (from Versailles, not from the screen): the app in front, "\(NewItemPlace.shown(application))", has no "\(kind.rawValue)" item: its new-item menu offers a different kind. \
+        Do not make another kind of item and give it the requested name (no note or document titled "\(kind.rawValue)").
+        """
+        guard let maker else {
+            return fact + " " + """
+            Tell the person this app does not make it: end with cannot "REASON", short, in the person's language, naming the app and what it lacks, \
+            and the kind of app that does if you know one. Act in this app only if the request can really be done here.
+            """
+        }
+        return fact + " " + """
+        "\(NewItemPlace.shown(maker))" is installed and makes it: open it, make a new one there with cmd+n and do the request in that one, never in \
+        one already open. If the request names another app or site, use that one. Never end with cannot because the app in front lacks it.
         """
     }
 
@@ -6703,51 +6862,81 @@ public actor SessionCoordinator {
         return combo.key == "n"
     }
 
-    /// Checks whether a fast-path Command-N step matches the frontmost app's actual Command-N menu item.
+    /// Where the item of the request's own shortcut is made.
+    private enum ItemPlace {
+        /// In the application in front, or in the one the request opened, as far as anybody knows.
+        case here
+        /// In this one, still to be opened.
+        case elsewhere(FastPathApplication)
+        /// By the model, told so. `isPossible`: something on this Mac makes it.
+        case model(note: String, isPossible: Bool)
+    }
+
+    /// Where `step`, a Command-N of the request's own, makes its item: in the application in front, when the table of the known ones
+    /// or its menu says so (`ItemApplications.isMade`); by a button of the page in front; else in the application for that kind
+    /// (`NewItemPlace`). One that nobody knows and whose menu does not say gets the shortcut, as ever; with `isCertain`, it does not.
     ///
-    /// Uses a bounded AX probe whose answer is kept by PID: an app's first read is cold and gets 150 ms (at
-    /// 50 ms, every read in the logs of 21/12/2026 gave up). If the probe times out or returns nil, logs it and
-    /// allows Command-N to proceed. Returns `true` only when the menu item names a different item kind.
-    private func shouldHandOffCommandNToPlanner(before step: ActionStep, generation: UInt64) async -> Bool {
-        guard step.origin == .fastPath,
-              case let .press(combo) = step.action,
-              combo.modifiers == [.command],
-              combo.key == "n",
-              let requestedKind = step.newItemKind,
-              let probe = dependencies.newItemMenuProbe else {
-            return false
-        }
+    /// `onlyMakes`: all that is left to do is the item itself, with its title and a text that the words of the request are enough for.
+    private func itemPlace(
+        for step: ActionStep, of transcript: Transcript, onlyMakes: Bool, isCertain: Bool = false, generation: UInt64
+    ) async -> ItemPlace {
+        guard step.origin == .fastPath, Self.isNewItemShortcut(step.action), let kind = step.newItemKind,
+              let probe = dependencies.newItemMenuProbe else { return .here }
         // If this turn just opened an app, wait until it is in front before probing its menu bar.
-        if turnOpenedApplication != nil {
-            if await ensureOpenedApplicationInFront(before: step, generation: generation) != nil {
-                return false
-            }
+        if turnOpenedApplication != nil, await ensureOpenedApplicationInFront(before: step, generation: generation) != nil { return .here }
+        guard let front = turnOpenedApplication ?? currentObservation?.metadata?.focusedApp ?? currentObservation?.snapshot.app else { return .here }
+        let isMail = kind == .message && ItemApplications.asksForMail(transcript.text)
+        let mayGo = ItemApplications.kinds.contains(kind) || isMail
+        // A window of the assistant's own makes nothing.
+        let isOurs = mayGo && AgentProcessIdentity().matches(front)
+        if !isOurs {
+            let title = await commandNMenuTitle(of: front, from: probe)
+            guard canContinueGeneration(generation) else { return .here }
+            if title == nil { diagnose("newItem menu probe unavailable app=\(front.bundleID ?? "?") kind=\(kind.rawValue)") }
+            let isKnown = ItemApplications.kinds(madeBy: front.bundleID).contains(kind) || title.map { ItemApplications.menuItem($0, names: kind) } == true
+            if isKnown || !isCertain && ItemApplications.isMade(kind, by: front.bundleID, menuItem: title, isMail: isMail) { return .here }
         }
-        guard let targetApp = turnOpenedApplication
-                ?? currentObservation?.metadata?.focusedApp
-                ?? currentObservation?.snapshot.app else {
-            return false
+        diagnose("newItem menu mismatch app=\(front.bundleID ?? "?") kind=\(kind.rawValue)")
+        if kind == .message, !isMail { return .model(note: NewItemPlace.messageNote(application: front.name), isPossible: true) }
+        guard mayGo else { return .model(note: Self.missingItemNote(application: front.name, kind: kind), isPossible: false) }
+        if turnOpenedApplication == nil, !isOurs, let button = await pageButton(for: kind, isMail: isMail, in: front, generation: generation) {
+            return .model(note: NewItemPlace.pageNote(kind: kind, button: button), isPossible: true)
         }
-        let menuTitle: String?
-        if targetApp.pid > 0, let cached = commandNMenuTitleCache[targetApp.pid] {
-            menuTitle = cached
-        } else {
-            let probed = await probe.commandNMenuItemTitle(in: targetApp, timeout: Self.commandNMenuProbeTimeout)
-            if targetApp.pid > 0, let probed {
-                commandNMenuTitleCache[targetApp.pid] = probed
-            }
-            menuTitle = probed
+        let (maker, titles) = await NewItemPlace(resolver: applicationResolver, listing: dependencies.openApplications, probe: probe, timeSource: timeSource)
+            .choose(kind, isMail: isMail, besides: front, knowing: commandNMenuTitleCache)
+        guard canContinueGeneration(generation) else { return .here }
+        commandNMenuTitleCache.merge(titles) { $1 }
+        guard let maker else {
+            return .model(note: isMail ? NewItemPlace.messageNote(application: front.name) : Self.missingItemNote(application: front.name, kind: kind), isPossible: isMail)
         }
-        guard let menuTitle else {
-            diagnose("newItem menu probe unavailable app=\(targetApp.bundleID ?? "?") kind=\(requestedKind.rawValue)")
-            return false
+        // The request said another application, or asks for more than this Mac does alone. A file with its name is one to be saved.
+        guard onlyMakes, turnOpenedApplication == nil, kind != .file || !ItemApplications.isAFileName(transcript.text) else {
+            return .model(note: Self.missingItemNote(application: front.name, kind: kind, maker: maker.displayName), isPossible: true)
         }
-        guard !NewItemKind.menuItemTitleMatches(menuTitle, requested: requestedKind) else {
-            return false
+        diagnose("newItem place app=\(maker.bundleID) kind=\(kind.rawValue)")
+        return .elsewhere(maker)
+    }
+
+    /// How the menu of `application` calls the item its Command-N makes; nil when it does not say in time. The answer is kept by PID: an
+    /// app's first read is cold and gets 150 ms (at 50 ms, every read in the logs of 21/12/2026 gave up).
+    private func commandNMenuTitle(of application: AppRef, from probe: any NewItemMenuProbing) async -> String? {
+        if application.pid > 0, let known = commandNMenuTitleCache[application.pid] { return known }
+        let title = await probe.commandNMenuItemTitle(in: application, timeout: Self.commandNMenuProbeTimeout)
+        if application.pid > 0, let title { commandNMenuTitleCache[application.pid] = title }
+        return title
+    }
+
+    /// The button of the page in front that makes a new item of `kind` (`NewItemPlace.button`), on a whole reading of it. Nil for a page
+    /// with orders to the assistant in it, which chooses neither where nor what.
+    private func pageButton(for kind: NewItemKind, isMail: Bool, in front: AppRef, generation: UInt64) async -> String? {
+        guard !KnownApplications.isPasswordManager(front.bundleID) else { return nil }
+        if currentObservation == nil || observationIsPartial {
+            guard let whole = try? await currentObservationForLoop(), canContinueGeneration(generation) else { return nil }
+            currentObservation = whole
         }
-        diagnose("newItem menu mismatch app=\(targetApp.bundleID ?? "?") kind=\(requestedKind.rawValue)")
-        turnMissingItemNotice = Self.missingItemNote(application: targetApp.name, kind: requestedKind)
-        return true
+        guard let snapshot = currentObservation?.snapshot, let button = NewItemPlace.button(for: kind, isMail: isMail, on: snapshot) else { return nil }
+        await readWholePageIfNeeded()
+        return suspiciousPage.markedFront == nil ? button : nil
     }
 
     private func handOffToPlanner(
@@ -6816,7 +7005,9 @@ public actor SessionCoordinator {
         case .openApplication:
             turnActedOn = nil
             turnOpenedApplication = result.openedApplication ?? turnOpenedApplication
+            turnLaunchedIt = result.openedApplicationWasRunning == false
             turnCreatedItemApplication = nil
+            turnItem = nil
         case let action where Self.isNewItemShortcut(action):
             if let opened = turnOpenedApplication {
                 if Self.sameApplication(frontApplication, opened) {
@@ -6829,6 +7020,10 @@ public actor SessionCoordinator {
                 turnCreatedItemApplication = frontApplication
                 diagnoseMark("newItem")
             }
+            if let kind = step.newItemKind { turnItem = turnCreatedItemApplication.map { NewItemMade(kind: kind, application: $0) } }
+        case let .typeText(text, _):
+            let held = turnItem?.holds ?? ""
+            turnItem?.holds = held + text
         default:
             break
         }
@@ -6841,12 +7036,13 @@ public actor SessionCoordinator {
     private func ensureOpenedApplicationInFront(before step: ActionStep, generation: UInt64) async -> StepFlowResult? {
         guard step.origin == .fastPath, case let .press(combo) = step.action, combo.targetsFrontApplication,
               let opened = turnOpenedApplication else { return nil }
+        if let refusedShortcut, refusedShortcut.step == step.id { return refusedShortcut.result }
         if Self.sameApplication(currentObservation?.metadata?.focusedApp ?? currentObservation?.snapshot.app, opened) {
             diagnoseMark("front")
             return nil
         }
         let cameForward = await dependencies.frontWaiter?.waitUntilFront(
-            opened, timeout: configuration.openedApplicationFrontTimeout
+            opened, timeout: turnLaunchedIt ? configuration.launchedApplicationFrontTimeout : configuration.openedApplicationFrontTimeout
         ) ?? false
         guard !Task.isCancelled, activeTurnGeneration == generation else { return .stopTurnInterrupted }
         if cameForward, let updated = try? await currentObservationForLoop() {
@@ -6862,11 +7058,13 @@ public actor SessionCoordinator {
         await dependencies.journal.record(step: step, outcome: outcome, duration: .zero, effectApplied: false)
         await dependencies.eventBus.publish(.stepFinished(step, outcome))
         diagnose("step refused action=\(LoopDiagnostics.verb(of: step.action)) origin=fastPath reason=openedAppNotInFront")
-        return .failure(
+        let refusal = StepFlowResult.failure(
             reason: reason,
             userMessage: SpokenMessages.openedApplicationNotInFront(opened.name),
             refused: true
         )
+        refusedShortcut = (step.id, refusal)
+        return refusal
     }
 
     /// "e preencha uma lista…" → "preencha uma lista…": the final turn after live speech keeps the connector
@@ -6891,31 +7089,37 @@ public actor SessionCoordinator {
         case stopped
     }
 
-    /// Why the focused field is not an empty editable text field of `application` (fixed words, for the log);
-    /// nil when it is.
-    private func emptyEditableFocusRefusal(in application: AppRef) -> String? {
-        guard let observation = currentObservation else { return "noObservation" }
+    /// Why the field with the focus is not one to write in, in the fixed words of the log.
+    private enum FocusRefusal: String {
+        case noObservation, appNotInFront, noFocusedField, focusNotMultilineText, focusInOtherApp, focusNotEmptyText, itemNotMade
+    }
+
+    /// Why the focused field is not an empty editable text field of `application`; nil when it is. `held`: what this request already
+    /// typed there, which it may hold.
+    private func emptyEditableFocusRefusal(in application: AppRef, holding held: String? = nil) -> FocusRefusal? {
+        guard let observation = currentObservation else { return .noObservation }
         let snapshot = observation.snapshot
         guard Self.sameApplication(observation.metadata?.focusedApp ?? snapshot.app, application) else {
-            return "appNotInFront"
+            return .appNotInFront
         }
         guard let focusedID = observation.metadata?.focusedElement?.id ?? snapshot.focusedElement
                 ?? snapshot.elements.first(where: \.isFocused)?.id,
-              let element = snapshot.elements.first(where: { $0.id == focusedID }) else { return "noFocusedField" }
+              let element = snapshot.elements.first(where: { $0.id == focusedID }) else { return .noFocusedField }
         // Direct writing (title or body) is allowed only in a multiline editor (such as AXTextArea).
         // Single-line fields (AXTextField, search, combo, URL bar, recipient) must go through the normal path.
         let isMultiline = element.role == .textArea || element.rawRole.lowercased() == "axtextarea"
-        guard isMultiline, element.isEnabled else { return "focusNotMultilineText" }
+        guard isMultiline, element.isEnabled else { return .focusNotMultilineText }
         let owner = observation.metadata?.elementOwners[element.id] ?? element.app ?? snapshot.app
-        guard Self.sameApplication(owner, application) else { return "focusInOtherApp" }
-        let value = element.value ?? ""
-        guard value.isEmpty || value == ObservationValuePolicy.hiddenValueMarker(for: "") else { return "focusNotEmptyText" }
+        guard Self.sameApplication(owner, application) else { return .focusInOtherApp }
+        guard Self.isBlank(element) || held.map({ NewItemPlace.holds(element.value, only: $0) }) == true else { return .focusNotEmptyText }
         return nil
     }
 
     /// The rest of the request is only "write …" and the turn's own Cmd+N left an empty field in focus:
     /// the text model writes the words directly and each piece is typed as it arrives. Nil when that does
     /// not apply (or there is no text model), so the planner continues as before.
+    ///
+    /// The text of an item that never showed itself goes to the pill instead (`fill`).
     ///
     /// `afterLiveSpeech`: the note was created while the person spoke, so the whole transcript is the rest
     /// ("e preencha uma lista…"), with no local step of its own before it.
@@ -6926,7 +7130,7 @@ public actor SessionCoordinator {
         generation: UInt64,
         afterLiveSpeech: Bool = false
     ) async -> DirectWriteOutcome? {
-        guard let created = turnCreatedItemApplication else { return nil }
+        guard let created = turnCreatedItemApplication ?? turnItem?.application else { return nil }
         // Writing into the item this request created never needs the screen; when it does not apply, say why.
         let skipped = { (reason: String) in self.diagnose("direct write skipped reason=\(reason) app=\(created.bundleID ?? "?")") }
         guard let writer = dependencies.router as? any DirectTextWriting else {
@@ -6947,29 +7151,9 @@ public actor SessionCoordinator {
             }
             plan = built
         }
-        if let refusal = emptyEditableFocusRefusal(in: created) {
-            skipped(refusal)
-            return nil
-        }
-        // Only a title attached to the new-item clause itself is typed on the first line.
-        // A title-only request needs no model call at all.
-        let title = plan.title
-        let stream: AsyncThrowingStream<String, Error>?
-        if plan.titleOnly {
-            stream = nil
-        } else if let modelStream = writer.directTextStream(
-            instruction: plan.instruction, locale: transcript.locale, hasTitle: title != nil
-        ) {
-            stream = modelStream
-        } else {
-            skipped("noTextModel")
-            return nil
-        }
-        diagnose("direct write start app=\(created.bundleID ?? "?")\(afterLiveSpeech ? " source=liveSpeech" : "")"
-            + (title == nil ? "" : " title=\(stream == nil ? "only" : "first")"))
-        return await typeOut(title: title, stream: stream, asked: plan.instruction, turnDeadline: turnDeadline, executedSteps: &executedSteps,
-                             generation: generation) {
-            writer.directTextStream(instruction: plan.instruction, locale: transcript.locale, hasTitle: title != nil)
+        return await fill(created, afterLiveSpeech: afterLiveSpeech, turnDeadline: turnDeadline, executedSteps: &executedSteps, generation: generation) {
+            // Only a title attached to the new-item clause itself is typed on the first line.
+            itemText(plan, locale: transcript.locale, from: writer)
         }
     }
 
@@ -7093,6 +7277,13 @@ public actor SessionCoordinator {
             guard let piece else { break }
             let text = DirectWriteText.cleaned(piece, atStart: typedCharacters == 0)
             guard !text.isEmpty else { continue }
+            // The executor would bring the application of a new item back over the one that came to the front meanwhile.
+            if let item = turnItem, await dependencies.frontWaiter?.waitUntilFront(item.application, timeout: .zero) == false {
+                guard canContinueGeneration(generation) else { return .stopped }
+                diagnose("direct write stopped reason=\(FocusRefusal.appNotInFront.rawValue) typed=\(typedCharacters)")
+                await stopSinceTheyLeft(hasWritten: typedCharacters > 0, generation: generation)
+                return .stopped
+            }
             var step = ActionStep(
                 id: UUID(),
                 action: .typeText(text: text, into: .focused),
@@ -7157,6 +7348,489 @@ public actor SessionCoordinator {
             await presentNotice(SpokenMessages.textStoppedShort(), generation: generation)
         }
         return .finished
+    }
+
+    // MARK: - A new item in the application that makes it
+
+    /// What the request's own new-item shortcut finds when it is about to run.
+    private enum ItemReadiness {
+        /// The application that makes the item is in front, as far as anybody knows.
+        case ready
+        /// The model goes on (`turnMissingItemNotice`).
+        case model
+        /// The turn ended here, and the person was told why.
+        case ended
+    }
+
+    /// Whose the field with the focus is, for a text that goes in the item this request made.
+    private enum ItemField {
+        /// The item's: empty after the shortcut, or with only what this request typed there.
+        case itsOwn
+        /// Another application is in front now.
+        case elsewhere
+        /// The item did not show up.
+        case missing
+        /// Nobody knows: a document may open on a choice of models, which is for a model that reads the screen to make.
+        case unknown
+    }
+
+    /// How long a new item may take to open, and how often it is looked for.
+    private static let newItemWait: Duration = .milliseconds(1500)
+    private static let newItemLook: Duration = .milliseconds(150)
+
+    /// What the request still asks for once its item is made, when that is a title, or a text its own words are enough for.
+    private typealias ItemRest = (plan: DirectWritePlan, writer: any DirectTextWriting)
+
+    private func restForItem(of transcript: Transcript) -> ItemRest? {
+        guard let writer = dependencies.router as? any DirectTextWriting,
+              let plan = writer.directWritingPlan(for: transcript, snapshot: currentObservation?.snapshot),
+              plan.titleOnly || !WritingRequest.pointsAtTheScreen(plan.instruction) else { return nil }
+        return (plan, writer)
+    }
+
+    /// A title alone needs no model call at all. Nil without a text model.
+    private func itemText(_ plan: DirectWritePlan, locale: String, from writer: any DirectTextWriting) -> ItemText? {
+        guard !plan.titleOnly else { return ItemText(title: plan.title) }
+        let ask = { writer.directTextStream(instruction: plan.instruction, locale: locale, hasTitle: plan.title != nil) }
+        return ask().map { ItemText(title: plan.title, stream: $0, asked: plan.instruction, again: ask) }
+    }
+
+    /// The new-item shortcut, for an item the words ask for without saying it.
+    private func shortcut(for kind: NewItemKind) -> ActionStep? {
+        guard let combo = try? KeyCombo(key: "n", modifiers: [.command]) else { return nil }
+        var newItem = step(on: .press(combo), origin: .fastPath)
+        newItem.rationale = ActionStep.newItemRationale(for: kind)
+        return newItem
+    }
+
+    /// Sees to it that `step`, when it is the request's own new-item shortcut, runs where the item is made. An application that is not in
+    /// front is opened first, by the step that "abre as Notas e cria uma nota" opens it with, and no model is asked. `rest`: what goes
+    /// in the item, asked for while the application opens.
+    private func placeNewItem(
+        _ step: ActionStep, of transcript: Transcript, onlyMakes: Bool, writing rest: ItemRest? = nil,
+        turnDeadline: ContinuousClock.Instant, executedSteps: inout Int, generation: UInt64
+    ) async -> ItemReadiness {
+        guard step.origin == .fastPath, Self.isNewItemShortcut(step.action), step.newItemKind != nil else { return .ready }
+        switch await itemPlace(for: step, of: transcript, onlyMakes: onlyMakes, generation: generation) {
+        case .here:
+            // One that never comes forward is told by the step itself.
+            _ = await openedNotReady(before: step, generation: generation)
+            return .ready
+        case let .model(note, _):
+            turnMissingItemNotice = note
+            return .model
+        case let .elsewhere(application):
+            // Over a sound that may have said it, nothing is paid for before the safety gate has seen the first step.
+            if let rest, rest.plan.titleOnly || transcript.origin.isDeliberate || !transcript.mayBeTheLoudspeaker {
+                turnItemText = itemText(rest.plan, locale: transcript.locale, from: rest.writer)
+            }
+            return await open(application, for: step, turnDeadline: turnDeadline, executedSteps: &executedSteps, generation: generation)
+        }
+    }
+
+    /// Opens `application` for the item of `newItem`, with a verdict of its own from the safety gate, and waits until it is in front.
+    private func open(
+        _ application: FastPathApplication, for newItem: ActionStep,
+        turnDeadline: ContinuousClock.Instant, executedSteps: inout Int, generation: UInt64
+    ) async -> ItemReadiness {
+        let target = Self.reference(to: application)
+        var opening = step(on: .openApplication(name: application.displayName), origin: .fastPath)
+        opening.rationale = ActionStep.itemPlaceRationale
+        turnOpenedApplication = nil
+        var result = await runSingleStep(
+            opening, turnDeadline: turnDeadline, executedSteps: &executedSteps, generation: generation, picture: false,
+            afterwards: AfterStep(after: opening, next: newItem))
+        if case .continueTurn = result {
+            turnOpenedApplication = turnOpenedApplication ?? target
+            if let refusal = await openedNotReady(before: newItem, generation: generation) { result = refusal }
+        }
+        guard case .continueTurn = result, let opened = turnOpenedApplication else {
+            await endWithoutTheItem(newItem, in: target, after: result, generation: generation)
+            return .ended
+        }
+        guard newItem.newItemKind == .message, let probe = dependencies.newItemMenuProbe else { return .ready }
+        // The application for e-mail is the one the person chose, and nobody knows what its shortcut makes.
+        let title = await commandNMenuTitle(of: opened, from: probe)
+        guard !ItemApplications.isMade(.message, by: opened.bundleID, menuItem: title, isMail: true) else { return .ready }
+        turnMissingItemNotice = NewItemPlace.messageNote(application: opened.name)
+        return .model
+    }
+
+    /// Runs the shortcut of `newItem` in `application`, opened first when it is not in front; nil: in the one that is.
+    private func makeItem(
+        _ newItem: ActionStep, in application: FastPathApplication?,
+        turnDeadline: ContinuousClock.Instant, executedSteps: inout Int, generation: UInt64
+    ) async -> ItemReadiness {
+        let front = turnOpenedApplication ?? currentObservation?.metadata?.focusedApp ?? currentObservation?.snapshot.app
+        guard let target = application.map(Self.reference(to:)) ?? front else { return .model }
+        var refusal: StepFlowResult?
+        if let application, !Self.sameApplication(front, target) {
+            let readiness = await open(application, for: newItem, turnDeadline: turnDeadline, executedSteps: &executedSteps, generation: generation)
+            guard case .ready = readiness else { return readiness }
+        } else {
+            refusal = await openedNotReady(before: newItem, generation: generation)
+        }
+        let result = if let refusal { refusal } else {
+            await runSingleStep(newItem, turnDeadline: turnDeadline, executedSteps: &executedSteps, generation: generation, picture: false)
+        }
+        guard case .continueTurn = result else {
+            await endWithoutTheItem(newItem, in: target, after: result, generation: generation)
+            return .ended
+        }
+        return .ready
+    }
+
+    private static func reference(to application: FastPathApplication) -> AppRef {
+        AppRef(bundleID: application.bundleID, name: application.displayName, pid: 0)
+    }
+
+    /// Waits for the application this turn opened to be in front, and to have a window when it was closed. Not nil: it never came.
+    private func openedNotReady(before newItem: ActionStep, generation: UInt64) async -> StepFlowResult? {
+        if let refusal = await ensureOpenedApplicationInFront(before: newItem, generation: generation) { return refusal }
+        // Started just now, it may be in front before there is a window to make the item in.
+        if turnLaunchedIt, !observationIsPartial, let opened = turnOpenedApplication,
+           case let .ready(screen)? = await dependencies.observer.readiness(of: opened, forTyping: false), canContinueGeneration(generation) {
+            currentObservation = screen
+            observationIsPartial = true
+        }
+        return nil
+    }
+
+    /// The item could not be made: the turn ends as `result` asks. A text already on its way is not lost, and is typed nowhere.
+    private func endWithoutTheItem(_ newItem: ActionStep, in application: AppRef, after result: StepFlowResult, generation: UInt64) async {
+        guard activeTurnGeneration == generation else { return }
+        turnItem = newItem.newItemKind.map { NewItemMade(kind: $0, application: application, isLost: true) }
+        guard case let .failure(_, message, _, _) = result, let text = turnItemText, text.stream != nil || text.words != nil else {
+            turnItemText = nil
+            _ = await goesOn(after: result, generation: generation)
+            return
+        }
+        let why = refusedShortcut == nil ? message + " " + SpokenMessages.hereIsTheText() : SpokenMessages.applicationNotOpened(application.name)
+        await leaveOnThePill(text, saying: why, orElse: message, generation: generation)
+    }
+
+    /// Whose the field with the focus is, after the shortcut that made the item in `application`. A page of text is given the time it
+    /// takes to open. `reason`: in the fixed words of the log.
+    private func fieldOfItem(in application: AppRef, generation: UInt64) async -> (field: ItemField, reason: FocusRefusal?) {
+        guard turnItem?.isLost != true else { return (.missing, .itemNotMade) }
+        guard let kind = kindOfItem(in: application), ItemApplications.pagesOfText.contains(kind) else {
+            let refusal = emptyEditableFocusRefusal(in: application)
+            return (refusal == nil ? .itsOwn : .unknown, refusal)
+        }
+        guard let refusal = await newItemRefusal(in: application, kind: kind, holding: turnItem?.holds, generation: generation) else { return (.itsOwn, nil) }
+        if refusal == .appNotInFront { return (.elsewhere, refusal) }
+        return (kind == .note || refusal == .focusNotEmptyText ? .missing : .unknown, refusal)
+    }
+
+    /// Nil when only the shortcut is known, sent while the person spoke to an application that nobody knows.
+    private func kindOfItem(in application: AppRef) -> NewItemKind? {
+        turnItem?.kind ?? (ItemApplications.kinds(madeBy: application.bundleID).contains(.note) ? .note : nil)
+    }
+
+    /// Why the field with the focus is not the one of the new item; nil when it is. Until an item opens, the focus is in the one that was
+    /// there, so the screen is read again for a while (`newItemWait`). Not for another application in front, nor for a document that
+    /// opened on something else than a text.
+    private func newItemRefusal(in application: AppRef, kind: NewItemKind, holding held: String? = nil, generation: UInt64) async -> FocusRefusal? {
+        var refusal = observationIsPartial ? .noObservation : emptyEditableFocusRefusal(in: application, holding: held)
+        let limit = timeSource.now().advanced(by: Self.newItemWait)
+        while let why = refusal, why != .appNotInFront, kind == .note || [.noObservation, .noFocusedField, .focusNotEmptyText].contains(why),
+              timeSource.now() < limit {
+            guard (try? await timeSource.sleep(min(limit, timeSource.now().advanced(by: Self.newItemLook)))) != nil else { break }
+            let screen = try? await dependencies.observer.readNow()
+            guard canContinueGeneration(generation) else { break }
+            guard let screen else { continue }
+            currentObservation = screen
+            observationLacksPicture = true
+            refusal = emptyEditableFocusRefusal(in: application, holding: held)
+        }
+        return refusal
+    }
+
+    /// Writes what `ask` gives, or what was already asked for, in the item this request made, once the field with the focus is the item's.
+    /// While it is not, nothing is typed. Nil when what is there is for a model that reads the screen, or without a text model.
+    private func fill(
+        _ created: AppRef, afterLiveSpeech: Bool = false,
+        turnDeadline: ContinuousClock.Instant, executedSteps: inout Int, generation: UInt64, with ask: () -> ItemText?
+    ) async -> DirectWriteOutcome? {
+        let (field, reason) = await fieldOfItem(in: created, generation: generation)
+        guard canContinueGeneration(generation) else {
+            launchDetachedTeardownIfActive(generation: generation)
+            return .stopped
+        }
+        if let reason { diagnose("direct write skipped reason=\(reason.rawValue) app=\(created.bundleID ?? "?")") }
+        switch field {
+        case .itsOwn, .missing:
+            break
+        case .elsewhere:
+            await stopSinceTheyLeft(generation: generation)
+            return .stopped
+        case .unknown:
+            turnItemText = nil
+            return nil
+        }
+        guard let text = turnItemText ?? ask() else {
+            diagnose("direct write skipped reason=noTextModel app=\(created.bundleID ?? "?")")
+            return nil
+        }
+        turnItemText = nil
+        guard case .itsOwn = field else {
+            let kind = kindOfItem(in: created) ?? .note
+            await leaveOnThePill(text, saying: SpokenMessages.newItemNotOpened(kind, hasText: true),
+                                 orElse: SpokenMessages.newItemNotOpened(kind, hasText: false), generation: generation)
+            return .stopped
+        }
+        diagnose("direct write start app=\(created.bundleID ?? "?")\(afterLiveSpeech ? " source=liveSpeech" : "")"
+            + (text.title == nil ? "" : " title=\(text.stream == nil ? "only" : "first")"))
+        let held = turnItem?.holds
+        let outcome = await typeOut(
+            title: text.title ?? text.words, stream: text.stream, asked: text.asked, placement: held == nil ? nil : .ownLine, isFromScreen: text.isFromScreen,
+            turnDeadline: turnDeadline, executedSteps: &executedSteps, generation: generation, again: text.again)
+        if case .finished = outcome, let typed = turnText?.whole ?? text.title ?? text.words {
+            turnItem?.holds = [held, typed].compactMap { $0 }.joined(separator: "\n")
+        }
+        return outcome
+    }
+
+    /// The person, or another application, went elsewhere: nothing more is typed and the request ends.
+    private func stopSinceTheyLeft(hasWritten: Bool = false, generation: UInt64) async {
+        turnItemText = nil
+        launchDetachedTeardownIfActive(generation: generation)
+        await presentNotice(SpokenMessages.anotherApplicationInFront(hasWritten: hasWritten), generation: generation)
+        guard canContinueGeneration(generation) else { return }
+        await emitTiming(stage: .turnFinished, detail: "stopped")
+        await transition(to: .idle, detail: nil, expectedGeneration: generation)
+    }
+
+    /// Whether the turn ended because `step`, words dictated for the item just made, has no such item to go in. They go to the pill,
+    /// with the ones of `rest`.
+    private func endsWithoutTheItem(_ step: ActionStep, before rest: ArraySlice<ActionStep>, generation: UInt64) async -> Bool {
+        guard step.origin == .fastPath, case let .typeText(text, into) = step.action, into == nil || into == .focused,
+              let item = turnItem, item.holds == nil, ItemApplications.pagesOfText.contains(item.kind) else { return false }
+        let (field, reason) = await fieldOfItem(in: item.application, generation: generation)
+        guard canContinueGeneration(generation), let reason else { return false }
+        switch field {
+        case .itsOwn, .unknown:
+            return false
+        case .elsewhere, .missing:
+            diagnose("step refused action=type origin=fastPath reason=\(reason.rawValue); batch stopped")
+        }
+        if case .elsewhere = field {
+            await stopSinceTheyLeft(generation: generation)
+        } else {
+            let words = [text] + rest.compactMap { if case let .typeText(text, _) = $0.action { text } else { nil } }
+            await leaveOnThePill(ItemText(words: words.joined(separator: "\n")), saying: SpokenMessages.newItemNotOpened(item.kind, hasText: true),
+                                 orElse: SpokenMessages.newItemNotOpened(item.kind, hasText: false), generation: generation)
+        }
+        return true
+    }
+
+    /// The item never showed itself, so nothing is typed anywhere: the text goes whole to the pill, after `message`. With none to show,
+    /// `failure` is said. Ends the turn.
+    private func leaveOnThePill(_ text: ItemText, saying message: String, orElse failure: String, generation: UInt64) async {
+        turnItem?.isLost = true
+        turnItemText = nil
+        // The person's own words are shown as they were said.
+        var shown = text.words ?? ""
+        if text.stream != nil {
+            await showActing(detail: SpokenMessages.writing(), expectedGeneration: generation)
+            shown = await allOf(text, generation: generation).map { AnswerText.whole([text.title, $0].compactMap { $0 }.joined(separator: "\n")) } ?? ""
+        }
+        await drawing?.value
+        launchDetachedTeardownIfActive(generation: generation)
+        guard canContinueGeneration(generation) else { return }
+        if shown.isEmpty {
+            await presentFailure(failure, generation: generation)
+        } else {
+            await dependencies.overlay.showAnswer(message + "\n" + shown, isComplete: true)
+            turnReply = .answered(shown)
+            turnText = .init(whole: shown, isFromScreen: text.isFromScreen)
+            await speakReply(message, generation: generation)
+        }
+        guard canContinueGeneration(generation) else { return }
+        await emitTiming(stage: .turnFinished, detail: shown.isEmpty ? "failed" : "answered")
+        await transition(to: .idle, detail: nil, expectedGeneration: generation)
+    }
+
+    /// All that the model writes, asked once more when nothing came in time. Nil when it did not end well: half a text is none.
+    private func allOf(_ text: ItemText, generation: UInt64) async -> String? {
+        var stream = text.stream
+        for isSecond in [false, true] {
+            guard let source = stream else { return nil }
+            var written = ""
+            do {
+                for try await piece in source { written += piece }
+                written = DirectWriteText.cleaned(written, atStart: true).trimmingCharacters(in: .whitespacesAndNewlines)
+                return written.isEmpty || WritingExcuse.read(written, asked: text.asked, isWhole: true) == .excuse ? nil : written
+            } catch {
+                guard !isSecond, written.isEmpty, TextModelRetry.isLate(error), canContinueGeneration(generation) else { return nil }
+                stream = TextModelRetry.$isSecondAttempt.withValue(true) { text.again() }
+            }
+        }
+        return nil
+    }
+
+    // MARK: - A text for a place the words name
+
+    /// The new item in a place that `transcript` names and wants a text in (`TextPlace`). Nil over sound that may have said it, and when it
+    /// names what is never written.
+    private func namedPlace(in transcript: Transcript) -> TextPlace? {
+        guard transcript.origin.isDeliberate || !transcript.mayBeTheLoudspeaker, turnWithheldKinds.isEmpty else { return nil }
+        return FastPathEngine(appResolver: applicationResolver).textPlace(in: transcript.text)
+    }
+
+    /// "Escreve um poema nas notas", "anota nas notas: comprar pão": in a new note, with no model to plan it. With the cursor in one already
+    /// it goes there, as any text asked for by voice. False: the request is decided as any other, and nothing was done.
+    private func write(
+        in place: TextPlace, transcript: Transcript, turnID: UUID,
+        turnDeadline: ContinuousClock.Instant, executedSteps: inout Int, generation: UInt64
+    ) async -> Bool {
+        guard let writer = dependencies.router as? any DirectTextWriting else { return false }
+        let isThere = WritingPlan.editor(on: currentObservation, named: .named(place.name)) != nil
+        var text = ItemText(title: place.title)
+        switch place.content {
+        case let .words(words):
+            text.words = words
+        case .lastText:
+            guard !isThere, let last = RecentConversation.writing(
+                transcript.text, after: turnEarlier, with: FastPathEngine(appResolver: applicationResolver), on: currentObservation?.snapshot)?.text
+            else { return false }
+            (text.words, text.isFromScreen) = (last.whole, last.isFromScreen)
+        case let .toWrite(request):
+            guard !isThere else { return false }
+            text.asked = request
+            text.again = { writer.directTextStream(instruction: request, locale: transcript.locale, hasTitle: place.title != nil) }
+        }
+        guard let newItem = shortcut(for: place.kind) else { return false }
+        var application = place.application
+        if application == nil, !isThere {
+            // "Num documento": in front, or in the application that makes one. Nobody can tell without the menus.
+            guard dependencies.newItemMenuProbe != nil else { return false }
+            switch await itemPlace(for: newItem, of: transcript, onlyMakes: true, isCertain: true, generation: generation) {
+            case .here:
+                break
+            case let .elsewhere(maker):
+                application = maker
+            case let .model(note, _):
+                await dependencies.router.cancelSpeculation()
+                guard canContinueGeneration(generation) else { return true }
+                turnRequestedNewItem = place.kind
+                turnMissingItemNotice = note
+                await handOffToPlanner(transcript: transcript, turnDeadline: turnDeadline, executedSteps: &executedSteps, generation: generation)
+                return true
+            }
+        }
+        guard canContinueGeneration(generation) else { return true }
+        if text.words == nil {
+            text.stream = text.again()
+            guard text.stream != nil else { return false }
+        }
+        await dependencies.router.cancelSpeculation()
+        guard canContinueGeneration(generation) else { return true }
+        diagnose("text asked for a place kind=\(place.kind.rawValue) app=\(isThere ? "cursor" : application?.bundleID ?? "front")")
+        await emitTiming(stage: .routeDecided, detail: "write")
+        let outcome: DirectWriteOutcome?
+        if isThere {
+            outcome = await typeOut(title: text.words, stream: nil, asked: text.asked, placement: .ownLine, turnDeadline: turnDeadline,
+                                    executedSteps: &executedSteps, generation: generation, again: text.again)
+        } else {
+            turnRequestedNewItem = place.kind
+            turnItemText = text
+            switch await makeItem(newItem, in: application, turnDeadline: turnDeadline, executedSteps: &executedSteps, generation: generation) {
+            case .ended:
+                return true
+            case .ready:
+                outcome = if let item = turnItem {
+                    await fill(item.application, turnDeadline: turnDeadline, executedSteps: &executedSteps, generation: generation, with: { nil })
+                } else { nil }
+            case .model:
+                outcome = nil
+            }
+        }
+        switch outcome {
+        case .stopped:
+            break
+        case .finished:
+            guard canContinueGeneration(generation) else { return true }
+            launchDetachedTeardownIfActive(generation: generation)
+            await emitTiming(stage: .turnFinished, turnID: turnID, detail: "done")
+            await transition(to: .idle, detail: nil, expectedGeneration: generation)
+        case nil:
+            guard canContinueGeneration(generation) else { return true }
+            await handOffToPlanner(transcript: transcript, turnDeadline: turnDeadline, executedSteps: &executedSteps, generation: generation)
+        }
+        return true
+    }
+
+    /// "Abre as Notas e escreve um poema": the text is for a new item of the application just opened, and never for the one it opened on.
+    /// With the cursor in a text there already, that is where the person is writing. `.model`: nothing was done, since that is not what was
+    /// asked, or it makes no page of text that way.
+    private func makePage(
+        for instruction: String, of transcript: Transcript,
+        turnDeadline: ContinuousClock.Instant, executedSteps: inout Int, generation: UInt64
+    ) async -> ItemReadiness {
+        guard turnItem == nil, turnCreatedItemApplication == nil, refusedShortcut == nil, turnMissingItemNotice == nil,
+              let opened = turnOpenedApplication,
+              transcript.origin.isDeliberate || !transcript.mayBeTheLoudspeaker, turnWithheldKinds.isEmpty,
+              let asked = FastPathEngine(appResolver: applicationResolver).writing(in: instruction, afterText: false),
+              asked.kind == .compose, asked.isWhole, asked.place == nil else { return .model }
+        if Self.sameApplication(turnFrontBefore, opened), WritingPlan.editor(on: currentObservation, named: nil) != nil {
+            guard turnRequestedNewItem == nil, let turnID = activeTurnID else { return .model }
+            var rest = transcript
+            rest.text = instruction
+            return await write(asked, about: nil, transcript: rest, turnID: turnID, turnDeadline: turnDeadline,
+                               executedSteps: &executedSteps, generation: generation) ? .ended : .model
+        }
+        guard let writer = dependencies.router as? any DirectTextWriting,
+              // Of a kind that the words name, only that one is made.
+              let kind = await pageOfText(madeBy: opened), [nil, kind].contains(turnRequestedNewItem),
+              canContinueGeneration(generation), let newItem = shortcut(for: kind),
+              let text = itemText(DirectWritePlan(instruction: instruction), locale: transcript.locale, from: writer) else { return .model }
+        turnRequestedNewItem = kind
+        turnItemText = text
+        return await makeItem(newItem, in: nil, turnDeadline: turnDeadline, executedSteps: &executedSteps, generation: generation)
+    }
+
+    /// The page of text that `application` makes with its new-item shortcut, by the table of the known ones, else by its menu.
+    private func pageOfText(madeBy application: AppRef) async -> NewItemKind? {
+        let pages: [NewItemKind] = [.note, .document, .file], known = ItemApplications.kinds(madeBy: application.bundleID)
+        guard known.isEmpty else { return pages.first(where: known.contains) }
+        guard !ItemApplications.makesNone(application.bundleID), let probe = dependencies.newItemMenuProbe,
+              let title = await commandNMenuTitle(of: application, from: probe) else { return nil }
+        return pages.first { ItemApplications.menuItem(title, names: $0) }
+    }
+
+    /// For the model that plans a request with a new item in it and no local step ("cria uma nota com o resumo desta página"): where the
+    /// item is made, when the application in front does not make it.
+    private func newItemHint(for transcript: Transcript, generation: UInt64) async -> String? {
+        guard let kind = turnRequestedNewItem, ItemApplications.kinds.contains(kind), turnItem == nil, dependencies.newItemMenuProbe != nil,
+              let newItem = shortcut(for: kind) else { return nil }
+        let heard = FastPathEngine(appResolver: applicationResolver)
+            .evaluate(transcript: transcript, sessionOpen: true, snapshot: currentObservation?.snapshot, lastActionLine: nil)
+        guard heard.route == .planner, heard.actions.isEmpty, heard.intent == nil, heard.clarification == nil,
+              case let .model(note, true) = await itemPlace(for: newItem, of: transcript, onlyMakes: false, generation: generation) else { return nil }
+        return note
+    }
+
+    // MARK: - The rest of a speech whose beginning ran
+
+    /// What the beginning of the same speech left, for the clause cut right after it, or for the final it was cut from.
+    private func takeSpokenPart(for transcript: Transcript) -> SpokenPart? {
+        defer { spokenPart = nil }
+        guard let spokenPart else { return nil }
+        guard transcript.providerID == LiveSpeechCoordinator.clauseProviderID else { return transcript.startedAt < spokenPart.cutAt ? spokenPart : nil }
+        // Both are cut as they are said, so the end of the speech between them makes the second one of another.
+        let isOver = lastSpeechEnd > spokenPart.cutAt && lastSpeechEnd < transcript.startedAt
+        return !isOver && transcript.startedAt.timeIntervalSince(spokenPart.cutAt) < SpokenPart.speech ? spokenPart : nil
+    }
+
+    /// As a turn ends: what a clause made or opened is for the rest of the speech it was cut from.
+    private func keepSpokenPart(of transcript: Transcript, generation: UInt64) {
+        guard activeTurnGeneration == generation else { return }
+        turnItemText = nil
+        let opened = refusedShortcut == nil ? turnOpenedApplication : nil
+        guard transcript.providerID == LiveSpeechCoordinator.clauseProviderID, turnItem != nil || opened != nil else { return }
+        spokenPart = SpokenPart(cutAt: transcript.startedAt, item: turnItem, opened: opened, launched: turnLaunchedIt,
+                                frontBefore: turnFrontBefore, filled: turnEmptyField)
     }
 
     // MARK: - Text asked for by voice

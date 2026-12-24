@@ -307,6 +307,22 @@ Mapeamento dos cliques locais do corpus: nas fixtures pt, `Enviar=e12`, `Salvar=
 - **"Salva", "salva isso" e "salva o arquivo"** não são de item.
 - **Microfone aberto com som no Mac:** `onlyMovesTheScreen` é falso para item. Vídeo pede curtida o tempo todo.
 
+### 3.9 Um item novo e o app que o faz
+
+"Cria uma nota com o título X e escreve um poema", com qualquer app na frente. O ⌘N só serve no app que faz aquele tipo de item, então o ciclo decide o lugar antes de apertar. O `ItemApplications` (Core) é a única tabela: quais apps fazem nota, documento, arquivo de texto, planilha e apresentação, por identificador, na ordem em que são tentados. App novo é uma linha nova.
+
+- **Na frente mesmo**, se a tabela ou o menu do ⌘N diz que ele faz o tipo. Um app que ninguém conhece, com um menu que não diz nada, recebe o ⌘N como sempre.
+- **Na página da frente**, se ela mostra um botão que cria aquele tipo ("Nova nota", "New page"). O `NewItemButton` lê o rótulo inteiro, com palavras de listas fechadas, e nunca o site. Vai ao modelo, com o recado de fazer ali. Página suspeita não conta.
+- **Em outro app** (`NewItemPlace`, Runtime), nesta ordem: um já aberto que faz o tipo, o usado por último primeiro (150 ms ao todo para ler os menus); o do macOS ou da Apple; outro da tabela que esteja instalado. Ele é aberto por um passo local, com a trava de sempre, e o resto do pedido segue igual ao de "abre as Notas e cria uma nota".
+- **E-mail** vai para o app de e-mail padrão. **Mensagem** continua com o modelo. **Janela e aba** são sempre do app da frente.
+- **Só o modelo decide** quando o pedido nomeia outro app, tem o nome de um arquivo ("teste.txt") ou precisa ler a tela antes. O recado (`missingItemNote`) diz qual app faz o item. `cannot`, só quando nenhum faz.
+
+O lugar dito vale: "escreve um poema nas notas", "faz uma lista no bloco de notas", "anota nas notas: comprar pão", "write a poem in Notes" (`TextPlace`, lido por `FastPathEngine.textPlace(in:)`). É um item novo, a não ser que o cursor já esteja num texto daquele app. "Na nota", "nessa nota" e "aqui" são o que está aberto, e "nas notas da reunião" é uma que já existe: nenhum dos dois é lido assim.
+
+O título é o que vem depois de "chamada", "com o título", "com título", "intitulada", "de nome", "titled", "called" ou "named". Ele pode ter um "e" ("Pão e leite") e acaba onde começa outro passo ou o nome do lugar.
+
+O que garante que a nota de antes não muda está em [`ciclo.md`](ciclo.md) §2.
+
 ## 4. Normalização
 
 Toda comparação do FastPath roda sobre a **forma normalizada** do enunciado. A normalização é local, determinística e sem rede; o texto original é preservado para `type` (§3.4) e para o log.
@@ -478,6 +494,7 @@ Arquivos principais (todos portáteis, só `Foundation`):
 | `Normalizer.swift` | §4 (acentos, números por extenso) |
 | `CommandGrammar.swift`, `AppCommands.swift`, `TabCommands.swift`, `MediaCommands.swift`, `SearchSites.swift`, `WebAddress.swift` | §3 (apps, abas, mídia e volume, sites e buscas, teclas, digitar, clicar, desfazer/repetir) |
 | `CompoundRequest.swift`, `NewItemRequest.swift`, `WriteIntoNewItem.swift` | pedidos com mais de um passo |
+| `ItemApplications.swift`, `TextPlace.swift` | §3.9 (qual app faz um item novo; o texto que tem o lugar dito) |
 | `WritingRequest.swift` | §3.4 (pedidos sobre um texto: escrever, pôr num lugar, refazer, continuar) |
 | `LiveSpeech.swift` | execução trecho a trecho enquanto a pessoa fala |
 | `StopPhrases.swift`, `LeadWords.swift` | §2 (listas pt-BR/en + posição de verbo) e as palavras com que se começa a falar |

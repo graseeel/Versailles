@@ -49,6 +49,14 @@ struct DictatedItemTests {
         ("create a note with the text buy milk, eggs and bread", "buy milk, eggs and bread"), ("I need a new note that says back in five minutes", "back in five minutes"),
         ("make me a note saying that the key is in the drawer", "the key is in the drawer"), ("add a note where it says do not touch", "do not touch"), ("create a note that says no smoking", "no smoking"),
         ("cria uma nota escrito comprar pão, pagar a luz e ligar pra loja", "comprar pão, pagar a luz e ligar pra loja"),
+        // Something is said of what is named, or it is given as it goes: nothing for a model to find out.
+        ("cria uma nota que diga o gás acabou", "o gás acabou"), ("cria uma nota dizendo a loja abre às nove", "a loja abre às nove"), ("cria uma nota falando a reunião é às dez", "a reunião é às dez"),
+        ("cria uma nota falando que os meninos voltam às seis", "os meninos voltam às seis"), ("cria uma nota dizendo feliz dia das mães", "feliz dia das mães"),
+        ("cria uma nota com a mensagem feliz dia das mães", "feliz dia das mães"), ("cria uma nota dizendo aniversário da Ana dia 5", "aniversário da Ana dia 5"),
+        ("cria uma nota escrito os documentos do carro", "os documentos do carro"), ("cria uma nota com o texto: a capital da França", "a capital da França"),
+        ("cria uma nota que diga meu voo foi cancelado", "meu voo foi cancelado"), ("create a note saying the key is in the drawer", "the key is in the drawer"),
+        ("cria uma nota falando mais pão pra festa", "mais pão pra festa"), ("cria uma nota escrito hoje não posso, amanhã sim", "hoje não posso, amanhã sim"), ("cria uma nota escrito não, obrigado", "não, obrigado"),
+        ("cria uma nota que diga o bolo queimou", "o bolo queimou"), ("cria uma nota escrito digo e repito não mexer", "digo e repito não mexer"),
     ])
     func words(_ text: String, _ words: String) {
         let place = place(text)
@@ -80,6 +88,16 @@ struct DictatedItemTests {
         "cria uma nota escrito comprar pão e pagar a luz e depois abre o Safari",
         "cria uma nota escrito minha senha é girassol42", "cria uma nota: o cartão termina em 42", "create a note that says my password is sunflower42",
         "cria uma nota com o texto em negrito", "cria uma nota escrito em inglês", "cria uma nota que diga que horas são", "vi uma nota que dizia mercado",
+        // A subject is for a model to write of.
+        "faz um documento falando mal do prefeito", "cria uma nota falando os ingredientes do bolo de cenoura", "cria uma nota que diga a capital da França",
+        "cria uma nota com a frase mais famosa do Einstein", "cria uma nota falando bem da empresa", "cria uma nota dizendo as capitais do Brasil", "cria uma nota que diga o preço do dólar hoje",
+        "cria uma nota falando tudo sobre o mar", "cria uma nota com a frase célebre do Einstein", "cria uma nota falando a diferença entre gato e cachorro", "cria uma nota dizendo minhas metas do ano",
+        "cria uma nota que diga as contas para pagar", "cria uma nota falando rapidamente do projeto", "quero uma nota que diz a verdade", "cria uma nota falando um pouco da obra",
+        "cria uma nota que fale a idade da Ana", "cria uma nota dizendo o preço da compra do mês", "create a note that says the capital of France", "create a note saying the ingredients of a carrot cake",
+        "create a note saying everything about whales", "cria uma nota falando as coisas que preciso comprar", "cria uma nota dizendo os livros que a Ana indicou",
+        // Nor are words the person takes back on the way: the model tells what they kept.
+        "cria uma nota escrito reunião com a Ana, não, com a Bia", "cria uma nota dizendo consulta na terça, aliás, na quarta", "cria uma nota: comprar pão, quer dizer, leite",
+        "create a note that says lunch with Ana, I mean, with Bia",
         "quero a nota que diz mercado", "eu criei uma nota dizendo que ele saiu", "não cria uma nota dizendo comprar pão", "quero ver uma nota dizendo mercado",
     ])
     func none(_ text: String) {
@@ -106,6 +124,9 @@ struct DictatedItemTypedTests {
         ("anota que a reunião mudou pra sexta", "Mudou pra sexta", "a reunião mudou pra sexta"), ("cria uma nota pra Ana escrito volto às 8", "às oito", "volto às 8"),
         ("create a reminder that says call the bank today", "The bank today", "call the bank today"),
         ("cria uma nota escrito comprar pão e abre o Safari", "pão", "comprar pão"),
+        // A "não" that opens the words denies them, and an "e" between two of the same kind keeps both.
+        ("cria um lembrete dizendo não esquecer o guarda-chuva", "Esquecer o guarda-chuva", "não esquecer o guarda-chuva"), ("cria um lembrete dizendo ligar pra Ana e pra Bia", "Ligar pra Bia", "ligar pra Ana e pra Bia"),
+        ("cria um lembrete dizendo ligar no banco amanhã cedo", "banco amanhã cedo", "ligar no banco amanhã cedo"),
     ])
     func putBack(_ asked: String, _ typed: String, _ whole: String) { #expect(DictatedItem.whole(typed, asked: asked) == whole, "\(DictatedItem.whole(typed, asked: asked))") }
 
@@ -115,6 +136,19 @@ struct DictatedItemTypedTests {
         ("anota quanto custa a obra", "a obra"), ("anota aí: minha senha é girassol42", "senha é girassol42"), ("escreve comprar pão e leite", "leite"), ("tem uma nota escrito comprar pão", "pão"), ("cria uma nota escrito comprar pão", "Preciso comprar pão"),
     ])
     func stays(_ asked: String, _ typed: String) { #expect(DictatedItem.whole(typed, asked: asked) == typed, "\(DictatedItem.whole(typed, asked: asked))") }
+
+    @Test("What the person took back, stumbled on or said twice is not", arguments: [
+        ("cria um lembrete dizendo reunião com a Ana, não, com a Bia", "Reunião com a Bia"), ("cria um lembrete dizendo consulta na terça, aliás, na quarta", "Consulta na quarta"),
+        ("cria um lembrete dizendo reunião amanhã na sala 3, digo, sala 4", "Reunião amanhã na sala 4"), ("anota aí: levar os documentos do carro para a Ana, na verdade para a Bia", "Levar os documentos do carro para a Bia"),
+        ("anota aí: pagar a conta de luz hoje, quer dizer, amanhã", "Pagar a conta de luz amanhã"), ("anota aí: comprar pão e leite no mercado, ou melhor, na padaria", "Comprar pão e leite na padaria"),
+        ("cria um lembrete dizendo então, comprar pão", "Comprar pão"), ("anota aí: tipo, comprar pão e leite", "Comprar pão e leite"), ("cria um lembrete dizendo olha, ligar pra loja", "Ligar pra loja"),
+        ("anota aí: reunião na terça não quarta", "Reunião na quarta"), ("cria um lembrete dizendo consulta na terça, na quarta", "Consulta na quarta"), ("anota aí: comprar comprar pão", "Comprar pão"), ("anota aí: ligar pra ligar pra loja", "Ligar pra loja"),
+        ("create a reminder that says lunch with Ana, I mean, with Bia today", "Lunch with Bia today"), ("create a reminder saying lunch with Ana, no, Bia", "Lunch with Bia"),
+        ("create a reminder saying dentist on Monday, sorry, Tuesday", "Dentist on Tuesday"),
+        // Nor is anything held against a subject, which the model writes of.
+        ("cria uma nota falando os ingredientes do bolo", "Ingredientes do bolo"),
+    ])
+    func tookBack(_ asked: String, _ typed: String) { #expect(DictatedItem.whole(typed, asked: asked) == typed, "\(DictatedItem.whole(typed, asked: asked))") }
 
     @Test("In two steps, nothing is typed twice")
     func inTwoSteps() {
@@ -148,13 +182,15 @@ struct SearchSubjectTests {
         ("pesquisa o preço do dólar", "o preço do dólar"), ("pesquisa a previsão do tempo", "a previsão do tempo"), ("pesquisa o que é fotossíntese", "o que é fotossíntese"),
         ("pesquisa a que horas abre o mercado", "a que horas abre o mercado"), ("pesquisa Arthur Morgan", "Arthur Morgan"), ("pesquisa sobre um Galaxy", "um Galaxy"),
         ("pesquisa sobre a viagem de Chihiro", "a viagem de Chihiro"), ("pesquisa sobre A Hora da Estrela", "A Hora da Estrela"), ("search for The Weeknd", "The Weeknd"), ("pesquisa sobre o X", "o X"),
+        // The "the" of a name said in Portuguese is of the name.
+        ("pesquisa the Office", "the Office"), ("pesquisa sobre the Crown", "the Crown"),
         ("pesquisa o melhor celular de 2026", "o melhor celular de 2026"), ("search for the best pizza in Porto", "the best pizza in Porto"),
     ])
     func stays(_ text: String, _ subject: String) { #expect(query(text) == subject, "\(text): \(query(text) ?? "nil")") }
 
     @Test("In a site said by name as well", arguments: [
         ("pesquisa sobre o Arthur Morgan na Wikipédia", "search=Arthur%20Morgan"), ("entra na Wikipédia e pesquisa sobre a Marie Curie", "search=Marie%20Curie"),
-        ("pesquisa O Globo na Wikipédia", "search=O%20Globo"), ("coloca O Rappa no YouTube", "search_query=O%20Rappa"),
+        ("pesquisa O Globo na Wikipédia", "search=O%20Globo"), ("pesquisa sobre o cortiço na Wikipédia", "search=o%20corti%C3%A7o"), ("coloca O Rappa no YouTube", "search_query=O%20Rappa"),
     ])
     func named(_ text: String, _ item: String) {
         let request = SearchSites.request(words: TextNormalizer.words(TextNormalizer.normalize(text)), original: text)

@@ -136,9 +136,11 @@ struct SiteInFrontSearchTests {
         }
     }
 
-    @Test("In an encyclopedia a common thing is found by its own name too", arguments: [
-        ("pesquisa sobre a fotossíntese", "fotossíntese"), ("pesquisa sobre o aquecimento global", "aquecimento global"), ("search about the solar system", "solar system"),
-        ("pesquisa o que é fotossíntese", "o que é fotossíntese"), ("pesquisa sobre a história do Brasil", "história do Brasil"), ("pesquisa sobre A Fazenda", "A Fazenda"),
+    /// Written as it was heard, "o cortiço" may be the book: a list of what there is does less harm than the page of something else.
+    @Test("What may be a name in lowercase keeps the article it was said with, in an encyclopedia too", arguments: [
+        ("pesquisa sobre o cortiço", "o cortiço"), ("pesquisa sobre a fazenda", "a fazenda"), ("pesquisa o clone", "o clone"), ("search about the solar system", "the solar system"),
+        ("pesquisa sobre a fotossíntese", "a fotossíntese"), ("pesquisa the Office", "the Office"), ("search for the Office", "Office"),
+        ("pesquisa o que é fotossíntese", "o que é fotossíntese"), ("pesquisa sobre A Fazenda", "A Fazenda"),
     ])
     func commonThings(_ said: String, _ name: String) async throws {
         for field in [nil, ""] {

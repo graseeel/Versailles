@@ -159,6 +159,19 @@ enum WritingPlan: Hashable {
     }
     private static let titleFields: Set<String> = ["titulo", "title", "assunto", "subject"]
 
+    /// Whether `field` holds the text of a new item, or its title. Whom it is for, who comes and what is looked for are typed in the same request, each in a
+    /// field of its own. `noun`: what the item is called, which a title may be too, "Novo lembrete".
+    static func isOfAnItem(_ field: ScreenElement, app: AppRef, called noun: String?, isMessage: Bool) -> Bool {
+        guard FieldFinder.isTextField(field), !FieldFinder.isSearch(field) else { return false }
+        let told = TextNormalizer.words(TextNormalizer.normalize([field.title, field.label, field.placeholder, field.help].compactMap { $0 }.joined(separator: " ")))
+        guard !["para", "to"].contains(told.joined(separator: " ")), receivers.isDisjoint(with: told) else { return false }
+        // One line with no name may be whom a message is for, and anything on a page.
+        return isEditor(field, app: app) || told.contains { titleFields.contains($0) || $0 == noun } || told.isEmpty && !isMessage && !KnownApplications.isBrowser(app.bundleID)
+    }
+    private static let receivers: Set<String> = [
+        "destinatario", "destinatarios", "recipient", "recipients", "cc", "cco", "bcc", "convidado", "convidados", "guest", "guests", "invitees", "contato", "contatos", "contact", "contacts",
+    ]
+
     /// Something long to read in the window besides the field: a message that is being answered, an article.
     static func hasMoreToRead(_ snapshot: AccessibilitySnapshot, besides field: ScreenElement) -> Bool {
         snapshot.elements.contains { element in

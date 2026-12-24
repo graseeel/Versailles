@@ -133,7 +133,8 @@ enum EndCheck {
             if let pasted = wroteNothing(seen) { return .nothingWritten(pasted: pasted) }
             if !savingWords.isDisjoint(with: words), asksToSave(seen.now) { return .saveStillAsked }
             if RequestHints.asksForAReminderInTime(words), !showsTheTime(words, seen) { return .noTimeOnReminder }
-            if asksToBeTold(words) || onlyOpenedTheWay(words, seen) || leftUnanswered(words, seen) || leftBlank(words, seen) { return .unseen }
+            if asksToBeTold(words) || onlyOpenedTheWay(words, seen) || leftUnanswered(words, seen) || leftUntold(request, words, seen) || leftBlank(words, seen)
+                || leftUnwritten(request, seen) { return .unseen }
             return changedNothing(seen) ? .nothingChanged : nil
         case let .answer(text):
             if leftUncopied(words, seen) { return .nothingCopied }
@@ -200,6 +201,8 @@ enum EndCheck {
     /// pasted, false when it was typed, nil when it was written.
     private static func wroteNothing(_ seen: Seen) -> Bool? {
         guard let step = writing(seen.worked), let before = seen.beforeWriting, let now = seen.now,
+              // The Finder pastes files, needs no field for them and shows them a moment later.
+              !isCommand(["v"], step.action) || now.app.bundleID?.lowercased() != "com.apple.finder",
               // A small part of the picture changed: it may be the text, where the application draws it and no element says so.
               let change = step.pictureChange, change == 0 || change >= 0.5,
               !now.elements.contains(where: { ($0.isFocused || $0.id == now.focusedElement) && FieldFinder.isTextField($0) }),
@@ -272,13 +275,73 @@ enum EndCheck {
                           options: .regularExpression) != nil
     }
 
-    /// "Qual é a mais barata?", and it ended in clicks, with nothing said. A page opened to look for it may be the answer.
+    /// "Qual é a mais barata?", "o que diz a primeira?", and it ended in clicks, with nothing said. A page opened to look for it may be the
+    /// answer, and so may what was clicked, when what was asked is how or where to do it.
     private static func leftUnanswered(_ words: [String], _ seen: Seen) -> Bool {
-        words.joined(separator: " ").range(of: #"^(?:e |and )?(?:qual|quais|quem|quant[oa]s?|que (?:horas|dia)|what(?! about)|which|who|how (?:much|many|long))\b"#,
+        words.joined(separator: " ").range(of: #"^(?:e |and )?(?:(?:qual|quais|quem|quant[oa]s?|o que|por que|que (?:horas|dia)|what(?! about)|which|who|why|how (?:much|many|long))\b|"#
+                                               + #"(?:quando|onde|como|when|where|how) (?:e|foi|foram|era|sera|fica|ficou|esta|estao|ta|tao|sai|chega|comeca|termina|vence|is|are|was|were|does|did|will)\b)"#,
                                            options: .regularExpression) != nil
             && seen.worked.contains { $0.byModel && AfterStep.isClick($0.action) }
             && seen.worked.allSatisfy { if case .wait = $0.action { true } else { AfterStep.isClick($0.action) } }
     }
+
+    /// "Me explica o segundo", "vê se já saiu", and nothing was said. What was written or copied may be it, and so may an address, or a button that
+    /// says the same: "traduz a página" is done by one. With no step at all the person is told that nothing was done.
+    private static func leftUntold(_ request: String, _ words: [String], _ seen: Seen) -> Bool {
+        let verbs = LongerSentence.verbsForWords(in: request).filter(onlyTold.contains)
+        guard !verbs.isEmpty, !seen.worked.isEmpty, writingVerbs.isDisjoint(with: words) else { return false }
+        return !seen.worked.contains { worked in
+            if case .openURL = worked.action { return true }
+            let button = RequestHints.words(worked.scene.targetName ?? "").first ?? ""
+            return writes(worked.action) || copies(worked.action) || button == "ler" || verbs.contains { $0.count > 3 && button.hasPrefix($0.prefix(4)) }
+        }
+    }
+
+    /// Of the orders that words fulfil, those that no click does.
+    private static let onlyTold: Set<String> = [
+        "diz", "diga", "dizer", "conta", "conte", "contar", "fala", "fale", "falar", "le", "leia", "ler", "explica", "explique", "explicar", "resume", "resuma", "resumir",
+        "traduz", "traduza", "traduzir", "mostra", "mostre", "ve", "veja", "olha", "olhe", "confere", "confira", "checa", "cheque",
+        "tell", "read", "explain", "summarize", "summarise", "sum", "translate", "show", "see", "look", "check",
+    ]
+
+    /// "Abre o Notas e escreve comprar pão", "marca lá: dentista às três", and no step wrote it, nor is it on the screen.
+    private static func leftUnwritten(_ request: String, _ seen: Seen) -> Bool {
+        guard !seen.worked.isEmpty, let now = seen.now, let text = textToWrite(request) else { return false }
+        let wanted = RequestHints.words(text).filter { $0.count > 2 }.prefix(3)
+        guard let first = wanted.first else { return false }
+        let isWritten = seen.worked.contains { worked in
+            switch worked.action {
+            // Keys may type it one by one, an address may carry it, and a button may say it.
+            case let .press(combo) where combo.modifiers.isEmpty && combo.key.count == 1: true
+            case let .openURL(url): plain(url.absoluteString.removingPercentEncoding ?? url.absoluteString).contains(first)
+            default: writes(worked.action) || RequestHints.words(worked.scene.targetName ?? "").contains(first)
+            }
+        }
+        return !isWritten && !Set(texts(on: now).flatMap(RequestHints.words)).isSuperset(of: wanted)
+    }
+
+    /// The words of `request` to be written as they were said. Nil when it only tells what the text is ("escreve um poema", "digita o endereço") or
+    /// whom it is for, and for a number, which the buttons of a calculator write too.
+    static func textToWrite(_ request: String) -> String? {
+        let said = plain(request)
+        return toWrite.lazy.compactMap { said.range(of: $0, options: .regularExpression).map { String(said[$0.upperBound...]) } }.first { $0.first?.isLetter == true }
+    }
+
+    private static let toWrite: [String] = {
+        let verb = #"\b(?:digit[ae]|escrev[ae]|anot[ae]|type|write|jot)\b"#, there = #"(?: (?:ai|la|aqui|nel[ae]|down|there|here))?"#
+        let told = #"(?!(?:que|o|a|os|as|uma?|uns|umas|meus?|minhas?|seus?|suas?|iss?to|isso|ess[ae]s?|est[ae]s?|el[ae]s?|n[oa]s?|em|de|d[oa]s?|e|ou|pr[ao]s?|para|ao|com|sobre|mais|menos|"#
+            + #"melhor|outr[oa]s?|algo|algu\w+|tudo|ai|la|aqui|the|an|my|your|it|this|that|these|in|into|on|at|to|for|back|up|down|out|about|and|or|some\w*|any\w*|another|with|"#
+            + #"again|over|better|shorter|longer|more|less|here|there)\b)"#
+        return [
+            // "Marca lá: dentista às três", and not "às 10:30".
+            #"\b(?:digit[ae]|escrev[ae]|anot[ae]|preench[ae]|marca|marque|coloca|coloque|poe|ponha|bot[ae]|type|write|note|jot|put|add|fill)\b[^:.!?]{0,30}:\s+"#,
+            // "Write that in the notes" points at something.
+            verb + there + #" (?:que|that) (?!(?:in|into|on|at|to|for|down|up|here|there|again|and|or|please)\b)"#,
+            verb + there + " " + told,
+            // "Preenche o nome com Ana Souza".
+            #"\b(?:preench[ae]|fill)\b[^:.!?]{1,40}? (?:com|with) "# + told,
+        ]
+    }()
 
     /// "Encaminha pra Beatriz", and nothing was written: the message is open, with the cursor in an empty field.
     private static func leftBlank(_ words: [String], _ seen: Seen) -> Bool {
@@ -298,12 +361,10 @@ enum EndCheck {
         "escreve", "escreva", "escrever", "responde", "responda", "responder", "manda", "mande", "mandar", "envia", "envie", "enviar", "comenta",
         "comente", "comentar", "digita", "digite", "anota", "anote", "write", "reply", "respond", "send", "post", "comment", "type", "draft", "message",
     ]
-    /// To say something, which an answer does.
-    private static let telling: Set<String> = [
-        "diz", "diga", "fala", "fale", "conta", "conte", "explica", "explique", "le", "leia", "resume", "resuma", "mostra", "mostre", "ve", "veja",
-        "confere", "confira", "checa", "cheque", "olha", "olhe", "compara", "compare", "calcula", "calcule", "traduz", "traduza", "lista", "liste",
-        "tell", "say", "read", "explain", "summarize", "show", "see", "check", "look", "calculate", "translate", "list", "describe", "give",
-    ]
+    /// To say something, or to look and say, which an answer does.
+    private static let telling = LongerSentence.telling.union([
+        "mostra", "mostre", "ve", "veja", "confere", "confira", "checa", "cheque", "olha", "olhe", "calcula", "calcule", "show", "see", "check", "look", "calculate", "give",
+    ])
 
     /// "Põe um timer de dez minutos", and all that was done is to open the application that has one.
     private static func onlyOpenedTheWay(_ words: [String], _ seen: Seen) -> Bool {
@@ -449,7 +510,9 @@ enum EndCheck {
     }
     /// What the person would do on this very screen, and the application can.
     private static let sending = [
-        #"\b(?:role|desca|suba|altere|troque|mude|clique|selecione|busque|pesquise|procure|acesse)\b"#,
+        #"\b(?:role|desca|suba|altere|troque|mude|clique|selecione|busque|pesquise|procure|acesse|abra)\b"#,
+        // "A loja abre às nove", "entre os dois" and "o toque do celular" send nobody.
+        #"^(?:(?:entao|e|ou|por favor|para (?:ver|ler|saber)(?: \w+){0,3}) )?abre (?:o|a|os|as|ess[ae]|el[ae])\b"#, #"\b(?:entre|toque) (?:n[oa]s?|nel[ae]|em)\b"#,
         #"\bvoce (?:pode|precisa|teria que|tem que) \w+[aei]r\b"#,
         #"(?:^|\b(?:you (?:can|could|need to|have to|ll need to)|please|try|and|or) )(?:scroll|change|switch|click|select|search|open|check)(?:ing)?\b"#,
     ]

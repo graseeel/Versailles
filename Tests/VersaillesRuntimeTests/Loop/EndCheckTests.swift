@@ -84,6 +84,24 @@ struct EndCheckTests {
         #expect(doubt(.done, request, Self.did(.typeText(text: "oi", into: .element(ElementID(rawValue: "e1"))))) == nil, "a field that was named")
     }
 
+    private static let finder = AppRef(bundleID: "com.apple.finder", name: "Finder", pid: 99)
+
+    @Test("In the Finder a paste is of files: no field takes it, and the copy shows a moment later", arguments: ["copia esse arquivo e cola aqui", "copy this file and paste it here"])
+    func pastedInTheFinder(_ request: String) async throws {
+        var files = Self.screen([Self.element("e1", "relatorio.pdf", .group, raw: "AXOutline")], title: "Documentos", app: Self.finder)
+        files.focusedElement = ElementID(rawValue: "e1")
+        let folder = files, pasted = Self.did(try Self.keys("v"))
+        #expect(doubt(.done, request, planned: folder, first: folder, now: folder, pasted, copied: true) == nil)
+        #expect(doubt(.done, request, pasted, copied: true) == .nothingWritten(pasted: true), "anywhere else it was a text")
+        let typed = Self.did(.typeText(text: "oi", into: nil))
+        #expect(doubt(.done, "digita oi", planned: folder, first: folder, now: folder, typed) == .nothingWritten(pasted: false))
+
+        let model = TimedPlannerModel(rounds: [["press cmd+v", "done"], ["press cmd+v", "done"]], screen: { _ in folder }, changeRatio: 0)
+        let run = await model.run("cola o arquivo aqui")
+        #expect(run.executedVerbs == ["press"] && run.shownErrors.isEmpty)
+        #expect(model.account.calls == 1)
+    }
+
     // MARK: Saved
 
     @Test("The window that asks about saving is still open", arguments: [
@@ -206,6 +224,68 @@ struct EndCheckTests {
         }
     }
 
+    @Test("So was one with no such word in front, or without its mark", arguments: [
+        "o que diz a primeira?", "O que tem na segunda", "por que ela saiu?", "quando sai o voo?", "onde fica a sala", "como foi a reunião?", "e como está o tempo?",
+        "why was it moved?", "when does it start?", "where is the meeting", "how was the match?",
+    ])
+    func leftUnansweredToo(_ request: String) {
+        #expect(doubt(.done, request) == .unseen)
+        #expect(doubt(.answer("Sai às dez."), request) == nil)
+        #expect(doubt(.done, request, Self.did(.openURL(URL(string: "https://example.com/search?q=voo")!))) == nil, "the page may be the answer")
+        for way in ["como eu mudo a origem?", "onde eu troco a foto?", "quando terminar, fecha a janela", "where do I change it?", "when it ends, close the window"] {
+            #expect(doubt(.done, way) == nil, "\(way)")
+        }
+    }
+
+    @Test("Asked to read or to tell, and nothing was said", arguments: [
+        "lê o segundo parágrafo", "me diz quem escreveu", "me conta o que mudou", "explica a terceira", "resume essa conversa", "traduz a primeira mensagem", "ficou difícil, explica melhor",
+        "vê se já saiu", "mostra quanto custa", "olha quem respondeu", "read the second one", "tell me what changed", "explain the third one", "summarize this thread", "check if it's out",
+    ])
+    func leftUntold(_ request: String) {
+        #expect(doubt(.done, request) == .unseen)
+        #expect(doubt(.done, request, []) == nil, "with no step at all the person is told that nothing was done")
+        #expect(doubt(.answer("Foi a Helena."), request) == nil)
+        #expect(doubt(.done, request, Self.did(Self.click, .typeText(text: "Em resumo", into: .element(ElementID(rawValue: "e1"))))) == nil, "it was written")
+        #expect(doubt(.done, request, Self.did(.openURL(URL(string: "https://example.com/a")!))) == nil, "the page may be the answer")
+    }
+
+    @Test("What a click does is no telling", arguments: [
+        "mostra a segunda", "vê o segundo vídeo", "olha a pasta de fotos", "abre a primeira", "recomenda esse vídeo", "lista por data", "compara os dois", "conta dez minutos",
+        "show the second one", "resume the video", "look at the first photo", "list by date",
+    ])
+    func isNotTold(_ request: String) { #expect(doubt(.done, request) == nil) }
+
+    @Test("Nor when the button says the same", arguments: [("traduz a página", "Traduzir página"), ("resume essa conversa", "Resumir"), ("translate this page", "Translate")])
+    func aButtonTellsIt(_ request: String, _ button: String) {
+        var worked = Self.did(Self.click)
+        #expect(doubt(.done, request, worked) == .unseen)
+        worked[0].scene.targetName = button
+        #expect(doubt(.done, request, worked) == nil)
+    }
+
+    @Test("The words to write were said, and nobody wrote them", arguments: [
+        ("escreve que eu já cheguei", "Eu já cheguei"), ("abre o Notas e digita comprar pão", "Comprar pão"), ("marca lá: dentista na quinta", "Dentista na quinta"),
+        ("anota aí que o portão está fazendo barulho", "O portão está fazendo barulho"), ("preenche o nome com Ana Souza", "Ana Souza"),
+        ("open Notes and type buy bread", "Buy bread"), ("write that the gate is noisy", "The gate is noisy"), ("fill in the name with Ana Souza", "Ana Souza"),
+    ])
+    func leftUnwritten(_ request: String, _ text: String) {
+        let opened = Self.did(.openApplication(name: "Notas"), Self.click), there = Self.screen([Self.element("e1", "Texto", .textArea, value: text)])
+        #expect(doubt(.done, request, opened) == .unseen && doubt(.done, request, []) == nil)
+        #expect(doubt(.done, request, opened + Self.did(.typeText(text: text, into: .element(ElementID(rawValue: "e1"))))) == nil)
+        #expect(doubt(.done, request, now: there, opened) == nil, "it is there already")
+        var chosen = opened
+        chosen[1].scene.targetName = text
+        #expect(doubt(.done, request, chosen) == nil, "a button wrote it")
+    }
+
+    @Test("Only what the text is, or whom it is for, was said", arguments: [
+        "abre o Notas", "abre a nota que eu escrevi ontem", "escreve um poema", "digita o endereço", "anota isso", "escreve pra Ana", "digita 25 na calculadora", "marca dentista às 10:30",
+        "preenche o formulário", "escreve isso nas notas", "write that in the notes", "write a poem", "type my address", "write to Ana", "type 25 in the calculator", "fill in the form", "open the note I wrote",
+    ])
+    func nothingToWrite(_ request: String) {
+        #expect(EndCheck.textToWrite(request) == nil && doubt(.done, request, Self.did(Self.click)) == nil)
+    }
+
     @Test("A message to someone, opened and left with nothing in it", arguments: [
         "encaminha pra Beatriz", "escreve um e-mail pro Rafael pedindo o relatório", "forward it to Sam", "write an email to my boss",
         "faz um e-mail pro Rafael", "make an email for Sam",
@@ -315,6 +395,21 @@ struct EndCheckTests {
         #expect(doubt(.answer(said), request, Self.did(Self.click), round: 1) == nil, "something was tried")
         #expect(doubt(.answer(said), "como eu vejo isso?", []) == nil && doubt(.answer(said), "how do I see it?", []) == nil, "how is what was asked")
     }
+
+    @Test("To open what is in front is for the application too", arguments: [
+        ("o que a Helena escreveu?", "O texto da mensagem não aparece aqui. Abra a mensagem para ver."), ("quanto pesa o segundo?", "O peso não aparece nesta lista; abre o produto para ver."),
+        ("o que tem na nota de ontem?", "Não vejo o conteúdo da nota, toque nela para ler."), ("que horas é a reunião?", "O horário não aparece aqui. Entre no evento para ver."),
+    ])
+    func opensForThePerson(_ request: String, _ said: String) {
+        #expect(doubt(.answer(said), request, []) == .offered(said))
+        #expect(doubt(.answer(said), request, Self.did(Self.click), round: 1) == nil, "something was tried")
+    }
+
+    @Test("And not when how to do it was asked, or nobody is told to", arguments: [
+        ("como eu mudo a origem?", "Não há um botão só para isso. Abra o menu e toque em Origem."), ("onde eu troco a foto?", "Isso não aparece aqui: abra os Ajustes e entre no perfil."),
+        ("tem vaga amanhã?", "Não encontrei vaga amanhã. A loja abre às nove."), ("qual é o melhor?", "Não há diferença entre os dois."), ("que som é esse?", "Não tem nome: é o toque do celular."),
+    ])
+    func opensNothing(_ request: String, _ said: String) { #expect(doubt(.answer(said), request, []) == nil) }
 
     @Test("An answer that says it will do it ends there, with nothing done", arguments: [
         ("e saindo de Campinas?", "Os voos de Campinas não aparecem nesta página, então vou pesquisar por eles."), ("abre o relatório", "Vou abrir o relatório para você."),

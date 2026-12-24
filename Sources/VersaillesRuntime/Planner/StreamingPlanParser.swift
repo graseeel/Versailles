@@ -154,6 +154,8 @@ public struct StreamingPlanParser: Sendable {
     private var offersWayOut = false
     /// Whether the request being answered asked for words (`AnswerInProse`). Without it, bare words are lines that say nothing.
     private var asksForWords = false
+    /// Whether it ordered something that words fulfil (`LongerSentence.asksForWords`): "me conta uma piada" is answered with talk.
+    private var asksToBeTold = false
 
     public init(
         configuration: StreamingPlanParserConfiguration = StreamingPlanParserConfiguration(),
@@ -169,6 +171,7 @@ public struct StreamingPlanParser: Sendable {
         parser.screenImage = PlannerScreenImage(in: request, frameInPoints: imageFrameInPoints)
         parser.offersWayOut = PlannerPromptBuilder.offersWayOut(request)
         parser.asksForWords = said.map(AnswerInProse.isAsked) ?? false
+        parser.asksToBeTold = said.map(LongerSentence.asksForWords) ?? false
         return parser
     }
 
@@ -181,7 +184,7 @@ public struct StreamingPlanParser: Sendable {
         let configuration = self.configuration
         let screenImage = self.screenImage
         let offersWayOut = self.offersWayOut
-        let asksForWords = self.asksForWords
+        let asksForWords = self.asksForWords, asksToBeTold = self.asksToBeTold
         return AsyncThrowingStream(bufferingPolicy: .unbounded) { continuation in
             let upstream = Self.forwardThrowing(events)
             let task = Task {
@@ -193,6 +196,7 @@ public struct StreamingPlanParser: Sendable {
                     screenImage: screenImage,
                     offersWayOut: offersWayOut,
                     asksForWords: asksForWords,
+                    asksToBeTold: asksToBeTold,
                     continuation: continuation,
                     cancelUpstream: upstream.cancel
                 )
@@ -212,7 +216,7 @@ public struct StreamingPlanParser: Sendable {
         let configuration = self.configuration
         let screenImage = self.screenImage
         let offersWayOut = self.offersWayOut
-        let asksForWords = self.asksForWords
+        let asksForWords = self.asksForWords, asksToBeTold = self.asksToBeTold
         return AsyncThrowingStream(bufferingPolicy: .unbounded) { continuation in
             let upstream = Self.forwardNonThrowing(events)
             let task = Task {
@@ -224,6 +228,7 @@ public struct StreamingPlanParser: Sendable {
                     screenImage: screenImage,
                     offersWayOut: offersWayOut,
                     asksForWords: asksForWords,
+                    asksToBeTold: asksToBeTold,
                     continuation: continuation,
                     cancelUpstream: upstream.cancel
                 )
@@ -274,6 +279,7 @@ public struct StreamingPlanParser: Sendable {
         screenImage: PlannerScreenImage?,
         offersWayOut: Bool,
         asksForWords: Bool,
+        asksToBeTold: Bool,
         continuation: AsyncThrowingStream<PlannedStep, Error>.Continuation,
         cancelUpstream: @Sendable () -> Void
     ) async {
@@ -284,7 +290,8 @@ public struct StreamingPlanParser: Sendable {
             configuration: configuration,
             screenImage: screenImage,
             offersWayOut: offersWayOut,
-            asksForWords: asksForWords
+            asksForWords: asksForWords,
+            asksToBeTold: asksToBeTold
         )
         do {
             var stopAfterFinishedEvent = false
@@ -349,6 +356,7 @@ struct PlannerStreamCore {
     let screenImage: PlannerScreenImage?
     private let offersWayOut: Bool
     private let asksForWords: Bool
+    private let asksToBeTold: Bool
     private var buffer: [UInt8] = []
     private var drainOffset = 0
     private var scanOffset = 0
@@ -388,12 +396,14 @@ struct PlannerStreamCore {
         configuration: StreamingPlanParserConfiguration,
         screenImage: PlannerScreenImage? = nil,
         offersWayOut: Bool = false,
-        asksForWords: Bool = false
+        asksForWords: Bool = false,
+        asksToBeTold: Bool = false
     ) {
         self.snapshotGeneration = snapshotGeneration
         self.screenImage = screenImage
         self.offersWayOut = offersWayOut
         self.asksForWords = asksForWords
+        self.asksToBeTold = asksToBeTold
         self.snapshot = snapshot
         var elementsByID: [ElementID: ScreenElement] = [:]
         elementsByID.reserveCapacity(snapshot.elements.count)
@@ -1006,9 +1016,11 @@ struct PlannerStreamCore {
     }
 
     /// `action: click @e10`: the step after a word that only says it is one. The word alone, with nothing after it, still
-    /// announces a quotation.
+    /// announces a quotation. With no colon (`action click @e10`, `step press cmd+l`) a step has to come after it.
     private static func withoutLabel(_ line: String) -> String {
-        line.range(of: #"^action:\s+(?=\S)"#, options: [.regularExpression, .caseInsensitive]).map { String(line[$0.upperBound...]) } ?? line
+        guard let label = line.range(of: #"^(?:action:?|step:?)\s+(?=\S)"#, options: [.regularExpression, .caseInsensitive]) else { return line }
+        let rest = String(line[label.upperBound...])
+        return line[label].lowercased().hasPrefix("action:") || startsWithCommand(rest) ? rest : line
     }
 
     /// `click button "Add Time"`: written the way `<history>` tells the steps done, by role and name, which the model picks up
@@ -1161,9 +1173,9 @@ struct PlannerStreamCore {
     /// Nobody said that the words are for the assistant, and no step says so yet. After one, the way out is no longer there.
     private var isUnaddressed: Bool { offersWayOut && !hasReadStep }
 
-    /// Small talk, or an answer that it does not know: whoever talks to somebody else is not interrupted with that. The same for a
-    /// `cannot`.
-    private func isNoAnswer(_ text: String) -> Bool { notedTalk || UncertainAnswer.refuses(text) }
+    /// Small talk that nobody asked for, or an answer that it does not know: whoever talks to somebody else is not interrupted with that.
+    /// The same for a `cannot`.
+    private func isNoAnswer(_ text: String) -> Bool { notedTalk && !asksToBeTold || UncertainAnswer.refuses(text) }
 
     private func elementReferences(in action: Action) -> [ElementID] {
         func targetElement(_ target: ActionTarget) -> ElementID? {

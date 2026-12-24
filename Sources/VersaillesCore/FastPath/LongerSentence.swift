@@ -104,6 +104,83 @@ public enum LongerSentence {
         return !orders(words) && !words.contains(where: CalledByName.isPast) && !["me", "te", "se"].contains(words[0])
     }
 
+    // MARK: - Asking for words
+
+    /// To say something, in every form of the order: what comes of it is words, and an answer is all of it.
+    public static let telling: Set<String> = ActionVerbs.forms([
+        "contar", "falar", "explicar", "resumir", "listar", "comparar", "descrever", "inventar", "sugerir", "recomendar", "indicar", "narrar", "citar", "soletrar",
+    ]).union([
+        "diz", "diga", "dizer", "le", "leia", "ler", "traduz", "traduza", "traduzir",
+        "tell", "say", "read", "explain", "summarize", "summarise", "translate", "describe", "list", "compare", "suggest", "recommend", "invent", "spell", "sum",
+    ])
+
+    /// Whether a clause of `text` is an order that words fulfil: "ficou comprido, resume em duas linhas", "vê quanto tá o dólar", "give me a tip".
+    public static func asksForWords(_ text: String) -> Bool { !verbsForWords(in: text).isEmpty }
+
+    /// The verb of each of those orders. "Fala sério", "conta comigo", "tell her I'm late" and "fecha a porta" are none.
+    public static func verbsForWords(in text: String) -> [String] { clauses(of: text).compactMap { verbForWords($0.words) } }
+
+    private static func verbForWords(_ clause: [String]) -> String? {
+        var words = clause[...]
+        if let asking = (politely + wishing).first(where: { words.starts(with: $0) }), words.count > asking.count { words = words.dropFirst(asking.count) }
+        if let wish = toKnow.first(where: { words.starts(with: $0) }) { return words.count > wish.count ? wish.last : nil }
+        var isToWhoSpeaks = words.first == "me" && words.count > 1
+        if isToWhoSpeaks { words = words.dropFirst() }
+        guard let verb = words.first, !opensNoOrder.contains(clause[0]) else { return nil }
+        var rest = words.dropFirst()
+        if let who = whoSpeaks.first(where: { rest.starts(with: $0) }) { (rest, isToWhoSpeaks) = (rest.dropFirst(who.count), true) }
+        let next = rest.first ?? "", after = rest.dropFirst().first ?? ""
+        // "Vê se chegou", "mostra quanto custa". "Olha que lindo" shows it to somebody.
+        if looking.contains(verb) {
+            return ["se", "if", "whether", "qual", "quais", "quanto", "quanta", "quantos", "quantas", "quem", "quando", "what", "which", "who", "when"].contains(next)
+                || next == "o" && after == "que" || next == "how" && ["much", "many", "long"].contains(after) ? verb : nil
+        }
+        // "Dá uma dica", "faz um resumo", "think of a name". "Manda uma piada pro Caio" is written to him.
+        if giving.contains(verb) {
+            let given = rest.drop { ["em", "of", "up", "with"].contains($0) }
+            guard given.first.map({ articles.contains($0) || $0.first?.isNumber == true }) == true, given.contains(where: madeOfWords.contains) else { return nil }
+            return ["manda", "mande"].contains(verb) && !Set(given).isDisjoint(with: ["pro", "pra", "para"]) ? nil : verb
+        }
+        guard telling.contains(verb) else { return nil }
+        // "Diz pra ela", "explica pro Caio": somebody else is told. "Lista de compras" and "conta de luz" are things.
+        if ["pra", "pro", "pras", "pros", "para", "ao", "to", "com", "with"].contains(next) || ["de", "of"].contains(next) && ["lista", "conta", "list"].contains(verb) { return nil }
+        // "Conta dez minutos", and in English "resume" is to go on playing.
+        if !Set(rest).isDisjoint(with: ["minuto", "minutos", "segundos", "minute", "minutes", "seconds"]), ["conta", "conte"].contains(verb) { return nil }
+        if verb == "resume", ["the", "my", "it", "this", "that", "playing", "playback", "from", "where"].contains(next) { return nil }
+        // Said to each other all day, these need who is told, or what: "fala sério", "diz aí", "say hi".
+        guard CalledByName.attention.contains(verb) || verb == "say" else { return verb }
+        let says = rest.contains { !howAndWhere.contains($0) && !articles.contains($0) && !["oi", "ola", "tchau", "hi", "hello", "bye"].contains($0) }
+        return says && (isToWhoSpeaks || articles.contains(next) || ["sobre", "about", "it", "that", "se"].contains(next)
+            || StandaloneQuestion.opensWithAQuestionWord(Array(rest))) ? verb : nil
+    }
+
+    private static let whoSpeaks: [[String]] = [["me"], ["us"], ["pra", "mim"], ["para", "mim"], ["pra", "gente"], ["to", "me"], ["ai", "pra", "mim"], ["for", "me"]]
+    private static let wishing: [[String]] = [
+        ["eu", "quero", "que", "voce"], ["quero", "que", "voce"], ["queria", "que", "voce"], ["i", "want", "you", "to"], ["i'd", "like", "you", "to"], ["you", "can"],
+    ]
+    private static let toKnow: [[String]] = [
+        ["quero", "saber"], ["queria", "saber"], ["eu", "quero", "saber"], ["eu", "queria", "saber"], ["preciso", "saber"], ["gostaria", "de", "saber"], ["quero", "entender"],
+        ["let", "me", "know"], ["i", "want", "to", "know"], ["i'd", "like", "to", "know"], ["i", "need", "to", "know"],
+    ]
+    private static let looking: Set<String> = [
+        "mostra", "mostre", "mostrar", "ve", "veja", "ver", "olha", "olhe", "olhar", "confere", "confira", "conferir", "checa", "cheque", "checar", "verifica", "verifique",
+        "verificar", "descobre", "descubra", "descobrir", "show", "see", "check", "look",
+    ]
+    private static let giving: Set<String> = [
+        "da", "de", "dar", "faz", "faca", "fazer", "cria", "crie", "criar", "bola", "bole", "bolar", "pensa", "pense", "pensar", "manda", "mande", "quero", "queria", "preciso",
+        "give", "make", "think", "come", "need",
+    ]
+    private static let articles: Set<String> = [
+        "o", "a", "os", "as", "um", "uma", "uns", "umas", "num", "numa", "mais", "outro", "outra", "outros", "outras", "algum", "alguma", "alguns", "algumas", "esse", "essa",
+        "este", "esta", "dois", "duas", "tres", "quatro", "cinco", "dez", "an", "the", "some", "another", "more", "two", "three", "four", "five", "ten",
+    ]
+    private static let madeOfWords: Set<String> = [
+        "ideia", "ideias", "dica", "dicas", "exemplo", "exemplos", "sugestao", "sugestoes", "resumo", "explicacao", "piada", "piadas", "historia", "historias", "nome", "nomes",
+        "sinonimo", "sinonimos", "comparacao", "opiniao", "palpite", "conselho", "conselhos", "definicao", "curiosidade", "curiosidades", "charada", "charadas", "receita",
+        "idea", "ideas", "tip", "tips", "example", "examples", "suggestion", "suggestions", "summary", "explanation", "joke", "jokes", "story", "stories", "name", "names",
+        "synonym", "synonyms", "comparison", "opinion", "guess", "advice", "definition", "riddle", "riddles", "recipe", "recap", "overview",
+    ]
+
     // MARK: - After the name
 
     /// "Versailles, acabou o café aqui em casa, abre o site do mercado": what comes right after the name asks nothing, but it is no talk

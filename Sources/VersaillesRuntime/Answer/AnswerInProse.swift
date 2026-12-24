@@ -27,11 +27,7 @@ enum AnswerInProse {
         "por", "favor", "voce", "vc", "pode", "poderia", "podia", "consegue", "tem", "como", "da", "pra", "para", "me", "eu", "agora", "entao", "ai", "ei", "oi",
         "please", "can", "could", "would", "will", "you", "i", "now", "so", "hey", "ok",
     ]
-    private static let telling: Set<String> = [
-        "diz", "diga", "dizer", "fala", "fale", "falar", "conta", "conte", "contar", "explica", "explique", "explicar", "le", "leia", "ler", "resume", "resuma",
-        "resumir", "traduz", "traduza", "traduzir", "compara", "compare", "comparar", "descreve", "descreva", "descrever", "lista", "liste", "listar",
-        "tell", "say", "explain", "read", "summarize", "sum", "translate", "describe", "define", "list",
-    ]
+    private static let telling = LongerSentence.telling.union(["define"])
     private static let wishing: Set<String> = ["quero", "queria", "gostaria", "preciso", "want", "wanna", "need", "i'd", "d", "like"]
     private static let knowing: Set<String> = ["saber", "entender", "conversar", "know", "understand", "talk", "chat"]
     private static let showing: Set<String> = ["mostra", "mostre", "mostrar", "show", "pesquisa", "pesquise", "pesquisar", "procura", "procure", "procurar", "search", "find", "look"]

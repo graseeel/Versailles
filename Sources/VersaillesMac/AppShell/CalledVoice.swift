@@ -11,7 +11,8 @@ import VersaillesRuntime
 public struct CalledVoice: InvocationVoiceControlling {
     private let base: any InvocationVoiceControlling
     private let origin: RequestOrigin
-    private let sound: SoundWatch?
+    /// Nil with the shortcut, which says who speaks.
+    let sound: SoundWatch?
     private let measure: @Sendable (Transcript) async -> MeasuredVoice?
     private let call: UnwrittenCall?
     private let isJudged: Bool
@@ -135,6 +136,9 @@ public struct UnwrittenCall: Sendable {
             return [event]
         }
     }
+
+    /// What `transcript` asks, as the voice will read it; nil when it brings no request of a call, or the call is not in this sound.
+    func words(of transcript: Transcript) -> String? { isInTheSound() ? request(in: transcript)?.text : nil }
 
     private func request(in transcript: Transcript) -> Transcript? {
         var said = transcript

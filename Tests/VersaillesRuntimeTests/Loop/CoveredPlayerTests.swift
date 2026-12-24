@@ -124,6 +124,17 @@ struct CoveredPlayerTests {
         await harness.coordinator.stop()
     }
 
+    /// The pointer went over the player and every other way to the bar was tried in the step itself: not once more.
+    @Test func withEveryWayTriedTheModelIsAskedAtOnce() async {
+        let refused = Self.covered.replacingOccurrences(of: ":", with: ", and nothing else moved the bar:")
+        let harness = await Self.harness(refusals: 1, reason: refused, model: [.control(.cannot("Não alcancei a barra."))])
+        await harness.coordinator.runTurn(transcript: LoopTestFixtures.transcript("vai para o meio do vídeo"))
+        #expect(await harness.executor.executedSteps.count == 1, "no pointer over the video, no second click")
+        #expect(await harness.router.continuationContexts.first?.plannerNote == PlayerControls.coveredNote)
+        #expect(await harness.router.continuationContexts.first?.screenImage != nil)
+        await harness.coordinator.stop()
+    }
+
     /// The model presses the arrow three times; two took the media ten seconds on.
     @Test(arguments: [(5, 2), (2, 3)])
     func theModelStopsWhenTheBarWentAsFarAsAsked(step: Int, presses: Int) async throws {

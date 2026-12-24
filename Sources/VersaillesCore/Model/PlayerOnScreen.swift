@@ -49,7 +49,7 @@ public enum PlayerOnScreen {
     public static let pause: Set<String> = ["pausar", "pausa", "pause"]
     public static let play: Set<String> = ["reproduzir", "tocar", "play"]
     public static let progressWords: [String] = [
-        "progresso", "progress", "seek", "posicao", "position", "timeline", "linha do tempo", "reproducao",
+        "progresso", "progressao", "progress", "seek", "posicao", "position", "timeline", "linha do tempo", "reproducao",
         "playback", "scrubber", "tempo", "time", "duracao", "duration",
         // "Controle deslizante de busca": the Portuguese for a seek slider.
         "busca"

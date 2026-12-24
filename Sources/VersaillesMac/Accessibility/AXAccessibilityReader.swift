@@ -1154,6 +1154,36 @@ public final class AXAccessibilityReader: AccessibilityReader, @unchecked Sendab
         try validateHitTestPoint(point)
         let live = try await pin(approved)
         let covered = ApprovedElementError.covered(approved.id)
+        let root = try await hitTestRoot(for: live, at: point, covered: covered)
+        guard let hit = try copyHit(root, at: point),
+              !OwnProcessAccessibility.isOwnProcess(hit, ownPID: ownProcessID) else {
+            throw covered
+        }
+        let isReached = {
+            guard let again = try self.copyHit(root, at: point) else { return false }
+            return try self.isReached(live, by: again, at: point)
+        }
+        let sleep = { (time: Duration) in try await Task.sleep(for: time) }
+        if try self.isReached(live, by: hit, at: point) {
+            guard live.role == .slider else { return live }
+            guard try await SettledHitTest.holds(isReached: isReached, sleep: sleep) else { throw covered }
+        } else {
+            // The answer may be an old one (see `SettledHitTest`), but never about another application.
+            var owner = pid_t(0)
+            guard AXUIElementGetPid(hit, &owner) == .success, owner == live.app?.pid else { throw covered }
+            let screen = state.read { $0.pinned.first { $0.recorded.id == live.id }?.screen } ?? []
+            guard try await SettledHitTest.reaches(
+                clearing: SettledHitTest.places(on: screen, awayFrom: live.frame, point: point),
+                ask: { _ = try self.copyHit(root, at: $0) }, isReached: isReached, sleep: sleep
+            ) else { throw covered }
+        }
+        // Time went by: a window may have opened over the point meanwhile.
+        _ = try await hitTestRoot(for: live, at: point, covered: covered)
+        return live
+    }
+
+    /// What the hit test at `point` is asked of. Throws `covered` when a window there would take the mouse.
+    private func hitTestRoot(for live: ScreenElement, at point: Point, covered: ApprovedElementError) async throws -> AXUIElement {
         guard !(await environment.clickableOwnWindows()).contains(where: { $0.frame.contains(point) }) else {
             throw covered
         }
@@ -1168,35 +1198,29 @@ public final class AXAccessibilityReader: AccessibilityReader, @unchecked Sendab
               ) == nil else {
             throw covered
         }
-        let root: AXUIElement
         if OwnProcessAccessibility.ownWindow(at: point, in: await environment.windows(), ownPID: ownProcessID) == nil {
-            root = AXUIElementCreateSystemWide()
-        } else if let app = live.app, app.pid != ownProcessID {
-            root = AXUIElementCreateApplication(app.pid)
-        } else {
-            throw covered
+            return AXUIElementCreateSystemWide()
         }
-        guard let hit = try copyHit(root, at: point),
-              !OwnProcessAccessibility.isOwnProcess(hit, ownPID: ownProcessID) else {
-            throw covered
-        }
+        guard app.pid != ownProcessID else { throw covered }
+        return AXUIElementCreateApplication(app.pid)
+    }
 
+    /// Whether what the hit test found is the approved element, or inside it.
+    private func isReached(_ live: ScreenElement, by hit: AXUIElement, at point: Point) throws -> Bool {
         let handle = try handle(for: live.id)
-        if CFEqual(hit, handle) { return live }
+        if CFEqual(hit, handle) { return true }
         let attributes = AXAttributeReader(messagingTimeout: axMessagingTimeout)
         let isInside = AccessibilityAncestry.contains(
             handle, descendant: hit, parent: { attributes.element($0, "AXParent") }, isSame: { CFEqual($0, $1) }
         )
         // A password field inside the approved element is not what was approved.
         let hitIsSecure = attributes.string(hit, "AXSubrole") == "AXSecureTextField"
-        if isInside, !hitIsSecure { return live }
+        if isInside, !hitIsSecure { return true }
         // The window checks above are about this point; the new node still has to be what the point reaches.
-        guard !hitIsSecure, let replaced = replacingOrphan(live, at: point),
-              CFEqual(hit, replaced) || AccessibilityAncestry.contains(
-                  replaced, descendant: hit, parent: { attributes.element($0, "AXParent") },
-                  isSame: { CFEqual($0, $1) }
-              ) else { throw covered }
-        return live
+        guard !hitIsSecure, let replaced = replacingOrphan(live, at: point) else { return false }
+        return CFEqual(hit, replaced) || AccessibilityAncestry.contains(
+            replaced, descendant: hit, parent: { attributes.element($0, "AXParent") }, isSame: { CFEqual($0, $1) }
+        )
     }
 
     /// The other cause of "covered": the node was rebuilt and the old handle, which still answers, hangs from

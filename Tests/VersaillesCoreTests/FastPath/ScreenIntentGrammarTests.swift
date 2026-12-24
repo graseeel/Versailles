@@ -94,6 +94,37 @@ import Testing
         expectIntent("skip to three quarters of the video", .seek(fraction: 0.75))
     }
 
+    @Test func anyPartOfTheMediaIsAPlace() {
+        for (text, taken, whole) in [
+            ("vai para um terço do vídeo", 1, 3), ("pula pra 1/3 do vídeo", 1, 3), ("pula pra 1/3", 1, 3),
+            ("vai pra dois terços do filme", 2, 3), ("pula 2/3 do vídeo", 2, 3), ("coloca em 3/4 do vídeo", 3, 4),
+            ("vai pra um quarto da música", 1, 4), ("pula pra três quartos", 3, 4), ("jump to two thirds of the video", 2, 3),
+            ("skip to a third of the video", 1, 3), ("skip to 2/5 of the movie", 2, 5)
+        ] {
+            expectIntent(text, .seek(fraction: Double(taken) / Double(whole)))
+        }
+    }
+
+    @Test func thePlaceIsWhatCountsHoweverItIsAskedFor() {
+        for text in ["vai lá pro meio do vídeo", "pula lá pro meio", "go back to the middle of the video"] {
+            expectIntent(text, .seek(fraction: 0.5))
+        }
+        expectIntent("volta lá pro comecinho do vídeo", .seek(fraction: 0))
+        expectIntent("go back to the beginning of the video", .seek(fraction: 0))
+        expectIntent("pula pro finalzinho do vídeo", .seek(fraction: 1))
+        expectIntent("fast forward to the end of the video", .seek(fraction: 1))
+        for text in ["pula para os 15 minutos", "vai pros 15 minutos", "vai lá pros 15 minutos do vídeo"] {
+            expectIntent(text, .seekTo(seconds: 900))
+        }
+    }
+
+    @Test func partsOfOtherThingsAreNotSeeks() {
+        for text in ["vai pra três quartos e dois banheiros", "vai pra um terço da página", "pula duas, três vezes",
+                     "pula 2, 3 vídeos", "pula 1, 2", "2/3 de 90", "vai lá pro final da página", "vai lá", "volta lá"] {
+            #expect(evaluate(text, typed: true).intent == nil, "\(text)")
+        }
+    }
+
     @Test func percentagesOfOtherThingsAreNotSeeks() {
         #expect(evaluate("aumenta o volume para 50%", typed: true).intent == nil)
         #expect(evaluate("vai para o meio da página", typed: true).intent == nil)

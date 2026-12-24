@@ -9,12 +9,12 @@ import VersaillesTestSupport
 @Suite("Wake: what an order is about is on this Mac")
 struct TargetHereTests {
     private struct Apps: FastPathApplicationResolving {
-        static let installed = ["notas": "Notas", "notes": "Notas", "calendario": "Calendário", "calendar": "Calendário", "xadrez": "Xadrez", "chess": "Xadrez"]
+        static let installed = ["notas": "Notas", "notes": "Notas", "calendario": "Calendário", "calendar": "Calendário", "xadrez": "Xadrez", "chess": "Xadrez", "safari": "Safari"]
         func resolveApplication(named name: String) -> FastPathApplication? {
             Self.installed[TextNormalizer.normalize(name)].map { FastPathApplication(displayName: $0, bundleID: "com.example." + $0) }
         }
         func resolveExactApplication(named name: String) -> FastPathApplication? { resolveApplication(named: name) }
-        func isApplicationRunning(bundleID: String) -> Bool? { bundleID == "com.example.Notas" }
+        func isApplicationRunning(bundleID: String) -> Bool? { ["com.example.Notas", "com.example.Safari"].contains(bundleID) }
     }
 
     private struct Menu: OpenTabsReading {
@@ -90,6 +90,85 @@ struct TargetHereTests {
     ])
     func aVideoAboutItsPage(said: String) async {
         #expect(await !isHere(said, on: Self.video))
+    }
+
+    /// The page of a video with a list beside it, and the same list with nothing playing.
+    private static func list(playing: Bool) -> AccessibilitySnapshot {
+        screen("Aula de violão", tabs: tabs, page: (playing ? [(.button, "AXButton", "Pausar")] : [])
+            + (1...6).map { (.link, "AXLink", "Como afinar um violão antigo, parte \($0)") })
+    }
+
+    @Test("nor is the place of something in its page", arguments: [
+        "clica no primeiro link", "abre o segundo", "clica no segundo resultado", "abre o último", "abre o primeiro link da página", "clica no link número 2",
+        "abre o terceiro vídeo", "toca o próximo, o segundo", "assiste o primeiro vídeo", "aperta o segundo", "vai no primeiro link", "entra no segundo link",
+        "click the first link", "open the second one", "watch the third video", "tap the first one", "go to the second link", "open the last one",
+        "pick the second one", "clica no quarto item da lista",
+    ])
+    func aVideoAboutThePlaces(said: String) async {
+        #expect(await !isHere(said, on: Self.list(playing: true)))
+    }
+
+    @Test("with nothing playing in front, a place is still a place", arguments: ["clica no primeiro link", "abre o segundo", "click the first link", "open the last one"])
+    func aPlaceInAListOfVideos(said: String) async {
+        #expect(await isHere(said, on: Self.list(playing: false)))
+    }
+
+    @Test("what is done in a page is not the page, and its own video says its name", arguments: [
+        "compra na página do clube de xadrez", "assina o site do clube de xadrez", "cola na página do clube de xadrez", "preenche a página do clube de xadrez",
+        "aceita os termos na página do clube de xadrez", "comenta oi na página do clube de xadrez", "responde na página do clube de xadrez que eu aceito",
+        "pesquisa pão no site do clube de xadrez", "compartilha a página do clube de xadrez", "abre o site do clube de xadrez e escreve oi",
+        "abre o site do clube de xadrez e compra", "abre aquela página do clube de xadrez, clica em assinar", "vai comprar na página do clube de xadrez",
+        "vai lá na página do clube de xadrez e se inscreve", "abre a página do clube de xadrez, escreve o seu e-mail", "mostra a página do clube de xadrez e paga",
+        "entra no site do clube de xadrez e faz o cadastro", "faz um cadastro na página do clube de xadrez", "buy it on the chess club website",
+        "go to the chess club page and sign up", "open the chess club website and type hello", "accept the terms on the chess club page", "paste it on the chess club page",
+    ])
+    func whatIsDoneInAPage(said: String) async {
+        for measured in [MeasuredVoice.partly, .mixed] {
+            for screen in [Self.browser, Self.screen("Clube de Xadrez", tabs: Self.tabs, page: [(.button, "AXButton", "Pausar"), (.button, "AXButton", "Assinar")])] {
+                #expect(await !isHere(said, measured, on: screen))
+            }
+        }
+    }
+
+    @Test("going to a tab, or closing it, in words the grammar leaves to the models", arguments: [
+        "abre aquela aba do clube de xadrez", "abre a aba do clube de xadrez", "mostra a aba do clube de xadrez", "volta pra aquela aba do clube de xadrez",
+        "abre aquela página do clube de xadrez, por favor", "fecha aquela aba do clube de xadrez pra mim", "fecha para mim aquela página do clube de xadrez",
+        "open that chess club tab", "switch to the chess club tab, please",
+    ])
+    func aTabInASentence(said: String) async {
+        #expect(await isHere(said, on: Self.browser))
+    }
+
+    @Test("an app that is running says nothing of the address, nor of the text, asked for in the same breath", arguments: [
+        "abre o Safari e entra no YouTube", "abre o Safari e entra em exemplo.com", "abre o Safari e abre o YouTube", "open Safari and go to YouTube",
+        "abre o Safari e vai pro YouTube", "abre o YouTube no Safari",
+    ])
+    func anAddressBehindAnApp(said: String) async {
+        #expect(await !isHere(said, on: Self.mail))
+    }
+
+    @Test("what an app does with a key of its own is still about it", arguments: ["fecha o Notas", "esconde o Notas", "abre o Notas e cria uma nota"])
+    func theKeysOfAnApp(said: String) async {
+        #expect(await isHere(said, on: Self.browser))
+    }
+
+    /// The window in front with the cursor in one of its fields.
+    private static func writing(_ value: String?, in role: ElementRole = .textField, subrole: String? = nil, called title: String = "Endereço de entrega",
+                                app: String = "com.apple.Safari") -> AccessibilitySnapshot {
+        let front = AppRef(bundleID: app, name: "App", pid: 1)
+        let field = ScreenElement(id: ElementID(rawValue: "f"), role: role, rawRole: role == .textArea ? "AXTextArea" : "AXTextField", subrole: subrole, title: title, value: value,
+                                  frame: Rect(x: 40, y: 200, width: 400, height: 30), isEnabled: true, isFocused: true, app: front)
+        return AccessibilitySnapshot(app: front, windowTitle: "Cadastro", elements: [field], capturedAt: .distantPast, focusedElement: field.id)
+    }
+
+    @Test("no other app comes in front of a field somebody is filling in", arguments: ["abre o Notas", "open Notes", "vai pro Notas", "esconde o Notas"])
+    func inTheMiddleOfAField(said: String) async {
+        #expect(await !isHere(said, on: Self.writing("Rua das Flores, 1")))
+        #expect(await !isHere(said, on: Self.writing("Oi, Ana. Sobre amanhã", in: .textArea, called: "Mensagem")))
+        #expect(await !isHere(said, on: Self.writing(nil, subrole: "AXSecureTextField", called: "Senha")), "what it holds is never read")
+        #expect(await isHere(said, on: Self.writing("")), "with nothing written yet")
+        #expect(await isHere(said, on: Self.writing("receita de pão", called: "Pesquisar")), "a search is typed over all the time")
+        #expect(await isHere(said, on: Self.writing("Lista de compras", in: .textArea, app: "com.example.Notas")), "it is the one in front")
     }
 
     @Test func aTabIsStillATabWhereAVideoPlays() async {

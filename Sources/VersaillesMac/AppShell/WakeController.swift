@@ -955,7 +955,7 @@ public final class WakeController {
             var isRequest = asks(activation.request ?? request, activation.measured), hasItsTarget = false
             if !isRequest {
                 var heard = [(words: activation.request ?? request, measured: activation.measured)]
-                if heard[0].words != request { heard.append((request, first)) }
+                if heard[0].words != request { heard.append((request, .counting(first, with: activation.measured))) }
                 for (words, measured) in heard where !hasItsTarget && isInDoubt(words, measured) {
                     guard let measured, await isItsTargetHere?(words, measured) == true else { continue }
                     (activation.request, activation.measured, hasItsTarget, isRequest) = (words, measured, true, true)

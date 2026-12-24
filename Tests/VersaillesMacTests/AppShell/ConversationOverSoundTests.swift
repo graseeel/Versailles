@@ -372,7 +372,7 @@ struct ConversationOverSoundTests {
         let turns = await f.turns()
         #expect(turns.map(\.text) == (runs ? ["fecha a aba do Clube de Xadrez", "vai na aba do Clube de Xadrez"] : []))
         #expect(turns.map(\.isJudgedRequest) == (runs ? [true, false] : []), "what passes over any sound is as before")
-        #expect(turns.map { $0.speaker(soundPlaying: true) } == (runs ? [.overheard, .loudspeaker] : []))
+        #expect(turns.map { $0.speaker(soundPlaying: true) } == (runs ? [.loudspeaker, .loudspeaker] : []))
         let now = Date()
         let answer = await f.controller.markedAsAnswer(Transcript(id: UUID(), text: "sim", isFinal: true, locale: "pt-BR", startedAt: now, updatedAt: now, providerID: "test"))
         #expect(!answer.isJudgedRequest && answer.speaker(soundPlaying: true) == .loudspeaker, "an answer is approved as before")

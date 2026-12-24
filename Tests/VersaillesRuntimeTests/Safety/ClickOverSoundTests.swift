@@ -129,6 +129,27 @@ struct ClickOverSoundTests {
         #expect(await Self.runs(label, kind, .loudspeaker), "\(label)")
     }
 
+    /// Who an order over sound is taken for when the microphone could prove neither way who gave it, and what it asks for is here.
+    private static func nobodyKnowsWho(_ measured: MeasuredVoice, _ conversation: ConversationSound?) -> RequestSpeaker {
+        let now = Date()
+        var said = Transcript(id: UUID(), text: "clica ali", isFinal: true, locale: "pt-BR", startedAt: now, updatedAt: now, providerID: "voice",
+                              origin: .openMicrophone, soundWhileSaid: true, isJudgedRequest: true)
+        (said.conversation, said.measured) = (conversation, measured)
+        return said.speaker(soundPlaying: true)
+    }
+
+    @Test("with nobody able to tell who asked, it waits as for the loudspeaker, and what is harmless still runs",
+          arguments: [MeasuredVoice.partly, .mixed], [nil, ConversationSound.playing])
+    func inDoubt(measured: MeasuredVoice, conversation: ConversationSound?) async {
+        let speaker = Self.nobodyKnowsWho(measured, conversation)
+        for (label, kind) in Self.commits + [("Continuar", .button), ("Continue", .button)] {
+            #expect(await !Self.runs(label, kind, speaker), "\(label)")
+        }
+        for name in Self.nearMisses { #expect(await !Self.runs(name, .button, speaker), "\(name)") }
+        for (label, kind) in Self.harmless { #expect(await Self.runs(label, kind, speaker), "\(label)") }
+        for name in Self.realControls { #expect(await Self.runs(name, .button, speaker), "\(name)") }
+    }
+
     @Test("the person asked: none of it asks", arguments: commits + harmless)
     func thePersonIsNeverAsked(label: String, kind: Kind) async {
         #expect(await Self.runs(label, kind, .person), "\(label)")

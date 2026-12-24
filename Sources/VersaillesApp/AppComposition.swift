@@ -132,8 +132,10 @@ final class AppComposition {
 
     private let accessibilityReader = AXAccessibilityReader()
     /// Whether what an order is about is here, for one heard over sound that nobody can prove a person said.
-    private lazy var isItsTargetHere: @Sendable (String, MeasuredVoice) async -> Bool = {
-        [installedApplications, target = TargetHere(applications: installedApplications, reader: accessibilityReader, tabs: AXOpenTabs())] in
+    private lazy var isItsTargetHere: @Sendable (String, MeasuredVoice?) async -> Bool = {
+        // The keys of the keyboard, not the ones this app writes with.
+        [installedApplications, target = TargetHere(applications: installedApplications, reader: accessibilityReader, tabs: AXOpenTabs(),
+                                                    secondsSinceLastKey: { CGEventSource.secondsSinceLastEventType(.hidSystemState, eventType: .keyDown) })] in
         let local = RoutingServices(registry: ProviderRegistry(), applications: installedApplications).fastPath
         return await HeardVoice.hasItsTarget($0, measured: $1, on: target, fastPath: local, locale: WakeSettings.recognizerLocale())
     }

@@ -51,8 +51,8 @@ extension FastPathDecision {
 extension FastPathEngine {
     /// Whether `decision` opens or closes, by its whole name, something that exists: an installed app, a known site, a tab.
     /// What the open microphone still obeys over sound when nobody can tell who spoke: a sentence of a video seldom names
-    /// one, and nothing is lost by it. "Fecha a janela" and "fecha a aba" name nothing, and a name that only sounds like
-    /// one does not count.
+    /// one, and nothing is lost by it, unless it comes in front of whoever is writing, which only the screen tells (`TargetHere`).
+    /// "Fecha a janela" and "fecha a aba" name nothing, and a name that only sounds like one does not count.
     public func opensOrClosesByName(_ decision: FastPathDecision, in transcript: Transcript) -> Bool {
         guard decision.route == .local, !decision.stop, decision.clarification == nil, decision.remainder == nil else { return false }
         switch decision.intent {

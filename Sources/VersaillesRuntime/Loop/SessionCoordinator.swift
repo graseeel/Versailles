@@ -1421,7 +1421,8 @@ public actor SessionCoordinator {
         // abre o site").
         if transcript.origin == .wakePhrase, CalledByName.tellsAboutTheName(transcript.text)
             && (transcript.mayBeTheLoudspeaker || SmallTalk.read(transcript.text) == nil) || transcript.mayBeTheLoudspeaker
-            && CalledByName.reading(of: transcript.text, paused: true) != .request && LongerSentence.asksAfterARemark(transcript.text) {
+            && CalledByName.reading(of: transcript.text, paused: true) != .request
+            && (LongerSentence.asksAfterARemark(transcript.text) || CalledByName.saysOnlyHow(transcript.text, paused: true)) {
             diagnose("set aside reason=aboutTheName")
             await dependencies.router.cancelSpeculation()
             if activeTurnTask == nil, pendingConfirmation == nil { await endRequestWithNothingToDo() }
@@ -2923,6 +2924,12 @@ public actor SessionCoordinator {
                 for (asked, text) in readings
                 where await write(asked, about: text, transcript: transcript, turnID: turnID, turnDeadline: turnDeadline,
                                   executedSteps: &executedSteps, generation: generation) { return }
+                // "Versailles, agora em inglês", with no text to change: the name was only talked about.
+                if transcript.origin == .wakePhrase, CalledByName.saysOnlyHow(transcript.text, paused: true) {
+                    diagnose("set aside reason=noTextToChange")
+                    await dependencies.router.cancelSpeculation()
+                    return await endUnaddressed(refused: false, generation: generation)
+                }
                 // "Um poema maior" is a new one, with none there.
                 if let ofTheirText, !readings.contains(where: { $0.asked.kind == .compose }),
                    await askToChange(ofTheirText, transcript: transcript, turnDeadline: turnDeadline, executedSteps: &executedSteps, generation: generation) { return }
@@ -9037,9 +9044,10 @@ public actor SessionCoordinator {
     /// The same of the text the person has in the field they are in: only words that are said of a text and of nothing else, or that name
     /// some of its own ("troca amanhã por sexta").
     private func whatIsAskedOfTheirText(_ transcript: Transcript) -> WritingRequest? {
-        guard mayBeAboutAText(transcript), let asked = FastPathEngine(appResolver: applicationResolver).writing(in: transcript.text, afterText: true),
-              asked.isOfAText || asked.isOfAPart && asked.swapped != nil, asked.kind == .remake || asked.kind == .goOn else { return nil }
-        return asked
+        guard mayBeAboutAText(transcript) else { return nil }
+        let engine = FastPathEngine(appResolver: applicationResolver)
+        guard let asked = engine.writing(in: transcript.text, afterText: true) else { return engine.addition(in: transcript.text) }
+        return (asked.isOfAText || asked.isOfAPart && asked.swapped != nil) && (asked.kind == .remake || asked.kind == .goOn) ? asked : nil
     }
 
     /// "Refaz", when it was heard as "e faz" with some text of the assistant's left to do again; nil for any other words.
@@ -9082,11 +9090,21 @@ public actor SessionCoordinator {
             text = (left.isThere ? !(isTheirOwn && WritingRequest.isTitle(asked.part)) : !(asked.isOfAPart || isTheirOwn)) ? left.text : nil
         }
         guard canContinueGeneration(generation) else { return true }
+        // "Põe um embaixo do outro", once a word was typed after a list: of all that is there.
+        if let layout = asked.layout, let last = text, there != nil, !layout.fits(last.whole) || !last.whole.contains(where: \.isNewline) && last.whole.split(separator: " ").count < 4 { text = nil }
         // "Faz um poema maior", in a note with a title: the poem alone.
         let toChange = asked.kind == .remake && !asked.isOfAPart ? text?.belowItsTitle ?? text : text
         var plan = WritingPlan(asked, about: toChange, on: currentObservation), isTheirs = false
         if let field, let there, let snapshot = currentObservation?.snapshot, let own = WritingPlan(asked, over: there, after: text, in: field, on: snapshot) {
             (plan, isTheirs) = (own, true)
+        }
+        // What is there is no list: "bota macarrão no final" is done as any other request.
+        if asked.added != nil, !isTheirs || plan == .asUsual { return false }
+        // In that shape already.
+        if case let .type(new, place) = plan, let old = place.givesWay, TextChange.difference(from: old, to: new) == nil {
+            await dependencies.router.cancelSpeculation()
+            await endTelling(SpokenMessages.nothingToChange(), generation: generation)
+            return true
         }
         var whole: String?, stream: AsyncThrowingStream<String, Error>?, placement = TextPlacement.ownLine
         var again: () -> AsyncThrowingStream<String, Error>? = { nil }
@@ -9166,7 +9184,7 @@ public actor SessionCoordinator {
     private func askToChange(
         _ asked: WritingRequest, transcript: Transcript, turnDeadline: ContinuousClock.Instant, executedSteps: inout Int, generation: UInt64
     ) async -> Bool {
-        guard asked.kind == .remake, asked.isOfAText, let snapshot = currentObservation?.snapshot else { return false }
+        guard asked.kind == .remake, asked.isOfAText, asked.layout == nil, let snapshot = currentObservation?.snapshot else { return false }
         let mayBeOfAPage = asked.mayBeOf == .page
         var hint = WritingPlan.hint()
         if asked.isOfAPart {

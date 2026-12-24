@@ -32,6 +32,15 @@ import VersaillesRuntime
     /// The shortcut was pressed while the words of the request before still become text.
     private(set) var isStillTranscribing = false
 
+    /// Somebody called and what they asked was not understood: this opening asks for it again, in the place of "Pode falar", until
+    /// the first word.
+    private var asksAgain = false
+    /// Right after the opening, which starts from nothing. Returns the line, for who does not see it.
+    public func askAgain() -> String {
+        asksAgain = true
+        return MentionPanelStrings.sayItAgain()
+    }
+
     /// The line of the typing field that teaches the shortcut (`TalkHint`), and whether a click there can listen.
     public private(set) var talkHint: String?
     public private(set) var canTalk = false
@@ -76,7 +85,9 @@ import VersaillesRuntime
     /// What the line says when it does not show the words: "Pode falar" before the first, else the latest notice.
     var liveNote: String? {
         if heardIsNewest { return nil }
-        guard let announcement, !Self.openingAnnouncements.contains(announcement) else { return MentionPanelStrings.speakNow() }
+        guard let announcement, !Self.openingAnnouncements.contains(announcement) else {
+            return asksAgain ? MentionPanelStrings.sayItAgain() : MentionPanelStrings.speakNow()
+        }
         return announcement
     }
 
@@ -89,6 +100,7 @@ import VersaillesRuntime
     func hear(_ text: String, now: ContinuousClock.Instant = .now) {
         let text = text.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !text.isEmpty else { return }
+        asksAgain = false
         heard = text
         if let noticedAt, noticedAt.duration(to: now) < Self.noticeHold { return }
         heardIsNewest = true
@@ -289,6 +301,7 @@ import VersaillesRuntime
 
     public func resetComposer() {
         forgetHeard()
+        asksAgain = false
         noticedAt = nil
         composer = AppMentionComposer()
         mentionedApplications = []

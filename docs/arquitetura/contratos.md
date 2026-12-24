@@ -416,6 +416,8 @@ As fixtures ficam em `Tests/Fixtures/`. Inclua pelo menos um snapshot AX realist
 - `StepReread` (Runtime), `StepGateContextEnrichment.again` e `StepGateContext.again`: o que foi perguntado ao app só para este passo, porque a leitura da tela não diz.
 - `ElementRole.isPressed` e `ScreenElement.isPressable` (Core): o que um clique aciona, mesmo que o app não ofereça `AXPress`.
 - `WakeController.callBegan` (Mac): uma vez por chamada mostrada, antes do primeiro `callHeard`. Serve para adiantar o que o pedido vai precisar.
+- `WakeController.callHeld` (Mac): logo depois de `callEnded`, quando a outra voz ainda lê a frase e talvez só falte entender o pedido. A pílula espera, e em seguida vem `open` ou outro `callEnded`.
+- `WakeActivation.isNotUnderstood` (Runtime): a pessoa chamou, e nenhuma das duas vozes escreveu o que ela pediu. Vem sem pedido e com `isByTheSound`: o que for dito depois não vale mais do que isso. `InvocationPanelModel.askAgain()` (Mac) troca "Pode falar" pela linha que pede de novo.
 - `WakeEvent.requestIsTyped` e `WakeListener.requestIsTyped()` (Runtime): o campo de digitar do app está aberto. A escuta volta só para o nome, sem janela. A janela que o campo interrompeu espera ele fechar.
 - `WakeController.requestIsTyped()` e `callGivenUp()` (Mac): o mesmo aviso, vindo do app; e a chamada aceita no lugar do campo que acabou não abrindo nada.
 - `InvocationPanelModel.givesWay(to:isAnswer:)` (Mac): se o campo de digitar dá lugar a uma chamada pelo nome. Com texto escrito, nunca.

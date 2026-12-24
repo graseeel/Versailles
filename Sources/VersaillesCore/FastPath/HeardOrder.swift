@@ -33,9 +33,11 @@ enum HeardOrder {
     /// A near order is short: a long sentence is not even cut in words.
     private static func near(_ text: String, inABrowser: () -> Bool) -> Reading? {
         guard text.utf8.count <= 48 else { return nil }
-        let tokens = LiveSpeechTokens(text).tokens
+        var tokens = LiveSpeechTokens(text).tokens
+        // "Fechá-la" points at it, as "fecha essa" does. "Fecha lá" says where.
+        if tokens.map(\.word) == ["fecha", "la"], text[tokens[0].range.upperBound..<tokens[1].range.lowerBound] == "-" { tokens[1].word = "essa" }
         return NearOrder.reading(tokens, isQuestion: text.contains("?"), inABrowser: inABrowser)
-            .map { Reading(text: $0, condition: NearOrder.namesNothing(tokens) ? .isACommandCalledFor : .isACommand) }
+            .map { Reading(text: $0, condition: NearOrder.needsACall(tokens) ? .isACommandCalledFor : .isACommand) }
     }
 
     private static func soundsTheSame(_ text: String) -> Reading? {

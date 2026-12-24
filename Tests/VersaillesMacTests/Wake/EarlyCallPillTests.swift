@@ -296,6 +296,90 @@ struct EarlyCallPillTests {
         #expect(bench.screen.opened == 1 && bench.screen.closed == 0)
     }
 
+    // MARK: Asked for again
+
+    private var notUnderstood: WakeActivation {
+        var call = WakeActivation(source: .wakePhrase, phrase: nil, request: nil)
+        (call.isByTheSound, call.wasTakenBack, call.isNotUnderstood) = (true, true, true)
+        return call
+    }
+
+    /// What was asked may have been misheard: the other recognizer is still reading, and the pill neither goes nor comes back.
+    @Test(arguments: languages) func itWaitsForTheOtherRecognizer(language: Language) async {
+        let bench = Bench(language)
+        for opens in [true, false] {
+            bench.pill.hear(language.short)
+            #expect(!bench.pill.refuses(notUnderstood))
+            bench.pill.end()
+            #expect(bench.model.isLeaving && !bench.pill.refuses(notUnderstood))
+            bench.pill.hold()
+            #expect(!bench.model.isLeaving && bench.screen.isVisible && !bench.pill.refuses(notUnderstood))
+            if opens {
+                bench.pill.take()
+                #expect(bench.screen.opened == 1 && bench.screen.closed == 0 && !bench.model.isLeaving)
+                // What opened has it from here on.
+                bench.model.update(phase: .listening, mode: .voiceOnly, announcement: nil, audioLevel: 0)
+                bench.pill.openingEnded()
+                #expect(bench.pill.isIdle)
+                bench.screen.hide()
+                bench.model.update(phase: .hidden, mode: .voiceOnly, announcement: nil, audioLevel: 0)
+            } else {
+                bench.pill.end()
+                #expect(bench.model.isLeaving)
+                await bench.leave()
+                #expect(bench.pill.isIdle)
+            }
+            #expect(bench.pill.refuses(notUnderstood), "nothing opens only to ask again")
+        }
+    }
+
+    @Test func nobodyAnswersAndItGoesAwayByItself() async {
+        let bench = Bench(Self.languages[0])
+        bench.pill.hear("abre")
+        bench.pill.end()
+        bench.pill.hold()
+        await waitWhile { bench.pillClock.pending(atLeast: .seconds(1)) == 0 }
+        bench.pillClock.advance(by: EarlyCallPill.patience)
+        await waitWhile { !bench.model.isLeaving }
+        await bench.leave()
+        #expect(bench.pill.isIdle)
+    }
+
+    /// Only a pill that was there may wait, and never one the person closed.
+    @Test func thereIsNothingToHold() async {
+        let bench = Bench(Self.languages[0])
+        bench.pill.hold()
+        #expect(!bench.screen.isVisible && bench.pill.isIdle)
+        bench.pill.hear("abre")
+        bench.model.cancel()
+        bench.pill.end()
+        bench.pill.hold()
+        #expect(bench.model.isLeaving && bench.pill.refuses(notUnderstood))
+        await bench.leave()
+        #expect(bench.pill.isIdle)
+    }
+
+    /// The line takes the place of "Pode falar", until the first word or the next opening.
+    @Test func theLineThatAsksAgain() {
+        let model = InvocationPanelModel()
+        for listening in [InvocationPanelModel.Listening.open, nil] {
+            model.resetComposer()
+            model.listening = listening
+            #expect(model.askAgain() == MentionPanelStrings.sayItAgain())
+            model.update(phase: .listening, mode: .voiceOnly, announcement: InvocationConfiguration.Announcements.voiceOnlyReady, audioLevel: 0)
+            #expect(model.liveNote == MentionPanelStrings.sayItAgain())
+        }
+        model.hear("abre")
+        #expect(model.liveNote == nil && model.heard == "abre")
+        model.forgetHeard()
+        #expect(model.liveNote == MentionPanelStrings.speakNow(), "asked once")
+        _ = model.askAgain()
+        model.resetComposer()
+        #expect(model.liveNote == MentionPanelStrings.speakNow())
+        #expect(MentionPanelStrings.sayItAgain(preferredLanguages: ["pt-BR"]) == "Não entendi o pedido. Repita só o pedido.")
+        #expect(MentionPanelStrings.sayItAgain(preferredLanguages: ["en-US"]) == "I didn't catch that. Just say the request again.")
+    }
+
     @Test(arguments: languages) func aRecognizerThatFailsTakesThePillAway(language: Language) async throws {
         let bench = Bench(language)
         await bench.turnOn()

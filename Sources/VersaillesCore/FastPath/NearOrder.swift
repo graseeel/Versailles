@@ -91,7 +91,9 @@ enum NearOrder {
     /// "Adio YouTube", "Adia WhatsApp", "Abbe os ajustes": "abre o" with its middle lost, one of the two sounds made there and then
     /// vowels only. What follows has to be the whole name of something that opens (`HeardOrder.Condition.names`).
     static func opening(_ word: String) -> String? {
-        let sounds = Sound.key(word)
+        var sounds = Sound.key(word)
+        // A final "l" is said "u": "Abil YouTube" is "abriu". Abel is somebody.
+        if sounds.last == "l", sounds.starts(with: ["a", "b"]), word != "abel" { sounds[sounds.count - 1] = "u" }
         guard sounds.first == "a", (3...4).contains(sounds.count), word != "aba", word != "ada", "bd".contains(sounds[1]),
               sounds[2...].allSatisfy({ "aeiou".contains($0) }) else { return nil }
         return "abre"
@@ -108,6 +110,8 @@ enum NearOrder {
     private static func tab(_ words: [String]) -> String? {
         guard let first = words.first else { return nil }
         let rest = Array(words.dropFirst())
+        if words.count == 1 { return runTogether[Sound.key(first)] ?? (isANewTabInOneWord(first) ? "nova aba" : nil) }
+        if first == "nova", rest.count == 1, isNearlyATab(rest[0]) { return "nova aba" }
         if ["fecha", "feche"].contains(first) { return closesATab(rest) ? "fecha essa aba" : nil }
         if ["abre", "abra", "abriu", "abri"].contains(first), rest.starts(with: ["uma", "nova"]) {
             // "Abriu uma nova", with nothing named, tells of a shop as well.
@@ -123,9 +127,41 @@ enum NearOrder {
         return nil
     }
 
-    /// "Fecha essa": of a drawer or a door too, so it counts only for whoever called.
-    static func namesNothing(_ tokens: [LiveSpeechToken]) -> Bool {
-        tokens.count == 2 && ["fecha", "feche"].contains(tokens[0].word) && tokens[1].word == "essa"
+    /// "Fecha essa" is said of a drawer or a door too, also with the name of who is asked ("fecha essa, Ana"), and "nova alba" or
+    /// "novada" of something else: they count only for whoever called.
+    static func needsACall(_ tokens: [LiveSpeechToken]) -> Bool {
+        let words = tokens.map(\.word)
+        switch words.count {
+        case 1: return runTogether[Sound.key(words[0])] == nil && isANewTabInOneWord(words[0])
+        case 2: return ["fecha", "feche"].contains(words[0]) && words[1] == "essa" || words[0] == "nova"
+        case 3: return ["fecha", "feche"].contains(words[0]) && ["essa", "esta"].contains(words[1])
+        default: return false
+        }
+    }
+
+    // MARK: Said fast
+
+    /// "Fechaba", "Novaba", "Newtab": an order about a tab written as one word, with every sound it has and no other. So exact,
+    /// one that closes counts too.
+    private static let runTogether: [[Character]: String] = Dictionary(
+        ["fecha a aba", "fecha essa aba", "nova aba", "proxima aba", "reabre a aba", "close tab", "close the tab", "close this tab", "new tab", "next tab"]
+            .map { (Sound.key(asOneWord($0)), $0) }, uniquingKeysWith: { first, _ in first })
+
+    /// A letter that ends a word and opens the next is said once.
+    private static func asOneWord(_ words: String) -> String {
+        words.split(separator: " ").reduce(into: "") { $0 += $0.last == $1.first ? $1.dropFirst() : $1 }
+    }
+
+    /// "Novada", "Novala": "nova aba" in one word, with its last consonant heard as another. "Novata" is somebody.
+    private static func isANewTabInOneWord(_ word: String) -> Bool {
+        guard word.count == 6, word.hasPrefix("nova"), word.hasSuffix("a"), let sound = word.dropFirst(4).first else { return false }
+        return !"aeiou".contains(sound) && word != "novata"
+    }
+
+    /// "Nova arba", "nova alba": the noun with one sound more, or a lip sound for the other. A wing and an area are farther.
+    private static func isNearlyATab(_ word: String) -> Bool {
+        (3...4).contains(word.count) && word.hasPrefix("a") && word.hasSuffix("a") && !TabCommands.namesOneTab(words: [word])
+            && Sound.distance(Sound.key(word), tabName) <= 0.25
     }
 
     /// "Saba", "a saga", "essa": "essa aba" with its first vowel in the verb, or cut short. What a house has stays there.

@@ -448,6 +448,7 @@ final class AppComposition {
         controller.callHeard = { [weak self] in self?.earlyCall.hear($0) }
         controller.callLevel = { [weak self] in self?.earlyCall.level($0) }
         controller.callEnded = { [weak self] in self?.earlyCall.end() }
+        controller.callHeld = { [weak self] in self?.earlyCall.hold() }
         controller.rested = { [weak self] in self?.settled() }
         controller.personLeft = { [weak self] in
             // Called by voice and still listening: nobody is there to finish the sentence.
@@ -687,9 +688,7 @@ final class AppComposition {
                         if practice { self?.model.spokenTest.closed() }
                         Task { await self?.finishInvocation(current) }
                     },
-                    announce: { if practice { return }; NSAccessibility.post(element: NSApp as Any,
-                        notification: .announcementRequested,
-                        userInfo: [.announcement: $0, .priority: NSAccessibilityPriorityLevel.high.rawValue]) },
+                    announce: { if !practice { Self.announce($0) } },
                     onFailure: { [weak self] in
                         self?.listeningVolume.listeningEnded()
                         if practice { self?.model.spokenTest.failed() } else { self?.model.notice = $0 }
@@ -792,6 +791,7 @@ final class AppComposition {
                 controller.open(mode: spoken ? .voiceOnly : .unified,
                                 voiceSkippedInOnboarding: voiceSkipped && heard == nil, hold: holdToTalk,
                                 words: activation != nil && invocationModel.isEarlyCall ? activation?.request : nil)
+                if activation?.isNotUnderstood == true { Self.announce(invocationModel.askAgain()) }
                 if holdToTalk {
                     // The keys may have come up (or another key joined) while the pill was being prepared.
                     switch hold.opened() {
@@ -833,6 +833,11 @@ final class AppComposition {
     /// Beside everything: neither the pill nor the voice waits for it.
     private func prepareApplicationInFront() {
         Task.detached(priority: .userInitiated) { [accessibilityReader] in await accessibilityReader.prepareApplicationInFront() }
+    }
+
+    private static func announce(_ text: String) {
+        NSAccessibility.post(element: NSApp as Any, notification: .announcementRequested,
+                             userInfo: [.announcement: text, .priority: NSAccessibilityPriorityLevel.high.rawValue])
     }
 
     private func showPill(focus: Bool) {

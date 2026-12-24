@@ -1270,8 +1270,8 @@ public actor SessionCoordinator {
     }
 
     /// What is a stop only because of what goes on. "Versailles, pode cancelar" is about what runs. "Pode cancelar" asks for
-    /// nothing right after the assistant's last step, which is over, nor with no name in a microphone left open, where it is
-    /// said to somebody there. At any other time it may be about a button in front.
+    /// nothing with no name in a microphone left open, where it is said to somebody there, nor right after the assistant's
+    /// last step, which is over, unless a button that cancels is in front. At any other time it may be about such a button.
     private func isAStopNow(_ transcript: Transcript) async -> Bool {
         let normalized = TextNormalizer.normalize(transcript.text)
         guard !hasWorkToStop else { return StopPhrases.isAboutWhatRuns(normalized: normalized) }
@@ -1281,7 +1281,16 @@ public actor SessionCoordinator {
         }
         if transcript.origin == .openMicrophone, !Addressing.saysTheName(words) { return true }
         guard state != .interrupted else { return true }
-        return await justActed()
+        guard await justActed() else { return false }
+        // What that step opened may be what the person wants cancelled.
+        guard let screen = await screenAfterTheLastStep() else { return true }
+        return !StopPhrases.showsACancel(on: screen)
+    }
+
+    /// The last reading of the screen. One still on its way is waited for and left where it is, for the request that may follow.
+    private func screenAfterTheLastStep() async -> AccessibilitySnapshot? {
+        if let pending = verification, let left = await pending.value { return left.snapshot }
+        return try? await currentObservationForLoop().snapshot
     }
 
     /// A request that starts no turn still ends: whoever waits for the session to come to rest is told (the test
@@ -1393,7 +1402,8 @@ public actor SessionCoordinator {
         // (`mayGoOn`).
         var stops = false
         if !unfollows, !isUnaddressed {
-            stops = StopPhrases.isStop(normalized: normalized, config: .default, isAtWork: hasWorkToStop)
+            stops = StopPhrases.isStop(normalized: normalized, config: .default, isAtWork: hasWorkToStop,
+                                       isQuestion: StopPhrases.endsAsAQuestion(transcript.text))
             if !stops { stops = await isAStopNow(transcript) }
         }
         if stops, !isAtWork, whichOne == nil {

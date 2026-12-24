@@ -205,16 +205,30 @@ public enum StopPhrases: Sendable {
     /// Whether these words, which stop what the assistant is doing, are a request when it does nothing: "chega mais perto",
     /// "chega de música", "chega, para a música" and "pode cancelar?", about something on the screen. Only the screen or the
     /// words that follow settle what they mean. "Chega, já entendi" and "enough, I got it" ask for nothing.
-    public static func isRequestAtRest(normalized: String, config: FastPathConfig) -> Bool {
+    /// `isQuestion`: the words were written with a question mark, which `normalized` no longer has.
+    public static func isRequestAtRest(normalized: String, config: FastPathConfig, isQuestion: Bool = false) -> Bool {
         let words = TextNormalizer.words(normalized)
         guard !words.isEmpty, !config.stopPhrases.contains(words.joined(separator: " ")) else { return false }
         let (rest, isAsked) = withoutTheName(words, config: config)
         if isAsked, let first = rest.first, cancelVerbs.contains(first) { return !cancelsSomethingElse(rest) }
-        return switch afterEnough(rest, config: config) {
-        case .more, .order: true
+        return switch afterEnough(rest, config: config, isQuestion: isQuestion) {
+        case .more, .order, .asking: true
         case .nothing, .telling, nil: false
         }
     }
+
+    /// Whether what is seen, in the window in front or in a dialog over it, has a button that cancels: "pode cancelar isso"
+    /// may be about it.
+    public static func showsACancel(on screen: AccessibilitySnapshot) -> Bool {
+        let window = VisibleWindow(screen)
+        return window.elements.contains { element in
+            element.role == .button && element.isEnabled && window.shows(element)
+                && ControlName.all(of: element).contains { cancelVerbs.contains(String($0.prefix { $0 != " " })) }
+        }
+    }
+
+    /// Whether `text`, as it was written, ends as a question does.
+    public static func endsAsAQuestion(_ text: String) -> Bool { text.trimmingCharacters(in: .whitespacesAndNewlines).hasSuffix("?") }
 
     /// Whether these words, said while a request runs, are about it: "pode cancelar", "chega de rolar", "chega, já entendi".
     /// "Cancela a reunião das três" is not: it names what to cancel.
@@ -228,7 +242,7 @@ public enum StopPhrases: Sendable {
         if Addressing.saysTheName(words) { return false }
         if asksOnlyToCancel(normalized: normalized) { return true }
         return switch afterEnough(withoutLeadIns(words).words, config: .default) {
-        case .more, .telling: true
+        case .more, .telling, .asking: true
         case .nothing, .order, nil: false
         }
     }
@@ -267,7 +281,11 @@ public enum StopPhrases: Sendable {
     /// rolar" when there was something to stop. "Chega… próxima aba" asks for something else.
     static func saysMoreOfAStop(_ stop: [String], _ words: [String], stoppedSomething: Bool, config: FastPathConfig) -> Bool {
         guard !words.isEmpty, lengthOfAStopAsked(stop + words) != nil else { return false }
-        if afterEnough(withoutTheName(stop + words, config: config).words, config: config) == .more { return stoppedSomething }
+        switch afterEnough(withoutTheName(stop + words, config: config).words, config: config) {
+        case .more: return stoppedSomething
+        case .asking: return false
+        default: break
+        }
         let said = words.joined(separator: " ")
         // "Chega… para": one more stop, never swallowed.
         if isStop(normalized: said, config: config) { return false }
@@ -284,10 +302,12 @@ public enum StopPhrases: Sendable {
         case more
         /// "Chega, para a música": an order of its own.
         case order
+        /// "Chega que horas a entrega?": there "chega" is the verb of what arrives.
+        case asking
     }
 
     /// Nil when `words` do not open with "chega" or "enough".
-    static func afterEnough(_ words: [String], config: FastPathConfig) -> AfterEnough? {
+    static func afterEnough(_ words: [String], config: FastPathConfig, isQuestion: Bool = false) -> AfterEnough? {
         guard let length = lengthOfEnough(words) else { return nil }
         let said = words.dropFirst(length)
         let rest = Array(said.drop { insistingAfterEnough.contains($0) || config.wakeWordVariants.contains($0) })
@@ -298,11 +318,29 @@ public enum StopPhrases: Sendable {
             if named.isEmpty { return .nothing }
             return named.count < what.count && opensWithAnOrder(named) ? .order : .more
         }
-        if ["mais", "more"].contains(first) { return rest.count == 1 || places.contains(rest[1]) ? .more : .telling }
+        // A question mark says it too, after more than two words and something that is not a tag ("já chega, viu?").
+        let asks = asksWhen(said, config: config) || isQuestion && words.count > 2 && !rest.allSatisfy(tags.contains)
+        let told: AfterEnough = asks ? .asking : .telling
+        if ["mais", "more"].contains(first) { return rest.count == 1 || places.contains(rest[1]) ? .more : told }
         if opensWithAnOrder(rest) || isRequestAtRest(normalized: rest.joined(separator: " "), config: config) { return .order }
         // "Enough music" is "chega de música".
-        return words[length - 1] == "enough" && said.first == first && isAThing(first) ? .more : .telling
+        return words[length - 1] == "enough" && said.first == first && isAThing(first) ? .more : told
     }
+
+    /// Whether `said`, after "chega", asks when something comes: "que horas", "quando", "hoje o carteiro". The question
+    /// mark is not always written.
+    private static func asksWhen(_ said: ArraySlice<String>, config: FastPathConfig) -> Bool {
+        // "Hoje" insists in "chega por hoje", and dates what arrives right after "chega".
+        let asked = Array(said.drop { $0 != "hoje" && insistingAfterEnough.contains($0) || config.wakeWordVariants.contains($0) })
+        guard let first = asked.first else { return false }
+        if ["quando", "when"].contains(first) || whichTime.contains(asked.prefix(2).joined(separator: " ")) { return true }
+        // "Amanhã a gente conversa" says who, not what.
+        return ["hoje", "amanha"].contains(first) && asked.count > 2 && articles.contains(asked[1]) && !asked.dropFirst().starts(with: ["a", "gente"])
+    }
+
+    private static let whichTime: Set<String> = ["que horas", "que dia", "what time", "what day"]
+    private static let articles: Set<String> = ["o", "a", "os", "as", "um", "uma", "uns", "umas"]
+    private static let tags: Set<String> = ["ne", "viu", "hein", "certo", "right", "alright"]
 
     /// Whether `word`, right after a stop, says nothing of its own: "pode cancelar isso agora", "enough of that".
     static func onlyInsists(_ word: String) -> Bool { insistingAfterEnough.contains(word) || pointers.contains(word) }
@@ -335,7 +373,7 @@ public enum StopPhrases: Sendable {
     /// `isAtWork`: something of the assistant runs, or its question is on the screen. "Cancela" at the start then stops,
     /// whatever comes after. With nothing to stop, "cancela a reunião das três" is a request (`cancelsSomethingElse`), and
     /// so are the words of `isRequestAtRest`.
-    public static func isStop(normalized: String, config: FastPathConfig, isAtWork: Bool = false) -> Bool {
+    public static func isStop(normalized: String, config: FastPathConfig, isAtWork: Bool = false, isQuestion: Bool = false) -> Bool {
         var words = TextNormalizer.words(normalized)
         guard !words.isEmpty else { return false }
         let joined = words.joined(separator: " ")
@@ -350,7 +388,7 @@ public enum StopPhrases: Sendable {
         guard !words.isEmpty else { return false }
         if isMisheardStop(words) || isStopSaidAlone(words) { return true }
         // "Já chega, para a música", "enough, I got it".
-        if lengthOfEnough(words) != nil { return isAtWork || !isRequestAtRest(normalized: joined, config: config) }
+        if lengthOfEnough(words) != nil { return isAtWork || !isRequestAtRest(normalized: joined, config: config, isQuestion: isQuestion) }
         let tail = words.joined(separator: " ")
 
         // "para" as preposition: followed by pronoun/article+name it is not

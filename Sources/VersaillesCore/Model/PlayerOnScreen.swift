@@ -75,10 +75,26 @@ public enum PlayerOnScreen {
 
     /// Its play or pause button, or its progress bar, which stays when the buttons hide.
     public static func showsControls(_ elements: [ScreenElement]) -> Bool {
-        !buttons(in: elements, named: pause.union(play)).isEmpty || elements.contains { element in
-            element.role == .slider && ControlName.mentions(progressWords, in: ControlName.all(of: element))
-                && !ControlName.mentions(volumeWords, in: ControlName.all(of: element))
-        }
+        !buttons(in: elements, named: pause.union(play)).isEmpty || elements.contains(where: isProgressBar)
+    }
+
+    /// Stricter than `presence`, so that a form is not taken for a player: a bar alone ("Tempo de entrega", "Session
+    /// duration") is none. It takes play or pause, a video that says it is one, or a bar on something shaped like a video.
+    public static func isPlainlyThere(among elements: [ScreenElement]) -> Bool {
+        if !buttons(in: elements, named: pause.union(play)).isEmpty { return true }
+        guard let surface = surface(among: elements) else { return false }
+        if isNamedLikeOne(surface) { return true }
+        guard let frame = surface.frame else { return false }
+        let withItsFoot = Rect(x: frame.minX, y: frame.minY, width: frame.size.width, height: frame.size.height + barBelow)
+        return elements.contains { isProgressBar($0) && $0.frame?.intersection(withItsFoot) != nil }
+    }
+
+    /// The bar of a video lies over its foot or right under it.
+    private static let barBelow: Double = 60
+
+    private static func isProgressBar(_ element: ScreenElement) -> Bool {
+        element.role == .slider && ControlName.mentions(progressWords, in: ControlName.all(of: element))
+            && !ControlName.mentions(volumeWords, in: ControlName.all(of: element))
     }
 
     /// Enabled buttons whose accessible name, once normalized, is exactly one of `names`.

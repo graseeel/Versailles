@@ -245,6 +245,18 @@ struct SearchFieldTargetingTests {
         #expect(combo.key == "return" && combo.modifiers.isEmpty)
     }
 
+    @Test("An order to search that goes on after which one says what to type", arguments: [
+        ("pesquisa algo pra dor de cabeça", "algo pra dor de cabeça"), ("pesquisa maior de idade", "maior de idade"), ("search for bigger than us", "bigger than us"),
+        ("pesquisa alguma coisa pra tosse", "alguma coisa pra tosse"),
+    ])
+    func whichOnesOfWhat(_ said: String, _ query: String) {
+        let snapshot = OrdinalFixtures.page([OrdinalFixtures.element("s1", .textField, "Pesquisar", x: 300, y: 60, width: 300, rawRole: "AXSearchField")])
+        expectTypeAndReturn(targeting.actions(for: said, on: snapshot), field: "s1", query: query)
+        for alone in ["pesquisa algo mais barato", "search for something cheaper", "procura algo pra dor de cabeça"] {
+            #expect(targeting.actions(for: alone, on: snapshot) == nil, "\(alone)")
+        }
+    }
+
     @Test func aPortugueseFieldReceivesTheQueryInThePersonsOwnSpelling() {
         let snapshot = OrdinalFixtures.page([
             OrdinalFixtures.element("f1", .textField, nil, x: 300, y: 100, placeholder: "Pesquisar receitas"),

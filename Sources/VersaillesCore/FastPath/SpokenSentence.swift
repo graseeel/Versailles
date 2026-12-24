@@ -16,6 +16,8 @@ public enum SpokenSentence {
                                providerID: "")
         let decision = FastPathEngine().evaluate(transcript: heard, sessionOpen: true, snapshot: nil, lastActionLine: nil)
         if decision.stop { return true }
+        // "Comenta nesse post": what to write is still to be said.
+        if case let .item(request)? = decision.intent, request.action == .comment, request.text == nil { return false }
         // "abre o Safari e": the grammar takes the half it knows, and the last word still asks for the other.
         if goesOn.contains(last) { return ["on", "in"].contains(last) && endInPlace.contains(words[0]) }
         // A verb alone still has no object, but for the ones that move or play what is on the screen.

@@ -1,9 +1,6 @@
 // win_ui.cpp - Native Win32 overlay pill, highlight, pointer guide, system
-// tray, global hotkey, invocation bar and settings window for Versailles.
-//
-// Visual layer follows the "coss ui" dark design tokens: owner-drawn GDI+
-// controls (buttons, inputs, select, switch), DWM dark/rounded chrome and
-// double-buffered painting — no classic Win32 chrome.
+// tray, global hotkey and invocation bar for Versailles. The settings window
+// is in win_settings.cpp, on this thread.
 //
 // Everything runs on a dedicated UI thread. Public entry points marshal
 // work through a mutex-protected command queue woken by WM_APP_DRAIN, so
@@ -13,6 +10,8 @@
 
 #include "versailles_win_native.h"
 #include "dobra.h"
+#include "utf8.h"
+#include "win_settings.h"
 
 #include <windows.h>
 #include <windowsx.h>
@@ -20,18 +19,16 @@
 #include <dwmapi.h>
 #include <gdiplus.h>
 #include <shellapi.h>
+#include <wtsapi32.h>
 
 #include <atomic>
 #include <cmath>
-#include <cstdio>
 #include <cstring>
-#include <cwctype>
 #include <functional>
 #include <future>
 #include <map>
 #include <memory>
 #include <mutex>
-#include <sstream>
 #include <string>
 #include <vector>
 
@@ -39,6 +36,7 @@
 #pragma comment(lib, "dwmapi.lib")
 #pragma comment(lib, "comctl32.lib")
 #pragma comment(lib, "shell32.lib")
+#pragma comment(lib, "wtsapi32.lib")
 
 namespace {
 
@@ -52,73 +50,6 @@ constexpr UINT_PTR IDT_INPUT_BACK = 6;
 constexpr UINT_PTR IDT_ANSWER_GLASS = 7;
 constexpr UINT_PTR IDT_INVOCATION_VOICE = 8;
 constexpr int HOTKEY_ID = 0x565349; // "VSI"
-
-// ---------------------------------------------------------------------------
-// coss ui design tokens, in the Mac's navy and ice (dobra.h)
-// ---------------------------------------------------------------------------
-namespace coss {
-
-constexpr COLORREF kBg = RGB(10, 16, 38);              // #0A1026 --background
-constexpr COLORREF kFrameBg = RGB(8, 13, 32);         // #080D20 outer Frame
-constexpr COLORREF kCardBg = RGB(17, 26, 56);          // #111A38 card/FramePanel
-constexpr COLORREF kPopoverBg = RGB(21, 32, 74);       // #15204A --popover
-constexpr COLORREF kInputBg = RGB(12, 20, 48);         // #0C1430 input fill
-constexpr COLORREF kFg = RGB(255, 255, 255);           // #FFFFFF --foreground
-constexpr COLORREF kFgSecondary = RGB(213, 220, 240);  // #D5DCF0
-constexpr COLORREF kMutedFg = RGB(163, 177, 212);      // #A3B1D4 --muted-foreground
-constexpr COLORREF kSubtleFg = RGB(135, 148, 186);     // #8794BA captions
-
-constexpr COLORREF kPrimary = RGB(169, 237, 255);
-constexpr COLORREF kPrimaryHover = RGB(255, 255, 255);
-constexpr COLORREF kPrimaryPressed = RGB(143, 214, 236);
-constexpr COLORREF kPrimaryFg = RGB(6, 20, 50);       // #061432 on white buttons
-
-constexpr COLORREF kOutlineBg = RGB(26, 38, 80);       // #1A2650
-constexpr COLORREF kOutlineHover = RGB(37, 52, 106);    // #25346A hover
-constexpr COLORREF kOutlinePressed = RGB(46, 63, 124);  // #2E3F7C
-
-constexpr COLORREF kBorderColor = RGB(37, 49, 92);     // #25315C window border
-constexpr COLORREF kSeparator = RGB(28, 38, 80);       // #1C2650 hairlines
-constexpr COLORREF kFrameBorder = RGB(26, 36, 72);     // #1A2448 frame edge
-constexpr COLORREF kPanelBorder = RGB(34, 48, 95);     // #22305F panel edge
-constexpr COLORREF kInputBorderColor = RGB(43, 58, 112);   // #2B3A70
-constexpr COLORREF kInputBorderHoverColor = RGB(74, 95, 158); // #4A5F9E
-constexpr COLORREF kGhostHover = RGB(26, 38, 80);         // #1A2650 ghost hover
-constexpr COLORREF kTrackOff = RGB(37, 49, 92);        // #25315C switch track
-constexpr COLORREF kThumbOff = RGB(163, 177, 212);     // #A3B1D4
-constexpr COLORREF kThumbOn = RGB(6, 20, 50);         // #061432
-constexpr COLORREF kMenuItemHover = RGB(34, 48, 99);   // #223063
-
-// GDI+ Color versions (with alpha) for translucent fills/borders.
-const Gdiplus::Color kBorder = Gdiplus::Color(255, 34, 48, 95);          // #22305F
-const Gdiplus::Color kBorderSubtle = Gdiplus::Color(255, 28, 38, 80);    // #1C2650
-const Gdiplus::Color kInputBorder = Gdiplus::Color(255, 43, 58, 112);
-const Gdiplus::Color kInputBorderHover = Gdiplus::Color(255, 74, 95, 158);
-const Gdiplus::Color kFocusBorder = Gdiplus::Color(255, 169, 237, 255);
-const Gdiplus::Color kFocusRing = Gdiplus::Color(58, 169, 237, 255);
-const Gdiplus::Color kDestructiveFill = Gdiplus::Color(26, 239, 68, 68);   // rgba(239,68,68,.10)
-const Gdiplus::Color kDestructiveBorder = Gdiplus::Color(87, 239, 68, 68); // rgba(239,68,68,.34)
-const Gdiplus::Color kDestructiveHoverFill = Gdiplus::Color(38, 239, 68, 68);
-const Gdiplus::Color kDestructiveHoverBorder = Gdiplus::Color(120, 239, 68, 68);
-
-// Semantic colors.
-constexpr COLORREF kSuccessDot = RGB(16, 185, 129);    // #10B981
-constexpr COLORREF kSuccessText = RGB(52, 211, 153);   // #34D399
-constexpr COLORREF kWarningDot = RGB(245, 158, 11);    // #F59E0B
-constexpr COLORREF kWarningText = RGB(251, 191, 36);   // #FBBF24
-constexpr COLORREF kDestructiveDot = RGB(239, 68, 68); // #EF4444
-constexpr COLORREF kDestructiveText = RGB(248, 113, 113); // #F87171
-
-const Gdiplus::Color kSuccessBadgeFill = Gdiplus::Color(34, 16, 185, 129);
-const Gdiplus::Color kSuccessBadgeBorder = Gdiplus::Color(72, 16, 185, 129);
-const Gdiplus::Color kWarningBadgeFill = Gdiplus::Color(34, 245, 158, 11);
-const Gdiplus::Color kWarningBadgeBorder = Gdiplus::Color(72, 245, 158, 11);
-const Gdiplus::Color kDestructiveBadgeFill = Gdiplus::Color(34, 239, 68, 68);
-const Gdiplus::Color kDestructiveBadgeBorder = Gdiplus::Color(78, 239, 68, 68);
-const Gdiplus::Color kInfoBadgeFill = Gdiplus::Color(34, 59, 130, 246);
-const Gdiplus::Color kInfoBadgeBorder = Gdiplus::Color(72, 59, 130, 246);
-
-} // namespace coss
 
 // ---------------------------------------------------------------------------
 // Engine state
@@ -196,8 +127,10 @@ struct UiEngine {
     // Shell state
     HICON trayIconHandle = nullptr;
     bool trayAdded = false;
+    int hotkeyId = HOTKEY_ID;       // or the one after it: the next shortcut is registered before this one goes
     UINT registeredHotkeyVk = 0;
     UINT registeredHotkeyMods = 0;
+    std::wstring hotkeyName;
 
     // Invocation bar
     HWND invocationHwnd = nullptr;
@@ -211,84 +144,12 @@ struct UiEngine {
     bool invocationListening = false; // the microphone is open for it
     HFONT invocationFont = nullptr;
 
-    // Settings window
-    HWND settingsHwnd = nullptr;
-    HWND settingsProvider = nullptr;   // coss::Select trigger (owner-drawn)
-    HWND settingsBaseURL = nullptr;    // EDIT child
-    HWND settingsModel = nullptr;      // EDIT child
-    HWND settingsApiKey = nullptr;     // EDIT child (password)
-    HWND settingsShareDecision = nullptr; // coss::Switch (shared-key services)
-    HWND settingsSttEnabled = nullptr;// coss::Switch
-    HWND settingsSttModel = nullptr;   // EDIT child
-    HWND settingsPersonalWords = nullptr; // EDIT child (comma-separated)
-    HWND settingsSilent = nullptr;     // coss::Switch
-    HWND settingsBrowserHistory = nullptr; // coss::Switch
-    HWND settingsLowersSound = nullptr;    // coss::Switch
-    HWND settingsVoice = nullptr;          // coss::Button, opens the voice menu
-    std::string voiceStatusText, voiceMenuText;
-    std::string settingsStatusText;
-    int settingsStatusOk = -1;
-    std::string settingsHardwareText;
-    std::string settingsPermissionsText;
-    bool settingsOnboarding = false;
-    int selectedProvider = 0;
-
-    // Select dropdown popup
-    HWND selectPopup = nullptr;
-    HWND selectAnchor = nullptr;
-    int selectHover = -1;
-
-    // Shared control state (buttons, switches, select trigger, inputs)
+    // Its buttons
     struct ControlState {
-        int variant = 0;   // CossVariant
+        int variant = 0;   // BarButton
         bool hovered = false;
-        bool pressed = false;
-        bool on = false;   // switch state / select-open state
-        bool focused = false;
     };
     std::map<HWND, ControlState> controls;
-
-    struct InputFieldBox {
-        HWND parent = nullptr;
-        HWND edit = nullptr;
-        RECT box{};         // outer visual rect in parent client coords
-        bool hovered = false;
-        bool focused = false;
-    };
-    std::vector<InputFieldBox> inputBoxes;
-
-    // Settings layout (computed per DPI)
-    struct SettingsLayout {
-        int clientW = 0;
-        int clientH = 0;
-        int footerTop = 0;
-        RECT frame1{}, panel1{};
-        RECT frame2{}, panel2{};
-        RECT frame3{}, panel3{};
-        RECT lblProvider{}, selProvider{};
-        RECT lblBaseURL{}, boxBaseURL{};
-        RECT lblModel{}, boxModel{}, lblApiKey{}, boxApiKey{};
-        RECT rowShareDecision{}, swShareDecision{};
-        RECT statusSlot{};
-        RECT rowStt{}, swStt{};
-        RECT lblSttModel{}, boxSttModel{};
-        RECT rowPersonalWords{}, boxPersonalWords{};
-        RECT rowSilent{}, swSilent{};
-        RECT rowBrowserHistory{}, swBrowserHistory{};
-        RECT rowLowersSound{}, swLowersSound{};
-        RECT rowVoice{}, btnVoice{};
-        RECT btnTest{}, btnClose{}, btnSave{};
-    };
-    SettingsLayout settingsLayout;
-
-    // Settings window fonts (HFONT, created in relayoutSettings)
-    HFONT setFontTitle = nullptr;
-    HFONT setFontHeading = nullptr;
-    HFONT setFontLabel = nullptr;
-    HFONT setFontBody = nullptr;
-    HFONT setFontSmall = nullptr;
-    HFONT setFontMono = nullptr;
-    HFONT setFontEdit = nullptr;
 
     // GDI+
     ULONG_PTR gdiplusToken = 0;
@@ -299,30 +160,6 @@ UiEngine* g_engine = nullptr;
 // ---------------------------------------------------------------------------
 // Small helpers
 // ---------------------------------------------------------------------------
-
-std::wstring wideFromUtf8(const char* text) {
-    if (!text || !*text) return {};
-    int needed = MultiByteToWideChar(CP_UTF8, 0, text, -1, nullptr, 0);
-    if (needed <= 0) return {};
-    std::wstring out(static_cast<size_t>(needed), L'\0');
-    MultiByteToWideChar(CP_UTF8, 0, text, -1, out.data(), needed);
-    out.resize(static_cast<size_t>(needed - 1));
-    return out;
-}
-
-std::string utf8FromWide(const std::wstring& text) {
-    if (text.empty()) return {};
-    int needed = WideCharToMultiByte(CP_UTF8, 0, text.c_str(), -1, nullptr, 0, nullptr, nullptr);
-    if (needed <= 0) return {};
-    std::string out(static_cast<size_t>(needed), '\0');
-    WideCharToMultiByte(CP_UTF8, 0, text.c_str(), -1, out.data(), needed, nullptr, nullptr);
-    out.resize(static_cast<size_t>(needed - 1));
-    return out;
-}
-
-std::wstring wideFromUtf8(const std::string& text) {
-    return wideFromUtf8(text.c_str());
-}
 
 void fireAction(UiEngine* engine, int actionId, const char* payload) {
     if (engine && engine->callback) {
@@ -362,103 +199,6 @@ int S(HWND hwnd, int px) {
 
 float S(HWND hwnd, float px) {
     return px * static_cast<float>(dpiForWindow(hwnd)) / 96.0f;
-}
-
-// ---------------------------------------------------------------------------
-// Flat JSON helpers (string/bool values only)
-// ---------------------------------------------------------------------------
-
-std::string jsonEscape(const std::string& value) {
-    std::string out;
-    out.reserve(value.size() + 8);
-    for (char c : value) {
-        switch (c) {
-        case '"': out += "\\\""; break;
-        case '\\': out += "\\\\"; break;
-        case '\n': out += "\\n"; break;
-        case '\r': out += "\\r"; break;
-        case '\t': out += "\\t"; break;
-        default:
-            if (static_cast<unsigned char>(c) < 0x20) {
-                char buf[8];
-                snprintf(buf, sizeof(buf), "\\u%04x", c);
-                out += buf;
-            } else {
-                out += c;
-            }
-        }
-    }
-    return out;
-}
-
-size_t jsonFindKey(const std::string& json, const std::string& key, size_t from = 0) {
-    std::string needle = "\"" + key + "\"";
-    return json.find(needle, from);
-}
-
-std::string jsonGetString(const std::string& json, const std::string& key, const std::string& fallback) {
-    size_t pos = jsonFindKey(json, key);
-    if (pos == std::string::npos) return fallback;
-    pos = json.find(':', pos + key.size() + 2);
-    if (pos == std::string::npos) return fallback;
-    ++pos;
-    while (pos < json.size() && (json[pos] == ' ' || json[pos] == '\t' || json[pos] == '\n' || json[pos] == '\r')) ++pos;
-    if (pos >= json.size() || json[pos] != '"') return fallback;
-    ++pos;
-    std::string out;
-    while (pos < json.size()) {
-        char c = json[pos++];
-        if (c == '"') break;
-        if (c == '\\' && pos < json.size()) {
-            char esc = json[pos++];
-            switch (esc) {
-            case 'n': out += '\n'; break;
-            case 'r': out += '\r'; break;
-            case 't': out += '\t'; break;
-            case '"': out += '"'; break;
-            case '\\': out += '\\'; break;
-            case '/': out += '/'; break;
-            case 'u':
-                if (pos + 4 <= json.size()) {
-                    unsigned code = 0;
-                    for (int i = 0; i < 4; ++i) {
-                        char h = json[pos++];
-                        code <<= 4;
-                        if (h >= '0' && h <= '9') code += h - '0';
-                        else if (h >= 'a' && h <= 'f') code += h - 'a' + 10;
-                        else if (h >= 'A' && h <= 'F') code += h - 'A' + 10;
-                    }
-                    if (code < 0x80) {
-                        out += static_cast<char>(code);
-                    } else if (code < 0x800) {
-                        out += static_cast<char>(0xC0 | (code >> 6));
-                        out += static_cast<char>(0x80 | (code & 0x3F));
-                    } else {
-                        out += static_cast<char>(0xE0 | (code >> 12));
-                        out += static_cast<char>(0x80 | ((code >> 6) & 0x3F));
-                        out += static_cast<char>(0x80 | (code & 0x3F));
-                    }
-                }
-                break;
-            default: out += esc; break;
-            }
-        } else {
-            out += c;
-        }
-    }
-    return out;
-}
-
-bool jsonGetBool(const std::string& json, const std::string& key, bool fallback) {
-    size_t pos = jsonFindKey(json, key);
-    if (pos == std::string::npos) return fallback;
-    pos = json.find(':', pos + key.size() + 2);
-    if (pos == std::string::npos) return fallback;
-    pos = json.find_first_not_of(" \t\n\r", pos + 1);
-    if (pos == std::string::npos) return fallback;
-    if (json.compare(pos, 4, "true") == 0) return true;
-    if (json.compare(pos, 5, "false") == 0) return false;
-    return fallback;
 }
 
 // ---------------------------------------------------------------------------
@@ -543,10 +283,6 @@ RectF inflateRect(const RectF& r, REAL amount) {
     return RectF(r.X - amount, r.Y - amount, r.Width + amount * 2, r.Height + amount * 2);
 }
 
-RECT inflateRectPx(const RECT& r, int amount) {
-    return RECT{r.left - amount, r.top - amount, r.right + amount, r.bottom + amount};
-}
-
 // Measures text bounds inside a box; wrapping is allowed so callers get
 // the wrapped height for multi-line content.
 SizeF measureText(Graphics& g, const std::wstring& text, Font& font, REAL boxWidth) {
@@ -572,19 +308,6 @@ const wchar_t* pickFamily(const wchar_t* preferred, const wchar_t* fallback) {
     return probe.GetLastStatus() == Ok ? preferred : fallback;
 }
 
-// GDI+ Font view of an HFONT (caller keeps the HFONT alive).
-std::unique_ptr<Font> fontFromHfont(HFONT hfont) {
-    if (!hfont) return nullptr;
-    LOGFONTW lf{};
-    if (GetObjectW(hfont, sizeof(lf), &lf) == 0) return nullptr;
-    INT style = FontStyleRegular;
-    if (lf.lfWeight >= FW_SEMIBOLD) style |= FontStyleBold;
-    if (lf.lfItalic) style |= FontStyleItalic;
-    REAL em = static_cast<REAL>(-lf.lfHeight);
-    if (em <= 0) em = 13;
-    return std::make_unique<Font>(lf.lfFaceName, em, style, UnitPixel);
-}
-
 Color colorFromRgb(COLORREF c, BYTE alpha = 255) {
     return Color(alpha, static_cast<BYTE>(GetRValue(c)),
                  static_cast<BYTE>(GetGValue(c)), static_cast<BYTE>(GetBValue(c)));
@@ -598,53 +321,13 @@ HFONT makeFont(HWND hwnd, int px, int weight, const wchar_t* face = L"Segoe UI")
 }
 
 // ---------------------------------------------------------------------------
-// DWM chrome helper
+// The invocation bar's buttons
 // ---------------------------------------------------------------------------
 
-void applyCossWindowChrome(HWND hwnd, bool caption) {
-    if (!hwnd) return;
-    BOOL dark = TRUE;
-    DwmSetWindowAttribute(hwnd, 20 /*DWMWA_USE_IMMERSIVE_DARK_MODE*/, &dark, sizeof(dark));
-    int corner = 2; // DWMWCP_ROUND
-    DwmSetWindowAttribute(hwnd, 33 /*DWMWA_WINDOW_CORNER_PREFERENCE*/, &corner, sizeof(corner));
-    COLORREF border = coss::kBorderColor;
-    DwmSetWindowAttribute(hwnd, 34 /*DWMWA_BORDER_COLOR*/, &border, sizeof(border));
-    if (caption) {
-        COLORREF captionColor = coss::kBg;
-        COLORREF textColor = coss::kFg;
-        DwmSetWindowAttribute(hwnd, 35 /*DWMWA_CAPTION_COLOR*/, &captionColor, sizeof(captionColor));
-        DwmSetWindowAttribute(hwnd, 36 /*DWMWA_TEXT_COLOR*/, &textColor, sizeof(textColor));
-    }
-}
+enum BarButton { kBtnGlassMic, kBtnGlassSend, kBtnGlassClose };
 
-// ---------------------------------------------------------------------------
-// coss owner-drawn controls
-// ---------------------------------------------------------------------------
-
-// Button variants stored in ControlState::variant.
-enum CossVariant {
-    kBtnPrimary = 1,
-    kBtnOutline = 2,
-    kBtnGhost = 3,
-    kBtnDestructive = 4,
-    kBtnSelect = 6,   // select trigger (same visuals as an input)
-    kBtnSwitch = 7,   // toggle switch (state in ControlState::on)
-    kBtnGlassMic = 8, // the invocation bar's
-    kBtnGlassSend = 9,
-    kBtnGlassClose = 10,
-};
-
-void invalidateControl(UiEngine* e, HWND control) {
-    (void)e;
-    // Invalidating the owner-draw control itself makes Windows route a
-    // WM_PAINT through the parent as WM_DRAWITEM.
-    if (control) InvalidateRect(control, nullptr, FALSE);
-}
-
-// Subclass for owner-drawn buttons / switches / select trigger: hover,
-// press and hand-cursor feedback. Toggle switches flip ControlState::on.
-LRESULT CALLBACK cossControlProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lParam,
-                                 UINT_PTR, DWORD_PTR refData) {
+// Hover and the hand cursor.
+LRESULT CALLBACK barButtonProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lParam, UINT_PTR, DWORD_PTR refData) {
     UiEngine* e = reinterpret_cast<UiEngine*>(refData);
     if (!e) return DefSubclassProc(hwnd, msg, wParam, lParam);
     auto it = e->controls.find(hwnd);
@@ -655,38 +338,15 @@ LRESULT CALLBACK cossControlProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lPar
             it->second.hovered = true;
             TRACKMOUSEEVENT tme{sizeof(tme), TME_LEAVE, hwnd, 0};
             TrackMouseEvent(&tme);
-            invalidateControl(e, hwnd);
+            InvalidateRect(hwnd, nullptr, FALSE);
         }
         return 0;
     case WM_MOUSELEAVE:
         if (known && it->second.hovered) {
             it->second.hovered = false;
-            invalidateControl(e, hwnd);
+            InvalidateRect(hwnd, nullptr, FALSE);
         }
         return 0;
-    case WM_LBUTTONDOWN:
-        if (known) {
-            it->second.pressed = true;
-            invalidateControl(e, hwnd);
-        }
-        return DefSubclassProc(hwnd, msg, wParam, lParam);
-    case WM_LBUTTONUP:
-        if (known) {
-            it->second.pressed = false;
-            invalidateControl(e, hwnd);
-            if (it->second.variant == kBtnSwitch) {
-                it->second.on = !it->second.on;
-                invalidateControl(e, hwnd);
-            }
-        }
-        return DefSubclassProc(hwnd, msg, wParam, lParam);
-    case WM_KEYDOWN:
-        if (known && it->second.variant == kBtnSwitch && wParam == VK_SPACE) {
-            it->second.on = !it->second.on;
-            invalidateControl(e, hwnd);
-            return 0;
-        }
-        break;
     case WM_SETCURSOR:
         if (known && LOWORD(lParam) == HTCLIENT) {
             SetCursor(LoadCursorW(nullptr, reinterpret_cast<LPCWSTR>(IDC_HAND)));
@@ -700,158 +360,15 @@ LRESULT CALLBACK cossControlProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lPar
     return DefSubclassProc(hwnd, msg, wParam, lParam);
 }
 
-// Paints one coss button variant into a rect. `state` supplies hover/press/on.
-void paintCossButton(Graphics& g, const RectF& rc, int variant,
-                     const UiEngine::ControlState& state, const std::wstring& label,
-                     HFONT fontH, HWND dpiHwnd) {
-    REAL radius = S(dpiHwnd, 8);
-    bool hovered = state.hovered;
-    bool pressed = state.pressed;
-
-    RectF box = rc;
-    GraphicsPath path;
-    roundRectPath(path, box, radius);
-
-    auto fillRound = [&](const Color& c, REAL grow = 0) {
-        GraphicsPath p;
-        roundRectPath(p, grow == 0 ? box : inflateRect(box, -grow), radius);
-        SolidBrush b(c);
-        g.FillPath(&b, &p);
-    };
-
-    COLORREF fillRgb = 0, borderRgb = 0, textRgb = coss::kFg;
-    bool drawBorder = false;
-    bool drawFill = true;
-
-    switch (variant) {
-    case kBtnPrimary:
-        fillRgb = pressed ? coss::kPrimaryPressed : (hovered ? coss::kPrimaryHover : coss::kPrimary);
-        textRgb = coss::kPrimaryFg;
-        break;
-    case kBtnOutline:
-        fillRgb = pressed ? coss::kOutlinePressed : (hovered ? coss::kOutlineHover : coss::kOutlineBg);
-        textRgb = coss::kFg;
-        drawBorder = true;
-        borderRgb = coss::kInputBorderColor;
-        break;
-    case kBtnGhost:
-        drawFill = hovered || pressed;
-        if (drawFill) fillRgb = pressed ? coss::kOutlinePressed : coss::kGhostHover;
-        textRgb = hovered ? coss::kFg : coss::kFgSecondary;
-        break;
-    case kBtnDestructive:
-        textRgb = coss::kDestructiveText;
-        drawBorder = true;
-        {
-            GraphicsPath p;
-            roundRectPath(p, box, radius);
-            SolidBrush b(hovered ? coss::kDestructiveHoverFill : coss::kDestructiveFill);
-            g.FillPath(&b, &p);
-            Pen pen(hovered ? coss::kDestructiveHoverBorder : coss::kDestructiveBorder, 1.0f);
-            g.DrawPath(&pen, &p);
-        }
-        drawFill = false;
-        break;
-    case kBtnSelect:
-        fillRgb = coss::kInputBg;
-        textRgb = coss::kFg;
-        drawBorder = true;
-        borderRgb = hovered ? coss::kInputBorderHoverColor : coss::kInputBorderColor;
-        break;
-    default:
-        fillRgb = coss::kOutlineBg;
-        break;
-    }
-
-    if (variant == kBtnSwitch) {
-        // 38x22 pill track + 16px thumb.
-        REAL tw = S(dpiHwnd, 38), th = S(dpiHwnd, 22);
-        RectF track(box.X + (box.Width - tw) / 2, box.Y + (box.Height - th) / 2, tw, th);
-        GraphicsPath tp;
-        roundRectPath(tp, track, th / 2);
-        SolidBrush tb(state.on ? colorFromRgb(coss::kPrimary) : colorFromRgb(coss::kTrackOff));
-        g.FillPath(&tb, &tp);
-        if (!state.on) {
-            Pen tp2(Color(255, 58, 58, 66), 1.0f);
-            g.DrawPath(&tp2, &tp);
-        }
-        REAL thumb = S(dpiHwnd, 16);
-        REAL tx = state.on ? track.X + tw - thumb - S(dpiHwnd, 3) : track.X + S(dpiHwnd, 3);
-        REAL ty = track.Y + (th - thumb) / 2;
-        SolidBrush thb(state.on ? colorFromRgb(coss::kThumbOn) : colorFromRgb(coss::kThumbOff));
-        g.FillEllipse(&thb, tx, ty, thumb, thumb);
-        return;
-    }
-
-    if (drawFill) {
-        SolidBrush fb(Color(255, GetRValue(fillRgb), GetGValue(fillRgb), GetBValue(fillRgb)));
-        g.FillPath(&fb, &path);
-    }
-    if (drawBorder) {
-        Pen bp(Color(255, GetRValue(borderRgb), GetGValue(borderRgb), GetBValue(borderRgb)), 1.0f);
-        g.DrawPath(&bp, &path);
-        // Subtle 1px bottom inner shadow for outline/primary-adjacent depth.
-        if (variant == kBtnOutline) {
-            Pen sp(Color(40, 0, 0, 0), 1.0f);
-            g.DrawLine(&sp, box.X + radius, box.Y + box.Height - 1.5f,
-                       box.X + box.Width - radius, box.Y + box.Height - 1.5f);
-        }
-    }
-
-    // Select trigger: left-aligned label + vector chevron on the right.
-    if (variant == kBtnSelect) {
-        std::unique_ptr<Font> sfnt = fontFromHfont(fontH);
-        if (sfnt && !label.empty()) {
-            SolidBrush tb(Color(255, GetRValue(textRgb), GetGValue(textRgb), GetBValue(textRgb)));
-            StringFormat sf;
-            sf.SetLineAlignment(StringAlignmentCenter);
-            sf.SetTrimming(StringTrimmingEllipsisCharacter);
-            RectF tr(box.X + S(dpiHwnd, 12), box.Y,
-                     box.Width - S(dpiHwnd, 44), box.Height);
-            g.DrawString(label.c_str(), -1, sfnt.get(), tr, &sf, &tb);
-        }
-        REAL cx = box.X + box.Width - S(dpiHwnd, 20);
-        REAL cy = box.Y + box.Height / 2;
-        REAL s = S(dpiHwnd, 4);
-        Pen ch(Color(255, GetRValue(coss::kMutedFg), GetGValue(coss::kMutedFg), GetBValue(coss::kMutedFg)),
-               S(dpiHwnd, 1.5f));
-        ch.SetStartCap(LineCapRound);
-        ch.SetEndCap(LineCapRound);
-        g.DrawLine(&ch, cx - s, cy - s * 0.3f, cx, cy + s * 0.5f);
-        g.DrawLine(&ch, cx, cy + s * 0.5f, cx + s, cy - s * 0.3f);
-        return;
-    }
-
-    // Text.
-    std::unique_ptr<Font> f = fontFromHfont(fontH);
-    if (!f) return;
-    SolidBrush tb(Color(255, GetRValue(textRgb), GetGValue(textRgb), GetBValue(textRgb)));
-    StringFormat sf;
-    sf.SetAlignment(StringAlignmentCenter);
-    sf.SetLineAlignment(StringAlignmentCenter);
-    sf.SetTrimming(StringTrimmingEllipsisCharacter);
-    RectF textRect = box;
-    if (!label.empty()) {
-        g.DrawString(label.c_str(), -1, f.get(), textRect, &sf, &tb);
-    }
-}
-
 void drawInvocation(UiEngine* e, HWND hwnd, Graphics& g);
 void drawInvocationButton(Graphics& g, const RectF& r, int variant, const UiEngine::ControlState& state, REAL s);
 
-// WM_DRAWITEM dispatcher for owner-drawn children. Returns true when the
-// item was a coss control and got painted.
-bool drawOwnerDrawItem(UiEngine* e, HWND parent, const DRAWITEMSTRUCT* dis) {
+// WM_DRAWITEM of a button of the bar.
+bool drawBarButton(UiEngine* e, HWND parent, const DRAWITEMSTRUCT* dis) {
     if (!e || !dis || dis->CtlType != ODT_BUTTON) return false;
     HWND item = dis->hwndItem;
-    auto it = e->controls.find(item);
-    int variant = it != e->controls.end() ? it->second.variant : kBtnOutline;
-    UiEngine::ControlState state;
-    if (it != e->controls.end()) state = it->second;
-    if ((dis->itemState & ODS_DISABLED) && variant != kBtnSwitch) {
-        // Dimmed pass: reuse ghost look.
-        variant = kBtnGhost;
-    }
+    const auto it = e->controls.find(item);
+    if (it == e->controls.end()) return false;
     // Double-buffer the item.
     RECT rc = dis->rcItem;
     int w = rc.right - rc.left, h = rc.bottom - rc.top;
@@ -862,42 +379,13 @@ bool drawOwnerDrawItem(UiEngine* e, HWND parent, const DRAWITEMSTRUCT* dis) {
     Graphics g(memDC);
     g.SetSmoothingMode(SmoothingModeAntiAlias);
     g.SetTextRenderingHint(TextRenderingHintAntiAliasGridFit);
-    g.SetCompositingQuality(CompositingQualityHighQuality);
-    if (variant >= kBtnGlassMic) {
-        g.SetCompositingQuality(CompositingQualityDefault); // the same blending as the glass around it
-        POINT origin{0, 0};
-        MapWindowPoints(item, parent, &origin, 1);
-        const GraphicsState saved = g.Save();
-        g.TranslateTransform(static_cast<REAL>(-origin.x), static_cast<REAL>(-origin.y));
-        drawInvocation(e, parent, g);
-        g.Restore(saved);
-        drawInvocationButton(g, RectF(0, 0, static_cast<REAL>(w), static_cast<REAL>(h)), variant, state, S(parent, 1.0f));
-        BitBlt(dis->hDC, rc.left, rc.top, w, h, memDC, 0, 0, SRCCOPY);
-        SelectObject(memDC, oldBmp);
-        DeleteObject(bmp);
-        DeleteDC(memDC);
-        return true;
-    }
-    // Clear behind the control: the select trigger and the switches sit on a
-    // card panel, so their anti-aliased edges blend into kCardBg; everything
-    // else sits on the window background.
-    const int kind = it != e->controls.end() ? it->second.variant : variant;
-    COLORREF clearRgb = (kind == kBtnSelect || kind == kBtnSwitch) ? coss::kCardBg : coss::kBg;
-    SolidBrush clear(Color(255, GetRValue(clearRgb), GetGValue(clearRgb), GetBValue(clearRgb)));
-    g.FillRectangle(&clear, 0, 0, w, h);
-    HFONT hf = reinterpret_cast<HFONT>(SendMessageW(item, WM_GETFONT, 0, 0));
-    std::wstring text;
-    int len = GetWindowTextLengthW(item);
-    if (len > 0) {
-        text.resize(static_cast<size_t>(len + 1));
-        GetWindowTextW(item, text.data(), len + 1);
-        text.resize(static_cast<size_t>(len));
-    }
-    // Inset the painted control slightly so the 1px border's anti-aliased
-    // edge never clips against the HWND boundary.
-    REAL inset = (variant == kBtnSelect) ? 1.0f : 0.5f;
-    RectF box(inset, inset, static_cast<REAL>(w) - inset * 2, static_cast<REAL>(h) - inset * 2);
-    paintCossButton(g, box, variant, state, text, hf, parent);
+    POINT origin{0, 0};
+    MapWindowPoints(item, parent, &origin, 1);
+    const GraphicsState saved = g.Save();
+    g.TranslateTransform(static_cast<REAL>(-origin.x), static_cast<REAL>(-origin.y));
+    drawInvocation(e, parent, g);
+    g.Restore(saved);
+    drawInvocationButton(g, RectF(0, 0, static_cast<REAL>(w), static_cast<REAL>(h)), it->second.variant, it->second, S(parent, 1.0f));
     BitBlt(dis->hDC, rc.left, rc.top, w, h, memDC, 0, 0, SRCCOPY);
     SelectObject(memDC, oldBmp);
     DeleteObject(bmp);
@@ -905,8 +393,8 @@ bool drawOwnerDrawItem(UiEngine* e, HWND parent, const DRAWITEMSTRUCT* dis) {
     return true;
 }
 
-HWND createCossButton(HWND parent, const wchar_t* text, int id, int x, int y, int w, int h,
-                      int variant, HFONT font, HINSTANCE inst) {
+HWND createBarButton(HWND parent, const wchar_t* text, int id, int x, int y, int w, int h,
+                     int variant, HFONT font, HINSTANCE inst) {
     HWND btn = CreateWindowExW(0, L"BUTTON", text,
                                WS_CHILD | WS_VISIBLE | BS_OWNERDRAW | WS_TABSTOP,
                                x, y, w, h, parent, reinterpret_cast<HMENU>(id), inst, nullptr);
@@ -915,490 +403,9 @@ HWND createCossButton(HWND parent, const wchar_t* text, int id, int x, int y, in
     UiEngine* e = g_engine;
     if (e) {
         e->controls[btn].variant = variant;
-        SetWindowSubclass(btn, cossControlProc, 2, reinterpret_cast<DWORD_PTR>(e));
+        SetWindowSubclass(btn, barButtonProc, 2, reinterpret_cast<DWORD_PTR>(e));
     }
     return btn;
-}
-
-// ---------------------------------------------------------------------------
-// Borderless coss::Input (outer box painted by the parent)
-// ---------------------------------------------------------------------------
-
-UiEngine::InputFieldBox* findInputBox(UiEngine* e, HWND edit) {
-    for (auto& box : e->inputBoxes) {
-        if (box.edit == edit) return &box;
-    }
-    return nullptr;
-}
-
-UiEngine::InputFieldBox* ensureInputBox(UiEngine* e, HWND parent, HWND edit, const RECT& box) {
-    for (auto& b : e->inputBoxes) {
-        if (b.edit == edit) {
-            b.box = box;
-            return &b;
-        }
-    }
-    UiEngine::InputFieldBox b;
-    b.parent = parent;
-    b.edit = edit;
-    b.box = box;
-    e->inputBoxes.push_back(b);
-    return &e->inputBoxes.back();
-}
-
-void positionInputEdit(UiEngine* e, UiEngine::InputFieldBox& box) {
-    if (!box.edit || !box.parent) return;
-    int insetX = S(box.parent, 12);
-    int insetY = S(box.parent, 4);
-    int editH = (box.box.bottom - box.box.top) - insetY * 2;
-    if (editH < S(box.parent, 18)) editH = S(box.parent, 18);
-    int editY = box.box.top + ((box.box.bottom - box.box.top) - editH) / 2;
-    SetWindowPos(box.edit, nullptr,
-                 box.box.left + insetX, editY,
-                 (box.box.right - box.box.left) - insetX * 2, editH,
-                 SWP_NOZORDER | SWP_NOACTIVATE);
-}
-
-// Subclass for EDIT children: focus/hover drive the parent's painted frame.
-LRESULT CALLBACK cossEditProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lParam,
-                              UINT_PTR, DWORD_PTR refData) {
-    UiEngine* e = reinterpret_cast<UiEngine*>(refData);
-    if (!e) return DefSubclassProc(hwnd, msg, wParam, lParam);
-    UiEngine::InputFieldBox* box = findInputBox(e, hwnd);
-    switch (msg) {
-    case WM_SETFOCUS:
-    case WM_KILLFOCUS:
-        if (box) {
-            box->focused = (msg == WM_SETFOCUS);
-            if (box->parent) {
-                RECT rc = inflateRectPx(box->box, S(box->parent, 4));
-                InvalidateRect(box->parent, &rc, FALSE);
-            }
-        }
-        break;
-    case WM_MOUSEMOVE:
-        if (box && !box->hovered) {
-            box->hovered = true;
-            TRACKMOUSEEVENT tme{sizeof(tme), TME_LEAVE, hwnd, 0};
-            TrackMouseEvent(&tme);
-            if (box->parent) {
-                RECT rc = inflateRectPx(box->box, S(box->parent, 4));
-                InvalidateRect(box->parent, &rc, FALSE);
-            }
-        }
-        break;
-    case WM_MOUSELEAVE:
-        if (box && box->hovered) {
-            box->hovered = false;
-            if (box->parent) {
-                RECT rc = inflateRectPx(box->box, S(box->parent, 4));
-                InvalidateRect(box->parent, &rc, FALSE);
-            }
-        }
-        break;
-    }
-    return DefSubclassProc(hwnd, msg, wParam, lParam);
-}
-
-HWND createCossInput(HWND parent, int id, const RECT& box, bool password, HFONT font,
-                     HINSTANCE inst, const wchar_t* cue) {
-    DWORD style = WS_CHILD | WS_VISIBLE | ES_AUTOHSCROLL | WS_TABSTOP;
-    if (password) style |= ES_PASSWORD;
-    HWND edit = CreateWindowExW(0, L"EDIT", L"", style,
-                                box.left, box.top, box.right - box.left, box.bottom - box.top,
-                                parent, reinterpret_cast<HMENU>(id), inst, nullptr);
-    if (!edit) return nullptr;
-    if (font) SendMessageW(edit, WM_SETFONT, reinterpret_cast<WPARAM>(font), TRUE);
-    UiEngine* e = g_engine;
-    if (e) {
-        UiEngine::InputFieldBox* ib = ensureInputBox(e, parent, edit, box);
-        positionInputEdit(e, *ib);
-        SetWindowSubclass(edit, cossEditProc, 3, reinterpret_cast<DWORD_PTR>(e));
-    }
-    if (cue && *cue) {
-#ifdef EM_SETCUEBANNER
-        SendMessageW(edit, EM_SETCUEBANNER, TRUE, reinterpret_cast<LPARAM>(cue));
-#endif
-    }
-    return edit;
-}
-
-// Paints all coss::Input containers belonging to `parent`.
-void paintInputBoxes(UiEngine* e, HWND parent, Graphics& g) {
-    for (auto& box : e->inputBoxes) {
-        if (box.parent != parent) continue;
-        RectF rc(static_cast<REAL>(box.box.left), static_cast<REAL>(box.box.top),
-                 static_cast<REAL>(box.box.right - box.box.left),
-                 static_cast<REAL>(box.box.bottom - box.box.top));
-        REAL radius = S(parent, 8);
-        GraphicsPath path;
-        roundRectPath(path, rc, radius);
-        SolidBrush fill(Color(255, GetRValue(coss::kInputBg), GetGValue(coss::kInputBg), GetBValue(coss::kInputBg)));
-        g.FillPath(&fill, &path);
-        Color border = box.focused ? coss::kFocusBorder
-                     : box.hovered ? coss::kInputBorderHover : coss::kInputBorder;
-        Pen pen(border, 1.0f);
-        g.DrawPath(&pen, &path);
-        if (box.focused) {
-            // Soft 2px focus ring just outside the container.
-            GraphicsPath ringPath;
-            roundRectPath(ringPath, inflateRect(rc, S(parent, 2)), radius + S(parent, 2));
-            Pen ring(coss::kFocusRing, S(parent, 2.0f));
-            g.DrawPath(&ring, &ringPath);
-        }
-    }
-}
-
-// ---------------------------------------------------------------------------
-// Select dropdown (coss::Select)
-// ---------------------------------------------------------------------------
-
-const wchar_t* kProviderItems[] = {
-    L"QuebraGalho",
-    L"QuebraGalho (Anthropic)",
-    L"OpenCode",
-    L"OpenCode (Plano Go)",
-    L"openAICompatible",
-    L"anthropic",
-    L"gemini",
-    L"jev",
-    L"OpenRouter",
-    L"Claude (assinatura)",
-};
-constexpr int kProviderCount = 10;
-
-std::string providerLabelUtf8(int index) {
-    if (index < 0 || index >= kProviderCount) return {};
-    return utf8FromWide(kProviderItems[index]);
-}
-
-int providerIndexForLabel(const std::string& utf8) {
-    std::wstring wanted = wideFromUtf8(utf8);
-    for (int i = 0; i < kProviderCount; ++i) {
-        if (_wcsicmp(kProviderItems[i], wanted.c_str()) == 0) return i;
-    }
-    return -1;
-}
-
-// Keeps the select trigger's window text in sync with selectedProvider —
-// WM_DRAWITEM reads the label via GetWindowText.
-void syncSelectTriggerText(UiEngine* e) {
-    if (e->settingsProvider && e->selectedProvider >= 0 && e->selectedProvider < kProviderCount) {
-        SetWindowTextW(e->settingsProvider, kProviderItems[e->selectedProvider]);
-        invalidateControl(e, e->settingsProvider);
-    }
-}
-
-std::string editTextUtf8(HWND hwnd) {
-    if (!hwnd) return {};
-    int len = GetWindowTextLengthW(hwnd);
-    if (len <= 0) return {};
-    std::wstring buf(static_cast<size_t>(len + 1), L'\0');
-    GetWindowTextW(hwnd, buf.data(), len + 1);
-    buf.resize(static_cast<size_t>(len));
-    return utf8FromWide(buf);
-}
-
-void setEditTextUtf8(HWND hwnd, const std::string& value) {
-    if (hwnd) SetWindowTextW(hwnd, wideFromUtf8(value).c_str());
-}
-
-// Preset auto-fill on provider switch: only overwrite fields that are empty
-// or still hold a known preset value, so custom endpoints survive.
-void applyProviderPreset(UiEngine* e, const std::string& provider) {
-    static const char* kPresetURLs[] = {
-        "https://api.quebragalho.dev/v1",
-        "https://api.quebragalho.dev",
-        "https://opencode.ai/inference/anthropic",
-        "https://opencode.ai/inference/openai/v1",
-        "https://opencode.ai/inference/go/anthropic",
-        "https://opencode.ai/inference/go/openai/v1",
-        "https://api.openai.com/v1",
-        "https://api.anthropic.com",
-        "https://openrouter.ai/api/v1",
-    };
-    std::string currentURL = editTextUtf8(e->settingsBaseURL);
-    bool urlIsPreset = currentURL.empty();
-    for (const char* preset : kPresetURLs) {
-        if (currentURL == preset) { urlIsPreset = true; break; }
-    }
-    std::string newURL;
-    std::string newModel;
-    bool clearURL = false;
-    if (provider == "QuebraGalho") {
-        newURL = "https://api.quebragalho.dev/v1";
-        newModel = "muse-ember-1.1";
-    } else if (provider == "QuebraGalho (Anthropic)") {
-        newURL = "https://api.quebragalho.dev";
-        newModel = "muse-ember-1.1";
-    } else if (provider == "OpenCode") {
-        newURL = "https://opencode.ai/inference/anthropic";
-        newModel = "claude-haiku-5-5";
-    } else if (provider == "OpenCode (Plano Go)") {
-        newURL = "https://opencode.ai/inference/go/anthropic";
-        newModel = "claude-haiku-5-5";
-    } else if (provider == "openAICompatible") {
-        newURL = "https://api.openai.com/v1";
-    } else if (provider == "anthropic") {
-        newURL = "https://api.anthropic.com";
-    } else if (provider == "gemini" || provider == "jev" || provider == "Claude (assinatura)") {
-        clearURL = true;
-    } else if (provider == "OpenRouter") {
-        newURL = "https://openrouter.ai/api/v1";
-    }
-    if (urlIsPreset) {
-        if (clearURL) setEditTextUtf8(e->settingsBaseURL, "");
-        else if (!newURL.empty()) setEditTextUtf8(e->settingsBaseURL, newURL);
-    }
-    std::string currentModel = editTextUtf8(e->settingsModel);
-    if (provider == "Claude (assinatura)") newModel = "sonnet";
-    // "sonnet" is only that preset's: no other provider keeps it.
-    if (currentModel == "sonnet" ||
-        (!newModel.empty() && (currentModel.empty() || currentModel == "muse-ember-1.1" || currentModel == "claude-haiku-5-5"))) {
-        setEditTextUtf8(e->settingsModel, newModel);
-    }
-}
-
-void updateProviderFields(UiEngine* e) {
-    if (!e) return;
-    std::string label = (e->selectedProvider >= 0 && e->selectedProvider < kProviderCount)
-        ? providerLabelUtf8(e->selectedProvider) : "";
-    bool subscription = label == "Claude (assinatura)";
-    bool openCode = label == "OpenCode" || label == "OpenCode (Plano Go)";
-    bool sharedKey = openCode || label == "QuebraGalho" || label == "QuebraGalho (Anthropic)";
-    EnableWindow(e->settingsBaseURL, (subscription || openCode) ? FALSE : TRUE);
-    EnableWindow(e->settingsApiKey, subscription ? FALSE : TRUE);
-    if (e->settingsShareDecision) {
-        EnableWindow(e->settingsShareDecision, sharedKey ? TRUE : FALSE);
-        if (!sharedKey) e->controls[e->settingsShareDecision].on = false;
-        invalidateControl(e, e->settingsShareDecision);
-    }
-    if (e->settingsBaseURL) InvalidateRect(e->settingsBaseURL, nullptr, FALSE);
-    if (e->settingsApiKey) InvalidateRect(e->settingsApiKey, nullptr, FALSE);
-}
-
-void closeSelectPopup(UiEngine* e) {
-    if (e->selectPopup) {
-        DestroyWindow(e->selectPopup);
-        e->selectPopup = nullptr;
-    }
-    e->selectAnchor = nullptr;
-    e->selectHover = -1;
-    if (e->settingsProvider) {
-        auto it = e->controls.find(e->settingsProvider);
-        if (it != e->controls.end()) it->second.on = false;
-        invalidateControl(e, e->settingsProvider);
-    }
-}
-
-void applyProviderSelection(UiEngine* e, int index) {
-    if (index < 0 || index >= kProviderCount) return;
-    e->selectedProvider = index;
-    syncSelectTriggerText(e);
-    applyProviderPreset(e, providerLabelUtf8(index));
-    updateProviderFields(e);
-}
-
-LRESULT CALLBACK selectPopupProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lParam);
-
-void openSelectPopup(UiEngine* e) {
-    if (!e || !e->settingsProvider || !e->settingsHwnd) return;
-    if (e->selectPopup) {
-        closeSelectPopup(e);
-        return;
-    }
-    static bool registered = false;
-    if (!registered) {
-        WNDCLASSEXW wc{};
-        wc.cbSize = sizeof(wc);
-        wc.lpfnWndProc = selectPopupProc;
-        wc.hInstance = GetModuleHandleW(nullptr);
-        wc.lpszClassName = L"VersaillesSelectPopup";
-        wc.hbrBackground = CreateSolidBrush(coss::kPopoverBg);
-        RegisterClassExW(&wc);
-        registered = true;
-    }
-    RECT anchor{};
-    GetWindowRect(e->settingsProvider, &anchor);
-    int w = anchor.right - anchor.left;
-    int itemH = S(e->settingsHwnd, 34);
-    int pad = S(e->settingsHwnd, 6);
-    int h = pad * 2 + itemH * kProviderCount;
-    int x = anchor.left;
-    int y = anchor.bottom + S(e->settingsHwnd, 4);
-    // Clamp inside the primary work area.
-    RECT work{};
-    SystemParametersInfoW(SPI_GETWORKAREA, 0, &work, 0);
-    if (x + w > work.right) x = work.right - w;
-    if (x < work.left) x = work.left;
-    if (y + h > work.bottom) y = anchor.top - h - S(e->settingsHwnd, 4);
-    if (y < work.top) y = work.top;
-
-    e->selectPopup = CreateWindowExW(
-        WS_EX_TOPMOST | WS_EX_TOOLWINDOW,
-        L"VersaillesSelectPopup", L"",
-        WS_POPUP,
-        x, y, w, h,
-        nullptr, nullptr, GetModuleHandleW(nullptr), nullptr);
-    if (!e->selectPopup) return;
-    SetWindowLongPtrW(e->selectPopup, GWLP_USERDATA, reinterpret_cast<LONG_PTR>(e));
-    applyCossWindowChrome(e->selectPopup, false);
-    e->selectAnchor = e->settingsProvider;
-    e->selectHover = e->selectedProvider;
-    if (auto it = e->controls.find(e->settingsProvider); it != e->controls.end()) {
-        it->second.on = true;
-        invalidateControl(e, e->settingsProvider);
-    }
-    ShowWindow(e->selectPopup, SW_SHOW);
-    SetForegroundWindow(e->selectPopup);
-    SetFocus(e->selectPopup);
-}
-
-int selectPopupItemAt(HWND hwnd, int clientY) {
-    int itemH = S(hwnd, 34);
-    int pad = S(hwnd, 6);
-    int index = (clientY - pad) / itemH;
-    if (index < 0 || index >= kProviderCount) return -1;
-    if (clientY < pad || clientY >= pad + itemH * kProviderCount) return -1;
-    return index;
-}
-
-LRESULT CALLBACK selectPopupProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lParam) {
-    UiEngine* e = reinterpret_cast<UiEngine*>(GetWindowLongPtrW(hwnd, GWLP_USERDATA));
-    if (!e && msg != WM_NCDESTROY && msg != WM_DESTROY) {
-        return DefWindowProcW(hwnd, msg, wParam, lParam);
-    }
-    switch (msg) {
-    case WM_PAINT: {
-        PAINTSTRUCT ps;
-        HDC hdc = BeginPaint(hwnd, &ps);
-        RECT rc{};
-        GetClientRect(hwnd, &rc);
-        int w = rc.right - rc.left, h = rc.bottom - rc.top;
-        HDC memDC = CreateCompatibleDC(hdc);
-        HBITMAP bmp = CreateCompatibleBitmap(hdc, w, h);
-        HGDIOBJ oldBmp = SelectObject(memDC, bmp);
-        Graphics g(memDC);
-        g.SetSmoothingMode(SmoothingModeAntiAlias);
-        g.SetTextRenderingHint(TextRenderingHintAntiAliasGridFit);
-        SolidBrush bg(Color(255, GetRValue(coss::kPopoverBg), GetGValue(coss::kPopoverBg), GetBValue(coss::kPopoverBg)));
-        g.FillRectangle(&bg, 0, 0, w, h);
-        // 1px border.
-        Pen borderPen(coss::kBorder, 1.0f);
-        g.DrawRectangle(&borderPen, 0.5f, 0.5f, w - 1.0f, h - 1.0f);
-
-        FontFamily family(pickFamily(L"Segoe UI Variable Text", L"Segoe UI"));
-        Font itemFont(&family, S(hwnd, 13.0f), FontStyleRegular, UnitPixel);
-        SolidBrush textBrush(Color(255, GetRValue(coss::kFg), GetGValue(coss::kFg), GetBValue(coss::kFg)));
-        SolidBrush hoverBrush(Color(255, GetRValue(coss::kMenuItemHover), GetGValue(coss::kMenuItemHover), GetBValue(coss::kMenuItemHover)));
-        Pen checkPen(Color(255, GetRValue(coss::kFg), GetGValue(coss::kFg), GetBValue(coss::kFg)), S(hwnd, 1.6f));
-        checkPen.SetStartCap(LineCapRound);
-        checkPen.SetEndCap(LineCapRound);
-        checkPen.SetLineJoin(LineJoinRound);
-
-        int itemH = S(hwnd, 34);
-        int pad = S(hwnd, 6);
-        for (int i = 0; i < kProviderCount; ++i) {
-            int iy = pad + i * itemH;
-            if (e && i == e->selectHover) {
-                RectF hr(static_cast<REAL>(pad + S(hwnd, 3)), static_cast<REAL>(iy + S(hwnd, 2)),
-                         static_cast<REAL>(w - pad * 2 - S(hwnd, 6)), static_cast<REAL>(itemH - S(hwnd, 4)));
-                GraphicsPath hp;
-                roundRectPath(hp, hr, S(hwnd, 6));
-                g.FillPath(&hoverBrush, &hp);
-            }
-            // Checkmark on the selected item (right side).
-            if (e && i == e->selectedProvider) {
-                REAL cx = static_cast<REAL>(w - pad - S(hwnd, 16));
-                REAL cy = static_cast<REAL>(iy + itemH / 2);
-                REAL s = S(hwnd, 4);
-                g.DrawLine(&checkPen, cx - s, cy, cx - s * 0.25f, cy + s * 0.75f);
-                g.DrawLine(&checkPen, cx - s * 0.25f, cy + s * 0.75f, cx + s, cy - s * 0.8f);
-            }
-            StringFormat sf;
-            sf.SetLineAlignment(StringAlignmentCenter);
-            sf.SetTrimming(StringTrimmingEllipsisCharacter);
-            RectF tr(static_cast<REAL>(pad + S(hwnd, 12)), static_cast<REAL>(iy),
-                     static_cast<REAL>(w - pad * 2 - S(hwnd, 40)), static_cast<REAL>(itemH));
-            g.DrawString(kProviderItems[i], -1, &itemFont, tr, &sf, &textBrush);
-        }
-        BitBlt(hdc, 0, 0, w, h, memDC, 0, 0, SRCCOPY);
-        SelectObject(memDC, oldBmp);
-        DeleteObject(bmp);
-        DeleteDC(memDC);
-        EndPaint(hwnd, &ps);
-        return 0;
-    }
-    case WM_MOUSEMOVE: {
-        int idx = selectPopupItemAt(hwnd, GET_Y_LPARAM(lParam));
-        if (idx != e->selectHover) {
-            e->selectHover = idx;
-            InvalidateRect(hwnd, nullptr, FALSE);
-        }
-        TRACKMOUSEEVENT tme{sizeof(tme), TME_LEAVE, hwnd, 0};
-        TrackMouseEvent(&tme);
-        return 0;
-    }
-    case WM_MOUSELEAVE:
-        if (e->selectHover != -1) {
-            e->selectHover = -1;
-            InvalidateRect(hwnd, nullptr, FALSE);
-        }
-        return 0;
-    case WM_LBUTTONDOWN: {
-        int idx = selectPopupItemAt(hwnd, GET_Y_LPARAM(lParam));
-        if (idx >= 0 && e) {
-            applyProviderSelection(e, idx);
-            closeSelectPopup(e);
-            SetFocus(e->settingsHwnd);
-        }
-        return 0;
-    }
-    case WM_KEYDOWN:
-        if (!e) break;
-        if (wParam == VK_UP || wParam == VK_DOWN) {
-            int cur = e->selectHover < 0 ? e->selectedProvider : e->selectHover;
-            int next = cur + (wParam == VK_DOWN ? 1 : -1);
-            if (next < 0) next = kProviderCount - 1;
-            if (next >= kProviderCount) next = 0;
-            e->selectHover = next;
-            InvalidateRect(hwnd, nullptr, FALSE);
-            return 0;
-        }
-        if (wParam == VK_RETURN) {
-            int idx = e->selectHover >= 0 ? e->selectHover : e->selectedProvider;
-            applyProviderSelection(e, idx);
-            closeSelectPopup(e);
-            SetFocus(e->settingsHwnd);
-            return 0;
-        }
-        if (wParam == VK_ESCAPE) {
-            closeSelectPopup(e);
-            SetFocus(e->settingsHwnd);
-            return 0;
-        }
-        break;
-    case WM_ACTIVATE:
-        if (e && LOWORD(wParam) == WA_INACTIVE) {
-            closeSelectPopup(e);
-        }
-        return 0;
-    case WM_ERASEBKGND:
-        return 1;
-    case WM_DESTROY:
-        if (e) {
-            e->selectPopup = nullptr;
-            e->selectAnchor = nullptr;
-            e->selectHover = -1;
-            if (e->settingsProvider) {
-                auto it = e->controls.find(e->settingsProvider);
-                if (it != e->controls.end()) it->second.on = false;
-                invalidateControl(e, e->settingsProvider);
-            }
-        }
-        return 0;
-    }
-    return DefWindowProcW(hwnd, msg, wParam, lParam);
 }
 
 // ---------------------------------------------------------------------------
@@ -1495,30 +502,6 @@ PillLayout computePillLayout(UiEngine* e, Graphics& g, PillFonts& fonts, REAL s)
         L.stopButton = place(10 * s, 36 * s);
     }
     return L;
-}
-
-// Draws a coss Badge pill (tinted fill + border + dot + text).
-void drawBadge(Graphics& g, const RectF& rc, const std::wstring& text, Font& font,
-               COLORREF dotColor, const Color& fill, const Color& border, const Color& textColor) {
-    GraphicsPath path;
-    roundRectPath(path, rc, rc.Height / 2);
-    SolidBrush fb(fill);
-    g.FillPath(&fb, &path);
-    Pen bp(border, 1.0f);
-    g.DrawPath(&bp, &path);
-    // Dot.
-    REAL dot = rc.Height * 0.32f;
-    REAL dx = rc.X + rc.Height * 0.32f;
-    REAL dy = rc.Y + (rc.Height - dot) / 2;
-    SolidBrush db(Color(255, GetRValue(dotColor), GetGValue(dotColor), GetBValue(dotColor)));
-    g.FillEllipse(&db, dx, dy, dot, dot);
-    // Text after dot.
-    SolidBrush tb(textColor);
-    StringFormat sf;
-    sf.SetLineAlignment(StringAlignmentCenter);
-    sf.SetTrimming(StringTrimmingEllipsisCharacter);
-    RectF tr(rc.X + rc.Height * 0.75f, rc.Y, rc.Width - rc.Height * 0.85f, rc.Height);
-    g.DrawString(text.c_str(), -1, &font, tr, &sf, &tb);
 }
 
 // Runs `draw` into `g`, `opacity` of it.
@@ -2131,11 +1114,9 @@ void drawInvocation(UiEngine* e, HWND hwnd, Graphics& g) {
     line.SetLineAlignment(StringAlignmentCenter);
     const std::wstring title = !e->invocationStatusText.empty() ? wideFromUtf8(e->invocationStatusText)
         : e->invocationListening ? L"Ouvindo. Fale ou digite." : L"Pronto. Fale ou digite.";
-    const wchar_t* shortcut = !e->registeredHotkeyVk ? L""
-        : e->registeredHotkeyMods & MOD_SHIFT ? L"Ctrl+Shift+Space" : L"Ctrl+Alt+Space";
     const REAL width = L.btnVoice.left - 60 * s;
     g.DrawString(title.c_str(), -1, &fonts.title, RectF(54 * s, 11 * s, width, 21 * s), &line, &primary);
-    g.DrawString(shortcut, -1, &fonts.hint, RectF(54 * s, 31 * s, width, 17 * s), &line, &secondary);
+    g.DrawString(e->hotkeyName.c_str(), -1, &fonts.hint, RectF(54 * s, 31 * s, width, 17 * s), &line, &secondary);
 
     GraphicsPath field;
     roundRectPath(field, RectF(L.field.left + s / 2, L.field.top + s / 2, L.field.right - L.field.left - s, L.field.bottom - L.field.top - s), 14 * s);
@@ -2207,7 +1188,7 @@ void createInvocationBar(UiEngine* e) {
     SetWindowSubclass(e->invocationEdit, invocationEditSubclassProc, 1, reinterpret_cast<DWORD_PTR>(e));
 
     const auto button = [&](const wchar_t* name, int id, const RECT& r, int variant) {
-        createCossButton(e->invocationHwnd, name, id, r.left, r.top, r.right - r.left, r.bottom - r.top, variant, editFont, wc.hInstance);
+        createBarButton(e->invocationHwnd, name, id, r.left, r.top, r.right - r.left, r.bottom - r.top, variant, editFont, wc.hInstance);
     };
     button(L"Enviar", ID_INV_SEND, L.btnSend, kBtnGlassSend);
     button(L"Falar", ID_INV_VOICE, L.btnVoice, kBtnGlassMic);
@@ -2259,7 +1240,7 @@ LRESULT CALLBACK invocationBarProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lP
     }
     if (msg == WM_DRAWITEM && eng) {
         const DRAWITEMSTRUCT* dis = reinterpret_cast<const DRAWITEMSTRUCT*>(lParam);
-        if (drawOwnerDrawItem(eng, hwnd, dis)) return TRUE;
+        if (drawBarButton(eng, hwnd, dis)) return TRUE;
     }
     if (msg == WM_PAINT) {
         PAINTSTRUCT ps;
@@ -2302,805 +1283,6 @@ LRESULT CALLBACK invocationBarProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lP
         return 0;
     }
     return DefWindowProcW(hwnd, msg, wParam, lParam);
-}
-
-// ---------------------------------------------------------------------------
-// Settings & onboarding window — coss layout
-// ---------------------------------------------------------------------------
-
-constexpr int ID_SET_PROVIDER = 3001;
-constexpr int ID_SET_BASEURL = 3002;
-constexpr int ID_SET_MODEL = 3003;
-constexpr int ID_SET_APIKEY = 3004;
-constexpr int ID_SET_STT_ENABLED = 3005;
-constexpr int ID_SET_STT_MODEL = 3006;
-constexpr int ID_SET_SILENT = 3007;
-constexpr int ID_SET_STATUS = 3008;
-constexpr int ID_SET_TEST = 3009;
-constexpr int ID_SET_SAVE = 3010;
-constexpr int ID_SET_CLOSE = 3011;
-constexpr int ID_SET_BROWSER_HISTORY = 3012;
-constexpr int ID_SET_LOWERS_SOUND = 3013;
-constexpr int ID_SET_SHARE_DECISION = 3014;
-constexpr int ID_SET_PERSONAL_WORDS = 3015;
-constexpr int ID_SET_VOICE = 3016;
-
-std::string settingsFormJSON(UiEngine* e) {
-    auto checkedOf = [&](HWND hwnd) -> bool {
-        if (!hwnd || !e) return false;
-        auto it = e->controls.find(hwnd);
-        return it != e->controls.end() && it->second.on;
-    };
-    std::string json = "{";
-    json += "\"providerType\":\"" + jsonEscape(providerLabelUtf8(e->selectedProvider)) + "\",";
-    json += "\"baseURL\":\"" + jsonEscape(editTextUtf8(e->settingsBaseURL)) + "\",";
-    json += "\"model\":\"" + jsonEscape(editTextUtf8(e->settingsModel)) + "\",";
-    json += "\"apiKey\":\"" + jsonEscape(editTextUtf8(e->settingsApiKey)) + "\",";
-    json += "\"shareForDecision\":" + std::string(checkedOf(e->settingsShareDecision) ? "true" : "false") + ",";
-    json += "\"sttEnabled\":" + std::string(checkedOf(e->settingsSttEnabled) ? "true" : "false") + ",";
-    json += "\"sttModel\":\"" + jsonEscape(editTextUtf8(e->settingsSttModel)) + "\",";
-    json += "\"personalWords\":\"" + jsonEscape(editTextUtf8(e->settingsPersonalWords)) + "\",";
-    json += "\"silentMode\":" + std::string(checkedOf(e->settingsSilent) ? "true" : "false") + ",";
-    json += "\"useBrowserHistory\":" + std::string(checkedOf(e->settingsBrowserHistory) ? "true" : "false") + ",";
-    json += "\"lowersSound\":" + std::string(checkedOf(e->settingsLowersSound) ? "true" : "false");
-    json += "}";
-    return json;
-}
-
-void populateSettingsForm(UiEngine* e, const std::string& json) {
-    setEditTextUtf8(e->settingsBaseURL, jsonGetString(json, "baseURL", ""));
-    setEditTextUtf8(e->settingsModel, jsonGetString(json, "model", ""));
-    setEditTextUtf8(e->settingsSttModel, jsonGetString(json, "sttModel", ""));
-    setEditTextUtf8(e->settingsPersonalWords, jsonGetString(json, "personalWords", ""));
-    e->settingsHardwareText = jsonGetString(json, "hardwareSummary", "");
-    e->settingsPermissionsText = jsonGetString(json, "permissionsSummary", "");
-    // API key: the field is always cleared on open; a cue banner tells the
-    // user an existing key is preserved when the field is left empty.
-    bool hasKey = jsonGetBool(json, "hasApiKey", false);
-    setEditTextUtf8(e->settingsApiKey, "");
-    if (e->settingsApiKey) {
-#ifdef EM_SETCUEBANNER
-        SendMessageW(e->settingsApiKey, EM_SETCUEBANNER, TRUE,
-                     reinterpret_cast<LPARAM>(hasKey ? L"Chave salva (vazio mant\u00e9m)" : L"API Key"));
-#endif
-    }
-    int idx = providerIndexForLabel(jsonGetString(json, "providerType", "QuebraGalho"));
-    if (idx >= 0) {
-        e->selectedProvider = idx;
-        syncSelectTriggerText(e);
-    }
-    auto setSwitch = [&](HWND hwnd, bool on) {
-        if (hwnd && e) {
-            e->controls[hwnd].on = on;
-            invalidateControl(e, hwnd);
-        }
-    };
-    setSwitch(e->settingsShareDecision, jsonGetBool(json, "shareForDecision", false));
-    setSwitch(e->settingsSttEnabled, jsonGetBool(json, "sttEnabled", false));
-    setSwitch(e->settingsSilent, jsonGetBool(json, "silentMode", false));
-    setSwitch(e->settingsBrowserHistory, jsonGetBool(json, "useBrowserHistory", true));
-    setSwitch(e->settingsLowersSound, jsonGetBool(json, "lowersSound", true));
-    updateProviderFields(e);
-    if (e->settingsHwnd) InvalidateRect(e->settingsHwnd, nullptr, FALSE);
-}
-
-// ---------------------------------------------------------------------------
-// Settings layout + painting
-// ---------------------------------------------------------------------------
-
-void freeSettingsFonts(UiEngine* e) {
-    for (HFONT* f : {&e->setFontTitle, &e->setFontHeading, &e->setFontLabel,
-                     &e->setFontBody, &e->setFontSmall, &e->setFontMono, &e->setFontEdit}) {
-        if (*f) { DeleteObject(*f); *f = nullptr; }
-    }
-}
-
-void computeSettingsLayout(UiEngine* e, HWND hwnd) {
-    UiEngine::SettingsLayout& L = e->settingsLayout;
-    int W = S(hwnd, 580);
-    int padX = S(hwnd, 20);
-    int contentW = W - padX * 2;
-    L.clientW = W;
-
-    auto px = [&](int v) { return S(hwnd, v); };
-
-    // Compact header: 14px top pad + ~42px title/subtitle block + 8px gap.
-    int y = px(14) + px(42) + px(8);
-
-    // Frame metrics.
-    int framePad = px(4);
-    int headerH = px(26);
-    int panelPadX = px(14);
-    int panelPadY = px(10);
-    int labelH = px(15);
-    int fieldGap = px(4);
-    int ctrlH = px(32);
-    int rowGap = px(8);
-    int colGap = px(12);
-    int innerW = contentW - framePad * 2 - panelPadX * 2;
-    int contentRight = padX + contentW;
-    int frameGap = px(6);
-
-    // ---- Frame 1: Provedor de IA (2x2 grid + shared-key decision toggle) ----
-    int panelTop1 = y + headerH + framePad;
-    L.frame1.left = padX; L.frame1.top = y; L.frame1.right = contentRight;
-    L.panel1.left = padX + framePad; L.panel1.top = panelTop1; L.panel1.right = contentRight - framePad;
-    int fieldBlock = labelH + fieldGap + ctrlH; // 51
-    int shareRowH = px(26);
-    int statusSlotH = px(24);
-    int panel1ContentH = fieldBlock * 2 + rowGap * 3 + shareRowH + statusSlotH;
-    int panel1H = panelPadY * 2 + panel1ContentH;
-    L.panel1.bottom = panelTop1 + panel1H;
-    L.frame1.bottom = L.panel1.bottom + framePad;
-
-    int cy = panelTop1 + panelPadY;
-    int fx = L.panel1.left + panelPadX;
-    int colW1 = (innerW - colGap) * 44 / 100;
-    int colW2 = innerW - colGap - colW1;
-    int colX2 = fx + colW1 + colGap;
-    auto placeField = [&](RECT& lbl, RECT& ctrl, int lx, int ly, int cw) {
-        lbl = {lx, ly, lx + cw, ly + labelH};
-        ctrl = {lx, ly + labelH + fieldGap, lx + cw, ly + labelH + fieldGap + ctrlH};
-    };
-    // Row 1: Provedor (select) | Base URL.
-    placeField(L.lblProvider, L.selProvider, fx, cy, colW1);
-    placeField(L.lblBaseURL, L.boxBaseURL, colX2, cy, colW2);
-    cy += fieldBlock + rowGap;
-    // Row 2: Modelo | API Key.
-    placeField(L.lblModel, L.boxModel, fx, cy, colW1);
-    placeField(L.lblApiKey, L.boxApiKey, colX2, cy, colW2);
-    cy += fieldBlock + rowGap;
-    // Row 3: Shared-key decision toggle (QuebraGalho / OpenCode).
-    L.rowShareDecision = {fx, cy, L.panel1.right - panelPadX, cy + shareRowH};
-    L.swShareDecision = {L.panel1.right - panelPadX - px(38), cy + (shareRowH - px(22)) / 2,
-                         L.panel1.right - panelPadX, cy + (shareRowH - px(22)) / 2 + px(22)};
-    cy += shareRowH + rowGap;
-    // Inline status alert slot at the bottom of the panel.
-    L.statusSlot = {fx, cy, L.panel1.right - panelPadX, cy + statusSlotH};
-
-    y = L.frame1.bottom + frameGap;
-
-    // ---- Frame 2: Voz e comportamento ----
-    int rowH1 = px(38);
-    int rowH2 = px(36);
-    int sepH = px(8);
-    int panel2ContentH = rowH1 + px(6) + rowH2 + sepH + rowH2 + px(6) + rowH2;
-    int panel2H = panelPadY * 2 + panel2ContentH;
-    int panelTop2 = y + headerH + framePad;
-    L.frame2.left = padX; L.frame2.top = y; L.frame2.right = contentRight;
-    L.frame2.bottom = y + headerH + panel2H + framePad * 2;
-    L.panel2.left = padX + framePad; L.panel2.top = panelTop2; L.panel2.right = contentRight - framePad;
-    L.panel2.bottom = panelTop2 + panel2H;
-
-    int p2x = L.panel2.left + panelPadX;
-    int p2w = L.panel2.right - L.panel2.left - panelPadX * 2;
-    cy = panelTop2 + panelPadY;
-    L.rowStt = {p2x, cy, p2x + p2w, cy + rowH1};
-    // Right cluster in row 1: [Modelo STT input 150x28] + 12px gap + [switch].
-    L.swStt = {L.panel2.right - panelPadX - px(38), cy + (rowH1 - px(22)) / 2,
-               L.panel2.right - panelPadX, cy + (rowH1 - px(22)) / 2 + px(22)};
-    int sttInputW = px(150), sttInputH = px(28);
-    int sttInputRight = L.swStt.left - px(12);
-    L.boxSttModel = {sttInputRight - sttInputW, cy + (rowH1 - sttInputH) / 2,
-                     sttInputRight, cy + (rowH1 - sttInputH) / 2 + sttInputH};
-    L.lblSttModel = {};
-    cy += rowH1 + px(6);
-    // Row 2: Palavras que você usa (comma-separated input on the right).
-    L.rowPersonalWords = {p2x, cy, p2x + p2w, cy + rowH2};
-    int wordsInputW = px(230), wordsInputH = px(28);
-    L.boxPersonalWords = {L.panel2.right - panelPadX - wordsInputW, cy + (rowH2 - wordsInputH) / 2,
-                          L.panel2.right - panelPadX, cy + (rowH2 - wordsInputH) / 2 + wordsInputH};
-    cy += rowH2 + sepH;
-    // Two half-width rows side by side, twice: with one row each the window would not fit 1080p at 150%.
-    auto placeSwitch = [&](RECT& row, RECT& sw, int left, int right) {
-        row = {left, cy, right, cy + rowH2};
-        sw = {right - px(38), cy + (rowH2 - px(22)) / 2, right, cy + (rowH2 - px(22)) / 2 + px(22)};
-    };
-    int half = (p2w - px(24)) / 2;
-    placeSwitch(L.rowSilent, L.swSilent, p2x, p2x + half);
-    placeSwitch(L.rowLowersSound, L.swLowersSound, p2x + p2w - half, p2x + p2w);
-    cy += rowH2 + px(6);
-    placeSwitch(L.rowBrowserHistory, L.swBrowserHistory, p2x, p2x + half);
-    placeSwitch(L.rowVoice, L.btnVoice, p2x + p2w - half, p2x + p2w);
-    L.btnVoice = {p2x + p2w - px(78), cy + (rowH2 - px(28)) / 2, p2x + p2w, cy + (rowH2 - px(28)) / 2 + px(28)};
-
-    y = L.frame2.bottom + frameGap;
-
-    // ---- Frame 3: Sistema (compact FramePanel, painted) ----
-    int panel3H = px(70);
-    L.frame3.left = padX; L.frame3.top = y; L.frame3.right = contentRight; L.frame3.bottom = y + panel3H;
-    L.panel3 = L.frame3;
-
-    y = L.frame3.bottom + frameGap;
-
-    // ---- Footer ----
-    L.footerTop = y;
-    int footerH = px(8) + px(34) + px(8);
-    L.clientH = L.footerTop + footerH;
-    int btnY = L.footerTop + px(8);
-    int btnH = px(34);
-    int btnGap = px(8);
-    L.btnSave = {W - padX - px(88), btnY, W - padX, btnY + btnH};
-    L.btnClose = {L.btnSave.left - btnGap - px(76), btnY, L.btnSave.left - btnGap, btnY + btnH};
-    L.btnTest = {padX, btnY, padX + px(132), btnY + btnH};
-}
-
-void relayoutSettings(UiEngine* e) {
-    if (!e->settingsHwnd) return;
-    HWND hwnd = e->settingsHwnd;
-    freeSettingsFonts(e);
-    e->setFontTitle = makeFont(hwnd, 20, FW_SEMIBOLD);
-    e->setFontHeading = makeFont(hwnd, 13, FW_SEMIBOLD);
-    e->setFontLabel = makeFont(hwnd, 13, FW_MEDIUM);
-    e->setFontBody = makeFont(hwnd, 13, FW_NORMAL);
-    e->setFontSmall = makeFont(hwnd, 11, FW_NORMAL);
-    e->setFontMono = makeFont(hwnd, 11, FW_NORMAL, L"Cascadia Mono");
-    e->setFontEdit = makeFont(hwnd, 13, FW_NORMAL);
-
-    // Re-apply fonts: children keep the HFONT handle, so it must stay valid
-    // across DPI changes (old handles were just deleted above).
-    HWND fontChildren[] = {
-        e->settingsProvider, e->settingsBaseURL, e->settingsModel, e->settingsApiKey,
-        e->settingsShareDecision, e->settingsSttModel, e->settingsPersonalWords,
-        e->settingsSttEnabled, e->settingsSilent,
-        e->settingsBrowserHistory, e->settingsLowersSound, e->settingsVoice,
-        GetDlgItem(hwnd, ID_SET_TEST), GetDlgItem(hwnd, ID_SET_CLOSE), GetDlgItem(hwnd, ID_SET_SAVE),
-    };
-    for (HWND c : fontChildren) {
-        if (c) SendMessageW(c, WM_SETFONT, reinterpret_cast<WPARAM>(e->setFontEdit), TRUE);
-    }
-
-    computeSettingsLayout(e, hwnd);
-    UiEngine::SettingsLayout& L = e->settingsLayout;
-
-    // Resize the window so the client matches the layout.
-    DWORD style = static_cast<DWORD>(GetWindowLongPtrW(hwnd, GWL_STYLE));
-    DWORD exStyle = static_cast<DWORD>(GetWindowLongPtrW(hwnd, GWL_EXSTYLE));
-    RECT want{0, 0, L.clientW, L.clientH};
-    AdjustWindowRectEx(&want, style, FALSE, exStyle);
-    SetWindowPos(hwnd, nullptr, 0, 0, want.right - want.left, want.bottom - want.top,
-                 SWP_NOMOVE | SWP_NOZORDER | SWP_NOACTIVATE);
-
-    // Position child controls.
-    auto move = [](HWND c, const RECT& rc) {
-        if (c) SetWindowPos(c, nullptr, rc.left, rc.top, rc.right - rc.left, rc.bottom - rc.top,
-                            SWP_NOZORDER | SWP_NOACTIVATE);
-    };
-    move(e->settingsProvider, L.selProvider);
-    for (auto& box : e->inputBoxes) {
-        if (box.parent == hwnd) {
-            box.box = (box.edit == e->settingsBaseURL) ? L.boxBaseURL
-                     : (box.edit == e->settingsModel) ? L.boxModel
-                     : (box.edit == e->settingsApiKey) ? L.boxApiKey
-                     : (box.edit == e->settingsSttModel) ? L.boxSttModel
-                     : (box.edit == e->settingsPersonalWords) ? L.boxPersonalWords : box.box;
-            positionInputEdit(e, box);
-        }
-    }
-    move(e->settingsShareDecision, L.swShareDecision);
-    move(e->settingsSttEnabled, L.swStt);
-    move(e->settingsSilent, L.swSilent);
-    move(e->settingsBrowserHistory, L.swBrowserHistory);
-    move(e->settingsLowersSound, L.swLowersSound);
-    move(e->settingsVoice, L.btnVoice);
-    // Footer buttons are children too — they were created with fixed ids.
-    HWND testBtn = GetDlgItem(hwnd, ID_SET_TEST);
-    HWND closeBtn = GetDlgItem(hwnd, ID_SET_CLOSE);
-    HWND saveBtn = GetDlgItem(hwnd, ID_SET_SAVE);
-    move(testBtn, L.btnTest);
-    move(closeBtn, L.btnClose);
-    move(saveBtn, L.btnSave);
-    InvalidateRect(hwnd, nullptr, TRUE);
-}
-
-// Draws a frame + inner panel chrome; returns nothing (rects precomputed).
-void drawSettingsChrome(UiEngine* e, HWND hwnd, Graphics& g) {
-    UiEngine::SettingsLayout& L = e->settingsLayout;
-    auto px = [&](float v) { return v * static_cast<float>(dpiForWindow(hwnd)) / 96.0f; };
-
-    // GDI+ fonts derived from the HFONTs.
-    std::unique_ptr<Font> fTitle = fontFromHfont(e->setFontTitle);
-    std::unique_ptr<Font> fHeading = fontFromHfont(e->setFontHeading);
-    std::unique_ptr<Font> fLabel = fontFromHfont(e->setFontLabel);
-    std::unique_ptr<Font> fBody = fontFromHfont(e->setFontBody);
-    std::unique_ptr<Font> fSmall = fontFromHfont(e->setFontSmall);
-
-    SolidBrush bgBrush(Color(255, GetRValue(coss::kBg), GetGValue(coss::kBg), GetBValue(coss::kBg)));
-    g.FillRectangle(&bgBrush, 0, 0, L.clientW, L.clientH);
-    if (!fTitle || !fHeading || !fLabel || !fBody || !fSmall) return;
-
-    SolidBrush fgBrush(Color(255, GetRValue(coss::kFg), GetGValue(coss::kFg), GetBValue(coss::kFg)));
-    SolidBrush secondaryBrush(Color(255, GetRValue(coss::kFgSecondary), GetGValue(coss::kFgSecondary), GetBValue(coss::kFgSecondary)));
-    SolidBrush mutedBrush(Color(255, GetRValue(coss::kMutedFg), GetGValue(coss::kMutedFg), GetBValue(coss::kMutedFg)));
-    SolidBrush subtleBrush(Color(255, GetRValue(coss::kSubtleFg), GetGValue(coss::kSubtleFg), GetBValue(coss::kSubtleFg)));
-
-    StringFormat leftFmt;
-    leftFmt.SetLineAlignment(StringAlignmentCenter);
-
-    // ---- Header ----
-    const wchar_t* titleText = e->settingsOnboarding ? L"Bem-vindo ao Versailles" : L"Configura\u00e7\u00f5es";
-    const wchar_t* subText = L"Conecte um provedor de IA e ajuste o comportamento do agente.";
-    g.DrawString(titleText, -1, fTitle.get(), PointF(px(24), px(20)), &leftFmt, &fgBrush);
-    g.DrawString(subText, -1, fBody.get(), PointF(px(24), px(50)), &leftFmt, &mutedBrush);
-
-    auto drawFrame = [&](const RECT& frame, const RECT& panel, const wchar_t* heading, const wchar_t* hint) {
-        REAL fr = px(14);
-        RectF frRc(static_cast<REAL>(frame.left), static_cast<REAL>(frame.top),
-                   static_cast<REAL>(frame.right - frame.left), static_cast<REAL>(frame.bottom - frame.top));
-        GraphicsPath fp;
-        roundRectPath(fp, frRc, fr);
-        SolidBrush fb(Color(255, GetRValue(coss::kFrameBg), GetGValue(coss::kFrameBg), GetBValue(coss::kFrameBg)));
-        g.FillPath(&fb, &fp);
-        Pen fpen(coss::kFrameBorder, 1.0f);
-        g.DrawPath(&fpen, &fp);
-        // Inner panel.
-        RectF pn(static_cast<REAL>(panel.left), static_cast<REAL>(panel.top),
-                 static_cast<REAL>(panel.right - panel.left), static_cast<REAL>(panel.bottom - panel.top));
-        GraphicsPath pp;
-        roundRectPath(pp, pn, px(11));
-        SolidBrush pb(Color(255, GetRValue(coss::kCardBg), GetGValue(coss::kCardBg), GetBValue(coss::kCardBg)));
-        g.FillPath(&pb, &pp);
-        Pen ppen(coss::kPanelBorder, 1.0f);
-        g.DrawPath(&ppen, &pp);
-        if (heading) {
-            SolidBrush hb(Color(255, GetRValue(coss::kFgSecondary), GetGValue(coss::kFgSecondary), GetBValue(coss::kFgSecondary)));
-            g.DrawString(heading, -1, fHeading.get(),
-                         PointF(static_cast<REAL>(frame.left + px(16)), static_cast<REAL>(frame.top + px(9))), &leftFmt, &hb);
-        }
-        if (hint && *hint) {
-            StringFormat rf;
-            rf.SetAlignment(StringAlignmentFar);
-            rf.SetLineAlignment(StringAlignmentCenter);
-            SolidBrush hb2(Color(255, GetRValue(coss::kSubtleFg), GetGValue(coss::kSubtleFg), GetBValue(coss::kSubtleFg)));
-            RectF hr(static_cast<REAL>(frame.left), static_cast<REAL>(frame.top + px(4)),
-                     static_cast<REAL>(frame.right - frame.left - px(16)), px(26));
-            g.DrawString(hint, -1, fSmall.get(), hr, &rf, &hb2);
-        }
-    };
-
-    drawFrame(L.frame1, L.panel1, L"Provedor de IA", L"Salvo no Credential Manager");
-    drawFrame(L.frame2, L.panel2, L"Voz e comportamento", nullptr);
-
-    // ---- Frame 3: Sistema (compact panel) ----
-    {
-        RectF pn(static_cast<REAL>(L.panel3.left), static_cast<REAL>(L.panel3.top),
-                 static_cast<REAL>(L.panel3.right - L.panel3.left), static_cast<REAL>(L.panel3.bottom - L.panel3.top));
-        GraphicsPath pp;
-        roundRectPath(pp, pn, px(11));
-        SolidBrush pb(Color(255, GetRValue(coss::kCardBg), GetGValue(coss::kCardBg), GetBValue(coss::kCardBg)));
-        g.FillPath(&pb, &pp);
-        Pen ppen(coss::kPanelBorder, 1.0f);
-        g.DrawPath(&ppen, &pp);
-
-        int ix = L.panel3.left + px(16);
-        int iy = L.panel3.top + px(12);
-        // Hardware line.
-        g.DrawString(L"Hardware", -1, fSmall.get(), PointF(static_cast<REAL>(ix), static_cast<REAL>(iy)), &leftFmt, &subtleBrush);
-        std::wstring hw = wideFromUtf8(e->settingsHardwareText);
-        // Ellipsized hardware value next to the label.
-        REAL hwX = static_cast<REAL>(ix) + px(70);
-        REAL availW = static_cast<REAL>(L.panel3.right - px(16)) - hwX;
-        StringFormat hwFmt;
-        hwFmt.SetTrimming(StringTrimmingEllipsisCharacter);
-        hwFmt.SetLineAlignment(StringAlignmentCenter);
-        g.DrawString(hw.c_str(), -1, fBody.get(),
-                     RectF(hwX, static_cast<REAL>(iy - px(1)), availW, px(18)), &hwFmt,
-                     &secondaryBrush);
-
-        // Permissions badges row.
-        struct PermBadge { std::wstring label; COLORREF dot; Color fill; Color border; Color text; };
-        std::vector<PermBadge> badges;
-        auto parsePerms = [&](const std::string& utf8) {
-            std::wstring w = wideFromUtf8(utf8);
-            // Split on commas.
-            size_t start = 0;
-            while (start <= w.size()) {
-                size_t comma = w.find(L',', start);
-                std::wstring part = w.substr(start, comma == std::wstring::npos ? std::wstring::npos : comma - start);
-                // Trim.
-                size_t b = part.find_first_not_of(L" \t");
-                size_t en = part.find_last_not_of(L" \t");
-                if (b != std::wstring::npos) part = part.substr(b, en - b + 1);
-                size_t colon = part.find(L':');
-                if (colon != std::wstring::npos) {
-                    std::wstring key = part.substr(0, colon);
-                    std::wstring val = part.substr(colon + 1);
-                    size_t vb = val.find_first_not_of(L" \t");
-                    size_t ve = val.find_last_not_of(L" \t");
-                    if (vb != std::wstring::npos) val = val.substr(vb, ve - vb + 1);
-                    for (auto& c : val) c = static_cast<wchar_t>(towlower(c));
-                    std::wstring label;
-                    if (key == L"screenRecording") label = L"Tela";
-                    else if (key == L"accessibility") label = L"Acessibilidade";
-                    else if (key == L"microphone") label = L"Microfone";
-                    else if (key == L"speechRecognition") label = L"Voz";
-                    else if (key == L"inputMonitoring") label = L"Entrada";
-                    else continue;
-                    COLORREF dot = coss::kSubtleFg;
-                    Color fill = Color(30, 113, 113, 122);
-                    Color bord = Color(72, 113, 113, 122);
-                    Color txt = Color(255, GetRValue(coss::kMutedFg), GetGValue(coss::kMutedFg), GetBValue(coss::kMutedFg));
-                    if (val == L"granted") {
-                        dot = coss::kSuccessDot;
-                        fill = coss::kSuccessBadgeFill;
-                        bord = coss::kSuccessBadgeBorder;
-                        txt = Color(255, GetRValue(coss::kSuccessText), GetGValue(coss::kSuccessText), GetBValue(coss::kSuccessText));
-                    } else if (val == L"denied") {
-                        dot = coss::kDestructiveDot;
-                        fill = coss::kDestructiveBadgeFill;
-                        bord = coss::kDestructiveBadgeBorder;
-                        txt = Color(255, GetRValue(coss::kDestructiveText), GetGValue(coss::kDestructiveText), GetBValue(coss::kDestructiveText));
-                    } else { // unknown / notDetermined / anything else -> amber
-                        dot = coss::kWarningDot;
-                        fill = coss::kWarningBadgeFill;
-                        bord = coss::kWarningBadgeBorder;
-                        txt = Color(255, GetRValue(coss::kWarningText), GetGValue(coss::kWarningText), GetBValue(coss::kWarningText));
-                    }
-                    badges.push_back({label, dot, fill, bord, txt});
-                }
-                if (comma == std::wstring::npos) break;
-                start = comma + 1;
-            }
-        };
-        parsePerms(e->settingsPermissionsText);
-
-        REAL bx = static_cast<REAL>(ix);
-        REAL by = static_cast<REAL>(iy + px(26));
-        REAL badgeH = px(22);
-        for (auto& badge : badges) {
-            SizeF ts = measureText(g, badge.label, *fSmall, 400);
-            REAL bw = ts.Width + px(26);
-            if (bx + bw > static_cast<REAL>(L.panel3.right - px(16)) && bx > static_cast<REAL>(ix)) {
-                bx = static_cast<REAL>(ix);
-                by += badgeH + px(6);
-            }
-            drawBadge(g, RectF(bx, by, bw, badgeH), badge.label, *fSmall,
-                      badge.dot, badge.fill, badge.border, badge.text);
-            bx += bw + px(8);
-        }
-    }
-
-    // ---- Field labels (inside panels) ----
-    auto drawFieldLabel = [&](const RECT& rc, const wchar_t* text) {
-        StringFormat lf;
-        lf.SetLineAlignment(StringAlignmentCenter);
-        SolidBrush lb(Color(255, GetRValue(coss::kFgSecondary), GetGValue(coss::kFgSecondary), GetBValue(coss::kFgSecondary)));
-        g.DrawString(text, -1, fLabel.get(),
-                     RectF(static_cast<REAL>(rc.left), static_cast<REAL>(rc.top),
-                           static_cast<REAL>(rc.right - rc.left), static_cast<REAL>(rc.bottom - rc.top)), &lf, &lb);
-    };
-    drawFieldLabel(L.lblProvider, L"Provedor");
-    drawFieldLabel(L.lblBaseURL, L"Base URL");
-    drawFieldLabel(L.lblModel, L"Modelo");
-    drawFieldLabel(L.lblApiKey, L"API Key");
-    g.DrawString(L"Usar a mesma chave tamb\u00e9m para decidir (QuebraGalho / OpenCode)", -1, fSmall.get(),
-                 RectF(static_cast<REAL>(L.rowShareDecision.left), static_cast<REAL>(L.rowShareDecision.top),
-                       static_cast<REAL>(L.swShareDecision.left - L.rowShareDecision.left - px(10)),
-                       static_cast<REAL>(L.rowShareDecision.bottom - L.rowShareDecision.top)),
-                 &leftFmt, &secondaryBrush);
-
-    // Frame 2 rows: title + description left, switch right (switch is a child).
-    auto drawRowLabel = [&](const RECT& row, const wchar_t* title, const wchar_t* desc) {
-        g.DrawString(title, -1, fLabel.get(),
-                     PointF(static_cast<REAL>(row.left), static_cast<REAL>(row.top + px(2))), &leftFmt,
-                     &fgBrush);
-        g.DrawString(desc, -1, fSmall.get(),
-                     PointF(static_cast<REAL>(row.left), static_cast<REAL>(row.top + px(19))), &leftFmt,
-                     &mutedBrush);
-    };
-    drawRowLabel(L.rowStt, L"Voz pela internet", L"Usa o provedor acima, se ele transcrever \u00e1udio");
-    drawRowLabel(L.rowPersonalWords, L"Palavras que voc\u00ea usa", L"Nomes separados por v\u00edrgula");
-    drawRowLabel(L.rowSilent, L"Modo silencioso", L"Desativa respostas faladas por voz");
-    drawRowLabel(L.rowLowersSound, L"Abaixar o som", L"Enquanto voc\u00ea fala");
-    drawRowLabel(L.rowBrowserHistory, L"Hist\u00f3rico dos navegadores",
-                 L"Lido s\u00f3 neste computador");
-    drawRowLabel(L.rowVoice, L"Voz neste computador", wideFromUtf8(e->voiceStatusText).c_str());
-
-    // Separators inside frame 2 panel.
-    {
-        Pen sepPen(Color(255, GetRValue(coss::kSeparator), GetGValue(coss::kSeparator), GetBValue(coss::kSeparator)), 1.0f);
-        int sep1Y = (L.rowPersonalWords.bottom + L.rowSilent.top) / 2;
-        g.DrawLine(&sepPen, static_cast<REAL>(L.panel2.left + px(16)), static_cast<REAL>(sep1Y) + 0.5f,
-                   static_cast<REAL>(L.panel2.right - px(16)), static_cast<REAL>(sep1Y) + 0.5f);
-    }
-
-    // ---- coss::Input containers ----
-    paintInputBoxes(e, hwnd, g);
-
-    // ---- Status alert inside frame 1 ----
-    if (!e->settingsStatusText.empty() && e->settingsStatusOk >= 0) {
-        bool ok = e->settingsStatusOk != 0;
-        RectF ar(static_cast<REAL>(L.statusSlot.left), static_cast<REAL>(L.statusSlot.top),
-                 static_cast<REAL>(L.statusSlot.right - L.statusSlot.left),
-                 static_cast<REAL>(L.statusSlot.bottom - L.statusSlot.top));
-        GraphicsPath ap;
-        roundRectPath(ap, ar, px(8));
-        Color fill = ok ? Color(30, 16, 185, 129) : Color(30, 239, 68, 68);
-        Color bord = ok ? Color(72, 16, 185, 129) : Color(78, 239, 68, 68);
-        SolidBrush fb(fill);
-        g.FillPath(&fb, &ap);
-        Pen bp(bord, 1.0f);
-        g.DrawPath(&bp, &ap);
-        COLORREF dot = ok ? coss::kSuccessDot : coss::kDestructiveDot;
-        COLORREF txt = ok ? coss::kSuccessText : coss::kDestructiveText;
-        REAL d = px(8);
-        SolidBrush db(Color(255, GetRValue(dot), GetGValue(dot), GetBValue(dot)));
-        g.FillEllipse(&db, ar.X + px(12), ar.Y + (ar.Height - d) / 2, d, d);
-        SolidBrush tb(Color(255, GetRValue(txt), GetGValue(txt), GetBValue(txt)));
-        StringFormat af;
-        af.SetLineAlignment(StringAlignmentCenter);
-        af.SetTrimming(StringTrimmingEllipsisCharacter);
-        RectF tr(ar.X + px(28), ar.Y, ar.Width - px(36), ar.Height);
-        g.DrawString(wideFromUtf8(e->settingsStatusText).c_str(), -1, fSmall.get(), tr, &af, &tb);
-    }
-
-    // ---- Footer ----
-    Pen footPen(Color(255, GetRValue(coss::kSeparator), GetGValue(coss::kSeparator), GetBValue(coss::kSeparator)), 1.0f);
-    g.DrawLine(&footPen, 0.0f, static_cast<REAL>(L.footerTop) + 0.5f,
-               static_cast<REAL>(L.clientW), static_cast<REAL>(L.footerTop) + 0.5f);
-}
-
-void destroySelectPopupIfOpen(UiEngine* e) {
-    closeSelectPopup(e);
-}
-
-void openVoiceMenu(UiEngine* e) {
-    HMENU menu = CreatePopupMenu();
-    if (!menu) return;
-    std::vector<std::string> commands;
-    std::istringstream lines(e->voiceMenuText);
-    for (std::string line; std::getline(lines, line);) {
-        const size_t first = line.find('\t'), second = first == std::string::npos ? first : line.find('\t', first + 1);
-        if (second == std::string::npos) {
-            AppendMenuW(menu, MF_SEPARATOR, 0, nullptr);
-            continue;
-        }
-        const std::string flags = line.substr(0, first);
-        commands.push_back(line.substr(first + 1, second - first - 1));
-        AppendMenuW(menu, MF_STRING | (flags.find('c') != std::string::npos ? MF_CHECKED : 0)
-                              | (flags.find('d') != std::string::npos ? MF_GRAYED : 0),
-                    commands.size(), wideFromUtf8(line.substr(second + 1)).c_str());
-    }
-    RECT button{};
-    GetWindowRect(e->settingsVoice, &button);
-    const int picked = TrackPopupMenu(menu, TPM_RETURNCMD | TPM_NONOTIFY | TPM_RIGHTALIGN, button.right, button.bottom, 0,
-                                      e->settingsHwnd, nullptr);
-    DestroyMenu(menu);
-    if (picked > 0 && static_cast<size_t>(picked) <= commands.size()) fireAction(e, 14, commands[picked - 1].c_str());
-}
-
-LRESULT CALLBACK settingsProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lParam) {
-    UiEngine* e = reinterpret_cast<UiEngine*>(GetWindowLongPtrW(hwnd, GWLP_USERDATA));
-    if (msg == WM_COMMAND && e) {
-        int id = LOWORD(wParam);
-        if (id == ID_SET_PROVIDER && HIWORD(wParam) == BN_CLICKED) {
-            openSelectPopup(e);
-            return 0;
-        }
-        if (id == ID_SET_VOICE) {
-            openVoiceMenu(e);
-            return 0;
-        }
-        if (id == ID_SET_TEST) {
-            std::string json = settingsFormJSON(e);
-            fireAction(e, 11, json.c_str());
-            return 0;
-        }
-        if (id == ID_SET_SAVE) {
-            std::string json = settingsFormJSON(e);
-            fireAction(e, 10, json.c_str());
-            return 0;
-        }
-        if (id == ID_SET_CLOSE) {
-            closeSelectPopup(e);
-            ShowWindow(hwnd, SW_HIDE);
-            return 0;
-        }
-    }
-    if (msg == WM_DRAWITEM && e) {
-        const DRAWITEMSTRUCT* dis = reinterpret_cast<const DRAWITEMSTRUCT*>(lParam);
-        if (drawOwnerDrawItem(e, hwnd, dis)) return TRUE;
-    }
-    if (msg == WM_MOUSEMOVE && e) {
-        // Hover tracking for input boxes' padding area.
-        int x = GET_X_LPARAM(lParam), y = GET_Y_LPARAM(lParam);
-        for (auto& box : e->inputBoxes) {
-            if (box.parent != hwnd) continue;
-            bool inside = x >= box.box.left && x < box.box.right && y >= box.box.top && y < box.box.bottom;
-            if (inside != box.hovered) {
-                box.hovered = inside;
-                RECT rc = inflateRectPx(box.box, S(hwnd, 4));
-                InvalidateRect(hwnd, &rc, FALSE);
-            }
-        }
-        return 0;
-    }
-    if (msg == WM_PAINT && e) {
-        PAINTSTRUCT ps;
-        HDC hdc = BeginPaint(hwnd, &ps);
-        RECT rc{};
-        GetClientRect(hwnd, &rc);
-        int w = rc.right - rc.left, h = rc.bottom - rc.top;
-        HDC memDC = CreateCompatibleDC(hdc);
-        HBITMAP bmp = CreateCompatibleBitmap(hdc, w, h);
-        HGDIOBJ oldBmp = SelectObject(memDC, bmp);
-        Graphics g(memDC);
-        g.SetSmoothingMode(SmoothingModeAntiAlias);
-        g.SetTextRenderingHint(TextRenderingHintAntiAliasGridFit);
-        g.SetCompositingQuality(CompositingQualityHighQuality);
-        drawSettingsChrome(e, hwnd, g);
-        BitBlt(hdc, 0, 0, w, h, memDC, 0, 0, SRCCOPY);
-        SelectObject(memDC, oldBmp);
-        DeleteObject(bmp);
-        DeleteDC(memDC);
-        EndPaint(hwnd, &ps);
-        return 0;
-    }
-    if (msg == WM_ERASEBKGND) {
-        return 1;
-    }
-    if (msg == WM_CTLCOLOREDIT || msg == WM_CTLCOLORSTATIC) { // STATIC: a disabled edit
-        HDC hdc = reinterpret_cast<HDC>(wParam);
-        SetTextColor(hdc, coss::kFg);
-        SetBkColor(hdc, coss::kInputBg);
-        static HBRUSH inputBrush = CreateSolidBrush(coss::kInputBg);
-        return reinterpret_cast<LRESULT>(inputBrush);
-    }
-    if (msg == WM_CLOSE) {
-        closeSelectPopup(e);
-        ShowWindow(hwnd, SW_HIDE);
-        return 0;
-    }
-    if (msg == WM_DPICHANGED && e) {
-        RECT* suggested = reinterpret_cast<RECT*>(lParam);
-        // relayoutSettings recomputes the client size for the new DPI and
-        // resizes the window itself; keep the suggested position only.
-        relayoutSettings(e);
-        if (suggested) {
-            SetWindowPos(hwnd, nullptr, suggested->left, suggested->top, 0, 0,
-                         SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE);
-        }
-        return 0;
-    }
-    if (msg == WM_DESTROY) {
-        if (e) {
-            e->settingsHwnd = nullptr;
-            e->settingsProvider = nullptr;
-            e->settingsBaseURL = nullptr;
-            e->settingsModel = nullptr;
-            e->settingsApiKey = nullptr;
-            e->settingsShareDecision = nullptr;
-            e->settingsSttEnabled = nullptr;
-            e->settingsSttModel = nullptr;
-            e->settingsPersonalWords = nullptr;
-            e->settingsSilent = nullptr;
-            e->settingsBrowserHistory = nullptr;
-            e->settingsLowersSound = nullptr;
-            e->settingsVoice = nullptr;
-            e->settingsHardwareText.clear();
-            e->settingsPermissionsText.clear();
-            e->inputBoxes.clear();
-            freeSettingsFonts(e);
-        }
-        return 0;
-    }
-    return DefWindowProcW(hwnd, msg, wParam, lParam);
-}
-
-HICON createTrayIcon();
-
-void createSettingsWindow(UiEngine* e) {
-    // Reuse the tray squircle icon for the titlebar; create it if the tray
-    // hasn't been initialized yet.
-    if (!e->trayIconHandle) {
-        e->trayIconHandle = createTrayIcon();
-    }
-    HICON captionIcon = e->trayIconHandle;
-
-    WNDCLASSEXW wc{};
-    wc.cbSize = sizeof(wc);
-    wc.lpfnWndProc = settingsProc;
-    wc.hInstance = GetModuleHandleW(nullptr);
-    wc.lpszClassName = L"VersaillesSettings";
-    wc.hbrBackground = CreateSolidBrush(coss::kBg);
-    wc.hCursor = LoadCursorW(nullptr, reinterpret_cast<LPCWSTR>(IDC_ARROW));
-    wc.hIcon = captionIcon;
-    wc.hIconSm = captionIcon;
-    RegisterClassExW(&wc);
-
-    // Initial size; relayoutSettings resizes to the exact client height.
-    e->settingsHwnd = CreateWindowExW(
-        WS_EX_APPWINDOW,
-        L"VersaillesSettings", L"Versailles - Configura\u00e7\u00f5es",
-        WS_OVERLAPPED | WS_CAPTION | WS_SYSMENU | WS_MINIMIZEBOX,
-        CW_USEDEFAULT, CW_USEDEFAULT, S(nullptr, 640), S(nullptr, 780),
-        nullptr, nullptr, wc.hInstance, nullptr
-    );
-    if (!e->settingsHwnd) return;
-    SetWindowLongPtrW(e->settingsHwnd, GWLP_USERDATA, reinterpret_cast<LONG_PTR>(e));
-    if (captionIcon) {
-        SendMessageW(e->settingsHwnd, WM_SETICON, ICON_SMALL, reinterpret_cast<LPARAM>(captionIcon));
-        SendMessageW(e->settingsHwnd, WM_SETICON, ICON_BIG, reinterpret_cast<LPARAM>(captionIcon));
-    }
-    applyCossWindowChrome(e->settingsHwnd, true);
-
-    relayoutSettings(e);
-    UiEngine::SettingsLayout& L = e->settingsLayout;
-    HWND hwnd = e->settingsHwnd;
-    HINSTANCE inst = wc.hInstance;
-
-    // Select trigger (owner-drawn button showing the current provider).
-    e->settingsProvider = createCossButton(hwnd, L"", ID_SET_PROVIDER,
-                                           L.selProvider.left, L.selProvider.top,
-                                           L.selProvider.right - L.selProvider.left,
-                                           L.selProvider.bottom - L.selProvider.top,
-                                           kBtnSelect, e->setFontEdit, inst);
-    // The trigger paints its own label — subclass handles state; text comes
-    // from selectedProvider via WM_DRAWITEM's GetWindowText. Keep the window
-    // text synced in applyProviderSelection/populate instead.
-
-    // Inputs.
-    e->settingsBaseURL = createCossInput(hwnd, ID_SET_BASEURL, L.boxBaseURL, false,
-                                         e->setFontEdit, inst, L"https://api.exemplo.com/v1");
-    e->settingsModel = createCossInput(hwnd, ID_SET_MODEL, L.boxModel, false,
-                                       e->setFontEdit, inst, L"nome-do-modelo");
-    e->settingsApiKey = createCossInput(hwnd, ID_SET_APIKEY, L.boxApiKey, true,
-                                        e->setFontEdit, inst, L"API Key");
-    e->settingsShareDecision = createCossButton(hwnd, L"Usar tamb\u00e9m para decidir", ID_SET_SHARE_DECISION,
-                                                L.swShareDecision.left, L.swShareDecision.top,
-                                                L.swShareDecision.right - L.swShareDecision.left,
-                                                L.swShareDecision.bottom - L.swShareDecision.top,
-                                                kBtnSwitch, e->setFontEdit, inst);
-    e->settingsSttModel = createCossInput(hwnd, ID_SET_STT_MODEL, L.boxSttModel, false,
-                                          e->setFontEdit, inst, L"whisper-1");
-    e->settingsPersonalWords = createCossInput(hwnd, ID_SET_PERSONAL_WORDS, L.boxPersonalWords, false,
-                                               e->setFontEdit, inst, L"GitHub, Versailles");
-
-    // Switches.
-    e->settingsSttEnabled = createCossButton(hwnd, L"", ID_SET_STT_ENABLED,
-                                             L.swStt.left, L.swStt.top,
-                                             L.swStt.right - L.swStt.left,
-                                             L.swStt.bottom - L.swStt.top,
-                                             kBtnSwitch, e->setFontEdit, inst);
-    e->settingsSilent = createCossButton(hwnd, L"", ID_SET_SILENT,
-                                         L.swSilent.left, L.swSilent.top,
-                                         L.swSilent.right - L.swSilent.left,
-                                         L.swSilent.bottom - L.swSilent.top,
-                                         kBtnSwitch, e->setFontEdit, inst);
-    e->settingsBrowserHistory = createCossButton(hwnd, L"Hist\u00f3rico dos navegadores", ID_SET_BROWSER_HISTORY,
-                                                 L.swBrowserHistory.left, L.swBrowserHistory.top,
-                                                 L.swBrowserHistory.right - L.swBrowserHistory.left,
-                                                 L.swBrowserHistory.bottom - L.swBrowserHistory.top,
-                                                 kBtnSwitch, e->setFontEdit, inst);
-    e->settingsLowersSound = createCossButton(hwnd, L"Abaixar o som", ID_SET_LOWERS_SOUND,
-                                              L.swLowersSound.left, L.swLowersSound.top,
-                                              L.swLowersSound.right - L.swLowersSound.left,
-                                              L.swLowersSound.bottom - L.swLowersSound.top,
-                                              kBtnSwitch, e->setFontEdit, inst);
-    e->settingsVoice = createCossButton(hwnd, L"Escolher", ID_SET_VOICE,
-                                        L.btnVoice.left, L.btnVoice.top,
-                                        L.btnVoice.right - L.btnVoice.left,
-                                        L.btnVoice.bottom - L.btnVoice.top,
-                                        kBtnOutline, e->setFontEdit, inst);
-
-    // Footer buttons.
-    createCossButton(hwnd, L"Testar conex\u00e3o", ID_SET_TEST,
-                     L.btnTest.left, L.btnTest.top,
-                     L.btnTest.right - L.btnTest.left, L.btnTest.bottom - L.btnTest.top,
-                     kBtnOutline, e->setFontEdit, inst);
-    createCossButton(hwnd, L"Fechar", ID_SET_CLOSE,
-                     L.btnClose.left, L.btnClose.top,
-                     L.btnClose.right - L.btnClose.left, L.btnClose.bottom - L.btnClose.top,
-                     kBtnGhost, e->setFontEdit, inst);
-    createCossButton(hwnd, L"Salvar", ID_SET_SAVE,
-                     L.btnSave.left, L.btnSave.top,
-                     L.btnSave.right - L.btnSave.left, L.btnSave.bottom - L.btnSave.top,
-                     kBtnPrimary, e->setFontEdit, inst);
-
-    // Position children once more (relayout ran before children existed).
-    relayoutSettings(e);
-    syncSelectTriggerText(e);
-    e->settingsOnboarding = false;
 }
 
 // ---------------------------------------------------------------------------
@@ -3358,11 +1540,18 @@ LRESULT CALLBACK hostProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lParam) {
         }
         return 0;
     case WM_HOTKEY:
-        if (e && wParam == HOTKEY_ID) {
-            fireAction(e, 4, "");
+        if (e && !settings::tookHotkey(LOWORD(lParam), HIWORD(lParam))) fireAction(e, 4, "");
+        return 0;
+    case WM_WTSSESSION_CHANGE:
+        if (e && (wParam == WTS_SESSION_LOCK || wParam == WTS_CONSOLE_DISCONNECT || wParam == WTS_REMOTE_DISCONNECT)) {
+            fireAction(e, 15, "");
         }
         return 0;
+    case WM_POWERBROADCAST:
+        if (e && wParam == PBT_APMSUSPEND) fireAction(e, 15, "");
+        return TRUE;
     case WM_DESTROY:
+        WTSUnRegisterSessionNotification(hwnd);
         PostQuitMessage(0);
         return 0;
     }
@@ -3438,6 +1627,8 @@ DWORD WINAPI uiThreadProc(LPVOID param) {
         0, 0, 10, 10,
         nullptr, nullptr, hostClass.hInstance, nullptr
     );
+    // Windows says when the session is locked: nothing runs while it waits.
+    WTSRegisterSessionNotification(e->hostHwnd, NOTIFY_FOR_THIS_SESSION);
 
     registerOverlayClasses();
 
@@ -3486,42 +1677,33 @@ DWORD WINAPI uiThreadProc(LPVOID param) {
 
     if (e->enableShell) {
         addTrayIcon(e);
-        // Default hotkey Ctrl+Alt+Space, or Ctrl+Shift+Space when another app (Claude, for one) already has it.
-        for (UINT mods : {MOD_CONTROL | MOD_ALT, MOD_CONTROL | MOD_SHIFT}) {
-            if (!RegisterHotKey(e->hostHwnd, HOTKEY_ID, mods, VK_SPACE)) continue;
-            e->registeredHotkeyMods = mods;
-            e->registeredHotkeyVk = VK_SPACE;
-            break;
-        }
         createInvocationBar(e);
-        createSettingsWindow(e);
     }
 
     SetEvent(e->readyEvent);
 
     MSG msg{};
     while (!e->stopRequested.load() && GetMessageW(&msg, nullptr, 0, 0) > 0) {
+        if (settings::dialogMessage(&msg)) continue;
         TranslateMessage(&msg);
         DispatchMessageW(&msg);
     }
 
     // Cleanup (timers die with their windows).
+    settings::close();
     if (e->registeredHotkeyVk) {
-        UnregisterHotKey(e->hostHwnd, HOTKEY_ID);
+        UnregisterHotKey(e->hostHwnd, e->hotkeyId);
     }
     removeTrayIcon(e);
     if (e->trayIconHandle) {
         DestroyIcon(e->trayIconHandle);
         e->trayIconHandle = nullptr;
     }
-    closeSelectPopup(e);
     if (e->invocationEdit) {
         RemoveWindowSubclass(e->invocationEdit, invocationEditSubclassProc, 1);
     }
     if (e->invocationHwnd) DestroyWindow(e->invocationHwnd);
     if (e->invocationGlass) DestroyWindow(e->invocationGlass);
-    if (e->settingsHwnd) DestroyWindow(e->settingsHwnd);
-    freeSettingsFonts(e);
     if (e->invocationFont) { DeleteObject(e->invocationFont); e->invocationFont = nullptr; }
     if (e->hostHwnd) {
         DestroyWindow(e->hostHwnd);
@@ -3794,77 +1976,54 @@ void versailles_win_ui_invocation_set_status(void* handle, const char* status_ut
     });
 }
 
-void versailles_win_ui_show_settings(void* handle, const char* initial_state_json_utf8, int onboarding_mode) {
+void versailles_win_ui_set_theme(void* handle, int theme) {
     UiEngine* e = static_cast<UiEngine*>(handle);
     if (!e) return;
-    postCommand(e, [e, json = std::string(initial_state_json_utf8 ? initial_state_json_utf8 : ""), onboarding_mode] {
-        if (!e->settingsHwnd) {
-            createSettingsWindow(e);
-        }
-        e->settingsOnboarding = onboarding_mode != 0;
-        populateSettingsForm(e, json);
-        // Center on the primary work area each time it is shown.
-        if (e->settingsHwnd) {
-            RECT work{};
-            SystemParametersInfoW(SPI_GETWORKAREA, 0, &work, 0);
-            RECT wr{};
-            GetWindowRect(e->settingsHwnd, &wr);
-            int w = wr.right - wr.left, h = wr.bottom - wr.top;
-            int x = work.left + (work.right - work.left - w) / 2;
-            int y = work.top + (work.bottom - work.top - h) / 2;
-            // Clamp inside the work area so the window never overflows.
-            int margin = S(e->settingsHwnd, 8);
-            if (x < work.left + margin) x = work.left + margin;
-            if (x + w > work.right - margin) x = work.right - margin - w;
-            if (y < work.top + margin) y = work.top + margin;
-            if (y + h > work.bottom - margin) y = work.bottom - margin - h;
-            SetWindowPos(e->settingsHwnd, HWND_TOP, x, y, 0, 0, SWP_NOSIZE | SWP_NOACTIVATE);
-            ShowWindow(e->settingsHwnd, SW_SHOW);
-            SetForegroundWindow(e->settingsHwnd);
-        }
+    postCommand(e, [e, theme] {
+        liquid::barTheme = theme;
+        // The pill and the answer draw themselves again all the time; the bar's glass, only when it comes.
+        if (!e->invocationShown) return;
+        ShowWindow(e->invocationHwnd, SW_HIDE);
+        positionInvocationBar(e->invocationHwnd);
+        RedrawWindow(e->invocationHwnd, nullptr, nullptr, RDW_INVALIDATE | RDW_ALLCHILDREN);
     });
 }
 
-void versailles_win_ui_settings_set_test_result(void* handle, const char* message_utf8, int ok) {
+void versailles_win_ui_open_settings(void* handle, const char* description_utf8, const char* section_utf8, int hidden) {
     UiEngine* e = static_cast<UiEngine*>(handle);
     if (!e) return;
-    postCommand(e, [e, message = std::string(message_utf8 ? message_utf8 : ""), ok] {
-        e->settingsStatusText = message;
-        e->settingsStatusOk = ok;
-        if (e->settingsHwnd) InvalidateRect(e->settingsHwnd, nullptr, FALSE);
+    postCommand(e, [e, description = std::string(description_utf8 ? description_utf8 : ""),
+                    section = std::string(section_utf8 ? section_utf8 : ""), hidden] {
+        if (!e->trayIconHandle) e->trayIconHandle = createTrayIcon();
+        settings::open(description, section, hidden != 0, e->trayIconHandle, [e](const std::string& change) { fireAction(e, 16, change.c_str()); });
     });
 }
 
-void versailles_win_ui_settings_set_voice(void* handle, const char* status_utf8, const char* menu_utf8) {
+void versailles_win_ui_update_settings(void* handle, const char* description_utf8) {
     UiEngine* e = static_cast<UiEngine*>(handle);
     if (!e) return;
-    postCommand(e, [e, status = std::string(status_utf8 ? status_utf8 : ""), menu = std::string(menu_utf8 ? menu_utf8 : "")] {
-        e->voiceStatusText = status;
-        e->voiceMenuText = menu;
-        if (e->settingsHwnd) InvalidateRect(e->settingsHwnd, &e->settingsLayout.rowVoice, FALSE);
-    });
+    postCommand(e, [description = std::string(description_utf8 ? description_utf8 : "")] { settings::update(description); });
 }
 
-int versailles_win_ui_set_hotkey(void* handle, unsigned int modifiers, unsigned int vk) {
+int versailles_win_ui_set_hotkey(void* handle, unsigned int modifiers, unsigned int vk, const char* name_utf8) {
     UiEngine* e = static_cast<UiEngine*>(handle);
-    if (!e || !e->hostHwnd) return 0;
-    HANDLE done = CreateEventW(nullptr, TRUE, FALSE, nullptr);
-    int result = 0;
-    postCommand(e, [e, modifiers, vk, done, &result] {
-        if (e->registeredHotkeyVk) {
-            UnregisterHotKey(e->hostHwnd, HOTKEY_ID);
-            e->registeredHotkeyVk = 0;
-        }
-        if (vk != 0 && RegisterHotKey(e->hostHwnd, HOTKEY_ID, modifiers, vk)) {
+    if (!e || !e->hostHwnd || !vk) return 0;
+    auto answer = std::make_shared<std::promise<int>>();
+    auto done = answer->get_future();
+    postCommand(e, [e, modifiers, vk, name = wideFromUtf8(name_utf8 ? name_utf8 : ""), answer] {
+        if (vk != e->registeredHotkeyVk || modifiers != e->registeredHotkeyMods) {
+            const int next = e->hotkeyId == HOTKEY_ID ? HOTKEY_ID + 1 : HOTKEY_ID;
+            if (!RegisterHotKey(e->hostHwnd, next, modifiers, vk)) return answer->set_value(0);
+            if (e->registeredHotkeyVk) UnregisterHotKey(e->hostHwnd, e->hotkeyId);
+            e->hotkeyId = next;
             e->registeredHotkeyMods = modifiers;
             e->registeredHotkeyVk = vk;
-            result = 1;
         }
-        SetEvent(done);
+        e->hotkeyName = name;
+        if (e->invocationHwnd) InvalidateRect(e->invocationHwnd, nullptr, FALSE);
+        answer->set_value(1);
     });
-    WaitForSingleObject(done, 3000);
-    CloseHandle(done);
-    return result;
+    return done.wait_for(std::chrono::seconds(3)) == std::future_status::ready ? done.get() : 0;
 }
 
 } // extern "C"

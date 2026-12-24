@@ -32,7 +32,7 @@ public enum OpenMicrophoneFilter {
         let isDictation = dictating.contains(first)
         // What is dictated may say anything: "escreve que eu te ligo depois".
         let isTheirs = isDictation ? isForFamily(Array(words.prefix(3))) || NoteRequest.isOnPaper(words)
-            : isForSomebody(words, searchesSomewhere: searchesSomewhere, opensAnApp: route == .local && endsWithAName(text))
+            : isForSomebody(words, in: text, searchesSomewhere: searchesSomewhere, opensAnApp: route == .local && endsWithAName(text))
         if isTheirs { return false }
         if searchesSomewhere { return true }
         if reading == .forSomebodyElse, !isDictation, !isAnOrderOnScreen(words) { return route == .local }
@@ -42,8 +42,12 @@ public enum OpenMicrophoneFilter {
     /// An order the assistant is asked for. A verb that also only calls for attention, or that hands work to somebody, needs
     /// a thing of the screen.
     private static func isAnOrderOnScreen(_ words: [String]) -> Bool {
+        if CalledByName.isAPageOrder(words) || CalledByName.gives(words) { return true }
+        // "Sign here for me", "log the hours".
+        if ["sign", "log"].contains(words[0]) { return words.dropFirst().contains(where: ["in", "out", "into", "up", "off"].contains) }
         guard words.count > 1, CalledByName.imperatives.contains(words[0]) else { return false }
-        let namesTheScreen = words.dropFirst().contains(where: screenThings.contains)
+        // A form is filled; a glass is too.
+        let namesTheScreen = words.dropFirst().contains(where: isOfAPage) || words[0] == "fill" && namesAPage(Array(words.dropFirst()))
         if CalledByName.opensWithAnOrder(words.joined(separator: " ")) { return namesTheScreen || !withHands.contains(words[0]) }
         return namesTheScreen
     }
@@ -91,18 +95,124 @@ public enum OpenMicrophoneFilter {
             && rest.dropFirst().allSatisfy { ["a", "o", "as", "os", "the", "than", "que", "isso", "that"].contains($0) || screenThings.contains($0) }
     }
 
+    /// Whether `word` is found on a screen and hardly anywhere else.
+    static func isOfAPage(_ word: String) -> Bool { screenThings.contains(word) || pageThings.contains(word) }
+
+    /// The same for a whole sentence whose verb already is one of a page: there a "canal" or a "filtro" is one too. The last
+    /// word may say it is of the house: "reabre a janela do quarto".
+    static func namesAPage(_ words: [String]) -> Bool {
+        let isAtHome = words.last.map { house.contains($0) || outside.contains($0) } == true
+        // "Recolhe tudo do chão".
+        return words.contains { $0 != "tudo" && (isOfAPage($0) || maybeOfAPage.contains($0)) && !(isAtHome && ["janela", "janelas", "window", "windows"].contains($0)) }
+    }
+
+    // MARK: - What the screen has to say
+
+    /// The words that may be the name of something in the window in front, of a sentence the rule refused; nil when it is not
+    /// worth reading the screen for them. `isPointed`: an order to click or open comes before them, so part of a name is
+    /// enough; with none, they have to be the whole of it.
+    ///
+    /// Closing, taking and the like are left out: a door is closed too. What is of the house does not count as a name after an
+    /// order that is also given in it ("abre a porta", with a shop of doors on the screen).
+    public static func mayBeNamed(_ text: String) -> (words: String, isPointed: Bool)? {
+        var words = CalledByName.words(text)
+        while let first = words.first, words.count > 1, leadIns.contains(first) { words.removeFirst() }
+        guard let first = words.first, words.count <= longestNaming, !text.contains("?"), !hasACommaBeforeTheLastWord(text) || !vocatives.contains(words[words.count - 1])
+        else { return nil }
+        let isClick = clicking.contains(first)
+        let isPointed = isClick || words.count > 1 && opening.contains(first) || words.count > 2 && into.contains(words[1]) && soundsLikeAClick(first)
+        let named = isPointed ? Array(words.dropFirst()) : words
+        guard !named.isEmpty else { return nil }
+        if !isClick {
+            let isOfTheRoom = named.allSatisfy { house.contains($0) || family.contains($0) || outside.contains($0) || vocatives.contains($0) || naming.contains($0) || passing.contains($0) }
+            if isOfTheRoom || bodily.contains(first) || isForFamily(words) || addressesSomebody(words) { return nil }
+        }
+        // Deleting, sending or leaving is only done when it is ordered: the words of a button are also words of a talk.
+        if !isPointed, let verb = named.first, consequences.contains(verb) { return nil }
+        return (named.joined(separator: " "), isPointed)
+    }
+
+    /// "Flique em seguir", "liga em assinar o plano": "clica" heard wrong. Only what is written in front makes it one, by its
+    /// whole name when that is a single word.
+    /// "Fica em casa" is a little further.
+    private static func soundsLikeAClick(_ word: String) -> Bool {
+        let key = Sound.key(word)
+        return clicks.contains { Sound.distance(key, $0) <= 0.25 }
+    }
+    private static let clicks = ["clica", "clique", "click"].map(Sound.key)
+    /// "Clica e assinar": the "em" written as it sounds.
+    private static let into: Set<String> = ["em", "e", "no", "na", "nesse", "nessa", "on"]
+
+    private static let longestNaming = 9
+    private static let clicking: Set<String> = ActionVerbs.forms(["clicar", "selecionar", "marcar", "desmarcar", "pressionar", "apertar"]).union(["click", "press", "select", "tap", "hit"])
+    private static let opening: Set<String> = ActionVerbs.forms(["abrir", "entrar", "acessar", "mostrar", "escolher"])
+        .union(["vai", "va", "open", "enter", "show", "choose", "pick", "go"])
+    /// "Entra logo", "abre agora": when and how, and no name.
+    private static let passing: Set<String> = [
+        "logo", "agora", "ja", "cedo", "tarde", "hoje", "amanha", "depois", "direito", "devagar", "rapido", "la", "ai", "ali", "aqui", "mais", "isso", "tudo", "embora", "in", "out",
+        "up", "down", "on", "now", "here", "there", "it", "home", "away", "ahead",
+    ]
+    private static let consequences = SaidRequest.withConsequence.subtracting(ActionVerbs.pay)
+
     // MARK: - For the people there
+
+    /// Whether the last word calls somebody who is there: "fecha a porta, pessoal". Not when it says which or how: "plano
+    /// pessoal", "a mais cara", "tá tudo bem". What is only done on a screen is for the assistant, whoever is called.
+    private static func endsCallingSomebody(_ words: [String], in text: String) -> Bool {
+        guard words.count > 1, let last = words.last, vocatives.contains(last), !isOnlyDoneOnScreen(words) else { return false }
+        if hasACommaBeforeTheLastWord(text) { return true }
+        let before = words[words.count - 2], opening = words.count > 2 ? words[words.count - 3] : ""
+        // "A gente", "the kids": people, named. "Fotos da galera" are of the screen.
+        if naming.contains(before) { return !words.contains(where: isOfAPage) }
+        let isAThing = naming.contains(opening) || isOfAPage(before) || maybeOfAPage.contains(before)
+        let isOfTheRoom = house.contains(before) || family.contains(before) || outside.contains(before)
+        switch last {
+        case "pessoal": return !isAThing || isOfTheRoom
+        case "cara": return !(["mais", "menos", "muito", "tao", "bem"].contains(before) || isAThing && !isOfTheRoom)
+        // "Fecha a porta bem"; "fica bem", "tá tudo bem".
+        case "bem": return isAThing && !isOfAPage(before)
+        default: return true
+        }
+    }
+
+    /// "Vai lá no meu perfil e me segue", "follow me": who says it asks whoever listens, and is not on the screen to be clicked.
+    private static func asksToBeFollowed(_ words: [String]) -> Bool {
+        zip(words, words.dropFirst()).contains { $0 == "me" && ["segue", "siga", "sigam", "seguir"].contains($1) || ["follow", "segue", "siga"].contains($0) && $1 == "me" }
+    }
+
+    private static let naming: Set<String> = [
+        "o", "a", "os", "as", "um", "uma", "do", "da", "dos", "das", "de", "em", "no", "na", "pro", "pra", "ao", "com", "essa", "esse", "nossa", "muita", "tanta", "the", "a", "an", "this",
+        "that", "of", "for", "with", "some", "la",
+    ]
+
+    /// "Clica", "digita": nobody asks that of who is in the room. "Aperta" and "press" only of what a screen has, and
+    /// "rola" with where to.
+    private static func isOnlyDoneOnScreen(_ words: [String]) -> Bool {
+        if onlyOnScreen.contains(words[0]) { return true }
+        if pressing.contains(words[0]) { return words.contains(where: controls.contains) }
+        return CommandGrammar.scrollEitherWayVerbs.contains(words[0]) && words.contains { ["baixo", "cima", "down", "up"].contains($0) || CommandGrammar.scrollPlaces.contains($0) }
+    }
+    private static let onlyOnScreen: Set<String> = ActionVerbs.forms(["clicar", "digitar", "minimizar", "maximizar", "recarregar", "deletar"])
+        .union(["click", "type", "minimize", "maximize", "reload"])
+    private static let pressing: Set<String> = ActionVerbs.forms(["apertar", "tocar", "pressionar"]).union(["press", "tap", "hit"])
+    private static let controls: Set<String> = ["botao", "botoes", "link", "icone", "tecla", "menu", "aba", "button", "buttons", "icon", "key", "tab"]
+
+    private static func hasACommaBeforeTheLastWord(_ text: String) -> Bool {
+        let isOfAWord: (Character) -> Bool = { $0.isLetter || $0.isNumber || $0 == "'" || $0 == "-" }
+        guard let end = text.lastIndex(where: isOfAWord), let gap = text[..<end].lastIndex(where: { !isOfAWord($0) }) else { return false }
+        return text[...gap].reversed().prefix { !isOfAWord($0) }.contains(",")
+    }
 
     /// `searchesSomewhere`: "pesquisa receita de pão no Google" names something of the house, which is not looked for there.
     /// `opensAnApp`: the grammar does it here, and the last word is written as a name: "abre o Casa", not "abre a casa".
-    private static func isForSomebody(_ words: [String], searchesSomewhere: Bool, opensAnApp: Bool) -> Bool {
+    private static func isForSomebody(_ words: [String], in text: String, searchesSomewhere: Bool, opensAnApp: Bool) -> Bool {
         let first = words[0], next = words.count > 1 ? words[1] : "", third = words.count > 2 ? words[2] : ""
         if isForFamily(words) || CommandGrammar.goesHome(words) { return true }
         // "Busca" and "search" are also things of the screen, but not as the order: "busca as crianças na escola".
         let fetches = ["busca", "busque", "search"].contains(first)
         let named = Set(fetches ? words.dropFirst() : words[...])
-        if !searchesSomewhere, named.isDisjoint(with: screenThings), !named.isDisjoint(with: fetches ? house.union(family) : house) { return true }
-        if words.count > 1, let last = words.last, vocatives.contains(last) { return true }
+        if !searchesSomewhere, !named.contains(where: isOfAPage), !named.isDisjoint(with: fetches ? house.union(family) : house) { return true }
+        if endsCallingSomebody(words, in: text) || asksToBeFollowed(words) { return true }
         // "me passa o sal", "pass the pepper": handing something over.
         if ["passa", "passe", "pass"].contains(first) || (first == "me" && ["passa", "passe", "da", "traz", "alcanca", "empresta"].contains(next)) {
             return Set(words).isDisjoint(with: screenThings.union(["proxima", "proximo", "next"]))
@@ -114,13 +224,13 @@ public enum OpenMicrophoneFilter {
             let joined = words.joined(separator: " ")
             if ["um pouco", "um pouquinho", "a bit", "a little", "a crack"].contains(where: joined.contains) { return true }
             // "Abre um negócio".
-            if words.count == 3, !opensAnApp, CommandGrammar.isCommonWord(third), !screenThings.contains(third) { return true }
+            if words.count == 3, !opensAnApp, CommandGrammar.isCommonWord(third), !isOfAPage(third), !maybeOfAPage.contains(third) { return true }
         }
         // The body, or a person: "senta direito", "vai tomar banho", "come here", "segura aqui".
-        if bodily.contains(first) { return Set(words).isDisjoint(with: screenThings) }
+        if bodily.contains(first) { return !words.contains(where: isOfAPage) && !(first == "pick" && next != "up" && namesAPage(words)) }
         if ["vai", "va", "vamos", "go"].contains(first), next.count > 2, !CalledByName.imperatives.contains(next),
            next.hasSuffix("r") || first == "go" && ["get", "ask", "wash", "play", "outside", "upstairs", "downstairs", "home", "to"].contains(next) {
-            return !["chover", "nevar", "ventar", "ter", "fazer"].contains(next) && Set(words).isDisjoint(with: screenThings)
+            return !["chover", "nevar", "ventar", "ter", "fazer"].contains(next) && !words.contains(where: isOfAPage)
         }
         // A person comes back early or late; a page only goes back.
         if ["volta", "volte"].contains(first), !Set(words).isDisjoint(with: ["cedo", "tarde"]) { return true }
@@ -187,6 +297,19 @@ public enum OpenMicrophoneFilter {
         "leave", "stay", "slow", "calm", "hand", "feed", "walk", "sleep", "wear", "lift", "set", "clean", "tidy",
     ]
     private static let outside: Set<String> = ["rua", "casa", "trabalho", "aula", "aulas", "escola", "cidade", "street", "home", "work", "school"]
+    /// What a page has. Apart from `screenThings`, which other readings share.
+    private static let pageThings: Set<String> = [
+        "post", "posts", "postagem", "postagens", "publicacao", "publicacoes", "tweet", "tweets", "tuite", "tuites", "comentario", "comentarios", "stories", "reel",
+        "reels", "feed", "icone", "icones", "perfil", "perfis", "configuracoes", "hashtag", "comment", "comments", "icon", "icons", "profile", "profiles", "settings",
+        "sidebar", "newsletter",
+    ]
+    /// What a page has and people also talk about: "o canal do dentista", "me dá uma opção", "o carrinho do bebê". Only a verb
+    /// said of pages makes it one.
+    private static let maybeOfAPage: Set<String> = [
+        "story", "canal", "canais", "live", "lives", "opcao", "opcoes", "formulario", "formularios", "carrinho", "ajustes", "filtro", "filtros", "resultado", "resultados",
+        "barra", "painel", "termos", "convite", "cookies", "valor", "valores", "channel", "channels", "option", "options", "form", "cart", "filter", "filters", "result",
+        "results", "account", "accounts", "terms", "invitation", "invite", "value", "values", "panel",
+    ]
     static let vocatives: Set<String> = [
         "menino", "menina", "filho", "filha", "amor", "gente", "cara", "mano", "mae", "pai", "querido", "querida", "bem", "galera", "pessoal",
         "honey", "babe", "sweetie", "buddy", "guys", "kids", "dude", "man", "mom", "dad", "darling", "dear",

@@ -14,6 +14,8 @@ extension FastPathDecision {
         switch intent {
         // By the name of the page or of the tab, it is still closing.
         case .close, .closeTab: return false
+        // A video says "curte esse vídeo" and "comenta aqui" all the time.
+        case .item: return false
         case .some: return true
         case nil: if stop { return true }
         }

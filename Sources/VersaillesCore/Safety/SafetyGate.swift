@@ -152,13 +152,17 @@ public struct SafetyGate: Sendable {
             }
         }
         // The words may be a video's: what cannot be taken back waits for the person.
-        if verdict == .allow, ConfirmationCategoryPolicy.asks(step, askedBy: speaker, reasons: reasons, context: context) {
+        if verdict == .allow, ConfirmationCategoryPolicy.asks(step, askedBy: speaker, reasons: reasons, context: context, requestText: requestText) {
             verdict = .confirm
             preferenceChanged = true
         }
         if verdict == .confirm, risk == .low, step.origin != .untrusted, !strongContamination,
            ConfirmationCategoryPolicy.switchesTab(step, askedBy: speaker, context: context) {
             verdict = .allow
+        }
+        if verdict == .confirm, !strongContamination, ConfirmationCategoryPolicy.publishesNothingNew(step, reasons: reasons) {
+            verdict = .allow
+            preferenceChanged = true
         }
         let forcePhysicalNoVoice = SafetyTextAnalysis.isDragWithSecureFocus(step.action, target: context.target)
             || (context.target.app == nil

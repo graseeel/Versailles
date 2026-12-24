@@ -4,7 +4,7 @@ import WinSDK
 import VersaillesCore
 import VersaillesPlatform
 import VersaillesProviders
-import VersaillesRuntime
+@testable import VersaillesRuntime
 @testable import VersaillesWindows
 
 /// In-memory `SecretStore` stub for `ChainedSecretStore` tests.
@@ -161,19 +161,17 @@ struct WindowsSessionAssemblyTests {
 struct WindowsSessionAssemblySettingsTests {
     /// Isolated assembly: temporary providers.json + in-memory secrets, so
     /// tests never touch the real user config or Credential Manager.
-    private func makeAssembly() throws -> (WindowsSessionAssembly, ConfigurationStore, InMemorySecretStore, URL) {
+    private func makeAssembly() throws -> (WindowsSessionAssembly, URL) {
         let dir = FileManager.default.temporaryDirectory
             .appendingPathComponent("versailles-win-tests-\(UUID().uuidString)", isDirectory: true)
         try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
         let store = ConfigurationStore(fileURL: dir.appendingPathComponent("providers.json"))
-        let secrets = InMemorySecretStore()
-        let assembly = WindowsSessionAssembly(secrets: secrets, configurationStore: store)
-        return (assembly, store, secrets, dir)
+        return (WindowsSessionAssembly(secrets: InMemorySecretStore(), configurationStore: store), dir)
     }
 
     @Test("in the microphone left open, only what is for the assistant is a request", .timeLimit(.minutes(2)))
     func openMicrophoneRule() async throws {
-        let (assembly, _, _, dir) = try makeAssembly()
+        let (assembly, dir) = try makeAssembly()
         defer { try? FileManager.default.removeItem(at: dir) }
         #expect(!assembly.isForTheConversation("abre o navegador", soundPlaying: false), "nothing to route with yet")
         await assembly.start()
@@ -186,42 +184,49 @@ struct WindowsSessionAssemblySettingsTests {
         await assembly.stop()
     }
 
-    private func settingsObject(_ json: String) -> [String: Any] {
-        (try? JSONSerialization.jsonObject(with: Data(json.utf8))) as? [String: Any] ?? [:]
-    }
-
-    private func settingsJSON(
-        providerType: String,
-        baseURL: String,
-        model: String,
-        apiKey: String = "",
-        shareForDecision: Bool? = nil,
-        personalWords: String? = nil
-    ) -> String {
-        var object: [String: Any] = [
-            "providerType": providerType,
-            "baseURL": baseURL,
-            "model": model,
-            "apiKey": apiKey,
-            "sttEnabled": false,
-            "sttModel": "",
-            "silentMode": false,
-        ]
-        if let shareForDecision { object["shareForDecision"] = shareForDecision }
-        if let personalWords { object["personalWords"] = personalWords }
-        let data = try! JSONSerialization.data(withJSONObject: object)
-        return String(data: data, encoding: .utf8)!
-    }
-
-    @Test("empty config defaults the settings form to QuebraGalho")
-    func emptyConfigDefaultsToQuebraGalho() async throws {
-        let (assembly, _, _, dir) = try makeAssembly()
+    @Test("a few words go on with what was just answered, in silence and until it is forgotten", .timeLimit(.minutes(2)))
+    func openMicrophoneGoesOn() async throws {
+        let (assembly, dir) = try makeAssembly()
         defer { try? FileManager.default.removeItem(at: dir) }
-        let state = settingsObject(await assembly.settingsStateJSON())
-        #expect(state["providerType"] as? String == "QuebraGalho")
-        #expect(state["baseURL"] as? String == "https://api.quebragalho.dev/v1")
-        #expect(state["model"] as? String == "muse-ember-1.1")
-        #expect(state["hasApiKey"] as? Bool == false)
+        await assembly.start()
+        #expect(!assembly.isForTheConversation("menos 200", soundPlaying: false), "nothing to go on with yet")
+        let sum = try #require(SpokenArithmetic.answer("quanto é 500 mais 300", locale: "pt-BR"))
+        assembly.recentRequest.conversation.note(
+            .init(said: "quanto é 500 mais 300", outcome: .answered(sum.text), thread: .sum(sum.value)), at: .now)
+        #expect(assembly.isForTheConversation("menos 200", soundPlaying: false))
+        #expect(!assembly.isForTheConversation("menos 200", soundPlaying: true), "a video says such things too")
+        assembly.recentRequest.conversation.forget()
+        #expect(!assembly.isForTheConversation("menos 200", soundPlaying: false))
+        await assembly.stop()
+    }
+
+    @Test("the open microphone answers which one was meant", .timeLimit(.minutes(2)))
+    func openMicrophoneAnswersWhichOne() async throws {
+        let (assembly, dir) = try makeAssembly()
+        defer { try? FileManager.default.removeItem(at: dir) }
+        await assembly.start()
+        #expect(!assembly.isForTheConversation("o da Débora", soundPlaying: false))
+        let items = ["Débora Lima", "Caio Prado"].map { name in
+            ItemButtonFinder.Item(
+                holder: nil, button: ScreenElement(id: ElementID(rawValue: name), role: .button, rawRole: "Button", label: "Curtir"), isDone: false,
+                name: name, isPerson: true, opening: TextNormalizer.words(TextNormalizer.normalize(name)),
+                words: TextNormalizer.words(TextNormalizer.normalize(name)), frame: nil)
+        }
+        let screen = AccessibilitySnapshot(app: AppRef(bundleID: "exemplo", name: "Exemplo", pid: 1), windowTitle: "Exemplo", elements: items.map(\.button), capturedAt: Date())
+        let request = try #require(ItemRequest.read("curte esse post"))
+        assembly.recentRequest.ask(ItemQuestion(request, said: "curte esse post", by: .person, items: items, on: screen), at: .now)
+        #expect(assembly.isForTheConversation("o da Débora", soundPlaying: false))
+        #expect(!assembly.isForTheConversation("o da Débora", soundPlaying: true))
+        await assembly.stop()
+    }
+
+    @Test("a screen that takes too long to read is a no")
+    func answersOnlyInTime() async {
+        // Neither ends by itself: only being given up on ends it.
+        let forever: @Sendable () async -> Void = { try? await Task.sleep(for: .seconds(3600)) }
+        #expect(await WindowsSessionAssembly.answers(before: forever) { true })
+        #expect(await !WindowsSessionAssembly.answers(before: forever) { false })
+        #expect(await !WindowsSessionAssembly.answers(before: {}) { await forever(); return true })
     }
 
     @Test("speech is recognized in the language of Windows, not in Foundation's en-001")
@@ -257,156 +262,11 @@ struct WindowsSessionAssemblySettingsTests {
 
     @Test("moving the mouse does not stop a request; a click and a key still do")
     func onlyMovingTheMouseGoesOn() throws {
-        let (assembly, _, _, dir) = try makeAssembly()
+        let (assembly, dir) = try makeAssembly()
         defer { try? FileManager.default.removeItem(at: dir) }
         let configuration = assembly.sessionConfiguration()
         #expect(!configuration.interruptOnMouseMove)
         #expect(configuration.interruptOnMouseClick && configuration.interruptOnKeyPress)
-    }
-
-    @Test("turning voice on in the settings window is really saved")
-    func applySpeechToText() async throws {
-        let (assembly, store, _, dir) = try makeAssembly()
-        defer { try? FileManager.default.removeItem(at: dir) }
-        var object = settingsObject(settingsJSON(
-            providerType: "openAICompatible", baseURL: "https://api.opper.ai/v3/compat",
-            model: "anthropic/claude-haiku-5-5", apiKey: "op-test-key"
-        ))
-        object["sttEnabled"] = true
-        object["sttModel"] = "groq/whisper-large-v3-turbo"
-        await assembly.applySettings(json: String(decoding: try JSONSerialization.data(withJSONObject: object), as: UTF8.self))
-
-        let speech = try store.load().providers.first { $0.effectiveKind == .speechToText }
-        #expect(speech?.model == "groq/whisper-large-v3-turbo")
-        #expect(speech?.secretRef?.name == "provider.openaicompatible.apikey")
-        let state = settingsObject(await assembly.settingsStateJSON())
-        #expect(state["sttEnabled"] as? Bool == true)
-    }
-
-    @Test("applySettings persists the QuebraGalho preset and its key")
-    func applyQuebraGalho() async throws {
-        let (assembly, store, secrets, dir) = try makeAssembly()
-        defer { try? FileManager.default.removeItem(at: dir) }
-        await assembly.applySettings(json: settingsJSON(
-            providerType: "QuebraGalho",
-            baseURL: "https://api.quebragalho.dev/v1",
-            model: "muse-ember-1.1",
-            apiKey: "qg-test-key"
-        ))
-        let configuration = try store.load()
-        let provider = configuration.providers.first { $0.id.rawValue == "quebragalho" }
-        #expect(provider != nil)
-        #expect(provider?.type == .openAICompatible)
-        #expect(provider?.baseURL?.absoluteString == "https://api.quebragalho.dev/v1")
-        #expect(provider?.secretRef?.name == "provider.quebragalho.apiKey")
-        #expect(try await secrets.secret(for: SecretRef(name: "provider.quebragalho.apiKey"))?.reveal() == "qg-test-key")
-        // No leftover generic "primary" entry next to the preset.
-        #expect(configuration.providers.first { $0.id.rawValue == "primary" } == nil)
-
-        let state = settingsObject(await assembly.settingsStateJSON())
-        #expect(state["providerType"] as? String == "QuebraGalho")
-        #expect(state["hasApiKey"] as? Bool == true)
-    }
-
-    @Test("applySettings switches from QuebraGalho to QuebraGalho (Anthropic) cleanly")
-    func applyQuebraGalhoAnthropic() async throws {
-        let (assembly, store, _, dir) = try makeAssembly()
-        defer { try? FileManager.default.removeItem(at: dir) }
-        await assembly.applySettings(json: settingsJSON(
-            providerType: "QuebraGalho",
-            baseURL: "https://api.quebragalho.dev/v1",
-            model: "muse-ember-1.1",
-            apiKey: "qg-test-key"
-        ))
-        await assembly.applySettings(json: settingsJSON(
-            providerType: "QuebraGalho (Anthropic)",
-            baseURL: "https://api.quebragalho.dev",
-            model: "muse-ember-1.1",
-            apiKey: "qg-anthropic-key"
-        ))
-        let configuration = try store.load()
-        #expect(configuration.providers.first { $0.id.rawValue == "quebragalho" } == nil)
-        let provider = configuration.providers.first { $0.id.rawValue == "quebragalho-anthropic" }
-        #expect(provider != nil)
-        #expect(provider?.type == .anthropic)
-        #expect(provider?.baseURL?.absoluteString == "https://api.quebragalho.dev")
-        #expect(provider?.secretRef?.name == "provider.quebragalho-anthropic.apiKey")
-
-        let state = settingsObject(await assembly.settingsStateJSON())
-        #expect(state["providerType"] as? String == "QuebraGalho (Anthropic)")
-        #expect(state["hasApiKey"] as? Bool == true)
-    }
-
-    @Test("applySettings supports OpenCode balance and Go plans with shared decision entry")
-    func applyOpenCodeAndSharedDecision() async throws {
-        let (assembly, store, secrets, dir) = try makeAssembly()
-        defer { try? FileManager.default.removeItem(at: dir) }
-        await assembly.applySettings(json: settingsJSON(
-            providerType: "OpenCode",
-            baseURL: "https://opencode.ai/inference/anthropic",
-            model: "claude-haiku-5-5",
-            apiKey: "oc-test-key",
-            shareForDecision: true
-        ))
-        var configuration = try store.load()
-        let text = configuration.providers.first { $0.id.rawValue == "opencode" }
-        let decision = configuration.providers.first { $0.id.rawValue == "opencode-decision" }
-        #expect(text?.openCodePlan == .balance)
-        #expect(text?.type == .anthropic)
-        #expect(decision?.openCodePlan == .balance)
-        #expect(decision?.secretRef?.name == "provider.opencode.apiKey")
-        #expect(try await secrets.secret(for: SecretRef(name: "provider.opencode.apiKey"))?.reveal() == "oc-test-key")
-
-        // Switch to Go plan with a non-Claude model: `fitted()` moves text to chat completions.
-        await assembly.applySettings(json: settingsJSON(
-            providerType: "OpenCode (Plano Go)",
-            baseURL: "https://opencode.ai/inference/go/anthropic",
-            model: "gpt-5-mini",
-            shareForDecision: true
-        ))
-        configuration = try store.load()
-        let goText = configuration.providers.first { $0.id.rawValue == "opencode" }
-        let goDecision = configuration.providers.first { $0.id.rawValue == "opencode-decision" }
-        #expect(goText?.openCodePlan == .go)
-        #expect(goText?.type == .openAICompatible)
-        #expect(goText?.baseURL?.absoluteString == "https://opencode.ai/inference/go/openai/v1")
-        #expect(goDecision?.openCodePlan == .go)
-
-        let state = settingsObject(await assembly.settingsStateJSON())
-        #expect(state["providerType"] as? String == "OpenCode (Plano Go)")
-        #expect(state["shareForDecision"] as? Bool == true)
-        #expect(state["hasApiKey"] as? Bool == true)
-
-        // Turning off `shareForDecision` removes the paired decision entry.
-        await assembly.applySettings(json: settingsJSON(
-            providerType: "OpenCode (Plano Go)",
-            baseURL: "https://opencode.ai/inference/go/anthropic",
-            model: "gpt-5-mini",
-            shareForDecision: false
-        ))
-        configuration = try store.load()
-        #expect(configuration.providers.first { $0.id.rawValue == "opencode-decision" } == nil)
-    }
-
-    @Test("applySettings persists personal words via shared PersonalWords store")
-    func applyPersonalWords() async throws {
-        let defaults = UserDefaults.standard
-        let previous = defaults.stringArray(forKey: PersonalWords.defaultsKey)
-        defer {
-            if let previous { defaults.set(previous, forKey: PersonalWords.defaultsKey) }
-            else { defaults.removeObject(forKey: PersonalWords.defaultsKey) }
-        }
-        let (assembly, _, _, dir) = try makeAssembly()
-        defer { try? FileManager.default.removeItem(at: dir) }
-        await assembly.applySettings(json: settingsJSON(
-            providerType: "QuebraGalho",
-            baseURL: "https://api.quebragalho.dev/v1",
-            model: "muse-ember-1.1",
-            personalWords: "GitHub, Versailles, github"
-        ))
-        #expect(PersonalWords.load().words == ["GitHub", "Versailles"])
-        let state = settingsObject(await assembly.settingsStateJSON())
-        #expect(state["personalWords"] as? String == "GitHub, Versailles")
     }
 }
 

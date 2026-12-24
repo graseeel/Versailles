@@ -144,7 +144,7 @@ enum ScreenlessRequest {
     static func namesAControl(_ intent: ScreenIntent) -> Bool {
         switch intent {
         case .fullScreen, .captions, .media, .skip, .seek, .seekTo, .tab(.named): true
-        case .volume, .mute, .scrollContinuously, .leaveMedia, .tab, .closeTab, .close: false
+        case .volume, .mute, .scrollContinuously, .leaveMedia, .tab, .closeTab, .close, .item: false
         }
     }
 
@@ -163,7 +163,7 @@ enum ScreenlessRequest {
         case .seek: return clicks
         // With no time to read beside the bar the player's skip button would do, and the whole screen may have the time.
         case .skip, .seekTo: return clicks
-        case .volume, .mute, .scrollContinuously, .leaveMedia, .tab, .closeTab, .close: return false
+        case .volume, .mute, .scrollContinuously, .leaveMedia, .tab, .closeTab, .close, .item: return false
         }
     }
 
@@ -233,6 +233,7 @@ extension TurnRouterEngine: ScreenlessRouting {
         if let need = PlayerControls.need(of: transcript), PlayerControls.isMissing(need, in: snapshot) { return false }
         if decision.route == .local {
             guard let intent = decision.intent, decision.actions.isEmpty else { return !decision.actions.isEmpty }
+            if case let .item(request) = intent { return request.lacksText || context.chosenItem != nil || ItemButtonFinder(snapshot).find(request, pointer: context.pointer) != .none }
             // As `screenIntentDecision` asks it.
             switch ScreenIntentResolver().resolve(
                 intent, on: snapshot, audioPlaying: context.audioPlaying,

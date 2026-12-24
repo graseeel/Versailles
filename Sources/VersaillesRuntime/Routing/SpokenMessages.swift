@@ -130,6 +130,13 @@ public enum SpokenMessages: Sendable {
                 preferredLanguages: preferredLanguages)
     }
 
+    /// "Me conta uma piada", with no text model connected.
+    public static func talkNeedsTextModel(preferredLanguages: [String] = Locale.preferredLanguages) -> String {
+        appText("Para conversar eu preciso de um modelo de texto: conecte um em Ajustes › Provedores.",
+                "To chat I need a text model: connect one in Settings › Providers.",
+                preferredLanguages: preferredLanguages)
+    }
+
     /// A search or a page was opened locally, and finishing needs a text model that is not connected.
     public static func openedButNeedsTextModel(preferredLanguages: [String] = Locale.preferredLanguages) -> String {
         appText("Abri a busca, mas para terminar preciso de um modelo de texto (ChatGPT, Claude ou Gemini). Clique no que quiser ou conecte um em Ajustes › Provedores.",
@@ -574,6 +581,90 @@ public enum SpokenMessages: Sendable {
         isPortuguese(preferredLanguages)
             ? "Não consegui deixar o texto no campo: ele ficou vazio ou não mudou."
             : "I couldn't keep the text in the field: it ended up empty or unchanged."
+    }
+
+    // MARK: - One item of the screen
+
+    /// "Curti o post de Débora Lima." `item` is `ItemRequest.item(named:…)`.
+    static func itemDone(_ request: ItemRequest, _ item: String, preferredLanguages: [String] = Locale.preferredLanguages) -> String {
+        let pt = isPortuguese(preferredLanguages)
+        return switch (request.action, request.undoes) {
+        case (.like, false): pt ? "Curti \(item)." : "Liked \(item)."
+        case (.like, true): pt ? "Tirei a curtida: \(item)." : "Unliked \(item)."
+        case (.save, false): pt ? "Salvei \(item)." : "Saved \(item)."
+        case (.save, true): pt ? "Tirei \(item) dos itens salvos." : "Removed \(item) from saved items."
+        case (.repost, false): pt ? "Repostei \(item)." : "Reposted \(item)."
+        case (.repost, true): pt ? "Desfiz o repost: \(item)." : "Undid the repost of \(item)."
+        case (.comment, _): pt ? "Publiquei sua resposta: \(item)." : "Posted your reply to \(item)."
+        case (.follow, false): pt ? "Agora você segue \(item)." : "You now follow \(item)."
+        case (.follow, true): pt ? "Você deixou de seguir \(item)." : "You no longer follow \(item)."
+        }
+    }
+
+    /// Pressing again would take it back, so nothing was pressed.
+    static func itemAlreadySo(_ request: ItemRequest, _ item: String, preferredLanguages: [String] = Locale.preferredLanguages) -> String {
+        let pt = isPortuguese(preferredLanguages)
+        return switch (request.action, request.undoes) {
+        case (.like, false): pt ? "Já está curtido." : "It's already liked."
+        case (.like, true): pt ? "Não está curtido." : "It isn't liked."
+        case (.save, false): pt ? "Já está salvo." : "It's already saved."
+        case (.save, true): pt ? "Não está nos itens salvos." : "It isn't in your saved items."
+        case (.repost, false): pt ? "Você já repostou." : "You already reposted it."
+        case (.repost, true): pt ? "Você não repostou esse." : "You haven't reposted it."
+        case (.comment, _): pt ? "Já está publicado." : "It's already posted."
+        case (.follow, false): pt ? "Você já segue \(item)." : "You already follow \(item)."
+        case (.follow, true): pt ? "Você não segue \(item)." : "You don't follow \(item)."
+        }
+    }
+
+    /// Several items fit as well: nothing is pressed until the person says which.
+    static func chooseItem(_ names: [(name: String, isPerson: Bool)], preferredLanguages: [String] = Locale.preferredLanguages) -> String {
+        let pt = isPortuguese(preferredLanguages)
+        guard Set(names.map(\.name)).count == names.count, names.allSatisfy({ !$0.name.isEmpty }) else {
+            return pt ? "Há mais de um igual na tela. Diga a posição, como “o primeiro” ou “o segundo”."
+                : "There's more than one like that on the screen. Say its place, like “the first” or “the second”."
+        }
+        let shown = names.map { item in
+            let name = shortened(item.name, maxCharacters: 40)
+            return item.isPerson ? (pt ? "o de \(name)" : "the one by \(name)") : "“\(name)”"
+        }
+        return pt ? "Qual: \(joined(shown, last: "ou"))?" : "Which one: \(joined(shown, last: "or"))?"
+    }
+
+    /// The person said which one, and it is not on the screen any more, or has nothing to press.
+    static func chosenItemGone(preferredLanguages: [String] = Locale.preferredLanguages) -> String {
+        isPortuguese(preferredLanguages) ? "Esse não está mais na tela. Não fiz nada." : "That one is no longer on the screen. I did nothing."
+    }
+
+    /// The button was pressed and the screen has not changed in the time it usually takes.
+    static func itemNotConfirmed(preferredLanguages: [String] = Locale.preferredLanguages) -> String {
+        isPortuguese(preferredLanguages) ? "Cliquei no botão, mas a tela ainda não mostrou a mudança. Confira antes de repetir."
+            : "I clicked the button, but the screen hasn't shown the change yet. Check before asking again."
+    }
+
+    static func commentLacksText(preferredLanguages: [String] = Locale.preferredLanguages) -> String {
+        isPortuguese(preferredLanguages) ? "Diga o comentário junto: “comenta nesse post, que lindo”."
+            : "Say the comment along with it: “comment on this post, so nice”."
+    }
+
+    static func repostChoiceMissing(preferredLanguages: [String] = Locale.preferredLanguages) -> String {
+        isPortuguese(preferredLanguages) ? "Cliquei em repostar, mas não vi a opção de confirmar. Confira na tela."
+            : "I clicked repost, but didn't see the option to confirm. Check the screen."
+    }
+
+    static func replyFieldMissing(preferredLanguages: [String] = Locale.preferredLanguages) -> String {
+        isPortuguese(preferredLanguages) ? "O campo da resposta não apareceu. Não escrevi nada."
+            : "The reply field didn't show up. I wrote nothing."
+    }
+
+    static func replyFieldTaken(preferredLanguages: [String] = Locale.preferredLanguages) -> String {
+        isPortuguese(preferredLanguages) ? "O campo da resposta já tem um texto. Não mexi nele."
+            : "The reply field already has text in it. I left it alone."
+    }
+
+    static func replyNotPublished(preferredLanguages: [String] = Locale.preferredLanguages) -> String {
+        isPortuguese(preferredLanguages) ? "Escrevi a resposta, mas não publiquei: não achei o botão de publicar pronto."
+            : "I wrote the reply but didn't post it: I couldn't find the post button ready."
     }
 
     private static func shortened(_ text: String, maxCharacters: Int) -> String {

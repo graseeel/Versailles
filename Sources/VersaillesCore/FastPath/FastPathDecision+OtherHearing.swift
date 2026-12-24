@@ -24,6 +24,8 @@ extension FastPathDecision {
         var all = ConfirmationCategoryPolicy.requestedCategories(in: request).subtracting([.copyAndPaste])
         switch intent {
         case .close, .closeTab: all.insert(.closeOrQuit)
+        // Others see all of it but what is kept for oneself.
+        case let .item(request) where request.action != .save: all.insert(.sendOrPublish)
         default: break
         }
         for action in actions {

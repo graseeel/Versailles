@@ -20,7 +20,10 @@ inline bool personalize(const wchar_t* name, DWORD otherwise) {
     RegGetValueW(HKEY_CURRENT_USER, L"Software\\Microsoft\\Windows\\CurrentVersion\\Themes\\Personalize", name, RRF_RT_REG_DWORD, nullptr, &value, &size);
     return value != 0;
 }
-inline bool lightTheme() { return personalize(L"AppsUseLightTheme", 0); }
+inline bool windowsIsLight() { return personalize(L"AppsUseLightTheme", 0); }
+// The person's choice for the bar, the pill and the answer: 0 as Windows, 1 dark, 2 light. Of the UI thread.
+inline int barTheme = 0;
+inline bool lightTheme() { return barTheme == 0 ? windowsIsLight() : barTheme == 2; }
 inline bool transparency() { return personalize(L"EnableTransparency", 1); }
 
 // What is on the screen in a rectangle.

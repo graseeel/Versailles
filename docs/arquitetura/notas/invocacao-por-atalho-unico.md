@@ -11,7 +11,7 @@ O atalho (ou "Digitar comando…") abre um painel onde a pessoa fala ou digita. 
 - **Digitar sempre vence:** tecla ou mudança no texto descarta o áudio, fecha o microfone e passa a `text`. Um `textChanged("")` inicial é ignorado, para a montagem do campo não desligar o microfone.
 - Enter só envia texto não vazio, já sem espaços nas pontas.
 - Esc ou o atalho fecham de qualquer estado e cancelam o envio em andamento.
-- Sem entrada por 10 s, fecha (em `ready` e `text`). O prazo é conferido contra o relógio injetado, então um timer atrasado não fecha a sessão.
+- Sem entrada, fecha: em `ready`, com o microfone aberto, em 10 s; em `text`, com o campo vazio, em 2 min enquanto ele tem o teclado e em 10 s contados de quando o perde. Voltou o teclado, 2 min de novo. Com texto no campo não há prazo. O prazo é conferido contra o relógio injetado, então um timer atrasado não fecha a sessão.
 
 ## Ligação no app
 

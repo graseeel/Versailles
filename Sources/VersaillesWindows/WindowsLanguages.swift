@@ -2,6 +2,11 @@ import Foundation
 import VersaillesCore
 import WinSDK
 
+extension Locale {
+    /// See `windowsLanguages`.
+    public static var preferredLanguages: [String] { windowsLanguages }
+}
+
 /// Gives the portable modules the person's language list. Call it before anything else in the program.
 public func adoptWindowsLanguages() {
     var count: ULONG = 0, size: ULONG = 0

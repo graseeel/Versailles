@@ -29,6 +29,9 @@ public enum WithheldRequestData {
         (["pagamento"], .payment), (["pagamentos"], .payment), (["payment"], .payment), (["billing"], .payment),
     ]
 
+    /// Whether one of `words` (normalized) names withheld data, whatever is asked about it.
+    public static func isNamed(in words: Set<String>) -> Bool { names.contains { $0.words.allSatisfy(words.contains) } }
+
     /// The withheld kinds a request asks to fill in, in the order said; empty when it asks for none or asks to
     /// fill in nothing.
     public static func kinds(in request: String) -> [Kind] {

@@ -62,6 +62,8 @@ public enum InvocationEvent: Hashable, Sendable {
     case keyPressed
     /// The text field value changed (covers typing, paste, IME composition, and VoiceOver insertion).
     case textChanged(String)
+    /// The typing field got the keyboard, or lost it to another window.
+    case keyboardFocusChanged(Bool)
     /// The user pressed Enter / Return to submit typed text.
     case submitPressed
     /// The user pressed Escape.
@@ -107,6 +109,9 @@ public struct ContinuousInvocationClock: InvocationClock {
 public struct InvocationConfiguration: Hashable, Sendable {
     /// Default idle timeout from issue #9 (10 seconds without speech or typing).
     public static let defaultIdleTimeout: Duration = .seconds(10)
+    /// How long an empty typing field that has the keyboard waits. Whoever dictates with another app talks for longer
+    /// than ``defaultIdleTimeout`` before the words are pasted.
+    public static let defaultTypingTimeout: Duration = .seconds(120)
 
     /// Screen-reader announcement strings for opening states.
     public enum Announcements {
@@ -118,15 +123,19 @@ public struct InvocationConfiguration: Hashable, Sendable {
     public var mode: InvocationMode
     public var voiceSkippedInOnboarding: Bool
     public var idleTimeout: Duration
+    /// Takes the place of ``idleTimeout`` in ``InvocationState/text`` while the field has the keyboard.
+    public var typingTimeout: Duration
 
     public init(
         mode: InvocationMode = .unified,
         voiceSkippedInOnboarding: Bool = false,
-        idleTimeout: Duration = Self.defaultIdleTimeout
+        idleTimeout: Duration = Self.defaultIdleTimeout,
+        typingTimeout: Duration = Self.defaultTypingTimeout
     ) {
         self.mode = mode
         self.voiceSkippedInOnboarding = voiceSkippedInOnboarding
         self.idleTimeout = idleTimeout > .zero ? idleTimeout : .zero
+        self.typingTimeout = typingTimeout > .zero ? typingTimeout : .zero
     }
 }
 
@@ -144,6 +153,9 @@ public struct InvocationConfiguration: Hashable, Sendable {
 /// - **A draft is never timed out:** in ``InvocationState/text`` the idle timeout runs only
 ///   while the field is empty. Words, an `@` being filtered or an app tag keep the field
 ///   open until the person sends, erases or dismisses it.
+/// - **The empty field waits for whoever is at it:** with the keyboard it waits
+///   ``InvocationConfiguration/typingTimeout``; without it, ``InvocationConfiguration/idleTimeout`` from the moment
+///   it was lost. An open microphone always has the short one.
 /// - **Terminal close:** once in ``InvocationState/closed(_:)``, all events are no-ops.
 public struct InvocationSession: Sendable {
     public let configuration: InvocationConfiguration
@@ -151,6 +163,8 @@ public struct InvocationSession: Sendable {
     public private(set) var isMicrophoneOpen: Bool = false
     public private(set) var draftText: String = ""
     public private(set) var timeoutDeadline: ContinuousClock.Instant?
+    /// Whether the typing field has the keyboard. False until told so: a field that never got it has the short wait.
+    public private(set) var hasKeyboardFocus: Bool = false
 
     /// The one the speech took away.
     private var deadlineBeforeSpeech: ContinuousClock.Instant?
@@ -223,6 +237,8 @@ public struct InvocationSession: Sendable {
             return handleKeyPressed()
         case let .textChanged(newText):
             return handleTextChanged(newText)
+        case let .keyboardFocusChanged(focused):
+            return handleKeyboardFocusChanged(focused)
         case .submitPressed:
             return handleSubmitPressed()
         case .escapePressed:
@@ -294,6 +310,15 @@ public struct InvocationSession: Sendable {
         case .idle, .submitting, .closed:
             return []
         }
+    }
+
+    /// Remembered in every state, since the unified pill has the keyboard before it is typed into; it moves the
+    /// deadline only in the typing field.
+    private mutating func handleKeyboardFocusChanged(_ focused: Bool) -> [InvocationEffect] {
+        guard focused != hasKeyboardFocus else { return [] }
+        hasKeyboardFocus = focused
+        if state == .text { armTextIdleTimeout() }
+        return []
     }
 
     private mutating func handleSubmitPressed() -> [InvocationEffect] {
@@ -371,6 +396,8 @@ public struct InvocationSession: Sendable {
     private mutating func armTextIdleTimeout() {
         if draftHasContent {
             timeoutDeadline = nil
+        } else if hasKeyboardFocus {
+            timeoutDeadline = clock.now.advanced(by: configuration.typingTimeout)
         } else {
             armIdleTimeout()
         }

@@ -419,6 +419,13 @@ public final class NotchOverlay: Overlay {
 
     // MARK: Answer
 
+    public func showCourtesy(_ text: String) async {
+        await showAnswer(text, isComplete: true)
+        guard answer != nil, presentedToken == nil else { return }
+        answerReading = AnswerReadingTime(lasting: AnswerReadingTime.courtesy)
+        countReading()
+    }
+
     public func showAnswer(_ text: String, isComplete: Bool) async {
         guard presentedToken == nil else { return }
         // Already without secrets (`AnswerText`): the log's redaction would eat ordinary words ("Basic English").

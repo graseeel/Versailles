@@ -116,6 +116,8 @@ public struct WakeVoiceGate: Sendable {
     public var knownVoiceLevel: Float?
     private var aboveOnsetSince: ContinuousClock.Instant?
     private var belowHoldSince: ContinuousClock.Instant?
+    /// When the last voice began: the start of the first buffer above onset, before it was told.
+    public private(set) var voiceBegan: ContinuousClock.Instant?
 
     // The lowest level in two windows, this one and the one before: a running minimum without keeping the levels.
     private var windowSince: ContinuousClock.Instant?
@@ -191,6 +193,7 @@ public struct WakeVoiceGate: Sendable {
         aboveOnsetSince = since
         guard now - since >= configuration.minimumVoiceDuration else { return nil }
         isVoiceActive = true
+        voiceBegan = since
         aboveOnsetSince = nil
         // This start is told already.
         forgetRise()

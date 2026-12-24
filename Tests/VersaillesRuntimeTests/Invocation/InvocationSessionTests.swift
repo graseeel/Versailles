@@ -698,4 +698,107 @@ struct InvocationSessionTests {
         #expect(session.state == .text)
         #expect(session.draftText == tagOnly)
     }
+
+    // MARK: - The empty field waits for whoever is at it
+
+    /// The typing field open and empty, with the keyboard.
+    private func fieldWithTheKeyboard(_ clock: ManualInvocationClock) -> InvocationSession {
+        var session = InvocationSession(configuration: InvocationConfiguration(mode: .textOnly), clock: clock)
+        _ = session.start()
+        _ = session.handle(.keyboardFocusChanged(true))
+        return session
+    }
+
+    @Test("With the keyboard, the empty field is still open after 10 s and closes at 2 minutes, not before")
+    func emptyFieldWithTheKeyboardWaitsTwoMinutes() {
+        let clock = ManualInvocationClock()
+        var session = fieldWithTheKeyboard(clock)
+
+        clock.advance(by: .seconds(10))
+        #expect(session.checkTimeout().isEmpty)
+        clock.advance(by: .milliseconds(109_999))
+        #expect(session.checkTimeout().isEmpty)
+        #expect(session.state == .text)
+        clock.advance(by: .milliseconds(1))
+        #expect(session.checkTimeout() == [.closePanel])
+        #expect(session.state == .closed(.timedOut))
+    }
+
+    @Test("Words pasted at 90 s are sent as any others")
+    func wordsPastedLateAreSent() {
+        let clock = ManualInvocationClock()
+        var session = fieldWithTheKeyboard(clock)
+
+        clock.advance(by: .seconds(90))
+        #expect(session.checkTimeout().isEmpty)
+        _ = session.handle(.textChanged("abre o Finder"))
+        #expect(session.remainingTimeout == nil)
+        clock.advance(by: .seconds(600))
+        #expect(session.checkTimeout().isEmpty)
+        #expect(session.handle(.submitPressed) == [.submitText("abre o Finder")])
+    }
+
+    @Test("Without the keyboard the empty field closes 10 s after losing it, however long it had waited")
+    func losingTheKeyboardStartsTheShortWait() {
+        let clock = ManualInvocationClock()
+        var session = fieldWithTheKeyboard(clock)
+
+        clock.advance(by: .seconds(60))
+        #expect(session.handle(.keyboardFocusChanged(false)).isEmpty)
+        #expect(session.checkTimeout().isEmpty, "another app for a moment closes nothing at once")
+        clock.advance(by: .milliseconds(9_999))
+        // Told the same again: the count goes on from the loss.
+        _ = session.handle(.keyboardFocusChanged(false))
+        #expect(session.checkTimeout().isEmpty)
+        clock.advance(by: .milliseconds(1))
+        #expect(session.checkTimeout() == [.closePanel])
+        #expect(session.state == .closed(.timedOut))
+    }
+
+    @Test("The keyboard back in time gives the empty field 2 minutes again")
+    func theKeyboardBackCancelsTheShortWait() {
+        let clock = ManualInvocationClock()
+        var session = fieldWithTheKeyboard(clock)
+
+        _ = session.handle(.keyboardFocusChanged(false))
+        clock.advance(by: .seconds(9))
+        _ = session.handle(.keyboardFocusChanged(true))
+        #expect(session.remainingTimeout == .seconds(120))
+        clock.advance(by: .seconds(1))
+        #expect(session.checkTimeout().isEmpty)
+        #expect(session.state == .text)
+    }
+
+    @Test("Words in the field have no deadline, with or without the keyboard; erased, the wait is the one of the moment")
+    func aDraftHasNoDeadlineWithoutTheKeyboard() {
+        let clock = ManualInvocationClock()
+        var session = fieldWithTheKeyboard(clock)
+
+        _ = session.handle(.textChanged("abre"))
+        _ = session.handle(.keyboardFocusChanged(false))
+        #expect(session.remainingTimeout == nil)
+        clock.advance(by: .seconds(600))
+        #expect(session.checkTimeout().isEmpty)
+        _ = session.handle(.textChanged(""))
+        #expect(session.remainingTimeout == .seconds(10))
+        _ = session.handle(.keyboardFocusChanged(true))
+        #expect(session.remainingTimeout == .seconds(120))
+    }
+
+    @Test("An open microphone waits 10 s, with the keyboard or without; typing over it brings the long wait")
+    func theOpenMicrophoneKeepsTheShortWait() {
+        let clock = ManualInvocationClock()
+        var listening = InvocationSession(clock: clock)
+        _ = listening.start()
+        clock.advance(by: .seconds(4))
+        _ = listening.handle(.keyboardFocusChanged(true))
+        #expect(listening.remainingTimeout == .seconds(6))
+
+        var typed = listening
+        _ = typed.handle(.keyPressed)
+        #expect(typed.state == .text && typed.remainingTimeout == .seconds(120))
+
+        clock.advance(by: .seconds(6))
+        #expect(listening.checkTimeout() == [.discardAudio, .closeMicrophone, .closePanel])
+    }
 }

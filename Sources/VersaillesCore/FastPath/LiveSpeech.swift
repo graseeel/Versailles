@@ -499,7 +499,7 @@ public struct LiveSpeechCoordinator: Sendable {
                 case let .media(command): command != .next && command != .previous
                 // Half a name ("aba do You") would pick another tab: it waits for the pause.
                 // "Coloca legenda" may go on: "… em inglês".
-                case .captions, .leaveMedia, .scrollContinuously, .tab, .closeTab, .close: false
+                case .captions, .leaveMedia, .scrollContinuously, .tab, .closeTab, .close, .item: false
                 }
             }
             return switch action {

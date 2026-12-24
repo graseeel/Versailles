@@ -29,10 +29,10 @@ public enum ApplicationOpenFailure: Sendable {
         if reason.hasPrefix(launchFailedPrefix) {
             return name.isEmpty
                 ? localizedText(
-                    "Achei esse app, mas o macOS não deixou abrir.", "I found that app, but macOS didn't let it open.", languages)
+                    "Achei esse app, mas o \(SystemNames.system) não deixou abrir.", "I found that app, but \(SystemNames.system) didn't let it open.", languages)
                 : localizedText(
-                    "Achei o app \(name), mas o macOS não deixou abrir.",
-                    "I found the app \(name), but macOS didn't let it open.", languages)
+                    "Achei o app \(name), mas o \(SystemNames.system) não deixou abrir.",
+                    "I found the app \(name), but \(SystemNames.system) didn't let it open.", languages)
         }
         return nil
     }

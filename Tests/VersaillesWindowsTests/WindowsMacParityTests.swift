@@ -209,7 +209,8 @@ import VersaillesPlatform
     }
 }
 
-@Suite struct WindowsPillTests {
+// One after the other: a program has one window host, and a second one takes over what the first draws.
+@Suite(.serialized) struct WindowsPillTests {
     /// The native window of this process with that class, if it is on the screen.
     private func shown(_ name: String) -> Bool {
         var window: HWND?
@@ -228,6 +229,44 @@ import VersaillesPlatform
             try? await Task.sleep(for: .milliseconds(50))
         }
         return false
+    }
+
+    /// Windows tells the host window, and so does this test: what was said must not wait for whoever comes next.
+    @Test func lockingTheComputerSaysThatThePersonLeft() async throws {
+        let host = WindowsUIHost(), (actions, action) = AsyncStream<WindowsUIAction>.makeStream()
+        defer { host.stop() }
+        host.onAction = { action.yield($0) }
+        var window: HWND?, pid: DWORD = 0
+        repeat {
+            let next: HWND = try #require("VersaillesUIHost".withCString(encodedAs: UTF16.self) { FindWindowExW(nil, window, $0, nil) })
+            GetWindowThreadProcessId(next, &pid)
+            window = next
+        } while pid != GetCurrentProcessId()
+        func tell(_ message: Int32, _ what: Int32) { SendMessageW(window, UINT(message), WPARAM(what), 0) }
+        tell(WM_WTSSESSION_CHANGE, WTS_SESSION_UNLOCK)
+        tell(WM_WTSSESSION_CHANGE, WTS_SESSION_LOCK)
+        tell(WM_POWERBROADCAST, PBT_APMSUSPEND)
+        action.finish()
+        var heard: [WindowsUIAction] = []
+        for await one in actions { heard.append(one) }
+        #expect(heard == [.personLeft, .personLeft], "coming back says nothing")
+    }
+
+    /// Texts written for the Mac and shown here too.
+    @Test func whatItSaysNamesThisComputer() {
+        let refused = SafetyEvaluation(
+            verdict: .block, risk: .high, reasons: [.permissionDialog], summary: "",
+            requiresPhysicalConfirmation: false, voiceConfirmationAllowed: false, sessionRememberAllowed: false)
+        let step = ActionStep(id: UUID(), action: .typeText(text: "oi", into: nil), origin: .planner)
+        for language in ["pt-BR", "en-US"] {
+            var said = [SmallTalk.Kind.whoItIs, .itsModel, .whatItDoes].map { SmallTalk(kind: $0, portuguese: language == "pt-BR").reply(0) }
+            said.append(SafetyBlockMessage.message(for: refused, step: step, preferredLanguages: [language]))
+            for name in ["", "Exemplo"] {
+                said.append(ApplicationOpenFailure.userMessage(
+                    appName: name, reason: ApplicationOpenFailure.launchFailedPrefix, preferredLanguages: [language]) ?? "Mac")
+            }
+            for text in said { #expect(!text.contains("Mac") && !text.contains("macOS") && !text.contains("Safari"), "\(text)") }
+        }
     }
 
     @Test func thePillAndTheAnswerReallyAppearAndLeave() async {

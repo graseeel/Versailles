@@ -264,6 +264,36 @@ struct UncertainAnswerTests {
                       "Não posso é a forma negativa de posso."])
     func aNegativeAnswerIsStillAnAnswer(_ text: String) { #expect(!UncertainAnswer.declines(text)) }
 
+    @Test(arguments: [
+        "Essa pergunta sobre a população de Camberra não é algo que eu consiga responder com certeza agora.", "Não é algo que eu consiga confirmar.",
+        "Isso não é algo que eu possa dizer com certeza.", "Não tenho certeza da população de Camberra.", "Infelizmente, não tenho certeza.",
+        "Não tenho dados sobre isso.", "Não faço ideia.", "Desculpe. Não sei a resposta.", "Não tenho certeza, mas você pode pesquisar.",
+        "I'm not sure.", "I\u{2019}m not sure about the population of Canberra.", "Sorry, I am not certain.", "That's not something I can answer right now.",
+        "That is not something I can reliably confirm.", "The population of Canberra isn't something I can verify.",
+    ])
+    func notBeingSureIsNoAnswer(_ text: String) { #expect(UncertainAnswer.declines(text)) }
+
+    @Test(arguments: [
+        "Não, a capital é Camberra.", "Não tem como somar isso.", "I'm not a person.", "Não tenho certeza, mas são cerca de 450 mil.",
+        "I'm not sure, but it is about 450,000.", "Cerca de 450 mil.", "A capital é Camberra. A população não é algo que eu saiba dizer.",
+        "Voar não é algo que eu possa fazer.", "That's not a planet.", "Não estou na tela.", "The Sun is not something you can look at.",
+        "Certeza é a convicção de que algo é verdade.",
+    ])
+    func anAnswerWithANoInItStays(_ text: String) { #expect(!UncertainAnswer.declines(text)) }
+
+    /// Nothing of a refusal is on the pill, whatever of it has come.
+    @Test(arguments: [
+        "Essa pergunta sobre a população de Camberra não é algo que eu consiga responder com certeza agora.", "Isso não é algo que eu possa dizer com certeza.",
+        "Não tenho certeza da população.", "That's not something I can answer right now.", "I'm not sure about the population.",
+    ])
+    func aRefusalIsHeldFromItsFirstWord(_ refusal: String) {
+        let words = refusal.split(separator: " ")
+        for count in 1...words.count {
+            let shown = words.prefix(count).joined(separator: " ")
+            #expect(UncertainAnswer.mayDecline(shown) || UncertainAnswer.declines(shown), "\(shown)")
+        }
+    }
+
     @Test func aQuestionAboutTheScreenOrWithASecretIsNeverSearched() {
         #expect(UncertainAnswer.searchPage(for: "quem ganhou o jogo do Palmeiras ontem?")?.host == "www.google.com")
         for request in ["o que está escrito aqui", "what does this page say", "de quem é o CPF 529.982.247-25"] {
@@ -288,5 +318,136 @@ struct UncertainAnswerTests {
             makePlannedStream([answering("Não"), answering("Não. O tomate é uma fruta."), .control(.answer(PlannerAnswer(text: "Não. O tomate é uma fruta.")))]),
             page: page, generation: 1) { steps.append(step) }
         #expect(steps.count == 2 && steps.first == answering("Não. O tomate é uma fruta."))
+    }
+}
+
+@Suite("Searching for a question that goes on with the one before")
+struct SearchThatGoesOnTests {
+    private typealias Exchange = RecentConversation.Exchange
+    private static let capital = Exchange(said: "Qual é a capital da Austrália?", outcome: .answered("A capital da Austrália é Camberra."))
+    private static let english = Exchange(said: "What is the capital of Canada?", outcome: .answered("The capital of Canada is Ottawa."))
+    private static let author = Exchange(said: "Quem escreveu Dom Casmurro?", outcome: .answered("Machado de Assis."))
+
+    private func query(_ request: String, _ earlier: [Exchange]) -> String? {
+        Self.query(of: UncertainAnswer.searchPage(for: request, after: earlier))
+    }
+    private static func query(of page: URL?) -> String? {
+        page.flatMap { URLComponents(url: $0, resolvingAgainstBaseURL: false)?.queryItems?.first { $0.name == "q" }?.value }
+    }
+
+    @Test(arguments: [
+        ("E qual é a moeda de lá?", "capital da Austrália moeda"), ("E quantos habitantes ela tem?", "capital da Austrália quantos habitantes tem"),
+        ("E quantos habitantes ela tem.", "capital da Austrália quantos habitantes tem"), ("E a população?", "capital da Austrália a população"),
+        ("e qual é a população?", "capital da Austrália população"), ("Quantos anos ela tem?", "capital da Austrália Quantos anos tem"),
+    ])
+    func thePersonsWordsOfBothAreSearchedFor(_ request: String, _ expected: String) {
+        #expect(query(request, [Self.capital]) == expected)
+        // What came in between only went on with it as well.
+        let between = Exchange(said: "E onde ela fica?", outcome: .answered("No sudeste do país."))
+        #expect(query(request, [Self.capital, between]) == expected)
+    }
+
+    @Test(arguments: [
+        ("And how many people live there?", "capital of Canada how many people live"), ("And what currency do they use?", "capital of Canada what currency do use"),
+        ("How far is it from Boston?", "capital of Canada How far is from Boston"), ("and what is its population?", "capital of Canada population"),
+    ])
+    func inEnglishToo(_ request: String, _ expected: String) { #expect(query(request, [Self.english]) == expected) }
+
+    @Test func neverWithWhatTheModelAnswered() {
+        for request in ["E onde ele nasceu?", "E quantos livros ele escreveu?"] {
+            let words = query(request, [Self.author]) ?? ""
+            #expect(words.contains("Dom Casmurro") && !words.contains("Machado"))
+        }
+    }
+
+    /// A question that says all of it is searched for by itself.
+    @Test(arguments: [
+        ("E quem ganhou o jogo do Palmeiras ontem?", "quem ganhou o jogo do Palmeiras ontem"), ("e qual é a moeda do Japão?", "qual é a moeda do Japão"),
+        ("quem ganhou o jogo do Palmeiras ontem?", "quem ganhou o jogo do Palmeiras ontem"), ("And who won the game last night?", "who won the game last night"),
+        ("How many people are there in Peru?", "How many people are there in Peru"), ("É verdade que vai chover amanhã?", "É verdade que vai chover amanhã"),
+    ])
+    func aWholeQuestionIsAlone(_ request: String, _ expected: String) {
+        #expect(query(request, [Self.capital]) == expected)
+        #expect(query(request, []) == expected)
+    }
+
+    @Test func somethingDoneInBetweenIsAnotherSubject() {
+        for done in ["abre o YouTube", "apaga ela"] {
+            #expect(query("E qual é a moeda de lá?", [Self.capital, Exchange(said: done, outcome: .did(["click \"X\""]))]) == nil, "\(done)")
+        }
+    }
+
+    @Test func looseWordsAreNeverSearchedFor() {
+        for request in ["E qual é a moeda de lá?", "quantos habitantes ela tem?", "And how many people live there?", "e em Londres?"] {
+            #expect(query(request, []) == nil, "\(request)")
+            #expect(query(request, [Exchange(said: "abre o YouTube", outcome: .did(["open-url https://www.youtube.com/"]))]) == nil, "\(request)")
+            #expect(query(request, [Self.capital, Exchange(said: "Quanto é 20 vezes 30?", outcome: .answered("20 × 30 = 600"), thread: SpokenArithmetic.answer("Quanto é 20 vezes 30?", locale: "pt-BR").map { .sum($0.value) })]) == nil)
+        }
+        for past in [[], [Self.english]] {
+            #expect(query("is it raining in Paris?", past) == "is it raining in Paris")
+            #expect(query("what time is it in Paris?", past) == "what time is it in Paris")
+        }
+        // With nothing before, "it" may be anything: as it always was.
+        #expect(query("How far is it from Boston?", []) == "How far is it from Boston")
+    }
+
+    @Test(arguments: [
+        ("E quantas páginas ele tem?", "o que diz o contrato da Acme?"), ("E quem escreveu ele?", "o que está escrito aqui?"),
+        ("E onde ela mora?", "de quem é o CPF 529.982.247-25?"), ("E o que tem na planilha dele?", "Quem escreveu Dom Casmurro?"), ("e quem fez isso?", "Quem escreveu Dom Casmurro?"),
+    ])
+    func whatIsThePersonsStaysHere(_ request: String, _ before: String) {
+        #expect(UncertainAnswer.searchPage(for: request, after: [Exchange(said: before, outcome: .answered("Texto inventado."))]) == nil)
+    }
+
+    private func steps(_ request: String, _ planned: [PlannedStep], _ earlier: [Exchange] = [capital]) async throws -> [PlannedStep] {
+        var steps: [PlannedStep] = []
+        for try await step in UncertainAnswer.searched(makePlannedStream(planned), for: request, earlier: earlier, generation: 1) { steps.append(step) }
+        return steps
+    }
+    private func search(_ query: String) throws -> PlannedStep {
+        .action(ActionStep(id: UUID(), action: .openURL(try #require(SearchSites.webSearchPage(for: query))), origin: .planner,
+                           provenance: StepProvenance(referencedElementIDs: [], textFromScreen: false, snapshotGeneration: 1)))
+    }
+    private func opened(_ steps: [PlannedStep]) -> [String?] {
+        steps.compactMap { if case let .action(step) = $0, case let .openURL(page) = step.action { Self.query(of: page) } else { nil } }
+    }
+
+    @Test func aRefusalBecomesASearchThatMakesSense() async throws {
+        let refusal = "Essa pergunta sobre a população de Camberra não é algo que eu consiga responder com certeza agora."
+        let done = try await steps("E quantos habitantes ela tem?", [.answering(PlannerAnswer(text: "Essa pergunta")), .control(.answer(PlannerAnswer(text: refusal)))])
+        #expect(opened(done) == ["capital da Austrália quantos habitantes tem"] && done.count == 2 && done.last == .control(.done))
+    }
+
+    @Test func theModelsOwnSearchIsKeptUnlessItCopiedTheWords() async throws {
+        for copied in ["E qual é a moeda de lá", "qual é a moeda de lá", "moeda de lá"] {
+            #expect(opened(try await steps("E qual é a moeda de lá?", [try search(copied)])) == ["capital da Austrália moeda"], "\(copied)")
+        }
+        for named in ["moeda da Austrália", "população de Camberra"] {
+            #expect(opened(try await steps("E qual é a moeda de lá?", [try search(named)])) == [named])
+        }
+        #expect(opened(try await steps("quem ganhou o jogo ontem?", [try search("quem ganhou o jogo ontem")])) == ["quem ganhou o jogo ontem"])
+        let site = PlannedStep.action(ActionStep(id: UUID(), action: .openURL(URL(string: "https://www.example.com/?q=moeda+de+l%C3%A1")!), origin: .planner,
+                                                 provenance: StepProvenance(referencedElementIDs: [], textFromScreen: false, snapshotGeneration: 1)))
+        #expect(try await steps("E qual é a moeda de lá?", [site]) == [site])
+    }
+
+    /// After a refusal or a search, the next question still goes on with the subject.
+    @Test func theBlockNeverShowsARefusal() throws {
+        let builder = PlannerPromptBuilder()
+        let refused = Exchange(said: "E quantos habitantes ela tem?", outcome: .answered("Não é algo que eu consiga responder."))
+        let block = try #require(builder.earlierBlock([Self.capital, refused], for: "E qual é a moeda de lá?"))
+        #expect(block.contains("not answered") && !block.contains("consiga"))
+        let answered = try #require(builder.earlierBlock([Self.capital], for: "E qual é a moeda de lá?"))
+        func closing(_ block: String) -> String? { block.components(separatedBy: "</earlier>").last }
+        let searched = Exchange(said: "E quantos habitantes ela tem?", outcome: .did(["open-url https://www.google.com/search?q=a"]))
+        #expect(closing(try #require(builder.earlierBlock([Self.capital, searched], for: "E qual é a moeda de lá?"))) == closing(answered))
+        let opened = Exchange(said: "abre o YouTube", outcome: .did(["open-url https://www.youtube.com/"]))
+        #expect(closing(try #require(builder.earlierBlock([opened], for: "procura gatos lá"))) != closing(answered))
+        // The three last exchanges fit, with answers as long as one sentence is.
+        let long = String(repeating: "palavra ", count: 9), three = (1...3).map { Exchange(said: "Pergunta \($0)?", outcome: .answered(long)) }
+        let full = try #require(builder.earlierBlock(three, for: "E onde fica?"))
+        #expect(full.utf8.count <= PlannerPromptBuilder.earlierByteBudget && (1...3).allSatisfy { full.contains("Pergunta \($0)?") })
+        // A name in the closing line was once taken for the subject.
+        #expect(closing(answered)?.contains("Paris") == false)
     }
 }

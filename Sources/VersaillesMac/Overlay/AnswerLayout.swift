@@ -112,6 +112,8 @@ struct AnswerReadingTime {
     static func total(characters: Int) -> Duration { min(.seconds(12), .seconds(3) + .milliseconds(60) * characters) }
     /// What is left at least once the pointer goes away: the pill never leaves under a hand still moving.
     static let afterPointer: Duration = .milliseconds(1500)
+    /// "De nada!": seen at a glance.
+    static let courtesy: Duration = .milliseconds(1500)
 
     private let total: Duration
     private var left: Duration
@@ -119,7 +121,11 @@ struct AnswerReadingTime {
     private var since: ContinuousClock.Instant?
 
     init(characters: Int = 0, now: ContinuousClock.Instant = .now) {
-        total = Self.total(characters: characters)
+        self.init(lasting: Self.total(characters: characters), now: now)
+    }
+
+    init(lasting total: Duration, now: ContinuousClock.Instant = .now) {
+        self.total = total
         left = total
         since = now
     }

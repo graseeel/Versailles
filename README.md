@@ -111,9 +111,10 @@ and a Windows 11 SDK, plus Swift 6.4+ (`winget install --id Swift.Toolchain`).
 
 ### Desktop app — `VersaillesWinApp`
 
-A native Win32 shell (no SwiftUI): system-tray icon, a `Ctrl+Alt+Space`
-global hotkey, a floating invocation bar for text/voice input, and a
-Settings/Onboarding window that stores API keys in Windows Credential
+A native Win32 shell (no SwiftUI): system-tray icon, a global hotkey
+(`Ctrl+Alt+Space` until you record another), a floating invocation bar for
+text/voice input, and a Settings window with the nine sections of the Mac's,
+in Portuguese or English, that stores API keys in Windows Credential
 Manager. While the agent works, a GDI+ status pill shows state, audio
 level, and confirmations; a highlight frame and a travelling pointer guide
 show where it is about to act. All overlay windows are excluded from screen
@@ -173,10 +174,10 @@ Mac shortcuts are translated on the way out (`Cmd+Q` is `Alt+F4`, full screen
 is `F11`, back is `Alt+Left`; the others are the same key with `Ctrl`).
 
 Voice on Windows is recognized on your computer once you download a model in
-Settings › "Voz neste computador": Parakeet v3 (693 MB, the faster one) or
+Settings › Voice: Parakeet v3 (693 MB, the faster one) or
 Fluid Speech Pro (822 MB, fewer errors, some seven times slower on a laptop's
 processor). Both know 25 languages, Portuguese and English among them, and need
-no key. "Voz pela internet" uses your provider's transcription instead.
+no key. "Voice over the internet" uses your provider's transcription instead.
 
 Not on Windows: calling by name and the stop-only microphone, music and echo
 filtering of the microphone, the tab search of a browser whose tab strip
@@ -223,6 +224,9 @@ cannot be read, and ChatGPT sign-in.
   both. If you choose cloud transcription, your audio goes to that provider.
 - **Models see what they need.** Your decision and text providers can receive
   your request, text from the screen and screenshots.
+  When a request goes on from the last one ("and how many people live there?"),
+  the text provider also gets your last three exchanges, at most two minutes old.
+  They stay in memory, never in a file, and passwords and cards are left out.
 - **Listening for the name is off by default.** When on, the microphone stays
   open (macOS shows the orange dot) and audio is checked on the Mac until you
   call.

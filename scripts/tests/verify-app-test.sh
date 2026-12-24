@@ -5,7 +5,7 @@
 #   - codesign --verify runs before open
 #   - lock and run directory are released on error, normal exit, and SIGINT
 #   - pkill runs at the end (and on error / SIGINT)
-#   - exit codes 0, 1, 2, 3, and 4
+#   - exit codes 0, 1, 2, 3, and 4; an app packaged without the sound of the name goes nowhere
 set -eu
 
 SCRIPT_DIR=$(CDPATH= cd -- "$(dirname "$0")" && pwd)
@@ -47,6 +47,7 @@ assert_true() {
 # Build a minimal valid fake app bundle.
 FAKE_APP="$WORK/Versailles.app"
 mkdir -p "$FAKE_APP/Contents/MacOS" "$FAKE_APP/Contents/Resources"
+printf 'weights' > "$FAKE_APP/Contents/Resources/versailles.f16"
 cat > "$FAKE_APP/Contents/Info.plist" <<'PLIST'
 <?xml version="1.0" encoding="UTF-8"?>
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
@@ -226,6 +227,15 @@ do
     set -e
     assert_eq "usage ($bad)" "2" "$RC"
 done
+
+cp -R "$FAKE_APP" "$WORK/NoSound.app"
+rm "$WORK/NoSound.app/Contents/Resources/versailles.f16"
+set +e
+run_verify bench-mac "abre o Notas" --app "$WORK/NoSound.app" --launcher open >/dev/null 2>&1
+RC=$?
+set -e
+assert_eq "an app without the sound of the name" "2" "$RC"
+assert_true "nothing was opened" sh -c '! grep -q "^open: " "$1"' _ "$TRACE"
 
 # --- Test 2: exit code 0 + quotes & ';' + codesign before open + pkill + lock released ---
 echo "Test 2: succeeded, quoting, codesign order, pkill, lock cleanup"

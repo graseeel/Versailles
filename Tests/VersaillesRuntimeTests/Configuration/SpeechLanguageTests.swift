@@ -80,4 +80,15 @@ struct SpeechLanguageTests {
         #expect(LoopDiagnostics.blockCode(forMessage: portuguese) == code)
         #expect(LoopDiagnostics.blockCode(forMessage: english) == code)
     }
+
+    /// Whoever asked for a click with a macOS permission request on screen is told what is in the way and what to do.
+    @Test func aPermissionRequestOnScreenSaysWhatToDo() {
+        let evaluation = SafetyEvaluation(
+            verdict: .block, risk: .high, reasons: [.permissionDialog], summary: "",
+            requiresPhysicalConfirmation: false, voiceConfirmationAllowed: false, sessionRememberAllowed: false)
+        let step = ActionStep(id: UUID(), action: .typeText(text: "oi", into: nil), origin: .planner)
+        let said = { SafetyBlockMessage.message(for: evaluation, step: step, preferredLanguages: [$0]) }
+        #expect(said("pt-BR") == "O \(SystemNames.system) está mostrando um pedido de permissão do sistema. Responda a ele e peça de novo.")
+        #expect(said("en-US") == "\(SystemNames.system) is showing a system permission request. Answer it, then ask me again.")
+    }
 }

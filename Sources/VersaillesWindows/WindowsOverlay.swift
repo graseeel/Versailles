@@ -2,6 +2,7 @@ import CWinNative
 import Foundation
 import VersaillesCore
 import VersaillesPlatform
+import VersaillesRuntime
 
 /// One action delivered by the native Win32 shell (tray menu, global hotkey,
 /// invocation bar, settings window, pill buttons).
@@ -10,7 +11,7 @@ public enum WindowsUIAction: Sendable, Equatable {
     case stopRequested
     /// Pill confirmation card button; `requestID` matches `ConfirmationRequest.id`.
     case confirmationResolved(requestID: String, approved: Bool)
-    /// Global hotkey (default Ctrl+Alt+Space).
+    /// The shortcut of the bar (`setShortcut`).
     case hotkeyPressed
     /// Text submitted in the invocation bar.
     case invocationTextSubmitted(String)
@@ -22,16 +23,14 @@ public enum WindowsUIAction: Sendable, Equatable {
     case openOnboarding
     /// Tray "Sair".
     case quitRequested
-    /// Settings window "Salvar"; payload is the serialized form JSON.
-    case settingsSaved(json: String)
-    /// Settings window "Testar conexao"; payload is the serialized form JSON.
-    case settingsTestConnection(json: String)
     /// Invocation bar cancelled with Esc.
     case invocationCancelled
     /// The bar that was listening is typed into or closed.
     case invocationListeningStopped
-    /// An item of the voice menu in Settings (`WindowsVoiceModels.Command`).
-    case voiceMenu(String)
+    /// Nobody is at the computer any more: it was locked, went to sleep or has another user.
+    case personLeft
+    /// Something done in the Settings window: `"id\tvalue"`.
+    case settingsChanged(String)
 }
 
 /// Owns the native Win32 UI thread created by `versailles_win_ui_start`.
@@ -47,9 +46,8 @@ public final class WindowsUIHost: @unchecked Sendable {
     /// Invoked on the native UI thread for every shell action.
     public var onAction: (@Sendable (WindowsUIAction) -> Void)?
 
-    /// - Parameter enableShell: tray icon, global hotkey, invocation bar and
-    ///   settings window. The overlay pill, highlight and pointer guide exist
-    ///   either way.
+    /// - Parameter enableShell: tray icon and invocation bar. The overlay pill,
+    ///   highlight, pointer guide and settings window exist either way.
     public init(enableShell: Bool = false) {
         let retained = Unmanaged.passRetained(self)
         let started = versailles_win_ui_start(enableShell ? 1 : 0, Self.actionCallback, retained.toOpaque())
@@ -87,11 +85,10 @@ public final class WindowsUIHost: @unchecked Sendable {
         case 7: action = .openSettings
         case 8: action = .openOnboarding
         case 9: action = .quitRequested
-        case 10: action = .settingsSaved(json: text)
-        case 11: action = .settingsTestConnection(json: text)
         case 12: action = .invocationCancelled
         case 13: action = .invocationListeningStopped
-        case 14: action = .voiceMenu(text)
+        case 15: action = .personLeft
+        case 16: action = .settingsChanged(text)
         default: return
         }
         lock.lock()
@@ -208,30 +205,26 @@ public final class WindowsUIHost: @unchecked Sendable {
         withHandle { versailles_win_ui_invocation_set_status($0, status) }
     }
 
-    /// `initialStateJSON`: flat JSON object with the keys the settings window
-    /// understands (`providerType`, `baseURL`, `model`, `hasApiKey`,
-    /// `sttEnabled`, `sttModel`, `silentMode`, `useBrowserHistory`,
-    /// `lowersSound`, `hardwareSummary`, `permissionsSummary`).
-    public func showSettings(initialStateJSON: String, onboarding: Bool) {
-        withHandle { versailles_win_ui_show_settings($0, initialStateJSON, onboarding ? 1 : 0) }
+    /// The theme of the bar, the pill and the answer.
+    public func setTheme(_ theme: PillTheme) {
+        withHandle { versailles_win_ui_set_theme($0, theme == .liquidGlass ? 0 : theme == .dark ? 1 : 2) }
     }
 
-    func settingsSetVoice(status: String, menu: String) {
-        withHandle { versailles_win_ui_settings_set_voice($0, status, menu) }
+    /// Opens Settings, or brings it to the front with what was typed in it. `section`: nil keeps the one it shows.
+    /// `hidden`: beyond every screen and never active, for tests.
+    func openSettings(_ description: String, section: SettingsSection?, hidden: Bool = false) {
+        withHandle { versailles_win_ui_open_settings($0, description, section?.rawValue, hidden ? 1 : 0) }
     }
 
-    public func settingsSetTestResult(message: String, ok: Bool) {
-        withHandle { versailles_win_ui_settings_set_test_result($0, message, ok ? 1 : 0) }
+    /// Does nothing while Settings is closed.
+    func updateSettings(_ description: String) {
+        withHandle { versailles_win_ui_update_settings($0, description) }
     }
 
-    /// `modifiers`/`vk` are Win32 `MOD_*`/`VK_*` values.
-    @discardableResult
-    public func setHotkey(modifiers: UInt32, vk: UInt32) -> Bool {
-        lock.lock()
-        let handle = self.handle
-        lock.unlock()
-        guard let handle else { return false }
-        return versailles_win_ui_set_hotkey(handle, modifiers, vk) != 0
+    /// The keys that open the bar. False when another program has them: the ones before stay. `name`: what the bar shows.
+    func setShortcut(_ shortcut: WindowsShortcut, name: String) -> Bool {
+        guard let handle = lock.withLock({ handle }) else { return false }
+        return versailles_win_ui_set_hotkey(handle, shortcut.modifiers, shortcut.key, name) != 0
     }
 }
 

@@ -297,12 +297,10 @@ public final class WindowsSessionAssembly: @unchecked Sendable {
 
     /// `UserDefaults` key mirroring the settings window's silent-mode toggle.
     public static let silentModeDefaultsKey = "Versailles.silentMode"
-    /// `UserDefaults` key for the invocation hotkey (`"modifiers,vk"` decimal).
-    public static let hotkeyDefaultsKey = "Versailles.hotkey"
 
     private let includeConsoleHostsAsOwn: Bool
-    private let secrets: any SecretStore
-    private let configurationStore: ConfigurationStore
+    let secrets: any SecretStore
+    let configurationStore: ConfigurationStore
     private let secureRects = SecureFieldRectCache()
     /// Lowers the sound of the computer while the person speaks, and gives it back.
     private let listeningVolume = ListeningVolume()
@@ -317,8 +315,10 @@ public final class WindowsSessionAssembly: @unchecked Sendable {
     private var calledVoice: CalledVoiceIO?
     private var canListen = false
     private var parakeet: WindowsParakeet?
-    private let voiceModels = WindowsVoiceModels()
+    let voiceModels = WindowsVoiceModels()
     private var fastPath: FastPathEngine?
+    private var rebuilding: Task<Void, Never>?
+    private var needsRebuild = false
 
     /// - Parameters:
     ///   - uiHost: native shell; when nil the overlay is effectively headless.
@@ -457,20 +457,24 @@ public final class WindowsSessionAssembly: @unchecked Sendable {
             volume: { [listeningVolume] in $0 ? listeningVolume.listeningBegan() : listeningVolume.listeningEnded() })
     }
 
-    /// Whether words heard after the request, in the microphone still open, are for the assistant: the rule of the Mac's
-    /// `HeardVoice.isForTheConversation`. Called by name they always are; over sound, only what does no harm is.
+    /// Whether words heard after the request, in the microphone still open, are for the assistant: the Mac's own rule,
+    /// given what was just said, answered and asked back.
     func isForTheConversation(_ words: String, soundPlaying: Bool) -> Bool {
-        if case .match(_, _?) = WakePhraseDetector(settings: .load()).evaluate(words, isFinal: true) { return true }
         guard let fastPath = stateLock.withLock({ fastPath }) else { return false }
-        return recentRequest.accepts { line in
-            let now = Date()
-            let heard = Transcript(id: UUID(), text: words, isFinal: true, locale: Self.speechLocale(),
-                                   startedAt: now, updatedAt: now, providerID: "windows-conversation", origin: .openMicrophone,
-                                   soundWhileSaid: soundPlaying)
-            let decision = fastPath.evaluate(transcript: heard, sessionOpen: true, snapshot: nil, lastActionLine: line)
-            return soundPlaying ? decision.onlyMovesTheScreen(saying: words, after: line)
-                : OpenMicrophoneFilter.isForTheAssistant(words, route: decision.route)
+        return recentRequest.accepts { [recentRequest] line in
+            HeardVoice.isForTheConversation(words, fastPath: fastPath, locale: Self.speechLocale(), soundPlaying: soundPlaying,
+                                            names: WakePhraseDetector(settings: .load()), lastActionLine: line,
+                                            conversation: recentRequest.conversation, question: recentRequest.question())
         }
+    }
+
+    /// What `ask` answers, or no when `limit` ends first: the words said next wait behind it.
+    static func answers(before limit: @escaping @Sendable () async -> Void, _ ask: @escaping @Sendable () async -> Bool) async -> Bool {
+        let (answers, answer) = AsyncStream<Bool>.makeStream(bufferingPolicy: .bufferingOldest(1))
+        let asking = Task { answer.yield(await ask()) }
+        let waiting = Task { await limit(); answer.finish() }
+        defer { asking.cancel(); waiting.cancel() }
+        return await answers.first { _ in true } ?? false
     }
 
     private func currentSession() -> SessionCoordinator? {
@@ -500,7 +504,14 @@ public final class WindowsSessionAssembly: @unchecked Sendable {
             textToSpeech: textToSpeech,
             audioOutput: assistantSpeakers
         )), soundPlaying: { CoreAudioPlaybackProbe.anotherProcessIsAudible() != false },
-            isRequest: { [weak self] in self?.isForTheConversation($0, soundPlaying: $1) == true },
+            isRequest: { [weak self, accessibility] words, soundPlaying in
+                if self?.isForTheConversation(words, soundPlaying: soundPlaying) == true { return true }
+                // As the Mac's open window: what that rule refused may be written on something to click in front.
+                guard !soundPlaying else { return false }
+                return await Self.answers(before: { try? await Task.sleep(for: .milliseconds(250)) }) {
+                    await NamedInFront.isNamed(words, by: accessibility)
+                }
+            },
             wordsCount: { [uiHost] in uiHost?.invocationGivesWay() ?? true })
         stateLock.withLock { (calledVoice, canListen) = (voice, !(speechToText is UnavailableSpeechToTextProvider)) }
         let gate = SafetyStepGate(
@@ -710,23 +721,34 @@ public final class WindowsSessionAssembly: @unchecked Sendable {
 
     /// Before the microphone: with nothing to understand it, opening it would only end in "couldn't start listening".
     private func sayThereIsNoVoice() async {
-        uiHost?.overlayShow(stateCode: WindowsOverlay.stateCode(for: .error), detail: "Baixe uma voz em Configurações › Voz neste computador")
+        uiHost?.overlayShow(stateCode: WindowsOverlay.stateCode(for: .error),
+                            detail: appText("Baixe uma voz em Configurações › Voz", "Download a voice in Settings › Voice"))
         try? await Task.sleep(for: .seconds(6))
         if await currentSession()?.state == .idle { uiHost?.overlayHide() }
     }
 
-    /// An item of the voice menu in Settings.
-    public func performVoiceMenu(_ text: String) async {
-        guard let command = WindowsVoiceModels.Command(text) else { return }
-        await voiceModels.perform(command)
-    }
-
-    /// Another model from now on: the session is built again, once the request under way ends.
-    private func voiceModelChanged() async {
-        while let state = await currentSession()?.state, ![.idle, .interrupted, .error].contains(state) {
-            try? await Task.sleep(for: .milliseconds(300))
+    /// Provider, voice, language or words changed: the session is built again, once the request under way ends. Changes that
+    /// come while it waits are in the same building.
+    @discardableResult
+    func sessionPartsChanged() -> Task<Void, Never> {
+        stateLock.withLock {
+            needsRebuild = true
+            if let rebuilding { return rebuilding }
+            let task = Task {
+                repeat {
+                    while let state = await currentSession()?.state, ![.idle, .interrupted, .error].contains(state) {
+                        try? await Task.sleep(for: .milliseconds(300))
+                    }
+                    stateLock.withLock { needsRebuild = false }
+                    await reloadConfiguration()
+                } while stateLock.withLock {
+                    if !needsRebuild { rebuilding = nil }
+                    return needsRebuild
+                }
+            }
+            rebuilding = task
+            return task
         }
-        await reloadConfiguration()
     }
 
     /// There is a recognizer for what the person says.
@@ -773,362 +795,9 @@ public final class WindowsSessionAssembly: @unchecked Sendable {
         return configuration.providers.contains { $0.enabled }
     }
 
-    /// Current silent-mode flag (settings window toggle).
-    public var isSilentMode: Bool {
-        stateLock.withLock { silentMode }
-    }
-
-    /// The settings window serializes flat string/bool keys; this reads a
-    /// string whether the JSON carried a string or a bool/number.
-    private static func stringValue(_ object: [String: Any], _ key: String) -> String {
-        switch object[key] {
-        case let value as String: return value
-        case let value as NSNumber: return value.stringValue
-        case let value as Bool: return value ? "true" : "false"
-        default: return ""
-        }
-    }
-
-    /// The settings window's label of the person's own Claude plan, used through their Claude Code.
-    private static let claudeSubscriptionLabel = "Claude (assinatura)"
-    private static let openRouterLabel = "OpenRouter"
-    private static let openCodeLabel = "OpenCode"
-    private static let openCodeGoLabel = "OpenCode (Plano Go)"
-
-    private static func sharedKeyService(forProviderLabel label: String) -> SharedKeyService? {
-        switch label {
-        case "QuebraGalho", "QuebraGalho (Anthropic)": return .quebraGalho
-        case openCodeLabel, openCodeGoLabel: return .openCode
-        default: return nil
-        }
-    }
-
-    private static func boolValue(_ object: [String: Any], _ key: String) -> Bool {
-        switch object[key] {
-        case let value as Bool: return value
-        case let value as String: return ["true", "1", "yes"].contains(value.lowercased())
-        case let value as NSNumber: return value.boolValue
-        default: return false
-        }
-    }
-
-    // MARK: - Settings window support
-
-    /// Flat JSON describing the current configuration for
-    /// `WindowsUIHost.showSettings`.
-    public func settingsStateJSON() async -> String {
-        await voiceModels.connect(changed: { [weak self] in await self?.voiceModelChanged() },
-                                  show: { [uiHost] in uiHost?.settingsSetVoice(status: $0, menu: $1) })
-        await voiceModels.refresh()
-        let configuration = (try? configurationStore.load()) ?? ProvidersConfiguration()
-        let primary = configuration.providers.first { $0.enabled && $0.effectiveKind == .generator }
-            ?? configuration.providers.first { $0.enabled }
-        let speech = configuration.providers.first {
-            $0.enabled && $0.type == .openAISpeech && $0.effectiveKind == .speechToText
-        }
-        // The settings window speaks preset labels, not raw provider types;
-        // a fresh install (no primary yet) defaults to QuebraGalho.
-        var providerType = "QuebraGalho"
-        var baseURL = "https://api.quebragalho.dev/v1"
-        var model = "muse-ember-1.1"
-        var hasApiKey = false
-        var shareForDecision = false
-        if let primary {
-            if primary.openCodePlan == .go {
-                providerType = Self.openCodeGoLabel
-            } else if primary.openCodePlan == .balance {
-                providerType = Self.openCodeLabel
-            } else if primary.id.rawValue == "quebragalho"
-                || (primary.type == .openAICompatible && primary.baseURL?.host?.lowercased() == "api.quebragalho.dev") {
-                providerType = "QuebraGalho"
-            } else if primary.id.rawValue == "quebragalho-anthropic"
-                || (primary.type == .anthropic && primary.baseURL?.host?.lowercased() == "api.quebragalho.dev") {
-                providerType = "QuebraGalho (Anthropic)"
-            } else if primary.type == .claudeCodeSubscription {
-                providerType = Self.claudeSubscriptionLabel
-            } else if primary.baseURL?.host?.lowercased() == "openrouter.ai",
-                      primary.secretRef.map({ $0.name == Self.secretRefName(forProviderLabel: Self.openRouterLabel) }) ?? true {
-                // A key saved before this preset existed lives under the generic type and stays there.
-                providerType = Self.openRouterLabel
-            } else {
-                providerType = primary.type.rawValue
-            }
-            baseURL = primary.baseURL?.absoluteString ?? ""
-            model = primary.model
-            if let ref = primary.secretRef {
-                hasApiKey = (try? await secrets.secret(for: ref)) != nil
-            }
-            if let service = Self.sharedKeyService(forProviderLabel: providerType) {
-                shareForDecision = configuration.providers.contains {
-                    $0.enabled && $0.sharedKeyService == service && $0.functionGroup == .decision
-                }
-            }
-        } else {
-            // Onboarding: reflect whether the QuebraGalho credential already
-            // exists (Credential Manager or VERSAILLES_QUEBRAGALO_API_KEY).
-            hasApiKey = (try? await secrets.secret(for: SecretRef(name: "provider.quebragalho.apiKey"))) != nil
-        }
-        var object: [String: Any] = [
-            "providerType": providerType,
-            "baseURL": baseURL,
-            "model": model,
-            "hasApiKey": hasApiKey,
-            "shareForDecision": shareForDecision,
-            "sttEnabled": speech != nil,
-            "sttModel": speech?.model ?? "",
-            "personalWords": PersonalWords.load().words.joined(separator: ", "),
-            "silentMode": silentMode,
-            "useBrowserHistory": PrivacySettings.isUsingBrowserHistory(),
-            "lowersSound": ListeningVolume.rule()(),
-        ]
-        let hardware = await WindowsHardwareProfileProvider().current()
-        let memoryGB = hardware.physicalMemoryBytes / 1_000_000_000
-        let osVersion = "\(hardware.osVersion.major).\(hardware.osVersion.minor).\(hardware.osVersion.patch)"
-        object["hardwareSummary"] = "\(hardware.chip) - \(hardware.architecture) - \(memoryGB) GB - \(hardware.osName) \(osVersion)"
-        object["permissionsSummary"] = await permissionsSummary()
-        guard let data = try? JSONSerialization.data(withJSONObject: object),
-              let json = String(data: data, encoding: .utf8) else { return "{}" }
-        return json
-    }
-
-    private func permissionsSummary() async -> String {
-        let provider = WindowsPermissionsProvider()
-        var parts: [String] = []
-        for permission in Permission.allCases {
-            let status = await provider.status(permission)
-            parts.append("\(permission.rawValue): \(status.rawValue)")
-        }
-        return parts.joined(separator: ", ")
-    }
-
-    /// Applies the settings window's saved JSON: silent mode, the primary
-    /// provider entry (type/base URL/model/API key) and the optional
-    /// speech-to-text entry. Then reloads the running session.
-    public func applySettings(json: String) async {
-        guard let data = json.data(using: .utf8),
-              let object = try? JSONSerialization.jsonObject(with: data) as? [String: Any] else { return }
-        if Self.boolValue(object, "silentMode") != isSilentMode {
-            let value = Self.boolValue(object, "silentMode")
-            stateLock.withLock { silentMode = value }
-            UserDefaults.standard.set(value, forKey: Self.silentModeDefaultsKey)
-            await currentSession()?.setSilentMode(value)
-        }
-        // Both are read again at every use, so they apply at once.
-        if object["useBrowserHistory"] != nil {
-            PrivacySettings(useBrowserHistory: Self.boolValue(object, "useBrowserHistory")).save()
-        }
-        if object["lowersSound"] != nil {
-            UserDefaults.standard.set(Self.boolValue(object, "lowersSound"), forKey: ListeningVolume.enabledKey)
-        }
-        if object["personalWords"] != nil {
-            let rawWords = Self.stringValue(object, "personalWords")
-            let entries = rawWords.split(whereSeparator: { $0 == "," || $0.isNewline }).map(String.init)
-            PersonalWords(entries).save()
-        }
-        var configuration = (try? configurationStore.load()) ?? ProvidersConfiguration()
-        let model = Self.stringValue(object, "model").trimmingCharacters(in: .whitespacesAndNewlines)
-        // Without the person's yes to the risk nothing about the provider changes.
-        let label = Self.stringValue(object, "providerType")
-        if label == Self.claudeSubscriptionLabel, !acceptsClaudeRisk() {
-            uiHost?.settingsSetTestResult(message: ClaudeCodeError.riskNotAccepted.message(), ok: false)
-            return
-        }
-        if !model.isEmpty {
-            let ref = SecretRef(name: Self.secretRefName(forProviderLabel: label))
-            let apiKey = Self.stringValue(object, "apiKey").trimmingCharacters(in: .whitespacesAndNewlines)
-            if !apiKey.isEmpty {
-                try? await secrets.setSecret(Secret(apiKey), for: ref)
-            }
-            // An empty password field keeps whatever credential already
-            // exists: saved in Credential Manager or provided by the
-            // environment (e.g. VERSAILLES_QUEBRAGALO_API_KEY).
-            let storedKey = (try? await secrets.secret(for: ref)) != nil
-            let hasKey = !apiKey.isEmpty || Self.boolValue(object, "hasApiKey") || storedKey
-            if let (provider, _) = buildConfiguredProvider(from: object, hasKey: hasKey) {
-                // Replace whichever managed generator entry was active so
-                // switching presets in Settings never leaves two primaries.
-                configuration.providers.removeAll {
-                    ["primary", "quebragalho", "quebragalho-anthropic", "opencode"].contains($0.id.rawValue)
-                        || $0.type == .claudeCodeSubscription
-                }
-                configuration.providers.append(provider)
-                // Shared-key decision entry: only updated when the JSON carries `shareForDecision`.
-                if object["shareForDecision"] != nil {
-                    configuration.providers.removeAll {
-                        ["quebragalho-decision", "opencode-decision"].contains($0.id.rawValue)
-                    }
-                    if Self.boolValue(object, "shareForDecision"),
-                       let service = Self.sharedKeyService(forProviderLabel: label) {
-                        let plan: OpenCodePlan? = label == Self.openCodeGoLabel ? .go
-                            : label == Self.openCodeLabel ? .balance : nil
-                        var decisionEntry = configuration.entry(
-                            turningOn: .decision,
-                            of: service,
-                            workingKey: hasKey ? ref : nil,
-                            plan: plan
-                        )
-                        // When QuebraGalho (Anthropic) holds its own key ref, keep the paired decision entry on that ref.
-                        decisionEntry.secretRef = hasKey ? ref : nil
-                        configuration.providers.append(decisionEntry)
-                    }
-                }
-            }
-        }
-        // Speech-to-text: enabled with a model reuses the primary credential.
-        let sttEnabled = Self.boolValue(object, "sttEnabled")
-        // Left empty, it is the name the field shows in gray: dropping the switch in silence looked like a broken microphone.
-        let typedModel = Self.stringValue(object, "sttModel").trimmingCharacters(in: .whitespacesAndNewlines)
-        let sttModel = typedModel.isEmpty ? "whisper-1" : typedModel
-        // The Claude plan has no address and no key to lend to speech: a recognizer already set up stays as it is.
-        let keepsSpeech = label == Self.claudeSubscriptionLabel && sttEnabled
-        if !keepsSpeech {
-            configuration.providers.removeAll { $0.type == .openAISpeech && $0.effectiveKind == .speechToText }
-        }
-        if sttEnabled, !keepsSpeech {
-            let refName = Self.secretRefName(forProviderLabel: Self.stringValue(object, "providerType"))
-            let sttStoredKey = (try? await secrets.secret(for: SecretRef(name: refName))) != nil
-            let hasKey = !Self.stringValue(object, "apiKey").isEmpty
-                || Self.boolValue(object, "hasApiKey") || sttStoredKey
-            configuration.providers.append(ConfiguredProvider(
-                id: ProviderID(rawValue: "primary-stt"),
-                type: .openAISpeech,
-                capabilities: [.speechToText, .audioInput],
-                priority: 1,
-                enabled: true,
-                baseURL: URL(string: Self.stringValue(object, "baseURL")),
-                model: sttModel,
-                secretRef: hasKey ? SecretRef(name: refName) : nil
-            ))
-        }
-        try? configurationStore.save(configuration)
-        await reloadConfiguration()
-    }
-
-    /// Tests the provider described by the settings JSON without saving it,
-    /// then reports the pt-BR result back to the settings window. A key typed
-    /// into the (unsaved) password field is overlaid for this request only.
-    public func testConnection(json: String) async {
-        guard let data = json.data(using: .utf8),
-              let object = try? JSONSerialization.jsonObject(with: data) as? [String: Any] else { return }
-        if Self.stringValue(object, "providerType") == Self.claudeSubscriptionLabel, !acceptsClaudeRisk() {
-            uiHost?.settingsSetTestResult(message: ClaudeCodeError.riskNotAccepted.message(), ok: false)
-            return
-        }
-        let ref = SecretRef(name: Self.secretRefName(forProviderLabel: Self.stringValue(object, "providerType")))
-        let apiKey = Self.stringValue(object, "apiKey").trimmingCharacters(in: .whitespacesAndNewlines)
-        let storedKey = (try? await secrets.secret(for: ref)) != nil
-        let hasKey = !apiKey.isEmpty || storedKey
-        guard let (entry, _) = buildConfiguredProvider(from: object, hasKey: hasKey) else { return }
-        let draft = apiKey.isEmpty ? nil : (ref, Secret(apiKey))
-        let store = DraftSecretStore(draft: draft, fallback: secrets)
-        let tester = ProviderConnectionTester(secretStore: store, transport: URLSessionTransport())
-        let report = await tester.test(entry)
-        uiHost?.settingsSetTestResult(message: report.messagePtBR, ok: report.isSuccess)
-    }
-
-    /// The person's yes to using their Claude plan here, asked once, with the notice the Mac app shows. "No" is the default.
-    private func acceptsClaudeRisk() -> Bool {
-        let consent = ClaudeCodeRiskConsent()
-        if consent.isAccepted { return true }
-        let text = ClaudeCodeRiskNotice.body() + "\n\n" + ClaudeCodeRiskNotice.acceptButton() + "?"
-        let answer = MessageBoxW(nil, wideString(text), wideString(ClaudeCodeRiskNotice.title()),
-                                 UINT(MB_YESNO) | UINT(MB_ICONWARNING) | UINT(MB_DEFBUTTON2) | UINT(MB_SETFOREGROUND) | UINT(MB_TOPMOST))
-        guard answer == IDYES else { return false }
-        consent.accept()
-        return true
-    }
-
-    /// Secret reference for the provider selected in the settings window.
-    /// QuebraGalho presets use the canonical preset refs (also mapped by
-    /// `EnvironmentSecretStore`); other types keep the legacy
-    /// `provider.<type>.apikey` naming so previously saved keys stay reachable.
-    private static func secretRefName(forProviderLabel label: String) -> String {
-        switch label {
-        case "QuebraGalho": return "provider.quebragalho.apiKey"
-        case "QuebraGalho (Anthropic)": return "provider.quebragalho-anthropic.apiKey"
-        case openCodeLabel, openCodeGoLabel: return "provider.opencode.apiKey"
-        case openRouterLabel: return "provider.openrouter.apiKey"
-        default:
-            let type = ConfiguredProviderType(rawValue: label) ?? .openAICompatible
-            return "provider.\(type.rawValue.lowercased()).apikey"
-        }
-    }
-
-    /// Builds the generator provider described by the settings JSON, plus the
-    /// secret reference its API key lives under. Returns nil when the model
-    /// field is empty. `hasKey` reports that a credential already exists (a
-    /// just-saved typed key, a stored one, or an env-provided one), keeping
-    /// `secretRef` attached; without it the entry stays keyless.
-    private func buildConfiguredProvider(from object: [String: Any], hasKey: Bool) -> (ConfiguredProvider, SecretRef)? {
-        let label = Self.stringValue(object, "providerType")
-        let model = Self.stringValue(object, "model").trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !model.isEmpty else { return nil }
-        let baseURLText = Self.stringValue(object, "baseURL").trimmingCharacters(in: .whitespacesAndNewlines)
-        let parsedBaseURL = baseURLText.isEmpty ? nil : URL(string: baseURLText)
-        let ref = SecretRef(name: Self.secretRefName(forProviderLabel: label))
-
-        switch label {
-        case "QuebraGalho":
-            var provider = ConfiguredProvider.quebraGalho(model: model, priority: 85, enabled: true)
-            if let parsedBaseURL, parsedBaseURL.scheme != nil { provider.baseURL = parsedBaseURL }
-            provider.secretRef = hasKey ? ref : nil
-            return (provider, ref)
-        case "QuebraGalho (Anthropic)":
-            var provider = ConfiguredProvider.quebraGalhoAnthropic(model: model, priority: 84, enabled: true)
-            if let parsedBaseURL, parsedBaseURL.scheme != nil { provider.baseURL = parsedBaseURL }
-            provider.secretRef = hasKey ? ref : nil
-            return (provider, ref)
-        case Self.openCodeLabel, Self.openCodeGoLabel:
-            let plan: OpenCodePlan = label == Self.openCodeGoLabel ? .go : .balance
-            var provider = ConfiguredProvider.openCode(model: model, priority: 85).paid(by: plan).fitted()
-            provider.secretRef = hasKey ? ref : nil
-            return (provider, ref)
-        case Self.claudeSubscriptionLabel:
-            return (.claudeCodeSubscription(model: model, priority: 85), ref)
-        default:
-            let providerType = ConfiguredProviderType(rawValue: label) ?? .openAICompatible
-            let provider = ConfiguredProvider(
-                id: ProviderID(rawValue: "primary"),
-                type: providerType,
-                capabilities: Self.capabilities(for: providerType),
-                priority: 0,
-                enabled: true,
-                baseURL: parsedBaseURL,
-                model: model,
-                secretRef: hasKey ? ref : nil
-            )
-            return (provider, ref)
-        }
-    }
-
-    /// Read-through store that serves one unsaved draft key for its ref and
-    /// delegates everything else to the real secret store.
-    private struct DraftSecretStore: SecretStore {
-        let draft: (ref: SecretRef, secret: Secret)?
-        let fallback: any SecretStore
-
-        func secret(for ref: SecretRef) async throws -> Secret? {
-            if let draft, draft.ref == ref { return draft.secret }
-            return try await fallback.secret(for: ref)
-        }
-
-        func setSecret(_ secret: Secret, for ref: SecretRef) async throws {
-            try await fallback.setSecret(secret, for: ref)
-        }
-
-        func removeSecret(for ref: SecretRef) async throws {
-            try await fallback.removeSecret(for: ref)
-        }
-    }
-
-    private static func capabilities(for type: ConfiguredProviderType) -> Set<Capability> {
-        switch type {
-        case .jev, .geminiDecision:
-            return [.decisionChoice, .decisionNoul]
-        case .openAISpeech:
-            return [.speechToText, .audioInput]
-        default:
-            return [.textInput, .imageInput, .textGeneration, .streamingOutput]
-        }
+    /// For the session there is and the ones built after it.
+    func setSilentMode(_ on: Bool) async {
+        stateLock.withLock { silentMode = on }
+        await currentSession()?.setSilentMode(on)
     }
 }

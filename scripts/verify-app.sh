@@ -58,6 +58,11 @@ APP=${APP%/}
 EXECUTABLE=$(plutil -extract CFBundleExecutable raw -o - "$APP/Contents/Info.plist" 2>/dev/null || echo VersaillesApp)
 BINARY="$APP/Contents/MacOS/$EXECUTABLE"
 [ -x "$BINARY" ] || { echo "verify-app: app não encontrado em $APP (rode zsh scripts/package-app.sh)" >&2; exit 2; }
+# Without its weights the app still runs, and hears the name only when it is written: nobody would notice.
+[ -s "$APP/Contents/Resources/versailles.f16" ] || {
+    echo "verify-app: falta o som do nome em $APP (Contents/Resources/versailles.f16); empacote de novo" >&2
+    exit 2
+}
 if [ -n "$PROVIDER" ]; then
     [ -f "$PROVIDER" ] || { echo "verify-app: roteiro não encontrado: $PROVIDER" >&2; exit 2; }
 fi

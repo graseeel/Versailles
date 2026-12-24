@@ -363,8 +363,15 @@ struct RequestIntent {
     /// Quitting an app: a quit verb ("sai do Notas", "quit"), or "fecha" naming the app or saying "app".
     func asksToQuit(app: AppRef?) -> Bool { acts.contains(.quitApp) || namesToClose(app) }
 
-    /// Closing a window, a tab or a document, or the application in front by its name.
-    func asksToClose(app: AppRef?) -> Bool { acts.contains(.closeSurface) || namesToClose(app) }
+    /// Closing a window, a tab or a document, or the application in front by its name. "Fecha as outras" does not ask for it: closed one
+    /// at a time, the one to keep may be in front.
+    func asksToClose(app: AppRef?) -> Bool { acts.contains(.closeSurface) && !asksToCloseOnlyTheOthers || namesToClose(app) }
+
+    /// All the closing asked for is of the others, with no number.
+    private var asksToCloseOnlyTheOthers: Bool {
+        let closing = clauses.filter { !$0.negated && Self.asked(by: $0).acts.contains(.closeSurface) }
+        return !closing.isEmpty && closing.allSatisfy { Self.meansSeveralOthers(Set($0.tokens)) }
+    }
 
     /// The person asked to close exactly what `words` name ("fecha a conta", for a button "Fechar conta").
     func asksToClose(named words: Set<String>) -> Bool {

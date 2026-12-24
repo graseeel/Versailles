@@ -847,6 +847,33 @@ public actor ScreenObserver: EarlyReadingObserver, PageInstructionScanning {
         return nil
     }
 
+    public func watchFields(_ fields: [ScreenElement], title: Bool) async -> (@Sendable () async -> Bool)? {
+        guard !stopped, !fields.isEmpty else { return nil }
+        let reader = accessibilityReader
+        let window = title ? latestObservation?.update.snapshot.elements.first { $0.rawRole == "AXWindow" }?.id : nil
+        // A field that is gone was put away with what it held; its name may say whom it writes to.
+        let signs = await reader.signs(of: fields.map(\.id) + [window].compactMap { $0 }), before = await signs?()
+        let selected = await reader.selection(in: fields[0])
+        var held: [(field: ScreenElement, value: String?)] = []
+        for field in fields {
+            // One that does not answer took its whole time: the others are not asked.
+            guard let pinned = try? await reader.pin(field), case let .read(value, _)? = try? await reader.readWrittenField(pinned) else { break }
+            held.append((pinned, value))
+        }
+        guard before != nil || !held.isEmpty else { return nil }
+        return { [held] in
+            if let before, let now = await signs?(), zip(before, now).contains(where: { old, new in
+                old.flatMap { old in new.map(old.changed(to:)) } == true
+            }) { return true }
+            for (field, value) in held {
+                guard case let .read(now, _)? = try? await reader.readWrittenField(field) else { return false }
+                if now != value { return true }
+            }
+            guard let selected, let now = await reader.selection(in: fields[0]) else { return false }
+            return now != selected
+        }
+    }
+
     private func probe(_ app: AppRef, forTyping: Bool) async -> ObservationUpdate? {
         beginReading()
         defer { endReading() }

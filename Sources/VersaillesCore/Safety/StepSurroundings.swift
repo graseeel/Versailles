@@ -7,8 +7,11 @@ import Foundation
 ///
 /// It holds text of the screen, so it is never encoded with the context that carries it.
 public struct StepSurroundings: Sendable, Hashable {
-    /// The press opens the place to write a reply or a comment, or the menu that shares, and nothing is written around it yet.
+    /// The press opens the place to write a reply or a comment, or the menu that shares, and there is nothing to send around it yet.
     public var onlyOpens = false
+    /// Beside a button that may only open ("Responder") there is what it would send: a text, an attachment, the answer picked in a question,
+    /// whoever was chosen to receive it. It releases nothing: one request then sends once.
+    public var hasSomethingToSend = false
     /// The control is the volume or the position of a player.
     public var movesAPlayer = false
     /// The text in focus is a document that fills its page, and no button there sends, buys or accepts anything.
@@ -53,6 +56,9 @@ public struct StepSurroundings: Sendable, Hashable {
         public var publishes: Bool
         /// The step itself types all of it: the text was not read from the screen.
         public var isTypedByTheStep: Bool
+        /// What goes with it and the question does not show: something attached, another field with something written in it.
+        public var hasAttachment = false
+        public var hasMoreFields = false
 
         public init(text: String, recipient: String? = nil, publishes: Bool = false, isTypedByTheStep: Bool = false) {
             self.text = text

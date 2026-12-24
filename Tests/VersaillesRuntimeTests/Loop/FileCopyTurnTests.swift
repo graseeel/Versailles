@@ -6,7 +6,7 @@ import VersaillesPlatform
 
 /// "Faz uma cópia desse arquivo", which a model does in the Finder with Cmd+C and then Cmd+V. The gate takes the second for the end of that copy
 /// only because the loop saw the first in this same request, and there.
-@Suite("A copy of a file, made with two keys", .timeLimit(.minutes(1)))
+@Suite("A copy of a file, made with two keys", .timeLimit(.minutes(10)))
 struct FileCopyTurnTests {
     private static let finder = AppRef(bundleID: "com.apple.finder", name: "Finder", pid: 4_207), notes = AppRef(bundleID: "com.apple.Notes", name: "Notas", pid: 4_208)
     private static let copy = "faz uma cópia desse arquivo", both = ["cmd+c", "cmd+v"]

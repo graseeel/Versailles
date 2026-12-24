@@ -22,6 +22,10 @@ struct StandaloneQuestionTests {
         #expect(Self.knownForThePeople.filter { StandaloneQuestion.reading($0) == .forTheAssistant } == [])
     }
 
+    @Test func eachOfThemSaysWhatItIsAbout() {
+        #expect((Self.forTheAssistant + Self.knownForTheAssistant).filter { StandaloneQuestion.searchWords($0).lean == .surely } == [])
+    }
+
     @Test("a request that is no question is left to the grammar", arguments: [
         "abre as Notas", "manda um oi pra Ana", "rola pra baixo", "nova aba", "não para", "o jogo de ontem foi bom demais",
         "pode abrir o Safari", "você pode fechar a janela", "can you open Safari", "manda esse vídeo para um amigo",

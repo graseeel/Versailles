@@ -245,16 +245,17 @@ struct RequestIntent {
     /// The person asked to take something away, now: "apaga o coração", "tira o emoji", "limpa o texto", "take out the heart".
     /// Only for the text they are in: there it is a letter or a word, whatever it is called.
     var asksToTakeAway: Bool {
-        let own = clauses.filter { clause in
-            guard let head = clause.head, !Self.isNoun(head, in: clause) else { return false }
-            if ActionVerbs.delete.contains(head) || ActionVerbs.clear.contains(head) { return !ActionVerbs.uninstall.contains(head) }
-            if head == "take" { return !Set([clause.next, clause.tokens.last]).isDisjoint(with: ["out", "away"]) }
-            // "Tira uma foto", "tira um print" take one.
-            return Self.takingAway.contains(head) && Self.pictures.isDisjoint(with: clause.afterHead)
-        }
+        let own = clauses.filter(Self.takesAway)
         // "…, mas só amanhã" is a clause of its own.
         guard !own.isEmpty, !clauses.contains(where: { RequestTiming.isOnlyLater($0.tokens) }) else { return false }
         return own.allSatisfy { clause in !clause.negated && clause.headIndex.map { RequestTiming.putsOff(clause.tokens, head: $0) } == false }
+    }
+    private static func takesAway(_ clause: Clause) -> Bool {
+        guard let head = clause.head, !isNoun(head, in: clause) else { return false }
+        if ActionVerbs.delete.contains(head) || ActionVerbs.clear.contains(head) { return !ActionVerbs.uninstall.contains(head) }
+        if head == "take" { return !Set([clause.next, clause.tokens.last]).isDisjoint(with: ["out", "away"]) }
+        // "Tira uma foto", "tira um print" take one.
+        return takingAway.contains(head) && pictures.isDisjoint(with: clause.afterHead)
     }
     private static let takingAway = ActionVerbs.forms(["tirar", "retirar"])
     private static let pictures: Set<String> = [
@@ -293,6 +294,105 @@ struct RequestIntent {
         "primeira", "primeiro", "primeiras", "primeiros", "ultima", "ultimo", "ultimas", "ultimos", "segunda", "segundo", "proxima", "proximo",
         "first", "second", "last", "next",
     ]
+
+    /// The words ask to take away some of the text the person is in: "apaga isso", "apaga a última estrofe". Not a thing that is kept
+    /// on its own, by what it is ("apaga a nota Compras", "delete this email") or by being one of `listed`, the names in the lists
+    /// on the screen.
+    func asksToDeleteText(besides listed: [String]) -> Bool {
+        guard asksToTakeAway else { return false }
+        return clauses.filter(Self.takesAway).allSatisfy { clause in
+            let said = clause.afterHead.drop(while: Self.goingAway.contains)
+            return !Self.object(of: said).contains(where: Self.isKeptOnItsOwn) && !listed.contains { Self.opens(said, with: $0) }
+        }
+    }
+
+    /// The words ask to take away a thing that is kept on its own, by what it is or by its name in `listed`. "Apaga a mensagem" may be
+    /// the one being written.
+    func asksToDeleteAnItem(among listed: [String]) -> Bool {
+        asksToTakeAway && clauses.filter(Self.takesAway).contains { clause in
+            let said = clause.afterHead.drop(while: Self.goingAway.contains)
+            return Self.object(of: said).contains { Self.isKeptOnItsOwn($0) && !Self.writtenInAField.contains($0) } || listed.contains { Self.opens(said, with: $0) }
+        }
+    }
+
+    /// The words ask to delete the one thing that is selected, called `name`: they point at it ("apaga isso", "delete this file", "put
+    /// it in the trash") or say its whole name. Never several, another one, a piece of a text, nor one of the `others` listed with it.
+    func asksToDeleteWhatIsSelected(named name: String?, among others: [String]) -> Bool {
+        let deleting: Set<Act> = [.deleteRecoverably, .deletePermanently]
+        guard !acts.isDisjoint(with: deleting) else { return false }
+        let own = clauses.indices.filter { !clauses[$0].negated && !Self.asked(by: clauses[$0]).acts.isDisjoint(with: deleting) }
+        return !own.isEmpty && own.allSatisfy { index in
+            let said = clauses[index].afterHead.drop(while: Self.goingAway.contains)
+            if Self.pointsAtOne(said) {
+                let named = said.dropFirst()
+                return !others.contains { Self.opens(named, with: $0) }
+            }
+            // "Pão e leite" comes in two clauses.
+            let sentence = clauses[(index + 1)...].prefix { $0.sentence == clauses[index].sentence }.flatMap(\.tokens)
+            return name.map { Self.isWhole(said + sentence, $0) } == true
+        }
+    }
+
+    /// "Isso", "esse arquivo", "this one", "the selected file".
+    private static func pointsAtOne(_ said: ArraySlice<String>) -> Bool {
+        let object = object(of: said)
+        guard let first = object.first, [piecesOfText, whichOne, elsewhere, pluralDeterminers].allSatisfy({ $0.isDisjoint(with: object) }) else { return false }
+        return pointing.contains(first) || !selected.isDisjoint(with: object)
+    }
+
+    /// Whether `said`, without its articles, begins with the name `name`.
+    private static func opens(_ said: ArraySlice<String>, with name: String) -> Bool {
+        let name = content(words(normalize(name)))
+        return !name.isEmpty && content(said).starts(with: name)
+    }
+
+    /// Whether `said` is the name `name` and nothing else, but for what kind of thing it is and where it goes: "a nota Compras", "the
+    /// budget file", "o relatório final no lixo". A file is called with or without its ending.
+    private static func isWhole(_ said: ArraySlice<String>, _ name: String) -> Bool {
+        let said = content(said)
+        let ending = name.range(of: #"\.[A-Za-z0-9]{1,5}$"#, options: .regularExpression)
+        let names = [name, ending.map { String(name[..<$0.lowerBound]) } ?? name].map { content(words(normalize($0))) }.filter { !$0.isEmpty }
+        let afterTheKind = said.first.map(isKeptOnItsOwn) == true ? Array(said.dropFirst().drop { called.contains($0) }) : said
+        return names.contains { name in
+            [said, afterTheKind].contains { said in
+                guard said.starts(with: name) else { return false }
+                var rest = said.dropFirst(name.count)
+                if let first = rest.first, isKeptOnItsOwn(first) { rest.removeFirst() }
+                return rest.allSatisfy { closingWords.contains($0) || trashWords.contains($0) || ["pro", "to", "in", "into", "bin"].contains($0) }
+            }
+        }
+    }
+
+    /// What is named right after the verb, up to where it is or what is said of it: "a última linha" of "a última linha da nota".
+    private static func object(of said: ArraySlice<String>) -> ArraySlice<String> { said.prefix { !endingTheObject.contains($0) } }
+    private static func content<Words: Sequence<String>>(_ said: Words) -> [String] {
+        said.filter { !determiners.contains($0) && !conjunctions.contains($0) }
+    }
+
+    /// Singular or plural. A draft is the text itself.
+    private static func isKeptOnItsOwn(_ word: String) -> Bool {
+        guard !["rascunho", "draft"].contains(word) else { return false }
+        return keptOnTheirOwn.contains(word) || keptOnTheirOwn.contains(word + "s")
+    }
+    private static let keptOnTheirOwn: Set<String> = PermanentErasure.kept.subtracting(["tudo", "todos", "todas", "all", "everything"]).union([
+        "imagem", "imagens", "images", "pictures", "eventos", "events", "compromissos", "appointments", "musicas", "songs", "albuns", "albums",
+        "playlists", "comentarios", "comments", "posts", "projetos", "projects", "gravacao", "notificacao", "grupos", "groups", "contas",
+        "accounts", "mails", "threads", "apps", "aplicativos",
+    ])
+    private static let writtenInAField: Set<String> = ["mensagem", "comentario", "message", "comment", "post"]
+    /// "Joga fora esse arquivo", "throw away this file".
+    private static let goingAway: Set<String> = ["fora", "away", "out"]
+    private static let endingTheObject: Set<String> = prepositions.union([
+        "de", "do", "da", "dos", "das", "no", "na", "nos", "nas", "desse", "dessa", "deste", "desta", "nesse", "nessa", "neste", "nesta", "com",
+        "que", "of", "from", "in", "into", "on", "with", "for",
+    ])
+    private static let pointing: Set<String> = ["isso", "isto", "esse", "essa", "este", "esta", "ele", "ela", "it", "this", "that"]
+    private static let selected: Set<String> = ["selecionado", "selecionada", "selected"]
+    /// Not the one that is selected, or more than it.
+    private static let elsewhere: Set<String> = [
+        "outro", "outra", "outros", "outras", "anterior", "tudo", "todo", "toda", "todos", "todas", "other", "another", "previous", "all", "both",
+    ]
+    private static let called: Set<String> = ["chamado", "chamada", "called", "named"]
 
     /// The person named this very control: "clica em enviar", "aperta o botão comprar agora". `names` are what it may be
     /// called, and the whole name must be said: "clica em excluir" is not "Excluir conta", and "clica em enviar pra todos"

@@ -520,6 +520,8 @@ public actor SessionCoordinator {
     /// Where the person's own words ask to go in this turn, when the local grammar alone reads it (`PersonNavigation`).
     private var turnNavigation: PersonNavigation?
     private var turnSubject: ScreenElement?
+    /// The field where this turn's own keys just selected text; nil again as soon as anything else is done.
+    private var turnSelectedField: ScreenElement?
     /// The application in which the current turn's own "new item" shortcut (Cmd+N) just ran.
     private var turnCreatedItemApplication: AppRef?
     /// The item this request makes with that shortcut, as far as it went.
@@ -1532,7 +1534,10 @@ public actor SessionCoordinator {
 
         // 3. Remaining stop phrases (e.g. "cancela", "pode parar") interrupt when no confirmation is pending.
         // Said to the model's question, "cancela" and "espera" drop the request: the turn says so and ends.
-        let continuedQuestion = openQuestion.flatMap { timeSource.now() < $0.expiresAt ? $0 : nil }
+        let continuedQuestion = openQuestion.flatMap { asked in
+            timeSource.now() < asked.expiresAt && !RecentConversation.isAnotherRequest(
+                transcript.text, than: asked.request, question: asked.question, with: FastPathEngine(appResolver: applicationResolver)) ? asked : nil
+        }
         let refusesQuestion = continuedQuestion != nil && RequestRefusal.dropsRequest(transcript.text)
         if !pausesPlayer, !refusesQuestion, whichOne == nil, stops {
             openQuestion = nil
@@ -2535,6 +2540,7 @@ public actor SessionCoordinator {
         turnEmptyField = spoken?.filled
         defer { keepSpokenPart(of: transcript, generation: generation) }
         turnSubject = nil
+        turnSelectedField = nil
         turnNavigation = nil
         turnUntoldFailure = nil
         turnIsAboutPlayer = false
@@ -5376,9 +5382,16 @@ public actor SessionCoordinator {
         var deletingKeyLanding: DeletingKeyGuard.Landing?
         if case let .press(combo) = step.action, DeletingKeyGuard.deletes(combo),
            turnSubject != nil || DeletingKeyGuard.needsSubject(step.origin) {
-            guard let landing = turnSubject.flatMap({ subject in
-                      currentObservation.flatMap { DeletingKeyGuard.landing(for: subject, in: $0.snapshot) }
-                  }) else {
+            let landing = if let turnSubject {
+                currentObservation.flatMap {
+                    DeletingKeyGuard.takesTextForAnItem(asked: currentRequestText, selectedIn: turnSelectedField, on: $0)
+                        ? nil : DeletingKeyGuard.landing(for: turnSubject, in: $0.snapshot)
+                }
+            } else {
+                await landingAsked(of: combo, isFirst: executedSteps == 0)
+            }
+            guard !Task.isCancelled, activeTurnGeneration == generation else { return .stopTurnInterrupted }
+            guard let landing else {
                 diagnose("step refused action=press reason=deletingKeyOffSubject subject="
                     + (turnSubject == nil ? "none" : "notFocusedOrSelected"))
                 let outcome: ActionOutcome = .failed(reason: DeletingKeyGuard.reason)
@@ -5676,6 +5689,10 @@ public actor SessionCoordinator {
             default: break
             }
         }
+        if case .wait = step.action {} else {
+            let selects = executionResult.outcome == .success && DeletingKeyGuard.selectsText(step.action)
+            turnSelectedField = selects ? observationBefore.flatMap(DeletingKeyGuard.textField) : nil
+        }
 
         if Task.isCancelled || activeTurnGeneration != generation {
             return .stopTurnInterrupted
@@ -5803,6 +5820,15 @@ public actor SessionCoordinator {
         }
 
         return .continueTurn
+    }
+
+    /// Where a deleting key may land when this turn acted on no item. The selection is asked about once more: it may be gone since
+    /// the screen was read. An application that does not say leaves the turn's own keys as the proof.
+    private func landingAsked(of combo: KeyCombo, isFirst: Bool) async -> DeletingKeyGuard.Landing? {
+        guard let landing = currentObservation.flatMap({
+            DeletingKeyGuard.landing(of: combo, asked: currentRequestText, selectedIn: turnSelectedField, isFirst: isFirst, on: $0)
+        }), await dependencies.executor.isSelected(landing.item) != false else { return nil }
+        return landing
     }
 
     /// A target that other windows hide whole and that takes only a real click: the page is scrolled until it comes out

@@ -311,7 +311,7 @@ struct WritingByVoiceTests {
 
     /// "Mais curto" left a poem, and the line dictated after it is another text.
     @Test func aLineDictatedAfterThePoemHidesNothing() async {
-        let room = Room(texts: [Self.long, Self.short, Self.other])
+        let room = Room(texts: [Self.long, "O mar acorda cedo\ne chama a lua para dançar", Self.other])
         await room.say("Escreva um poema.")
         await room.say("Mais curto.")
         await room.say("Escreva obrigado")
@@ -480,5 +480,8 @@ struct WritingRouter: TurnRouter, DirectTextWriting {
     }
     func directTextStream(instruction: String, rewriting text: String, goingOn: Bool, locale: String) -> AsyncThrowingStream<String, Error>? {
         writer.directTextStream(instruction: instruction, rewriting: text, goingOn: goingOn, locale: locale)
+    }
+    func directTextStream(instruction: String, revising text: String, isAgain: Bool, locale: String) -> AsyncThrowingStream<String, Error>? {
+        writer.directTextStream(instruction: instruction, revising: text, isAgain: isAgain, locale: locale)
     }
 }

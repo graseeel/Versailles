@@ -14,6 +14,10 @@ enum WritingPlan: Hashable {
     case write(TextPlacement)
     /// `text` written again, or what comes after it.
     case rewrite(String, goingOn: Bool, TextPlacement)
+    /// `text`, which the person wrote, as they ask for it to be: only what they ask for changes, and it takes its place.
+    case revise(String)
+    /// More than is written again at once.
+    case tooLong
 
     init(_ asked: WritingRequest, about text: RecentConversation.Text?, on observation: ObservationUpdate?) {
         let editor = Self.editor(on: observation, named: asked.place)
@@ -31,11 +35,66 @@ enum WritingPlan: Hashable {
         let isThatOne = WritingRequest.isSame(asked.noun, as: text.noun) ?? true
         switch asked.kind {
         case .put: self = .type(text.whole, isThere ? .unlessThere(text.whole) : .ownLine)
-        case .remake where isThere && isThatOne: self = .rewrite(text.whole, goingOn: false, .replacing(text.whole))
+        case .remake where isThere && isThatOne && text.isOfThePerson: self = text.whole.utf16.count > Self.mostRevised ? .tooLong : .revise(text.whole)
+        case .remake where isThere && isThatOne: self = .rewrite(text.whole, goingOn: false, .replacing(text.whole, from: text.start))
         case .goOn where isThere: self = .rewrite(text.whole, goingOn: true, .after(text.whole))
         // "Faz um poema maior", with the one on the pill. "Mais curto" is of what the pill says, and stays there.
         case .remake where asked.namesText: self = .rewrite(text.whole, goingOn: false, .ownLine)
         default: self = .model(hint: nil)
+        }
+    }
+
+    // MARK: - Over the person's own text
+
+    /// How much is written again at once, and how much of what comes before it the model reads to go on, in UTF-16 units.
+    static let mostRevised = 8_000, mostReadToGoOn = 6_000
+
+    /// `asked` of what the person has in the field they are in (`theirs`): what they selected, else all of it. `last`: the text the
+    /// assistant left last. Nil when the words are about that one, and with nothing in the field.
+    init?(_ asked: WritingRequest, over theirs: FieldText, after last: RecentConversation.Text?, in field: ScreenElement, on snapshot: AccessibilitySnapshot) {
+        guard asked.kind == .remake || asked.kind == .goOn, !theirs.whole.allSatisfy(\.isWhitespace) else { return nil }
+        if let last {
+            if WritingRequest.isSame(asked.pointed ?? asked.noun, as: last.noun) == true { return nil }
+            // Where that one was typed, and right after an answer on the pill, only something else they selected is meant.
+            let isElsewhere = last.app.map { !SessionCoordinator.sameApplication($0, snapshot.app) } ?? false
+            if !isElsewhere, theirs.selection.map({ TextPlacement.isAll(last.whole, of: $0) }) != false { return nil }
+        }
+        self = Self.overTheirs(asked, theirs, in: field, on: snapshot) ?? .asUsual
+    }
+
+    /// Nil when it is not surely about their text, when it takes more than the words of the request, and when the text has a secret in
+    /// it, which no model reads.
+    private static func overTheirs(_ asked: WritingRequest, _ theirs: FieldText, in field: ScreenElement, on snapshot: AccessibilitySnapshot) -> WritingPlan? {
+        let named = asked.pointed ?? asked.noun
+        guard asked.isOfAText, asked.isWhole, asked.swapped == nil, asked.told.isEmpty, !WritingRequest.isTitle(named) else { return nil }
+        // "Traduz isso", "esse e-mail", beside something else to read: only what is selected is surely meant.
+        if theirs.selection == nil, asked.mayBeOf == .page || WritingRequest.sort(of: named) != nil, hasMoreToRead(snapshot, besides: field) { return nil }
+        let text = asked.kind == .goOn ? before(theirs) : theirs.selection ?? theirs.whole
+        guard PrivacyRedactor().redactText(text).report.replacements == 0, AnswerText.withoutPasswords(text) == text else { return nil }
+        guard asked.kind == .remake else { return .rewrite(text, goingOn: true, .after(text)) }
+        // Nobody knows whether some of it is selected; and a picture in the middle of the text would be lost with it.
+        guard theirs.selected != nil, !text.contains("\u{FFFC}") else { return nil }
+        return text.utf16.count > mostRevised ? .tooLong : .revise(text)
+    }
+
+    /// What comes before the end of the paragraph the cursor is in, from the start of a line. With the cursor before everything, or
+    /// nobody knows where: all of it.
+    private static func before(_ text: FieldText) -> String {
+        let units = Array(text.whole.utf16)
+        func isBreak(_ unit: UInt16) -> Bool { [0x0A, 0x0D, 0x2028, 0x2029].contains(unit) }
+        var end = min(text.selected?.upperBound ?? units.count, units.count)
+        if String(decoding: units[..<end], as: UTF16.self).allSatisfy(\.isWhitespace) { end = units.count }
+        while end < units.count, !isBreak(units[end]) { end += 1 }
+        let read = max(0, end - mostReadToGoOn)
+        let start = read == 0 ? 0 : units[read..<end].firstIndex(where: isBreak) ?? units[read..<end].firstIndex(of: 0x20) ?? end
+        return String(decoding: units[start..<end], as: UTF16.self).trimmingCharacters(in: .whitespacesAndNewlines)
+    }
+
+    /// Something long to read in the window besides the field: a message that is being answered, an article.
+    private static func hasMoreToRead(_ snapshot: AccessibilitySnapshot, besides field: ScreenElement) -> Bool {
+        snapshot.elements.contains { element in
+            guard element.id != field.id, element.parent != field.id else { return false }
+            return [element.value, element.label, element.title].contains { ($0?.count ?? 0) >= 120 }
         }
     }
 

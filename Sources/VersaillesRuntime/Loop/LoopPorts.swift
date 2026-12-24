@@ -501,6 +501,36 @@ public protocol StepGate: Sendable {
     func evaluate(step: ActionStep, context: StepGateContext) async -> StepGateDecision
 }
 
+/// A text the assistant typed, as the field holds it now.
+public struct TextLeft: Hashable, Sendable {
+    public var whole: String
+    /// Where it begins in the field, in UTF-16 units.
+    public var start: Int
+    /// It goes on with an earlier one, and both are in `whole`.
+    public var isMoreOfAnother = false
+
+    public init(whole: String, start: Int, isMoreOfAnother: Bool = false) {
+        (self.whole, self.start, self.isMoreOfAnother) = (whole, start, isMoreOfAnother)
+    }
+}
+
+/// What the field the person is in holds, for a request about that very text. Only in memory: never in a log, nor in a request about
+/// anything else.
+public struct FieldText: Hashable, Sendable {
+    public var whole: String
+    /// In UTF-16 units of `whole`, and empty when it is only the cursor; nil when the application does not say.
+    public var selected: Range<Int>?
+
+    public init(whole: String, selected: Range<Int>? = nil) { (self.whole, self.selected) = (whole, selected) }
+
+    /// The words that are selected; nil when there are none.
+    public var selection: String? {
+        guard let selected, !selected.isEmpty, selected.upperBound <= whole.utf16.count else { return nil }
+        let words = String(decoding: Array(whole.utf16)[selected], as: UTF16.self)
+        return words.allSatisfy(\.isWhitespace) ? nil : words
+    }
+}
+
 /// Execution port fulfilled directly by `ActionExecutor`.
 public protocol StepExecutor: Sendable {
     /// Executes one step. `approvedTarget` is the element the gate evaluated for it (the referenced one, or
@@ -555,6 +585,13 @@ public protocol StepExecutor: Sendable {
     func glide(dx: Double, dy: Double, at point: Point, in app: AppRef, checksWindow: Bool) async -> Bool
     /// Whether the wheel at `point` still reaches `area`: the check of a whole step, with nothing sent.
     func wheelReaches(_ area: ScreenElement, at point: Point) async -> Bool
+    /// `typed`, which the assistant typed in `field`, as it is there now: the system corrects what is typed (`TypedText`). With
+    /// `earlier`, a text the assistant typed before, both when nothing of anybody else's is between them. Nil when somebody changed it or
+    /// took it out, and when the field cannot be read. Nothing else that the field holds comes back.
+    func textLeft(of typed: String, with earlier: String?, in field: ScreenElement, allowing corrections: TypedText.Corrections) async -> TextLeft?
+    /// All that `field` holds and what is selected in it, for a request about that very text. Nil for a secret, and when the field
+    /// cannot be read.
+    func text(in field: ScreenElement) async -> FieldText?
     func resetInterruptState() async
     func stopMonitoring()
 }
@@ -622,6 +659,10 @@ public extension StepExecutor {
     var glidesScrolls: Bool { false }
     func glide(dx: Double, dy: Double, at point: Point, in app: AppRef, checksWindow: Bool) async -> Bool { false }
     func wheelReaches(_ area: ScreenElement, at point: Point) async -> Bool { false }
+
+    /// Default for executors that read no field.
+    func textLeft(of typed: String, with earlier: String?, in field: ScreenElement, allowing corrections: TypedText.Corrections) async -> TextLeft? { nil }
+    func text(in field: ScreenElement) async -> FieldText? { nil }
 }
 
 extension ActionExecutor: StepExecutor {}

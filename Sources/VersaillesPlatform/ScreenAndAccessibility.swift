@@ -308,6 +308,10 @@ public protocol AccessibilityReader: Sendable {
     /// Every text field of the page that holds `approved`, or of its window when no page does, in sight or not, with what each one
     /// holds. Nil when a part of it did not answer in time, and from readers that cannot (the default).
     func textFields(around approved: ScreenElement) async -> [ScreenElement]?
+    /// What is selected in a text field that holds `value`, in UTF-16 units of it; empty when it is only the cursor. Nothing changes in
+    /// the field. Nil when the application does not say, or selects other words than the ones there; for a secure field; and from readers
+    /// that cannot (the default).
+    func selectedRange(in element: ScreenElement, holding value: String) async -> Range<Int>?
     /// Whether `readWrittenField` can read at all; without it, nothing waits to read a field after writing.
     var readsWrittenFields: Bool { get }
 
@@ -354,6 +358,7 @@ extension AccessibilityReader {
 
     /// Default for readers that cannot move the cursor.
     public func place(_ placement: TextPlacement, in element: ScreenElement) async throws -> TextSelection? { nil }
+    public func selectedRange(in element: ScreenElement, holding value: String) async -> Range<Int>? { nil }
 
     /// Default for readers that cannot read one element again.
     public var readsWrittenFields: Bool { false }

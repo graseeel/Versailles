@@ -358,10 +358,13 @@ public struct FastPathEngine: Sendable {
         let bareSpokenNewItem = !stripped.hasWakeWord && !called && !isANewWindow
             && matchedNewItem.map { !$0.hasVerb && $0.kind != .tab } == true
         let noteReading = NoteRequest.reading(original), note = noteReading == .forSomebody ? nil : noteReading
+        // "Curte esse post", "comenta nesse post: …": the item and its button are found on the screen by the caller.
+        let itemRequest = ItemRequest.read(stripped.originalRemainder ?? joinedAfter)
         let commandShaped = !bareSpokenNewItem && (
             Addressing.isCommandShaped(words: afterWake)
             || matchedNewItem?.hasVerb == true
             || note != nil
+            || itemRequest != nil
             || isPlannerShaped(joinedAfter)
             || isAddressedQuestion(joinedAfter)
             || isQuestionShaped(joinedAfter)
@@ -440,6 +443,10 @@ public struct FastPathEngine: Sendable {
         // "próxima aba" is keys alone; "aba 4" and "a aba do X" are resolved on the tab strip by the caller.
         if let decision = tabDecision(bodyNormalized, wake: stripped.hasWakeWord, lastActionLine: lastActionLine) {
             return decision
+        }
+        if let itemRequest {
+            return FastPathDecision(addressed: true, stop: false, route: .local, actions: [],
+                                    reason: stripped.hasWakeWord ? .wakeWord : .openSessionCommand, intent: .item(itemRequest))
         }
         // "cria uma nota", "nota nova", "nova aba", "create a document": one new, empty item in the app in front.
         // With a title the request also writes, which is not this instant step.

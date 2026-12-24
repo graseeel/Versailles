@@ -54,6 +54,12 @@ public struct RouterSessionContext: Hashable, Sendable {
     public var audioPlaying: Bool?
     /// `RoutingContext.mediaPosition`.
     public var mediaPosition: Int?
+    /// `RoutingContext.pointer`.
+    public var pointer: Point?
+    /// `RoutingContext.earlier`.
+    var earlier: [RecentConversation.Exchange] = []
+    /// `RoutingContext.chosenItem`.
+    var chosenItem: ItemButtonFinder.Item?
 
     public init(
         sessionOpen: Bool,
@@ -64,8 +70,10 @@ public struct RouterSessionContext: Hashable, Sendable {
         observationMetadata: ObservationMetadata? = nil,
         pictureCheck: ScreenPictureCheck? = nil,
         audioPlaying: Bool? = nil,
-        mediaPosition: Int? = nil
+        mediaPosition: Int? = nil,
+        pointer: Point? = nil
     ) {
+        self.pointer = pointer
         self.audioPlaying = audioPlaying
         self.mediaPosition = mediaPosition
         self.pictureCheck = pictureCheck
@@ -91,8 +99,11 @@ public struct RouterSessionContext: Hashable, Sendable {
             observationMetadata: context.observationMetadata,
             pictureCheck: context.pictureCheck,
             audioPlaying: context.audioPlaying,
-            mediaPosition: context.mediaPosition
+            mediaPosition: context.mediaPosition,
+            pointer: context.pointer
         )
+        earlier = context.earlier
+        chosenItem = context.chosenItem
     }
 }
 

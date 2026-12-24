@@ -162,7 +162,7 @@ public struct TurnRouterEngine: TurnRouting, Sendable {
                 generation: context.snapshotGeneration,
                 historyCount: context.actionHistory.count,
                 report: onSpeculation,
-                asksAlike: { [self] in asksAlike($0, final: transcript, on: snapshot) }
+                asksAlike: { [self] in asksAlike($0, final: transcript, on: snapshot) && plannerPromptBuilder.tells(context.earlier, for: transcript.text, in: $0) }
             )
             : nil
         // A draft this final has no use for (the grammar, the screen or the decision model closed it) is cancelled
@@ -265,6 +265,17 @@ public struct TurnRouterEngine: TurnRouting, Sendable {
             }
         }
 
+        // "Agora procura gatos lá": where, only what was said before tells. Searched here, the word would be part of the query.
+        if generator != nil, !context.earlier.isEmpty, fast.route != .ignore, !fast.stop, Self.searchesWhereItWas(fastPath.webSearchQuery(in: transcript)) {
+            metrics.usedPlannerFallback = true
+            return try await plannerDecision(
+                transcript: transcript, snapshot: snapshot, screenImage: screenImage,
+                screenImageFrameInPoints: screenImageFrameInPoints ?? context.screenImageFrameInPoints,
+                context: context, prefetched: nil, draft: draft,
+                metrics: &metrics, started: started, clock: clock
+            )
+        }
+
         // Something to play, named: the video search opens now and the loop presses the result (`PlayByName`).
         if fast.route != .ignore, !fast.stop, fast.intent == nil, fieldTyping?.isCertain != true,
            let play = PlayByName.read(transcript, front: snapshot?.app, windowTitle: snapshot?.windowTitle),
@@ -353,6 +364,10 @@ public struct TurnRouterEngine: TurnRouting, Sendable {
                     fastPathReason: .unresolvedTarget, context: context, prefetched: nil, draft: draft,
                     onlyKnown: plannerSeesPictures, metrics: &metrics, started: started, clock: clock
                 )
+            }
+            if case let .item(request) = intent,
+               let decision = itemDecision(request, snapshot: snapshot, context: context, metrics: metrics, started: started) {
+                return decision
             }
             if let decision = try await screenIntentDecision(
                 intent, transcript: transcript, snapshot: snapshot, screenImage: screenImage,
@@ -510,6 +525,11 @@ public struct TurnRouterEngine: TurnRouting, Sendable {
                 clock: clock
             )
         }
+    }
+
+    private static func searchesWhereItWas(_ query: String?) -> Bool {
+        guard let words = query.map({ TextNormalizer.words(TextNormalizer.normalize($0)) }), words.count > 1, let last = words.last else { return false }
+        return ["la", "ali", "nele", "nela", "there"].contains(last)
     }
 
     private static func isCalculator(_ app: AppRef?) -> Bool {
@@ -686,7 +706,8 @@ public struct TurnRouterEngine: TurnRouting, Sendable {
                 screenImage: plannerScreenImage(screenImage, for: partial, on: snapshot),
                 actionHistory: context.actionHistory,
                 canTurnThinkingOff: generator?.canTurnThinkingOff ?? false,
-                citedApplications: cited(in: partial, on: snapshot)
+                citedApplications: cited(in: partial, on: snapshot),
+                earlier: context.earlier
             )
             return .probableRoute(
                 PreparedRoute(
@@ -930,7 +951,7 @@ public struct TurnRouterEngine: TurnRouting, Sendable {
             metrics.reusedSpeculation = true
             recordPlannerText(transcript)
             metrics.totalDuration = started.duration(to: clock.now)
-            return .planned(UncertainAnswer.searched(stream, for: transcript.text, generation: context.snapshotGeneration ?? 0), metrics: metrics)
+            return .planned(UncertainAnswer.searched(stream, for: transcript.text, earlier: context.earlier, generation: context.snapshotGeneration ?? 0), metrics: metrics)
         }
         recordPlannerText(transcript)
         let generationRequest: GenerationRequest
@@ -938,7 +959,7 @@ public struct TurnRouterEngine: TurnRouting, Sendable {
         // A request prepared while the person spoke may carry an earlier image, or one that may no longer leave the
         // Mac, and the frame here is this one's: an `X,Y` read from one and placed by the other would land elsewhere,
         // so the request is built again.
-        if let prefetched, PlannerScreenImage.image(in: prefetched) == image {
+        if let prefetched, PlannerScreenImage.image(in: prefetched) == image, plannerPromptBuilder.tells(context.earlier, for: transcript.text, in: prefetched) {
             generationRequest = prefetched
         } else {
             if prefetched != nil { metrics.reusedSpeculation = false }
@@ -949,7 +970,8 @@ public struct TurnRouterEngine: TurnRouting, Sendable {
                 screenImage: image,
                 actionHistory: context.actionHistory,
                 canTurnThinkingOff: generator?.canTurnThinkingOff ?? false,
-                citedApplications: cited(in: transcript, on: snapshot)
+                citedApplications: cited(in: transcript, on: snapshot),
+                earlier: context.earlier
             )
             metrics.plannerPromptDuration = promptStarted.duration(to: clock.now)
         }
@@ -959,6 +981,7 @@ public struct TurnRouterEngine: TurnRouting, Sendable {
             screenImageFrameInPoints: screenImageFrameInPoints,
             snapshot: snapshot,
             snapshotGeneration: context.snapshotGeneration,
+            earlier: context.earlier,
             metrics: &metrics, started: started, clock: clock
         )
     }
@@ -1077,6 +1100,7 @@ public struct TurnRouterEngine: TurnRouting, Sendable {
         screenImageFrameInPoints: Rect?,
         snapshot: AccessibilitySnapshot,
         snapshotGeneration: UInt64?,
+        earlier: [RecentConversation.Exchange],
         metrics: inout RoutingMetrics,
         started: ContinuousClock.Instant,
         clock: ContinuousClock
@@ -1085,7 +1109,7 @@ public struct TurnRouterEngine: TurnRouting, Sendable {
             metrics.totalDuration = started.duration(to: clock.now)
             return .unableToDecide(
                 message: decisionProvider == nil ? SpokenMessages.decisionUnavailable(missingDecision)
-                    : SpokenMessages.needsTextModel(),
+                    : SmallTalk.asksToTalk(transcript.text) ? SpokenMessages.talkNeedsTextModel() : SpokenMessages.needsTextModel(),
                 metrics: metrics
             )
         }
@@ -1102,7 +1126,7 @@ public struct TurnRouterEngine: TurnRouting, Sendable {
             snapshotGeneration: snapshotGeneration ?? 0
         )
         metrics.totalDuration = started.duration(to: clock.now)
-        return .planned(UncertainAnswer.searched(stream, for: transcript.text, generation: snapshotGeneration ?? 0), metrics: metrics)
+        return .planned(UncertainAnswer.searched(stream, for: transcript.text, earlier: earlier, generation: snapshotGeneration ?? 0), metrics: metrics)
     }
 
     /// The text model's answer with `textModelWait` on it: a model that does not write in time ends the
@@ -1391,7 +1415,8 @@ extension TurnRouterEngine: TurnRouter, EarlyRoundPlanning {
             if context.iteration == 0, fast.route != .planner || fast.actions.isEmpty {
                 let searched = context.plannerNote?.contains(PlayByName.resultsNote) == true
                 return Self.stream(of: [.control(.cannot(
-                    searched ? SpokenMessages.openedButNeedsTextModel() : SpokenMessages.needsTextModel()
+                    searched ? SpokenMessages.openedButNeedsTextModel()
+                        : SmallTalk.asksToTalk(transcript.text) ? SpokenMessages.talkNeedsTextModel() : SpokenMessages.needsTextModel()
                 ))])
             }
             guard fast.route == .planner, let first = fast.actions.first else { return nil }
@@ -1430,7 +1455,7 @@ extension TurnRouterEngine: TurnRouter, EarlyRoundPlanning {
         return plannerPromptBuilder.makeRequest(
             transcript: transcript, snapshot: snapshot, screenImage: image, actionHistory: context.history,
             note: context.plannerNote, canTurnThinkingOff: generator.canTurnThinkingOff,
-            citedApplications: cited(in: transcript, on: snapshot)
+            citedApplications: cited(in: transcript, on: snapshot), earlier: context.earlier
         )
     }
 
@@ -1481,7 +1506,7 @@ extension TurnRouterEngine: TurnRouter, EarlyRoundPlanning {
                     transcript: transcript, snapshot: snapshot,
                     screenImage: plannerScreenImage(context.screenImage, for: transcript, on: snapshot),
                     actionHistory: context.history, canTurnThinkingOff: generator.canTurnThinkingOff,
-                    citedApplications: cited(in: transcript, on: snapshot)
+                    citedApplications: cited(in: transcript, on: snapshot), earlier: context.earlier
                 )
             }
             // A draft adopted by the turn is its first try: late, it earns the turn's one new try.
@@ -1632,6 +1657,8 @@ public struct ScreenIntentReport: Hashable, Sendable {
         case slider
         /// The screen already showed the asked state.
         case alreadyDone
+        /// Asked the person which one, among this many that fit as well.
+        case which
         /// Handed to the decision model, with this many candidate controls.
         case decision
         /// Handed to the planner: nothing on the screen settles it (no tab, or two tabs, answer to the name).
@@ -1664,6 +1691,7 @@ public struct ScreenIntentReport: Hashable, Sendable {
         case .tab: "tab"
         case .closeTab: "closeTab"
         case .close: "close"
+        case .item: "item"
         }
     }
 }

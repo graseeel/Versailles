@@ -76,6 +76,8 @@ final class AppComposition {
     /// "Acionar pela voz". Made only in the normal app (`startWake`): the demo and test modes never listen.
     private var wake: WakeController?
     private let wakePresence = SessionPresence()
+    /// The conversation ends with the person gone, however the requests were made.
+    private lazy var conversationEnd = ConversationEnd(of: assembly.recentRequest.conversation)
     /// The open invocation was called by voice, and whether a request came of it.
     private var calledByVoice = false
     private var requestMade = false
@@ -358,8 +360,29 @@ final class AppComposition {
         }
     }
 
+    /// What follows a name that only the sound had.
+    private var isDoneAtOnce: @Sendable (String) -> Bool {
+        { [installedApplications] in
+            let local = RoutingServices(registry: ProviderRegistry(), applications: installedApplications).fastPath
+            return HeardVoice.actsAtOnce($0, calledByName: true, fastPath: local, locale: WakeSettings.recognizerLocale())
+        }
+    }
+
+    /// The start of what the request's microphone hears, when it is a call nobody wrote the request of.
+    private func unwrittenCall(_ call: WakeActivation?) -> UnwrittenCall {
+        let names = WakePhraseDetector(settings: .load(), isOrder: isAnOrderHeardWrong), isDoneAtOnce = isDoneAtOnce
+        var withoutTheName: (@Sendable (Transcript) -> String?)?
+        if let call, call.isByTheSound {
+            withoutTheName = {
+                NameInTheSound.request(in: $0.text, score: call.nameScore, wordTimes: $0.wordTimes, voiceBegan: call.voiceBegan, actsAtOnce: isDoneAtOnce)
+            }
+        }
+        return UnwrittenCall(names: names, isInTheSound: { [tail = assembly.tail] in tail.gaveTheCall }, requestWithoutTheName: withoutTheName)
+    }
+
     /// Starts obeying "Acionar pela voz". With it off this only leaves the object that waits for the switch.
     func startWake() {
+        conversationEnd.start()
         guard wake == nil else { return }
         let test = voiceTest, room = test?.room
         let controller = WakeController(status: model.wake, environment: .init(
@@ -372,6 +395,8 @@ final class AppComposition {
             assistantIsSpeaking: { [speakers = assembly.speakers] in await speakers.isPlaying },
             soundPlaying: { CoreAudioPlaybackProbe.anotherProcessIsAudible() },
             isOrder: isAnOrderHeardWrong,
+            actsAtOnce: isDoneAtOnce,
+            nameSound: SoundOfTheName.inTheApp(),
             closesMicrophoneFirst: UserDefaults.standard.bool(forKey: WakeController.closesMicrophoneFirstKey),
             tail: assembly.tail,
             knownVoiceLevel: { MicrophoneVoiceMemory().level }), presence: wakePresence)
@@ -387,9 +412,11 @@ final class AppComposition {
             let local = RoutingServices(registry: ProviderRegistry(), applications: installedApplications).fastPath
             return recent.accepts {
                 HeardVoice.isForTheAssistant(request, fastPath: local, locale: WakeSettings.recognizerLocale(),
-                                             soundPlaying: playing, lastActionLine: $0)
+                                             soundPlaying: playing, lastActionLine: $0, conversation: recent.conversation,
+                                             question: recent.question())
             }
         }
+        controller.isNamedInFront = { [accessibility = assembly.accessibility] in await NamedInFront.isNamed($0, by: accessibility) }
         controller.passesWhenNobodyCanTell = { [installedApplications] in
             let local = RoutingServices(registry: ProviderRegistry(), applications: installedApplications).fastPath
             return HeardVoice.opensOrClosesByName($0, fastPath: local, locale: WakeSettings.recognizerLocale())
@@ -423,7 +450,7 @@ final class AppComposition {
             if room == nil { WakeEngineAudioSource.openWindowChanged(isOpen: until != nil) }
             guard let self else { return }
             // It also closes for each request, which may go on with the one before; only its end takes that away.
-            if until == nil, let windowEnds, windowEnds <= .now { assembly.recentRequest.forget() }
+            if until == nil, let windowEnds, windowEnds <= .now { assembly.recentRequest.forgetLine() }
             windowEnds = until
             guard let until else {
                 openMicrophone.hide()
@@ -517,6 +544,7 @@ final class AppComposition {
         invocationModel.offerTalk(hint: TalkHint.line(shortcut: answerShortcut), learned: { TalkHint.learned() },
                                   talk: usesVoice ? { [weak self] in self?.listenInsteadOfTyping() } : nil)
         invocationWindow.isWaitingForWords = { [weak self] in self?.invocation?.isWaitingForWords == true }
+        invocationWindow.keyboardMoved = { [weak self] in self?.invocation?.keyboardMoved() }
         dismissFailure()
         Task { [applicationsMonitor] in await applicationsMonitor.refresh() }
         ShortcutTrace.log("invocation preparing voice=\(!voiceSkipped) hold=\(holdToTalk) wake=\(activation != nil)")
@@ -600,19 +628,21 @@ final class AppComposition {
                     return
                 }
                 if let activation { await pipeline.expectVoice(like: activation.voiceLevel) }
-                let voice: any InvocationVoiceControlling = if let heard {
-                    HeardVoice(request: heard, origin: activation?.origin ?? .shortcut, locale: WakeSettings.recognizerLocale(),
-                               soundWhileSaid: activation?.soundWhileSaid, isJudgedRequest: activation?.isJudgedRequest ?? false,
-                               measured: activation?.measured)
+                let voice: any InvocationVoiceControlling
+                if let heard {
+                    voice = HeardVoice(request: heard, origin: activation?.origin ?? .shortcut, locale: WakeSettings.recognizerLocale(),
+                                       soundWhileSaid: activation?.soundWhileSaid, isJudgedRequest: activation?.isJudgedRequest ?? false,
+                                       measured: activation?.measured)
                 } else {
                     // The panel opened because the person called: what it hears is a request, not side conversation.
-                    CalledVoice(await InvocationVoiceAdapter(pipeline: pipeline),
-                                origin: activation == nil ? .shortcut : .wakePhrase,
-                                soundPlaying: activation == nil ? nil : { @Sendable in CoreAudioPlaybackProbe.anotherProcessIsAudible() },
-                                soundBefore: activation?.soundWhileSaid, measure: { await VoiceInTheRoom.measure($0) },
-                                call: activation?.isUnfinished != true ? nil
-                                    : UnwrittenCall(names: WakePhraseDetector(settings: .load(), isOrder: isAnOrderHeardWrong),
-                                                    isInTheSound: { [tail = assembly.tail] in tail.gaveTheCall }))
+                    // Called only by the sound of the name, it has the authority of the open window.
+                    let isByTheSound = activation?.isByTheSound == true
+                    let origin: RequestOrigin = activation == nil ? .shortcut : isByTheSound ? .openMicrophone : .wakePhrase
+                    let call = activation?.isUnfinished == true ? unwrittenCall(activation) : nil
+                    voice = CalledVoice(await InvocationVoiceAdapter(pipeline: pipeline), origin: origin,
+                                        soundPlaying: activation == nil ? nil : { @Sendable in CoreAudioPlaybackProbe.anotherProcessIsAudible() },
+                                        soundBefore: activation?.soundWhileSaid, measure: { await VoiceInTheRoom.measure($0) },
+                                        call: call, isJudged: isByTheSound)
                 }
                 let watched = practice ? model.spokenTest.following(voice) : voiceTest?.voice?(voice) ?? voice
                 // Called by voice, the person's hands are elsewhere: the pill does not take the keyboard.
@@ -650,6 +680,7 @@ final class AppComposition {
                     },
                     presentForVoice: { [weak self] in self?.showPill(focus: false) },
                     focusForTyping: { [weak self] in self?.invocationWindow.focusForTyping() },
+                    hasKeyboardFocus: { [weak self] in self?.invocationWindow.hasKeyboard == true },
                     sessionPillYields: { [weak self] in self?.overlay.yieldToTypingField() },
                     hideForAnswer: { [weak self] in self?.invocationWindow.hide() },
                     voiceNotNeeded: { [weak self] reason in self?.voiceNotNeeded(reason) },
@@ -675,7 +706,8 @@ final class AppComposition {
                             recent.accepts {
                                 HeardVoice.isForTheConversation(words, fastPath: invoked.invocationFastPath,
                                                                 locale: WakeSettings.recognizerLocale(), soundPlaying: playing,
-                                                                names: names, lastActionLine: $0)
+                                                                names: names, lastActionLine: $0,
+                                                                conversation: recent.conversation, question: recent.question())
                             }
                         },
                         hintOverSound: {

@@ -237,6 +237,7 @@ Voz:
   - `func supportedLocales() async -> [String]`;
   - `func makeSession(locale: String, format: AudioFormat) async throws -> any SpeechToTextSession`.
 - `BackedSpeechToText` (`VersaillesRuntime`) é um `SpeechToTextProvider` feito de dois: o escolhido pela pessoa e um segundo, que ouve o mesmo som. As parciais são só do primeiro. O final do primeiro sai na hora quando `Rules.standsAlone` aceita; senão, espera o do segundo por até 300 ms, e `Rules.rescues` diz se ele toma o lugar. `cancel()` fecha os dois.
+- `NameSoundScoring` (`VersaillesRuntime`) diz quanto o começo de uma frase soa como o nome, de 0 a 1: `load()`, `unload()` e `score(_:)`, com 24.000 amostras a 16 kHz e a fala começando na amostra 2.400. No Mac é o `SoundOfTheName`. As regras estão em `NameInTheSound`: a nota só diz que o nome foi dito, e quem decide que é chamada é o pedido. Uma chamada assim vem com `WakeActivation.isByTheSound`, sem `phrase`, e vale como fala de qualquer pessoa perto do microfone (`RequestSpeaker.anyone`).
 - `SessionCoordinator.isAsking` (`VersaillesRuntime`) diz se o que for dito agora responde a algo: uma confirmação na tela ou a pergunta do modelo que encerrou o turno anterior, enquanto ela vale. `InvocationTurnCoordinating.isAsking` (`VersaillesMac`) repassa isso; o padrão é `false`.
 - O protocolo `TextToSpeechProvider: Provider` tem `func synthesize(_ text: String, voice: String?, locale: String) -> AsyncThrowingStream<AudioChunk, Error>`.
 
@@ -335,6 +336,13 @@ Configuração e registro:
   - `current() async -> HardwareInfo`.
   - `HardwareInfo`: `chip: String`, `architecture: String`, `physicalMemoryBytes: UInt64`, `performanceCores: Int?`, `efficiencyCores: Int?`, `hasNeuralEngine: Bool`, `osName: String`, `osVersion: OperatingSystemVersion` ou equivalente portátil.
 
+### 6.1 Memória curta da conversa (23/12/2026)
+
+- `RecentConversation` (Runtime): as 3 últimas trocas, só na memória, por até 2 minutos depois da última. Acaba quando o app fecha, a tela é bloqueada ou o chamado por voz é desligado. Vai junto do `RecentRequest`, que continua com a regra dele (repetir uma ação, 10 segundos).
+- `RoutingContext.earlier` e `RouterSessionContext.earlier`: essas trocas, para o planejador. O pedido ao modelo ganha um bloco `<earlier>` próprio, antes de `<user>` e depois do texto fixo. Sem troca recente, ou quando o pedido diz tudo por si ("abre a pasta de downloads"), ele é o mesmo de antes, byte a byte.
+- Uma pergunta que se apoia na anterior ("e qual é a moeda de lá?") nunca vira busca só com as palavras soltas (`UncertainAnswer.searchPage(for:after:)`). A busca junta as palavras da pessoa nas duas perguntas, nunca as da resposta nem as da tela, com as mesmas recusas de antes. Sem uma pergunta anterior que diga o assunto, não há busca de reserva.
+- Nada disso autoriza nada: a trava de segurança e a confirmação só leem o pedido de agora.
+
 ## 7. VersaillesTestSupport
 
 Um alvo portátil, só usado pelos testes, com um fake de cada protocolo:
@@ -369,3 +377,20 @@ As fixtures ficam em `Tests/Fixtures/`. Inclua pelo menos um snapshot AX realist
 4. Cada protocolo tem um fake no TestSupport e pelo menos um teste que o exercita.
 5. Testes de ida e volta: `Action` ↔ linha canônica (pelo menos 25 casos, inclusive aspas e unicode em pt-BR); `Codable` dos tipos do modelo; política de roteamento do `ProviderRegistry`; redação do `Secret` e do `Redactor`.
 6. Comentário de documentação curto em cada tipo e protocolo público.
+
+## 10. Acréscimos
+
+- `ItemRequest` e `ScreenIntent.item(ItemRequest)` (Core): uma ação sobre um item da tela, resolvida por quem tem a tela. Ver [`fastpath.md`](fastpath.md) §3.8.
+- `RoutingContext.pointer` e `RouterSessionContext.pointer` (Runtime): onde está o mouse, em pontos globais. Só é lido num pedido sobre um item; nos outros é `nil`.
+- `ConfirmationQuestion.text(for:named:isPerson:opens:)` (Core): a pergunta sobre um item, com o autor e o texto. Muda só as palavras; quem decide se pergunta é o SafetyGate.
+- `ActionStep.opensAReply` (Core): o clique só abre onde se escreve o comentário. O roteador marca, e a trava desmarca se a tela mostra um diálogo ou um texto escrito num campo. Nunca é decodificado.
+- `ActionStep.finishesWhatWasApproved` (Core): o passo termina o mesmo ato a que a pessoa acabou de dizer sim (o "Repostar" do menu). O ciclo marca. Nunca é decodificado.
+- `ItemRequest.lacksText` e `ItemRequest.isGuess` (Core): comentário sem texto, e verbo que só vale se a tela confirmar.
+- `SpokenName.written(in:)` (Core): o nome do app como se escreve, num texto ditado para outras pessoas.
+- `ItemAnswer` (Core): o que foi dito em resposta a "Qual: …?". Diz qual item, nunca o que fazer. `loosely` é um nome sem marca de dono ou "esse" sozinho.
+- `InvocationTurnCoordinating.dropWhichOne()` (Mac): "para" numa conversa sem nada rodando. A pergunta deixa de esperar.
+- `ItemQuestion` (Runtime): a pergunta em aberto e o pedido dela. `RecentRequest.question(now:)` devolve a que ainda vale, e `isAnswered(by:)` diz se uma fala do microfone aberto a responde.
+- `RecentRequest.forgetLine()` (Runtime): a janela aberta acabou sozinha. Esquece só a última ação. `forget()`, quando a pessoa encerra a conversa, esquece também a pergunta.
+- `HeardVoice.isForTheAssistant(…question:)` e `isForTheConversation(…question:)` (Mac): a pergunta em aberto, se houver.
+- `RequestSpeaker.lessTrusted(_:)` (Core): quem conta quando um pede e outro responde, a "Qual: …?" ou a uma pergunta do modelo (`SessionCoordinator.OpenQuestion.speaker`), na ordem `person`, `caller`, `anyone`, `loudspeaker`.
+- `SearchSite.isTold` (Core): se o modelo fica sabendo da página de busca do site. Com `false`, só os comandos locais a usam, e o texto fixo do pedido não cresce.

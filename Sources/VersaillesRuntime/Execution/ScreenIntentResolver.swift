@@ -102,6 +102,9 @@ public struct ScreenIntentResolver: Sendable {
         case let .close(asked):
             guard let snapshot, case let .actions(actions, _)? = NamedCloseFinder.find(asked, on: snapshot) else { return .needsPlanner }
             return .actions(actions)
+        case .item:
+            // Which item is in the request and in where the person points (`TurnRouterEngine.itemDecision`).
+            return .needsPlanner
         }
     }
 
@@ -114,7 +117,7 @@ public struct ScreenIntentResolver: Sendable {
         case .media(.next): [nextKey]
         case .media(.previous): [previousKey]
         case .media(.pause): audioPlaying == false ? [] : [mediaKey]
-        case .media, .fullScreen, .captions, .seek, .seekTo, .skip, .scrollContinuously, .leaveMedia, .tab, .closeTab, .close: []
+        case .media, .fullScreen, .captions, .seek, .seekTo, .skip, .scrollContinuously, .leaveMedia, .tab, .closeTab, .close, .item: []
         }
     }
 
@@ -239,7 +242,7 @@ public struct ScreenIntentResolver: Sendable {
     static func movesThePlayer(_ action: Action, for intent: ScreenIntent, on snapshot: AccessibilitySnapshot?) -> Bool {
         let isAboutTheMedia = switch intent {
         case .fullScreen, .captions, .media, .skip, .seek, .seekTo: true
-        case .volume, .mute, .scrollContinuously, .leaveMedia, .tab, .closeTab, .close: false
+        case .volume, .mute, .scrollContinuously, .leaveMedia, .tab, .closeTab, .close, .item: false
         }
         guard isAboutTheMedia, let elements = snapshot?.elements else { return false }
         switch action {

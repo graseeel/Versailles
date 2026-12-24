@@ -53,7 +53,7 @@ enum HarmlessClick {
     /// Every label it has says something harmless; one with none says nothing.
     private static func saysHarmless(_ element: ScreenElement) -> Bool {
         let labels = labels(element)
-        return !labels.isEmpty && labels.allSatisfy(isHarmless) && !showsAPrice(element)
+        return !labels.isEmpty && (labels.allSatisfy(isHarmless) || savesAPost(element)) && !showsAPrice(element)
     }
 
     /// "Reproduzir ($)": it costs, and the words alone do not say so.
@@ -98,6 +98,54 @@ enum HarmlessClick {
                 && words.dropFirst(2).allSatisfy { isNumber($0) || isSeconds($0) || ["second", "seconds", "to", "live"].contains($0) }
         }
     }
+
+    /// "Salvar post", "Like comment", "Explique este post": the post is what something is done to, and nothing is published.
+    /// "Post", "Post reply" and "Save and post" publish, and so does a button with one name of each kind.
+    static func isDoneToAPost(_ element: ScreenElement?) -> Bool { isDone(to: element, by: { doneToAPost($0) }) }
+
+    /// Kept for the person alone, and taken back by the same button.
+    private static func savesAPost(_ element: ScreenElement) -> Bool { isDone(to: element, by: { saving.contains($0) && doneToAPost($0) }) }
+
+    private static func isDone(to element: ScreenElement?, by isKnown: (String) -> Bool) -> Bool {
+        guard let element else { return false }
+        func normalized(_ texts: [String?]) -> [String] {
+            texts.compactMap { $0 }.map { SafetyTextAnalysis.normalized(ShortcutHint.removed(from: $0)) }.filter { $0.contains(where: \.isLetter) }
+        }
+        let names = normalized([element.title, element.label])
+        // The rest of what it says counts when it speaks of a post too.
+        let others = normalized([element.value, element.placeholder, element.help]).filter { !posts.union(answers).isDisjoint(with: RequestIntent.words($0)) }
+        return !names.isEmpty && (names + others).allSatisfy { name in
+            // Only spaces between the verb and the post: "Save & post" is two orders.
+            let words = name.split(whereSeparator: \.isWhitespace).map(String.init)
+            guard let verb = words.first, isKnown(verb) else { return false }
+            let object = words.dropFirst().drop { thisOne.contains($0) }
+            guard let thing = object.first.map(RequestIntent.words)?.first, object.first?.hasPrefix(thing) == true,
+                  posts.contains(thing) || !saving.contains(verb) && answers.contains(thing) else { return false }
+            // And nothing after it that goes on to another order.
+            let after = RequestIntent.words(object.joined(separator: " ")).dropFirst()
+            // "Save post & schedule", "Save post, submit": a sign joins two orders as a word does.
+            let isJoined = object.contains { !$0.contains { $0.isLetter || $0.isNumber } } || object.count > 1 && object.first?.last.map { ",;:.!".contains($0) } == true
+            // "Show post to everyone", "Exibir post no perfil".
+            guard !isJoined, after.isEmpty || !showingToOthers.contains(verb) else { return false }
+            return after.allSatisfy { !["e", "and", "ou", "or", "then"].contains($0) && !publishing.contains($0) }
+        }
+    }
+
+    private static func doneToAPost(_ verb: String) -> Bool { saving.contains(verb) || sendingNothing.contains(verb) }
+
+    private static let saving: Set<String> = ActionVerbs.forms(["salvar", "guardar", "favoritar"])
+        .union(["save", "unsave", "bookmark", "unbookmark", "favorite", "unfavorite"])
+    private static let sendingNothing: Set<String> = ActionVerbs.forms([
+        "curtir", "descurtir", "traduzir", "explicar", "resumir", "ocultar", "esconder", "mostrar", "exibir", "visualizar",
+    ]).union([
+        "traduz", "ver", "veja", "ler", "leia", "like", "unlike", "translate", "explain", "summarize", "summarise", "hide", "unhide", "show", "view", "see", "read",
+    ])
+    private static let showingToOthers: Set<String> = ActionVerbs.forms(["mostrar", "exibir"]).union(["show", "unhide"])
+    private static let publishing: Set<String> = ActionVerbs.send.union(ActionVerbs.forward)
+    private static let thisOne: Set<String> = ["o", "a", "este", "esta", "esse", "essa", "the", "this", "that"]
+    private static let posts: Set<String> = ["post", "tweet"]
+    /// "Save comment" is also how some pages publish what was just written, so saving one still asks.
+    private static let answers: Set<String> = ["comment", "reply", "comentario", "resposta"]
 
     private static func isNumber(_ word: String) -> Bool { word.allSatisfy(\.isNumber) }
 

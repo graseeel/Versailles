@@ -22,13 +22,16 @@ public struct SearchSite: Sendable, Hashable {
     public var page: Page
     /// Its results are videos that play when pressed: where something named is played when no place is said.
     public var playsVideo: Bool
+    /// Whether the model is told its search page. Its fixed text has little room, and the grammar already searches by name.
+    public var isTold: Bool
 
-    public init(names: [String], home: String, page: Page, playsVideo: Bool = false) {
+    public init(names: [String], home: String, page: Page, playsVideo: Bool = false, isTold: Bool = true) {
         self.names = names
         // A table row is fixed text: a wrong address is a mistake of the table, caught by its tests.
         self.home = URL(string: home) ?? URL(fileURLWithPath: "/")
         self.page = page
         self.playsVideo = playsVideo
+        self.isTold = isTold
     }
 
     /// The site's search page for `query`, or nil when the text leaves nothing to search.
@@ -69,7 +72,7 @@ public enum SearchSites {
         ),
         SearchSite(
             names: ["YouTube Music", "You Tube Music", "YT Music"], home: "https://music.youtube.com",
-            page: .queryItem(base: "https://music.youtube.com/search", name: "q")
+            page: .queryItem(base: "https://music.youtube.com/search", name: "q"), isTold: false
         ),
         SearchSite(
             names: ["Google"], home: "https://www.google.com",

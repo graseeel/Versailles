@@ -9,7 +9,7 @@ enum ActionVerbs {
     static let send = forms(["enviar", "mandar", "responder", "publicar", "postar", "comentar", "tuitar", "disparar",
                              "avisar"])
         .union(["send", "reply", "respond", "publish", "post", "comment", "tweet", "email", "text", "dm", "message"])
-    static let forward = forms(["encaminhar", "repassar", "repostar", "reencaminhar"])
+    static let forward = forms(["encaminhar", "repassar", "repostar", "reencaminhar", "retuitar", "retweetar", "retweitar", "retwitar", "republicar"])
         .union(["forward", "repost", "retweet"])
     static let pay = forms(["pagar", "comprar", "assinar", "reservar", "doar", "transferir", "adquirir", "contratar",
                             "renovar", "encomendar", "inscrever"])
@@ -97,9 +97,9 @@ enum ActionVerbs {
     private static let labelInstall = forms(["instalar"])
     private static let labelConfirm = forms(["confirmar"])
     private static let labelDownload = forms(["baixar"])
-    /// Takes an offer or a call, starts one, enters a meeting, cuts somebody off, or writes over what was there.
+    /// Takes an offer or a call, starts one, enters a meeting, follows or cuts somebody off, or writes over what was there.
     private static let labelCommit = forms(["aceitar", "atender", "ligar", "participar", "ingressar", "bloquear", "substituir"])
-        .union(["accept", "answer", "call", "join", "block", "replace", "overwrite"])
+        .union(["accept", "answer", "call", "join", "block", "replace", "overwrite", "seguir", "siga", "follow"])
 
     /// Longest text of a link or a list item still read as a command; past it, it is a headline or a content.
     private static let commandWordLimit = 6

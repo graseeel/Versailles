@@ -102,6 +102,13 @@ public struct WakeActivation: Hashable, Sendable {
     public var isMention = false
     /// No name was written, and it may have been said (`UnwrittenName`): `request` is all that was written.
     public var mayHoldTheName = false
+    /// The name was heard in the sound and written as something else (`NameInTheSound`). With ``mayHoldTheName`` nothing is asked
+    /// in what was written; else `request` is what follows the name, nil when nothing does.
+    public var isByTheSound = false
+    /// How much its sound is that of the name.
+    public var nameScore: Float = 0
+    /// When the voice of ``isByTheSound`` began, on the clock of `AudioChunk.hostTimeNanos`, as ``wordTimes``.
+    public var voiceBegan: UInt64?
 
     public init(source: WakeActivationSource, phrase: String?, request: String?, soundWhileSaid: Bool? = nil) {
         self.source = source
@@ -126,6 +133,8 @@ public enum WakeEvent: Hashable, Sendable {
     case voiceRose(WakeRise)
     /// Text from the short recognizer session.
     case transcript(String, isFinal: Bool)
+    /// How much the start of the utterance sounds like the name, 0...1 (`NameSoundScoring`).
+    case nameScored(Float)
     /// The recognizer could not start or stopped with an error.
     case recognizerFailed
     /// The app started handling a request (by shortcut or by voice): its own voice pipeline owns
@@ -220,6 +229,7 @@ public enum WakeListeningState: Hashable, Sendable {
 ///   pause, or louder than the sound around), the audio is read again from there. The name in the middle of a sentence
 ///   stays a mention.
 /// - **Direct call.** See ``WakePhraseDetector``.
+/// - **The name in the sound.** Written as something else, it still calls when a request follows it. See ``NameInTheSound``.
 /// - **Open window.** After a request, with the window on, the next utterance is a request
 ///   even without the name, until the deadline. The window is counted from the end of the
 ///   request and never cuts an utterance in progress.
@@ -237,6 +247,8 @@ public struct WakeListeningMachine: Sendable {
         /// No name so far, and the words may still be of a call (`UnwrittenName`): what they were when that began. The rest is
         /// heard only for the name, and goes to no log.
         var heldSince: String?
+        /// What the sound of its start says.
+        var sound = Sound.notAsked
         /// What was written of the sentence before new speech began inside it, which is heard by itself: a call from its first
         /// word, or else the rest of that sentence.
         var before: String?
@@ -257,8 +269,14 @@ public struct WakeListeningMachine: Sendable {
         /// Started over a sound that goes on.
         var wasRise: Bool
 
-        init(startedAt: ContinuousClock.Instant, inFollowUp: Bool, wasRise: Bool) {
+        enum Sound: Hashable, Sendable {
+            case notAsked, awaited, scored(Float)
+        }
+
+        init(startedAt: ContinuousClock.Instant, inFollowUp: Bool, wasRise: Bool, asksTheSound: Bool) {
             self.wasRise = wasRise
+            // The open window needs no name.
+            sound = asksTheSound && !inFollowUp ? .awaited : .notAsked
             self.startedAt = startedAt
             self.inFollowUp = inFollowUp
             textSince = startedAt
@@ -283,6 +301,13 @@ public struct WakeListeningMachine: Sendable {
     /// What opens with the name, or did before it was rewritten ("Versalhes", then "Versil fecha"), is heard to its end even
     /// when it reads as no call, and handed over (``WakeEffect/hearAgain(_:)``).
     var hearsMentionsAgain = false
+    /// Whoever gives the text also says how much each utterance sounds like the name (``WakeEvent/nameScored(_:)``).
+    var asksTheSound = false
+    /// When each word of the last text began, and the voice, for where a name that only the sound had ends in it.
+    var wordTimes: [UInt64]?
+    var voiceBegan: UInt64?
+    /// Whether the grammar does these words now, for what follows a name that only the sound had.
+    private let actsAtOnce: @Sendable (String) -> Bool
     private let clock: any WakeClock
     private let lexicon: WakeLexicon
     private var phase: Phase = .disabled
@@ -308,9 +333,11 @@ public struct WakeListeningMachine: Sendable {
         timings: WakeTimings = WakeTimings(),
         lexicon: WakeLexicon = .standard,
         clock: any WakeClock = ContinuousWakeClock(),
-        isOrder: (@Sendable (String) -> Bool)? = nil
+        isOrder: (@Sendable (String) -> Bool)? = nil,
+        actsAtOnce: (@Sendable (String) -> Bool)? = nil
     ) {
         self.isOrder = isOrder
+        self.actsAtOnce = actsAtOnce ?? { _ in false }
         self.settings = settings
         self.timings = timings
         self.lexicon = lexicon
@@ -379,6 +406,8 @@ public struct WakeListeningMachine: Sendable {
             return voiceRose(rise)
         case .transcript(let text, let isFinal):
             return transcript(text, isFinal: isFinal)
+        case .nameScored(let score):
+            return nameScored(score)
         case .recognizerFailed:
             return recognizerFailed()
         case .requestStarted:
@@ -455,6 +484,9 @@ public struct WakeListeningMachine: Sendable {
 
     /// Whether the request heard so far stops in the middle of a sentence. The name alone is a whole call.
     private func goesOn(_ recognition: Recognition) -> Bool {
+        if hasTheNameInTheSound(recognition) {
+            return WakeText.tokens(in: recognition.lastText).count > 1 && SpokenSentence.stopsInTheMiddle(recognition.lastText)
+        }
         let request: String? = if recognition.inFollowUp {
             detector.removingLeadingPhrase(from: recognition.lastText)
         } else if case .match(_, let request) = detector.evaluate(recognition.lastText, isFinal: false) {
@@ -475,10 +507,12 @@ public struct WakeListeningMachine: Sendable {
             return []
         }
         if case .recognizing(let recognition) = phase, recognition.heldSince != nil, !recognition.heardPhrase, recognition.drainingSince != nil,
+           // Called already: what is said now is for who listens next.
+           !hasTheNameInTheSound(recognition),
            recognition.hasWords || hasChecksLeft() {
             // Held only for the name, and somebody speaks again before its final text: that is heard now.
             let written = UnwrittenName.joined(recognition.before, recognition.lastText)
-            var again = Recognition(startedAt: clock.now, inFollowUp: false, wasRise: false)
+            var again = Recognition(startedAt: clock.now, inFollowUp: false, wasRise: false, asksTheSound: asksTheSound)
             (again.heldSince, again.before) = (recognition.heldSince, written)
             changedBy = .voice
             phase = .recognizing(again)
@@ -503,7 +537,7 @@ public struct WakeListeningMachine: Sendable {
     private mutating func startChecking(from rise: WakeRise? = nil) -> [WakeEffect] {
         let inFollowUp: Bool
         if case .followUp = rest { inFollowUp = true } else { inFollowUp = false }
-        phase = .recognizing(Recognition(startedAt: clock.now, inFollowUp: inFollowUp, wasRise: rise != nil))
+        phase = .recognizing(Recognition(startedAt: clock.now, inFollowUp: inFollowUp, wasRise: rise != nil, asksTheSound: asksTheSound))
         return [rise.map { .startRecognizerFrom($0.since) } ?? .startRecognizer]
     }
 
@@ -518,7 +552,8 @@ public struct WakeListeningMachine: Sendable {
             if recognition.rises.count == 4 { recognition.rises.removeFirst() }
             recognition.rises.append(rise)
             phase = .recognizing(recognition)
-            return recognition.heldSince == nil || recognition.heardPhrase ? [] : hearNewSpeech(in: recognition)
+            let isWholeSentence = recognition.heardPhrase || recognition.sound == .awaited || hasTheNameInTheSound(recognition)
+            return recognition.heldSince == nil || isWholeSentence ? [] : hearNewSpeech(in: recognition)
         case .disabled, .resting, .busy:
             return []
         }
@@ -622,6 +657,14 @@ public struct WakeListeningMachine: Sendable {
                 phase = .recognizing(recognition)
                 return effects
             }
+            // The sound tells by itself, once enough of it was heard; with the name in it, the sentence is heard to its end.
+            if recognition.sound == .awaited && !hasTheNameWritten(recognition) || hasTheNameInTheSound(recognition) {
+                if isCalledFurtherOn(in: recognition), let effects = readNewSpeech(of: recognition, by: .words, goesOn: false) { return effects }
+                recognition.heldSince = recognition.heldSince ?? text
+                let effects = showTheOrder(in: &recognition)
+                phase = .recognizing(recognition)
+                return effects
+            }
             if mayHoldTheName(recognition, partial: UnwrittenName.joined(recognition.before, text)) {
                 recognition.heldSince = recognition.heldSince ?? text
                 phase = .recognizing(recognition)
@@ -630,6 +673,68 @@ public struct WakeListeningMachine: Sendable {
             // Not a call (or a call that turned into a mention): stop listening to this one.
             return refuse(recognition, by: .words)
         }
+    }
+
+    // MARK: The name in the sound
+
+    /// Enough of the utterance was heard to tell. Its words, which waited for this, are read now.
+    private mutating func nameScored(_ score: Float) -> [WakeEffect] {
+        guard case .recognizing(var recognition) = phase, recognition.sound == .awaited else { return [] }
+        recognition.sound = .scored(score)
+        phase = .recognizing(recognition)
+        guard recognition.drainingSince == nil, recognition.hasWords, !recognition.heardPhrase else { return [] }
+        return transcript(recognition.lastText, isFinal: false)
+    }
+
+    /// Whether the start of the utterance is still to be scored.
+    var awaitsTheSound: Bool {
+        if case .recognizing(let recognition) = phase { recognition.sound == .awaited } else { false }
+    }
+
+    /// Once written, the name goes by the rules of the words, which also tell a mention.
+    private func hasTheNameWritten(_ recognition: Recognition) -> Bool {
+        recognition.heardPhrase || detector.onlyMentionsTheName(recognition.lastText)
+            || detector.wordsAfterTheName(in: recognition.lastText) != nil
+    }
+
+    private func hasTheNameInTheSound(_ recognition: Recognition) -> Bool {
+        guard case .scored(let score) = recognition.sound, let limit = NameInTheSound.limit(for: settings), score >= limit else { return false }
+        return !hasTheNameWritten(recognition)
+    }
+
+    /// The pill comes before the end only for the name and an order, never for the sound alone.
+    private func showTheOrder(in recognition: inout Recognition) -> [WakeEffect] {
+        guard case .scored(let score) = recognition.sound, hasTheNameInTheSound(recognition),
+              let order = whatIsAsked(in: recognition.lastText, score: score, isWhole: false) else { return [] }
+        return show(callByTheSound(order, score: score), in: &recognition)
+    }
+
+    /// "Versão nova do app saiu ontem. Versailles, abre o Safari": the start only sounded like the name, asks nothing, and the
+    /// name is written after it. That call is heard by itself at once, from where the new speech began, as without the sound.
+    private func isCalledFurtherOn(in recognition: Recognition) -> Bool {
+        guard case .scored(let score) = recognition.sound, !recognition.rises.isEmpty else { return false }
+        let text = recognition.lastText
+        return WakeText.tokens(in: text).dropFirst().contains { detector.wordsAfterTheName(in: String(text[$0.range.lowerBound...])) != nil }
+            && whatIsAsked(in: text, score: score, isWhole: false) == nil
+    }
+
+    private func whatIsAsked(in text: String, score: Float, isWhole: Bool) -> String? {
+        NameInTheSound.request(in: text, score: score, wordTimes: wordTimes, voiceBegan: voiceBegan, isWhole: isWhole, actsAtOnce: actsAtOnce)
+    }
+
+    private func callByTheSound(_ request: String?, score: Float) -> WakeActivation {
+        var call = WakeActivation(source: .wakePhrase, phrase: nil, request: request)
+        call.isByTheSound = true
+        call.nameScore = score
+        return call
+    }
+
+    /// The call in the whole text of an utterance with the name in its sound: what it asks, or the name alone.
+    private func calledByTheSound(_ text: String, _ recognition: Recognition) -> WakeActivation? {
+        guard case .scored(let score) = recognition.sound, hasTheNameInTheSound(recognition) else { return nil }
+        if let request = whatIsAsked(in: text, score: score, isWhole: true) { return callByTheSound(request, score: score) }
+        guard NameInTheSound.mayBeTheNameAlone(text), score >= NameInTheSound.limitForTheNameAlone else { return nil }
+        return callByTheSound(nil, score: score)
     }
 
     private func show(_ call: WakeActivation, in recognition: inout Recognition) -> [WakeEffect] {
@@ -658,6 +763,10 @@ public struct WakeListeningMachine: Sendable {
         }
 
         guard case .match(let phrase, let request) = detector.evaluate(text, isFinal: true) else {
+            if let call = calledByTheSound(text, recognition) {
+                changedBy = recognition.endedBy
+                return openApp(call)
+            }
             return refuse(recognition, by: recognition.endedBy) + mention(text, in: recognition, source: .wakePhrase)
                 + unnamed(UnwrittenName.joined(recognition.before, text), in: recognition)
         }
@@ -681,6 +790,13 @@ public struct WakeListeningMachine: Sendable {
     }
 
     private func unnamed(_ text: String, in recognition: Recognition) -> [WakeEffect] {
+        // Nothing is asked in what was written, and the other recognizer may write it. With somebody else's name written, only
+        // the name written by it calls, as when the sound has none.
+        if hearsMentionsAgain, recognition.hasWords, !NameInTheSound.isForSomebodyElse(recognition.lastText), case .scored(let score) = recognition.sound, hasTheNameInTheSound(recognition) {
+            var call = callByTheSound(recognition.lastText, score: score)
+            call.mayHoldTheName = true
+            return [.hearAgain(call)]
+        }
         guard mayHoldTheName(recognition, partial: text) else { return [] }
         var call = WakeActivation(source: .wakePhrase, phrase: nil, request: text)
         call.mayHoldTheName = true
@@ -743,7 +859,7 @@ public struct WakeListeningMachine: Sendable {
             guard now - rise.since <= timings.lookBack, mayCheck(rise) else { continue }
             if !goesOn { note(recognition, by: reason) }
             heardWords = recognition.hasWords
-            var again = Recognition(startedAt: now, inFollowUp: false, wasRise: true)
+            var again = Recognition(startedAt: now, inFollowUp: false, wasRise: true, asksTheSound: asksTheSound)
             again.rises = Array(rises)
             if goesOn { (again.heldSince, again.before) = (recognition.heldSince, UnwrittenName.joined(recognition.before, recognition.lastText)) }
             var effects: [WakeEffect] = [.cancelRecognizer]
@@ -907,14 +1023,16 @@ public struct WakeListeningMachine: Sendable {
             if let since = recognition.pausedSince {
                 return now - since >= timings.midSentence ? conclude(recognition) : []
             }
-            if recognition.inFollowUp ? recognition.hasWords : recognition.heardPhrase || recognition.heldSince != nil && recognition.hasWords {
+            let hasTheName = hasTheNameInTheSound(recognition)
+            if recognition.inFollowUp ? recognition.hasWords : recognition.heardPhrase
+                || (recognition.heldSince != nil || hasTheName) && recognition.hasWords {
                 let still = now - recognition.textSince
                 if still >= timings.stillText, still >= timings.stillText + timings.midSentence || !goesOn(recognition) {
                     return finish(recognition, by: .text)
                 }
             } else if now >= deadline(of: recognition) {
                 // Somebody spoke and nothing is written yet: over music the recognizer writes only when asked to finish.
-                let someoneSpoke = recognition.wasRise || !recognition.rises.isEmpty
+                let someoneSpoke = recognition.wasRise || !recognition.rises.isEmpty || hasTheName
                 return someoneSpoke ? finish(recognition, by: .noName) : abandon(recognition, by: .noName)
             }
             return now - recognition.startedAt >= timings.captureLimit ? finish(recognition, by: .limit) : []

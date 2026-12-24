@@ -89,6 +89,10 @@ public struct HumanOverlay: Overlay {
         await base.showAnswer(text, isComplete: isComplete)
     }
 
+    public func showCourtesy(_ text: String) async {
+        await base.showCourtesy(text)
+    }
+
     public func hide() async {
         await base.hide()
     }

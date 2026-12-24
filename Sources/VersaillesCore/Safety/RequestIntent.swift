@@ -98,7 +98,7 @@ struct RequestIntent {
 
     init(_ requestText: String?) {
         // An answer to the assistant's question comes on its own line, after the request it continues.
-        let said = (requestText ?? "").split(separator: "\n").map(String.init)
+        let said = (requestText ?? "").split(separator: "\n").map(String.init).map { ItemRequest.repostHeard(in: $0) ?? $0 }
         let lines = said.map(Self.normalize)
         normalizedText = lines.joined(separator: "\n")
         var allClauses: [Clause] = []
@@ -277,10 +277,10 @@ struct RequestIntent {
             }
         }
     }
-    private static let pressVerbs = ActionVerbs.forms(["clicar", "apertar", "tocar", "pressionar"]).union(["click", "press", "tap", "hit"])
+    static let pressVerbs = ActionVerbs.forms(["clicar", "apertar", "tocar", "pressionar"]).union(["click", "press", "tap", "hit"])
     /// "Toca Send in the Clowns" plays a song; "toca em enviar" and "toca o botão enviar" touch a control.
-    private static let playingVerbs = ActionVerbs.forms(["tocar"])
-    private static func touches(_ said: ArraySlice<String>) -> Bool {
+    static let playingVerbs = ActionVerbs.forms(["tocar"])
+    static func touches(_ said: ArraySlice<String>) -> Bool {
         said.first.map(["em", "no", "na", "nos", "nas", "botao"].contains) == true || said.dropFirst().first == "botao"
     }
     private static let beforeAControl: Set<String> = [
@@ -460,6 +460,13 @@ struct RequestIntent {
         }
         if DeletionByOtherWords.deletes(verb: head, rest: clause.afterHead) { return Asked(acts: [.deleteRecoverably]) }
 
+        // "Dá RT", "deixa um comentário nesse post": the noun says what is done.
+        if let noun = object.first(where: { $0 != "1" }), !speaksToAssistant(clause, head: head) {
+            if repostGivers.contains(head), repostNouns.contains(noun) { return Asked(acts: [.send, .forward]) }
+            // "Deixa o comentário pra lá" leaves it alone.
+            if commentGivers.contains(head), ["comentario", "comment"].contains(noun), ["um", "1", "a"].contains(clause.next ?? "") { return Asked(acts: [.send]) }
+        }
+
         var result = Asked()
         if ActionVerbs.forward.contains(head) || ActionVerbs.send.contains(head) {
             result.acts = messageActs(clause, head: head, object: object)
@@ -540,6 +547,10 @@ struct RequestIntent {
     }
 
     // MARK: Sending
+
+    private static let repostGivers = ActionVerbs.forms(["deixar", "mandar", "fazer"]).union(["da", "de", "dar", "faz", "faca"])
+    private static let repostNouns: Set<String> = ["rt", "retweet", "repost", "retuite"]
+    private static let commentGivers = ActionVerbs.forms(["deixar"]).union(["leave"])
 
     private static func messageActs(_ clause: Clause, head: String, object: [String]) -> Set<Act> {
         guard !speaksToAssistant(clause, head: head) else { return [] }

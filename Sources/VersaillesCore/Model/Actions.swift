@@ -530,6 +530,12 @@ public struct ActionStep: Hashable, Codable, Sendable {
     /// The local grammar read a request about the media in the person's words ("tela cheia", "avança 10 segundos") and found
     /// the player's own control for it. Set by the router, never decoded, as above: a model cannot grant it.
     public var movesThePlayer: Bool = false
+    /// The press only opens where a comment is written: the person asked to comment, and the local grammar found the button. Set by
+    /// the router, never decoded, as above; the gate takes it back when the screen shows something the press could send.
+    public var opensAReply: Bool = false
+    /// The person has just said yes to this same act, and this step finishes it: "Repostar" in the menu that the approved press
+    /// opened. Set by the loop, never decoded, as above.
+    public var finishesWhatWasApproved: Bool = false
 
     private enum CodingKeys: String, CodingKey {
         case id, action, rationale, risk, origin, provenance

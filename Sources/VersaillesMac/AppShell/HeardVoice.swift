@@ -41,10 +41,15 @@ public struct HeardVoice: InvocationVoiceControlling {
     /// then come from the loudspeaker, and only what does no harm passes: media, volume, scrolling, stopping, going
     /// back, a new tab or window. The rest needs the name or the shortcut.
     ///
-    /// `lastActionLine`: what the request before left to go on with (`RecentRequest`).
+    /// `lastActionLine`: what the request before left to go on with (`RecentRequest`). `conversation`: what was just said
+    /// and answered, which "e menos 200?" goes on with. `question`: "Which one: …?", while it waits for "o do Caio". Never over
+    /// sound: a video says such things too.
     public static func isForTheAssistant(
-        _ request: String, fastPath: FastPathEngine, locale: String, soundPlaying: Bool?, lastActionLine: String? = nil
+        _ request: String, fastPath: FastPathEngine, locale: String, soundPlaying: Bool?, lastActionLine: String? = nil,
+        conversation: RecentConversation? = nil, question: ItemQuestion? = nil
     ) -> Bool {
+        if soundPlaying == false, question?.isAnswered(by: request) == true { return true }
+        if soundPlaying == false, let goesOn = conversation?.goesOn(request, locale: locale) { return goesOn }
         let now = Date()
         let heard = Transcript(id: UUID(), text: request, isFinal: true, locale: locale,
                                startedAt: now, updatedAt: now, providerID: "apple-speech", origin: .openMicrophone,
@@ -82,10 +87,11 @@ public struct HeardVoice: InvocationVoiceControlling {
     /// words pass whatever plays, and the safety gate asks before what cannot be taken back.
     public static func isForTheConversation(
         _ request: String, fastPath: FastPathEngine, locale: String, soundPlaying: Bool?, names: WakePhraseDetector,
-        lastActionLine: String? = nil
+        lastActionLine: String? = nil, conversation: RecentConversation? = nil, question: ItemQuestion? = nil
     ) -> Bool {
         if case .match(_, _?) = names.evaluate(request, isFinal: true) { return true }
-        return isForTheAssistant(request, fastPath: fastPath, locale: locale, soundPlaying: soundPlaying, lastActionLine: lastActionLine)
+        return isForTheAssistant(request, fastPath: fastPath, locale: locale, soundPlaying: soundPlaying, lastActionLine: lastActionLine,
+                                 conversation: conversation, question: question)
     }
 
     /// What to say when words of an open conversation were ignored only because something plays: how to be heard. Nil

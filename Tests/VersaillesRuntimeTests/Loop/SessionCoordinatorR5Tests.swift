@@ -285,7 +285,7 @@ struct SessionCoordinatorR5Tests {
         let router = FakeTurnRouter { _, _ in .ignore }
         let harness = makeR5Coordinator(router: router, executor: FakeStepExecutor(), observer: observer)
 
-        await harness.coordinator.runTurn(transcript: LoopTestFixtures.transcript("oi"))
+        await harness.coordinator.runTurn(transcript: LoopTestFixtures.transcript("clica no botão"))
 
         let context = await router.routedContexts.first
         #expect(context?.observationMetadata?.secureElementIDs == [ElementID(rawValue: "e2")])

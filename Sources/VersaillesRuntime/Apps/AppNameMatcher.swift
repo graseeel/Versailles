@@ -322,16 +322,7 @@ public struct AppNameMatcher: Sendable {
         guard query.count >= 3, limit > 0 else { return [] }
         let key = Self.phoneticKey(query)
         guard key.count >= 3 else { return [] }
-        // Three letters tolerate nothing, and four tolerate one difference only after the same first letter:
-        // one letter in a short word is often another word ("arco" for "Arc" is, "ark" is not).
-        let maximum = key.count <= 3 ? 0 : key.count <= 7 ? 1 : 2
-        func distance(to name: String) -> Int? {
-            let candidate = Self.phoneticKey(name)
-            let distance = editDistance(key, candidate)
-            guard distance <= maximum else { return nil }
-            if distance > 0, key.count == 4, key.first != candidate.first { return nil }
-            return distance
-        }
+        func distance(to name: String) -> Int? { Self.soundDistance(key, Self.phoneticKey(name)) }
 
         var ranked: [(entry: IndexedApp, distance: Int, quality: Int)] = []
         for entry in indexedApps {
@@ -368,6 +359,51 @@ public struct AppNameMatcher: Sendable {
         }
         // Apps that share one name are told apart by their labels.
         return ordered.prefix(limit).map { present(Candidate(entry: $0.entry, quality: $0.quality), guessed: true) }
+    }
+
+    /// How far apart two pronunciations (`phoneticKey`) are, or nil when they are too far to be one name.
+    ///
+    /// Three letters tolerate nothing, and four tolerate one difference only after the same first letter:
+    /// one letter in a short word is often another word ("arco" for "Arc" is, "ark" is not).
+    private static func soundDistance(_ key: String, _ candidate: String) -> Int? {
+        let maximum = key.count <= 3 ? 0 : key.count <= 7 ? 1 : 2
+        let distance = editDistance(key, candidate)
+        guard distance <= maximum else { return nil }
+        if distance > 0, key.count == 4, key.first != candidate.first { return nil }
+        return distance
+    }
+
+    /// Whether two normalized words may be one person's name spelled in two ways: "david" and "davi", "luiz" and "luis".
+    ///
+    /// Stricter than for an app: a letter apart is often somebody else ("maria" and "mario", "caio" and "cairo"). Only a
+    /// consonant that is hardly heard may be missing, and the last vowel but one, the one most names are stressed on, is the one
+    /// written: "nelson" is not "nilson", and "felipe" is "filipe". In three letters all of them are ("lea", "lia").
+    static func isSamePersonName(_ one: String, _ other: String) -> Bool {
+        let keys = [phoneticKey(one), phoneticKey(other)].sorted { $0.count < $1.count }
+        guard keys[0].count >= 3, soundDistance(keys[0], keys[1]) != nil, withoutQuietStops(keys[0]) == withoutQuietStops(keys[1]) else { return false }
+        let vowels = [writtenVowels(one), writtenVowels(other)]
+        guard keys[0].count > 3, vowels.allSatisfy({ $0.count > 1 }) else { return vowels[0] == vowels[1] }
+        return vowels[0].dropLast().last == vowels[1].dropLast().last
+    }
+
+    /// The vowels of a normalized word. As in `phoneticKey`, a doubled letter is one, and the "u" of "qu" is not said.
+    private static func writtenVowels(_ word: String) -> [Character] {
+        var letters: [Character] = []
+        for letter in word.replacingOccurrences(of: "qu", with: "k") {
+            let vowel: Character = letter == "y" ? "i" : letter == "w" ? "u" : letter
+            if vowel != letters.last { letters.append(vowel) }
+        }
+        return letters.filter("aeiou".contains)
+    }
+
+    /// A pronunciation without the stops that close a syllable: the "d" of "david", the "c" of "victor".
+    private static func withoutQuietStops(_ key: String) -> String {
+        let letters = Array(key)
+        return String(letters.indices.filter { index in
+            guard index > 0, "bdgkpt".contains(letters[index]) else { return true }
+            // Before "l" and "r" it opens the next syllable: "adriana" is not "ariana".
+            return index + 1 < letters.count && "aeioulr".contains(letters[index + 1])
+        }.map { letters[$0] })
     }
 
     /// A rough pt-BR/en pronunciation of a normalized name: letters that sound alike become one letter,
@@ -430,8 +466,8 @@ public struct AppNameMatcher: Sendable {
         var best: [Candidate] = []
 
         for entry in indexedApps {
-            let displayDistance = editDistance(query, entry.normalizedNames[0])
-            let alternateDistance = entry.normalizedNames.dropFirst().map { editDistance(query, $0) }.min() ?? Int.max
+            let displayDistance = Self.editDistance(query, entry.normalizedNames[0])
+            let alternateDistance = entry.normalizedNames.dropFirst().map { Self.editDistance(query, $0) }.min() ?? Int.max
             let distance = min(displayDistance, alternateDistance)
             guard distance <= maximumDistance else { continue }
             let candidate = Candidate(entry: entry, quality: displayDistance <= alternateDistance ? 0 : 1)
@@ -445,7 +481,7 @@ public struct AppNameMatcher: Sendable {
         return pick(best, guess: false)
     }
 
-    private func editDistance(_ lhs: String, _ rhs: String) -> Int {
+    private static func editDistance(_ lhs: String, _ rhs: String) -> Int {
         let a = Array(lhs)
         let b = Array(rhs)
         if a.isEmpty { return b.count }

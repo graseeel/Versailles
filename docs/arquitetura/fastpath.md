@@ -72,6 +72,14 @@ Não-endereçado (conversa paralela, TV, terceiros), sinais que o corpus exercit
 
 **Regra de ouro:** na dúvida sobre endereçamento **sem** wake word e **fora** de sessão aberta, o FastPath não inventa: se o enunciado parece um comando para o agente, vai para `decision` (uma chamada agrupada resolve o `addressed`); se parece conversa paralela, é `ignore`. Na sessão aberta, na dúvida entre "comando para o agente" e "conversa paralela", o FastPath tenta a gramática local (§3): se casar um comando instantâneo único, executa; senão, `ignore` — **nunca** abre uma tarefa nova a partir de fala ambiente sem wake word. (A medição de latência mostrou que decidir "é comigo?" com 50% da frase já acerta 17/18 — `latencia-jev.md` §5 — mas isso vale para o provedor de decisão; localmente, sem wake word, preferimos o falso-negativo a executar o comando errado de uma conversa alheia. Custo de um falso-negativo: repetir com a wake word. Custo de um falso-positivo: agir sobre a conversa de terceiros.)
 
+**Janela aberta depois do nome (23/12/2026, `OpenMicrophoneFilter`).** Sem o nome, uma fala passa quando:
+
+- o verbo só se diz de uma tela ("clica", "digita", "descurte"), ou é um verbo do dia a dia dito de algo de uma página ("curte este post", "escolhe a segunda opção"; "curte a praia" e "escolhe logo" não);
+- quem é chamado no fim não faz parte do pedido: "fecha a porta, pessoal" chama alguém, "plano pessoal" e "a mais cara" não;
+- a regra de texto recusou, mas o que foi dito está escrito em algo que se clica na janela da frente (`NamedInFront`). A tela só é lida neste Mac, em silêncio ou com a voz medida como de alguém na sala, por no máximo 250 ms; depois disso vale a regra de texto.
+
+Os verbos novos ficam em `CalledByName.pageOrders`, fora de `imperatives`, que o portão de segurança também lê.
+
 ## 2. Parar e pausar (pt-BR e en)
 
 A parada é uma regra **pré-gramática**: é testada antes de endereçamento, antes de sessão, antes de qualquer comando. Se casar, interrompe **na hora** (alvo: ≤ 10 ms do fim da transcrição à interrupção — é só um match de string normalizada), qualquer que seja o estado do agente (`acting`, `thinking`, esperando confirmação). No Benson é o `emergencyStop` por voz + kill-switch de hardware (`Esc ×2`, `Option+Esc`, mover o mouse — `benson.md` §2); no Freefall, `KillSwitch::on_escape` ("Esc twice / mouse / keyboard — stop or pause"). O FastPath cobre o canal de voz; Esc/mouse/teclado são do `InputDriver`/`UserInputEvent` (`contratos.md` §6) e **não** passam pelo FastPath.
@@ -208,6 +216,29 @@ O campo `context.snapshot` das linhas do corpus (§1.2) nomeia o snapshot que o 
 | `notes-editor` | pt-BR, Notas | `e8` textField "Notas" (placeholder "campo de notas") |
 
 Mapeamento dos cliques locais do corpus: nas fixtures pt, `Enviar=e12`, `Salvar=e7`, `Cancelar=e3`, `Voltar=e5`, `Fechar=e2`; nas en, `Send=e12`, `Save=e7` — o mesmo `expected` (`click @e12`, `click @e7`, `click @e3`, `click @e5`, `click @e2`) vale nas duas línguas porque as fixtures foram desenhadas com os mesmos ids. Nos testes, cada nome vira um `AccessibilitySnapshot` sintético construído em teste (`Tests/Fixtures/FastPath/<nome>.json` ou função Swift equivalente o corpus não muda).
+
+### 3.8 Um item da tela e os botões dele
+
+"Curte esse post", "salva o vídeo da Ana", "dá RT no segundo post", "comenta nesse post, que lindo", "segue a Ana Luz". O `ItemRequest` lê a frase inteira: a ação (`like`, `save`, `repost`, `comment`, `follow`), se é para desfazer, qual item (`this`, `of`, `about`, `position`) e o texto ditado. Sobrou uma palavra, não é isso: "curte o show" e "segue em frente" seguem como antes. A decisão é `local` com `intent: .item(…)`, e quem tem a tela acha o botão.
+
+- **Sem nome de site.** O `ItemButtonFinder` (Runtime) junta cada botão ao item em que ele está: o artigo, a linha ou o item de lista mais próximo, ou o menor grupo que se repete ao lado de outros com o mesmo botão.
+- **"Esse"**, nesta ordem: o item de que a página trata, o único inteiro à vista, o que está sob o mouse, o que está no meio. O meio não vale para repostar nem comentar.
+- **Dúvida** vira pergunta ("Qual: o de Ana Luz ou o de Bento Reis?"), com os nomes na ordem da tela. Sem botão, o pedido vai ao modelo.
+- **A resposta curta** continua o pedido: "o do Bento", "Bento", "o segundo", "o último", "o de cima", "o do meio", "o de baixo", "esse" com o mouse em cima, "Bento's", "the top one". O `ItemAnswer` (Core) lê a frase inteira, e o nome tem de ser de um dos itens da pergunta, igual ou, se ninguém tem o nome igual, pelo som ("o do David" para "Davi", com a regra do pedido inteiro): "o do vizinho" e "o Bento chegou" não escolhem nada.
+  - A pergunta (`ItemQuestion`, guardada no `RecentRequest`) vale 30 s e uma resposta, só na memória. Some com outro pedido, com "cancela", "deixa" ou "nenhum", quando a pessoa encerra a conversa e quando a tela é bloqueada. Se a janela aberta apenas acaba, ela continua valendo para o atalho.
+  - A resposta só diz **qual**. O que fazer e o texto são os do pedido guardado, e `Transcript.origin`, `conversation` e `measured` são os da resposta. Para a trava, conta o menos confiável entre quem pediu e quem respondeu (`RequestSpeaker.lessTrusted`): pedir em duas vezes nunca é mais fácil do que pedir de uma vez.
+  - **Conversa não responde.** Agradecimento, elogio, saudação (`SmallTalk.isTalk`) e pausa nunca são o nome de um autor, mesmo que ele se chame "Bom Dia Brasil". O nome é o do autor: palavra do texto do post não serve. Produto e e-mail são chamados pelo título.
+  - **Nome solto** no microfone aberto ("Caio", "a luz", sem "do", "by" ou "'s") só vale se for o primeiro nome ou o nome inteiro. Ele e "esse" sozinho contam para a trava como `.anyone`, no máximo: repostar, comentar e seguir perguntam uma vez.
+  - **"Para", "pare", "pausa" e "stop"** encerram a pergunta e fazem o que fariam sem ela.
+  - No microfone aberto, ela passa em silêncio ou com a voz medida como de alguém na sala. Com som sem medida, não.
+  - A tela é lida outra vez. Em outro app ou outra página, a pergunta não vale mais. Na mesma página, o item tem de ser o mesmo (`ItemButtonFinder.still`): o mesmo autor e o texto idêntico, com os números, sem a hora do post e as contagens da barra (`ItemContent`). Se nenhum é idêntico, vale o que está no mesmo lugar e só difere no que a página escreve, como "Mostrar mais". Se saiu, o app diz isso e não escolhe outro.
+- **Já feito** não é clicado de novo, porque desfaria.
+- **Texto do comentário:** só o que foi ditado: o que vem depois do item ("comenta nesse post, que lindo"), depois de dois-pontos, entre aspas ou depois de "dizendo", "escrevendo", "com", "saying". "Comenta que eu adorei", "comenta elogiando a foto" e "comenta uma piada" pedem um texto novo e vão ao modelo.
+- **"Comenta nesse post" e uma pausa:** `SpokenSentence.isComplete` é falso, e a escuta espera o resto. Se nada vier, a resposta é uma dica de como pedir.
+- **Nome do app no comentário:** `SpokenName.written(in:)` corrige "usando Versalhes" e deixa "fui a Versalhes".
+- **Palavras trocadas pelo reconhecedor:** "o posto do Davi", "curtiu o primeiro post", "retweita". "Discute esse post" só é descurtir se o item já está curtido (`isGuess`).
+- **"Salva", "salva isso" e "salva o arquivo"** não são de item.
+- **Microfone aberto com som no Mac:** `onlyMovesTheScreen` é falso para item. Vídeo pede curtida o tempo todo.
 
 ## 4. Normalização
 

@@ -17,6 +17,11 @@ struct SpokenClock: Sendable {
     /// What to say to `request`; nil when it is not for this Mac to answer. `locale`: the language it was heard in.
     func answer(_ request: String, locale: String, wakeWords: Set<String> = []) async -> String? {
         guard let question = ClockQuestion.read(request, wakeWords: wakeWords) else { return nil }
+        return await answer(question, locale: question.language(heard: locale))
+    }
+
+    /// `locale`: the language the name of the place is looked up in (`ClockQuestion.language`).
+    func answer(_ question: ClockQuestion, locale: String) async -> String? {
         let now = now(), here = timeZone()
         let portuguese = preferredLanguages().first?.lowercased().hasPrefix("pt") ?? false
         let language = Locale(identifier: portuguese ? "pt_BR" : "en_US")
@@ -24,14 +29,13 @@ struct SpokenClock: Sendable {
         var there = here
         var named: PlaceNames.Place?
         if let place = question.place {
-            let heard = locale.lowercased().hasPrefix(question.portuguese ? "pt" : "en")
-                ? locale : (question.portuguese ? "pt_BR" : "en_US")
-            guard let found = await places.find(place, countryOnly: question.article, language: heard) else { return nil }
-            // Every zone the name may stand for has to show the same clock now.
+            guard let found = await places.find(place, countryOnly: question.article, language: locale) else { return nil }
+            // Every zone the name may stand for has to show the same clock now. In a country with several, the person who is
+            // in it means their own.
             let zones = found.zones.compactMap { TimeZone(identifier: $0) }
-            guard let first = zones.first, zones.count == found.zones.count,
-                  zones.allSatisfy({ $0.secondsFromGMT(for: now) == first.secondsFromGMT(for: now) }) else { return nil }
-            there = first
+            guard let first = zones.first, zones.count == found.zones.count else { return nil }
+            if zones.allSatisfy({ $0.secondsFromGMT(for: now) == first.secondsFromGMT(for: now) }) { there = first }
+            else if found.region == nil || !found.zones.contains(here.identifier) { return nil }
             named = found
         }
 
@@ -81,8 +85,8 @@ struct SpokenClock: Sendable {
 }
 
 /// A question about the time or the date, in Portuguese or English, read from its words alone.
-struct ClockQuestion: Equatable {
-    enum Kind: Equatable { case time, date, weekday }
+struct ClockQuestion: Hashable, Sendable {
+    enum Kind: Hashable, Sendable { case time, date, weekday }
 
     let kind: Kind
     /// The language of the question.
@@ -132,6 +136,41 @@ struct ClockQuestion: Equatable {
         question.place = rest.joined(separator: " ")
         return question
     }
+
+    /// The language names are looked up in: the one it was heard in, when that is the question's own.
+    func language(heard locale: String) -> String {
+        locale.lowercased().hasPrefix(portuguese ? "pt" : "en") ? locale : (portuguese ? "pt_BR" : "en_US")
+    }
+
+    /// The same question about another place: "e em Londres?", "e no Brasil?", "what about Paris?". Nil when the words are
+    /// anything more than a place. Whether there is such a place, only the names say.
+    func goOn(_ request: String) -> ClockQuestion? {
+        var words = PlaceNames.folded(request).split(separator: " ").map(String.init)
+        var isJoined = false
+        while let joint = Self.joints.first(where: { words.starts(with: $0) }) {
+            words.removeFirst(joint.count)
+            isJoined = true
+        }
+        while let filler = Self.fillersAfter.first(where: { words.reversed().starts(with: $0.reversed()) }) { words.removeLast(filler.count) }
+        var next = ClockQuestion(kind: kind, portuguese: portuguese)
+        if let first = words.first, (portuguese ? ["em", "no", "na", "nos", "nas"] : ["in"]).contains(first) {
+            next.preposition = first
+            words.removeFirst()
+            if !portuguese, words.first == "the" {
+                words.removeFirst()
+                next.article = true
+            }
+        } else if !isJoined {
+            return nil
+        }
+        guard !words.isEmpty, words.count <= 4 else { return nil }
+        next.place = words.joined(separator: " ")
+        return next
+    }
+
+    private static let joints = phrases([
+        "e", "mas", "e la", "la", "agora", "entao", "and", "but", "now", "what about", "how about", "and what about", "and how about",
+    ])
 
     private struct Core {
         let words: [String]
@@ -201,7 +240,28 @@ actor PlaceNames {
 
     private let identifiers: [String]
     private let zoneTable: @Sendable () -> String?
-    private var indexes: [String: [String: Place]] = [:]
+    private var indexes: [String: [String: Place]] = [:] {
+        didSet { let built = indexes; ready.withLock { $0 = built } }
+    }
+    /// The same, for whoever cannot wait: only what was already built.
+    private nonisolated let ready = Ready()
+
+    private final class Ready: @unchecked Sendable {
+        private let lock = NSLock()
+        private var indexes: [String: [String: Place]] = [:]
+        func withLock<Value>(_ body: (inout [String: [String: Place]]) -> Value) -> Value { lock.withLock { body(&indexes) } }
+    }
+
+    /// Whether the place of `question` is known, as far as the names already read say. False before `prepare`.
+    nonisolated func isKnown(_ question: ClockQuestion, language: String) -> Bool {
+        guard let name = question.place, let place = ready.withLock({ $0[language]?[name] }) else { return false }
+        return !question.article || place.region != nil
+    }
+
+    /// Reads the names of `language`, once: the place may only come in the next words.
+    func prepare(_ language: String) {
+        if indexes[language] == nil { indexes[language] = build(language) }
+    }
 
     /// `zoneTable`: the text of `zone.tab`; nil when the system has none, and then no country is known.
     init(identifiers: [String] = TimeZone.knownTimeZoneIdentifiers,

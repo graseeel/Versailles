@@ -1,0 +1,185 @@
+import Foundation
+import VersaillesCore
+import VersaillesPlatform
+
+/// The titles of the tabs open in an app's window, for one that keeps its strip from Accessibility. It only reads: nothing
+/// opens, and nothing is pressed.
+public protocol OpenTabsReading: Sendable {
+    func openTabs(of app: AppRef, within limit: Duration) async -> [String]
+}
+
+/// Whether what an order is about is on this Mac now: the tab it names is open, the app it names is running, the item or the
+/// button it points at is in sight.
+///
+/// Asked of words heard over this Mac's own sound that the microphone could prove neither way (`MeasuredVoice.isInDoubt`). A
+/// film gives orders too ("fecha a porta", "abre o segundo envelope"), to whoever is in it, and what they are about is not
+/// here. An order that names nothing ("fecha a janela") proves nothing: there always is one.
+///
+/// The words come first, so nothing is read for talk. The screen is read once, on this Mac, only to compare names: nothing of
+/// it is kept, written in a log or sent.
+public struct TargetHere: Sendable {
+    enum Target: Hashable {
+        /// "Fecha a aba do clube".
+        case tab(String)
+        /// "Fecha aquela aba do clube pra mim": the name is somewhere in the sentence.
+        case tabNamedIn([String])
+        /// "Fecha o clube": the page, a tab or the app, which only the screen tells.
+        case closed
+        case application(String)
+        /// "Abre o segundo".
+        case item(OrdinalReference)
+        /// "Clica em continuar": the words that may be written on it.
+        case control(String)
+        /// "Envia a mensagem": the button that does it.
+        case button(order: String)
+    }
+
+    /// Past this the words are left as they were: somebody waits for the pill, or for nothing at all.
+    static let limit = Duration.milliseconds(500)
+    private static let nothingInSight = AccessibilitySnapshot(app: AppRef(bundleID: "", name: "", pid: 0), elements: [], capturedAt: .distantPast)
+
+    private let applications: any FastPathApplicationResolving
+    private let reader: any AccessibilityReader
+    private let tabs: (any OpenTabsReading)?
+    var clock = RouterClock.continuous
+
+    public init(applications: any FastPathApplicationResolving, reader: any AccessibilityReader, tabs: (any OpenTabsReading)? = nil) {
+        self.applications = applications
+        self.reader = reader
+        self.tabs = tabs
+    }
+
+    /// `measured`: what the microphone says of the words. When some of them were being played (`mixed`), only the name of an open
+    /// tab is more than a video says by chance.
+    public func isHere(for request: String, measured: MeasuredVoice, fastPath: FastPathEngine, locale: String) async -> Bool {
+        guard measured.isInDoubt else { return false }
+        let heard = Self.asObeyed(request, measured: measured, locale: locale)
+        guard let target = Self.target(of: heard, fastPath: fastPath) else { return false }
+        switch target {
+        case .tab, .tabNamedIn: break
+        case _ where measured == .mixed: return false
+        case let .application(name):
+            return applications.resolveExactApplication(named: name).flatMap { applications.isApplicationRunning(bundleID: $0.bundleID) } == true
+        default: break
+        }
+        return await inTime { await isInSight(target, of: heard, fastPath: fastPath) }
+    }
+
+    /// The words as they will be read if they pass: nothing else may be found for them.
+    private static func asObeyed(_ request: String, measured: MeasuredVoice, locale: String) -> Transcript {
+        let now = Date()
+        var heard = Transcript(id: UUID(), text: request, isFinal: true, locale: locale, startedAt: now, updatedAt: now,
+                               providerID: "apple-speech", origin: .openMicrophone, soundWhileSaid: true, isJudgedRequest: true)
+        heard.measured = measured
+        return heard
+    }
+
+    /// What the words are about, by the grammar alone; nil for talk, and for an order that names nothing.
+    static func target(of heard: Transcript, fastPath: FastPathEngine) -> Target? {
+        let decision = fastPath.evaluate(transcript: heard, sessionOpen: true, snapshot: nothingInSight, lastActionLine: nil)
+        guard decision.remainder == nil else { return nil }
+        switch decision.intent {
+        case let .closeTab(name): return .tab(name)
+        case .close: return .closed
+        default: break
+        }
+        // It comes to the front first, whatever is done with it: to be closed, or hidden.
+        if case let .openApplication(name)? = decision.actions.first { return .application(name) }
+        // A question about a page is no order, and neither is a like or a share, which a video asks for all the time.
+        guard decision.actions.isEmpty, CalledByName.opensWithAnOrder(heard.text) else { return nil }
+        if let item = OrdinalReference.parse(heard.text) { return .item(item) }
+        if let position = OrdinalReference.position(alone: heard.text) { return .item(OrdinalReference(position: position, noun: .item)) }
+        if OpenMicrophoneFilter.hasAConsequence(heard.text) { return .button(order: heard.text) }
+        let words = TabStrip.words(heard.text)
+        if !words.dropFirst().filter(calledATab.contains).isEmpty { return .tabNamedIn(words) }
+        return OpenMicrophoneFilter.mayBeNamed(heard.text).flatMap { $0.isPointed ? .control($0.words) : nil }
+    }
+
+    /// What people call a tab, in the sentences the grammar leaves to the models.
+    private static let calledATab: Set<String> = ["aba", "guia", "separador", "pagina", "site", "tab", "page", "website"]
+
+    /// Whether the sentence has the name of `title` in it: two words in a row that say something, or all of one of its parts.
+    static func names(_ title: String, in words: [String]) -> Bool {
+        PageName.titleParts(of: title).contains { part in
+            guard part.contains(where: { $0.count > 2 && !calledATab.contains($0) }) else { return false }
+            return part.indices.contains { start in
+                part.indices[start...].contains { end in
+                    let run = Array(part[start...end]), isWhole = run.count == part.count
+                    guard isWhole || run.count(where: { $0.count > 3 }) > 1 else { return false }
+                    return words.indices.contains { words[$0...].starts(with: run) }
+                }
+            }
+        }
+    }
+
+    private func isInSight(_ target: Target, of heard: Transcript, fastPath: FastPathEngine) async -> Bool {
+        var query = AccessibilityQuery(maxElements: 500, maxDepth: 32, interactiveOnly: false, includeOffscreen: false)
+        // Only the controls of a page, and nothing a step points at: the reading waits for no other.
+        query.controlsOnly = true
+        query.record = .nothing
+        guard let screen = try? await reader.snapshot(query), !Task.isCancelled else { return false }
+        switch target {
+        case let .tab(name):
+            let asked = TabStrip.words(name)
+            return await isATab(of: screen) { TabStrip.score(title: $0, name: asked) > 0 }
+        case let .tabNamedIn(words): return await isATab(of: screen) { Self.names($0, in: words) }
+        case .closed:
+            let decision = fastPath.evaluate(transcript: heard, sessionOpen: true, snapshot: screen, lastActionLine: nil)
+            guard case let .close(asked) = decision.intent else { return false }
+            if NamedCloseFinder.find(asked, on: screen) != nil { return true }
+            return await isATab(of: screen) { PageName.isNamed($0, asked.words, isSite: asked.site != nil) }
+        case .application: return false
+        case let .item(item):
+            return switch OrdinalTargeting().resolve(item, on: screen) {
+            case .target: true
+            case let .ambiguous(candidates, _): !candidates.isEmpty && candidates.count >= item.position
+            case .tooFew, .noCandidates: false
+            }
+        case let .control(words): return NamedInFront.isNamed((words, true), on: Self.withoutThePlayer(screen))
+        case let .button(order):
+            return Self.withoutThePlayer(screen).elements.contains { element in
+                element.role == .button && element.isEnabled
+                    && LocalTargetWords.visibleText(element).map { OpenMicrophoneFilter.isAsked(by: order, button: $0) } == true
+            }
+        }
+    }
+
+    /// The window in front as somebody else could not speak of it: a video talks about its own page all the time ("clica em
+    /// inscrever-se"), so where one plays only the tabs of the window are left.
+    private static func withoutThePlayer(_ screen: AccessibilitySnapshot) -> AccessibilitySnapshot {
+        guard PlayerOnScreen.isPlainlyThere(among: screen.elements) else { return screen }
+        var others = screen
+        others.elements = TabStrip.strips(in: screen).filter { !$0.isInPage }.flatMap(\.tabs)
+        return others
+    }
+
+    /// Whether the page in front, a tab of the strip, or one that only the app's own menu lists has the name. In a browser the
+    /// tabs of a page are not its own.
+    private func isATab(of screen: AccessibilitySnapshot, _ isNamed: (String) -> Bool) async -> Bool {
+        let isBrowser = KnownApplications.isBrowser(screen.app.bundleID)
+        if isBrowser, let title = screen.windowTitle, isNamed(PageName.pageTitle(of: title, in: screen.app) ?? title) { return true }
+        let strips = TabStrip.strips(in: screen).filter { !isBrowser || !$0.isInPage }
+        if strips.flatMap(\.tabs).contains(where: { tab in [tab.title, tab.label, tab.help].compactMap { $0 }.contains(where: isNamed) }) { return true }
+        guard isBrowser, strips.isEmpty, let tabs else { return false }
+        return await tabs.openTabs(of: screen.app, within: Self.limit).contains(where: isNamed)
+    }
+
+    /// What `answer` says before the limit; false past it, without waiting for the screen any longer.
+    private func inTime(_ answer: @escaping @Sendable () async -> Bool) async -> Bool {
+        let (answers, answered) = AsyncStream<Bool>.makeStream(bufferingPolicy: .bufferingOldest(1))
+        let reading = Task(priority: .userInitiated) {
+            answered.yield(await answer())
+            answered.finish()
+        }
+        let waiting = Task { [clock] in
+            try? await clock.sleep(Self.limit)
+            answered.finish()
+        }
+        defer {
+            waiting.cancel()
+            reading.cancel()
+        }
+        for await isHere in answers { return isHere }
+        return false
+    }
+}

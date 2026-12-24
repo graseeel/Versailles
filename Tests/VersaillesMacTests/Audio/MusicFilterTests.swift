@@ -76,7 +76,7 @@ struct MusicFilterTests {
         ("abre as Notas", 3, 0, "", .room, "origin=room", "by=words compared=2"),
         ("abre as Notas", 3, 0.7, "", .room, "origin=room", "by=words compared=2"),
         ("abre as Notas", 3, 0, "abre as Notas", .loudspeaker, "origin=loudspeaker", "by=words compared=2"),
-        ("abre as Notas", 3, 0, "abre a porta", .partly, "origin=partly", "by=words compared=2"),
+        ("abre as Notas", 3, 0, "abre a porta", .mixed, "origin=mixed", "by=words compared=2"),
         ("abre as Notas", 3, 0.7, "o preço subiu", .partly, "origin=partly", "by=words compared=2"),
         ("abre as Notas", 18, 0, "abre as Notas", .room, "origin=room", "by=sound"),
         ("abre as Notas", 3, 0, nil, nil, "origin=loudspeaker", "by=sound"),

@@ -202,6 +202,20 @@ public enum OpenMicrophoneFilter {
     ]
     private static let consequences = SaidRequest.withConsequence.subtracting(ActionVerbs.pay)
 
+    /// Whether an order sends, publishes or deletes ("envia a mensagem"): the button that does it goes by the same verb.
+    public static func hasAConsequence(_ order: String) -> Bool { verb(of: order).map(consequences.contains) == true }
+
+    /// Whether `button` is what the one that does the order would be called: "Enviar", for "envie a mensagem".
+    public static func isAsked(by order: String, button: String) -> Bool {
+        guard let verb = verb(of: order), let first = CalledByName.words(button).first else { return false }
+        return first == verb || ActionVerbs.forms([first]).contains(verb)
+    }
+
+    private static func verb(of order: String) -> String? {
+        let words = CalledByName.words(order)
+        return words.first { !leadIns.contains($0) } ?? words.first
+    }
+
     // MARK: - Clearly for somebody in the room
 
     /// What the last exchanges were about, for the words that go on with them.

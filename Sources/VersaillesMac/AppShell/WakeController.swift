@@ -195,6 +195,10 @@ public final class WakeController {
     /// Past this the rule of the words stands: the person is waiting for the pill, or for nothing at all.
     static let limitForTheScreen: Duration = .milliseconds(250)
 
+    /// Whether what an order is about is here now (`TargetHere`): the tab it names is open, the app is running. Asked only of words
+    /// that would pass in silence, said over sound, when the microphone proved neither the person nor the loudspeaker.
+    public var isItsTargetHere: (@Sendable (_ request: String, _ measured: MeasuredVoice) async -> Bool)?
+
     /// Whether who writes the request hears the call again when the listening for the name wrote only the name. If not, the
     /// pill waits for the person to speak.
     public var hearsCallsAgain: () -> Bool = { false }
@@ -851,7 +855,7 @@ public final class WakeController {
         switch call.measured {
         case nil, .loudspeaker: false
         case .room, .silence: true
-        case .partly: !call.isByTheSound || call.request.map { isForTheAssistant($0, true) } == true
+        case .partly, .mixed: !call.isByTheSound || call.request.map { isForTheAssistant($0, true) } == true
         }
     }
 
@@ -933,16 +937,35 @@ public final class WakeController {
                 default: isForTheAssistant(words, isAsInSilence(measured) ? false : playing)
                 }
             }
+            /// An order nobody knows who gave: what it is about may tell.
+            func isInDoubt(_ words: String, _ measured: MeasuredVoice?) -> Bool {
+                isItsTargetHere != nil && measured?.isInDoubt == true && isForTheAssistant(words, false)
+            }
+            let first = activation.measured
             if let reader, !stops, activation.measured != .loudspeaker {
+                // The name of what is asked for may be right only in the second words. They take the place of none that pass by themselves.
                 activation = await reader.hear(activation, begun: begun, isOverSound: playing != false, names: names, closed: closed,
-                                               clock: environment.clock, asks: asks)
+                                               clock: environment.clock, asks: { asks($0, $1) || first?.isInDoubt == true && $0 != request && isInDoubt($0, $1) })
                 guard started == requestsStarted else { return false }
                 guard settings.isActive else {
                     requestRunning = false
                     return false
                 }
             }
-            var isRequest = asks(activation.request ?? request, activation.measured)
+            var isRequest = asks(activation.request ?? request, activation.measured), hasItsTarget = false
+            if !isRequest {
+                var heard = [(words: activation.request ?? request, measured: activation.measured)]
+                if heard[0].words != request { heard.append((request, first)) }
+                for (words, measured) in heard where !hasItsTarget && isInDoubt(words, measured) {
+                    guard let measured, await isItsTargetHere?(words, measured) == true else { continue }
+                    (activation.request, activation.measured, hasItsTarget, isRequest) = (words, measured, true, true)
+                }
+                guard started == requestsStarted else { return false }
+                guard settings.isActive else {
+                    requestRunning = false
+                    return false
+                }
+            }
             if !isRequest, activation.measured != .loudspeaker, isAsInSilence(activation.measured) {
                 isRequest = await namesSomethingInFront(activation.request ?? request)
                 guard started == requestsStarted else { return false }
@@ -965,7 +988,7 @@ public final class WakeController {
                 finishRequest(madeRequest: false)
                 return false
             }
-            activation.isJudgedRequest = isAsInSilence(activation.measured) && activation.goesOn == nil
+            activation.isJudgedRequest = (isAsInSilence(activation.measured) || hasItsTarget) && activation.goesOn == nil
         } else if activation.request.map(StopPhrases.stopsTheAssistant) != true {
             let started = requestsStarted, isOverSound = activation.soundWhileSaid == true
             let begun = isOverSound ? reader?.begin(activation) : nil

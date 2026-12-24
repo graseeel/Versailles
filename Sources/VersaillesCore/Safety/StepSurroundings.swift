@@ -28,6 +28,9 @@ public struct StepSurroundings: Sendable, Hashable {
     public var selectedItems: SelectedItems?
     /// What goes when the step sends; nil when nobody knows for certain, or when it could not be read.
     public var outgoing: OutgoingMessage?
+    /// What a button that deletes, ends, accepts or cancels does it to (`ConfirmationQuestion.actsOnAnItem`): the event of the popover, the card
+    /// or the row around it, what is selected. Nil when it may be another. Only drawn: it is never said nor kept.
+    public var itemActedOn: SelectedItems?
 
     public init() {}
 
@@ -57,6 +60,10 @@ public struct StepSurroundings: Sendable, Hashable {
         public var text: String
         /// Who receives it, when the screen says it for certain.
         public var recipient: String?
+        /// The subject of an e-mail, empty when it has none. Nil when it could not be read, or when this is no e-mail.
+        public var subject: String?
+        /// It is written to somebody, in a conversation or a letter, so a question with no receiver says that it does not know. A form is not.
+        public var isToSomebody = true
         /// The button says that it publishes: anybody may read it.
         public var publishes: Bool
         /// The step itself types all of it: the text was not read from the screen.

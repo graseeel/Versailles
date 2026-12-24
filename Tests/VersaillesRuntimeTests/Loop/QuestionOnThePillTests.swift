@@ -105,7 +105,7 @@ struct QuestionOnThePillTests {
         func choosing(_ id: String) -> Action { .click(target: .element(ElementID(rawValue: id)), button: .left, count: 1) }
         for (screen, first, action, said, drawn) in [
             (Self.conversation("recado inventado"), choosing("box"), Self.send, ("Enviar o texto escrito em Mensagens?", "Send the text written in Mensagens?"),
-             ("Enviar “recado inventado” para Fulana Inventada em Mensagens?", "Send “recado inventado” to Fulana Inventada in Mensagens?")),
+             ("Enviar “recado inventado” para Fulana Inventada?", "Send “recado inventado” to Fulana Inventada?")),
             (note, choosing("note"), .pressing("delete"), ("Apagar o texto selecionado em Notas?", "Delete the selected text in Notas?"),
              ("Apagar o texto selecionado “trecho inventado” em Notas?", "Delete the selected text “trecho inventado” in Notas?")),
             (folder, choosing("files"), .pressing("cmd+delete"), ("Mover os 5 itens selecionados para o Lixo?", "Move the 5 selected items to the Trash?"),
@@ -174,10 +174,13 @@ struct SameAnswersTests {
     func same(text: String) throws {
         let chat = AppRef(bundleID: "com.example.chat", name: "Conversa", pid: 4), field = Self.element(.textArea, "Mensagem")
         let quote = StepSurroundings.SelectedText.something(text), sent = StepSurroundings.OutgoingMessage(text: text, recipient: text)
+        var letter = sent
+        letter.subject = text
         let erasing: [Action] = [.pressing("delete"), .pressing("forward-delete"), .pressing("cmd+delete"), .pressing("option+delete")]
         var cases: [(AppRef, ScreenElement, Action, (inout StepSurroundings) -> Void)] = [
             (chat, field, .pressing("return"), { $0.outgoing = sent }), (chat, Self.element(.button, "Enviar"), .on("e"), { $0.outgoing = sent }),
             (chat, field, .typeText(text: text + "\n", into: nil), { $0.outgoing = .init(text: text, isTypedByTheStep: true) }),
+            (chat, Self.element(.button, "Enviar"), .on("e"), { $0.outgoing = letter }), (chat, Self.element(.button, "Enviar"), .on("e"), { $0.outgoing = .init(text: text) }),
             (chat, field, .typeText(text: text, into: nil), { $0.selectedText = quote }), (chat, field, .pressing("cmd+v"), { $0.selectedText = quote }),
             (chat, field, .pressing("return"), { $0.selectedText = quote }), (chat, field, .pressing("cmd+x"), { $0.selectedText = quote }),
         ]
@@ -186,6 +189,9 @@ struct SameAnswersTests {
             for app in [chat, StepScreen.finder, StepScreen.notes] {
                 cases.append((app, Self.element(.row, "Um nome"), action, { $0.selectedItems = .init(count: 5, firstName: text) }))
             }
+        }
+        for name in ["Apagar Evento", "Excluir", "Encerrar chamado", "Aceitar convite", "Cancelar reserva", "Delete", "Accept"] {
+            for role in [ElementRole.button, .link] { cases.append((chat, Self.element(role, name), .on("e"), { $0.itemActedOn = .init(count: 2, firstName: text) })) }
         }
         let askers: [(Set<SensitiveFlow>, RequestSpeaker)] = [([], .anyone), ([SensitiveFlow.messaging], .anyone), ([], .loudspeaker)]
         for (app, element, action, change) in cases {

@@ -258,6 +258,43 @@ struct RequestHintsTests {
     ])
     func noFile(_ request: String) { #expect(note(request) == nil) }
 
+    /// Told nothing, the model finds the day by itself, and writes "amanhã, quinta-feira"; told only the date, it writes that.
+    @Test("A text with a day, a month or an hour comes with today's date, and with the rule to write what was said", arguments: [
+        "Escreve um aviso pros moradores dizendo que a água vai faltar na quinta", "faz um comunicado pra equipe que a reunião mudou pra sexta", "escreve um e-mail pro Rafael falando que entrego amanhã",
+        "manda uma mensagem pra Bia dizendo que o almoço é ao meio-dia", "avisa a Ana que ontem chegou um pacote", "redija um convite pra festa em março", "responde que segunda às 10 eu posso",
+        "ô, bota aí um recado pro porteiro: hoje não tem entrega", "monta um texto pro grupo dizendo que dia 3 de maio tem mutirão", "diz pra Ana que eu chego às oito", "Versailles, escreva um bilhete pra faxineira vir no sábado",
+        "write a notice that the water will be off on Thursday", "text Mia that dinner is at 8", "tell Sam the invoice is due tomorrow", "draft an announcement that the gym reopens in May",
+        "let Sam know I'm back on Friday", "make a sign saying we are closed today", "reply that yesterday was fine",
+        "abre as notas e escreve um aviso que a água falta na quinta", "quero mandar uma mensagem pra Bia: amanhã eu chego cedo", "open Notes and write that the plumber comes on Monday",
+    ])
+    func datesAsSaid(_ request: String) throws {
+        let hint = try #require(note(request))
+        #expect(hint.contains("Today is Thursday 2026-12-24") && hint.contains("names days, dates and hours only as the user did"))
+        // A question about the hour has the clock, and this is none.
+        #expect(!hint.contains("Now it is"))
+    }
+
+    @Test("With no day in it, or with nothing to be written, no date is told", arguments: [
+        "escreve um aviso pros moradores dizendo que a água vai faltar", "escreve pra ela que eu chego mais tarde", "escreve um e-mail pro Marco", "faz um texto sobre o dia das mães", "abre a agenda de hoje",
+        "toca a música de sexta", "o que eu tenho amanhã", "me diz se quinta é feriado", "let me know when the store opens tomorrow", "write a note that she may come", "tell me what is on Friday",
+        "marca dentista na sexta às três", "me lembra amanhã de pagar a luz", "faz um backup hoje", "abre a mensagem que a Ana mandou na quinta", "read the text from Friday", "open the post from yesterday",
+    ])
+    func noDateToldOf(_ request: String) { #expect(note(request)?.contains("Today is") != true) }
+
+    @Test("Asked for the date itself, the model works it out", arguments: ["escreve a data de hoje aqui", "write today's date here"])
+    func theDateItself(_ request: String) { #expect(note(request)?.contains("only when they ask for the date itself") == true) }
+
+    /// The model that only writes sees no screen and gets no hints: the same line goes after the words, and what comes before them stays.
+    @Test func theWriterIsToldTheSame() {
+        var writer = DirectTextWriter(fastPath: FastPathEngine(), generator: nil)
+        (writer.now, writer.calendar) = ({ Self.now }, Self.calendar)
+        let asked = "escreve um aviso dizendo que a água vai faltar na quinta"
+        #expect(writer.dated(asked).hasPrefix(asked + "\n\n<runtime>\nToday is Thursday 2026-12-24"))
+        #expect(writer.dated("escreve um aviso dizendo que a água vai faltar") == "escreve um aviso dizendo que a água vai faltar")
+        let plain = DirectTextWriter.request(instruction: asked, locale: "pt-BR"), dated = DirectTextWriter.request(instruction: writer.dated(asked), locale: "pt-BR")
+        #expect(plain.messages.first?.content == dated.messages.first?.content)
+    }
+
     @Test("At the start of the text", arguments: ["põe um título no começo", "escreve a data no início", "add a title at the top", "write the date at the beginning"])
     func atTheStart(_ request: String) { #expect(note(request)?.contains("press cmd+up, then type") == true) }
 

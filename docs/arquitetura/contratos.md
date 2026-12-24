@@ -120,7 +120,7 @@ Conversa e estado:
 - `Transcript`: `id: UUID` (do enunciado), `text`, `isFinal`, `locale: String`, `confidence: Double?`, `startedAt: Date`, `updatedAt: Date`, `providerID: String`.
 - `AgentState`: `idle`, `listening`, `thinking`, `acting`, `awaitingConfirmation`, `interrupted`, `error`. São os mesmos estados da pílula da interface.
 - `InterruptSource`: `voice`, `text`, `escapeKey`, `userMouse`, `userKeyboard`, `ui`, `safety`.
-- `ConfirmationRequest`: `id`, `summary: String`, `risk`, `step: ActionStep`, `expiresAt: Date`.
+- `ConfirmationRequest`: `id`, `summary: String`, `shown: String?`, `risk`, `step: ActionStep`, `expiresAt: Date`. `shown` (24/12/2026) é a pergunta com o que foi lido da tela, só para desenhar (`onScreen`); nunca é codificado, falado nem registrado.
 - `Permission`: `screenRecording`, `accessibility`, `microphone`, `speechRecognition`, `inputMonitoring`.
 - `PermissionStatus`: `granted`, `denied`, `notDetermined`, `restricted`, `unknown`.
   - `granted`: a permissão está utilizável.
@@ -286,6 +286,8 @@ Configuração e registro:
   - `focus(_ element: ElementID) async throws`;
   - `changes(for app: AppRef?) -> AsyncStream<AccessibilityChange>`.
   - `address(of approved: ScreenElement) async -> URL?` (aditivo, 23/12/2026): o endereço de um link da última leitura, pedido agora e só a ele. `nil` se ele não é mais o aprovado, se não tem endereço ou se o leitor não sabe ler (o padrão).
+  - `selection(in approved: ScreenElement) async -> ElementSelection?` (aditivo, 24/12/2026): o que está selecionado num texto (`.text`) ou numa lista (`.items`, com quantos são, também os fora da vista, e o nome do primeiro), pedido agora e só a ele. `nil` em campo de senha ou mascarado, se ele não é mais o aprovado, se não diz ou se o leitor não sabe ler (o padrão).
+  - `textFields(around approved: ScreenElement) async -> [ScreenElement]?` (aditivo, 24/12/2026): todos os campos de texto da página em volta do elemento, ou da janela, à vista ou não. `nil` se alguma parte não respondeu a tempo ou se o leitor não sabe ler (o padrão).
   - `AccessibilityQuery`: `app: AppRef?` (nil = frente), `maxElements`, `maxDepth`, `interactiveOnly: Bool`, `includeOffscreen: Bool`, `roles: Set<ElementRole>?`. O elemento com o foco do teclado vem sempre no snapshot, mesmo fora dos filtros e limites, menos com `maxElements` 0 (20/12/2026).
   - **Agir só sobre o elemento aprovado.** Um `ElementID` é só a ordem de leitura de um snapshot e pode nomear outro controle na leitura seguinte. Por isso:
     - `pin` relê só aquele elemento e o compara com o aprovado (`ElementIdentity`: papel, subpapel, título, rótulo, aplicativo, posição e tamanho aproximados; `placeholder` e `help` quando não há título nem rótulo; e o valor, em textos sem nome). `ElementIdentity.mismatch(approved:live:approvedValueIsRedacted:)` aceita um valor aprovado que o observador ocultou. Se o elemento sumiu ou mudou, lança `ApprovedElementError.vanished` ou `.changed`, e nada é enviado à tela;
@@ -407,6 +409,11 @@ As fixtures ficam em `Tests/Fixtures/`. Inclua pelo menos um snapshot AX realist
 - `ConfirmationPreferences.asksWithoutShortcut` (Runtime) e `SafetyGate.evaluate(…asksWithoutShortcut:)` (Core), os dois `true` por padrão: publicar e enviar perguntam quando a fala veio sem o atalho. No JSON, o campo só é gravado quando `false`. O que vale, para a trava e na tela, é `asksWhenSaidWithoutShortcut`: com “Enviar ou publicar” ligado, é sempre `true`.
 - `SendingPlace` (Core) e `TargetContext.mayDoMoreThanSend` (Core, `true` quando ninguém olhou): o que está em volta do botão pode cobrar, excluir ou aceitar termos. O `SafetyStepGate` só calcula com o ajuste desligado e para um passo que envia.
 - `PageLink` (Core), `TargetContext.opensAnotherPage` (Core), `StepGateContextEnrichment.linkAddress` e `StepGateContext.linkAddress` (Runtime): o link que diz publicar e só abre outra página.
+- `StepSurroundings` e `TargetContext.surroundings` (Core): o que a tela mostra em volta do alvo. Três fatos soltam um passo sem mal (`onlyOpens`, `movesAPlayer`, `isInADocument`), e a trava só acredita neles de quem está perto do Mac, numa tela sem suspeita. Os outros escolhem as palavras da pergunta. Tem texto da tela, então nunca é codificado.
+- `OpeningButton`, `ScreenTree` e `DocumentPage` (Core): o botão que pode só abrir alguma coisa, quem está dentro de quem numa leitura, e o texto que é um documento e não uma caixa de mensagem.
+- `ConfirmationQuestion.shown(for:context:reasons:)` e `SafetyEvaluation.shown` (Core): a pergunta com o que foi lido da tela, só para a pílula. `nil` quando é igual à outra.
+- `ClipboardAssessment.hasLineBreak` (Core): o texto a colar tem quebra de linha, que algumas conversas tomam pela tecla que envia. `true` quando ninguém olhou.
+- `StepReread` (Runtime), `StepGateContextEnrichment.again` e `StepGateContext.again`: o que foi perguntado ao app só para este passo, porque a leitura da tela não diz.
 - `ElementRole.isPressed` e `ScreenElement.isPressable` (Core): o que um clique aciona, mesmo que o app não ofereça `AXPress`.
 - `WakeController.callBegan` (Mac): uma vez por chamada mostrada, antes do primeiro `callHeard`. Serve para adiantar o que o pedido vai precisar.
 - `WakeEvent.requestIsTyped` e `WakeListener.requestIsTyped()` (Runtime): o campo de digitar do app está aberto. A escuta volta só para o nome, sem janela. A janela que o campo interrompeu espera ele fechar.

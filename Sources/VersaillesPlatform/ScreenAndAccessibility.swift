@@ -298,6 +298,12 @@ public protocol AccessibilityReader: Sendable {
     /// next (`TextPlacement.selection`). Only what is returned was selected, checked after it was asked for. Nil when that is
     /// not sure, for a secure or masked field, and from readers that cannot (the default): something else may be selected then.
     func place(_ placement: TextPlacement, in element: ScreenElement) async throws -> TextSelection?
+    /// What is selected in `approved`, a text or a list of the last reading, asked of it now. Nil for a secure or masked field, when
+    /// it does not say or is no longer the one approved, and from readers that cannot (the default).
+    func selection(in approved: ScreenElement) async -> ElementSelection?
+    /// Every text field of the page that holds `approved`, or of its window when no page does, in sight or not, with what each one
+    /// holds. Nil when a part of it did not answer in time, and from readers that cannot (the default).
+    func textFields(around approved: ScreenElement) async -> [ScreenElement]?
     /// Whether `readWrittenField` can read at all; without it, nothing waits to read a field after writing.
     var readsWrittenFields: Bool { get }
 
@@ -313,6 +319,8 @@ extension AccessibilityReader {
     public func observesChanges(of app: AppRef) -> Bool? { nil }
     public func signs(of elements: [ElementID]) async -> (@Sendable () async -> [ElementSigns?])? { nil }
     public func address(of approved: ScreenElement) async -> URL? { nil }
+    public func selection(in approved: ScreenElement) async -> ElementSelection? { nil }
+    public func textFields(around approved: ScreenElement) async -> [ScreenElement]? { nil }
     public func windowInFront(of app: AppRef, at point: Point?) async -> Rect? { nil }
     public func windowCover(over element: ScreenElement) async -> WindowCover? { nil }
     public func windowCover(overFrontWindowOf app: AppRef) async -> WindowCover? { nil }

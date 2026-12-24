@@ -351,6 +351,22 @@ struct RequestIntent {
     /// Something was asked to close by a name of its own.
     var namesWhatToClose: Bool { !closeNames.isEmpty }
 
+    /// Whether `words`, what a button says after "Fechar", are the others the person asked to close: "Fechar outras abas",
+    /// for "fecha as outras". For "fecha a aba" it is more than what was asked.
+    func asksToCloseTheOthers(_ words: Set<String>) -> Bool {
+        let what = words.subtracting(Self.remainderWords)
+        guard what.count < words.count, Self.isSurface(what) else { return false }
+        return closeNames.contains { said in
+            let named = said.subtracting(Self.remainderWords)
+            return named.count < said.count && (named.isEmpty || what.isSubset(of: named))
+        }
+    }
+
+    /// The same, for a key that closes the other tabs and has no words of its own.
+    var asksToCloseTheOtherTabs: Bool {
+        [["outras", "abas"], ["outras", "guias"], ["other", "tabs"]].contains { asksToCloseTheOthers($0) }
+    }
+
     /// The person asked to close exactly one of `names`, no more and no less words.
     func asksToClose(anyOf names: Set<Set<String>>) -> Bool { !closeNames.isDisjoint(with: names) }
 
@@ -433,6 +449,7 @@ struct RequestIntent {
             if !words.isDisjoint(with: Self.everyoneWords.union(Self.eachWords)) { return nil }
             if category != .sendOrPublish, category != .payOrBuy, let next = clause.next,
                Self.pluralDeterminers.contains(next) { return nil }
+            if category == .closeOrQuit, Self.meansSeveralOthers(words) { return nil }
             let number = asks ? clause.next.flatMap { Int(Self.digitWords[$0] ?? $0) } : nil
             times += category == .payOrBuy ? 1 : max(number ?? 1, 1)
         }
@@ -441,6 +458,14 @@ struct RequestIntent {
 
     private static let eachWords: Set<String> = ["cada", "tudo", "ambos", "ambas", "each", "every", "both", "everything"]
     private static let pluralDeterminers: Set<String> = ["os", "as", "esses", "essas", "estes", "estas", "these", "those"]
+
+    /// "Outras abas", "the rest", "the other tabs", with no number said. "Close the other tab" is one.
+    private static func meansSeveralOthers(_ words: Set<String>) -> Bool {
+        guard words.allSatisfy({ digitWords[$0] == nil && Int($0) == nil }) else { return false }
+        let ofOneToo: Set<String> = ["other", "remaining", "restante"]
+        return !words.isDisjoint(with: remainderWords.subtracting(ofOneToo))
+            || !words.isDisjoint(with: ofOneToo) && words.contains { $0.hasSuffix("s") && surfaceWords.contains($0) }
+    }
 
     // MARK: What a clause asks
 
@@ -546,6 +571,9 @@ struct RequestIntent {
                 own.acts = [.forward]
             } else if own.acts.contains(.send) || (ActionVerbs.send.contains(head) && !speaksToAssistant(part, head: head)) {
                 own.acts.formUnion([.send, .forward, .toEveryone])
+            } else if own.closeNames.contains(where: { !$0.isDisjoint(with: remainderWords) }) {
+                // "Fecha essa, não fecha as outras": this one was still asked for.
+                own.acts.remove(.closeSurface)
             } else if own.acts.isEmpty, own.closeNames.isEmpty {
                 // The object fits nothing, but the person said no: the whole kind is denied.
                 if ActionVerbs.pay.contains(head) { own.acts = [.pay] }
@@ -666,6 +694,12 @@ struct RequestIntent {
         // "Fecha duas abas" is about tabs.
         let object = object.filter { digitWords[$0] == nil && !$0.allSatisfy(\.isNumber) }
         guard let first = object.first else { return Asked(acts: quits ? [.closeSurface, .quitApp] : [.closeSurface]) }
+        // "Fecha as outras", "close the rest": what is left of the tabs or the windows in sight. Said of applications or of
+        // accounts it stays only a name, so quitting and signing out ask as they always did.
+        let what = object.filter { !remainderWords.contains($0) }
+        if !quits, what.count < object.count, what.first.map(surfaceWords.contains) != false {
+            return Asked(acts: [.closeSurface], closeNames: [Set(object)])
+        }
         if applicationWords.contains(first) { return Asked(acts: [.closeSurface, .quitApp]) }
         if sessionWords.contains(first) { return Asked(acts: [.signOut], closeNames: [Set(object)]) }
         if surfaceWords.contains(first), !object.contains("cheia") {
@@ -1029,6 +1063,10 @@ struct RequestIntent {
         "imagem", "video", "email", "mensagem", "alerta", "notificacao", "anuncio", "balao", "rascunho",
         "window", "windows", "tab", "tabs", "document", "documents", "file", "files", "note", "notes", "dialog", "panel",
         "page", "folder", "project", "spreadsheet", "photo", "image", "message", "alert", "notification", "draft",
+    ]
+    /// What stands for the ones not meant, without saying what they are. "Outra" and "outro" are determiners already.
+    private static let remainderWords: Set<String> = [
+        "outras", "outros", "demais", "resto", "restante", "restantes", "other", "others", "rest", "ones", "remaining",
     ]
     private static let applicationWords: Set<String> = [
         "app", "apps", "aplicativo", "aplicativos", "programa", "programas", "application", "applications", "tudo",

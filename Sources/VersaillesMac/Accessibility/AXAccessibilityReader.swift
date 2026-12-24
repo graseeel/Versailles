@@ -798,6 +798,80 @@ public final class AXAccessibilityReader: AccessibilityReader, @unchecked Sendab
         return attributes.url(entry.handle, "AXURL")
     }
 
+    public func selection(in approved: ScreenElement) async -> ElementSelection? {
+        guard !WrittenFieldReading.isSecure(rawRole: approved.rawRole, subrole: approved.subrole),
+              let asked = asking(approved, "read a selection", within: Self.writtenFieldReadNanoseconds) else { return nil }
+        switch approved.role {
+        case .textField, .textArea, .comboBox:
+            guard let text = asked.attributes.string(asked.handle, "AXSelectedText"), !WrittenFieldReading.isMasked(text) else { return nil }
+            // Only its beginning is ever shown.
+            return .text(String(text.prefix(1_000)))
+        case .list:
+            // A list of rows says which are selected; one of pictures, which of what it holds.
+            guard let selected = asked.attributes.optionalElements(asked.handle, "AXSelectedRows")
+                ?? asked.attributes.optionalElements(asked.handle, "AXSelectedChildren") else { return nil }
+            return .items(selected.count, first: selected.first.flatMap { Self.firstText(in: $0, asked.attributes) })
+        default:
+            return nil
+        }
+    }
+
+    /// What a person reads first in an item of a list, its fields too. Nil when a part of it did not answer.
+    private static func firstText(in item: AXUIElement, _ attributes: AXAttributeReader) -> String? {
+        var level = [item], texts: [ListRowName.Text] = [], count = 0
+        while !level.isEmpty, count <= ListRowName.maximumDescendants {
+            count += level.count
+            var next: [AXUIElement] = []
+            for answer in attributes.sweepElements(level) {
+                guard case let .read(values) = answer else { return nil }
+                let draft = values.draft(depth: 0, actions: [])
+                if ["AXStaticText", "AXTextField", "AXTextArea"].contains(draft.rawRole), let text = draft.value,
+                   !WrittenFieldReading.isSecure(rawRole: draft.rawRole, subrole: draft.subrole), !WrittenFieldReading.isMasked(text) {
+                    texts.append(.init(text: text, frame: draft.frame))
+                }
+                next += values.children ?? []
+            }
+            level = next
+        }
+        return ListRowName.name(from: texts)
+    }
+
+    public func textFields(around approved: ScreenElement) async -> [ScreenElement]? {
+        guard let asked = asking(approved, "read the text fields around an element", within: Self.textFieldSweepNanoseconds) else { return nil }
+        // The reading starts at the window in front.
+        let tree = ScreenTree(asked.screen)
+        guard let whole = tree.page(of: approved) ?? asked.screen.elements.first(where: { ["AXWindow", "AXSheet"].contains($0.rawRole) })
+        else { return nil }
+        // The search of a page may not go into one that another process draws: the ones the reading saw are asked too.
+        let parts = ([whole] + tree.inside(whole).filter(ScreenTree.isPage)).map { asked.handles[$0.id] }
+        guard !parts.contains(where: { $0 == nil }) else { return nil }
+        var sweep = TextFieldSweep(attributes: asked.attributes, app: asked.screen.app)
+        return sweep.fields(in: parts.compactMap { $0 })
+    }
+
+    /// Longer than the reading of one field: it only happens when the reading of the screen left a part out.
+    private static let textFieldSweepNanoseconds: UInt64 = 150_000_000
+
+    /// The handle of `approved` in the last reading, when it still is what was approved, with that reading and a way to ask more
+    /// until the time is over.
+    private func asking(
+        _ approved: ScreenElement, _ operation: String, within limit: UInt64
+    ) -> (handle: AXUIElement, screen: AccessibilitySnapshot, handles: [ElementID: AXUIElement], attributes: AXAttributeReader)? {
+        guard approved.app?.pid != ownProcessID, environment.isProcessTrusted() else { return nil }
+        let entry = state.read { value -> (screen: AccessibilitySnapshot, handles: [ElementID: AXUIElement])? in
+            if let beside = value.beside, beside.handles[approved.id] != nil { return (beside.snapshot, beside.handles) }
+            return value.latestSnapshot.map { ($0, value.handles) }
+        }
+        guard let entry, let recorded = entry.screen.elements.first(where: { $0.id == approved.id }), let handle = entry.handles[approved.id],
+              (try? requireExternal(handle, operation: operation, element: approved.id)) != nil else { return nil }
+        let attributes = AXAttributeReader(
+            messagingTimeout: axMessagingTimeout,
+            timeBudget: AccessibilityTimeBudget(limitNanoseconds: limit, nowNanoseconds: nowNanoseconds), requests: requests)
+        guard let live = liveElement(at: handle, id: approved.id, recorded: recorded, attributes: attributes),
+              ElementIdentity.mismatch(approved: approved, live: live, approvedValueIsRedacted: true) == nil else { return nil }
+        return (handle, entry.screen, entry.handles, attributes)
+    }
+
     /// The handles are taken now, so that a reading that numbers the screen again changes nothing here.
     public func signs(of elements: [ElementID]) async -> (@Sendable () async -> [ElementSigns?])? {
         guard environment.isProcessTrusted() else { return nil }

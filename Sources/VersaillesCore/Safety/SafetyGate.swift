@@ -36,10 +36,13 @@ public struct SafetyGate: Sendable {
                          asksWithoutShortcut: Bool = true) -> SafetyEvaluation {
         // Where a link goes is believed only on a page nobody suspects, and for somebody who is there to see it.
         var context = context
-        if step.origin == .untrusted || speaker == .loudspeaker || CommonActionPolicy.hasStrongContamination(taint)
-            || context.injectionProbability.map({ !($0 < policy.injectionLogThreshold) }) == true {
+        let isSuspected = step.origin == .untrusted || CommonActionPolicy.hasStrongContamination(taint)
+            || context.injectionProbability.map({ !($0 < policy.injectionLogThreshold) }) == true
+        if isSuspected || speaker == .loudspeaker {
             context.target.opensAnotherPage = false
         }
+        // So is what is around the target, and never when the words came over the sound of this Mac.
+        context.target.settleSurroundings(believed: !isSuspected && [.person, .caller, .anyone].contains(speaker))
         let absoluteReasons = AbsoluteBlockDetector.evaluate(step: step, context: context)
         let stateIsContaminated: Bool
         if case .contaminated = taint {
@@ -207,10 +210,11 @@ public struct SafetyGate: Sendable {
             risk: risk,
             step: step,
             context: context,
+            reasons: reasons,
             applicationDisplayName: applicationDisplayName
         )
 
-        return SafetyEvaluation(
+        var evaluation = SafetyEvaluation(
             verdict: verdict,
             risk: risk,
             reasons: reasons,
@@ -220,6 +224,8 @@ public struct SafetyGate: Sendable {
             sessionRememberAllowed: sessionRememberAllowed,
             voiceApproval: .needed(for: step, risk: risk, reasons: reasons, context: context, bundleIdentifier: bundleIdentifier)
         )
+        if verdict == .confirm { evaluation.shown = ConfirmationQuestion.shown(for: step.action, context: context, reasons: reasons) }
+        return evaluation
     }
 
     /// Adjusts the origin-matrix verdict for `.openApplication` steps.
@@ -329,6 +335,7 @@ public struct SafetyGate: Sendable {
         risk: RiskLevel,
         step: ActionStep,
         context: SafetyContext,
+        reasons: [SafetyReason],
         applicationDisplayName: String? = nil
     ) -> String {
         if verdict == .block, case let .typeText(text, _) = step.action, ControlCharacterPolicy.containsForbidden(text) {
@@ -351,7 +358,7 @@ public struct SafetyGate: Sendable {
         }
         if verdict == .confirm {
             // A question the person answers with a yes or no, in their words (M10).
-            return ConfirmationQuestion.text(for: step.action, context: context)
+            return ConfirmationQuestion.text(for: step.action, context: context, reasons: reasons)
         }
         let target: String
         if verdict != .block,

@@ -151,6 +151,10 @@ public enum RiskClassifier {
             if SafetyTextAnalysis.normalized(name) == "axpress" {
                 return classifyClick(step: step, context: context)
             }
+            // More or less of a player's sound, or another moment of what it plays: the same control takes it back.
+            if context.target.surroundings.movesAPlayer, ["axincrement", "axdecrement"].contains(SafetyTextAnalysis.normalized(name)) {
+                return (.low, [])
+            }
             return (.medium, [.unknownTarget])
         case let .press(combo):
             return classifyPress(combo, step: step, context: context, policy: policy)
@@ -515,6 +519,13 @@ public enum RiskClassifier {
         }
     }
 
+    /// Whether a Return in the field of `context` may send, submit or pay: what a pasted line break could do there.
+    static func returnMayCommit(in context: SafetyContext) -> Bool {
+        guard let key = try? KeyCombo(key: "return") else { return true }
+        let step = ActionStep(id: UUID(), action: .press(key), origin: .planner)
+        return classifyReturn(step: step, context: context, policy: .default) != (.low, [])
+    }
+
     private static func classifyReturn(
         step: ActionStep,
         context: SafetyContext,
@@ -622,14 +633,15 @@ public enum RiskClassifier {
 
         if !ignoring.contains(.send), containsAny(text, [
             "send", "enviar", "publish", "publicar", "postar", "reply all", "responder a todos",
-            "transmitir", "despachar", "responder", "comentar", "tuitar",
+            "transmitir", "despachar", "responder", "comentar", "tuitar", "tweetar",
             // Review item E5.
             "encaminhar", "repassar",
         ]) || containsAny(text, ["post", "reply", "comment", "tweet"]) && !HarmlessClick.isDoneToAPost(context.target.element)
             || containsAny(text, ["forward"]) && !HarmlessClick.onlyMovesForward(context.target.element)
             || ActionVerbs.opens(context.target.element, with: .send) {
-            // A link with a page of its own goes there: what is sent is still to be written.
-            if context.target.opensAnotherPage, !takesSomethingOn(context.target),
+            // A link with a page of its own goes there, and "Responder" with nothing written opens where to write: what is sent
+            // is still to come.
+            if context.target.opensAnotherPage || onlyOpens(.writing, context.target), !takesSomethingOn(context.target),
                case let (risk, reasons) = classifyClickLike(context: context, ignoring: [.send]), risk <= .low, reasons.isEmpty {
                 return (.low, [])
             }
@@ -668,8 +680,13 @@ public enum RiskClassifier {
             return (.high, flows.contains(.banking) ? [.payment] : [.payment, .purchase])
         }
 
-        if containsAny(text, ["invite", "convidar", "grant access", "conceder acesso", "add people", "adicionar pessoas"])
+        if containsAny(text, ["invite", "convidar", "grant access", "conceder acesso", "give access", "dar acesso", "add people", "adicionar pessoas"])
             || !ignoring.contains(.sharing) && containsAny(text, ["share", "compartilhar"]) {
+            // The menu that opens still asks with whom.
+            if onlyOpens(.sharing, context.target), !ignoring.contains(.sharing), !takesSomethingOn(context.target),
+               case let (risk, reasons) = classifyClickLike(context: context, ignoring: [.sharing]), risk <= .low, reasons.isEmpty {
+                return (.low, [])
+            }
             return (.high, [.sharing])
         }
 
@@ -782,6 +799,11 @@ public enum RiskClassifier {
     static func takesSomethingOn(_ target: TargetContext) -> Bool {
         ActionVerbs.opens(target.element, with: .commit)
             || containsAny(SafetyTextAnalysis.elementText(target.element), ConfirmationCategoryPolicy.acceptingTerms)
+    }
+
+    /// Whether the press only opens where to write, or the menu that shares: the name says no more, and nothing is written around it.
+    private static func onlyOpens(_ kind: OpeningButton.Kind, _ target: TargetContext) -> Bool {
+        target.surroundings.onlyOpens && OpeningButton.kind(of: target.element) == kind
     }
 
     private static func isListItem(_ element: ScreenElement?) -> Bool {

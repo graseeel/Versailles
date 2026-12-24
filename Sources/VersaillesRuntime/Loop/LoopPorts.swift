@@ -349,6 +349,8 @@ public struct StepGateContext: Sendable {
     public var followsSensitiveApplication = false
     /// The address of the link the step presses, read just now (`StepGateContextEnrichment.linkAddress`).
     public var linkAddress: URL?
+    /// `StepGateContextEnrichment.again`.
+    public var again: StepReread?
     /// Legacy surface hints (default `false`). The coordinator never sets them; the official
     /// `SafetyStepGate` ORs them conservatively with its own raw-fact derivation. Kept so the
     /// official gate compiles against this port until Runtime/Safety drops the legacy path.
@@ -450,6 +452,8 @@ public struct StepGateContextEnrichment: Sendable {
     /// The address of the link the step presses, when its name says that it publishes (`PageLink`). Nil when it has none or
     /// it could not be read: the click is then judged by the name.
     public var linkAddress: URL?
+    /// What the reading of the screen does not say of this step, asked of the application.
+    public var again: StepReread?
 
     public init(
         injectionProbability: Double? = nil,

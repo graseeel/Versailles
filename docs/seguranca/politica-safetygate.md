@@ -101,6 +101,7 @@ O resultado da avaliação é imutável para aquele passo. Se o contexto muda �
 | `wait(milliseconds)` | `none` | sem efeito externo; duração absurda pode ser tratada como erro de planejamento, não como risco de segurança |
 | `moveMouse` ou destaque visual sem clique | `low` | pode provocar hover/tooltip, mas não altera estado de forma material |
 | `scroll`, voltar página, recarregar, zoom, navegação comum | `low` | recarregar com formulário não salvo sobe para `medium` quando houver sinal de perda de dados |
+| mudar o volume ou a posição de um tocador (`AXIncrement`, `AXDecrement`) | `low` | o mesmo controle desfaz. O nome dele tem de dizer só isso, com um tocador à vista (6.9); outros controles deslizantes ficam em `medium` |
 | abrir app comum já instalado | `low` | abrir não executa payload além do próprio app; instalador ou app desconhecido não é “comum” |
 | ativar/trazer à frente app comum já existente | `low` | muda foco sem executar payload adicional; interações posteriores têm classificação própria |
 | abrir Terminal, iTerm ou shell equivalente | `low` | somente abrir; digitar/comandos têm classificação própria |
@@ -118,6 +119,7 @@ O resultado da avaliação é imutável para aquele passo. Se o contexto muda �
 | clicar um link com um desses nomes, quando o endereço do próprio link é outra página | `low` | o link só abre onde se escreve (`PageLink`). O endereço é lido só do alvo, na hora do clique, e tem de ser `http(s)`, sem “#”, sem usuário ou senha, sem arquivo para baixar e com outro caminho ou outro site. Pergunta como antes: botão, link sem endereço ou da mesma página (também com outra consulta depois do “?”), nome que paga, aceita, apaga, instala ou convida, página de pagamento, de banco ou de conversa, fala que pode ser do alto-falante, texto suspeito |
 | clicar “salvar post”, “like comment”, “traduzir post”, “ocultar tweet” | `low` | o post é a coisa, não o ato: o verbo não publica nada (`HarmlessClick.isDoneToAPost`). “Post reply”, “Save and post” e “Save comment” seguem na linha de cima |
 | clicar em “responder” só para abrir o comentário que a pessoa pediu | `high`, sem pergunta | nada sai nesse clique; a pergunta vem ao publicar, com o autor e o texto. Com diálogo aberto ou texto em algum campo, pergunta como antes |
+| clicar “responder”, “comentar”, “encaminhar” ou “compartilhar” quando só abre o lugar de escrever ou o menu | `low` | nada sai nesse clique (6.9). Com texto já escrito em volta, com alguém escolhido ou na dúvida, o risco é o do envio ou do compartilhamento |
 | submeter formulário comum sem pagamento/credencial/exclusão | `medium` | pode criar ou alterar dados, mas não é necessariamente irreversível |
 | submeter formulário com documentos, dados financeiros, saúde, credenciais ou efeito legal | `high` | sensibilidade do payload ou do destino eleva o risco |
 | pagar, comprar, assinar, transferir, negociar ativo, confirmar checkout | `high` | perda financeira direta ou compromisso duradouro |
@@ -293,6 +295,30 @@ Num campo de texto em foco, fora de senha, pagamento, banco, formulário sensív
 - **Apagar** (Delete e Delete para a frente, com ou sem Option) não pergunta quando a fala pediu para tirar algo (“apaga o coração”, “tira o emoji”, “clear the text”) ou disse a tecla. “Não apaga”, “apaga amanhã” e “como apagar…?” não pedem.
 - **Selecionar, mover o cursor e desfazer** não perguntam, também Command+Shift com as setas.
 - Return, Enter, recortar, colar e Command+Delete seguem as regras de antes. O que veio da página, de texto suspeito ou do alto-falante também.
+
+### 6.9 O que a pergunta diz, e o que não faz mal (24/12/2026)
+
+**A pergunta diz o que vai acontecer** (`ConfirmationQuestion`). O que está em volta do passo vem da leitura da tela e, quando ela não basta, de uma pergunta feita ao próprio app na hora (`StepSurroundings`, `StepReread`). Só mudam as palavras: o veredito, o risco e o que vale como “sim” continuam vindo da ação.
+
+- **Lixo e itens de uma lista:** “Mover “convite.png” e mais 4 itens para o Lixo?”. Um nome sozinho só aparece quando há um item só. Sem uma contagem certa, “os itens selecionados”. Ao lado de outros, o nome vai até 24 letras, para a conta não sair da vista.
+- **Enviar:** “Enviar “Vou sim” para Pedro em Conversa?”, com até 200 caracteres do que está escrito no campo, sem partir palavra. Para quem, só pelo campo “Para” preenchido ou pelo título da janela, quando ele é o nome da conversa aberta. Na dúvida, sem o nome. Sem texto legível, a pergunta fica com a tecla ou o botão.
+- **Texto selecionado:** “Trocar o texto selecionado por “…”?” e “Apagar o texto selecionado em Notas?”. Sem saber da seleção, “Apagar texto no campo…”, nunca “Apagar o campo”.
+- **Um texto comprido vai para o fim, só na pílula:** “Enviar para Pedro em Conversa: “…”?”, “Publicar em Conversa: “…”?”, “Trocar o texto selecionado em Notas por este: “…”?” e “Apagar o texto selecionado em Notas: “…”?”. A pílula mostra duas linhas e rola o resto, e para quem vai não pode depender de rolar. Vale quando o texto passa de 30 bytes em UTF-8 (umas 30 letras; um emoji conta por quatro ou mais). Só o tamanho do texto decide: se o endereço do site contasse, um texto curto é que sairia da vista.
+- **O que foi lido da tela só é desenhado na pílula** (`SafetyEvaluation.shown`). A voz, os eventos e os relatórios ficam com a pergunta sem ele (“Enviar o texto escrito em Conversa?”). A voz pode ser um serviço de fora, e uma mensagem com “não” ou “pode mandar” esconderia a resposta de quem fala por cima da leitura.
+- Senha, cartão e dado pessoal passam pelo mesmo filtro, antes do corte. O campo que a leitura esconde continua escondido.
+
+**O que não faz mal não pergunta.** Vale para `person`, `caller` e `anyone`, sem texto suspeito na tela. Com `overheard`, com `loudspeaker` ou num passo `.untrusted`, nada muda.
+
+| O quê | Não pergunta | Continua perguntando |
+|---|---|---|
+| “Responder”, “Responder a todos”, “Encaminhar”, “Comentar” (`OpeningButton`) | o nome inteiro é um desses e nada está escrito no item, no diálogo ou na janela do botão | já há um texto; a leitura não veio inteira e o app não disse o resto; “Encaminhar” num diálogo, com quem recebe já escolhido; “Enviar”, “Publicar”, “Postar” e “Tweetar”, sempre |
+| “Compartilhar” | o nome não diz mais nada, sem diálogo aberto, sem chamada em andamento e sem legenda ao lado: só abre o menu | “Compartilhar agora”, “Compartilhar tela”, convidar, dar acesso, e “Compartilhar” num diálogo |
+| volume e posição de um tocador | o nome do controle diz só isso e há um tocador à vista | qualquer outro controle deslizante |
+| ⌘Home e ⌘End num texto; no Finder, as teclas do menu Ir que abrem uma pasta | sempre | as mesmas teclas em outro app; “Conectar ao Servidor” |
+| Return num item do Finder | deixa escrever o nome | com um diálogo na frente, ou na janela que conecta a um servidor |
+| Return num documento de uma página (`DocumentPage`) | o campo tem várias linhas, ocupa mais da metade da página, e nenhum botão dela envia, publica, comenta, paga, confirma ou aceita | conversa, comentário, terminal, diálogo aberto, texto selecionado, leitura cortada |
+| copiar e colar | a fala pediu exatamente isso | Terminal, senha, pagamento, gerenciador de senhas; colar um texto que não pôde ser conferido, ou com quebra de linha num lugar em que Return envia |
+| “Fechar outras abas” | a fala pediu para fechar as outras | “fecha a aba”, num botão que fecha várias |
 
 ## 7. Regras de contaminação (taint)
 

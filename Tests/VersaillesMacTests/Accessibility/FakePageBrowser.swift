@@ -176,6 +176,8 @@ final class FakePageBrowser: @unchecked Sendable {
                 case .controls: Self.controls.contains(child.role)
                 case .links: child.role == "AXLink"
                 case .texts: child.role == "AXStaticText"
+                case .textFields: ["AXTextField", "AXTextArea", "AXComboBox"].contains(child.role)
+                case .frames: child.role == "AXWebArea"
                 }
                 if isWanted, !child.isLeftOut, child.isVisible || !asked.visibleOnly { found.append(child.handle) }
                 visit(child)

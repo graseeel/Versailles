@@ -3155,7 +3155,9 @@ public actor SessionCoordinator {
         } else {
             await dependencies.overlay.showAnswer(reply, isComplete: true)
         }
-        await speakReply(reply, generation: generation)
+        // "Era só isso, obrigada" may be for whoever came to the door: aloud, only to who called.
+        let isCalled = transcript.origin != .openMicrophone || Addressing.saysTheName(TextNormalizer.words(TextNormalizer.normalize(transcript.text)))
+        if !talk.kind.isCourtesy || isCalled { await speakReply(reply, generation: generation) }
         guard canContinueGeneration(generation) else { return true }
         await emitTiming(stage: .turnFinished, turnID: turnID, detail: "answered")
         await transition(to: .idle, detail: nil, expectedGeneration: generation)
@@ -3337,8 +3339,9 @@ public actor SessionCoordinator {
             var isPrivate = Self.isPrivate(observation), forgets = isPrivate
             if !isPrivate, let provider = dependencies.gateContextEnrichmentProvider {
                 let page = await Self.look(at: observation.snapshot, provider)
-                // A word in the name of the page is enough to keep words in doubt from a model, unless it is only of a headline.
-                isPrivate = !page.sensitiveFlows.subtracting(page.headlineFlows).isDisjoint(with: Self.moneyFlows)
+                // A word in the name of the page is enough to keep words in doubt from a model, unless it is only of a headline. So is what the
+                // window shows, with no word of it in the name.
+                isPrivate = page.showsMoney || !page.sensitiveFlows.subtracting(page.headlineFlows).isDisjoint(with: Self.moneyFlows)
                 forgets = Self.isOfMoney(page)
             }
             if isPrivate {

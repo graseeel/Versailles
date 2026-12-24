@@ -463,6 +463,10 @@ public struct StepGateContextEnrichment: Sendable {
     /// Those of `sensitiveFlows` whose word is surely only of a headline: a post, the news, a product, and nothing on the page that pays.
     /// Words that may be for somebody else go to a model there, and on no other page about money. Whatever is in doubt is not here.
     public var headlineFlows: Set<SensitiveFlow> = []
+    /// The window itself, a page or not, has a button that pays, a card, a balance, a bid or a bet (`MoneyOnScreen`), whatever its name. Words
+    /// that may be for somebody else stay on this Mac. The gate asks nothing because of it, and nothing is forgotten. Only looked for when
+    /// the window alone is asked about, and not under each step.
+    public var showsMoney = false
     public var expectedConfirmationTerms: [String]
     public var url: URL?
     /// True when the front app is a web page (a browser, or an app showing an `AXWebArea`), even when its

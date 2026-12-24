@@ -453,8 +453,9 @@ public final class RecentConversation: Sendable {
         }
         if case let .clock(question, _)? = last.thread, let place = question.goOn(request)?.place, StandaloneQuestion.isAroundHere(place) { return false }
         // "Lá venta amanhã", "e no sábado": of what was just answered or searched for. A sum has neither place nor day, and the clock has its own.
+        // With no "?" and nothing of that in what was asked, they are in doubt (`mayGoOn`).
         if last.thread == nil, last.isAnswer || last.searchedFor != nil, isWithin(Self.questionWindow),
-           StandaloneQuestion.goesOnWithThePlaceOrTheDay(request) { return true }
+           StandaloneQuestion.goesOnWithThePlaceOrTheDay(request, after: UncertainAnswer.askedAbout(exchanges(now: now))) { return true }
         guard last.isAnswer, isWithin(Self.questionWindow),
               StandaloneQuestion.goesOnWithAnAnswer(request, needsQuestionWord: last.thread != nil) else { return nil }
         return true

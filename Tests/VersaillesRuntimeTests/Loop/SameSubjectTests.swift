@@ -30,10 +30,64 @@ struct SameSubjectTests {
     }
 
     @Test("so is an answer", arguments: [
-        ("Lá venta amanhã", "pt-BR"), ("e no sábado", "pt-BR"), ("nessa cidade faz calor em janeiro", "pt-BR"), ("does it snow there in July", "en-US"), ("and tomorrow", "en-US"),
+        ("Lá venta amanhã", "pt-BR"), ("e no sábado?", "pt-BR"), ("nessa cidade faz calor em janeiro", "pt-BR"), ("does it snow there in July", "en-US"), ("and tomorrow?", "en-US"),
     ])
     func afterAnAnswer(_ said: String, _ locale: String) {
         #expect(goesOn(said, after: .init(said: "Qual é a capital da Austrália?", outcome: .answered("Camberra.")), locale: locale) == true)
+    }
+
+    private static let rain = RecentConversation.Exchange(said: "Vai chover em Gramado no sábado?", outcome: .answered("Sim, à tarde."))
+    private static let capital = RecentConversation.Exchange(said: "Qual é a capital da Austrália?", outcome: .answered("Camberra."))
+    private static let here = RecentConversation.Exchange(said: "Vai chover amanhã?", outcome: .answered("Não."))
+
+    /// Somebody tells the person beside them about the same trip: with no "?" and nothing of the sky, only the model can tell.
+    @Test("what is told of the place to somebody there is in doubt", arguments: [
+        "vai ficar cheio lá no sábado", "lá tem jogo amanhã", "vai ter show lá amanhã", "tem missa lá no domingo", "lá tem promoção hoje", "tá fechado lá hoje", "lá tem prova na segunda",
+        "nessa cidade tem rodeio em maio", "lá fica lotado no feriado", "it's packed there on Saturday", "is it full there on Sunday", "vai ser corrido lá na sexta", "lá é bonito no outono",
+    ])
+    func whatIsToldOfThePlace(_ said: String) {
+        for before in [Self.rain, Self.capital] { #expect(goesOn(said, after: before) == nil, "\(before.said)") }
+    }
+
+    /// The sky of a place needs one to have been asked about: "lá chove amanhã" is of somewhere else after "vai chover amanhã?".
+    @Test("the sky is only of a place that was named", arguments: ["lá chove amanhã", "vai fazer sol lá no domingo", "lá faz frio em julho", "tá frio lá hoje", "nessa cidade neva em julho", "will it rain there tomorrow"])
+    func theSkyOfAPlace(_ said: String) {
+        for before in [Self.rain, Self.capital] { #expect(goesOn(said, after: before) == true, "\(before.said)") }
+        for before in [Self.here, .init(said: "quem escreveu Dom Casmurro?", outcome: .answered("Machado de Assis."))] {
+            #expect(goesOn(said, after: before) == nil && goesOn(said + "?", after: before) == true, "\(before.said)")
+        }
+    }
+
+    /// "E sexta" goes on with what has a day: the weather, the hours of something, what happens somewhere.
+    @Test("another day is only of what has one", arguments: ["e sexta", "e amanhã", "e no fim de semana", "e em julho", "and tomorrow", "and on Sunday morning"])
+    func anotherDay(_ said: String) {
+        for before in [
+            Self.rain, Self.here, .init(said: "que horas abre o mercado municipal?", outcome: .answered("Às 7h.")), .init(said: "o museu do centro abre hoje?", outcome: .answered("Abre.")),
+            .init(said: "What time does the library close?", outcome: .answered("At 8 pm.")), .init(said: "tem feira em Olinda?", outcome: .answered("Tem.")),
+        ] { #expect(goesOn(said, after: before) == true, "\(before.said)") }
+        for before in [
+            Self.capital, .init(said: "quem escreveu Dom Casmurro?", outcome: .answered("Machado de Assis.")), .init(said: "o que é fotossíntese?", outcome: .answered("É como a planta faz energia.")),
+            .init(said: "What is the capital of Australia?", outcome: .answered("Canberra.")),
+        ] {
+            #expect(goesOn(said, after: before) == nil, "\(before.said)")
+            #expect(goesOn(said + "?", after: before) == true, "\(before.said)")
+        }
+    }
+
+    /// The place stays the one asked about while the questions lean on it.
+    @Test func thePlaceIsKeptThroughTheQuestions() {
+        let conversation = RecentConversation()
+        for exchange in [Self.rain, .init(said: "e no domingo?", outcome: .answered("Não."))] { conversation.note(exchange, at: Self.start) }
+        let now = Self.start.advanced(by: .seconds(5))
+        #expect(conversation.goesOn("lá venta muito", locale: "pt-BR", now: now) == true && conversation.goesOn("e segunda", locale: "pt-BR", now: now) == true)
+    }
+
+    /// In doubt, and not lost: the model is asked, and may say that it is for somebody there.
+    @Test("what is in doubt is still asked about", arguments: ["lá tem jogo amanhã", "tem missa lá no domingo", "e sexta", "lá é bonito no outono"])
+    func inDoubtItIsAsked(_ said: String) {
+        let conversation = RecentConversation()
+        conversation.note(Self.capital, at: Self.start)
+        #expect(conversation.mayGoOn(said, locale: "pt-BR", now: Self.start.advanced(by: .seconds(5))))
     }
 
     @Test("a sum, the time and a page that was only opened are none", arguments: ["Lá venta amanhã", "e amanhã", "tem estacionamento lá?"])

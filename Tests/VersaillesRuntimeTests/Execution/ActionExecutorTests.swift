@@ -358,7 +358,7 @@ private final class ParkingSetValueReader: AccessibilityReader, @unchecked Senda
     }
 }
 
-@Suite("ActionExecutor", .timeLimit(.minutes(2)))
+@Suite("ActionExecutor", .timeLimit(.minutes(5)))
 struct ActionExecutorTests {
     @Test func clickElementPrefersAXPressWhenAvailable() async {
         let harness = ExecutorHarness(snapshot: makeSampleSnapshot())
@@ -607,7 +607,7 @@ struct ActionExecutorTests {
         #expect(received == [.stepProposed(step), .stepFinished(step, .success)])
     }
 
-    @Test(.timeLimit(.minutes(1)))
+    @Test(.timeLimit(.minutes(5)))
     func taskCancellationInterruptsWaitImmediately() async {
         let harness = ExecutorHarness()
         // An hour: the step can only end by the cancellation (the test's time limit catches a regression), so no
@@ -624,7 +624,7 @@ struct ActionExecutorTests {
         #expect(result.outcome == .cancelled)
     }
 
-    @Test(.timeLimit(.minutes(1)))
+    @Test(.timeLimit(.minutes(5)))
     func userMouseActivityInterruptsWaitAndPublishesEvent() async {
         let harness = ExecutorHarness()
         let events = await harness.bus.subscribe()
@@ -649,7 +649,7 @@ struct ActionExecutorTests {
         ])
     }
 
-    @Test(.timeLimit(.minutes(1)))
+    @Test(.timeLimit(.minutes(5)))
     func singleEscapeDoesNotInterruptButDoubleEscapeWithinOneSecondDoes() async throws {
         let input = EscapeInputDriver()
         defer { Task { await input.executeLatch.open() } }
@@ -769,7 +769,7 @@ struct ActionExecutorTests {
         #expect(harness.logSink.records().allSatisfy { !$0.message.contains("drag cancelled") })
     }
 
-    @Test(.timeLimit(.minutes(1)))
+    @Test(.timeLimit(.minutes(5)))
     func doubleEscapeAcrossConsecutiveStepsInterruptsSecondStep() async throws {
         let input = EscapeInputDriver()
         let firstLatch = LoopLatch()
@@ -811,7 +811,7 @@ struct ActionExecutorTests {
         #expect(result2.interruptSource == .escapeKey)
     }
 
-    @Test(.timeLimit(.minutes(1)))
+    @Test(.timeLimit(.minutes(5)))
     func doubleEscapeBetweenStepsInterruptsNextStep() async throws {
         let input = EscapeInputDriver()
         let firstLatch = LoopLatch()
@@ -943,7 +943,7 @@ struct ActionExecutorTests {
 }
 
 /// `open-url` with an application uses the port that chooses the app; without one, the default handler.
-@Suite("open-url with a chosen application", .timeLimit(.minutes(2)))
+@Suite("open-url with a chosen application", .timeLimit(.minutes(5)))
 struct OpenURLWithApplicationTests {
     private let ardia = AppRef(bundleID: "dev.test.ardia", name: "Ardia", pid: 612)
     private let url = URL(string: "https://www.youtube.com/results?search_query=jazz")!

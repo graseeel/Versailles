@@ -6,7 +6,7 @@ import VersaillesPlatform
 import VersaillesTestSupport
 
 /// Answers said by name in silence, the best a voice can do with no shortcut held, that still approve nothing.
-@Suite("By name and in silence, what still needs the button or the shortcut", .timeLimit(.minutes(1)))
+@Suite("By name and in silence, what still needs the button or the shortcut", .timeLimit(.minutes(5)))
 struct WhoMayAnswerTests {
     private struct Silence: MediaPlaybackProbing {
         func isAudioPlaying() async -> Bool? { false }

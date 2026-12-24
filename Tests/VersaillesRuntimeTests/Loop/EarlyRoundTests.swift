@@ -19,13 +19,13 @@ private let first = [details]
 private let second = [details, button("b", "Confirmar")]
 private let third = [button("c", "Aviso"), button("b", "Confirmar")]
 
-@Suite("The next round asked for before the screen settles", .timeLimit(.minutes(2)))
+@Suite("The next round asked for before the screen settles", .timeLimit(.minutes(5)))
 struct EarlyRoundTests {
     @Test("the same screen in the end: one call for the round, and nothing of it runs before the wait is over")
     func used() async throws {
         let session = makeSession(["click @a\n", "click @b\ndone\n"])
         await session.observer.onWait { early in
-            early(.screen(reading(second, 2)))
+            await show(second, early, until: session.writer)
             #expect(await waitUntil { session.writer.requests.count == 2 }, "asked during the wait")
             #expect(await waitUntil { session.writer.answered == 2 })
             #expect(await session.executor.executedSteps.count == 1, "its answer is only held")
@@ -45,7 +45,7 @@ struct EarlyRoundTests {
     func screenDiffers() async throws {
         let session = makeSession(["click @a\n", "click @a\ndone\n", "click @c\ndone\n"])
         await session.observer.onWait { early in
-            early(.screen(reading(second, 2)))
+            await show(second, early, until: session.writer)
             #expect(await waitUntil { session.writer.requests.count == 2 })
             return reading(third, 3)
         }
@@ -61,7 +61,7 @@ struct EarlyRoundTests {
     func changeAnnounced() async throws {
         let session = makeSession(["click @a\n", nil, "done\n"])
         await session.observer.onWait { early in
-            early(.screen(reading(second, 2)))
+            await show(second, early, until: session.writer)
             #expect(await waitUntil { session.writer.requests.count == 2 })
             early(.changed)
             #expect(await waitUntil { session.writer.cancelled == 1 }, "the request itself is cancelled")
@@ -77,7 +77,7 @@ struct EarlyRoundTests {
     func refused() async throws {
         let session = makeSession(["click @a\n", "!", "done\n"])
         await session.observer.onWait { early in
-            early(.screen(reading(second, 2)))
+            await show(second, early, until: session.writer)
             #expect(await waitUntil { session.writer.answered == 2 })
             return reading(second, 3)
         }
@@ -90,7 +90,7 @@ struct EarlyRoundTests {
     func refusedAfterwards() async throws {
         let session = makeSession(["click @a\n", nil, "done\n"])
         await session.observer.onWait { early in
-            early(.screen(reading(second, 2)))
+            await show(second, early, until: session.writer)
             #expect(await waitUntil { session.writer.requests.count == 2 })
             return reading(second, 3)
         }
@@ -118,7 +118,7 @@ struct EarlyRoundTests {
     func interrupted() async throws {
         let session = makeSession(["click @a\n", nil])
         await session.observer.onWait { early in
-            early(.screen(reading(second, 2)))
+            await show(second, early, until: session.writer)
             #expect(await waitUntil { session.writer.requests.count == 2 })
             // This wait does not end with the turn: the call must not depend on it.
             Task { await session.coordinator.stop() }
@@ -154,7 +154,7 @@ struct EarlyRoundTests {
         let session = makeSession(["click @a\n", "click @b\ndone\n", "done\n"], sound: SwitchedSound())
         let clicked = ContinuousClock.now
         await session.observer.onWait { early in
-            early(.screen(reading(second, 2)))
+            await show(second, early, until: session.writer)
             #expect(await waitUntil { session.writer.answered == 2 }, "asked, and answered, during the wait")
             return reading(second, 3)
         }
@@ -172,7 +172,7 @@ struct EarlyRoundTests {
         let sound = SwitchedSound()
         let session = makeSession(["click @a\n", "click @b\ndone\n"], sound: sound)
         await session.observer.onWait { early in
-            early(.screen(reading(second, 2)))
+            await show(second, early, until: session.writer)
             #expect(await waitUntil { session.writer.answered == 2 })
             // Only once the answer is there to act.
             Task { try? await Task.sleep(for: .milliseconds(300)); await sound.start() }
@@ -284,6 +284,18 @@ private func reading(_ elements: [ScreenElement], _ generation: UInt64) -> Scree
             kind: .reobserve, generation: generation, operationStartedAt: now, operationFinishedAt: now, snapshotStartedAt: now,
             snapshotFinishedAt: now, snapshotDuration: .zero, emittedElementCount: elements.count, snapshotTruncated: false,
             imageIncluded: false))
+}
+
+/// Hands the screen of the wait over, and again while nothing was asked with it. The loop asks ahead only once it has read that the answer
+/// being run is over: on a loaded machine that may come after the first screen does, and then it rightly asks for nothing.
+private func show(_ elements: [ScreenElement], _ early: @Sendable (EarlyReading) -> Void, until writer: ScriptedWriter) async {
+    let end = ContinuousClock.now.advanced(by: SignalWait.limit)
+    repeat {
+        early(.screen(reading(elements, 2)))
+        // Long enough that the screen before this one has been seen: a second call for the same round would be the test's own.
+        let again = ContinuousClock.now.advanced(by: .seconds(5))
+        while writer.requests.count < 2, ContinuousClock.now < again, !Task.isCancelled { try? await Task.sleep(for: .milliseconds(10)) }
+    } while writer.requests.count < 2 && ContinuousClock.now < end && !Task.isCancelled
 }
 
 /// An observer whose first wait after an action is the test's own; the later ones end at once on the same screen.

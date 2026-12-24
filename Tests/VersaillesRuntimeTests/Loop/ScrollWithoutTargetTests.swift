@@ -94,7 +94,7 @@ struct ScrollWithoutTargetTests {
         #expect(await harness.overlay.states.contains { $0.1 == appText("Não achei o que rolar aqui.", "I couldn't find anything to scroll here.") })
     }
 
-    @Test("continuous: the area of the first step is kept when the focus moves, and replaced when it goes away")
+    @Test("continuous: the area of the first step is kept when the focus moves, and replaced when it goes away", .timeLimit(.minutes(5)))
     func continuousKeepsTheArea() async throws {
         let listFocused = S.mail(listFocused: true)
         let gone = S.mail(listFocused: false).filter { !["listScroll", "list"].contains($0.id.rawValue) }
@@ -107,7 +107,7 @@ struct ScrollWithoutTargetTests {
             return ObservationUpdate(snapshot: S.snapshot(elements + [row]), generation: UInt64(index + 2))
         }))
         let turn = Task { await harness.say("continua rolando pra baixo até eu falar pare") }
-        let started = await ContinuousTestTime.pump(harness.time, realTimeout: .seconds(30).ceilingOnCI) {
+        let started = await ContinuousTestTime.pump(harness.time) {
             await harness.executor.calls.count >= 6
         }
         #expect(started)

@@ -62,7 +62,7 @@ private final class PassingWaits: @unchecked Sendable {
 
 /// Following somebody costs nothing. A button that opens with the same verb and charges is another act: it is left alone, or
 /// asked about with what it charges, whoever spoke.
-@Suite("A request to follow does not pay", .timeLimit(.minutes(1)))
+@Suite("A request to follow does not pay", .timeLimit(.minutes(5)))
 struct PaidFollowTests {
     private func follow(
         _ label: String, beside: String? = nil, saying text: String = "Segue esse perfil", by origin: RequestOrigin

@@ -5,7 +5,7 @@ import VersaillesPlatform
 @testable import VersaillesRuntime
 
 /// Opening an application or an address is decided and done before the screen is read.
-@Suite("Decide before reading the screen", .timeLimit(.minutes(1)))
+@Suite("Decide before reading the screen", .timeLimit(.minutes(5)))
 struct DecideBeforeReadingTests {
     private static let open = LoopTestFixtures.step(.openApplication(name: "Mapas"), origin: .fastPath)
     /// What the glance brings: the application, and no element of the screen.

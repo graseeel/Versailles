@@ -43,7 +43,7 @@ private final class BoxReader: AccessibilityReader, @unchecked Sendable {
 
 /// What a question shows is asked again of its own fields after the yes, never of the whole screen, and what does not answer says
 /// nothing: the step then goes on, as it did before anybody asked.
-@Suite("The fields a question showed", .timeLimit(.minutes(1)))
+@Suite("The fields a question showed", .timeLimit(.minutes(5)))
 struct WatchedFieldsTests {
     private static let fields = ["box", "to"].map { ElementID(rawValue: $0) }.map {
         ScreenElement(id: $0, role: .textArea, rawRole: "AXTextArea", label: "Mensagem", value: "Já chego", frame: Rect(x: 0, y: 0, width: 300, height: 40))

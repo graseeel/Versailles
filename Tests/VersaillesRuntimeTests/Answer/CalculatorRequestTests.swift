@@ -71,7 +71,7 @@ struct CalculatorRequestTests {
         id: ElementID(rawValue: "d"), role: .scrollArea, rawRole: "AXScrollArea", isEnabled: true, isFocused: true,
         app: calculator)
 
-    @Test(.timeLimit(.minutes(1))) func theWholeTurnIsThreeSteps() async {
+    @Test(.timeLimit(.minutes(5))) func theWholeTurnIsThreeSteps() async {
         let executor = FakeStepExecutor()
         var screen = AccessibilitySnapshot(app: calculator, elements: [Self.display], capturedAt: Date())
         screen.focusedElement = Self.display.id

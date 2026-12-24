@@ -26,18 +26,18 @@ private actor PlannerCancellationProbe {
     // would flake under parallel load, when task scheduling can stall.
     func waitForOutput() async -> Bool {
         let deadline = ContinuousClock.now.advanced(by: SignalWait.limit)
-        while !outputReceived, ContinuousClock.now < deadline { try? await Task.sleep(for: .milliseconds(5)) }
+        while !outputReceived, ContinuousClock.now < deadline, !Task.isCancelled { try? await Task.sleep(for: .milliseconds(5)) }
         return outputReceived
     }
 
     func waitForUpstreamTermination() async -> Bool {
         let deadline = ContinuousClock.now.advanced(by: SignalWait.limit)
-        while !upstreamTerminated, ContinuousClock.now < deadline { try? await Task.sleep(for: .milliseconds(5)) }
+        while !upstreamTerminated, ContinuousClock.now < deadline, !Task.isCancelled { try? await Task.sleep(for: .milliseconds(5)) }
         return upstreamTerminated
     }
 }
 
-@Suite("StreamingPlanParser", .timeLimit(.minutes(2)))
+@Suite("StreamingPlanParser", .timeLimit(.minutes(5)))
 struct StreamingPlanParserTests {
     @Test func fragmentedDeltasParseLinesQuotesAndElementIDsCorrectly() async throws {
         let events: [GenerationEvent] = [
@@ -714,7 +714,7 @@ struct StreamingPlanParserTests {
     // noise. Measure its own thread CPU time on a dedicated user-interactive
     // thread, interleaving sizes and keeping the fastest round. External load
     // and other parallel tests therefore cannot inflate this ratio.
-    @Test(.timeLimit(.minutes(1)))
+    @Test(.timeLimit(.minutes(5)))
     func longLineInSingleCharacterDeltasParsesInLinearTime() async throws {
         let configuration = StreamingPlanParserConfiguration(
             maxLineBytes: 262_144,

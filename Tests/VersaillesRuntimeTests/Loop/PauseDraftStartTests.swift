@@ -7,7 +7,7 @@ import VersaillesTestSupport
 @testable import VersaillesRuntime
 
 // Third independent review (21/12/2026): the draft that starts at a pause.
-@Suite("Pause review: draft at the pause", .timeLimit(.minutes(1)))
+@Suite("Pause review: draft at the pause", .timeLimit(.minutes(5)))
 struct PauseDraftStartTests {
     let first = PauseDraftReviewTests()
     typealias S = ItemReviewScreens

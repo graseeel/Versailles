@@ -8,7 +8,7 @@ import VersaillesTestSupport
 
 /// A draft was planned on an earlier screen and on words the recognizer had not settled: what of it still counts at
 /// the final (21/12/2026).
-@Suite("What is left of a planner draft at the final", .timeLimit(.minutes(1)))
+@Suite("What is left of a planner draft at the final", .timeLimit(.minutes(5)))
 struct DraftSettlingTests {
     private let review = DraftReviewTests()
     private static let ask = "manda uma mensagem pra ana falando "

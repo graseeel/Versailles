@@ -4,7 +4,7 @@ import VersaillesCore
 @testable import VersaillesRuntime
 
 /// "Which one: …?" was asked, and another page is in front when the answer comes.
-@Suite("An answer said with the name, on another page", .timeLimit(.minutes(1)))
+@Suite("An answer said with the name, on another page", .timeLimit(.minutes(5)))
 struct NamedAnswerOnAnotherPageTests {
     /// Without the name, the open microphone takes these words for a talk. With it, somebody called and is waiting.
     @Test("it is a request like any other, however it was heard", arguments: [

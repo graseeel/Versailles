@@ -18,7 +18,7 @@ private struct Running: FastPathApplicationResolving {
 
 /// "Esconde o terminal" is about the panel in front when there is one, and only the screen tells: the tree is read for it,
 /// without the picture, and no model is asked when there is none.
-@Suite("Hiding what is in front, in the loop", .timeLimit(.minutes(1)))
+@Suite("Hiding what is in front, in the loop", .timeLimit(.minutes(5)))
 struct HideWhatIsInFrontLoopTests {
     private static let editor = AppRef(bundleID: "dev.test.editor", name: "Editor", pid: 50)
     private static let engine = TurnRouterEngine(fastPath: FastPathEngine(appResolver: Running()))

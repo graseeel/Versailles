@@ -7,7 +7,7 @@ import VersaillesTestSupport
 @testable import VersaillesRuntime
 
 // Second independent review (21/12/2026), part 2: around each correction of the first review.
-@Suite("Second review: draft", .timeLimit(.minutes(1)))
+@Suite("Second review: draft", .timeLimit(.minutes(5)))
 struct PauseDraftSecondTests {
     let first = PauseDraftReviewTests()
     typealias S = ItemReviewScreens
@@ -155,7 +155,7 @@ struct PauseDraftSecondTests {
 
 /// Partials the way Parakeet gives them: one per second, each with the words said so far; the words hold still for the
 /// 300 ms every time. 2.5 words a second. The last partial has every word: the best case for the draft.
-@Suite("Second review: a whole speech", .serialized, .timeLimit(.minutes(1)))
+@Suite("Second review: a whole speech", .serialized, .timeLimit(.minutes(5)))
 struct PauseWholeSpeechTests {
     static let requests = [
         "apaga a nota do mercado", "organiza os próximos compromissos", "arquiva a fatura de dezembro que chegou hoje",

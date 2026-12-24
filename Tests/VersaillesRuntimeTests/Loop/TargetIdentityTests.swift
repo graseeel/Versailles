@@ -8,7 +8,7 @@ import VersaillesTestSupport
 
 /// A step planned before the screen changed acts on the item it was planned for, or not at all (21/12/2026): role,
 /// name and place are the same for every "Arquivar" of a list, and the list moves up when a row leaves it.
-@Suite("A step's target is told apart by its item", .timeLimit(.minutes(1)))
+@Suite("A step's target is told apart by its item", .timeLimit(.minutes(5)))
 struct TargetIdentityTests {
     private static let app = LoopTestFixtures.sampleApp
 

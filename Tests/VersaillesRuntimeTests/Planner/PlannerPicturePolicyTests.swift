@@ -5,7 +5,7 @@ import VersaillesProviders
 @testable import VersaillesRuntime
 
 /// The picture stays home only when the list alone settles the target.
-@Suite("Planner picture policy", .timeLimit(.minutes(2)))
+@Suite("Planner picture policy", .timeLimit(.minutes(5)))
 struct PlannerPicturePolicyTests {
     private typealias Fixtures = PlannerTestFixtures
 

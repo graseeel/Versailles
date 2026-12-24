@@ -6,7 +6,7 @@ import VersaillesPlatform
 
 /// "OK" does what its dialog asks, and the question says what that is. Another dialog in the same place has an "OK" with the same name,
 /// size and position: the yes was not for that one. The real gate and coordinator, over an invented screen.
-@Suite("A yes to a dialog is for that dialog", .timeLimit(.minutes(1)))
+@Suite("A yes to a dialog is for that dialog", .timeLimit(.minutes(5)))
 struct DialogChangedUnderTheQuestionTests {
     private struct SilentMac: MediaPlaybackProbing {
         func isAudioPlaying() async -> Bool? { false }

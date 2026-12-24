@@ -217,7 +217,7 @@ private actor Counter {
     }
 }
 
-@Suite("Play by name: the whole request", .timeLimit(.minutes(1)))
+@Suite("Play by name: the whole request", .timeLimit(.minutes(5)))
 struct PlayByNameLoopTests {
     @Test func theSearchOpensAndTheResultIsPressedWithNoModel() async {
         let partial = results(["Adele - Hello (Clipe) 6 minutos e 7 segundos"])

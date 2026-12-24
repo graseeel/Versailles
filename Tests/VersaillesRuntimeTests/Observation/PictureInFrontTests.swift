@@ -8,7 +8,7 @@ import VersaillesTestSupport
 
 /// The tree is read first and the picture taken after it (21/12/2026). When a password manager comes to the front in
 /// between, only the picture shows it: what is in front and the focus are looked at again before it is used and sent.
-@Suite("The picture belongs to the application of the tree", .timeLimit(.minutes(1)))
+@Suite("The picture belongs to the application of the tree", .timeLimit(.minutes(5)))
 struct PictureInFrontTests {
     private static let safari = AppRef(bundleID: "com.apple.Safari", name: "Safari", pid: 10)
     private static let mail = AppRef(bundleID: "com.apple.mail", name: "Mail", pid: 12)

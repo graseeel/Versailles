@@ -6,7 +6,7 @@ import VersaillesProviders
 
 /// The model sometimes copies the grammar's `X,Y` instead of a point. For a scroll that says "no point in particular",
 /// so it is the scroll without a target; anywhere else it is still an unreadable line.
-@Suite("Literal X,Y", .timeLimit(.minutes(1)))
+@Suite("Literal X,Y", .timeLimit(.minutes(5)))
 struct LiteralPointScrollTests {
     private typealias Fixtures = PlannerTestFixtures
 

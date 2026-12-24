@@ -198,3 +198,59 @@ struct WebSearchPageTests {
         #expect(SearchSites.webSearchPage(forUtterance: text) == nil)
     }
 }
+
+@Suite("Which page is a site's, and which search is")
+struct SiteInFrontTests {
+    private func site(_ name: String) -> SearchSite {
+        SearchSites.standard.first { $0.names.first == name }!
+    }
+
+    @Test(arguments: [
+        ("Wikipédia, a enciclopédia livre", "Wikipédia"), ("Santos Dumont – Wikipédia, a enciclopédia livre", "Wikipédia"),
+        ("Wikipedia, the free encyclopedia", "Wikipédia"), ("Mercado Livre Brasil - Frete grátis", "Mercado Livre"),
+        ("Amazon.com. Spend less. Smile more.", "Amazon"),
+        ("GitHub · Build and ship software on a single, collaborative platform · GitHub", "GitHub"),
+    ])
+    func aPageIsKnownByWhatItCallsItself(title: String, name: String) {
+        #expect(SearchSites.site(ofPageTitled: title) == site(name), "\(title)")
+    }
+
+    @Test(arguments: ["A enciclopédia livre", "Como a Wikipédia funciona", "Receitas da Amazônia", "Spend less. Smile more."])
+    func anotherTitleIsNobodys(title: String) {
+        #expect(SearchSites.site(ofPageTitled: title) == nil, "\(title)")
+    }
+
+    @Test(arguments: [
+        ("https://pt.wikipedia.org/wiki/X", true), ("https://wikipedia.org", true), ("https://wikipedia.org.example.com", false),
+        ("https://notwikipedia.org", false),
+    ])
+    func addressesOfASite(address: String, isOfIt: Bool) throws {
+        #expect(site("Wikipédia").isAt(try #require(URL(string: address))) == isOfIt, "\(address)")
+    }
+
+    @Test(arguments: [
+        "previsão do tempo para sábado", "vai chover hoje", "a farmácia mais próxima", "nearest ATM", "Receita Federal endereço",
+        "opening hours of the library", "onde fica Bariloche",
+    ])
+    func noSiteHasIt(query: String) {
+        #expect(SearchSites.isOfTheWeb(query), "\(query)")
+    }
+
+    @Test(arguments: [
+        "o planeta mais próximo do Sol", "o clima da Amazônia", "Gettysburg Address", "endereço IP", "em busca do tempo perdido",
+        "closest star to the Sun", "história do mercado",
+    ])
+    func aSiteMayHaveIt(query: String) {
+        #expect(!SearchSites.isOfTheWeb(query), "\(query)")
+    }
+
+    @Test(arguments: [
+        ("o repositório do versailles", "versailles"), ("the repo called left-pad", "left-pad"), ("repositório de receitas", "receitas"),
+        ("código de conduta", "código de conduta"), ("o código do Doom", "Doom"), ("code review tools", "code review tools"),
+        ("projeto", "projeto"), ("repositório swift-testing", "swift-testing"), ("project management tool", "project management tool"),
+    ])
+    func whatIsTypedInASiteOfSomeThings(query: String, typed: String) {
+        #expect(SearchSites.siteQuery(query, on: site("GitHub")) == typed, "\(query)")
+        #expect(SearchSites.siteQuery(query, on: site("Wikipédia")) == query)
+    }
+}

@@ -242,6 +242,8 @@ struct WritingByVoiceTests {
     private static let short = "O mar acorda cedo\ne chama a lua"
     private static let long = "O mar acorda cedo\ne chama a lua\n\nA lua responde\ncom prata e sal"
     private static let other = "A chuva desce a rua\ne lava o chão"
+    /// `short` corrected: a correction that leaves out words of the text takes the place of nothing (`TheirTextTests`).
+    private static let mended = "O mar acorda cedo,\ne chama a lua."
 
     /// The lines with something in them.
     private static func lines(_ texts: String...) -> [Substring] { texts.flatMap { $0.split(separator: "\n") } }
@@ -594,12 +596,13 @@ struct WritingByVoiceTests {
         ("Corrige isso.", "pt-BR"), ("Traduz isso.", "pt-BR"), ("Mais curto.", "pt-BR"), ("Fix it.", "en-US"), ("Shorter.", "en-US"),
     ])
     func whatIsSaidOnlyOfATextAsksBeforeItChanges(_ said: String, _ locale: String) async {
+        let new = ["Corrige isso.", "Fix it."].contains(said) ? Self.mended : Self.other
         for (seconds, approves) in [(40, false), (100, false), (40, true)] {
-            let editor = EditorOnScreen(corrections: .none), desk = Desk(editor, texts: [Self.short, Self.other])
+            let editor = EditorOnScreen(corrections: .none), desk = Desk(editor, texts: [Self.short, new])
             await desk.say("Escreva um poema.", origin: .openMicrophone)
             #expect(Self.lines(editor.text) == Self.lines(Self.short) && desk.asked.isEmpty)
             await desk.say(said, locale: locale, after: .seconds(seconds), origin: .openMicrophone, approves: approves)
-            #expect(desk.asked.count == 1 && Self.lines(editor.text) == Self.lines(approves ? Self.other : Self.short), "\(seconds) \(desk.asked) \(editor.text)")
+            #expect(desk.asked.count == 1 && Self.lines(editor.text) == Self.lines(approves ? new : Self.short), "\(seconds) \(desk.asked) \(editor.text)")
         }
     }
 

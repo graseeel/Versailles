@@ -395,9 +395,11 @@ public final class RecentConversation: Sendable {
     // MARK: - What is not kept
 
     static func isSensitive(_ exchange: Exchange) -> Bool {
-        // The rules read one paragraph, and what was typed may have many.
-        let typed = exchange.text?.whole.split(whereSeparator: \.isWhitespace).joined(separator: " ")
-        return isSensitive([exchange.said] + exchange.told + [typed].compactMap { $0 })
+        func types(_ step: String) -> Bool { step.hasPrefix("type ") || step.hasPrefix("set-value ") }
+        // What was typed is told by its values: a list may say "dinheiro ou cartão".
+        let typed: [String] = if case let .did(steps) = exchange.outcome { steps.filter(types) } else { [] }
+        return isSensitive([exchange.said] + exchange.told.filter { !typed.contains($0) })
+            || (typed + [exchange.text?.whole].compactMap { $0 }).contains { !WritingPlan.isFreeToLeave($0) || hides($0) }
     }
 
     private static func isSensitive(_ texts: [String]) -> Bool {
@@ -407,11 +409,11 @@ public final class RecentConversation: Sendable {
             if WithheldRequestData.isNamed(in: Set(TextNormalizer.words(said))) || said.range(of: documents, options: .regularExpression) != nil { return true }
         }
         let redactor = PrivacyRedactor()
-        return texts.contains {
-            redactor.redactText($0).report.replacements > 0 || AnswerText.withoutPasswords($0) != $0
-                || $0.contains(AnswerText.hidden) || $0.contains("<redacted:")
-        }
+        return texts.contains { redactor.redactText($0).report.replacements > 0 || AnswerText.withoutPasswords($0) != $0 || hides($0) }
     }
+
+    /// Whether something of it was already taken out.
+    private static func hides(_ text: String) -> Bool { text.contains(AnswerText.hidden) || text.contains("<redacted:") }
 
     /// The names of a document or of an account at a bank, as they are normalized. The number may be said in words, which nothing hides.
     private static let documents = #"\b(?:rg|cnh|cnpj|ssn|social security|passaporte|passport|carteira de (?:motorista|habilitacao|identidade)"#

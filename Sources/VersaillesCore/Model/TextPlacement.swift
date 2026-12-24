@@ -119,17 +119,26 @@ public enum TextPlacement: Hashable, Sendable {
         return exact.isEmpty ? TypedText.ranges(of: text, in: value, allowing: .none) : exact
     }
 
+    /// Whether `text`, a few words that any note may have, is in `value` at another place than the `start` it was typed at, with the cursor
+    /// away from it: they are then of another note.
+    public static func isOfAnother(_ text: String, from start: Int?, in value: String, cursor: Int?) -> Bool {
+        let units = Array(value.utf16)
+        guard let start, let cursor, let found = onlyRange(of: text, in: value), !isBlank(from: start, to: found.lowerBound, in: units) else { return false }
+        return !isSurelyItsOwn(found, in: units, from: start, cursor: cursor)
+    }
+
+    private static func isBlank(from start: Int, to end: Int, in units: [UInt16]) -> Bool {
+        (0...units.count).contains(start) && (start...units.count).contains(end) && !units[start..<end].contains(where: isInk)
+    }
+
     /// A few words, or two short lines, may be the person's own, in another note: only the cursor still right after them, or in them where
     /// they were typed, says they were just typed, and never when what was typed began somewhere else.
     private static func isSurelyItsOwn(_ range: Range<Int>, in units: [UInt16], from start: Int?, cursor: Int?) -> Bool {
         if range.count >= 40 { return true }
-        func isBlank(from start: Int, to end: Int) -> Bool {
-            (0...units.count).contains(start) && (start...units.count).contains(end) && !units[start..<end].contains(where: isInk)
-        }
-        let beginsThere = start.map { isBlank(from: $0, to: range.lowerBound) }
+        let beginsThere = start.map { isBlank(from: $0, to: range.lowerBound, in: units) }
         // A word of it was changed since, and the cursor was left there. A note that was just opened has the cursor before everything.
         if beginsThere == true, let cursor, cursor > range.lowerBound, cursor < range.upperBound { return true }
-        return cursor.map { isBlank(from: range.upperBound, to: $0) } == true && beginsThere != false
+        return cursor.map { isBlank(from: range.upperBound, to: $0, in: units) } == true && beginsThere != false
     }
 
     /// `text` without the blanks at its two ends, by the same rule as in the field.

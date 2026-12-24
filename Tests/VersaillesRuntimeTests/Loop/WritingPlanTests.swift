@@ -347,8 +347,25 @@ struct WritingPlanTests {
 
     /// No model reads a secret, whatever is asked of the text.
     @Test func aTextWithASecretInItIsNotSent() throws {
-        for secret in ["A senha do cofre é abacaxi", "CPF 529.982.247-25"] { #expect(try Self.over("Corrige o texto.", "Oi, Ana\n" + secret) == .asUsual, "\(secret)") }
+        for secret in ["A senha do cofre é abacaxi", "CPF 529.982.247-25"] + Self.secrets {
+            for text in [secret, "Oi, Ana\n" + secret, "Oi, Ana\n" + secret + "\nAté amanhã"] { #expect(try Self.over("Corrige o texto.", text) == .asUsual, "\(text)") }
+        }
     }
+
+    /// Of a document, a card and a password, by the rule of the gate and as people note them down. None is of anybody.
+    private static let secrets = [
+        "RG 12.345.678-9", "rg 123456789", "CNPJ 11.222.333/0001-81", "Passaporte FX123456", "Passport no. 123456789", "IBAN DE89 3704 0044 0532 0130 00", "4111 1111 1111 1111",
+        "CVV 123, validade 12/29", "CVV\n123", "Validade\n12/29", "Passaporte\nFX123456", "Senha do wi-fi\ncasa1234", "Senha do wi-fi:\nabacate", "senha do wi-fi casa1234", "PIN\n4821",
+        "Trocar a senha do cofre\ncasa1234", "Código do portão\n4821", "Wi-fi password\nhouse1234", "Password\nsunflower", "Netflix password house1234", "Senha\ncasa 1234",
+    ]
+
+    /// Only the word for it: any list may say so.
+    @Test(arguments: [
+        "Protetor\nChapéu\nDinheiro ou cartão", "Sunscreen\nHat\nCash or card", "Levar o passaporte\nLigar pra Ana", "Renovar o RG e a CNH", "Trocar a senha do e-mail\nLigar pra Ana",
+        "Trocar a senha\nMercado", "Esqueci a senha.\nLigar", "Change the wi-fi password\nCall Ana", "Passport, tickets and card", "Pagamento do aluguel\n5 de maio", "O código do projeto\nAbrir na sexta",
+        "Trocar a senha às 15h30", "Forgot my password\nGroceries", "O passaporte vence em maio",
+    ])
+    func theWordAloneIsNoSecret(_ text: String) throws { #expect(try Self.over("Corrige o texto.", text) == .revise(text)) }
 
     /// "Resume esse e-mail" leaves a summary, and the e-mail is still the one on the screen.
     @Test func whatIsToldOfATextIsAnother() {
@@ -524,10 +541,23 @@ struct KeptTextTests {
         #expect(asked("menor", conversation, at: after(5)) == nil && asked("mais 10", conversation, at: after(5)) == nil)
     }
 
-    @Test(arguments: ["A senha do cofre é abacaxi", "Conta 12345-6, agência 0001, CPF 529.982.247-25", "O passaporte vence em maio", "The password is hunter2"])
+    @Test(arguments: ["A senha do cofre é abacaxi", "Conta 12345-6, agência 0001, CPF 529.982.247-25", "Senha do wi-fi\ncasa1234", "The password is hunter2", "RG 12.345.678-9\nLigar pra Ana"])
     func aTextWithASecretIsNotKeptNorWhatCameBefore(_ text: String) {
         let conversation = conversation(("Escreva um poema.", typed(poem)), ("Escreva o bilhete", typed(text)))
         #expect(conversation.exchanges(now: after(2)).isEmpty)
+    }
+
+    /// A list that says "cartão" is a list, in what was typed and in the step that typed it.
+    @Test(arguments: ["Protetor\nChapéu\nDinheiro ou cartão", "Sunscreen\nHat\nCash or card", "O passaporte vence em maio"])
+    func aTextWithOnlyTheWordIsKept(_ text: String) {
+        let conversation = RecentConversation()
+        conversation.note(.init(said: "Escreva uma lista", outcome: .did(["press cmd+n", "type \"\(text.prefix(40))\" focused"]), text: typed(text)), at: start)
+        #expect(asked("Mais curto.", conversation, at: after(5))?.whole == text)
+        // Said by the person, or read in a field, the word is still enough.
+        for exchange in [RecentConversation.Exchange(said: "qual é a senha", outcome: .notDone), .init(said: "clica ali", outcome: .did(["click \"Senha\""]))] {
+            conversation.note(exchange, at: after(6))
+            #expect(conversation.exchanges(now: after(6)).isEmpty)
+        }
     }
 
     // MARK: - What the model is told

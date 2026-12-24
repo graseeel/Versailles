@@ -133,6 +133,10 @@ public enum TypedText {
     /// A word spelled right: the same but for a letter or two. A number is never corrected.
     private static func isAlike(_ one: Token, _ other: Token) -> Bool {
         guard case let .word(typed) = one.kind, case let .word(held) = other.kind else { return false }
+        return isAlike(typed, held)
+    }
+
+    static func isAlike(_ typed: String, _ held: String) -> Bool {
         let (a, b) = (Array(typed), Array(held)), longest = max(a.count, b.count)
         guard abs(a.count - b.count) <= 2, (a + b).allSatisfy(\.isLetter) else { return false }
         func bare(_ word: String) -> String { word.folding(options: [.caseInsensitive, .diacriticInsensitive], locale: nil) }

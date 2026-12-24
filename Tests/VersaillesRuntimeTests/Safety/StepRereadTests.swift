@@ -1,0 +1,113 @@
+import Foundation
+import Testing
+import VersaillesCore
+import VersaillesPlatform
+import VersaillesTestSupport
+@testable import VersaillesRuntime
+
+/// What is asked of the application itself before a step, and what is done with the answer. For most steps nothing is asked.
+@Suite("What the reading does not say is asked again, and only that")
+struct StepRereadTests {
+    private static func id(_ id: String) -> ElementID { ElementID(rawValue: id) }
+
+    private static func ask(_ action: Action, on screen: StepScreen, _ prepare: (FakeAccessibilityReader) -> Void = { _ in }) async -> (again: StepReread?, asked: [String]) {
+        let reader = FakeAccessibilityReader()
+        prepare(reader)
+        let again = await StepReread.of(action, on: screen.snapshot, with: reader)
+        return (again, reader.elementsAskedAgain().map(\.rawValue))
+    }
+
+    // MARK: The fields around a button
+
+    private static func mail(leftOut: Bool = true, _ button: String = "Responder") -> StepScreen {
+        StepScreen.page([StepScreen.button("go", button, at: 0, 200), StepScreen.box("shown", "Resposta", "", at: 0, 400)]).with { $0.leftOut = leftOut }
+    }
+    private static func field(_ value: String?, role: ElementRole = .textArea) -> ScreenElement {
+        ScreenElement(id: id("f"), role: role, rawRole: "AXTextArea", label: "Resposta", value: value, app: StepScreen.safari)
+    }
+
+    @Test("a button that answers, on a page read in part")
+    func fields() async {
+        for action in [Action.on("go"), .click(target: .element(Self.id("go")), button: .left, count: 1)] {
+            for (value, isWritten) in [("", false), ("Resposta", false), ("Que lindo", true), ("<hidden len=0>", false), ("<hidden len=4>", true), (nil, true)] as [(String?, Bool)] {
+                let (again, asked) = await Self.ask(action, on: Self.mail()) { $0.setTextFields([Self.field(value)]) }
+                #expect(again?.isSomethingWritten == isWritten && asked == ["go"], "\(value ?? "-")")
+            }
+            #expect(await Self.ask(action, on: Self.mail()).again == nil, "a part of them did not answer")
+            // Fewer than the screen shows: they are not all there.
+            #expect(await Self.ask(action, on: Self.mail()) { $0.setTextFields([]) }.again == nil)
+        }
+    }
+
+    @Test("nothing is asked for a page read whole, for another button, or for another way to press")
+    func noFields() async {
+        let double = Action.click(target: .element(Self.id("go")), button: .left, count: 2)
+        for (screen, action) in [
+            (Self.mail(leftOut: false), Action.on("go")), (Self.mail("Enviar"), .on("go")), (Self.mail("Compartilhar"), .on("go")), (Self.mail(), .on("go", "AXShowMenu")),
+            (Self.mail(), double), (Self.mail(), .on("gone")), (Self.mail(), .on("shown")), (Self.mail(), .scroll(target: .focused, dx: 0, dy: 4)),
+        ] {
+            let (again, asked) = await Self.ask(action, on: screen) { $0.setTextFields([Self.field("")]) }
+            #expect(again == nil && asked.isEmpty)
+        }
+    }
+
+    // MARK: What is selected
+
+    private static func note(_ value: String? = "Era uma vez") -> StepScreen {
+        StepScreen(app: StepScreen.notes, title: "Notas", nodes: [
+            StepScreen.group("list", "AXTable", [StepScreen.group("row", "AXRow", [])]),
+            StepScreen.box("note", "Editor de nota", value).with { $0.isFocused = true }, StepScreen.line("search", "Buscar"),
+        ])
+    }
+
+    @Test("the text about to be typed over, pasted over or erased")
+    func text() async {
+        let changes: [Action] = [
+            .typeText(text: "Fim", into: nil), .typeText(text: "Fim", into: .focused), .typeText(text: "Fim", into: .element(Self.id("note"))),
+            .pressing("delete"), .pressing("cmd+delete"), .pressing("forward-delete"), .pressing("return"), .pressing("cmd+v"),
+        ]
+        for action in changes {
+            for (selected, known) in [("Era", .something("Era")), ("", .nothing)] as [(String, StepSurroundings.SelectedText)] {
+                let (again, asked) = await Self.ask(action, on: Self.note()) { $0.setSelection(.text(selected), in: Self.id("note")) }
+                #expect(again?.selectedText == known && asked == ["note"])
+            }
+            // A value the reading hides, or does not have, hides its part too.
+            for value in ["<hidden len=11>", nil] as [String?] {
+                let hidden = await Self.ask(action, on: Self.note(value)) { $0.setSelection(.text("Era"), in: Self.id("note")) }.again
+                #expect(hidden?.selectedText == .something(nil))
+            }
+            #expect(await Self.ask(action, on: Self.note()).again == nil, "the field did not say")
+        }
+    }
+
+    @Test("nothing is asked for a step that takes the place of no text")
+    func noText() async {
+        for action in [Action.typeText(text: "Fim", into: .element(Self.id("search"))), .pressing("cmd+c"), .pressing("down"), .pressing("cmd+z"), .on("note"), .setValue(Self.id("note"), value: "Fim")] {
+            let (again, asked) = await Self.ask(action, on: Self.note()) { $0.setSelection(.text("Era"), in: Self.id("note")) }
+            #expect(again == nil && asked.isEmpty, "\(action)")
+        }
+    }
+
+    @Test("the list that takes the key, for a key that deletes and nowhere in a page")
+    func items() async {
+        func list(_ focus: String, inPage: Bool = false) -> StepScreen {
+            let nodes = [StepScreen.group("list", "AXTable", [StepScreen.group("row", "AXRow", [StepScreen.group("cell", "AXCell", [])])])].map { node in
+                node.with { list in
+                    if focus == "list" { list.isFocused = true } else if focus == "row" { list.kids[0].isFocused = true } else { list.kids[0].kids[0].isFocused = true }
+                }
+            }
+            return inPage ? StepScreen.page(nodes) : StepScreen(app: StepScreen.finder, title: "Documentos", nodes: nodes)
+        }
+        let told: (FakeAccessibilityReader) -> Void = { $0.setSelection(.items(5, first: "convite.png"), in: Self.id("list")) }
+        for focus in ["list", "row", "cell"] {
+            for keys in ["cmd+delete", "delete"] {
+                let (again, asked) = await Self.ask(.pressing(keys), on: list(focus), told)
+                #expect(again?.selectedItems == .init(count: 5, firstName: "convite.png", isNameHidden: true) && asked == ["list"], "\(focus)")
+            }
+            for screen in [(list(focus), Action.pressing("return")), (list(focus), .typeText(text: "a", into: nil)), (list(focus, inPage: true), .pressing("delete"))] {
+                let (again, asked) = await Self.ask(screen.1, on: screen.0, told)
+                #expect(again == nil && asked.isEmpty)
+            }
+        }
+    }
+}

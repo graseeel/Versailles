@@ -87,6 +87,8 @@ public struct TargetContext: Sendable, Hashable, Codable {
     public var opensAnotherPage = false
     /// What is around the target may make sending pay, erase or accept something (`SendingPlace`). True when nobody looked.
     public var mayDoMoreThanSend = true
+    /// What the screen shows around the target. Text of the screen is in it, so it is not encoded.
+    public var surroundings = StepSurroundings()
 
     /// Return in the text of this application only breaks the line: one of the system's own applications (its
     /// conversations are known and carry the `.messaging` flow), or one that declares that it edits documents.
@@ -180,6 +182,8 @@ public struct ClipboardAssessment: Sendable, Hashable, Codable {
     /// The clipboard holds a card number, a security code, a card expiry or a CPF
     /// (`PaymentAndIdentityData.containsBlockedValue`): pasting it is blocked forever.
     public var containsPaymentOrIdentityData: Bool
+    /// The text has a line break, which some conversations take for the key that sends. True when nobody looked.
+    public var hasLineBreak: Bool
 
     public init(
         isEmpty: Bool,
@@ -187,8 +191,10 @@ public struct ClipboardAssessment: Sendable, Hashable, Codable {
         containsSecret: Bool = false,
         containsSensitiveData: Bool = false,
         containsShellSyntax: Bool = false,
-        containsPaymentOrIdentityData: Bool = false
+        containsPaymentOrIdentityData: Bool = false,
+        hasLineBreak: Bool = true
     ) {
+        self.hasLineBreak = hasLineBreak
         self.containsPaymentOrIdentityData = containsPaymentOrIdentityData
         self.isEmpty = isEmpty
         self.textLength = textLength
@@ -199,7 +205,7 @@ public struct ClipboardAssessment: Sendable, Hashable, Codable {
 
     private enum CodingKeys: String, CodingKey {
         case isEmpty, textLength, containsSecret, containsSensitiveData, containsShellSyntax
-        case containsPaymentOrIdentityData
+        case containsPaymentOrIdentityData, hasLineBreak
     }
 
     /// Reads an assessment written before `containsPaymentOrIdentityData` existed as "no such data".
@@ -212,6 +218,7 @@ public struct ClipboardAssessment: Sendable, Hashable, Codable {
         self.containsShellSyntax = try container.decode(Bool.self, forKey: .containsShellSyntax)
         self.containsPaymentOrIdentityData =
             try container.decodeIfPresent(Bool.self, forKey: .containsPaymentOrIdentityData) ?? false
+        self.hasLineBreak = try container.decodeIfPresent(Bool.self, forKey: .hasLineBreak) ?? true
     }
 }
 

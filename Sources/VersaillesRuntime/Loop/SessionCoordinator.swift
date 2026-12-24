@@ -5027,7 +5027,7 @@ public actor SessionCoordinator {
         case let .confirm(request, evaluation, voiceAllowed, expectedTerms):
             var asked = request
             // Only the words of the question: whether to ask, and what a yes allows, are the gate's.
-            if let question { asked.summary = question }
+            if let question { (asked.summary, asked.shown) = (question, nil) }
             let outcome = await runConfirmation(
                 request: asked,
                 evaluation: evaluation,
@@ -5936,6 +5936,7 @@ public actor SessionCoordinator {
             Self.sameApplication(metadata?.focusedApp ?? snapshot?.app, $0)
         } ?? false
         context.linkAddress = enrichment?.linkAddress
+        context.again = enrichment?.again
         context.followsSensitiveApplication = sensitiveApplicationSeenAt.map {
             timeSource.now() - $0 < Self.sensitiveApplicationMemory
         } ?? false
@@ -6101,6 +6102,10 @@ public actor SessionCoordinator {
         // M16: whoever confirms reads first what will be left empty ("Não preencho senha nem cartão.").
         var shown = asked
         shown.summary = withheldDataPrefixed(asked.summary)
+        // What was read from the screen is only drawn: it is not said, kept, nor taken for the echo of the question.
+        shown.shown = asked.shown.map { shown.summary.dropLast(asked.summary.count) + $0 }
+        let drawn = shown
+        shown.shown = nil
         let request = shown
         let (voiceStream, voiceContinuation) = AsyncStream.makeStream(
             of: ConfirmationOutcome.self,
@@ -6148,7 +6153,7 @@ public actor SessionCoordinator {
         let (outcomeStream, outcomeContinuation) = AsyncStream.makeStream(of: ConfirmationOutcome.self)
 
         let overlayTask = Task {
-            let approved = await overlay.requestConfirmation(request)
+            let approved = await overlay.requestConfirmation(drawn)
             outcomeContinuation.yield(Task.isCancelled ? .cancelled : (approved ? .approved : .declined))
         }
         listenForAnswer()

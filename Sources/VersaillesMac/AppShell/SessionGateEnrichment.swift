@@ -67,17 +67,23 @@ public struct SessionGateEnrichment: StepGateContextEnrichmentProvider {
     /// Reads the address of one link, now. Returns `nil` when it says none.
     public typealias AddressReader = @Sendable (ScreenElement) async -> URL?
 
+    /// Asks the application what the reading of the screen does not say of a step (`StepReread`).
+    public typealias AgainReader = @Sendable (Action, AccessibilitySnapshot) async -> StepReread?
+
     private let readClipboard: ClipboardReader
     private let readPage: PageReader
     private let readDeclaration: DeclarationReader
     private let readAddress: AddressReader
+    private let readAgain: AgainReader
 
     public init(
         readClipboard: @escaping ClipboardReader = SessionGateEnrichment.generalPasteboardText,
         readPage: @escaping PageReader = WebPageReader.read,
         readDeclaration: @escaping DeclarationReader = ApplicationDeclaration.installed,
-        readAddress: @escaping AddressReader = { _ in nil }
+        readAddress: @escaping AddressReader = { _ in nil },
+        readAgain: @escaping AgainReader = { _, _ in nil }
     ) {
+        self.readAgain = readAgain
         self.readClipboard = readClipboard
         self.readPage = readPage
         self.readDeclaration = readDeclaration
@@ -113,6 +119,7 @@ public struct SessionGateEnrichment: StepGateContextEnrichmentProvider {
             result.clipboard = await readClipboard().map(Self.assess)
         }
         guard let snapshot else { return result }
+        result.again = await readAgain(step.action, snapshot)
         let isWebPage = WebPageReader.isBrowser(snapshot.app, snapshot: snapshot)
         var isConversationApp = snapshot.app.bundleID.map(Self.messagingBundles.contains) ?? false
         var mayBeConversation = false
@@ -270,6 +277,7 @@ public struct SessionGateEnrichment: StepGateContextEnrichmentProvider {
             containsSensitiveData: classification.containsSensitiveData,
             containsShellSyntax: shellMarkers.contains { text.contains($0) },
             containsPaymentOrIdentityData: classification.containsPaymentCard
-                || PaymentAndIdentityData.containsBlockedValue(text))
+                || PaymentAndIdentityData.containsBlockedValue(text),
+            hasLineBreak: text.contains(where: \.isNewline))
     }
 }

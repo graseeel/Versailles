@@ -14,9 +14,10 @@ struct ConfirmationQuestionTests {
         element: ScreenElement?,
         url: URL? = nil,
         windowTitle: String? = nil,
-        secure: Bool = false
+        secure: Bool = false,
+        selected: (count: Int, first: String?)? = nil
     ) -> SafetyContext {
-        SafetyContext(
+        var context = SafetyContext(
             target: TargetContext(
                 app: app,
                 windowTitle: windowTitle,
@@ -26,6 +27,8 @@ struct ConfirmationQuestionTests {
             ),
             now: Date(timeIntervalSince1970: 1)
         )
+        context.target.surroundings.selectedItems = selected.map { .init(count: $0.count, firstName: $0.first) }
+        return context
     }
 
     private func element(_ role: ElementRole, label: String?, app: AppRef) -> ScreenElement {
@@ -41,7 +44,7 @@ struct ConfirmationQuestionTests {
     @Test func deleteKeyOnANoteNamesTheNote() throws {
         let question = Self.portuguese(
             for: .press(try KeyCombo(key: "delete")),
-            context: context(Self.notes, element: noteRow)
+            context: context(Self.notes, element: noteRow, selected: (1, "Teste Versailles"))
         )
         #expect(question == "Apagar a nota “Teste Versailles”?")
     }
@@ -128,7 +131,7 @@ struct ConfirmationQuestionTests {
             ("q", context(safari, element: nil, url: URL(string: "https://exemplo.test")), "Encerrar o app Safari?", "Quit the app Safari?"),
             ("w", context(safari, element: edit), "Fechar a aba em Safari?", "Close the tab in Safari?"),
             ("w", context(Self.notes, element: noteRow), "Fechar a janela em Notas?", "Close the window in Notas?"),
-            ("delete", context(finder, element: file), "Mover “foto.png” para o Lixo?", "Move “foto.png” to the Trash?"),
+            ("delete", context(finder, element: file, selected: (1, "foto.png")), "Mover “foto.png” para o Lixo?", "Move “foto.png” to the Trash?"),
             ("delete", context(finder, element: list), "Mover os itens selecionados para o Lixo?", "Move the selected items to the Trash?"),
             ("delete", context(finder, element: nil), "Mover os itens selecionados para o Lixo?", "Move the selected items to the Trash?"),
             ("v", context(mail, element: subject), "Colar no campo “Assunto” em Mail?", "Paste in the “Assunto” field in Mail?"),
@@ -158,18 +161,18 @@ struct ConfirmationQuestionTests {
         }
     }
 
-    /// Only what is known: another modifier, a name being edited, the Trash itself, or a deletion for good keep the old words.
+    /// Only what is known: another modifier, a name being edited or the Trash itself keep the old words.
     @Test func otherKeysStayAsTheyWere() throws {
         let finder = AppRef(bundleID: "com.apple.finder", name: "Finder", pid: 1)
         let file = element(.row, label: "foto.png", app: finder), name = element(.textField, label: "nome", app: finder)
         func press(_ key: String, _ modifiers: Set<Modifier>, _ context: SafetyContext) throws -> String {
             Self.portuguese(for: .press(try KeyCombo(key: key, modifiers: modifiers)), context: context)
         }
-        #expect(try press("delete", [.command, .option], context(finder, element: file)) == "Apagar o item “foto.png” em Finder?")
-        #expect(try press("delete", [.command], context(finder, element: file, windowTitle: "Lixo")) == "Apagar o item “foto.png” em Finder?")
-        #expect(try press("delete", [.command], context(finder, element: file, windowTitle: "Apagar permanentemente")) == "Apagar o item “foto.png” em Finder?")
-        #expect(try press("delete", [.command], context(finder, element: name)) == "Apagar o campo “nome” em Finder?")
-        #expect(try press("delete", [.command], context(Self.notes, element: noteRow)) == "Apagar a nota “Teste Versailles”?")
+        let one = (count: 1, first: String?.some("foto.png"))
+        #expect(try press("delete", [.command], context(finder, element: file, windowTitle: "Lixo", selected: one)) == "Apagar o item “foto.png” em Finder?")
+        #expect(try press("delete", [.command], context(finder, element: file, windowTitle: "Apagar permanentemente", selected: one)) == "Apagar o item “foto.png” em Finder?")
+        #expect(try press("delete", [.command], context(finder, element: name)) == "Apagar texto no campo “nome” em Finder?")
+        #expect(try press("delete", [.command], context(Self.notes, element: noteRow, selected: (1, "Teste Versailles"))) == "Apagar a nota “Teste Versailles”?")
         #expect(try press("q", [.command, .shift], context(Self.calculator, element: nil)).hasPrefix("Apertar ⇧⌘Q"))
         #expect(try press("s", [.command], context(Self.notes, element: noteRow)) == "Apertar ⌘S na nota “Teste Versailles”?")
     }
@@ -192,7 +195,8 @@ struct ConfirmationQuestionTests {
         func english(_ action: Action, _ context: SafetyContext) -> String {
             ConfirmationQuestion.text(for: action, context: context, preferredLanguages: ["en-US"])
         }
-        #expect(english(.press(try KeyCombo(key: "delete")), context(Self.notes, element: noteRow)) == "Delete the note “Teste Versailles”?")
+        #expect(english(.press(try KeyCombo(key: "delete")), context(Self.notes, element: noteRow, selected: (1, "Teste Versailles")))
+            == "Delete the note “Teste Versailles”?")
         let button = element(.button, label: "Send", app: Self.browser)
         #expect(english(.click(target: .element(button.id), button: .left, count: 1), context(Self.browser, element: button))
             == "Click the “Send” button in Ardia?")
@@ -208,7 +212,7 @@ struct ConfirmationQuestionTests {
     @Test func gateAsksThePlainQuestionWhenItConfirms() throws {
         let evaluation = SafetyGate().evaluate(
             step: ActionStep(id: UUID(), action: .press(try KeyCombo(key: "delete")), origin: .planner),
-            context: context(Self.notes, element: noteRow),
+            context: context(Self.notes, element: noteRow, selected: (1, "Teste Versailles")),
             taint: .clean,
             asksBefore: [.deletePermanently, .passwordManagersAndInstallers],
             requestText: "organiza as minhas notas"

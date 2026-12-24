@@ -26,14 +26,26 @@ struct WhoSpokeGateTests {
                                      userRequestText: request, turnID: UUID(), speaker: speaker)) == .allow
     }
 
-    @Test("sending, publishing, paying, buying, deleting, quitting, copying and pasting wait for the person", arguments: [
+    @Test("sending, publishing, paying, buying, deleting and quitting wait for the person", arguments: [
         ("Enviar", "manda oi pra Ana"), ("Publicar", "publica a foto"), ("Comprar", "compra esse livro"),
         ("Pagar", "paga a conta"), ("Apagar", "apaga essa mensagem"), ("press cmd+q", "fecha o Mail"),
-        ("press cmd+c", "copia isso"), ("press cmd+v", "cola aqui"),
     ])
     func asksWhenItMayBeAVideo(_ step: String, _ request: String) async throws {
         #expect(try await allows(step, request, .person), "the person's own request runs as before")
         #expect(try await !allows(step, request, .anyone))
+    }
+
+    @Test("copying and pasting wait only when a video may have asked, or when the words asked for something else", arguments: [
+        ("press cmd+c", "copia isso", "resume isso"), ("press cmd+v", "cola aqui", "copia isso"),
+        ("press cmd+c", "copy this", "sum this up"), ("press cmd+v", "paste it here", "copy this"),
+    ])
+    func copyingAndPasting(_ step: String, _ request: String, _ another: String) async throws {
+        for speaker in [RequestSpeaker.person, .caller, .anyone] {
+            for origin in [ActionOrigin.planner, .fastPath] { #expect(try await allows(step, request, speaker, origin: origin), "\(speaker) \(origin)") }
+        }
+        #expect(try await !allows(step, another, .anyone))
+        for speaker in [RequestSpeaker.overheard, .loudspeaker] { #expect(try await !allows(step, request, speaker), "\(speaker)") }
+        #expect(try await !allows(step, request, .person, origin: .untrusted))
     }
 
     @Test("cutting asks whoever asked, as before")
@@ -42,7 +54,7 @@ struct WhoSpokeGateTests {
         #expect(try await !allows("press cmd+x", "recorta isso", .anyone))
     }
 
-    @Test("quitting and pasting by the local grammar ask too", arguments: [("press cmd+q", "fecha o Mail"), ("press cmd+v", "cola aqui")])
+    @Test("quitting by the local grammar asks too", arguments: [("press cmd+q", "fecha o Mail"), ("press cmd+q", "quit Mail")])
     func localStepsAskToo(_ step: String, _ request: String) async throws {
         #expect(try await allows(step, request, .person, origin: .fastPath))
         #expect(try await !allows(step, request, .anyone, origin: .fastPath))

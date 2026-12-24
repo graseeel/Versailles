@@ -56,29 +56,20 @@ struct ComPtr {
     explicit operator bool() const { return ptr != nullptr; }
 };
 
-// Swift calls in from arbitrary cooperative threads that never initialized
-// COM. Cross-process pattern calls (ValuePattern etc.) fail marshaling on
-// such threads even though basic/cached element reads succeed, so every
-// entry point initializes the calling thread first.
-void ensureThreadCOM() {
-    static thread_local bool initialized = false;
-    if (!initialized) {
-        HRESULT ignored = CoInitializeEx(nullptr, COINIT_MULTITHREADED);
-        (void)ignored;
-        initialized = true;
-    }
-}
-
 IUIAutomation* sharedUIA() {
     static ComPtr<IUIAutomation> uia;
     static std::once_flag once;
     std::call_once(once, [] {
-        // Never CoUninitialize: the automation object lives for the process.
-        HRESULT ignored = CoInitializeEx(nullptr, COINIT_MULTITHREADED);
-        (void)ignored;
+        // Swift calls in from any of its threads: all of them are in the multithreaded apartment, which this keeps for as
+        // long as the process lives. A thread that is in none reads elements but cannot act on them.
+        CO_MTA_USAGE_COOKIE forGood;
+        CoIncrementMTAUsage(&forGood);
         IUIAutomation* raw = nullptr;
         if (SUCCEEDED(CoCreateInstance(CLSID_CUIAutomation, nullptr, CLSCTX_INPROC_SERVER, IID_IUIAutomation, reinterpret_cast<void**>(&raw)))) {
             uia.ptr = raw;
+            // Two threads that make the first question at the same time: one of them gets an error. This is the first.
+            ComPtr<IUIAutomationElement> first;
+            raw->GetRootElement(first.out());
         }
     });
     return uia.get();
@@ -153,6 +144,46 @@ std::string runtimeIdString(IUIAutomationElement* element, bool cached = false) 
     }
     SafeArrayDestroy(array);
     return out;
+}
+
+// The rows of the lists, menus and bars of older programs have no runtime id. What has none is known by its place among
+// what holds it: "<id of the holder>/<place>".
+//
+// A Windows Forms program tells its rows one after the other from a single cursor, which every reader moves: two readings at
+// the same time each get some of the rows. So in this process only one goes at a time.
+std::recursive_mutex& rowsCursor() {
+    static std::recursive_mutex mutex;
+    return mutex;
+}
+
+std::unique_lock<std::recursive_mutex> rowsTurn(IUIAutomationElement* window) {
+    BSTR framework = nullptr;
+    window->get_CurrentFrameworkId(&framework);
+    const bool one = framework && wcscmp(framework, L"WinForm") == 0;
+    SysFreeString(framework);
+    return one ? std::unique_lock<std::recursive_mutex>(rowsCursor()) : std::unique_lock<std::recursive_mutex>();
+}
+
+std::string placeId(const std::string& holder, int place) { return holder.empty() ? "" : holder + "/" + std::to_string(place); }
+
+std::string elementId(IUIAutomationTreeWalker* walker, IUIAutomationElement* element, int depth = 0) {
+    std::string id = runtimeIdString(element);
+    if (!id.empty() || depth > 8) return id;
+    std::lock_guard<std::recursive_mutex> turn(rowsCursor());
+    ComPtr<IUIAutomationElement> holder;
+    if (FAILED(walker->GetParentElement(element, holder.out())) || !holder) return "";
+    const std::string holderId = elementId(walker, holder.get(), depth + 1);
+    int place = 0;
+    element->AddRef();
+    ComPtr<IUIAutomationElement> cursor(element);
+    while (!holderId.empty()) {
+        ComPtr<IUIAutomationElement> before;
+        if (FAILED(walker->GetPreviousSiblingElement(cursor.get(), before.out())) || !before) return placeId(holderId, place);
+        // One call to the other program each, 2 ms: past this it is better not known than waited for.
+        if (++place > 300) break;
+        cursor = std::move(before);
+    }
+    return "";
 }
 
 // Bounded runtime-id -> element handle cache. Snapshots visit hundreds of
@@ -389,13 +420,15 @@ bool isWebDocument(const NodeInfo& node) {
 }
 
 // `prefetched`: the walker already brought the cached properties with the element, in the same call.
+// `ownId`: what it is known by when it has no runtime id.
 NodeInfo readNode(IUIAutomationElement* element, IUIAutomationCacheRequest* cache, int depth, const std::string& focusedId,
-                  bool prefetched = false) {
+                  const std::string& ownId, bool prefetched = false) {
     NodeInfo node;
     node.depth = depth;
     if (prefetched) node.runtimeId = runtimeIdString(element, true);
     if (node.runtimeId.empty()) node.runtimeId = runtimeIdString(element);
     elementHandleCache().put(node.runtimeId, element);
+    if (node.runtimeId.empty()) node.runtimeId = ownId;
     node.focused = !focusedId.empty() && node.runtimeId == focusedId;
     ComPtr<IUIAutomationElement> updated;
     IUIAutomationElement* cachedSource = element;
@@ -577,10 +610,10 @@ char* dupJson(const std::string& json) {
     return copy;
 }
 
-std::string focusedRuntimeId(IUIAutomation* uia) {
+std::string focusedRuntimeId(IUIAutomation* uia, IUIAutomationTreeWalker* walker) {
     ComPtr<IUIAutomationElement> focused;
     if (SUCCEEDED(uia->GetFocusedElement(focused.out())) && focused) {
-        return runtimeIdString(focused.get());
+        return elementId(walker, focused.get());
     }
     return "";
 }
@@ -624,7 +657,7 @@ struct WalkState {
     bool truncated = false;
     std::vector<NodeInfo> nodes;
     // Pages are read after the window around them: a long page must not leave the tabs and the address bar out.
-    struct Page { ComPtr<IUIAutomationElement> element; int depth; int index; };
+    struct Page { ComPtr<IUIAutomationElement> element; int depth; int index; std::string id; };
     std::vector<Page> pages;
     bool readingPage = false;
     bool includeOffscreen = true;
@@ -632,9 +665,9 @@ struct WalkState {
     std::chrono::steady_clock::time_point deadline = (std::chrono::steady_clock::time_point::max)();
 };
 
-void walkChildren(WalkState& state, IUIAutomationElement* element, int depth, int index);
+void walkChildren(WalkState& state, IUIAutomationElement* element, int depth, int index, const std::string& id);
 
-void walkNode(WalkState& state, IUIAutomationElement* element, int depth, int parentIndex, bool prefetched = false) {
+void walkNode(WalkState& state, IUIAutomationElement* element, int depth, int parentIndex, const std::string& ownId, bool prefetched = false) {
     // Bound total work, not just emitted nodes: with interactiveOnly most
     // visited nodes are skipped, so emitted count alone does not cap cost.
     if (++state.visited > state.maxVisited || std::chrono::steady_clock::now() > state.deadline) {
@@ -645,7 +678,7 @@ void walkNode(WalkState& state, IUIAutomationElement* element, int depth, int pa
         state.truncated = true;
         return;
     }
-    NodeInfo node = readNode(element, state.cache, depth, state.focusedId, prefetched);
+    NodeInfo node = readNode(element, state.cache, depth, state.focusedId, ownId, prefetched);
     // What is out of sight takes its content with it. One without a size may still hold something that shows.
     if (!state.includeOffscreen && depth > 0 && node.offscreen) {
         state.leftOut = true;
@@ -661,13 +694,13 @@ void walkNode(WalkState& state, IUIAutomationElement* element, int depth, int pa
     const int index = myIndex >= 0 ? myIndex : parentIndex;
     if (!state.readingPage && depth > 0 && isWebDocument(node)) {
         element->AddRef();
-        state.pages.push_back({ComPtr<IUIAutomationElement>(element), depth, index});
+        state.pages.push_back({ComPtr<IUIAutomationElement>(element), depth, index, node.runtimeId});
         return;
     }
-    walkChildren(state, element, depth, index);
+    walkChildren(state, element, depth, index, node.runtimeId);
 }
 
-void walkChildren(WalkState& state, IUIAutomationElement* element, int depth, int index) {
+void walkChildren(WalkState& state, IUIAutomationElement* element, int depth, int index, const std::string& id) {
     if (static_cast<int>(state.nodes.size()) >= state.maxElements) {
         state.truncated = true;
         return;
@@ -678,7 +711,7 @@ void walkChildren(WalkState& state, IUIAutomationElement* element, int depth, in
     constexpr int kOutOfSightInARow = 40;
     bool anyShown = false;
     int outOfSight = 0;
-    while (child) {
+    for (int place = 0; child; ++place) {
         bool hidden = false;
         if (!state.includeOffscreen && cachedBool(child.get(), UIA_IsOffscreenPropertyId, hidden) && hidden) {
             if (anyShown && ++outOfSight > kOutOfSightInARow) {
@@ -689,7 +722,7 @@ void walkChildren(WalkState& state, IUIAutomationElement* element, int depth, in
             anyShown = true;
             outOfSight = 0;
         }
-        walkNode(state, child.get(), depth + 1, index, true);
+        walkNode(state, child.get(), depth + 1, index, placeId(id, place), true);
         if (static_cast<int>(state.nodes.size()) >= state.maxElements) {
             state.truncated = true;
             break;
@@ -754,18 +787,19 @@ char* snapshotJson(IUIAutomationElement* root, int maxElements, int maxInPage, i
     if (!uia || !root) return nullptr;
     ComPtr<IUIAutomationTreeWalker> walker;
     if (FAILED(uia->get_ControlViewWalker(walker.out())) || !walker) return nullptr;
+    const auto turn = rowsTurn(root);
     auto cache = makeCacheRequest(uia);
     WalkState state;
     state.walker = walker.get();
     state.cache = cache.get();
-    state.focusedId = focusedRuntimeId(uia);
+    state.focusedId = focusedRuntimeId(uia, walker.get());
     state.maxElements = maxElements > 0 ? maxElements : 200;
     state.maxVisited = state.maxElements * 20 + 500;
     // 0 is the window alone, what a short check asks for.
     state.maxDepth = maxDepth >= 0 ? maxDepth : 8;
     state.interactiveOnly = interactiveOnly != 0;
     state.includeOffscreen = includeOffscreen != 0;
-    walkNode(state, root, 0, -1);
+    walkNode(state, root, 0, -1, "");
     if (!state.pages.empty()) {
         state.readingPage = true;
         const int allowed = maxInPage > 0 ? maxInPage : state.maxElements;
@@ -773,7 +807,7 @@ char* snapshotJson(IUIAutomationElement* root, int maxElements, int maxInPage, i
         state.maxVisited = state.visited + allowed * 20 + 500;
         // A reading of what shows is waited for; one of the whole page is not.
         if (maxInPage > 0 && !state.includeOffscreen) state.deadline = std::chrono::steady_clock::now() + std::chrono::milliseconds(600);
-        for (auto& page : state.pages) walkChildren(state, page.element.get(), page.depth, page.index);
+        for (auto& page : state.pages) walkChildren(state, page.element.get(), page.depth, page.index, page.id);
         restoreTreeOrder(state.nodes);
     }
     // The focused element must always be present (contract: keyboard input
@@ -783,7 +817,7 @@ char* snapshotJson(IUIAutomationElement* root, int maxElements, int maxInPage, i
         !std::any_of(state.nodes.begin(), state.nodes.end(), [&state](const NodeInfo& node) { return node.runtimeId == state.focusedId; })) {
         ComPtr<IUIAutomationElement> focused;
         if (SUCCEEDED(uia->GetFocusedElement(focused.out())) && focused) {
-            NodeInfo extra = readNode(focused.get(), state.cache, 0, state.focusedId);
+            NodeInfo extra = readNode(focused.get(), state.cache, 0, state.focusedId, state.focusedId);
             extra.parentIndex = -1;
             // Only append when the focused element really lives in this
             // root's tree (another app's focus must never enter this
@@ -834,6 +868,21 @@ bool findByRuntimeId(IUIAutomationTreeWalker* walker, IUIAutomationElement* elem
 bool resolveElement(const std::string& runtimeId, ComPtr<IUIAutomationElement>& found) {
     IUIAutomation* uia = sharedUIA();
     if (!uia || runtimeId.empty()) return false;
+    const size_t slash = runtimeId.rfind('/');
+    if (slash != std::string::npos) {
+        std::lock_guard<std::recursive_mutex> turn(rowsCursor());
+        ComPtr<IUIAutomationTreeWalker> walker;
+        ComPtr<IUIAutomationElement> holder;
+        if (FAILED(uia->get_ControlViewWalker(walker.out())) || !walker || !resolveElement(runtimeId.substr(0, slash), holder)
+            || FAILED(walker->GetFirstChildElement(holder.get(), found.out()))) return false;
+        // Whoever asks compares what is there now with what was seen: a list that changed is told apart.
+        for (int place = std::atoi(runtimeId.c_str() + slash + 1); place > 0 && found; --place) {
+            ComPtr<IUIAutomationElement> next;
+            if (FAILED(walker->GetNextSiblingElement(found.get(), next.out()))) return false;
+            found = std::move(next);
+        }
+        return static_cast<bool>(found);
+    }
     // Handle cache first: the hit is AddRef'd under the lock, then verified
     // outside it so a stale/recycled runtime id falls back to the tree walk.
     if (IUIAutomationElement* cached = elementHandleCache().get(runtimeId)) {
@@ -861,6 +910,15 @@ std::string lowercased(const char* text) {
         c = static_cast<char>(std::tolower(static_cast<unsigned char>(c)));
     }
     return out;
+}
+
+// One element alone. `knownAs`: the id it was asked for by.
+char* singleJson(IUIAutomation* uia, IUIAutomationElement* element, const char* knownAs = nullptr) {
+    ComPtr<IUIAutomationTreeWalker> walker;
+    if (FAILED(uia->get_ControlViewWalker(walker.out())) || !walker) return nullptr;
+    auto cache = makeCacheRequest(uia);
+    return dupJson(elementJson(readNode(element, cache.get(), 0, focusedRuntimeId(uia, walker.get()),
+                                        knownAs ? knownAs : elementId(walker.get(), element))));
 }
 
 // --- UIA change-event watcher -------------------------------------------
@@ -968,7 +1026,6 @@ extern "C" {
 
 char* versailles_uia_snapshot_for_window(uintptr_t hwnd, int max_elements, int max_in_page, int max_depth, int interactive_only, int include_offscreen) {
     try {
-        ensureThreadCOM();
         IUIAutomation* uia = sharedUIA();
         if (!uia || hwnd == 0) return nullptr;
         ComPtr<IUIAutomationElement> root;
@@ -981,7 +1038,6 @@ char* versailles_uia_snapshot_for_window(uintptr_t hwnd, int max_elements, int m
 
 char* versailles_uia_snapshot_desktop(int max_elements, int max_in_page, int max_depth, int interactive_only, int include_offscreen) {
     try {
-        ensureThreadCOM();
         IUIAutomation* uia = sharedUIA();
         if (!uia) return nullptr;
         ComPtr<IUIAutomationElement> root;
@@ -994,15 +1050,12 @@ char* versailles_uia_snapshot_desktop(int max_elements, int max_in_page, int max
 
 char* versailles_uia_element_from_point(int x, int y) {
     try {
-        ensureThreadCOM();
         IUIAutomation* uia = sharedUIA();
         if (!uia) return nullptr;
         POINT point{x, y};
         ComPtr<IUIAutomationElement> element;
         if (FAILED(uia->ElementFromPoint(point, element.out())) || !element) return nullptr;
-        auto cache = makeCacheRequest(uia);
-        NodeInfo node = readNode(element.get(), cache.get(), 0, focusedRuntimeId(uia));
-        return dupJson(elementJson(node));
+        return singleJson(uia, element.get());
     } catch (...) {
         return nullptr;
     }
@@ -1010,13 +1063,9 @@ char* versailles_uia_element_from_point(int x, int y) {
 
 char* versailles_uia_element_by_runtime_id(const char* runtime_id) {
     try {
-        ensureThreadCOM();
         ComPtr<IUIAutomationElement> element;
         if (!resolveElement(runtime_id ? runtime_id : "", element)) return nullptr;
-        IUIAutomation* uia = sharedUIA();
-        auto cache = makeCacheRequest(uia);
-        NodeInfo node = readNode(element.get(), cache.get(), 0, focusedRuntimeId(uia));
-        return dupJson(elementJson(node));
+        return singleJson(sharedUIA(), element.get(), runtime_id);
     } catch (...) {
         return nullptr;
     }
@@ -1024,7 +1073,6 @@ char* versailles_uia_element_by_runtime_id(const char* runtime_id) {
 
 int versailles_uia_perform(const char* runtime_id, const char* action) {
     try {
-        ensureThreadCOM();
         ComPtr<IUIAutomationElement> element;
         if (!resolveElement(runtime_id ? runtime_id : "", element)) return 1;
         std::string name = lowercased(action);
@@ -1093,7 +1141,6 @@ int versailles_uia_perform(const char* runtime_id, const char* action) {
 
 int versailles_uia_set_value(const char* runtime_id, const char* value_utf8) {
     try {
-        ensureThreadCOM();
         ComPtr<IUIAutomationElement> element;
         if (!resolveElement(runtime_id ? runtime_id : "", element)) return 1;
         BSTR value = bstrFromUtf8(value_utf8 ? value_utf8 : "");
@@ -1123,7 +1170,6 @@ int versailles_uia_set_value(const char* runtime_id, const char* value_utf8) {
 
 int versailles_uia_set_focus(const char* runtime_id) {
     try {
-        ensureThreadCOM();
         ComPtr<IUIAutomationElement> element;
         if (!resolveElement(runtime_id ? runtime_id : "", element)) return 1;
         return SUCCEEDED(element->SetFocus()) ? 0 : 3;
@@ -1134,14 +1180,11 @@ int versailles_uia_set_focus(const char* runtime_id) {
 
 char* versailles_uia_focused_element(void) {
     try {
-        ensureThreadCOM();
         IUIAutomation* uia = sharedUIA();
         if (!uia) return nullptr;
         ComPtr<IUIAutomationElement> element;
         if (FAILED(uia->GetFocusedElement(element.out())) || !element) return nullptr;
-        auto cache = makeCacheRequest(uia);
-        NodeInfo node = readNode(element.get(), cache.get(), 0, focusedRuntimeId(uia));
-        return dupJson(elementJson(node));
+        return singleJson(uia, element.get());
     } catch (...) {
         return nullptr;
     }
@@ -1149,7 +1192,6 @@ char* versailles_uia_focused_element(void) {
 
 char* versailles_uia_page_address(uintptr_t hwnd) {
     try {
-        ensureThreadCOM();
         IUIAutomation* uia = sharedUIA();
         ComPtr<IUIAutomationElement> root;
         if (!uia || hwnd == 0 || FAILED(uia->ElementFromHandle(reinterpret_cast<HWND>(hwnd), root.out())) || !root) return nullptr;
@@ -1165,7 +1207,7 @@ char* versailles_uia_page_address(uintptr_t hwnd) {
         ComPtr<IUIAutomationElement> page;
         if (FAILED(root->FindFirst(TreeScope_Subtree, both.get(), page.out())) || !page) return nullptr;
         auto cache = makeCacheRequest(uia);
-        NodeInfo node = readNode(page.get(), cache.get(), 0, "");
+        NodeInfo node = readNode(page.get(), cache.get(), 0, "", "");
         return isWebDocument(node) ? dupJson(elementJson(node)) : nullptr;
     } catch (...) {
         return nullptr;
@@ -1174,7 +1216,6 @@ char* versailles_uia_page_address(uintptr_t hwnd) {
 
 int versailles_uia_same_window(const char* one_runtime_id, const char* other_runtime_id) {
     try {
-        ensureThreadCOM();
         IUIAutomation* uia = sharedUIA();
         ComPtr<IUIAutomationTreeWalker> walker;
         if (!uia || FAILED(uia->get_ControlViewWalker(walker.out())) || !walker) return 0;
@@ -1201,11 +1242,10 @@ int versailles_uia_same_window(const char* one_runtime_id, const char* other_run
 
 int versailles_uia_is_descendant_of(const char* ancestor_runtime_id, const char* descendant_runtime_id) {
     try {
-        ensureThreadCOM();
         const std::string ancestorId = ancestor_runtime_id ? ancestor_runtime_id : "";
         const std::string descendantId = descendant_runtime_id ? descendant_runtime_id : "";
         if (ancestorId.empty() || descendantId.empty()) return 0;
-        if (ancestorId == descendantId) return 1;
+        if (ancestorId == descendantId || descendantId.rfind(ancestorId + "/", 0) == 0) return 1;
         IUIAutomation* uia = sharedUIA();
         if (!uia) return 0;
         ComPtr<IUIAutomationElement> ancestor;

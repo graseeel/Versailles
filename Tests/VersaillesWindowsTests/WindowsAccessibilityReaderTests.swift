@@ -1,3 +1,4 @@
+import CWinUIA
 import Foundation
 import Testing
 import VersaillesCore
@@ -21,6 +22,14 @@ struct WindowsAccessibilityOwnProcessTests {
 
 @Suite("WindowsAccessibilityReader streams and pinning")
 struct WindowsAccessibilityStreamTests {
+    /// The rows of the lists of older programs have no identity of their own.
+    @Test func whatHasNoIdentityIsKnownByItsPlace() {
+        #expect(versailles_uia_is_descendant_of("42,1", "42,1/5") == 1)
+        #expect(versailles_uia_is_descendant_of("42,1/5", "42,1/5/0") == 1)
+        #expect(versailles_uia_is_descendant_of("42,1", "42,15/5") == 0)
+        #expect(versailles_uia_is_descendant_of("42,1/5", "42,1/55") == 0)
+    }
+
     @Test("changes(for:) on an own-process app finishes immediately", .timeLimit(.minutes(1)))
     func ownAppChangesFinish() async {
         let reader = WindowsAccessibilityReader(includeConsoleHostsAsOwn: false)

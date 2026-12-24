@@ -27,6 +27,7 @@ extern "C" {
 // max_in_page: elements read of pages, beside max_elements for the window
 // around them; 0 = max_elements covers both.
 // Single-element JSON: one element object, or NULL when there is none.
+// "id" is the element's runtime id, or "<id of what holds it>/<place in it>" for one that has none.
 // "actions" lists canonical action names derived from cached pattern
 // availability (AXPress/AXToggle/AXSelect/AXExpand/AXCollapse/AXFocus).
 

@@ -441,6 +441,7 @@ As fixtures ficam em `Tests/Fixtures/`. Inclua pelo menos um snapshot AX realist
 - `ConfirmationQuestion.shown(for:context:reasons:)` e `SafetyEvaluation.shown` (Core): a pergunta com o que foi lido da tela, só para a pílula. `nil` quando é igual à outra.
 - `ClipboardAssessment.hasLineBreak` (Core): o texto a colar tem quebra de linha, que algumas conversas tomam pela tecla que envia. `true` quando ninguém olhou.
 - `StepReread` (Runtime), `StepGateContextEnrichment.again` e `StepGateContext.again`: o que foi perguntado ao app só para este passo, porque a leitura da tela não diz.
+- `StepGateContextEnrichment.hintedFlows` (Runtime): os `sensitiveFlows` que só uma palavra no nome da página sugere. A trava pergunta por eles como pelos outros, e nada do que foi dito antes é esquecido por causa deles.
 - `ElementRole.isPressed` e `ScreenElement.isPressable` (Core): o que um clique aciona, mesmo que o app não ofereça `AXPress`.
 - `WakeController.callBegan` (Mac): uma vez por chamada mostrada, antes do primeiro `callHeard`. Serve para adiantar o que o pedido vai precisar.
 - `WakeController.callHeld` (Mac): logo depois de `callEnded`, quando a outra voz ainda lê a frase e talvez só falte entender o pedido. A pílula espera, e em seguida vem `open` ou outro `callEnded`.

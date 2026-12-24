@@ -62,7 +62,8 @@ struct PaidFollowButtonTests {
 
     /// The price is in the help, or in a title of its own.
     @Test func whatTheButtonSaysElsewhereCounts() throws {
-        for change in [{ $0.help = "R$ 9,90/mês" }, { $0.title = "Seguir por R$ 9,90/mês" }, { $0.value = "$4.99" }, { $0.help = "Seguir e pagar" }] as [(inout ScreenElement) -> Void] {
+        for change in [{ $0.help = "R$ 9,90/mês" }, { $0.title = "Seguir por R$ 9,90/mês" }, { $0.value = "$4.99" }, { $0.help = "Seguir e pagar" },
+                       { $0.help = "Cobrado no cartão final 4242" }, { $0.help = "Billed monthly" }] as [(inout ScreenElement) -> Void] {
             var screen = profile(nil, paid: ["Seguir"])
             let index = try #require(screen.elements.firstIndex { PostScreens.name($0.id) == "buy" })
             change(&screen.elements[index])

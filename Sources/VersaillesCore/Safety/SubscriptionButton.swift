@@ -49,7 +49,7 @@ public enum SubscriptionButton {
     private static let ending = CharacterSet(charactersIn: " .!→›»>\u{A0}")
     private static let verbs = ActionVerbs.forms(["assinar"]).union(["subscribe"])
     private static let plans: Set<String> = ["plano", "planos", "plan", "plans"]
-    private static let channels: Set<String> = ["newsletter", "canal", "channel"]
+    static let channels: Set<String> = ["newsletter", "canal", "channel"]
     private static let joining: Set<String> = ["o", "a", "os", "as", "do", "da", "de", "nosso", "nossa", "esse", "essa", "este", "esta", "the", "to", "our", "this"]
     /// Beside "plano" they name none: it pays again, at once, in some way, or does a second thing.
     private static let notAName: Set<String> = [

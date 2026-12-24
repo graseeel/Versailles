@@ -117,7 +117,10 @@ struct PaidFollowTests {
         #expect(turn.presses == 1 && turn.questions.isEmpty, "\(label) \(turn.questions)")
     }
 
-    @Test(arguments: ["Inscrever-se", "Subscribe", "Follow", "Subscribe · 1.25M subscribers"])
+    @Test(arguments: [
+        "Inscrever-se", "Subscribe", "Follow", "Subscribe · 1.25M subscribers", "Inscrever-se em Ganhar Dinheiro com Cripto", "Subscribe to 5 Dollar Dinners",
+        "Subscribe to Learning with Wise Owl",
+    ])
     func whatOnlySoundsLikePayingIsOneClickToo(label: String) async {
         for origin in [RequestOrigin.shortcut, .typed] {
             let turn = await follow(label, by: origin)
@@ -125,7 +128,10 @@ struct PaidFollowTests {
         }
     }
 
-    @Test(arguments: ["Subscribe · $4.99/month", "Inscrever-se por R$ 9,90/mês", "Inscrever-se e pagar", "Subscribe with PayPal"])
+    @Test(arguments: [
+        "Subscribe · $4.99/month", "Inscrever-se por R$ 9,90/mês", "Inscrever-se e pagar", "Subscribe with PayPal", "Subscribe with Visa •••• 4242",
+        "Inscrever-se · 9,90", "Seguir · 10 por mês", "Follow with saved card", "Inscrever-se em 3 parcelas",
+    ])
     func nothingIsPressedAndThePillSaysWhy(label: String) async {
         for origin in [RequestOrigin.shortcut, .typed, .wakePhrase] {
             let turn = await follow(label, by: origin)

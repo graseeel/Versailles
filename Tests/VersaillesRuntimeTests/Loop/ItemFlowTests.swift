@@ -17,6 +17,8 @@ private actor LivePage: Observer {
     var signs = false
     /// The button that publishes takes the focus and sends nothing.
     var refusesToSend = false
+    /// Comes to the front as the reply opens.
+    var opensOver: AppRef?
     /// Written before, in a field of the page itself.
     var olderDraft: String?
     /// So many readings run out of time after the first post, until something is pressed.
@@ -54,7 +56,9 @@ private actor LivePage: Observer {
             posts[menu ?? 0].reposted.toggle()
             menu = nil
         case "quote": published.append("quote")
-        case "reply": if !opensNoDialog { dialog = index }
+        case "reply":
+            if !opensNoDialog { dialog = index }
+            app = opensOver ?? app
         case "send" where refusesToSend: hasFocus = false
         case "send":
             published.append("\(dialog ?? -1): \(draft)")
@@ -67,8 +71,9 @@ private actor LivePage: Observer {
         generation += 1
         var nodes = posts.enumerated().map { PostScreens.article($0, $1) }
         if let olderDraft {
-            nodes.append(PostScreens.Node(id: "composer", role: .textArea, raw: "AXTextArea", label: "No que você está pensando?", value: olderDraft,
-                                          frame: Rect(x: 400, y: 90, width: 600, height: 25)))
+            // Above the posts: a reading that runs out of time has it.
+            nodes.insert(PostScreens.Node(id: "composer", role: .textArea, raw: "AXTextArea", label: "No que você está pensando?", value: olderDraft,
+                                          frame: Rect(x: 400, y: 90, width: 600, height: 25)), at: 0)
         }
         if let menu {
             let frame = Rect(x: 500, y: 300, width: 200, height: 40)
@@ -313,7 +318,65 @@ struct ItemFlowTests {
                 for: ItemRequest(action: .comment, text: "Que dia bonito"), named: "Débora Lima", isPerson: true, opens: false)
             #expect(await comment.questions == [question])
             #expect(await comment.page.published == (isApproved ? ["0: Que dia bonito"] : []))
+            // Asked before anything is pressed, or once the text is written.
+            #expect(await comment.page.pressed.isEmpty == (way.asks && !isApproved))
+            if way.asks, !isApproved { #expect(await comment.page.generation == 2, "read again once, whatever the reason") }
         }
+    }
+
+    private static func question(_ text: String = "Que dia bonito", _ name: String = "Débora Lima", opens: Bool = false) -> String {
+        ConfirmationQuestion.text(for: ItemRequest(action: .comment, text: text), named: name, isPerson: true, opens: opens)
+    }
+
+    /// With a draft in sight the press may send another text: a yes to it is none to what is sent after it.
+    @Test(arguments: Way.allCases)
+    func aYesToOpeningIsNoneToSending(_ way: Way) async {
+        let session = Session(sound: way == .nameOverSound)
+        await session.page.set { ($0.olderDraft, $0.cuts) = ("Rascunho antigo", 100) }
+        await session.say("Comenta no post da Débora: que dia bonito", way)
+        #expect(await session.questions == (way.asks ? [Self.question(opens: true), Self.question()] : [Self.question()]))
+        #expect(await session.page.published == ["0: Que dia bonito"])
+    }
+
+    /// The yes was to that text on that post, there. With words that the page adds, or in another application, nothing goes.
+    @Test(arguments: Way.allCases.filter(\.asks))
+    func whatIsNotWhatWasApprovedIsNotSent(_ way: Way) async {
+        let signed = Session(sound: way == .nameOverSound)
+        await signed.page.set { ($0.signs, $0.cuts) = (true, 100) }
+        await signed.say("Comenta no post da Débora: que dia bonito", way)
+        #expect(await signed.questions == [Self.question()])
+        #expect(await signed.page.published == [])
+
+        let left = Session(sound: way == .nameOverSound)
+        await left.page.set { ($0.opensOver, $0.cuts) = (AppRef(bundleID: "dev.test.other", name: "Other", pid: 4), 100) }
+        await left.say("Comenta no post da Débora: que dia bonito", way)
+        #expect(await left.questions == [Self.question()])
+        #expect(await left.page.pressed == ["reply.0"])
+        #expect(await left.page.draft == "")
+    }
+
+    @Test(arguments: Way.allCases.filter(\.asks))
+    func anotherTextOrAnotherPostAsksAgain(_ way: Way) async {
+        let session = Session(sound: way == .nameOverSound)
+        for (said, isCut) in [("Comenta no post da Débora: que dia bonito", true), ("Comenta no post da Débora: boa semana", true),
+                              ("Comenta no post do Davi: que dia bonito", false), ("Comenta no post da Débora: que dia bonito", false)] {
+            await session.page.set { $0.cuts = isCut ? 100 : 0 }
+            await session.say(said, way)
+        }
+        #expect(await session.questions == [Self.question(), Self.question("Boa semana"), Self.question("Que dia bonito", "Davi Rocha"), Self.question()])
+        #expect(await session.page.published == ["0: Que dia bonito", "0: Boa semana", "1: Que dia bonito", "0: Que dia bonito"])
+    }
+
+    /// The question of all of it is known by the words of its act, as when it is asked at the end.
+    @Test func theQuestionOfAllOfItIsAnsweredByItsAct() throws {
+        let feed = PostScreens.feed(), button = try #require(feed.elements.first { PostScreens.name($0.id) == "reply.0" })
+        let flow = try #require(ItemFlow(ItemRequest(action: .comment, text: "Que dia bonito"), button: button.id, on: feed))
+        for question in [flow.question(), flow.question(ofAll: true)] {
+            let asked = try #require(question)
+            #expect(flow.act(askedAs: asked).answer(in: "pode comentar") == "confirmar")
+        }
+        #expect(flow.question() != flow.question(ofAll: true))
+        #expect(flow.act(askedAs: "Pagar R$ 10?").answer(in: "pode comentar") == "ok")
     }
 
     /// What nobody else reads is done as before, and so is what says by its place which post it is.

@@ -295,9 +295,14 @@ public enum ConfirmationCategoryPolicy {
 
     /// Whether a press whose button says that it publishes only opens where to write, or finishes what the person has just approved:
     /// one act asks once, and for a comment that is when it is sent, with its whole text. Any other reason to ask still asks.
-    static func publishesNothingNew(_ step: ActionStep, reasons: [SafetyReason]) -> Bool {
+    static func publishesNothingNew(_ step: ActionStep, reasons: [SafetyReason], context: SafetyContext) -> Bool {
         guard step.origin == .fastPath && step.opensAReply || step.origin != .untrusted && step.finishesWhatWasApproved else { return false }
-        return isClickLike(step.action) && Set(reasons).isSubset(of: [.send, .contaminatedSession])
+        guard isClickLike(step.action), Set(reasons).isSubset(of: [.send, .contaminatedSession]) else { return false }
+        // "Responder e pagar" comes with the one reason that it sends, which hides the others. The place is the one of the yes, and
+        // only what the button says counts.
+        var alone = context
+        alone.target.sensitiveFlows = []
+        return !SendingPlace.doesMoreThanSend(button: alone, ignoring: [.send])
     }
 
     /// Reasons of a step that reaches other people, spends, or cannot be taken back.

@@ -162,6 +162,21 @@ struct ItemQuestionTests {
         #expect(recent.question(now: now) == nil)
         recent.ask(try question(), at: now)
         recent.conversation.forget()
+        // Counted for good, and not only while there was something said.
+        #expect(recent.conversation.exchanges(now: now).isEmpty)
+        #expect(recent.question(now: now) == nil)
+    }
+
+    /// A page of money lets nothing said on it be kept, by a request still running either. What it asked is still to be answered.
+    @Test func aPageThatKeepsNothingLeavesTheQuestion() throws {
+        let recent = RecentRequest(), now = ContinuousClock.now, conversation = recent.conversation, begun = conversation.timesForgotten
+        conversation.note(.init(said: "Abre as notas", outcome: .did(["open \"Notas\""])), at: now)
+        recent.ask(try question(), at: now)
+        conversation.forgetWhatWasSaid()
+        conversation.note(.init(said: "Paga 350 para a Lia", outcome: .notDone), at: now, begun: begun)
+        #expect(conversation.exchanges(now: now).isEmpty)
+        #expect(recent.question(now: now) != nil)
+        conversation.forget()
         #expect(recent.question(now: now) == nil)
     }
 

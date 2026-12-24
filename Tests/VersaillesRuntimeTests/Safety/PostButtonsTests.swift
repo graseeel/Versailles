@@ -15,7 +15,7 @@ struct PostButtonsTests {
 
     private static func runs(
         _ label: String, help: String? = nil, _ speaker: RequestSpeaker, opensAReply: Bool = false, approved: Bool = false, inDoubt: Bool = false,
-        origin: ActionOrigin = .fastPath, beside others: [ScreenElement] = [], injection: Double? = nil
+        origin: ActionOrigin = .fastPath, beside others: [ScreenElement] = [], injection: Double? = nil, flows: Set<SensitiveFlow> = []
     ) async -> Bool {
         func holder(_ id: String, _ raw: String, _ role: ElementRole, depth: Int, parent: String?) -> ScreenElement {
             ScreenElement(id: ElementID(rawValue: id), role: role, rawRole: raw, parent: parent.map(ElementID.init(rawValue:)), depth: depth, app: app)
@@ -33,7 +33,7 @@ struct PostButtonsTests {
             step: step,
             context: StepGateContext(
                 snapshot: AccessibilitySnapshot(app: app, windowTitle: "Página", elements: elements, capturedAt: Date(timeIntervalSince1970: 1_000)),
-                focusedApp: app, injectionProbability: injection, url: URL(string: "https://site.example/"),
+                focusedApp: app, injectionProbability: injection, url: URL(string: "https://site.example/"), sensitiveFlows: flows,
                 userRequestText: "comenta nesse post: oi", turnID: UUID(), speaker: speaker, isWebPage: true))
         return decision == .allow
     }
@@ -111,6 +111,47 @@ struct PostButtonsTests {
         #expect(await !Self.runs("Pagar", .caller, approved: true, origin: .planner))
         #expect(await !Self.runs("Repostar", .caller, approved: true, origin: .untrusted))
         #expect(await !Self.runs("Responder", .caller, opensAReply: true, injection: 0.99))
+    }
+
+    /// The question showed the author and the whole text before the reply was open. Sending it is that act, and nothing more is.
+    @Test(arguments: ["Responder", "Reply", "Comentar", "Publicar", "Postar"])
+    func aYesToTheWholeReplyCoversSendingIt(_ label: String) async {
+        let written = [Self.field("Que dia bonito")]
+        for way in Self.ways { #expect(await Self.runs(label, way, approved: true, origin: .planner, beside: written), "\(way)") }
+        for way in [RequestSpeaker.caller, .anyone, .loudspeaker] {
+            #expect(await !Self.runs(label, way, origin: .planner, beside: written), "\(way): nobody said yes")
+            #expect(await !Self.runs(label, way, approved: true, origin: .untrusted, beside: written), "\(way): the page wrote it")
+            #expect(await !Self.runs(label, way, approved: true, origin: .planner, beside: written, injection: 0.99), "\(way): a suspicious page")
+            #expect(await !Self.runs("\(label) e pagar", way, approved: true, origin: .planner, beside: written), "\(way): it pays too")
+        }
+    }
+
+    /// The gate gives a button that sends that reason alone, whatever else its name says.
+    @Test(arguments: [
+        "Responder e pagar", "Responder e apagar", "Responder e aceitar", "Publicar e assinar", "Comentar e compartilhar",
+        "Reply and pay", "Reply and delete", "Reply and accept", "Publish and subscribe", "Comment and share",
+    ])
+    func aYesCoversNothingElseTheButtonDoes(_ label: String) async {
+        for way in [RequestSpeaker.caller, .anyone, .loudspeaker] {
+            #expect(await !Self.runs(label, way, approved: true, origin: .planner, beside: [Self.field("Que dia bonito")]), "\(way)")
+        }
+    }
+
+    /// So it is for the press that only opens the reply: what a button does may be in its help alone.
+    @Test(arguments: [("Responder", "Pagar para responder"), ("Reply", "Pay to reply"), ("Comentar", "Aceitar os termos e comentar")])
+    func openingAReplyDoesNothingElseUnasked(_ label: String, _ help: String) async {
+        for way in [RequestSpeaker.caller, .anyone, .loudspeaker] {
+            #expect(await !Self.runs(label, help: help, way, opensAReply: true), "\(way)")
+            #expect(await Self.runs(label, help: "\(label) (R)", way, opensAReply: true), "\(way): it says nothing more")
+        }
+    }
+
+    /// Where people write to each other, and on a page that also takes payments: it is where the yes was given.
+    @Test(arguments: ["Responder", "Reply", "Comentar", "Publicar", "Postar"], [[.messaging], [.messaging, .checkout]] as [Set<SensitiveFlow>])
+    func thePlaceOfTheYesIsNothingNew(_ label: String, _ flows: Set<SensitiveFlow>) async {
+        for way in Self.ways {
+            #expect(await Self.runs(label, way, approved: true, origin: .planner, beside: [Self.field("Que dia bonito")], flows: flows), "\(way)")
+        }
     }
 
     /// The page was read halfway: what would run asks, and what asks or is refused still does.

@@ -11,3 +11,17 @@ public enum SoundOfAName {
         return (name == SpokenName.written ? saidAs : [name]).contains { Sound.distance(heard, Sound.key($0)) <= near }
     }
 }
+
+/// The sounds of a few words said together, kept to be compared with many others.
+public struct NameSound: Hashable, Sendable {
+    private let key: [Character]
+
+    /// `words` normalized.
+    public init(_ words: [String]) { key = Sound.key(of: words) }
+
+    /// How many sounds there are.
+    public var count: Int { key.count }
+
+    /// 0 (the same sounds) to 1, as `WordSounds`: "Came Kit" is at 0 from "KamiKit".
+    public func distance(to other: NameSound) -> Double { Sound.distance(key, other.key) }
+}

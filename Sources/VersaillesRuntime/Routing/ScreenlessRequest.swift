@@ -191,6 +191,11 @@ enum ScreenlessRequest {
         }
     }
 
+    /// Whether the window in front may be a page with a list of things to play, by the glance alone.
+    static func mayListMedia(_ glance: AccessibilitySnapshot) -> Bool {
+        KnownApplications.isBrowser(glance.app.bundleID) || glance.elements.contains { $0.rawRole == "AXWebArea" }
+    }
+
     /// Whether the glance shows a browser with its focus known. Apple's own is left out: a permission sheet over it holds
     /// every key, and only the tree shows the sheet.
     static func showsABrowser(_ glance: AccessibilitySnapshot) -> Bool {
@@ -235,6 +240,16 @@ extension TurnRouterEngine: ScreenlessRouting {
         guard decision.clarification == nil, !decision.stop else { return false }
         if decision.route != .ignore, let video = VideosOnScreen.request(in: transcript), VideosOnScreen(snapshot).find(video, pointer: context.pointer) != nil { return true }
         if decision.route != .ignore, windowSteps(transcript, on: snapshot) != nil { return true }
+        // Pressed where the page lists it, asked about when it lists two, or searched for: no model in any of them.
+        if decision.route != .ignore, decision.intent == nil,
+           let play = PlayByName.read(transcript, front: snapshot.app, windowTitle: snapshot.windowTitle), play.covers(decision.actions) {
+            if play.namesTheKind, play.page != nil { return true }
+            switch play.mayBeListed(on: snapshot) ? ShownByName(snapshot).find(play) : .none {
+            case .one: return true
+            case .several where play.asksWhich: return true
+            default: break
+            }
+        }
         if let request = fieldTyping(transcript, decision, on: snapshot), let plan = plan(request, on: snapshot, generation: nil) {
             if case .model = plan { return false }
             return true
@@ -271,7 +286,7 @@ extension TurnRouterEngine: ScreenlessRouting {
         guard PlayerControls.need(of: transcript) == nil else { return namesAControl ? .controls : .wholeScreen }
         // A named thing to play opens its search whatever is on screen (`PlayByName`), unless a player is in front.
         if decision.route != .ignore, decision.clarification == nil, !decision.stop, decision.intent == nil,
-           let play = PlayByName.read(transcript, front: nil), play.namesTheKind, play.covers(decision.actions) {
+           let play = PlayByName.read(transcript, front: nil), play.namesTheKind, play.page != nil, play.covers(decision.actions) {
             return .nothing
         }
         guard decision.clarification == nil, !decision.stop else { return .wholeScreen }

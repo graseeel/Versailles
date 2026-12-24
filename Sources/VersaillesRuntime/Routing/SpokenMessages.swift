@@ -35,6 +35,21 @@ public enum SpokenMessages: Sendable {
         return isPortuguese(preferredLanguages) ? "Tocando: \(shown)" : "Playing: \(shown)"
     }
 
+    /// Several videos or songs in view may be the one asked for: nothing is pressed until the person says which. The first
+    /// `naming` are named.
+    static func whichToPlay(_ titles: [String], naming: Int, preferredLanguages: [String] = Locale.preferredLanguages) -> String {
+        let pt = isPortuguese(preferredLanguages)
+        let named = titles.prefix(naming).map { "“\(shortened($0, maxCharacters: 40))”" }
+        guard Set(named).count == named.count else { return pt ? "Qual deles?" : "Which one?" }
+        let all = named + (titles.count > naming ? [pt ? "outro" : "another one"] : [])
+        return pt ? "Qual deles: \(joined(all, last: "ou"))?" : "Which one: \(joined(all, last: "or"))?"
+    }
+
+    /// No result of the search says anything like what was asked for: the list stays open.
+    static func searchOpenedWhichOne(preferredLanguages: [String] = Locale.preferredLanguages) -> String {
+        isPortuguese(preferredLanguages) ? "Abri a pesquisa. Qual deles?" : "I opened the search. Which one?"
+    }
+
     /// Several installed apps answer to the name equally well: nothing opens until the person says which.
     public static func chooseApplication(
         options: [FastPathApplication],

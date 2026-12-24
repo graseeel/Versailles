@@ -411,6 +411,10 @@ public final class InvocationPanelController {
     var microphoneListeningForTesting: Bool { microphoneListening }
     /// The task that releases the focus and runs the turn of the last submission.
     var submissionTaskForTesting: Task<Void, Never>? { submissionTask }
+    /// Commands of a pause that wait behind the request running (read by tests).
+    var waitingClausesForTesting: Int { liveSpeechQueue.count(where: Self.isEarlyClause) }
+    /// Everything that waits there (read by tests).
+    var waitingRequestsForTesting: Int { liveSpeechQueue.count }
     /// The question waiting in the typing field for its answer (read by tests).
     var pendingQuestionForTesting: String? { pendingQuestion }
 
@@ -931,12 +935,12 @@ public final class InvocationPanelController {
                 guard !Task.isCancelled else { break }
                 // A "sim" for the running turn cannot wait behind that very turn in the queue.
                 if case let .transcript(transcript) = event, transcript.isFinal, self?.conversing == true,
-                   self?.liveSpeechTurnRunning == true,
+                   let running = self?.liveSpeechRunning?.id,
                    let adapter = self?.coordinator as? InvocationCoordinatorAdapter,
-                   let question = await adapter.session.pendingQuestion {
-                    let answer = await self?.markedAsAnswer(transcript) ?? transcript
-                    guard !Task.isCancelled else { break }
-                    await adapter.session.handleAnswer(answer, to: question)
+                   let question = await adapter.session.pendingQuestion,
+                   // Once the queue went on, the question is over: words that do not answer it are like any other.
+                   self?.liveSpeechRunning?.id == running || ConfirmationMatcher.isAnswer(transcript.text) {
+                    await self?.say(transcript, over: question, in: adapter.session)
                     continue
                 }
                 if self?.setsAside(event) == true { continue }
@@ -1335,12 +1339,56 @@ public final class InvocationPanelController {
         conversationHadRequest = true
         liveSpeech?.hasRequestRunning = hasRequestRunning
         var requests = liveSpeech?.ingest(transcript) ?? []
+        // The final changed a command that still waits behind another request: nothing of it was done, and the final is what counts.
+        if case .corrected? = requests.first?.kind, isRequest, let undone = takeBackWhatWaits().first {
+            requests = liveSpeech?.revoke(undone) ?? requests
+        }
         // Part of it already ran on its partial: over sound, the rest is judged by itself.
         if acted, overSound, !isRequest { requests = requests.filter(passesOverSound) }
         logFinal(requests, finalCharacters: transcript.text.count)
         // Before the queue runs: what is said during this request is already the next one.
         startNextUtterance()
         enqueueLiveRequests(requests)
+    }
+
+    /// A final said over the question of the request running goes past the queue, straight to the session, which may make a request
+    /// of it. It is one speech with the commands its pause handed over, and which of them were used is told by that, never by when
+    /// each got here: one still in the queue leaves it, or it would run again after the question.
+    private func say(_ final: Transcript, over question: UUID, in session: SessionCoordinator) async {
+        guard isOpen, !Task.isCancelled else { return }
+        beginUtteranceIfNeeded()
+        liveSpeechStabilityTask?.cancel()
+        let asking = liveSpeechRunning.map { LiveSpeechRequest(kind: .immediate($0), detail: "") }
+        let isItsOwnQuestion = asking.map { liveSpeech?.handedOver($0) == true } ?? false
+        let cut = liveSpeech?.ingest(final).first?.kind
+        if isItsOwnQuestion, cut == .finalHandled {
+            // What asks is this same speech, and the final says nothing else.
+            ShortcutTrace.log("live: final of the question's own request; nothing new")
+            startNextUtterance()
+            return await session.endUtterance()
+        }
+        let waiting = takeBackWhatWaits()
+        // The words of what was not done go with the final, and what was done before that is left out of it.
+        var words = final
+        if let undone = isItsOwnQuestion ? asking : waiting.first, case let .finalTurn(rest)? = liveSpeech?.revoke(undone)?.first?.kind {
+            words = rest
+        }
+        if !waiting.isEmpty { ShortcutTrace.log("live: final over a question; taken from the queue=\(waiting.count)") }
+        let answer = await markedAsAnswer(words)
+        startNextUtterance()
+        guard isOpen, !Task.isCancelled else { return }
+        await session.handleAnswer(answer, to: question)
+        // Left alone, as words that a video may have said are: what was asked at the pause still waits its turn.
+        guard !waiting.isEmpty, await session.pendingQuestion == question, await !session.isAnswer(answer.text),
+              isOpen, !Task.isCancelled else { return }
+        enqueueLiveRequests(waiting)
+    }
+
+    /// The commands of this speech that did not start yet leave the queue. The caller hands their words over with the final.
+    private func takeBackWhatWaits() -> [LiveSpeechRequest] {
+        let waiting = liveSpeechQueue.filter { liveSpeech?.handedOver($0) == true }
+        liveSpeechQueue.removeAll { waiting.contains($0) }
+        return waiting
     }
 
     /// Replaced only when the next words come: until then a request still running may hand its clauses back.

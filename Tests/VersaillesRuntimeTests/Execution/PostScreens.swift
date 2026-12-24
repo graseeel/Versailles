@@ -73,6 +73,7 @@ enum PostScreens {
         var top: Double
         var height: Double = 260
         var time = "2 h"
+        var reposts = 6
     }
 
     static let posts = [
@@ -88,9 +89,9 @@ enum PostScreens {
             button("more.\(index)", english ? "More" : "Mais", at: 940, post.top + 10, opensMenu: true),
             link("time.\(index)", post.time, at: x + 200, post.top + 10), link("author.\(index)", "@\(post.handle)", at: x + 100, post.top + 10),
             text("words.\(index)", post.words, at: x, post.top + 60),
-            group("bar.\(index)", Rect(x: x, y: bar, width: 500, height: 30), label: english ? "10 replies, 6 reposts, 488 likes" : "10 respostas, 6 reposts, 488 gostos, 451 itens salvos", [
+            group("bar.\(index)", Rect(x: x, y: bar, width: 500, height: 30), label: english ? "10 replies, \(post.reposts) reposts, 488 likes" : "10 respostas, \(post.reposts) reposts, 488 gostos, 451 itens salvos", [
                 button("reply.\(index)", english ? "10 Replies. Reply" : "10 Respostas. Responder", at: x, bar),
-                button("repost.\(index)", post.reposted ? (english ? "7 reposts. Reposted" : "7 reposts. Repostado") : "6 reposts. Repost", at: x + 80, bar, opensMenu: true),
+                button("repost.\(index)", post.reposted ? (english ? "7 reposts. Reposted" : "7 reposts. Repostado") : "\(post.reposts) reposts. Repost", at: x + 80, bar, opensMenu: true),
                 button("like.\(index)", post.liked ? (english ? "489 Likes. Liked" : "489 curtidas. Curtiu") : (english ? "488 Likes. Like" : "488 curtidas. Curtir"), at: x + 160, bar, pressed: post.liked),
                 button("explain.\(index)", english ? "Explain this post" : "Explique este post", at: x + 240, bar),
             ]),

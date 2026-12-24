@@ -6,7 +6,7 @@ import VersaillesTestSupport
 @testable import VersaillesRuntime
 
 /// Reads up to the first post, as a reading that ran out of time does.
-private func cutAfterTheFirst(_ screen: AccessibilitySnapshot) -> AccessibilitySnapshot {
+func cutAfterTheFirst(_ screen: AccessibilitySnapshot) -> AccessibilitySnapshot {
     var cut = screen
     cut.elements = Array(screen.elements.prefix { PostScreens.name($0.id) != "item.1" })
     cut.truncated = true
@@ -14,20 +14,31 @@ private func cutAfterTheFirst(_ screen: AccessibilitySnapshot) -> AccessibilityS
 }
 
 /// Three posts, or another page that never changes, and what is pressed there.
-private actor ThreePosts: Observer {
+actor ThreePosts: Observer {
     private(set) var posts: [PostScreens.Post]
     private(set) var pressed: [String] = []
-    private let other: AccessibilitySnapshot?
+    /// "now" for a reading made at once, and the name of each button pressed.
+    private(set) var log: [String] = []
+    private var other: AccessibilitySnapshot?
     /// The readings run out of time after the first post, until something is pressed.
     private var isCut: Bool
     private var menu: Int?
+    private var isDrawing = false
     private var generation = 0
 
     init(_ posts: [PostScreens.Post], other: AccessibilitySnapshot?, isCut: Bool) { (self.posts, self.other, self.isCut) = (posts, other, isCut) }
 
     func run(_ action: Action) {
-        guard case let .performElementAction(id, _) = action else { return }
+        let id: ElementID
+        switch action {
+        case let .performElementAction(element, _), let .click(.element(element), _, _): id = element
+        case let .click(.point(point), _, _):
+            guard let button = next().snapshot.elements.last(where: { $0.role != .group && $0.frame?.contains(point) == true }) else { return }
+            id = button.id
+        default: return
+        }
         pressed.append(PostScreens.name(id))
+        log.append(PostScreens.name(id))
         isCut = false
         let parts = PostScreens.name(id).split(separator: ".")
         switch parts[0] {
@@ -38,6 +49,16 @@ private actor ThreePosts: Observer {
         default: break
         }
     }
+
+    /// One more came in on top and the others went down: the place of each button is now of another post.
+    func receive(_ post: PostScreens.Post) {
+        for index in posts.indices { posts[index].top += 270 }
+        posts.insert(post, at: 0)
+    }
+
+    func change(_ change: @Sendable (inout [PostScreens.Post]) -> Void) { change(&posts) }
+
+    func show(_ screen: AccessibilitySnapshot) { other = screen }
 
     private func next() -> ObservationUpdate {
         generation += 1
@@ -59,17 +80,69 @@ private actor ThreePosts: Observer {
     func readiness(of app: AppRef, forTyping: Bool) async -> StepReadiness? { nil }
     func currentObservation() async throws -> ObservationUpdate { next() }
     func reobserve(after action: Action) async throws -> ObservationUpdate { next() }
-    func readNow() async throws -> ObservationUpdate { next() }
+    func readNow() async throws -> ObservationUpdate {
+        log.append("now")
+        defer { isDrawing = false }
+        guard isDrawing else { return next() }
+        generation += 1
+        return ObservationUpdate(snapshot: PostScreens.screen("Página inicial", [], generation: generation), generation: UInt64(generation))
+    }
+
+    /// The next reading made at once finds nothing on the page yet.
+    func draw() { isDrawing = true }
+}
+
+/// The same page, for a model that clicks by position: it tells what is drawn at a point, as the application's own does.
+private actor PointedPosts: DetailedObserver {
+    private let page: ThreePosts
+    private var shown: ObservationUpdate?
+
+    init(_ page: ThreePosts) { self.page = page }
+
+    private func showing(_ update: ObservationUpdate) -> ObservationUpdate {
+        shown = update
+        return update
+    }
+
+    func hitTest(_ point: Point) -> ObservedHit? {
+        shown?.snapshot.elements.last { $0.role != .group && $0.frame?.contains(point) == true }.map {
+            ObservedHit(id: $0.id, owner: PostScreens.app, isOwnVersaillesUI: false, isSecure: false, role: $0.role, rawRole: $0.rawRole, generation: currentGeneration())
+        }
+    }
+
+    func currentGeneration() -> UInt64 { shown?.generation ?? 0 }
+    func validateElementReferences(in action: Action, generation: UInt64) throws {
+        guard generation != currentGeneration() else { return }
+        throw ScreenObserverError.staleElementReference(element: ElementID(rawValue: ""), referenceGeneration: generation, currentGeneration: currentGeneration())
+    }
+    func currentObservation() async throws -> ObservationUpdate { showing(try await page.currentObservation()) }
+    func reobserve(after action: Action) async throws -> ObservationUpdate { showing(try await page.reobserve(after: action)) }
+    func readNow() async throws -> ObservationUpdate { showing(try await page.readNow()) }
+    func currentDetailedObservation() async throws -> ScreenObservation { detailed(try await currentObservation()) }
+    func reobserveDetailed(after action: Action) async throws -> ScreenObservation { detailed(try await reobserve(after: action)) }
+    nonisolated func measurementEvents() -> AsyncStream<ObservationMeasurement> { AsyncStream { _ in } }
+
+    private func detailed(_ update: ObservationUpdate) -> ScreenObservation {
+        let now = ContinuousClock.now
+        return ScreenObservation(update: update, generation: update.generation ?? 0, metadata: ObservationMetadata(), measurement: ObservationMeasurement(
+            kind: .current, generation: update.generation ?? 0, operationStartedAt: now, operationFinishedAt: now, snapshotStartedAt: now, snapshotFinishedAt: now,
+            snapshotDuration: .zero, emittedElementCount: update.snapshot.elements.count, snapshotTruncated: update.snapshot.truncated, imageIncluded: false))
+    }
 }
 
 /// The application's router. `model`: the button that the model behind it presses, when this Mac does not know which.
-private struct LocalRouter: TurnRouter, ScreenlessRouting {
+struct LocalRouter: TurnRouter, ScreenlessRouting {
     var model: String?
+    /// What it does with the button: a click where it is on the picture does not say which button that is.
+    enum Way { case presses, points, scrolls }
+    var way = Way.presses
     private let engine = TurnRouterEngine()
     /// The words a plan was drafted from while they were being said.
     let drafted = Box<[String]>([])
+    /// The words of each request that came to be decided.
+    let routed = Box<[String]>([])
 
-    init(model: String?) { self.model = model }
+    init(model: String?, way: Way = .presses) { (self.model, self.way) = (model, way) }
 
     func screenNeed(_ transcript: Transcript, context: RoutingContext) -> ScreenNeed { engine.screenNeed(transcript, context: context) }
     func hasLocalPath(_ transcript: Transcript) -> Bool { engine.hasLocalPath(transcript) }
@@ -83,7 +156,8 @@ private struct LocalRouter: TurnRouter, ScreenlessRouting {
     }
     func cancelSpeculation() async {}
     func route(transcript: Transcript, context: RoutingContext) async throws -> TurnRoute {
-        switch try await engine.route(transcript: transcript, snapshot: context.snapshot, context: RouterSessionContext(context)) {
+        routed.update { $0.append(transcript.text) }
+        return switch try await engine.route(transcript: transcript, snapshot: context.snapshot, context: RouterSessionContext(context)) {
         case let .unableToDecide(message, _): chosen(in: context).map { .planner(stream: makePlannedStream([.action($0)])) }
             ?? .local(steps: [], spokenReply: message)
         case let .steps(steps, _, _): .local(steps: steps)
@@ -96,9 +170,11 @@ private struct LocalRouter: TurnRouter, ScreenlessRouting {
         makePlannedStream([.control(.cannot("nada"))])
     }
     private func chosen(in context: RoutingContext) -> ActionStep? {
-        guard let model, let button = context.snapshot?.elements.first(where: { PostScreens.name($0.id) == model })?.id else { return nil }
+        guard let model, let element = context.snapshot?.elements.first(where: { PostScreens.name($0.id) == model }) else { return nil }
+        let button = element.id
+        if way == .points, let place = element.frame?.center { return LoopTestFixtures.step(.click(target: .point(place), button: .left, count: 1)) }
         return LoopTestFixtures.step(
-            .performElementAction(button, name: "AXPress"),
+            way == .scrolls ? .scroll(target: .element(button), dx: 0, dy: -400) : .performElementAction(button, name: "AXPress"),
             provenance: StepProvenance(referencedElementIDs: [button], textFromScreen: false, snapshotGeneration: context.snapshotGeneration ?? 0))
     }
 }
@@ -111,7 +187,7 @@ private struct Checkout: StepGateContextEnrichmentProvider {
 }
 
 /// Passes the loop's short waits at once.
-private final class ShortWaits: @unchecked Sendable {
+final class PassedWaits: @unchecked Sendable {
     private let lock = NSLock()
     private var now = ContinuousClock.now
 
@@ -134,32 +210,69 @@ private final class ShortWaits: @unchecked Sendable {
     }
 }
 
+/// The microphone that hears an answer while a question waits, and reads it as the real one does.
+actor AnswerMicrophone: StopOnlyListening {
+    /// What the session says of the answers it gets.
+    nonisolated let lines = Box<[String]>([])
+    private(set) var question: ExpectedAnswer?
+    private var commands: AsyncStream<ContinuousVoiceCommand>.Continuation?
+
+    var isListening: Bool { commands != nil }
+
+    func open(locale: String) async -> AsyncStream<ContinuousVoiceCommand> {
+        let (stream, commands) = AsyncStream.makeStream(of: ContinuousVoiceCommand.self)
+        self.commands = commands
+        return stream
+    }
+
+    func expectAnswer(_ question: ExpectedAnswer?) async { self.question = question }
+
+    func close() async {
+        commands?.finish()
+        commands = nil
+    }
+
+    func hear(_ text: String, at time: ContinuousClock.Instant) {
+        switch RequestStopSpotter.reading(of: text, isFinal: true, names: WakePhraseDetector(phrases: ["Versailles"]), question: question) {
+        case let .command(command): commands?.yield(command)
+        case let .answer(answer, _): commands?.yield(.answer(SpokenAnswer(words: answer.words, isByName: answer.isByName, began: time)))
+        case .unfinished, .nothing: break
+        }
+    }
+
+    func give(_ answer: SpokenAnswer) { commands?.yield(.answer(answer)) }
+}
+
 @Suite("Where the parts meet: the session", .timeLimit(.minutes(1)))
 struct WhereThePartsMeetTests {
-    private struct Session {
+    struct Session {
         let page: ThreePosts
         let overlay: LoopFakeOverlay
         let coordinator: SessionCoordinator
         let router: LocalRouter
         let recent = RecentRequest()
-        let waits = ShortWaits()
+        let waits = PassedWaits()
+        let microphone = AnswerMicrophone()
 
         init(posts: [PostScreens.Post] = PostScreens.posts, other: AccessibilitySnapshot? = nil, isCut: Bool = false,
              answers: LoopFakeOverlay.ConfirmationBehavior = .approve(), clock: TextModelWaitClock? = nil, model: String? = nil,
-             isCheckout: Bool = false) {
+             way: LocalRouter.Way = .presses, isCheckout: Bool = false, hears: Bool = false, voice: MeasuredVoice? = nil,
+             gate: any StepGate = SafetyStepGate(preferencesStore: InMemoryConfirmationPreferencesStore())) {
             let page = ThreePosts(posts, other: other, isCut: isCut)
             self.page = page
-            router = LocalRouter(model: model)
+            router = LocalRouter(model: model, way: way)
             overlay = LoopFakeOverlay(confirmationBehavior: answers)
             coordinator = SessionCoordinator(
                 dependencies: SessionCoordinator.Dependencies(
-                    router: router, gate: SafetyStepGate(preferencesStore: InMemoryConfirmationPreferencesStore()),
+                    router: router, gate: gate,
                     executor: FakeStepExecutor(customHandler: { step in
                         await page.run(step.action)
                         return ActionExecutionResult(step: step, outcome: .success, duration: .zero, effectApplied: true)
                     }),
-                    observer: page, voice: FakeVoiceIO(), overlay: overlay, journal: ActionJournal(),
-                    eventBus: EventBus(), gateContextEnrichmentProvider: isCheckout ? Checkout() : nil, recentRequest: recent),
+                    observer: way == .points ? PointedPosts(page) : page, voice: FakeVoiceIO(), overlay: overlay, journal: ActionJournal(),
+                    eventBus: EventBus(), gateContextEnrichmentProvider: isCheckout ? Checkout() : nil,
+                    diagnostics: { [microphone] line in microphone.lines.update { $0.append(line) } }, stopListener: hears ? microphone : nil, recentRequest: recent,
+                    measureVoice: { _, _ in voice }),
                 configuration: SessionCoordinatorConfiguration(interruptedDisplayDuration: .milliseconds(80)), timeSource: clock ?? waits.source)
         }
 
@@ -537,6 +650,35 @@ struct WhereThePartsMeetTests {
         #expect(await session.page.pressed == [])
     }
 
+    /// Thanks, the act itself and "the other one" are nobody's name: a post that only has those words in it was not asked for.
+    @Test(arguments: ["não, obrigado", "no, thanks", "não reposta", "não, outro"])
+    func theWordsOfAPostAreNobodysName(_ answer: String) async throws {
+        var posts = PostScreens.posts
+        posts[2].words = "Muito obrigado a quem reposta, thanks a quem veio de outro lugar"
+        let session = Session(posts: posts, answers: .hang)
+        let turn = Task { await session.say("Dá RT no post do Davi", .wakePhrase) }
+        try #require(await waitUntil { await session.overlay.confirmationRequests.count == 1 })
+        // Another question, if there is one, is refused at once: it does not hold the test.
+        await session.overlay.setConfirmationBehavior(.deny())
+        try await session.answerWithTheShortcut(answer)
+        await turn.value
+        #expect(await session.overlay.confirmationRequests.map(\.summary) == [Self.asked("Davi Rocha")])
+        #expect(await session.page.pressed == [])
+    }
+
+    /// The question may wait for seconds, and a list that uses its places again has somebody else's post behind the same button by then.
+    /// The yes was for Davi's: it is reposted wherever it is now, or none is.
+    @Test func aYesIsForThePostOfTheQuestion() async throws {
+        let session = Session(answers: .hang)
+        let turn = Task { await session.say("Dá RT no post do Davi", .wakePhrase) }
+        try #require(await waitUntil { await session.overlay.confirmationRequests.count == 1 })
+        await session.page.receive(PostScreens.Post(author: "Lia Souza", handle: "lia", words: "Bom dia para quem acordou cedo", top: 120))
+        try await session.answerWithTheShortcut("confirmar")
+        await turn.value
+        let reposted = await session.reposted
+        #expect(reposted == [false, false, true, false] || reposted == [false, false, false, false])
+    }
+
     /// The time ran out while it was said: a yes to nothing, and no request about the post in front.
     @Test(arguments: ["pode repostar", "dá RT", "retweet it", "reposta esse post"])
     func aYesThatComesLateRepostsNothing(_ answer: String) async throws {
@@ -587,7 +729,7 @@ struct WhereThePartsMeetTests {
     }
 
     /// Read halfway twice, the only button that the model gets to is of a post that nobody sees: the question says whose it is. On a whole
-    /// page the model's choice asks nothing of who held the shortcut.
+    /// page the model's choice asks nothing of who held the shortcut and named nobody.
     @Test(arguments: ["Dá RT nesse post", "Retweet this post"])
     func theModelAsksOnHalfAPageOnly(_ text: String) async {
         let halfway = Session(posts: readingTheSecond, isCut: true, answers: .deny(), model: "repost.0")
@@ -596,9 +738,19 @@ struct WhereThePartsMeetTests {
         #expect(await halfway.page.pressed == [])
 
         let whole = Session(posts: readingTheSecond, answers: .deny(), model: "repost.1")
-        await whole.say("Dá RT no post da Joana", .shortcut)
+        await whole.say("Dá RT no post que fala de bolo", .shortcut)
         #expect(await whole.overlay.confirmationRequests.isEmpty)
         #expect(await whole.page.pressed == ["repost.1"])
+    }
+
+    /// Somebody was named, and the model presses the button of somebody else's post. With the shortcut held nothing but this question comes
+    /// before everybody reads it.
+    @Test(arguments: ["Dá RT no post da Joana", "Retweet the post by Joana"])
+    func theModelAsksBeforeSomebodyElsesPost(_ text: String) async {
+        let session = Session(posts: readingTheSecond, answers: .deny(), model: "repost.1")
+        await session.say(text, .shortcut)
+        #expect(await session.overlay.confirmationRequests.map(\.summary) == [Self.asked("Davi Rocha")])
+        #expect(await session.page.pressed == [])
     }
 
     // MARK: - A reply being sent

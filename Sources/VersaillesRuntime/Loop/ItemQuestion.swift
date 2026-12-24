@@ -82,8 +82,7 @@ public struct ItemQuestion: Sendable {
     /// The one by `name`; when nobody has it, the one whose name sounds the same, by the rule of a whole request ("David" for
     /// "Davi"). `isLoose`: only the first name or all of it, since any other word of a name is also a word of a talk.
     private func one(called name: [String], isLoose: Bool) -> ItemButtonFinder.Item? {
-        // With no author, what opens a post is its text. A product and an email are called by theirs.
-        let named = items.filter { $0.isPerson || [.product, .email].contains(request.thing) }.filter { item in
+        let named = items.filter { Self.hasAName($0, in: request) }.filter { item in
             guard isLoose else { return true }
             let own = ItemButtonWords.words(item.name).filter { !["o", "a", "os", "as", "do", "da", "de", "dos", "das", "the", "of"].contains($0) }
             guard name.count == 1, let first = own.first else { return name.count == own.count }
@@ -94,6 +93,16 @@ public struct ItemQuestion: Sendable {
         var theirs = named.filter { item in name.allSatisfy { item.opening.contains($0) || item.handle.contains($0) } }
         if theirs.isEmpty { theirs = named.filter { ItemButtonFinder.sounds(name, like: $0) } }
         return theirs.count == 1 ? theirs[0] : nil
+    }
+
+    /// With no author, what opens a post is its text. A product and an email are called by theirs.
+    private static func hasAName(_ item: ItemButtonFinder.Item, in request: ItemRequest) -> Bool {
+        item.isPerson || [.product, .email].contains(request.thing)
+    }
+
+    /// Whether `item` is called what `request` says, and does not only have the word in its text.
+    static func names(_ item: ItemButtonFinder.Item, in request: ItemRequest) -> Bool {
+        request.which.name.map { hasAName(item, in: request) && item.isCalled($0) } == true
     }
 
     /// Whether words heard by the open microphone, with no name, answer it.

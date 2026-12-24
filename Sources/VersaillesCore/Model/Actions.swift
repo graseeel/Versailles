@@ -556,8 +556,8 @@ public struct ActionStep: Hashable, Codable, Sendable {
     /// (`RiskClassifier.returnOnlyBreaksTheLine`). Without it a space keeps the text apart from what is there. Set by the loop, never
     /// decoded, as above.
     public var mayBreakTheLine: Bool = false
-    /// The page was read halfway, and what other people will read may be about an item that the reading left out: the gate asks
-    /// first. Set by the router, never decoded, as above. It only adds a question.
+    /// What other people will see may be about another item than the one asked for: the page was read halfway, or a model chose somebody
+    /// else's. The gate asks first. Set by the router and by the loop, never decoded, as above. It only adds a question.
     public var mayBeAnotherItem: Bool = false
 
     /// What this step takes out of a field, and what it puts in its place: a whole text of the assistant's, or the one stretch that changes

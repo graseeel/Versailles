@@ -98,6 +98,47 @@ struct ItemFlow {
         }
     }
 
+    // MARK: - After the answer
+
+    enum Asked {
+        case press(ScreenElement)
+        case alreadyDone
+        case gone
+    }
+
+    /// The button the question was about, on a `screen` read after the yes: a question may wait for half a minute, and by then the list has
+    /// moved and somebody else's post may be where this one was.
+    mutating func buttonAskedAbout(on screen: AccessibilitySnapshot) -> Asked {
+        guard screen.app.pid == app.pid else { return .gone }
+        let tree = ItemButtonFinder(screen)
+        switch stage {
+        case .opening:
+            guard let same = tree.still(item, for: request.action), let flow = ItemFlow(request, button: same.button.id, on: screen) else { return .gone }
+            // What the button charges is part of what the yes was for.
+            guard Self.price(on: same.button) == Self.price(on: item.button) else { return .gone }
+            // Done by hand meanwhile, pressing it would take it back.
+            guard same.isDone == item.isDone else { return same.isDone == !request.undoes ? .alreadyDone : .gone }
+            self = flow
+            return .press(same.button)
+        case .choosing:
+            return choice(on: screen, tree).map(Asked.press) ?? .gone
+        case .writing, .publishing:
+            // The answer may have taken the focus: the field is the one with the words.
+            let written = Self.folded(request.text ?? ""), holder = tree.again(item, for: .comment)?.holder
+            let fields = screen.elements.filter { field in
+                guard Self.isWritten(in: field), field.isEnabled, Self.folded(field.value ?? "") == written else { return false }
+                return tree.isInDialog(field.id) ? !hadDialog : holder.map { tree.holds($0, field.id) } == true
+            }
+            guard fields.count == 1 else { return .gone }
+            return publishButton(beside: fields[0], on: screen, tree).map(Asked.press) ?? .gone
+        }
+    }
+
+    /// All that is on a button with a price. Without one, its numbers are only counts, which change by themselves.
+    private static func price(on button: ScreenElement) -> String? {
+        [button.label, button.title, button.value].compactMap { $0 }.first { $0.unicodeScalars.contains { $0.properties.generalCategory == .currencySymbol } }
+    }
+
     // MARK: - What it opened
 
     /// "Repostar" in the menu, "Deixar de seguir" in the dialog: the only one there. "Comentário", which quotes, is no repost.
@@ -167,6 +208,19 @@ struct ItemFlow {
         SpokenMessages.itemDone(request, shown(SpokenMessages.isPortuguese(preferredLanguages)), preferredLanguages: preferredLanguages)
     }
 
+    func alreadyDoneMessage(preferredLanguages: [String] = Locale.preferredLanguages) -> String {
+        SpokenMessages.itemAlreadySo(request, shown(SpokenMessages.isPortuguese(preferredLanguages)), preferredLanguages: preferredLanguages)
+    }
+
+    /// The yes came, and what it was for is not there to press.
+    func goneMessage(preferredLanguages: [String] = Locale.preferredLanguages) -> String {
+        switch (request.action, stage) {
+        case (_, .opening): SpokenMessages.chosenItemGone(preferredLanguages: preferredLanguages)
+        case (.comment, _): SpokenMessages.replyNotPublished(preferredLanguages: preferredLanguages)
+        default: unfinishedMessage(preferredLanguages: preferredLanguages)
+        }
+    }
+
     /// How far it went, when what was waited for did not show.
     func unfinishedMessage(preferredLanguages: [String] = Locale.preferredLanguages) -> String {
         switch (request.action, stage) {
@@ -211,7 +265,9 @@ extension TurnRouterEngine {
         case let .alreadyDone(item):
             report(.alreadyDone)
             let name = request.item(named: item.name, isPerson: item.isPerson, portuguese: SpokenMessages.isPortuguese())
-            let said = PlannerAnswer(text: SpokenMessages.itemAlreadySo(request, name), readsScreen: false)
+            // Of a page read halfway, the one meant may be another, by the same person: whose this one is tells.
+            let isInDoubt = context.chosenItem == nil && finder.mayBeAnother(request, pointer: context.pointer)
+            let said = PlannerAnswer(text: isInDoubt ? SpokenMessages.itemSeenAlreadySo(request, name) : SpokenMessages.itemAlreadySo(request, name), readsScreen: false)
             return .planned(Self.stream(of: [.control(.answer(said))]), metrics: metrics)
         case let .several(items):
             report(.which, candidates: items.count)

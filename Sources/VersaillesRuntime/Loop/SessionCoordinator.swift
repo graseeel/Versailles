@@ -1192,10 +1192,12 @@ public actor SessionCoordinator {
     /// "Não, o da Débora" to a question about an item refuses it and does the same to another one, as if it had been chosen: who
     /// asked first still counts, and the gate asks again.
     private func another(_ transcript: Transcript, than act: ItemAct?) -> ItemAnswered? {
-        guard let act, let own = act.item, let screen = currentObservation?.snapshot, let asked = currentRequestText,
-              let request = act.another(in: transcript.text, isOpen: transcript.origin == .openMicrophone) else { return nil }
+        guard let act, let own = act.item, case .item? = turnIntent, let screen = currentObservation?.snapshot, let asked = currentRequestText,
+              let (request, isLoose) = act.another(in: transcript.text, isOpen: transcript.origin == .openMicrophone) else { return nil }
         let finder = ItemButtonFinder(screen)
         guard !finder.mayBeAnother(request), case let .press(item) = finder.find(request),
+              // A word alone is the name of who wrote one of them, and never what a post says.
+              !isLoose || ItemQuestion.names(item, in: request),
               finder.again(own, for: request.action)?.button.id != item.button.id,
               let question = ItemQuestion(request, said: asked, by: currentSpeaker, items: [own, item], on: screen) else { return nil }
         return ItemAnswered(question: question, reply: .picks(.item(item)), heard: transcript)
@@ -1460,7 +1462,8 @@ public actor SessionCoordinator {
             var transcript = transcript
             // Said with the name, in a microphone that heard the name too: the rest is the answer.
             if transcript.origin == .openMicrophone,
-               let words = WakePhraseDetector(settings: .load()).wordsAfterTheName(in: transcript.text), ConfirmationMatcher.isAnswer(words, to: pending.act) {
+               let words = WakePhraseDetector(settings: .load()).wordsAfterTheName(in: transcript.text),
+               ConfirmationMatcher.isAnswer(words, to: pending.act) || pending.act?.isCorrected(by: words) == true {
                 transcript.text = words
                 transcript.origin = .wakePhrase
             }
@@ -1512,7 +1515,14 @@ public actor SessionCoordinator {
                 await sayHowToAnswer(pending.id, reason: "notByVoice")
                 return
             case .bargeIn:
-                whichOne = another(transcript, than: pending.act)
+                // Words that may be for somebody else choose nothing.
+                whichOne = isUnaddressed ? nil : another(transcript, than: pending.act)
+                // "Não, obrigado", "não reposta": it is only a no, and asks for nothing else.
+                if whichOne == nil, pending.act?.isRefused(by: transcript.text) == true {
+                    await dependencies.eventBus.publish(.transcript(transcript))
+                    resolvePendingConfirmation(.declined)
+                    return
+                }
                 // Compound or unrelated text counts as "não" for the pending action and then
                 // starts a fresh turn with that same sentence. Record the decline before the
                 // generation bump below: once the new turn owns the generation, the old turn's
@@ -1786,7 +1796,8 @@ public actor SessionCoordinator {
             }
             let reading = ConfirmationMatcher.classify(transcript.text, to: pending.act, evaluation: pending.evaluation,
                                                        voiceAllowed: pending.voiceAllowed, expectedTerms: pending.expectedTerms)
-            guard stops || reading != .bargeIn else { return .request }
+            let refuses = pending.act?.isRefused(by: transcript.text) == true && another(transcript, than: pending.act) == nil
+            guard stops || refuses || reading != .bargeIn else { return .request }
             await processIncomingTranscript(transcript, awaitCompletion: false)
             return .taken
         }
@@ -3591,6 +3602,8 @@ public actor SessionCoordinator {
     private var lastApproved: (step: UUID, question: String)?
     /// The step being run on an item: a question about it knows what it asks.
     private var itemStep: (id: UUID, flow: ItemFlow)?
+    /// The step on an item that got its yes and is judged again on a new reading, and what the yes was for.
+    private var approvedItemStep: (id: UUID, evaluation: SafetyEvaluation?)?
 
     /// Where the person points, for "esse": asked only for a request about an item.
     private func pointerForItem() async -> Point? {
@@ -3615,16 +3628,31 @@ public actor SessionCoordinator {
         turnReply = RecentConversation.isSensitive(.init(said: "", outcome: asked, thread: nil)) ? nil : asked
     }
 
+    /// The acts that others will see in what was asked for, and whose items were said for each. A request for one item alone says it by
+    /// itself; in any other, only an act with a name counts.
+    private var askedOfItems: [(request: ItemRequest, owners: [[String]])] {
+        if case let .item(request)? = turnIntent { return request.action.isSeenByOthers ? [(request, [request.which.name].compactMap(\.self))] : [] }
+        guard let text = currentRequestText else { return [] }
+        let isTyped = turnRequest?.transcript.origin == .typed
+        return ItemRequest.Action.allCases.filter(\.isSeenByOthers).map { ItemRequest.mention(of: $0, in: text, isTyped: isTyped) }.filter { !$0.owners.isEmpty }
+    }
+
     /// The model may be the one that finds the item. The question says whose it is all the same, and half a page is as little to go by.
-    /// Only for what other people will read: a button that follows may charge, and the gate's own question shows what is on it.
+    /// Somebody else's than who was said is asked about before other people see it, whatever the words of the request release.
     private func knowingTheItem(_ step: ActionStep, pressing button: ScreenElement?, asking question: String?) -> (step: ActionStep, question: String?) {
-        guard question == nil, step.origin == .planner, case let .item(request)? = turnIntent, request.action.publishes, let button,
-              let screen = currentObservation?.snapshot, let flow = ItemFlow(request, button: button.id, on: screen),
-              request.action == .comment || flow.item.isDone == request.undoes else {
-            return (step, question)
-        }
+        guard question == nil, step.origin == .planner, Self.presses(step.action), let button, let screen = currentObservation?.snapshot else { return (step, question) }
+        guard let (flow, owners) = askedOfItems.lazy.compactMap({ asked in
+            ItemFlow(asked.request, button: button.id, on: screen).map { ($0, asked.owners) }
+        }).first else { return (step, question) }
+        let request = flow.request, finder = ItemButtonFinder(screen), isAlone = turnIntent == .item(request)
+        let isToDo = request.action == .comment || flow.item.isDone == request.undoes
+        // In a sentence of any other kind the name may be of who writes in a chat: only what is known to be by somebody else is asked about.
+        let isAnothers = (isAlone || flow.item.isPerson) && !owners.isEmpty && owners.allSatisfy { finder.isAnothers(flow.item, than: $0, in: currentRequestText) }
+        guard isAnothers || isAlone && request.action.publishes && isToDo else { return (step, question) }
         var known = step
-        known.mayBeAnotherItem = ItemButtonFinder(screen).mayBeAnother(request, pointer: turnPointer)
+        known.mayBeAnotherItem = isAnothers || finder.mayBeAnother(request, pointer: turnPointer)
+        // Done already, the press takes it back: the gate's own question says which button that is.
+        guard isToDo || flow.item.isDone == nil else { return (known, question) }
         itemStep = (step.id, flow)
         return (known, flow.question())
     }
@@ -3637,6 +3665,75 @@ public actor SessionCoordinator {
         whole.snapshot?.truncated = false
         guard case .allow = await dependencies.gate.evaluate(step: step, context: whole) else { return nil }
         return itemStep.flow.question(ofAll: true)
+    }
+
+    /// A scroll over a button presses nothing, nor does a Tab from it.
+    private static func presses(_ action: Action) -> Bool {
+        switch action {
+        case .click, .performElementAction: true
+        case let .press(combo): combo.modifiers.isEmpty && ["return", "space"].contains(combo.key)
+        default: false
+        }
+    }
+
+    /// The button of an item that a click by position lands on: whose it is counts as much as when the model names the button.
+    private func itemButton(under action: Action, hits: [ObservedHit]) -> ScreenElement? {
+        guard case let .click(.point(point), _, _) = action else { return nil }
+        let asked = askedOfItems
+        guard !asked.isEmpty, let screen = currentObservation?.snapshot else { return nil }
+        let finder = ItemButtonFinder(screen)
+        return asked.lazy.compactMap { finder.button(at: point, hitting: hits.first?.id, for: $0.request.action) }.first
+    }
+
+    /// `step` after its yes, on the screen as it is now: the yes is for the item of the question, wherever it is by then. Only after a
+    /// question, so what asks none is as quick as it was. Nil when that item is not there: nothing is pressed, and the person hears it.
+    private func onTheItemAskedAbout(_ step: ActionStep, generation: UInt64) async -> ActionStep? {
+        guard var flow = itemStep?.flow else { return step }
+        var asked: ItemFlow.Asked?
+        // Once more when it is not there: the page may be drawing, or have been read only halfway.
+        for isLast in [false, true] {
+            if let update = try? await dependencies.observer.readNow(), canContinueGeneration(generation) {
+                currentObservation = update
+                asked = flow.buttonAskedAbout(on: update.snapshot)
+            }
+            if case .press? = asked { break }
+            guard !isLast, (try? await timeSource.sleep(timeSource.now().advanced(by: ItemFlow.pollInterval))) != nil else { break }
+        }
+        guard canContinueGeneration(generation) else { return nil }
+        guard case let .press(button)? = asked else {
+            diagnose("item gone after the yes stage=\(flow.stage.rawValue)")
+            let outcome: ActionOutcome = .failed(reason: "the item asked about is not there any more")
+            await dependencies.journal.record(step: step, outcome: outcome, duration: .zero, effectApplied: false)
+            await dependencies.eventBus.publish(.stepFinished(step, outcome))
+            let message = switch asked {
+            case .alreadyDone?: flow.alreadyDoneMessage()
+            case .none: appText("Não consegui observar a tela.", "I couldn't read the screen.")
+            default: flow.goneMessage()
+            }
+            await presentFailure(message, generation: generation)
+            return nil
+        }
+        itemStep = (step.id, flow)
+        var again = step
+        again.action = switch step.action {
+        case let .click(_, side, count): .click(target: .element(button.id), button: side, count: count)
+        case let .performElementAction(_, name): .performElementAction(button.id, name: name)
+        case .press: ItemFlow.press(button)
+        default: step.action
+        }
+        again.provenance = StepProvenance(
+            referencedElementIDs: [button.id], textFromScreen: step.provenance?.textFromScreen == true,
+            snapshotGeneration: currentObservation?.generation ?? 0)
+        return again
+    }
+
+    /// Whether `step` already has the yes for all that `evaluation` asks about.
+    private func hasItsYes(_ step: ActionStep, for evaluation: SafetyEvaluation?) -> Bool {
+        guard let approved = approvedItemStep, approved.id == step.id else { return false }
+        approvedItemStep = nil
+        guard let now = evaluation, let then = approved.evaluation else { return evaluation == nil }
+        return now.risk <= then.risk && Set(now.reasons).isSubset(of: then.reasons)
+            && (now.voiceConfirmationAllowed || !then.voiceConfirmationAllowed)
     }
 
     /// Presses the button of an item and goes on with what it opens (`ItemFlow`), with no model. Each step has its own
@@ -3663,6 +3760,8 @@ public actor SessionCoordinator {
             let result = await runSingleStep(
                 step, turnDeadline: turnDeadline, executedSteps: &executedSteps, generation: generation,
                 reobserveAfter: false, asking: flow.question(), mayDecideAgain: mayRedecide && step.id == opening.id)
+            // Asked about, it was read again.
+            if let now = itemStep, now.id == step.id { flow = now.flow }
             if step.id == opening.id, mayRedecide, case let .failure(reason, userMessage, true, _) = result {
                 turnUntoldFailure = userMessage
                 return reason
@@ -5430,7 +5529,7 @@ public actor SessionCoordinator {
             screenTextInPrompt: screenTextInPrompt,
             pointHits: pointHits
         )
-        let (known, itsQuestion) = knowingTheItem(step, pressing: resolvedElement, asking: question)
+        let (known, itsQuestion) = knowingTheItem(step, pressing: resolvedElement ?? itemButton(under: step.action, hits: pointHits), asking: question)
         let decision = await dependencies.gate.evaluate(step: known, context: gateContext)
         await emitTiming(stage: .gateEvaluated, detail: Self.gateDetail(for: decision))
 
@@ -5508,6 +5607,7 @@ public actor SessionCoordinator {
         }
 
         // Not before: a step judged again on another reading, above, looks for its item there.
+        let given = question
         let question = await questionOfAll(step, heldBy: decision, in: gateContext) ?? itsQuestion
         guard !Task.isCancelled, activeTurnGeneration == generation else { return .stopTurnInterrupted }
         switch decision {
@@ -5515,6 +5615,7 @@ public actor SessionCoordinator {
             break
 
         case let .confirm(request, evaluation, voiceAllowed, expectedTerms):
+            if hasItsYes(step, for: evaluation) { break }
             var asked = request
             // Only the words of the question: whether to ask, and what a yes allows, are the gate's. About money, the words too: they
             // show the button, and "Seguir Ana?" would hide what it charges.
@@ -5557,6 +5658,15 @@ public actor SessionCoordinator {
                         mayDecideAgain: mayDecideAgain, approved: sending)
                 }
                 lastApproved = (step.id, asked.summary)
+                if let itemStep, itemStep.id == step.id, itemStep.flow.stage != .writing {
+                    guard let again = await onTheItemAskedAbout(step, generation: generation) else {
+                        return canContinueGeneration(generation) ? .stopTurnCleanly : .stopTurnInterrupted
+                    }
+                    approvedItemStep = (step.id, evaluation)
+                    return await runSingleStep(
+                        again, turnDeadline: turnDeadline, executedSteps: &executedSteps, generation: generation,
+                        screenTextInPrompt: screenTextInPrompt, reobserveAfter: reobserveAfter, picture: picture, afterwards: afterwards, next: next, asking: given)
+                }
             case .declined:
                 let skipped: ActionOutcome = .skipped(reason: "confirmation declined")
                 await dependencies.journal.record(
@@ -6019,7 +6129,17 @@ public actor SessionCoordinator {
             guard activeTurnGeneration == generation, pendingConfirmation?.id == pending.id else { return }
             resolvePendingConfirmation(.declined)
         case .nonAuthorizingAffirmative: await sayHowToAnswer(pending.id, reason: "notByVoice")
-        case .bargeIn: diagnose("confirmation answer ignored reason=noAnswer")
+        case .bargeIn:
+            guard answer.isByName, pending.act?.isCorrected(by: answer.words) == true else { return diagnose("confirmation answer ignored reason=noAnswer") }
+            let measured = await measure(answer.words, answer.wordTimes)
+            guard activeTurnGeneration == generation, pendingConfirmation?.id == pending.id else { return }
+            // "Versailles, não, o da Débora": the question about hers is asked as after the same words with the shortcut held.
+            var said = Transcript(
+                id: UUID(), text: answer.words, isFinal: true, locale: turnRequest?.transcript.locale ?? configuration.defaultLocale,
+                startedAt: Date(), updatedAt: Date(), providerID: "stop-listening", origin: .wakePhrase, wordTimes: answer.wordTimes)
+            said.measured = measured
+            guard another(said, than: pending.act) != nil else { return resolvePendingConfirmation(.declined) }
+            await processIncomingTranscript(said, awaitCompletion: false)
         }
     }
 

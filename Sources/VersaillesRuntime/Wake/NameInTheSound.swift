@@ -91,7 +91,7 @@ public enum NameInTheSound {
             let said = TextNormalizer.normalize(rest)
             // "O Safari travou de novo", "my phone died again": how a sentence ends, and as an order it repeats the last one.
             if repeats.contains(WakeText.tokens(in: rest).map(\.normalized).joined(separator: " ")) { return false }
-            return !StopPhrases.isStop(normalized: said, config: .default)
+            return !StopPhrases.isStop(normalized: said, config: .default) && !StopPhrases.isRequestAtRest(normalized: said, config: .default)
                 || mayGoToTheModel && StopPhrases.isBarePause(normalized: said, config: .default)
         }
         // The time, the date and a sum are told by this Mac, with no model.

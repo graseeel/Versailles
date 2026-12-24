@@ -77,6 +77,30 @@ struct CalledByNameTests {
         #expect(detector.evaluate(Self.said(rest), isFinal: true) == .noMatch)
     }
 
+    @Test("a window sent to a side of the screen is a call, also while the sentence is still being heard", arguments: [
+        ", put Safari on the left", "put Safari on the left", ", set Notes on the right half of the screen",
+        ", put the player on the right side please", ", põe o Safari na esquerda",
+    ])
+    func aWindowSentToASideIsACall(_ rest: String) {
+        let sentence = Self.said(rest)
+        guard case .match = detector.evaluate(sentence, isFinal: true) else {
+            Issue.record("the person has to say it again")
+            return
+        }
+        let words = sentence.split(separator: " ")
+        for count in 1...words.count {
+            #expect(detector.evaluate(words.prefix(count).joined(separator: " "), isFinal: false) != .noMatch, "after \(count) words")
+        }
+    }
+
+    @Test("the same verbs in the past are still talk about the palace", arguments: [
+        "put France on the map", ", put the town on the right path", "set the standard on the left bank of the river",
+        "colocou a cidade no mapa",
+    ])
+    func talkWithTheSameVerbsIsNoCall(_ rest: String) {
+        #expect(detector.evaluate(Self.said(rest), isFinal: true) == .noMatch)
+    }
+
     @Test func inTheOpenWindowASentenceAboutTheNameIsNoRequestEither() {
         #expect(Self.mentions.allSatisfy(detector.onlyMentionsTheName))
         #expect(!Self.calls.contains(where: detector.onlyMentionsTheName))

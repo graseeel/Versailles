@@ -98,6 +98,11 @@ public struct CommandGrammar: Sendable {
             return .noMatch(.incompleteUtterance)
         }
 
+        // "Avança" on a screen with a button that goes on is that button, not the browser's way forward.
+        if Self.forwardPhrases.contains(joined), let snapshot, Self.showsAStepForward(on: snapshot) {
+            return .decision(.unresolvedTarget)
+        }
+
         // --- navigation phrases (exact / contains-key-phrase)
         if let action = navigationAction(normalized: normalized, words: words) { return .local([action]) }
 
@@ -129,6 +134,8 @@ public struct CommandGrammar: Sendable {
         if joined == "fecha tudo" || joined == "close everything" || joined == "close all" {
             return .noMatch(.openEndedTask)
         }
+        // --- hide a named app
+        if let result = hideCommand(words: words) { return result }
         // --- close or quit a named app, a window or a tab
         if let result = closeCommand(words: words, original: originalRemainder, snapshot: snapshot) { return result }
         // --- close something else (a thing on the screen) -> decision
@@ -363,6 +370,35 @@ public struct CommandGrammar: Sendable {
 
     // MARK: - navigation
 
+    private static let forwardPhrases: Set<String> = ["avanca", "avance", "go forward"]
+    private static let stepWords: Set<String> = [
+        "avancar", "continuar", "prosseguir", "proximo", "proxima", "seguinte", "next", "continue", "proceed",
+    ]
+
+    /// Whether the window shows a button or link that goes on ("Continuar", "Próximo passo", "Next"). The arrows of a
+    /// browser and of the file manager are in their toolbars and do not count; in a browser only the page's own do.
+    private static func showsAStepForward(on screen: AccessibilitySnapshot) -> Bool {
+        let byID = Dictionary(screen.elements.map { ($0.id, $0) }, uniquingKeysWith: { first, _ in first })
+        let isBrowser = KnownApplications.isBrowser(screen.app.bundleID)
+        return screen.elements.contains { element in
+            guard element.role == .button || element.role == .link, element.isEnabled,
+                  [element.title, element.label].contains(where: { $0.map(Self.goesOn) == true }) else { return false }
+            var current = element, isInPage = false
+            for _ in 0..<byID.count {
+                guard let parent = current.parent.flatMap({ byID[$0] }) else { break }
+                if parent.rawRole == "AXToolbar" { return false }
+                if parent.rawRole == "AXWebArea" { isInPage = true }
+                current = parent
+            }
+            return isInPage || !isBrowser
+        }
+    }
+
+    private static func goesOn(_ name: String) -> Bool {
+        let words = TextNormalizer.words(TextNormalizer.normalize(name))
+        return words.count <= 3 && words.first.map(stepWords.contains) == true
+    }
+
     private func navigationAction(normalized: String, words: [String]) -> Action? {
         let joined = normalized
         // New/close tab, back/forward, page, zoom, reload (checked before generic open/close).
@@ -554,6 +590,13 @@ public struct CommandGrammar: Sendable {
         // "abre o navegador": the system's default browser, never one picked by name (L8).
         if Self.browserObjects.contains(object), let browser = appResolver?.defaultBrowser() {
             return .local([.openApplication(name: browser.displayName)])
+        }
+
+        // "Abre ele", "open the biggest one", "abre a Wikipédia sobre isso": what is meant is on the screen or was just
+        // said. Only an app really called so opens; the rest is the model's.
+        if Self.pointsAtSomething(rest, afterThe: words.prefix(objectStart).contains("the")),
+           appResolver?.application(wholeNamed: object) == nil {
+            return .decision(.unresolvedTarget)
         }
 
         // An injected installed-app catalog resolves locally. The display name
@@ -750,6 +793,29 @@ public struct CommandGrammar: Sendable {
         return rest
     }
 
+
+    // MARK: - what is only pointed at
+
+    /// "Ele", "o mais recente", "the biggest one", "sobre isso", "the Wikipedia page": no name of an app.
+    private static func pointsAtSomething(_ object: [String], afterThe: Bool) -> Bool {
+        guard let first = object.first, let last = object.last else { return false }
+        if pointingWords.contains(first) || comparisons.contains(first) || object.contains("mais") { return true }
+        if object.dropFirst().dropLast().contains(where: aboutWords.contains) { return true }
+        if afterThe, superlatives.contains(first) || object.count > 1 && (last == "one" || last == "ones") { return true }
+        return object.count > 1 && last == "page"
+    }
+
+    private static let pointingWords: Set<String> = [
+        "ele", "ela", "eles", "elas", "isso", "isto", "aquilo", "esse", "essa", "esses", "essas", "este", "esta", "estes",
+        "estas", "aquele", "aquela", "aqueles", "aquelas", "it", "them", "him", "her", "this", "that", "these", "those",
+    ]
+    private static let comparisons: Set<String> = ["maior", "menor", "melhor", "pior"]
+    /// Only after "the": "Best Buy" is a name.
+    private static let superlatives: Set<String> = [
+        "most", "latest", "newest", "oldest", "biggest", "smallest", "largest", "cheapest", "longest", "shortest", "earliest",
+        "highest", "lowest", "best", "worst",
+    ]
+    private static let aboutWords: Set<String> = ["sobre", "about"]
 
     // MARK: - an application that is not installed
 

@@ -216,7 +216,7 @@ struct PointedPlayTests {
         "toca Evidências desde o começo", "toca Djavan em 10 minutos", "toca de novo essa música", "toca a música de novo", "coloca de novo esse vídeo", "toca outra vez essa música", "toca essa música novamente", "toca novamente",
         "toca mais uma vez", "coloca o vídeo do canto direito", "toca o vídeo na direita", "toca aqui", "toca o vídeo ali", "toca aquela música que está na tela da Adele",
         "play the video from minute 2", "play from 1:30", "play the song from the start", "play again this song", "play this song again", "play the song once more", "play the other video", "play the other one", "put on the other video",
-        "play another video", "play the video on the right", "play the video on the left side", "play the one at the top", "play the video in the middle", "play here",
+        "play another video", "play the video on the right", "play the video on the left side", "play here",
     ])
     func noNameAtAll(_ text: String) {
         #expect(Shelf.play(text) == nil)
@@ -249,7 +249,7 @@ struct PointedPlayTests {
     }
 
     @Test("with no name it is the model's, as ever", arguments: [
-        "coloca essa música", "toca esse vídeo ali", "coloca o vídeo que está aparecendo", "toca o da esquerda", "toca a de cima", "play that one", "play this video",
+        "coloca essa música", "toca esse vídeo ali", "coloca o vídeo que está aparecendo", "toca o da esquerda", "play that one", "play this video",
     ])
     func noName(_ text: String) {
         #expect(Shelf.play(text) == nil)

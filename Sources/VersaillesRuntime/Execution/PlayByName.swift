@@ -27,6 +27,8 @@ struct PlayByName: Equatable {
     let looksInside: Bool
     /// "A música Oceano ali": the name without its last word, which may only say where. The page tells, when it lists just that.
     let nameBeforeThePlace: String?
+    /// "O de baixo": where it is among those in view, when that is all that was said of it.
+    let place: ItemRequest.Place?
     /// With a capital, as a name is. "O mais curto" and "o vídeo oficial" may only describe one of those in view.
     let isWritten: Bool
 
@@ -47,6 +49,10 @@ struct PlayByName: Equatable {
         guard OrdinalReference.parse(transcript.text) == nil,
               JevOnlyClauses.split(transcript.text).count == 1,
               PlaybackRequest.orderAfterPlaying(transcript.text) == nil else { return nil }
+        // "Abre o de baixo", "toca o vídeo de cima": one of those in view by where it is, with no name to search for.
+        if let place = ShownByName.Offer.place(askedFor: transcript.text) {
+            return PlayByName(query: "", page: nil, site: "", namesTheKind: true, asksWhich: true, place: place)
+        }
         let words = transcript.text.split(whereSeparator: \.isWhitespace)
             .map { String($0).trimmingCharacters(in: CharacterSet(charactersIn: ".,;:!?\"")) }
             .filter { !$0.isEmpty }
@@ -168,10 +174,11 @@ struct PlayByName: Equatable {
     }
 
     init(query: String, page: URL?, site: String, namesTheKind: Bool, isPointed: Bool = false, isPlaced: Bool = false, asksWhich: Bool = false,
-         isPlural: Bool = false, looksInside: Bool = false, nameBeforeThePlace: String? = nil, isWritten: Bool = false) {
+         isPlural: Bool = false, looksInside: Bool = false, nameBeforeThePlace: String? = nil, isWritten: Bool = false, place: ItemRequest.Place? = nil) {
         (self.query, self.page, self.site, self.namesTheKind) = (query, page, site, namesTheKind)
         (self.isPointed, self.isPlaced, self.asksWhich) = (isPointed, isPlaced, asksWhich)
         (self.isPlural, self.looksInside, self.nameBeforeThePlace, self.isWritten) = (isPlural, looksInside, nameBeforeThePlace, isWritten)
+        self.place = place
     }
 
     /// What comes before the name itself: "o", "uma", "esse vídeo ali do", "that one by".
@@ -195,12 +202,14 @@ struct PlayByName: Equatable {
     }
 
     /// Whether a place at the end is where the thing is, and no part of its name: "Estou Aqui", "Wish You Were Here" and "a música vou estar
-    /// ali" are names. After "esse", after whose it is, or with nothing named, it is a place.
+    /// ali" are names. After "esse", after whose it is, after "o vídeo …" or with nothing named, it is a place.
     private static func isPlace(_ kind: PlaceKind, of named: Opening, upTo stop: Int) -> Bool {
         switch kind {
         case .clause: true
         case .screen: named.isPointed || named.isFar
-        case let .word(word): named.isPointed || named.isWhose || named.start >= stop || named.isFar && !["aqui", "here"].contains(word)
+        case let .word(word):
+            named.isPointed || named.isWhose || named.start >= stop
+                || (named.isFar || named.isKind && named.isDefinite && !named.isMusic) && !["aqui", "here"].contains(word)
         }
     }
 
@@ -249,6 +258,12 @@ struct PlayByName: Equatable {
 
     /// "Os", "essas", "músicas", "these": more than one, and any of them.
     private static func isPlural(_ word: String) -> Bool { word == "these" || word == "those" || word.hasSuffix("s") && word != "this" }
+
+    /// "Ali", "na tela", "que está aparecendo", "over there": where a thing in view is, and nothing else.
+    static func saysWhere(_ words: [String]) -> Bool {
+        let all = ["it"] + words
+        return !words.isEmpty && placeInView(all, all, all.startIndex..<all.endIndex)?.start == 1
+    }
 
     /// Where the words at the end that say where it is begin.
     private static func placeInView(_ words: [String], _ folded: [String], _ range: Range<Int>) -> (start: Int, kind: PlaceKind)? {
@@ -394,10 +409,12 @@ struct PlayByName: Equatable {
     /// The words of a result for the pill: its title without the length read after it, on one line.
     static func shownTitle(_ element: ScreenElement) -> String { shownTitle(LocalTargetWords.visibleText(element) ?? "") }
 
+    static func onOneLine(_ words: String) -> String {
+        words.components(separatedBy: .controlCharacters).joined(separator: " ").split(whereSeparator: \.isWhitespace).joined(separator: " ")
+    }
+
     static func shownTitle(_ words: String) -> String {
-        let text = words
-            .components(separatedBy: .controlCharacters).joined(separator: " ")
-            .split(whereSeparator: \.isWhitespace).joined(separator: " ")
+        let text = onOneLine(words)
         guard OrdinalTargeting.endsWithLength(text),
               let length = text.range(of: writtenLength, options: [.regularExpression, .caseInsensitive]) else { return text }
         return String(text[..<length.lowerBound])

@@ -11,6 +11,8 @@ struct ShownByName {
         let title: String
         /// The short lines of its card: whose it is, how many saw it, when.
         let lines: [String]
+        /// False for a card among others alike of which only a few show that they are videos: it is taken when pointed at.
+        var isSure = true
     }
 
     enum Finding: Equatable {
@@ -28,30 +30,33 @@ struct ShownByName {
         let list = OrdinalTargeting.playable(in: snapshot)
         let lines = OrdinalTargeting.lines(of: list, snapshot: snapshot)
         items = zip(list, lines).compactMap { card, lines in
-            let title = PlayByName.shownTitle(card.text)
-            return title.isEmpty ? nil : Item(element: card.element, title: title, lines: lines)
+            // "Arroz em 10 minutos" is all of the title where the page reads no length after it.
+            let title = card.isReadOut ? PlayByName.shownTitle(card.text) : PlayByName.onOneLine(card.text)
+            return title.isEmpty ? nil : Item(element: card.element, title: title, lines: lines, isSure: card.isSure)
         }
     }
 
     /// The one `play` names. A name heard wrong is found by its sound ("Came Kit" for "KamiKit"), never a short word, which a sound
     /// apart is another one ("gato", "rato").
     func find(_ play: PlayByName) -> Finding {
+        if let place = play.place { return Offer.found(at: place, among: items.filter(\.isSure)) }
         let name = PlayByName.terms(play.query)
         guard !name.isEmpty else { return .none }
         // A karaoke or a cover is not the song that was named, unless it was pointed at. No number is heard as another: "episódio 5" is not the 4.
         let numbers = Set(name.filter { Int($0) != nil })
-        let items = items.filter { numbers.isSubset(of: Self.texts(of: $0).joined()) }
+        let items = items.filter { ($0.isSure || play.isPointed) && numbers.isSubset(of: Self.texts(of: $0).joined()) }
             .filter { play.isPointed || !play.isOtherVersion($0.title) || Set($0.lines.flatMap(PlayByName.terms)).isSuperset(of: name) }
         // One word is in the title of anything: alone, it is looked for inside one only when pointed at, or when it says what the video is about.
         let isAnywhere = name.count > 1 || play.isPointed || play.looksInside && name[0].count > 4
-        var found = items.compactMap { item in Self.distance(name, in: item, isAnywhere: isAnywhere).map { (item: item, distance: $0) } }
-        var doubt = 0.08
-        // "A música Oceano ali", with an "Oceano" there: its title says that "ali" was no part of it.
-        if found.isEmpty, let before = play.nameBeforeThePlace.map(PlayByName.terms), !before.isEmpty {
-            found = items.compactMap { item in Self.distance(before, in: item, isAnywhere: false).map { (item: item, distance: $0) } }
+        // "Toca Oceano ali", "toca Kami Kite aqui": the place may be the end of the name. When nothing here is called so, it is where the thing
+        // is, and the name without it is all of a title, of a part of it or of a line: "Vou estar ali" is not "Vou estar com você".
+        let names = [name] + [play.nameBeforeThePlace.map(PlayByName.terms) ?? []].filter { !$0.isEmpty && $0 != name }
+        var found: [(item: Item, distance: Double, name: [String])] = [], doubt = 0.08
+        for one in names where found.isEmpty {
+            found = items.compactMap { item in Self.distance(one, in: item, isAnywhere: isAnywhere && one == name).map { (item, $0, one) } }
         }
-        if found.isEmpty {
-            found = items.compactMap { item in Self.looseDistance(name, to: item).map { (item: item, distance: $0) } }
+        for one in names where found.isEmpty {
+            found = items.compactMap { item in Self.looseDistance(one, to: item).map { (item, $0, one) } }
             doubt = 0.1
         }
         guard let best = found.map(\.distance).min() else { return .none }
@@ -62,7 +67,7 @@ struct ShownByName {
         if !plain.isEmpty { kept = plain }
         // The same thing twice, or the thing itself was said and not only whose it is: any of them is it.
         if kept.count == 1 || kept.allSatisfy({ $0.title == kept[0].title }) { return .one(kept[0]) }
-        if let thing = kept.first(where: { Self.isTheThing($0, name) }) { return .one(thing) }
+        if let thing = kept.first(where: { Self.isTheThing($0, found[0].name) }) { return .one(thing) }
         // "Esses vídeos da …": any of them, and there is no search to open.
         return play.isPlural && play.page == nil ? .one(kept[0]) : .several(kept)
     }
@@ -261,6 +266,24 @@ extension ShownByName.Offer {
             if case let .which(.place(place))? = ItemAnswer.read(said, for: .like, isOpen: false) { return place }
         }
         return nil
+    }
+
+    /// The place, in a request that says nothing else of which: "abre o de baixo", "toca o vídeo de cima", "the bottom one".
+    static func place(askedFor text: String) -> ItemRequest.Place? {
+        guard !isAnAmountOrAWay(text) else { return nil }
+        let words = LocalTargetWords.trimCourtesy(TextNormalizer.words(TextNormalizer.normalize(text)))
+        let said = words.first.map(OrdinalReference.isVerb) == true ? Array(words.dropFirst()) : words
+        // "Toca baixo" is of an instrument, "coloca lá em cima" says where to put a thing, and "On Top" is a name.
+        guard said.count > 1, ["o", "a", "no", "na", "the"].contains(said[0]), let place = place(said.joined(separator: " ")), place != .other else { return nil }
+        return place
+    }
+
+    /// The one that is there, or all of those side by side there: which of them, only who asked knows.
+    static func found(at place: ItemRequest.Place, among items: [ShownByName.Item]) -> ShownByName.Finding {
+        if let item = at(place, among: items) { return .one(item) }
+        let rows = rows(items)
+        guard rows.count > 1, place == .top || place == .bottom else { return .none }
+        return .several(place == .top ? rows[0] : rows[rows.count - 1])
     }
 
     private static let sides: Set<String> = ["esquerda", "direita", "esquerdo", "direito", "lado", "left", "right", "side"]

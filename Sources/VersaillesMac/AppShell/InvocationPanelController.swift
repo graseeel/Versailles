@@ -306,13 +306,15 @@ public final class InvocationPanelController {
         let passesWhenNobodyCanTell: (_ words: String) -> Bool
         let measure: (Transcript) async -> MeasuredVoice?
         let measureBySound: (Transcript) -> MeasuredVoice?
-        let isItsTargetHere: (_ words: String, MeasuredVoice) async -> Bool
+        let isItsTargetHere: (_ words: String, MeasuredVoice?) async -> Bool
     }
     /// The last final was of this Mac: the end of it is still to come.
     private var hasSetAside = false
     /// The words of a final are being compared with what this Mac played: the window does not close on them.
     private var isMeasuring = false
     private var windowEndedMeanwhile = false
+    /// Nobody could measure the last final, and what it opens would come in front of whoever is writing.
+    private var comesOverTheWriting = false
     /// The pill said, in this conversation, how to be heard over sound. Once is enough: a video keeps talking.
     private var gaveSoundHint = false
     private var soundHint: Task<Void, Never>?
@@ -505,7 +507,8 @@ public final class InvocationPanelController {
     /// an answer said so counts over sound too. `measure`: what the microphone says of the words of a final
     /// said over sound (`Transcript.measured`). Of somebody near, they need no name; of the loudspeaker, they ask for nothing.
     /// `measureBySound`: the same at once, for words that ask for nothing anyway. `passesWhenNobodyCanTell`: what is obeyed
-    /// besides `isRequest` when it says nothing. `isItsTargetHere`: whether what an order is about is here, when it proves neither way.
+    /// besides `isRequest` when it says nothing. `isItsTargetHere`: whether what an order is about is here, when it proves neither way;
+    /// when it says nothing, whether what `passesWhenNobodyCanTell` lets through leaves alone whoever is writing.
     public func configureConversation(
         window: Duration, soundPlaying: @escaping () -> Bool?,
         isRequest: @escaping (_ words: String, _ soundPlaying: Bool) -> Bool,
@@ -514,7 +517,7 @@ public final class InvocationPanelController {
         passesWhenNobodyCanTell: @escaping (_ words: String) -> Bool = { _ in false },
         measure: @escaping (Transcript) async -> MeasuredVoice? = { _ in nil },
         measureBySound: @escaping (Transcript) -> MeasuredVoice? = { _ in nil },
-        isItsTargetHere: @escaping (_ words: String, MeasuredVoice) async -> Bool = { _, _ in false }
+        isItsTargetHere: @escaping (_ words: String, MeasuredVoice?) async -> Bool = { _, measured in measured == nil }
     ) {
         conversation = Conversation(window: window, soundPlaying: soundPlaying, isRequest: isRequest, hintOverSound: hintOverSound,
                                     saidByName: saidByName, passesWhenNobodyCanTell: passesWhenNobodyCanTell,
@@ -1209,8 +1212,9 @@ public final class InvocationPanelController {
         }
         isMeasuring = true
         transcript.measured = await conversation.measure(transcript)
-        if let measured = transcript.measured, measured.isInDoubt, !conversation.isRequest(heard.text, true) {
-            transcript.isJudgedRequest = await conversation.isItsTargetHere(heard.text, measured)
+        if transcript.measured?.isInDoubt != false, !conversation.isRequest(heard.text, true) {
+            let isHere = await conversation.isItsTargetHere(heard.text, transcript.measured)
+            if transcript.measured == nil { comesOverTheWriting = !isHere } else { transcript.isJudgedRequest = isHere }
         }
         isMeasuring = false
         return .transcript(transcript)
@@ -1259,7 +1263,7 @@ public final class InvocationPanelController {
         case .room, .silence: return conversation.isRequest(transcript.text, false)
         case .loudspeaker: return false
         case .partly, .mixed: return transcript.isJudgedRequest || conversation.isRequest(transcript.text, true)
-        case nil: return conversation.isRequest(transcript.text, true) || conversation.passesWhenNobodyCanTell(transcript.text)
+        case nil: return conversation.isRequest(transcript.text, true) || !comesOverTheWriting && conversation.passesWhenNobodyCanTell(transcript.text)
         }
     }
 

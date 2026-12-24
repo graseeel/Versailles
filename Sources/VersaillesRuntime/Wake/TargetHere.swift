@@ -28,7 +28,8 @@ public struct TargetHere: Sendable {
         case tabNamedIn([String])
         /// "Fecha o clube": the page, a tab or the app, which only the screen tells.
         case closed
-        case application(String)
+        /// `isOnlyBrought`: it comes to the front, and nothing is pressed in it, as to be closed or hidden.
+        case application(String, isOnlyBrought: Bool)
         /// "Abre o segundo".
         case item(OrdinalReference)
         /// "Clica em continuar": the words that may be written on it.
@@ -39,41 +40,50 @@ public struct TargetHere: Sendable {
 
     /// Past this the words are left as they were: somebody waits for the pill, or for nothing at all.
     static let limit = Duration.milliseconds(500)
+    /// Whoever pressed a key less than this many seconds ago is still writing.
+    static let stillWriting = 3.0
     private static let nothingInSight = AccessibilitySnapshot(app: AppRef(bundleID: "", name: "", pid: 0), elements: [], capturedAt: .distantPast)
 
     private let applications: any FastPathApplicationResolving
     private let reader: any AccessibilityReader
     private let tabs: (any OpenTabsReading)?
+    private let secondsSinceLastKey: @Sendable () -> Double?
     var clock = RouterClock.continuous
 
-    public init(applications: any FastPathApplicationResolving, reader: any AccessibilityReader, tabs: (any OpenTabsReading)? = nil) {
+    /// `secondsSinceLastKey`: since the person last pressed a key, in any app; nil where nobody can tell. Asked only when an app
+    /// would come in front of a long text.
+    public init(applications: any FastPathApplicationResolving, reader: any AccessibilityReader, tabs: (any OpenTabsReading)? = nil,
+                secondsSinceLastKey: @escaping @Sendable () -> Double? = { nil }) {
         self.applications = applications
         self.reader = reader
         self.tabs = tabs
+        self.secondsSinceLastKey = secondsSinceLastKey
     }
 
     /// `measured`: what the microphone says of the words. When some of them were being played (`mixed`), only the name of an open
-    /// tab is more than a video says by chance.
-    public func isHere(for request: String, measured: MeasuredVoice, fastPath: FastPathEngine, locale: String) async -> Bool {
+    /// tab is more than a video says by chance. Nil: nobody could measure them. They pass by the name of what they open or close
+    /// (`FastPathEngine.opensOrClosesByName`), and this only says whether that leaves alone whoever is writing.
+    public func isHere(for request: String, measured: MeasuredVoice?, fastPath: FastPathEngine, locale: String) async -> Bool {
+        guard let measured else { return await leavesTheWritingAlone(request, fastPath: fastPath, locale: locale) }
         guard measured.isInDoubt else { return false }
         let heard = Self.asObeyed(request, measured: measured, locale: locale)
         guard let target = Self.target(of: heard, fastPath: fastPath) else { return false }
         switch target {
         case .tab, .tabNamedIn: break
         case _ where measured == .mixed: return false
-        case let .application(name):
+        case let .application(name, isOnlyBrought):
             guard let app = applications.resolveExactApplication(named: name), applications.isApplicationRunning(bundleID: app.bundleID) == true else { return false }
-            return await inTime { await !takesFromAField(bringing: app.bundleID) }
+            return await inTime { await !takesFromAField(bringing: app.bundleID, goesByTheKeys: isOnlyBrought) }
         default: break
         }
         return await inTime { await isInSight(target, of: heard, fastPath: fastPath) }
     }
 
     /// The words as they will be read if they pass: nothing else may be found for them.
-    private static func asObeyed(_ request: String, measured: MeasuredVoice, locale: String) -> Transcript {
+    private static func asObeyed(_ request: String, measured: MeasuredVoice?, locale: String) -> Transcript {
         let now = Date()
         var heard = Transcript(id: UUID(), text: request, isFinal: true, locale: locale, startedAt: now, updatedAt: now,
-                               providerID: "apple-speech", origin: .openMicrophone, soundWhileSaid: true, isJudgedRequest: true)
+                               providerID: "apple-speech", origin: .openMicrophone, soundWhileSaid: true, isJudgedRequest: measured != nil)
         heard.measured = measured
         return heard
     }
@@ -90,7 +100,8 @@ public struct TargetHere: Sendable {
         // It comes to the front first, whatever is done with it: to be closed, or hidden. An address asked for in the same breath is
         // not the app's, and an advertisement gives one all the time.
         if case let .openApplication(name)? = decision.actions.first {
-            return decision.actions.dropFirst().allSatisfy { if case .press = $0 { true } else { false } } ? .application(name) : nil
+            let others = decision.actions.dropFirst()
+            return others.allSatisfy { if case .press = $0 { true } else { false } } ? .application(name, isOnlyBrought: others.isEmpty) : nil
         }
         // A question about a page is no order, and neither is a like or a share, which a video asks for all the time.
         guard decision.actions.isEmpty, CalledByName.opensWithAnOrder(heard.text) else { return nil }
@@ -179,13 +190,30 @@ public struct TargetHere: Sendable {
         return others
     }
 
+    /// Whether what the words open may come in front now. Nothing is read for words that open nothing.
+    private func leavesTheWritingAlone(_ request: String, fastPath: FastPathEngine, locale: String) async -> Bool {
+        let heard = Self.asObeyed(request, measured: nil, locale: locale)
+        switch fastPath.evaluate(transcript: heard, sessionOpen: true, snapshot: Self.nothingInSight, lastActionLine: nil).actions.first {
+        case let .openApplication(name):
+            let app = applications.resolveExactApplication(named: name)
+            return await inTime { await !takesFromAField(bringing: app?.bundleID, goesByTheKeys: true) }
+        // A new page takes the place of the one in front, in the same browser too.
+        case .openURL: return await inTime { await !takesFromAField(bringing: nil, goesByTheKeys: true) }
+        default: return true
+        }
+    }
+
     /// Whether the app would come in front of a field with something written in it, and take the keys of whoever is filling it in.
     /// What is typed in a search is there to be left. What a password holds is not read, so there it may always be half written.
-    private func takesFromAField(bringing bundleID: String) async -> Bool {
+    /// `goesByTheKeys`: a note, a document or a terminal has something in it all day, and only the last key says whether somebody
+    /// is writing there. Without it, or with nobody to tell, somebody may be.
+    private func takesFromAField(bringing bundleID: String?, goesByTheKeys: Bool) async -> Bool {
         guard let front = try? await reader.frontmostApplication(), front.bundleID != bundleID,
               let field = (try? await reader.focusedElementNow(in: front)).flatMap({ $0 }) else { return false }
         if WrittenFieldReading.isSecure(rawRole: field.rawRole, subrole: field.subrole) { return true }
-        return FieldFinder.isTextField(field) && !ComposerNeighborhood.isSearchField(field) && field.value?.isEmpty == false
+        guard FieldFinder.isTextField(field), !ComposerNeighborhood.isSearchField(field), field.value?.isEmpty == false else { return false }
+        guard goesByTheKeys, ExistingTextProtection.isMultiline(field), let seconds = secondsSinceLastKey() else { return true }
+        return seconds < Self.stillWriting
     }
 
     /// Whether the page in front, a tab of the strip, or one that only the app's own menu lists has the name. In a browser the

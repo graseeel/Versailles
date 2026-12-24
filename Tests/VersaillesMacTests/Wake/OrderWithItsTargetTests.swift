@@ -15,14 +15,14 @@ struct OrderWithItsTargetTests {
     @MainActor private final class Bench {
         let clock = SteppedClock(), audio = ScriptedWakeAudio(), session = ScriptedPresence(), status = WakeStatusModel()
         let reader = FakeAccessibilityReader(), second = Locked<(text: String, measured: MeasuredVoice?)?>(nil)
-        let asked = Locked<[String]>([]), measured = Locked<MeasuredVoice?>(.partly)
+        let asked = Locked<[String]>([]), measured = Locked<MeasuredVoice?>(.partly), lastKey = Locked<Double?>(nil)
         var opened: [WakeActivation] = [], whileAsked: () -> Void = {}
         private(set) lazy var controller: WakeController = {
             let controller = WakeController(status: status, environment: .init(
                 makeAudio: { [audio] in audio }, makeRecognizer: { ScriptedWakeRecognizer() }, unavailability: { _ in nil },
                 requestMicrophoneOpened: {}, assistantIsSpeaking: { false }, soundPlaying: { true }, clock: clock), presence: session.presence)
             let apps = InstalledAppsCatalog(initialApps: [InstalledApp(displayName: "Notas", bundleID: "com.example.notas.never-runs", path: "/Applications/Notas.app")])
-            let fast = RoutingServices(registry: ProviderRegistry(), applications: apps).fastPath, target = TargetHere(applications: apps, reader: reader)
+            let fast = RoutingServices(registry: ProviderRegistry(), applications: apps).fastPath, target = TargetHere(applications: apps, reader: reader, secondsSinceLastKey: { [lastKey] in lastKey.value })
             controller.isForTheAssistant = { HeardVoice.isForTheAssistant($0, fastPath: fast, locale: "pt-BR", soundPlaying: $1) }
             controller.passesWhenNobodyCanTell = { HeardVoice.opensOrClosesByName($0, fastPath: fast, locale: "pt-BR") }
             controller.isItsTargetHere = { [asked] words, measured in
@@ -51,6 +51,14 @@ struct OrderWithItsTargetTests {
             reader.setSnapshots([AccessibilitySnapshot(app: app, windowTitle: tabs.first, elements: elements, capturedAt: .distantPast)])
             controller.apply(WakeSettings(isEnabled: true, phrases: ["Versailles"], followUpEnabled: true, followUpSeconds: 120, preferredLanguages: ["pt-BR"]))
             await controller.settleForTesting()
+        }
+
+        /// The cursor is in a field of the page in front, with something written in it.
+        func fillIn(_ value: String, in role: ElementRole = .textField) {
+            let app = AppRef(bundleID: "com.apple.Safari", name: "Safari", pid: 1)
+            let field = ScreenElement(id: ElementID(rawValue: "f"), role: role, rawRole: role == .textArea ? "AXTextArea" : "AXTextField", title: "Mensagem", value: value,
+                                      frame: Rect(x: 0, y: 200, width: 400, height: 30), isFocused: true, app: app)
+            reader.setSnapshots([AccessibilitySnapshot(app: app, windowTitle: "Contato", elements: [field], capturedAt: .distantPast, focusedElement: field.id)])
         }
 
         func say(_ words: String, name: String? = nil) async {
@@ -193,6 +201,51 @@ struct OrderWithItsTargetTests {
         await bench.say("fecha a aba do clube de xadrez", name: "Versailles")
         #expect(bench.opened.count == 2 && bench.opened.allSatisfy { !$0.isJudgedRequest }, "as before, each by its own rule")
         #expect(bench.asked.value.isEmpty && bench.reader.recordedQueries().isEmpty)
+        await bench.turnOff()
+    }
+
+    @Test("an app that is asked for comes in front of a note, unless somebody is writing it", arguments: [
+        (nil as MeasuredVoice?, 10 as Double?, true), (nil, 1, false), (nil, nil, false), (.room, 1, true), (.silence, 1, true), (.room, nil, true),
+    ])
+    func inFrontOfANote(measured: MeasuredVoice?, lastKey: Double?, opens: Bool) async {
+        (bench.measured.value, bench.lastKey.value) = (measured, lastKey)
+        await bench.turnOn(tabs: Self.tabs)
+        bench.fillIn("Lista de compras", in: .textArea)
+        await bench.say("abre o Notas")
+        #expect(bench.opened.map(\.request) == (opens ? ["abre o Notas"] : []))
+        #expect(bench.opened.allSatisfy { $0.measured == measured && $0.isJudgedRequest == (measured != nil) }, "with the authority it had")
+        #expect(bench.asked.value.count == (measured?.isSomebodyNear == true ? 0 : 1), "somebody proven near is asked nothing")
+        if !opens { #expect(bench.status.hearing == .setAside("abre o Notas", .soundPlaying)) }
+        await bench.turnOff()
+    }
+
+    @Test("what nobody measured opens nothing in front of a form, and all the rest is as it was", arguments: [
+        ("abre o Notas", false, 1), ("abre o YouTube", false, 1), ("fecha o YouTube", true, 1), ("Feche a aba do Clube de Xadrez", true, 1),
+        ("pausa a música", true, 0), ("rola pra baixo", true, 0), ("pare", true, 0), ("fecha a janela", false, 0), ("o jogo de ontem foi bom", false, 0),
+    ])
+    func inFrontOfAForm(words: String, opens: Bool, asked: Int) async {
+        bench.measured.value = nil
+        await bench.turnOn(tabs: Self.tabs)
+        bench.fillIn("Rua das Flores, 1")
+        await bench.say(words)
+        #expect(bench.opened.map(\.request) == (opens ? [words] : []))
+        #expect(bench.opened.allSatisfy { $0.measured == nil && !$0.isJudgedRequest })
+        #expect(bench.asked.value.count == asked)
+        let before = bench.opened.count
+        await bench.say(words, name: "Versailles")
+        #expect(bench.opened.count == before + 1 && bench.asked.value.count == asked, "called by name, nothing is asked")
+        await bench.turnOff()
+    }
+
+    @Test("turned off while the field is read, what nobody measured opens nothing and shows nothing", arguments: ["Rua das Flores, 1", ""])
+    func turnedOffOverAField(value: String) async {
+        bench.measured.value = nil
+        await bench.turnOn(tabs: Self.tabs)
+        bench.fillIn(value)
+        bench.whileAsked = { [bench] in bench.controller.apply(WakeSettings(isEnabled: false)) }
+        await bench.say("abre o Notas")
+        #expect(bench.asked.value.count == 1 && bench.opened.isEmpty)
+        #expect(bench.status.hearing != .setAside("abre o Notas", .soundPlaying))
         await bench.turnOff()
     }
 

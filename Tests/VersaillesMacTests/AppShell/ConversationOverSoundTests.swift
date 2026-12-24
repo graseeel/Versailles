@@ -77,8 +77,9 @@ struct ConversationOverSoundTests {
         let mac: Mac
 
         /// `measured`: what the microphone says of each final. `recentLine`: what the request before left to go on with.
-        /// `here`: what an order may be about on this Mac.
+        /// `here`: what an order may be about on this Mac. `writes`: whether somebody is writing, which nothing nobody measured may cover.
         @MainActor init(plays: Bool?, measured: @escaping (Transcript) async -> MeasuredVoice? = { _ in nil }, byName: Bool = false, here: String? = nil,
+                        writes: @escaping (String) -> Bool = { _ in false },
                         watchdogSleep: (@Sendable (Duration) async throws -> Void)? = nil, dismiss: @escaping () -> Void = {},
                         recentLine: @escaping @Sendable () -> String? = { nil }) {
             let mac = Mac(plays)
@@ -102,7 +103,7 @@ struct ConversationOverSoundTests {
                                          lastActionLine: recentLine())
             }, saidByName: { names.wordsAfterTheName(in: $0) }, passesWhenNobodyCanTell: {
                 byName && HeardVoice.opensOrClosesByName($0, fastPath: fast, locale: "pt-BR")
-            }, measure: measured, isItsTargetHere: { words, _ in here.map(words.contains) == true })
+            }, measure: measured, isItsTargetHere: { words, measured in measured == nil ? !writes(words) : here.map(words.contains) == true })
         }
 
         func hear(_ text: String, final: Bool = true, pause: Bool = false) {
@@ -359,6 +360,35 @@ struct ConversationOverSoundTests {
         f.controller.open()
         for words in ["abre as Notas", "fecha a janela", "manda esse vídeo para um amigo", "clica no botão de inscrever"] { f.say(words) }
         #expect(await f.turns().map(\.text) == runs)
+        await f.controller.shutdown()
+    }
+
+    @Test("a name that exists does not pass in front of whoever is writing, and the pill says how to ask")
+    func byNameOverTheWriting() async {
+        var isWriting = true, asked: [String] = []
+        let f = Fixture(plays: true, byName: true, writes: { asked.append($0); return isWriting })
+        f.controller.open()
+        f.say("abre as Notas")
+        await waitWhile { let turns = await f.coordinator.turns; return turns.isEmpty && f.model.announcement != Self.hint }
+        #expect(await f.coordinator.turns.isEmpty && f.model.announcement == Self.hint)
+        f.say("pausa a música")
+        #expect(await f.turns().map(\.text) == ["pausa a música"])
+        #expect(asked == ["abre as Notas"], "what passes over any sound is not asked about")
+        isWriting = false
+        f.say("abre as Notas")
+        let turns = await f.turns()
+        #expect(turns.map(\.text) == ["pausa a música", "abre as Notas"])
+        #expect(turns.allSatisfy { !$0.isJudgedRequest && $0.speaker(soundPlaying: true) == .loudspeaker }, "with the authority it had")
+        await f.controller.shutdown()
+    }
+
+    @Test("of somebody measured near nothing is asked, whoever is writing", arguments: [MeasuredVoice.room, .silence])
+    func somebodyNearOverTheWriting(measured: MeasuredVoice) async {
+        var asked = 0
+        let f = Fixture(plays: true, measured: { _ in measured }, byName: true, writes: { _ in asked += 1; return true })
+        f.controller.open()
+        f.say("abre as Notas")
+        #expect(await f.turns().map(\.text) == ["abre as Notas"] && asked == 0)
         await f.controller.shutdown()
     }
 

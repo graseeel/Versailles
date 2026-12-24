@@ -356,6 +356,8 @@ public struct StepGateContext: Sendable {
     public var isWebPage: Bool
     /// The application in front is the one this request opened (`SessionCoordinator`, never the model).
     public var frontApplicationWasOpenedByThisRequest = false
+    /// The last Cmd+C of this request was there (`SessionCoordinator`, never the model).
+    public var frontApplicationWasCopiedFromByThisRequest = false
     /// A password manager or a terminal was in front in the last minute (`TargetContext.followsSensitiveApplication`).
     public var followsSensitiveApplication = false
     /// The address of the link the step presses, read just now (`StepGateContextEnrichment.linkAddress`).

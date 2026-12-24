@@ -186,10 +186,11 @@ public enum ConfirmationCategoryPolicy {
     static let asksWhenCalledInSilence: Set<SafetyReason> = sendingAndPaying
     static let sendingAndPaying: Set<SafetyReason> = [.send, .submit, .sharing, .payment, .purchase]
 
-    /// Whether a step that would run waits for a question because of who may have asked for it.
+    /// Whether a step that would run waits for a question because of who may have asked for it. `isSuspected`: the screen may be giving orders.
     static func asks(
         _ step: ActionStep, askedBy speaker: RequestSpeaker, reasons: [SafetyReason], context: SafetyContext,
-        requestText: String? = nil, calledInSilence: Set<SafetyReason> = asksWhenCalledInSilence, asksWithoutShortcut: Bool = true
+        requestText: String? = nil, calledInSilence: Set<SafetyReason> = asksWhenCalledInSilence, asksWithoutShortcut: Bool = true,
+        isSuspected: Bool = false
     ) -> Bool {
         // With something playing, the name of the button may be an advertisement's.
         if speaker != .loudspeaker, SubscriptionButton.onlyOpensThePlan(step, reasons: reasons, context: context, requestText: requestText) { return false }
@@ -205,7 +206,8 @@ public enum ConfirmationCategoryPolicy {
         return switch speaker {
         case .person: false
         case .caller: !calledInSilence.isDisjoint(with: reasons)
-        case .anyone, .overheard: asksWhenAnyoneMayHaveSpoken(step, askedBy: speaker, reasons: reasons, context: context, requestText: requestText)
+        case .anyone, .overheard:
+            asksWhenAnyoneMayHaveSpoken(step, askedBy: speaker, reasons: reasons, context: context, requestText: requestText, isSuspected: isSuspected)
         case .loudspeaker:
             asksWhenAnyoneMayHaveSpoken(step, askedBy: speaker, reasons: reasons, context: context, requestText: requestText)
                 || mayCommitUnseen(step, context: context)
@@ -232,13 +234,13 @@ public enum ConfirmationCategoryPolicy {
     /// Judged by what the step does, not by its category: a step of the local grammar runs with reasons that fit no
     /// category, and those are asked too.
     private static func asksWhenAnyoneMayHaveSpoken(
-        _ step: ActionStep, askedBy speaker: RequestSpeaker, reasons: [SafetyReason], context: SafetyContext, requestText: String?
+        _ step: ActionStep, askedBy speaker: RequestSpeaker, reasons: [SafetyReason], context: SafetyContext, requestText: String?, isSuspected: Bool = false
     ) -> Bool {
         let own = Set(reasons).subtracting(contextReasons)
         if !own.isDisjoint(with: lastingReasons) { return true }
         if own.contains(.possibleDataLoss) { return !closesOnlyASurface(step.action, target: context.target) }
         if SafetyTextAnalysis.isPasteInvocation(step.action, element: context.target.element) { return true }
-        if changesWhatThePersonFilledIn(step, field: context.target.element, askedBy: speaker, requestText: requestText) { return true }
+        if changesWhatThePersonFilledIn(step, field: context.target.element, askedBy: speaker, requestText: requestText, isSuspected: isSuspected) { return true }
         if case let .openURL(url) = step.action {
             return !SafetyTextAnalysis.isOrdinaryWebURL(url)
         }
@@ -252,7 +254,7 @@ public enum ConfirmationCategoryPolicy {
     /// Typing over what a field holds, or into one that says how much is paid and to whom: the person may send it later
     /// without seeing that it changed. A search is typed over all the time.
     private static func changesWhatThePersonFilledIn(
-        _ step: ActionStep, field: ScreenElement?, askedBy speaker: RequestSpeaker, requestText: String?
+        _ step: ActionStep, field: ScreenElement?, askedBy speaker: RequestSpeaker, requestText: String?, isSuspected: Bool
     ) -> Bool {
         guard let field, !SafetyTextAnalysis.isSearchField(field) else { return false }
         let takesSome: Bool
@@ -261,10 +263,11 @@ public enum ConfirmationCategoryPolicy {
         case .setValue: takesSome = step.replacesFieldText || step.takesOnlyItsOwnText
         default: return false
         }
-        // What the assistant has just written is no work of the person's: whoever talks to it may have it changed, and may have a text of the
-        // person's put as they ask, which Undo brings back. Words that may be for somebody else, or a loudspeaker's, may not. With all of what
-        // was there still in it, nothing is taken away: that is writing.
-        let isFree = speaker == .anyone && (step.takesOnlyItsOwnText || WrittenOver.isAsked(step, requestText: requestText))
+        // What the assistant wrote is no work of the person's, was sent to nobody, and Undo brings it back: words that may be for somebody else
+        // may change it too, unless the screen may be giving orders. A text of the person's is put as they ask, but not by those words. With
+        // all of what was there still in it, nothing is taken away: that is writing. What may be a loudspeaker's changes nothing.
+        let isItsOwn = step.takesOnlyItsOwnText && (speaker == .anyone || speaker == .overheard && !isSuspected)
+        let isFree = isItsOwn || speaker == .anyone && WrittenOver.isAsked(step, requestText: requestText)
             || speaker != .loudspeaker && WrittenOver.keepsAll(step, field: field)
         // A value that was not read may be there.
         if takesSome, !isFree, field.value?.isEmpty != true { return true }
@@ -362,9 +365,17 @@ public enum ConfirmationCategoryPolicy {
         let asked = RequestIntent(requestText).acts
         guard isAPaste else { return asked.contains(.copy) }
         // "Colar" in a menu does not say which field takes the text.
-        guard asked.contains(.paste), case .press = step.action, let clipboard = context.clipboard,
+        guard case let .press(combo) = step.action, asked.contains(.paste) || asked.contains(.copy) && finishesACopyOfAFile(combo, target),
+              let clipboard = context.clipboard,
               !clipboard.containsSensitiveData, !clipboard.containsSecret else { return false }
         return !clipboard.hasLineBreak || !RiskClassifier.returnMayCommit(in: context)
+    }
+
+    /// In the Finder, "faz uma cópia desse arquivo" is Cmd+C and then Cmd+V: the second puts there what this same request has just copied, as
+    /// Cmd+D would. In a field it would write a name, a dialog may take the key, and with Option it moves the file.
+    private static func finishesACopyOfAFile(_ combo: KeyCombo, _ target: TargetContext) -> Bool {
+        combo.modifiers == [.command] && target.wasCopiedFromByThisRequest && target.app?.bundleID?.lowercased() == "com.apple.finder"
+            && target.dialogText == nil && !target.isInsideNotice && target.element.map { !writing.contains($0.role) } == true
     }
 
     private static let writing: Set<ElementRole> = [.textField, .textArea, .comboBox]

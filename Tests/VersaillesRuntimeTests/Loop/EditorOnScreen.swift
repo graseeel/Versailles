@@ -98,6 +98,8 @@ final class EditorOnScreen: AccessibilityReader, InputDriver, TextInserter, @unc
             state.fields[at].selected = found.lowerBound.utf16Offset(in: text)..<found.upperBound.utf16Offset(in: text)
         }
     }
+    /// The cursor goes to the start of the text, as in a document that was just opened.
+    func goToTheTop() { with { state in if let at = state.fields.firstIndex(where: { $0.key == "body" }) { state.fields[at].selected = 0..<0 } } }
     func focus(on key: String?) { with { $0.focused = key } }
     /// Another application comes to the front by itself.
     func leave(to app: AppRef) { with { $0.front = app } }
@@ -206,8 +208,10 @@ final class EditorOnScreen: AccessibilityReader, InputDriver, TextInserter, @unc
         case "a" where isCommand: state.fields[at].selected = 0..<end
         // With Shift it does again what was undone, and nothing was.
         case "z" where isCommand: if !combo.modifiers.contains(.shift) { Self.undo(&state) }
-        case "up" where isCommand: state.fields[at].selected = 0..<0
-        case "down" where isCommand: state.fields[at].selected = end..<end
+        case "up" where isCommand: state.fields[at].selected = 0..<(combo.modifiers.contains(.shift) ? field.selected.upperBound : 0)
+        case "down" where isCommand: state.fields[at].selected = (combo.modifiers.contains(.shift) ? field.selected.lowerBound : end)..<end
+        // As in every text of a Mac, these only scroll: the cursor stays where it is.
+        case "home", "end", "page-up", "page-down": break
         case "right": state.fields[at].selected = field.selected.isEmpty ? min(end, field.selected.upperBound + 1)..<min(end, field.selected.upperBound + 1) : field.selected.upperBound..<field.selected.upperBound
         case "left": state.fields[at].selected = field.selected.isEmpty ? max(0, field.selected.lowerBound - 1)..<max(0, field.selected.lowerBound - 1) : field.selected.lowerBound..<field.selected.lowerBound
         case "return" where returnSends && field.key == "body" && !combo.modifiers.contains(.shift):

@@ -680,6 +680,7 @@ public struct WritingRequest: Hashable, Sendable {
     }
 
     static func isText(_ word: String) -> Bool { texts.contains(word) }
+    static var textNames: Set<String> { texts }
     public static func isTitle(_ noun: String?) -> Bool { noun.map(titles.contains) == true }
 
     /// What `words` call the text: the piece of writing they name before a part of it ("um título pro poema").

@@ -214,6 +214,9 @@ extension TurnRouterEngine: ScreenlessRouting {
         // Only the model decides these, whatever the grammar would make of them.
         if transcript.goesOn == .perhaps { return .wholeScreen }
         let need = lightestNeed(transcript, context: context)
+        // "Toca o vídeo da Ana": hers may be in sight, and only what is there tells. What names no video but the one in front is read as it was.
+        if [.nothing, .wholeScreen].contains(need), let video = fastPath.videoRequest(in: transcript), need == .wholeScreen || video.which != .this || video.isOfThePost,
+           !fastPath.evaluate(transcript: transcript, sessionOpen: context.sessionOpen, snapshot: nil, lastActionLine: nil).stop { return .tree }
         guard need == .wholeScreen else { return need }
         if OrdinalReference.parse(transcript.text) != nil || fastPath.webSearchQuery(in: transcript) != nil
             || fastPath.longDictation(in: transcript) != nil { return .tree }
@@ -229,6 +232,7 @@ extension TurnRouterEngine: ScreenlessRouting {
             transcript: transcript, sessionOpen: context.sessionOpen, snapshot: snapshot,
             lastActionLine: RouterSessionContext(context).lastActionLine)
         guard decision.clarification == nil, !decision.stop else { return false }
+        if decision.route != .ignore, let video = VideosOnScreen.request(in: transcript), VideosOnScreen(snapshot).find(video, pointer: context.pointer) != nil { return true }
         if decision.route != .ignore, windowSteps(transcript, on: snapshot) != nil { return true }
         if let request = fieldTyping(transcript, decision, on: snapshot), let plan = plan(request, on: snapshot, generation: nil) {
             if case .model = plan { return false }

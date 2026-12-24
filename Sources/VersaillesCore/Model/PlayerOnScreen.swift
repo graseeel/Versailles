@@ -110,14 +110,20 @@ public enum PlayerOnScreen {
         ControlName.mentions(names, in: ControlName.all(of: element))
     }
 
-    /// The largest passive surface named like a player and wide like one, or else the largest with the shape of a 16:9 video.
+    /// The largest passive surface named like a player and wide like one, or else the largest with the shape of a 16:9 video. What is
+    /// scrolled out of the page takes up nothing of it.
     public static func surface(among elements: [ScreenElement]) -> ScreenElement? {
         func shape(_ element: ScreenElement) -> Double {
             guard let size = element.frame?.size, size.height > 0 else { return 0 }
             return size.width / size.height
         }
-        func area(_ element: ScreenElement) -> Double {
-            (element.frame?.size.width ?? 0) * (element.frame?.size.height ?? 0)
+        let sights = [elements.first { $0.rawRole == "AXWebArea" }, elements.first { $0.rawRole == "AXWindow" }].compactMap { $0?.frame }
+        func area(_ size: Size?) -> Double { size.map { $0.width * $0.height } ?? 0 }
+        func isLess(_ one: ScreenElement, _ other: ScreenElement) -> Bool {
+            func shown(_ element: ScreenElement) -> Double {
+                area(sights.reduce(element.frame) { seen, sight in seen.flatMap { $0.intersection(sight) } }?.size)
+            }
+            return (shown(one), area(one.frame?.size)) < (shown(other), area(other.frame?.size))
         }
         let surfaces = elements.filter { element in
             guard [.group, .image, .other].contains(element.role), element.rawRole != "AXWebArea",
@@ -128,8 +134,8 @@ public enum PlayerOnScreen {
         let named = surfaces.filter {
             (1.2...2.6).contains(shape($0)) && isNamedLikeOne($0)
         }
-        if let player = named.max(by: { area($0) < area($1) }) { return player }
-        return surfaces.filter { (1.70...1.85).contains(shape($0)) }.max { area($0) < area($1) }
+        if let player = named.max(by: isLess) { return player }
+        return surfaces.filter { (1.70...1.85).contains(shape($0)) }.max(by: isLess)
     }
 
     private static let names = [

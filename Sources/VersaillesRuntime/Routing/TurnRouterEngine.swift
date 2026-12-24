@@ -293,6 +293,11 @@ public struct TurnRouterEngine: TurnRouting, Sendable {
             )
         }
 
+        // "Dá play no vídeo da Ana", "o de baixo em tela cheia": of the posts in sight, the one with it. Before a search by the same words.
+        if fast.route != .ignore, !fast.stop, let decision = videoDecision(transcript, snapshot: snapshot, context: context, metrics: metrics, started: started) {
+            return decision
+        }
+
         // Something to play, named: the video search opens now and the loop presses the result (`PlayByName`).
         if fast.route != .ignore, !fast.stop, fast.intent == nil, fieldTyping?.isCertain != true,
            let play = PlayByName.read(transcript, front: snapshot?.app, windowTitle: snapshot?.windowTitle),

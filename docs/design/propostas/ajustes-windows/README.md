@@ -1,6 +1,6 @@
 # Configurações do Versailles no Windows
 
-Proposta de 23/12/2026. Nada foi programado ainda.
+Proposta de 23/12/2026, aprovada e já programada. O texto é o de antes de programar: "a janela de hoje" é a que saiu.
 
 Abra [index.html](index.html) direto no navegador, sem servidor ou rede. As seções, os interruptores e as opções respondem ao clique. **Trocar tema** alterna entre claro e escuro. Os dados são inventados.
 

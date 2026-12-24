@@ -601,6 +601,8 @@ public protocol StepExecutor: Sendable {
     func pointerGone() async
     /// Where the pointer is and what the screens show, to choose where a scroll goes.
     func pointerSurroundings() async -> PointerSurroundings
+    /// Whether `element` is selected now or, of a text field, whether some text is selected in it. Nil when the application does not say.
+    func isSelected(_ element: ScreenElement) async -> Bool?
     /// Whether a continuous scroll goes on by `glide` after a first whole step.
     var glidesScrolls: Bool { get }
     /// One more small turn of the wheel where the last whole step turned it. `checksWindow`: only while the window of
@@ -677,6 +679,9 @@ public extension StepExecutor {
     func pointerGone() async {}
 
     func pointerSurroundings() async -> PointerSurroundings { PointerSurroundings() }
+
+    /// Default for executors that read no element.
+    func isSelected(_ element: ScreenElement) async -> Bool? { nil }
 
     /// Default for executors that only run whole steps.
     var glidesScrolls: Bool { false }

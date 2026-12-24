@@ -189,7 +189,8 @@ public enum StandaloneQuestion {
             ["it", "its"].contains(word) ? !isOfNothing
                 : ["mesmo", "mesma", "outro", "outra", "outros", "outras", "anterior", "same", "other", "another", "previous"].contains(word)
         }
-        let lean: SearchWords.Lean = if isPointer.contains(true) || (goesOn && !namesWhose && (opening == nil || endsShort)) {
+        let lean: SearchWords.Lean = if isPointer.contains(true) || (goesOn && !namesWhose && (opening == nil || endsShort))
+            || leavesOutWhatItIsAbout(words, written: said) {
             .surely
         } else if endsShort || mayPoint || (words.count <= 5 && opening != nil && words.last.map(endingVerbs.contains) == true) {
             .perhaps
@@ -214,6 +215,89 @@ public enum StandaloneQuestion {
         }.map { said[$0] }.joined(separator: " ")
         return SearchWords(lean: lean, own: said.joined(separator: " "), naming: naming, isQuestion: opening != nil || namesWhose)
     }
+
+    /// Whether a question has only what it asks and its verb, and never says what it is about: "when was it built", "quem
+    /// inventou", "how tall is it", "qual é a moeda". "How far is it from Boston" and "quem foi Tiradentes" say something.
+    private static func leavesOutWhatItIsAbout(_ said: [String], written: [String]) -> Bool {
+        let words = asked(said), written = Array(written.suffix(words.count))
+        guard !words.isEmpty, weather.isDisjoint(with: words) else { return false }
+        let opening = questionOpening(words), hasIt = words.contains(where: isIt), asking = opening.map { words[$0 - 1] } ?? ""
+        // "É caro?", but "o Louvre é caro" says it.
+        guard opening != nil || hasIt || ["e", "foi", "era"].contains(words[0]) else { return false }
+        let choosesOne = ["qual", "which"].contains(asking), nounIsAsked = choosesOne || ["que", "quais", "what"].contains(asking)
+        var start = opening ?? (hasIt ? 0 : 1)
+        // "Que horas são", "what year is it", "what time is it in Tokyo".
+        if isTheTimeOrTheDate(words), words[2] != "foi" { return false }
+        if start < words.count, calendar.contains(words[start]), words[(start + 1)...].allSatisfy({ ["is", "it", "e", "now", "agora"].contains($0) }) { return false }
+        // "Onde é que fica", "quem foi que inventou".
+        if start + 1 < words.count, ["e", "foi", "era"].contains(words[start]), words[start + 1] == "que" { start += 2 }
+
+        // The first word after the question words, or after "it", is what is asked or done. A name comes after that one, or after
+        // an "is", an "of" or a "the".
+        var isPredicate = !(asking.hasSuffix("'s") || ["whats", "cade"].contains(asking)), isAfterIt = false, isFirst = true
+        for index in words.indices.dropFirst(start) {
+            let word = words[index], next = index + 1 < words.count ? words[index + 1] : ""
+            if isIt(word) || pointing.contains(word) || ["one", "ones"].contains(word) {
+                (isPredicate, isAfterIt) = (true, true)
+            } else if ["i", "you", "we", "eu", "voce", "gente"].contains(word) || isFirstPersonPlural(word) {
+                // "Why do we dream" says it all, and "how do I fix it" does not.
+                guard hasIt else { return false }
+                isPredicate = true
+            } else if linking.contains(word) || word.hasSuffix("n't") {
+                // "When it was built" is "when was it built". "Qual é a moeda" and "which is the best" ask for one thing of another.
+                if !isAfterIt, !(isFirst && choosesOne) { isPredicate = false }
+            } else if joining.contains(word) {
+                if !(isFirst && choosesOne && determiners.contains(word)) { (isPredicate, isAfterIt) = (false, false) }
+            } else if index > 0, written[index].first?.isUppercase == true {
+                return false
+            } else if ["today", "tomorrow", "yesterday", "tonight", "hoje", "amanha", "ontem"].contains(word) {
+                // "Quem joga hoje": the news of a day.
+                if !hasIt { return false }
+            } else if isPredicate, calendar.contains(word) || isFirst && nounIsAsked && opening == 2 && !["o", "por"].contains(words[0]) {
+                // "Que horas abre", "em que cidade nasceu": what is done is still to come.
+                isFirst = false
+            } else if word.isEmpty || passing.contains(word) || emptyWords.contains(word) && !["time", "hora", "horas"].contains(word)
+                        || ["one", "ones"].contains(next) || hasIt && units.contains(word) || isPredicate && word.count > 4 && word.hasSuffix("ly")
+                        || word.count > 8 && word.hasSuffix("mente") {
+                continue
+            } else if isPredicate || isDone(word, after: words[index - 1], asking: asking) || isAsked(of: word) && nounIsAsked {
+                // "Como emagrecer", "onde comer".
+                if isFirst, index == opening, word.count > 4, ["ar", "er", "ir"].contains(where: word.hasSuffix) { return false }
+                (isPredicate, isFirst) = (false, false)
+            } else {
+                return false
+            }
+        }
+        return true
+    }
+
+    private static func isIt(_ word: String) -> Bool { word == "it" || word == "its" || word.hasPrefix("it'") }
+
+    /// "Foi construído", "é feito": what was done, and not a name. "O que é estado" and "quando é feriado" ask about a noun.
+    private static func isDone(_ word: String, after before: String, asking: String) -> Bool {
+        guard ["foi", "foram", "era", "eram", "ser", "fica", "ficou"].contains(before)
+            || ["e", "sao"].contains(before) && !["que", "quando", "quem"].contains(asking) else { return false }
+        return word.range(of: "(?:[ai]d|feit|escrit|abert|cobert|vist|dit|post|mort|eleit|pag|pres|aceit)[oa]s?$", options: .regularExpression) != nil
+    }
+
+    /// "Is it cold", "por que chove": of nothing that was said.
+    private static let weather: Set<String> = [
+        "rain", "raining", "snow", "snowing", "cold", "hot", "warm", "sunny", "windy", "cloudy", "humid", "dark", "late", "early",
+        "chove", "chover", "chovendo", "choveu", "neva", "nevar", "nevando", "nevou", "venta", "ventar", "ventando",
+    ]
+    private static let calendar: Set<String> = ["time", "day", "month", "year", "hora", "horas", "dia", "mes", "ano", "tempo"]
+    private static let linking: Set<String> = [
+        "e", "sao", "foi", "foram", "era", "eram", "ser", "fica", "ficam", "ficou", "is", "are", "was", "were", "be", "been", "does", "did", "has", "have", "had",
+        "can", "could", "will", "would", "should",
+    ]
+    private static let joining: Set<String> = [
+        "o", "a", "os", "as", "um", "uma", "uns", "umas", "de", "do", "da", "dos", "das", "em", "no", "na", "nos", "nas", "num", "numa", "por", "pelo", "pela", "para",
+        "pra", "com", "sem", "sobre", "entre", "ate", "desde", "que", "ou", "the", "an", "of", "in", "on", "at", "to", "for", "from", "with", "without", "about",
+        "between", "by", "than", "if", "and", "or",
+    ]
+    private static let passing: Set<String> = [
+        "first", "last", "already", "still", "yet", "very", "also", "other", "another", "same", "previous", "primeiro", "muito", "tambem", "anterior", "dizer",
+    ]
 
     /// What places, people and works have, and nobody in a room does: "população", "moeda", "currency".
     private static func isAsked(of word: String) -> Bool {
@@ -358,6 +442,12 @@ public enum StandaloneQuestion {
         let hasNumber = words.contains(where: isNumber)
         let counts = !Set(words).isDisjoint(with: ["quantos", "quantas", "quanto", "many", "much", "converte", "converter", "convert"])
         return units.count >= 2 && (hasNumber || counts)
+    }
+
+    /// Whether the answer to `text` is words in some language, to use as they are: "como se diz cadê você em inglês".
+    public static func asksForWords(_ text: String) -> Bool {
+        let words = asked(words(text))
+        return !words.isEmpty && asksForLanguage(words)
     }
 
     /// A word or a sentence and what to do with it in some language: "como se diz saudade em inglês", "how do you spell…".

@@ -187,7 +187,8 @@ public final class RecentConversation: Sendable {
         guard !Self.isSensitive(exchange) else { return forget() }
         var exchange = exchange
         if let text = exchange.text {
-            let whole = text.whole.trimmingCharacters(in: .whitespacesAndNewlines)
+            // What was typed is a text whatever it says. What was only shown is one when it answers.
+            let whole = (text.app == nil ? UncertainAnswer.told(in: text.whole, to: exchange.said) : text.whole).trimmingCharacters(in: .whitespacesAndNewlines)
             exchange.text = whole.isEmpty ? nil : text
             exchange.text?.whole = whole
             exchange.text?.at = now
@@ -281,17 +282,31 @@ public final class RecentConversation: Sendable {
         _ request: String, after exchanges: [Exchange], with engine: FastPathEngine, on screen: AccessibilitySnapshot? = nil
     ) -> (asked: WritingRequest, text: Text?)? {
         let done = exchanges.filter { $0.outcome != .notDone }, texts = done.filter { $0.text != nil }
+        // What the app only asked, or could not answer, comes between nothing.
+        let last = done.last { $0.text != nil || !$0.isAnswer && !$0.asks }
         if let asked = texts.isEmpty ? nil : engine.writing(in: request, afterText: true) {
             // "Faz um poema maior", or "escreve nas notas", with a line dictated after the poem.
             let named = WritingRequest.sort(of: asked.pointed ?? asked.noun).flatMap { sort in texts.last { WritingRequest.sort(of: $0.text?.noun) == sort } }
             let written = asked.kind == .put ? texts.last { $0.text?.isDictated == false } : nil
             if let left = named ?? written ?? texts.last, let text = left.text, asked.fits(text.whole, askedAs: left.said), !WritingPlan.isOfTheScreen(asked, about: text, on: screen),
-               done.last?.text != nil || asked.namesText || asked.kind == .put && !asked.isLoose,
+               last?.text != nil || asked.namesText || asked.kind == .put && !asked.isLoose,
                // "Mais" and "menos" are of the sum and of the time.
                left.thread == nil || asked.kind == .put || asked.kind == .compose { return (asked, text) }
         }
         return engine.writing(in: request, afterText: false).map { ($0, nil) }
     }
+
+    /// "Escreve isso nas notas", said when the app was waiting for an answer to `question` about `asked`: a request of its own, about
+    /// what was told before. Not after a question about a text to write, nor about where; and "põe aqui" may answer any.
+    static func isAnotherRequest(_ request: String, than asked: String, question: String, with engine: FastPathEngine) -> Bool {
+        guard let put = engine.writing(in: request, afterText: true), put.kind == .put, !put.isLoose || put.mayBeOf == nil && put.place != .here,
+              engine.writing(in: asked, afterText: true) == nil, NewItemKind.requested(in: asked) == nil else { return false }
+        return placesAsked.isDisjoint(with: TextNormalizer.words(TextNormalizer.normalize(question)))
+    }
+
+    private static let placesAsked: Set<String> = [
+        "onde", "aonde", "lugar", "app", "aplicativo", "nota", "notas", "documento", "campo", "where", "place", "note", "notes", "document", "field",
+    ]
 
     /// "Mais curto" and "escreve mais" leave a poem too, when that is what there was.
     private static func noun(of text: Text, asked request: String, after exchanges: [Exchange]) -> String? {

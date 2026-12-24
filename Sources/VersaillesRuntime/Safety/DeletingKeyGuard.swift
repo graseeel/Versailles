@@ -7,7 +7,9 @@ import VersaillesPlatform
 /// Delete (backspace) and Forward Delete, with any modifiers: ⌘⌫ moves the selected file to the Trash, ⌥⌫
 /// deletes a word. Such a key goes out only when it would land on the item this request itself acted on last
 /// (clicked, typed into, filled, pressed by accessibility): the item holds the focus, or it is selected in the list
-/// that holds it. Otherwise nothing reaches the screen and the loop decides again with the reason.
+/// that holds it. A request that acted on no item may still delete, once, the text its own keys selected or the one item
+/// that was selected when it came, when that is what the person's words ask (`landing(of:asked:selectedIn:isFirst:on:)`).
+/// Otherwise nothing reaches the screen and the loop decides again with the reason.
 ///
 /// The retest of 21/12/2026 (G4): for "apaga a nota Teste Versailles" the model clicked the note's row by the
 /// mouse, which did not select it, and a few keys later its Delete went to the editor of another note, which lost a
@@ -71,6 +73,68 @@ enum DeletingKeyGuard {
         return nil
     }
 
+    /// Whether `action` selects text in the field with the focus: ⌘A, or ⇧ with an arrow, Home or End.
+    static func selectsText(_ action: Action) -> Bool {
+        guard case let .press(combo) = action else { return false }
+        if combo.key == "a" { return combo.modifiers == [.command] }
+        return ["up", "down", "left", "right", "home", "end"].contains(combo.key) && combo.modifiers.contains(.shift)
+            && combo.modifiers.isSubset(of: [.shift, .option, .command])
+    }
+
+    /// The field with the focus, when it holds ordinary text: no secret, no payment, no terminal, nothing of Versailles itself.
+    static func textField(on observation: ObservationUpdate) -> ScreenElement? {
+        guard let field = FieldFinder.focused(on: observation.snapshot), !ConfirmationCategoryPolicy.isPaymentDetail(field) else { return nil }
+        guard let metadata = observation.metadata else { return field }
+        return metadata.focusedElement.map { $0.id == field.id } == false || metadata.focusedElementIsSecure
+            || metadata.secureElementIDs.contains(field.id) || metadata.ownVersaillesElementIDs.contains(field.id) ? nil : field
+    }
+
+    /// Where the key may land when this request acted on no item, by the person's words (`AskedDeletion`): "apaga a última estrofe"
+    /// on the text its own keys selected in `field`, while that field keeps the focus; "apaga isso", as the first thing the
+    /// request does, on the only item selected in the list with the focus. A list not read whole may have more of them selected.
+    static func landing(
+        of combo: KeyCombo, asked request: String?, selectedIn field: ScreenElement?, isFirst: Bool, on observation: ObservationUpdate
+    ) -> Landing? {
+        let snapshot = observation.snapshot
+        if let field {
+            // With ⌘ it may take more than what is selected: the rest of the line.
+            guard combo.modifiers.isSubset(of: [.option]), let live = same(field, in: snapshot), textField(on: observation)?.id == live.id,
+                  AskedDeletion.isOfText(request, besides: names(ofRowsIn: snapshot).map(\.value)) else { return nil }
+            return Landing(holder: live, item: live)
+        }
+        guard isFirst, !snapshot.truncated, snapshot.offscreenLeftOut != true,
+              let list = snapshot.elements.first(where: \.isFocused), list.role == .list,
+              observation.metadata?.ownVersaillesElementIDs.contains(list.id) != true else { return nil }
+        let byID = Dictionary(snapshot.elements.map { ($0.id, $0) }, uniquingKeysWith: { first, _ in first })
+        // Of a selected row, not also the cells in it.
+        let selected = snapshot.elements.filter { element in
+            guard element.isSelected else { return false }
+            var holder = element.parent.flatMap { byID[$0] }
+            for _ in snapshot.elements {
+                guard let current = holder, !current.isSelected else { return false }
+                if current.id == list.id { return true }
+                holder = current.parent.flatMap { byID[$0] }
+            }
+            return false
+        }
+        guard selected.count == 1, let item = selected.first else { return nil }
+        let names = names(ofRowsIn: snapshot)
+        let name = names[item.id] ?? ConfirmationQuestion.name(of: item)
+        guard AskedDeletion.isOfSelectedItem(request, named: name, among: names.filter { $0.key != item.id }.map(\.value)) else { return nil }
+        return Landing(holder: list, item: item)
+    }
+
+    /// Whether the key would take all the text this request selected in `field` for the item it asks to delete: the model clicked in the
+    /// text of a note, and ⌘A and Delete there delete no note.
+    static func takesTextForAnItem(asked request: String?, selectedIn field: ScreenElement?, on observation: ObservationUpdate) -> Bool {
+        field != nil && AskedDeletion.isOfAnItem(request, among: names(ofRowsIn: observation.snapshot).map(\.value))
+    }
+
+    private static func names(ofRowsIn snapshot: AccessibilitySnapshot) -> [ElementID: String] {
+        let own = snapshot.elements.filter { [.row, .cell].contains($0.role) }.compactMap { row in ConfirmationQuestion.name(of: row).map { (row.id, $0) } }
+        return ListRowName.names(in: snapshot.elements).merging(own) { _, own in own }
+    }
+
     /// `subject` as it is in `snapshot`: the element under the same id when it is still the same one, otherwise the
     /// only element with its identity (`ElementIdentity`). Nil when it is gone or several look the same.
     static func same(_ subject: ScreenElement, in snapshot: AccessibilitySnapshot) -> ScreenElement? {
@@ -82,9 +146,9 @@ enum DeletingKeyGuard {
     }
 
     /// For the planner's next round, in its language.
-    static let reason = "Delete key not sent: the focus is not on the item this request acted on, nor on the list "
-        + "where that item is selected. Prefer the item's own accessibility action, or select the item (it must show "
-        + "as selected, with its list focused) and use the app's menu or the key."
+    static let reason = "Delete key not sent: it goes only to the item this request acted on, selected in its focused list, "
+        + "or once to text its own keys selected if the user asked to delete it. Prefer the item's own accessibility "
+        + "action or the app's menu; to replace text, type over it."
     static var userMessage: String {
         appText("Não apertei a tecla de apagar: o item do pedido não estava selecionado.",
                 "I didn't press the delete key: the item you asked about wasn't selected.")

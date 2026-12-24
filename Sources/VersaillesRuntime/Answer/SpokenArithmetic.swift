@@ -31,6 +31,12 @@ enum SpokenArithmetic {
                 return result("\(part.name) \(commaIsDecimal ? "de" : "of")", [whole], [], value: value, isQuestion: isQuestion, commaIsDecimal: commaIsDecimal)
             }
         }
+        for (pattern, sign, isPercentFirst) in ofAnAmount where ["%", "por cento", "percent"].contains(where: text.contains) {
+            guard let said = groups(of: pattern, in: text), let base = read(said[isPercentFirst ? 1 : 0]), let percent = read(said[isPercentFirst ? 0 : 1]) else { continue }
+            // "10-12%" on its own is from ten to twelve.
+            guard isQuestion || request.contains(where: { $0.isLetter || $0 == "=" }) || !request.contains(where: "-–".contains) else { return nil }
+            return percentage(percent, sign, of: base, shown: base, isQuestion: isQuestion, commaIsDecimal: commaIsDecimal)
+        }
         // "por cento de" and the like become one sign each; the rest must be amounts and signs, nothing else.
         for (words, sign) in signs { text = text.replacingOccurrences(of: words, with: sign, options: .regularExpression) }
         var amounts: [SpokenAmount] = [], operators: [Character] = [], words: [Substring] = []
@@ -59,7 +65,7 @@ enum SpokenArithmetic {
         _ opening: String, _ amounts: [SpokenAmount], _ operators: [Character], value: SpokenAmount, isQuestion: Bool, commaIsDecimal: Bool
     ) -> Result? {
         func shown(_ amount: SpokenAmount) -> String { formatted(amount, commaIsDecimal: commaIsDecimal) }
-        let rounded = SpokenAmount(value: rounded(value.value, places: value.unit?.money == nil ? nil : 2), unit: value.unit)
+        let rounded = SpokenAmount(value: rounded(value.value, places: places(value, isPercentage: operators == ["%"])), unit: value.unit)
         // Less than a cent would show as nothing.
         guard rounded.value != 0 || value.value == 0 else { return nil }
         let sum: String
@@ -72,6 +78,53 @@ enum SpokenArithmetic {
         let isPlain = opening.isEmpty && amounts.allSatisfy { $0.unit == nil }
         return Result(text: "\(sum) \(rounded == value ? "=" : "≈") \(shown(rounded))", isQuestion: isQuestion,
                       keys: isPlain ? keys(amounts.map(\.value), operators, commaIsDecimal: commaIsDecimal) : nil, value: value)
+    }
+
+    // MARK: Percentages
+
+    /// "1250 menos 18%", "1250 com 18% de desconto", "tira 18% de 1250", "aumenta 1250 em 18%", each with the amount and the
+    /// percentage in it. "18% de desconto em 1250" may ask for either the discount or the price.
+    private static let ofAnAmount: [(pattern: String, sign: Character, isPercentFirst: Bool)] = [
+        ("(.+?) ?(?:menos|minus|less|[-−–]) ?\(percent)", "−", false),
+        ("(.+?) ?(?:mais|plus|\\+) ?\(percent)", "+", false),
+        ("(.+?) (?:com|with) (?:a |an |um )?\(percent) \(discount)", "−", false),
+        ("(.+?) (?:com|with) (?:a |an |um )?(?:desconto|abatimento|discount) (?:de|of) \(percent)", "−", false),
+        ("(.+?) (?:com|with) (?:a |an |um )?\(percent) \(addition)", "+", false),
+        ("(.+?) (?:com|with) (?:a |an |um )?(?:acrescimo|aumento|increase) (?:de|of) \(percent)", "+", false),
+        ("(?:tira|tire|tirar|desconta|desconte|descontar|subtrai|subtraia|subtrair|take|take away|subtract) \(percent) (?:de|do|da|away from|from|off of|off|of) (.+)", "−", true),
+        ("(?:soma|some|somar|acrescenta|acrescente|acrescentar|adiciona|adicione|adicionar|add) \(percent) (?:a|ao|em|to) (.+)", "+", true),
+        ("(?:aumenta|aumente|aumentar|increase|raise) (.+?) (?:em|by) \(percent)", "+", false),
+        ("(?:diminui|diminua|diminuir|reduz|reduza|reduzir|decrease|reduce|lower) (.+?) (?:em|by) \(percent)", "−", false),
+    ]
+    private static let percent = "(.+?) ?(?:%|por cento|percent)"
+    private static let discount = "(?:de desconto|de abatimento|a menos|off|less|discount)"
+    private static let addition = "(?:de acrescimo|de aumento|de juros|de gorjeta|de imposto|a mais|more|tip|tax|increase|interest)"
+
+    /// "1.250 − 18% = 1.025". `shown`: the amount as it is told, when it goes on from one that was rounded.
+    private static func percentage(
+        _ percent: SpokenAmount, _ sign: Character, of base: SpokenAmount, shown: SpokenAmount, isQuestion: Bool, commaIsDecimal: Bool
+    ) -> Result? {
+        // Nothing is sold for less than nothing.
+        guard percent.unit == nil, percent.value > 0, sign != "−" || percent.value <= 100 else { return nil }
+        let part = base.value * percent.value / 100, amount = formatted(percent, commaIsDecimal: commaIsDecimal), from = formatted(shown, commaIsDecimal: commaIsDecimal)
+        let exact = SpokenAmount(value: sign == "%" ? part : sign == "−" ? base.value - part : base.value + part, unit: base.unit)
+        guard !exact.value.isNaN, abs(exact.value) < Decimal(string: "1e24") ?? 0 else { return nil }
+        let result = SpokenAmount(value: rounded(exact.value, places: places(exact, isPercentage: true)), unit: base.unit)
+        guard result.value != 0 || exact.value == 0 else { return nil }
+        let sum = sign == "%" ? "\(amount)% \(commaIsDecimal ? "de" : "of") \(from)" : "\(from) \(sign) \(amount)%"
+        return Result(text: "\(sum) \(result == exact ? "=" : "≈") \(formatted(result, commaIsDecimal: commaIsDecimal))", isQuestion: isQuestion, keys: nil, value: exact)
+    }
+
+    /// The cents of money, and two places of a percentage unless they would show nothing. Nil: the usual ones.
+    private static func places(_ value: SpokenAmount, isPercentage: Bool) -> Int? {
+        value.unit?.money != nil || isPercentage && rounded(value.value, places: 2) != 0 ? 2 : nil
+    }
+
+    /// What the groups of `pattern` caught, when it is all of `text`.
+    private static func groups(of pattern: String, in text: String) -> [String]? {
+        guard let regex = try? NSRegularExpression(pattern: "^(?:\(pattern))$"),
+              let match = regex.firstMatch(in: text, range: NSRange(text.startIndex..., in: text)) else { return nil }
+        return (1..<match.numberOfRanges).map { Range(match.range(at: $0), in: text).map { String(text[$0]) } ?? "" }
     }
 
     /// "metade de 37", "três quartos de 2 quilos", "half of 37", "3/4 de 2": the share, and what it is taken of. The amount is nil
@@ -136,11 +189,7 @@ enum SpokenArithmetic {
         func read(_ words: String) -> SpokenAmount? {
             SpokenAmount.read(words) { number($0, commaIsDecimal: commaIsDecimal) }
         }
-        func matches(_ pattern: String) -> [String]? {
-            guard let regex = try? NSRegularExpression(pattern: "^(?:\(pattern))$"),
-                  let match = regex.firstMatch(in: text, range: NSRange(text.startIndex..., in: text)) else { return nil }
-            return (1..<match.numberOfRanges).map { Range(match.range(at: $0), in: text).map { String(text[$0]) } ?? "" }
-        }
+        func matches(_ pattern: String) -> [String]? { groups(of: pattern, in: text) }
         // The value it goes on from is shown rounded and counted exact.
         var shown = base
         shown.value = rounded(base.value, places: base.unit?.money == nil ? nil : 2)
@@ -163,13 +212,7 @@ enum SpokenArithmetic {
         }
         for (pattern, sign) in percentages {
             guard let said = matches(pattern)?.first, let percent = read(said), percent.unit == nil, percent.value > 0 else { continue }
-            let part = base.value * percent.value / 100, amount = formatted(percent, commaIsDecimal: commaIsDecimal)
-            switch sign {
-            case "%": return told("\(amount)% \(commaIsDecimal ? "de" : "of") \(from)", part)
-            // Nothing is sold for less than nothing.
-            case "−" where percent.value > 100: return nil
-            default: return told("\(from) \(sign) \(amount)%", sign == "−" ? base.value - part : base.value + part)
-            }
+            return percentage(percent, sign, of: base, shown: shown, isQuestion: true, commaIsDecimal: commaIsDecimal)
         }
 
         if let late = matches(#"(.+) a (mais|menos)"#) { text = "\(late[1]) \(late[0])" }
@@ -247,16 +290,13 @@ enum SpokenArithmetic {
     private static let ways = "(?:split|divide)\(that)(?: the (?:bill|total|check))? (.+) ways|"
         + "(?:split|divide)\(that)(?: the (?:bill|total|check))? (?:in|into) (.+?)(?: (?:equal )?(?:parts|shares))?|"
         + "(?:divide|dividir|divida|racha|rachar)\(that)(?: a conta)? em (.+?)(?: partes(?: iguais)?)?"
-    private static let percentages: [(String, String)] = {
-        let percent = "(.+?) ?(?:%|por cento|percent)"
-        return [
-            ("(?:com |with )?(?:a |an )?(?:mais |menos )?\(percent) (?:de desconto|de abatimento|a menos|off|less|discount)", "−"),
-            ("(?:menos|tira|tirar|tirando|tire|desconta|descontando|minus|take away|take off|subtract)\(that) \(percent)", "−"),
-            ("(?:com |with )?(?:a |an )?(?:mais )?\(percent) (?:de acrescimo|de aumento|de juros|de gorjeta|de imposto|a mais|more|tip|tax|increase|interest)", "+"),
-            ("(?:mais|soma|somando|acrescenta|plus|add)\(that) \(percent)", "+"),
-            ("\(percent) (?:disso|disto|desse valor|desse resultado|do resultado|of that|of it|of this|of the result)", "%"),
-        ]
-    }()
+    private static let percentages: [(String, Character)] = [
+        ("(?:com |with )?(?:a |an )?(?:mais |menos )?\(percent) \(discount)", "−"),
+        ("(?:menos|tira|tirar|tirando|tire|desconta|descontando|minus|take away|take off|subtract)\(that) \(percent)", "−"),
+        ("(?:com |with )?(?:a |an )?(?:mais )?\(percent) \(addition)", "+"),
+        ("(?:mais|soma|somando|acrescenta|plus|add)\(that) \(percent)", "+"),
+        ("\(percent) (?:disso|disto|desse valor|desse resultado|do resultado|of that|of it|of this|of the result)", "%"),
+    ]
     private static let operations: [(String, String)] = [
         ("\\b(?:multiplica(?:r|do|da|ndo)?|multiplique|multipl(?:y|ied))\(that) (?:por|by)\\b|\\bvezes\\b|\\btimes\\b|(?<![^ ])[x*×](?= ?\\d)", " × "),
         ("\\b(?:divid(?:e|ir|ido|ida|indo|a)|divided?)\(that) (?:por|by)\\b|(?<![^ ])[÷/](?= ?\\d)", " ÷ "),

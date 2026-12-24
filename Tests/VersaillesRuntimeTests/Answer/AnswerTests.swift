@@ -109,9 +109,46 @@ struct SpokenArithmeticTests {
         #expect(answer?.keys == nil, "a calculator knows no units")
     }
 
+    /// A percentage more, less or of an amount, in digits and in words.
+    @Test(arguments: [
+        ("Quanto é 1250 menos 18 por cento?", "pt-BR", "1.250 − 18% = 1.025"), ("mil duzentos e cinquenta menos dezoito por cento", "pt-BR", "1.250 − 18% = 1.025"),
+        ("1250 - 18% =", "pt-BR", "1.250 − 18% = 1.025"), ("what is 1,250 minus 18 percent?", "en-US", "1,250 − 18% = 1,025"),
+        ("Quanto é 80 mais 15 por cento?", "pt-BR", "80 + 15% = 92"), ("80 plus fifteen percent", "en-US", "80 + 15% = 92"), ("80 + 15%", "en-US", "80 + 15% = 92"),
+        ("18 por cento de 1250", "pt-BR", "18% de 1.250 = 225"), ("eighteen percent of 1,250", "en-US", "18% of 1,250 = 225"),
+        ("quanto fica 1250 com 18 por cento de desconto", "pt-BR", "1.250 − 18% = 1.025"), ("250 with a 20 percent discount", "en-US", "250 − 20% = 200"),
+        ("how much is 250 with 20% off?", "en-US", "250 − 20% = 200"), ("250 com um desconto de 20%", "pt-BR", "250 − 20% = 200"),
+        ("50 com 10% de gorjeta", "pt-BR", "50 + 10% = 55"), ("50 dollars with a 10 percent tip", "en-US", "US$ 50.00 + 10% = US$ 55.00"),
+        ("200 com um aumento de 5%", "pt-BR", "200 + 5% = 210"),
+        ("tira 18 por cento de 1250", "pt-BR", "1.250 − 18% = 1.025"), ("take 18 percent off 1,250", "en-US", "1,250 − 18% = 1,025"),
+        ("take 20 percent off of 80", "en-US", "80 − 20% = 64"), ("take 20 percent away from 80", "en-US", "80 − 20% = 64"),
+        ("aumenta 1250 em 18 por cento", "pt-BR", "1.250 + 18% = 1.475"), ("increase 1,250 by 18 percent", "en-US", "1,250 + 18% = 1,475"),
+        ("diminui 200 em 5%", "pt-BR", "200 − 5% = 190"), ("reduce 200 by five percent", "en-US", "200 − 5% = 190"),
+        ("acrescenta 5% a 200", "pt-BR", "200 + 5% = 210"), ("add 5 percent to 200", "en-US", "200 + 5% = 210"),
+        ("87 reais menos 10%", "pt-BR", "R$ 87,00 − 10% = R$ 78,30"), ("100 reais mais 10%", "pt-BR", "R$ 100,00 + 10% = R$ 110,00"),
+        ("40 menos 100%", "pt-BR", "40 − 100% = 0"),
+        // Two places are enough here, unless they would show nothing.
+        ("33,33 menos 7,5%", "pt-BR", "33,33 − 7,5% ≈ 30,83"), ("33.33 minus 7.5%", "en-US", "33.33 − 7.5% ≈ 30.83"), ("7,5% de 33,33", "pt-BR", "7,5% de 33,33 ≈ 2,5"),
+        ("0,1% de 2", "pt-BR", "0,1% de 2 = 0,002"),
+    ])
+    func percentages(_ said: String, _ locale: String, _ expected: String) {
+        let answer = SpokenArithmetic.answer(said, locale: locale)
+        #expect(answer?.text == expected)
+        #expect(answer?.keys == nil, "a calculator may take the percentage of something else")
+    }
+
+    /// Whole, it is no sum, or not a sure one.
+    @Test(arguments: [
+        ("10-12%", "pt-BR"), ("quanto é 1250 menos 18 por cento e quem paga", "pt-BR"), ("quanto é 1250 menos 18% mais 30", "pt-BR"), ("100 mais 50 menos 10%", "pt-BR"),
+        ("1250 menos 18 por cento de 300", "pt-BR"), ("1250 menos 150%", "pt-BR"), ("1250 com 18%", "pt-BR"), ("a bateria menos 10%", "pt-BR"),
+        ("aumenta o volume em 10 por cento", "pt-BR"), ("tira 10 por cento do brilho", "pt-BR"), ("aumenta 10%", "pt-BR"), ("18% off 1,250", "en-US"),
+        ("increase the volume by 10 percent", "en-US"), ("take 10 percent off the price", "en-US"), ("1,250 minus 18 percent for Ana", "en-US"),
+        ("10 menos 5 reais por cento", "pt-BR"),
+    ])
+    func aPercentageOfSomethingElseIsNot(_ said: String, _ locale: String) { #expect(SpokenArithmetic.answer(said, locale: locale) == nil) }
+
     @Test("anything in doubt is the model's", arguments: [
         "quanto é 10 reais em dólares", "quanto é 2 quilos em gramas", "quanto é 2 quilos mais 300 gramas", "quanto é 5 reais mais 3",
-        "quanto é 2 metros vezes 3 metros", "quanto é 10 dividido por 2 reais", "87 reais menos 10%", "100 reais mais 10%", "10% de 87 reais mais 5",
+        "quanto é 2 metros vezes 3 metros", "quanto é 10 dividido por 2 reais", "10% de 87 reais mais 5",
         "metade de 37 mais 3", "metade de 5 reais em dólares", "metade da turma", "metade de 3 é minha", "um quarto de 12 metros", "um quarto de hotel",
         "vinte vinte e cinco menos 5", "cinco seis mais 2", "dez cinco vezes 2", "dois mil mil vezes 2", "10% de desconto em 87 reais",
         "15% de 200 pessoas", "dois reais e cinquenta vezes 2", "0,1% de 1 real", "1/0 de 5", "10% de 5,899 reais", "R$ 5 dólares mais 1 dólar",
@@ -246,7 +283,9 @@ struct SumRoutingTests {
         #expect(calls == 0)
     }
 
-    @Test(arguments: ["Quanto é 10% de 87 reais?", "metade de 37", "três quartos de 2 quilos", "dois mil e quinhentos dividido por três"])
+    @Test(arguments: ["Quanto é 10% de 87 reais?", "metade de 37", "três quartos de 2 quilos", "dois mil e quinhentos dividido por três",
+                      "Quanto é 1250 menos 18 por cento?", "Tira 18 por cento de 1250.", "Aumenta 1250 em 18 por cento.", "Take 18 percent off 1250.",
+                      "Increase 1250 by 18 percent."])
     func aSumWithUnitsOrInWordsNeedsNoModel(_ said: String) async throws {
         let (steps, calls) = try await route(said, on: RoutingFixtures.snapshot(named: "mail-compose-pt")!)
         #expect(steps.count == 1)

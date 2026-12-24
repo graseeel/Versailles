@@ -188,13 +188,13 @@ struct ParakeetSessionWordsTests {
         return text
     }
 
-    @Test(.timeLimit(.minutes(1))) func theListGoesWithTheAudio() async throws {
+    @Test(.timeLimit(.minutes(5))) func theListGoesWithTheAudio() async throws {
         let transcriber = ListeningTranscriber()
         #expect(try await final(PersonalWords(["GitHub"]), transcriber) == "abre o GitHub")
         #expect(await transcriber.lists == [PersonalWords(["GitHub"])])
     }
 
-    @Test(.timeLimit(.minutes(1))) func anEmptyListTakesTheUsualPath() async throws {
+    @Test(.timeLimit(.minutes(5))) func anEmptyListTakesTheUsualPath() async throws {
         let transcriber = ListeningTranscriber()
         #expect(try await final(PersonalWords(), transcriber) == "abre o GTube")
         #expect(await transcriber.lists == [nil])

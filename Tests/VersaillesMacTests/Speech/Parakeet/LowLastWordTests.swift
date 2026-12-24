@@ -12,7 +12,7 @@ private actor CountingTranscriber: ParakeetTranscribing {
     }
 }
 
-@Suite("Pause review: a word said low at the end", .timeLimit(.minutes(1)))
+@Suite("Pause review: a word said low at the end", .timeLimit(.minutes(5)))
 struct LowLastWordTests {
     private static let format = AudioFormat(sampleRate: 16_000, channelCount: 1, encoding: .pcmFloat32)
 

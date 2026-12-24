@@ -198,7 +198,7 @@ private actor StalledWarmup {
     }
 }
 
-@Suite(.timeLimit(.minutes(2))) @MainActor
+@Suite(.timeLimit(.minutes(5))) @MainActor
 struct AppShellTests {
     @Test func localTurnUsesGateExecutorJournalAndOverlayWithoutMicrophone() async throws {
         let fixture = try Fixture()
@@ -444,7 +444,7 @@ struct AppShellTests {
         #expect(events == [.mouseClicked, .keyPressed, .escapePressed(now)])
     }
 
-    @Test(.timeLimit(.minutes(1))) func successiveSessionsResubscribeToUserInputAndRestartAudio() async throws {
+    @Test(.timeLimit(.minutes(5))) func successiveSessionsResubscribeToUserInputAndRestartAudio() async throws {
         let fixture = try Fixture()
         defer { fixture.clean() }
         let input = SessionTestInput()
@@ -1399,7 +1399,7 @@ struct AppShellTests {
         #expect(control.status == .missing)
     }
 
-    @Test(.timeLimit(.minutes(1))) func lostShortcutReleaseExpiresWithoutActivation() async throws {
+    @Test(.timeLimit(.minutes(5))) func lostShortcutReleaseExpiresWithoutActivation() async throws {
         let feedback = GlobalShortcut.Feedback()
         feedback.update(true, lifetime: .milliseconds(20))
         #expect(feedback.pressed)

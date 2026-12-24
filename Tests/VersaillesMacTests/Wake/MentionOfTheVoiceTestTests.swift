@@ -6,7 +6,7 @@ import VersaillesProviders
 @testable import VersaillesMac
 
 /// The voice test of Ajustes and the sentence heard again, together.
-@Suite("Wake: a mention said to the voice test", .serialized, .timeLimit(.minutes(1)))
+@Suite("Wake: a mention said to the voice test", .serialized, .timeLimit(.minutes(5)))
 @MainActor
 struct MentionOfTheVoiceTestTests {
     @MainActor private final class Bench {

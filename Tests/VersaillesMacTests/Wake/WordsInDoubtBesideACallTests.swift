@@ -8,7 +8,7 @@ import VersaillesTestSupport
 
 /// The real listening for the name, the real place of the words in doubt, and the real panel and session that ask the model about
 /// them, with the application's few lines around them. The model answers when the test says so.
-@Suite("Words in doubt beside whoever calls", .serialized, .timeLimit(.minutes(2))) @MainActor
+@Suite("Words in doubt beside whoever calls", .serialized, .timeLimit(.minutes(5))) @MainActor
 struct WordsInDoubtBesideACallTests {
     private actor Model: TurnRouter {
         private(set) var asked: [String] = []

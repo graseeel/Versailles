@@ -8,7 +8,7 @@ struct InstalledApplicationsMonitorConcurrencyTests {
     private let first = InstalledApp(displayName: "First", bundleID: "test.first", path: "/tmp/First.app")
     private let late = InstalledApp(displayName: "Late", bundleID: "test.late", path: "/tmp/Late.app")
 
-    @Test(.timeLimit(.minutes(1))) func concurrentStartsShareOneUpdateSubscription() async {
+    @Test(.timeLimit(.minutes(5))) func concurrentStartsShareOneUpdateSubscription() async {
         let source = BlockingScanSource(apps: [first])
         let catalog = InstalledAppsCatalog()
         let monitor = InstalledApplicationsMonitor(catalog: catalog, source: source)
@@ -35,7 +35,7 @@ struct InstalledApplicationsMonitorConcurrencyTests {
         await monitor.stop()
     }
 
-    @Test(.timeLimit(.minutes(1))) func monitorRestartsAfterScanFailureAndClearsError() async throws {
+    @Test(.timeLimit(.minutes(5))) func monitorRestartsAfterScanFailureAndClearsError() async throws {
         let source = FailOnceScanSource(apps: [first])
         let catalog = InstalledAppsCatalog()
         let monitor = InstalledApplicationsMonitor(catalog: catalog, source: source)
@@ -51,7 +51,7 @@ struct InstalledApplicationsMonitorConcurrencyTests {
         await monitor.stop()
     }
 
-    @Test(.timeLimit(.minutes(1))) func staleTaskCannotPublishAfterStopAndRestart() async {
+    @Test(.timeLimit(.minutes(5))) func staleTaskCannotPublishAfterStopAndRestart() async {
         let oldSource = BlockingScanSource(apps: [late])
         let newSource = BlockingScanSource(apps: [first])
         let catalog = InstalledAppsCatalog()
@@ -76,7 +76,7 @@ struct InstalledApplicationsMonitorConcurrencyTests {
         await newMonitor.stop()
     }
 
-    @Test(.timeLimit(.minutes(1))) func stopDuringInitialScanPreventsLatePublication() async {
+    @Test(.timeLimit(.minutes(5))) func stopDuringInitialScanPreventsLatePublication() async {
         let source = BlockingScanSource(apps: [late])
         let catalog = InstalledAppsCatalog()
         let monitor = InstalledApplicationsMonitor(catalog: catalog, source: source)

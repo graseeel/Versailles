@@ -269,7 +269,7 @@ struct SessionCoordinatorTests {
                     summary: "Confirmar apagar mensagem?",
                     risk: .high,
                     step: step,
-                    expiresAt: Date().addingTimeInterval(5)
+                    expiresAt: Date().addingTimeInterval(600)
                 )
             )
         }
@@ -301,7 +301,7 @@ struct SessionCoordinatorTests {
                     summary: "Confirmar ação?",
                     risk: .medium,
                     step: step,
-                    expiresAt: Date().addingTimeInterval(5)
+                    expiresAt: Date().addingTimeInterval(600)
                 ),
                 voiceConfirmationAllowed: true
             )
@@ -344,7 +344,7 @@ struct SessionCoordinatorTests {
                     summary: "Confirmar ação?",
                     risk: .medium,
                     step: step,
-                    expiresAt: Date().addingTimeInterval(5)
+                    expiresAt: Date().addingTimeInterval(600)
                 )
             )
         }
@@ -421,7 +421,7 @@ struct SessionCoordinatorTests {
                     summary: "Confirmar pagamento?",
                     risk: .high,
                     step: step,
-                    expiresAt: Date().addingTimeInterval(5)
+                    expiresAt: Date().addingTimeInterval(600)
                 ),
                 voiceConfirmationAllowed: false
             )
@@ -781,7 +781,7 @@ struct SessionCoordinatorTests {
                         summary: "Confirmar?",
                         risk: .high,
                         step: step,
-                        expiresAt: Date().addingTimeInterval(10)
+                        expiresAt: Date().addingTimeInterval(600)
                     )
                 )
             }

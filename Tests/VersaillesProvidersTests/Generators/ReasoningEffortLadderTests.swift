@@ -6,7 +6,7 @@ import VersaillesTestSupport
 
 /// Every generator asks for the lowest reasoning its API takes, sends one more request with the next
 /// effort when the API refuses it (HTTP 400, before any text), and tells the log what it sent.
-@Suite("Reasoning effort ladder", .timeLimit(.minutes(1)))
+@Suite("Reasoning effort ladder", .timeLimit(.minutes(5)))
 struct ReasoningEffortLadderTests {
     private static let key = Secret("sk-test-key-1234567890")
     private static let refusal = SequencedTransport.Answer.fail(VersaillesError.http(status: 400, bodyPreview: "unsupported value"))

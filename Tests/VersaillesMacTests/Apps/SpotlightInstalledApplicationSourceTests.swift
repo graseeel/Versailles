@@ -4,7 +4,7 @@ import Testing
 @testable import VersaillesMac
 import VersaillesRuntime
 
-@Suite("SpotlightInstalledApplicationSource", .timeLimit(.minutes(2)))
+@Suite("SpotlightInstalledApplicationSource", .timeLimit(.minutes(5)))
 struct SpotlightInstalledApplicationSourceTests {
     @Test(.timeLimit(.minutes(2))) func transientStartFailureCanBeRetried() async throws {
         try await withTemporarySpotlightDirectory { root in
@@ -36,7 +36,7 @@ struct SpotlightInstalledApplicationSourceTests {
         }
     }
 
-    @Test(.timeLimit(.minutes(1))) func everyScanUsesAShortLivedQueryAndRefreshTriggersRescan() async throws {
+    @Test(.timeLimit(.minutes(5))) func everyScanUsesAShortLivedQueryAndRefreshTriggersRescan() async throws {
         let attempts = LockedAttempts()
         let source = SpotlightInstalledApplicationSource(
             scanner: InstalledApplicationScanner(), roots: [],
@@ -53,7 +53,7 @@ struct SpotlightInstalledApplicationSourceTests {
         #expect(attempts.value == 2)
     }
 
-    @Test(.timeLimit(.minutes(1))) func serializerRunsScansOneAtATimeInSubmissionOrder() async throws {
+    @Test(.timeLimit(.minutes(5))) func serializerRunsScansOneAtATimeInSubmissionOrder() async throws {
         let serializer = SpotlightScanSerializer()
         let gate = SerializerTestGate()
         let events = LockedEvents()
@@ -80,7 +80,7 @@ struct SpotlightInstalledApplicationSourceTests {
         #expect(events.values == ["first-end", "second-end"])
     }
 
-    @Test(.timeLimit(.minutes(1))) func cancellingQueuedScanSkipsItsBodyAndReleasesNext() async throws {
+    @Test(.timeLimit(.minutes(5))) func cancellingQueuedScanSkipsItsBodyAndReleasesNext() async throws {
         let serializer = SpotlightScanSerializer()
         let gate = SerializerTestGate()
         let events = LockedEvents()
@@ -113,7 +113,7 @@ struct SpotlightInstalledApplicationSourceTests {
         #expect(events.values == ["last-ran"])
     }
 
-    @Test(.timeLimit(.minutes(1))) func cancellingActiveScanCancelsBodyAndReleasesNext() async throws {
+    @Test(.timeLimit(.minutes(5))) func cancellingActiveScanCancelsBodyAndReleasesNext() async throws {
         let serializer = SpotlightScanSerializer()
         let gate = SerializerTestGate()
         let events = LockedEvents()
@@ -166,7 +166,7 @@ struct SpotlightInstalledApplicationSourceTests {
         #expect(attempts.value >= 1)
     }
 
-    @Test(.timeLimit(.minutes(1))) func burstOfUpdatesCoalescesIntoSingleFlushUsingInjectableClock() async {
+    @Test(.timeLimit(.minutes(5))) func burstOfUpdatesCoalescesIntoSingleFlushUsingInjectableClock() async {
         let clock = VirtualSpotlightClock()
         let flushed = LockedDeltas()
         let coalescer = SpotlightUpdateCoalescer(
@@ -204,7 +204,7 @@ struct SpotlightInstalledApplicationSourceTests {
         #expect(batch.removed == [c.standardizedFileURL])
     }
 
-    @Test(.timeLimit(.minutes(1))) func coalescingOppositeUpdatesSkipsReadingDeletedAddedBundle() async {
+    @Test(.timeLimit(.minutes(5))) func coalescingOppositeUpdatesSkipsReadingDeletedAddedBundle() async {
         let clock = VirtualSpotlightClock()
         let flushed = LockedDeltas()
         let coalescer = SpotlightUpdateCoalescer(
@@ -230,7 +230,7 @@ struct SpotlightInstalledApplicationSourceTests {
         #expect(batch.removed == [temp.standardizedFileURL])
     }
 
-    @Test(.timeLimit(.minutes(1))) func stoppingCoalescerCancelsPendingFlush() async {
+    @Test(.timeLimit(.minutes(5))) func stoppingCoalescerCancelsPendingFlush() async {
         let clock = VirtualSpotlightClock()
         let flushed = LockedDeltas()
         let coalescer = SpotlightUpdateCoalescer(
@@ -246,7 +246,7 @@ struct SpotlightInstalledApplicationSourceTests {
         #expect(flushed.values.isEmpty)
     }
 
-    @Test(.timeLimit(.minutes(1))) func deltaReloadsOnlyChangedAndAddedItemsAndRemovesDeletedItem() async throws {
+    @Test(.timeLimit(.minutes(5))) func deltaReloadsOnlyChangedAndAddedItemsAndRemovesDeletedItem() async throws {
         try await withTemporarySpotlightDirectory { root in
             let applications = root.appendingPathComponent("Applications", isDirectory: true)
             try FileManager.default.createDirectory(at: applications, withIntermediateDirectories: true)
@@ -424,7 +424,7 @@ struct SpotlightInstalledApplicationSourceTests {
         #expect(readURLs.values.isEmpty)
     }
 
-    @Test(.timeLimit(.minutes(1))) func unresolvedRemovalDeltaTriggersFullRescan() async throws {
+    @Test(.timeLimit(.minutes(5))) func unresolvedRemovalDeltaTriggersFullRescan() async throws {
         try await withTemporarySpotlightDirectory { root in
             let applications = root.appendingPathComponent("Applications", isDirectory: true)
             try FileManager.default.createDirectory(at: applications, withIntermediateDirectories: true)

@@ -290,11 +290,11 @@ public final class WindowsSessionAssembly: @unchecked Sendable {
     /// Lowers the sound of the computer while the person speaks, and gives it back.
     private let listeningVolume = ListeningVolume()
     private var listeningTask: Task<Void, Never>?
-    /// Serializes session creation/teardown; held across `await` on purpose so
-    /// two concurrent `ensureSession` callers cannot build two coordinators.
     private let sessionLock = NSLock()
     private let stateLock = NSLock()
     private var session: SessionCoordinator?
+    /// The session being put together: whoever needs one meanwhile waits for it.
+    private var building: Task<Void, Never>?
     private var silentMode: Bool
     private var calledVoice: CalledVoiceIO?
     private var canListen = false
@@ -329,6 +329,9 @@ public final class WindowsSessionAssembly: @unchecked Sendable {
         self.includeConsoleHostsAsOwn = includeConsoleHostsAsOwn
         self.configurationStore = configurationStore
         self.silentMode = UserDefaults.standard.bool(forKey: Self.silentModeDefaultsKey)
+        // The person may call before the first session is ready, which tells it for sure.
+        canListen = voiceModels.inUse != nil
+            || (try? configurationStore.load()).flatMap(WindowsProviderForm.speech)?.enabled == true
 
         screen = WindowsScreenSource()
         accessibility = WindowsAccessibilityReader(includeConsoleHostsAsOwn: includeConsoleHostsAsOwn)
@@ -404,6 +407,8 @@ public final class WindowsSessionAssembly: @unchecked Sendable {
     /// Reloads `ProvidersConfiguration` and rebuilds the running session so
     /// provider/key changes apply without restarting the app.
     public func reloadConfiguration() async {
+        // The one being built may have read the settings from before.
+        await sessionLock.withLock { building }?.value
         let current = sessionLock.withLock { () -> SessionCoordinator? in
             let current = session
             session = nil
@@ -415,17 +420,15 @@ public final class WindowsSessionAssembly: @unchecked Sendable {
     }
 
     private func ensureSession() async {
-        if sessionLock.withLock({ session != nil }) { return }
-        // Build outside the lock (makeSession awaits providers); the claim
-        // below is atomic so a racing caller drops its duplicate instead of
-        // starting a second coordinator.
-        let coordinator = await makeSession()
-        let claimed = sessionLock.withLock { () -> Bool in
-            if session != nil { return false }
-            session = coordinator
-            return true
+        let building = sessionLock.withLock { () -> Task<Void, Never>? in
+            if building == nil, session == nil { building = Task { await buildSession() } }
+            return building
         }
-        guard claimed else { return }
+        await building?.value
+    }
+
+    private func buildSession() async {
+        let coordinator = await makeSession()
         listeningVolume.recover()
         let events = await eventBus.subscribe()
         listeningTask?.cancel()
@@ -435,6 +438,7 @@ public final class WindowsSessionAssembly: @unchecked Sendable {
             await conversation?.end()
         }
         await coordinator.start(monitorVoice: true)
+        sessionLock.withLock { (session, building) = (coordinator, nil) }
     }
 
     private func openConversation(over voice: CalledVoiceIO, _ coordinator: SessionCoordinator) -> OpenConversation {

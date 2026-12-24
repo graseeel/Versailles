@@ -868,4 +868,27 @@ private extension SettingsLine {
         #expect(await [3, 4].contains(secrets.reads / once), "and a later one does it again")
         await assembly.stop()
     }
+
+    /// The shortcut pressed as soon as the app opens: the bar has to open listening, and the session comes meanwhile.
+    @Test func aRecognizerIsKnownBeforeTheFirstSession() throws {
+        let hears = try Bench(saved: [.openAISpeechToText(enabled: true)]), writes = try Bench(saved: [.quebraGalho()])
+        defer { hears.end(); writes.end() }
+        #expect(WindowsSessionAssembly(secrets: hears.secrets, configurationStore: hears.store).hearsSpeech)
+        let assembly = WindowsSessionAssembly(secrets: writes.secrets, configurationStore: writes.store)
+        #expect(assembly.hearsSpeech == (assembly.voiceModels.inUse != nil), "a voice downloaded on this computer counts too")
+    }
+
+    /// A request typed as soon as the app opens: with two sessions, the voice being pressed is not the one that listens.
+    @Test func whoCallsWhileTheSessionIsBuiltWaitsForTheSameOne() async throws {
+        let bench = try Bench(saved: [.quebraGalho()]), secrets = CountingSecretStore()
+        defer { bench.end() }
+        let assembly = WindowsSessionAssembly(secrets: secrets, configurationStore: bench.store)
+        await withTaskGroup(of: Void.self) { group in
+            for _ in 0..<3 { group.addTask { await assembly.start() } }
+        }
+        let together = await secrets.reads
+        await assembly.sessionPartsChanged().value
+        #expect(await secrets.reads == together * 2, "the three were one building, as this one")
+        await assembly.stop()
+    }
 }

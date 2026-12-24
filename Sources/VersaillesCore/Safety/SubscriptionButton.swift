@@ -117,10 +117,17 @@ public enum SubscriptionButton {
         !waysToPay.isDisjoint(with: RequestIntent.words(SafetyTextAnalysis.normalized(option)))
     }
 
+    /// Whether a text or a button is little more than a way to pay: "Pix", "Cartão de crédito", "Pay with card". In a sentence the
+    /// same word may be about anything.
+    public static func isOnlyAWayToPay(_ text: String) -> Bool {
+        isAWayToPay(text) && RequestIntent.words(SafetyTextAnalysis.normalized(text)).count <= 3
+    }
+
     private static func matches(_ text: String, _ pattern: String) -> Bool { text.range(of: pattern, options: .regularExpression) != nil }
 
-    /// "•••• 4242", "1234 1234 1234 1234".
-    private static let hiddenNumber = #"[•●∙·*]{2,}\s*\d{4}|\d{4}[ -]\d{4}[ -]\d{4}[ -]\d{4}"#
+    /// "•••• 4242", "....4242", "… 4242", "XXXX-XXXX-XXXX-4242", "1234 1234 1234 1234". Dots also end a sentence: after them only
+    /// four digits count, not "… 10000 pessoas".
+    private static let hiddenNumber = #"[•●∙·*]{2,}[-\s]*\d{4}|(?:\.{3,}|…|\b[xX]{2,})[-\s]*\d{4}(?!\d)|\d{4}[ -]\d{4}[ -]\d{4}[ -]\d{4}"#
     /// "Final 4242", "terminado em 4242", "ending in 4242".
     private static let endOfACard = #"\b(final|finais|terminad[oa]|termina|ending|ends|digitos|digits)( em| in| with)?:? *\d{4}\b"#
     private static let chargedToday = #"\b(cobra(d[oa]s?|nca|r|mos|remos)|charged?|total|pag(ar?|ue|o))\b.{0,40}\b(hoje|today)\b|\b(hoje|today)\b.{0,40}\b(cobra(d[oa]s?|nca|r|mos|remos)|charged?|total)\b"#

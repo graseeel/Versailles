@@ -333,6 +333,11 @@ public actor SessionCoordinator {
     private var turnWritesWhereTheyAre = false
     /// Whether the text the last typing was to go by was in the field as it was typed (`TextPlacement`).
     private var turnFoundItsText = false
+    /// Whether the gate saw a bank's page or a checkout under a step of this turn, and the last reading it looked at.
+    private var turnWasOnMoney = false
+    private var turnPageLookedAt: UInt64?
+    /// The look at the page of a request that came to nothing, which the end of its turn does not wait for.
+    private(set) var lateLook: Task<Void, Never>?
     /// This turn only answered a "thank you" or the like, and is no exchange to go on from.
     private var turnIsSmallTalk = false
     /// Where the media was when this turn was routed, if better known than by the bar.
@@ -2442,6 +2447,8 @@ public actor SessionCoordinator {
             turnJournalBaseline = await dependencies.journal.entries().last?.id
             turnStepsDoneWhileSpeaking = []
             turnLocalSteps = []
+            turnWasOnMoney = false
+            turnPageLookedAt = nil
         }
         typedIntoHiddenFields.reset()
         turnScenes.removeAll()
@@ -2867,7 +2874,15 @@ public actor SessionCoordinator {
             (typed.whole, typed.start, typed.isMoreOfTheLast) = (left.whole, left.start, left.isMoreOfAnother)
             turnText = typed
         }
-        conversation.note(.init(said: said.text, outcome: outcome, thread: thread, text: turnText), at: now, begun: turnTimesForgotten)
+        let exchange = RecentConversation.Exchange(said: said.text, outcome: outcome, thread: thread, text: turnText)
+        if outcome == .notDone, turnPageLookedAt == nil, let snapshot = currentObservation?.snapshot, let provider = dependencies.gateContextEnrichmentProvider {
+            // No step made the gate look at the page, and what was asked there may be about money. It is kept once that is known.
+            lateLook = Task.detached(priority: .utility) { [begun = turnTimesForgotten] in
+                if await Self.isOfMoney(snapshot, provider) { conversation.forget() } else { conversation.note(exchange, at: now, begun: begun) }
+            }
+            return
+        }
+        conversation.note(exchange, at: now, begun: turnTimesForgotten)
         diagnose("conversation exchanges=\(conversation.exchanges(now: now).count)")
         if case let .clock(_, language)? = thread {
             // The next words may bring a place: its name has to be known before they are judged.
@@ -2876,13 +2891,22 @@ public actor SessionCoordinator {
         }
     }
 
-    /// Whether what this turn told or typed may be of a bank's page or a checkout.
+    /// Whether this turn may be about a bank's page or a checkout. The gate looked at the page under each step: only what was told
+    /// or typed from a later reading needs another look, which takes a moment on a long page.
     private func isAboutMoney() async -> Bool {
-        guard turnReply != nil || turnText != nil, let snapshot = currentObservation?.snapshot else { return false }
+        if turnWasOnMoney { return true }
+        guard turnReply != nil || turnText != nil, let observation = currentObservation, observation.generation != turnPageLookedAt,
+              let provider = dependencies.gateContextEnrichmentProvider else { return false }
+        return await Self.isOfMoney(observation.snapshot, provider)
+    }
+
+    private static func isOfMoney(_ snapshot: AccessibilitySnapshot, _ provider: any StepGateContextEnrichmentProvider) async -> Bool {
         // Only the page is asked about: the step is never run.
-        let flows = await dependencies.gateContextEnrichmentProvider?.enrichment(
-            for: ActionStep(id: UUID(), action: .wait(milliseconds: 0), origin: .fastPath), snapshot: snapshot).sensitiveFlows
-        return flows?.isDisjoint(with: [.banking, .checkout]) == false
+        isOfMoney(await provider.enrichment(for: ActionStep(id: UUID(), action: .wait(milliseconds: 0), origin: .fastPath), snapshot: snapshot))
+    }
+
+    private static func isOfMoney(_ enrichment: StepGateContextEnrichment) -> Bool {
+        !enrichment.sensitiveFlows.isDisjoint(with: [.banking, .checkout])
     }
 
     /// A step done, with the name of what it acted on in place of a reference that says nothing later.
@@ -3395,7 +3419,7 @@ public actor SessionCoordinator {
             itemStep = (step.id, flow)
             let result = await runSingleStep(
                 step, turnDeadline: turnDeadline, executedSteps: &executedSteps, generation: generation,
-                reobserveAfter: false, asking: flow.question())
+                reobserveAfter: false, asking: flow.question(), mayDecideAgain: mayRedecide && step.id == opening.id)
             if step.id == opening.id, mayRedecide, case let .failure(reason, userMessage, true, _) = result {
                 turnUntoldFailure = userMessage
                 return reason
@@ -4824,7 +4848,8 @@ public actor SessionCoordinator {
         picture: Bool = true,
         afterwards: AfterStep = .reobserve,
         next: NextRoundAhead? = nil,
-        asking question: String? = nil
+        asking question: String? = nil,
+        mayDecideAgain: Bool = false
     ) async -> StepFlowResult {
         guard !Task.isCancelled, activeTurnGeneration == generation else {
             return .stopTurnInterrupted
@@ -5008,7 +5033,8 @@ public actor SessionCoordinator {
             currentObservation = whole
             return await runSingleStep(
                 step, turnDeadline: turnDeadline, executedSteps: &executedSteps, generation: generation,
-                screenTextInPrompt: screenTextInPrompt, reobserveAfter: reobserveAfter, picture: picture, afterwards: afterwards, next: next, asking: question)
+                screenTextInPrompt: screenTextInPrompt, reobserveAfter: reobserveAfter, picture: picture, afterwards: afterwards, next: next, asking: question,
+                mayDecideAgain: mayDecideAgain)
         }
 
         // So may the screen from before the typing: Return names no element, so it is judged again on what is there now.
@@ -5023,7 +5049,8 @@ public actor SessionCoordinator {
             observationLacksPicture = true
             return await runSingleStep(
                 step, turnDeadline: turnDeadline, executedSteps: &executedSteps, generation: generation,
-                screenTextInPrompt: screenTextInPrompt, reobserveAfter: reobserveAfter, picture: picture, afterwards: afterwards, next: next, asking: question)
+                screenTextInPrompt: screenTextInPrompt, reobserveAfter: reobserveAfter, picture: picture, afterwards: afterwards, next: next, asking: question,
+                mayDecideAgain: mayDecideAgain)
         }
 
         // The controls alone may only let a step go, too. Another reading numbers its elements anew, so the request is
@@ -5037,6 +5064,17 @@ public actor SessionCoordinator {
             guard !Task.isCancelled, activeTurnGeneration == generation else { return .stopTurnInterrupted }
             currentObservation = whole
             return .failure(reason: "held on the controls alone", userMessage: SpokenMessages.targetChanged(), targetChanged: true)
+        }
+
+        // Read in part, the screen does not tell whether a reply only opens. It is read once more before asking anybody.
+        if mayDecideAgain, step.opensAReply, currentObservation?.snapshot.truncated == true, case .confirm = decision {
+            let again = try? await dependencies.observer.readNow()
+            guard !Task.isCancelled, activeTurnGeneration == generation else { return .stopTurnInterrupted }
+            if let again {
+                diagnose("reply held on half a screen; read again whole=\(!again.snapshot.truncated)")
+                currentObservation = again
+                return .failure(reason: "held on half a screen", userMessage: SpokenMessages.targetChanged(), targetChanged: true)
+            }
         }
 
         // What the executor would refuse anyway is refused now, never after the person said yes.
@@ -5934,6 +5972,10 @@ public actor SessionCoordinator {
             for: step,
             snapshot: snapshot
         )
+        if let enrichment, let observation {
+            turnWasOnMoney = turnWasOnMoney || Self.isOfMoney(enrichment)
+            turnPageLookedAt = observation.generation
+        }
         let metadata = observation?.metadata
         var context = StepGateContext(
             snapshot: snapshot,

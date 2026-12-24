@@ -411,7 +411,8 @@ As fixtures ficam em `Tests/Fixtures/`. Inclua pelo menos um snapshot AX realist
 - `PaidFollow` (Core): se um botão que segue também cobra (`charges`), o preço escrito nele (`price(on:)`) e se um diálogo vende o que o botão dele assina (`isSold(_:by:)`). Ver [`fastpath.md`](fastpath.md) §3.8.
 - `ItemRequest.rationale` (Core): o `rationale` do passo que aperta o botão de um item, por onde a trava o reconhece.
 - `ConfirmationQuestion.shownName(of:)` (Core): o nome de um botão como a pergunta o mostra. O preço fica, mesmo que o nome seja cortado ou que só a ajuda o diga.
-- `ScreenIntentReport.Outcome.charges` (Runtime): o único botão para o pedido é pago, e não foi apertado.
+- `ScreenIntentReport.Outcome.charges` (Runtime): o único botão para o pedido é pago, ou pode ser, e não foi apertado.
+- `ItemRequest.subscribes` (Core): o pedido de seguir foi feito com o verbo de assinar ("se inscreve", "subscribe"). Numa página que também tem "Seguir", só ele procura "Inscrever-se". Ver [`fastpath.md`](fastpath.md) §3.8.
 - A pergunta de um item (`ConfirmationQuestion.text(for:…)`) não toma o lugar da pergunta da trava quando esta vê pagamento ou compra.
 - `ActionStep.opensAReply` (Core): o clique só abre onde se escreve o comentário. O roteador marca, e a trava desmarca se a tela mostra um diálogo ou um texto escrito num campo, ou se foi lida pela metade (`truncated`). Nesse último caso o ciclo relê a tela uma vez antes de perguntar. Se ela vem cortada de novo e nada à vista segura o clique, a pergunta já é a do comentário inteiro, com o autor e o texto (`ItemFlow.question(ofAll:)`). Nunca é decodificado.
 - `ActionStep.finishesWhatWasApproved` (Core): o passo termina o mesmo ato a que a pessoa acabou de dizer sim: o "Repostar" do menu, ou o envio do comentário, quando a pergunta respondida já era a dele inteiro. O ciclo marca. Nunca é decodificado.

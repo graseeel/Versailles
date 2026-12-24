@@ -98,7 +98,8 @@ struct PaidFollowButtonTests {
     @Test(arguments: ["Seguindo", "Inscrito", "Following @lia", "Deixar de seguir"])
     func whoFollowsAlreadyHearsThat(_ following: String) {
         for place in Place.allCases {
-            let page = profile(following, paid: ["Inscrever-se por R$ 9,90/mês"], place)
+            // In another part of the page only its title tells that both are of the same account.
+            let page = profile(following, paid: ["Inscrever-se por R$ 9,90/mês"], place, title: place == .card ? "Oficina da Lia" : "Perfil")
             #expect(found("Segue esse perfil", page) == "done follow", "\(place)")
             // The pointer over what is sold changes nothing.
             #expect(found("Segue esse perfil", page, pointer: Point(x: 1_200, y: 200)) == "done follow", "\(place)")
@@ -107,14 +108,24 @@ struct PaidFollowButtonTests {
     }
 
     /// How many they follow is written on almost every profile, and says nothing about whoever asked.
-    @Test(arguments: ["1.234 seguindo", "56 Following", "12,5 mil Seguindo"])
+    @Test(arguments: [
+        "1.234 seguindo", "56 Following", "12,5 mil Seguindo", "Seguindo 1.234", "Following 56", "Seguindo 12,5 mil", "Following 1.2K", "Seguindo: 56", "Following (56)",
+        "1.234\nSeguindo", "Following 12 people",
+    ])
     func howManyTheyFollowIsNoFollowing(_ count: String) {
         let paid = ["Inscrever-se por R$ 9,90/mês"]
         for place in Place.allCases {
             #expect(found("Segue esse perfil", profile(nil, paid: paid, place, count: count)) == "paid buy", "\(place)")
-            #expect(found("Segue esse perfil", profile("Seguindo", paid: paid, place, count: count)) == "done follow", "\(place)")
+            #expect(found("Segue esse perfil", profile("Seguindo", paid: paid, place, title: "Oficina da Lia", count: count)) == "done follow", "\(place)")
             #expect(found("Segue esse perfil", profile("Seguir", paid: [], place, count: count)) == "press follow", "\(place)")
         }
+    }
+
+    /// Somebody may be called by a number, and how many follow them is written beside it, too.
+    @Test(arguments: ["Following 50 Cent", "Seguindo @360", "Seguindo · 1.234 seguidores", "Following · 1.2K followers"])
+    func aNumberIsNotAlwaysHowMany(_ following: String) {
+        #expect(found("Segue esse perfil", profile(following, paid: [])) == "done follow", "\(following)")
+        #expect(found("Segue esse perfil", profile("Seguir 1.234", paid: [])) == "press follow")
     }
 
     /// "Seguindo" in the menu of the site opens whom they follow, and says nothing of this profile.
@@ -137,8 +148,8 @@ struct PaidFollowButtonTests {
         #expect(found("Segue esse perfil", page(["Seguindo", paid])) == "done own.0")
         #expect(found("Segue esse perfil", page(["Seguir", paid])) == "press own.0")
         #expect(found("Segue esse perfil", page(["Seguir"])) == "press own.0")
-        // Which of two free ones was meant takes reading the page.
-        #expect(found("Segue esse perfil", page(["Seguir", "Inscrever-se"])) == "model")
+        // Only one of them says that it follows.
+        #expect(found("Segue esse perfil", page(["Seguir", "Inscrever-se"])) == "press own.0")
     }
 
     @Test func ofTwoPricesOneIsToldAbout() {

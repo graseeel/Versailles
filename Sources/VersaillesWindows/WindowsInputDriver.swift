@@ -215,15 +215,9 @@ public final class WindowsInputDriver: InputDriver, @unchecked Sendable {
         case let .scroll(at: point, dx, dy):
             move(to: point)
             var inputs: [INPUT] = []
-            let clampedDy = min(max(dy, -10_000), 10_000)
-            let clampedDx = min(max(dx, -10_000), 10_000)
-            if clampedDy != 0 {
-                // Positive dy scrolls down (Windows wheel delta is negative for that).
-                inputs.append(mouseInput(flags: DWORD(MOUSEEVENTF_WHEEL), data: Int32(-clampedDy * 120), agentTag: agentTag))
-            }
-            if clampedDx != 0 {
-                inputs.append(mouseInput(flags: DWORD(MOUSEEVENTF_HWHEEL), data: Int32(clampedDx * 120), agentTag: agentTag))
-            }
+            let vertical = Self.wheel(dy), horizontal = -Self.wheel(dx)
+            if vertical != 0 { inputs.append(mouseInput(flags: DWORD(MOUSEEVENTF_WHEEL), data: vertical, agentTag: agentTag)) }
+            if horizontal != 0 { inputs.append(mouseInput(flags: DWORD(MOUSEEVENTF_HWHEEL), data: horizontal, agentTag: agentTag)) }
             if !inputs.isEmpty { try send(inputs) }
         case let .press(combo):
             if combo.key == "return", combo.modifiers.isEmpty, try insert("\r", into: focusedWindow()) { return }
@@ -238,6 +232,12 @@ public final class WindowsInputDriver: InputDriver, @unchecked Sendable {
             }
             if !inputs.isEmpty { try send(inputs) }
         }
+    }
+
+    /// Points, negative towards the end, as on the Mac. For Windows 120 is one click of the wheel, which moves about 100
+    /// points, with the same sign up and down and the other one to the sides. A message has 16 bits for it.
+    static func wheel(_ points: Double) -> Int32 {
+        points.isFinite ? Int32(min(max(points * 1.2, -32_767), 32_767)) : 0
     }
 
     private static func focusedWindow() -> HWND? {

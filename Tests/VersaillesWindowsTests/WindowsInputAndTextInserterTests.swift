@@ -3,6 +3,14 @@ import Testing
 import VersaillesCore
 @testable import VersaillesWindows
 
+@Suite("The wheel on Windows")
+struct WindowsWheelTests {
+    @Test("It goes about as far as was asked, the way of the Mac", arguments: [
+        (-400, -480), (400, 480), (-50, -60), (0, 0), (-1e9, -32_767), (1e9, 32_767), (.nan, 0), (.infinity, 0),
+    ] as [(Double, Int32)])
+    func wheel(_ points: Double, _ told: Int32) { #expect(WindowsInputDriver.wheel(points) == told) }
+}
+
 @Suite("WindowsInputDriver.virtualKey")
 struct WindowsVirtualKeyTests {
     @Test("letters map to VK_A...VK_Z")

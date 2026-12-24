@@ -162,7 +162,7 @@ struct EndCheckTests {
 
     @Test("Only the application that does it was opened", arguments: [
         "põe um timer de dez minutos", "me acorda às sete", "cria um evento pra sexta", "agora marca dentista na sexta",
-        "set a timer for ten minutes", "create an event on Friday", "please start a stopwatch",
+        "set a timer for ten minutes", "create an event on Friday", "please start a stopwatch", "me avisa daqui a dez minutos", "don't let me forget the keys",
     ])
     func onlyOpenedTheWay(_ request: String) {
         let opened = Self.did(.openApplication(name: "Clock"))
@@ -208,6 +208,7 @@ struct EndCheckTests {
 
     @Test("A message to someone, opened and left with nothing in it", arguments: [
         "encaminha pra Beatriz", "escreve um e-mail pro Rafael pedindo o relatório", "forward it to Sam", "write an email to my boss",
+        "faz um e-mail pro Rafael", "make an email for Sam",
     ])
     func leftBlank(_ request: String) {
         func message(_ value: String?, focused: Bool = true) -> AccessibilitySnapshot {

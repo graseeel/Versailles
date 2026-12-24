@@ -1,5 +1,5 @@
-// Shell and Core Audio questions with one-shot answers: shortcut targets, the
-// default browser, who is playing sound, and the volume of the output in use.
+// Shell and Core Audio questions with one-shot answers: shortcut targets, the apps of
+// the Store, the default browser, who is playing sound, and the volume of the output in use.
 
 #ifndef NOMINMAX
 #define NOMINMAX
@@ -12,6 +12,7 @@
 #include <objbase.h>
 #include <shlobj.h>
 #include <shlwapi.h>
+#include <shobjidl.h>
 #include <mmdeviceapi.h>
 #include <audiopolicy.h>
 #include <endpointvolume.h>
@@ -49,6 +50,17 @@ std::wstring wide(const char* text) {
     return out;
 }
 
+// System.AppUserModel.PackageInstallPath; not in the headers of the SDK.
+const PROPERTYKEY kPackageFolder = {
+    {0x9F4C2855, 0x9F79, 0x4B39, {0xA8, 0xD0, 0xE1, 0xD4, 0x2D, 0xE1, 0xD5, 0xF3}}, 15
+};
+
+struct TaskText {
+    LPWSTR text = nullptr;
+    ~TaskText() { CoTaskMemFree(text); }
+    std::wstring str() const { return text ? text : L""; }
+};
+
 bool enumerator(ComPtr<IMMDeviceEnumerator>& out) {
     return SUCCEEDED(CoCreateInstance(kClsidMMDeviceEnumerator, nullptr, CLSCTX_ALL,
                                       __uuidof(IMMDeviceEnumerator), ppv(out))) && out;
@@ -80,6 +92,37 @@ char* versailles_win_shortcut_target(const char* path_utf8) {
     wchar_t target[MAX_PATH * 4] = {};
     if (link->GetPath(target, ARRAYSIZE(target), nullptr, 0) != S_OK) return nullptr;
     return utf8Copy(target);
+}
+
+char* versailles_win_store_apps(void) {
+    useCOM();
+    ComPtr<IShellItem> folder;
+    ComPtr<IEnumShellItems> items;
+    if (FAILED(SHGetKnownFolderItem(FOLDERID_AppsFolder, KF_FLAG_DONT_VERIFY, nullptr, __uuidof(IShellItem), ppv(folder))) || !folder
+        || FAILED(folder->BindToHandler(nullptr, BHID_EnumItems, __uuidof(IEnumShellItems), ppv(items))) || !items) return nullptr;
+    std::wstring out;
+    ComPtr<IShellItem> item;
+    while (items->Next(1, item.out(), nullptr) == S_OK) {
+        // The others are programs with a shortcut in the Start menu.
+        TaskText id, name, place;
+        if (FAILED(item->GetDisplayName(SIGDN_PARENTRELATIVEPARSING, &id.text)) || !wcschr(id.text, L'!')
+            || FAILED(item->GetDisplayName(SIGDN_NORMALDISPLAY, &name.text))) continue;
+        ComPtr<IShellItem2> details;
+        if (SUCCEEDED(item->QueryInterface(__uuidof(IShellItem2), ppv(details)))) details->GetString(kPackageFolder, &place.text);
+        out += id.str() + L"\t" + name.str() + L"\t" + place.str() + L"\n";
+    }
+    return utf8Copy(out.c_str());
+}
+
+uint32_t versailles_win_open_store_app(const char* id_utf8) {
+    useCOM();
+    ComPtr<IApplicationActivationManager> manager;
+    DWORD pid = 0;
+    if (FAILED(CoCreateInstance(__uuidof(ApplicationActivationManager), nullptr, CLSCTX_LOCAL_SERVER,
+                                __uuidof(IApplicationActivationManager), ppv(manager))) || !manager) return 0;
+    // Without this the window opens behind the others.
+    CoAllowSetForegroundWindow(manager.get(), nullptr);
+    return SUCCEEDED(manager->ActivateApplication(wide(id_utf8).c_str(), nullptr, AO_NONE, &pid)) ? pid : 0;
 }
 
 char* versailles_win_default_browser(void) {

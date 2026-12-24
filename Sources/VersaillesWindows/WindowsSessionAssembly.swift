@@ -65,7 +65,7 @@ public struct WindowsFrontApplicationWaiter: FrontApplicationWaiting {
         let deadline = clock.now.advanced(by: timeout)
         while true {
             if foregroundWindowSummary()?.pid == app.pid { return true }
-            if clock.now >= deadline { return false }
+            if clock.now >= deadline || Task.isCancelled { return false }
             try? await Task.sleep(nanoseconds: 50_000_000)
         }
     }
@@ -317,6 +317,8 @@ public final class WindowsSessionAssembly: @unchecked Sendable {
     private var parakeet: WindowsParakeet?
     let voiceModels = WindowsVoiceModels()
     private var fastPath: FastPathEngine?
+    private var readingApplications: Task<Void, Never>?
+    private var lastReading: ContinuousClock.Instant?
     private var rebuilding: Task<Void, Never>?
     private var needsRebuild = false
 
@@ -367,7 +369,7 @@ public final class WindowsSessionAssembly: @unchecked Sendable {
             self.uiOverlay = native
         }
         self.pointerGuide = pointerGuide ?? WindowsPointerGuide(host: uiHost)
-        catalog = InstalledAppsCatalog(initialApps: applications.installedApplications())
+        catalog = InstalledAppsCatalog(initialApps: applications.installedApplications(), aliases: WindowsApplicationController.aliases)
         self.secrets = secrets ?? ChainedSecretStore(
             primary: WindowsCredentialStore(),
             fallback: EnvironmentSecretStore()
@@ -377,6 +379,20 @@ public final class WindowsSessionAssembly: @unchecked Sendable {
         observation.notificationsEndWait = false
         screenObserver = ScreenObserver(accessibilityReader: accessibility, screenSource: screen, configuration: observation)
         screen.secureRectsProvider = { [secureRects] in secureRects.rects + passwordManagerRects() }
+        catalog.setMissHandler { [weak self] in self?.readApplications() }
+        readApplications()
+    }
+
+    /// Which programs there are, with the apps of the Store: over half a second, so it is done on the side. At the start, and
+    /// again when a name is not found, for what was installed meanwhile: at most every 5 s, as on the Mac.
+    private func readApplications() {
+        stateLock.withLock {
+            if let last = lastReading, .now - last < .seconds(5) { return }
+            lastReading = .now
+            readingApplications = Task.detached(priority: .utility) { [catalog, applications] in
+                catalog.replaceApps(applications.readAgain())
+            }
+        }
     }
 
     // MARK: - Session lifecycle
@@ -482,6 +498,8 @@ public final class WindowsSessionAssembly: @unchecked Sendable {
     }
 
     private func makeSession() async -> SessionCoordinator {
+        // The first request may be for an app of the Store.
+        await stateLock.withLock { readingApplications }?.value
         let registry = await buildRegistry()
         let router = await makeRouter(registry: registry)
         let executor = ActionExecutor(
@@ -578,12 +596,6 @@ public final class WindowsSessionAssembly: @unchecked Sendable {
 
     private func makeRouter(registry: ProviderRegistry) async -> any TurnRouter {
         var fastPathConfig = FastPathConfig.default
-        // Windows aliases: spoken pt-BR/en names -> exe names the installed-app
-        // catalog also lists as alternate names.
-        fastPathConfig.appAliases["calculadora"] = "calc.exe"
-        fastPathConfig.appAliases["calculator"] = "calc.exe"
-        fastPathConfig.appAliases["bloco de notas"] = "notepad.exe"
-        fastPathConfig.appAliases["notepad"] = "notepad.exe"
         fastPathConfig.systemFolders = WindowsApplicationController.systemFolders
         // "abre o X": a short name that is no installed app opens the site the browsers' history knows by it.
         let sites = BrowserHistorySites.shared

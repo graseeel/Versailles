@@ -9,9 +9,9 @@ import CWinNative
 ///
 /// `open(application:)` accepts a display/executable *name only* — never a
 /// command line. Names with shell metacharacters are refused, and the name
-/// must resolve through the installed-app catalog (registry `App Paths`,
-/// then Start Menu shortcuts); only the resolved path is launched, with no
-/// appended parameters. URLs are restricted to http/https/mailto: the
+/// must resolve through the installed-app catalog (the apps of the Store,
+/// registry `App Paths`, then Start Menu shortcuts); only what it resolves
+/// to is launched, with no appended parameters. URLs are restricted to http/https/mailto: the
 /// gate's scheme policy was written for macOS handlers, and Windows notably
 /// offers `file:`, `ms-msdt:` and friends to ShellExecute.
 public final class WindowsApplicationController: ApplicationController, @unchecked Sendable {
@@ -20,12 +20,18 @@ public final class WindowsApplicationController: ApplicationController, @uncheck
         public var path: String
         public var displayName: String
         public var isShortcut: Bool
+        /// Of an app that came in a package: the only way to open it. `path` still says which program runs.
+        public var storeID: String?
     }
 
     private let lock = NSLock()
     private var cachedCatalog: [String: ResolvedApplication]?
 
     public init() {}
+
+    /// The spoken names that are the same here. The Mac's own apps ("ajustes" is com.apple.systempreferences there) are
+    /// known here by the names in `knownApplications`, and an alias of an app that is not installed would hide them.
+    static let aliases = AppNameMatcher.defaultAliases.filter { !$0.value.hasPrefix("com.apple.") }
 
     /// Resolves a bare application name to its installed path, or nil when
     /// the name is not a plain catalogued application name. A full path to an
@@ -34,6 +40,7 @@ public final class WindowsApplicationController: ApplicationController, @uncheck
     public func resolveApplication(_ name: String) -> ResolvedApplication? {
         let trimmed = applicationPath(ofIdentity: name.trimmingCharacters(in: .whitespacesAndNewlines))
         let loweredPath = trimmed.lowercased()
+        if let app = catalog().values.first(where: { $0.storeID != nil && $0.path.lowercased() == loweredPath }) { return app }
         if (loweredPath.hasSuffix(".exe") || loweredPath.hasSuffix(".lnk")),
            FileManager.default.fileExists(atPath: trimmed) {
             return ResolvedApplication(
@@ -74,11 +81,17 @@ public final class WindowsApplicationController: ApplicationController, @uncheck
         guard let resolved = resolveApplication(application) else {
             throw VersaillesError.invalidInput("Application is not a plain catalogued name: \(application)")
         }
+        if let id = resolved.storeID {
+            let pid = versailles_win_open_store_app(id)
+            guard pid != 0 else { throw VersaillesError.system(operation: "openStoreApplication", code: lastWin32Error()) }
+            return AppRef(bundleID: applicationIdentity(ofPath: resolved.path), name: resolved.displayName, pid: Int32(bitPattern: pid))
+        }
         // Settings opens only by its address, not by its program.
         let isSettings = executableStem(ofPath: resolved.path).lowercased() == "systemsettings"
         if resolved.isShortcut || isSettings {
+            let before = Set(collectWindows().map(\.pid))
             try shellExecute(isSettings ? "ms-settings:" : resolved.path)
-            let pid = try await Self.awaitNewPID()
+            let pid = try await Self.awaitNewPID(besides: before)
             return AppRef(bundleID: applicationIdentity(ofPath: resolved.path), name: resolved.displayName, pid: pid)
         }
         let pid = try launchExecutable(resolved.path)
@@ -197,6 +210,7 @@ public final class WindowsApplicationController: ApplicationController, @uncheck
         "notepad": ("Notepad", ["Bloco de Notas"]),
         "calc": ("Calculator", ["Calculadora"]),
         "calculator": ("Calculator", ["Calculadora"]),
+        "calculatorapp": ("Calculator", ["Calculadora", "calc", "calc.exe"]),
         "mspaint": ("Paint", ["Microsoft Paint"]),
         "paint": ("Paint", []),
         "explorer": ("File Explorer", ["Explorer", "Explorador de Arquivos"]),
@@ -205,7 +219,14 @@ public final class WindowsApplicationController: ApplicationController, @uncheck
         "pwsh": ("PowerShell", []),
         "regedit": ("Registry Editor", ["Editor do Registro"]),
         "taskmgr": ("Task Manager", ["Gerenciador de Tarefas"]),
-        "systemsettings": ("Settings", ["Definições", "Configurações", "Definições do Windows", "Configurações do Windows"]),
+        // "System Settings" and "Mail" are the names the grammar gives to every way of asking for them.
+        "systemsettings": ("Settings", ["System Settings", "Ajustes", "Definições", "Configurações", "Definições do Windows", "Configurações do Windows"]),
+        "olk": ("Outlook", ["Mail"]),
+        "windowsterminal": ("Terminal", ["Windows Terminal"]),
+        "windowscamera": ("Camera", ["Câmera"]),
+        "time": ("Clock", ["Relógio"]),
+        "snippingtool": ("Snipping Tool", ["Ferramenta de Captura"]),
+        "winstore.app": ("Microsoft Store", ["Loja da Microsoft", "Loja"]),
         "msedge": ("Microsoft Edge", ["Edge"]),
         "chrome": ("Google Chrome", ["Chrome"]),
         "firefox": ("Mozilla Firefox", ["Firefox"]),
@@ -220,17 +241,23 @@ public final class WindowsApplicationController: ApplicationController, @uncheck
     /// with well-known Windows apps getting canonical display names and
     /// localized alternate names.
     public func installedApplications() -> [InstalledApp] {
+        Self.installedApplications(in: catalog())
+    }
+
+    static func installedApplications(in catalog: [String: ResolvedApplication]) -> [InstalledApp] {
         var byPath: [String: InstalledApp] = [:]
-        for resolved in catalog().values {
+        for resolved in catalog.values {
             let path = resolved.path
             let lowered = path.lowercased()
-            guard lowered.hasSuffix(".exe") || lowered.hasSuffix(".lnk") else { continue }
+            guard lowered.hasSuffix(".exe") || lowered.hasSuffix(".lnk") || resolved.storeID != nil else { continue }
             let entry = Self.knownApplications[executableStem(ofPath: path).lowercased()]
-            let displayName = entry?.0 ?? resolved.displayName
+            // What Windows calls an app of the Store is in the person's language: it is the name to show.
+            let displayName = resolved.storeID != nil ? resolved.displayName : entry?.0 ?? resolved.displayName
             // The exe file name itself ("calc.exe") is an alternate name so
             // spoken aliases that resolve to exe names still match.
             var alternates = Set(entry?.1 ?? [])
             alternates.insert((path as NSString).lastPathComponent)
+            if let name = entry?.0, name != displayName { alternates.insert(name) }
             let identity = applicationIdentity(ofPath: path)
             if var existing = byPath[identity] {
                 var merged = Set(existing.alternateNames)
@@ -268,31 +295,75 @@ public final class WindowsApplicationController: ApplicationController, @uncheck
     // MARK: - Catalog
 
     private func catalog() -> [String: ResolvedApplication] {
-        lock.withLock {
-            if let cachedCatalog { return cachedCatalog }
-            var catalog: [String: ResolvedApplication] = [:]
-            // Built-in system apps first: their %WINDIR% paths are more
-            // reliable than whatever a Start Menu shortcut resolves to.
-            for (key, resolved) in Self.systemAppsCatalog() where catalog[key] == nil {
-                catalog[key] = resolved
-            }
-            for (key, path) in Self.appPathsCatalog() where catalog[key] == nil {
-                catalog[key] = ResolvedApplication(path: path, displayName: executableStem(ofPath: path), isShortcut: false)
-            }
-            for (key, path) in Self.startMenuCatalog() where catalog[key] == nil {
-                // The program itself when the shortcut only points at it, so that what is opened and what is running have
-                // the same identity. An installer's "advertised" shortcut points at an icon.
-                let target = nativeString(versailles_win_shortcut_target(path)).flatMap { target -> String? in
-                    let lowered = target.lowercased()
-                    return lowered.hasSuffix(".exe") && !lowered.contains("\\windows\\installer\\")
-                        && FileManager.default.fileExists(atPath: target) ? target : nil
-                }
-                catalog[key] = ResolvedApplication(
-                    path: target ?? path, displayName: executableStem(ofPath: path), isShortcut: target == nil)
-            }
-            cachedCatalog = catalog
-            return catalog
+        if let cached = lock.withLock({ cachedCatalog }) { return cached }
+        return read(withStore: false)
+    }
+
+    /// Reads everything again, with the apps of the Store, which take half a second. What is open by then goes on being
+    /// answered from the reading before.
+    func readAgain() -> [InstalledApp] {
+        Self.installedApplications(in: read(withStore: true))
+    }
+
+    private func read(withStore: Bool) -> [String: ResolvedApplication] {
+        // Built-in system apps first: their %WINDIR% paths are more
+        // reliable than whatever a Start Menu shortcut resolves to.
+        var catalog = Self.together(store: withStore ? Self.storeCatalog() : [:], system: Self.systemAppsCatalog())
+        for (key, path) in Self.appPathsCatalog() where catalog[key] == nil {
+            catalog[key] = ResolvedApplication(path: path, displayName: executableStem(ofPath: path), isShortcut: false)
         }
+        for (key, path) in Self.startMenuCatalog() where catalog[key] == nil {
+            // The program itself when the shortcut only points at it, so that what is opened and what is running have
+            // the same identity. An installer's "advertised" shortcut points at an icon.
+            let target = nativeString(versailles_win_shortcut_target(path)).flatMap { target -> String? in
+                let lowered = target.lowercased()
+                return lowered.hasSuffix(".exe") && !lowered.contains("\\windows\\installer\\")
+                    && FileManager.default.fileExists(atPath: target) ? target : nil
+            }
+            catalog[key] = ResolvedApplication(
+                path: target ?? path, displayName: executableStem(ofPath: path), isShortcut: target == nil)
+        }
+        lock.withLock { cachedCatalog = catalog }
+        return catalog
+    }
+
+    /// Since Windows 11 some programs of old (calc.exe, notepad.exe) only open the app of the Store that took their place, and
+    /// end: every name of theirs is of that app.
+    static func together(store: [String: ResolvedApplication], system: [String: ResolvedApplication]) -> [String: ResolvedApplication] {
+        let heirs = Dictionary(store.values.compactMap { app in
+            knownApplications[executableStem(ofPath: app.path).lowercased()].map { ($0.0, app) }
+        }, uniquingKeysWith: { one, _ in one })
+        return store.merging(system.mapValues { heirs[$0.displayName] ?? $0 }, uniquingKeysWith: { app, _ in app })
+    }
+
+    /// The apps that came in a package, by the name Windows gives them, in lowercase.
+    private static func storeCatalog() -> [String: ResolvedApplication] {
+        var catalog: [String: ResolvedApplication] = [:]
+        for line in (nativeString(versailles_win_store_apps()) ?? "").split(separator: "\n") {
+            let parts = line.split(separator: "\t", omittingEmptySubsequences: false).map(String.init)
+            guard parts.count == 3, !parts[1].isEmpty else { continue }
+            let (id, name, folder) = (parts[0], parts[1], parts[2])
+            let manifest = try? String(contentsOf: URL(fileURLWithPath: folder + "\\AppxManifest.xml"), encoding: .utf8)
+            let program = manifest.flatMap { Self.program(of: id, manifest: $0) }
+            catalog[name.lowercased()] = ResolvedApplication(
+                path: program.map { folder + "\\" + $0 } ?? "shell:AppsFolder\\" + id, displayName: name, isShortcut: false, storeID: id)
+        }
+        return catalog
+    }
+
+    /// The program of the app `id` ("package!app"), as the package's manifest says it. Nil for a web page that was installed.
+    /// The system's own reader checks the whole file first, 25 ms for each app.
+    static func program(of id: String, manifest: String) -> String? {
+        guard let app = id.split(separator: "!").last else { return nil }
+        for tag in manifest.components(separatedBy: "<Application").dropFirst() {
+            let attributes = tag.prefix { $0 != ">" }
+            func value(_ name: String) -> Substring? {
+                attributes.range(of: #"\s\#(name)\s*=\s*"[^"]*""#, options: .regularExpression)
+                    .map { attributes[$0].split(separator: "\"", omittingEmptySubsequences: false)[1] }
+            }
+            if value("Id") == app { return value("Executable").map(String.init) }
+        }
+        return nil
     }
 
     /// Registry `App Paths`: subkey named `<exe>.exe`, default value is the
@@ -460,8 +531,8 @@ public final class WindowsApplicationController: ApplicationController, @uncheck
 
     /// Best-effort pid for a shortcut launch: the pid of a window that
     /// appeared shortly after launch, 0 when none is found in time.
-    private static func awaitNewPID() async throws -> Int32 {
-        let before = Set(collectWindows().map { $0.pid })
+    /// `before`: who had windows until then, read before the launch.
+    private static func awaitNewPID(besides before: Set<Int32>) async throws -> Int32 {
         for _ in 0..<20 {
             try await Task.sleep(nanoseconds: 100_000_000)
             let foreground = foregroundWindow()

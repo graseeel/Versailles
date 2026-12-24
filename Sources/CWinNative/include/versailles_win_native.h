@@ -120,6 +120,11 @@ int versailles_win_sha256(const char* path_utf8, char hex[65]);
 // Strings are malloc'd UTF-8 (release with versailles_win_free) or NULL.
 // The program a .lnk opens; NULL when it also passes arguments to it.
 char* versailles_win_shortcut_target(const char* path_utf8);
+// The apps that came in a package, from the Store or not: they have no shortcut to read. One per line, "id<TAB>name<TAB>folder",
+// with the name Windows shows and the folder of the package. Takes half a second.
+char* versailles_win_store_apps(void);
+// Opens or brings forward one of them. The process id of the app, or 0.
+uint32_t versailles_win_open_store_app(const char* id_utf8);
 // Executable that opens https addresses.
 char* versailles_win_default_browser(void);
 // Process ids with a running stream on any active endpoint (capturing: 1 =

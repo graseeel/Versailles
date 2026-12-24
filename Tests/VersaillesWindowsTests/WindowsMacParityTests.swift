@@ -223,8 +223,9 @@ import VersaillesPlatform
         }
     }
 
+    /// It is there in a few milliseconds, and in seconds on a computer that builds or tests something else meanwhile.
     private func settles(_ name: String, shown wanted: Bool) async -> Bool {
-        for _ in 0..<40 {
+        for _ in 0..<200 {
             if shown(name) == wanted { return true }
             try? await Task.sleep(for: .milliseconds(50))
         }

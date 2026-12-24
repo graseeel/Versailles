@@ -2,7 +2,7 @@ import Foundation
 
 /// The click a key stands for. Return and Space press the button in focus, alone or inside a text, and Return in a field presses the
 /// button of that field. The key says nothing of what happens then, so the gate judges the click too, and the answer that stops more
-/// counts.
+/// counts. So it does with the click that comes before a text sent to a place of its own.
 public enum KeyOnAButton {
     /// The click `step` stands for, on the button it lands on; nil when it presses none.
     public static func click(for step: ActionStep, on target: TargetContext, requestText: String?) -> (step: ActionStep, target: TargetContext)? {
@@ -24,8 +24,24 @@ public enum KeyOnAButton {
         return (click, place)
     }
 
-    /// Whatever a click presses. Outside a field a text goes key by key. On a link Space only scrolls, and Shift changes nothing.
-    private static func presses(_ action: Action, _ focused: ScreenElement) -> Bool {
+    /// The click that puts the focus where `step` types; nil when it types where the focus is, and in a text field, where a click only
+    /// puts the cursor.
+    public static func clickBeforeTyping(_ step: ActionStep, on target: TargetContext) -> (step: ActionStep, target: TargetContext)? {
+        guard let action = clickBeforeTyping(step.action, on: target.element) else { return nil }
+        var click = step
+        click.action = action
+        return (click, target)
+    }
+
+    /// The same for the action alone, on the element at its target; nil for that element when nobody knows it.
+    public static func clickBeforeTyping(_ action: Action, on element: ScreenElement?) -> Action? {
+        guard case let .typeText(_, place?) = action, place != .focused, !RiskClassifier.isTextInput(element) else { return nil }
+        return .click(target: place, button: .left, count: 1)
+    }
+
+    /// Whether `action` presses the element in focus: whatever a click presses. Outside a field a text goes key by key. On a link Space
+    /// only scrolls, and Shift changes nothing.
+    public static func presses(_ action: Action, _ focused: ScreenElement) -> Bool {
         guard focused.role.isPressed else { return false }
         if typesReturn(action), !sendsItsForm(focused) { return true }
         guard focused.role != .link else { return false }
@@ -58,6 +74,13 @@ public enum KeyOnAButton {
     private static func saysOnlyOK(_ element: ScreenElement) -> Bool {
         let words = Set(RequestIntent.words(SafetyTextAnalysis.visibleLabel(element)))
         return !words.isEmpty && words.isSubset(of: ["ok", "okay"])
+    }
+
+    /// Whether `key` alone asks only because it is a key, on a button whose click goes because it only opens where to write or the menu
+    /// that shares: then the click is all there is to it.
+    static func onlyOpens(_ key: SafetyEvaluation, _ click: SafetyEvaluation, by step: ActionStep, on target: TargetContext) -> Bool {
+        guard case .press = step.action, click.verdict == .allow, target.surroundings.onlyOpens, OpeningButton.kind(of: target.element) != nil else { return false }
+        return key.verdict != .block && key.risk <= .low && Set(key.reasons).isSubset(of: [.contaminatedSession])
     }
 
     /// Of two answers about the same key, the one that stops more; between two questions, the one with more at stake, and then the

@@ -270,6 +270,8 @@ public struct SafetyStepGate: StepGate {
         let maySend = KeyOnAButton.typesReturn(step.action) && (!own.isEmpty || KeyOnAButton.sendsItsForm(target.element))
         if maySend { target.returnButton = ComposerNeighborhood.returnButton(for: target, in: snapshot) }
         if let click = KeyOnAButton.click(for: step, on: target, requestText: nil) { own += reasons(click.step, click.target) }
+        let before = KeyOnAButton.clickBeforeTyping(step, on: target)
+        if let before { own += reasons(before.step, before.target) }
         guard maySendUnasked, own.contains(.send) || own.contains(.submit) else { return target }
 
         target.mayDoMoreThanSend = target.returnButton != nil || Self.sendingMayDoMore(around: target.element, on: snapshot, focused: focused)
@@ -481,8 +483,10 @@ public struct SafetyStepGate: StepGate {
             let unasked = evaluate(nil)
             // Words that only made the address of a link believed released a page to write on, not the sending.
             let onlyOpensAPage = unasked.reasons.contains(.send) && !evaluation.reasons.contains(.send)
+            // The click before a text is what the words released, unless the text has a Return of its own.
+            let released = KeyOnAButton.typesReturn(step.action) ? step : KeyOnAButton.clickBeforeTyping(step, on: target)?.step ?? step
             if unasked.verdict == .confirm, !onlyOpensAPage,
-               await !requestLedger.covers(step, context: safetyContext, unasked: unasked, turnID: turnID,
+               await !requestLedger.covers(released, context: safetyContext, unasked: unasked, turnID: turnID,
                                            requestText: input.userRequestText) {
                 evaluation = unasked
             }

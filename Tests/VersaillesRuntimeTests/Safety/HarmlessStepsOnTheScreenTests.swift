@@ -146,6 +146,77 @@ struct HarmlessStepsOnTheScreenTests {
         await StepScreen(app: StepScreen.safari, title: "Página", nodes: [button, StepScreen.text("t", "Uma notícia")]).expectQuestion(Self.press())
     }
 
+    // MARK: The same buttons, by a key
+
+    private static let keys = ["return", "space", "shift+space"].map(Action.pressing)
+    private static func inFocus(_ name: String, at x: Double = 0) -> Node { StepScreen.button("go", name, at: x, 250).with { $0.isFocused = true } }
+
+    @Test("Return and the space bar on a button that only opens are the click on it", arguments: ["Responder", "Encaminhar", "Comentar", "Compartilhar", "Reply"])
+    func byAKey(name: String) async {
+        let button = Self.inFocus(name), said = "aperta o enter"
+        for (index, screen) in [
+            StepScreen.page([Self.post([button])]), StepScreen.page([Self.post([button, StepScreen.box("box", "Adicione um comentário", "", at: 0, 280)])]),
+            StepScreen(app: StepScreen.mail, title: "Entrada", nodes: [button, StepScreen.line("search", "Buscar", "orçamento", at: 500, 0)]),
+            StepScreen(app: StepScreen.other, title: "Mural", nodes: [button, StepScreen.text("t", "Um texto"), StepScreen.line("search", "Buscar", "", at: 500, 0)]),
+            StepScreen(app: StepScreen.mail, title: "Entrada", nodes: [button, StepScreen.text("t", "Um texto")], flows: [.messaging]),
+        ].enumerated() {
+            await screen.expectOnlyNear(Self.keys[index % 3])
+            for key in Self.keys {
+                for speaker in [RequestSpeaker.person, .caller, .anyone] { #expect(await screen.answer(key, by: speaker, said: said, origin: .fastPath) == .runs, "\(speaker)") }
+                for speaker in [RequestSpeaker.overheard, .loudspeaker] { #expect(await screen.answer(key, by: speaker, said: said, origin: .fastPath).asks, "\(speaker)") }
+            }
+        }
+    }
+
+    @Test("the key asks with something written, with a dialog open and where a part was not read", arguments: ["Responder", "Comentar", "Encaminhar", "Compartilhar"])
+    func byAKeyInDoubt(name: String) async {
+        let button = Self.inFocus(name), box = StepScreen.box("box", "Adicione um comentário", "Que lindo", at: 0, 280), told = StepScreen.text("t", "Um texto")
+        var screens = [
+            StepScreen.page([Self.post([button, box])]), StepScreen.page([Self.post([button, box.with { $0.value = nil }])]),
+            StepScreen(app: StepScreen.other, title: "Mural", nodes: [button, told, box]),
+            // The button of the dialog takes the Return, whatever has the focus.
+            StepScreen.page([Self.post([button]), StepScreen.group("dialog", subrole: "AXApplicationDialog", [told])]),
+            StepScreen.page([StepScreen.group("dialog", subrole: "AXApplicationDialog", [told, button])]),
+            StepScreen(app: StepScreen.mail, title: "Mail", nodes: [StepScreen.group("dialog", "AXSheet", [told, button])]),
+        ]
+        for change in [{ $0.leftOut = true }, { $0.truncated = true }] as [@Sendable (inout StepScreen) -> Void] {
+            let cut = StepScreen.page([Self.post([button])]).with(change)
+            screens += [cut, cut.with { $0.again = StepReread(isSomethingWritten: false) }]
+        }
+        for (index, screen) in screens.enumerated() {
+            for key in Self.keys {
+                await screen.expectQuestion(key, "\(index)")
+                for speaker in [RequestSpeaker.caller, .anyone] { #expect(await screen.answer(key, by: speaker, said: "aperta o enter", origin: .fastPath).asks, "\(index)") }
+            }
+        }
+    }
+
+    @Test("a key that may send, and a key on any other button, ask as ever")
+    func otherKeys() async {
+        let search = StepScreen.line("search", "Buscar", "", at: 500, 0)
+        for name in ["Enviar", "Publicar", "Enviar resposta", "Responder e pagar", "Responder: Obrigado!", "Convidar", "Compartilhar tela", "Comprar", "Excluir para sempre", "Send", "Post"] {
+            for screen in [StepScreen.page([Self.post([Self.inFocus(name)])]), StepScreen(app: StepScreen.mail, title: "Entrada", nodes: [Self.inFocus(name), search])] {
+                for key in Self.keys { for origin in [ActionOrigin.planner, .fastPath] { #expect(await screen.answer(key, by: .anyone, said: "aperta o enter", origin: origin).asks, "\(name) \(origin)") } }
+            }
+        }
+        // And with the words it had.
+        let publish = StepScreen.page([Self.post([Self.inFocus("Publicar"), StepScreen.box("box", "Adicione um comentário", "Que lindo", at: 0, 280)])])
+        guard case let .asks(said, drawn) = await publish.answer(Self.keys[0], by: .anyone) else { Issue.record("no question"); return }
+        #expect(said == drawn)
+        // With ⌘ it is the shortcut that sends, in many a place.
+        let chat = StepScreen(app: StepScreen.messages, title: "Ana", nodes: [Self.inFocus("Responder"), StepScreen.box("box", "Mensagem", "", at: 0, 300)], flows: [.messaging])
+        for screen in [StepScreen.page([Self.post([Self.inFocus("Responder")])]), StepScreen(app: StepScreen.mail, title: "Entrada", nodes: [Self.inFocus("Responder"), search]), chat] {
+            await screen.expectQuestion(.pressing("cmd+return"))
+            #expect(await screen.answer(.pressing("cmd+return"), by: .anyone, said: "aperta command enter", origin: .fastPath).asks)
+        }
+        // A paste presses nothing: in a conversation it asks as ever about the lines that Return would send.
+        let lines = ClipboardAssessment(isEmpty: false, textLength: 20, hasLineBreak: true)
+        #expect(await chat.answer(.pressing("cmd+v"), by: .anyone, said: "cola isso", clipboard: lines).asks)
+        // The text in focus is the one that goes, whatever opens beside it.
+        let writing = StepScreen.page([Self.post([StepScreen.button("go", "Responder", at: 0, 250), StepScreen.box("box", "Resposta", "", at: 0, 280).with { $0.isFocused = true }])], in: StepScreen.safari)
+        await writing.with { $0.flows = [.messaging] }.expectQuestion(.pressing("return"))
+    }
+
     // MARK: A player
 
     private static func slider(_ name: String, raw: String = "AXSlider") -> Node {

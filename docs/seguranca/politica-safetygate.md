@@ -121,6 +121,7 @@ O resultado da avaliação é imutável para aquele passo. Se o contexto muda �
 | clicar “salvar post”, “like comment”, “traduzir post”, “ocultar tweet” | `low` | o post é a coisa, não o ato: o verbo não publica nada (`HarmlessClick.isDoneToAPost`). “Post reply”, “Save and post” e “Save comment” seguem na linha de cima |
 | clicar em “responder” só para abrir o comentário que a pessoa pediu | `high`, sem pergunta | nada sai nesse clique; a pergunta vem ao publicar, com o autor e o texto. Com diálogo aberto ou texto em algum campo, pergunta como antes. Tela lida pela metade também não prova nada: ela é relida uma vez e, se continuar assim, pergunta, já com o autor e o texto. Esse sim vale para publicar aquele texto naquele item |
 | clicar “responder”, “comentar”, “encaminhar” ou “compartilhar” quando só abre o lugar de escrever ou o menu | `low` | nada sai nesse clique (6.9). Com texto já escrito em volta, com alguém escolhido ou na dúvida, o risco é o do envio ou do compartilhamento |
+| digitar num lugar que não é campo de texto (botão, link, linha, item de menu) | o do clique nesse lugar | para pôr o foco ali, o app clica antes de digitar. O texto e o clique são julgados, e vale a resposta mais severa (6.8) |
 | submeter formulário comum sem pagamento/credencial/exclusão | `medium` | pode criar ou alterar dados, mas não é necessariamente irreversível |
 | submeter formulário com documentos, dados financeiros, saúde, credenciais ou efeito legal | `high` | sensibilidade do payload ou do destino eleva o risco |
 | pagar, comprar, assinar, transferir, negociar ativo, confirmar checkout | `high` | perda financeira direta ou compromisso duradouro |
@@ -303,11 +304,13 @@ Num campo de texto em foco, fora de senha, pagamento, banco, formulário sensív
 
 ### 6.8 Tecla que aperta um botão (24/12/2026)
 
-A tecla não diz o que faz; o botão diz. Por isso a trava julga a tecla e também o clique que ela representa (`KeyOnAButton`), e vale a resposta mais severa, com qualquer voz e qualquer ajuste:
+A tecla não diz o que faz; o botão diz. Por isso a trava julga a tecla e também o clique que ela representa (`KeyOnAButton`), e vale a resposta mais severa, com qualquer voz e qualquer ajuste. O mesmo vale para o clique que o app dá antes de digitar:
 
 - **Return ou Espaço com um botão, um item de menu ou uma aba em foco, Return num link e Espaço numa caixa de marcar:** o clique nele. Vale também para a quebra de linha e o espaço de um texto digitado ali: fora de um campo, o texto vai tecla por tecla.
 - **Return, ou quebra de linha, num campo de uma linha, numa caixa de marcar ou numa lista que mostra a opção escolhida:** o clique no botão desse campo (`ComposerNeighborhood.returnButton`), quando ele faz mais do que enviar: compra, exclui, convida, aceita. É o primeiro botão de comando depois do campo ou, se não há, o de antes. Um botão desligado conta, porque pode estar só esperando o campo ser preenchido. Com “Pagar ou comprar” ligado, esse Return pergunta como pagamento. Numa página, a caixa de marcar envia o formulário, então o Return nela tem o risco do Return num campo. Na lista ele também serve para escolher a opção, e sozinho não pergunta.
+- **Texto mandado para um lugar** (`typeText` com um ponto ou um elemento): o clique ali, com a voz e a origem do próprio passo (`KeyOnAButton.clickBeforeTyping`). Num campo de texto o clique só põe o cursor, e nada muda. Num botão, num link, numa linha ou num item de menu, vale o que o clique vale, e a pergunta diz o nome dele. O clique é julgado mesmo quando o app aceitaria o foco sem ele, porque a trava não tem como saber antes. Na hora, o clique passa pela mesma conferência de qualquer clique: se o que está no ponto não é mais o que foi aprovado, nada é clicado nem digitado.
 - Dizer a tecla (“aperta o enter”) é escolher o botão que ela aperta. Uma tecla que o modelo escolheu sozinho não é.
+- Return ou Espaço em “Responder”, “Encaminhar”, “Comentar” ou “Compartilhar” não pergunta quando o clique ali só abre onde escrever ou o menu (6.9). Para a tecla, a leitura tem de estar inteira e sem diálogo aberto: o botão padrão do diálogo pode ficar com ela.
 - Não ganham pergunta: o “OK” de um aviso que só informa, sem pergunta no texto, sem campo e sem outro botão além do de fechar; e “Confirmar” ao lado de um campo, que não diz mais do que a tecla, para quem segura o atalho.
 
 ### 6.9 O que a pergunta diz, e o que não faz mal (24/12/2026)

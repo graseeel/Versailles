@@ -268,14 +268,14 @@ public final class RecentConversation: Sendable {
     func forgetChanges() { box.with { $0.changes = [] } }
 
     /// What `said` asks to have back of the last change. With something else done since, only words that name a text are of it; and words
-    /// nobody called for are, only right after it.
+    /// nobody called for are, only right after it and when they say what they are of.
     func goingBack(_ said: Transcript, now: ContinuousClock.Instant, with engine: FastPathEngine) -> GoingBack? {
         guard !changes(now: now).isEmpty, let going = engine.goingBack(in: said.text) else { return nil }
         let isRightAfter = box.with { Self.isRecent($0.at, now, Self.questionWindow) }, hasMore = box.with { $0.didMore }
         if hasMore, WritingRequest.noun(naming: TextNormalizer.words(TextNormalizer.normalize(said.text))[...]) == nil { return nil }
-        guard isRightAfter || said.origin != .openMicrophone || said.conversation == .silence && !said.isJudgedRequest
-                || Addressing.stripWake(normalized: TextNormalizer.normalize(said.text), original: said.text, config: engine.config).hasWakeWord else { return nil }
-        return going
+        let isForIt = said.origin != .openMicrophone || said.conversation == .silence && !said.isJudgedRequest
+            || Addressing.stripWake(normalized: TextNormalizer.normalize(said.text), original: said.text, config: engine.config).hasWakeWord
+        return isForIt || isRightAfter && engine.goingBack(in: said.text, saysOfWhat: true) != nil ? going : nil
     }
 
     /// The model said that words let in by `mayGoOn` are not for it. Nothing else of them is kept, and they do not make the last
@@ -440,7 +440,7 @@ public final class RecentConversation: Sendable {
         if isTalking(Self.questionWindow), SmallTalk.asksToTalk(request) { return true }
         guard let last else { return nil }
         let engine = FastPathEngine()
-        if isWithin(Self.questionWindow), !changes(now: now).isEmpty, !box.with({ $0.didMore }), engine.goingBack(in: request) != nil { return true }
+        if isWithin(Self.questionWindow), !changes(now: now).isEmpty, !box.with({ $0.didMore }), engine.goingBack(in: request, saysOfWhat: true) != nil { return true }
         if let (asked, text) = Self.writing(request, after: exchanges(now: now), with: engine), let text, asked.kind != .compose,
            Self.reaches(text, asked, in: request, now: now, with: engine), !OpenMicrophoneFilter.isSaidToSomebody(request) { return true }
         if case let .sum(value, step)? = Self.thread(after: exchanges(now: now), locale: locale) {

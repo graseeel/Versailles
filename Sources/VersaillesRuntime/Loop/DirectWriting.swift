@@ -162,7 +162,7 @@ public struct DirectTextWriter: DirectTextWriting {
                         }
                         new = BareText.read(new, for: old, asked: instruction)
                         // What is no text at all is told as it is (`WritingExcuse`).
-                        guard TextChange.loses(old, in: new, for: intent), WritingExcuse.read(new, asked: instruction, isWhole: true) == .text else {
+                        guard TextChange.loses(old, in: new, for: intent, said: instruction), WritingExcuse.read(new, asked: instruction, isWhole: true) == .text else {
                             if TextChange.difference(from: old, to: new) == nil { return continuation.finish(throwing: UntypedText.changesNothing) }
                             continuation.yield(new)
                             return continuation.finish()

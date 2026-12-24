@@ -223,8 +223,8 @@ public enum ConfirmationCategoryPolicy {
 
     /// Whether a step waits for a question when its request may have come from a loudspeaker: it sends, publishes,
     /// pays, buys, approves, deletes, quits, signs out, leaves without saving, copies, cuts or pastes; it accepts,
-    /// calls, joins, blocks or replaces; it types over what a field holds or into a payment's; or it hands an address to an app
-    /// that is no browser (`tel:`). Clicking,
+    /// calls, joins, blocks or replaces; it types over what a field holds or into a payment's, or puts a text in the place of
+    /// another; or it hands an address to an app that is no browser (`tel:`). Clicking,
     /// typing, opening, scrolling, playing, searching and closing a window or a tab do not.
     ///
     /// Judged by what the step does, not by its category: a step of the local grammar runs with reasons that fit no
@@ -253,8 +253,8 @@ public enum ConfirmationCategoryPolicy {
         case .typeText, .setValue: break
         default: return false
         }
-        // A value that was not read may be there.
-        if step.replacesFieldText, field.value?.isEmpty != true { return true }
+        // A value that was not read may be there. A text the assistant wrote is what the person keeps in it now.
+        if step.replacesFieldText || step.replacedText != nil, field.value?.isEmpty != true { return true }
         return isPaymentDetail(field)
     }
 

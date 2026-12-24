@@ -474,6 +474,17 @@ enum GeneratorSupport {
         }
     }
 
+    /// Whether a text that stopped for `reason` is missing its end, in the words of every service spoken to here. Nil for no reason and
+    /// for one none of them documents, as a gateway may send.
+    static func wasCut(stoppedBy reason: String?) -> Bool? {
+        guard let reason = reason?.lowercased() else { return nil }
+        if ["stop", "end_turn", "stop_sequence", "tool_use", "tool_calls", "function_call", "completed"].contains(reason) { return false }
+        // The room it had, which what a model thinks takes up too; then the ones that hold the rest of a text back.
+        let cuts: Set<String> = ["length", "max_tokens", "max_output_tokens", "model_context_window_exceeded", "content_filter", "refusal", "safety",
+                                 "recitation", "blocklist", "prohibited_content", "spii"]
+        return cuts.contains(reason) ? true : nil
+    }
+
     /// Mutable accounting state kept during one SSE generation stream.
     struct StreamState: Sendable {
         var model: String
@@ -488,6 +499,8 @@ enum GeneratorSupport {
         var reasoningEffort: String?
         /// Prompt-cache hits the provider reported (see `GenerationUsage.cachedInputTokens`).
         var cachedInputTokens: Int?
+        /// Why the provider says it stopped, the last time it said so (see `GenerationUsage.wasCut`).
+        var stopReason: String?
 
         mutating func recordFirstTokenIfNeeded() {
             if timeToFirstToken == nil {
@@ -503,7 +516,8 @@ enum GeneratorSupport {
                 timeToFirstToken: timeToFirstToken,
                 total: startedAt.duration(to: ContinuousClock.now),
                 reasoningEffort: reasoningEffort,
-                cachedInputTokens: cachedInputTokens
+                cachedInputTokens: cachedInputTokens,
+                wasCut: GeneratorSupport.wasCut(stoppedBy: stopReason)
             )
         }
     }

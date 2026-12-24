@@ -47,7 +47,8 @@ public struct ApplicationDeclaration: Sendable, Hashable {
 ///   `.messaging` a step that writes in its text box or clicks what may be its Send button. An application that
 ///   declares that it edits documents says so (`.documentEditing`).
 /// - Return: `.messaging` when the field has its own button to send, `.checkout` in a form that pays, `.plainReturn` in an
-///   application known to edit documents, and nothing when the reading does not tell.
+///   application known to edit documents, and nothing when the reading does not tell. The system's own mail has both `.messaging`
+///   and `.plainReturn`: what is written there goes to people, and Return only breaks its lines.
 /// - Links: the address of the one link a step presses, when its name says that it sends (`PageLink`).
 /// - Notices: a control inside a sheet, a popover or a dialog is marked `.notice`.
 /// - Web pages: in a browser, the page URL is read from the accessibility tree (`AXWebArea`/`AXURL`,
@@ -161,6 +162,12 @@ public struct SessionGateEnrichment: StepGateContextEnrichmentProvider {
             if let link = Self.pressed(step.action, in: snapshot), PageLink.saysItSends(link) {
                 result.linkAddress = await readAddress(link)
             }
+        }
+        // An e-mail goes to people, and in its text Return only breaks the line. Of the system's own that write to people, the one that
+        // says it is made for work and not for talking is no chat. Another developer's may say so of a chat.
+        if isConversationApp, !isWebPage, !Self.declarationMatters(snapshot.app), result.sensitiveFlows.contains(.messaging),
+           ConversationTarget(step.action, in: snapshot).fieldThatGetsReturn != nil, await readDeclaration(snapshot.app)?.worksOnOwnThings == true {
+            result.sensitiveFlows.insert(.plainReturn)
         }
         // Return sends in a conversation, or when the field has its own button to send; in a form of a screen that sells,
         // it is the button that pays. With none of them in sight nothing is known, and the gate asks (`classifyReturn`).

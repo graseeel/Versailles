@@ -253,7 +253,9 @@ public struct SafetyGate: Sendable {
             sessionRememberAllowed: sessionRememberAllowed,
             voiceApproval: .needed(for: step, risk: risk, reasons: reasons, context: context, bundleIdentifier: bundleIdentifier)
         )
-        if verdict == .confirm { evaluation.shown = ConfirmationQuestion.shown(for: step.action, context: context, reasons: reasons) }
+        if verdict == .confirm {
+            evaluation.shown = ConfirmationQuestion.shown(for: step.action, replacing: step.replacement, context: context, reasons: reasons)
+        }
         return evaluation
     }
 
@@ -387,7 +389,7 @@ public struct SafetyGate: Sendable {
         }
         if verdict == .confirm {
             // A question the person answers with a yes or no, in their words (M10).
-            return ConfirmationQuestion.text(for: step.action, context: context, reasons: reasons)
+            return ConfirmationQuestion.text(for: step.action, replacing: step.replacement, context: context, reasons: reasons)
         }
         let target: String
         if verdict != .block,

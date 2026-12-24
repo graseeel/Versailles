@@ -325,6 +325,13 @@ final class Desk {
         func reobserve(after action: Action) async throws -> ObservationUpdate { editor.screen }
     }
 
+    /// What the editor says of itself: it edits documents, and Return only breaks their lines.
+    private struct Declared: StepGateContextEnrichmentProvider {
+        func enrichment(for step: ActionStep, snapshot: AccessibilitySnapshot?) async -> StepGateContextEnrichment {
+            StepGateContextEnrichment(sensitiveFlows: [.documentEditing, .plainReturn])
+        }
+    }
+
     /// What was answered on the pill. `answer`: said right after, to what the pill asked. `approves`: what they say when they are asked leave.
     @discardableResult
     func say(
@@ -347,7 +354,8 @@ final class Desk {
                 executor: ActionExecutor(
                     input: editor, applications: FakeApplicationController(runningApplications: [editor.app]), accessibility: editor, textInserter: editor,
                     clock: RecordingClock(), style: { ActionStyle(typingMode: .fastTyping, visibility: .foreground) }),
-                observer: Eyes(editor: editor), voice: FakeVoiceIO(), overlay: overlay, journal: journal, eventBus: EventBus(), recentRequest: recent),
+                observer: Eyes(editor: editor), voice: FakeVoiceIO(), overlay: overlay, journal: journal, eventBus: EventBus(),
+                gateContextEnrichmentProvider: Declared(), recentRequest: recent),
             configuration: SessionCoordinatorConfiguration(interruptedDisplayDuration: .milliseconds(1), speakReplies: false),
             timeSource: time.source)
         await coordinator.runTurn(transcript: heard(text))

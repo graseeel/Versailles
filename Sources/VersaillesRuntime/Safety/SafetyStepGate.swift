@@ -176,8 +176,22 @@ public struct SafetyStepGate: StepGate {
         self.redactor = PrivacyRedactor()
     }
 
-    /// Maps the loop' raw-fact `StepGateContext` port into `SafetyStepGateInput`.
     public func evaluate(step: ActionStep, context: StepGateContext) async -> StepGateDecision {
+        await evaluate(step: step, input: Self.input(from: context))
+    }
+
+    public func lineBreaks(typedBy step: ActionStep, context: StepGateContext) async -> LineBreakRule {
+        let input = Self.input(from: context), preferences = preferencesStore.load()
+        let place = await safetyContext(for: step, input: input, preferences: preferences)
+        // The words of the request may release one text, never each piece of it.
+        let verdict = judge(step, in: place, input: input, taint: await taintTracker.state(), preferences: preferences, requestText: nil).verdict
+        // A document that fills its page is known by what is around it, which only the judgement above believes or not.
+        let isPlain = RiskClassifier.returnOnlyBreaksTheLine(in: place, policy: safetyGate.policy) || verdict == .allow && place.target.surroundings.isInADocument
+        return LineBreakRule(isPlain: isPlain, isAsked: verdict != .allow)
+    }
+
+    /// Maps the loop' raw-fact `StepGateContext` port into `SafetyStepGateInput`.
+    private static func input(from context: StepGateContext) -> SafetyStepGateInput {
         let metadata = ObservationMetadata(
             focusedApp: context.focusedApp,
             focusedElement: context.focusedElement,
@@ -218,7 +232,7 @@ public struct SafetyStepGate: StepGate {
         input.followsSensitiveApplication = context.followsSensitiveApplication
         input.linkAddress = context.linkAddress
         input.again = context.again
-        return await evaluate(step: step, input: input)
+        return input
     }
 
     /// Whether a page holds `element`; true too when nothing in the snapshot holds it, since then nobody knows.
@@ -337,6 +351,13 @@ public struct SafetyStepGate: StepGate {
             taint = .contaminated(since: input.now, reasons: [.externalInstructions])
         }
 
+        let preferences = preferencesStore.load()
+        let place = await safetyContext(for: step, input: input, preferences: preferences)
+        return await decide(step, in: place, input: input, taint: taint, preferences: preferences)
+    }
+
+    /// What the policy has to know of the place where `step` acts. It records nothing.
+    private func safetyContext(for step: ActionStep, input: SafetyStepGateInput, preferences: ConfirmationPreferences) async -> SafetyContext {
         // 3. Resolve the target element and derive every semantic flag from raw facts.
         let metadata = input.observationMetadata
         let focusedID = input.snapshot?.focusedElement
@@ -454,28 +475,39 @@ public struct SafetyStepGate: StepGate {
         target.surroundings = StepSurroundingsReader.read(
             step, target: element, focus: focusedSnapshotElement, flows: input.sensitiveFlows, again: input.again, in: input.snapshot)
         if SubscriptionButton.opensAPlan(element) { target.mayTakeAPayment = Self.mayTakeAPayment(input.snapshot) }
-        let preferences = preferencesStore.load()
         // The rest of the screen is worth reading only when it may decide: for a step that sends, with the question off.
         if let snapshot = input.snapshot {
             target = await lookingAround(target, for: step, on: snapshot, focused: focusedSnapshotElement,
                                          maySendUnasked: !preferences.asksWhenSaidWithoutShortcut && [.caller, .anyone].contains(input.speaker))
         }
-        let safetyContext = SafetyContext(
+        return SafetyContext(
             target: target,
             clipboard: input.clipboard,
             injectionProbability: input.injectionProbability,
             now: input.now
         )
+    }
 
+    /// What the policy says of `step` there. It records nothing.
+    private func judge(
+        _ step: ActionStep, in safetyContext: SafetyContext, input: SafetyStepGateInput, taint: TaintState, preferences: ConfirmationPreferences,
+        requestText: String?
+    ) -> SafetyEvaluation {
+        safetyGate.evaluate(step: step, context: safetyContext, taint: taint,
+            bundleIdentifier: input.resolvedApplicationBundleID,
+            applicationDisplayName: input.resolvedApplicationDisplayName,
+            applicationNameFromUserRequest: input.applicationNameFromUserRequest,
+            asksBefore: preferences.asksBefore,
+            requestText: requestText,
+            speaker: input.speaker,
+            asksWithoutShortcut: preferences.asksWhenSaidWithoutShortcut)
+    }
+
+    private func decide(
+        _ step: ActionStep, in safetyContext: SafetyContext, input: SafetyStepGateInput, taint: TaintState, preferences: ConfirmationPreferences
+    ) async -> StepGateDecision {
         let evaluate = { (requestText: String?) in
-            safetyGate.evaluate(step: step, context: safetyContext, taint: taint,
-                bundleIdentifier: input.resolvedApplicationBundleID,
-                applicationDisplayName: input.resolvedApplicationDisplayName,
-                applicationNameFromUserRequest: input.applicationNameFromUserRequest,
-                asksBefore: preferences.asksBefore,
-                requestText: requestText,
-                speaker: input.speaker,
-                asksWithoutShortcut: preferences.asksWhenSaidWithoutShortcut)
+            judge(step, in: safetyContext, input: input, taint: taint, preferences: preferences, requestText: requestText)
         }
         var evaluation = evaluate(input.userRequestText)
         if evaluation.verdict == .allow, step.origin == .planner, let turnID = input.turnID {
@@ -484,7 +516,7 @@ public struct SafetyStepGate: StepGate {
             // Words that only made the address of a link believed released a page to write on, not the sending.
             let onlyOpensAPage = unasked.reasons.contains(.send) && !evaluation.reasons.contains(.send)
             // The click before a text is what the words released, unless the text has a Return of its own.
-            let released = KeyOnAButton.typesReturn(step.action) ? step : KeyOnAButton.clickBeforeTyping(step, on: target)?.step ?? step
+            let released = KeyOnAButton.typesReturn(step.action) ? step : KeyOnAButton.clickBeforeTyping(step, on: safetyContext.target)?.step ?? step
             if unasked.verdict == .confirm, !onlyOpensAPage,
                await !requestLedger.covers(released, context: safetyContext, unasked: unasked, turnID: turnID,
                                            requestText: input.userRequestText) {
@@ -492,7 +524,7 @@ public struct SafetyStepGate: StepGate {
             }
         }
         if evaluation.verdict != .allow {
-            diagnostics?(SafetyLogFormatter.decisionLine(for: evaluation, step: step, element: element))
+            diagnostics?(SafetyLogFormatter.decisionLine(for: evaluation, step: step, element: safetyContext.target.element))
         }
         switch evaluation.verdict {
         case .allow:

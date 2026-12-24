@@ -264,6 +264,20 @@ struct HarmlessStepsOnTheScreenTests {
         }
     }
 
+    @Test("in that document a new text has a line of its own, and is typed as it comes; where Return may send, neither")
+    func aLineOfItsOwn() async {
+        for speaker in [RequestSpeaker.person, .caller, .anyone] {
+            #expect(await Self.document().lineBreaks(by: speaker) == LineBreakRule(isPlain: true, isAsked: false), "\(speaker)")
+        }
+        for speaker in [RequestSpeaker.overheard, .loudspeaker] {
+            #expect(await Self.document().lineBreaks(by: speaker) == LineBreakRule(isPlain: false, isAsked: true), "\(speaker)")
+        }
+        for screen in [Self.document(height: 120), Self.document("Mensagem"), Self.document().with { $0.flows = [.messaging] },
+                       Self.document(beside: [StepScreen.button("go", "Enviar", at: 900, 90)]), Self.document(beside: [StepScreen.button("go", "Send", at: 900, 90)])] {
+            #expect(await screen.lineBreaks(by: .person) == LineBreakRule(isPlain: false, isAsked: true), "\(screen.nodes[1].kids[1].name ?? "")")
+        }
+    }
+
     @Test("a box that writes to somebody, or a page with what sends, buys or accepts, asks")
     func notADocument() async {
         for screen in [Self.document(height: 120), Self.document("Mensagem"), Self.document("Write a comment"), Self.document("Terminal"),

@@ -90,6 +90,45 @@ struct ConfirmationQuestionTests {
         #expect(question.count < 100)
     }
 
+    /// A text gives way to another. The pill shows what goes and what comes; what goes was read in the field, so no voice reads it aloud.
+    @Test func aTextInThePlaceOfAnotherNamesBoth() {
+        let body = element(.textArea, label: "Corpo", app: Self.notes), place = context(Self.notes, element: body)
+        func asked(_ placement: TextPlacement, _ new: String, _ language: String, _ place: SafetyContext) -> (said: String, shown: String?) {
+            var step = ActionStep(id: UUID(), action: .typeText(text: new, into: .focused), origin: .planner)
+            step.textPlacement = placement
+            return (ConfirmationQuestion.text(for: step.action, replacing: step.replacement, context: place, preferredLanguages: [language]),
+                    ConfirmationQuestion.shown(for: step.action, replacing: step.replacement, context: place, preferredLanguages: [language]))
+        }
+        let poem = "O mar acorda cedo\ne chama a lua", other = "A chuva desce"
+        let portuguese = asked(.replacing(poem), other, "pt-BR", place), english = asked(.replacing(poem), other, "en-US", place)
+        #expect(portuguese.shown == "Trocar “O mar acorda cedo e chama a lua” por “A chuva desce” no campo “Corpo” em Notas?")
+        #expect(english.shown == "Replace “O mar acorda cedo e chama a lua” with “A chuva desce” in the “Corpo” field in Notas?")
+        #expect(portuguese.said == "Trocar o texto por “A chuva desce” no campo “Corpo” em Notas?")
+        #expect(english.said == "Replace the text with “A chuva desce” in the “Corpo” field in Notas?")
+        // Of the person's own text only what changes, and one question alone when it is also what they have selected.
+        let mine = "Ontem eu comprei pão na padaria", changed = "Ontem eu comprei leite na padaria"
+        var selected = place
+        selected.target.surroundings.selectedText = .something(mine)
+        for place in [place, selected] {
+            let theirs = asked(.instead(of: mine), changed, "pt-BR", place)
+            #expect(theirs.shown == "Trocar “pão” por “leite” no campo “Corpo” em Notas?" && theirs.said == "Trocar o texto por “leite” no campo “Corpo” em Notas?")
+        }
+        let long = String(repeating: "palavra ", count: 60)
+        for language in ["pt-BR", "en-US"] {
+            let asked = asked(.replacing(long), long + "fim", language, place)
+            #expect(asked.said.count < 130 && (asked.shown?.count ?? 0) > 400 && (asked.shown?.count ?? 0) < 500, "both are cut")
+        }
+        // Return sends in a chat, and the question goes on saying that it will be pressed.
+        let chat = SafetyContext(target: TargetContext(app: Self.browser, element: body, sensitiveFlows: [.messaging]), now: Date(timeIntervalSince1970: 1))
+        #expect(asked(.replacing(other), poem, "pt-BR", chat).said.contains("e apertar Return") && asked(.replacing(other), poem, "en-US", chat).said.contains("and press Return"))
+        #expect(!asked(.replacing(other), poem, "pt-BR", place).said.contains("Return") && !asked(.replacing(other), poem, "en-US", place).said.contains("Return"))
+        // With nothing to take away it is the question of any text.
+        #expect(asked(.replacing(poem + "\n"), poem, "pt-BR", place).said.hasPrefix("Escrever “O mar acorda cedo") && asked(.replacing(""), other, "en-US", place).said.hasPrefix("Type “A chuva desce”"))
+        #expect(asked(.instead(of: other), other + " devagar", "pt-BR", place).said.hasPrefix("Escrever “A chuva desce devagar”"))
+        let secret = asked(.replacing("hunter2"), "abacaxi", "pt-BR", context(Self.browser, element: element(.textField, label: "Senha", app: Self.browser), secure: true))
+        #expect(secret.shown == nil && !secret.said.contains("hunter2") && !secret.said.contains("abacaxi"))
+    }
+
     @Test func passwordValueIsNeverShown() {
         let field = element(.textField, label: "Senha", app: Self.browser)
         let question = Self.portuguese(

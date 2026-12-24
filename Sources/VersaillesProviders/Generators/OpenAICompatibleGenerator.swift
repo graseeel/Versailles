@@ -453,10 +453,11 @@ public struct OpenAICompatibleGenerator: GeneratorProvider, Sendable {
                     }
                 }
 
-                if includeToolCalls,
-                   let finishReason = choice["finish_reason"] as? String,
-                   finishReason == "tool_calls" || finishReason == "stop" {
-                    events.append(contentsOf: state.toolCalls.finalizeAll().map { .toolCallCompleted($0) })
+                if let finishReason = choice["finish_reason"] as? String {
+                    state.stopReason = finishReason
+                    if includeToolCalls, finishReason == "tool_calls" || finishReason == "stop" {
+                        events.append(contentsOf: state.toolCalls.finalizeAll().map { .toolCallCompleted($0) })
+                    }
                 }
             }
         }

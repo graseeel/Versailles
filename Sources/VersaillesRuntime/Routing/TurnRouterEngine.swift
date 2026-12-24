@@ -1139,7 +1139,7 @@ public struct TurnRouterEngine: TurnRouting, Sendable {
         // the gate), never as clean evidence.
         let parser = planParser.answering(generationRequest, imageFrameInPoints: screenImageFrameInPoints)
         let stream = parser.parse(
-            guardedGeneration(generator, generationRequest, round: 0),
+            guardedGeneration(generator, generationRequest, round: 0, isInDoubt: transcript.goesOn == .perhaps),
             snapshot: snapshot,
             snapshotGeneration: snapshotGeneration ?? 0
         )
@@ -1154,14 +1154,15 @@ public struct TurnRouterEngine: TurnRouting, Sendable {
     func guardedGeneration(
         _ generator: any GeneratorProvider,
         _ request: GenerationRequest,
-        round: Int
+        round: Int,
+        isInDoubt: Bool = false
     ) -> AsyncThrowingStream<GenerationEvent, Error> {
         // The new try after a late answer goes to the next text model in the list, or to the same one on a new
         // connection (`TextModelRetry`); the log line names the one that was asked.
         let (stream, called) = TextModelRetry.generate(generator, request)
         return TextModelWait.guarding(
             stream,
-            limits: textModelWait.forAttempt(newTry: TextModelRetry.isSecondAttempt),
+            limits: isInDoubt ? textModelWait.inDoubt : textModelWait.forAttempt(newTry: TextModelRetry.isSecondAttempt),
             providerID: called.id.rawValue,
             providerName: called.displayName,
             round: round,

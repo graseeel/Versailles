@@ -88,9 +88,15 @@ Os verbos novos ficam em `CalledByName.pageOrders`, fora de `imperatives`, que o
 - o Mac estava em silêncio, ou a voz foi medida como de alguém na sala;
 - não é claramente para alguém de lá (`OpenMicrophoneFilter.isForTheRoom`): parente, coisa da casa, corpo, "você", "a gente", quem é chamado, recado para "ele" ou "ela". Depois de uma troca sobre mensagem ou e-mail, o recado é para o app escrever;
 - não é uma parada sozinha ("para", "chega", "cancela isso", "pode parar", `StopPhrases.onlyStops`): sem nada rodando não há o que parar, e isso nunca vira turno do modelo. "Pode cancelar" e "chega mais" dizem mais que isso, e vão;
-- não tem segredo, não é só agradecimento, e não é um som, um "sim" ou um "não" solto, a não ser depois de uma pergunta.
+- não tem segredo nem nome de documento ou de conta do banco ("CPF", "minha identidade", "driver's license", "SSN", "agência e conta"), com o número em algarismos ou por extenso;
+- não é só conversa ("valeu", "ah, oi!", "nossa, que incrível!"), e não é um som, um "sim" ou um "não" solto, a não ser depois de uma pergunta;
+- na frente não há gerenciador de senhas, campo de senha em foco, Terminal, nem página de banco ou de compra. Isso quem vê é a sessão, antes de chamar o modelo: termina em silêncio e esquece a última troca. Um pedido que acaba num desses lugares também não deixa troca para continuar.
 
-O modelo tem uma saída a mais, `not-for-me`, que termina em silêncio. Também terminam em silêncio a conversa fiada, o "não sei" e o "não consigo" dele, e uma resposta falada a quem não perguntou nada. Para essas falas não há gramática local, rascunho, busca na web nem movimento do mouse. Duas seguidas que não eram com o app fecham esse modo até a próxima troca.
+O modelo tem uma saída a mais, `not-for-me`, que termina em silêncio. Também terminam em silêncio a conversa fiada, o "não sei" e o "não consigo" dele, e uma resposta falada a quem não perguntou nada. Para essas falas não há gramática local, resposta pronta, rascunho, busca na web nem movimento do mouse. Duas recusas seguidas do modelo fecham esse modo até a próxima troca.
+
+Ele tem 3 s para a primeira linha (`TextModelWaitLimits.firstLineInDoubt`); passou, silêncio. Falha de rede, resposta que não veio e alguém que chamou no meio não contam como recusa.
+
+Até o modelo aceitar, nada aparece, e uma resposta que já estava na tela fica como está. A escuta do nome continua: "Versailles, abre o Safari", ou o atalho, larga a dúvida e é atendido na hora ([`contratos.md`](contratos.md) §6.1).
 
 ## 2. Parar e pausar (pt-BR e en)
 

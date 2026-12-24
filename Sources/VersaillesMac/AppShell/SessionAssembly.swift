@@ -416,12 +416,14 @@ public struct SessionAssembly: Sendable {
 
     /// Create a fresh stream subscription only for an explicitly invoked, authorized session.
     /// `listener`: what the request's microphone is read with, when it is more than `speech` alone (`HeldSecondHearing`).
+    /// `mayTakeWordsInDoubt`: as `SessionCoordinator.Dependencies.mayTakeWordsInDoubt`.
     @MainActor
     public func makeSession(router: any TurnRouter, speech: any SpeechToTextProvider,
                             listener: (any SpeechToTextProvider)? = nil,
                             synthesis: (any TextToSpeechProvider)?, silent: Bool,
                             events: EventBus, reopenListeningOnAsk: Bool = false,
-                            answerShortcut: String? = nil) throws -> SessionCoordinator {
+                            answerShortcut: String? = nil,
+                            mayTakeWordsInDoubt: (@Sendable () async -> Bool)? = nil) throws -> SessionCoordinator {
         let filtered = try filteredActivity()
         VoiceInTheRoom.compareWords(with: speech)
         let executor = ActionExecutor(input: input, applications: applications,
@@ -452,7 +454,7 @@ public struct SessionAssembly: Sendable {
             diagnostics: { ShortcutTrace.log($0) }, frontWaiter: WorkspaceFrontApplicationWaiter(),
             newItemMenuProbe: AXNewItemMenuProbe(), stopListener: stopListener,
             mediaPlayback: mediaPlayback, recentRequest: recentRequest,
-            measureVoice: { await VoiceInTheRoom.measure($0, at: $1) }),
+            measureVoice: { await VoiceInTheRoom.measure($0, at: $1) }, mayTakeWordsInDoubt: mayTakeWordsInDoubt),
             configuration: .init(silentMode: silent, reopenListeningOnAsk: reopenListeningOnAsk,
                                  answerShortcut: answerShortcut),
             applicationResolver: installedApplications.map(RoutingServices.resolver))

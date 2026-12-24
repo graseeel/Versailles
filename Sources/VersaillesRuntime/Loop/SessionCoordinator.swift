@@ -4090,6 +4090,8 @@ public actor SessionCoordinator {
         // M8: a step of the plan could not be read. The steps after it in the same answer are kept, not run
         // blind, and ONE new round is asked for that step; the kept steps run after it (`answerThenKept`).
         var unreadableRepairUsed = false
+        // That round was asked for a whole answer with nothing readable in it, and not for a step.
+        var unreadWholeAnswer = false
         var pendingPlannerNote: String?
         var pendingKeptSteps: [PlannedStep]?
         var keptStepIDs: Set<UUID> = []
@@ -4171,8 +4173,6 @@ public actor SessionCoordinator {
             // Read ahead only where the next round can be asked for early.
             let answer = asksAhead ? PlannerAnswerAhead(stream) : nil
             var stepsTaken = 0
-            // Lines of this answer that could not be read; with no step at all, no new round is asked for.
-            var streamLineErrors = 0
             // Steps the model wrote in THIS answer that started on the screen (the request's own local steps do not
             // count: they are in the history the new try is asked with). While it is 0, a late answer can be asked
             // again without repeating anything that acted.
@@ -4263,23 +4263,27 @@ public actor SessionCoordinator {
                         && transcript.goesOn != .perhaps
                     if case let .answering(answer) = plannedStep {
                         // A step refused on the way is what the person will be told: no answer is begun over it. Nor is one that
-                        // will be asked for again.
+                        // will be asked for again. A refusal waits to be whole: what comes after it may be what takes it back.
                         guard untoldRefusal == nil, unreadableLines.isEmpty,
-                              !mayDoubt || ends.isSpent || doubt(.answer(answer.text), ends, worked: worked) == nil else { continue }
+                              !mayDoubt || ends.isSpent
+                                || !EndCheck.mayRefuse(answer.text) && doubt(.answer(answer.text), ends, worked: worked) == nil else { continue }
                         await showAnswer(answer, isComplete: false, generation: generation)
                         continue
                     }
 
                     if case let .lineError(lineError) = plannedStep {
-                        streamLineErrors += 1
                         if unreadableRepairUsed {
                             // The one new round for an unreadable step is spent: stop here, before anything
                             // after this line runs.
                             diagnose("planner round=\(iteration) unreadable step again line=\(lineError.lineNumber); turn stopped")
                             launchDetachedTeardownIfActive(generation: generation)
-                            await presentFailure(PlannerRoundPolicy.unreadableAgainMessage(), generation: generation)
+                            await presentFailure(
+                                !unreadWholeAnswer ? PlannerRoundPolicy.unreadableAgainMessage()
+                                    : executedSteps == 0 ? SpokenMessages.plannerGaveNoAction() : PlannerRoundPolicy.unreadableAfterStepsMessage(),
+                                generation: generation
+                            )
                             guard canContinueGeneration(generation) else { return }
-                            await emitTiming(stage: .turnFinished, detail: "failed")
+                            await emitTiming(stage: .turnFinished, detail: unreadWholeAnswer ? "nothing-done" : "failed")
                             await transition(to: .idle, detail: nil, expectedGeneration: generation)
                             return
                         }
@@ -4662,6 +4666,11 @@ public actor SessionCoordinator {
                 launchDetachedTeardownIfActive(generation: generation)
                 await emitTiming(stage: .turnFinished, detail: cancellationFinishDetail(generation: generation))
                 return
+            } catch VersaillesError.invalidInput where !unreadableLines.isEmpty && !isUnaddressed {
+                // So many unreadable lines in a row that the parser gave the answer up: it ends there, and none of what came between
+                // them is worth keeping.
+                guard !Task.isCancelled, activeTurnGeneration == generation else { return }
+                heldAfterUnreadable.removeAll()
             } catch {
                 guard !Task.isCancelled, activeTurnGeneration == generation else { return }
                 // With no model to tell, they are for nobody here, as they were.
@@ -4729,26 +4738,27 @@ public actor SessionCoordinator {
             if !unreadableLines.isEmpty, !sawTerminal, !shouldReplan {
                 let heldActions = heldAfterUnreadable.filter { if case .action = $0 { true } else { false } }
                 if heldActions.isEmpty, streamExecutableActions == 0 {
-                    // Nothing readable at all in this answer: it ends as before (no new round for unreadable
-                    // lines only, `done` after them is a `done` with nothing done).
-                    if heldAfterUnreadable.contains(.control(.done)) { sawTerminal = true }
-                } else {
-                    unreadableRepairUsed = true
-                    pendingPlannerNote = PlannerRoundPolicy.unreadableStepNote(lines: unreadableLines, kept: heldAfterUnreadable)
-                    pendingKeptSteps = heldAfterUnreadable
-                    shouldReplan = true
-                    let keptVerbs = heldAfterUnreadable.map { step -> String in
-                        switch step {
-                        case let .action(action): LoopDiagnostics.verb(of: action.action)
-                        case .control(.done): "done"
-                        default: "other"
-                        }
-                    }
-                    diagnose(
-                        "planner round=\(iteration) unreadable step line=\(unreadableLines[0].lineNumber); "
-                            + "kept=[\(keptVerbs.joined(separator: ","))]; one new round"
-                    )
+                    // Nothing readable at all: the answer is asked for again, once, and a `done` in it ended nothing.
+                    unreadWholeAnswer = true
+                    heldAfterUnreadable.removeAll()
+                    consecutiveNoProgress = 0
                 }
+                unreadableRepairUsed = true
+                pendingPlannerNote = unreadWholeAnswer ? PlannerRoundPolicy.unreadableAnswerNote(lines: unreadableLines)
+                    : PlannerRoundPolicy.unreadableStepNote(lines: unreadableLines, kept: heldAfterUnreadable)
+                pendingKeptSteps = heldAfterUnreadable
+                shouldReplan = true
+                let keptVerbs = heldAfterUnreadable.map { step -> String in
+                    switch step {
+                    case let .action(action): LoopDiagnostics.verb(of: action.action)
+                    case .control(.done): "done"
+                    default: "other"
+                    }
+                }
+                diagnose(
+                    "planner round=\(iteration) unreadable \(unreadWholeAnswer ? "answer" : "step") line=\(unreadableLines[0].lineNumber); "
+                        + "kept=[\(keptVerbs.joined(separator: ","))]; one new round"
+                )
             }
 
             // "Abre as Notas e escreve um poema": in a new note, and never in the one it opened on.
@@ -4775,21 +4785,6 @@ public actor SessionCoordinator {
                     await transition(to: .idle, detail: nil, expectedGeneration: generation)
                     return
                 }
-            }
-
-            if !sawTerminal, !shouldReplan, streamExecutableActions == 0, streamLineErrors > 0 {
-                // An answer of unreadable lines only (`[invalid,invalid,…]`): asking again would pay a whole
-                // new answer, often the same long text broken the same way (5.0, 5.1). End the turn instead.
-                diagnose("planner round=\(iteration) unreadable answer lines=\(streamLineErrors); no new round")
-                launchDetachedTeardownIfActive(generation: generation)
-                await presentFailure(
-                    executedSteps == 0 ? SpokenMessages.plannerGaveNoAction() : PlannerRoundPolicy.unreadableAfterStepsMessage(),
-                    generation: generation
-                )
-                guard canContinueGeneration(generation) else { return }
-                await emitTiming(stage: .turnFinished, detail: "nothing-done")
-                await transition(to: .idle, detail: nil, expectedGeneration: generation)
-                return
             }
 
             if !sawTerminal {
@@ -5470,7 +5465,14 @@ public actor SessionCoordinator {
         var scroll: ScrollChoice?
         // What the observer said about that element (hidden value, password field), read with it.
         let resolvedMetadata: ObservationMetadata?
+        // The items of a drag written by their references, proved as a click on each would be.
+        let dragged: [ScreenElement?]
         do {
+            dragged = try DragByReference.named(by: step, on: currentObservation)
+            for end in dragged.compactMap({ $0 }) {
+                try await (dependencies.observer as? any DetailedObserver)?.validateElementReferences(
+                    in: .click(target: .element(end.id), button: .left, count: 1), generation: step.provenance?.snapshotGeneration ?? 0)
+            }
             let directlyResolved = try resolveAndValidateElementReferences(
                 in: step.action,
                 snapshot: currentObservation?.snapshot
@@ -5606,11 +5608,15 @@ public actor SessionCoordinator {
         let endpointHits = await endpointHits(for: step.action)
         let pointHits = endpointHits.compactMap { $0 }
         // What the executor must still find under each point when it acts.
-        let approvedTarget = deletingKeyLanding?.holder ?? resolvedElement ?? pointHitElement(endpointHits.first ?? nil)
-        let approvedDropTarget = endpointHits.count > 1 ? pointHitElement(endpointHits[1]) : nil
+        let underPoints = dragged.indices.map { end in
+            DragByReference.approved(
+                dragged[end], under: endpointHits.indices.contains(end) ? pointHitElement(endpointHits[end]) : nil, in: currentObservation?.snapshot)
+        }
+        let approvedTarget = deletingKeyLanding?.holder ?? resolvedElement ?? underPoints[0]
+        let approvedDropTarget = underPoints[1]
         let gateContext = await makeGateContext(
             for: step,
-            resolvedElement: (deletingKeyLanding?.item ?? resolvedElement ?? pointHitElement(Self.preferredPointHit(in: pointHits)))
+            resolvedElement: (deletingKeyLanding?.item ?? resolvedElement ?? pointHitElement(Self.preferredPointHit(in: pointHits)) ?? dragged[0])
                 .map { ListItemName.named($0, in: currentObservation?.snapshot) },
             screenTextInPrompt: screenTextInPrompt,
             pointHits: pointHits
@@ -5681,8 +5687,10 @@ public actor SessionCoordinator {
         // What the executor would refuse anyway is refused now, never after the person said yes.
         // A blocked step keeps the gate's own answer. An element seen at a point but cut from the reading
         // (N6) is refused first, with its own message; an own-UI hit is the gate's to judge.
-        let seenButCut = pointHits.contains { hit in
-            !hit.isOwnVersaillesUI && pointHitElement(hit) == nil
+        // The item a drag names was checked itself, and the executor finds out whether what is there is a part of it.
+        let seenButCut = zip(endpointHits, dragged).contains { hit, named in
+            hit?.isOwnVersaillesUI == false && pointHitElement(hit) == nil
+                && named.map { DragByReference.answers(for: $0, on: currentObservation) } != true
         }
         if !Self.isBlock(decision), let refusal = (seenButCut ? StepRefusal.unseenElement(at: step.action) : nil)
             ?? StepRefusal.check(step.action, target: approvedTarget, application: gateContext.focusedApp) {

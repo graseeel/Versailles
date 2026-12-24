@@ -135,16 +135,16 @@ struct PlannerRetestLoopTests {
         trace(model, run)
     }
 
-    @Test("M8: an answer of unreadable lines only still ends without a new round")
-    func unreadableOnlyStillEndsTheTurn() async {
+    @Test("M8: an answer of unreadable lines only is asked for again, and its `done` ended nothing")
+    func unreadableOnlyIsAskedAgain() async {
         let model = TimedPlannerModel(rounds: [
-            ["Claro! Vou escrever o texto agora.", "done"],
+            ["Claro! Vou escrever.", "done"],
             ["press cmd+n", "done"],
         ])
         let run = await model.run("escreve um poema no documento aberto")
 
-        #expect(run.executedVerbs.isEmpty)
-        #expect(model.account.calls == 1)
+        #expect(run.executedVerbs == ["press"])
+        #expect(model.account.calls == 2)
         trace(model, run)
     }
 

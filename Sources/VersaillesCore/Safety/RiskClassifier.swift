@@ -158,7 +158,8 @@ public enum RiskClassifier {
             }
             // An item's own way to be deleted ("lixo", in the notes): what a Delete on its row does.
             if AskedDeletion.deletes(name) {
-                return deletesForGood(name, context) ? (.high, [.permanentDelete]) : (.medium, [.possibleDataLoss])
+                let isGone = deletesForGood(name, context) || AskedDeletion.deletesTheItem(name) && !isKept(context)
+                return isGone ? (.high, [.permanentDelete]) : (.medium, [.possibleDataLoss])
             }
             return (.medium, [.unknownTarget])
         case let .press(combo):
@@ -467,7 +468,7 @@ public enum RiskClassifier {
         case "w" where combo.modifiers == [.command]:
             return (.medium, [.possibleDataLoss])
         case "delete" where combo.modifiers == [.command]:
-            if saysForGood(context) { return (.high, [.permanentDelete]) }
+            if saysForGood(context) || isListItem(context.target.element) && !isKept(context) { return (.high, [.permanentDelete]) }
             return (.medium, [.possibleDataLoss])
         case "delete" where combo.modifiers.contains(.command)
             && !combo.modifiers.isDisjoint(with: [.option, .shift])
@@ -483,7 +484,7 @@ public enum RiskClassifier {
         case "delete" where combo.modifiers.isEmpty && isListItem(context.target.element),
              "forward-delete" where combo.modifiers.isEmpty && isListItem(context.target.element):
             // On a selected note, message or reminder the key deletes the item, not a letter (G4, 21/12/2026).
-            return context.target.surroundings.isAmongDeletedItems ? (.high, [.permanentDelete]) : (.medium, [.possibleDataLoss])
+            return context.target.surroundings.isAmongDeletedItems || !isKept(context) ? (.high, [.permanentDelete]) : (.medium, [.possibleDataLoss])
         case "q" where combo.modifiers == [.command]:
             return (.medium, [.possibleDataLoss])
         case "escape" where combo.modifiers.contains(.command) && combo.modifiers.contains(.option):
@@ -857,6 +858,12 @@ public enum RiskClassifier {
         return containsAny(surfaceText, [
             "force quit", "force quit applications", "forcar encerramento", "forcar encerramento de aplicativos",
         ])
+    }
+
+    /// Whether an item deleted there is known to stay somewhere: in one of the Mac's own applications that keep it, or in one whose window shows
+    /// the place. Anywhere else nobody knows of a way back, and it is asked about like what has none.
+    private static func isKept(_ context: SafetyContext) -> Bool {
+        AskedDeletion.isKept(by: context.target.app) || context.target.surroundings.showsWhereDeletedThingsStay
     }
 
     /// Whether what is around Cmd+Delete says that it deletes for good.

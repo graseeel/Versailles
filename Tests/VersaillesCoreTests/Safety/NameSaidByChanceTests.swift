@@ -4,9 +4,10 @@ import Testing
 
 private let now = Date(timeIntervalSince1970: 1_700_000_000)
 private let app = AppRef(bundleID: "com.example.tool", name: "Tool", pid: 9)
+private let finder = AppRef(bundleID: "com.apple.finder", name: "Finder", pid: 10)
 
 private func runs(_ request: String, title: String?, label: String? = nil, role: ElementRole = .button, line: String = "click @e1",
-                  flows: Set<SensitiveFlow> = []) throws -> Bool {
+                  in app: AppRef = app, flows: Set<SensitiveFlow> = []) throws -> Bool {
     var element = ScreenElement(id: ElementID(rawValue: "e1"), role: role, rawRole: "AX", title: title,
                                 frame: Rect(x: 10, y: 10, width: 90, height: 30), isEnabled: true, isFocused: true, actions: ["AXPress"], app: app)
     element.label = label
@@ -77,7 +78,8 @@ struct IntoTheTrashTests {
     func isAnOrdinaryDeletion(_ request: String) throws {
         #expect(try runs(request, title: "Apagar"))
         #expect(try runs(request, title: "Mover para o Lixo"))
-        #expect(try runs(request, title: "nota.pdf", role: .row, line: "press cmd+delete"))
+        #expect(try runs(request, title: "nota.pdf", role: .row, line: "press cmd+delete", in: finder))
+        #expect(try !runs(request, title: "nota.pdf", role: .row, line: "press cmd+delete"), "nobody knows whether this one has a Trash")
     }
 
     @Test(arguments: [

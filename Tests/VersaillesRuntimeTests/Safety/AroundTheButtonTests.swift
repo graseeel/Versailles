@@ -157,6 +157,101 @@ struct AroundTheButtonTests {
         }
     }
 
+    private static func leftOut(_ screen: AccessibilitySnapshot) -> AccessibilitySnapshot {
+        var screen = screen
+        screen.offscreenLeftOut = true
+        return screen
+    }
+
+    @Test("a part out of sight that was not read: what is around the button is read again, and asks only for what is there")
+    func outOfSight() async {
+        let screen = Self.post(), unseen = Self.leftOut(screen), accepting = Self.post(inside: [PostScreens.text("t", "Ao postar, você aceita o regulamento", at: 420, 270)])
+        for speaker in Self.near {
+            func posts(_ piece: AccessibilitySnapshot?, on reading: AccessibilitySnapshot) async -> Bool { await Self.runs(Self.click, on: reading, said: "clica em postar", by: speaker, readAround: { _ in piece }) }
+            #expect(await posts(screen, on: unseen))
+            for piece in [accepting, Self.cut(accepting), Self.leftOut(accepting)] { #expect(await !posts(piece, on: unseen), "what was read of it is enough") }
+            // A heavy page may never come whole, and the person chose not to be asked.
+            for piece in [nil, Self.cut(screen), Self.leftOut(screen)] { #expect(await posts(piece, on: unseen)) }
+            // Something in sight was not read either: in doubt it asks.
+            for piece in [nil, Self.cut(screen)] { #expect(await !posts(piece, on: Self.cut(unseen))) }
+        }
+    }
+
+    /// A line of text in focus, and a button beside it.
+    private static func line(_ button: String?, name: String = "Quantidade", role: ElementRole = .textField) -> AccessibilitySnapshot {
+        PostScreens.screen("Página", [PostScreens.group("g", Rect(x: 400, y: 280, width: 600, height: 80), [field(role, name, at: 300, focused: true, value: "1")]
+            + (button.map { [PostScreens.button("b", $0, at: 840, 300)] } ?? []))])
+    }
+
+    @Test("the button of the field was left out of the reading: whoever speaks, it is looked for again and judged")
+    func theButtonLeftOut() async throws {
+        let enter = try #require(Action(line: "press return"))
+        for reading in [Self.cut(Self.line(nil)), Self.leftOut(Self.line(nil))] {
+            for (button, before) in [("Excluir permanentemente", ConfirmationPreferences.default.asksBefore), ("Comprar", [.payOrBuy])] {
+                for speaker in Self.everybody {
+                    for asks in [true, false] {
+                        #expect(await !Self.runs(enter, on: reading, said: "aperta o enter", by: speaker, asks: asks, before: before, readAround: { _ in Self.line(button) }), "\(button) \(speaker) \(asks)")
+                    }
+                }
+                #expect(await !Self.runs(enter, on: reading, said: "aperta o enter", by: .person, before: before, readAround: { _ in Self.cut(Self.line(button)) }), "\(button), in a piece cut too")
+            }
+            // Nothing found, or nothing read: the shortcut is not asked, as before.
+            for piece in [Self.line("Salvar"), Self.line("Enviar"), Self.line(nil), Self.cut(Self.line(nil)), nil] {
+                for asks in [true, false] { #expect(await Self.runs(enter, on: reading, said: "aperta o enter", by: .person, asks: asks, readAround: { _ in piece }), "\(asks)") }
+            }
+        }
+    }
+
+    @Test("the button is looked for once, and only for a key that may press one")
+    func onlyForItsField() async throws {
+        let enter = try #require(Action(line: "press return")), typing = try #require(Action(line: #"type "oi""#))
+        func asked(_ action: Action, _ screen: AccessibilitySnapshot, by speaker: RequestSpeaker = .person, asks: Bool = true) async -> [String] {
+            let asked = Asked()
+            _ = await Self.runs(action, on: screen, said: "aperta o enter", by: speaker, asks: asks, readAround: { await asked.add($0); return nil })
+            return await asked.ids
+        }
+        for speaker in Self.everybody {
+            for asks in [true, false] {
+                #expect(await asked(enter, Self.cut(Self.line(nil)), by: speaker, asks: asks) == ["1/f"], "\(speaker) \(asks)")
+                #expect(await asked(enter, Self.leftOut(Self.line(nil)), by: speaker, asks: asks) == ["1/f"], "\(speaker) \(asks)")
+            }
+        }
+        #expect(await asked(enter, Self.line(nil)).isEmpty, "the reading is whole")
+        #expect(await asked(enter, Self.cut(Self.line("Comprar"))).isEmpty, "it was found")
+        #expect(await asked(typing, Self.cut(Self.line(nil))).isEmpty, "nothing is pressed")
+        #expect(await asked(enter, Self.cut(Self.line(nil, name: "Buscar produtos"))).isEmpty, "a search")
+        #expect(await asked(enter, Self.cut(Self.line(nil, name: "Mensagem", role: .textArea))).isEmpty, "there Return is a new line, or sends")
+    }
+
+    /// Publishing, an e-mail, a search, a profile and a chat, with what else is beside each.
+    private static var everyDay: [(name: String, nodes: [Node], button: String)] {
+        func write(_ name: String, focused: Bool = true) -> Node { field(.textArea, name, at: 300, focused: focused, value: "oi") }
+        func line(_ name: String, at y: Double = 260, focused: Bool = true) -> Node { field(.textField, name, at: y, focused: focused, value: "Ana") }
+        func buttons(_ names: [String]) -> [Node] { names.enumerated().map { PostScreens.button("b\($0)", $1, at: 440 + 100 * Double($0), 360) } }
+        return [
+            ("publicar", [write("No que você está pensando?")] + buttons(["Postar", "Salvar rascunho"]), "Postar"), ("post", [write("What is on your mind?")] + buttons(["Post", "Save draft"]), "Post"),
+            ("correio", [line("Para", at: 220, focused: false), line("Assunto"), write("Texto", focused: false)] + buttons(["Enviar", "Excluir rascunho"]), "Enviar"),
+            ("mail", [line("To", at: 220, focused: false), line("Subject"), write("Body", focused: false)] + buttons(["Send", "Delete draft"]), "Send"),
+            ("busca", [line("Buscar produtos")] + buttons(["Buscar", "Comprar"]), "Buscar"), ("search", [line("Search products")] + buttons(["Search", "Buy now"]), "Search"),
+            ("perfil", [line("Nome")] + buttons(["Salvar perfil", "Excluir conta"]), "Salvar perfil"), ("profile", [line("Name")] + buttons(["Save profile", "Delete account"]), "Save profile"),
+            ("conversa", [write("Mensagem")] + buttons(["Enviar", "Excluir conversa"]), "Enviar"), ("chat", [write("Message")] + buttons(["Send", "Delete chat"]), "Send"),
+        ]
+    }
+
+    @Test("what is done all day long goes with no question, by the key and by the click")
+    func allDayLong() async throws {
+        let enter = try #require(Action(line: "press return")), click = Action.performElementAction(ElementID(rawValue: "1/b0"), name: "AXPress")
+        for (name, nodes, button) in Self.everyDay {
+            let whole = PostScreens.screen("Página", [PostScreens.group("g", Rect(x: 400, y: 200, width: 600, height: 220), nodes)])
+            for screen in [whole, Self.leftOut(whole)] {
+                for (speaker, asks) in [(RequestSpeaker.person, true), (.person, false), (.caller, false), (.anyone, false)] {
+                    #expect(await Self.runs(enter, on: screen, said: "aperta o enter", by: speaker, asks: asks), "\(name) \(speaker) \(asks): the key")
+                    #expect(await Self.runs(click, on: screen, said: "clica em \(button.lowercased())", by: speaker, asks: asks), "\(name) \(speaker) \(asks): the click")
+                }
+            }
+        }
+    }
+
     @Test("a text sent to the button goes when the click goes, with the question off too")
     func typedOnTheButton() async {
         let typing = Action.typeText(text: "oi", into: .element(ElementID(rawValue: "1/b")))

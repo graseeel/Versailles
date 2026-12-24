@@ -205,8 +205,8 @@ struct KeyOnAButtonTests {
 
     @Test("between two answers, the one that stops more")
     func theStricter() {
-        func answer(_ verdict: SafetyVerdictKind, _ risk: RiskLevel, _ name: String, byVoice: Bool = true, remembers: Bool = true) -> SafetyEvaluation {
-            SafetyEvaluation(verdict: verdict, risk: risk, reasons: [.send], summary: name, requiresPhysicalConfirmation: !byVoice, voiceConfirmationAllowed: byVoice,
+        func answer(_ verdict: SafetyVerdictKind, _ risk: RiskLevel, _ name: String, _ reasons: [SafetyReason] = [.send], byVoice: Bool = true, remembers: Bool = true) -> SafetyEvaluation {
+            SafetyEvaluation(verdict: verdict, risk: risk, reasons: reasons, summary: name, requiresPhysicalConfirmation: !byVoice, voiceConfirmationAllowed: byVoice,
                              sessionRememberAllowed: remembers, voiceApproval: .needed(for: [.send]))
         }
         #expect(KeyOnAButton.stricter(answer(.allow, .high, "key"), answer(.confirm, .low, "click")).summary == "click")
@@ -218,6 +218,52 @@ struct KeyOnAButtonTests {
         let both = KeyOnAButton.stricter(answer(.confirm, .high, "key", byVoice: false, remembers: false), answer(.confirm, .high, "click"))
         #expect(both.summary == "click" && both.requiresPhysicalConfirmation && !both.voiceConfirmationAllowed && !both.sessionRememberAllowed)
         #expect(both.voiceApproval == .byHand)
+        // A key in a field: the question names the button, and nothing of what the key has at stake is lost.
+        let named = KeyOnAButton.stricter(answer(.confirm, .high, "key", byVoice: false), answer(.confirm, .low, "click", []), namesTheButton: true)
+        #expect(named.summary == "click" && named.risk == .high && named.reasons == [.send] && named.requiresPhysicalConfirmation && named.voiceApproval == .byHand)
+        #expect(KeyOnAButton.stricter(answer(.confirm, .low, "key"), answer(.confirm, .high, "click", [.purchase]), namesTheButton: true).reasons == [.purchase])
+        #expect(KeyOnAButton.stricter(answer(.block, .low, "key"), answer(.confirm, .high, "click"), namesTheButton: true).summary == "key")
+    }
+
+    @Test("the question names the button of the field, and takes the yes that both need", arguments: [
+        ("Aceitar contrato", RequestSpeaker.caller, VoiceApproval.byName), ("Aceitar contrato", .anyone, .byName), ("Excluir", .caller, .withTheShortcut), ("Excluir", .anyone, .withTheShortcut),
+        ("Enviar convite", .caller, .alone), ("Accept offer", .caller, .byName), ("Delete", .caller, .withTheShortcut),
+    ])
+    func itsQuestion(_ name: String, _ speaker: RequestSpeaker, _ needed: VoiceApproval) throws {
+        var field = Self.target(.button, "")
+        field.element = ScreenElement(id: ElementID(rawValue: "f"), role: .textField, rawRole: "AXTextField", label: "Nome completo", app: Self.app)
+        field.sensitiveFlows = [.messaging]
+        // What is written in the field is not all that goes.
+        field.surroundings.outgoing = .init(text: "Ana Lima", isTypedByTheStep: true)
+        let button = Self.target(.button, name)
+        let click = ConfirmationQuestion.text(for: Self.click, context: SafetyContext(target: button, now: Date(timeIntervalSince1970: 0)))
+        for line in ["press return", #"type "Ana Lima\n""#] {
+            let key = try #require(Action(line: line), "\(line)")
+            let alone = Self.judge(key, "aperta o enter", on: field, by: speaker)
+            #expect(alone.verdict == .confirm && !alone.summary.contains(name) && alone.voiceApproval == .alone, "\(line)")
+            var beside = field
+            beside.returnButton = button.element
+            let asked = Self.judge(key, "aperta o enter", on: beside, by: speaker)
+            #expect(asked.verdict == .confirm && asked.risk >= alone.risk, "\(line)")
+            #expect(asked.summary == click && click.contains("“\(name)”") && asked.shown == nil, "\(line): \(asked.summary)")
+            #expect(asked.voiceApproval == needed && asked.voiceConfirmationAllowed && !asked.requiresPhysicalConfirmation, "\(line): \(asked.voiceApproval)")
+        }
+    }
+
+    @Test("a text that asks for what it says keeps its own question")
+    func itsOwnQuestion() throws {
+        var field = Self.target(.button, "")
+        field.element = ScreenElement(id: ElementID(rawValue: "f"), role: .textField, rawRole: "AXTextField", label: "Nome completo", app: Self.app)
+        field.returnButton = Self.element(.button, "Aceitar contrato")
+        let typed = Self.judge(try #require(Action(line: #"type "ana@example.com\n""#)), "resume a página", on: field, by: .person, origin: .planner)
+        #expect(typed.verdict == .confirm && typed.reasons.contains(.personalDataInput) && !typed.summary.contains("Aceitar contrato"), "\(typed.summary)")
+    }
+
+    @Test("a key on a button in focus keeps its own question, which names it too", arguments: ["Abrir", "Reproduzir", "Open"])
+    func onTheButtonItself(_ name: String) throws {
+        let asked = Self.judge(try #require(Action(line: "press cmd+return")), "resume a página", on: Self.target(.button, name), by: .person, origin: .planner, before: Set(ConfirmationCategory.allCases))
+        #expect(asked.verdict == .confirm && asked.reasons.contains(.send), "in many places it sends, whatever has the focus")
+        #expect(asked.summary.contains("Return") && asked.summary.contains("“\(name)”"), "\(asked.summary)")
     }
 
     // MARK: Which button is the field's
@@ -256,15 +302,70 @@ struct KeyOnAButtonTests {
         (["Comprar"], "Comprar"), (["Comprar", "Enviar para um amigo"], "Comprar"), (["Cancelar", "Excluir minha conta"], "Excluir minha conta"),
         (["Adicionar ao carrinho", "Comprar"], "Comprar"), (["Salvar para depois", "Comprar"], "Comprar"), (["Copiar link", "Convidar"], "Convidar"), (["Baixar", "Pagar"], "Pagar"),
         (["Fechar", "Aceitar contrato"], "Aceitar contrato"), (["Sair da conta", "Convidar"], "Convidar"), (["Close without saving", "Buy now"], "Buy now"), (["Confirmar"], "Confirmar"),
-        (["Send invite"], "Send invite"), (["Assinar"], "Assinar"),
+        (["Send invite"], "Send invite"), (["Assinar"], "Assinar"), (["Sign"], "Sign"), (["Sign document"], "Sign document"), (["Adopt and sign"], "Adopt and sign"),
+        (["Adicionar membro"], "Adicionar membro"), (["Add collaborator", "Save"], "Add collaborator"), (["Dar lance"], "Dar lance"), (["Make offer"], "Make offer"),
     ])
     func itsButton(_ after: [String], _ button: String) { #expect(Self.returnButton(after: after) == button) }
 
     @Test("nothing, when the first command only sends, saves or searches", arguments: [
         [], ["Enviar"], ["Comentar", "Excluir"], ["Salvar", "Excluir conta"], ["Save changes", "Delete account"], ["Buscar", "Comprar"], ["Continuar", "Excluir conta"], ["Entrar", "Convidar"],
-        ["Cancelar"], ["Reproduzir"], ["Sair da conta"],
+        ["Cancelar"], ["Reproduzir"], ["Sair da conta"], ["Sign in", "Delete account"], ["Sign in with a passkey"], ["Sign on", "Buy now"], ["Sign up"], ["Sign out"],
     ] as [[String]])
     func onlySends(_ after: [String]) { #expect(Self.returnButton(after: after) == nil) }
+
+    @Test("a button that keeps, creates, calculates, adds or searches is the one of the field, whatever it says next", arguments: [
+        ["Salvar perfil", "Excluir conta"], ["Calcular frete", "Comprar"], ["Criar projeto", "Excluir projeto"], ["Adicionar tarefa", "Excluir lista"], ["Buscar endereço", "Comprar"],
+        ["Salvar lista", "Excluir lista"], ["Pesquisar na loja", "Comprar"], ["Guardar nome", "Excluir conta"],
+        ["Save profile", "Delete account"], ["Calculate shipping", "Buy now"], ["Create project", "Delete project"], ["Add task", "Delete list"], ["Find address", "Buy now"],
+        ["Save list", "Delete list"], ["Search in store", "Buy now"],
+    ])
+    func takesTheField(_ after: [String]) { #expect(Self.returnButton(after: after) == nil) }
+
+    @Test("one that keeps for another time is passed over", arguments: [
+        ["Salvar para depois", "Comprar"], ["Adicionar ao carrinho", "Comprar"], ["Adicionar à lista", "Comprar"], ["Adicionar aos favoritos", "Comprar"], ["Salvar na lista de desejos", "Comprar"],
+        ["Adicionar produto ao carrinho", "Comprar"], ["Salvar item nos favoritos", "Comprar"], ["Salvar rascunho", "Convidar"], ["Save for later", "Buy now"], ["Add to cart", "Buy now"],
+        ["Adicionar produto à lista", "Comprar"], ["Add item to my list", "Buy now"], ["Add to list", "Buy now"], ["Add to favorites", "Buy now"], ["Add item to wishlist", "Buy now"], ["Save item for later", "Buy now"], ["Save draft", "Invite"], ["Add to my library", "Buy now"],
+    ])
+    func forAnotherTime(_ after: [String]) { #expect(Self.returnButton(after: after) == after.last) }
+
+    @Test("the first word hides nothing that the button does besides", arguments: ["Salvar e pagar", "Salvar e excluir conta", "Criar conta e aceitar termos", "Adicionar pagamento", "Save and pay", "Create account and accept terms"])
+    func doesSomethingElse(_ name: String) { #expect(Self.returnButton(after: [name]) == name) }
+
+    @Test("sharing ends nothing: the button after it counts", arguments: [
+        (["Compartilhar", "Comprar"], "Comprar"), (["Share", "Buy now"], "Buy now"), (["Compartilhar link", "Excluir conta"], "Excluir conta"), (["Compartilhar"], nil), (["Compartilhar", "Enviar"], nil),
+        (["Compartilhar acesso", "Enviar"], "Compartilhar acesso"),
+    ] as [([String], String?)])
+    func onlyShares(_ after: [String], _ button: String?) { #expect(Self.returnButton(after: after) == button) }
+
+    /// A table: a field in the first cell of a row, and the button in another cell, of the same row or of the next. Or a grid, which
+    /// has cells and no rows.
+    private static func inATable(_ name: String, sameRow: Bool = true, holder: ElementRole = .cell, withRows: Bool = true) -> String? {
+        var elements: [ScreenElement] = []
+        func add(_ id: String, _ role: ElementRole, _ name: String? = nil, in parent: String?, depth: Int, at frame: (Double, Double, Double, Double)) {
+            elements.append(ScreenElement(id: ElementID(rawValue: id), role: role, rawRole: "AX\(role)", label: name, frame: Rect(x: frame.0, y: frame.1, width: frame.2, height: frame.3),
+                                          parent: parent.map { ElementID(rawValue: $0) }, depth: depth, app: app))
+        }
+        add("w", .window, in: nil, depth: 0, at: (0, 0, 1440, 900))
+        add("t", .list, in: "w", depth: 1, at: (300, 300, 900, 120))
+        for (row, y) in [("r1", 300.0), ("r2", 340.0)] {
+            if withRows { add(row, .row, in: "t", depth: 2, at: (300, y, 900, 40)) }
+            add("\(row)-a", .cell, in: withRows ? row : "t", depth: 3, at: (300, y, 200, 40))
+            if row == "r1" { add("f", .textField, "Quantidade", in: "r1-a", depth: 4, at: (310, y + 5, 180, 30)) }
+            guard sameRow == (row == "r1") else { continue }
+            add("\(row)-b", holder, in: withRows ? row : "t", depth: 3, at: (500, y, 200, 40))
+            add("b", .button, name, in: "\(row)-b", depth: 4, at: (510, y + 5, 100, 30))
+        }
+        let target = TargetContext(app: app, element: elements.first { $0.id.rawValue == "f" })
+        return ComposerNeighborhood.returnButton(for: target, in: AccessibilitySnapshot(app: app, windowTitle: "Pedido", elements: elements, capturedAt: Date(timeIntervalSince1970: 0)))?.label
+    }
+
+    @Test("the button in another cell of the row of the field is the field's", arguments: ["Comprar", "Excluir", "Buy now"])
+    func inTheSameRow(_ name: String) {
+        #expect(Self.inATable(name) == name)
+        #expect(Self.inATable(name, sameRow: false) == nil, "the row below is about something else")
+        #expect(Self.inATable(name, holder: .list) == nil, "so is a list in the row")
+        #expect(Self.inATable(name, withRows: false) == nil, "and in a grid each cell is an item")
+    }
 
     @Test("where the button is")
     func whereItIs() {

@@ -9,6 +9,8 @@ public enum KeyOnAButton {
         var click = step, place = target
         if let button = target.returnButton, typesReturn(step.action) {
             place.element = button
+            // What is written in the field, or selected, is told by the key.
+            place.surroundings = StepSurroundings()
             // "Confirmar" says no more than the key: who may have spoken is asked by `mayDoMoreThanSend`.
             if RiskClassifier.classifyClickLike(context: SafetyContext(target: place, now: .distantPast)).1 == [.submit] { return nil }
         } else if let focused = target.element, presses(step.action, focused) {
@@ -83,13 +85,20 @@ public enum KeyOnAButton {
         return key.verdict != .block && key.risk <= .low && Set(key.reasons).isSubset(of: [.contaminatedSession])
     }
 
+    /// Whether what waits is only the key, and nothing that its text says: then the question is about what the key does.
+    static func waitsAsAKey(_ key: SafetyEvaluation) -> Bool {
+        key.verdict == .confirm && Set(key.reasons).isSubset(of: [.send, .submit, .sensitiveFlow, .contaminatedSession, .untrustedOrigin, .injectionObserved])
+    }
+
     /// Of two answers about the same key, the one that stops more; between two questions, the one with more at stake, and then the
-    /// one that names the button.
-    static func stricter(_ key: SafetyEvaluation, _ click: SafetyEvaluation) -> SafetyEvaluation {
+    /// one that names the button. `namesTheButton`: that one always, for a key in a field, which says nothing of the button.
+    static func stricter(_ key: SafetyEvaluation, _ click: SafetyEvaluation, namesTheButton: Bool = false) -> SafetyEvaluation {
         let mine = strength(key.verdict), other = strength(click.verdict)
         guard mine == other else { return mine > other ? key : click }
-        var question = key.risk > click.risk ? key : click
-        guard question.verdict == .confirm else { return question }
+        guard key.verdict == .confirm else { return key.risk > click.risk ? key : click }
+        var question = key.risk > click.risk && !namesTheButton ? key : click
+        question.risk = max(key.risk, click.risk)
+        if question.reasons.isEmpty { question.reasons = key.reasons }
         // A yes has to be enough for both.
         question.requiresPhysicalConfirmation = key.requiresPhysicalConfirmation || click.requiresPhysicalConfirmation
         question.voiceConfirmationAllowed = key.voiceConfirmationAllowed && click.voiceConfirmationAllowed

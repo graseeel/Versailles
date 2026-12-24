@@ -90,12 +90,11 @@ public enum ComposerNeighborhood {
     /// after the field, or else before it. Nil when the field has one that only sends, saves or searches, and when it has none. A
     /// button that looks disabled counts: the screen may be the one from before the field was filled in.
     public static func returnButton(for target: TargetContext, in snapshot: AccessibilitySnapshot) -> ScreenElement? {
-        guard let field = target.element, [.textField, .comboBox].contains(field.role) || KeyOnAButton.sendsItsForm(field), !SafetyTextAnalysis.isSearchField(field),
-              let place = snapshot.elements.firstIndex(where: { $0.id == field.id }) else { return nil }
+        guard let field = target.element, mayHaveAButton(field), let place = snapshot.elements.firstIndex(where: { $0.id == field.id }) else { return nil }
         let ancestors = Ancestors(snapshot), items = ancestors.items(around: field)
-        // The "Excluir" of a list under the field is about what is in the list.
+        // The "Excluir" of a list under the field is about what is in the list. Another cell of the field's own row is about the same.
         func isTheFields(_ element: ScreenElement) -> Bool {
-            areNeighbors(element, field, ancestors: ancestors) && ancestors.items(around: element).isSubset(of: items)
+            areNeighbors(element, field, ancestors: ancestors) && ancestors.items(around: element).subtracting(items).allSatisfy(ancestors.isACellOfARow)
         }
         func hasWords(_ element: ScreenElement) -> Bool { SafetyTextAnalysis.visibleLabel(element).contains(where: \.isLetter) }
         let after = snapshot.elements[(place + 1)...]
@@ -111,22 +110,46 @@ public enum ComposerNeighborhood {
             let context = SafetyContext(target: there, now: .distantPast)
             let (risk, reasons) = RiskClassifier.classifyClickLike(context: context)
             if reasons.isEmpty, risk <= .low, !RiskClassifier.takesSomethingOn(there) {
-                if Set(RequestIntent.words(SafetyTextAnalysis.visibleLabel(button))).isSubset(of: takingTheField) { return nil }
+                if takesTheField(RequestIntent.words(SafetyTextAnalysis.visibleLabel(button))) { return nil }
                 continue
             }
-            // It copies, downloads or closes: that is its own click's alone.
-            if reasons.isEmpty && risk > .low || reasons == [.download]
+            // It copies, downloads, closes or only shares: that is its own click's alone.
+            if reasons.isEmpty && risk > .low || reasons == [.download] || reasons == [.sharing] && !SendingPlace.doesMoreThanSend(button: context)
                 || reasons == [.possibleDataLoss] && !ConfirmationCategoryPolicy.deletes(.performElementAction(button.id, name: "AXPress"), target: there) { continue }
             return SendingPlace.doesMoreThanSend(button: context) ? button : nil
         }
         return nil
     }
 
-    /// The whole name of a button that takes what the field has: "Salvar alterações", "Add". "Salvar para depois" does not.
+    /// Whether Return in `field` may press a button beside it (`returnButton`). In a box of several lines it is a new line, or sends.
+    public static func mayHaveAButton(_ field: ScreenElement) -> Bool {
+        ([.textField, .comboBox].contains(field.role) || KeyOnAButton.sendsItsForm(field)) && !SafetyTextAnalysis.isSearchField(field)
+    }
+
+    /// Whether a button with this name takes what the field has. To keep, add, create, calculate or search is enough, whatever the thing:
+    /// "Salvar perfil", "Create project". One that keeps something for another time does not: "Salvar para depois", "Add to cart".
+    private static func takesTheField(_ name: [String]) -> Bool {
+        guard let verb = name.first else { return false }
+        if making.contains(verb) || Set(name).isSubset(of: takingTheField) { return true }
+        let rest = name.dropFirst()
+        guard keeping.contains(verb), anotherTime.isDisjoint(with: rest), rest.first.map(into.contains) != true else { return false }
+        // "Salvar lista" has the list. "Adicionar item à lista" puts something in it.
+        return rest.firstIndex(where: lists.contains).map { rest[..<$0].contains(where: into.contains) } != true
+    }
+    private static let making = ActionVerbs.forms(["criar", "calcular", "buscar", "pesquisar", "procurar", "filtrar"]).union(["create", "calculate", "search", "find", "filter"])
+    private static let keeping = ActionVerbs.forms(["salvar", "gravar", "guardar", "adicionar", "incluir", "inserir"]).union(["save", "add"])
+    private static let into: Set<String> = ["a", "ao", "aos", "as", "em", "no", "na", "nos", "nas", "para", "pra", "to", "in", "into", "on", "for"]
+    private static let lists: Set<String> = ["lista", "listas", "list", "lists"]
+    private static let anotherTime: Set<String> = [
+        "depois", "tarde", "carrinho", "sacola", "cesta", "favorito", "favoritos", "rascunho", "rascunhos",
+        "later", "cart", "bag", "basket", "wishlist", "favorite", "favorites", "favourite", "favourites", "draft", "drafts",
+    ]
+
+    /// The words a button may have when it only takes what the field has: "Salvar alterações", "Next".
     private static let takingTheField = agreeingLabels.union(ActionVerbs.forms([
         "adicionar", "incluir", "inserir", "criar", "salvar", "gravar", "aplicar", "buscar", "pesquisar", "procurar", "filtrar", "calcular", "verificar", "validar", "entrar", "avancar",
     ])).union([
-        "add", "create", "save", "apply", "search", "find", "filter", "calculate", "check", "verify", "log", "sign", "in", "login", "next", "proximo", "alteracoes", "mudancas", "changes",
+        "add", "create", "save", "apply", "search", "find", "filter", "calculate", "check", "verify", "log", "sign", "in", "on", "login", "next", "proximo", "alteracoes", "mudancas", "changes",
     ])
 
     /// Whether the screen has a button to buy, to pay or to finish an order: Return in a form is that button.
@@ -249,6 +272,12 @@ public enum ComposerNeighborhood {
                 current = next
             }
             return items
+        }
+
+        /// Whether `id` is a part of a row, and not an item by itself, as the cells of a grid are.
+        func isACellOfARow(_ id: ElementID) -> Bool {
+            guard let cell = byID[id], cell.role == .cell, let parent = cell.parent else { return false }
+            return byID[parent]?.role == .row
         }
 
         /// The groups around `element`, up to the page, the window or the level limit; nil when the snapshot

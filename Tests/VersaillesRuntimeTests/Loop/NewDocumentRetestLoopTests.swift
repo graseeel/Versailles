@@ -65,7 +65,9 @@ struct NewDocumentRetestLoopTests {
         let model = TimedPlannerModel(
             rounds: [["type \"Um texto.\"", "done"], ["press cmd+n", "type \"Um texto.\"", "done"], ["done"]],
             screen: { _ in textEdit.snapshot() },
-            onStep: { textEdit.apply($0) }
+            onStep: { textEdit.apply($0) },
+            // The window is given its time to open.
+            timeRuns: true
         )
         let run = await model.run(Self.request)
 

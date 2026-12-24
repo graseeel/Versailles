@@ -175,6 +175,8 @@ public struct RoutingMetrics: Hashable, Sendable {
     public var usedPlannerFallback: Bool = false
     /// Whether a prepared route from speculation was reused on the final turn.
     public var reusedSpeculation: Bool = false
+    /// Whether an item of a menu, pressed while routing, already did it or its first part: with no steps left, it is done.
+    public var pressedMenuItem: Bool = false
 
     public init() {}
 }

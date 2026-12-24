@@ -69,7 +69,16 @@ struct CalledByNameTests {
         }
     }
 
+    @Test("an order written like its past, when only an order ends so", arguments: ["put Safari on the left", "put Notes on the right please", "put Mail and Notes side by side"])
+    func puttingAWindowIsACall(_ rest: String) {
+        guard case .match = detector.evaluate(Self.said(rest), isFinal: true) else {
+            Issue.record("the person has to say it again")
+            return
+        }
+    }
+
     @Test("the same words telling about the name", arguments: [
+        "put France on the map", "put the left in power",
         "será palco de uma cúpula", "será reaberto em maio", "está fechado hoje", ", who lost two to nil, plays again on Sunday",
         ", where the treaty was signed, reopens", ", where was signed the treaty of 1919, reopens",
     ])

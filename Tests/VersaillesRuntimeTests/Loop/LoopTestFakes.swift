@@ -757,7 +757,8 @@ struct LoopTestHarness {
         mediaPlayback: (any MediaPlaybackProbing)? = nil,
         newItemMenuProbe: (any NewItemMenuProbing)? = nil,
         recentRequest: RecentRequest = RecentRequest(),
-        gateContextEnrichmentProvider: (any StepGateContextEnrichmentProvider)? = nil
+        gateContextEnrichmentProvider: (any StepGateContextEnrichmentProvider)? = nil,
+        clipboardChanges: (@Sendable () -> Int)? = nil
     ) {
         let (activityStream, activityContinuation) = AsyncStream.makeStream(
             of: UserInputEvent.self,
@@ -790,7 +791,8 @@ struct LoopTestHarness {
                 diagnostics: diagnostics,
                 newItemMenuProbe: newItemMenuProbe,
                 mediaPlayback: mediaPlayback,
-                recentRequest: recentRequest
+                recentRequest: recentRequest,
+                clipboardChanges: clipboardChanges
             ),
             configuration: configuration,
             timeSource: time.source

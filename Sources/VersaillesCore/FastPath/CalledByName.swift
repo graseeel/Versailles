@@ -408,6 +408,9 @@ public enum CalledByName {
     private static func isOldPast(_ verb: String, _ next: String, _ words: [String]) -> Bool {
         guard ["set", "put", "let", "cut", "hit"].contains(verb) else { return false }
         if verb == "let" { return next != "me" }
+        // "Put Safari on the left": where a window goes, and nothing that is told.
+        let end = words.last == "please" ? words.dropLast() : words[...]
+        if verb == "put", ["left", "right"].contains(end.last ?? "") || end.suffix(3).elementsEqual(["side", "by", "side"]) { return false }
         return !["a", "an", "my", "it", "this", "that"].contains(next) && !words.contains("to")
     }
 

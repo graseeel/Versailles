@@ -314,8 +314,8 @@ struct ShownByNameRoutingTests {
     }
 
     @Test("what is read of the screen", arguments: [
-        ("coloca a música Oceano do Djavan", ScreenNeed.nothing, true), ("coloque esse vídeo do KamiKit ali", .wholeScreen, true), ("coloca o vídeo do casamento", .wholeScreen, false),
-        ("coloca esse vídeo do Astronauta ali", .wholeScreen, false),
+        ("coloca a música Oceano do Djavan", ScreenNeed.nothing, true), ("coloque esse vídeo do KamiKit ali", .tree, true), ("coloca o vídeo do casamento", .tree, false),
+        ("coloca esse vídeo do Astronauta ali", .tree, false),
     ])
     func reading(_ text: String, _ need: ScreenNeed, _ settled: Bool) {
         let engine = TurnRouterEngine(), context = RoutingContext(sessionOpen: true)

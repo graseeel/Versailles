@@ -12,6 +12,7 @@
 #include <cstdlib>
 #include <cstring>
 #include <memory>
+#include <mutex>
 #include <string>
 
 namespace {
@@ -96,6 +97,10 @@ void* versailles_win_parakeet_load(const char* folder_utf8, int threads) {
         && find(library, "SherpaOnnxDecodeOfflineStream", engine.decode)
         && find(library, "SherpaOnnxGetOfflineStreamResult", engine.result)
         && find(library, "SherpaOnnxDestroyOfflineRecognizerResult", engine.destroyResult)) {
+        // The process has one current folder. Whoever tries one model and then the other has both loading, and each would
+        // find files of the other.
+        static std::mutex loading;
+        std::lock_guard<std::mutex> lock(loading);
         const auto current = std::make_unique<CurrentFolder>(wide(folder_utf8));
         RecognizerConfig config{};
         config.sampleRate = 16000;

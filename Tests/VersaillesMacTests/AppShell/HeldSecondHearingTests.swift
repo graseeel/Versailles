@@ -86,6 +86,9 @@ struct HeldSecondHearingTests {
 
     private enum Second { case there, missing, broken, opensLate }
 
+    /// The microphone opened for a call by name: whether something plays, and whether the call is in what it hears.
+    private struct Call { var sound = false, isHeardAgain = false }
+
     @MainActor private final class Bench {
         let microphone = Microphone(), chosen = Ear(), apple = Ear(), clock = SteppedClock()
         let opening = AsyncStream<Void>.makeStream()
@@ -95,13 +98,16 @@ struct HeldSecondHearingTests {
         let coordinator: Coordinator, model = InvocationPanelModel(), panel: InvocationPanelController
 
         /// `conversing`: the microphone is open with no key held, and that is whether something plays.
-        init(chosen first: String?, apple second: String?, _ there: Second = .there, asking: Bool = false, conversing sound: Bool? = nil) async {
+        init(chosen first: String?, apple second: String?, _ there: Second = .there, asking: Bool = false, conversing sound: Bool? = nil,
+             called: Call? = nil) async {
             chosen.writes.value = first
             apple.writes.value = second
             coordinator = Coordinator(asking: asking)
             // As in the app, only the recognizer keeps it.
             let hearing = HeldSecondHearing()
             let fast = RoutingServices(registry: ProviderRegistry(), applications: InstalledAppsCatalog(initialApps: [])).fastPath
+            let names = WakePhraseDetector(settings: WakeSettings(phrases: ["Versailles"], preferredLanguages: ["pt-BR"]))
+            let call = called?.isHeardAgain == true ? UnwrittenCall(names: names, isInTheSound: { true }) : nil
             let listener = hearing.behind(chosen, second: { [apple, stream = opening.stream] locale, format in
                 switch there {
                 case .there: break
@@ -110,13 +116,16 @@ struct HeldSecondHearingTests {
                 case .opensLate: for await _ in stream { break }
                 }
                 return try await apple.makeSession(locale: locale, format: format)
-            }, fastPath: fast, line: { nil }, clock: clock, decided: { [outcomes] outcome in outcomes.update { $0.append(outcome) } })
+            }, fastPath: fast, line: { nil }, call: call, clock: clock, decided: { [outcomes] outcome in outcomes.update { $0.append(outcome) } })
             let pipeline = VoicePipeline(dependencies: .init(audioInput: microphone, speechToText: listener))
+            let voice = CalledVoice(await InvocationVoiceAdapter(pipeline: pipeline), origin: called == nil ? .shortcut : .wakePhrase,
+                                    soundPlaying: called.map { let plays = $0.sound; return { @Sendable in plays } }, call: call)
+            hearing.follow(voice)
             panel = InvocationPanelController(
-                model: model, voice: CalledVoice(await InvocationVoiceAdapter(pipeline: pipeline), origin: .shortcut), coordinator: coordinator,
+                model: model, voice: voice, coordinator: coordinator,
                 idleTimeout: UnexercisedClocks.idleTimeout, audioLimit: .seconds(7_000), watchdogSleep: UnexercisedClocks.watchdogSleep,
                 present: {}, dismiss: {}, announce: { _ in }, releaseFocus: { [shown, model] in shown.update { [heard = model.heard] in $0.append(heard) } }, frontmostApplication: { "com.apple.Safari" })
-            panel.configureLiveSpeech(fastPath: fast)
+            if called == nil { panel.configureLiveSpeech(fastPath: fast) }
             if let sound {
                 panel.configureConversation(window: .seconds(7_000), soundPlaying: { sound }, isRequest: { _, _ in true })
             }
@@ -370,5 +379,66 @@ struct HeldSecondHearingTests {
         await waitWhile { bench.outcomes.value.isEmpty }
         #expect(bench.outcomes.value.map(\.stood) == [.first] && bench.outcomes.value.first?.second == nil)
         await bench.close()
+    }
+
+    // MARK: After a call that was only the name
+
+    @Test("the other one helps whoever calls by name, as with the shortcut", arguments: [
+        (HeldSecondHearing.Opening.shortcut, true), (.call, true), (.practice, false),
+    ])
+    func whenItHelps(opening: HeldSecondHearing.Opening, helps: Bool) {
+        #expect(HeldSecondHearing.helps(.parakeetLocal, in: opening) == helps)
+        #expect(!HeldSecondHearing.helps(.appleSpeech, in: opening))
+    }
+
+    @Test("the request said after the name", arguments: [
+        ("Now będzie.", "Nova janela.", "Nova janela."), ("Resume essa página.", "Fecha a janela.", "Resume essa página."),
+        ("Me passa o sal.", "Fecha a janela.", "Me passa o sal."),
+    ])
+    func theRequestAfterTheName(chosen: String, apple: String, stands: String) async {
+        let bench = await Bench(chosen: chosen, apple: apple, called: Call())
+        await bench.open(hold: false)
+        await say(bench, utterance: 1)
+        #expect(await bench.turns(1) == [stands])
+        #expect(bench.microphone.starts.value == 1)
+        await waitWhile { bench.apple.session?.closed.value != true }
+        await bench.close()
+    }
+
+    /// Nobody held a key: what a video says must not pass for somebody's.
+    @Test func overSoundTheRequestAfterTheNameHasOneHearing() async {
+        let bench = await Bench(chosen: "Now będzie.", apple: "Nova janela.", called: Call(sound: true))
+        await bench.open(hold: false)
+        await say(bench, utterance: 1)
+        #expect(await bench.turns(1) == ["Now będzie."])
+        #expect(bench.outcomes.value.map(\.stood) == [.first] && bench.outcomes.value.first?.second == nil)
+        await bench.close()
+    }
+
+    @Test("the call is in the sound: the name is no word of either", arguments: [
+        ("Versailles, now będzie.", "Versalhes, nova janela.", "nova janela."), ("Versailles.", "Versailles, nova janela.", "nova janela."),
+        ("Versailles, fecha genial.", "Versalhes, fecha a janela.", "fecha a janela."),
+        // Without the name nobody would read the request.
+        ("Versailles, fecha genial.", "Fecha a janela.", "fecha genial."),
+        // A clear request waits for nobody, with the name too.
+        ("Versailles, nova aba.", "Versailles, nova janela.", "nova aba."),
+    ])
+    func theNameIsHeardAgain(chosen: String, apple: String, stands: String) async {
+        let bench = await Bench(chosen: chosen, apple: apple, called: Call(isHeardAgain: true))
+        await bench.open(hold: false)
+        await say(bench, utterance: 1)
+        #expect(await bench.turns(1) == [stands])
+        await bench.close()
+    }
+
+    @Test("what closes is never the other one's alone", arguments: ["Versailles.", "Versailles c'est bien."])
+    func onlyTheNameWasHeard(chosen: String) async {
+        let bench = await Bench(chosen: chosen, apple: "Versailles, fecha a janela.", called: Call(isHeardAgain: true))
+        await bench.open(hold: false)
+        await say(bench, utterance: 1)
+        await waitWhile { bench.outcomes.value.isEmpty }
+        #expect(bench.outcomes.value.map(\.stood) == [.first])
+        await bench.close()
+        #expect(await bench.coordinator.turns.isEmpty)
     }
 }

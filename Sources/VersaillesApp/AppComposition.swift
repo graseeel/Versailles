@@ -613,14 +613,14 @@ final class AppComposition {
                 } else {
                     (speech, synthesis) = try await model.voiceProviders()
                 }
-                // A call by name has its own second hearing, and the spoken test shows what the chosen voice hears.
                 let secondHearing = HeldSecondHearing()
+                let call = activation?.isUnfinished == true ? unwrittenCall(activation) : nil
                 var listener: (any SpeechToTextProvider)?
-                if !voiceSkipped, !practice, activation == nil, heard == nil, model.state.selectedSpeechEngine == .parakeetLocal,
+                if opensMicrophone, HeldSecondHearing.helps(model.state.selectedSpeechEngine, in: practice ? .practice : activation == nil ? .shortcut : .call),
                    let invoked = router as? InvocationFastPathProviding {
                     let told = voiceTest?.heardTwice
                     listener = secondHearing.behind(speech, fastPath: invoked.invocationFastPath,
-                                                    line: { [recent = assembly.recentRequest] in recent.line() },
+                                                    line: { [recent = assembly.recentRequest] in recent.line() }, call: call,
                                                     decided: { outcome in Task { @MainActor in told?(outcome) } })
                 }
                 let current = try assembly.makeSession(
@@ -645,11 +645,12 @@ final class AppComposition {
                     // Called only by the sound of the name, it has the authority of the open window.
                     let isByTheSound = activation?.isByTheSound == true
                     let origin: RequestOrigin = activation == nil ? .shortcut : isByTheSound ? .openMicrophone : .wakePhrase
-                    let call = activation?.isUnfinished == true ? unwrittenCall(activation) : nil
-                    voice = CalledVoice(await InvocationVoiceAdapter(pipeline: pipeline), origin: origin,
-                                        soundPlaying: activation == nil ? nil : { @Sendable in CoreAudioPlaybackProbe.anotherProcessIsAudible() },
-                                        soundBefore: activation?.soundWhileSaid, measure: { await VoiceInTheRoom.measure($0) },
-                                        call: call, isJudged: isByTheSound)
+                    let called = CalledVoice(await InvocationVoiceAdapter(pipeline: pipeline), origin: origin,
+                                             soundPlaying: activation == nil ? nil : { @Sendable in CoreAudioPlaybackProbe.anotherProcessIsAudible() },
+                                             soundBefore: activation?.soundWhileSaid, measure: { await VoiceInTheRoom.measure($0) },
+                                             call: call, isJudged: isByTheSound)
+                    secondHearing.follow(called)
+                    voice = called
                 }
                 let watched = practice ? model.spokenTest.following(voice) : voiceTest?.voice?(voice) ?? voice
                 // Called by voice, the person's hands are elsewhere: the pill does not take the keyboard.

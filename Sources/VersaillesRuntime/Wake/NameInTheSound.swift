@@ -71,7 +71,8 @@ public enum NameInTheSound {
     ///    follows that word is asked too, that goes. "Sai da conta" and "vai para a segunda aba" stay whole.
     ///
     /// Nothing is asked when the words left out call somebody else (`GivenNames`), with or without more words after that name
-    /// ("mãe do céu, que horas são"), or when they end in who does what follows ("ela fecha a loja").
+    /// ("mãe do céu, que horas são"), or when they end in who does what follows ("ela fecha a loja"). What a word before it denies
+    /// or stops is never asked by itself: "não fecha a loja", "para de tocar a música".
     ///
     /// `score`: how much the sound is that of the name. `wordTimes` and `voiceBegan`: when each word and the voice began, on one
     /// clock; without them every cut may be the end of the name. `isWhole`: false for what was written so far, where a question
@@ -96,12 +97,26 @@ public enum NameInTheSound {
         }
         // The time, the date and a sum are told by this Mac, with no model.
         func isDoneNow(_ request: String) -> Bool { actsAtOnce(request) || isWhole && isAnsweredHere(request) }
-        if let first = wordTimes?.first, let voiceBegan, first >= voiceBegan + withoutTheName {
+        // "First, I não desce a página", "For sales, stop scroll down": the grammar does the last words of some sentences whatever
+        // comes before them, and sees a denial or a stop only where the order begins. After "digita" they are what is written, and
+        // "rola sem parar" denies no order.
+        let denied = tokens.indices.dropFirst().filter { isDenied(tokens, at: $0, in: text) }
+        func isOrderNow(_ words: Substring) -> Bool {
+            isDoneNow(String(words)) && !StopPhrases.isStop(normalized: TextNormalizer.normalize(String(words)), config: .default)
+        }
+        func turnsAround(from first: Int) -> Bool {
+            denied.contains { index in
+                guard index > first else { return false }
+                let start = tokens[first].range.lowerBound, said = tokens[index].range.lowerBound
+                return isOrderNow(text[said...]) && isOrderNow(text[start...]) && !isOrderNow(text[start..<said])
+            }
+        }
+        if let first = wordTimes?.first, let voiceBegan, first >= voiceBegan + withoutTheName, !turnsAround(from: 0) {
             if isDoneNow(text) { return text }
             let mayBeTheEnd = tokens.first.map { ends.contains($0.normalized) } == true
             if mayBeTheEnd, tokens.count > 1 {
                 let rest = String(text[tokens[1].range.lowerBound...])
-                if mayFollow(rest), !isOfTheOrder(tokens[...], in: text),
+                if mayFollow(rest), !turnsAround(from: 1), !isOfTheOrder(tokens[...], in: text),
                    isDoneNow(rest) || isAsked(rest) || mayGoToTheModel && goesSomewhere(tokens.dropFirst(), in: text) { return rest }
             }
             // Of a text still being written, nobody knows yet what follows.
@@ -109,7 +124,7 @@ public enum NameInTheSound {
         }
         let starts = cuts(tokens), rests = starts.map { String(text[$0...]) }
         func mayStart(_ at: Int) -> Bool { time(of: starts[at], in: text, wordTimes, since: voiceBegan).map(lengths.contains) ?? true }
-        func isCut(_ at: Int) -> Bool { mayFollow(rests[at]) && !saysWhoDoesIt(tokens[at]) }
+        func isCut(_ at: Int) -> Bool { mayFollow(rests[at]) && !saysWhoDoesIt(tokens[at]) && !turnsAround(from: at + 1) }
         guard var cut = rests.indices.first(where: { isDoneNow(rests[$0]) && isCut($0) })
                 ?? rests.indices.first(where: { isAsked(rests[$0]) && isCut($0) && mayStart($0) }) else { return nil }
         // The end of the name goes too. What is done at once is not left for what only the model would do.
@@ -176,11 +191,37 @@ public enum NameInTheSound {
         var starts: [String.Index] = []
         for count in UnwrittenName.opening where count < tokens.count {
             // "Nessa não fecha o Safari" does not ask to close it, and neither does "Não fecha o Safari", with the name left out.
-            if denials.contains(tokens[count - 1].normalized) { break }
+            if denials.contains(tokens[count - 1].normalized) || isStopped(tokens[count...], after: tokens[..<count]) { break }
             starts.append(tokens[count].range.lowerBound)
         }
         return starts
     }
+
+    /// Whether the words before `index` deny or stop what follows them. "Não, desce a página" answers, and then asks.
+    private static func isDenied(_ tokens: [WakeToken], at index: Int, in text: String) -> Bool {
+        let before = tokens[index - 1]
+        return denials.contains(before.normalized) && text[before.range.upperBound..<tokens[index].range.lowerBound].allSatisfy(\.isWhitespace)
+            || isStopped(tokens[index...], after: tokens[..<index])
+    }
+
+    /// Whether a word of `before` stops what `rest` says, which by itself asks for the opposite: "para de tocar a música".
+    ///
+    /// After "stop" and "cancela" it is whatever comes. In Portuguese "de" ties the two, and a verb after it is never an order by
+    /// itself: "chega de tocar", "lembra de ligar". Recognizers also write "para já de tocar" as "para Jade tocar". With neither,
+    /// "para a música" is whole, and "para, abre o Safari" goes on to something else.
+    private static func isStopped(_ rest: ArraySlice<WakeToken>, after before: ArraySlice<WakeToken>) -> Bool {
+        let said = Set(before.map { StopPhrases.recognizerSpellings[$0.normalized] ?? $0.normalized }), next = rest.prefix(2).map(\.normalized)
+        func isVerb(_ word: String?) -> Bool { ["ar", "er", "ir"].contains { word?.hasSuffix($0) == true } }
+        if !said.isDisjoint(with: stops) { return true }
+        guard next.first == "de" else { return isVerb(next.first) && !said.isDisjoint(with: ["para", "pare", "parar"]) }
+        // "Deixa de uma nova aba" is the name, and "abre" written wrong.
+        return isVerb(next.last) || !said.isDisjoint(with: stopsWithDe) && !["um", "uma"].contains(next.last)
+    }
+
+    private static let stops: Set<String> = ["stop", "cancel", "cancela", "cancele", "cancelar"]
+    private static let stopsWithDe: Set<String> = [
+        "para", "pare", "parar", "parou", "chega", "deixa", "deixe", "deixar", "desiste", "desista", "nada",
+    ]
 
     /// How long after the voice the word at `start` began; nil when the times are not of these words.
     private static func time(of start: String.Index, in text: String, _ wordTimes: [UInt64]?, since voiceBegan: UInt64?) -> Double? {

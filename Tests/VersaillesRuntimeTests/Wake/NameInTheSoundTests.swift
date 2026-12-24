@@ -94,6 +94,73 @@ struct NameInTheSoundTests {
         #expect(NameInTheSound.mayBeTheNameAlone(written))
     }
 
+    /// With the grammar of the app, and the sound sure of the name.
+    private func asked(_ text: String) -> String? { NameInTheSound.request(in: text, score: 0.95, actsAtOnce: isDone) }
+
+    private func isDone(_ request: String) -> Bool {
+        let now = Date(timeIntervalSince1970: 1_000)
+        return FastPathEngine().evaluate(
+            transcript: Transcript(id: UUID(), text: request, isFinal: true, locale: "pt-BR", startedAt: now, updatedAt: now,
+                                   providerID: "apple-speech", origin: .wakePhrase, soundWhileSaid: false),
+            sessionOpen: true, snapshot: nil, lastActionLine: nil).isDoneAtOnce
+    }
+
+    /// "Nessa" is the name, written wrong. As with "não", what is left without "para de" asks for the opposite.
+    @Test(arguments: [
+        "Nessa para de descer a página", "Nessa para de tocar a música", "Nessa para de aumentar o volume", "Nessa para de repostar esse post",
+        "Nessa para de seguir a Ana Luz",
+    ])
+    func cuttingTheNameNeverTurnsTheRequestAround(_ text: String) {
+        #expect(asked(text).map { !text.hasSuffix(" de " + $0) } ?? true)
+        // The same, with "não".
+        #expect(asked(text.replacingOccurrences(of: "para de", with: "não vai")) == nil)
+    }
+
+    @Test("what a word stops is not asked without that word", arguments: [
+        ("Nessa pare de rolar para baixo", nil), ("Nessa pari de descer a página", nil), ("Nessa chega de tocar a música", nil),
+        ("Nessa deixa de aumentar o volume", nil), ("Nessa desiste de abrir o Safari", nil), ("Nessa nada de tela cheia", nil),
+        ("Nessa stop scroll down", nil), ("Nessa stop scrolling down", nil), ("For sales, please stop play music", nil),
+        // Tied by "de" to any other word: "lembra de ligar" is not "liga".
+        ("Nessa cansei de tocar a música", nil), ("Nessa lembra de abrir o Safari", nil),
+        // "Para já de tocar", as a recognizer wrote it.
+        ("Nessa para Jade tocar a música", nil),
+        // The name left out.
+        ("Para de aumentar o volume", nil), ("Para já de tocar a música", nil), ("Stop full screen", nil),
+        // The model gets it whole.
+        ("Nessa cancela tela cheia", "cancela tela cheia"), ("Nessa deixa de seguir a Ana Luz", "deixa de seguir a Ana Luz"),
+        ("Nessa me lembra de abrir o Safari", "me lembra de abrir o Safari"),
+        // The media stops, and the assistant is asked for it.
+        ("Nessa para o vídeo", "para o vídeo"), ("Nessa para a música", "para a música"), ("Nessa pare a música", "pare a música"),
+        ("For sales, stop the music", "stop the music"), ("Nessa stop the video", "stop the video"),
+        ("Nessa para", "para"), ("For sales, stop", "stop"), ("For sales, quit full screen", "quit full screen"),
+        // Something else, or no stop.
+        ("Nessa para, abre o Safari", "abre o Safari"), ("Nessa cancela, abre o Safari", nil),
+        ("Nessa vai para baixo", "vai para baixo"), ("Deixa de uma nova aba", "uma nova aba"),
+    ] as [(String, String?)])
+    func whatIsStopped(text: String, request: String?) {
+        #expect(asked(text) == request)
+    }
+
+    /// The grammar does "scroll down" at the end of a sentence, whatever comes before it.
+    @Test("a denial or a stop after what is left of the name is not lost either", arguments: [
+        ("First, I não desce a página", nil), ("Vê se não rola para baixo", nil), ("Vê se nunca mais desce a página", nil),
+        ("For sales, don't scroll down", nil), ("For sales, stop scroll down", nil), ("Verse sign, please stop scroll down", nil),
+        // "Para de descer", with the verb written wrong.
+        ("First, I para de desce a página", nil), ("Ver aí para de desce a página", nil), ("Nessa para agora de desce a página", nil),
+        // Said after an answer, written down, whole for the model, or not denied.
+        ("First, I não, desce a página", "não, desce a página"), ("Nessa digita não aumenta o volume", "digita não aumenta o volume"),
+        ("For sales, type don't mute", "type don't mute"), ("Nessa o que é stop motion", "o que é stop motion"),
+        ("Ver sai, nunca mais desce a página", "sai, nunca mais desce a página"),
+        ("Nessa rola sem parar", "rola sem parar"), ("For sales, scroll down and don't stop", "scroll down and don't stop"),
+        ("First, I desce a página", "desce a página"), ("For sales, scroll down", "scroll down"),
+    ] as [(String, String?)])
+    func whatIsDeniedFurtherOn(text: String, request: String?) {
+        #expect(asked(text) == request)
+        // The name left out, and the first word late.
+        let late = NameInTheSound.request(in: text, score: 0.95, wordTimes: [2_400_000_000], voiceBegan: 2_000_000_000, actsAtOnce: isDone)
+        #expect((late == nil) == (request == nil))
+    }
+
     @Test("a sentence of more than twelve words is not cut")
     func aLongOne() {
         #expect(NameInTheSound.request(in: "Nessa abre um dois três quatro cinco seis sete oito nove dez", score: 1, actsAtOnce: { _ in true }) != nil)
@@ -118,6 +185,7 @@ struct NameInTheSoundTests {
 
     @Test("the first word came long after the voice: the name was not written, and nothing is cut", arguments: [(350, "Fecha o YouTube"), (349, nil)])
     func theNameLeftOut(after: Int, request: String?) {
+        #expect(asked("...", after: [after, 700]) == nil, "no word at all")
         #expect(asked("Fecha o YouTube", after: [after, 700, 800, 1_400]) == request)
         #expect(asked("Fecha o YouTube", score: 0.9, after: [after, 700, 800, 1_400]) == nil, "for the model")
         #expect(asked("Pausar", score: 0.903, after: [after, 900]) == (request == nil ? nil : "Pausar"))

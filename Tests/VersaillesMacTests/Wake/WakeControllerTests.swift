@@ -524,6 +524,23 @@ struct WakeControllerTests {
         await controller.settleForTesting()
     }
 
+    /// The model took words in doubt with a call by name already on its way, and the app is busy with them.
+    @Test func aCallThatComesRightAfterThemDoesNotEndThem() async throws {
+        await bench.turnOn()
+        controller.wordsInDoubtTaken()
+        bench.accepts = false
+        await controller.called(WakeActivation(source: .wakePhrase, phrase: "Versailles", request: "abre o Mail"))
+        #expect(bench.opened.isEmpty)
+        try #require(controller.requestRunning)
+        // Their own end brings the listening back, with the window that follows a request.
+        controller.requestEnded(madeRequest: true)
+        await bench.afterSpeech()
+        await waitWhile { bench.windows.last != true }
+        #expect(!controller.requestRunning && bench.windows.last == true)
+        controller.shutdown()
+        await controller.settleForTesting()
+    }
+
     @Test func aCallByNameAndWhatPassesTheFilterAreNotInDoubt() async {
         controller.isForTheAssistant = { request, _ in request == "abre as Notas" }
         controller.mayGoOn = { _ in true }

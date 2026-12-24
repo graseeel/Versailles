@@ -82,7 +82,7 @@ Não-endereçado (conversa paralela, TV, terceiros), sinais que o corpus exercit
 
 Os verbos novos ficam em `CalledByName.pageOrders`, fora de `imperatives`, que o portão de segurança também lê.
 
-**Logo depois de uma troca (24/12/2026, `RecentConversation.mayGoOn`).** "Alinha à direita" e "que horas abre?" não dizem para quem são, e dependem do que acabou de ser feito. Por isso uma fala recusada acima ainda vai ao modelo, com a última troca e a tela, quando:
+**Logo depois de uma troca (24/12/2026, `RecentConversation.mayGoOn`).** "Alinha à direita" e "que horas abre?" não dizem para quem são, e dependem do que acabou de ser feito. Por isso uma fala recusada acima ainda vai ao modelo, com a última troca e o que há na janela da frente, quando:
 
 - veio até 25 s depois do fim da última troca (ação, pergunta ou resposta) e tem até 10 palavras;
 - o Mac estava em silêncio, ou a voz foi medida como de alguém na sala;
@@ -96,7 +96,11 @@ O modelo tem uma saída a mais, `not-for-me`, que termina em silêncio. Também 
 
 Ele tem 3 s para a primeira linha (`TextModelWaitLimits.firstLineInDoubt`); passou, silêncio. Falha de rede, resposta que não veio e alguém que chamou no meio não contam como recusa.
 
-Até o modelo aceitar, nada aparece, e uma resposta que já estava na tela fica como está. A escuta do nome continua: "Versailles, abre o Safari", ou o atalho, larga a dúvida e é atendido na hora ([`contratos.md`](contratos.md) §6.1).
+Até o modelo aceitar, nada aparece, e uma resposta que já estava na tela fica como está. A escuta do nome continua: "Versailles, abre o Safari", ou o atalho, larga a dúvida e é atendido na hora ([`contratos.md`](contratos.md) §6.1). "Deixa pra lá", "esquece" e "mudei de ideia" também a largam (`RequestRefusal.isRefusal`); sem dúvida nenhuma no modelo, são palavras como as outras.
+
+A imagem da tela não vai junto: ela mostra também o que está ao lado da janela da frente. Vai só a lista de elementos dessa janela. Depois que o modelo aceita, as rodadas seguintes levam a imagem, como em qualquer pedido.
+
+Como nada mostra que a fala está sendo julgada, a pessoa segue trabalhando. Quando o modelo aceita, a janela da frente é olhada uma vez, e se não é mais a mesma (outro app, outra janela, outra aba) a fala é largada em silêncio. Vale a identidade da janela e da aba; só sem elas vale o título, sem a contagem e sem a hora que ele traz (`FrontWindow`).
 
 ## 2. Parar e pausar (pt-BR e en)
 

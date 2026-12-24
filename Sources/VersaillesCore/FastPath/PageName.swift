@@ -22,6 +22,13 @@ public enum PageName {
         return parts[..<end].joined(separator: " - ")
     }
 
+    /// The words of a window's title that stay while its page does: with no count of messages, no clock and nothing of what the
+    /// browser says of the tab's sound. "Order 2" and "Order 3" are still two.
+    public static func lastingTitle(of window: String, in app: AppRef) -> [String] {
+        let page = (pageTitle(of: window, in: app) ?? window).replacingOccurrences(of: counters, with: " ", options: .regularExpression)
+        return parts(of: page).flatMap(words)
+    }
+
     /// Whether a page called `title` is the one called `name`: the whole title, or its last part, where a page writes its
     /// site. Its first part counts only for a name that is no known site: an article about a site is not that site.
     public static func isNamed(_ title: String, _ name: [String], isSite: Bool) -> Bool {
@@ -69,6 +76,9 @@ public enum PageName {
     }
 
     // MARK: - pieces
+
+    /// "(3)", "[12+]", "24:59", "1:02:03", "45%".
+    private static let counters = #"[(\[]\s*\d[\d.,]*\+?\s*[)\]]|\b\d{1,3}(:\d{2}){1,2}\b|\b\d+([.,]\d+)?\s?%"#
 
     /// What the address field of a browser's own bar says, when it holds an address nobody is typing over.
     private static func address(on screen: AccessibilitySnapshot) -> URL? {

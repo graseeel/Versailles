@@ -2,8 +2,8 @@ import Foundation
 
 /// What is around the target of a step, read from the screen right before the gate judges it.
 ///
-/// Three of the facts let a harmless step go without a question, and the gate believes them only for somebody near the Mac, on
-/// a screen nobody suspects (`SafetyGate.evaluate`). The others choose the words of a question and release nothing.
+/// Four of the facts let a harmless step go without a question, and the gate believes them only on a screen nobody suspects, each for
+/// whom `settleSurroundings` says. The others choose the words of a question and release nothing.
 ///
 /// It holds text of the screen, so it is never encoded with the context that carries it.
 public struct StepSurroundings: Sendable, Hashable {
@@ -12,7 +12,9 @@ public struct StepSurroundings: Sendable, Hashable {
     /// Beside a button that may only open ("Responder") there is what it would send: a text, an attachment, the answer picked in a question,
     /// whoever was chosen to receive it. It releases nothing: one request then sends once.
     public var hasSomethingToSend = false
-    /// The control is the volume or the position of a player, or another slider that only changes what is seen or heard (`OrdinarySlider`).
+    /// The control is the volume or the position of a player.
+    public var movesAPlayer = false
+    /// The control is another slider that only changes what is seen or heard (`OrdinarySlider`).
     public var isOrdinarySlider = false
     /// The text in focus is a document that fills its page, and no button there sends, buys or accepts anything. Read for a line break and
     /// for the keys that change how a text looks.
@@ -72,10 +74,14 @@ public struct StepSurroundings: Sendable, Hashable {
 
 extension TargetContext {
     /// Takes what is around the target for true, or forgets what would let the step go. The words of a question stay either way.
-    mutating func settleSurroundings(believed: Bool) {
-        guard believed else {
+    mutating func settleSurroundings(askedBy speaker: RequestSpeaker, isSuspected: Bool) {
+        // The volume and the place in a video never ask (product rule), whoever spoke, whatever sounds and wherever the player is: the same
+        // control takes it back.
+        let isAPlayers = surroundings.movesAPlayer && !isSuspected
+        if isAPlayers { sensitiveFlows = [] }
+        surroundings.isOrdinarySlider = isAPlayers || surroundings.isOrdinarySlider && !isSuspected && speaker != .loudspeaker
+        guard !isSuspected, [.person, .caller, .anyone].contains(speaker) else {
             surroundings.onlyOpens = false
-            surroundings.isOrdinarySlider = false
             surroundings.isInADocument = false
             return
         }

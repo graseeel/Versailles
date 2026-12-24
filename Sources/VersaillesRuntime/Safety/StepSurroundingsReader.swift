@@ -79,7 +79,8 @@ struct StepSurroundingsReader {
             // A style is for what is selected too, and takes nothing from it.
             around.isInADocument = target.map { flows.isEmpty && DocumentPage.isADocument($0, in: snapshot, tree: tree) } ?? false
         case .moves:
-            around.isOrdinarySlider = target.map { movesAPlayer($0) || isOrdinary($0) } ?? false
+            around.movesAPlayer = target.map(movesAPlayer) ?? false
+            around.isOrdinarySlider = target.map(isOrdinary) ?? false
         }
         if let target, let message = around.outgoing { around.outgoing = withTheRest(message, around: target) }
         return around
@@ -514,7 +515,8 @@ struct StepSurroundingsReader {
     }
     private static let playersOwnWords = ["seek", "playback", "scrubber", "timeline", "linha do tempo", "reproducao", "busca"]
     private static let sliderWords: Set<String> = [
-        "controle", "deslizante", "barra", "nivel", "slider", "control", "bar", "level", "do", "da", "de", "o", "a", "the", "of",
+        "controle", "botao", "deslizante", "barra", "nivel", "slider", "control", "bar", "level", "do", "da", "de", "o", "a", "the", "of",
+        "alterar", "ajustar", "mudar", "change", "adjust",
         "video", "audio", "musica", "faixa", "midia", "tocador", "atual", "music", "song", "track", "media", "player", "current",
     ]
 

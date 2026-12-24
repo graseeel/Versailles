@@ -54,9 +54,19 @@ struct OrdinarySliderTests {
         #expect(!OrdinarySlider.isOne(Self.slider(name, isEnabled: false), beside: []))
     }
 
+    @Test("what is deleted, who may see or enter, and money that goes out", arguments: [
+        "Excluir mensagens após", "Apagar histórico depois de", "Manter mensagens por", "Delete messages after", "Auto-delete after", "Keep history for", "Privacidade", "Privacy level",
+        "Nível de segurança", "Security", "Permissões", "Compartilhamento", "Sharing", "Bloqueio automático", "Auto-lock", "Transferência", "Saque", "Withdraw", "Deposit", "Aporte", "Resgate",
+    ])
+    func lasting(name: String) {
+        #expect(!OrdinarySlider.isOne(Self.slider(name), beside: []))
+        #expect(!OrdinarySlider.isOne(Self.slider(nil), beside: [name]))
+    }
+
     @Test("money, how many, age, value and limit", arguments: [
         "Preço máximo", "Price range", "Valor do lance", "Amount", "Quantidade", "Quantity", "Parcelas", "Volume de vendas", "Sales volume", "Budget", "Idade", "Age",
-        "Ingressos", "Guests", "Tempo de entrega", "Volume máximo permitido", "Limite de gastos", "Value", "Down payment", "Slider", "Controle deslizante", "",
+        "Ingressos", "Guests", "Tempo de entrega", "Volume máximo permitido", "Limite de gastos", "Value", "Down payment", "Slider", "Controle deslizante",
+        "Botão deslizante", "",
     ])
     func others(name: String) {
         #expect(!OrdinarySlider.isOne(Self.slider(name), beside: []))
@@ -77,9 +87,10 @@ struct OrdinarySliderTests {
                 }) == verdict, "\(speaker): \(said)")
             }
         }
-        for speaker in [RequestSpeaker.overheard, .loudspeaker] {
-            #expect(Room.verdict(move, on: light, in: Room.safari, by: speaker, page: true, target: { $0.surroundings.isOrdinarySlider = true }) == .confirm, "\(speaker)")
+        for (speaker, verdict) in [(RequestSpeaker.overheard, SafetyVerdictKind.allow), (.loudspeaker, .confirm)] {
+            #expect(Room.verdict(move, on: light, in: Room.safari, by: speaker, page: true, target: { $0.surroundings.isOrdinarySlider = true }) == verdict, "\(speaker)")
         }
+        #expect(Room.verdict(move, on: light, in: Room.safari, by: .overheard, page: true, injection: 0.4, target: { $0.surroundings.isOrdinarySlider = true }) != .allow)
     }
 }
 
@@ -358,7 +369,7 @@ struct DictatedForItsFieldTests {
 struct NamesOfTheirItemsTests {
     @Test("what opens an event, a reminder, a note or a file", arguments: [
         ("Ligar para o Omar, sexta, 15h", ElementRole.button), ("Comprar ração, 24 de dezembro, dia inteiro", .button), ("Call Omar, Friday, 3 PM", .other), ("Pagar aluguel, 15:30", .group),
-        ("Comprar ração", .row), ("Ligar para o Omar", .cell), ("Pagar", .checkbox), ("Buy dog food", .staticText),
+        ("Comprar ração", .row), ("Ligar para o Omar", .cell), ("Buy dog food", .staticText),
     ])
     func names(name: String, role: ElementRole) {
         for app in [Room.calendar, Room.reminders, Room.notes, Room.finder] {
@@ -371,6 +382,38 @@ struct NamesOfTheirItemsTests {
         }
     }
 
+    @Test("the circle that ticks a reminder", arguments: ["Pagar", "Comprar ração", "Enviar o relatório"])
+    func ticks(name: String) {
+        for speaker in Room.near + [.overheard] {
+            #expect(Room.verdict(Room.click, on: Room.element(name, .checkbox, in: Room.reminders), in: Room.reminders, by: speaker, said: "marca essa") == .allow, "\(speaker)")
+        }
+    }
+
+    /// A box of the settings or of a sharing panel says what it does, and nobody wrote it.
+    @Test("a box to tick is a thing of theirs only where it ticks a reminder", arguments: [
+        "Remover itens do Lixo após 30 dias", "Mostrar aviso antes de esvaziar o Lixo", "Perguntar antes de enviar alterações", "Compartilhar calendário", "Remove items from the Trash after 30 days",
+        "Permitir que outras pessoas convidem", "Allow others to invite",
+    ])
+    func settings(name: String) {
+        for app in [Room.finder, Room.calendar, Room.notes] + (name.hasPrefix("Permitir") || name.hasPrefix("Allow") ? [Room.reminders] : []) {
+            for speaker in [RequestSpeaker.anyone, .overheard, .loudspeaker] {
+                #expect(Room.verdict(Room.click, on: Room.element(name, .checkbox, in: app), in: app, by: speaker, said: "marca essa") == .confirm, "\(app.name) \(speaker)")
+            }
+        }
+    }
+
+    /// Over the sound of this Mac, and on a screen that gives orders, what a thing is called is read as it always was.
+    @Test("the name of a list, a text or an event, with a voice nobody can tell or a suspicious screen", arguments: [
+        ("Apagar tudo", ElementRole.list), ("Enviar para todos", .list), ("Não salvar", .staticText), ("Convidar pessoas, 15h", .group), ("Convidar pessoas, 15h", .staticText),
+    ])
+    func doubtfulNames(name: String, role: ElementRole) {
+        for app in [Room.calendar, Room.reminders, Room.notes, Room.finder] {
+            #expect(Room.verdict(Room.click, on: Room.element(name, role, in: app), in: app, by: .loudspeaker, said: "abre isso") == .confirm, "\(app.name)")
+            #expect(Room.verdict(Room.click, on: Room.element(name, role, in: app), in: app, by: .anyone, said: "abre isso", injection: 0.4) != .allow, "\(app.name)")
+            #expect(Room.verdict(Room.click, on: Room.element(name, role, in: app), in: app, by: .anyone, said: "abre isso") == .allow, "\(app.name)")
+        }
+    }
+
     @Test("a button of the same application that says what it does", arguments: ["Participar", "Ligar", "Aceitar", "Join", "Ligar, 15h", "Aceitar convite", "Comprar mais espaço"])
     func commands(name: String) {
         #expect(Room.verdict(Room.click, on: Room.element(name, .button, in: Room.calendar), in: Room.calendar, by: .anyone, said: "abre o de sexta") == .confirm)
@@ -378,11 +421,12 @@ struct NamesOfTheirItemsTests {
 
     @Test("the OK of the panel about it")
     func panels() {
-        func ok(_ dialog: String, in app: AppRef, page: Bool = false) -> SafetyVerdictKind {
-            Room.verdict(Room.click, on: Room.element("OK", .button, in: app), in: app, by: .person, said: "põe pra amanhã", page: page, target: { $0.dialogText = dialog })
+        func ok(_ dialog: String, in app: AppRef, page: Bool = false, injection: Double? = nil) -> SafetyVerdictKind {
+            Room.verdict(Room.click, on: Room.element("OK", .button, in: app), in: app, by: .person, said: "põe pra amanhã", page: page, injection: injection, target: { $0.dialogText = dialog })
         }
         #expect(ok("Comprar ração Data Hora Prioridade", in: Room.reminders) == .allow)
         #expect(ok("Comprar ração Data Hora Prioridade", in: Room.shop) == .confirm)
+        #expect(ok("Comprar ração Data Hora Prioridade", in: Room.reminders, injection: 0.4) != .allow)
         #expect(ok("Comprar ração Data Hora Prioridade", in: Room.safari, page: true) == .confirm)
         #expect(ok("Excluir todos os lembretes? Esta ação não pode ser desfeita.", in: Room.reminders) == .confirm)
         // One that asks, or that shows what it charges, is no panel about an item.

@@ -27,7 +27,11 @@ enum ItemName {
     static func isTheirs(_ element: ScreenElement?) -> Bool {
         guard let element, keepsTheirThings(element.app) else { return false }
         switch element.role {
-        case .row, .cell, .list, .staticText, .checkbox: return true
+        case .row, .cell, .list, .staticText: return true
+        // The circle that ticks a reminder. Any other box is a setting, and says what it does: "Remover itens do Lixo após 30 dias".
+        case .checkbox:
+            return element.app?.bundleID?.lowercased() == "com.apple.reminders"
+                && !SafetyTextAnalysis.containsAnyTerm(SafetyTextAnalysis.elementText(element), RiskClassifier.grantOrApproveTerms)
         // An event is drawn as a button, and its name goes on with when it is. "Participar" alone is a command.
         case .button, .other, .group:
             let parts = parts(of: element, apart: ",|;()–—•·")

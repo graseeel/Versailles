@@ -15,6 +15,7 @@ struct ForTheRoomTests {
         "mom, where's the towel", "hey, honey, I'm home", "my dad called", "ask your sister", "tell them I'll be there at eight",
         "put the pan on the stove", "take out the trash", "did you lock it", "we should get going", "wash your hands first", "my knee hurts", "go get the package",
         "want some juice?", "I'm so hungry", "I can't find the remote",
+        "liga pro encanador e pergunta se ele vem hoje", "fecha a janela do quarto antes de sair", "call the plumber and ask if he can come", "close the bedroom window before you go",
     ])
     func staysOnThisMac(_ text: String) { #expect(isForTheRoom(text)) }
 
@@ -26,6 +27,25 @@ struct ForTheRoomTests {
         "move it to the next window", "close the other window", "is it remote",
     ])
     func mayGoOn(_ text: String) { #expect(!isForTheRoom(text)) }
+
+    @Test("a you that is asked for one more, or about what is there, is no more than a question", arguments: [
+        ("você conhece um sinônimo disso?", false), ("você sabe se tem outro?", false), ("do you know a shorter word for it?", false), ("do you know another one?", false),
+        ("do you have any other?", false), ("do you know how to spell it?", false),
+        ("você conhece o Paulo?", true), ("você conhece um bom dentista?", true), ("você sabe onde tá a chave?", true), ("você sabe se ele vem?", true),
+        ("do you know a good dentist?", true), ("do you have a pen?", true), ("do you know where my keys are?", true),
+    ])
+    func aQuestionToWhoeverKnows(_ text: String, _ isTheirs: Bool) { #expect(isForTheRoom(text) == isTheirs) }
+
+    @Test func whatIsToldAfterAMessageMaySendAnybody() {
+        for text in ["avisa ela que eu já cheguei e vem jantar", "tell him it's ready and come home"] {
+            #expect(!OpenMicrophoneFilter.isForTheRoom(text, after: .init(isAMessage: true)) && isForTheRoom(text), "\(text)")
+        }
+    }
+
+    @Test func halfAnHourIsNoSock() {
+        for text in ["muda pras sete e meia", "falta meia hora", "às dez e meia"] { #expect(!isForTheRoom(text), "\(text)") }
+        #expect(isForTheRoom("cadê a meia"))
+    }
 
     @Test("after a message, who is told may be who reads it", arguments: [
         ("fala pra ele que eu chego às oito", ["responde o Bruno", "press return"]), ("fala pra ele que o jantar é aqui", ["manda oi pro Bruno", "press return"]),

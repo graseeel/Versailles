@@ -268,6 +268,20 @@ struct WordsInDoubtTests {
         #expect(room.model.requests.count == 1)
     }
 
+    /// Some recognizers leave the "?" out, and the verb asks as well as any question word.
+    @Test("an answer is said when they ask something, with a question word or with none, and only then", arguments: [
+        ("tem como ver o preço", "pt-BR", true), ("conhece um sinônimo disso", "pt-BR", true), ("ficou caro, quanto custa o outro", "pt-BR", true),
+        ("know a shorter word for it", "en-US", true), ("is there a way to see the price", "en-US", true),
+        ("dá pra ver que cansou", "pt-BR", false), ("sabe, o jogo foi ontem", "pt-BR", false), ("tem dias que não dá", "pt-BR", false), ("it was so loud", "en-US", false),
+    ])
+    func whatIsAnswered(_ said: String, _ locale: String, _ isAnswered: Bool) async {
+        let room = Room(["answer \"R$ 40\""])
+        #expect(await room.say("nova aba").steps == ["press cmd+t"])
+        let told = await room.say(said, locale: locale, origin: .openMicrophone, goesOn: .perhaps)
+        #expect(room.model.requests.count == 1 && told.steps.isEmpty)
+        #expect(told.answers == (isAnswered ? ["R$ 40"] : []), "\(told.answers)")
+    }
+
     /// Either they do not go on, or only the model says something back.
     @Test("somebody who comes in is not answered by this Mac alone", arguments: [
         ("Ah, oi!", "pt-BR", 1), ("Ei, tudo bem?", "pt-BR", 1), ("Opa, tudo bem?", "pt-BR", 1), ("Oh, hello!", "en-US", 1),

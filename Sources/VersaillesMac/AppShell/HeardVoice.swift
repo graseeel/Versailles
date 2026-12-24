@@ -37,7 +37,7 @@ public struct HeardVoice: InvocationVoiceControlling {
 
     /// Whether words heard in the open window, without the assistant's name, are for it. Decided on this Mac, before
     /// anything opens or leaves it: talk with somebody else in the room goes nowhere (`OpenMicrophoneFilter`). A few short words
-    /// said right after an exchange are the exception (`RecentConversation.mayGoOn`).
+    /// said right after an exchange, or more that ask for something, are the exception (`RecentConversation.mayGoOn`).
     ///
     /// `soundPlaying`: another process of this Mac is playing sound (nil: it cannot tell, read as playing). The words may
     /// then come from the loudspeaker, and only what does no harm passes: media, volume, scrolling, stopping, going
@@ -93,7 +93,7 @@ public struct HeardVoice: InvocationVoiceControlling {
         _ request: String, fastPath: FastPathEngine, locale: String, soundPlaying: Bool?, names: WakePhraseDetector,
         lastActionLine: String? = nil, conversation: RecentConversation? = nil, question: ItemQuestion? = nil
     ) -> Bool {
-        if case .match(_, _?) = names.evaluate(request, isFinal: true) { return true }
+        if case .match(_, _?) = names.evaluate(request, isFinal: true, overSound: soundPlaying != false) { return true }
         return isForTheAssistant(request, fastPath: fastPath, locale: locale, soundPlaying: soundPlaying, lastActionLine: lastActionLine,
                                  conversation: conversation, question: question)
     }

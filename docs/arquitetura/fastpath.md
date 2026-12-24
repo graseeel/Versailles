@@ -84,7 +84,7 @@ Os verbos novos ficam em `CalledByName.pageOrders`, fora de `imperatives`, que o
 
 **Logo depois de uma troca (24/12/2026, `RecentConversation.mayGoOn`).** "Alinha à direita" e "que horas abre?" não dizem para quem são, e dependem do que acabou de ser feito. Por isso uma fala recusada acima ainda vai ao modelo, com a última troca e o que há na janela da frente, quando:
 
-- veio até 25 s depois do fim da última troca (ação, pergunta ou resposta) e tem até 10 palavras;
+- veio até 25 s depois do fim da última troca (ação, pergunta ou resposta) e tem até 10 palavras, ou até 25 quando uma das orações pede ou pergunta algo;
 - o Mac estava em silêncio, ou a voz foi medida como de alguém na sala;
 - não é claramente para alguém de lá (`OpenMicrophoneFilter.isForTheRoom`): parente, coisa da casa, corpo, "você", "a gente", quem é chamado, recado para "ele" ou "ela". Depois de uma troca sobre mensagem ou e-mail, o recado é para o app escrever;
 - não é uma parada sozinha ("para", "chega", "cancela isso", "pode parar", `StopPhrases.onlyStops`): sem nada rodando não há o que parar, e isso nunca vira turno do modelo. "Pode cancelar" e "chega mais" dizem mais que isso, e vão;
@@ -92,7 +92,11 @@ Os verbos novos ficam em `CalledByName.pageOrders`, fora de `imperatives`, que o
 - não é só conversa ("valeu", "ah, oi!", "nossa, que incrível!"), e não é um som, um "sim" ou um "não" solto, a não ser depois de uma pergunta;
 - na frente não há gerenciador de senhas, campo de senha em foco, Terminal, nem página de banco ou de compra. Isso quem vê é a sessão, antes de chamar o modelo: termina em silêncio e esquece a última troca. Um pedido que acaba num desses lugares também não deixa troca para continuar.
 
-O modelo tem uma saída a mais, `not-for-me`, que termina em silêncio. Também terminam em silêncio a conversa fiada, o "não sei" e o "não consigo" dele, e uma resposta falada a quem não perguntou nada. Para essas falas não há gramática local, resposta pronta, rascunho, busca na web nem movimento do mouse. Duas recusas seguidas do modelo fecham esse modo até a próxima troca.
+**Comentário e pedido na mesma frase (`LongerSentence`).** Quem continua também diz por quê: "tá ficando tarde, então muda o alarme pras sete". A frase é lida oração por oração. Numa maior que 10 palavras, uma delas precisa abrir com uma ordem ou ser uma pergunta. É para quem a ordem fala que decide, e não quem é citado: "minha mãe mandou o endereço, abre ele no mapa" vai ao modelo, e "filho, fecha a porta que a janta está pronta" não. Um verbo que só conta ("abre às nove e fecha às seis"), um chamado, um pedido a alguém de lá em qualquer oração ("desliga isso e vem jantar") e um código no meio da frase deixam tudo no Mac. Depois de um pedido de lista ou de anotação, uma sequência de coisas ("martelo, fita métrica e duas lixas") também vai.
+
+A mesma leitura fecha um pouco a regra de quem é certo sem o nome (`OpenMicrophoneFilter`). "Liga pro encanador e pergunta se ele vem" e "fecha a janela do quarto" ficam no Mac. Numa frase com mais de 10 palavras e um comentário ao lado, uma ordem que a gramática local não conhece, que não fala de nada que só existe numa tela nem tem um nome ("troca de lugar comigo, eu não tô vendo nada com essa coluna na frente"), vira dúvida: logo depois de um pedido o modelo diz, e fora disso é ignorada. Nada disso vale para o que é escrito, mandado, anotado ou lembrado, que pode dizer qualquer coisa.
+
+O modelo tem uma saída a mais, `not-for-me`, que termina em silêncio. Também terminam em silêncio a conversa fiada, o "não sei" e o "não consigo" dele, e uma resposta falada a quem não perguntou nada. Pergunta também é a que só tem o verbo ("tem como aumentar", "conhece outro", "is there a way"), com ou sem o ponto de interrogação. Para essas falas não há gramática local, resposta pronta, rascunho, busca na web nem movimento do mouse. Duas recusas seguidas do modelo fecham esse modo até a próxima troca.
 
 Ele tem 3 s para a primeira linha (`TextModelWaitLimits.firstLineInDoubt`); passou, silêncio. Falha de rede, resposta que não veio e alguém que chamou no meio não contam como recusa.
 

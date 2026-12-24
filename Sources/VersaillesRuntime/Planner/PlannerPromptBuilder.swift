@@ -206,13 +206,37 @@ public struct PlannerPromptBuilder: Sendable {
         guard let first = words.first else { return "" }
         let telling = OpenMicrophoneFilter.passesOn(said) ? "\nWhat is told to somebody is typed as it is said to them, alone: no \"tell\", no \"diz que\"." : ""
         if last?.asks == true { return "\nYou had just asked something: what can answer it is for you." + telling }
-        if first == "e" || first == "and" || !Set(words).isDisjoint(with: ["também", "too", "also"]) {
+        if corrects(said) {
+            return "\nIt corrects something. Of the last request or of what was just made (which one, when, how, what is written): it is for you, do it now as it says, in place of that. "
+                + "Of anything else, a thing or somebody there: not-for-me." + telling
+        }
+        if ["e", "and", "falta", "faltam", "faltou", "missing"].contains(first) || !Set(words).isDisjoint(with: ["também", "too", "also"]) {
             return "\nIt adds to something: one more thing like those asked for in <earlier> is for you, though nothing here names it yet." + telling
         }
         if words.count <= 4, completing.contains(first), said.dropFirst(first.count).first != "," {
             return "\nIt has no verb: if it can say when, where, how or with whom of the last request, it completes that request, and is for you."
         }
         return telling
+    }
+    /// "Não, a da direita", "terça, não segunda", "essa não, a anterior", "quer dizer, o do Paulo". "Ficou bom, não mexe" is none.
+    private static func corrects(_ said: String) -> Bool {
+        let words = said.lowercased().split(whereSeparator: \.isWhitespace).map(String.init), denying: Set<String> = ["não", "no", "nope", "not"]
+        let plain = words.map { $0.filter { $0.isLetter || $0.isNumber || $0 == "'" || $0 == "’" } }
+        if ["quer dizer", "ou melhor", "na verdade", "i mean", "or rather"].contains(plain.prefix(2).joined(separator: " ")) || ["aliás", "actually"].contains(plain.first) { return words.count > 2 }
+        // "Não, espera, apaga isso" takes back, and has nothing to put in its place. "Não, tira o café" says what.
+        let onlyTakesBack = words.indices.contains { index in
+            guard CalledByName.isVerbOfAnOrder(TextNormalizer.normalize(plain[index])) else { return false }
+            return index + 1 == words.count || words[index].hasSuffix(",") || index + 2 == words.count && ["isso", "tudo", "it", "that", "this"].contains(plain[index + 1])
+        }
+        return !onlyTakesBack && words.indices.contains { index in
+            guard denying.contains(plain[index]), words.count > 1 else { return false }
+            // One word to deny, and another one in its place.
+            if words[index].hasSuffix(",") { return index + 1 < words.count && index < 4 }
+            guard ["não", "not"].contains(plain[index]), index > 0, index + 1 < words.count, words.count - index <= 4, words[index - 1].hasSuffix(",") || ["e", "and"].contains(words[index - 1]) else { return false }
+            // "Ficou bom, não mexe" says how it is, and denies something else.
+            return !CalledByName.isVerbOfAnOrder(TextNormalizer.normalize(plain[index + 1]))
+                && Set(plain[..<index]).isDisjoint(with: ["ficou", "tá", "está", "é", "foi", "tem", "gostei", "vou", "is", "it's", "was", "that's", "looks", "i", "i'm"])
+        }
     }
     private static let completing: Set<String> = [
         "às", "ao", "no", "na", "nos", "nas", "em", "com", "pra", "pro", "para", "por", "pelo", "pela", "até", "at", "on", "in", "for", "with", "by", "from", "to", "until",

@@ -49,7 +49,7 @@ public enum SafetyLogFormatter {
         let redactedSummary = PrivacyRedactor().redactText(evaluation.summary).text
         let truncatedSummary = String(redactedSummary.prefix(previewLimit))
         let reasons = evaluation.reasons.map(\.rawValue).joined(separator: ",")
-        let action = SafetyTextAnalysis.actionDescription(step.action)
+        let action = SafetyTextAnalysis.actionDescription(step.typed)
         return "verdict=\(evaluation.verdict.rawValue) risk=\(evaluation.risk.rawValue) origin=\(step.origin.rawValue) action=\(action) reasons=[\(reasons)] summary=\"\(truncatedSummary)\""
     }
 }

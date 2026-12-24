@@ -477,6 +477,21 @@ public enum SpokenMessages: Sendable {
             : "The text changed while I was writing, so I left it as it is. Ask again."
     }
 
+    /// The screen changed while a text was typed over, so half of the new one is there. `isSpoken`: a voice does not read the sign of the key.
+    static func stoppedHalfway(isSpoken: Bool = false, preferredLanguages: [String] = Locale.preferredLanguages) -> String {
+        let undo = isSpoken ? "Command Z" : "⌘Z"
+        return isPortuguese(preferredLanguages)
+            ? "Parei no meio da troca. \(undo) traz o texto de antes."
+            : "I stopped halfway through. \(undo) brings the old text back."
+    }
+
+    /// Said beside the new text, which is on the pill: in that box its line break could send it.
+    static func newTextToCopy(preferredLanguages: [String] = Locale.preferredLanguages) -> String {
+        isPortuguese(preferredLanguages)
+            ? "Não mexi no seu texto: ali, pular linha poderia enviar. O novo está aqui para você copiar."
+            : "I left your text as it is: a new line there could send it. The new one is here for you to copy."
+    }
+
     /// The model ran out of room in a text that is new. What it wrote stays.
     static func textStoppedShort(preferredLanguages: [String] = Locale.preferredLanguages) -> String {
         isPortuguese(preferredLanguages)

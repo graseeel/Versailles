@@ -86,6 +86,21 @@ struct TextPlacementTests {
         #expect(!TextPlacement.instead(of: text, only: 16..<40).selection(in: value, selected: nil).foundText)
     }
 
+    /// A change that is not typed after all leaves the cursor and the selection as they were.
+    @Test(arguments: ["Lua 🌙\nte ligo amanhã", "\n  Lua 🌙\nte ligo amanhã \n"])
+    func whatWasSelectedIsSelectedAgain(_ value: String) throws {
+        let start = value.prefix { $0.isWhitespace }.utf16.count
+        for selected in [start..<start, start + 4..<start + 6, start + 21..<start + 21, start..<start + 21] {
+            let back = try #require(TextPlacement.back(to: selected, in: value))
+            for now in [nil, start + 7..<start + 14] {
+                let place = back.selection(in: value, selected: now)
+                #expect(place.foundText && place.range == selected)
+            }
+        }
+        #expect(TextPlacement.back(to: 0..<value.utf16.count, in: value)?.selection(in: value, selected: nil).range == start..<start + 21)
+        #expect(TextPlacement.back(to: 0..<0, in: " \n") == nil)
+    }
+
     @Test func allOfAFieldIsToldWhateverBlanksAreAroundIt() {
         #expect(TextPlacement.isAll("O mar\ne a lua", of: "\n O mar\r\ne a lua \n") == false, "one line end is not two units")
         #expect(TextPlacement.isAll("O mar\ne a lua\n", of: " O mar\u{2028}e a lua\t") && TextPlacement.isAll("\"oi\"", of: "\u{201C}oi\u{201D}"))

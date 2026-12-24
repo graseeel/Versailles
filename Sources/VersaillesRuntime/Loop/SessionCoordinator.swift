@@ -354,6 +354,10 @@ public actor SessionCoordinator {
     private var turnFilledField: ScreenElement?
     /// Whether the text the last typing was to go by was in the field as it was typed (`TextPlacement`).
     private var turnFoundItsText = false
+    /// The step that a stop cancelled had typed over a text and could not end the new one, for the stop to say so.
+    private var turnStoppedHalfway = false
+    /// The request that a stop cancelled, until it is over: a text it was typing over another goes to its end first.
+    private var stoppedTurnTask: Task<Void, Never>?
     /// Whether the gate saw a bank's page or a checkout under a step of this turn, and the last reading it looked at.
     private var turnWasOnMoney = false
     private var turnPageLookedAt: UInt64?
@@ -1028,6 +1032,7 @@ public actor SessionCoordinator {
         let capturedTurnID = activeTurnID
         let taskToCancel = activeTurnTask
         activeTurnTask = nil
+        if let taskToCancel { stoppedTurnTask = taskToCancel }
 
         resolvePendingConfirmation(.cancelled)
         taskToCancel?.cancel()
@@ -1060,6 +1065,10 @@ public actor SessionCoordinator {
         }
         if let taskToCancel {
             await taskToCancel.value
+            if stoppedTurnTask == taskToCancel { stoppedTurnTask = nil }
+            // Over the words of the stop, unless another request took the pill since.
+            if turnStoppedHalfway, activeTurnGeneration == lastInterruptedGeneration { await showStoppedHalfway() }
+            turnStoppedHalfway = false
         }
         await stopVoiceTask.value
 
@@ -2393,6 +2402,12 @@ public actor SessionCoordinator {
             await previousTurnTask.value
             await dependencies.voice.stopSpeaking()
         }
+        // One that was stopped a moment ago may still be typing the end of a change. Once this one is stopped too, it is this one that is
+        // waited for.
+        if activeTurnGeneration == generation {
+            await stoppedTurnTask?.value
+            turnStoppedHalfway = false
+        }
 
         await emitSpeechEndedOnce(detail: "final")
         turnRequest = (transcript, generation)
@@ -2456,6 +2471,9 @@ public actor SessionCoordinator {
         turnBody.cancel()
         deadlineTask.cancel()
         raceContinuation.finish()
+        // The one thing that is not left behind: a text typed over another goes to its end, a moment later, and what comes next would type
+        // in the middle of it, or take the focus from it.
+        if (dependencies.executor as? any ChangingText)?.isChangingText == true { await turnBody.value }
         // However the turn ended (done, cancelled, failed), the observation ends with it, once.
         defer {
             if tornDownGeneration != generation { launchDetachedTeardownIfActive(generation: generation) }
@@ -5824,16 +5842,24 @@ public actor SessionCoordinator {
         }
 
         if Task.isCancelled || activeTurnGeneration != generation {
+            turnStoppedHalfway = executionResult.stoppedHalfway
             return .stopTurnInterrupted
         }
 
         if let interruptSource = executionResult.interruptSource {
-            await triggerPostExecutionInterrupt(source: interruptSource, generation: generation)
+            await triggerPostExecutionInterrupt(source: interruptSource, isHalfway: executionResult.stoppedHalfway, generation: generation)
             return .stopTurnInterrupted
         }
 
         if executionResult.outcome == .cancelled {
             return .stopTurnInterrupted
+        }
+
+        // Half of a change is there: nothing else of the request may go on over it.
+        if executionResult.stoppedHalfway {
+            await showStoppedHalfway()
+            await speakReply(SpokenMessages.stoppedHalfway(isSpoken: true), generation: generation)
+            return .stopTurnCleanly
         }
 
         // 5. Re-observe screen after action. Pieces of one direct write skip it: the focused field is the
@@ -7651,6 +7677,9 @@ public actor SessionCoordinator {
             case .stopTurnInterrupted:
                 launchDetachedTeardownIfActive(generation: generation)
                 return .stopped
+            case let .failure(reason, _, _, _) where reason.contains(ExistingTextProtection.lineBreakReason):
+                await tell(.maySend(text), asked: asked, generation: generation)
+                return .stopped
             case let .failure(_, userMessage, _, _):
                 launchDetachedTeardownIfActive(generation: generation)
                 await presentFailure(userMessage, generation: generation)
@@ -8339,25 +8368,33 @@ public actor SessionCoordinator {
 
     /// What the text model wrote is not typed: its words go to the pill, or why nothing changed.
     private func tell(_ untyped: UntypedText, asked: String, generation: UInt64) async {
-        let words: String
         switch untyped {
-        case let .excuse(said):
-            words = said
         case .losesSome:
             diagnose("direct write untyped reason=losesSome")
             return await endTelling(SpokenMessages.newTextLeftSomeOut(), isFailure: true, generation: generation)
         case .changesNothing:
             diagnose("direct write untyped reason=changesNothing")
             return await endTelling(SpokenMessages.nothingToChange(), generation: generation)
-        }
-        diagnose("direct write untyped reason=excuse chars=\(words.count)")
-        if words.contains("?") { return await endAsking(AnswerText.visible(words, isComplete: true), asked: asked, hint: WritingPlan.hint, generation: generation) }
-        launchDetachedTeardownIfActive(generation: generation)
-        if let shown = await showAnswer(PlannerAnswer(text: words), isComplete: true, generation: generation) {
-            turnReply = .answered(shown)
-            await speakReply(shown, generation: generation)
-        } else {
-            await presentFailure(SpokenMessages.plannerGaveNoAction(), generation: generation)
+        case let .maySend(text):
+            diagnose("direct write untyped reason=lineBreakMaySend chars=\(text.count)")
+            launchDetachedTeardownIfActive(generation: generation)
+            await drawing?.value
+            guard canContinueGeneration(generation) else { return }
+            // In its lines, and all of it: it is there to be copied.
+            let whole = AnswerText.whole(text)
+            await dependencies.overlay.showAnswer(whole, isComplete: true)
+            (turnReply, turnText) = (.answered(AnswerText.visible(text, isComplete: true)), .init(whole: whole, isFromScreen: true))
+            await speakReply(SpokenMessages.newTextToCopy(), generation: generation)
+        case let .excuse(words):
+            diagnose("direct write untyped reason=excuse chars=\(words.count)")
+            if words.contains("?") { return await endAsking(AnswerText.visible(words, isComplete: true), asked: asked, hint: WritingPlan.hint, generation: generation) }
+            launchDetachedTeardownIfActive(generation: generation)
+            if let shown = await showAnswer(PlannerAnswer(text: words), isComplete: true, generation: generation) {
+                turnReply = .answered(shown)
+                await speakReply(shown, generation: generation)
+            } else {
+                await presentFailure(SpokenMessages.plannerGaveNoAction(), generation: generation)
+            }
         }
         guard canContinueGeneration(generation) else { return }
         await emitTiming(stage: .turnFinished, detail: "answered")
@@ -8428,21 +8465,26 @@ public actor SessionCoordinator {
     private func lineBreaks(typedBy step: ActionStep, in field: ScreenElement?) async -> LineBreakRule {
         guard case let .typeText(_, into) = step.action else { return LineBreakRule() }
         var sample = step
-        // The facts of the place depend on whether Return is pressed there.
+        // The facts of the place depend on whether Return is pressed there, which a change of the person's own text never says it is.
         sample.action = .typeText(text: "\n", into: into)
+        if case .instead? = step.textPlacement { sample.textPlacement = nil }
         let context = await makeGateContext(for: sample, resolvedElement: field, screenTextInPrompt: false)
         return await dependencies.gate.lineBreaks(typedBy: sample, context: context)
     }
 
-    /// Whether the text of `step` may start on a new line. In a box too short for that nobody has to ask.
+    /// Whether the text of `step` may start on a new line, and, for a change in the person's own, whether its line breaks may be typed
+    /// as Return. In a box too short for a new line nobody has to ask.
     private func mayBreakTheLine(before step: ActionStep, in field: ScreenElement?) async -> Bool {
-        guard let place = step.textPlacement, (field?.frame?.size.height ?? 0) >= RiskClassifier.tallBox else { return false }
-        switch place {
-        // Nothing is put before what changes in a text that is there, and one that stopped in the middle of a sentence goes on there.
-        case .instead: return false
-        case let .after(text) where turnOwnText?.isCut == true && turnOwnText?.whole == text: return false
-        default: return await lineBreaks(typedBy: step, in: field).isPlain
+        let isTall = (field?.frame?.size.height ?? 0) >= RiskClassifier.tallBox
+        switch step.textPlacement {
+        case nil: return false
+        case .instead?:
+            guard case let .typeText(text, _) = step.action, text.contains(where: \.isNewline) else { return false }
+        // One that stopped in the middle of a sentence goes on there.
+        case let .after(text)? where turnOwnText?.isCut == true && turnOwnText?.whole == text: return false
+        default: guard isTall else { return false }
         }
+        return await lineBreaks(typedBy: step, in: field).isPlain
     }
 
     /// Whether a text typed where the person is would be asked about for a line break in it.
@@ -8661,7 +8703,7 @@ public actor SessionCoordinator {
         await dependencies.overlay.show(state: .acting, detail: detail)
     }
 
-    private func triggerPostExecutionInterrupt(source: InterruptSource, generation: UInt64) async {
+    private func triggerPostExecutionInterrupt(source: InterruptSource, isHalfway: Bool, generation: UInt64) async {
         guard activeTurnGeneration == generation else { return }
         activeTurnGeneration &+= 1
         endVerification()
@@ -8670,8 +8712,15 @@ public actor SessionCoordinator {
         diagnose("interrupted source=\(source.rawValue) reason=duringAction")
         await dependencies.eventBus.publish(.interrupted(source))
         await transition(to: .interrupted, detail: Self.interruptDetail(for: source))
+        if isHalfway { await showStoppedHalfway() }
         await dependencies.voice.stopSpeaking()
         scheduleInterruptedReset()
+    }
+
+    /// Half of a change is on the screen: how to have the old text back matters more than anything else the pill says.
+    private func showStoppedHalfway() async {
+        await drawing?.value
+        await dependencies.overlay.show(state: .error, detail: SpokenMessages.stoppedHalfway())
     }
 
     private func scheduleInterruptedReset(hold: Duration? = nil) {
@@ -8706,6 +8755,7 @@ public actor SessionCoordinator {
         if let task {
             await task.value
         }
+        turnStoppedHalfway = false
     }
 
     /// Writes the answer on the pill; returns what was shown, nil when there was nothing to show (yet).

@@ -102,6 +102,15 @@ public enum TextPlacement: Hashable, Sendable {
         return wanted[one].map(plain) == held[other].map(plain)
     }
 
+    /// Selects again what was `selected` in a field that holds `value`, for a change of it that is not typed after all. Nil when it holds
+    /// nothing.
+    public static func back(to selected: Range<Int>, in value: String) -> TextPlacement? {
+        let units = Array(value.utf16)
+        guard let ink = inside(units.indices, of: units) else { return nil }
+        let place = selected.clamped(to: ink)
+        return .instead(of: value, only: place.lowerBound - ink.lowerBound..<place.upperBound - ink.lowerBound)
+    }
+
     /// A blank line between the stanzas or the paragraphs of a text that has them, else a new line.
     public static func separator(after text: String) -> String {
         text.trimmingCharacters(in: .whitespacesAndNewlines).contains("\n\n") ? "\n\n" : "\n"

@@ -64,7 +64,7 @@ public enum CommonActionPolicy {
         }
         // In a chat (the only flow is `.messaging`), typing the message is not the risky part; the
         // send (Return, a line break, the Send button) is judged on its own and asks unless the person asked.
-        let typingInAChat = target.sensitiveFlows == [.messaging] && isTypingWithoutLineBreak(step.action)
+        let typingInAChat = target.sensitiveFlows == [.messaging] && isTypingWithoutLineBreak(step)
         guard target.sensitiveFlows.isEmpty || typingInAChat,
               !target.isShellSurface,
               !target.isSystemSettingsSurface,
@@ -81,10 +81,8 @@ public enum CommonActionPolicy {
             // On a web page, a button with no words (an icon) could be "send" or "buy"; after
             // screen text it asks. Links and ordinary controls with a label pass.
             return !(SafetyTextAnalysis.isWebSurface(target) && isUnlabeledButton(target.element))
-        case let .typeText(text, _):
-            return SafetyTextAnalysis.returnKeyCount(in: text) == 0 || lineBreakIsSafe(target)
-        case let .setValue(_, value):
-            return SafetyTextAnalysis.returnKeyCount(in: value) == 0 || lineBreakIsSafe(target)
+        case .typeText, .setValue:
+            return SafetyTextAnalysis.returnKeyCount(of: step) == 0 || lineBreakIsSafe(target)
         case let .press(combo):
             if combo.key == "return" && combo.modifiers.isEmpty {
                 return lineBreakIsSafe(target) && (target.returnSendsNothing || target.element?.role != .textArea || target.returnIsANewLine)
@@ -95,11 +93,10 @@ public enum CommonActionPolicy {
         }
     }
 
-    private static func isTypingWithoutLineBreak(_ action: Action) -> Bool {
-        switch action {
-        case let .typeText(text, _): return SafetyTextAnalysis.returnKeyCount(in: text) == 0
-        case let .setValue(_, value): return SafetyTextAnalysis.returnKeyCount(in: value) == 0
-        default: return false
+    private static func isTypingWithoutLineBreak(_ step: ActionStep) -> Bool {
+        switch step.action {
+        case .typeText, .setValue: SafetyTextAnalysis.returnKeyCount(of: step) == 0
+        default: false
         }
     }
 

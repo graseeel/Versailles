@@ -1862,16 +1862,20 @@ public struct ScreenIntentReport: Hashable, Sendable {
         case planner
         /// Settled with the app's own tab search, with this many rows answering to the name.
         case tabSearch
+        /// None of these is what was meant, or it has no such control: left to the ways that come after.
+        case left
     }
 
     public var kind: String
     public var outcome: Outcome
     public var candidates: Int
     public var duration: Duration
+    /// Which of them and by what, or why none: numbers and fixed words, never the screen's.
+    public var detail: String? = nil
 
     public var logLine: String {
         let ms = Int((Double(duration.components.seconds) * 1000 + Double(duration.components.attoseconds) / 1e15).rounded())
-        return "screen intent kind=\(kind) outcome=\(outcome.rawValue) candidates=\(candidates) ms=\(ms)"
+        return "screen intent kind=\(kind) outcome=\(outcome.rawValue) candidates=\(candidates) ms=\(ms)" + (detail.map { " \($0)" } ?? "")
     }
 
     static func kind(of intent: ScreenIntent) -> String {

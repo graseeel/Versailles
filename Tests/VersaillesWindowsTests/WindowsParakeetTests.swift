@@ -2,7 +2,11 @@ import Foundation
 import Testing
 import VersaillesCore
 import VersaillesProviders
+#if os(Windows)
 @testable import VersaillesWindows
+#else
+@testable import VersaillesLinux
+#endif
 
 @Suite struct WindowsParakeetTests {
     static let format = AudioFormat(sampleRate: 16_000, channelCount: 1, encoding: .pcmInt16)

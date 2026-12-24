@@ -5,7 +5,20 @@ import VersaillesPlatform
 import VersaillesProviders
 @testable import VersaillesRuntime
 import VersaillesTestSupport
+#if os(Windows)
 @testable import VersaillesWindows
+#else
+@testable import VersaillesLinux
+#endif
+
+// What each system calls the same: its keys, its bin, its name.
+#if os(Windows)
+private let (keyC, keyF9, keyF10) = (67, 120, 121), notOfHere = ["System Settings", "Trash"], systemName = "Windows", keeper = "Windows"
+private let downloads = (parakeet: 692, fluid: 822), version = (OSVersion(major: 10, minor: 0, patch: 26_100), "Windows 11")
+#else
+private let (keyC, keyF9, keyF10) = (99, 65478, 65479), notOfHere = ["Windows"], systemName = "sistema", keeper = "chaveiro do sistema"
+private let downloads = (parakeet: 679, fluid: 809), version = (OSVersion(major: 26, minor: 4, patch: 0), "Ubuntu 26.04")
+#endif
 
 /// What the pages asked of the rest of the app, in order.
 final class Asked: @unchecked Sendable {
@@ -18,7 +31,11 @@ final class Asked: @unchecked Sendable {
 extension UserDefaults {
     /// What the next opening of the app finds.
     static func written(_ suite: String) throws -> [String: Any] {
+        #if os(Windows)
         let folder = try #require(ProcessInfo.processInfo.environment["LOCALAPPDATA"])
+        #else
+        let folder = ProcessInfo.processInfo.environment["XDG_CONFIG_HOME"] ?? NSHomeDirectory() + "/.config"
+        #endif
         guard let data = try? Data(contentsOf: URL(fileURLWithPath: folder).appendingPathComponent(suite + ".plist")) else { return [:] }
         return try #require(PropertyListSerialization.propertyList(from: data, format: nil) as? [String: Any])
     }
@@ -99,7 +116,7 @@ private extension SettingsLine {
         let lines = await bench.settings.lines
         #expect(lines.compactMap { if case let .page(section, _, _) = $0 { section } else { nil } } == SettingsSection.allCases)
         let texts = SettingsLine.encode(lines).replacingOccurrences(of: "Português", with: "")
-        for word in ["Mac", "Cmd", "Safari", "Finder", "Ajustes", "System Settings", "Trash", "app Senhas"] { #expect(!texts.contains(word), "\(word)") }
+        for word in ["Mac", "Cmd", "Safari", "Finder", "Ajustes", "app Senhas"] + notOfHere { #expect(!texts.contains(word), "\(word)") }
         #expect(texts.contains { "ãçéêíóõú".contains($0) } == (language == "pt-BR"), "a text is in one language only")
     }
 
@@ -189,19 +206,23 @@ private extension SettingsLine {
         let bench = try Bench {
             $0.microphone = { microphone.take().isEmpty ? .granted : .denied }
             $0.computer = { HardwareInfo(chip: "Chip de exemplo", architecture: "x86_64", physicalMemoryBytes: 34_250_000_000, hasNeuralEngine: false,
-                                         osName: "Windows", osVersion: OSVersion(major: 10, minor: 0, patch: 26_100)) }
+                                         osName: String(version.1.prefix { $0 != " " }), osVersion: version.0) }
             $0.version = "9.8.7"
         }
         defer { bench.end() }
         #expect(await bench.settings.lines.contains(.status(.plain, "Nenhum microfone encontrado")))
         await bench.settings.show(welcome: false)
         let lines = await bench.settings.lines
-        #expect(lines.filter { $0 == .status(.ok, "Liberado") }.count == 2)
-        #expect(lines.contains(.row("Este computador", "Chip de exemplo, 32 GB, Windows 11")))
+        #expect(lines.contains(.status(.ok, "Liberado")))
+        #expect(!lines.contains(.status(.plain, "Nenhum microfone encontrado")))
+        #expect(lines.contains(.row("Este computador", "Chip de exemplo, 32 GB, \(version.1)")))
         #expect(lines.contains(.row("Versailles", "Versão 9.8.7")))
+        #if os(Windows)
+        #expect(lines.filter { $0 == .status(.ok, "Liberado") }.count == 2)
         microphone.note("the person blocked it")
         await bench.settings.take("window.activated\t")
         #expect(await bench.settings.lines.contains(.status(.bad, "Bloqueado")))
+        #endif
     }
 
     @Test func theVersionIsTheOneBesideTheProgram() throws {
@@ -257,8 +278,8 @@ private extension SettingsLine {
         #expect(await model("Parakeet v3", .idle) == [.button("voice.use:parakeet-v3", "Usar"), .button("voice.remove:parakeet-v3", "Remover")])
         #expect(bench.asked.take() == ["session"])
         let lines = await bench.settings.modelLines(.downloading("fluid-speech-pro", percent: 42))
-        #expect(lines.contains(.row("Fluid Speech Pro", "Mais preciso, mais lento. Baixando 42% de 822 MB.")))
-        #expect(lines.contains(.row("Parakeet v3", "Rápido. 692 MB. O áudio não sai deste computador.")))
+        #expect(lines.contains(.row("Fluid Speech Pro", "Mais preciso, mais lento. Baixando 42% de \(downloads.fluid) MB.")))
+        #expect(lines.contains(.row("Parakeet v3", "Rápido. \(downloads.parakeet) MB. O áudio não sai deste computador.")))
     }
 
     /// With a request under way, the model it uses takes long to leave. The window goes on.
@@ -430,11 +451,11 @@ private extension SettingsLine {
     }
 
     @Test func theAppOpensWithTheSavedOnesInForce() async throws {
-        let (bench, asked) = try Self.bench(saved: "6,120")
+        let (bench, asked) = try Self.bench(saved: "6,\(keyF9)")
         defer { bench.end() }
         PillThemeSettings(theme: .dark).save(to: bench.defaults)
         await bench.settings.start()
-        #expect(asked.take() == ["6,120 Ctrl+Shift+F9"] && bench.asked.take() == ["theme dark"])
+        #expect(asked.take() == ["6,\(keyF9) Ctrl+Shift+F9"] && bench.asked.take() == ["theme dark"])
         #expect(await Self.page(bench) == (["Ctrl", "Shift", "F9"], nil, true))
     }
 
@@ -447,11 +468,11 @@ private extension SettingsLine {
     }
 
     @Test func aSavedOneThatAnotherProgramTookIsSaidAndKept() async throws {
-        let (bench, _) = try Self.bench(saved: "6,120", taken: ["6,120"])
+        let (bench, _) = try Self.bench(saved: "6,\(keyF9)", taken: ["6,\(keyF9)"])
         defer { bench.end() }
         await bench.settings.start()
         #expect(await Self.page(bench) == (["Ctrl", "Alt", "Espaço"], "Outro programa já usa Ctrl+Shift+F9. Tente outra combinação.", true))
-        #expect(bench.defaults.string(forKey: WindowsShortcut.defaultsKey) == "6,120", "for when that program is gone")
+        #expect(bench.defaults.string(forKey: WindowsShortcut.defaultsKey) == "6,\(keyF9)", "for when that program is gone")
         await bench.take("shortcut.restore\t")
         #expect(await Self.page(bench) == (["Ctrl", "Alt", "Espaço"], nil, false))
     }
@@ -460,21 +481,21 @@ private extension SettingsLine {
         let (bench, asked) = try Self.bench()
         defer { bench.end() }
         await bench.settings.start()
-        await bench.take("shortcut.record\t", "shortcut.record\t6,120")
-        #expect(asked.take().last == "6,120 Ctrl+Shift+F9")
+        await bench.take("shortcut.record\t", "shortcut.record\t6,\(keyF9)")
+        #expect(asked.take().last == "6,\(keyF9) Ctrl+Shift+F9")
         #expect(await Self.page(bench) == (["Ctrl", "Shift", "F9"], nil, true))
-        #expect(bench.defaults.string(forKey: WindowsShortcut.defaultsKey) == "6,120")
+        #expect(bench.defaults.string(forKey: WindowsShortcut.defaultsKey) == "6,\(keyF9)")
         await bench.take("shortcut.record\t3,32")
         #expect(await Self.page(bench) == (["Ctrl", "Alt", "Espaço"], nil, false))
         #expect(bench.defaults.string(forKey: WindowsShortcut.defaultsKey) == nil)
     }
 
     @Test(arguments: [
-        ("2,67", "Essa combinação é do Windows ou dos programas. Use duas entre Ctrl, Alt e Shift com outra tecla, ou só uma de F1 a F11."),
-        ("6,120", "Outro programa já usa Ctrl+Shift+F9. Tente outra combinação."),
+        ("2,\(keyC)", "Essa combinação é do \(systemName) ou dos programas. Use duas entre Ctrl, Alt e Shift com outra tecla, ou só uma de F1 a F11."),
+        ("6,\(keyF9)", "Outro programa já usa Ctrl+Shift+F9. Tente outra combinação."),
         ("6,0", "Outro programa já usa essa combinação com Ctrl+Shift. Tente outra."),
     ]) func aRefusedOneChangesNothingAndTheReasonIsThereUntilTheNextAnswer(_ pressed: String, _ why: String) async throws {
-        let (bench, _) = try Self.bench(taken: ["6,120"])
+        let (bench, _) = try Self.bench(taken: ["6,\(keyF9)"])
         defer { bench.end() }
         await bench.settings.start()
         await bench.take("shortcut.record\t\(pressed)")
@@ -483,7 +504,7 @@ private extension SettingsLine {
         let refused = await bench.settings.lines
         await bench.take("shortcut.record\t")
         #expect(await bench.settings.lines == refused, "with other lines the window makes the page again, and gives up the recording")
-        await bench.take("shortcut.record\t5,121")
+        await bench.take("shortcut.record\t5,\(keyF10)")
         #expect(await Self.page(bench) == (["Alt", "Shift", "F10"], nil, true))
     }
 
@@ -493,7 +514,7 @@ private extension SettingsLine {
         await bench.settings.start()
         #expect(await Self.page(bench) == (nil, nil, false))
         #expect(await bench.settings.lines.contains(.row("Nenhum", "Outros programas já usam os de fábrica. Grave um seu.")))
-        await bench.take("shortcut.record\t6,120", "shortcut.restore\t")
+        await bench.take("shortcut.record\t6,\(keyF9)", "shortcut.restore\t")
         #expect(await Self.page(bench) == (["Ctrl", "Shift", "F9"], "Outro programa já usa Ctrl+Alt+Espaço. Tente outra combinação.", true), "the recorded one stays")
     }
 }
@@ -783,7 +804,7 @@ private extension SettingsLine {
         defer { bench.end() }
         await bench.settings.show(welcome: false)
         await bench.take("provider.model\toutro", "provider.key\tchave-inventada", "provider.save\t")
-        #expect(await bench.status == .status(.bad, "O Windows não guardou a chave, e nada foi alterado."))
+        #expect(await bench.status == .status(.bad, "O \(keeper) não guardou a chave, e nada foi alterado."))
         #expect(try bench.store.load().providers == before)
         #expect(!bench.asked.take().contains("session"))
     }

@@ -1,0 +1,63 @@
+import Foundation
+import Testing
+import VersaillesCore
+import VersaillesPlatform
+import VersaillesRuntime
+@testable import VersaillesLinux
+
+@Suite("What Linux says of itself, and the keys")
+struct LinuxSystemTests {
+    @Test("The shell gets the keys by its own names", arguments: [
+        ("3,32", "<Control><Alt>space", ["Ctrl", "Alt", "Espaço"]), ("6,118", "<Control><Shift>U76", ["Ctrl", "Shift", "V"]),
+        ("2,65365", "<Control>Page_Up", ["Ctrl", "Page Up"]), ("0,65478", "F9", ["F9"]), ("3,231", "<Control><Alt>UE7", ["Ctrl", "Alt", "Ç"]),
+    ])
+    func accelerators(_ saved: String, _ accelerator: String, _ names: [String]) throws {
+        let shortcut = try #require(LinuxShortcut(saved))
+        #expect(shortcut.text == saved)
+        #expect(shortcut.accelerator == accelerator)
+        #expect(shortcut.names(["pt-BR"]) == names)
+    }
+
+    @Test("Keys that belong to the programs or to the system are refused", arguments: [
+        "2,99", "1,65473", "8,32", "3,65473", "0,97", "4,97", "0,65481",
+    ])
+    func refused(_ saved: String) throws { #expect(try #require(LinuxShortcut(saved)).refusal() == .keys) }
+
+    @Test("The ones of the factory, and the ones people choose, are not", arguments: ["3,32", "6,32", "2,32", "1,32", "0,65478", "6,118"])
+    func accepted(_ saved: String) throws { #expect(try #require(LinuxShortcut(saved)).refusal() == nil) }
+
+    @Test("What was not written by this app is no shortcut", arguments: ["", "3", "3,32,1", "16,32", "-1,32", "a,b", "3,99999999"])
+    func garbage(_ saved: String) { #expect(LinuxShortcut(saved) == nil) }
+
+    @Test("The computer as the system's files describe it")
+    func hardware() {
+        let info = LinuxHardwareProfileProvider.read(cpu: "processor\t: 0\nmodel name\t: Example CPU @ 2.00GHz\n",
+                                                     release: "PRETTY_NAME=\"Example 9\"\nNAME=\"Example\"\nVERSION_ID=\"26.04\"\n")
+        #expect(info.chip == "Example CPU @ 2.00GHz")
+        #expect(info.osName == "Example")
+        #expect((info.osVersion.major, info.osVersion.minor) == (26, 4))
+        #expect(LinuxHardwareProfileProvider.read(cpu: nil, release: nil).osName == "Linux")
+    }
+
+    @Test("Every state of the windows is read, with what a newer extension adds left aside")
+    func windows() throws {
+        let state = try JSONDecoder().decode(ShellState.self, from: Data("""
+            {"windows":[{"id":7,"pid":40,"title":"Notes","kind":0,"app":"org.example.Notes.desktop","wmClass":null,"frame":[10,20,300,200],
+            "focused":true,"x11":false,"shown":true,"new":1}],"screens":[{"frame":[0,0,1600,900],"primary":true,"scale":1}],"pointer":[5,6],"overview":false}
+            """.utf8))
+        #expect(state.front?.id == 7)
+        #expect(state.window(of: 40)?.id == 7)
+        #expect(state.window(of: 41) == nil)
+    }
+
+    @Test("Without the extension the page says how to turn it on, and nothing is said when it is on")
+    func permissions() async throws {
+        let bench = try Bench()
+        defer { bench.end() }
+        let off = await bench.settings.linuxPermissionsPage(.unknown, reads: false), on = await bench.settings.linuxPermissionsPage(.granted, reads: true)
+        #expect(off.contains(.status(.bad, "Desligada")) && off.contains(.status(.plain, "Nenhum microfone encontrado")))
+        #expect(off.contains { if case let .note(text) = $0 { text.contains("Saia da sua conta") } else { false } })
+        #expect(on.filter { $0 == .status(.ok, "Liberado") }.count == 2)
+        #expect(!on.contains { if case .note = $0 { true } else { false } })
+    }
+}

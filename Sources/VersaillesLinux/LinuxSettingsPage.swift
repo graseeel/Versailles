@@ -22,9 +22,8 @@ extension WindowsSettings {
     }
 
     /// Nothing here is allowed one by one: the extension is on or it is not.
-    func linuxPermissionsPage(_ microphone: PermissionStatus) -> [SettingsLine] {
+    func linuxPermissionsPage(_ microphone: PermissionStatus, reads: Bool = GnomeShell().answersNow()) -> [SettingsLine] {
         let allowed = SettingsLine.status(.ok, text("Liberado", "Allowed"))
-        let reads = extensionAnswers
         return [
             .page(.permissions, title: text("Permissões", "Permissions")),
             .group(text("O que o sistema libera", "What the system allows")),
@@ -39,6 +38,4 @@ extension WindowsSettings {
                        "Log out and in again for GNOME to turn the extension on. If it stays off, turn it on in the Extensions app.")),
         ])
     }
-
-    private var extensionAnswers: Bool { GnomeShell().answersNow() }
 }

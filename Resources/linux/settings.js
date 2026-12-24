@@ -214,7 +214,7 @@ class Settings {
 
     show(description, section) {
         const told = read(description);
-        this.window.title = this.sidebar.title = told.title;
+        this.window.title = told.title;
         this.pages = told.pages;
         const names = told.pages.map(p => p.id + p.title).join();
         if (names !== this.names) {

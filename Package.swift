@@ -143,7 +143,10 @@ if hasDesktopLibraries {
         .testTarget(
             name: "VersaillesLinuxTests",
             dependencies: ["VersaillesLinux", "VersaillesCore", "VersaillesPlatform", "VersaillesProviders", "VersaillesRuntime", "VersaillesTestSupport"],
-            path: "Tests/VersaillesLinuxTests"
+            path: "Tests",
+            exclude: ["Fixtures"] + ["Core", "Mac", "Platform", "Providers", "Runtime"].map { "Versailles\($0)Tests" },
+            // And the tests of what the two systems share.
+            sources: ["VersaillesLinuxTests"] + ["CalledVoiceIO", "WindowsAudio", "WindowsParakeet", "WindowsSettings", "WindowsVoiceModels"].map { "VersaillesWindowsTests/\($0)Tests.swift" }
         ),
     ]
 }

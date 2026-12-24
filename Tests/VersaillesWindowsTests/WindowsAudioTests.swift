@@ -2,7 +2,11 @@ import Foundation
 import Testing
 import VersaillesCore
 import VersaillesPlatform
+#if os(Windows)
 @testable import VersaillesWindows
+#else
+@testable import VersaillesLinux
+#endif
 
 /// The sound of the app with devices of the test: none of these opens a microphone or plays anything.
 @Suite("the microphone and the speakers of Windows")

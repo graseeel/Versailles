@@ -1,6 +1,10 @@
 import Foundation
 import Testing
+#if os(Windows)
 @testable import VersaillesWindows
+#else
+@testable import VersaillesLinux
+#endif
 
 extension WindowsVoiceModel {
     /// No disk has room for it, so its download ends before the internet.

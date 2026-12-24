@@ -3,7 +3,11 @@ import Testing
 import VersaillesCore
 import VersaillesPlatform
 import VersaillesRuntime
+#if os(Windows)
 @testable import VersaillesWindows
+#else
+@testable import VersaillesLinux
+#endif
 
 /// A microphone that hears what the test says.
 private final class Source: VoiceIO, @unchecked Sendable {

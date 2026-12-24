@@ -1,6 +1,7 @@
 import CWinNative
 import Foundation
 import VersaillesCore
+import VersaillesRuntime
 
 /// A speech model the person can download and use on this computer. Both run in the same engine and know Portuguese.
 struct WindowsVoiceModel: Equatable, Sendable {
@@ -63,13 +64,17 @@ struct WindowsVoiceModel: Equatable, Sendable {
     static let all = [parakeet, fluidPro]
 }
 
-/// The models on this computer, the one in use, and the download under way.
+/// The models on this computer, the one in use, and the download or removal under way.
 actor WindowsVoiceModels {
+    /// One thing at a time. Each names its model.
     enum Phase: Equatable, Sendable {
         case idle
         case downloading(String, percent: Int)
-        case failed(String)
+        case removing(String)
+        case failed(String, Failure)
     }
+
+    enum Failure: Error { case download, space, engine, removal }
 
     enum Command: Equatable {
         case use(String), download(String), remove(String), cancel, off
@@ -92,10 +97,12 @@ actor WindowsVoiceModels {
 
     nonisolated let root: URL?
     private nonisolated(unsafe) let defaults: UserDefaults
-    private let models: [WindowsVoiceModel]
-    private var phase = Phase.idle
-    private var download: Task<Void, Never>?
-    private var changed: (@Sendable () async -> Void)?
+    nonisolated let models: [WindowsVoiceModel]
+    private(set) var phase = Phase.idle
+    /// The download or the removal, which goes on by itself.
+    private(set) var job: Task<Void, Never>?
+    private var changed: (@Sendable () -> Task<Void, Never>)?
+    private var moved: (@Sendable () -> Void)?
     private var show: (@Sendable (_ status: String, _ menu: String) -> Void)?
 
     /// `settings`: a suite of its own instead of the app's, in tests.
@@ -106,8 +113,14 @@ actor WindowsVoiceModels {
         defaults = settings.flatMap { UserDefaults(suiteName: $0) } ?? .standard
     }
 
-    /// `changed`: another model, or none, is in use from now on. `show`: what Settings says.
-    func connect(changed: @escaping @Sendable () async -> Void, show: @escaping @Sendable (_ status: String, _ menu: String) -> Void) {
+    /// `changed`: another model, or none, is in use from now on; its task ends when nobody holds the one before.
+    /// `moved`: `phase` is another one.
+    func connect(changed: @escaping @Sendable () -> Task<Void, Never>, moved: @escaping @Sendable () -> Void) {
+        (self.changed, self.moved) = (changed, moved)
+    }
+
+    /// `show`: what the old window says.
+    func connect(changed: @escaping @Sendable () -> Task<Void, Never>, show: @escaping @Sendable (_ status: String, _ menu: String) -> Void) {
         (self.changed, self.show) = (changed, show)
     }
 
@@ -129,57 +142,63 @@ actor WindowsVoiceModels {
         return here.first { $0.id == choice } ?? here.first
     }
 
-    func perform(_ command: Command) async {
+    /// Does not wait for the download, nor for the request under way to let go of a model.
+    func perform(_ command: Command) {
         switch command {
         case let .use(id):
-            guard models.contains(where: { $0.id == id }) else { return }
-            await choose(id)
+            guard models.contains(where: { $0.id == id }), phase != .removing(id) else { return }
+            choose(id)
         case .off:
-            await choose(Self.off)
+            choose(Self.off)
         case let .download(id):
-            guard download == nil, let model = models.first(where: { $0.id == id }) else { return }
+            guard job == nil, let model = models.first(where: { $0.id == id }) else { return }
             phase = .downloading(id, percent: 0)
-            download = Task { await self.run(model) }
+            job = Task { await self.end(of: model, self.download(model)) }
         case .cancel:
-            download?.cancel()
+            if case .downloading = phase { job?.cancel() }
         case let .remove(id):
-            guard let model = models.first(where: { $0.id == id }), phase.model != id else { return }
-            await remove(model)
+            guard job == nil, let model = models.first(where: { $0.id == id }) else { return }
+            phase = .removing(id)
+            job = Task { await self.end(of: model, self.remove(model)) }
         }
         refresh()
     }
 
     func refresh() {
+        moved?()
         let (status, menu) = Self.menu(models: models, installed: Set(models.filter(isInstalled).map(\.id)), inUse: inUse?.id, phase: phase)
         show?(status, menu)
     }
 
-    private func choose(_ id: String) async {
+    @discardableResult
+    private func choose(_ id: String) -> Task<Void, Never>? {
         defaults.set(id, forKey: Self.choiceKey)
         if case .failed = phase { phase = .idle }
-        await changed?()
+        return changed?()
     }
 
-    private func run(_ model: WindowsVoiceModel) async {
+    private func end(of model: WindowsVoiceModel, _ failure: Failure?) {
+        (phase, job) = (failure.map { .failed(model.id, $0) } ?? .idle, nil)
+        refresh()
+    }
+
+    private func download(_ model: WindowsVoiceModel) async -> Failure? {
         do {
             try await fetch(model)
-            phase = .idle
-            await choose(model.id)
+            choose(model.id)
         } catch is CancellationError {
-            phase = .idle
         } catch {
             WindowsTrace.log("voice model \(model.id): \(error)")
-            phase = .failed((error as? Failure)?.message ?? "Não deu para baixar")
+            return error as? Failure ?? .download
         }
-        download = nil
-        refresh()
+        return nil
     }
 
     /// Off first: the engine holds the files it reads. Its two libraries stay in memory until the app closes, so
     /// they may stay in the folder; without the model they count for nothing and the next download uses them.
-    private func remove(_ model: WindowsVoiceModel) async {
-        guard let folder = folder(of: model) else { return }
-        if inUse == model { await choose(models.first { $0 != model && isInstalled($0) }?.id ?? Self.off) }
+    private func remove(_ model: WindowsVoiceModel) async -> Failure? {
+        guard let folder = folder(of: model) else { return nil }
+        if inUse == model { await choose(models.first { $0 != model && isInstalled($0) }?.id ?? Self.off)?.value }
         let files = FileManager.default
         for name in model.files.reversed().flatMap({ [$0.name, $0.name + ".part"] }) + WindowsVoiceModel.engineParts.keys + [WindowsVoiceModel.engine.name + ".part"] {
             let url = folder.appendingPathComponent(name)
@@ -189,21 +208,19 @@ actor WindowsVoiceModels {
             }
         }
         if (try? files.contentsOfDirectory(atPath: folder.path))?.isEmpty == true { try? files.removeItem(at: folder) }
-        if phase.model == nil { phase = isInstalled(model) ? .failed("Não deu para remover") : .idle }
+        return isInstalled(model) ? .removal : nil
     }
 
     // MARK: - Download
 
-    struct Failure: Error, Equatable { let message: String }
-
     private func fetch(_ model: WindowsVoiceModel) async throws {
-        guard let folder = folder(of: model) else { throw Failure(message: "Sem pasta para o modelo") }
+        guard let folder = folder(of: model) else { throw Failure.download }
         try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
         var done: Int64 = 0
         let needed = model.downloadBytes - Self.size(of: folder)
         if let free = try? FileManager.default.attributesOfFileSystem(forPath: folder.path)[.systemFreeSize] as? NSNumber,
            free.int64Value < needed + 200_000_000 {
-            throw Failure(message: "Falta espaço no disco")
+            throw Failure.space
         }
         if !WindowsVoiceModel.engineParts.allSatisfy({ Self.sha256(folder.appendingPathComponent($0)) == $1 }) {
             let packed = try await fetch(WindowsVoiceModel.engine, into: folder, done: done, of: model)
@@ -211,7 +228,7 @@ actor WindowsVoiceModels {
             let names = WindowsVoiceModel.engineParts.keys.map { "\"\(WindowsVoiceModel.engineFolder)/\($0)\"" }.joined(separator: " ")
             guard try await Self.tool("tar.exe", "-xf \"\(packed.lastPathComponent)\" --strip-components 2 \(names)", in: folder) == 0,
                   WindowsVoiceModel.engineParts.allSatisfy({ Self.sha256(folder.appendingPathComponent($0)) == $1 }) else {
-                throw Failure(message: "O motor de voz não abriu")
+                throw Failure.engine
             }
         }
         done += WindowsVoiceModel.engine.bytes
@@ -241,7 +258,7 @@ actor WindowsVoiceModels {
             if Self.sha256(part) == file.sha256 { return part }
             try? FileManager.default.removeItem(at: part)
         }
-        throw Failure(message: "Não deu para baixar")
+        throw Failure.download
     }
 
     private func progress(_ percent: Int64, of model: WindowsVoiceModel) {
@@ -253,7 +270,8 @@ actor WindowsVoiceModels {
 
     private static func tool(_ program: String, _ arguments: String, in folder: URL, tick: @Sendable () async -> Void = {}) async throws -> Int32 {
         guard let handle = versailles_win_tool_start(program, arguments, folder.path.replacingOccurrences(of: "/", with: "\\")) else {
-            throw Failure(message: "O Windows não abriu o \(program)")
+            WindowsTrace.log("voice model: \(program) did not start")
+            throw Failure.download
         }
         defer { versailles_win_tool_end(handle) }
         while true {
@@ -294,8 +312,8 @@ actor WindowsVoiceModels {
         if !last.isEmpty { items += [""] + last }
         let status = switch phase {
         case let .downloading(_, percent): "Baixando: \(percent)%"
-        case let .failed(message): message
-        case .idle: name(inUse) ?? (installed.isEmpty ? "Nenhum modelo baixado" : "Desligada")
+        case let .failed(_, failure): failure.text()
+        case .idle, .removing: name(inUse) ?? (installed.isEmpty ? "Nenhum modelo baixado" : "Desligada")
         }
         return (status, items.joined(separator: "\n"))
     }
@@ -306,6 +324,25 @@ actor WindowsVoiceModels {
 }
 
 extension WindowsVoiceModels.Phase {
-    /// The model being downloaded.
-    var model: String? { if case let .downloading(id, _) = self { id } else { nil } }
+    /// The model being downloaded or removed.
+    var model: String? {
+        switch self {
+        case let .downloading(id, _), let .removing(id): id
+        case .idle, .failed: nil
+        }
+    }
+}
+
+extension WindowsVoiceModels.Failure {
+    func text(preferredLanguages: [String] = Locale.preferredLanguages) -> String {
+        switch self {
+        case .download: appText("Não deu para baixar. Veja a internet e tente de novo.", "Could not download. Check the internet and try again.",
+                                preferredLanguages: preferredLanguages)
+        case .space: appText("Falta espaço no disco.", "There is not enough space on the disk.", preferredLanguages: preferredLanguages)
+        case .engine: appText("O motor de voz não abriu. Tente baixar de novo.", "The voice engine did not open. Try the download again.",
+                              preferredLanguages: preferredLanguages)
+        case .removal: appText("Não deu para remover. Feche o Versailles, abra de novo e tente outra vez.",
+                               "Could not remove it. Close Versailles, open it and try again.", preferredLanguages: preferredLanguages)
+        }
+    }
 }

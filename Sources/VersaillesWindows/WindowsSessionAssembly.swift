@@ -807,6 +807,12 @@ public final class WindowsSessionAssembly: @unchecked Sendable {
         stateLock.withLock { silentMode }
     }
 
+    /// For the session there is and the ones built after it.
+    func setSilentMode(_ on: Bool) async {
+        stateLock.withLock { silentMode = on }
+        await currentSession()?.setSilentMode(on)
+    }
+
     /// The settings window serializes flat string/bool keys; this reads a
     /// string whether the JSON carried a string or a bool/number.
     private static func stringValue(_ object: [String: Any], _ key: String) -> String {
@@ -846,7 +852,7 @@ public final class WindowsSessionAssembly: @unchecked Sendable {
     /// Flat JSON describing the current configuration for
     /// `WindowsUIHost.showSettings`.
     public func settingsStateJSON() async -> String {
-        await voiceModels.connect(changed: { [weak self] in await self?.sessionPartsChanged().value },
+        await voiceModels.connect(changed: { [weak self] in self?.sessionPartsChanged() ?? Task {} },
                                   show: { [uiHost] in uiHost?.settingsSetVoice(status: $0, menu: $1) })
         await voiceModels.refresh()
         let configuration = (try? configurationStore.load()) ?? ProvidersConfiguration()
@@ -938,9 +944,8 @@ public final class WindowsSessionAssembly: @unchecked Sendable {
               let object = try? JSONSerialization.jsonObject(with: data) as? [String: Any] else { return }
         if Self.boolValue(object, "silentMode") != isSilentMode {
             let value = Self.boolValue(object, "silentMode")
-            stateLock.withLock { silentMode = value }
             UserDefaults.standard.set(value, forKey: Self.silentModeDefaultsKey)
-            await currentSession()?.setSilentMode(value)
+            await setSilentMode(value)
         }
         // Both are read again at every use, so they apply at once.
         if object["useBrowserHistory"] != nil {

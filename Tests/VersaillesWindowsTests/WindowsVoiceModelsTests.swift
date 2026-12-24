@@ -2,20 +2,29 @@ import Foundation
 import Testing
 @testable import VersaillesWindows
 
+extension WindowsVoiceModel {
+    /// No disk has room for it, so its download ends before the internet.
+    static let huge = WindowsVoiceModel(id: "enorme", name: "Enorme", folderName: "enorme",
+                                        files: [File(name: "encoder.int8.onnx", url: "https://example.invalid/enorme", bytes: .max / 4, sha256: "")])
+}
+
+extension WindowsVoiceModels {
+    /// As if it had been downloaded: empty files under its names.
+    nonisolated func pretendToHave(_ model: WindowsVoiceModel) throws {
+        let folder = try #require(folder(of: model))
+        try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+        for file in model.files.map(\.name) + WindowsVoiceModel.engineParts.keys { try Data().write(to: folder.appendingPathComponent(file)) }
+    }
+}
+
 @Suite struct WindowsVoiceModelsTests {
-    /// A folder and settings of its own, with the given models in place (empty files).
-    private static func models(installed: [WindowsVoiceModel] = [], choice: String? = nil) throws -> (WindowsVoiceModels, URL) {
+    /// A folder and settings of its own, with the given models in place.
+    private static func models(installed: [WindowsVoiceModel] = [], choice: String? = nil, of all: [WindowsVoiceModel] = WindowsVoiceModel.all) throws -> (WindowsVoiceModels, URL) {
         let name = "voz-\(UUID().uuidString)"
         let root = FileManager.default.temporaryDirectory.appendingPathComponent(name, isDirectory: true)
         if let choice { try #require(UserDefaults(suiteName: name)).set(choice, forKey: WindowsVoiceModels.choiceKey) }
-        let models = WindowsVoiceModels(root: root, settings: name)
-        for model in installed {
-            let folder = try #require(models.folder(of: model))
-            try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
-            for file in model.files.map(\.name) + WindowsVoiceModel.engineParts.keys {
-                try Data().write(to: folder.appendingPathComponent(file))
-            }
-        }
+        let models = WindowsVoiceModels(root: root, settings: name, models: all)
+        for model in installed { try models.pretendToHave(model) }
         return (models, root)
     }
 
@@ -42,9 +51,40 @@ import Testing
         let (models, root) = try Self.models(installed: [.parakeet, .fluidPro], choice: "parakeet-v3")
         defer { try? FileManager.default.removeItem(at: root) }
         await models.perform(.remove("parakeet-v3"))
+        await models.job?.value
         #expect(!FileManager.default.fileExists(atPath: try #require(models.folder(of: .parakeet)).path))
         #expect(models.inUse == .fluidPro)
         await models.perform(.remove("fluid-speech-pro"))
+        await models.job?.value
+        #expect(models.inUse == nil)
+    }
+
+    /// The engine reads the files of the model until the request under way ends.
+    @Test func aRemovalWaitsForTheRequestAndNothingWaitsForIt() async throws {
+        let (models, root) = try Self.models(installed: [.parakeet, .fluidPro], choice: "parakeet-v3")
+        defer { try? FileManager.default.removeItem(at: root) }
+        let (asks, ask) = AsyncStream<Void>.makeStream(), (ends, end) = AsyncStream<Void>.makeStream()
+        let request = Task { for await _ in ends { break } }
+        await models.connect(changed: { ask.yield(); return request }, moved: {})
+        await models.perform(.remove("parakeet-v3"))
+        for await _ in asks { break }
+        #expect(models.inUse == .fluidPro && models.isInstalled(.parakeet))
+        #expect(await models.phase == .removing("parakeet-v3"))
+        await models.perform(.use("parakeet-v3"))
+        await models.perform(.cancel)
+        #expect(models.inUse == .fluidPro, "one that is going away does not come back into use")
+        end.yield()
+        await models.job?.value
+        #expect(!models.isInstalled(.parakeet))
+        #expect(await models.phase == .idle)
+    }
+
+    @Test func aModelThatDoesNotFitSaysSo() async throws {
+        let (models, root) = try Self.models(of: [.huge])
+        defer { try? FileManager.default.removeItem(at: root) }
+        await models.perform(.download("enorme"))
+        await models.job?.value
+        #expect(await models.phase == .failed("enorme", .space))
         #expect(models.inUse == nil)
     }
 
@@ -85,8 +125,10 @@ import Testing
         let base = try #require(ProcessInfo.processInfo.environment["VERSAILLES_VOICE_DOWNLOAD_TEST"])
         let models = WindowsVoiceModels(root: URL(fileURLWithPath: base).appendingPathComponent("José São"), settings: "voz-\(UUID().uuidString)")
         let (changes, changed) = AsyncStream<Void>.makeStream()
-        await models.connect(changed: { changed.yield() }, show: { status, _ in if !status.hasPrefix("Baixando") { changed.yield() } })
+        await models.connect(changed: { changed.yield(); return Task {} }, moved: {})
         await models.perform(.download(model.id))
+        await models.job?.value
+        #expect(await models.phase == .idle)
         for await _ in changes { break }
         #expect(models.inUse == model)
         let engine = WindowsParakeet(folder: try #require(models.folder(of: model)))

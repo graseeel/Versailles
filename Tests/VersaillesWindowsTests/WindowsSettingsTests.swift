@@ -21,15 +21,17 @@ private struct Bench {
     let asked = Asked()
     let store: ConfigurationStore
     let secrets: any SecretStore
+    let voice: WindowsVoiceModels
     let settings: WindowsSettings
     var defaults: UserDefaults { UserDefaults(suiteName: suite)! }
 
     init(languages: [String] = ["pt-BR"], saved: [ConfiguredProvider]? = nil, secrets: any SecretStore = InMemorySecretStore(),
-         _ change: (inout WindowsSettings.Outside) -> Void = { _ in }) throws {
+         voices: [WindowsVoiceModel] = WindowsVoiceModel.all, _ change: (inout WindowsSettings.Outside) -> Void = { _ in }) throws {
         let folder = FileManager.default.temporaryDirectory.appendingPathComponent(suite, isDirectory: true)
         try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
         store = ConfigurationStore(fileURL: folder.appendingPathComponent("providers.json"))
         self.secrets = secrets
+        voice = WindowsVoiceModels(root: folder.appendingPathComponent("voz", isDirectory: true), settings: suite, models: voices)
         if let saved { try store.save(ProvidersConfiguration(providers: saved)) }
         var outside = WindowsSettings.Outside(test: { ProviderConnectionReport(providerID: $0.id, isSuccess: true, messagePtBR: "Funciona") })
         outside.open = { [asked] description, section in asked.note("open \(section?.rawValue ?? "-") \(description.contains("\nnote\tBoas-vindas"))") }
@@ -38,8 +40,9 @@ private struct Bench {
             asked.note("session")
             return Task {}
         }
+        outside.setSilent = { [asked] in asked.note("silent \($0)") }
         change(&outside)
-        settings = WindowsSettings(store: store, secrets: secrets, outside: outside, settings: suite, languages: languages)
+        settings = WindowsSettings(store: store, secrets: secrets, voice: voice, outside: outside, settings: suite, languages: languages)
     }
 
     func end() {
@@ -55,6 +58,8 @@ private struct Bench {
     var saysAKeyIsSaved: Bool {
         get async { await settings.lines.contains(.secret("provider.key", typed: false, hint: "Chave salva. Deixe em branco para manter.")) }
     }
+    /// The recognizer the app would find.
+    var speech: ConfiguredProvider? { (try? store.load()).flatMap(WindowsProviderForm.speech) }
 }
 
 private extension SettingsLine {
@@ -90,32 +95,45 @@ private extension SettingsLine {
     }
 
     /// What the app reads, by the control that changes it. A new control has to come in here.
-    private static let read: [String: @Sendable (UserDefaults) -> String] = {
-        var read: [String: @Sendable (UserDefaults) -> String] = [
-            "typing": { TypingSettings.load(from: $0).mode.rawValue },
-            "visibility": { ActionVisibilitySettings.load(from: $0).visibility.rawValue },
-            "theme": { PillThemeSettings.load(from: $0).theme.rawValue },
-            "privacy.history": { PrivacySettings.isUsingBrowserHistory(in: $0) ? "1" : "0" },
+    private static let read: [String: @Sendable (Bench) -> String] = {
+        var read: [String: @Sendable (Bench) -> String] = [
+            "speech.enabled": { $0.speech?.enabled == true ? "1" : "0" },
+            "speech.model": { $0.speech?.model ?? "" },
+            "speech.language": { SpeechLanguage.current(in: $0.defaults).rawValue },
+            "followUp.enabled": { WakeSettings.load(from: $0.defaults).followUpEnabled ? "1" : "0" },
+            "followUp.seconds": { String(WakeSettings.load(from: $0.defaults).followUpSeconds) },
+            "sound.lowers": { ListeningVolume.rule(defaults: $0.defaults)() ? "1" : "0" },
+            "words": { PersonalWords.load(from: $0.defaults).words.joined(separator: ", ") },
+            "replies.silent": { $0.defaults.bool(forKey: WindowsSessionAssembly.silentModeDefaultsKey) ? "1" : "0" },
+            "typing": { TypingSettings.load(from: $0.defaults).mode.rawValue },
+            "visibility": { ActionVisibilitySettings.load(from: $0.defaults).visibility.rawValue },
+            "theme": { PillThemeSettings.load(from: $0.defaults).theme.rawValue },
+            "privacy.history": { PrivacySettings.isUsingBrowserHistory(in: $0.defaults) ? "1" : "0" },
         ]
         for category in ConfirmationCategory.allCases {
-            read["confirm.\(category.rawValue)"] = { UserDefaultsConfirmationPreferencesStore(defaults: $0).load().asks(before: category) ? "1" : "0" }
+            read["confirm.\(category.rawValue)"] = { UserDefaultsConfirmationPreferencesStore(defaults: $0.defaults).load().asks(before: category) ? "1" : "0" }
         }
         return read
     }()
 
     /// The provider has a button, and tests of its own.
     @Test func eachControlChangesWhatTheAppReadsAndNothingElse() async throws {
-        let bench = try Bench()
+        let bench = try Bench(saved: [.quebraGalho()])
         defer { bench.end() }
+        await bench.settings.show(welcome: false)
+        // One that was used before: the first time there is a model to save too.
+        await bench.take("speech.enabled\t1", "speech.enabled\t0")
+        var changed: Set<String> = []
         for line in await bench.settings.lines {
             guard let id = line.id, !id.hasPrefix("provider."), let value = line.another else { continue }
-            #expect(Self.read[id] != nil, "\(id) is not in the table")
-            let (before, had) = (await bench.settings.lines, Self.read.mapValues { $0(bench.defaults) })
+            changed.insert(id)
+            let (before, had) = (await bench.settings.lines, Self.read.mapValues { $0(bench) })
             await bench.settings.take("\(id)\t\(value)")
-            let (after, has) = (await bench.settings.lines, Self.read.mapValues { $0(bench.defaults) })
+            let (after, has) = (await bench.settings.lines, Self.read.mapValues { $0(bench) })
             #expect(has == had.merging([id: value]) { $1 }, "\(id)")
             #expect(before.count == after.count && zip(before, after).allSatisfy { $0 == $1 || $0.id == id }, "\(id)")
         }
+        #expect(changed == Set(Self.read.keys), "the table has what the window has")
     }
 
     @Test func restoringPutsTheQuestionsBack() async throws {
@@ -187,6 +205,177 @@ private extension SettingsLine {
         var left = clicks.count
         for await _ in updates { left -= 1; if left == 0 { break } }
         #expect(bench.asked.take() == clicks.map { "theme \($0)" })
+    }
+}
+
+@Suite struct WindowsVoiceSettingsTests {
+    @Test func eachModelSaysHowItIsAndWhatCanBeDone() async throws {
+        let bench = try Bench()
+        defer { bench.end() }
+        try bench.voice.pretendToHave(.parakeet)
+        func model(_ name: String, _ phase: WindowsVoiceModels.Phase) async -> [SettingsLine] {
+            let lines = await bench.settings.modelLines(phase), first = lines.firstIndex { if case .row(name, _) = $0 { true } else { false } }!
+            return Array(lines[first...].dropFirst().prefix { if case .row = $0 { false } else { true } })
+        }
+        let get = SettingsLine.button("voice.get:fluid-speech-pro", "Baixar"), used = [SettingsLine.status(.ok, "Em uso"), .button("voice.off", "Não usar")]
+        #expect(await model("Parakeet v3", .idle) == used + [.button("voice.remove:parakeet-v3", "Remover")])
+        #expect(await model("Fluid Speech Pro", .idle) == [get])
+        #expect(await model("Fluid Speech Pro", .downloading("fluid-speech-pro", percent: 42)) == [.progress(42), .button("voice.cancel", "Cancelar")])
+        #expect(await model("Parakeet v3", .downloading("fluid-speech-pro", percent: 42)) == used, "one thing at a time")
+        #expect(await model("Fluid Speech Pro", .failed("fluid-speech-pro", .space)) == [.status(.bad, "Falta espaço no disco."), get])
+        #expect(await model("Parakeet v3", .removing("parakeet-v3")) == [.status(.plain, "Removendo…")])
+        await bench.take("voice.off")
+        #expect(await model("Parakeet v3", .idle) == [.button("voice.use:parakeet-v3", "Usar"), .button("voice.remove:parakeet-v3", "Remover")])
+        #expect(bench.asked.take() == ["session"])
+        let lines = await bench.settings.modelLines(.downloading("fluid-speech-pro", percent: 42))
+        #expect(lines.contains(.row("Fluid Speech Pro", "Mais preciso, mais lento. Baixando 42% de 822 MB.")))
+        #expect(lines.contains(.row("Parakeet v3", "Rápido. 692 MB. O áudio não sai deste computador.")))
+    }
+
+    /// With a request under way, the model it uses takes long to leave. The window goes on.
+    @Test func nothingInTheWindowWaitsForAVoiceThatIsLeaving() async throws {
+        let (ends, end) = AsyncStream<Void>.makeStream(), (updates, update) = AsyncStream<String>.makeStream()
+        let request = Task { for await _ in ends { break } }
+        let bench = try Bench { $0.sessionPartsChanged = { request }; $0.update = { update.yield($0) } }
+        defer { bench.end() }
+        try bench.voice.pretendToHave(.parakeet)
+        await bench.take("voice.remove:parakeet-v3", "typing\tpaste")
+        #expect(await bench.settings.lines.contains(.status(.plain, "Removendo…")))
+        #expect(TypingSettings.load(from: bench.defaults).mode == .paste)
+        end.yield()
+        for await lines in updates where lines.contains("voice.get:parakeet-v3") { break }
+        #expect(!bench.voice.isInstalled(.parakeet))
+    }
+
+    @Test func aDownloadThatFailsSaysSoByItself() async throws {
+        let (updates, update) = AsyncStream<String>.makeStream()
+        let bench = try Bench(voices: [.huge]) { $0.update = { update.yield($0) } }
+        defer { bench.end() }
+        bench.settings.heard("voice.get:enorme\t")
+        for await lines in updates where lines.contains("Falta espaço no disco.") { break }
+        #expect(await bench.settings.lines.contains(.button("voice.get:enorme", "Baixar")))
+        #expect(bench.asked.take().isEmpty)
+    }
+
+    @Test func theVoiceOverTheInternetGoesWithTheProvider() async throws {
+        let bench = try Bench(saved: [.quebraGalho()])
+        defer { bench.end() }
+        await bench.settings.show(welcome: false)
+        #expect(await bench.settings.lines.contains(.text("speech.model", value: "", width: 150, hint: "whisper-1")))
+        await bench.take("speech.enabled\t1")
+        let first = try #require(bench.speech)
+        #expect(first.id.rawValue == "primary-stt" && first.enabled && first.priority == 1 && first.model == "whisper-1")
+        #expect(first.baseURL?.absoluteString == "https://api.quebragalho.dev/v1" && first.secretRef?.name == "provider.quebragalho.apiKey")
+        await bench.take("speech.model\toutro-exemplo", "provider.type\topenAICompatible", "provider.address\thttps://meu.exemplo/v1", "provider.model\tmodelo-x",
+                         "provider.key\tchave-inventada", "provider.save\t")
+        let second = try #require(bench.speech)
+        #expect(second.enabled && second.model == "outro-exemplo")
+        #expect(second.baseURL?.absoluteString == "https://meu.exemplo/v1" && second.secretRef?.name == "provider.openaicompatible.apikey")
+        // This one has no address to lend. The voice goes on where it was, and can still be turned off.
+        await bench.take("provider.type\tgemini", "provider.model\tgemini-exemplo", "provider.save\t")
+        #expect(bench.speech == second)
+        await bench.take("speech.enabled\t0")
+        #expect(try bench.store.load().providers.map(\.enabled) == [true, false])
+        await bench.take("speech.enabled\t1")
+        #expect(bench.speech == second)
+        #expect(bench.asked.take().filter { $0 == "session" }.count == 6)
+    }
+
+    /// The voice stays at the server before when the provider has no address to lend. The key typed now is not for that one.
+    @Test func aNewKeyDoesNotGoToTheServerTheVoiceStayedAt() async throws {
+        let bench = try Bench()
+        defer { bench.end() }
+        await bench.take("provider.type\tgemini", "provider.address\thttps://meu.exemplo/v1", "provider.model\tmodelo-x", "provider.key\tdo-meu", "provider.save\t",
+                         "speech.enabled\t1")
+        let before = try #require(bench.speech)
+        #expect(before.baseURL?.host == "meu.exemplo" && before.secretRef?.name == "provider.gemini.apikey")
+        await bench.take("provider.address\t", "provider.save\t")
+        #expect(bench.speech == before, "the saved key is still the one of that server")
+        await bench.take("provider.key\tdo-google", "provider.save\t")
+        #expect(bench.speech?.baseURL == before.baseURL && bench.speech?.secretRef == nil)
+    }
+
+    @Test(arguments: [
+        (nil, "Salve antes um provedor, na seção Provedores."),
+        (ConfiguredProvider.claudeCodeSubscription(), "O Versailles não sabe mandar áudio para o seu provedor."),
+    ]) func withNowhereToSendTheSoundTheRowSaysWhy(_ provider: ConfiguredProvider?, _ why: String) async throws {
+        let bench = try Bench(saved: provider.map { [$0] })
+        defer { bench.end() }
+        await bench.settings.show(welcome: false)
+        #expect(await bench.settings.lines.contains(.row("Usar seu provedor como reserva", why)))
+        #expect(await !bench.settings.lines.contains { $0.id?.hasPrefix("speech.e") == true || $0.id == "speech.model" })
+        await bench.take("speech.enabled\t1")
+        #expect(bench.speech == nil)
+    }
+
+    /// Written by hand, with an address and a key of its own.
+    @Test func turningItOffStopsEveryRecognizerAndKeepsWhatTheyHave() async throws {
+        func mine(_ id: String, on: Bool = true) -> ConfiguredProvider {
+            ConfiguredProvider(id: ProviderID(rawValue: id), type: .openAISpeech, capabilities: [.speechToText, .audioInput], priority: 5, enabled: on,
+                               baseURL: URL(string: "https://voz.exemplo"), model: "voz-exemplo", secretRef: SecretRef(name: "minha-chave"))
+        }
+        let speaker = ConfiguredProvider(id: ProviderID(rawValue: "fala"), type: .openAISpeech, capabilities: [.textToSpeech], priority: 5, model: "tts-exemplo")
+        let bench = try Bench(saved: [.quebraGalho(), mine("uma"), mine("outra"), speaker])
+        defer { bench.end() }
+        await bench.settings.show(welcome: false)
+        await bench.take("speech.enabled\t0")
+        #expect(try bench.store.load().providers.map(\.enabled) == [true, false, false, true])
+        await bench.take("speech.enabled\t1")
+        #expect(try bench.store.load().providers == [.quebraGalho(), mine("uma"), mine("outra", on: false), speaker])
+    }
+
+    @Test func aModelNameThatIsNotAcceptedStaysInTheFieldToBeCorrected() async throws {
+        let bench = try Bench(saved: [.quebraGalho()])
+        defer { bench.end() }
+        await bench.settings.show(welcome: false)
+        await bench.take("speech.enabled\t1", "speech.model\tcom espaço")
+        let why = SettingsLine.status(.bad, "Esse nome de modelo não é aceito. Use letras, números e . _ : / @ + -, sem espaços.")
+        #expect(await bench.settings.lines.contains(.text("speech.model", value: "com espaço", width: 150, hint: "whisper-1")))
+        #expect(await bench.settings.lines.contains(why))
+        #expect(bench.speech?.model == "whisper-1")
+        await bench.take("speech.model\t ")
+        #expect(await bench.settings.lines.contains(.text("speech.model", value: "whisper-1", width: 150, hint: "whisper-1")))
+        #expect(await !bench.settings.lines.contains(why))
+    }
+
+    /// On a Mac the time is any number of seconds.
+    @Test func aSavedTimeThatIsNotAChoiceIsOne() async throws {
+        let bench = try Bench()
+        defer { bench.end() }
+        bench.defaults.set(45, forKey: WakeSettings.followUpSecondsKey)
+        let list = await bench.settings.lines.first { $0.id == "followUp.seconds" }
+        guard case let .list(_, value, _, choices) = list else { Issue.record("no list"); return }
+        #expect(value == "45")
+        #expect(choices.map(\.title) == ["15 segundos", "30 segundos", "45 segundos", "1 minuto", "2 minutos", "5 minutos"])
+        await bench.take("followUp.seconds\t999999", "followUp.seconds\tmuito")
+        #expect(WakeSettings.load(from: bench.defaults).followUpSeconds == 300)
+    }
+
+    @Test func theWordsAreCleanedAndWhatDoesNotFitIsSaid() async throws {
+        let bench = try Bench()
+        defer { bench.end() }
+        let before = await bench.settings.lines.count
+        await bench.take("words\t GitHub ,, Fulana\r\nde Exemplo, github, -")
+        #expect(PersonalWords.load(from: bench.defaults).words == ["GitHub", "Fulana", "de Exemplo"])
+        #expect(await bench.settings.lines.count == before)
+        await bench.take("words\tGitHub, \(String(repeating: "a", count: 61))")
+        #expect(PersonalWords.load(from: bench.defaults).words == ["GitHub"])
+        #expect(await bench.settings.lines.contains(.status(.bad, "Nem todas entraram: são até 100 palavras, de até 60 letras.")))
+        await bench.take("words\t\((0...100).map { "palavra\($0)" }.joined(separator: ","))")
+        #expect(PersonalWords.load(from: bench.defaults).words.count == 100)
+        #expect(await bench.settings.lines.count == before + 2)
+        await bench.take("words\t")
+        #expect(PersonalWords.load(from: bench.defaults).isEmpty)
+        #expect(await bench.settings.lines.count == before)
+    }
+
+    @Test func onlyWhatTheSessionIsBuiltWithBuildsItAgain() async throws {
+        let bench = try Bench()
+        defer { bench.end() }
+        await bench.take("followUp.enabled\t0", "followUp.seconds\t120", "sound.lowers\t0", "replies.silent\t1")
+        #expect(bench.asked.take() == ["silent true"])
+        await bench.take("speech.language\tenglish", "words\tFulana")
+        #expect(bench.asked.take() == ["session", "session"])
     }
 }
 

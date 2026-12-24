@@ -20,14 +20,16 @@ public actor WindowsSettings {
         var sessionPartsChanged: @Sendable () -> Task<Void, Never> = { Task {} }
         /// The person's yes to the notice about their Claude plan.
         var acceptsClaudeRisk: @Sendable () async -> Bool = { false }
+        var setSilent: @Sendable (Bool) async -> Void = { _ in }
         var test: @Sendable (ConfiguredProvider) async -> ProviderConnectionReport
     }
 
-    private enum Event { case open(welcome: Bool), change(String) }
+    private enum Event { case open(welcome: Bool), change(String), voice }
 
     nonisolated(unsafe) let defaults: UserDefaults
     let languages: [String]
     let outside: Outside
+    private let voice: WindowsVoiceModels
     private let store: ConfigurationStore
     private let secrets: any SecretStore
     private let events: AsyncStream<Event>.Continuation
@@ -43,9 +45,16 @@ public actor WindowsSettings {
     private var result: SettingsLine?
     private(set) var test: Task<Void, Never>?
 
+    /// The download or removal of a voice, as last heard of.
+    private var voicePhase = WindowsVoiceModels.Phase.idle
+    /// The voice over the internet as it is saved, and what was refused about it.
+    private var speech: ConfiguredProvider?, refusedSpeech: (model: String?, why: String)?
+    private var leftWordsOut = false
+
     /// `settings`: a suite of its own instead of the app's, in tests.
-    init(store: ConfigurationStore, secrets: any SecretStore, outside: Outside, settings: String? = nil, languages: [String] = Locale.preferredLanguages) {
-        (self.store, self.secrets, self.outside, self.languages) = (store, secrets, outside, languages)
+    init(store: ConfigurationStore, secrets: any SecretStore, voice: WindowsVoiceModels, outside: Outside, settings: String? = nil,
+         languages: [String] = Locale.preferredLanguages) {
+        (self.store, self.secrets, self.voice, self.outside, self.languages) = (store, secrets, voice, outside, languages)
         defaults = settings.flatMap { UserDefaults(suiteName: $0) } ?? .standard
         let (events, event) = AsyncStream<Event>.makeStream()
         self.events = event
@@ -55,6 +64,7 @@ public actor WindowsSettings {
                 switch event {
                 case let .open(welcome): await self?.show(welcome: welcome)
                 case let .change(change): await self?.take(change)
+                case .voice: await self?.lookAtVoice()
                 }
             }
         }
@@ -89,7 +99,7 @@ public actor WindowsSettings {
         switch id {
         case "window.activated": await look()
         case "window.closed":
-            welcome = false
+            (welcome, refusedSpeech, leftWordsOut) = (false, nil, false)
             return await edit { $0 = saved }
         case "provider.type": await edit { $0.choose(value) }
         case "provider.model": await edit { $0.model = value }
@@ -97,6 +107,24 @@ public actor WindowsSettings {
         case "provider.address": await edit { $0.address = value }
         case "provider.decides": await edit { $0.decides = on }
         case "provider.save": await save()
+        case "speech.enabled": await changeSpeech(on: on)
+        case "speech.model": await changeSpeech(model: value)
+        case "speech.language":
+            guard let language = SpeechLanguage(rawValue: value) else { return }
+            defaults.set(language.rawValue, forKey: SpeechLanguage.defaultsKey)
+            _ = outside.sessionPartsChanged()
+        case "followUp.enabled": defaults.set(on, forKey: WakeSettings.followUpEnabledKey)
+        case "followUp.seconds": Int(value).map { defaults.set(WakeSettings(followUpSeconds: $0).followUpSeconds, forKey: WakeSettings.followUpSecondsKey) }
+        case "sound.lowers": defaults.set(on, forKey: ListeningVolume.enabledKey)
+        case "words": keep(words: value)
+        case "replies.silent":
+            defaults.set(on, forKey: WindowsSessionAssembly.silentModeDefaultsKey)
+            await outside.setSilent(on)
+        case let id where id.hasPrefix("voice."):
+            guard let command = WindowsVoiceModels.Command(String(id.dropFirst("voice.".count))) else { return }
+            await voice.connect(changed: outside.sessionPartsChanged, moved: { [events] in events.yield(.voice) })
+            await voice.perform(command)
+            voicePhase = await voice.phase
         case "typing": TypingMode(rawValue: value).map { TypingSettings(mode: $0).save(to: defaults) }
         case "visibility": ActionVisibility(rawValue: value).map { ActionVisibilitySettings(visibility: $0).save(to: defaults) }
         case "confirm.restore": confirmations.save(.default)
@@ -137,6 +165,7 @@ extension WindowsSettings {
         let configuration = try? store.loadIfPresent() ?? ProvidersConfiguration()
         isUnreadable = configuration == nil
         saved = WindowsProviderForm(configuration ?? ProvidersConfiguration())
+        speech = configuration.flatMap(WindowsProviderForm.speech)
         // Once another provider takes its place, nothing else says which server its key is for. The one of this page has the last word.
         for entry in (configuration?.providers ?? []) + [saved.saved].compactMap({ $0 }) {
             if let ref = entry.secretRef { defaults.set(entry.baseURL?.absoluteString ?? "", forKey: Self.addressKey(ref)) }
@@ -187,13 +216,12 @@ extension WindowsSettings {
         } catch WindowsProviderForm.Problem.noModel {
             return refuse("Escolha ou digite o modelo antes de salvar.", "Choose or enter the model before saving.")
         } catch WindowsProviderForm.Problem.model {
-            return refuse("Esse nome de modelo não é aceito. Use letras, números e . _ : / @ + -, sem espaços.",
-                          "That model name is not accepted. Use letters, numbers and . _ : / @ + -, without spaces.")
+            return result = .status(.bad, badModel)
         } catch WindowsProviderForm.Problem.address {
             return refuse("Endereço não aceito. Use https://, sem espaços. http:// só vale para este computador.",
                           "Address not accepted. Use https://, without spaces. http:// only works for this computer.")
         } catch {
-            return refuse("Não deu para salvar. Veja se há espaço no disco e tente de novo.", "Could not save. Check the space on the disk and try again.")
+            return result = .status(.bad, notSaved)
         }
         draft = nil
         await readProvider()
@@ -209,6 +237,13 @@ extension WindowsSettings {
     }
 
     private func refuse(_ portuguese: String, _ english: String) { result = .status(.bad, text(portuguese, english)) }
+    private var notSaved: String {
+        text("Não deu para salvar. Veja se há espaço no disco e tente de novo.", "Could not save. Check the space on the disk and try again.")
+    }
+    private var badModel: String {
+        text("Esse nome de modelo não é aceito. Use letras, números e . _ : / @ + -, sem espaços.",
+             "That model name is not accepted. Use letters, numbers and . _ : / @ + -, without spaces.")
+    }
 
     private var providerStatus: SettingsLine {
         if isUnreadable {
@@ -261,6 +296,119 @@ extension WindowsSettings {
     }
 }
 
+// MARK: - The voice
+
+extension WindowsSettings {
+    private func lookAtVoice() async {
+        voicePhase = await voice.phase
+        outside.update(SettingsLine.encode(lines))
+    }
+
+    /// There is where to send the sound to.
+    private var canHearOnline: Bool { speech?.baseURL != nil || saved.saved.map(WindowsProviderForm.lends) ?? false }
+
+    private func changeSpeech(on: Bool? = nil, model: String? = nil) async {
+        guard canHearOnline, let before = try? store.load() else { return }
+        do {
+            try store.save(WindowsProviderForm.speech(on: on, model: model, in: before))
+            refusedSpeech = nil
+            _ = outside.sessionPartsChanged()
+        } catch {
+            refusedSpeech = (model, error is WindowsProviderForm.Problem ? badModel : notSaved)
+        }
+        await readProvider()
+    }
+
+    private func keep(words typed: String) {
+        let entries = typed.split { $0 == "," || $0.isNewline }.map { PersonalWords.cleaned(String($0)) }, words = PersonalWords(entries)
+        words.save(in: defaults)
+        leftWordsOut = !Set(entries.filter { PersonalWords.problem(with: $0) != .noLetter }.map(PersonalWords.key))
+            .isSubset(of: words.words.map(PersonalWords.key))
+        _ = outside.sessionPartsChanged()
+    }
+
+    private var voicePage: [SettingsLine] {
+        let wake = WakeSettings.load(from: defaults)
+        var lines: [SettingsLine] = [.page(.voice, title: text("Voz", "Voice")), .group(text("Voz neste computador", "Voice on this computer"))]
+        lines += modelLines(voicePhase) + [.group(text("Voz pela internet", "Voice over the internet"))] + speechLines
+        lines += [
+            .group(text("Enquanto você fala", "While you speak")),
+            .row(SpeechLanguage.settingTitle(preferredLanguages: languages)),
+            .list("speech.language", value: SpeechLanguage.current(in: defaults).rawValue, width: 200,
+                  SpeechLanguage.allCases.map { .init(value: $0.rawValue, title: $0.title(preferredLanguages: languages)) }),
+            .row(text("Continuar ouvindo depois do pedido", "Keep listening after a request"),
+                 text("Fale de novo sem usar o atalho.", "Speak again without using the shortcut.")),
+            .list("followUp.seconds", value: String(wake.followUpSeconds), width: 140,
+                  Set([15, 30, 60, 120, 300, wake.followUpSeconds]).sorted().map { .init(value: String($0), title: time($0)) }),
+            .toggle("followUp.enabled", wake.followUpEnabled),
+            .row(text("Abaixar o som enquanto você fala", "Lower the sound while you speak"),
+                 text("Ajuda o Versailles a ouvir você com música.", "Helps Versailles hear you over music.")),
+            .toggle("sound.lowers", ListeningVolume.rule(defaults: defaults)()),
+            .row(text("Palavras que você usa", "Words you use"),
+                 text("Nomes que ele escreve errado, separados por vírgula. Só valem na voz pela internet.",
+                      "Names it misspells, separated by commas. Only the voice over the internet uses them.")),
+            .text("words", value: PersonalWords.load(from: defaults).words.joined(separator: ", "), width: 260, hint: ""),
+        ]
+        if leftWordsOut {
+            lines += [.row(""), .status(.bad, text("Nem todas entraram: são até \(PersonalWords.maximumCount) palavras, de até \(PersonalWords.maximumLength) letras.",
+                                                   "Some were left out: up to \(PersonalWords.maximumCount) words, of up to \(PersonalWords.maximumLength) letters."))]
+        }
+        return lines + [
+            .group(text("Respostas", "Replies")),
+            .row(text("Modo silencioso", "Silent mode"), text("Desativa as respostas faladas.", "Turns off spoken replies.")),
+            .toggle("replies.silent", defaults.bool(forKey: WindowsSessionAssembly.silentModeDefaultsKey)),
+        ]
+    }
+
+    private func time(_ seconds: Int) -> String {
+        switch seconds {
+        case 60: text("1 minuto", "1 minute")
+        case let seconds where seconds.isMultiple(of: 60): text("\(seconds / 60) minutos", "\(seconds / 60) minutes")
+        default: text("\(seconds) segundos", "\(seconds) seconds")
+        }
+    }
+
+    /// One download or removal at a time: until it ends, the other models only go in and out of use.
+    func modelLines(_ phase: WindowsVoiceModels.Phase) -> [SettingsLine] {
+        voice.models.flatMap { model -> [SettingsLine] in
+            let speed = model == .fluidPro ? text("Mais preciso, mais lento.", "More accurate, slower.") : text("Rápido.", "Fast.")
+            let size = "\(model.downloadBytes / 1_000_000) MB"
+            if case .downloading(model.id, let percent) = phase {
+                return [.row(model.name, "\(speed) \(text("Baixando \(percent)% de \(size).", "Downloading \(percent)% of \(size)."))"), .progress(percent),
+                        .button("voice.cancel", text("Cancelar", "Cancel"))]
+            }
+            var lines: [SettingsLine] = [.row(model.name, "\(speed) \(size). \(text("O áudio não sai deste computador.", "The audio does not leave this computer."))")]
+            if phase == .removing(model.id) { return lines + [.status(.plain, text("Removendo…", "Removing…"))] }
+            if case .failed(model.id, let failure) = phase { lines.append(.status(.bad, failure.text(preferredLanguages: languages))) }
+            let isFree = phase.model == nil
+            guard voice.isInstalled(model) else {
+                return isFree ? lines + [.button("voice.get:\(model.id)", text("Baixar", "Download"))] : lines
+            }
+            if voice.inUse == model {
+                lines += [.status(.ok, text("Em uso", "In use")), .button("voice.off", text("Não usar", "Do not use"))]
+            } else {
+                lines.append(.button("voice.use:\(model.id)", text("Usar", "Use")))
+            }
+            return isFree ? lines + [.button("voice.remove:\(model.id)", text("Remover", "Remove"))] : lines
+        }
+    }
+
+    private var speechLines: [SettingsLine] {
+        let title = text("Usar seu provedor como reserva", "Use your provider as a reserve")
+        guard canHearOnline else {
+            return [.row(title, saved.saved == nil
+                ? text("Salve antes um provedor, na seção Provedores.", "Save a provider first, in the Providers section.")
+                : text("O Versailles não sabe mandar áudio para o seu provedor.", "Versailles does not know how to send audio to your provider."))]
+        }
+        return [
+            .row(title, text("Quando não há modelo neste computador, ou ele falha. O áudio é enviado ao provedor.",
+                             "When there is no model on this computer, or it fails. The audio is sent to the provider.")),
+            .text("speech.model", value: refusedSpeech?.model ?? speech?.model ?? "", width: 150, hint: WindowsProviderForm.speechModel),
+            .toggle("speech.enabled", speech?.enabled ?? false),
+        ] + (refusedSpeech.map { [.row(""), .status(.bad, $0.why)] } ?? [])
+    }
+}
+
 // MARK: - The pages
 
 extension WindowsSettings {
@@ -289,10 +437,6 @@ extension WindowsSettings {
     ) -> SettingsLine {
         .option(id, value: value.rawValue, on: value.rawValue == now.rawValue, title: title, detail: detail,
                 badge: value.rawValue == factory.rawValue ? text("Padrão", "Default") : "", sample: sample, word: sample == .none ? "" : text("Ouvindo", "Listening"))
-    }
-
-    private var voicePage: [SettingsLine] {
-        [.page(.voice, title: text("Voz", "Voice"))]
     }
 
     private var shortcutPage: [SettingsLine] {

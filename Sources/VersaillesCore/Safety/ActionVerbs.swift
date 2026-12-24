@@ -68,7 +68,7 @@ enum ActionVerbs {
 
     /// The kinds of verb a label can open with.
     enum LabelKind {
-        case send, pay, delete, destroy, clear, empty, close, install, copy, confirm, download, commit, follow
+        case send, pay, delete, destroy, clear, empty, close, install, copy, confirm, download, commit, follow, actOnAnItem
 
         fileprivate var words: Set<String> {
             switch self {
@@ -86,6 +86,7 @@ enum ActionVerbs {
             case .download: return ActionVerbs.labelDownload
             case .commit: return ActionVerbs.labelCommit
             case .follow: return ActionVerbs.labelFollow
+            case .actOnAnItem: return ActionVerbs.labelActOnAnItem
             }
         }
     }
@@ -106,6 +107,9 @@ enum ActionVerbs {
     /// Takes an offer or a call, starts one, enters a meeting, follows or cuts somebody off, or writes over what was there.
     private static let labelCommit = forms(["aceitar", "atender", "ligar", "participar", "ingressar", "bloquear", "substituir"])
         .union(["accept", "answer", "call", "join", "block", "replace", "overwrite", "seguir", "siga", "follow"])
+    /// Done to something that is open or selected, and that the button does not name: "Apagar Evento", "Encerrar chamado", "Aceitar", "Cancelar reserva".
+    private static let labelActOnAnItem = delete.union(destroy).union(quit).union(cancel).union(forms(["aceitar", "recusar"]))
+        .union(["accept", "decline", "reject", "end"])
     /// For free, unless the rest of the label says more (`PaidFollow`).
     static let labelFollow = forms(["inscrever"]).union(["seguir", "siga", "follow", "subscribe"])
 

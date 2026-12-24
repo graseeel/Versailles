@@ -3,7 +3,8 @@ import VersaillesCore
 import VersaillesPlatform
 
 /// Finds on the screen in hand what a step is about to do (`StepSurroundings`): how many items a key deletes, what goes to
-/// whom, what is typed over, and whether the press of "Responder" or of a volume slider does no more than open or move.
+/// whom, what a button deletes or accepts, what is typed over, and whether the press of "Responder" or of a volume slider does no more than
+/// open or move.
 ///
 /// What is not certain stays out. The question then keeps the key or the button for words, and the gate asks.
 struct StepSurroundingsReader {
@@ -79,6 +80,7 @@ struct StepSurroundingsReader {
             // The text goes to what the click opens, and a Return in it may send that.
             if case .typeText = step.action, KeyOnAButton.typesReturn(step.action) { around.onlyOpens = false }
             if !around.onlyOpens { around.outgoing = sent(by: target) }
+            around.itemActedOn = itemActedOn(by: target)
         case .styles:
             // A style is for what is selected too, and takes nothing from it.
             around.isInADocument = target.map { flows.isEmpty && DocumentPage.isADocument($0, in: snapshot, tree: tree) } ?? false
@@ -128,9 +130,11 @@ struct StepSurroundingsReader {
     }
 
     /// The items selected in the list that takes the key; nil when nobody could count them.
-    private var selectedItems: StepSurroundings.SelectedItems? {
-        guard let place = focus ?? target, case let lists = ([place] + tree.holders(of: place)).filter(Self.isAList),
-              let list = lists.first, let outer = lists.last else { return nil }
+    private var selectedItems: StepSurroundings.SelectedItems? { (focus ?? target).flatMap { selectedItems(around: $0) } }
+
+    private func selectedItems(around place: ScreenElement) -> StepSurroundings.SelectedItems? {
+        let lists = ([place] + tree.holders(of: place)).filter(Self.isAList)
+        guard let list = lists.first, let outer = lists.last else { return nil }
         let inside = tree.inside(list), marked = Set(tree.inside(outer).filter(\.isSelected).map(\.id))
         // The cell of a selected row is part of it.
         var shown = inside.filter { item in marked.contains(item.id) && !tree.holders(of: item).contains { marked.contains($0.id) } }
@@ -180,18 +184,37 @@ struct StepSurroundingsReader {
         case let .press(combo) where Self.isReturn(combo):
             guard let field = target, Self.isTextInput(field), sends(field, withCommand: combo.modifiers.contains(.command)),
                   let text = written(in: field) else { return nil }
-            return .init(text: text, recipient: recipient(around: field))
+            return message(text, in: place(of: field), from: field)
         case .press(let combo) where combo.key == "d":
-            guard isInMail, !snapshot.truncated, let text = theOnlyText(among: snapshot.elements) else { return nil }
-            return .init(text: text, recipient: recipient(in: snapshot.elements))
+            guard isInMail, !snapshot.truncated else { return nil }
+            return letter(in: snapshot.elements)
         case let .typeText(text, _) where text.last?.isNewline == true:
             // With a line break before the end, more than one message goes. Where the cursor is in what the field has, nobody knows.
             guard let field = target, Self.isTextInput(field), !text.dropLast().contains(where: \.isNewline),
                   sends(field, withCommand: false), step.replacesFieldText || !mayHoldADraft(field) else { return nil }
-            return .init(text: String(text.dropLast()), recipient: recipient(around: field), isTypedByTheStep: true)
+            var typed = message(String(text.dropLast()), in: place(of: field), from: field)
+            typed.isTypedByTheStep = true
+            return typed
         default:
             return nil
         }
+    }
+
+    /// `text`, written in `box`, with whom it goes to as far as `place` says.
+    private func message(_ text: String, in place: [ScreenElement], from box: ScreenElement?) -> StepSurroundings.OutgoingMessage {
+        var message = StepSurroundings.OutgoingMessage(text: text, recipient: recipient(in: place, from: box)?.name)
+        let isALetter = isInMail || place.contains { isNamed($0, Self.mainReceivers) }
+        message.subject = isALetter ? subject(in: place) : nil
+        // What is written in a form goes to whoever has the page.
+        message.isToSomebody = isALetter || message.recipient != nil || isAConversation(place) || (box ?? target).flatMap(tree.page) == nil
+        return message
+    }
+
+    /// The subject written in `place`: empty when there is none, nil when nobody can tell.
+    private func subject(in place: [ScreenElement]) -> String? {
+        let fields = place.filter { isNamed($0, Self.subjects) }
+        guard fields.count == 1, let value = fields[0].value, Self.isReadable(value) || Self.hiddenLength(value) == 0 else { return nil }
+        return written(in: fields[0]) ?? ""
     }
 
     /// Whether Return sends what is in `field`. In the body of an e-mail it only breaks the line, and there Return with ⌘ sends.
@@ -215,12 +238,17 @@ struct StepSurroundingsReader {
         return message
     }
 
-    /// The text fields that say what `step` sends and to whom, its own first: what a question shows, to be asked again after the yes.
+    /// The text fields that say what `step` sends and to whom, its own first, and the header or the row with the name of the conversation: what a
+    /// question shows, to be asked again after the yes.
     static func fieldsSent(by step: ActionStep, from target: ScreenElement, in snapshot: AccessibilitySnapshot) -> [ScreenElement] {
         let reader = StepSurroundingsReader(
             step: step, target: target, focus: nil, flows: [], again: nil, snapshot: snapshot, tree: ScreenTree(snapshot))
-        let fields = ([target] + reader.place(of: target).filter { $0.id != target.id }).filter(reader.isATextBox)
-        return Array(fields.filter { !SurfaceClassifier.isSecureTextField($0) }.prefix(4))
+        let place = reader.place(of: target)
+        let fields = ([target] + place.filter { $0.id != target.id }).filter(reader.isATextBox).filter { !SurfaceClassifier.isSecureTextField($0) }.prefix(4)
+        let box = isTextInput(target) ? target : reader.theOnlyText(among: place)?.box
+        // Another conversation may be open by then, with the same words in its box.
+        guard !fields.isEmpty, let header = reader.recipient(in: place, from: box)?.source else { return Array(fields) }
+        return fields + [header]
     }
 
     /// What the button named `Enviar`, `Publicar`, `Send`... sends: the one text written around it. Nil when it may be another.
@@ -233,24 +261,32 @@ struct StepSurroundingsReader {
                 other.id != button.id && Self.sendingVerb(of: other).map { !Self.answering.contains($0) } == true
             }) else { return nil }
         }
-        guard let text = theOnlyText(among: around) else { return nil }
-        return .init(text: text, recipient: recipient(in: around), publishes: Self.publishing.contains(verb))
+        var sent = letter(in: around)
+        sent?.publishes = Self.publishing.contains(verb)
+        return sent
+    }
+
+    /// The one text written among `elements`. A letter is known by its subject too, when the text itself cannot be read.
+    private func letter(in elements: [ScreenElement]) -> StepSurroundings.OutgoingMessage? {
+        if let (text, box) = theOnlyText(among: elements) { return message(text, in: elements, from: box) }
+        let letter = message("", in: elements, from: nil)
+        return letter.subject?.isEmpty == false ? letter : nil
     }
 
     /// The text of the one field among `elements` with something written in it, a big one before the ones of a line. Nil when there
     /// is none, more than one, or one that cannot be read.
-    private func theOnlyText(among elements: [ScreenElement]) -> String? {
+    private func theOnlyText(among elements: [ScreenElement]) -> (text: String, box: ScreenElement?)? {
         let fields = elements.filter { field in
             Self.isTextInput(field) && !SurfaceClassifier.isSecureTextField(field) && !isNamed(field, Self.subjects.union(Self.receivers))
                 && mayHoldADraft(field)
         }
         let big = fields.filter { $0.role == .textArea }, chosen = big.isEmpty ? fields : big
-        guard chosen.isEmpty, isInMail else { return chosen.count == 1 ? written(in: chosen[0]) : nil }
+        guard chosen.isEmpty, isInMail else { return chosen.count == 1 ? written(in: chosen[0]).map { ($0, chosen[0]) } : nil }
         // Mail writes in a page of its own, whose texts are the lines of the message.
         let pages = elements.filter(ScreenTree.isPage)
         guard pages.count == 1, elements.contains(where: { isNamed($0, Self.subjects) }) else { return nil }
         let lines = tree.inside(pages[0]).filter { $0.role == .staticText }.compactMap { $0.value ?? $0.label ?? $0.title }
-        return lines.isEmpty ? nil : lines.joined(separator: " ")
+        return lines.isEmpty ? nil : (lines.joined(separator: " "), nil)
     }
 
     /// Everything in the dialog, the item or the window `element` belongs to; on a page with none of them, what is near it.
@@ -264,11 +300,8 @@ struct StepSurroundingsReader {
         return tree.inside(page).filter { isNear($0, element) }
     }
 
-    /// Who receives it: whom the field "Para" says or, in a conversation, the title of the window when it is the name of the
-    /// conversation. Wrong is worse than none.
-    private func recipient(around field: ScreenElement) -> String? { recipient(in: place(of: field)) }
-
-    private func recipient(in place: [ScreenElement]) -> String? {
+    /// Who receives it: whom the field "Para" says or, in a conversation, the name it has (`ConversationName`). Wrong is worse than none.
+    private func recipient(in place: [ScreenElement], from box: ScreenElement?) -> ConversationName.Reading? {
         let fields = place.filter { Self.isTextInput($0) && isNamed($0, Self.receivers) }
         guard fields.isEmpty else {
             guard fields.filter({ isNamed($0, Self.mainReceivers) }).count == 1 else { return nil }
@@ -279,19 +312,10 @@ struct StepSurroundingsReader {
                 if !value.isEmpty { names.append(value) }
             }
             let said = names.joined(separator: ", ")
-            return said.contains(where: \.isLetter) ? said : nil
+            return said.contains(where: \.isLetter) ? .init(name: said) : nil
         }
-        guard isAConversation(place), !isInMail, !place.contains(where: { isNamed($0, Self.subjects) }),
-              let title = snapshot.windowTitle?.trimmingCharacters(in: .whitespacesAndNewlines), title.contains(where: \.isLetter),
-              title.caseInsensitiveCompare(snapshot.app.name) != .orderedSame else { return nil }
-        let names = ListRowName.names(in: snapshot.elements)
-        let isOpen = snapshot.elements.contains { row in
-            guard row.isSelected, [.row, .cell].contains(row.role), let name = ConfirmationQuestion.name(of: row) ?? names[row.id],
-                  name.hasPrefix(title) else { return false }
-            // "Ana, Vou sim, 10:32": the whole of a row in one name.
-            return name.dropFirst(title.count).first.map { !$0.isLetter && !$0.isNumber && !$0.isWhitespace } ?? true
-        }
-        return isOpen ? title : nil
+        guard !isInMail, !place.contains(where: { isNamed($0, Self.subjects) }) else { return nil }
+        return ConversationName(of: box, in: snapshot, tree: tree).read(isAConversation: isAConversation(place))
     }
 
     /// Whether what is written in `place` goes to somebody: the step says so, or the box does ("Digite uma mensagem"). The press
@@ -314,6 +338,76 @@ struct StepSurroundingsReader {
         // A picture of somebody with no name says that there is somebody.
         return field.value == nil || field.value?.contains("\u{FFFC}") == true ? nil : own
     }
+
+    // MARK: - What a button does it to
+
+    /// The one thing "Apagar Evento", "Aceitar" or "Cancelar reserva" can be about: the title of the popover or of the dialog, of the row or the
+    /// card around the button or, for a button with nothing but the verb, what is selected in the list with the focus.
+    private func itemActedOn(by button: ScreenElement) -> StepSurroundings.SelectedItems? {
+        guard ConfirmationQuestion.actsOnAnItem(button), !snapshot.truncated else { return nil }
+        let holders = tree.holders(of: button), page = tree.page(of: button)
+        let around = holders.first(where: ScreenTree.isDialog) ?? item(among: holders)
+            ?? holders.prefix { $0.role != .window && !ScreenTree.isPage($0) }.first { tree.inside($0).contains(where: Self.isAHeading) }
+                .flatMap { fills($0, area(of: page)) ? nil : $0 }
+        if let around {
+            // "Excluir evento", over a button "Excluir", is what the dialog does.
+            let verb = ItemButtonWords.words(button.title ?? button.label ?? "").first
+            return title(of: around, for: button).flatMap { ItemButtonWords.words($0).first == verb ? nil : .init(count: 1, firstName: $0) }
+        }
+        // "Excluir conta" says of what, and "Sair" is of the application.
+        guard page == nil, ConfirmationQuestion.actsOnAnItem(button, thatIsSelected: true),
+              [button.title, button.label].compactMap({ $0 }).allSatisfy({ ItemButtonWords.words($0).count == 1 }) else { return nil }
+        return selectedWithTheFocus
+    }
+
+    /// How `place` is called. Nil when there are more names than one, or more buttons like `button`: then it is a list of them.
+    private func title(of place: ScreenElement, for button: ScreenElement) -> String? {
+        let inside = tree.inside(place)
+        guard !inside.contains(where: { $0.id != button.id && $0.role == button.role && ($0.title ?? $0.label) == (button.title ?? button.label) }) else { return nil }
+        for names in [Self.titles, ["nome", "name"]] {
+            let fields = inside.filter { field in
+                Self.isTextInput(field) && [field.title, field.label, field.placeholder].contains { $0.map { !names.isDisjoint(with: ItemButtonWords.words($0)) } == true }
+            }
+            if !fields.isEmpty { return fields.count == 1 ? written(in: fields[0]) : nil }
+        }
+        // One under the button is of what comes next.
+        let headings = inside.filter { Self.isAHeading($0) && ($0.frame?.minY ?? 0) <= (button.frame?.maxY ?? .infinity) }.map { heading in
+            ConfirmationQuestion.name(of: heading) ?? tree.inside(heading).compactMap(ConfirmationQuestion.name).joined(separator: " ")
+        }.filter { $0.contains(where: \.isLetter) }
+        // A dialog that asks is called by its question.
+        if !headings.isEmpty { return headings.count == 1 && !headings[0].contains("?") ? headings[0] : nil }
+        let texts = inside.filter { $0.role == .staticText || Self.isTextInput($0) }
+        let order = ListRowName.ordered(texts.map { .init(text: $0.id.rawValue, frame: $0.frame) }).map(\.text)
+        let read = order.lazy.compactMap { id in texts.first { $0.id.rawValue == id } }
+            .compactMap { text in Self.isTextInput(text) ? written(in: text) : ConfirmationQuestion.name(of: text) }
+        guard ScreenTree.isDialog(place) else {
+            return ConfirmationQuestion.name(of: place) ?? read.first { $0.filter(\.isLetter).count > 1 }
+        }
+        // What opens over an item starts with its name, and the item is still there, under it.
+        let own = Set(inside.map(\.id)).union([place.id])
+        return read.first.flatMap { first in
+            first.contains(where: \.isLetter) && snapshot.elements.contains { other in
+                !own.contains(other.id) && ConfirmationQuestion.name(of: other).map { name in
+                    name.hasPrefix(first) && name.dropFirst(first.count).first.map { !$0.isLetter && !$0.isNumber } ?? true
+                } == true
+            } ? first : nil
+        }
+    }
+
+    /// What is selected in the list with the focus. With another list at its right, what it has selected is only where the items are: a folder,
+    /// "Todos os contatos".
+    private var selectedWithTheFocus: StepSurroundings.SelectedItems? {
+        guard isWhole, let focus = focus ?? snapshot.elements.first(where: { $0.id == snapshot.focusedElement }),
+              let list = ([focus] + tree.holders(of: focus)).last(where: Self.isAList), let place = list.frame else { return nil }
+        let own = Set(tree.inside(list).map(\.id))
+        let isWhereTheyAre = snapshot.elements.contains { other in
+            Self.isAList(other) && other.id != list.id && !own.contains(other.id) && (other.frame.map { $0.minX >= place.maxX - 1 } ?? true)
+        }
+        return isWhereTheyAre ? nil : selectedItems(around: focus)
+    }
+
+    private static func isAHeading(_ element: ScreenElement) -> Bool { element.rawRole == "AXHeading" }
+    private static let titles: Set<String> = ["titulo", "title", "assunto", "subject"]
 
     // MARK: - What only opens
 
@@ -374,7 +468,7 @@ struct StepSurroundingsReader {
             return own == nil && mayHoldADraft(field)
         }
     }
-    private static let answers: Set<String> = [
+    static let answers: Set<String> = [
         "comentario", "comentar", "comente", "resposta", "responder", "responda", "comment", "comments", "reply",
     ]
 

@@ -65,6 +65,8 @@ private actor Browser: Observer {
     func glance() async -> ObservationUpdate? {
         ObservationUpdate(snapshot: screen("Ajustes", []))
     }
+    /// Before the search opens, a page with nothing to play on it.
+    func tree() async -> ObservationUpdate? { opened ? nil : ObservationUpdate(snapshot: screen("Ajustes", [])) }
     func currentObservation() async throws -> ObservationUpdate {
         if !opened { fullReadingsBeforeOpening += 1 }
         return next(taking: false)
@@ -96,6 +98,9 @@ private actor Router: TurnRouter, ScreenlessRouting {
 
     nonisolated func screenNeed(_ transcript: Transcript, context: RoutingContext) -> ScreenNeed {
         engine.screenNeed(transcript, context: context)
+    }
+    nonisolated func needsNoModel(_ transcript: Transcript, on snapshot: AccessibilitySnapshot, context: RoutingContext) -> Bool {
+        engine.needsNoModel(transcript, on: snapshot, context: context)
     }
     func warmUp() async {}
     func speculate(transcript: Transcript, context: RoutingContext) async -> PreparedRoute? { nil }

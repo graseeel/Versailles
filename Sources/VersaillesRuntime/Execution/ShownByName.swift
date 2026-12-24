@@ -1,0 +1,206 @@
+import Foundation
+import VersaillesCore
+
+/// The videos and songs the page in front already lists, to find the one a request names before any search is opened: by the words of
+/// its title and by whose it is (the channel, the artist). Only a list of things that have a length: a page with the name
+/// somewhere in a text has none of them.
+struct ShownByName {
+    struct Item: Equatable {
+        let element: ScreenElement
+        /// Without its length, for the person to read.
+        let title: String
+        /// The short lines of its card: whose it is, how many saw it, when.
+        let lines: [String]
+    }
+
+    enum Finding: Equatable {
+        case one(Item)
+        /// Two or more that the words fit as well: nobody can tell which was meant.
+        case several([Item])
+        case none
+    }
+
+    let items: [Item]
+
+    init(_ items: [Item]) { self.items = items }
+
+    init(_ snapshot: AccessibilitySnapshot) {
+        let list = OrdinalTargeting.playable(in: snapshot)
+        let lines = OrdinalTargeting.lines(of: list, snapshot: snapshot)
+        items = zip(list, lines).compactMap { card, lines in
+            let title = PlayByName.shownTitle(card.text)
+            return title.isEmpty ? nil : Item(element: card.element, title: title, lines: lines)
+        }
+    }
+
+    /// The one `play` names. A name heard wrong is found by its sound ("Came Kit" for "KamiKit"), never a short word, which a sound
+    /// apart is another one ("gato", "rato").
+    func find(_ play: PlayByName) -> Finding {
+        let name = PlayByName.terms(play.query)
+        guard !name.isEmpty else { return .none }
+        // A karaoke or a cover is not the song that was named, unless it was pointed at.
+        let items = play.isPointed ? items : items.filter { !play.isOtherVersion($0.title) || Set($0.lines.flatMap(PlayByName.terms)).isSuperset(of: name) }
+        // One word is in the title of anything: alone, it is looked for inside one only when pointed at, or when it says what the video is about.
+        let isAnywhere = name.count > 1 || play.isPointed || play.page == nil && name[0].count > 4
+        var found = items.compactMap { item in Self.distance(name, in: item, isAnywhere: isAnywhere).map { (item: item, distance: $0) } }
+        var doubt = 0.08
+        if found.isEmpty {
+            found = items.compactMap { item in Self.looseDistance(name, to: item).map { (item: item, distance: $0) } }
+            doubt = 0.1
+        }
+        guard let best = found.map(\.distance).min() else { return .none }
+        // What is written as it was said is in no doubt with what only sounds like it.
+        var kept = found.filter { $0.distance <= (best == 0 ? 0 : best + doubt) }.map(\.item)
+        if kept.count == 1 { return .one(kept[0]) }
+        let plain = kept.filter { !play.isOtherVersion($0.title) }
+        if !plain.isEmpty { kept = plain }
+        // The same thing twice, or the thing itself was said and not only whose it is: any of them is it.
+        if kept.count == 1 || kept.allSatisfy({ $0.title == kept[0].title }) { return .one(kept[0]) }
+        return kept.first { Self.isTheThing($0, name) }.map(Finding.one) ?? .several(kept)
+    }
+
+    /// Whether anything said sounds like something `item` shows. With nothing alike, the first result of a search is only a guess.
+    static func resembles(_ item: Item, _ query: String) -> Bool {
+        let name = PlayByName.terms(query)
+        let texts = Self.texts(of: item)
+        guard !name.isEmpty else { return true }
+        if texts.contains(where: { !Set($0).isDisjoint(with: name) }) { return true }
+        let said = (name + [name.joined()]).filter { $0.count >= 4 }.map { NameSound([$0]) }
+        return texts.contains { words in
+            Self.runs(words).contains { run in
+                let sound = NameSound(run)
+                return sound.count >= 4 && said.contains { $0.distance(to: sound) <= 0.3 }
+            }
+        }
+    }
+
+    // MARK: - Words and sounds
+
+    /// How far what was said is from what the item shows, when each part of it is there, in the title or in a line of its card: 0 as
+    /// written, more by the sound. Nil when any part is missing. Not `isAnywhere`: the name is all of the title, of a part of it or of a line.
+    private static func distance(_ name: [String], in item: Item, isAnywhere: Bool) -> Double? {
+        let texts = texts(of: item), whole = parts(of: item.title) + texts
+        if isAnywhere ? Set(texts.joined()).isSuperset(of: name) : whole.contains(name) { return 0 }
+        let sounds = (isAnywhere ? texts.flatMap(runs) : whole).map { (words: $0, sound: NameSound($0)) }
+        // From the end: how far the words from each one on are, in parts of up to three words.
+        var rest = [Double?](repeating: nil, count: name.count + 1)
+        rest[name.count] = 0
+        for start in name.indices.reversed() {
+            for end in (start + 1)...min(start + longestRun, name.count) {
+                guard let after = rest[end], let near = nearest(Array(name[start..<end]), among: sounds) else { continue }
+                rest[start] = min(rest[start] ?? 1, max(near, after))
+            }
+        }
+        return rest[0].map { max($0, 0.01) }
+    }
+
+    /// The distance of the run of words that sounds like `part`; nil when none does.
+    private static func nearest(_ part: [String], among runs: [(words: [String], sound: NameSound)]) -> Double? {
+        if runs.contains(where: { $0.words == part }) { return 0 }
+        let said = NameSound(part)
+        guard said.count >= 4 else { return nil }
+        return runs.compactMap { run -> Double? in
+            let sounds = max(said.count, run.sound.count)
+            guard run.sound.count >= 4, abs(said.count - run.sound.count) <= 2, !endApart(part, run.words) else { return nil }
+            let distance = said.distance(to: run.sound)
+            return distance <= (sounds <= 5 ? 0 : sounds == 6 ? 0.1 : 0.12) ? distance : nil
+        }.min()
+    }
+
+    /// A name further away, in any order ("Kit Games" for "KamiKit"): only against a whole line of the card, as the name of a channel is.
+    /// A word that both have says nothing of the others: "Marina Lima" is not "Marina Sena".
+    private static func looseDistance(_ name: [String], to item: Item) -> Double? {
+        guard name.count <= longestRun else { return nil }
+        return texts(of: item).dropFirst().compactMap { line -> Double? in
+            guard line.count <= longestRun else { return nil }
+            let shown = line.filter { !name.contains($0) }, sound = NameSound(shown)
+            guard sound.count >= 7 else { return nil }
+            return orders(name.filter { !line.contains($0) }).filter { !endApart($0, shown) }.map(NameSound.init).filter { $0.count >= 7 }
+                .map { $0.distance(to: sound) }.min().flatMap { $0 <= 0.21 ? $0 : nil }
+        }.min()
+    }
+
+    /// Whether a word of one ends in "a" where the same word of the other ends in another vowel: "Marcelo" and "Marcela", "Fernanda Luz"
+    /// and "Fernando Luz" are two people. Parted into other words ("Came Kit", "KamiKit"), only the last one tells.
+    private static func endApart(_ said: [String], _ shown: [String]) -> Bool {
+        let count = said.count == shown.count ? said.count : 1
+        return zip(said.suffix(count), shown.suffix(count)).contains { one, two in
+            guard let one = one.last, let two = two.last, "aeiou".contains(one), "aeiou".contains(two) else { return false }
+            return (one == "a") != (two == "a")
+        }
+    }
+
+    private static let longestRun = 3
+
+    /// The title first, then the lines of the card, in normalized words.
+    private static func texts(of item: Item) -> [[String]] { ([item.title] + item.lines).map(PlayByName.terms) }
+
+    /// "Djavan" and "Oceano" of "Djavan - Oceano (Ao Vivo)".
+    private static func parts(of title: String) -> [[String]] {
+        title.replacingOccurrences(of: " - ", with: "|").components(separatedBy: CharacterSet(charactersIn: "|–—:()[]•·\"“”")).map(PlayByName.terms)
+    }
+
+    /// Every run of one to three words.
+    private static func runs(_ words: [String]) -> [[String]] {
+        words.indices.flatMap { start in
+            (1...longestRun).compactMap { start + $0 <= words.count ? Array(words[start..<(start + $0)]) : nil }
+        }
+    }
+
+    private static func orders(_ words: [String]) -> [[String]] {
+        guard words.count > 1 else { return [words] }
+        return words.indices.flatMap { index in
+            var rest = words
+            let first = rest.remove(at: index)
+            return orders(rest).map { [first] + $0 }
+        }
+    }
+
+    /// Whether the words said are most of the title, less whose it is: "Easy On Me", and not only "Adele".
+    private static func isTheThing(_ item: Item, _ name: [String]) -> Bool {
+        let words = Set(PlayByName.terms(item.title)).subtracting(item.lines.flatMap(PlayByName.terms))
+        return words.intersection(name).count * 2 > words.count
+    }
+}
+
+// MARK: - Which one
+
+extension ShownByName {
+    /// "Qual deles: …?": what was offered, so that a short answer is taken without a model.
+    struct Offer: Equatable, Sendable {
+        let titles: [String]
+
+        /// How many are named in the question.
+        static let named = 3
+        /// What the text model is told was asked: the page's titles are not the assistant's words.
+        static let neutralQuestion = "Which of the videos or songs listed on the screen?"
+
+        func question(preferredLanguages: [String] = Locale.preferredLanguages) -> String {
+            SpokenMessages.whichToPlay(titles, naming: Self.named, preferredLanguages: preferredLanguages)
+        }
+
+        /// The one the answer says, by its place among those offered or by a name, as the screen shows it now. Nil for anything
+        /// else: the model reads the answer.
+        func picked(by answer: String, on snapshot: AccessibilitySnapshot) -> Item? {
+            var left = ShownByName(snapshot).items
+            let shown = titles.compactMap { title in left.firstIndex { $0.title == title }.map { left.remove(at: $0) } }
+            guard shown.count == titles.count else { return nil }
+            if let position = OrdinalReference.position(alone: answer) ?? OrdinalReference.parse(answer)?.position {
+                // "O último" of a question that names three of ten may be either.
+                if position == OrdinalReference.last { return shown.count <= Self.named ? shown.last : nil }
+                return shown.indices.contains(position - 1) ? shown[position - 1] : nil
+            }
+            guard case let .one(item) = ShownByName(shown).find(PlayByName(answer: answer)) else { return nil }
+            return item
+        }
+    }
+
+    /// What the person is asked about for `play`, when the page lists more than one that fits, or none that sounds like what they pointed at.
+    func offer(for play: PlayByName) -> Offer? {
+        switch find(play) {
+        case .one: return nil
+        case let .several(items): return play.asksWhich ? Offer(titles: items.map(\.title)) : nil
+        case .none: return play.isPointed && !items.isEmpty ? Offer(titles: items.map(\.title)) : nil
+        }
+    }
+}

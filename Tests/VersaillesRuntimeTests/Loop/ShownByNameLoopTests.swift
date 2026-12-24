@@ -1,0 +1,195 @@
+import Foundation
+import Testing
+import VersaillesCore
+import VersaillesPlatform
+@testable import VersaillesRuntime
+import VersaillesTestSupport
+
+/// What the browser shows, and how it was read: the glance, the tree with no picture, or whole.
+private actor Page: Observer {
+    private var screen: AccessibilitySnapshot
+    private var generation: UInt64 = 0
+    private(set) var trees = 0
+    private(set) var whole = 0
+
+    init(_ screen: AccessibilitySnapshot) { self.screen = screen }
+
+    func show(_ screen: AccessibilitySnapshot) { self.screen = screen }
+
+    private func update() -> ObservationUpdate {
+        generation += 1
+        return ObservationUpdate(snapshot: screen, generation: generation)
+    }
+
+    func beginActiveObservation() async {}
+    func endActiveObservation() async {}
+    func listenBeforeAction() async {}
+    func readiness(of app: AppRef, forTyping: Bool) async -> StepReadiness? { nil }
+    func glance() async -> ObservationUpdate? {
+        ObservationUpdate(snapshot: AccessibilitySnapshot(
+            app: screen.app, windowTitle: screen.windowTitle, elements: screen.elements.filter { $0.rawRole == "AXWebArea" }, capturedAt: screen.capturedAt))
+    }
+    func tree() async -> ObservationUpdate? {
+        trees += 1
+        return update()
+    }
+    func currentObservation() async throws -> ObservationUpdate {
+        whole += 1
+        return update()
+    }
+    func reobserve(after action: Action) async throws -> ObservationUpdate { update() }
+    func readNow() async throws -> ObservationUpdate { update() }
+}
+
+private actor Speakers: MediaPlaybackProbing {
+    private var plays = false
+    func start() { plays = true }
+    func isAudioPlaying() async -> Bool? { plays }
+    func isAnySoundPlaying() async -> Bool? { plays }
+}
+
+/// The real router with no model, keeping what it would have asked of one.
+private actor Router: TurnRouter, ScreenlessRouting {
+    private let engine = TurnRouterEngine()
+    private(set) var notes: [String?] = []
+
+    nonisolated func screenNeed(_ transcript: Transcript, context: RoutingContext) -> ScreenNeed { engine.screenNeed(transcript, context: context) }
+    nonisolated func needsNoModel(_ transcript: Transcript, on snapshot: AccessibilitySnapshot, context: RoutingContext) -> Bool {
+        engine.needsNoModel(transcript, on: snapshot, context: context)
+    }
+    func warmUp() async {}
+    func speculate(transcript: Transcript, context: RoutingContext) async -> PreparedRoute? { nil }
+    func cancelSpeculation() async {}
+    /// As the application hands it on: what cannot be decided comes with what to say.
+    func route(transcript: Transcript, context: RoutingContext) async throws -> TurnRoute {
+        let decision = try await engine.route(
+            transcript: transcript, snapshot: context.snapshot, screenImage: context.screenImage, context: RouterSessionContext(context), speculated: nil)
+        switch decision {
+        case let .steps(steps, _, .decision): return .decision(steps: steps)
+        case let .steps(steps, _, _): return .local(steps: steps)
+        case let .planned(stream, _): return .planner(stream: stream)
+        case let .unableToDecide(message, _): return .local(steps: [], spokenReply: message)
+        case .ignored: return .ignore
+        case let .continuous(request, _): return .continuous(request)
+        }
+    }
+    func continuePlanner(transcript: Transcript, context: RoutingContext) async throws -> AsyncThrowingStream<PlannedStep, Error>? {
+        notes.append(context.plannerNote)
+        return makePlannedStream([.control(.cannot("nada"))])
+    }
+}
+
+private final class Lines: @unchecked Sendable {
+    private let lock = NSLock()
+    private var lines: [String] = []
+    var all: [String] { lock.withLock { lines } }
+    var append: @Sendable (String) -> Void { { line in self.lock.withLock { self.lines.append(line) } } }
+}
+
+private struct Session {
+    let coordinator: SessionCoordinator
+    let page: Page
+    let router = Router()
+    let executor: FakeStepExecutor
+    let overlay = LoopFakeOverlay()
+    let log = Lines()
+    let time = ManualTimeSource()
+
+    /// `results`: what the search opens on.
+    init(_ screen: AccessibilitySnapshot, results: AccessibilitySnapshot? = nil) {
+        let page = Page(screen), speakers = Speakers()
+        self.page = page
+        let executor = FakeStepExecutor(customHandler: { step in
+            if case .openURL = step.action { if let results { await page.show(results) } } else { await speakers.start() }
+            return ActionExecutionResult(step: step, outcome: .success, duration: .zero, effectApplied: true)
+        })
+        self.executor = executor
+        coordinator = SessionCoordinator(
+            dependencies: SessionCoordinator.Dependencies(
+                router: router, gate: FakeStepGate(), executor: executor, observer: page, voice: FakeVoiceIO(), overlay: overlay,
+                journal: ActionJournal(), eventBus: EventBus(), diagnostics: log.append, mediaPlayback: speakers),
+            configuration: SessionCoordinatorConfiguration(interruptedDisplayDuration: .milliseconds(80)),
+            timeSource: time.source)
+    }
+
+    func say(_ text: String) async {
+        let clock = Task { [time] in
+            while !Task.isCancelled {
+                try? await Task.sleep(for: .milliseconds(1))
+                time.advance(by: .milliseconds(20))
+            }
+        }
+        await coordinator.runTurn(transcript: LoopTestFixtures.transcript(text))
+        clock.cancel()
+    }
+
+    var done: [String] {
+        get async {
+            await executor.executedSteps.map { step in
+                switch step.action {
+                case .openURL: "open"
+                case let .click(.element(id), _, _): "click " + id.rawValue
+                default: "other"
+                }
+            }
+        }
+    }
+    func shown(_ text: String) async -> Bool { await overlay.states.contains { $0.1 == text } }
+}
+
+@Suite("Play by name: what the page already lists", .timeLimit(.minutes(5)))
+struct ShownByNameLoopTests {
+    @Test("the video in view is pressed: no search, no model, one reading", arguments: [
+        ("coloca a música Oceano do Djavan", "click t2", 1, 0), ("coloque esse vídeo do Came Kit ali", "click t0", 0, 1), ("play that KamiKit video", "click t0", 0, 1),
+    ])
+    func theOneInViewIsPressed(_ text: String, _ step: String, _ trees: Int, _ whole: Int) async {
+        let session = Session(Shelf.page())
+        await session.say(text)
+        #expect(await session.done == [step])
+        #expect(await session.router.notes.isEmpty)
+        #expect(await session.page.trees == trees)
+        #expect(await session.page.whole == whole)
+        #expect(await session.overlay.states.filter { $0.0 == .error }.isEmpty)
+        #expect(await session.coordinator.state == .idle)
+        #expect(session.log.all.contains("play by name chosen=shown"))
+        #expect(!session.log.all.contains { $0.contains("KamiKit") || $0.contains("Oceano") || $0.contains("Came") })
+        await session.coordinator.stop()
+    }
+
+    @Test("asked which one, the short answer presses it with no model", arguments: [("o segundo", "click t1"), ("o do Djavan", "click t2"), ("the first one", "click t0")])
+    func theAnswerGoesOn(_ answer: String, _ step: String) async {
+        let session = Session(Shelf.page())
+        await session.say("coloca esse vídeo do Astronauta ali")
+        #expect(await session.done.isEmpty)
+        #expect(await session.shown(SpokenMessages.whichToPlay(Shelf.cards.map(\.title), naming: 3)))
+        await session.say(answer)
+        #expect(await session.done == [step])
+        #expect(await session.router.notes.isEmpty)
+        await session.coordinator.stop()
+    }
+
+    @Test func anyOtherAnswerIsTheModelsWithoutTheWordsOfThePage() async {
+        let session = Session(Shelf.page())
+        await session.say("coloca esse vídeo do Astronauta ali")
+        await session.say("aquele mais escuro no canto")
+        #expect(await session.done.isEmpty)
+        let note = await session.router.notes.first??.description ?? ""
+        #expect(note.contains(ShownByName.Offer.neutralQuestion))
+        #expect(!note.contains("geladeira"))
+        await session.coordinator.stop()
+    }
+
+    @Test("a search whose first result says nothing like it is left open, and asked about")
+    func aGuessIsNotPressed() async {
+        let others = Shelf.results([("Receita de bolo de cenoura", "Cozinha da Lia"), ("Trilha na serra", "Pé na Estrada")], title: "Quimera Boreal - YouTube")
+        let session = Session(Shelf.page(), results: others)
+        await session.say("coloca a música Quimera Boreal")
+        #expect(await session.done == ["open"])
+        #expect(await session.shown(SpokenMessages.searchOpenedWhichOne()))
+        #expect(await session.router.notes.isEmpty)
+        #expect(session.log.all.contains { $0.hasPrefix("play by name chosen=ask") })
+        await session.say("o segundo")
+        #expect(await session.done == ["open", "click t1"])
+        await session.coordinator.stop()
+    }
+}

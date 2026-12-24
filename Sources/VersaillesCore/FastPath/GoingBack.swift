@@ -12,7 +12,8 @@ public enum GoingBack: Hashable, Sendable {
 
     /// Numbers come in digits, "one" among them (`TextNormalizer`). Nil for any other request, for "desfaz" and "undo" with nothing after
     /// them, which are the command of the application, and for what is not to be done ("não desfaz isso"). `asks`: said with a question mark.
-    static func read(_ clauses: [[String]], asks: Bool = false) -> GoingBack? {
+    /// `saysOfWhat`: only with words that speak of the text or of how it was; "põe isso de volta" is said of anything in a house.
+    static func read(_ clauses: [[String]], asks: Bool = false, saysOfWhat: Bool = false) -> GoingBack? {
         var complains = false, denies = false, words: [String] = []
         for clause in clauses {
             guard var rest = clause.first.map({ _ in clause[...] }) else { continue }
@@ -34,6 +35,8 @@ public enum GoingBack: Hashable, Sendable {
         guard !denies, !words.isEmpty, words.count <= 16, words.allSatisfy(known.contains) else { return nil }
         let said = " " + words.joined(separator: " ") + " "
         func says(_ pattern: String) -> Bool { said.range(of: pattern, options: .regularExpression) != nil }
+        if goesToAnother(words), !says(asItWas) { return nil }
+        if saysOfWhat, !says(asItWas), !says(original), !says(aChange), versions.isDisjoint(with: words) { return nil }
         let undoes = !undoing.isDisjoint(with: words), moves = !returning.isDisjoint(with: words), leaves = !leaving.isDisjoint(with: words)
         let isPointed = words.contains { pointing.contains($0) || WritingRequest.isText($0) || changes.contains($0) }
         let isBefore = says(asItWas) || says(before) || says(broughtBack), prefers = says(preferring)
@@ -56,10 +59,19 @@ public enum GoingBack: Hashable, Sendable {
         + "| (anterior|antigo|antiga|previous|older|earlier) | (the|my|old) old | old (1|version|text) "
     private static let broughtBack = " de volta | volta(r)? atras | (put|change|bring|take|switch|turn|set|roll|give) (it|that|this|them|(the|my) \\w+( \\w+)?) back "
         + "| (put|bring|change) back | (want|need) (it|that|this|(the|my) \\w+( \\w+)?) back | go back (on|to) (that|it|the \\w+) "
+    private static let aChange = " (mudanca|alteracao|edicao|modificacao|traducao|translation)s? | (alteracoes|edicoes|modificacoes) | (the|that|this|last|my|your|all) (change|edit)s? "
     private static let preferring = " (prefiro|preferia|melhor|gostei|gostava|prefer|preferred|better|liked) "
     private static let start = " (primeiro|primeira|original|inicial|first|initial|originally) | (era|estava|tava|was) (no|at the|in the) (comeco|inicio|start|beginning) "
     private static let original = " original "
     private static let all = " (tudo|todas|everything|all) "
+
+    /// "Volta pra nota anterior", "go back to the list": to another text, or to a place in one. "Volta pra versão anterior" is of the one there is.
+    private static func goesToAnother(_ words: [String]) -> Bool {
+        let after = words.drop { !returning.contains($0) }.dropFirst().drop { ["la", "ai", "aqui", "again", "me"].contains($0) }
+        guard let first = after.first, towards.contains(first), let named = after.first(where: { places.contains($0) || versions.contains($0) }) else { return false }
+        return !versions.contains(named)
+    }
+    private static let towards: Set<String> = ["para", "pra", "pro", "a", "ao", "aos", "na", "no", "em", "to", "on", "into"]
 
     private static let undoing = ActionVerbs.forms(["reverter", "restaurar"]).union([
         "desfaz", "desfaca", "desfazer", "desfaiz", "desfazendo", "undo", "revert", "restore",
@@ -87,7 +99,7 @@ public enum GoingBack: Hashable, Sendable {
     private static let around: Set<String> = [
         "por", "favor", "pfv", "pf", "para", "pra", "pro", "mim", "me", "a", "o", "as", "os", "ao", "aos", "de", "do", "da", "dos", "das", "no", "na", "em", "com", "um", "uma", "e", "que", "se",
         "nem", "ai", "la", "aqui", "entao", "agora", "ja", "mesmo", "mais", "so", "eu", "voce", "vc", "ce", "pode", "poderia", "podia", "consegue", "favorzinho", "tem", "como", "ser",
-        "esse", "essa", "este", "esta", "meu", "minha", "seu", "sua", "todo", "toda", "todos", "todas", "ah", "eh", "oh", "ih", "opa", "ops", "putz", "poxa", "eita", "hum", "mas", "ta", "bom", "boa", "bem",
+        "esse", "essa", "esses", "essas", "este", "esta", "meu", "minha", "seu", "sua", "todo", "toda", "todos", "todas", "ah", "eh", "oh", "ih", "opa", "ops", "putz", "poxa", "eita", "hum", "mas", "ta", "bom", "boa", "bem",
         "vez", "atras", "tudo", "obrigado", "obrigada", "valeu", "isso", "ne", "viu", "melhor", "acabou", "disso", "ate", "antes", "igual", "igualzinho", "feito", "conforme", "jeitinho", "forma",
         "maneira", "estava", "estavam", "tava", "tavam", "era", "eram", "tinha", "havia", "estivesse", "fosse", "anterior", "antigo", "antiga", "primeiro", "primeira", "original", "inicial",
         "comeco", "inicio", "gostei", "gostava", "prefiro", "preferia", "disse", "ficou", "gente",
@@ -95,19 +107,20 @@ public enum GoingBack: Hashable, Sendable {
         "was", "were", "had", "been", "be", "used", "there", "we", "before", "previous", "old", "older", "earlier", "first", "initial", "originally", "start", "beginning", "1", "ones", "back", "better",
         "prefer", "preferred", "actually", "wait", "hey", "hmm", "ok", "okay", "again", "more", "much", "my", "your", "thanks", "thank", "let", "exactly", "from", "them", "those", "these", "really",
     ]
-    private static let known = around.union(verbs).union(pointing).union(changes).union(versions).union([
-        "recado", "bilhete", "carta", "nota", "convite", "resposta", "note", "letter", "reply", "invitation",
+    private static let places = WritingRequest.textNames.union([
+        "recado", "bilhete", "carta", "nota", "anotacao", "convite", "resposta", "note", "letter", "reply", "invitation", "comeco", "inicio", "start", "beginning",
     ])
-        .union(["conteudo", "content", "anotacao", "titulo", "title"]).union(WritingRequest.textNames)
+    private static let known = around.union(verbs).union(pointing).union(changes).union(versions).union(places).union(["conteudo", "content", "titulo", "title"])
 }
 
 extension FastPathEngine {
-    /// What `text` asks to have back of what was just changed (`GoingBack`); nil for any other request.
-    public func goingBack(in text: String) -> GoingBack? {
+    /// What `text` asks to have back of what was just changed (`GoingBack`); nil for any other request. `saysOfWhat`: and for one that may be
+    /// of anything, for words that nobody said to whom they are.
+    public func goingBack(in text: String, saysOfWhat: Bool = false) -> GoingBack? {
         let said = withoutTheCall(text)
         // Between quotes, or after a colon, are words to write.
         guard !said.contains(where: { ":\"\u{201C}\u{201D}\u{AB}\u{BB}".contains($0) }) else { return nil }
         let clauses = said.split(whereSeparator: { ",;.!?\u{2026}\n".contains($0) }).map { TextNormalizer.words(TextNormalizer.normalize(String($0))) }
-        return GoingBack.read(clauses, asks: said.contains("?"))
+        return GoingBack.read(clauses, asks: said.contains("?"), saysOfWhat: saysOfWhat)
     }
 }

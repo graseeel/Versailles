@@ -62,6 +62,30 @@ struct EndOfTextKeysTests {
         #expect(pressed == [expected])
     }
 
+    /// Nobody knows where the focus is, or the Finder is there, where the arrow opens what is selected: the field that had it before says nothing.
+    @Test func withNoAnswerItGoesAsItCame() async throws {
+        let combo = try KeyCombo(key: "end", modifiers: [.command]), line = try Action.press(combo).line
+        let busy = EditorOnScreen(Self.list, corrections: .none), field = busy.screen.snapshot.elements.first
+        busy.stopsAnsweringTheFocus()
+        #expect(await Self.press(combo, in: busy.app, by: busy, busy, target: field) == .success)
+        #expect(busy.sent.map { "press " + $0 } == [line])
+        let finder = EditorOnScreen("Relatório.txt", corrections: .none, app: AppRef(bundleID: "com.apple.finder", name: "Finder", pid: 720))
+        #expect(await Self.press(combo, in: finder.app, by: finder, finder) == .success)
+        #expect(finder.sent.map { "press " + $0 } == [line])
+    }
+
+    /// In an empty box of a chat the arrow up opens the last message that was sent, and a cell of a sheet has a last cell to go to.
+    @Test func whereThereIsNoTextToGoTo() async throws {
+        for (text, label, app) in [("", "Mensagem", "com.example.chat"), ("  \n", nil, "com.example.chat"), ("Total", "B12", "com.google.Chrome"), ("Total", "Célula AA7", "com.example.sheet")] as [(String, String?, String)] {
+            for key in ["home", "end"] {
+                let combo = try KeyCombo(key: key, modifiers: [.command]), line = try Action.press(combo).line
+                let editor = EditorOnScreen(text, label: label, height: 40, corrections: .none, app: AppRef(bundleID: app, name: "App", pid: 720))
+                #expect(await Self.press(combo, in: editor.app, by: editor, editor) == .success)
+                #expect(editor.sent.map { "press " + $0 } == [line], "\(text) \(label ?? "")")
+            }
+        }
+    }
+
     /// Any other key goes as it came: End by itself, a page further, a shortcut.
     @Test(arguments: [("page-down", [Modifier.command]), ("down", [.command]), ("s", [.command]), ("end", [.command, .option]), ("end", []), ("home", []), ("end", [.shift])] as [(String, [Modifier])])
     func anyOtherKeyIsAsItCame(_ key: String, _ modifiers: [Modifier]) async throws {

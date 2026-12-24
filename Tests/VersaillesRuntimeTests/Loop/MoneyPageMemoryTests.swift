@@ -11,19 +11,22 @@ import VersaillesTestSupport
 struct MoneyPageMemoryTests {
     private struct Flows: StepGateContextEnrichmentProvider {
         let flows: Set<SensitiveFlow>
+        var hinted: Set<SensitiveFlow> = []
         func enrichment(for step: ActionStep, snapshot: AccessibilitySnapshot?) async -> StepGateContextEnrichment {
-            StepGateContextEnrichment(sensitiveFlows: flows)
+            var page = StepGateContextEnrichment(sensitiveFlows: flows)
+            page.hintedFlows = hinted
+            return page
         }
     }
 
-    private func kept(on flows: Set<SensitiveFlow>) async -> [String] {
+    private func kept(on flows: Set<SensitiveFlow>, hinted: Set<SensitiveFlow> = []) async -> [String] {
         let recent = RecentRequest(), time = ManualTimeSource()
         let press = LoopTestFixtures.step(.performElementAction(LoopTestFixtures.buttonE1.id, name: "AXPress"), origin: .fastPath)
         let coordinator = SessionCoordinator(
             dependencies: SessionCoordinator.Dependencies(
                 router: FakeTurnRouter { _, _ in .local(steps: [press]) }, gate: FakeStepGate(), executor: FakeStepExecutor(),
                 observer: FakeObserver(), voice: FakeVoiceIO(), overlay: LoopFakeOverlay(), journal: ActionJournal(), eventBus: EventBus(),
-                gateContextEnrichmentProvider: Flows(flows: flows), recentRequest: recent),
+                gateContextEnrichmentProvider: Flows(flows: flows, hinted: hinted), recentRequest: recent),
             configuration: SessionCoordinatorConfiguration(interruptedDisplayDuration: .milliseconds(120)), timeSource: time.source)
         await coordinator.runTurn(transcript: LoopTestFixtures.asked("Clica em enviar 350 para a Lia"))
         return recent.conversation.exchanges(now: time.source.now()).map(\.said)
@@ -38,6 +41,14 @@ struct MoneyPageMemoryTests {
     @Test func onAnyOtherPageItIs() async {
         let said = await kept(on: [])
         #expect(said == ["Clica em enviar 350 para a Lia"])
+    }
+
+    /// A word in the name of the page is for the gate to ask about, and shows no payment.
+    @Test func onAPageOnlyNamedLikeOneItIsToo() async {
+        let said = await kept(on: [.checkout], hinted: [.checkout])
+        #expect(said == ["Clica em enviar 350 para a Lia"])
+        let atABank = await kept(on: [.banking, .checkout], hinted: [.checkout])
+        #expect(atABank.isEmpty)
     }
 
     // MARK: - Without another look

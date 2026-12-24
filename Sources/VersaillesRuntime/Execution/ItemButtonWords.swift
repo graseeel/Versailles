@@ -13,6 +13,9 @@ enum ItemButtonWords {
         case undoes
         /// Pressing it does the action and charges for it ("Subscribe · $4.99/month"), which nobody asked for (`PaidFollow`).
         case charges
+        /// "Subscribe" and "Subscribed" for whoever asked to follow, on a page where another button says "Follow" (`onlyFollows`): something
+        /// else, often paid with no price on it. A label is never read as these by itself.
+        case mayCharge, subscribed
     }
 
     struct Reading: Hashable {
@@ -21,9 +24,7 @@ enum ItemButtonWords {
     }
 
     static func reading(of element: ScreenElement) -> Reading? {
-        let own = [element.label, element.title].compactMap { $0 }.filter { !$0.isEmpty }
-        let names = own.isEmpty ? [element.help].compactMap { $0 } : own
-        let parts = names.flatMap(parts(of:))
+        let parts = Self.parts(of: element)
         guard !parts.contains(where: isTheOpposite) else { return nil }
         let reading = parts.lazy.compactMap(reading(of:)).first
         // What charges may come long after the verb, or after a mark, where the rest of a label is somebody's name.
@@ -42,6 +43,18 @@ enum ItemButtonWords {
         guard let reading = reading(of: element), reading.action == action, reading.says != .charges else { return false }
         return undoing ? reading.says == .undoes : reading.says != .undoes
     }
+
+    /// Whether a button follows, or tells that it is done, with a verb that says nothing else: "Seguir @ana", "Following". With "Subscribe"
+    /// and "Inscrever-se" some pages say the same, and others sell.
+    static func onlyFollows(_ element: ScreenElement) -> Bool {
+        guard let reading = reading(of: element), reading.action == .follow, reading.says != .charges else { return false }
+        return parts(of: element).filter { Self.reading(of: $0)?.action == .follow }.allSatisfy { words in
+            following.contains { words.starts(with: $0) }
+        }
+    }
+
+    /// Whether the words after the verb say where to and not whom: "Follow us on…", "Seguir no…" lead to another site.
+    static func followsElsewhere(_ element: ScreenElement) -> Bool { named(by: element).first.map(places.contains) == true }
 
     /// A button that sends what was written in the field beside it.
     static func publishes(_ element: ScreenElement) -> Bool {
@@ -62,6 +75,12 @@ enum ItemButtonWords {
 
     // MARK: - Reading a label
 
+    /// The names of a button in their parts, or its help when it has none.
+    private static func parts(of element: ScreenElement) -> [[String]] {
+        let own = [element.label, element.title].compactMap { $0 }.filter { !$0.isEmpty }
+        return (own.isEmpty ? [element.help].compactMap { $0 } : own).flatMap(parts(of:))
+    }
+
     /// The label in its parts, normalized, without the ones that only count: "10 Respostas. Responder" is "responder".
     static func parts(of label: String) -> [[String]] {
         var parts: [String] = [""]
@@ -73,8 +92,21 @@ enum ItemButtonWords {
                 parts[parts.count - 1].append(character)
             }
         }
-        return parts.map(words).filter { !$0.isEmpty }.compactMap(withoutCount)
+        // An account may be called by a number: "Seguindo @360".
+        let all = parts.map(words).filter { !$0.isEmpty }, isNamed = label.contains("@")
+        return all.enumerated().compactMap { index, words in
+            guard !isNamed, ["seguindo", "following"].contains(words[0]) else { return withoutCount(words) }
+            // "Seguindo 1.234", "Following (56)": how many they follow, as in "1.234 seguindo". "Following 50 Cent" is somebody.
+            let isCount = words.count > 1 ? withoutCount(Array(words.dropFirst())) == nil
+                : [index - 1, index + 1].contains { all.indices.contains($0) && isNumber(all[$0]) }
+            return isCount ? nil : words
+        }
     }
+
+    private static func isNumber(_ words: [String]) -> Bool {
+        words[0].first?.isNumber == true && words.allSatisfy { $0.first?.isNumber == true || units.contains($0) }
+    }
+    private static let units: Set<String> = ["mil", "mi", "k", "m", "bi", "milhoes"]
 
     static func words(_ text: String) -> [String] {
         text.folding(options: [.caseInsensitive, .diacriticInsensitive, .widthInsensitive], locale: nil).lowercased()
@@ -83,7 +115,7 @@ enum ItemButtonWords {
 
     private static func withoutCount(_ words: [String]) -> [String]? {
         guard words[0].first?.isNumber == true else { return words }
-        let rest = words.drop { $0.first?.isNumber == true || ["mil", "mi", "k", "m", "bi", "milhoes"].contains($0) }
+        let rest = words.drop { $0.first?.isNumber == true || units.contains($0) }
         guard let first = rest.first, !counted.contains(first) else { return nil }
         return Array(rest)
     }
@@ -176,6 +208,9 @@ enum ItemButtonWords {
         .follow: phrases("seguindo", "following", "deixar de seguir", "parar de seguir", "unfollow", "inscrito", "inscrita", "subscribed", "cancelar inscricao",
                          "cancelar a inscricao", "unsubscribe"),
     ]
+
+    private static let following = phrases("seguir", "follow", "seguindo", "following", "deixar de seguir", "parar de seguir", "unfollow")
+    private static let places: Set<String> = ["no", "na", "nos", "nas", "em", "on", "in", "via", "by", "por", "pelo", "pela", "us", "our"]
 
     private static let publishing: Set<String> = [
         "responder", "comentar", "publicar", "postar", "enviar", "reply", "comment", "post", "send", "publish", "publicar comentario", "enviar comentario",

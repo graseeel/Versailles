@@ -589,8 +589,9 @@ struct MultiStepLocalWritingTests {
                 afterAction: { _, current in current },
                 menuProbe: probe
             )
-            await h.coordinator.runTurn(transcript: typed("cria uma planilha"))
+            // Not a sheet or a note: those have applications of their own, and are tried only where the menu names them.
             await h.coordinator.runTurn(transcript: typed("cria um documento"))
+            await h.coordinator.runTurn(transcript: typed("cria um arquivo"))
             let cmdNCount = await h.executor.executedSteps.filter { $0.action == .press(cmdN) }.count
             #expect(cmdNCount == 2)
             #expect(await probe.calls == 1, "expected menu probe result to be cached by PID")

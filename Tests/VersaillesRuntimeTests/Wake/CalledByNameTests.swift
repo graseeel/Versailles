@@ -110,6 +110,28 @@ struct CalledByNameTests {
         #expect(detector.evaluate(Self.said(rest), isFinal: true) == .noMatch)
     }
 
+    /// The name written right, a comma, and why before what.
+    @Test("an order in another clause is a call, and the whole sentence is the request", arguments: [
+        "acabou o café aqui em casa, abre o site do mercado.", "tô atrasado pra reunião, manda uma mensagem pro Caio.", "a música tá alta demais, abaixa o volume.",
+        "I'm out of coffee, open the grocery store website.", "my battery is almost dead, turn on low power mode.",
+    ])
+    func anOrderFurtherOn(_ rest: String) {
+        #expect(!CalledByName.tellsAboutTheName(rest), "nor is it set aside later")
+        guard case let .match(_, request) = detector.evaluate("Versailles, " + rest, isFinal: true) else {
+            Issue.record("the person has to say it again")
+            return
+        }
+        #expect(request?.hasPrefix(rest.prefix(20)) == true)
+        #expect(detector.evaluate("Versailles, " + rest, isFinal: false) != .noMatch)
+    }
+
+    @Test("said of the name, without the comma, or after a name that only sounds like it, it is still none", arguments: [
+        "Versailles, aquele app, abre a pílula sozinho.", "Versailles, que eu instalei ontem, abre o site errado.", "Versailles, o palácio dos reis, abre as portas ao público.",
+        "Versailles, terminou a obra, abre as portas ao público.", "Versailles, eu acho, abre o site do mercado.", "Versailles acabou o café aqui em casa, abre o site do mercado.",
+        "Versalhes, acabou o café aqui em casa, abre o site do mercado.", "Versailles, that old palace, open the map.",
+    ])
+    func noOrderFurtherOn(_ sentence: String) { #expect(detector.evaluate(sentence, isFinal: true) == .noMatch) }
+
     @Test func inTheOpenWindowASentenceAboutTheNameIsNoRequestEither() {
         #expect(Self.mentions.allSatisfy(detector.onlyMentionsTheName))
         #expect(!Self.calls.contains(where: detector.onlyMentionsTheName))

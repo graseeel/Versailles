@@ -699,12 +699,13 @@ public enum RiskClassifier {
             // "pedir" as in ordering food or goods.
             "pedir agora", "pedir ja", "peca agora", "peca ja", "pedir de novo", "pedir novamente", "pedir comida",
             "order now", "reorder",
-        ]) || ActionVerbs.opens(context.target.element, with: .pay) || isBareOrderLabel(context.target.element) || (paymentFlow && containsAny(text, ["accept", "aceitar", "confirm", "confirmar"])) {
+        ]) || ActionVerbs.opens(context.target.element, with: .pay) || isBareOrderLabel(context.target.element)
+            || signs(context.target.element) || offersMoney(context.target.element) || (paymentFlow && containsAny(text, ["accept", "aceitar", "confirm", "confirmar"])) {
             return (.high, flows.contains(.banking) ? [.payment] : [.payment, .purchase])
         }
 
         if containsAny(text, ["invite", "convidar", "grant access", "conceder acesso", "give access", "dar acesso", "add people", "adicionar pessoas"])
-            || !ignoring.contains(.sharing) && containsAny(text, ["share", "compartilhar"]) {
+            || letsSomebodyIn(context.target.element) || !ignoring.contains(.sharing) && containsAny(text, ["share", "compartilhar"]) {
             // The menu that opens still asks with whom.
             if onlyOpens(.sharing, context.target), !ignoring.contains(.sharing), !takesSomethingOn(context.target),
                case let (risk, reasons) = classifyClickLike(context: context, ignoring: [.sharing]), risk <= .low, reasons.isEmpty {
@@ -965,6 +966,47 @@ public enum RiskClassifier {
         let label = SafetyTextAnalysis.visibleLabel(element)
             .trimmingCharacters(in: .whitespacesAndNewlines.union(.punctuationCharacters))
         return ["pedir", "peca", "fazer pedido", "order"].contains(label)
+    }
+
+    /// "Sign", "Sign document", "Adopt and sign": "assinar" in English. In what is no button the word opens a short name, and "Sign
+    /// language" and "Sign of the times" are contents.
+    private static func signs(_ element: ScreenElement?) -> Bool {
+        commands(element, upTo: .max).contains { SendingPlace.signs($0) && (isAButton(element) || $0[0] == "sign" && !["of", "language"].contains($0.dropFirst().first)) }
+    }
+
+    /// "Dar lance", "Place your bid", "Make an offer": it buys, if the other side takes it. The verb and the thing together.
+    private static func offersMoney(_ element: ScreenElement?) -> Bool {
+        commands(element).contains { offering.contains($0[0]) && !offers.isDisjoint(with: $0.dropFirst()) }
+    }
+    private static let offering: Set<String> = ["dar", "dê", "dá", "fazer", "faz", "faça", "place", "make"]
+    private static let offers: Set<String> = ["lance", "lances", "oferta", "ofertas", "bid", "bids", "offer", "offers"]
+
+    /// "Adicionar membro", "Make admin": "convidar" in other words. "Adicionar tarefa" adds a thing, and "Torne-se membro" is about
+    /// the person.
+    private static func letsSomebodyIn(_ element: ScreenElement?) -> Bool {
+        commands(element).contains { admitting.contains($0[0]) && $0.dropFirst().first != "se" && !members.isDisjoint(with: $0.dropFirst()) }
+    }
+    private static let admitting = ActionVerbs.forms(["adicionar", "incluir", "inserir", "tornar", "promover"]).union(["add", "make", "promote"])
+    private static let members: Set<String> = [
+        "membro", "membros", "administrador", "administradora", "administradores", "administradoras", "colaborador", "colaboradora", "colaboradores", "colaboradoras",
+        "moderador", "moderadora", "moderadores", "moderadoras", "admin", "admins", "member", "members", "administrator", "administrators", "collaborator", "collaborators",
+        "moderator", "moderators",
+    ]
+
+    /// The first words of each name of a control that may be a command; the very first keeps its accent, which tells "dê" from "de".
+    /// What is no button is a content when it says more than four.
+    private static func commands(_ element: ScreenElement?, upTo limit: Int = 6) -> [[String]] {
+        guard let element, !ItemName.isName(element) else { return [] }
+        return [element.title, element.label].compactMap { name in
+            var words = RequestIntent.words(SafetyTextAnalysis.normalized(name ?? ""))
+            guard !words.isEmpty, isAButton(element) || words.count <= 4 else { return nil }
+            if let first = RequestIntent.words(name?.precomposedStringWithCanonicalMapping.lowercased() ?? "").first, offering.contains(first) { words[0] = first }
+            return Array(words.prefix(limit))
+        }
+    }
+
+    private static func isAButton(_ element: ScreenElement?) -> Bool {
+        element.map { [.button, .menuItem, .popUpButton, .checkbox, .radio].contains($0.role) } ?? false
     }
 
     private static func containsAny(_ text: String, _ needles: [String]) -> Bool {

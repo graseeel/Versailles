@@ -136,7 +136,14 @@ public enum SendingPlace {
     private static func commitsSomebody(_ button: ScreenElement?) -> Bool {
         let words = RequestIntent.words(SafetyTextAnalysis.elementText(button))
         return !words.allSatisfy { !lettingIn.contains($0) && !committing.contains($0) }
-            || words.indices.contains { words[$0] == "sign" && !words[($0 + 1)...].prefix(1).contains(where: ["up", "in", "on", "out"].contains) }
+            || signs(words)
+    }
+
+    /// "Sign", "Adopt and sign": what "assinar" says. "Sign in", "sign me up" and "sign out" are about an account.
+    static func signs(_ words: [String]) -> Bool {
+        words.indices.contains { index in
+            words[index] == "sign" && words[(index + 1)...].first { $0 != "me" }.map(["up", "in", "on", "out"].contains) != true
+        }
     }
     private static let committing: Set<String> = [
         "signature", "signatures", "signed", "assinado", "assinada", "assinados", "assinadas", "aceite", "aceites", "aceitacao", "acceptance", "oferta", "ofertas", "offer", "offers",

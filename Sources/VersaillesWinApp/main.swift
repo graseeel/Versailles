@@ -2,8 +2,8 @@
 //
 // Runs the Win32 UI engine (status pill, tray, hotkey, invocation bar,
 // settings window) plus the full session pipeline from
-// `WindowsSessionAssembly`. A second launch exits quietly via the
-// single-instance mutex.
+// `WindowsSessionAssembly`. A second launch only makes the first one show
+// its Settings, as on the Mac.
 import CWinNative
 import Dispatch
 import Foundation
@@ -26,6 +26,7 @@ let singleInstanceMutex = mutexName.withUnsafeBufferPointer { buffer in
 }
 _ = singleInstanceMutex
 if GetLastError() == ERROR_ALREADY_EXISTS {
+    versailles_win_ui_open_running()
     exit(0)
 }
 

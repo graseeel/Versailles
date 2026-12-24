@@ -1343,7 +1343,7 @@ constexpr UINT ID_TRAY_SAIR = 1006;
 
 void addTrayIcon(UiEngine* e) {
     if (e->trayAdded || !e->hostHwnd) return;
-    e->trayIconHandle = createTrayIcon();
+    if (!e->trayIconHandle) e->trayIconHandle = createTrayIcon();
     NOTIFYICONDATAW nid{};
     nid.cbSize = sizeof(nid);
     nid.hWnd = e->hostHwnd;
@@ -1381,17 +1381,20 @@ void showTrayMenu(UiEngine* e) {
     POINT pt{};
     GetCursorPos(&pt);
     SetForegroundWindow(e->hostHwnd);
-    int cmd = TrackPopupMenu(menu, TPM_RETURNCMD | TPM_NONOTIFY, pt.x, pt.y, 0, e->hostHwnd, nullptr);
+    TrackPopupMenu(menu, 0, pt.x, pt.y, 0, e->hostHwnd, nullptr);
+    // Without it the next click outside would not close the menu.
+    PostMessageW(e->hostHwnd, WM_NULL, 0, 0);
     DestroyMenu(menu);
+}
 
-    switch (cmd) {
+void trayItemChosen(UiEngine* e, UINT item) {
+    switch (item) {
     case ID_TRAY_ABRIR: showInvocationBar(e, 0); break;
-    case ID_TRAY_FALAR: showInvocationBar(e, 1); break;
+    case ID_TRAY_FALAR: fireAction(e, 4, ""); break;
     case ID_TRAY_CONFIG: fireAction(e, 7, ""); break;
     case ID_TRAY_ONBOARDING: fireAction(e, 8, ""); break;
     case ID_TRAY_PARAR: fireAction(e, 1, ""); break;
     case ID_TRAY_SAIR: fireAction(e, 9, ""); break;
-    default: break;
     }
 }
 
@@ -1552,6 +1555,13 @@ LRESULT CALLBACK overlayProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lParam) 
 
 LRESULT CALLBACK hostProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lParam) {
     UiEngine* e = g_engine;
+    // Windows' own bar was made again, after Explorer stopped or started late: every icon has to be put back.
+    static const UINT barMadeAgain = RegisterWindowMessageW(L"TaskbarCreated");
+    if (msg == barMadeAgain && e && e->enableShell) {
+        removeTrayIcon(e);
+        addTrayIcon(e);
+        return 0;
+    }
     switch (msg) {
     case WM_APP_DRAIN: {
         if (!e) break;
@@ -1570,6 +1580,9 @@ LRESULT CALLBACK hostProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lParam) {
             case WM_RBUTTONUP: showTrayMenu(e); break;
             }
         }
+        return 0;
+    case WM_COMMAND:
+        if (e) trayItemChosen(e, LOWORD(wParam));
         return 0;
     case WM_HOTKEY:
         if (!e || settings::tookHotkey(LOWORD(lParam), HIWORD(lParam))) return 0;
@@ -1770,6 +1783,14 @@ void* versailles_win_ui_start(int enable_shell, int portuguese, versailles_win_u
     CloseHandle(e->readyEvent);
     e->readyEvent = nullptr;
     return e;
+}
+
+void versailles_win_ui_open_running(void) {
+    const HWND running = FindWindowW(L"VersaillesUIHost", nullptr);
+    DWORD pid = 0;
+    if (!running || !GetWindowThreadProcessId(running, &pid)) return;
+    AllowSetForegroundWindow(pid);
+    PostMessageW(running, WM_COMMAND, ID_TRAY_CONFIG, 0);
 }
 
 void versailles_win_ui_stop(void* handle) {

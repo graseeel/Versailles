@@ -11,15 +11,15 @@ public enum WindowsUIAction: Sendable, Equatable {
     case stopRequested
     /// Pill confirmation card button; `requestID` matches `ConfirmationRequest.id`.
     case confirmationResolved(requestID: String, approved: Bool)
-    /// The shortcut of the bar (`setShortcut`).
+    /// The shortcut of the bar (`setShortcut`), or tray "Falar agora".
     case hotkeyPressed
     /// Text submitted in the invocation bar.
     case invocationTextSubmitted(String)
     /// Invocation bar "Falar" button.
     case invocationVoiceToggle
-    /// Tray "Configuracoes...".
+    /// Tray "Configurações…", or the app was opened again.
     case openSettings
-    /// Tray "Assistente inicial...".
+    /// Tray "Assistente inicial…".
     case openOnboarding
     /// Tray "Sair".
     case quitRequested

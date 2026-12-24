@@ -52,4 +52,16 @@ extension WindowsPillTests {
         defer { bar.host.stop() }
         #expect(bar.controls("BUTTON").map(bar.text) == names)
     }
+
+    /// The bar came saying that it listened, and the microphone was never opened.
+    @Test func speakingFromTheMenuIsWhatTheShortcutDoes() {
+        let bar = HiddenBar()
+        defer { bar.host.stop() }
+        func choose(_ item: Int32) -> [WindowsUIAction] {
+            SendMessageW(ownWindow("VersaillesUIHost"), UINT(WM_COMMAND), WPARAM(item), 0)
+            return bar.heard()
+        }
+        #expect(choose(1002) == [.hotkeyPressed])
+        #expect((1003...1006).map(choose) == [[.openSettings], [.openOnboarding], [.stopRequested], [.quitRequested]])
+    }
 }

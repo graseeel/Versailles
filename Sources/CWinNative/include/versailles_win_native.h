@@ -162,6 +162,8 @@ typedef void (*versailles_win_ui_action_callback)(
 // enable_shell: with the icon by the clock. portuguese: the language of the words the native windows write by themselves.
 void* versailles_win_ui_start(int enable_shell, int portuguese, versailles_win_ui_action_callback callback, void* context);
 void versailles_win_ui_stop(void* handle);
+// The app was opened again: the one that runs shows its Settings.
+void versailles_win_ui_open_running(void);
 
 // state_code: 0=idle, 1=listening, 2=thinking, 3=acting, 4=awaitingConfirmation, 5=speaking, 6=interrupted, 7=error
 void versailles_win_ui_overlay_show(void* handle, int state_code, const char* title_utf8, const char* detail_utf8);

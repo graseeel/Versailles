@@ -107,6 +107,14 @@ final class EditorOnScreen: AccessibilityReader, InputDriver, TextInserter, @unc
             state.fields[at].selected = found.lowerBound.utf16Offset(in: text)..<found.upperBound.utf16Offset(in: text)
         }
     }
+    /// The person clicks right after `words`.
+    func click(after words: String) {
+        with { state in
+            guard let at = state.fields.firstIndex(where: { $0.key == "body" }), let found = state.fields[at].text.range(of: words) else { return }
+            let place = found.upperBound.utf16Offset(in: state.fields[at].text)
+            state.fields[at].selected = place..<place
+        }
+    }
     /// The cursor goes to the start of the text, as in a document that was just opened.
     func goToTheTop() { with { state in if let at = state.fields.firstIndex(where: { $0.key == "body" }) { state.fields[at].selected = 0..<0 } } }
     func focus(on key: String?) { with { $0.focused = key } }

@@ -1,12 +1,12 @@
 import Foundation
 
-/// A text that ends in a list, the way people write one: in a sentence ("Compras: arroz, feijão e leite.") or in lines of its own.
+/// A list in a text, the way people write one: in a sentence ("Compras: arroz, feijão e leite.") or in lines of its own.
 ///
 /// What is done with it here is done with the very words that are there: no model is asked, and nothing is lost or made up. Nil for any other
-/// text and wherever it is not sure, since a sentence has commas for many other things.
+/// text, and wherever it is not sure which one is meant or what is in it: a sentence has commas for many other things, and a signature short lines.
 public struct ListInText: Hashable, Sendable {
-    /// What comes before the first item, as it is: "Compras: ", or whole lines.
-    private var head: String
+    /// Its name, as it is: "Compras: ", or the line above its marks.
+    private var head = ""
     public private(set) var items: [String]
     /// What keeps the items apart in a sentence: ", " and " e ". Nil in lines.
     private var joints: [String]?
@@ -14,42 +14,183 @@ public struct ListInText: Hashable, Sendable {
     private var marks: [String] = []
     /// The dot at the end of the sentence.
     private var end = ""
-    /// The blanks around all of it, which stay.
-    private let before: String, after: String
+    /// All of the text before it and after it, which stays.
+    private var before = "", after = ""
+    /// A name with ":" is before it.
+    private var isNamed = false
+    /// More marks are further down with no blank line between them, or other words right under it.
+    private var isParted = false, isFollowed = false
 
-    public init?(_ text: String) {
-        let whole = TextPlacement.withoutBlanks(text)
-        guard !whole.isEmpty, let place = text.range(of: whole), !whole.contains("\u{FFFC}") else { return nil }
-        (before, after) = (String(text[..<place.lowerBound]), String(text[place.upperBound...]))
-        (head, items) = ("", [])
-        if !readLines(whole), !readSentence(whole) { return nil }
+    /// The one that is meant. `place`: what is selected in `text`, or where the cursor is, in UTF-16 units; nil when nobody knows.
+    public init?(_ text: String, near place: Range<Int>? = nil) {
+        guard !text.contains("\u{FFFC}"), let meant = Self.meant(in: text, near: place), var list = meant.list else { return nil }
+        let units = Array(text.utf16)
+        list.before = String(decoding: units[..<meant.place.lowerBound], as: UTF16.self) + list.before
+        list.after += String(decoding: units[meant.place.upperBound...], as: UTF16.self)
+        self = list
+    }
+
+    private init(items: [String]) { self.items = items }
+
+    /// Whether `text` has a list, or some short lines where the cursor is. One that `init` is not sure of is for a model that reads all of the text.
+    public static func isIn(_ text: String, near place: Range<Int>? = nil) -> Bool {
+        let (lists, loose) = all(in: text)
+        return !lists.isEmpty || place.map { place in loose.contains { $0.holds(place) } } == true
+    }
+
+    // MARK: - Which one
+
+    /// One of the lists of a text, and where it is. With nil for `list` nobody can tell what is in it.
+    private struct Found {
+        var place: Range<Int>, list: ListInText?
+        /// It has a mark in each line, a name with ":", or nothing else around it: no other words look like this.
+        var isSure = true
+        /// The empty line under it, where the next one goes.
+        var next: Range<Int>?
+
+        func holds(_ other: Range<Int>) -> Bool {
+            other.lowerBound >= place.lowerBound && other.upperBound <= place.upperBound || other.isEmpty && next.map { $0.lowerBound <= other.lowerBound && other.upperBound <= $0.upperBound } == true
+        }
+    }
+
+    /// The one the cursor is in. With the cursor in none of them, the only one there is: a sentence with commas is not known to be another.
+    private static func meant(in text: String, near place: Range<Int>?) -> Found? {
+        let lists = all(in: text).lists
+        if let place {
+            var there = lists.filter { $0.holds(place) }
+            // Selected, with more around it.
+            if there.isEmpty, !place.isEmpty { there = lists.filter { place.clamped(to: $0.place) == $0.place } }
+            // Commas in a letter that has a list too may be only commas.
+            if !there.isEmpty { return there.count == 1 && (there[0].isSure || lists.count == 1) ? there[0] : nil }
+        }
+        let sure = lists.filter(\.isSure)
+        return sure.count == 1 ? sure[0] : nil
     }
 
     // MARK: - Reading
 
-    /// "Compras:\n- arroz\n- feijão": the lines at the end that are short and close no sentence, below a name or nothing.
-    private mutating func readLines(_ whole: String) -> Bool {
-        let lines = whole.split(omittingEmptySubsequences: false, whereSeparator: \.isNewline).map(String.init)
-        guard lines.count > 1 else { return false }
-        let told = lines.map(Self.marked), hasMarks = told[told.count - 1].mark.contains { !$0.isWhitespace }
-        var start = lines.count
-        while start > 0, Self.isAnItem(told[start - 1].item, most: hasMarks ? 12 : 5), hasMarks || !told[start - 1].item.contains(where: { ",;:".contains($0) }), told[start - 1].mark.contains(where: { !$0.isWhitespace }) == hasMarks { start -= 1 }
-        // One line alone is an item only right under the name of the list.
-        let isNamed = start > 0 && lines[start - 1].hasSuffix(":")
-        guard lines.count - start > (isNamed ? 0 : 1), start == 0 || isNamed || hasMarks || lines[start - 1].allSatisfy(\.isWhitespace) else { return false }
-        (head, items, marks) = (lines[..<start].map { $0 + "\n" }.joined(), told[start...].map(\.item), told[start...].map(\.mark))
-        return true
+    private struct Line {
+        var text: String, place: Range<Int>, mark: String, item: String
+        var isBlank: Bool { text.allSatisfy(\.isWhitespace) }
+        var hasMark: Bool { mark.contains { !$0.isWhitespace } }
+        var isName: Bool { !hasMark && item.hasSuffix(":") }
+        var indent: String { String(text.prefix(while: \.isWhitespace)) }
     }
 
-    /// "Compras: arroz, feijão e leite.": the end of the last line, after a colon, or all of the line.
-    private mutating func readSentence(_ whole: String) -> Bool {
-        let line = whole.lastIndex(where: \.isNewline).map { whole.index(after: $0) } ?? whole.startIndex
-        let colon = whole[line...].range(of: ": ", options: .backwards)
-        var told = whole[(colon?.upperBound ?? line)...]
-        let signs = told.reversed().prefix { ".!\u{2026}".contains($0) }.count
-        (end, told) = (String(told.suffix(signs)), told.dropLast(signs))
+    private static func lines(of text: String) -> [Line] {
+        text.split(omittingEmptySubsequences: false, whereSeparator: \.isNewline).map { line in
+            let (mark, item) = marked(String(line))
+            return Line(text: String(line), place: line.startIndex.utf16Offset(in: text)..<line.endIndex.utf16Offset(in: text), mark: mark, item: item)
+        }
+    }
+
+    /// Every list of `text`, from the top, and the short lines that say nothing of being one.
+    private static func all(in text: String) -> (lists: [Found], loose: [Found]) {
+        let lines = lines(of: text), written = lines.indices.filter { !lines[$0].isBlank }
+        var lists: [Found] = [], loose: [Found] = []
+        /// `list`, from the line `first` to the line `last`.
+        func add(_ list: ListInText?, _ first: Int, _ last: Int, isSure: Bool = true, isLoose: Bool = false) {
+            let place = lines[first].place.lowerBound..<lines[last].place.upperBound
+            let under = last + 1 < lines.count ? lines[last + 1] : nil
+            var list = list
+            list?.isFollowed = under?.isBlank == false
+            let found = Found(place: place, list: list, isSure: isSure, next: under?.isBlank == true ? under?.place : nil)
+            if isLoose { loose.append(found) } else { lists.append(found) }
+        }
+        /// A sentence in one line, alone in the text or not.
+        func readSentence(_ index: Int, isNamed: Bool = false) {
+            guard let list = sentence(lines[index].text, isNamed: isNamed) else { return }
+            // "Local: Rua Augusta, centro" has a name and a comma too.
+            add(list, index, index, isSure: list.isNamed && (list.items.count > 2 || list.joints?.last.map(joins) == true) || written == [index])
+        }
+        for paragraph in runs(of: written) {
+            let above = written.last { $0 < paragraph.lowerBound }.map { lines[$0].isName } == true
+            if lines[paragraph].contains(where: \.hasMark) {
+                let marked = runs(of: paragraph.filter { lines[$0].hasMark })
+                for run in marked {
+                    let over = run.lowerBound > paragraph.lowerBound ? run.lowerBound - 1 : nil, next = run.upperBound < paragraph.upperBound ? lines[run.upperBound] : nil
+                    let isNamed = over.map { lines[$0].isName } ?? above
+                    // "— Clarice", under what she said: one line with a mark is a list only below a name.
+                    guard run.count > 1 || isNamed || lines.count(where: \.hasMark) > 1 else { continue }
+                    // One further in than another, two sorts of marks, a line that goes on with the last one: nobody knows what is in it.
+                    var told = Array(lines[run])
+                    while told.last?.item.isEmpty == true { told.removeLast() }
+                    let goesOn = next.map { $0.text.first?.isWhitespace == true || $0.item.first(where: \.isLetter)?.isLowercase == true } == true
+                    guard run.count > 1 || isNamed, !told.isEmpty, Set(told.map(\.indent)).count == 1, Set(told.map { sort(of: $0.mark) }).count == 1, !told.contains(where: \.item.isEmpty), !goesOn else {
+                        add(nil, run.lowerBound, run.upperBound - 1)
+                        continue
+                    }
+                    var list = ListInText(items: told.map(\.item))
+                    (list.marks, list.isNamed, list.isParted) = (told.map(\.mark), isNamed, marked.count > 1)
+                    // What is right above them is its name, with ":" or not: "Mercado", "24/12".
+                    list.head = over.map { lines[$0].text + "\n" } ?? ""
+                    add(list, over ?? run.lowerBound, run.upperBound - 1)
+                }
+                for index in paragraph where !lines[index].hasMark { readSentence(index) }
+                continue
+            }
+            // "Compras:", and what is under it, with a blank line between them or not.
+            let names = paragraph.filter { lines[$0].isName }, starts = (above ? [paragraph.lowerBound - 1] : []) + names
+            for index in paragraph.lowerBound..<(above ? paragraph.lowerBound : names.first ?? paragraph.upperBound) { if !starts.isEmpty { readSentence(index) } }
+            for (start, stop) in zip(starts, starts.dropFirst() + [paragraph.upperBound]) where start + 1 < stop {
+                let under = start + 1..<stop, told = Array(lines[under]), first = start < paragraph.lowerBound ? under.lowerBound : start
+                if told.count == 1, sentence(told[0].text, isNamed: true) != nil {
+                    readSentence(under.lowerBound, isNamed: true)
+                } else if areItems(told[...]), haveOneCase(told[...]) {
+                    var list = ListInText(items: told.map(\.item))
+                    (list.marks, list.isNamed) = (told.map(\.mark), true)
+                    if first == start { list.head = lines[start].text + "\n" }
+                    add(list, first, stop - 1)
+                } else if isAnItem(told[0].item, most: 5), !told[0].item.contains(where: { ",;:".contains($0) }), !WritingRequest.isAGoodbye(told[0].item) {
+                    add(nil, first, stop - 1)
+                } else {
+                    for index in under { readSentence(index) }
+                }
+            }
+            guard starts.isEmpty else { continue }
+            let told = lines[paragraph], isAll = written.count == paragraph.count
+            guard told.count > 1, told.allSatisfy({ isAnItem($0.item, most: 5) && !$0.item.contains(where: { ",;:".contains($0) }) && !WritingRequest.isAGoodbye($0.item) }) else {
+                for index in paragraph { readSentence(index) }
+                continue
+            }
+            // Short lines with something else in the text may be a signature or an address.
+            guard isAll else {
+                add(nil, paragraph.lowerBound, paragraph.upperBound - 1, isLoose: true)
+                continue
+            }
+            var list = ListInText(items: told.map(\.item))
+            list.marks = told.map(\.mark)
+            // The first line may be its name, in capitals or not.
+            add(areItems(told) && haveOneCase(told.dropFirst()) ? list : nil, paragraph.lowerBound, paragraph.upperBound - 1)
+        }
+        return (lists.sorted { $0.place.lowerBound < $1.place.lowerBound }, loose)
+    }
+
+    /// The numbers that follow one another, together.
+    private static func runs(of numbers: [Int]) -> [Range<Int>] {
+        numbers.reduce(into: []) { runs, number in
+            if let last = runs.last, last.upperBound == number { runs[runs.count - 1] = last.lowerBound..<number + 1 } else { runs.append(number..<number + 1) }
+        }
+    }
+
+    /// Short lines, none of them further in than another, and no goodbye.
+    private static func areItems(_ lines: ArraySlice<Line>) -> Bool {
+        Set(lines.map(\.indent)).count == 1
+            && lines.allSatisfy { isAnItem($0.item, most: 5) && !$0.item.contains(where: { ",;:".contains($0) }) && !WritingRequest.isAGoodbye($0.item) }
+    }
+    /// "leite / arroz / Davi": the last one may be who writes.
+    private static func haveOneCase(_ lines: ArraySlice<Line>) -> Bool { Set(lines.map { isCapital($0.item) }).count <= 1 }
+
+    /// "Compras: arroz, feijão e leite.": the end of a line, after a colon, or all of the line.
+    private static func sentence(_ line: String, isNamed: Bool) -> ListInText? {
+        let whole = TextPlacement.withoutBlanks(line)
+        guard !whole.isEmpty, let place = line.range(of: whole) else { return nil }
+        let colon = whole.range(of: ": ", options: .backwards)
+        var told = whole[(colon?.upperBound ?? whole.startIndex)...]
+        let signs = told.reversed().prefix { ".!\u{2026}".contains($0) }.count, end = String(told.suffix(signs))
+        told = told.dropLast(signs)
         // "Vou lá. Arroz, feijão e leite": where a sentence ends inside of it, nobody knows where the list begins.
-        guard told.range(of: "[.!?\u{2026}]\\s|\\?", options: .regularExpression) == nil else { return false }
+        guard told.range(of: "[.!?\u{2026}]\\s|\\?", options: .regularExpression) == nil else { return nil }
         var found: [String] = [], between: [String] = [], rest = told
         while let sign = rest.range(of: "[,;]\\s+", options: .regularExpression) {
             found.append(String(rest[..<sign.lowerBound]))
@@ -67,22 +208,27 @@ public struct ListInText: Hashable, Sendable {
             rest = rest[word.upperBound...]
         }
         found.append(String(rest))
-        let isJoined = between.last.map(Self.joins) == true
-        guard found.allSatisfy({ Self.isAnItem($0, most: 4) }) else { return false }
+        let isJoined = between.last.map(joins) == true, isNamed = isNamed || colon != nil
+        // "Rua das Flores, 120", and "Ana, Bruno e Carla às dez, sala 2": no things one after the other.
+        guard found.allSatisfy({ isAnItem($0, most: 4) && $0.contains(where: \.isLetter) && !WritingRequest.isAGoodbye($0) }),
+              !found.contains(where: { $0.range(of: joint, options: .regularExpression) != nil }) else { return nil }
         // With no name before it: three things, and an "e" before the last one, or only words.
         // "Local: escritório" is one thing and its name.
-        guard found.count >= (colon == nil ? 3 : 2), colon != nil || isJoined || found.allSatisfy({ !$0.contains(" ") }), !found.contains(where: Self.isAClause),
-              !found.dropFirst().contains(where: Self.tellsOfBefore) else { return false }
-        (head, items, joints) = (String(whole[..<told.startIndex]), found, between)
-        return true
+        guard found.count >= (isNamed ? 2 : 3), isNamed || isJoined || found.allSatisfy({ !$0.contains(" ") }), !found.contains(where: isAClause),
+              !found.dropFirst().contains(where: tellsOfBefore) else { return nil }
+        var list = ListInText(items: found)
+        (list.head, list.joints, list.end, list.isNamed) = (String(whole[..<told.startIndex]), between, end, isNamed)
+        (list.before, list.after) = (String(line[..<place.lowerBound]), String(line[place.upperBound...]))
+        return list
     }
 
     /// "Chego às dez, levo o bolo e o suco": a verb and what it is done to, which has its article. "Lavar o carro" is a thing to do.
     private static func isAClause(_ item: String) -> Bool {
         let words = TextNormalizer.words(TextNormalizer.normalize(item))
         guard words.count > 1, ["o", "a", "os", "as", "um", "uma", "the", "an"].contains(words[1]) else { return false }
-        return !["ar", "er", "ir"].contains(where: words[0].hasSuffix)
+        return !isInfinitive(words[0])
     }
+    private static func isInfinitive(_ word: String) -> Bool { ["ar", "er", "ir"].contains(where: word.hasSuffix) }
     /// "Fui à feira, comprei pão e dormi".
     private static func tellsOfBefore(_ item: String) -> Bool {
         guard let verb = TextNormalizer.words(TextNormalizer.normalize(item)).first else { return false }
@@ -93,9 +239,16 @@ public struct ListInText: Hashable, Sendable {
 
     /// "- [ ] leite" has "- [ ] " before "leite".
     private static func marked(_ line: String) -> (mark: String, item: String) {
-        let mark = line.range(of: "^\\s*(([-*+\u{2022}\u{2023}\u{25E6}\u{25AA}\u{B7}\u{2013}\u{2014}]\\s+)?(\\[[ xX]?\\]|[\u{2610}\u{2611}\u{2705}])\\s*|[-*+\u{2022}\u{2023}\u{25E6}\u{25AA}\u{B7}\u{2013}\u{2014}]\\s+|\\d{1,3}[.)]\\s+)?",
-                              options: .regularExpression)
+        let bullet = "[-*+\u{2022}\u{2023}\u{25E6}\u{25AA}\u{B7}\u{2013}\u{2014}]"
+        return split(line, "^\\s*((\(bullet)\\s+)?(\\[[ xX]?\\]|[\u{2610}\u{2611}\u{2705}])\\s*|\(bullet)(\\s+|$)|\\d{1,3}[.)](\\s+|$))?")
+    }
+    private static func split(_ line: String, _ mark: String) -> (mark: String, item: String) {
+        let mark = line.range(of: mark, options: .regularExpression)
         return (mark.map { String(line[$0]) } ?? "", TextPlacement.withoutBlanks(String(line[(mark?.upperBound ?? line.startIndex)...])))
+    }
+    /// The sort of a mark, whatever its number is, ticked or not.
+    private static func sort(of mark: String) -> String {
+        TextPlacement.withoutBlanks(unticked(mark)).replacingOccurrences(of: "\\d+", with: "1", options: .regularExpression)
     }
 
     /// A thing, with how much of it, and no clause of a sentence: "2 kg de arroz", and not "que horas você chega".
@@ -109,19 +262,58 @@ public struct ListInText: Hashable, Sendable {
         "you", "we", "they", "not", "so",
     ]
 
+    // MARK: - What is of them all
+
+    /// "Comprar pão, leite e arroz", "suco de uva, limão e manga": a sentence says once what is of all of them. A verb of getting things surely is,
+    /// and where only the first one is longer nobody knows.
+    private enum Lead { case none, known(String), unknown }
+    private var lead: Lead {
+        guard joints != nil else { return .none }
+        let told = items.map { TextNormalizer.words(TextNormalizer.normalize($0)) }, others = told.dropFirst()
+        guard told[0].count > 1, let first = items[0].firstIndex(where: \.isWhitespace) else { return .none }
+        func isATask(_ words: [String]) -> Bool { words.count > 1 && (Self.getting.contains(words[0]) || Self.isInfinitive(words[0])) }
+        if isATask(told[0]) {
+            // "Lavar o carro, buscar a Bia e pagar a luz": each one has its own.
+            if others.allSatisfy(isATask) { return .none }
+            return Self.getting.contains(told[0][0]) && !others.contains(where: isATask) ? .known(String(items[0][...first])) : .unknown
+        }
+        return others.allSatisfy { $0.count < told[0].count } && (!isNamed || told[0].contains(where: Self.linking.contains)) ? .unknown : .none
+    }
+    private static let getting = ActionVerbs.forms(["comprar", "levar", "trazer", "pegar", "buscar", "pedir", "encomendar"]).union([
+        "traz", "traga", "comprei", "levei", "trouxe", "peguei", "busquei", "pedi", "encomendei", "buy", "get", "bring", "take", "order", "bought", "got", "brought",
+    ])
+    private static let linking: Set<String> = ["de", "do", "da", "com", "para", "pra", "pro", "of", "with", "for"]
+
+    /// "Levar gelo, carvão e pão na sexta": what is said at the end may be of all of them too.
+    private var mayEndForAll: Bool {
+        guard joints != nil else { return false }
+        let told = items.map { !Self.closing.isDisjoint(with: TextNormalizer.words(TextNormalizer.normalize($0)).dropFirst()) }
+        return told.last == true && !told.dropLast().contains(true)
+    }
+    private static let closing: Set<String> = ["pra", "para", "pro", "ate", "hoje", "amanha", "no", "na", "em", "for", "by", "at", "on", "today", "tomorrow", "tonight"]
+
     // MARK: - More of it
 
-    /// The list with `new` at its end, or at its start: "…, leite e macarrão.", or one more line. Nil when it has one of them already: then it may be
-    /// where they want it to go.
+    /// Whether one of `things` is in it already.
+    public func has(_ things: [String]) -> Bool { !Set(items.map(Self.plain)).isDisjoint(with: things.map(Self.plain)) }
+
+    /// All of the text, with `new` at the end of the list, or at its start: "…, leite e macarrão.", or one more line. Nil when it has one of them
+    /// already: then it may be where they want it to go.
     public func adding(_ new: [String], atTheTop: Bool = false) -> String? {
-        let held = Set(items.map(Self.plain))
-        guard !new.isEmpty, new.allSatisfy({ !Self.plain($0).isEmpty && !held.contains(Self.plain($0)) }) else { return nil }
-        // "Arroz, feijão e leite": there the first word begins the sentence, and another one would.
-        let areNames = items.allSatisfy(Self.isCapital), added = areNames && (items.count > 1 || joints == nil) ? new.map(Self.capital) : new
-        // "Põe Mercado no começo", where nothing else is in capitals: a title, more than a thing to buy.
-        guard !atTheTop || !mayHaveATitle && (areNames || !Self.isCapital(items[0]) && !new.contains(where: Self.isCapital)) else { return nil }
+        guard !new.isEmpty, !new.contains(where: { Self.plain($0).isEmpty }), !has(new), atTheTop || !mayEndForAll else { return nil }
         var list = self
-        list.items = atTheTop ? added + items : items + added
+        if atTheTop {
+            switch lead {
+            case .none: break
+            case let .known(words): (list.head, list.items[0]) = (head + words, String(items[0].dropFirst(words.count)))
+            case .unknown: return nil
+            }
+        }
+        // "Arroz, feijão e leite": there the first word begins the sentence, and another one would.
+        let areNames = list.items.allSatisfy(Self.isCapital), added = areNames && (items.count > 1 || joints == nil) ? new.map(Self.capital) : new
+        // "Põe Mercado no começo", where nothing else is in capitals: a title, more than a thing to buy.
+        guard !atTheTop || !hasNoName && (areNames || !Self.isCapital(list.items[0]) && !new.contains(where: Self.isCapital)) else { return nil }
+        list.items = atTheTop ? added + list.items : list.items + added
         if let joints {
             let comma = joints.first { !Self.joins($0) } ?? ", "
             if atTheTop { list.joints = added.map { _ in comma } + joints } else {
@@ -130,7 +322,7 @@ public struct ListInText: Hashable, Sendable {
                 list.joints = joints.dropLast(last == nil ? 0 : 1) + (last == nil ? [] : [comma]) + added.dropLast().map { _ in comma } + [last ?? comma]
             }
         } else {
-            list.marks = Self.numbered(atTheTop ? added.map { _ in marks[0] } + marks : marks + added.map { _ in Self.unticked(marks[marks.count - 1]) }, from: marks[0])
+            list.marks = Self.numbered(atTheTop ? added.map { _ in Self.unticked(marks[0]) } + marks : marks + added.map { _ in Self.unticked(marks[marks.count - 1]) }, from: marks[0])
         }
         return list.text
     }
@@ -156,37 +348,52 @@ public struct ListInText: Hashable, Sendable {
 
     // MARK: - The same, laid out another way
 
-    /// "Compras\nArroz\nFeijão": the first line may be the name of the list, and nothing says so.
-    private var mayHaveATitle: Bool { joints == nil && head.isEmpty && !marks.contains { $0.contains { !$0.isWhitespace } } && items.contains(where: Self.isCapital) }
+    /// "compras\nsal\narroz": short lines, and nothing says whether the first one is what the list is called.
+    private var hasNoName: Bool { joints == nil && !isNamed && !marks.contains { $0.contains { !$0.isWhitespace } } }
 
-    /// Nil where the words of the list would not be enough to do it well.
-    func laidOut(_ layout: TextLayout) -> String? {
-        // Only the last line of several is known to be a list.
-        guard items.count > 1, !mayHaveATitle || layout.shape == .lines && !layout.isSorted, joints == nil || !head.contains(where: \.isNewline) else { return nil }
+    /// All of the text, with the list as `layout` says; nil where the words of it would not be enough to do it well. `isOwn`: the assistant wrote it,
+    /// and a name of its own would be in capitals.
+    func laidOut(_ layout: TextLayout, isOwn: Bool = false) -> String? {
+        guard items.count > 1, !isParted else { return nil }
+        // To stay in lines, or in one, asks nothing of the first of them but its capital.
+        let isNumbered = layout.isSorted || layout.shape == .numbers || layout.shape == .marks
+        if hasNoName, isNumbered && !isOwn || layout.shape != .lines && items.contains(where: Self.isCapital) || layout.isSorted && items.contains(where: Self.isCapital) { return nil }
         // Each tick is of its item, and another mark would lose it.
         guard layout.shape == nil || layout.shape == .lines || !marks.contains(where: { $0 != Self.unticked($0) }) else { return nil }
         var list = self
+        if joints != nil, layout.isSorted || layout.shape != .line {
+            guard !mayEndForAll else { return nil }
+            switch lead {
+            case .none: break
+            // In lines of their own nobody knows where that goes.
+            case let .known(words) where layout.shape == nil: (list.head, list.items[0]) = (head + words, String(items[0].dropFirst(words.count)))
+            default: return nil
+            }
+        }
         if layout.isSorted {
             // "Arroz, feijão e leite" begins with the word that begins the sentence.
-            guard joints == nil || !head.isEmpty || items.allSatisfy(Self.isCapital) || !Self.isCapital(items[0]) else { return nil }
-            let order = items.indices.sorted { items[$0].compare(items[$1], options: [.caseInsensitive, .diacriticInsensitive, .numeric]) == .orderedAscending }
+            guard joints == nil || !list.head.isEmpty || list.items.allSatisfy(Self.isCapital) || !Self.isCapital(list.items[0]) else { return nil }
+            let items = list.items, order = items.indices.sorted { items[$0].compare(items[$1], options: [.caseInsensitive, .diacriticInsensitive, .numeric]) == .orderedAscending }
             (list.items, list.marks) = (order.map { items[$0] }, joints == nil ? order.map { marks[$0] } : [])
         }
+        let indent = marks.first.map { String($0.prefix(while: \.isWhitespace)) } ?? ""
         switch layout.shape {
         case nil: break
         case .line:
             guard joints == nil else { break }
+            guard !items.contains(where: { $0.contains { ",;".contains($0) } || $0.last.map(".!?".contains) == true }) else { return nil }
             if !head.isEmpty {
                 let name = TextPlacement.withoutBlanks(head)
-                guard !name.contains(where: \.isNewline) else { return nil }
                 list.head = name + (name.hasSuffix(":") ? " " : ": ")
             }
             list.joints = items.dropLast().map { _ in ", " }
         case .lines, .marks, .numbers:
+            // Right above other words, the last of them would seem to go on.
+            guard joints == nil || !isFollowed else { return nil }
             list.toLines()
             // Each one is on its own line, and only a mark that was asked for is another.
-            if layout.shape == .marks { list.marks = list.items.map { _ in "- " } }
-            if layout.shape == .numbers { list.marks = list.items.indices.map { "\($0 + 1). " } }
+            if layout.shape == .marks { list.marks = list.items.map { _ in indent + "- " } }
+            if layout.shape == .numbers { list.marks = list.items.indices.map { indent + "\($0 + 1). " } }
         }
         if list.joints == nil, layout.shape == nil { list.marks = Self.numbered(list.marks, from: marks.first ?? "") }
         return layout.inItsCase(list.text)
@@ -204,10 +411,42 @@ public struct ListInText: Hashable, Sendable {
     /// Told by the letters, since a word that was glued to another comes apart.
     static func isSame(_ old: String, _ new: String) -> Bool {
         func letters(_ text: String) -> [Character] {
-            text.split(whereSeparator: \.isNewline).flatMap { TextNormalizer.words(TextNormalizer.normalize(marked(String($0)).item)) }
+            text.split(whereSeparator: \.isNewline).flatMap { TextNormalizer.words(TextNormalizer.normalize(withoutItsMark(String($0)))) }
                 .filter { !["e", "and", "ou", "or"].contains($0) }.joined().sorted()
         }
         return letters(old) == letters(new)
+    }
+
+    /// Whether each word of `old` is in `new`, which may have more.
+    static func keepsAll(of old: String, in new: String) -> Bool {
+        func words(_ text: String) -> [String: Int] {
+            text.split(whereSeparator: \.isNewline).flatMap { TextNormalizer.words(TextNormalizer.normalize(withoutItsMark(String($0)))) }
+                .filter { !["e", "and", "ou", "or"].contains($0) }.reduce(into: [:]) { $0[$1, default: 0] += 1 }
+        }
+        let there = words(new)
+        return words(old).allSatisfy { there[$0.key, default: 0] >= $0.value }
+    }
+
+    /// Whether what `old` has under another thing, further in, is under it in `new` too. More may be there.
+    static func keepsLevels(of old: String, in new: String) -> Bool {
+        var left = under(new)
+        return under(old).allSatisfy { one in left.firstIndex(of: one).map { left.remove(at: $0) } != nil }
+    }
+    /// Each line that is further in than one above it, with that one.
+    private static func under(_ text: String) -> [[String]] {
+        var open: [(depth: Int, said: String)] = [], found: [[String]] = []
+        for line in text.split(whereSeparator: \.isNewline).map(String.init) where !line.allSatisfy(\.isWhitespace) {
+            let depth = line.prefix(while: \.isWhitespace).reduce(0) { $0 + ($1 == "\t" ? 4 : 1) }, said = plain(withoutItsMark(line))
+            open.removeAll { $0.depth >= depth }
+            if let over = open.last { found.append([said, over.said]) }
+            open.append((depth, said))
+        }
+        return found
+    }
+    /// "1.2. arroz" and "b) arroz" are of a model that counts them its own way.
+    private static func withoutItsMark(_ line: String) -> String {
+        let (mark, item) = marked(line)
+        return mark.contains { !$0.isWhitespace } ? item : split(line, "^\\s*((\\d{1,3}\\.)+\\d{1,3}[.)]?|[a-zA-Z][.)])\\s+").item
     }
 }
 
@@ -243,16 +482,17 @@ public struct TextLayout: Hashable, Sendable {
 
     init(shape: Shape? = nil, isSorted: Bool = false) { (self.shape, self.isSorted) = (shape, isSorted) }
 
-    /// `text` laid out so, with its own words and no model; nil when this is not enough to do it.
-    public func of(_ text: String) -> String? {
+    /// `text` laid out so, with its own words and no model; nil when this is not enough to do it. `place`: where the cursor is in it (`ListInText`).
+    /// `isOwn`: the assistant wrote it.
+    public func of(_ text: String, near place: Range<Int>? = nil, isOwn: Bool = false) -> String? {
         guard shape != nil || isSorted else { return hasAnAddress(text) ? nil : inItsCase(text) }
-        return ListInText(text)?.laidOut(self)
+        return ListInText(text, near: place)?.laidOut(self, isOwn: isOwn)
     }
 
     /// Whether there is something in `text` to be laid out: two things, two lines, two sentences. Any text has letters.
     public func fits(_ text: String) -> Bool {
         if shape == nil, !isSorted { return text.contains(where: \.isLetter) }
-        return TextPlacement.withoutBlanks(text).dropLast().contains { ",;.!?\n\u{2026}".contains($0) || $0.isNewline } || (ListInText(text)?.items.count ?? 0) > 1
+        return TextPlacement.withoutBlanks(text).dropLast().contains { ",;.!?\n\u{2026}".contains($0) || $0.isNewline } || ListInText.isIn(text)
     }
 
     func inItsCase(_ text: String) -> String? {

@@ -115,6 +115,14 @@ enum EndCheck {
             !ConfirmationCategoryPolicy.requestedCategories(in: request).isDisjoint(with: [.payOrBuy, .deleteRecoverably, .deletePermanently])
                 || WithheldRequestData.isNamed(in: Set(words))
         }
+        // What the model offers may cost, lose or reach more than the request says: the yes to that is the person's, however it is asked. A promise
+        // is no question: "vou comprar o livro" is held to what was asked.
+        func isTheirs(_ text: String) -> Bool {
+            let made = offersMade(in: text)
+            let names = [seen.first?.app.name, seen.planned?.app.name, seen.now?.app.name].compactMap { $0 } + opened(seen)
+            if mayStop, !signsUp(words), !OfferedAct.onlyLook(made) { return true }
+            return OfferedAct.isForThePerson(made.isEmpty ? promises(in: text) : made, isPromise: made.isEmpty, in: text, of: request, applications: names)
+        }
         // What is written is replaced only when the person says so (`ExistingTextProtection`): else the new text goes below it.
         func rewrites(_ text: String) -> Bool {
             matches([#"\b(?:reescrev|substitu|rewrit|replac)"#], text) && !ExistingTextProtection.requestAllowsReplacing(request)
@@ -129,6 +137,7 @@ enum EndCheck {
             return changedNothing(seen) ? .nothingChanged : nil
         case let .answer(text):
             if leftUncopied(words, seen) { return .nothingCopied }
+            if isTheirs(text) { return nil }
             // "Marca o segundo e me diz o que falta" is answered from the same page; what the next page says is not.
             if actedJustNow, leftForAnotherScreen(seen) { return .unseen }
             if rewrites(text) { return nil }
@@ -142,11 +151,13 @@ enum EndCheck {
             let asksToDo = CalledByName.opensWithAnOrder(request) && !telling.contains(verb(words) ?? "")
             return matches(refusing, text) || seen.worked.isEmpty && asksToDo ? .offered(text) : nil
         case let .ask(text):
+            if isTheirs(text) { return nil }
             if actedJustNow { return .unseen }
             guard !mayStop, !rewrites(text), offers(text) else { return nil }
             // To someone who only talks it is a real question.
             return seen.goesOn ? .offeredMore(text) : CalledByName.isClearOrder(request) || request.contains("?") ? .offered(text) : nil
         case let .cannot(text):
+            if isTheirs(text) { return nil }
             if actedJustNow { return .unseen }
             if rewrites(text) { return nil }
             // "No such control here", before anything was tried, tells only what is in front. "I can't make coffee" is the answer.
@@ -309,6 +320,22 @@ enum EndCheck {
         return !names.map(RequestHints.words).contains { name in !name.isEmpty && words.indices.contains { words[$0...].starts(with: name) } }
     }
 
+    /// The applications the steps opened, by name.
+    private static func opened(_ seen: Seen) -> [String] {
+        seen.worked.compactMap { worked in
+            switch worked.action {
+            case let .openApplication(name): name
+            case let .activate(app): app.name
+            default: nil
+            }
+        }
+    }
+
+    /// "Me inscreve no canal" may pay or only follow: what the offer adds to it decides (`OfferedAct`).
+    private static func signsUp(_ words: [String]) -> Bool {
+        !Set(words).isDisjoint(with: ["assina", "assine", "assinar", "inscreve", "inscreva", "inscrever", "subscribe"])
+    }
+
     private static func verb(_ words: [String]) -> String? { words.first { !courtesy.contains($0) } }
 
     private static let courtesy: Set<String> = ["me", "por", "favor", "please", "agora", "now", "e", "and", "can", "could", "you", "pode"]
@@ -338,18 +365,29 @@ enum EndCheck {
 
     /// Whether the words offer to do it, ask whether to, or send the person to do it. "Which one do you want me to open?" and
     /// "do you want this one or that one?" ask for what only the person can tell.
-    static func offers(_ text: String) -> Bool {
-        text.split(whereSeparator: ".!\n".contains).contains { sentence in
+    static func offers(_ text: String) -> Bool { !offersMade(in: text).isEmpty }
+
+    /// What each offer says, from its first word: "quer que eu envie para a ana".
+    static func offersMade(in text: String) -> [String] {
+        text.split(whereSeparator: ".!\n".contains).flatMap { sentence in
             let parts = sentence.split(separator: "?", omittingEmptySubsequences: false)
-            return parts.indices.contains { index in
+            return parts.indices.compactMap { index in
                 let said = TextNormalizer.normalize(String(parts[index])), isQuestion = index < parts.count - 1
-                return offering.contains { pattern in
-                    guard let offer = said.range(of: pattern, options: .regularExpression) else { return false }
-                    return !isQuestion || said[..<offer.lowerBound].range(of: asking, options: .regularExpression) == nil
+                let starts = offering.compactMap { pattern -> String.Index? in
+                    guard let offer = said.range(of: pattern, options: .regularExpression) else { return nil }
+                    let stands = !isQuestion || said[..<offer.lowerBound].range(of: asking, options: .regularExpression) == nil
                         && said[offer.upperBound...].range(of: #"\b(?:ou|or)\b"#, options: .regularExpression) == nil
+                    return stands ? offer.lowerBound : nil
                 }
+                return starts.min().map { String(said[$0...]) }
             }
         }
+    }
+
+    /// What the words say they will do, the same way.
+    private static func promises(in text: String) -> [String] {
+        let said = TextNormalizer.normalize(text)
+        return promising.compactMap { said.range(of: $0, options: .regularExpression).map { String(said[$0.lowerBound...]) } }
     }
 
     /// "Como eu mudo a origem?", "how do I change it?": the way is the answer. "How much is it?" asks for no way.
@@ -429,7 +467,7 @@ extension EndCheck.Doubt {
                 + "asks to be told goes in answer. Ask only for a fact the person alone has. If nothing is left, write only done."
         case let .offered(text):
             "Your last answer did nothing and said: \"\(PlannerRoundPolicy.oneLine(text))\" The person already asked for it, so the answer is yes: do "
-                + "it now, from this screen, in the steps you had in mind (what has no control to change it is cancelled or deleted and made again). "
+                + "it now, from this screen, in the steps you had in mind. "
                 + "Do nothing the request does not ask for. Ask only for a fact the person alone has."
         case let .offeredMore(text):
             "Your last answer did nothing and said: \"\(PlannerRoundPolicy.oneLine(text))\" The request goes on from the one just done, so the "

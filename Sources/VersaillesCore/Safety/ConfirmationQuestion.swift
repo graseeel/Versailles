@@ -131,7 +131,7 @@ public enum ConfirmationQuestion {
             return "Apertar \(keyName(combo))\(inPlace)?"
         case let .press(combo):
             let on = item.named.map { " \(preposition(for: item))\($0)" } ?? ""
-            return "Apertar \(keyName(combo))\(on)\(item.impliesApplication ? "" : inPlace)?"
+            return "Apertar \(keyName(combo))\(on)\(item.impliesApplication ? "" : inPlace)\(answered(action, target))?"
         case let .click(_, button, count):
             let verb: String
             switch (button, count) {
@@ -162,7 +162,7 @@ public enum ConfirmationQuestion {
             let on = item.named.map { " \(preposition(for: item))\($0)" } ?? ""
             switch actionName {
             case "AXPress", "AXConfirm", "AXPick", nil:
-                return "Clicar\(on)\(item.impliesApplication ? "" : inPlace)?"
+                return "Clicar\(on)\(item.impliesApplication ? "" : inPlace)\(answered(action, target))?"
             case "AXShowMenu":
                 return "Abrir o menu\(item.named.map { " de \($0)" } ?? "")\(inPlace)?"
             case "AXIncrement":
@@ -365,10 +365,10 @@ public enum ConfirmationQuestion {
         return PlainPassword.withoutCodesBeforeTheirName(whole)
     }
 
-    /// What the click answers, when the button does not say it: ", em resposta a “Excluir permanentemente 340 itens?”".
-    private static func answered(_ action: Action, _ target: TargetContext) -> String {
+    /// What the press answers, when the button does not say it: ", em resposta a “Excluir permanentemente 340 itens?”".
+    private static func answered(_ action: Action, _ target: TargetContext, english: Bool = false) -> String {
         guard DialogPurpose.of(action, target: target) != nil, let text = cut(target.dialogText, limit: dialogLimit) else { return "" }
-        return ", em resposta a “\(text)”"
+        return english ? ", answering “\(text)”" : ", em resposta a “\(text)”"
     }
 
     /// The same questions in English. The item goes after the verb with no article to agree with.
@@ -408,7 +408,7 @@ public enum ConfirmationQuestion {
             if let named { return "Delete \(named)\(anyPlace)?" }
             return "Press \(keyName(combo, english: true))\(anyPlace)?"
         case let .press(combo):
-            return "Press \(keyName(combo, english: true))\(named.map { " in \($0)" } ?? "")\(place)?"
+            return "Press \(keyName(combo, english: true))\(named.map { " in \($0)" } ?? "")\(place)\(answered(action, target, english: true))?"
         case let .click(_, button, count):
             let verb = switch (button, count) {
             case (.left, 2): "Double-click"
@@ -417,8 +417,7 @@ public enum ConfirmationQuestion {
             default: "Click"
             }
             let times = count > 2 && button == .left ? " \(count) times" : ""
-            let answer = DialogPurpose.of(action, target: target) == nil ? nil : cut(target.dialogText, limit: dialogLimit)
-            return "\(verb)\(named.map { " \($0)" } ?? "")\(place)\(times)\(answer.map { ", answering “\($0)”" } ?? "")?"
+            return "\(verb)\(named.map { " \($0)" } ?? "")\(place)\(times)\(answered(action, target, english: true))?"
         case let .typeText(text, _):
             let what = showsValue ? quoted(cut(text, limit: valueLimit)) ?? "some text" : "some text"
             let returns = SafetyTextAnalysis.returnKeyCount(in: text)
@@ -435,7 +434,7 @@ public enum ConfirmationQuestion {
             }
             switch actionName {
             case "AXPress", "AXConfirm", "AXPick", nil:
-                return "Click\(named.map { " \($0)" } ?? "")\(place)?"
+                return "Click\(named.map { " \($0)" } ?? "")\(place)\(answered(action, target, english: true))?"
             case "AXShowMenu":
                 return "Open the menu\(named.map { " of \($0)" } ?? "")\(anyPlace)?"
             case "AXIncrement":

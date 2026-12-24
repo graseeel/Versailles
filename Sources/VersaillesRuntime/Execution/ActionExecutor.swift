@@ -324,12 +324,16 @@ struct ActionExecutorInterruptionSnapshot: Sendable {
 
 /// An executor that ends a change of text whole, whoever stops it (`ActionExecutor.typeGroups`).
 protocol ChangingText: Sendable {
-    /// Whether a text is being typed over another now. Nothing else of the session goes on before the last key of it.
+    /// Whether a text is being typed over another now, or was and the session has yet to read how it ended. Nothing else of the session goes
+    /// on before that.
     var isChangingText: Bool { get }
+    /// The session has read the result of the step.
+    func resultWasRead()
 }
 
 extension ActionExecutor: ChangingText {
     var isChangingText: Bool { interruptSession.isChangingText }
+    func resultWasRead() { interruptSession.resultWasRead() }
 }
 
 /// Owns the persistent user-activity listener and double-Escape detector for an `ActionExecutor`.
@@ -339,10 +343,13 @@ private final class InterruptSession: @unchecked Sendable {
     private var monitorTask: Task<Void, Never>?
     private var pendingActivityStream: AsyncStream<UserInputEvent>?
     private var changes = 0
+    /// The session does not know yet how the last change ended: a stop that comes between its last key and that moment has it to tell too.
+    private var isUnread = false
 
-    var isChangingText: Bool { lock.withLock { changes > 0 } }
-    func beginChange() { lock.withLock { changes += 1 } }
+    var isChangingText: Bool { lock.withLock { changes > 0 || isUnread } }
+    func beginChange() { lock.withLock { (changes, isUnread) = (changes + 1, true) } }
     func endChange() { lock.withLock { changes -= 1 } }
+    func resultWasRead() { lock.withLock { isUnread = false } }
 
     init(configuration: ActionExecutorConfiguration) {
         let detector = ExecutionInterruptDetector(
@@ -628,6 +635,8 @@ public struct ActionExecutor: Sendable {
         }
 
         interruptSession.prepareMonitoring(input: input)
+        // Whatever became of the step before, nobody waits for its result any more.
+        interruptSession.resultWasRead()
 
         let style = self.style()
         let stepID = UUID()

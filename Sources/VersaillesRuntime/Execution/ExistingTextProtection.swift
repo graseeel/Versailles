@@ -37,7 +37,7 @@ public enum ExistingTextProtection {
         + "applied, that part is done; if a field of a bar still needs Return, click that field first; to write in the text, move the cursor first"
 
     /// Whether the next round of the planner is told `reason`: with only "(failed)" beside the step, it would write the same again.
-    static func isToldToThePlanner(_ reason: String) -> Bool { [refusalReason, lossReason, returnReason].contains(reason) }
+    static func isToldToThePlanner(_ reason: String) -> Bool { [refusalReason, lossReason, returnReason, lineBreakReason].contains(reason) }
 
     /// The reason given when a field that was judged empty has text by the time it would be typed over.
     public static let unseenTextReason =

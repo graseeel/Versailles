@@ -119,6 +119,16 @@ public final class RecentConversation: Sendable {
             return TextPlacement.isAll(below.whole, of: nextBelow.whole) || whole.prefix { !$0.isNewline } == new.prefix { !$0.isNewline }
         }
 
+        /// The very words of one of the `earlier` texts, put in another place or shown, are still whose they were. Said again, they are
+        /// what was said now.
+        mutating func keepOwner(from earlier: [Text]) {
+            guard !isDictated else { return }
+            for text in earlier where TextPlacement.isAll(text.whole, of: whole) {
+                if text.isOfThePerson { isOfThePerson = true }
+                if text.isDictated { (isDictated, isALineOfItsOwn) = (true, true) }
+            }
+        }
+
         /// A line more in a list of theirs, or a date after a sentence: "make it shorter" is then of all that is there, and not of that alone.
         /// A sentence of its own is a text.
         var isAPieceOfAnother: Bool {
@@ -210,7 +220,7 @@ public final class RecentConversation: Sendable {
         var exchange = exchange
         if let text = exchange.text {
             // What was typed, or dictated, is a text whatever it says. What was only shown is one when it answers.
-            let whole = (text.app == nil && !text.isDictated ? UncertainAnswer.told(in: text.whole, to: exchange.said) : text.whole).trimmingCharacters(in: .whitespacesAndNewlines)
+            let whole = (text.app == nil && !text.isDictated && !text.isOfThePerson ? UncertainAnswer.told(in: text.whole, to: exchange.said) : text.whole).trimmingCharacters(in: .whitespacesAndNewlines)
             exchange.text = whole.isEmpty ? nil : text
             exchange.text?.whole = whole
             exchange.text?.at = now
@@ -375,6 +385,13 @@ public final class RecentConversation: Sendable {
     /// text only right after it. Later the words have to say which text they are of, or where it goes.
     private static func reaches(_ text: Text, _ asked: WritingRequest, in request: String, now: ContinuousClock.Instant, with engine: FastPathEngine) -> Bool {
         isRecent(text.at, now, questionWindow) || !asked.isLoose && saysWhich(asked, in: request, with: engine)
+    }
+
+    /// Whether `request`, which the model plans ("traduz e deixa em maiúsculas"), may have `text` changed with nobody asked: right after it,
+    /// and later only with words that say it is of that one (`reaches`). Never when they name another: "a lista", of a poem.
+    static func mayChange(_ text: Text, _ request: String, now: ContinuousClock.Instant, with engine: FastPathEngine) -> Bool {
+        guard let asked = engine.writing(in: request, afterText: true) else { return isRecent(text.at, now, questionWindow) }
+        return WritingRequest.isSame(asked.pointed ?? asked.noun, as: text.noun) != false && reaches(text, asked, in: request, now: now, with: engine)
     }
 
     /// "Continua o poema", "troca mar por lua", "escreve mais nas notas". "Continua escrevendo" says neither.

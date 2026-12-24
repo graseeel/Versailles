@@ -1155,6 +1155,21 @@ public actor SessionCoordinator {
         return Date().timeIntervalSince(last.recordedAt) <= configuration.stopAfterStepWindow
     }
 
+    /// What is a stop only because of what goes on. "Versailles, pode cancelar" is about what runs. "Pode cancelar" asks for
+    /// nothing right after the assistant's last step, which is over, nor with no name in a microphone left open, where it is
+    /// said to somebody there. At any other time it may be about a button in front.
+    private func isAStopNow(_ transcript: Transcript) async -> Bool {
+        let normalized = TextNormalizer.normalize(transcript.text)
+        guard !hasWorkToStop else { return StopPhrases.isAboutWhatRuns(normalized: normalized) }
+        let words = TextNormalizer.words(normalized)
+        guard StopPhrases.asksOnlyToCancel(normalized: words.dropFirst(Addressing.lengthOfTheName(words)).joined(separator: " ")) else {
+            return false
+        }
+        if transcript.origin == .openMicrophone, !Addressing.saysTheName(words) { return true }
+        guard state != .interrupted else { return true }
+        return await justActed()
+    }
+
     /// A request that starts no turn still ends: whoever waits for the session to come to rest is told (the test
     /// mode sat for 45 s on a "pausa" that published no state at all, 21/12/2026).
     private func endRequestWithNothingToDo() async {
@@ -1262,7 +1277,11 @@ public actor SessionCoordinator {
         let unfollows = asksToUnfollow(transcript)
         // "Pode cancelar esse", right after something done, may be of that: the model reads it. A stop said alone never comes marked
         // (`mayGoOn`).
-        let stops = !unfollows && !isUnaddressed && StopPhrases.isStop(normalized: normalized, config: .default, isAtWork: hasWorkToStop)
+        var stops = false
+        if !unfollows, !isUnaddressed {
+            stops = StopPhrases.isStop(normalized: normalized, config: .default, isAtWork: hasWorkToStop)
+            if !stops { stops = await isAStopNow(transcript) }
+        }
         if stops, !isAtWork, whichOne == nil {
             var isBare = StopPhrases.isBarePause(normalized: normalized, config: .default)
             // "pare" just after the assistant's last step is for the assistant, which already finished: the key

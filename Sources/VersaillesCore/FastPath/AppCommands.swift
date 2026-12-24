@@ -148,11 +148,23 @@ extension CommandGrammar {
     private static let hideVerbs: Set<String> = ["esconde", "esconda", "esconder", "oculta", "oculte", "ocultar", "hide"]
 
     /// "Esconde o Safari", "hide Safari": that app comes to the front and gets Cmd+H. Only a running app by its whole
-    /// name; the rest ("esconde as fotos", "hide the comments") is the model's, which sees the screen. Nil then.
-    func hideCommand(words: [String]) -> CommandMatch? {
-        var rest = Self.withoutCourtesy(words)
-        guard rest.count >= 2, Self.hideVerbs.contains(rest.removeFirst()) else { return nil }
-        rest = Self.strippingThisComputer(rest)
+    /// name; the rest ("esconde as fotos", "hide the comments") is the model's, which sees the screen. So is a name that
+    /// the window of another app shows too: in an editor "esconde o terminal" is its panel. Nil then.
+    func hideCommand(words: [String], snapshot: AccessibilitySnapshot? = nil) -> CommandMatch? {
+        guard let asked = Self.askedToHide(words),
+              let app = appResolver?.application(wholeNamed: asked.name.joined(separator: " ")),
+              appResolver?.isApplicationRunning(bundleID: app.bundleID) == true,
+              let combo = try? KeyCombo(key: "h", modifiers: [.command]) else { return nil }
+        if !asked.isSaidToBeAnApp, let snapshot, snapshot.app.bundleID != app.bundleID,
+           Self.showsAPart(named: asked.name, of: snapshot) { return nil }
+        return .local([.openApplication(name: app.displayName), .press(combo)])
+    }
+
+    /// What "esconde o Safari" and "hide the Safari app" name, and whether they say that it is an app.
+    fileprivate static func askedToHide(_ words: [String]) -> (name: [String], isSaidToBeAnApp: Bool)? {
+        var rest = withoutCourtesy(words)
+        guard rest.count >= 2, hideVerbs.contains(rest.removeFirst()) else { return nil }
+        rest = strippingThisComputer(rest)
         var article: String?
         if let first = rest.first, ["o", "a", "os", "as", "the"].contains(first), rest.count > 1 { article = rest.removeFirst() }
         var isSaidToBeAnApp = false
@@ -160,17 +172,53 @@ extension CommandGrammar {
             rest.removeFirst()
             isSaidToBeAnApp = true
         }
-        if rest.count > 1, rest.last == "app" {
+        if rest.count > 1, ["app", "application", "program"].contains(rest[rest.count - 1]) {
             rest.removeLast()
             isSaidToBeAnApp = true
         }
         // "As fotos" and "the photos" are things shown, unless they are said to be an app.
         if !isSaidToBeAnApp, let article, article != "o", article != "a" { return nil }
-        guard let app = appResolver?.application(wholeNamed: rest.joined(separator: " ")),
-              appResolver?.isApplicationRunning(bundleID: app.bundleID) == true,
-              let combo = try? KeyCombo(key: "h", modifiers: [.command]) else { return nil }
-        return .local([.openApplication(name: app.displayName), .press(combo)])
+        return (rest, isSaidToBeAnApp)
     }
+
+    /// Whether the person sees in this window a tab, a panel or the title of a section with this whole name. A file in a
+    /// list, a button, a link and a menu are something else.
+    private static func showsAPart(named name: [String], of screen: AccessibilitySnapshot) -> Bool {
+        let window = VisibleWindow(screen)
+        return window.elements.contains { element in
+            var names = [element.title, element.label]
+            if element.role == .staticText { names.append(element.value) }
+            guard names.contains(where: { $0.map { isPart($0, named: name) } == true }), window.shows(element) else { return false }
+            let holders = window.holders(of: element).map(\.rawRole)
+            guard !holders.contains(where: partOfSomethingElse.contains) else { return false }
+            switch element.role {
+            case .tab: return true
+            case .radio: return holders.first == "AXTabGroup"
+            // In a page only a heading is a title: a loose word of a text is a text of its own there.
+            case .staticText: return !holders.contains("AXWebArea")
+            case .group, .list, .scrollArea, .other: return !["AXWebArea", "AXWindow"].contains(element.rawRole)
+            default: return false
+            }
+        }
+    }
+
+    /// "Terminal", "Terminal (⌃`)", "Painel do Terminal", "Terminal Panel".
+    private static func isPart(_ written: String, named name: [String]) -> Bool {
+        guard written.count <= 80 else { return false }
+        var words = ArraySlice(TextNormalizer.words(TextNormalizer.normalize(ShortcutHint.removed(from: written))))
+        if words.count > name.count, words.first.map(partWords.contains) == true {
+            words = words.dropFirst().drop { ["de", "do", "da"].contains($0) }
+        } else if words.count > name.count, words.last.map(partWords.contains) == true {
+            words = words.dropLast()
+        }
+        return Array(words) == name
+    }
+
+    private static let partWords: Set<String> = ["aba", "guia", "painel", "secao", "tab", "panel", "pane", "section"]
+    private static let partOfSomethingElse: Set<String> = [
+        "AXRow", "AXCell", "AXButton", "AXLink", "AXMenu", "AXMenuBar", "AXMenuItem", "AXMenuBarItem", "AXMenuButton", "AXPopUpButton",
+        "AXCheckBox", "AXTextField", "AXTextArea", "AXComboBox",
+    ]
 
     // MARK: - folders
 
@@ -307,5 +355,15 @@ extension CommandGrammar {
             }
         }
         return rest
+    }
+}
+
+extension FastPathEngine {
+    /// Whether `decision` hides an app that was only named ("esconde o terminal"): something in front may have that name,
+    /// and only the screen tells. "Esconde o app Terminal" is settled by the words.
+    public func mayHideAPartOfTheWindow(_ decision: FastPathDecision, _ transcript: Transcript) -> Bool {
+        guard decision.actions.count == 2, case .openApplication = decision.actions[0], case let .press(combo) = decision.actions[1],
+              combo.key == "h", combo.modifiers == [.command] else { return false }
+        return CommandGrammar.askedToHide(body(of: transcript).words)?.isSaidToBeAnApp != true
     }
 }

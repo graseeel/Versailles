@@ -44,6 +44,35 @@ struct OpenSiteKnownToTheBrowserTests {
         }
     }
 
+    /// "Melhor" and "mais" are in many names too: one the browser knows is not only pointed at.
+    @Test(arguments: ["melhor frete", "mais frete"])
+    func aNameThatComparesIsStillAName(name: String) {
+        var apps = InstalledWithHistory()
+        apps.history[name] = Self.site
+        for typed in [false, true] {
+            #expect(evaluate("abre o \(name.capitalized)", apps, typed: typed).actions == [.openURL(Self.site)], "\(name) typed=\(typed)")
+        }
+    }
+
+    @Test func theSameInEnglish() {
+        var apps = InstalledWithHistory()
+        for name in ["best deals", "red 1"] { apps.history[name] = Self.site }
+        for text in ["open the Best Deals", "open the Red One"] {
+            #expect(evaluate(text, apps, typed: false).actions == [.openURL(Self.site)], "\(text)")
+        }
+        apps.apps["front page"] = FastPathApplication(displayName: "Front Page", bundleID: "dev.test.frontpage")
+        #expect(evaluate("open the Front Page", apps, typed: false).actions == [.openApplication(name: "Front Page")])
+    }
+
+    /// With no site or app of that name, it is something on the screen.
+    @Test(arguments: ["abre o maior", "abre o melhor", "abre o mais barato", "abre o melhor preço", "open the best one", "open the cheapest", "open the red one"])
+    func whatOnlyComparesIsPointedAt(text: String) {
+        var apps = InstalledWithHistory()
+        apps.history["melhor frete"] = Self.site
+        let decision = evaluate(text, apps, typed: false)
+        #expect(decision.route == .decision && decision.actions.isEmpty && decision.clarification == nil, "\(text)")
+    }
+
     @Test func anInstalledAppOfThatNameStillWins() {
         var apps = InstalledWithHistory()
         apps.history["notas"] = URL(string: "https://notas.com")!

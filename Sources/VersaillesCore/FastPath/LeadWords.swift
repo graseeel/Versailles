@@ -21,15 +21,19 @@ enum LeadWords {
 
     private static let longest = 5
 
-    /// "Chega, para a música": enough of what was going on, and an order. Only the fast path drops it; the safety gate reads
-    /// the request as it was said.
-    static let enough: Set<String> = ["chega", "ja chega"]
+    /// "Chega, para a música", "enough, stop the music": enough of what was going on, and an order. Only the fast path drops
+    /// it; the safety gate reads the request as it was said.
+    static let enough: Set<String> = ["chega", "ja chega", "enough", "that s enough", "thats enough"]
 
     private static func length(_ words: ArraySlice<String>, alsoDropping more: Set<String>) -> Int? {
         guard let first = words.first else { return nil }
+        // "Chega de tela cheia", "chega mais" and "enough full screen": without it they ask for what there is enough of.
+        if let said = (1...3).last(where: { more.contains(words.prefix($0).joined(separator: " ")) }) {
+            return StopPhrases.opensWithAnOrder(Array(words.dropFirst(said))) ? said : nil
+        }
         let next = words.dropFirst().first ?? ""
-        if pairs.contains(first + " " + next) || more.contains(first + " " + next) { return 2 }
-        if single.contains(first) || more.contains(first) { return 1 }
+        if pairs.contains(first + " " + next) { return 2 }
+        if single.contains(first) { return 1 }
         if goes.contains(first), isImperative(next) { return 1 }
         return nil
     }
@@ -42,7 +46,7 @@ enum LeadWords {
     private static let goes: Set<String> = ["vai", "va", "go"]
     private static let single: Set<String> = [
         "agora", "entao", "beleza", "blz", "ta", "ok", "okay", "ai", "certo", "bom", "bem", "legal", "pronto", "tipo", "ah", "eh", "e",
-        "now", "so", "alright", "right", "well", "great", "cool", "and", "um", "uh",
+        "now", "so", "then", "alright", "right", "well", "great", "cool", "and", "um", "uh",
     ]
     private static let pairs: Set<String> = [
         "ta bom", "ta certo", "ta ok", "tudo bem", "vamos la", "la vai", "all right", "very well", "now then",

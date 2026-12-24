@@ -26,6 +26,13 @@ struct OpenMicrophoneFilterTests {
         #expect(Self.knownTalk.filter(passes) == [])
     }
 
+    /// With nothing running, "pode cancelar" is said to whoever is there, or on the phone. What names a thing is asked. Longer
+    /// ones ("can you cancel it?") are told where the name is known: by the ear of the open window, and by the session.
+    @Test func withNothingToCancelItIsForSomebodyThere() {
+        for text in ["Pode cancelar", "Pode cancelar isso", "Você pode cancelar?", "Can you cancel?", "Could you cancel?"] { #expect(!passes(text), "\(text)") }
+        for text in ["Pode cancelar a reunião das três", "Can you cancel my meeting", "Pode cancelar, Versailles"] { #expect(passes(text), "\(text)") }
+    }
+
     private static let requests = [
         "o que tá escrito nesse aviso que apareceu", "add lunch with Priya to my calendar on Friday", "move this window to the other monitor",
         "mais formal, por favor", "corrige os erros de português aí", "bold the heading and center it", "empty the spam folder",

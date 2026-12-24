@@ -553,7 +553,8 @@ public struct TurnRouterEngine: TurnRouting, Sendable {
         _ transcript: Transcript, on snapshot: AccessibilitySnapshot?, generation: UInt64?
     ) -> [ActionStep]? {
         if let query = fastPath.webSearchQuery(in: transcript) {
-            switch WebSearchRouting.place(for: query, utterance: transcript.text, on: snapshot) {
+            switch WebSearchRouting.place(
+                for: query, utterance: transcript.text, asksForTheWeb: fastPath.asksForTheWeb(transcript), on: snapshot) {
             case let .page(page)?:
                 let action = Action.openURL(page)
                 return [ActionStep(
@@ -607,7 +608,8 @@ public struct TurnRouterEngine: TurnRouting, Sendable {
         var head = transcript
         head.text = split.head
         guard let query = fastPath.webSearchQuery(in: head),
-              case let .page(page) = WebSearchRouting.place(for: query, utterance: head.text, on: snapshot) else { return nil }
+              case let .page(page) = WebSearchRouting.place(
+                for: query, utterance: head.text, asksForTheWeb: fastPath.asksForTheWeb(head), on: snapshot) else { return nil }
         return page
     }
 

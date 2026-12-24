@@ -26,14 +26,30 @@ struct ConversationOverSoundTests {
     private actor Coordinator: InvocationTurnCoordinating {
         private(set) var turns: [Transcript] = []
         private(set) var drafts: [String] = []
-        func runTurn(transcript: Transcript) async { turns.append(transcript) }
+        private(set) var interrupts = 0
+        private var holdNext = false
+        private var gate: CheckedContinuation<Void, Never>?
+        func hold() { holdNext = true }
+        func letGo() {
+            gate?.resume()
+            gate = nil
+        }
+        func runTurn(transcript: Transcript) async {
+            turns.append(transcript)
+            guard holdNext else { return }
+            holdNext = false
+            await withCheckedContinuation { gate = $0 }
+        }
         /// A session with no player on the screen.
         func runSubmittedTurn(transcript: Transcript) async -> InvocationTurnEnding {
             await runTurn(transcript: transcript)
             return FastPathEngine().playerRequest(transcript) == nil ? .finished : .ignored
         }
         func speculate(partial: Transcript) async { drafts.append(partial.text) }
-        func interrupt() async {}
+        func interrupt() async {
+            interrupts += 1
+            letGo()
+        }
     }
 
     @MainActor private final class Mac {
@@ -288,6 +304,27 @@ struct ConversationOverSoundTests {
         #expect(await f.turns().isEmpty)
         #expect(f.model.announcement != Self.hint)
         await f.controller.shutdown()
+    }
+
+    @Test("'pode cancelar' is about the request running, unless this Mac said it", arguments: [
+        (nil as MeasuredVoice?, true), (.room, true), (.silence, true), (.partly, true), (.loudspeaker, false),
+    ])
+    func givingUpARequestOverSound(measured: MeasuredVoice?, stops: Bool) async {
+        for words in ["pode cancelar", "chega de rolar", "can you cancel it", "enough scrolling"] {
+            var heard: [String] = []
+            let f = Fixture(plays: true, measured: { heard.append($0.text); return $0.text.hasPrefix("rola") ? .room : measured })
+            f.controller.open()
+            await f.coordinator.hold()
+            f.say("rola pra baixo")
+            await waitWhile { await f.coordinator.turns.isEmpty }
+            f.say(words)
+            await waitWhile { !heard.contains(words) }
+            if stops { await waitWhile { await f.coordinator.interrupts == 0 } }
+            await f.coordinator.letGo()
+            #expect(await f.turns().isEmpty, "\(words)")
+            #expect(await f.coordinator.interrupts == (stops ? 1 : 0), "\(words)")
+            await f.controller.shutdown()
+        }
     }
 
     @Test("a video says a command and goes on: nothing runs before its sentence is over")

@@ -267,13 +267,7 @@ public struct ScreenIntentResolver: Sendable {
     }
 
     /// A player on screen: its play or pause button, or its progress bar, which stays when the buttons hide.
-    static func showsAPlayer(_ elements: [ScreenElement]) -> Bool {
-        !playerButtons(in: elements).isEmpty || elements.contains { element in
-            element.role == .slider
-                && ScreenControlVocabulary.mentions(ScreenControlVocabulary.progressWords, in: names(of: element))
-                && !ScreenControlVocabulary.mentions(ScreenControlVocabulary.volumeWords, in: names(of: element))
-        }
-    }
+    static func showsAPlayer(_ elements: [ScreenElement]) -> Bool { PlayerOnScreen.showsControls(elements) }
 
     /// The player's own next or previous button, or the system's key: one press, either way. "Next" alone on a screen
     /// whose "next" is no player's (a form, a list of pages), or with nothing that plays, is not closed here.
@@ -568,9 +562,7 @@ public struct ScreenIntentResolver: Sendable {
     static let maximumSkipPresses = 6
 
     /// Window buttons of macOS itself (the green full-screen button acts on the window, not the video).
-    private static let windowButtonSubroles: Set<String> = [
-        "AXFullScreenButton", "AXZoomButton", "AXCloseButton", "AXMinimizeButton"
-    ]
+    private static let windowButtonSubroles = PlayerOnScreen.windowButtonSubroles
 
     /// A browser marks a sounding tab in the tab's accessible name. One that is not the selected tab means
     /// what is heard is behind the page in front.
@@ -583,19 +575,11 @@ public struct ScreenIntentResolver: Sendable {
 
     /// Enabled buttons whose accessible name, once normalized, is exactly one of `names`.
     static func buttons(in elements: [ScreenElement], named vocabulary: Set<String>) -> [ScreenElement] {
-        elements.filter { element in
-            guard element.role == .button || element.role == .checkbox, element.isEnabled,
-                  !windowButtonSubroles.contains(element.subrole ?? "") else { return false }
-            return names(of: element).contains { vocabulary.contains($0) }
-        }
+        PlayerOnScreen.buttons(in: elements, named: vocabulary)
     }
 
     /// The element's accessible names, normalized: label and title, or its help text when both are empty.
-    static func names(of element: ScreenElement) -> [String] {
-        let primary = [element.label, element.title].compactMap { $0.map(ScreenControlVocabulary.normalize) }.filter { !$0.isEmpty }
-        if !primary.isEmpty { return primary }
-        return [element.help].compactMap { $0.map(ScreenControlVocabulary.normalize) }.filter { !$0.isEmpty }
-    }
+    static func names(of element: ScreenElement) -> [String] { ControlName.all(of: element) }
 
     private static func press(_ element: ScreenElement) -> Action {
         .performElementAction(element.id, name: "AXPress")
@@ -624,8 +608,8 @@ enum ScreenControlVocabulary {
         "sair da tela inteira", "sair do modo tela inteira",
         "exit full screen", "exit fullscreen", "exit full screen mode", "leave full screen"
     ]
-    static let pause: Set<String> = ["pausar", "pausa", "pause"]
-    static let play: Set<String> = ["reproduzir", "tocar", "play"]
+    static let pause = PlayerOnScreen.pause
+    static let play = PlayerOnScreen.play
     static let back: Set<String> = ["voltar", "back", "go back"]
     static let next: Set<String> = ["proximo", "proxima", "next", "seguinte"]
     static let previous: Set<String> = ["anterior", "previous"]
@@ -646,13 +630,8 @@ enum ScreenControlVocabulary {
         "audio playing", "playing audio", "reproduzindo audio", "reproducao de audio", "audio em reproducao",
         "tocando audio"
     ]
-    static let progressWords: [String] = [
-        "progresso", "progress", "seek", "posicao", "position", "timeline", "linha do tempo", "reproducao",
-        "playback", "scrubber", "tempo", "time", "duracao", "duration",
-        // "Controle deslizante de busca": the Portuguese for a seek slider.
-        "busca"
-    ]
-    static let volumeWords: [String] = ["volume", "som", "sound", "mudo", "mute"]
+    static let progressWords = PlayerOnScreen.progressWords
+    static let volumeWords = PlayerOnScreen.volumeWords
 
     /// What only a player has.
     static let player = enterFullScreen.union(exitFullScreen).union(pause).union(play).union(nextMedia).union(previousMedia)
@@ -717,37 +696,10 @@ enum ScreenControlVocabulary {
         return words.contains { $0.allSatisfy(\.isNumber) } && words.allSatisfy { skipWords.contains($0) || $0.allSatisfy(\.isNumber) }
     }
 
-    /// Lower case, no accents, no key at the end (`ShortcutHint`), no aside, single spaces.
-    static func normalize(_ text: String) -> String { words(of: withoutAside(folded(text))) }
+    static func normalize(_ text: String) -> String { ControlName.normalized(text) }
 
     /// The same with the aside kept: "reproduzir pago".
-    static func nameWithoutKey(_ text: String) -> String { words(of: folded(text)) }
+    static func nameWithoutKey(_ text: String) -> String { ControlName.withoutKey(text) }
 
-    private static func folded(_ text: String) -> String {
-        ShortcutHint.removed(from: text)
-            .folding(options: [.caseInsensitive, .diacriticInsensitive, .widthInsensitive], locale: nil).lowercased()
-    }
-
-    private static func words(of text: String) -> String {
-        text.split { !$0.isLetter && !$0.isNumber }.joined(separator: " ")
-    }
-
-    /// Wider than what the safety gate does, on purpose: to find a button, whatever is in parentheses at the end is left out
-    /// ("Play (opens in a new window)"). The gate reads the whole name and asks when the aside says more than a key.
-    private static func withoutAside(_ text: String) -> String {
-        var text = text
-        while text.hasSuffix(")"), let open = text.lastIndex(of: "(") {
-            text = String(text[..<open])
-            while text.last?.isWhitespace == true { text.removeLast() }
-        }
-        return text
-    }
-
-    /// Whether any of `words` appears in one of `names` as a whole word or phrase.
-    static func mentions(_ words: [String], in names: [String]) -> Bool {
-        names.contains { name in
-            let padded = " \(name) "
-            return words.contains { padded.contains(" \($0) ") }
-        }
-    }
+    static func mentions(_ words: [String], in names: [String]) -> Bool { ControlName.mentions(words, in: names) }
 }

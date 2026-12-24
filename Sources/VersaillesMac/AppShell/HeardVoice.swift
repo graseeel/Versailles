@@ -52,6 +52,8 @@ public struct HeardVoice: InvocationVoiceControlling {
     ) -> Bool {
         if soundPlaying == false, question?.isAnswered(by: request) == true { return true }
         if soundPlaying == false, let goesOn = conversation?.goesOn(request, locale: locale) { return goesOn }
+        // "Você pode cancelar isso?", "chega, não quero mais": with nothing running, they are for somebody there.
+        if StopPhrases.isTalkAtRest(normalized: TextNormalizer.normalize(request)) { return false }
         let now = Date()
         let heard = Transcript(id: UUID(), text: request, isFinal: true, locale: locale,
                                startedAt: now, updatedAt: now, providerID: "apple-speech", origin: .openMicrophone,

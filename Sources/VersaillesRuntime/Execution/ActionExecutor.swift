@@ -909,12 +909,12 @@ public struct ActionExecutor: Sendable {
         case let .typeText(asked, target):
             var field = try await focusTarget(target ?? .focused, context: context)
             try Task.checkCancellation()
-            var text = asked, atOnce = false, byKeys = false
+            var text = asked, atOnce = false, byKeys = false, cursor: CursorLeft?
             if case let .instead(old, _)? = textPlacement, !text.isEmpty {
                 guard !ControlCharacterPolicy.containsForbidden(text) else { throw TargetResolutionError.controlCharacter }
                 // Corrected, and nothing was wrong with it.
                 guard let change = try await placeChange(from: old, to: text, in: field, context: context) else { return }
-                (text, byKeys, atOnce) = (change.text, change.isAll, !change.isAll)
+                (text, byKeys, atOnce, cursor) = (change.text, change.isAll, !change.isAll, change.cursor)
             } else if var textPlacement, !text.isEmpty {
                 guard !ControlCharacterPolicy.containsForbidden(text) else { throw TargetResolutionError.controlCharacter }
                 if case let .replacing(old, _) = textPlacement, old.trimmingCharacters(in: .whitespacesAndNewlines) == text { textPlacement = .unlessThere(text) }
@@ -922,8 +922,9 @@ public struct ActionExecutor: Sendable {
                 if case .unlessThere = textPlacement, place.foundText { return }
                 // A line break is typed as the Return key, which a box too short to be an editor may take for "send", and so may
                 // the tall one of a chat: the gate was shown the text without this one, and says where it does nothing else.
-                let isTall = (field.frame?.size.height ?? 0) >= RiskClassifier.tallBox
-                text = (isTall && mayBreakTheLine || place.before.isEmpty ? place.before : " ") + text
+                let breaks = Self.isTall(field) && mayBreakTheLine
+                func apart(_ blank: String) -> String { breaks || blank.isEmpty ? blank : " " }
+                text = apart(place.before) + text + (text.last?.isWhitespace == true ? "" : apart(place.after))
                 // Half of the new text in the place of the old one would be the loss of it.
                 if case .replacing = textPlacement { atOnce = !place.range.isEmpty }
             }
@@ -934,6 +935,7 @@ public struct ActionExecutor: Sendable {
             }
             let written = try await write(
                 text, into: field, byKeys: selects || byKeys, replaces: replacesFieldText && textPlacement == nil, atOnce: atOnce, context: context)
+            if let cursor { await putBack(cursor, in: written) }
             if readsBackText {
                 await tracker.setWrittenField(
                     try await confirmWritten(asked, into: written, before: field.value, typed: true))
@@ -1026,9 +1028,16 @@ public struct ActionExecutor: Sendable {
             let element = try await pinElement(elementID, approvedTarget: approvedTarget)
             await tracker.setPreviousValue(element.value)
             try Task.checkCancellation()
+            var isJudged = false
+            if case let .instead(old, _)? = textPlacement {
+                if try await retype(value, insteadOf: old, in: elementID, readsBackText: readsBackText, context: context) { return }
+                isJudged = true
+            } else if value.isEmpty, replacingAllowed, ExistingTextProtection.isMultiline(element), element.value?.isEmpty == false {
+                return try await eraseAll(in: elementID, context: context)
+            }
             let written: String
             switch ExistingTextProtection.decide(
-                newValue: value, element: element, replacingAllowed: replacingAllowed
+                newValue: value, element: element, replacingAllowed: replacingAllowed || isJudged
             ) {
             case .replace:
                 written = value
@@ -1948,34 +1957,97 @@ public struct ActionExecutor: Sendable {
         try await requireFront(context.approvedTarget)
         try Task.checkCancellation()
         await context.tracker.foundItsText(false)
+        // With nobody to say what is selected, a key that moves the cursor is what keeps it. An editor may hold a text and tell of none.
+        if placement == .atTop {
+            await context.tracker.use(.keys)
+            try await input.execute(.press(Self.documentStartKey))
+            await context.tracker.markEffectApplied()
+            return TextSelection(range: 0..<0, before: "", after: focused.value?.isEmpty == true ? "" : "\n", foundText: true)
+        }
         guard focused.value?.isEmpty != true else { return TextSelection(range: 0..<0, before: "", foundText: false) }
         await context.tracker.use(.keys)
         try await input.execute(.press(Self.documentEndKey))
         await context.tracker.markEffectApplied()
-        let isNew = switch placement { case .ownLine, .unlessThere: true; case .replacing, .instead, .after, .beside: false }
+        let isNew = switch placement { case .ownLine, .unlessThere, .afterSelected, .apart: true; case .replacing, .instead, .after, .beside, .atTop, .cursor: false }
         return TextSelection(range: 0..<0, before: isNew ? "\n" : "\n\n", foundText: false)
+    }
+
+    /// Whether a line break typed in `field` is a new line, and not the key that sends.
+    private static func isTall(_ field: ScreenElement) -> Bool { (field.frame?.size.height ?? 0) >= RiskClassifier.tallBox }
+
+    /// `value` in the place of `old`, which the field holds, as it is typed: a value set by accessibility is not brought back by Command-Z in
+    /// every editor. False: this one takes nothing but a whole value, or only keys, and one of them would send the text.
+    private func retype(
+        _ value: String, insteadOf old: String, in elementID: ElementID, readsBackText: Bool, context: StepContext
+    ) async throws -> Bool {
+        guard !ControlCharacterPolicy.containsForbidden(value) else { throw TargetResolutionError.controlCharacter }
+        let field = try await focusTarget(.element(elementID), context: context)
+        try Task.checkCancellation()
+        guard let change = try await placeChange(
+            from: old, to: value, in: field, selectsAll: Self.isTall(field) || !value.contains(where: \.isNewline), context: context) else { return true }
+        guard !change.text.isEmpty else { return false }
+        let written = try await write(change.text, into: field, byKeys: change.isAll, atOnce: !change.isAll, context: context)
+        if let cursor = change.cursor { await putBack(cursor, in: written) }
+        if readsBackText { await context.tracker.setWrittenField(try await confirmWritten(value, into: written, before: field.value, typed: true)) }
+        return true
+    }
+
+    /// With the keys, for Command-Z to bring it back.
+    private func eraseAll(in elementID: ElementID, context: StepContext) async throws {
+        let field = try await selectAll(in: try await focusTarget(.element(elementID), context: context), context: context)
+        _ = try await confirmFocus(field, sameElement: true)
+        try await requireFront(context.approvedTarget)
+        try Task.checkCancellation()
+        try await input.execute(.press(Self.deleteKey))
+        await context.tracker.markEffectApplied()
     }
 
     /// Selects what `new` changes in `old`, which the person wrote, for that alone to be typed over (`TextChange.difference`). `isAll`: the
     /// application selects nothing it is asked to, and all that the field holds was selected with the keyboard. Nil: nothing changes. What
-    /// is there now has to be what the person asked to be another.
+    /// is there now has to be what the person asked to be another. An empty text: the keyboard was the only way, and `selectsAll` says it
+    /// is not to be taken.
     private func placeChange(
-        from old: String, to new: String, in field: ScreenElement, context: StepContext
-    ) async throws -> (text: String, isAll: Bool)? {
+        from old: String, to new: String, in field: ScreenElement, selectsAll: Bool = true, context: StepContext
+    ) async throws -> (text: String, isAll: Bool, cursor: CursorLeft?)? {
         guard let change = TextChange.difference(from: old, to: new) else { return nil }
         let focused = try await fieldInFront(field, context: context)
+        let value = focused.value ?? "", selected = await accessibility.selectedRange(in: focused, holding: value)
         if let place = try? await accessibility.place(.instead(of: old, only: change.range), in: focused) {
             guard place.foundText else { throw VersaillesError.invalidInput(ExistingTextProtection.unseenTextReason) }
             await context.tracker.foundItsText(true)
             await context.tracker.typesFrom(place.range.lowerBound - change.range.lowerBound)
-            return (change.text, false)
+            return (change.text, false, selected.flatMap { CursorLeft(at: $0.upperBound, in: value, typing: change.text, over: place.range) })
         }
         guard focused.value.map({ TextPlacement.isAll(old, of: $0) }) == true else {
             throw VersaillesError.invalidInput(ExistingTextProtection.unseenTextReason)
         }
+        guard selectsAll else { return ("", true, nil) }
         _ = try await selectAll(in: focused, context: context)
         await context.tracker.foundItsText(true)
-        return (new, true)
+        return (new, true, nil)
+    }
+
+    /// Where the person had the cursor, once some of the text around it is another.
+    private struct CursorLeft {
+        var place: Int, whole: String
+
+        /// Nil when typing `text` over `range` of `value` leaves it there by itself.
+        init?(at cursor: Int, in value: String, typing text: String, over range: Range<Int>) {
+            var units = Array(value.utf16)
+            guard range.upperBound <= units.count, cursor <= units.count else { return nil }
+            let end = range.lowerBound + text.utf16.count
+            place = cursor >= range.upperBound ? cursor - range.upperBound + end : min(cursor, range.lowerBound)
+            units.replaceSubrange(range, with: Array(text.utf16))
+            whole = String(decoding: units, as: UTF16.self)
+            if place == end || cursor > range.lowerBound && cursor < range.upperBound { return nil }
+        }
+    }
+
+    /// What they type next goes where they were writing, and not in the middle of the text. Only once all of the change is there: keys still
+    /// on their way would fall where the cursor goes.
+    private func putBack(_ cursor: CursorLeft, in field: ScreenElement) async {
+        guard let live = try? await accessibility.pin(field), live.value.map({ TextPlacement.isAll(cursor.whole, of: $0) }) == true else { return }
+        _ = try? await accessibility.place(.cursor(cursor.place), in: live)
     }
 
     /// The approved field, with the focus and its application in front, before anything is selected in it.
@@ -2211,6 +2283,10 @@ public struct ActionExecutor: Sendable {
     private static let selectAllKey = try! KeyCombo(key: "a", modifiers: [.command])
     // swiftlint:disable:next force_try
     private static let documentEndKey = try! KeyCombo(key: "down", modifiers: [.command])
+    // swiftlint:disable:next force_try
+    private static let documentStartKey = try! KeyCombo(key: "up", modifiers: [.command])
+    // swiftlint:disable:next force_try
+    private static let deleteKey = try! KeyCombo(key: "delete")
     // swiftlint:disable:next force_try
     private static let tabKey = try! KeyCombo(key: "tab")
     // swiftlint:disable:next force_try

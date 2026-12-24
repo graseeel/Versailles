@@ -89,12 +89,24 @@ public final class RecentConversation: Sendable {
         var isMoreOfTheLast = false
         /// It stopped in the middle of a line, before its end: what goes on with it is of that line.
         var isCut = false
+        /// The model put it in a text that was there.
+        var isAdded = false
         /// "Poema": what it was asked for as. Set as it is kept (`note`).
         fileprivate(set) var noun: String?
         fileprivate(set) var at: ContinuousClock.Instant?
 
         init(whole: String, app: AppRef? = nil, isFromScreen: Bool = false) {
             (self.whole, self.app, self.isFromScreen) = (whole, app, isFromScreen)
+        }
+
+        /// A line more in a list of theirs, or a date after a sentence: "make it shorter" is then of all that is there, and not of that alone.
+        /// A sentence of its own is a text.
+        var isAPieceOfAnother: Bool {
+            guard isAdded, !isMoreOfTheLast else { return false }
+            func words(_ line: some StringProtocol) -> Int { line.split(whereSeparator: \.isWhitespace).count }
+            return words(whole) < 3 || whole.split(whereSeparator: \.isNewline).allSatisfy { line in
+                words(line) <= 8 && line.last { !$0.isWhitespace }.map { !".!?\u{2026}".contains($0) } != false
+            }
         }
     }
 

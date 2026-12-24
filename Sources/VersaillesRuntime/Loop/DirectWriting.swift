@@ -71,6 +71,8 @@ enum UntypedText: Error {
     case excuse(String)
     /// It leaves out part of what the person wrote, and they did not ask for that.
     case losesSome
+    /// It is the text there is, word for word.
+    case changesNothing
 }
 
 /// The production `DirectTextWriting`: the router's FastPath for the split, its text model for the words.
@@ -150,6 +152,7 @@ public struct DirectTextWriter: DirectTextWriting {
                         }
                         // What is no text at all is told as it is (`WritingExcuse`).
                         guard TextChange.loses(old, in: new, for: intent), WritingExcuse.read(new, asked: instruction, isWhole: true) == .text else {
+                            if TextChange.difference(from: old, to: new) == nil { return continuation.finish(throwing: UntypedText.changesNothing) }
                             continuation.yield(new)
                             return continuation.finish()
                         }

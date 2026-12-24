@@ -10,6 +10,8 @@ struct TextChangeTests {
     @Test(arguments: [
         ("Apaga a última estrofe.", TextIntent.erase), ("tira o emoji", .erase), ("Limpa o texto", .erase), ("remove the last line", .erase),
         ("Take out the second paragraph", .erase), ("leave out the date", .erase), ("lose the emoji", .erase), ("get rid of the title", .erase),
+        ("Deixa só a primeira linha", .erase), ("keep only the title", .erase), ("leave just the date", .erase),
+        ("Coloca sexta onde tá amanhã", .revise), ("put Friday where it says Monday", .revise), ("Bota sexta no lugar de amanhã", .revise), ("põe Ana em vez de Rui", .revise), ("put Friday in place of Monday", .revise), ("use Friday instead of Monday", .revise),
         ("Mais curto", .shorten), ("Encurta isso", .shorten), ("resume o texto", .shorten), ("corta pela metade", .shorten), ("com menos palavras", .shorten),
         ("Make it shorter", .shorten), ("Shorter.", .shorten), ("trim it", .shorten), ("with less words", .shorten),
         ("Traduz pro inglês", .translate), ("Agora em inglês.", .translate), ("Não, em português mesmo.", .translate), ("passa para o espanhol", .translate),
@@ -135,6 +137,41 @@ struct TextChangeTests {
             #expect(TextChange.difference(from: old, to: new) == nil, "\(old)")
         }
         #expect(TextChange.difference(from: "", to: "O mar")?.text == "O mar")
+    }
+
+    /// The quotes, the dots and the dashes the text has stay, whichever ones the model writes, and what is typed has them too.
+    @Test func theSignsOfTheTextStay() {
+        let theirs = "Vou\u{2026} \u{2014} disse \u{201C}ela\u{201D}, amanhã", plain = "Vou... -- disse \"ela\", amanhã"
+        for (old, new) in [(theirs, plain), (plain, theirs)] {
+            #expect(TextChange.difference(from: old, to: new) == nil, "nothing they asked for is another")
+            #expect(TextChange.difference(from: old, to: new.replacingOccurrences(of: "amanhã", with: "sexta"))?.text == "sexta")
+        }
+        #expect(TextChange.difference(from: "\u{201C}Oi\u{201D}", to: "\"Olá\" e \"tchau\"")?.text == "Olá\u{201D} e \u{201C}tchau")
+        #expect(TextChange.difference(from: "It\u{2019}s Monday", to: "It's Rui's Monday")?.text == " Rui\u{2019}s")
+        // With both in it, or with neither, it is as the model wrote it.
+        #expect(TextChange.difference(from: "a\u{2026} b...", to: "a\u{2026} b... c...")?.text == " c...")
+        #expect(TextChange.difference(from: "Oi", to: "Oi \u{2014} tudo bem?")?.text == " \u{2014} tudo bem?")
+    }
+
+    // MARK: - Another text over it
+
+    /// In the place of the text only when it is that text, as they asked for it to be. Beside it, one of its own. Else nothing.
+    @Test(arguments: [
+        ("Troca sábado por domingo", note.replacingOccurrences(of: "sábado", with: "domingo"), TextChange.Fit.inItsPlace), ("Deixa mais formal", "Feira de sábado", .losesSome),
+        ("Acrescenta protetor solar", note + "\nProtetor solar", .inItsPlace), ("Acrescenta protetor solar", "Protetor solar", .besideIt),
+        ("Põe o título Barraca", note.replacingOccurrences(of: "Feira de sábado", with: "Barraca"), .inItsPlace),
+        ("Coloca a hora", "Feira de sábado", .losesSome), ("Coloca a hora", "Começa às nove.", .besideIt), ("Coloca feira de sábado", "Feira de sábado", .besideIt),
+        ("Acrescenta o troco", "Levar a caixa de plantas e a mesa dobrável.\nO Rui traz o troco.", .losesSome),
+        ("Traduz pro inglês", "Saturday fair\nTake the box of plants and the folding table.\nArrive before seven, because the street closes.\nRui brings the change and the paper bags.", .inItsPlace),
+        ("Traduz pro inglês", "Saturday fair", .losesSome), ("Traduz a segunda linha", String(repeating: "Take the box of plants and the folding table. ", count: 12), .losesSome),
+        ("Mais curto", "Feira de sábado, antes das sete.", .inItsPlace), ("Resume isso", "O artigo conta como as baleias dormem.", .losesSome),
+        ("Tira a última linha", note.split(separator: "\n").dropLast().joined(separator: "\n"), .inItsPlace), ("Tira a última linha", "Baleias dormem de pé.", .losesSome),
+        ("Deixa só a primeira linha", "Feira de sábado", .inItsPlace), ("Troca o título pra Barraca", "Barraca", .losesSome), ("Troca sábado por domingo", "domingo", .losesSome),
+        ("E agora?", "Baleias dormem de pé.", .besideIt), ("E agora?", "Feira de sábado", .losesSome), ("Escreve que a feira mudou", "A feira mudou.", .besideIt),
+        ("Make it friendlier", note + " 😊", .inItsPlace), ("Add sunscreen", "Sunscreen", .besideIt), ("Fix the typos", "Levar a caixa", .losesSome),
+    ])
+    func whatIsWrittenOverTheTextIsWeighed(_ said: String, _ new: String, _ fit: TextChange.Fit) {
+        #expect(TextChange.fit(new, over: Self.note, for: TextIntent(said), said: said) == fit)
     }
 
     // MARK: - Of the same text

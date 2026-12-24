@@ -56,6 +56,13 @@ public struct WritingRequest: Hashable, Sendable {
     /// Said of a text and of nothing else, whatever was done before: with none just written, it is about the one the person is in. "Maior"
     /// and "mais claro" are said of the letters and of the screen too, "continua" of a video, and "refaz" of what was undone.
     public var isOfAText = false
+    /// Only a part of the text changes, and all the rest stays, word for word: "troca o título pra Maré", "apaga a última estrofe",
+    /// "põe um sol no começo", "troca amanhã por sexta".
+    public var isOfAPart = false
+    /// What it calls that part: "titulo", "estrofe", "emojis". Nil when it only says where something goes, or which words are to be others.
+    public var part: String?
+    /// "Põe um título", "add a title: Compras": it is not there yet, and takes the place of nothing.
+    public var addsATitle = false
 
     /// Whether it may be about `text`, which `said` asked for: what is to be taken out is in it, and what is told of it in one of the two.
     public func fits(_ text: String, askedAs said: String) -> Bool {
@@ -86,12 +93,21 @@ public struct WritingRequest: Hashable, Sendable {
             return WritingRequest(kind: .put, place: place, namesText: false, isLoose: isLoose, mayBeOf: isLoose && isAnApp ? .video : nil, pointed: noun, noun: noun)
         }
         let (said, place) = withoutPlace(rest, isPlace: isPlace)
+        // "O título em negrito", "o título maior": of the letters, which the model that sees the screen changes.
+        if isOfTheLetters(first, said) { return nil }
+        // "Põe três corações embaixo": under the text, and not where the cursor is.
+        let isUnder = rest.last.map(under.contains) == true
+        if var part = afterText ? ofAPart(first, isUnder ? rest : said) : nil {
+            part.place = isUnder ? nil : place
+            return part
+        }
         guard var request = goingOn(first, said, afterText: afterText) ?? remaking(first, said, afterText: afterText)
                 ?? composing(first, said, afterText: afterText) else { return nil }
         request.place = place
         request.noun = noun(naming: said[...])
         request.isAboutText = afterText && request.kind == .compose && pointsAtAText(said)
-        request.isWhole = isWhole(said, kind: request.kind)
+        // The words to swap are given, whatever they name.
+        request.isWhole = request.swapped == nil ? isWhole(said, kind: request.kind) : !needsMore(said)
         let isNext = request.kind != .remake && isNextPart(said)
         if writing.contains(first), request.kind == .remake || request.kind == .goOn {
             request.isOrderToWrite = request.kind == .goOn || !request.namesText || saysOnlyHow(Array(said.dropFirst(pointed(said))), makes: true)
@@ -288,7 +304,7 @@ public struct WritingRequest: Hashable, Sendable {
             let says = ["com", "sem", "with", "without"].contains(tail[0]) && (2...5).contains(tail.count) && !isOfTheHouse(tail)
             return redoing.contains(first) && says ? request(false) : nil
         }
-        if replacing.contains(first) { return afterText ? replaced(rest) : nil }
+        if replacing.contains(first) { return afterText ? replaced(first, rest) : nil }
         let makes = making.contains(first) || writing.contains(first)
         guard makes || leaving.contains(first) else { return nil }
         let object = pointed(rest), after = Array(rest.dropFirst(object))
@@ -321,10 +337,13 @@ public struct WritingRequest: Hashable, Sendable {
         return undoing.contains(first) && (after.isEmpty || again.contains(after)) || making.contains(first) && again.contains(after) || again.contains(all)
     }
 
-    /// "Troca por um mais curto", "troca o título", "troca mar por lua".
-    private static func replaced(_ rest: [String]) -> WritingRequest? {
+    /// "Troca por um mais curto", "troca o título", "troca mar por lua", "muda sábado pra domingo".
+    private static func replaced(_ first: String, _ rest: [String]) -> WritingRequest? {
         if noun(in: rest) != nil { return .init(kind: .remake, namesText: true) }
-        guard let by = rest.firstIndex(where: ["por", "for", "with"].contains), by + 1 < rest.count, rest.count <= 9 else { return nil }
+        let turns = ActionVerbs.forms(["mudar"]).union(["change"]).contains(first) ? ["para", "pra", "pro", "to"] : []
+        // "Muda pro português".
+        if isManner(Array(rest.dropFirst(pointed(rest)))) { return .init(kind: .remake, namesText: false) }
+        guard let by = rest.firstIndex(where: (["por", "for", "with"] + turns).contains), by + 1 < rest.count, rest.count <= 9 else { return nil }
         let new = Array(rest[(by + 1)...])
         if by == 0 || by == 1 && pointers.contains(rest[0]) {
             return noun(in: new) != nil || isManner(new.filter { !indefinite.contains($0) && $0 != "one" }) ? .init(kind: .remake, namesText: false) : nil
@@ -354,6 +373,146 @@ public struct WritingRequest: Hashable, Sendable {
 
     /// "Um bolo maior": something compared to another.
     static func isComparative(_ word: String) -> Bool { comparatives.contains(word) || ["mais", "menos", "more", "less", "melhor", "better"].contains(word) }
+
+    // MARK: - A part of it
+
+    private static func isOfTheLetters(_ verb: String, _ said: [String]) -> Bool {
+        guard let at = said.prefix(3).firstIndex(where: titles.contains), !writing.contains(verb), let last = said.last else { return false }
+        let tail = said[(at + 1)...]
+        return ofASize.contains(verb) && tail.isEmpty || tail.first.map(["font", "color", "colour", "size", "style"].contains) == true
+            || (1...3).contains(tail.count) && (ofTheLetters.contains(last) || ofTheScreenToo.contains(last))
+    }
+
+    /// What changes one part of the text there is, and nothing else of it. Nil for what is said of anything else.
+    private static func ofAPart(_ verb: String, _ said: [String]) -> WritingRequest? {
+        guard !said.isEmpty else { return nil }
+        // "Take out the second line", "get rid of the emoji".
+        let isInTwo = ["take", "leave", "get"].contains(verb) && ["out", "rid"].contains(said[0])
+        let first = isInTwo ? "remove" : verb, rest = isInTwo ? Array(said.drop { ["out", "rid", "of"].contains($0) }) : said
+        func part(_ named: String? = nil, of text: String? = nil, swapped: [String] = [], isOfAText: Bool = true, isLoose: Bool = false) -> WritingRequest {
+            let isPointed = rest.first.map(definite.contains) == true || pointsAtAText(rest), noun = text ?? named
+            var request = WritingRequest(kind: .remake, namesText: noun != nil, isLoose: isLoose, pointed: isPointed ? noun : nil,
+                                         swapped: swapped.isEmpty ? nil : swapped.joined(separator: " "), noun: noun)
+            // A title and the words to swap are given, whatever they name: "põe o título Reunião de quarta".
+            let isGiven = !swapped.isEmpty || isTitle(named)
+            (request.isWhole, request.isOfAText, request.isOfAPart, request.part) = (isGiven ? !needsMore(rest) : isWhole(rest, kind: .remake), isOfAText, true, named)
+            return request
+        }
+        func isElsewhere(_ words: some Sequence<String>) -> Bool { words.contains { OpenMicrophoneFilter.isOfAPage($0) || isText($0) } || isOfTheHouse(Array(words)) }
+        if let (title, text) = ofATitle(first, rest) {
+            var request = part(title, of: text)
+            request.addsATitle = ![replacing, renaming, erasing, changing, leaving].contains { $0.contains(first) }
+            // "Traduz o título", with an article there too.
+            if changing.contains(first) { request.mayBeOf = .page }
+            return request
+        }
+        if erasing.contains(first) {
+            if let named = aPart(rest) {
+                guard items.contains(named) else { return part(named) }
+                // Of a list that was just written, and of a cart on the screen.
+                var request = part(isOfAText: false, isLoose: true)
+                request.mayBeOf = .page
+                return request
+            }
+            // "Tira o leite", "tira o leite da lista": only of a text that has it. "Apaga a luz" is of the room, whatever the poem says.
+            let out = rest.drop { definite.contains($0) }, what = out.prefix { !ofTheText.contains($0) && !["of", "from"].contains($0) }
+            guard out.count < rest.count, (1...3).contains(what.count), !what.contains(where: { OpenMicrophoneFilter.isOfAPage($0) || isText($0) }),
+                  out.count == what.count ? takingOut.contains(first) || !isOfTheHouse(Array(what)) : isOfText(out.last) else { return nil }
+            return part(swapped: Array(what), isOfAText: false, isLoose: true)
+        }
+        if putting.contains(first) || adding.contains(first), let end = atAnEnd(rest) {
+            // "Um solzinho no começo", "a smiley at the end".
+            let what = rest[..<end]
+            guard (2...6).contains(what.count), indefinite.contains(what[0]) || numbers.contains(what[0]), !isElsewhere(what) else { return nil }
+            return part()
+        }
+        if replacing.contains(first) {
+            guard let swapped = replaced(first, rest)?.swapped, !isElsewhere(swapped.split(separator: " ").map(String.init)) else { return nil }
+            return part(swapped: [swapped], isOfAText: false)
+        }
+        return corrected([first] + rest).map { part(swapped: $0, isOfAText: false, isLoose: true) }
+    }
+
+    /// "Troca o título pra Maré", "põe o título Compras", "add a title: Compras", "apaga o título", "traduz o título": the title, and what it
+    /// calls the text it is of ("o título do poema").
+    private static func ofATitle(_ first: String, _ rest: [String]) -> (title: String, of: String?)? {
+        // "Give it a title".
+        let said = Array(rest.drop { $0 == "it" })
+        guard let at = said.prefix(3).firstIndex(where: titles.contains), said[..<at].allSatisfy({ definite.contains($0) || indefinite.contains($0) || ["novo", "new"].contains($0) })
+        else {
+            // "Põe conta do jantar como título".
+            guard putting.contains(first), let last = said.last, titles.contains(last) else { return nil }
+            return ["como", "de", "as"].contains(said.dropLast().last { !definite.contains($0) && !indefinite.contains($0) }) ? (last, nil) : nil
+        }
+        let changes = replacing.contains(first) || renaming.contains(first), makes = making.contains(first) || writing.contains(first)
+        var tail = Array(said[(at + 1)...]), text: String?
+        guard changes || putting.contains(first) || adding.contains(first) || giving.contains(first) || erasing.contains(first) || changing.contains(first)
+                || makes && (tail.isEmpty || pointsAtAText(said)) || (makes || leaving.contains(first)) && isManner(tail) else { return nil }
+        // "O título do poema", "a title for it".
+        let owner = tail.dropFirst().first { !definite.contains($0) }
+        if let joint = tail.first, ofTheText.contains(joint) || ["of", "for", "on", "to", "pra", "para"].contains(joint), let owner, isOfText(owner) {
+            if isText(owner) { text = owner }
+            tail = Array(tail.drop { $0 != owner }.dropFirst())
+        }
+        // "No centro da página" is no title, and "no começo" is where one goes.
+        guard let how = tail.first, ["em", "no", "na", "ao", "in", "on", "at"].contains(how) else { return (said[at], text) }
+        return isManner(tail) || atAnEnd(tail) == 0 ? (said[at], text) : nil
+    }
+
+    /// "A última estrofe", "as duas primeiras linhas", "o emoji", "a palavra talvez", "the last sentence of the poem": the part they name.
+    private static func aPart(_ words: [String]) -> String? {
+        // "Essa frase" is the one they are in.
+        let rest = words.drop { ["o", "a", "os", "as", "the", "todo", "toda", "todos", "todas", "all"].contains($0) }
+        let named = rest.drop { following.contains($0) || following.contains(String($0.dropLast())) || numbers.contains($0) }
+        guard rest.count < words.count else { return nil }
+        // "O último", "the last one".
+        guard let part = named.first else { return rest.isEmpty ? nil : "item" }
+        let tail = named.dropFirst()
+        if items.contains(part) { return tail.isEmpty || isOfText(tail.last) ? part : nil }
+        // "A parte do bolo", "the part about the cake".
+        if ["parte", "trecho", "part", "bit"].contains(part) { return tail.count > 1 && !tail.contains(where: OpenMicrophoneFilter.isOfAPage) ? part : nil }
+        guard parts.contains(part) || parts.contains(String(part.dropLast())) || smallParts.contains(part) else { return nil }
+        guard let next = tail.first, !["palavra", "word"].contains(part), !["que", "sobre", "com", "seguinte", "that", "about", "with", "where"].contains(next) else { return part }
+        // "A linha do tempo" is no line of a text.
+        return (ofTheText.contains(next) || ["de", "of", "from", "in"].contains(next)) && isOfText(tail.last) ? part : nil
+    }
+
+    /// Where "no começo", "lá no fim da nota", "at the top" begin, when that is how `words` end.
+    private static func atAnEnd(_ words: [String]) -> Int? {
+        words.indices.first { start in
+            if under.contains(words[start]) { return start + 1 == words.count || isOfText(words.last) }
+            guard ["no", "ao", "at", "on", "em", "la"].contains(words[start]) else { return false }
+            let place = words[start...].drop { ["la", "bem", "no", "ao", "em", "at", "on", "the", "very"].contains($0) }
+            guard let end = place.first, ends.contains(end) || end == "cima" && words[place.startIndex - 1] == "em" else { return false }
+            return place.count == 1 || isOfText(place.last)
+        }
+    }
+
+    /// "Do poema", "da nota", "dele": the last word says it is of the text.
+    private static func isOfText(_ word: String?) -> Bool {
+        word.map { isText($0) || places.contains($0) || pointers.contains($0) || ["dele", "dela", "disso"].contains($0) } == true
+    }
+
+    /// "(Não,) melhor amanhã cedo", "quer dizer, sexta", "não é equipe, é fornecedores": the last words were to be others. The ones that are
+    /// to go, when they are said.
+    private static func corrected(_ words: [String]) -> [String]? {
+        func isWhat(_ new: ArraySlice<String>) -> Bool {
+            guard let one = new.first, new.count <= 6 else { return false }
+            return !CalledByName.imperatives.contains(one) && !HeardOrder.isInfinitive(one) && !ofTheTalk.contains(one)
+                && !new.contains { isText($0) || OpenMicrophoneFilter.isOfAPage($0) || somebody.contains($0) }
+        }
+        let turns: [(no: [String], yes: [[String]])] = [
+            (["nao", "e"], [["e"]]), (["it's", "not"], [["it's"], ["but"]]), (["it", "is", "not"], [["it", "is"], ["it's"], ["but"]]), (["not"], [["but"], ["it's"]]),
+        ]
+        for (no, yes) in turns where words.starts(with: no) {
+            guard let turn = words.indices.dropFirst(no.count + 1).first(where: { at in yes.contains { words[at...].starts(with: $0) } }), turn - no.count <= 4,
+                  let said = yes.first(where: { words[turn...].starts(with: $0) }), isWhat(words[(turn + said.count)...]) else { continue }
+            let gone = words[no.count..<turn].drop { definite.contains($0) }
+            return gone.isEmpty ? nil : Array(gone)
+        }
+        let openings = [["melhor"], ["better"], ["quer", "dizer"], ["na", "verdade"], ["i", "mean"], ["actually"], ["make", "that"]]
+        return openings.contains { words.starts(with: $0) && isWhat(words.dropFirst($0.count)) } ? [] : nil
+    }
 
     // MARK: - New text
 
@@ -409,6 +568,17 @@ public struct WritingRequest: Hashable, Sendable {
         return pointing.isDisjoint(with: words)
     }
 
+    /// Whether the words they give are followed by another order ("… e depois salva"), or are to be read first ("pelo nome do arquivo").
+    private static func needsMore(_ words: [String]) -> Bool {
+        words.indices.contains { index in
+            if ["e", "and"].contains(words[index]) {
+                return words[(index + 1)...].drop { ["depois", "entao", "then", "ai"].contains($0) }.first.map(CalledByName.imperatives.contains) == true
+            }
+            return elsewhere.contains(words[index]) && index > 0
+                && (definite.contains(words[index - 1]) || ofTheText.contains(words[index - 1]) || ["desse", "dessa", "deste", "desta"].contains(words[index - 1]))
+        }
+    }
+
     /// Whether `words`, right after the name of a text, leave out what it is about. "Em três linhas" is how long it is.
     private static func saysNoSubject(_ words: ArraySlice<String>) -> Bool {
         !words.indices.contains { index in
@@ -427,6 +597,15 @@ public struct WritingRequest: Hashable, Sendable {
     }
 
     // MARK: - Words
+
+    /// How large a part of a text is: whole lines of it, sentences of a line, or words of a sentence.
+    public enum Size: Hashable, Sendable { case lines, sentences, words }
+    /// Nil for what is no part of one ("título", "texto").
+    public static func size(of part: String) -> Size? {
+        let one = parts.contains(part) ? part : String(part.dropLast())
+        if ["frase", "sentence", "parte", "trecho", "part", "bit"].contains(one) || ["parte", "part", "bit"].contains(part) { return .sentences }
+        return parts.contains(one) ? .lines : smallParts.contains(part) ? .words : nil
+    }
 
     static func isText(_ word: String) -> Bool { texts.contains(word) }
     public static func isTitle(_ noun: String?) -> Bool { noun.map(titles.contains) == true }
@@ -496,6 +675,11 @@ public struct WritingRequest: Hashable, Sendable {
                 "simplify", "rephrase", "polish"])
     private static let replacing = ActionVerbs.forms(["trocar", "mudar", "substituir"]).union(["replace", "swap", "change"])
     private static let leaving = ActionVerbs.forms(["deixar", "tornar"])
+    private static let erasing = ActionVerbs.delete.union(ActionVerbs.forms(["tirar", "cortar", "suprimir"])).union(["lose", "drop", "cut", "omit", "strip"])
+    /// Said of what is in a list, and hardly of what is in a room: "tira o leite".
+    private static let takingOut = ActionVerbs.forms(["tirar", "cortar", "remover"]).union(["remove", "cut", "drop", "omit", "strip"])
+    private static let renaming: Set<String> = ["renomeia", "renomeie", "renomear", "rename"]
+    private static let giving: Set<String> = ["da", "de", "dar", "give", "set"]
 
     private static let texts = englishTexts.union([
         "poema", "poemas", "poesia", "poesias", "texto", "textos", "paragrafo", "paragrafos", "frase", "frases", "titulo", "titulos", "lista", "listas",
@@ -513,6 +697,25 @@ public struct WritingRequest: Hashable, Sendable {
     private static let parts: Set<String> = [
         "paragrafo", "estrofe", "verso", "frase", "linha", "paragraph", "stanza", "verse", "sentence", "line",
     ]
+    /// Smaller than a sentence.
+    private static let smallParts: Set<String> = [
+        "palavra", "palavras", "emoji", "emojis", "hashtag", "hashtags", "aspas", "word", "words", "quotes",
+    ]
+    /// Of a list, whether it is a text or on the screen.
+    private static let items: Set<String> = ["item", "itens", "items", "one"]
+    /// How the letters look, and not what they say.
+    private static let ofTheLetters: Set<String> = [
+        "negrito", "italico", "sublinhado", "centralizado", "colorido", "destacado", "grande", "pequeno", "vermelho", "azul", "verde", "amarelo", "preto", "branco", "roxo", "rosa",
+        "laranja", "cinza", "bold", "italic", "italics", "underlined", "centered", "large", "big", "small", "red", "blue", "green", "yellow", "black", "white", "purple", "pink",
+        "orange", "gray", "grey",
+    ]
+    /// What follows "melhor" and "na verdade" in a talk, and is no word of a text: "melhor assim", "na verdade eu gosto".
+    private static let ofTheTalk: Set<String> = [
+        "assim", "nao", "agora", "ainda", "que", "do", "se", "isso", "isto", "ja", "sim", "ta", "esta", "foi", "era", "so", "nada", "tudo", "impossivel", "ideia", "not", "now",
+        "than", "it", "that", "yes", "no", "yet", "still", "if", "idea", "one", "way", "luck", "safe",
+    ]
+    /// Whoever does something: "melhor a gente ir", "actually we are late".
+    private static let somebody: Set<String> = ["eu", "ele", "ela", "eles", "elas", "voce", "vc", "nos", "gente", "i", "he", "she", "we", "they", "you", "i'm", "we're"]
     private static let following: Set<String> = [
         "proximo", "proxima", "seguinte", "primeiro", "primeira", "segundo", "segunda", "terceiro", "terceira", "quarto", "quarta", "quinto", "quinta", "ultimo",
         "ultima", "next", "following", "first", "second", "third", "fourth", "fifth", "last", "final",
@@ -542,6 +745,7 @@ public struct WritingRequest: Hashable, Sendable {
     private static let titles: Set<String> = ["titulo", "title"]
     private static let tops: Set<String> = ["comeco", "inicio", "topo", "beginning", "start", "top"]
     private static let ends = tops.union(["fim", "final", "end", "bottom"])
+    private static let under: Set<String> = ["embaixo", "abaixo", "below"]
     private static let ofTheText: Set<String> = [
         "do", "da", "dos", "das", "no", "na", "pro", "ao", "desse", "dessa", "deste", "desta", "nesse", "nessa", "neste", "nesta",
     ]
@@ -618,7 +822,7 @@ public struct WritingRequest: Hashable, Sendable {
     private static let openings: [[String]] = [
         ["por", "favor"], ["voce", "pode"], ["vc", "pode"], ["voce", "poderia"], ["voce", "consegue"], ["quero", "que", "voce"], ["i", "want", "you", "to"],
         ["can", "you"], ["could", "you"], ["would", "you"], ["pode"], ["poderia"], ["podia"], ["consegue"], ["please"], ["agora"], ["entao"], ["e"], ["ai"],
-        ["ok"], ["okay"], ["now"], ["so"], ["then"], ["and"], ["me"],
+        ["ok"], ["okay"], ["now"], ["so"], ["then"], ["and"], ["me"], ["ih"], ["ah"], ["opa"], ["ops"], ["oops"], ["eita"], ["oh"],
     ]
     private static let closings: [[String]] = [["por", "favor"], ["pra", "mim"], ["para", "mim"], ["please"], ["for", "me"], ["agora"], ["now"], ["mesmo"]]
 }

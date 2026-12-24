@@ -172,6 +172,28 @@ public enum ActionTarget: Hashable, Codable, Sendable {
     case focused
 }
 
+/// The way of a scroll said in a word: `scroll TARGET down`. The canonical line keeps the numbers, where a negative
+/// `dy` goes down; a model asked for numbers had the sign wrong half of the time.
+public enum ScrollWay: String, CaseIterable, Sendable {
+    case down, up, top, bottom
+
+    /// In points. The last two go farther than any page, and the wheel stops at its edge.
+    public var dy: Double {
+        switch self {
+        case .down: -600
+        case .up: 600
+        case .top: 100_000
+        case .bottom: -100_000
+        }
+    }
+
+    /// The word for a scroll that goes only up or down; nil for any other.
+    public init?(dx: Double, dy: Double) {
+        guard dx == 0, dy != 0 else { return nil }
+        self = abs(dy) >= Self.top.dy ? (dy > 0 ? .top : .bottom) : (dy > 0 ? .up : .down)
+    }
+}
+
 /// A high-level user-interface action, codable and representable as one canonical line.
 public enum Action: Hashable, Codable, Sendable {
     case click(target: ActionTarget, button: MouseButton, count: Int)
@@ -206,7 +228,8 @@ public enum Action: Hashable, Codable, Sendable {
         case "scroll":
             guard tokens.count == 3,
                   let target = ActionLineCodec.parseTarget(tokens[1]),
-                  let delta = ActionLineCodec.parsePoint(tokens[2]) else { return nil }
+                  let delta = ScrollWay(rawValue: tokens[2].text).map({ Point(x: 0, y: $0.dy) })
+                      ?? ActionLineCodec.parsePoint(tokens[2]) else { return nil }
             parsed = .scroll(target: target, dx: delta.x, dy: delta.y)
         case "type":
             guard tokens.count == 2 || tokens.count == 3 else { return nil }

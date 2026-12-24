@@ -65,6 +65,14 @@ struct PlannerRoundPolicyTests {
         #expect(model.account.calls == 3)
     }
 
+    @Test("A step kept from an answer with an unreadable line is not done twice when the new answer has it too")
+    func keptStepsAreNotRepeated() async {
+        let hides = TimedPlannerModel(rounds: [["o app a esconder é este", "press cmd+h", "done"], ["press cmd+h", "done"], ["done"]])
+        #expect(await hides.run("esconde esse app").executedVerbs == ["press"])
+        let writes = TimedPlannerModel(rounds: [["escreve aqui embaixo", "press tab", "type \"oi\"", "press tab", "done"], ["press tab"], ["done"]])
+        #expect(await writes.run("preenche o formulário").executedVerbs == ["press", "type", "press"], "each one stands for one")
+    }
+
     @Test("Unreadable lines after steps are told, without another answer")
     func unreadableAfterSteps() async {
         let model = TimedPlannerModel(rounds: [["press cmd+n"], ["Claro, aqui está:"], ["done"]])

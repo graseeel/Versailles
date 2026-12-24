@@ -644,6 +644,13 @@ public enum SpokenMessages: Sendable {
             : "I couldn't keep the text in the field: it ended up empty or unchanged."
     }
 
+    /// A window asked to one side of the screen, where neither the application nor this macOS has the command.
+    static func windowNotPlaced(_ half: WindowHalf, preferredLanguages: [String] = Locale.preferredLanguages) -> String {
+        isPortuguese(preferredLanguages)
+            ? "Não deu pra pôr a janela na \(half == .left ? "esquerda" : "direita"): este app ou esta versão do macOS não tem esse comando no menu Janela."
+            : "I couldn't put the window on the \(half == .left ? "left" : "right"): this app or this version of macOS has no such command in the Window menu."
+    }
+
     // MARK: - One item of the screen
 
     /// "Curti o post de Débora Lima." `item` is `ItemRequest.item(named:…)`.

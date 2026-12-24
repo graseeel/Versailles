@@ -37,6 +37,18 @@ public protocol MenuCommandPressing: Sendable {
     /// Presses the first enabled direct item of the app's top menus (never the Apple menu) whose title is one of
     /// `titles`, compared without case, accents or a trailing ellipsis. Returns within `timeout`.
     func pressMenuItem(titledAnyOf titles: [String], in app: AppRef, timeout: Duration) async -> MenuCommandOutcome
+
+    /// The same, for an item of a submenu: the first of the top menus' items, from the last menu to the first, whose title is
+    /// one of `submenus`.
+    func pressMenuItem(
+        titledAnyOf titles: [String], inSubmenuTitledAnyOf submenus: [String], in app: AppRef, timeout: Duration
+    ) async -> MenuCommandOutcome
+}
+
+extension MenuCommandPressing {
+    public func pressMenuItem(
+        titledAnyOf titles: [String], inSubmenuTitledAnyOf submenus: [String], in app: AppRef, timeout: Duration
+    ) async -> MenuCommandOutcome { .notPressed }
 }
 
 /// Resolves a screen command ("tela cheia", "pausa o vídeo", "pula pra metade") on an accessibility snapshot.

@@ -60,6 +60,11 @@ public struct SearchSite: Sendable, Hashable {
         return hosts.contains { $0.hasPrefix("*.") ? host.hasSuffix($0.dropFirst()) : host == $0 }
     }
 
+    /// Its search opens the page called exactly that, as every encyclopedia made with the same program does: there the name goes alone.
+    var opensThePageNamed: Bool {
+        if case let .queryItem(base, "search") = page { base.hasSuffix("/index.php") } else { false }
+    }
+
     /// The search page for `query` on the home of the site that `address` is at: the shop of another country, the encyclopedia
     /// in another language.
     public func searchURL(for query: String, from address: URL?) -> URL? {
@@ -283,7 +288,7 @@ extension SearchSites {
             _ site: SearchSite, _ spokenRange: Range<Int>, remainder: Range<Int>?
         ) -> (request: SiteRequest, remainderStart: Int?)? {
             let queryRange = queryCore(spokenRange, in: rest)
-            guard !queryRange.isEmpty, let page = site.searchURL(for: original(queryRange)) else { return nil }
+            guard !queryRange.isEmpty, let page = site.searchURL(for: withoutTheArticle(original(queryRange), asked: rest, on: site)) else { return nil }
             return (SiteRequest(action: .openURL(page), remainder: remainder.map(original)),
                     remainder.map { $0.lowerBound + start })
         }
@@ -494,7 +499,8 @@ extension SearchSites {
     /// Skydive da OpenAI"), or nil when the request is anything else. The search page is the table's own
     /// `Google` row, so no address is written twice.
     public static func webSearchPage(forUtterance text: String) -> URL? {
-        webSearchQuery(words: TextNormalizer.words(TextNormalizer.normalize(text)), original: text).flatMap(webSearchPage(for:))
+        let words = TextNormalizer.words(TextNormalizer.normalize(text))
+        return webSearchQuery(words: words, original: text).flatMap { webSearchPage(for: withoutTheArticle($0, asked: words)) }
     }
 
     /// The web search page for these words.
@@ -823,6 +829,23 @@ extension SearchSites {
         return true
     }
 
+    /// `query` without the article that only the sentence asks for: "sobre o Arthur Morgan" looks for "Arthur Morgan". One that is of the name is
+    /// written with a capital, "O Globo", "The Last of Us", and before what is no name it stays as it was said: "o preço do dólar", "a que horas abre".
+    /// Where the exact name opens its page, a common thing has one too: "a fotossíntese". `asked`: the words of the request, whose verb tells the
+    /// language: the "a" of "find a Bigger Bang" is another article.
+    public static func withoutTheArticle(_ query: String, asked request: [String], on site: SearchSite? = nil) -> String {
+        let words = query.split(maxSplits: 1, whereSeparator: \.isWhitespace)
+        let isEnglish = request.first { searchVerbs.contains($0) || playVerbs.contains($0) || $0 == "look" }
+            .map(["find", "search", "look", "google", "play", "put"].contains) == true
+        guard words.count == 2, words[0] == "the" || !isEnglish && ["o", "a", "os", "as"].contains(words[0]),
+              let next = words[1].split(whereSeparator: \.isWhitespace).first else { return query }
+        let isAName = next.count > 1 && next.contains(where: \.isUppercase)
+        let isAThing = site?.opensThePageNamed == true && next.first?.isLetter == true && !noNouns.contains(TextNormalizer.normalize(String(next)))
+        return isAName || isAThing ? String(words[1]) : query
+    }
+    /// "O que é", "a quem", "a cada": the first word is no article.
+    private static let noNouns: Set<String> = ["que", "qual", "quais", "quem", "quanto", "quanta", "quantos", "quantas", "cada", "partir"]
+
     /// "O Pedro na natação", "a Dona Célia": with its article, a name may be of somebody who is there.
     package static func namesSomebody(_ query: String) -> Bool {
         let words = query.split(whereSeparator: \.isWhitespace)
@@ -908,7 +931,7 @@ extension SearchSites {
         words.first.map(lookingVerbs.contains) == false || saysTheWeb(words.joined(separator: " "))
     }
 
-    private static func isInfinitive(_ word: String) -> Bool {
+    static func isInfinitive(_ word: String) -> Bool {
         word.count > 3 && ["ar", "er", "ir"].contains(where: word.hasSuffix)
     }
 

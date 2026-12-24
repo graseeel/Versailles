@@ -1094,7 +1094,7 @@ public struct SearchFieldTargeting: Sendable {
         guard Self.isContentQuery(tokens.map(word), hadLead: hadLead),
               !SearchSites.isOfOneInFront(tokens.map(word), after: word(verb), isClear: hadLead, spelled: { tokens[$0] }),
               !SearchSites.pointsAtTheScreen(tokens.flatMap { TextNormalizer.words(word($0)) }) else { return nil }
-        let query = tokens.joined(separator: " ").trimmingCharacters(in: trim)
+        let query = SearchSites.withoutTheArticle(tokens.joined(separator: " ").trimmingCharacters(in: trim), asked: [word(verb)])
         return query.isEmpty ? nil : query
     }
 

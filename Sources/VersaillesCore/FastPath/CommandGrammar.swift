@@ -135,7 +135,7 @@ public struct CommandGrammar: Sendable {
             return .noMatch(.openEndedTask)
         }
         // --- hide a named app
-        if let result = hideCommand(words: words) { return result }
+        if let result = hideCommand(words: words, snapshot: snapshot) { return result }
         // --- close or quit a named app, a window or a tab
         if let result = closeCommand(words: words, original: originalRemainder, snapshot: snapshot) { return result }
         // --- close something else (a thing on the screen) -> decision
@@ -371,32 +371,37 @@ public struct CommandGrammar: Sendable {
     // MARK: - navigation
 
     private static let forwardPhrases: Set<String> = ["avanca", "avance", "go forward"]
-    private static let stepWords: Set<String> = [
-        "avancar", "continuar", "prosseguir", "proximo", "proxima", "seguinte", "next", "continue", "proceed",
-    ]
+    private static let goingOn: Set<String> = ["avancar", "continuar", "prosseguir", "continue", "proceed"]
+    private static let nextWords: Set<String> = ["proximo", "proxima", "seguinte", "next"]
+    private static let steps: Set<String> = ["passo", "etapa", "pergunta", "questao", "step", "stage", "question"]
 
-    /// Whether the window shows a button or link that goes on ("Continuar", "Próximo passo", "Next"). The arrows of a
-    /// browser and of the file manager are in their toolbars and do not count; in a browser only the page's own do.
+    /// Whether the person sees a button that goes on ("Continuar", "Próximo passo", "Next"). The arrows of a browser and of
+    /// the file manager are in their toolbars and do not count; in a browser only the page's own do. With a player in view
+    /// none does: its "next" is another video, which nobody asked for.
     private static func showsAStepForward(on screen: AccessibilitySnapshot) -> Bool {
-        let byID = Dictionary(screen.elements.map { ($0.id, $0) }, uniquingKeysWith: { first, _ in first })
+        let window = VisibleWindow(screen)
         let isBrowser = KnownApplications.isBrowser(screen.app.bundleID)
-        return screen.elements.contains { element in
-            guard element.role == .button || element.role == .link, element.isEnabled,
-                  [element.title, element.label].contains(where: { $0.map(Self.goesOn) == true }) else { return false }
-            var current = element, isInPage = false
-            for _ in 0..<byID.count {
-                guard let parent = current.parent.flatMap({ byID[$0] }) else { break }
-                if parent.rawRole == "AXToolbar" { return false }
-                if parent.rawRole == "AXWebArea" { isInPage = true }
-                current = parent
-            }
-            return isInPage || !isBrowser
-        }
+        return window.elements.contains { element in
+            guard element.isEnabled, isAStepForward(element), window.shows(element) else { return false }
+            let holders = window.holders(of: element).map(\.rawRole)
+            return !holders.contains("AXToolbar") && (!isBrowser || holders.contains("AXWebArea"))
+        } && PlayerOnScreen.presence(among: window.elements.filter(window.shows)) != .player
     }
 
-    private static func goesOn(_ name: String) -> Bool {
-        let words = TextNormalizer.words(TextNormalizer.normalize(name))
-        return words.count <= 3 && words.first.map(stepWords.contains) == true
+    /// A name with a key ("Próximo (SHIFT+n)") is a command of a player or of a reader.
+    private static func isAStepForward(_ element: ScreenElement) -> Bool {
+        guard element.role == .button || element.role == .link else { return false }
+        let names = [element.title, element.label].compactMap { $0 }
+        return names.allSatisfy { ShortcutHint.removed(from: $0) == $0 }
+            && names.contains { goesOn(TextNormalizer.words(TextNormalizer.normalize($0)), isLink: element.role == .link) }
+    }
+
+    /// "Próximo post" and "Next article" are somewhere else to go, and so is a link that only says "Próximo": the next page
+    /// of a list. "Continue lendo", "Continue reading" stay in the same text.
+    private static func goesOn(_ name: [String], isLink: Bool) -> Bool {
+        guard let first = name.first, name.count <= 3 else { return false }
+        if nextWords.contains(first) { return name.count == 1 ? !isLink : steps.contains(name[1]) }
+        return goingOn.contains(first) && !(name.count > 1 && ["ndo", "ing"].contains(where: name[1].hasSuffix))
     }
 
     private func navigationAction(normalized: String, words: [String]) -> Action? {
@@ -593,9 +598,8 @@ public struct CommandGrammar: Sendable {
         }
 
         // "Abre ele", "open the biggest one", "abre a Wikipédia sobre isso": what is meant is on the screen or was just
-        // said. Only an app really called so opens; the rest is the model's.
-        if Self.pointsAtSomething(rest, afterThe: words.prefix(objectStart).contains("the")),
-           appResolver?.application(wholeNamed: object) == nil {
+        // said. Only an app or a site really called so opens ("abre o Melhor Frete"); the rest is the model's.
+        if Self.pointsAtSomething(rest, afterThe: words.prefix(objectStart).contains("the")), wholeNameOpening(rest) == nil {
             return .decision(.unresolvedTarget)
         }
 
@@ -801,7 +805,8 @@ public struct CommandGrammar: Sendable {
         guard let first = object.first, let last = object.last else { return false }
         if pointingWords.contains(first) || comparisons.contains(first) || object.contains("mais") { return true }
         if object.dropFirst().dropLast().contains(where: aboutWords.contains) { return true }
-        if afterThe, superlatives.contains(first) || object.count > 1 && (last == "one" || last == "ones") { return true }
+        // "The red one" gets here as "the red 1": the normalizer writes numbers in digits.
+        if afterThe, superlatives.contains(first) || object.count > 1 && ["1", "one", "ones"].contains(last) { return true }
         return object.count > 1 && last == "page"
     }
 

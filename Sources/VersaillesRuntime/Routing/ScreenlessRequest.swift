@@ -268,6 +268,7 @@ extension TurnRouterEngine: ScreenlessRouting {
             return .nothing
         }
         guard decision.clarification == nil, !decision.stop else { return .wholeScreen }
+        if fastPath.mayHideAPartOfTheWindow(decision, transcript) { return .wholeScreen }
         if ScreenlessRequest.startsByOpening(decision, transcript) { return .nothing }
         if decision.route == .planner, decision.actions.isEmpty, siteSearch(before: transcript) != nil { return .nothing }
         guard decision.route == .local else { return .wholeScreen }

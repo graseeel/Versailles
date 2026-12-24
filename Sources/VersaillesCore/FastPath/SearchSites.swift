@@ -492,7 +492,7 @@ extension SearchSites {
         guard let verb = words.first else { return nil }
         let looksUp = verb == "look" && words.dropFirst().first == "up"
         guard searchVerbs.contains(verb) || looksUp else { return nil }
-        var isClear = looksUp || !["procura", "procure", "procurar", "busca", "busque", "buscar", "find"].contains(verb)
+        var isClear = !lookingVerbs.contains(verb)
         var lower = looksUp ? 2 : 1
         var upper = words.count
 
@@ -543,15 +543,28 @@ extension SearchSites {
         return query.isEmpty ? nil : query
     }
 
+    /// Verbs of `searchVerbs` that are also said of what is on the screen.
+    private static let lookingVerbs: Set<String> = ["procura", "procure", "procurar", "busca", "busque", "buscar", "find"]
+
+    /// Whether a search in these words is for the web wherever it is said: by its verb ("pesquisa", "search for", "look up",
+    /// "googla") or because it says so ("procura … na internet"). When not, a page with a search of its own may be meant.
+    static func asksForTheWeb(words: [String]) -> Bool {
+        words.first.map(lookingVerbs.contains) == false || saysTheWeb(words.joined(separator: " "))
+    }
+
     private static func isInfinitive(_ word: String) -> Bool {
         word.count > 3 && ["ar", "er", "ir"].contains(where: word.hasSuffix)
     }
 
-    /// "Na página", "nesta janela", "in the folder": a place in front, two words at most after the preposition.
+    /// "Na página", "nesta janela", "in the folder": a place in front, two words at most after the preposition. A shop is
+    /// one only when it is this one ("nesta loja"): "tênis na loja da marca" is a search.
     private static func pointsAtTheScreen(_ words: [String]) -> Bool {
         words.indices.contains { index in
-            guard placeNouns.contains(words[index]) else { return false }
-            return words[max(0, index - 2)..<index].contains(where: placePrepositions.contains)
+            let before = words[max(0, index - 2)..<index]
+            if ["loja", "store", "shop"].contains(words[index]) {
+                return before.last.map(["nesta", "nessa", "this"].contains) == true
+            }
+            return placeNouns.contains(words[index]) && before.contains(where: placePrepositions.contains)
         }
     }
 
@@ -598,4 +611,11 @@ extension SearchSites {
         .subtracting(["text", "post", "comment", "order", "book", "release", "transfer", "message", "comenta"])
     /// The person changes their mind: what counts is for the model to tell.
     private static let takeBacks: Set<String> = ["nao", "alias", "melhor", "quer", "digo", "cancela", "no", "actually"]
+}
+
+extension FastPathEngine {
+    /// Whether a search asks for the web by its own words, whatever page is in front (`SearchSites.asksForTheWeb`).
+    public func asksForTheWeb(_ transcript: Transcript) -> Bool {
+        SearchSites.asksForTheWeb(words: body(of: transcript).words)
+    }
 }

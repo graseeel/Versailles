@@ -60,25 +60,8 @@ enum PlayerControls {
         }
     }
 
-    private static let playerNames = [
-        "video player", "player de video", "reprodutor de video", "media player", "reprodutor de midia", "player",
-        "reprodutor", "video",
-    ]
-    private static let minimumWidth: Double = 320
-    private static let minimumHeight: Double = 180
-
-    /// How sure the screen makes it that a player is there.
-    enum Presence: Equatable {
-        case none
-        /// Only a surface with the shape of a video, which may be a picture: its controls have to show up first.
-        case shapeOfOne
-        case player
-    }
-
-    static func presence(in snapshot: AccessibilitySnapshot) -> Presence {
-        if ScreenIntentResolver.showsAPlayer(snapshot.elements) { return .player }
-        guard let surface = player(in: snapshot) else { return .none }
-        return isNamedLikeOne(surface) ? .player : .shapeOfOne
+    static func presence(in snapshot: AccessibilitySnapshot) -> PlayerOnScreen.Presence {
+        PlayerOnScreen.presence(among: snapshot.elements)
     }
 
     /// Whether the player is all there is to see: in full screen, "vai pro final" has no page to be about. Its button says
@@ -102,12 +85,6 @@ enum PlayerControls {
         return window.minX != 0 && window.minY > 0 && !hasTheShapeOfAScreen
     }
 
-    private static func isNamedLikeOne(_ element: ScreenElement) -> Bool {
-        ScreenControlVocabulary.mentions(playerNames, in: ScreenIntentResolver.names(of: element))
-    }
-
-    /// The player on screen: the largest passive surface named like one and wide like one, or else the largest
-    /// with the shape of a 16:9 video.
     static func player(in snapshot: AccessibilitySnapshot) -> ScreenElement? { player(among: snapshot.elements) }
 
     /// Whether `element` is one of the controls drawn on the player at `frame`, or right under it. With no player found, any is.
@@ -118,26 +95,7 @@ enum PlayerControls {
 
     private static let barUnderThePlayer: Double = 48
 
-    static func player(among elements: [ScreenElement]) -> ScreenElement? {
-        func shape(_ element: ScreenElement) -> Double {
-            guard let size = element.frame?.size, size.height > 0 else { return 0 }
-            return size.width / size.height
-        }
-        func area(_ element: ScreenElement) -> Double {
-            (element.frame?.size.width ?? 0) * (element.frame?.size.height ?? 0)
-        }
-        let surfaces = elements.filter { element in
-            guard [.group, .image, .other].contains(element.role), element.rawRole != "AXWebArea",
-                  let size = element.frame?.size else { return false }
-            return size.width >= minimumWidth && size.height >= minimumHeight
-        }
-        // A column or a whole page may carry "video" in its name too: a player is wider than it is tall.
-        let named = surfaces.filter {
-            (1.2...2.6).contains(shape($0)) && isNamedLikeOne($0)
-        }
-        if let player = named.max(by: { area($0) < area($1) }) { return player }
-        return surfaces.filter { (1.70...1.85).contains(shape($0)) }.max { area($0) < area($1) }
-    }
+    static func player(among elements: [ScreenElement]) -> ScreenElement? { PlayerOnScreen.surface(among: elements) }
 
     /// The pointer goes into the player and then down to where the control bar is drawn: two moves, so there is
     /// motion even when it was already resting there, and it ends where the controls stay up. A player scrolled

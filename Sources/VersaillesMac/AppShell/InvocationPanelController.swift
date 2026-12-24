@@ -1051,6 +1051,7 @@ public final class InvocationPanelController {
         guard holding || conversing || transcript.isFinal, liveSpeech != nil else { return }
         // Sizes and kinds only: never what the person said.
         if !transcript.isFinal { ShortcutTrace.log("live: partial chars=\(transcript.text.count) stable=false", level: .debug) }
+        liveSpeech?.hasRequestRunning = hasRequestRunning
         let requests = liveSpeech?.ingest(transcript) ?? []
         if transcript.isFinal { logFinal(requests, finalCharacters: transcript.text.count) }
         enqueueLiveRequests(conversing ? localClausesOnly(requests) : requests)
@@ -1086,6 +1087,7 @@ public final class InvocationPanelController {
     }
 
     private func enqueuePolled() {
+        liveSpeech?.hasRequestRunning = hasRequestRunning
         let requests = liveSpeech?.poll() ?? []
         enqueueLiveRequests(conversing ? localClausesOnly(requests) : requests)
     }
@@ -1198,7 +1200,7 @@ public final class InvocationPanelController {
         guard transcript.conversation == .playing else { return event }
         // "Espera que eu vou te mostrar" asks for nothing in silence, and reads as a stop over sound.
         guard conversation.isRequest(heard.text, false) || conversation.isRequest(heard.text, true)
-            || conversation.passesWhenNobodyCanTell(heard.text) else {
+            || conversation.passesWhenNobodyCanTell(heard.text) || stopsWhatRuns(heard.text) else {
             transcript.measured = conversation.measureBySound(transcript)
             return .transcript(transcript)
         }
@@ -1234,8 +1236,18 @@ public final class InvocationPanelController {
         }
     }
 
+    /// A request handed over runs, or waits its turn. In a conversation it was said in a sentence before this one.
+    private var hasRequestRunning: Bool { liveSpeechTurnRunning || !liveSpeechQueue.isEmpty }
+
+    /// "Pode cancelar", "chega, já entendi": about the request running, when there is one. With none, they are read as any
+    /// other words of the room.
+    private func stopsWhatRuns(_ text: String) -> Bool {
+        hasRequestRunning && StopPhrases.isAboutWhatRuns(normalized: TextNormalizer.normalize(text))
+    }
+
     /// By what the microphone said of the words: as in silence, never, or only what does no harm.
     private func isRequestOverSound(_ transcript: Transcript) -> Bool {
+        if stopsWhatRuns(transcript.text) { return transcript.measured != .loudspeaker }
         guard let conversation else { return false }
         switch transcript.measured {
         case .room, .silence: return conversation.isRequest(transcript.text, false)
@@ -1285,7 +1297,7 @@ public final class InvocationPanelController {
         }
         // "para": stops what runs; with nothing running it does nothing, and the pill goes on listening.
         if StopPhrases.isBareAssistantStop(normalized: normalized, config: .default) {
-            if liveSpeechTurnRunning || !liveSpeechQueue.isEmpty { stopLiveSpeech() }
+            if hasRequestRunning { stopLiveSpeech() }
             Task { [coordinator] in await coordinator.dropWhichOne() }
             startNextUtterance()
             return
@@ -1298,7 +1310,8 @@ public final class InvocationPanelController {
         let overSound = transcript.conversation == .playing
         // Somebody in the room said them: they are judged as in silence, here and by the safety gate.
         let isVoiceInTheRoom = overSound && transcript.measured == .room
-        let isRequest = overSound ? isRequestOverSound(transcript) : conversation?.isRequest(transcript.text, false) != false
+        let isRequest = overSound ? isRequestOverSound(transcript)
+            : stopsWhatRuns(transcript.text) || conversation?.isRequest(transcript.text, false) != false
         if isVoiceInTheRoom, isRequest { transcript.isJudgedRequest = true }
         if !acted, conversationHadRequest || overSound, !isRequest {
             ShortcutTrace.log("conversation: not a request, ignored chars=\(transcript.text.count) sound=\(overSound)")
@@ -1309,6 +1322,7 @@ public final class InvocationPanelController {
             return
         }
         conversationHadRequest = true
+        liveSpeech?.hasRequestRunning = hasRequestRunning
         var requests = liveSpeech?.ingest(transcript) ?? []
         // Part of it already ran on its partial: over sound, the rest is judged by itself.
         if acted, overSound, !isRequest { requests = requests.filter(passesOverSound) }

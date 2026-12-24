@@ -187,4 +187,13 @@ struct FollowUpRequestTests {
         #expect(evaluate("mais 10 segundos").onlyMovesTheScreen(saying: "mais 10 segundos"))
         #expect(!evaluate("desfaz").onlyMovesTheScreen(saying: "desfaz", after: Self.undo), "said whole, it is judged as before")
     }
+
+    /// "Chega mais" calls somebody closer: after a scroll it is no "mais".
+    @Test func comingCloserScrollsNothing() {
+        let decision = evaluate("Chega mais", after: Self.down)
+        #expect(decision.actions.isEmpty)
+        #expect(!OpenMicrophoneFilter.isForTheAssistant("Chega mais", route: decision.route))
+        #expect(evaluate("Enough, more", after: Self.down).actions.isEmpty)
+        #expect(!evaluate("mais", after: Self.down).actions.isEmpty, "\"mais\" by itself still does")
+    }
 }

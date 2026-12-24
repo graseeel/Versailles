@@ -339,6 +339,74 @@ struct OpenConversationTests {
         await f.controller.shutdown()
     }
 
+    /// Each sentence of a conversation is read by itself, and "pode cancelar" is still about the request running.
+    @Test func podeCancelarStopsWhatIsRunningToo() async {
+        let speech = SpeechClock()
+        let f = Fixture(speechTime: speech.time)
+        f.controller.open()
+        await f.coordinator.hold()
+        f.say("Rola pra baixo.")
+        await wait { await f.coordinator.turns.count == 1 }
+        f.say("Pode cancelar", final: false)
+        for milliseconds in [300, 900] {
+            await waitWhile { speech.sleeping == 0 }
+            speech.advance(by: .milliseconds(milliseconds))
+        }
+        await pollWhile { await f.coordinator.interrupts == 0 }
+        #expect(await f.coordinator.interrupts == 1)
+        await f.controller.shutdown()
+    }
+
+    /// Said whole, with no pause before, it does not wait behind the request either. With nothing running it is talk.
+    @Test(arguments: ["Pode cancelar.", "Você pode cancelar isso?", "Chega de rolar.", "Chega, já entendi.", "Can you cancel it?", "Enough scrolling.",
+                      "Versailles, pode cancelar."])
+    func whatGivesUpARequestStopsItAsAFinalToo(words: String) async {
+        let f = Fixture()
+        f.controller.open()
+        await f.coordinator.hold()
+        f.say("Rola pra baixo.")
+        await wait { await f.coordinator.turns.count == 1 }
+        f.say(words)
+        await wait { await f.coordinator.interrupts == 1 }
+        #expect(await f.coordinator.interrupts == 1)
+        await firstRequestEnded(f)
+        #expect(await f.coordinator.turns == ["Rola pra baixo."])
+        #expect(f.controller.isActive)
+        await f.controller.shutdown()
+    }
+
+    @Test(arguments: ["Pode cancelar.", "Você pode cancelar isso?", "Chega de rolar.", "Chega, já entendi.", "Can you cancel it?", "Enough scrolling."])
+    func withNothingRunningTheSameWordsAreTalk(words: String) async {
+        let f = Fixture()
+        f.controller.open()
+        f.say("Rola pra baixo.")
+        await wait { await f.coordinator.turns.count == 1 }
+        await firstRequestEnded(f)
+        f.say(words)
+        f.say("Rola pra cima.")
+        await wait { await f.coordinator.turns.count == 2 }
+        #expect(await f.coordinator.turns == ["Rola pra baixo.", "Rola pra cima."])
+        #expect(await f.coordinator.interrupts == 0)
+        await f.controller.shutdown()
+    }
+
+    /// What names a thing to cancel is the next request, and what runs goes on.
+    @Test(arguments: ["Cancela a reunião das três.", "Pode cancelar a consulta de sexta.", "Cancel my two o'clock."])
+    func cancellingAThingWaitsItsTurn(words: String) async {
+        let f = Fixture()
+        f.controller.open()
+        await f.coordinator.hold()
+        f.say("Rola pra baixo.")
+        await wait { await f.coordinator.turns.count == 1 }
+        f.say(words)
+        await settle()
+        #expect(await f.coordinator.interrupts == 0)
+        await f.coordinator.letGo()
+        await wait { await f.coordinator.turns.count == 2 }
+        #expect(await f.coordinator.turns == ["Rola pra baixo.", words])
+        await f.controller.shutdown()
+    }
+
     /// The owner's rule of 20/12: hold to talk, tap to type, with the listening configured or not.
     @Test(arguments: [true, false])
     func aTapOfTheShortcutTypes(conversation: Bool) async {

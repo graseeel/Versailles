@@ -138,6 +138,14 @@ struct MissingAppAddressAndTieTests {
         }
     }
 
+    /// The normalizer writes "one" as "1".
+    @Test func theOneOfAColorIsPointedAtToo() {
+        for typed in [true, false] {
+            let decision = decide("open the red one", typed: typed)
+            #expect(decision.route == .decision && decision.clarification == nil, "typed=\(typed)")
+        }
+    }
+
     @Test func anAppReallyCalledSoStillOpens() {
         let named = InstalledAppsCatalog(initialApps: [
             InstalledApp(displayName: "Mais Agora", bundleID: "dev.test.maisagora", path: "/Applications/Mais Agora.app"),

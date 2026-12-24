@@ -253,6 +253,21 @@ struct RequestIntent {
         "foto", "fotos", "selfie", "selfies", "print", "prints", "screenshot", "screenshots", "captura", "capturas", "retrato", "copia", "copias",
     ]
 
+    /// The person asked to write something that other people read: "faz um post", "escreve um comentário", "write a new post".
+    /// Sending it is another matter, asked by its own words.
+    var asksToWriteForOthers: Bool {
+        clauses.contains { clause in
+            guard !clause.negated, let head = clause.head, Self.writingVerbs.contains(head) else { return false }
+            return clause.afterHead.first { !Self.determiners.contains($0) && !["1", "novo", "nova", "new", "a"].contains($0) }
+                .map(Self.writtenForOthers.contains) == true
+        }
+    }
+    private static let writingVerbs = ActionVerbs.forms(["criar", "escrever", "redigir", "preparar"])
+        .union(["fazer", "faz", "faca", "write", "make", "create", "compose", "draft", "start"])
+    private static let writtenForOthers: Set<String> = [
+        "post", "postagem", "publicacao", "tweet", "comentario", "resposta", "mensagem", "email", "comment", "reply", "message",
+    ]
+
     /// Everything the person asked to delete is a piece of a text: "apaga a palavra livro", "delete the last sentence". It is
     /// done in the text; no "Apagar" of a message or of a file was asked for.
     var deletesOnlyWords: Bool {

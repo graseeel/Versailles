@@ -38,7 +38,7 @@ enum DialogPurpose {
     static func ofReturn(_ target: TargetContext) -> DialogPurpose? { target.dialogText.flatMap(read) }
 
     /// The name of a file or of an item says nothing about the question.
-    private static func withoutNames(_ dialog: String) -> String {
+    static func withoutNames(_ dialog: String) -> String {
         dialog.replacingOccurrences(of: #"“[^”]*”|"[^"]*"|«[^»]*»|‘[^’]*’"#, with: " ", options: .regularExpression)
     }
 

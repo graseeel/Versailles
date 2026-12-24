@@ -103,6 +103,15 @@ public enum SubscriptionButton {
         return SafetyTextAnalysis.containsAnyTerm(text, goingOn) || matches(text, endOfACard) || matches(text, chargedToday)
     }
 
+    /// Whether `text` is only the card that will be charged: "Visa •••• 4242", "Mastercard final 4242". People tell of a card in
+    /// longer sentences, and "Final 2026" is a match.
+    static func isACard(_ text: String) -> Bool {
+        let name = SafetyTextAnalysis.normalized(text), words = RequestIntent.words(name)
+        guard words.count <= cardWords else { return false }
+        return matches(text, hiddenNumber) || matches(name, endOfACard) && (isAWayToPay(text) || !words.contains { matches($0, #"^(19|20)\d\d$"#) })
+    }
+    private static let cardWords = 6
+
     /// Whether an option to choose is a way to pay.
     public static func isAWayToPay(_ option: String) -> Bool {
         !waysToPay.isDisjoint(with: RequestIntent.words(SafetyTextAnalysis.normalized(option)))

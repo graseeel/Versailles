@@ -210,6 +210,11 @@ struct ItemFlow {
         SpokenMessages.itemDone(request, shown(SpokenMessages.isPortuguese(preferredLanguages)), preferredLanguages: preferredLanguages)
     }
 
+    /// The same, after it was taken from `wrong`.
+    func movedMessage(from wrong: ItemButtonFinder.Item, preferredLanguages: [String] = Locale.preferredLanguages) -> String {
+        SpokenMessages.itemMoved(request, shown(SpokenMessages.isPortuguese(preferredLanguages)), from: wrong.isPerson ? wrong.name : "", preferredLanguages: preferredLanguages)
+    }
+
     func alreadyDoneMessage(preferredLanguages: [String] = Locale.preferredLanguages) -> String {
         SpokenMessages.itemAlreadySo(request, shown(SpokenMessages.isPortuguese(preferredLanguages)), preferredLanguages: preferredLanguages)
     }

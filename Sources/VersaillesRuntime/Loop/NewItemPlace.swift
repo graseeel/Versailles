@@ -64,21 +64,36 @@ struct NewItemPlace: Sendable {
 
     // MARK: - The page in front
 
-    /// The button of the page in front, in sight, that makes a new item of `kind`, by how it is called ("Nova nota") and never by
-    /// the site. Of the words the closed list of `NewItemButton` knows: whatever a page writes, nothing else reaches the model.
-    static func button(for kind: NewItemKind, isMail: Bool, on snapshot: AccessibilitySnapshot) -> String? {
+    /// What makes a new item of `kind` in the page in front, in sight, by how it is called ("Nova nota") and never by the site: its button,
+    /// or else the text box or the item of a list where one begins. Of the words the closed list of `NewItemButton` knows: whatever a page
+    /// writes, nothing else reaches the model.
+    static func maker(of kind: NewItemKind, isMail: Bool, on snapshot: AccessibilitySnapshot) -> (what: String, name: String)? {
         let elements = snapshot.elements, holders = ItemButtonFinder.holders(of: elements)
         guard let area = ItemButtonFinder.visibleArea(elements, holders) else { return nil }
         let readsMail = isMail && isOfMail(snapshot)
-        for (index, element) in elements.enumerated() where ItemButtonFinder.pressed.contains(element.role) && element.isEnabled {
-            guard let frame = element.frame, area.contains(frame.center),
-                  ItemButtonFinder.chain(from: index, holders).contains(where: { elements[$0].rawRole == "AXWebArea" }) else { continue }
+        var beginning: (what: String, name: String)?
+        for (index, element) in elements.enumerated() where element.isEnabled {
+            guard let frame = element.frame, area.contains(frame.center) else { continue }
+            let chain = ItemButtonFinder.chain(from: index, holders)
+            guard chain.contains(where: { elements[$0].rawRole == "AXWebArea" }), let what = Self.what(element, in: chain.prefix(2).map { elements[$0].role }),
+                  what == "button" || beginning == nil && kind != .message else { continue }
             let names = [element.label, element.title].compactMap { $0 }.filter { !$0.isEmpty }
-            guard let name = (names.isEmpty ? [element.help].compactMap { $0 } : names)
-                .first(where: { NewItemButton.makes(kind, label: $0, isMail: readsMail) }) else { continue }
-            return TextNormalizer.words(TextNormalizer.normalize(name)).joined(separator: " ")
+            // What an empty box says, and what a plain text is; never what somebody typed.
+            let other = what == "text box" ? element.placeholder : element.role == .staticText ? element.value : names.isEmpty ? element.help : nil
+            guard let name = (names + [other].compactMap { $0 }).first(where: { NewItemButton.makes(kind, label: $0, isMail: readsMail) }) else { continue }
+            let made = (what: what, name: TextNormalizer.words(TextNormalizer.normalize(name)).joined(separator: " "))
+            if what == "button" { return made }
+            beginning = made
         }
-        return nil
+        return beginning
+    }
+
+    /// How the model is told what `element` is; nil for the rest of a page. `holders`: the two it is directly in.
+    private static func what(_ element: ScreenElement, in holders: [ElementRole]) -> String? {
+        if ItemButtonFinder.pressed.contains(element.role) { return "button" }
+        if [.textField, .textArea, .comboBox].contains(element.role) { return "text box" }
+        // Some pages show an item of a list as a plain text in it.
+        return ([element.role] + holders).contains { [.row, .cell].contains($0) } || holders.contains(.list) ? "list item" : nil
     }
 
     /// "Escrever" is of an e-mail only where e-mails are read.
@@ -106,12 +121,25 @@ struct NewItemPlace: Sendable {
     // MARK: - What the model is told
 
     /// The page in front makes it: it is done there, and no application is opened over it. `button` is in the closed words of
-    /// `button(for:isMail:on:)`.
-    static func pageNote(kind: NewItemKind, button: String) -> String {
+    /// `maker(of:isMail:on:)`, and so is `what` it is.
+    static func pageNote(kind: NewItemKind, button: String, what: String = "button") -> String {
         """
-        App fact (from Versailles, not from the screen): the page in front makes a new \(kind.rawValue) itself, with its button "\(button)". \
-        Do the request here: press that button, then write in the new item it opens, never in one that was already open. \
+        App fact (from Versailles, not from the screen): the page in front makes a new \(kind.rawValue) itself, with its \(what) "\(button)". \
+        Do the request here: press that \(what), then write in the new item it opens, never in one that was already open. \
         Do not open another application for it.
+        """
+    }
+
+    /// The page in front speaks of such items (`ItemApplications.areSpokenOf`): whether it makes one is for who sees it. `maker`: the
+    /// application that does.
+    static func pageMayNote(kind: NewItemKind, maker: String?) -> String {
+        let fact = """
+        App fact (from Versailles, not from the screen): the page in front may make a new \(kind.rawValue) itself. If it does, do the request here, \
+        in a new one, never in one already open, and open no other application for it.
+        """
+        guard let maker else { return fact }
+        return fact + " " + """
+        If it does not, "\(shown(maker))" is installed and makes it: open it, make a new one there with cmd+n and do the request in that one.
         """
     }
 

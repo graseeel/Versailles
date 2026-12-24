@@ -60,11 +60,6 @@ public struct SearchSite: Sendable, Hashable {
         return hosts.contains { $0.hasPrefix("*.") ? host.hasSuffix($0.dropFirst()) : host == $0 }
     }
 
-    /// Its search opens the page called exactly that, as every encyclopedia made with the same program does: there the name goes alone.
-    var opensThePageNamed: Bool {
-        if case let .queryItem(base, "search") = page { base.hasSuffix("/index.php") } else { false }
-    }
-
     /// The search page for `query` on the home of the site that `address` is at: the shop of another country, the encyclopedia
     /// in another language.
     public func searchURL(for query: String, from address: URL?) -> URL? {
@@ -288,7 +283,7 @@ extension SearchSites {
             _ site: SearchSite, _ spokenRange: Range<Int>, remainder: Range<Int>?
         ) -> (request: SiteRequest, remainderStart: Int?)? {
             let queryRange = queryCore(spokenRange, in: rest)
-            guard !queryRange.isEmpty, let page = site.searchURL(for: withoutTheArticle(original(queryRange), asked: rest, on: site)) else { return nil }
+            guard !queryRange.isEmpty, let page = site.searchURL(for: withoutTheArticle(original(queryRange), asked: rest)) else { return nil }
             return (SiteRequest(action: .openURL(page), remainder: remainder.map(original)),
                     remainder.map { $0.lowerBound + start })
         }
@@ -831,20 +826,16 @@ extension SearchSites {
 
     /// `query` without the article that only the sentence asks for: "sobre o Arthur Morgan" looks for "Arthur Morgan". One that is of the name is
     /// written with a capital, "O Globo", "The Last of Us", and before what is no name it stays as it was said: "o preço do dólar", "a que horas abre".
-    /// Where the exact name opens its page, a common thing has one too: "a fotossíntese". `asked`: the words of the request, whose verb tells the
-    /// language: the "a" of "find a Bigger Bang" is another article.
-    public static func withoutTheArticle(_ query: String, asked request: [String], on site: SearchSite? = nil) -> String {
+    /// "O cortiço" may be the book, written as it was heard. `asked`: the words of the request, whose verb tells the language: the "a" of "find a
+    /// Bigger Bang" is another article, and so is the "the" of "pesquisa the Office".
+    public static func withoutTheArticle(_ query: String, asked request: [String]) -> String {
         let words = query.split(maxSplits: 1, whereSeparator: \.isWhitespace)
         let isEnglish = request.first { searchVerbs.contains($0) || playVerbs.contains($0) || $0 == "look" }
             .map(["find", "search", "look", "google", "play", "put"].contains) == true
-        guard words.count == 2, words[0] == "the" || !isEnglish && ["o", "a", "os", "as"].contains(words[0]),
-              let next = words[1].split(whereSeparator: \.isWhitespace).first else { return query }
-        let isAName = next.count > 1 && next.contains(where: \.isUppercase)
-        let isAThing = site?.opensThePageNamed == true && next.first?.isLetter == true && !noNouns.contains(TextNormalizer.normalize(String(next)))
-        return isAName || isAThing ? String(words[1]) : query
+        guard words.count == 2, (isEnglish ? ["the"] : ["o", "a", "os", "as"]).contains(words[0]),
+              let next = words[1].split(whereSeparator: \.isWhitespace).first, next.count > 1, next.contains(where: \.isUppercase) else { return query }
+        return String(words[1])
     }
-    /// "O que é", "a quem", "a cada": the first word is no article.
-    private static let noNouns: Set<String> = ["que", "qual", "quais", "quem", "quanto", "quanta", "quantos", "quantas", "cada", "partir"]
 
     /// "O Pedro na natação", "a Dona Célia": with its article, a name may be of somebody who is there.
     package static func namesSomebody(_ query: String) -> Bool {

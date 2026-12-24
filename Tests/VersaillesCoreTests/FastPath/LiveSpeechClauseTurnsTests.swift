@@ -73,6 +73,35 @@ struct LiveSpeechClauseTurnsTests {
         requests.filter { if case .deferred = $0.kind { true } else { false } }.count
     }
 
+    // MARK: - When each clause was said
+
+    /// Whoever runs it tells a silence of the person's from the time this Mac took by these dates.
+    @Test func aClauseIsDatedByItsOwnWords() throws {
+        var (coordinator, advance) = makeCoordinator()
+        let beginning = "abre as notas e cria uma nota", wordsOfIt = beginning + " anota comprar pão"
+        var clauses = speak([beginning], into: &coordinator, advance: advance)
+        advance(.seconds(40))
+        // The words already handed over, written again, are no new ones.
+        clauses += speak(["Abre as notas e cria uma nota."], into: &coordinator, advance: advance)
+        advance(.seconds(20))
+        clauses += speak([wordsOfIt], into: &coordinator, advance: advance)
+        advance(.seconds(70))
+        clauses += speak([wordsOfIt + " e abre as notas"], into: &coordinator, advance: advance)
+        clauses += speak([wordsOfIt + " e abre as notas e rola"], into: &coordinator, advance: advance)
+        clauses += speak([wordsOfIt + " e abre as notas e rola pra baixo"], into: &coordinator, advance: advance)
+        let said = clauses.compactMap { request -> Transcript? in
+            switch request.kind { case let .immediate(clause), let .clauseTurn(clause): clause; default: nil }
+        }
+        try #require(said.map(\.text) == ["abre as notas", "cria uma nota", "anota comprar pão", "abre as notas", "rola pra baixo"])
+        func seconds(_ from: Date, _ to: Date) -> Double { (to.timeIntervalSince(from) * 10).rounded() / 10 }
+        // From its first word to the pause that cut it: 0.3 s, and 1.2 s more.
+        #expect(seconds(said[0].startedAt, said[0].updatedAt) == 0.3 && seconds(said[1].startedAt, said[1].updatedAt) == 1.5)
+        // Silent for 40 s, 1.5 s and 20 s; then talking for 71.5 s and the 0.3 s it takes to be sure of the next order.
+        #expect(seconds(said[1].updatedAt, said[2].startedAt) == 61.5 && seconds(said[2].startedAt, said[2].updatedAt) == 71.8)
+        // Heard with the end of the one before.
+        #expect(seconds(said[2].updatedAt, said[3].startedAt) == -0.3)
+    }
+
     // MARK: - The utterance of the reference video
 
     @Test func theEnglishVideoUtteranceActsOncePerClauseInOrder() {

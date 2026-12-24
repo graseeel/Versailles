@@ -356,7 +356,7 @@ enum DictatedWords: Equatable {
     private static let toLookUp: Set<String> = [
         "total", "subtotal", "preco", "soma", "saldo", "quantia", "quantidade", "resposta", "media", "horario", "hora", "time", "price", "sum", "amount", "balance", "answer", "average", "quantity",
     ]
-    private static let verbs: Set<String> = [
+    static let verbs: Set<String> = [
         "eh", "era", "foi", "sao", "ta", "tava", "estava", "tao", "estao", "nao", "vai", "vem", "tem", "deu", "fica", "ficou", "subiu", "caiu", "mudou", "venceu", "vence", "chegou", "acabou",
         "faz", "fez", "pode", "precisa", "parece", "is", "are", "was", "were", "s", "isn", "not", "will", "has", "had", "looks", "sounds", "works", "went", "changed", "can", "does", "means",
     ]

@@ -47,7 +47,7 @@ struct TextPlaceTests {
         #expect(place(text)?.application?.bundleID == "com.apple.Notes", "\(text)")
     }
 
-    @Test("The text there already is", arguments: ["escreva nas notas", "põe isso nas notas", "put it in my notes"])
+    @Test("The text there already is", arguments: ["escreva nas notas", "põe isso nas notas", "put it in my notes", "escreve isso nas notas", "write it in my notes"])
     func theLastText(_ text: String) {
         #expect(place(text)?.content == .lastText, "\(text): \(String(describing: place(text)))")
     }
@@ -94,6 +94,41 @@ struct TextPlaceTests {
     ])
     func none(_ text: String) {
         #expect(place(text) == nil, "\(text): \(String(describing: place(text)))")
+    }
+
+    @Test("An item asked for with the text there is", arguments: [
+        ("Cria uma nota com isso.", .note), ("Versailles, abre uma nota nova com esse poema, por favor", .note), ("faz um documento com esse texto", .document),
+        ("Create a note with that", .note), ("new note with this", .note), ("make a new document with this text", .document), ("Agora cria um arquivo de texto com a resposta", .file),
+    ] as [(String, NewItemKind)])
+    func anItemWithThat(_ text: String, _ kind: NewItemKind) {
+        let place = place(text)
+        #expect(place?.kind == kind && place?.content == .lastText && place?.asPut != nil && place?.title == nil, "\(text): \(String(describing: place))")
+    }
+
+    @Test("Of the screen, with more to it, of an item that holds no text, or of one that exists", arguments: [
+        "cria uma nota com essa página", "cria uma nota com isso e manda para a Ana", "cria uma nota com isso resumido", "cria uma nota com pão e leite", "cria uma nota chamada Mar com isso", "cria uma nota com o título", "create a note with the title",
+        "cria uma planilha com isso", "cria uma mensagem com isso", "abre a nota com isso", "abre uma nota com isso", "uma nota com isso", "create a note with this page", "open the note with that",
+    ])
+    func noItemWithThat(_ text: String) {
+        #expect(place(text) == nil, "\(text): \(String(describing: place(text)))")
+    }
+
+    @Test("A text made from what is on the screen", arguments: [
+        ("Resume essa página nas notas.", .note), ("Versailles, escreve um resumo dessa página nas notas, por favor", .note), ("nas notas, faz uma lista do que tem nesse site", .note),
+        ("põe um resumo desse artigo no bloco de notas", .note), ("salva um resumo da página nas notas", .note), ("traduz esse artigo num documento", .document), ("resume isso nas notas", .note),
+        ("Summarize this page in my notes", .note), ("write a summary of this article in Notes", .note), ("put a summary of that in a document", .document),
+    ] as [(String, NewItemKind)])
+    func madeFromTheScreen(_ text: String, _ kind: NewItemKind) {
+        #expect(engine.placeForWhatIsShown(in: text)?.kind == kind, "\(text): \(String(describing: engine.placeForWhatIsShown(in: text)))")
+    }
+
+    @Test("Of what is in the place itself, or only looked for or shown there", arguments: [
+        "resume a nota que está aberta nas notas", "resume essa nota nas notas", "resume o que está nas notas", "faz um resumo do que está escrito nas notas", "resume minhas notas", "resume essa página",
+        "procura essa página nas notas", "abre essa página nas notas", "põe isso nas notas", "escreve isso nas notas", "escreve um poema nas notas", "corrige esse texto nas notas",
+        "summarize the note that is open in Notes", "summarize what is in my notes", "find this page in my notes", "put it in my notes",
+    ])
+    func notMadeFromTheScreen(_ text: String) {
+        #expect(engine.placeForWhatIsShown(in: text) == nil, "\(text): \(String(describing: engine.placeForWhatIsShown(in: text)))")
     }
 
     @Test("With none installed, the kind is known and no application is named")

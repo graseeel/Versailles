@@ -450,6 +450,8 @@ public actor SessionCoordinator {
     private var requestStop: (generation: UInt64, transcript: Transcript, activity: StopListeningActivity, task: Task<Void, Never>)?
     /// What the assistant is saying aloud now, so a stop word of its own is not taken for the person's.
     private var speakingNow: String?
+    /// A reply is being read aloud, and nothing is asked: whoever calls now wants to speak, as after it ended.
+    public var isReadingAloud: Bool { speakingNow != nil && pendingConfirmation == nil }
     /// Applications explicitly tagged with `@` in the current turn (only the tagged ones, never the catalog).
     private var currentMentionedApplications: [MentionedApplication] = []
     /// The highest score of instructions aimed at the agent found in the screen text read during this
@@ -2398,7 +2400,8 @@ public actor SessionCoordinator {
         let asSaid = transcript
         var transcript = transcript
 
-        await transition(to: .thinking, detail: nil, expectedGeneration: generation)
+        // Also when it already thinks: the last request does while its failure is read aloud, and the pill still has those words.
+        await showThinking(detail: nil, expectedGeneration: generation)
         // Logged from here, not from the main thread that logs "session state=thinking": the two apart show a busy
         // main thread (field test 1.6, 21/12/2026: 3.0 s from the Enter to "thinking").
         diagnoseMark("thinking")
@@ -6710,7 +6713,7 @@ public actor SessionCoordinator {
     /// turn is already acting this replaces the words of the step that started it.
     /// Thinking, with `detail` in the pill (the new try after a late answer). Same reason as `showActing`: while the
     /// turn already thinks, `transition` would not reach the pill.
-    private func showThinking(detail: String, expectedGeneration: UInt64) async {
+    private func showThinking(detail: String?, expectedGeneration: UInt64) async {
         await drawing?.value
         guard activeTurnGeneration == expectedGeneration else { return }
         guard state == .thinking else {

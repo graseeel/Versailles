@@ -745,13 +745,14 @@ public final class WindowsSessionAssembly: @unchecked Sendable {
         DispatchQueue.global(qos: .utility).async { _ = hiddenRects() }
     }
 
-    /// The bar opened to speak or type: listens at once, unless a request is under way.
+    /// The bar opened to speak or type: listens at once, unless a request is under way. A reply read aloud gives way.
     public func listenForTheBar() async {
         await ensureSession()
         // Still open from the last request: this is a new one.
         await endListening()
-        guard let state = await currentSession()?.state, [.idle, .interrupted, .error].contains(state) else { return }
-        await startListening()
+        guard let session = currentSession() else { return }
+        let state = await session.state, isReadingAloud = await session.isReadingAloud
+        if [.idle, .interrupted, .error].contains(state) || isReadingAloud { await startListening() }
     }
 
     /// The person types instead, or closed the bar: the microphone closes, and nothing is told to be interrupted.

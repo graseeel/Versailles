@@ -164,6 +164,27 @@ struct RequestIntent {
     /// The same, said with "cancela": "cancela a assinatura".
     var asksToCancelForGood: Bool { asksToErase { ActionVerbs.forms(["cancelar"]).contains($0) || $0 == "cancel" } }
 
+    /// "Cancela a consulta", "vende dez ações", "faz uma aposta": the button does just what the words say. They ask for no other payment, so they
+    /// are no `Act.pay`.
+    func asksForTheSame(as element: ScreenElement?) -> Bool {
+        func asks(_ verbs: Set<String>, or things: Set<String> = [], besides others: Set<String> = []) -> Bool {
+            clauses.contains { clause in
+                guard !clause.negated, let head = clause.head, others.isDisjoint(with: clause.tokens) else { return false }
+                return verbs.contains(head) || RiskClassifier.offering.contains(head) && !things.isDisjoint(with: clause.tokens)
+            }
+        }
+        if RiskClassifier.cancelsWhatIsBooked(element) { return asks(ActionVerbs.cancel, besides: Self.givenUp) }
+        let words = [element?.title, element?.label].flatMap { Self.words(SafetyTextAnalysis.normalized($0 ?? "")) }
+        if !ActionVerbs.bet.union(RiskClassifier.bets).isDisjoint(with: words) { return asks(ActionVerbs.bet, or: RiskClassifier.bets) }
+        if !ActionVerbs.sell.isDisjoint(with: words) { return asks(ActionVerbs.sell) }
+        return !ActionVerbs.forms(["arrematar"]).isDisjoint(with: words) && asks(ActionVerbs.forms(["arrematar"]))
+    }
+    /// Cancelled, they lose nothing that was booked.
+    private static let givenUp: Set<String> = [
+        "busca", "pesquisa", "edicao", "envio", "download", "upload", "gravacao", "impressao", "selecao", "timer", "alarme",
+        "search", "edit", "editing", "sending", "recording", "printing", "selection", "alarm",
+    ]
+
     private func asksToErase(with isVerb: (String) -> Bool) -> Bool {
         clauses.indices.contains { index in
             let clause = clauses[index]

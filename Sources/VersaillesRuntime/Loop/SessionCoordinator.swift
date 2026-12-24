@@ -372,6 +372,8 @@ public actor SessionCoordinator {
     private var turnPageLookedAt: UInt64?
     /// The page of the item came cut and was read once more. It is not read over and over.
     private var turnReadItsPageAgain = false
+    /// A dialog changed under a question of this turn, which was asked once more. It is not asked over and over.
+    private var turnDialogChanged = false
     /// The look at the page of a request that came to nothing, which the end of its turn does not wait for.
     private(set) var lateLook: Task<Void, Never>?
     /// This turn only answered a "thank you" or the like, and is no exchange to go on from.
@@ -2594,6 +2596,7 @@ public actor SessionCoordinator {
         turnTimesForgotten = dependencies.recentRequest.conversation.timesForgotten
         turnReply = nil
         turnReadItsPageAgain = false
+        turnDialogChanged = false
         turnChosenItem = nil
         turnPointer = nil
         turnThread = nil
@@ -5708,6 +5711,7 @@ public actor SessionCoordinator {
             // A post has its own way to know that it is still the one asked about.
             let sending = question == nil ? askedAboutSending(step, asked, reasons: evaluation?.reasons ?? [], target: approvedTarget, context: gateContext) : nil
             async let hasChanged = watchFields(of: sending)
+            let dialog = dialogAsked(by: step, on: approvedTarget, in: gateContext.snapshot, isSending: sending != nil), askedAt = timeSource.now()
             let outcome = if let sending, sending.message != nil, sending == approved { ConfirmationOutcome.approved } else {
                 await runConfirmation(
                     request: asked,
@@ -5739,6 +5743,37 @@ public actor SessionCoordinator {
                         step, turnDeadline: turnDeadline, executedSteps: &executedSteps, generation: generation,
                         screenTextInPrompt: screenTextInPrompt, reobserveAfter: reobserveAfter, picture: picture, afterwards: afterwards, next: next,
                         mayDecideAgain: mayDecideAgain, approved: sending)
+                }
+                // "OK" does what its dialog asks, and the yes was for what that one said: another may have taken its place, with a button just like it.
+                if let dialog {
+                    guard let whole = try? await dependencies.observer.readNow() else {
+                        guard !Task.isCancelled, activeTurnGeneration == generation else { return .stopTurnInterrupted }
+                        return .failure(reason: "screen not read", userMessage: appText("Não consegui observar a tela.", "I couldn't read the screen."))
+                    }
+                    guard !Task.isCancelled, activeTurnGeneration == generation else { return .stopTurnInterrupted }
+                    let there = dialog.button(on: whole.snapshot)
+                    let isTheSame = DialogText.around(there, in: whole.snapshot).map { DialogText.asksTheSame(dialog.words, $0, after: askedAt.duration(to: timeSource.now())) } == true
+                    if !isTheSame {
+                        diagnose("the dialog asked about changed; judged again")
+                        guard !turnDialogChanged else {
+                            let skipped: ActionOutcome = .skipped(reason: "the dialog changed again under the question")
+                            await dependencies.journal.record(step: step, outcome: skipped, duration: .zero, effectApplied: false)
+                            await dependencies.eventBus.publish(.stepFinished(step, skipped))
+                            await presentFailure(SpokenMessages.targetChanged(), generation: generation)
+                            return .stopTurnCleanly
+                        }
+                        turnDialogChanged = true
+                    }
+                    currentObservation = whole
+                    // Another reading numbers its elements anew. A key goes to whatever has the focus.
+                    guard let again = Self.elementReferences(in: step.action).isEmpty ? step : there.flatMap({ Self.step(step, on: $0, generation: whole.generation) }) else {
+                        return .failure(reason: "changed under the question", userMessage: SpokenMessages.targetChanged(), targetChanged: true)
+                    }
+                    if isTheSame { (lastApproved, approvedItemStep) = ((step.id, asked.summary), (step.id, evaluation)) }
+                    return await runSingleStep(
+                        again, turnDeadline: turnDeadline, executedSteps: &executedSteps, generation: generation,
+                        screenTextInPrompt: screenTextInPrompt, reobserveAfter: reobserveAfter, picture: picture, afterwards: afterwards, next: next,
+                        asking: isTheSame ? given : nil, mayDecideAgain: mayDecideAgain)
                 }
                 lastApproved = (step.id, asked.summary)
                 if let itemStep, itemStep.id == step.id, itemStep.flow.stage != .writing {
@@ -6874,6 +6909,47 @@ public actor SessionCoordinator {
         var hasTitle: Bool
 
         static func == (one: Self, other: Self) -> Bool { one.question == other.question && one.message == other.message }
+    }
+
+    /// The dialog that a press answers, as it was when it was asked about.
+    private struct DialogAsked {
+        var words: String
+        var pressed: ScreenElement
+
+        /// The button that was asked about, on another reading: where it was, or the only one of that name in a dialog.
+        func button(on snapshot: AccessibilitySnapshot) -> ScreenElement? {
+            if let same = snapshot.elements.first(where: { ElementIdentity.mismatch(approved: pressed, live: $0, approvedValueIsRedacted: true) == nil }) { return same }
+            let alike = snapshot.elements.filter {
+                $0.role == pressed.role && $0.title == pressed.title && $0.label == pressed.label && DialogText.holds($0, in: snapshot)
+            }
+            return alike.count == 1 ? alike[0] : nil
+        }
+    }
+
+    /// Nil when `step` presses nothing or no dialog is there. An item has its own way to be found again after the yes, and so does a message written
+    /// in the dialog, where other words come and go ("Rascunho salvo").
+    private func dialogAsked(by step: ActionStep, on target: ScreenElement?, in snapshot: AccessibilitySnapshot?, isSending: Bool) -> DialogAsked? {
+        switch step.action {
+        case .click, .performElementAction, .press: break
+        default: return nil
+        }
+        guard itemStep?.id != step.id, let snapshot,
+              let pressed = target ?? snapshot.elements.first(where: { $0.id == snapshot.focusedElement || $0.isFocused }),
+              let words = DialogText.around(pressed, in: snapshot), !(isSending && DialogText.holdsAField(around: pressed, in: snapshot)) else { return nil }
+        return DialogAsked(words: words, pressed: pressed)
+    }
+
+    /// The same press on `button`, of a newer reading.
+    private static func step(_ step: ActionStep, on button: ScreenElement, generation: UInt64?) -> ActionStep? {
+        var again = step
+        switch step.action {
+        case let .click(_, side, count): again.action = .click(target: .element(button.id), button: side, count: count)
+        case let .performElementAction(_, name): again.action = .performElementAction(button.id, name: name)
+        default: return nil
+        }
+        again.provenance = StepProvenance(
+            referencedElementIDs: [button.id], textFromScreen: step.provenance?.textFromScreen == true, snapshotGeneration: generation ?? 0)
+        return again
     }
 
     private func askedAboutSending(

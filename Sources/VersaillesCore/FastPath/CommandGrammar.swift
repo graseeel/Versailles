@@ -1163,7 +1163,7 @@ public struct CommandGrammar: Sendable {
                     return .noMatch(.openEndedTask)
                 }
                 if lower.split(separator: " ").count <= Self.longestDictation {
-                    return .local([.typeText(text: tail, into: nil)])
+                    return .local([.typeText(text: WordsToWrite.written(tail), into: nil)])
                 }
                 return .noMatch(.openEndedTask)
             }

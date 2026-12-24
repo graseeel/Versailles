@@ -64,6 +64,11 @@ struct TheirTextTests {
         var said: String, locale: String, new: String
         var testDescription: String { said }
     }
+    /// The model writes plain quotes, dots and dashes. The person's text has others, and keeps them.
+    private static func asTheyWrite(_ text: String) -> String {
+        ["sim", "yes"].reduce(text) { $0.replacingOccurrences(of: "\"\($1)\"", with: "\u{201C}\($1)\u{201D}") }
+            .replacingOccurrences(of: "...", with: "\u{2026}").replacingOccurrences(of: "--", with: "\u{2014}")
+    }
     private static let changes = [
         Change(said: "Corrige o texto.", locale: "pt-BR", new: "Oi, Ana, tudo bem? 🌊\nEu disse \"sim\" pra feira... e vou de noite.\n\nLeve o bolo -- e um guarda-chuva."),
         Change(said: "Deixa mais formal.", locale: "pt-BR", new: "Prezada Ana, tudo bem?\nConfirmei a minha presença na feira e irei à noite.\n\nPor favor, leve o bolo e um guarda-chuva."),
@@ -77,7 +82,7 @@ struct TheirTextTests {
     @Test(arguments: changes) private func theNewVersionTakesThePlaceOfTheirs(_ change: Change) async throws {
         let editor = EditorOnScreen(Self.mine), desk = Desk(editor, texts: [change.new])
         await desk.say(change.said, locale: change.locale)
-        #expect(editor.text == change.new)
+        #expect(editor.text == Self.asTheyWrite(change.new))
         #expect(desk.asked.isEmpty && desk.model.requests.count == 1)
         #expect(try #require(desk.told(0)).contains(Self.mine), "the model reads the text as it is")
         editor.undo()
@@ -90,7 +95,7 @@ struct TheirTextTests {
         await desk.say("Agora em inglês.")
         await desk.say("Mais curto.")
         #expect(editor.text == short)
-        #expect(try #require(desk.told(1)).contains(english))
+        #expect(try #require(desk.told(1)).contains(Self.asTheyWrite(english)))
         await desk.say("Não, em português mesmo.")
         #expect(editor.text == Self.mine && desk.model.requests.count == 3)
     }
@@ -122,7 +127,7 @@ struct TheirTextTests {
         let half = "Oi, Ana, tudo bem?", whole = Self.changes[0].new
         let editor = EditorOnScreen(Self.mine), desk = Desk(editor, texts: [half, whole, half, half])
         await desk.say("Corrige o texto.")
-        #expect(editor.text == whole && desk.model.requests.count == 2)
+        #expect(editor.text == Self.asTheyWrite(whole) && desk.model.requests.count == 2)
         #expect(try #require(desk.told(1)).contains("todas as linhas"))
         editor.change { _ in Self.mine }
         await desk.say("Deixa o texto mais formal.")

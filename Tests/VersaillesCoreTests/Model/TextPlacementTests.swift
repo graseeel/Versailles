@@ -8,7 +8,7 @@ struct TextPlacementTests {
     private func field(_ value: String, _ placement: TextPlacement, _ text: String, selected: Range<Int>? = nil) -> String {
         let place = placement.selection(in: value, selected: selected)
         var units = Array(value.utf16)
-        units.replaceSubrange(place.range, with: Array((place.before + text).utf16))
+        units.replaceSubrange(place.range, with: Array((place.before + text + place.after).utf16))
         return String(decoding: units, as: UTF16.self)
     }
 
@@ -34,6 +34,16 @@ struct TextPlacementTests {
         let text = TextPlacement.replacing("Pão\nLeite")
         #expect(field("Arroz\nPão\nLeite\nCafé", text, "Ovos", selected: 0..<0) == "Arroz\nPão\nLeite\nCafé\n\nOvos")
         #expect(field("Arroz\n\nPão\nLeite", text, "Ovos", selected: 16..<16) == "Arroz\n\nOvos")
+    }
+
+    /// A word of it was changed, and the cursor was left in the middle: where it began says it is the same text.
+    @Test func withTheCursorInsideAShortTextGivesWayWhereItBegan() {
+        let note = "Lista\n\nPão\nLeite"
+        for cursor in [8, 10, 12, 16] { #expect(field(note, .replacing("Pão\nLeite", from: 7), "Ovos", selected: cursor..<cursor) == "Lista\n\nOvos", "\(cursor)") }
+        for (start, cursor) in [(7, 7), (7, 2), (0, 10), (nil, 10)] as [(Int?, Int)] {
+            #expect(field(note, .replacing("Pão\nLeite", from: start), "Ovos", selected: cursor..<cursor) == note + "\n\nOvos", "\(cursor)")
+        }
+        #expect(field("obrigado", .replacing("obrigado", from: 0), "Agradeço", selected: 0..<0) == "obrigado\n\nAgradeço", "another note, just opened")
     }
 
     /// Changed by hand, there twice, or part of another word: what is there stays, and the new text goes below it.
@@ -141,6 +151,37 @@ struct TextPlacementTests {
     @Test func whatTheEditorMadeOfTheQuotesAndSpacesIsStillItsOwn() {
         #expect(field("Ele disse \u{201C}oi\u{201D}\u{2028}e\u{A0}foi", .replacing("Ele disse \"oi\"\ne foi"), "Fim", selected: 20..<20) == "Fim")
         #expect(field("🌊 mar 🌙", .replacing("mar"), "sol", selected: 6..<6) == "🌊 sol 🌙")
+    }
+
+    /// What a model types with no look at where the cursor is: never glued to a word, never inside one, on its own line in a list.
+    @Test(arguments: [
+        ("Leite\nPão|", "Leite\nPão\nCafé"), ("Leite|\nPão", "Leite\nCafé\nPão"), ("Le|ite\nPão", "Leite\nCafé\nPão"), ("Leite\nPão\n|", "Leite\nPão\nCafé"), ("|Leite\nPão", "Café\nLeite\nPão"),
+        ("Te ligo|", "Te ligo Café"), ("Te ligo |", "Te ligo Café"), ("Te| ligo", "Te Café ligo"), ("Te li|go já", "Te ligo Café já"), ("|Te ligo", "Café Te ligo"),
+        ("A Bia ligou. O Rui não.|\nAté lá.", "A Bia ligou. O Rui não. Café\nAté lá."), ("Oi 🌊|", "Oi 🌊 Café"), ("|", "Café"), ("\n|", "\nCafé"),
+    ])
+    func whatAModelTypesIsApartFromTheWordsBesideIt(_ value: String, _ after: String) throws {
+        let cursor = try #require(value.firstIndex(of: "|")).utf16Offset(in: value)
+        #expect(field(value.replacingOccurrences(of: "|", with: ""), .apart, "Café", selected: cursor..<cursor) == after)
+    }
+
+    @Test func theCursorAloneGoesWhereItIsPut() {
+        for (place, put) in [(0, 0), (3, 3), (99, 5), (-1, 0)] {
+            #expect(TextPlacement.cursor(place).selection(in: "O mar", selected: 1..<2) == TextSelection(range: put..<put, before: "", foundText: true))
+        }
+    }
+
+    @Test func aTitleGoesAboveEverything() {
+        for selected in [nil, 0..<0, 3..<5, 0..<13] { #expect(field("O mar\ne a \u{1F319}", .atTop, "Maré", selected: selected) == "Maré\nO mar\ne a \u{1F319}") }
+        #expect(field("", .atTop, "Maré") == "Maré" && field(" \n", .atTop, "Maré") == "Maré \n")
+    }
+
+    /// Beside what is selected, on the same line, with a space on each side that needs one.
+    @Test func whatIsSelectedStaysBesideTheNewWords() {
+        #expect(field("Pão e leite", .afterSelected, "fresco", selected: 0..<3) == "Pão fresco e leite")
+        #expect(field("Pão\nLeite", .afterSelected, "fresco", selected: 0..<4) == "Pão fresco\nLeite", "a whole line is selected with its end")
+        #expect(field("guardanapo", .afterSelected, "de", selected: 0..<6) == "guarda de napo")
+        #expect(field("Pão", .afterSelected, "fresco", selected: 0..<3) == "Pão fresco")
+        #expect(field("Pão\n", .afterSelected, "Leite", selected: 4..<4) == "Pão\nLeite", "with only the cursor there, it goes where that is")
     }
 
     @Test func aStoredStepNeverSaysWhereItsTextGoes() throws {

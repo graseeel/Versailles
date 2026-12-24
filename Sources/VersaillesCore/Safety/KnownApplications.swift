@@ -18,6 +18,13 @@ public enum KnownApplications {
         "com.mitchellh.ghostty",
         "org.alacritty", "io.alacritty",
         "co.zeit.hyper", "co.hypercare.hyper",
+        // Linux: the names of their desktop files.
+        "org.gnome.terminal", "org.gnome.console", "org.gnome.ptyxis", "org.gnome.ptyxis.devel", "app.devsuite.ptyxis",
+        "org.kde.konsole", "org.kde.yakuake", "com.gexperts.tilix", "org.wezfurlong.wezterm", "com.raggesilver.blackbox",
+        "org.codeberg.dnkl.foot", "foot", "footclient", "foot-server", "xterm", "uxterm", "debian-xterm", "debian-uxterm",
+        "terminator", "guake", "xfce4-terminal", "xfce4-terminal-emulator", "lxterminal", "qterminal", "rxvt", "urxvt",
+        "tabby", "rio", "cool-retro-term", "gnome-terminal", "gnome-terminal-server", "ptyxis", "kgx", "konsole", "tilix",
+        "io.elementary.terminal", "deepin-terminal", "mate-terminal",
     ]
 
     /// Display or process names of the same terminals, for an app not resolved to a bundle identifier.
@@ -68,13 +75,40 @@ public enum KnownApplications {
     /// Executable base names (Windows) of the tools that change machine-wide settings.
     public static let systemToolExecutableNames: Set<String> = ["systemsettings", "regedit", "mmc", "control"]
 
+    /// The same on Linux, by the names of their desktop files.
+    public static let systemToolDesktopNames: Set<String> = [
+        "org.gnome.settings", "gnome-control-center", "org.gnome.diskutility", "gparted", "org.gnome.tweaks",
+        "ca.desrt.dconf-editor", "software-properties-gtk", "software-properties-drivers", "software-properties-livepatch",
+        "org.gnome.extensions", "com.mattjakeman.extensionmanager", "org.gnome.firmware", "nm-connection-editor",
+        "nvidia-settings", "gufw", "timeshift-gtk", "org.kde.partitionmanager", "firmware-updater_firmware-updater",
+        "gnome-language-selector", "system-config-printer",
+    ]
+
+    /// A tool that changes machine-wide settings, by an identifier in any of the systems.
+    public static func isSystemTool(_ identifier: String?) -> Bool {
+        guard let id = identifier?.lowercased() else { return false }
+        return systemToolDesktopNames.contains(id) || systemToolExecutableNames.contains(executableStem(ofPathLike: id))
+    }
+
+    /// Where Linux installs programs from, by the names of their desktop files.
+    public static let installerDesktopNames: Set<String> = [
+        "snap-store_snap-store", "snap-store_ubuntu-software", "org.gnome.software", "org.kde.discover", "gdebi", "gdebi-gtk",
+        "synaptic", "com.github.donadigo.eddy", "update-manager", "io.elementary.appcenter",
+    ]
+
     // MARK: Password managers
 
-    public static let passwordManagerBundleIdentifiers: Set<String> = ["com.apple.passwords"]
+    public static let passwordManagerBundleIdentifiers: Set<String> = [
+        "com.apple.passwords",
+        // Linux: the keyring of GNOME, the one of KDE and what keeps the codes of two steps.
+        "org.gnome.seahorse.application", "org.gnome.seahorse", "org.gnome.world.secrets", "org.gnome.passwordsafe",
+        "org.kde.kwalletmanager", "org.kde.kwalletmanager5", "com.belmoussaoui.authenticator", "com.yubico.yubioath",
+    ]
 
     /// Pieces of a bundle identifier that name a password manager, in any vendor's prefix.
     public static let passwordManagerBundleNeedles: [String] = [
-        "1password", "onepassword", "bitwarden", "lastpass", "dashlane", "keepass", "keychain",
+        "1password", "onepassword", "bitwarden", "lastpass", "dashlane", "keepass", "keychain", "enpass", "nordpass",
+        "proton-pass", "protonpass",
     ]
 
     public static let passwordManagerNames: Set<String> = [
@@ -107,10 +141,24 @@ public enum KnownApplications {
         "duckduckgo", "thorium", "floorp", "iexplore",
     ]
 
-    /// The system's file manager: the Finder, or the Explorer of Windows. It never quits.
+    /// The same families on Linux, by the names of their desktop files. A snap says its own name first: `firefox_firefox`.
+    public static let browserDesktopNames: Set<String> = [
+        "firefox", "firefox-esr", "firefox_firefox", "google-chrome", "google-chrome-beta", "google-chrome-unstable", "chromium",
+        "chromium_chromium", "microsoft-edge", "microsoft-edge-beta", "microsoft-edge-dev", "com.microsoft.edge", "brave_brave",
+        "vivaldi-stable", "vivaldi-snapshot", "opera", "opera_opera", "com.opera.opera", "org.gnome.epiphany", "librewolf",
+        "io.gitlab.librewolf-community", "org.kde.falkon", "org.kde.konqueror", "net.waterfox.waterfox", "waterfox", "zen",
+        "one.ablaze.floorp", "io.github.ungoogled_software.ungoogled_chromium", "midori", "thorium",
+    ]
+
+    /// The file managers of Linux, by the names of their desktop files.
+    public static let fileManagerDesktopNames: Set<String> = [
+        "org.gnome.nautilus", "org.kde.dolphin", "nemo", "thunar", "pcmanfm", "pcmanfm-qt", "io.elementary.files", "caja",
+    ]
+
+    /// The system's file manager: the Finder, the Explorer of Windows, or the one of the Linux desktop. It never quits.
     public static func isFileManager(_ bundleIdentifier: String?) -> Bool {
         guard let id = bundleIdentifier?.lowercased() else { return false }
-        return id == "com.apple.finder" || (id.hasSuffix(".exe") && executableStem(ofPathLike: id) == "explorer")
+        return id == "com.apple.finder" || fileManagerDesktopNames.contains(id) || (id.hasSuffix(".exe") && executableStem(ofPathLike: id) == "explorer")
     }
 
     /// A browser by bundle identifier: a known family, or the generic rule that a component of the identifier
@@ -118,7 +166,7 @@ public enum KnownApplications {
     /// wrongly taken as a browser only makes the gate stricter (its fields count as connected).
     public static func isBrowser(_ bundleIdentifier: String?) -> Bool {
         guard let id = bundleIdentifier?.lowercased(), !id.isEmpty else { return false }
-        if browserBundlePrefixes.contains(where: { id.hasPrefix($0) }) { return true }
+        if browserBundlePrefixes.contains(where: { id.hasPrefix($0) }) || browserDesktopNames.contains(id) { return true }
         if id.hasSuffix(".exe"), browserExecutableNames.contains(executableStem(ofPathLike: id)) { return true }
         return id.split(separator: ".").contains { $0.hasSuffix("browser") }
     }

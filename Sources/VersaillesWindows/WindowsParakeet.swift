@@ -16,7 +16,7 @@ final class WindowsParakeet: @unchecked Sendable {
         self.folder = folder
         queue.async { [weak self] in
             let started = Date()
-            let path = folder.path.replacingOccurrences(of: "/", with: "\\")
+            let path = nativePath(folder)
             // Half of an eight-core machine: with more, short sentences took no less time.
             guard let loaded = versailles_win_parakeet_load(path, 4) else {
                 WindowsTrace.log("parakeet: could not load the model")

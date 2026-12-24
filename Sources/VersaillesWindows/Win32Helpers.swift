@@ -139,6 +139,9 @@ func windowTitle(_ window: HWND) -> String {
     return String(decoding: buffer[..<Int(copied)], as: UTF16.self)
 }
 
+/// With the bars of Windows, for its programs and libraries.
+func nativePath(_ url: URL) -> String { url.path.replacingOccurrences(of: "/", with: "\\") }
+
 func wideString(_ string: String) -> [WCHAR] {
     var result = [WCHAR](string.utf16)
     result.append(0)

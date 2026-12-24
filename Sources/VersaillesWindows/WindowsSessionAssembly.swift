@@ -1,6 +1,8 @@
 import CWinNative
 import Foundation
+#if os(Windows)
 import WinSDK
+#endif
 import VersaillesCore
 import VersaillesPlatform
 import VersaillesProviders
@@ -55,6 +57,7 @@ public struct UnavailableSpeechToTextProvider: SpeechToTextProvider {
     }
 }
 
+#if os(Windows)
 /// Event-driven wait for an application the turn opened to come to the front.
 /// Polls the Win32 foreground window; no fixed sleeps beyond the 50 ms tick.
 public struct WindowsFrontApplicationWaiter: FrontApplicationWaiting {
@@ -70,6 +73,7 @@ public struct WindowsFrontApplicationWaiter: FrontApplicationWaiting {
         }
     }
 }
+#endif
 
 /// One stderr line per diagnostic (planner calls, blocked steps, interrupts).
 /// Ids, times and tags only — never the person's words nor the screen.
@@ -612,7 +616,7 @@ public final class WindowsSessionAssembly: @unchecked Sendable {
             fastPath: fastPath,
             decisionProvider: decision,
             generator: generator,
-            plannerPromptBuilder: PlannerPromptBuilder(configuration: PlannerPromptConfiguration(isWindows: true)),
+            plannerPromptBuilder: PlannerPromptBuilder(configuration: Self.promptConfiguration),
             planParser: StreamingPlanParser(configuration: StreamingPlanParserConfiguration(isWindows: true)),
             jevOnly: jevOnly
         )
@@ -633,6 +637,9 @@ public final class WindowsSessionAssembly: @unchecked Sendable {
         SessionCoordinatorConfiguration(interruptOnMouseMove: false, defaultLocale: Self.speechLocale(), silentMode: silentMode)
     }
 
+    #if os(Windows)
+    private static let promptConfiguration = PlannerPromptConfiguration(isWindows: true)
+
     /// The language of recognition and of the voice, from Windows itself: Foundation answers `en-001` here whatever
     /// the person's language, and Portuguese speech would be recognized as English.
     static func speechLocale() -> String {
@@ -642,9 +649,19 @@ public final class WindowsSessionAssembly: @unchecked Sendable {
         func text(_ name: [WCHAR]) -> String { String(decoding: name.prefix { $0 != 0 }, as: UTF16.self) }
         return SpeechLanguage.current().locale(preferredLanguages: personLanguages() + [text(format)], region: text(region))
     }
+    #else
+    private static let promptConfiguration = PlannerPromptConfiguration(isLinux: true)
+
+    /// The language of recognition and of the voice: the one of the session, with its region.
+    static func speechLocale() -> String {
+        let languages = Locale.preferredLanguages
+        let region = languages.compactMap { $0.components(separatedBy: "-").dropFirst().last { $0.count == 2 } }.first
+        return SpeechLanguage.current().locale(preferredLanguages: languages, region: region ?? "")
+    }
+    #endif
 
     private func agentIdentity() -> AgentProcessIdentity {
-        var names: Set<String> = ["Versailles", "versailles", "versailles-win", "VersaillesWinApp"]
+        var names: Set<String> = ["Versailles", "versailles", "versailles-win", "VersaillesWinApp", "versailles-linux", "VersaillesLinuxApp"]
         if includeConsoleHostsAsOwn {
             names.formUnion(["WindowsTerminal", "Windows Terminal", "conhost", "OpenConsole",
                              "pwsh", "powershell", "cmd", "Command Prompt"])

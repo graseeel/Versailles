@@ -3,7 +3,9 @@ import VersaillesCore
 import VersaillesPlatform
 import VersaillesProviders
 import VersaillesRuntime
+#if os(Windows)
 import WinSDK
+#endif
 
 /// Settings: what each page says and what each change does. The window only knows lines (`SettingsLine`).
 public actor WindowsSettings {
@@ -87,7 +89,7 @@ public actor WindowsSettings {
             computer: { await WindowsHardwareProfileProvider().current() },
             version: Self.installedVersion(),
             sessionPartsChanged: { assembly.sessionPartsChanged() },
-            acceptsClaudeRisk: { Self.askAboutClaudeRisk() },
+            acceptsClaudeRisk: { await Self.askAboutClaudeRisk(host) },
             setSilent: { await assembly.setSilentMode($0) },
             setShortcut: { host.setShortcut($0, name: $1) },
             test: { await ProviderConnectionTester(secretStore: assembly.secrets, transport: URLSessionTransport()).test($0) }))
@@ -96,13 +98,17 @@ public actor WindowsSettings {
     deinit { events.finish() }
 
     /// The person's yes to using their Claude plan here, asked once, with the notice the Mac app shows. "No" is the default.
-    private static func askAboutClaudeRisk() -> Bool {
+    private static func askAboutClaudeRisk(_ host: WindowsUIHost) async -> Bool {
         let consent = ClaudeCodeRiskConsent()
         if consent.isAccepted { return true }
+        #if os(Windows)
         let text = ClaudeCodeRiskNotice.body() + "\n\n" + ClaudeCodeRiskNotice.acceptButton() + "?"
         let answer = MessageBoxW(nil, wideString(text), wideString(ClaudeCodeRiskNotice.title()),
                                  UINT(MB_YESNO) | UINT(MB_ICONWARNING) | UINT(MB_DEFBUTTON2) | UINT(MB_SETFOREGROUND) | UINT(MB_TOPMOST))
         guard answer == IDYES else { return false }
+        #else
+        guard await host.ask(ClaudeCodeRiskNotice.title(), ClaudeCodeRiskNotice.body(), yes: ClaudeCodeRiskNotice.acceptButton()) else { return false }
+        #endif
         consent.accept()
         return true
     }
@@ -518,7 +524,11 @@ extension WindowsSettings {
 // MARK: - The pages
 
 extension WindowsSettings {
+    #if os(Windows)
     func text(_ portuguese: String, _ english: String) -> String { appText(portuguese, english, preferredLanguages: languages) }
+    #else
+    func text(_ portuguese: String, _ english: String) -> String { onLinux(appText(portuguese, english, preferredLanguages: languages)) }
+    #endif
 
     /// Every page, as the window draws them.
     var lines: [SettingsLine] {
@@ -577,9 +587,13 @@ extension WindowsSettings {
         let locale = OnboardingLocale.system(preferredLanguages: languages), preferences = confirmations.load()
         // Written for the Mac: its keys and its programs.
         func here(_ text: String) -> String {
-            [("Cmd+W", "Ctrl+W"), ("Cmd+Q", "Alt+F4"), ("Ajustes do Sistema", "Configurações do Windows"), ("System Settings", "Windows Settings"),
+            #if os(Linux)
+            return onLinux(text)
+            #else
+            return [("Cmd+W", "Ctrl+W"), ("Cmd+Q", "Alt+F4"), ("Ajustes do Sistema", "Configurações do Windows"), ("System Settings", "Windows Settings"),
              ("o app Senhas", "um gerenciador de senhas"), ("opening Passwords", "opening a password manager"),
              ("to Trash", "to the Recycle Bin"), ("the Trash", "the Recycle Bin")].reduce(text) { $0.replacingOccurrences(of: $1.0, with: $1.1) }
+            #endif
         }
         return [
             .page(.confirmations, title: Shared.tabTitle(locale: locale), detail: Shared.sectionFooter(locale: locale)),
@@ -612,6 +626,7 @@ extension WindowsSettings {
         ]
     }
 
+    #if os(Windows)
     private var permissionsPage: [SettingsLine] {
         let allowed = SettingsLine.status(.ok, text("Liberado", "Allowed"))
         let hears: SettingsLine = switch microphone {
@@ -632,6 +647,9 @@ extension WindowsSettings {
                        "Windows does not let Versailles act on programs opened as administrator.")),
         ]
     }
+    #else
+    private var permissionsPage: [SettingsLine] { linuxPermissionsPage(microphone) }
+    #endif
 
     private var privacyPage: [SettingsLine] {
         [
@@ -647,7 +665,11 @@ extension WindowsSettings {
     private var generalPage: [SettingsLine] {
         let about = computer.map { computer in
             let memory = (Double(computer.physicalMemoryBytes) / 1_073_741_824).rounded()
+            #if os(Windows)
             return "\(computer.chip), \(Int(memory)) GB, Windows \(computer.osVersion.patch >= 22_000 ? 11 : 10)"
+            #else
+            return "\(computer.chip), \(Int(memory)) GB, \(computer.osName) \(computer.osVersion.major).\(String(computer.osVersion.minor + 100).dropFirst())"
+            #endif
         }
         return [
             .page(.general, title: text("Geral", "General")),

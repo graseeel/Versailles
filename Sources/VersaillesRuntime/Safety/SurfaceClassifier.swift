@@ -98,6 +98,7 @@ public enum SurfaceClassifier {
         // Windows: Settings (SystemSettings.exe), the registry editor, MMC
         // and the classic Control Panel, by executable name.
         return KnownApplications.systemToolExecutableNames.contains(app.name.lowercased())
+            || app.bundleID.map { KnownApplications.systemToolDesktopNames.contains($0.lowercased()) } == true
     }
 
     /// True for dedicated password-manager applications, including Apple Passwords.

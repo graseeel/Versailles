@@ -1,6 +1,8 @@
 import Foundation
-import WinSDK
 import CWinNative
+#if os(Windows)
+import WinSDK
+#endif
 import VersaillesCore
 import VersaillesPlatform
 import VersaillesRuntime
@@ -49,6 +51,7 @@ final class DispatchSerialQueue: SerialExecutor {
 
 // MARK: - Safety gate
 
+#if os(Windows)
 extension SessionGateEnrichment {
     public static func generalPasteboardText() -> String? {
         guard OpenClipboard(nil) else { return nil }
@@ -89,6 +92,7 @@ extension WebPageReader {
         WindowsAccessibilityReader.page(of: app).map { WebPageFacts(url: $0.url, title: $0.title) }
     }
 }
+#endif
 
 // MARK: - Sound
 
@@ -118,7 +122,7 @@ public struct CoreAudioPlaybackProbe: MediaPlaybackProbing {
     /// Whether the sound of a process is something to play or pause: not a call and not a game.
     static func countsAsMedia(path: String?) -> Bool {
         guard let path = path?.lowercased() else { return true }
-        return !callApps.contains(executableStem(ofPath: path)) && !path.contains("\\steamapps\\")
+        return !callApps.contains(executableStem(ofPath: path)) && !path.contains("\\steamapps\\") && !path.contains("/steamapps/")
     }
 
     private static func processes(capturing: Bool, audibleOnly: Bool = false) -> Set<Int32>? {
@@ -147,6 +151,7 @@ public struct SystemSoundOutput: SoundOutput {
 
 // MARK: - Browser history
 
+#if os(Windows)
 /// Finds history databases by their shape in the person's application data.
 enum BrowserHistorySources {
     static func locate(environment: [String: String] = ProcessInfo.processInfo.environment) -> [URL] {
@@ -175,3 +180,4 @@ enum BrowserHistorySources {
         return found.filter { seen.insert($0).inserted && manager.fileExists(atPath: $0.path) }
     }
 }
+#endif

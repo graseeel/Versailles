@@ -20,6 +20,7 @@ struct WindowsVoiceModel: Equatable, Sendable {
     var downloadBytes: Int64 { files.reduce(Self.engine.bytes) { $0 + $1.bytes } }
 
     /// The engine both models run in. It goes beside the model, where `versailles_win_parakeet_load` looks for it.
+    #if os(Windows)
     static let engine = File(
         name: "engine.tar.bz2",
         url: "https://github.com/k2-fsa/sherpa-onnx/releases/download/v1.12.37/sherpa-onnx-v1.12.36-win-x64-shared-MT-Release-no-tts.tar.bz2",
@@ -29,6 +30,27 @@ struct WindowsVoiceModel: Equatable, Sendable {
         "sherpa-onnx-c-api.dll": "d349dfe3b1e05cd8fdafa79b990cb1e7c7c3b6b74bb04e5612a2f2132aa85345",
         "onnxruntime.dll": "102e19d55820d7609bb6deb67074a0a6cbfabb6be474b9b3013022b1459b71c7",
     ]
+    #elseif arch(arm64)
+    static let engine = File(
+        name: "engine.tar.bz2",
+        url: "https://github.com/k2-fsa/sherpa-onnx/releases/download/v1.12.37/sherpa-onnx-v1.12.36-linux-aarch64-shared-cpu-lib.tar.bz2",
+        bytes: 11_553_512, sha256: "113545d556e294e22349044d87b6e31005422f5df20b06ee2e5826dfb38d7e07")
+    static let engineFolder = "sherpa-onnx-v1.12.36-linux-aarch64-shared-cpu-lib/lib"
+    static let engineParts = [
+        "libsherpa-onnx-c-api.so": "4e6690da7c6ae66073990956a913e0d7ca4773916a24b76b746b8a7c9eaab91d",
+        "libonnxruntime.so": "839a983b46b772db920c1568870fa34d8af5830c7df576e20d6d2dffc0990b99",
+    ]
+    #else
+    static let engine = File(
+        name: "engine.tar.bz2",
+        url: "https://github.com/k2-fsa/sherpa-onnx/releases/download/v1.12.37/sherpa-onnx-v1.12.36-linux-x64-shared-no-tts-lib.tar.bz2",
+        bytes: 8_313_997, sha256: "d9adecbf1f97583275d388bc705fd6f02c47d0583ab834c6e78f1f2c62b227b1")
+    static let engineFolder = "sherpa-onnx-v1.12.36-linux-x64-shared-no-tts-lib/lib"
+    static let engineParts = [
+        "libsherpa-onnx-c-api.so": "295f7d328ad88f4aa56e3caf363cfdcb5bff4987ac4259fa8e1e5295b1a2ac3e",
+        "libonnxruntime.so": "7a6019216c8b6194101291ab8cd1ad9803f087306b10f6f0ef384c52fe879138",
+    ]
+    #endif
 
     private static func parakeet(_ name: String, _ bytes: Int64, _ sha256: String) -> File {
         File(name: name, url: "https://huggingface.co/csukuangfj/sherpa-onnx-nemo-parakeet-tdt-0.6b-v3-int8/resolve/47ae16ffe8296c615b38407145d645adf5f9e8c0/\(name)",
@@ -259,7 +281,7 @@ actor WindowsVoiceModels {
     }
 
     private static func tool(_ program: String, _ arguments: String, in folder: URL, tick: @Sendable () async -> Void = {}) async throws -> Int32 {
-        guard let handle = versailles_win_tool_start(program, arguments, folder.path.replacingOccurrences(of: "/", with: "\\")) else {
+        guard let handle = versailles_win_tool_start(program, arguments, nativePath(folder)) else {
             WindowsTrace.log("voice model: \(program) did not start")
             throw Failure.download
         }

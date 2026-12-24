@@ -1,0 +1,67 @@
+import Foundation
+import Testing
+import VersaillesCore
+@testable import VersaillesLinux
+
+@Suite("What programs show on Linux")
+struct LinuxTreeTests {
+    private func node(_ role: Int, _ states: AccessibleStates = AccessibleStates(.enabled), name: String = "", text: String? = nil,
+                      actions: [String] = [], range: [Double]? = nil) -> AccessibleNode {
+        AccessibleNode(object: Accessible(program: ":1.5", path: "/a/1"), role: role, states: states, name: name, text: text, actions: actions, range: range)
+    }
+
+    private func element(_ node: AccessibleNode) -> ScreenElement {
+        node.element(kind: .of(role: node.role, states: node.states), frame: nil, parent: nil, app: nil)
+    }
+
+    @Test("The words of a password never leave the program that holds it")
+    func password() {
+        let secret = element(node(AccessibleKind.passwordText, AccessibleStates(.enabled, .editable, .focused), name: "Password", text: "invented"))
+        #expect(secret.subrole == "AXSecureTextField")
+        #expect(secret.value == nil)
+        #expect(secret.title == "Password")
+        #expect(!String(describing: secret).contains("invented"))
+    }
+
+    @Test("A field says what is in it; a label has it as its name")
+    func fields() {
+        let field = element(node(79, AccessibleStates(.enabled, .editable), text: "hello"))
+        #expect((field.role, field.value, field.title) == (.textField, "hello", nil))
+        let area = element(node(61, AccessibleStates(.enabled, .editable, .multiLine), text: "a\nb"))
+        #expect(area.role == .textArea)
+        let label = element(node(29, name: "Total"))
+        #expect((label.role, label.title, label.value) == (.staticText, "Total", nil))
+    }
+
+    @Test("Switches and boxes say whether they are on")
+    func toggles() {
+        #expect(element(node(130, AccessibleStates(.enabled, .checked))).value == "1")
+        #expect(element(node(7)).value == "0")
+    }
+
+    @Test("A click is found under the many names it has, and the menu of the right button is never one")
+    func actions() {
+        #expect(AccessibleAction.index(of: "AXPress", among: ["menu.popup", "Click"]) == 1)
+        #expect(AccessibleAction.index(of: "AXPress", among: ["clipboard.copy", "selection.delete"]) == nil)
+        #expect(AccessibleAction.index(of: "AXShowMenu", among: ["press", "showContextMenu"]) == 1)
+        #expect(element(node(43, name: "OK", actions: ["click"])).actions == ["AXPress"])
+    }
+
+    @Test("States and identities as they come over the bus")
+    func wire() {
+        let states = AccessibleStates(.list([.number(Double(1 << 12)), .number(Double(1 << 9))]))
+        #expect(states.contains(.focused) && states.contains(.checkable) && !states.contains(.enabled))
+        let object = Accessible(program: ":1.5", path: "/org/a11y/atspi/accessible/7")
+        #expect(Accessible(object.id) == object)
+        #expect(Accessible(.list([.text(":1.5"), .text(Accessible.nowhere)])) == nil)
+    }
+
+    @Test("What is left of a place behind a window")
+    func covered() {
+        let field = Rect(x: 0, y: 0, width: 10, height: 10)
+        #expect(uncovered(field, by: Rect(x: 20, y: 0, width: 5, height: 5)) == [field])
+        #expect(uncovered(field, by: Rect(x: -5, y: -5, width: 50, height: 50)).isEmpty)
+        let left = uncovered(field, by: Rect(x: 2, y: 2, width: 4, height: 4))
+        #expect(left.reduce(0) { $0 + $1.size.width * $1.size.height } == 84)
+    }
+}

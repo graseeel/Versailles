@@ -7,7 +7,11 @@
 
 #include "versailles_win_native.h"
 
+#ifdef _WIN32
 #include <windows.h>
+#else
+#include <dlfcn.h>
+#endif
 
 #include <cstdlib>
 #include <cstring>
@@ -22,6 +26,7 @@ bool isKnownEngine(const char* version) {
     return version && (std::strcmp(version, "1.12.36") == 0 || std::strcmp(version, "1.12.37") == 0);
 }
 
+#ifdef _WIN32
 // The engine opens some of its files by the ANSI name, so a folder such as C:/Users/José fails. It gets bare file
 // names instead, with that folder as the current one while it loads.
 struct CurrentFolder {
@@ -32,6 +37,7 @@ struct CurrentFolder {
     }
     ~CurrentFolder() { if (changed) SetCurrentDirectoryW(before); }
 };
+#endif
 
 // The start of SherpaOnnxOfflineRecognizerConfig (sherpa-onnx/c-api/c-api.h, Apache 2.0). It changes between
 // versions, so no other version of the engine is accepted.
@@ -48,6 +54,12 @@ struct RecognizerConfig {
     void* rest[128]; // other models and decoding options, larger than the real one: zero is the engine's default
 };
 
+#ifdef _WIN32
+char* versailles_strdup(const char* text) { return _strdup(text); }
+#else
+char* versailles_strdup(const char* text) { return strdup(text); }
+#endif
+
 struct Result {
     const char* text; // the fields after it are not read
 };
@@ -63,6 +75,7 @@ struct Engine {
     void (*destroyResult)(const Result*) = nullptr;
 };
 
+#ifdef _WIN32
 std::wstring wide(const char* utf8) {
     int count = MultiByteToWideChar(CP_UTF8, 0, utf8, -1, nullptr, 0);
     std::wstring text(count > 0 ? count - 1 : 0, L'\0');
@@ -75,15 +88,29 @@ bool find(HMODULE library, const char* name, F& function) {
     function = reinterpret_cast<F>(reinterpret_cast<void*>(GetProcAddress(library, name)));
     return function != nullptr;
 }
+#else
+using HMODULE = void*;
+
+template <typename F>
+bool find(HMODULE library, const char* name, F& function) {
+    function = reinterpret_cast<F>(dlsym(library, name));
+    return function != nullptr;
+}
+#endif
 
 } // namespace
 
 void* versailles_win_parakeet_load(const char* folder_utf8, int threads) {
     if (!folder_utf8) return nullptr;
     const std::string folder(folder_utf8);
+#ifdef _WIN32
     // Windows has an onnxruntime.dll of its own: the one beside the engine comes first.
     HMODULE library = LoadLibraryExW(wide((folder + "\\sherpa-onnx-c-api.dll").c_str()).c_str(), nullptr,
                                      LOAD_LIBRARY_SEARCH_DLL_LOAD_DIR | LOAD_LIBRARY_SEARCH_SYSTEM32);
+#else
+    // The engine looks for the other library in its own folder first.
+    HMODULE library = dlopen((folder + "/libsherpa-onnx-c-api.so").c_str(), RTLD_NOW | RTLD_LOCAL);
+#endif
     if (!library) return nullptr;
     Engine engine;
     const char* (*version)() = nullptr;
@@ -97,25 +124,38 @@ void* versailles_win_parakeet_load(const char* folder_utf8, int threads) {
         && find(library, "SherpaOnnxDecodeOfflineStream", engine.decode)
         && find(library, "SherpaOnnxGetOfflineStreamResult", engine.result)
         && find(library, "SherpaOnnxDestroyOfflineRecognizerResult", engine.destroyResult)) {
+#ifdef _WIN32
         // The process has one current folder. Whoever tries one model and then the other has both loading, and each would
         // find files of the other.
         static std::mutex loading;
         std::lock_guard<std::mutex> lock(loading);
         const auto current = std::make_unique<CurrentFolder>(wide(folder_utf8));
+        const bool isThere = current->changed;
+        const std::string place;
+#else
+        const bool isThere = true;
+        const std::string place = folder + "/";
+#endif
+        const std::string encoder = place + "encoder.int8.onnx", decoder = place + "decoder.int8.onnx",
+                          joiner = place + "joiner.int8.onnx", tokens = place + "tokens.txt";
         RecognizerConfig config{};
         config.sampleRate = 16000;
         config.featureSize = 80;
-        config.encoder = "encoder.int8.onnx";
-        config.decoder = "decoder.int8.onnx";
-        config.joiner = "joiner.int8.onnx";
-        config.tokens = "tokens.txt";
+        config.encoder = encoder.c_str();
+        config.decoder = decoder.c_str();
+        config.joiner = joiner.c_str();
+        config.tokens = tokens.c_str();
         config.threads = threads;
         config.provider = "cpu";
         config.modelType = "nemo_transducer";
-        if (current->changed) engine.recognizer = create(&config);
+        if (isThere) engine.recognizer = create(&config);
     }
     if (!engine.recognizer) {
+#ifdef _WIN32
         FreeLibrary(library);
+#else
+        dlclose(library);
+#endif
         return nullptr;
     }
     return new Engine(engine);
@@ -129,7 +169,7 @@ char* versailles_win_parakeet_transcribe(void* handle, const float* samples, int
     engine->accept(stream, sample_rate, samples, count);
     engine->decode(engine->recognizer, stream);
     const Result* result = engine->result(stream);
-    char* text = result && result->text ? _strdup(result->text) : nullptr;
+    char* text = result && result->text ? versailles_strdup(result->text) : nullptr;
     if (result) engine->destroyResult(result);
     engine->destroyStream(stream);
     return text;

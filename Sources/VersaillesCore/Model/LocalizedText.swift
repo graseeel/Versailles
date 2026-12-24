@@ -11,6 +11,8 @@ package func localizedText(_ portuguese: String, _ english: String,
 package enum SystemNames {
     #if os(Windows)
     package static let system = "Windows", computer = "PC", browser = "Edge"
+    #elseif os(Linux)
+    package static let system = "Linux", computer = "PC", browser = "Firefox"
     #else
     package static let system = "macOS", computer = "Mac", browser = "Safari"
     #endif

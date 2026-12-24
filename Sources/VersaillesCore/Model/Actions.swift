@@ -107,8 +107,9 @@ public enum KeyName: String, CaseIterable, Hashable, Codable, Sendable {
     case volumeUp = "volume-up"
     case volumeDown = "volume-down"
     case volumeMute = "volume-mute"
-    #if os(Windows)
-    /// What only the Windows key does, by what it does: the whole screen saved to a file, the desktop, the Start menu.
+    #if os(Windows) || os(Linux)
+    /// What only the Windows key does, by what it does: the whole screen saved to a file, the desktop, the Start menu
+    /// (on Linux, where the programs are searched for).
     /// Nothing else of that key can be written (Win+R runs a command, Win+L locks the person out).
     case printScreen = "print-screen"
     case showDesktop = "show-desktop"
@@ -120,7 +121,7 @@ public enum KeyName: String, CaseIterable, Hashable, Codable, Sendable {
     public var isSystemKey: Bool {
         switch self {
         case .mediaPlayPause, .mediaNext, .mediaPrevious, .volumeUp, .volumeDown, .volumeMute: true
-        #if os(Windows)
+        #if os(Windows) || os(Linux)
         case .printScreen, .showDesktop, .startMenu: true
         #endif
         default: false

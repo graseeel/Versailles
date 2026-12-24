@@ -17,8 +17,13 @@
 
 #include <stddef.h>
 #include <stdint.h>
+#ifdef _WIN32
 // The SQLite that comes with Windows.
 #include <winsqlite/winsqlite3.h>
+#else
+// On Linux only what the shared code uses is there, in the folder `linux`.
+#include <sqlite3.h>
+#endif
 
 #ifdef __cplusplus
 extern "C" {

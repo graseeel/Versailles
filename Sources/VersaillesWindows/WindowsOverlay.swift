@@ -35,6 +35,7 @@ public enum WindowsUIAction: Sendable, Equatable {
     case settingsChanged(String)
 }
 
+#if os(Windows)
 /// Owns the native Win32 UI thread created by `versailles_win_ui_start`.
 ///
 /// Every `versailles_win_ui_*` entry point is safe to call from any thread:
@@ -230,6 +231,8 @@ public final class WindowsUIHost: @unchecked Sendable {
         return versailles_win_ui_set_hotkey(handle, shortcut.modifiers, shortcut.key, name) != 0
     }
 }
+
+#endif
 
 /// The agent's floating UI: status pill, highlights, pointer guide and
 /// interactive confirmations, backed by `WindowsUIHost`.

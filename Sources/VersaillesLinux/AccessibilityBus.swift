@@ -1,0 +1,427 @@
+import Foundation
+import VersaillesCore
+import VersaillesPlatform
+
+/// Talks to the programs through their accessibility bus (AT-SPI), as a screen reader does. Asks for many objects at once:
+/// one by one, a web page would take seconds.
+final class AccessibilityBus: Sendable {
+    private enum Interface {
+        static let accessible = "org.a11y.atspi.Accessible", component = "org.a11y.atspi.Component", text = "org.a11y.atspi.Text"
+        static let editable = "org.a11y.atspi.EditableText", action = "org.a11y.atspi.Action", value = "org.a11y.atspi.Value"
+        static let selection = "org.a11y.atspi.Selection", collection = "org.a11y.atspi.Collection"
+        static let registry = "org.a11y.atspi.Registry"
+    }
+
+    /// The coordinates of the object's own window: on Wayland no program knows where its window is on the screen.
+    private static let ofWindow = BusArgument.unsigned(1)
+    /// So that a long page does not fill the queue of the bus.
+    private static let atOnce = 300
+
+    private actor Connection {
+        private var opening: Task<SessionBus, Error>?
+        /// The names on the bus whose process is known.
+        var processes: [String: Int32] = [:]
+
+        func bus() async throws -> SessionBus {
+            if let opening { return try await opening.value }
+            let task = Task {
+                // Programs only fill their trees once somebody says that they are read.
+                _ = try? await SessionBus.session.call("org.a11y.Bus", "/org/a11y/bus", "org.freedesktop.DBus.Properties", "Set",
+                    [.text("org.a11y.Status"), .text("IsEnabled"), .boxed(.flag(true))])
+                let answer = try await SessionBus.session.call("org.a11y.Bus", "/org/a11y/bus", "org.a11y.Bus", "GetAddress", timeout: .seconds(5))
+                let bus = SessionBus(address: answer[0]?.text ?? "")
+                guard bus.isOpen else { throw VersaillesError.system(operation: "accessibility.bus", code: 0) }
+                return bus
+            }
+            opening = task
+            do { return try await task.value } catch { opening = nil; throw error }
+        }
+
+        func process(of name: String, on bus: SessionBus) async -> Int32? {
+            if let known = processes[name] { return known }
+            guard let pid = try? await bus.process(of: name) else { return nil }
+            processes[name] = pid
+            return pid
+        }
+    }
+
+    private let connection = Connection()
+
+    // MARK: One question
+
+    private func ask(_ object: Accessible, _ interface: String, _ method: String, _ arguments: [BusArgument] = [],
+                     timeout: Duration = .seconds(1)) async throws -> BusValue {
+        try await connection.bus().call(object.program, object.path, interface, method, arguments, timeout: timeout)
+    }
+
+    private func property(_ object: Accessible, _ interface: String, _ name: String) async -> BusValue? {
+        try? await ask(object, "org.freedesktop.DBus.Properties", "Get", [.text(interface), .text(name)])[0]
+    }
+
+    func role(of object: Accessible) async -> Int? {
+        try? await ask(object, Interface.accessible, "GetRole")[0]?.number.map { Int($0) }
+    }
+
+    /// Nil when the object is not there any more.
+    func states(of object: Accessible) async -> AccessibleStates? {
+        guard let answer = try? await ask(object, Interface.accessible, "GetState")[0] else { return nil }
+        let states = AccessibleStates(answer)
+        return states.contains(.defunct) ? nil : states
+    }
+
+    func parent(of object: Accessible) async -> Accessible? { Accessible(await property(object, Interface.accessible, "Parent")) }
+
+    func children(of object: Accessible) async -> [Accessible] {
+        ((try? await ask(object, Interface.accessible, "GetChildren", timeout: .seconds(2)))?[0]?.list ?? []).compactMap(Accessible.init)
+    }
+
+    func name(of object: Accessible) async -> String { await property(object, Interface.accessible, "Name")?.text ?? "" }
+
+    func extents(of object: Accessible) async -> Rect? {
+        guard let answer = try? await ask(object, Interface.component, "GetExtents", [Self.ofWindow])[0] else { return nil }
+        return try? Rect(numbers: answer.list.compactMap(\.number))
+    }
+
+    func text(of object: Accessible, limit: Int32 = -1) async -> String? {
+        try? await ask(object, Interface.text, "GetText", [.int(0), .int(limit)])[0]?.text
+    }
+
+    func actions(of object: Accessible) async -> [String] {
+        guard let count = await property(object, Interface.action, "NActions")?.number, count > 0 else { return [] }
+        return await withTaskGroup(of: (Int, String).self) { group in
+            for index in 0..<min(Int(count), 24) {
+                group.addTask { (index, (try? await self.ask(object, Interface.action, "GetName", [.int(Int32(index))]))?[0]?.text ?? "") }
+            }
+            return await group.reduce(into: []) { $0.append($1) }.sorted { $0.0 < $1.0 }.map(\.1)
+        }
+    }
+
+    func range(of object: Accessible) async -> [Double]? {
+        async let value = property(object, Interface.value, "CurrentValue")?.number
+        async let least = property(object, Interface.value, "MinimumValue")?.number
+        async let most = property(object, Interface.value, "MaximumValue")?.number
+        guard let value = await value, let least = await least, let most = await most else { return nil }
+        return [value, least, most]
+    }
+
+    private func placeholder(of object: Accessible) async -> String? {
+        guard let answer = try? await ask(object, Interface.accessible, "GetAttributes") else { return nil }
+        return answer[0]?["placeholder-text"]?.text ?? answer[0]?["placeholder"]?.text
+    }
+
+    /// The address of a page.
+    func address(of page: Accessible) async -> String? {
+        let answer = try? await ask(page, "org.a11y.atspi.Document", "GetAttributeValue", [.text("DocURL")])
+        if let text = answer?[0]?.text, !text.isEmpty { return text }
+        return (try? await ask(page, "org.a11y.atspi.Document", "GetAttributeValue", [.text("URI")]))?[0]?.text
+    }
+
+    // MARK: One object
+
+    /// The first half says whether the object matters; the second, what it says.
+    private func outline(_ object: Accessible, parent: Int?, depth: Int) async -> AccessibleNode? {
+        async let role = role(of: object)
+        async let extents = extents(of: object)
+        async let interfaces = try? ask(object, Interface.accessible, "GetInterfaces")[0]
+        guard let states = await states(of: object), let role = await role else { return nil }
+        var node = AccessibleNode(object: object, role: role, states: states)
+        node.interfaces = Set((await interfaces?.list ?? []).compactMap(\.text))
+        node.extents = await extents
+        (node.parent, node.depth) = (parent, depth)
+        return node
+    }
+
+    /// - Parameter wholeText: of a field just written into; a long document is otherwise read up to a point.
+    private func filled(_ outline: AccessibleNode, wholeText: Bool = false) async -> AccessibleNode {
+        let object = outline.object
+        let isField = [11, 52, 60, 61, 76, 77, 79, 94, 96].contains(outline.role) || outline.states.contains(.editable)
+        async let name = name(of: object)
+        async let description = property(object, Interface.accessible, "Description")?.text
+        async let actions = outline.offers(Interface.action) ? actions(of: object) : []
+        async let range = outline.offers(Interface.value) && AccessibleKind.withRange.contains(outline.role) ? range(of: object) : nil
+        // What is in a password field is not asked for, not even to be thrown away.
+        async let text = !outline.isSecret && outline.offers(Interface.text) && (isField || AccessibleKind.wordsInText.contains(outline.role))
+            ? text(of: object, limit: wholeText ? -1 : 20_000) : nil
+        async let placeholder = isField ? placeholder(of: object) : nil
+        var node = outline
+        node.name = await name
+        node.description = await description ?? ""
+        node.actions = await actions
+        node.range = await range
+        node.text = await text
+        node.placeholder = await placeholder
+        return node
+    }
+
+    func node(_ object: Accessible, wholeText: Bool = false) async -> AccessibleNode? {
+        guard let outline = await outline(object, parent: nil, depth: 0) else { return nil }
+        return await filled(outline, wholeText: wholeText)
+    }
+
+    // MARK: Many
+
+    struct Tree: Sendable {
+        /// In reading order, each after its parent.
+        var nodes: [AccessibleNode] = []
+        var truncated = false
+        /// Something of a page is there but beyond what its window shows.
+        var leftOutOffscreen = false
+    }
+
+    /// Reads a window level by level.
+    /// - Parameter maxInPage: how many elements of web pages, apart from the limit of the others.
+    func tree(from root: Accessible, maxElements: Int, maxInPage: Int? = nil, maxDepth: Int, includeOffscreen: Bool) async -> Tree {
+        guard let first = await outline(root, parent: nil, depth: 0) else { return Tree() }
+        var tree = Tree()
+        var nodes = [first], inPage = [first.role == AccessibleKind.webDocument], level = [0]
+        var left = maxElements - 1, leftInPage = maxInPage ?? maxElements
+        let area = first.extents
+        while !level.isEmpty, nodes[level[0]].depth < maxDepth {
+            var next: [Int] = []
+            let families = await together(level.filter { mayHaveChildren(nodes[$0]) }) { [nodes] in ($0, await self.children(of: nodes[$0].object)) }
+            let asked = families.flatMap { parent, children in children.map { (parent, $0) } }
+            let depth = nodes[level[0]].depth + 1
+            for start in stride(from: 0, to: asked.count, by: Self.atOnce) {
+                guard left > 0 || leftInPage > 0, !Task.isCancelled else { tree.truncated = true; break }
+                let part = Array(asked[start..<min(asked.count, start + Self.atOnce)])
+                let read = await together(part) { await self.outline($0.1, parent: $0.0, depth: depth) }
+                for case let node? in read {
+                    let page = inPage[node.parent!] || node.role == AccessibleKind.webDocument
+                    if !includeOffscreen, isOffscreen(node, in: area) {
+                        tree.leftOutOffscreen = tree.leftOutOffscreen || (page && node.states.contains(.visible))
+                        continue
+                    }
+                    guard page ? leftInPage > 0 : left > 0 else { tree.truncated = true; continue }
+                    if page { leftInPage -= 1 } else { left -= 1 }
+                    next.append(nodes.count)
+                    nodes.append(node)
+                    inPage.append(page)
+                }
+            }
+            level = next
+        }
+        let filled = await together(nodes) { await self.filled($0) }
+        return Tree(nodes: Self.inReadingOrder(filled), truncated: tree.truncated, leftOutOffscreen: tree.leftOutOffscreen)
+    }
+
+    /// ponytail: a spreadsheet says it has millions of cells and is read as one element; its visible cells need the table
+    /// interface (`GetAccessibleAt`), to add when somebody works in one.
+    private func mayHaveChildren(_ node: AccessibleNode) -> Bool { !node.states.contains(.managesDescendants) || node.role != 55 && node.role != 92 }
+
+    private func isOffscreen(_ node: AccessibleNode, in area: Rect?) -> Bool {
+        guard node.states.contains(.showing) else { return true }
+        guard let area, let extents = node.extents, extents.size.width > 0, extents.size.height > 0 else { return false }
+        return extents.intersection(area) == nil
+    }
+
+    private static func inReadingOrder(_ nodes: [AccessibleNode]) -> [AccessibleNode] {
+        var children = [[Int]](repeating: [], count: nodes.count)
+        for (index, node) in nodes.enumerated() { if let parent = node.parent { children[parent].append(index) } }
+        var ordered: [AccessibleNode] = [], pending = nodes.isEmpty ? [] : [(0, Int?.none)]
+        while let (index, parent) = pending.popLast() {
+            var node = nodes[index]
+            node.parent = parent
+            pending += children[index].reversed().map { ($0, ordered.count) }
+            ordered.append(node)
+        }
+        return ordered
+    }
+
+    /// Asks about all of them at the same time, and gives the answers in the same order.
+    private func together<Item: Sendable, Answer: Sendable>(_ items: [Item], _ ask: @escaping @Sendable (Item) async -> Answer) async -> [Answer] {
+        var answers: [(Int, Answer)] = []
+        for start in stride(from: 0, to: items.count, by: Self.atOnce) {
+            await withTaskGroup(of: (Int, Answer).self) { group in
+                for index in start..<min(items.count, start + Self.atOnce) { group.addTask { (index, await ask(items[index])) } }
+                for await answer in group { answers.append(answer) }
+            }
+        }
+        return answers.sorted { $0.0 < $1.0 }.map(\.1)
+    }
+
+    // MARK: Programs and their windows
+
+    struct Window: Sendable {
+        var object: Accessible
+        var title: String
+        var states: AccessibleStates
+        var extents: Rect?
+    }
+
+    func programs() async -> [Accessible] {
+        await children(of: Accessible(program: Interface.registry, path: "/org/a11y/atspi/accessible/root"))
+    }
+
+    func process(of object: Accessible) async -> Int32? {
+        guard let bus = try? await connection.bus() else { return nil }
+        return await connection.process(of: object.program, on: bus)
+    }
+
+    func windows(of program: Accessible) async -> [Window] {
+        await together(await children(of: program)) { object in
+            async let title = self.name(of: object)
+            async let extents = self.extents(of: object)
+            return Window(object: object, title: await title, states: await self.states(of: object) ?? AccessibleStates(), extents: await extents)
+        }
+    }
+
+    /// The object of a window the shell tells of. One of another container (Flatpak) has another process on the bus: it is
+    /// then known by its title and size.
+    func window(for window: ShellWindow) async -> Window? {
+        let all = await together(await programs()) { ($0, await self.process(of: $0)) }
+        let own = all.filter { $0.1 == window.pid }.map(\.0)
+        for programs in [own, own.isEmpty ? all.map(\.0) : []] where !programs.isEmpty {
+            let windows = await together(programs) { await self.windows(of: $0) }.flatMap { $0 }
+            let sameSize = { (candidate: Window) in candidate.extents.map { abs($0.size.width - window.frame.size.width) < 2
+                && abs($0.size.height - window.frame.size.height) < 2 } ?? false }
+            let titled = windows.filter { $0.title == window.title && !window.title.isEmpty }
+            if let found = titled.first(where: sameSize) ?? titled.first { return found }
+            guard !own.isEmpty else { continue }
+            if let found = windows.filter({ $0.states.contains(.showing) }).first(where: sameSize)
+                ?? windows.first(where: { $0.states.contains(.active) }) ?? windows.first(where: { $0.states.contains(.showing) }) { return found }
+        }
+        return nil
+    }
+
+    /// The window that holds an object, the last before the program itself.
+    func root(of object: Accessible) async -> Accessible? {
+        var current = object
+        for _ in 0..<80 {
+            guard let parent = await parent(of: current) else { return nil }
+            if await role(of: parent) == AccessibleKind.application { return current }
+            current = parent
+        }
+        return nil
+    }
+
+    func isInside(_ object: Accessible, of ancestor: Accessible) async -> Bool {
+        var current: Accessible? = object
+        for _ in 0..<80 {
+            guard let here = current else { return false }
+            if here == ancestor { return true }
+            current = await parent(of: here)
+        }
+        return false
+    }
+
+    /// What is at a point of a window, the innermost.
+    func object(at point: Point, in window: Accessible) async -> Accessible? {
+        guard point.x.isFinite, point.y.isFinite, abs(point.x) < 1e6, abs(point.y) < 1e6 else { return nil }
+        var found: Accessible?, current = window
+        for _ in 0..<80 {
+            guard let answer = try? await ask(current, Interface.component, "GetAccessibleAtPoint",
+                                              [.int(Int32(point.x)), .int(Int32(point.y)), Self.ofWindow]),
+                  let inner = Accessible(answer[0]), inner != current else { break }
+            (found, current) = (inner, inner)
+        }
+        return found
+    }
+
+    /// The object with the keyboard in a window: only what shows is looked into.
+    func focused(in window: Accessible) async -> Accessible? {
+        var level = [window], found: Accessible?
+        for _ in 0..<80 where !level.isEmpty {
+            let children = await together(level) { await self.children(of: $0) }.flatMap { $0 }
+            let states = await together(children) { ($0, await self.states(of: $0)) }
+            // The one inside: a list and its row may both say they have it.
+            found = states.first { $0.1?.contains(.focused) == true }?.0 ?? found
+            level = states.filter { $0.1?.contains(.showing) == true && $0.1?.contains(.managesDescendants) == false }.map(\.0)
+            if let found, level.contains(found) { level = [found] }
+        }
+        return found
+    }
+
+    /// Every object with the role 40 (a password field), whatever its states, attributes and interfaces: the roles are a set
+    /// of bits, 32 in each number.
+    private static let passwordFields: [BusArgument] = [
+        .written(type: "(aiia{ss}iaiiasib)", "([0, 0], 1, {}, 1, [0, \(1 << (AccessibleKind.passwordText - 32)), 0, 0], 2, [], 1, false)"),
+        .unsigned(1), .int(0), .flag(true),
+    ]
+
+    /// The password fields that show in a window.
+    func secrets(in window: Accessible) async -> [Rect] {
+        // Firefox, Chrome and GTK 3 look for them by themselves, all at once.
+        if let answer = try? await ask(window, Interface.collection, "GetMatches", Self.passwordFields, timeout: .seconds(2)) {
+            let objects = (answer[0]?.list ?? []).compactMap(Accessible.init)
+            let rects = await together(objects) { ($0, await self.states($0)) }
+            return rects.filter { $0.1.0?.contains(.showing) == true }.compactMap(\.1.1)
+        }
+        let tree = await tree(from: window, maxElements: 1500, maxDepth: 60, includeOffscreen: false)
+        return tree.nodes.filter(\.isSecret).compactMap(\.extents)
+    }
+
+    private func states(_ object: Accessible) async -> (AccessibleStates?, Rect?) {
+        async let states = states(of: object)
+        async let extents = extents(of: object)
+        return (await states, await extents)
+    }
+
+    // MARK: Acting
+
+    enum Outcome: Sendable { case done, notSent, unconfirmed }
+
+    private func act(_ object: Accessible, _ interface: String, _ method: String, _ arguments: [BusArgument]) async -> Outcome {
+        guard let answer = try? await ask(object, interface, method, arguments, timeout: .seconds(3)) else { return .unconfirmed }
+        return answer[0]?.flag == false ? .notSent : .done
+    }
+
+    func perform(_ index: Int, on object: Accessible) async -> Outcome { await act(object, Interface.action, "DoAction", [.int(Int32(index))]) }
+    func takeKeyboard(_ object: Accessible) async -> Outcome { await act(object, Interface.component, "GrabFocus", []) }
+    func write(_ text: String, into object: Accessible) async -> Outcome { await act(object, Interface.editable, "SetTextContents", [.text(text)]) }
+
+    func set(_ value: Double, on object: Accessible) async -> Outcome {
+        do {
+            _ = try await ask(object, "org.freedesktop.DBus.Properties", "Set",
+                              [.text(Interface.value), .text("CurrentValue"), .boxed(.number(value))], timeout: .seconds(3))
+            return .done
+        } catch { return .unconfirmed }
+    }
+
+    /// Selects a row of a list. Nil when the list lets nobody do it.
+    func select(_ object: Accessible) async -> Outcome? {
+        guard let list = await parent(of: object),
+              let place = try? await ask(object, Interface.accessible, "GetIndexInParent")[0]?.number, place >= 0,
+              let offered = try? await ask(list, Interface.accessible, "GetInterfaces")[0],
+              offered.list.contains(.text(Interface.selection)) else { return nil }
+        return await act(list, Interface.selection, "SelectChild", [.int(Int32(place))])
+    }
+
+    // MARK: What changes
+
+    private static let events = [
+        "object:state-changed:focused", "object:state-changed:showing", "object:state-changed:checked", "object:state-changed:selected",
+        "object:children-changed", "object:text-changed", "object:property-change:accessible-name",
+        "object:property-change:accessible-value", "window",
+    ]
+
+    /// Asks the programs to tell what changes in them, until `task` ends: they only do it, and only cost, while somebody asks.
+    func changes(of process: Int32?, _ heard: @escaping @Sendable (AccessibilityChange.Kind, String) -> Void) async -> [SessionBus.Subscription] {
+        guard let bus = try? await connection.bus() else { return [] }
+        var program: String?
+        if let process {
+            program = await together(await programs()) { ($0, await self.process(of: $0)) }.first { $0.1 == process }?.0.program
+        }
+        let subscriptions = ["Object", "Window"].map { group in
+            bus.listen(from: program, interface: "org.a11y.atspi.Event.\(group)") { signal in
+                switch (signal.member, signal.values[0]?.text) {
+                case ("StateChanged", "focused"): if signal.values[1]?.number == 1 { heard(.focusChanged, signal.sender) }
+                case ("StateChanged", "checked"), ("StateChanged", "selected"), ("TextChanged", _), ("PropertyChange", "accessible-value"):
+                    heard(.valueChanged, signal.sender)
+                case ("Create", _): heard(.windowCreated, signal.sender)
+                case ("Destroy", _), ("Close", _): heard(.windowClosed, signal.sender)
+                case ("Activate", _): heard(.applicationActivated, signal.sender)
+                case ("Deactivate", _): heard(.applicationDeactivated, signal.sender)
+                default: heard(.treeChanged, signal.sender)
+                }
+            }
+        }
+        for event in Self.events { _ = try? await registry("RegisterEvent", event, on: bus) }
+        return subscriptions + [SessionBus.Subscription { [self] in
+            Task { for event in Self.events { _ = try? await registry("DeregisterEvent", event, on: bus) } }
+        }]
+    }
+
+    private func registry(_ method: String, _ event: String, on bus: SessionBus) async throws {
+        try await bus.call(Interface.registry, "/org/a11y/atspi/registry", Interface.registry, method, [.text(event)])
+    }
+}

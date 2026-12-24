@@ -244,7 +244,11 @@ public final class WindowsAudioOutput: AudioOutput, @unchecked Sendable {
 public final class WindowsSapiTextToSpeechProvider: TextToSpeechProvider, @unchecked Sendable {
     public let id = ProviderID(rawValue: "windows-sapi-tts")
     public let kind: ProviderKind = .textToSpeech
+    #if os(Windows)
     public let displayName = "Windows Speech (SAPI)"
+    #else
+    public let displayName = "eSpeak NG"
+    #endif
     /// `.audioOutput` is not a Capability case; textToSpeech is the
     /// capability this provider satisfies.
     public let capabilities: Set<Capability> = [.textToSpeech]

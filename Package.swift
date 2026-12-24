@@ -1,6 +1,6 @@
 // swift-tools-version: 6.0
 import PackageDescription
-#if os(Windows)
+#if os(Windows) || os(Linux)
 import Foundation
 #endif
 
@@ -41,7 +41,7 @@ var targets: [Target] = [
     ),
 ]
 
-#if os(Windows)
+#if os(Windows) || os(Linux)
 // The parts of the Mac layer that touch no Apple framework, or guard the ones that do: one copy of each rule.
 let shared = [
     "VersaillesMac/AppShell/HeardVoice.swift",
@@ -57,9 +57,15 @@ func inside(_ folder: String) -> [String] {
         .map { folder.isEmpty ? $0 : folder + "/" + $0 }
 }
 let sharedFolders = Set(shared.map { $0.split(separator: "/").dropLast().joined(separator: "/") })
-let notShared = (inside("") + inside("VersaillesMac") + sharedFolders.sorted().flatMap(inside)).filter {
-    $0 != "VersaillesWindows" && $0 != "VersaillesMac" && !sharedFolders.contains($0) && !shared.contains($0)
+func notShared(with layer: String, also more: [String] = []) -> [String] {
+    (inside("") + inside("VersaillesMac") + sharedFolders.sorted().flatMap(inside) + (more.isEmpty ? [] : inside("VersaillesWindows"))).filter {
+        $0 != layer && $0 != "VersaillesMac" && !sharedFolders.contains($0) && !(shared + more).contains($0)
+            && (more.isEmpty || $0 != "VersaillesWindows")
+    }
 }
+#endif
+
+#if os(Windows)
 targets += [
     .target(
         name: "CWinUIA",
@@ -71,6 +77,7 @@ targets += [
         name: "CWinNative",
         dependencies: [],
         path: "Sources/CWinNative",
+        exclude: ["linux"],
         linkerSettings: [
             .linkedLibrary("user32"),
             .linkedLibrary("gdi32"),
@@ -90,7 +97,7 @@ targets += [
             .linkedLibrary("wtsapi32"),
         ]
     ),
-    .target(name: "VersaillesWindows", dependencies: ["VersaillesCore", "VersaillesPlatform", "VersaillesProviders", "VersaillesRuntime", "CWinUIA", "CWinNative"], path: "Sources", exclude: notShared, sources: ["VersaillesWindows"] + shared),
+    .target(name: "VersaillesWindows", dependencies: ["VersaillesCore", "VersaillesPlatform", "VersaillesProviders", "VersaillesRuntime", "CWinUIA", "CWinNative"], path: "Sources", exclude: notShared(with: "VersaillesWindows"), sources: ["VersaillesWindows"] + shared),
     .executableTarget(name: "versailles-win", dependencies: ["VersaillesCore", "VersaillesPlatform", "VersaillesProviders", "VersaillesRuntime", "VersaillesWindows"], path: "Sources/versailles-win"),
     .executableTarget(name: "VersaillesWinApp", dependencies: ["VersaillesCore", "VersaillesPlatform", "VersaillesProviders", "VersaillesRuntime", "VersaillesWindows"], path: "Sources/VersaillesWinApp"),
     .testTarget(
@@ -106,6 +113,40 @@ targets += [
         path: "Tests/VersaillesWindowsTests"
     ),
 ]
+#endif
+
+#if os(Linux)
+// The desktop part needs the libraries of the desktop (`docs/linux.md`). A computer without them, such as the container of
+// the CI, still builds and tests everything portable.
+let hasDesktopLibraries = ["glib-2.0/gio/gio.h", "libsecret-1/libsecret/secret.h", "png.h", "turbojpeg.h", "pulse/simple.h", "sqlite3.h"].allSatisfy {
+    FileManager.default.fileExists(atPath: "/usr/include/" + $0)
+}
+// The parts of the Windows layer that say nothing of Windows but its name (`LinuxSharedNames.swift`).
+let sharedWithWindows = [
+    "CalledVoiceIO", "OpenConversation", "SettingsPage", "WindowsAudio", "WindowsOverlay", "WindowsParakeet", "WindowsProviderForm",
+    "WindowsSessionAssembly", "WindowsSettings", "WindowsSharedSupport", "WindowsTextInserter", "WindowsVoiceModels",
+].map { "VersaillesWindows/\($0).swift" }
+if hasDesktopLibraries {
+    targets += [
+        .systemLibrary(name: "CLinux", path: "Sources/CLinux", pkgConfig: "libsecret-1"),
+        // The same calls the Windows layer makes, for the Swift files the two share, with what they do here behind them.
+        .target(
+            name: "CWinNative",
+            dependencies: ["CLinux"],
+            path: "Sources/CWinNative",
+            sources: ["linux", "parakeet.cpp"],
+            linkerSettings: [.linkedLibrary("pulse"), .linkedLibrary("pulse-simple"), .linkedLibrary("sqlite3")]
+        ),
+        .target(name: "VersaillesLinux", dependencies: ["VersaillesCore", "VersaillesPlatform", "VersaillesProviders", "VersaillesRuntime", "CLinux", "CWinNative"], path: "Sources", exclude: notShared(with: "VersaillesLinux", also: sharedWithWindows), sources: ["VersaillesLinux"] + shared + sharedWithWindows),
+        .executableTarget(name: "versailles-linux", dependencies: ["VersaillesCore", "VersaillesPlatform", "VersaillesProviders", "VersaillesRuntime", "VersaillesLinux"], path: "Sources/versailles-linux"),
+        .executableTarget(name: "VersaillesLinuxApp", dependencies: ["VersaillesCore", "VersaillesPlatform", "VersaillesRuntime", "VersaillesLinux"], path: "Sources/VersaillesLinuxApp"),
+        .testTarget(
+            name: "VersaillesLinuxTests",
+            dependencies: ["VersaillesLinux", "VersaillesCore", "VersaillesPlatform", "VersaillesProviders", "VersaillesRuntime", "VersaillesTestSupport"],
+            path: "Tests/VersaillesLinuxTests"
+        ),
+    ]
+}
 #endif
 
 #if os(macOS)
@@ -146,4 +187,13 @@ package.products += [
     .executable(name: "versailles-win", targets: ["versailles-win"]),
     .executable(name: "VersaillesWinApp", targets: ["VersaillesWinApp"]),
 ]
+#endif
+
+#if os(Linux)
+if hasDesktopLibraries {
+    package.products += [
+        .executable(name: "versailles-linux", targets: ["versailles-linux"]),
+        .executable(name: "VersaillesLinuxApp", targets: ["VersaillesLinuxApp"]),
+    ]
+}
 #endif

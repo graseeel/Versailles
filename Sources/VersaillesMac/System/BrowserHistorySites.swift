@@ -194,7 +194,7 @@ struct BrowserHistoryIndex: Sendable {
     }
 }
 
-#if !os(Windows)
+#if canImport(Darwin)
 /// Finds history databases by their shape under the person's Library.
 enum BrowserHistorySources {
     static func locate(home: URL = FileManager.default.homeDirectoryForCurrentUser) -> [URL] {

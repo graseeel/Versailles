@@ -1436,6 +1436,9 @@ public actor SessionCoordinator {
         // 0. A stop with nothing of the assistant running has nothing to stop: "pausa", "para" or "pare" alone
         // pause what is playing (a turn of its own, below), and any other ends right here.
         var pausesPlayer = false
+        // "Pausa", said to "which of the videos?", is of what plays: the question is forgotten, and is no work to stop.
+        if openQuestion?.offer != nil, !isUnaddressed, transcript.measured != .loudspeaker, StopPhrases.isBarePause(normalized: normalized, config: .default),
+           !StopPhrases.isBareAssistantStop(normalized: normalized, config: .default) { openQuestion = nil }
         // Read once: with something running or a question on the screen, "cancela" stops whatever comes after it.
         let unfollows = asksToUnfollow(transcript)
         // "Pode cancelar esse", right after something done, may be of that: the model reads it. A stop said alone never comes marked
@@ -1581,9 +1584,11 @@ public actor SessionCoordinator {
         // 3. Remaining stop phrases (e.g. "cancela", "pode parar") interrupt when no confirmation is pending.
         // Said to the model's question, "cancela" and "espera" drop the request: the turn says so and ends.
         // Words that may be for somebody else are no answer, and the question still waits for one.
-        let continuedQuestion = isUnaddressed ? nil : openQuestion.flatMap { asked in
-            timeSource.now() < asked.expiresAt && !RecentConversation.isAnotherRequest(
-                transcript.text, than: asked.request, question: asked.question, with: FastPathEngine(appResolver: applicationResolver)) ? asked : nil
+        let continuedQuestion = isUnaddressed ? nil : openQuestion.flatMap { asked -> OpenQuestion? in
+            let engine = FastPathEngine(appResolver: applicationResolver)
+            if let offer = asked.offer, RecentConversation.isAnotherOrder(transcript, than: offer, with: engine) { return nil }
+            return timeSource.now() < asked.expiresAt
+                && !RecentConversation.isAnotherRequest(transcript.text, than: asked.request, question: asked.question, with: engine) ? asked : nil
         }
         let refusesQuestion = continuedQuestion != nil && RequestRefusal.dropsRequest(transcript.text)
         if !pausesPlayer, !refusesQuestion, whichOne == nil, stops {
@@ -2195,7 +2200,7 @@ public actor SessionCoordinator {
     /// window and the focus are enough to judge them, and the tree is read only behind the step. Nil: the screen is read
     /// as usual.
     private func glanceForNewRequest(_ transcript: Transcript) async -> (update: ObservationUpdate, isUnanswered: Bool)? {
-        pageMayListIt = false
+        pageRead = nil
         guard let router = dependencies.router as? any ScreenlessRouting else { return nil }
         var context = RoutingContext(history: await currentTurnHistory(), sessionOpen: true)
         if PlayerControls.playsOrPauses(transcript) {
@@ -2215,10 +2220,13 @@ public actor SessionCoordinator {
             return nil
         }
         if !glance.isUnanswered, ScreenlessRequest.mayListMedia(glance.update.snapshot), PlayByName.read(transcript, front: nil)?.page != nil {
-            // Something to play, over a page: what it lists comes before any search.
-            pageMayListIt = true
-            diagnose("glance used=no reason=mayBeListed")
-            return nil
+            // Something to play, over a page: what it lists comes before any search, unless the page takes long to say it.
+            pageRead = await pageInTime()
+            if pageRead != nil || Task.isCancelled {
+                diagnose("glance used=no reason=mayBeListed")
+                return nil
+            }
+            diagnose("page read late")
         }
         // Where the request before this one leaves the screen changes nothing for this one.
         endVerification()
@@ -2266,8 +2274,32 @@ public actor SessionCoordinator {
         noteWhatIsAsked(transcript)
     }
 
-    /// The page in front may already list what is to be played: its tree is read, and no more than that.
-    private var pageMayListIt = false
+    /// The page in front, which may already list what is to be played, as it was read before any search.
+    private var pageRead: PageRead?
+    private enum PageRead: Sendable {
+        case tree(ObservationUpdate)
+        /// What was being read already, or what the request before this one leaves.
+        case whole(ObservationUpdate, lacksPicture: Bool)
+    }
+
+    /// Its tree and no more than that, or the reading already on its way. Nil when neither came in the time a search may wait for it
+    /// (`PlayByName.pageWait`): the search opens on what the glance said, and nothing is left reading the page it leaves.
+    private func pageInTime() async -> PageRead? {
+        let first = ObserverValueWaiter<PageRead?>()
+        let asking = Task {
+            if let tree = await dependencies.observer.tree() { return first.complete(.tree(tree)) }
+            first.complete((try? await screenForNewRequest()).map { .whole($0.update, lacksPicture: $0.lacksPicture) })
+        }
+        let limit = Task { [timeSource] in
+            guard (try? await timeSource.sleep(timeSource.now().advanced(by: PlayByName.pageWait))) != nil else { return }
+            first.complete(nil)
+        }
+        defer {
+            limit.cancel()
+            asking.cancel()
+        }
+        return await withTaskCancellationHandler { await first.wait() } onCancel: { first.complete(nil) }
+    }
 
     /// The player's button or bar, or a tab by its title: the controls in front are read first, and used when the one
     /// asked for is clearly among them (`ScreenlessRouting.settles`). Then, and for an item by its place, the whole tree with
@@ -2279,10 +2311,13 @@ public actor SessionCoordinator {
             context.audioPlaying = await dependencies.mediaPlayback?.isAudioPlaying()
         }
         let need = router.screenNeed(transcript, context: context)
-        guard need == .controls || need == .tree || pageMayListIt else { return nil }
+        var page: ObservationUpdate?
+        if case let .tree(update) = pageRead { page = update }
+        guard need == .controls || need == .tree || page != nil else { return nil }
         for isControls in need == .controls ? [true, false] : [false] {
             let started = timeSource.now()
-            let read = isControls ? await dependencies.observer.controls() : await dependencies.observer.tree()
+            let read: ObservationUpdate?
+            if let page { read = page } else { read = isControls ? await dependencies.observer.controls() : await dependencies.observer.tree() }
             guard let read else { return nil }
             let isEnough = isControls ? router.settles(transcript, on: read.snapshot, context: context)
                 : router.needsNoModel(transcript, on: read.snapshot, context: context)
@@ -2761,6 +2796,7 @@ public actor SessionCoordinator {
                 await emitTiming(stage: .snapshotUpdated, detail: "glance")
             } else if !mayBeAPlayers, createdItemApplication == nil, turnConversation == nil, !isAboutAText, place == nil,
                       let read = await screenWithoutPicture(transcript) {
+                pageRead = nil
                 try Task.checkCancellation()
                 initialObservation = read.update
                 currentObservation = read.update
@@ -2768,7 +2804,9 @@ public actor SessionCoordinator {
                 observationIsControls = read.isControls
                 await emitTiming(stage: .snapshotUpdated, detail: read.isControls ? "controls" : "tree")
             } else {
-                let screen = try await screenForNewRequest()
+                let screen: (update: ObservationUpdate, lacksPicture: Bool)
+                if case let .whole(update, lacksPicture) = pageRead { screen = (update, lacksPicture) } else { screen = try await screenForNewRequest() }
+                pageRead = nil
                 try Task.checkCancellation()
                 initialObservation = screen.update
                 currentObservation = screen.update

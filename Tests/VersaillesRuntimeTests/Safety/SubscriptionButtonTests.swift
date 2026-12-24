@@ -14,6 +14,10 @@ struct SubscriptionButtonTests {
         var field: String?
         var placeholder: String?
         var option: String?
+        /// Another button of the page.
+        var button: String?
+        /// A button of the browser's own bar.
+        var bookmark: String?
         /// A page inside the page, with this text in it.
         var frame: String?
         var dialog: String?
@@ -38,12 +42,14 @@ struct SubscriptionButtonTests {
             nodes.append(PostScreens.Node(id: "f", role: .textField, raw: "AXTextField", label: page.field, frame: below, placeholder: page.placeholder))
         }
         if let option = page.option { nodes.append(PostScreens.Node(id: "o", role: .radio, raw: "AXRadioButton", label: option, frame: below)) }
+        if let other = page.button { nodes.append(PostScreens.button("other", other, at: 500, 450)) }
         if let text = page.frame {
             nodes.append(PostScreens.group("frame", Rect(x: 500, y: 500, width: 400, height: 200), label: "Quadro", raw: "AXWebArea", text.isEmpty ? [] : [PostScreens.text("ft", text, at: 520, 520)]))
         }
         var screen = PostScreens.screen("Planos", nodes)
         screen.truncated = !page.isWhole
         screen.offscreenLeftOut = page.leftOut
+        if let bookmark = page.bookmark, let index = screen.elements.firstIndex(where: { PostScreens.name($0.id) == "browser" }) { screen.elements[index].label = bookmark }
         if let index = screen.elements.firstIndex(where: { $0.label == label }) {
             screen.elements[index].help = page.help
             screen.elements[index].value = page.value
@@ -152,6 +158,26 @@ struct SubscriptionButtonTests {
     @Test(arguments: ["Pix", "Boleto", "Cartão", "Credit card", "PayPal"])
     func aWayToPayToChooseAsks(_ option: String) async {
         #expect(await !runs("Assinar o plano pessoal", "Clica em assinar o plano pessoal", on: Page(option: option)))
+    }
+
+    /// On the last page of a purchase it may be a text or a button by itself, with no field left to fill in.
+    @Test(arguments: ["Pix", "PayPal", "Cartão de crédito", "Pagar com cartão", "Pay with card", "Visa ....4242", "Visa … 4242", "Mastercard xxxx 4242", "XXXX-XXXX-XXXX-4242"])
+    func aWayToPayInAFewWordsAsks(_ text: String) async {
+        for page in [Page(texts: [text]), Page(button: text)] {
+            for speaker in Self.silent.dropFirst() { #expect(await !runs("Assinar o plano pessoal", "Clica em assinar o plano pessoal", speaker, on: page), "\(page)") }
+        }
+    }
+
+    /// In a sentence it may be about a later page, or about anything.
+    @Test(arguments: ["Aceitamos Pix, boleto e cartão no fim da compra", "Sem cartão para começar o teste", "Business card templates for every team", "Desde 2019"])
+    func aSentenceWithOneRuns(_ text: String) async {
+        for page in [Page(texts: [text]), Page(button: text)] { #expect(await runs("Assinar o plano pessoal", "Clica em assinar o plano pessoal", on: page), "\(page)") }
+    }
+
+    /// The browser's own bar has a button for each bookmark.
+    @Test(arguments: ["PayPal", "Cartão da loja"])
+    func aBookmarkIsNoPartOfThePage(_ name: String) async {
+        #expect(await runs("Assinar o plano pessoal", "Clica em assinar o plano pessoal", on: Page(bookmark: name)))
     }
 
     @Test func whoChoseToBeAskedBeforePayingStillIs() async {

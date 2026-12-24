@@ -255,6 +255,11 @@ public actor WakeListener {
         forgetTheCall()
         await send(.requestDismissed)
     }
+    /// The app's typing field is open: listens for the name alone until it is sent or closed.
+    public func requestIsTyped() async {
+        forgetTheCall()
+        await send(.requestIsTyped)
+    }
     /// The person closed the open window.
     public func endFollowUp() async { await send(.endFollowUp) }
     /// Checks time limits now (the internal timer does this when ``WakeListenerConfiguration/tickInterval`` is set).

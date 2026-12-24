@@ -145,6 +145,9 @@ public enum WakeEvent: Hashable, Sendable {
     /// The app closed without a request (a tap that typed nothing, words that were not for the assistant).
     /// No new window opens; one that was open keeps its own deadline.
     case requestDismissed
+    /// The app's typing field is open, and its microphone is not coming: the name calls meanwhile, and nothing else. The
+    /// field ends as any request: sent (``requestStarted``) or closed.
+    case requestIsTyped
     /// The person closed the open window (clicked the microphone indicator).
     case endFollowUp
     /// Time passed; checks the limits.
@@ -314,6 +317,8 @@ public struct WakeListeningMachine: Sendable {
     private var rest: Rest = .dormant
     /// The open window the app's opening interrupted, for ``WakeEvent/requestDismissed``.
     private var interruptedWindow: ContinuousClock.Instant?
+    /// The listening is back while the person types: the window waits for the field to close.
+    private var isTyped = false
     private var voiceActive = false
     private var appBusy = false
     /// Why the state last changed.
@@ -416,6 +421,8 @@ public struct WakeListeningMachine: Sendable {
             return requestFinished()
         case .requestDismissed:
             return requestDismissed()
+        case .requestIsTyped:
+            return requestIsTyped()
         case .endFollowUp:
             return endFollowUp()
         case .tick:
@@ -476,6 +483,7 @@ public struct WakeListeningMachine: Sendable {
         phase = .disabled
         rest = .dormant
         interruptedWindow = nil
+        isTyped = false
         voiceActive = false
         return effects
     }
@@ -951,16 +959,8 @@ public struct WakeListeningMachine: Sendable {
     }
 
     private mutating func requestFinished() -> [WakeEffect] {
-        appBusy = false
-        guard case .busy = phase else { return [] }
-        changedBy = .requestOver
-        guard settings.isActive else {
-            phase = .disabled
-            return []
-        }
-        phase = .resting
         interruptedWindow = nil
-        var effects: [WakeEffect] = [.startListening]
+        guard var effects = listensAgain() else { return [] }
         if let window = settings.followUpDuration {
             let until = clock.now + window
             rest = .followUp(until: until)
@@ -972,24 +972,45 @@ public struct WakeListeningMachine: Sendable {
     }
 
     private mutating func rememberWindow() {
+        // The typing field interrupted it before.
+        guard !isTyped else { return }
         if case .followUp(let until) = rest { interruptedWindow = until } else { interruptedWindow = nil }
     }
 
     private mutating func requestDismissed() -> [WakeEffect] {
-        appBusy = false
         let window = interruptedWindow
         interruptedWindow = nil
-        guard case .busy = phase else { return [] }
-        changedBy = .requestOver
-        guard settings.isActive else {
-            phase = .disabled
-            return []
-        }
-        phase = .resting
+        guard let effects = listensAgain() else { return [] }
         rest = .dormant
-        guard let window, settings.followUpDuration != nil, clock.now < window else { return [.startListening] }
+        guard let window, settings.followUpDuration != nil, clock.now < window else { return effects }
         rest = .followUp(until: window)
-        return [.startListening, .followUpOpened(until: window)]
+        return effects + [.followUpOpened(until: window)]
+    }
+
+    private mutating func requestIsTyped() -> [WakeEffect] {
+        let effects = listensAgain() ?? []
+        isTyped = true
+        return effects
+    }
+
+    /// What brings the listening back after a request: nothing, if it was typed and the listening is back already. Nil when
+    /// there is none to give a window to.
+    private mutating func listensAgain() -> [WakeEffect]? {
+        let wasTyped = isTyped
+        (appBusy, isTyped) = (false, false)
+        switch phase {
+        case .busy:
+            changedBy = .requestOver
+            guard settings.isActive else {
+                phase = .disabled
+                return nil
+            }
+            phase = .resting
+            return [.startListening]
+        // What is being said now goes on, and it began with no window.
+        case .resting, .ignoring: return wasTyped ? [] : nil
+        case .recognizing, .disabled: return nil
+        }
     }
 
     private mutating func endFollowUp() -> [WakeEffect] {

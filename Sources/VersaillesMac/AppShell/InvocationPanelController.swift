@@ -245,6 +245,8 @@ public final class InvocationPanelController {
     /// This opening will not use the voice after all (a tap that types, or a microphone that is not there): the
     /// recognizer the press started loading gives back what it loaded. Called at most once per opening.
     private let voiceNotNeeded: (String) -> Void
+    /// The pill became the typing field, where nothing runs and no microphone is open (true), or what was typed is on its way.
+    private let typingChanged: (Bool) -> Void
 
     private var session: InvocationSession?
     private var idleTimer: Task<Void, Never>?
@@ -432,6 +434,7 @@ public final class InvocationPanelController {
         sessionPillYields: @escaping () -> Void = {},
         hideForAnswer: @escaping () -> Void = {},
         voiceNotNeeded: @escaping (String) -> Void = { _ in },
+        typingChanged: @escaping (_ isTyping: Bool) -> Void = { _ in },
         frontmostApplication: @escaping @MainActor () -> String? = {
             NSWorkspace.shared.frontmostApplication?.bundleIdentifier
         },
@@ -461,6 +464,7 @@ public final class InvocationPanelController {
         self.sessionPillYields = sessionPillYields
         self.hideForAnswer = hideForAnswer
         self.voiceNotNeeded = voiceNotNeeded
+        self.typingChanged = typingChanged
         self.frontmostApplication = frontmostApplication
         self.frontmostLimit = frontmostLimit
         self.microphoneCircumstances = microphoneCircumstances
@@ -1870,6 +1874,11 @@ public final class InvocationPanelController {
         if invocation.state != lastLoggedState {
             lastLoggedState = invocation.state
             ShortcutTrace.log("panel state=\(String(describing: invocation.state))")
+            switch invocation.state {
+            case .text: typingChanged(true)
+            case .submitting(.text): typingChanged(false)
+            default: break
+            }
         }
         // While held, the person decides how long to talk; the limit counts from the release.
         armVoiceWatchdog(invocation.state == .voice && !holding && !conversing)

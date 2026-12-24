@@ -324,6 +324,13 @@ public struct FastPathEngine: Sendable {
         }
     }
 
+    /// The follow that "para de seguir a Ana Luz" takes back (`ItemRequest.stopsFollowing`), said with the name before it or without.
+    /// `isTyped`: written by hand with nothing to stop, when the capitals of the name may be missing.
+    public func stopsFollowing(_ text: String, isTyped: Bool = false) -> ItemRequest? {
+        Addressing.stripWake(normalized: TextNormalizer.normalize(text), original: text, config: config).originalRemainder
+            .flatMap { ItemRequest.stopsFollowing($0, isTyped: isTyped) }
+    }
+
     private func read(
         _ transcript: Transcript,
         sessionOpen: Bool,
@@ -346,8 +353,9 @@ public struct FastPathEngine: Sendable {
 
         // 1) Stop is pre-grammar (fastpath.md §2), including on partials (§6).
         //    Checked on the full normalized text (stop after a wake word counts).
+        //    "Para de seguir a Ana Luz" stops nothing here: it is asked of an item, below.
         let stopProbe = stripped.words.isEmpty ? normalized : stripped.words.joined(separator: " ")
-        if StopPhrases.isStop(normalized: stopProbe, config: config) {
+        if StopPhrases.isStop(normalized: stopProbe, config: config), stopsFollowing(original, isTyped: transcript.origin == .typed) == nil {
             return FastPathDecision(addressed: true, stop: true, route: .local, actions: [], reason: .stopPhrase)
         }
         if stripped.hasWakeWord, StopPhrases.isStop(normalized: normalized, config: config) {

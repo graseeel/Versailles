@@ -100,8 +100,11 @@ public final class RecentRequest: Sendable {
     /// The question still waiting for its answer. Locking the screen ends it, as it ends the conversation.
     public func question(now: ContinuousClock.Instant = .now) -> ItemQuestion? { question(now: now, within: ItemQuestion.lifetime) }
 
+    /// Whether `words`, said after the name, answer it (`ItemQuestion.isAnswered(byName:)`).
+    public func isAnswered(byName words: String, now: ContinuousClock.Instant = .now) -> Bool { question(now: now)?.isAnswered(byName: words) == true }
+
     /// The same, for the request that may answer it: there is no question after that. `wasOpen`: its words were taken by the
-    /// open microphone a moment ago.
+    /// open microphone, or after the name, a moment ago.
     func takeQuestion(now: ContinuousClock.Instant, wasOpen: Bool) -> ItemQuestion? {
         defer { asked.with { $0 = nil } }
         return question(now: now, within: ItemQuestion.lifetime + (wasOpen ? Self.handOver : .zero))

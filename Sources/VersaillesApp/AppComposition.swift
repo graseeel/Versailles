@@ -354,10 +354,11 @@ final class AppComposition {
 
     // MARK: - Wake by voice
 
-    /// "Versailles abriu notas" calls when there is an app called so.
+    /// "Versailles abriu notas" calls when there is an app called so, and "Versailles, o do Caio" while "Which one?" waits for it.
     private var isAnOrderHeardWrong: @Sendable (String) -> Bool {
-        { [installedApplications] in
-            RoutingServices(registry: ProviderRegistry(), applications: installedApplications).fastPath.isAnOrderHeardWrong($0)
+        { [installedApplications, recent = assembly.recentRequest] in
+            recent.isAnswered(byName: $0)
+                || RoutingServices(registry: ProviderRegistry(), applications: installedApplications).fastPath.isAnOrderHeardWrong($0)
         }
     }
 
@@ -504,16 +505,24 @@ final class AppComposition {
         return true
     }
 
-    private var mayOpenForVoice: Bool {
+    private var mayOpenForVoice: Bool { takesVoiceCalls && !invoking }
+
+    private var takesVoiceCalls: Bool {
         // A test by recording does not depend on the setup, here as with the shortcut.
-        model.ready && (voiceTest != nil || model.state.currentStep == .completed) && !running && !invoking && acceptsVoiceCalls()
+        model.ready && (voiceTest != nil || model.state.currentStep == .completed) && !running && acceptsVoiceCalls()
     }
 
     private func openForVoice(_ activation: WakeActivation) -> Bool {
-        guard !earlyCall.refuses(activation), mayOpenForVoice else { return false }
+        guard !earlyCall.refuses(activation), mayOpenForVoice || typingGivesWay(to: activation) else { return false }
         model.notice = nil
-        toggleInvocation(wake: activation)
+        if invoking { listenInsteadOfTyping(wake: activation) } else { toggleInvocation(wake: activation) }
         return true
+    }
+
+    private func typingGivesWay(to call: WakeActivation) -> Bool {
+        takesVoiceCalls && invocation?.isActive == true && !opening.replacesTyping
+            // The listening for the name decided already that the words are for the app, as after a pause.
+            && invocationModel.givesWay(to: call, isAnswer: { assembly.recentRequest.isAnswered(byName: ", \($0)") })
     }
 
     /// `said`: a request already heard with the shortcut held; no microphone opens for it.
@@ -692,6 +701,9 @@ final class AppComposition {
                     sessionPillYields: { [weak self] in self?.overlay.yieldToTypingField() },
                     hideForAnswer: { [weak self] in self?.invocationWindow.hide() },
                     voiceNotNeeded: { [weak self] reason in self?.voiceNotNeeded(reason) },
+                    typingChanged: { [weak self] in
+                        if $0 { self?.wake?.requestIsTyped() } else { self?.wake?.requestStarted(opensMicrophone: false) }
+                    },
                     microphoneCircumstances: { MicrophoneCircumstances.current() })
                 secondHearing.panel = controller
                 // Live speech acts while the shortcut is held, and there is no key to release here.
@@ -789,17 +801,25 @@ final class AppComposition {
         }
     }
 
-    /// The microphone of the typing field, or the shortcut held over it: what each does with no field open, once this one is
-    /// gone. The app that was in front has the front back first, or the next pill would take Versailles for it.
-    private func listenInsteadOfTyping(holdToTalk: Bool = false) {
+    /// The microphone of the typing field, the shortcut held over it, or a call by name: what each does with no field open, once
+    /// this one is gone. The app that was in front has the front back first, or the next pill would take Versailles for it.
+    private func listenInsteadOfTyping(holdToTalk: Bool = false, wake call: WakeActivation? = nil) {
         guard invocation?.isActive == true, !opening.replacesTyping else { return }
-        ShortcutTrace.log("typing field: listening instead hold=\(holdToTalk)")
+        ShortcutTrace.log("typing field: listening instead hold=\(holdToTalk) wake=\(call != nil)")
+        let listen: @MainActor () -> Void = { [weak self] in
+            guard let self else { return }
+            // Something was written meanwhile, or the app is busy with something else: the listening for the name goes on.
+            if call != nil, !mayOpenForVoice { wake?.callGivenUp(); return }
+            toggleInvocation(holdToTalk: holdToTalk, wake: call)
+        }
         opening.replaceTyping(
             held: holdToTalk,
             hasText: { [invocationModel] in !invocationModel.draft.isEmpty },
             releaseFocus: { [weak self] in await self?.invocationWindow.releaseFocus() },
             typeAgain: { [weak self] in self?.showPill(focus: true) },
-            listen: { [weak self] in self?.toggleInvocation(holdToTalk: holdToTalk) })
+            // The person may have closed the field just then: that is no reason to lose the call.
+            gaveUp: { [weak self] in if call != nil { self?.opening.onceIdle(listen) } },
+            listen: listen)
     }
 
     /// The request will read what is in front, and a browser nobody has read yet takes 2 s to show its whole page.

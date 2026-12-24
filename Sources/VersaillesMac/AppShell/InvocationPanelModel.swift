@@ -53,6 +53,15 @@ import VersaillesRuntime
     /// With something written it waits: listening closes the field, and the text would be lost.
     public var listensInstead: Bool { offersTalk && draft.isEmpty }
 
+    /// Whether the typing field gives its place to a call by name: with nothing written, or the text would be lost. A question of
+    /// the assistant holds the request that asked, so over one only its answer passes (`isAnswer`).
+    public func givesWay(to call: WakeActivation, isAnswer: (_ request: String) -> Bool) -> Bool {
+        guard phase == .typing, draft.isEmpty, call.phrase != nil || call.isByTheSound else { return false }
+        // Only the name: with no voice chosen, what opens is this same field.
+        guard let request = call.request else { return offersTalk }
+        return question == nil || isAnswer(request)
+    }
+
     /// A request was said with the shortcut held: the line did its work.
     func talkedWithTheShortcut() {
         talkHint = nil

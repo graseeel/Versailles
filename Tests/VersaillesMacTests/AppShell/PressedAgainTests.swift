@@ -284,6 +284,31 @@ struct PressedAgainTests {
         #expect(!model.offersTalk)
     }
 
+    @Test("a call by name takes the place of the typing field with nothing written, and of a question only with its answer")
+    func whatACallMayReplace() {
+        let model = InvocationPanelModel()
+        func gives(_ request: String?, name: String? = "Versailles", bySound: Bool = false) -> Bool {
+            var call = WakeActivation(source: .wakePhrase, phrase: name, request: request)
+            call.isByTheSound = bySound
+            return model.givesWay(to: call, isAnswer: { $0 == "o do Caio" })
+        }
+        #expect(!gives("abre o Safari"), "there is no field")
+        model.update(phase: .typing, mode: .textOnly, announcement: nil, audioLevel: 0)
+        #expect(gives("abre o Safari") && gives("abre o Safari", name: nil, bySound: true))
+        #expect(!gives("abre o Safari", name: nil), "nobody called")
+        #expect(!gives(nil), "with no voice chosen the name alone opens this same field")
+        model.offerTalk(hint: nil, talk: {})
+        #expect(gives(nil))
+        model.draft = "oi"
+        #expect(!gives("abre o Safari") && !gives(nil))
+        model.draft = ""
+        model.showQuestion("Qual: Davi ou Caio?")
+        #expect(!gives("abre o Safari") && !gives(nil) && gives("o do Caio"))
+        model.showQuestion(nil)
+        model.update(phase: .submitting, mode: .textOnly, announcement: nil, audioLevel: 0)
+        #expect(!gives("abre o Safari"), "what was typed is running")
+    }
+
     @Test("another key with the second press does not cancel the request")
     func anotherKeyWithTheSecondPress() {
         let start = ContinuousClock.now

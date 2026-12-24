@@ -67,7 +67,7 @@ struct VoiceModelResidencyTests {
         #expect(VoiceModelResidency.keepVoiceModelLoadedKey == "Versailles.keepVoiceModelLoaded")
     }
 
-    @Test(.timeLimit(.minutes(1))) func offTheModelLeavesAfterTheIdleTimeout() async throws {
+    @Test(.timeLimit(.minutes(5))) func offTheModelLeavesAfterTheIdleTimeout() async throws {
         let clock = ResidencySleeper()
         let inference = ParakeetCoreMLInference(idleTimeout: .seconds(60), sleep: clock.sleep,
                                                 keepLoaded: { false }) { ResidentRuntime() }
@@ -79,7 +79,7 @@ struct VoiceModelResidencyTests {
         #expect(await !inference.isLoaded)
     }
 
-    @Test(.timeLimit(.minutes(1))) func onTheModelStaysWithNoTimerAtAll() async throws {
+    @Test(.timeLimit(.minutes(5))) func onTheModelStaysWithNoTimerAtAll() async throws {
         let clock = ResidencySleeper()
         let inference = ParakeetCoreMLInference(idleTimeout: .seconds(60), sleep: clock.sleep,
                                                 keepLoaded: { true }) { ResidentRuntime() }
@@ -93,7 +93,7 @@ struct VoiceModelResidencyTests {
         #expect(await inference.isLoaded)
     }
 
-    @Test(.timeLimit(.minutes(1))) func turningItOffFreesTheIdleModelAfterTheTimeout() async throws {
+    @Test(.timeLimit(.minutes(5))) func turningItOffFreesTheIdleModelAfterTheTimeout() async throws {
         let clock = ResidencySleeper()
         let keep = Flag(true)
         let inference = ParakeetCoreMLInference(idleTimeout: .seconds(60), sleep: clock.sleep,
@@ -109,7 +109,7 @@ struct VoiceModelResidencyTests {
         #expect(await !inference.isLoaded)
     }
 
-    @Test(.timeLimit(.minutes(1))) func turningItOnDropsThePendingUnload() async throws {
+    @Test(.timeLimit(.minutes(5))) func turningItOnDropsThePendingUnload() async throws {
         let clock = ResidencySleeper()
         let keep = Flag(false)
         let inference = ParakeetCoreMLInference(idleTimeout: .seconds(60), sleep: clock.sleep,

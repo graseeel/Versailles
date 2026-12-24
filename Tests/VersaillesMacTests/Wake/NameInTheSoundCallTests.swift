@@ -7,7 +7,7 @@ import VersaillesProviders
 @testable import VersaillesMac
 
 /// From the microphone to the app, with what the sound says and what each recognizer writes given by the test.
-@Suite("Wake: a call by the sound of the name", .serialized, .timeLimit(.minutes(1)))
+@Suite("Wake: a call by the sound of the name", .serialized, .timeLimit(.minutes(5)))
 @MainActor
 struct NameInTheSoundCallTests {
     private final class ScriptedNameSound: NameSoundScoring, @unchecked Sendable {

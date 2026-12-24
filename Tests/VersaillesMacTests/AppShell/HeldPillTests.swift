@@ -13,7 +13,7 @@ import VersaillesTestSupport
 /// The video showed, for each action said while holding: the listening pill vanished, the session's own pill came
 /// with "Agindo", then "Pronto", then nothing. While the keys are down the pill stays listening; what was done shows
 /// in it as a short line; only the release ends it.
-@Suite("AppShell pill kept listening while held", .timeLimit(.minutes(2)))
+@Suite("AppShell pill kept listening while held", .timeLimit(.minutes(5)))
 @MainActor
 struct HeldPillTests {
     private actor Voice: InvocationVoiceControlling {

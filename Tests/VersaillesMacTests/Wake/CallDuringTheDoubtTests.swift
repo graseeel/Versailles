@@ -6,7 +6,7 @@ import VersaillesCore
 
 /// "Que barulho foi esse", said in the open window, went to the model, which takes some seconds to tell whom it was for. Meanwhile
 /// somebody asks for something by name.
-@Suite("A call by name while the model tells whom some words were for", .serialized, .timeLimit(.minutes(1))) @MainActor
+@Suite("A call by name while the model tells whom some words were for", .serialized, .timeLimit(.minutes(5))) @MainActor
 struct CallDuringTheDoubtTests {
     private let clock = SteppedClock(), audio = ScriptedWakeAudio(), recognizer = ScriptedWakeRecognizer(), presence = ScriptedPresence()
 

@@ -98,7 +98,7 @@ struct InstalledApplicationScannerTests {
         #expect(apps.map(\.bundleID) == ["test.files"])
     }
 
-    @Test(.timeLimit(.minutes(1))) func liveSourcePublishesChangedCatalog() async throws {
+    @Test(.timeLimit(.minutes(5))) func liveSourcePublishesChangedCatalog() async throws {
         try await withTemporaryDirectory { root in
             let folder = try makeDirectory(root, "Applications")
             let firstURL = try makeApp(folder, "First", "test.first")

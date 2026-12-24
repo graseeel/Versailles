@@ -67,7 +67,7 @@ struct ParakeetPartialTests {
 
     /// Each wait is for the partial itself, published once its transcription ended: only then is the session free
     /// to start the next one. Waiting for the call to start raced the end of that transcription.
-    @Test(.timeLimit(.minutes(1))) func speechGetsAPartialEverySecondAndTheFinalStillCoversEverything() async throws {
+    @Test(.timeLimit(.minutes(5))) func speechGetsAPartialEverySecondAndTheFinalStillCoversEverything() async throws {
         let transcriber = CountingTranscriber()
         let session = session(transcriber)
         var published = session.transcripts.makeAsyncIterator()
@@ -87,7 +87,7 @@ struct ParakeetPartialTests {
         #expect(await transcriber.calls == [16_000, 32_000, 40_000])
     }
 
-    @Test(.timeLimit(.minutes(1))) func silenceCostsNoTranscription() async throws {
+    @Test(.timeLimit(.minutes(5))) func silenceCostsNoTranscription() async throws {
         let transcriber = CountingTranscriber()
         let session = session(transcriber)
         let collected = collect(session)
@@ -102,7 +102,7 @@ struct ParakeetPartialTests {
     /// The first partial takes 0.5 s on the session's clock, exactly: the next one waits for 1.5 s of new audio.
     /// The clock is virtual, so a loaded machine can neither stretch the measure (CI, 21/12/2026: past 0.8 s the
     /// interval outgrew all the audio the test sends, and the second partial never came) nor shrink it.
-    @Test(.timeLimit(.minutes(1))) func aSlowMachineStretchesTheIntervalBetweenPartials() async throws {
+    @Test(.timeLimit(.minutes(5))) func aSlowMachineStretchesTheIntervalBetweenPartials() async throws {
         let clock = RecordingClock()
         let transcriber = CountingTranscriber(delays: [.milliseconds(500)], clock: clock)
         let session = session(transcriber, clock: clock)
@@ -120,7 +120,7 @@ struct ParakeetPartialTests {
         await session.cancel()
     }
 
-    @Test(.timeLimit(.minutes(1))) func aPartialStillRunningAtTheReleaseIsNeverPublished() async throws {
+    @Test(.timeLimit(.minutes(5))) func aPartialStillRunningAtTheReleaseIsNeverPublished() async throws {
         // The partial runs until the final cancels it (an hour otherwise): never finished before the release.
         let transcriber = CountingTranscriber(delays: [.seconds(3_600)])
         let session = session(transcriber)

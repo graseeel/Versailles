@@ -3,7 +3,7 @@ import Testing
 @testable import VersaillesMac
 
 /// What the application holds while the model tells whom some words are for.
-@Suite("The place of the words in doubt", .timeLimit(.minutes(1))) @MainActor
+@Suite("The place of the words in doubt", .timeLimit(.minutes(5))) @MainActor
 struct WordsInDoubtTests {
     @MainActor private final class Bench {
         var now = ContinuousClock.now

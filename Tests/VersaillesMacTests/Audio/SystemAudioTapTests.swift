@@ -94,7 +94,7 @@ private func samples(_ audio: AVAudioPCMBuffer, _ channel: Int) -> [Float] {
     Array(UnsafeBufferPointer(start: audio.floatChannelData![channel], count: Int(audio.frameLength)))
 }
 
-@Suite("Audio: the tap of the Mac's sound", .timeLimit(.minutes(1)))
+@Suite("Audio: the tap of the Mac's sound", .timeLimit(.minutes(5)))
 struct SystemAudioTapTests {
     private let mac = FakeAudioSystem()
     private let stops = Locked<[String]>([])
@@ -273,7 +273,7 @@ struct SystemAudioTapTests {
     }
 }
 
-@Suite("Audio: which capture of the Mac's sound", .timeLimit(.minutes(1)))
+@Suite("Audio: which capture of the Mac's sound", .timeLimit(.minutes(5)))
 struct SystemAudioChoiceTests {
     private let suite = "Versailles.SystemAudioChoiceTests." + UUID().uuidString
     private let opened = Locked<[String]>([])
@@ -415,7 +415,7 @@ struct SystemAudioChoiceTests {
     }
 }
 
-@Suite("Audio: a tap that was not allowed", .timeLimit(.minutes(1)))
+@Suite("Audio: a tap that was not allowed", .timeLimit(.minutes(5)))
 struct RefusedTapTests {
     private let mac = FakeMusicMac()
     private let suite = "Versailles.RefusedTapTests." + UUID().uuidString

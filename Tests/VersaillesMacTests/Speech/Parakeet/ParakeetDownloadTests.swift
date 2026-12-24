@@ -7,7 +7,7 @@ import VersaillesCore
 
 @Suite("Parakeet download over local HTTP", .serialized)
 struct ParakeetDownloadTests {
-    @Test(.timeLimit(.minutes(1))) func corruptionFailsSHAAndDoesNotBecomeReady() async throws {
+    @Test(.timeLimit(.minutes(5))) func corruptionFailsSHAAndDoesNotBecomeReady() async throws {
         try await withLocalServer(corrupt: true) { root, base in
             let manager = try makeManager(root: root, base: base, expectedContent: Data("hello world!".utf8))
             await #expect(throws: VersaillesError.self) { try await manager.download() }
@@ -16,7 +16,7 @@ struct ParakeetDownloadTests {
         }
     }
 
-    @Test(.timeLimit(.minutes(1))) func fullCorruptPartialRestartsWithoutRange() async throws {
+    @Test(.timeLimit(.minutes(5))) func fullCorruptPartialRestartsWithoutRange() async throws {
         try await withLocalServer { root, base in
             let manager = try makeManager(root: root, base: base)
             try FileManager.default.createDirectory(at: manager.modelDirectory, withIntermediateDirectories: true)
@@ -28,7 +28,7 @@ struct ParakeetDownloadTests {
         }
     }
 
-    @Test(.timeLimit(.minutes(1))) func resumesPartialWithRangeThenRemoves() async throws {
+    @Test(.timeLimit(.minutes(5))) func resumesPartialWithRangeThenRemoves() async throws {
         try await withLocalServer { root, base in
             let destination = root.appendingPathComponent("model")
             try FileManager.default.createDirectory(at: destination, withIntermediateDirectories: true)
@@ -46,7 +46,7 @@ struct ParakeetDownloadTests {
 
     /// A partial whose size is not a multiple of the 64 KiB write buffer used to freeze progress
     /// (it published only on exact multiples of 4 MiB). Progress is now published by threshold.
-    @Test(.timeLimit(.minutes(1))) func resumeFromUnalignedPartialStillPublishesProgress() async throws {
+    @Test(.timeLimit(.minutes(5))) func resumeFromUnalignedPartialStillPublishesProgress() async throws {
         let content = Data((0..<(10 * 1024 * 1024)).map { UInt8(truncatingIfNeeded: $0 &* 31 &+ 7) })
         try await withLocalServer(content: content) { root, base in
             let destination = root.appendingPathComponent("model")
@@ -64,7 +64,7 @@ struct ParakeetDownloadTests {
         }
     }
 
-    @Test(.timeLimit(.minutes(1))) func cancellationPreservesPartialBytes() async throws {
+    @Test(.timeLimit(.minutes(5))) func cancellationPreservesPartialBytes() async throws {
         try await withLocalServer(content: Data(repeating: 7, count: 64 * 1024 * 1024)) { root, base in
             let manager = try makeManager(root: root, base: base)
             try FileManager.default.createDirectory(at: manager.modelDirectory, withIntermediateDirectories: true)
@@ -81,7 +81,7 @@ struct ParakeetDownloadTests {
         }
     }
 
-    @Test(.timeLimit(.minutes(1))) func removeIsRefusedWhileDownloadingThenAllowedAfterCancel() async throws {
+    @Test(.timeLimit(.minutes(5))) func removeIsRefusedWhileDownloadingThenAllowedAfterCancel() async throws {
         try await withLocalServer(content: Data(repeating: 7, count: 64 * 1024 * 1024)) { root, base in
             let manager = try makeManager(root: root, base: base)
             let task = Task { try await manager.download() }

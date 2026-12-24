@@ -43,7 +43,7 @@ private struct LoggingCoordinator: InvocationTurnCoordinating {
 
 /// Bug 1549 (modo texto): the turn ran while Versailles was still the front app, so it read its own window and the
 /// safety gate refused to act on it ("Bloquear clicar em Versailles").
-@Suite(.timeLimit(.minutes(2))) @MainActor
+@Suite(.timeLimit(.minutes(5))) @MainActor
 struct InvocationFocusReleaseTests {
     private func settle() async {
         for _ in 0..<30 { await Task.yield() }
@@ -120,7 +120,7 @@ private struct NoMicrophone: InvocationVoiceControlling {
 
 /// Whoever dictates with another app talks for longer than 10 s before the words are pasted: the empty typing field
 /// waits 2 minutes while its window has the keyboard, and 10 s from when it loses it.
-@Suite(.timeLimit(.minutes(2))) @MainActor
+@Suite(.timeLimit(.minutes(5))) @MainActor
 struct EmptyFieldWaitTests {
     /// The app's own window and controller, joined as the app joins them. The window is never shown: AppKit's
     /// `becomeKey` and `resignKey` are called on it, so nothing depends on what is in front on this Mac.

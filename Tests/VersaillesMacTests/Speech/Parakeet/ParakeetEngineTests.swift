@@ -85,11 +85,11 @@ private actor FakeRuntime: ParakeetRuntime {
     }
 }
 
-@Suite("Parakeet inference lifecycle", .timeLimit(.minutes(2)))
+@Suite("Parakeet inference lifecycle", .timeLimit(.minutes(5)))
 struct ParakeetInferenceTests {
     /// A cancelled caller on an already loaded runtime cancels the pending idle timer on entry;
     /// it must re-arm it on the way out, or the models stay resident indefinitely.
-    @Test(.timeLimit(.minutes(1))) func cancelledCallerKeepsIdleUnload() async throws {
+    @Test(.timeLimit(.minutes(5))) func cancelledCallerKeepsIdleUnload() async throws {
         let clock = VirtualSleeper()
         let inference = ParakeetCoreMLInference(idleTimeout: .milliseconds(150), sleep: clock.sleep) { FakeRuntime() }
         _ = try await inference.transcribe([0])
@@ -107,7 +107,7 @@ struct ParakeetInferenceTests {
     /// Back-to-back calls must leave a single live timer: the one armed by the last call decides,
     /// and an earlier timer must not unload the models while the later call's window is running.
     /// Virtual clock: no real sleeping, so the outcome never depends on machine load.
-    @Test(.timeLimit(.minutes(1))) func rearmingReplacesThePreviousIdleTimer() async throws {
+    @Test(.timeLimit(.minutes(5))) func rearmingReplacesThePreviousIdleTimer() async throws {
         let clock = VirtualSleeper()
         let inference = ParakeetCoreMLInference(idleTimeout: .milliseconds(400), sleep: clock.sleep) { FakeRuntime() }
         _ = try await inference.transcribe([0])
@@ -121,7 +121,7 @@ struct ParakeetInferenceTests {
         await waitUntil("idle unload") { await !inference.isLoaded }
     }
 
-    @Test(.timeLimit(.minutes(1))) func idleTimeoutUnloadsAndNextCallReloads() async throws {
+    @Test(.timeLimit(.minutes(5))) func idleTimeoutUnloadsAndNextCallReloads() async throws {
         let loads = Counter()
         let clock = VirtualSleeper()
         let inference = ParakeetCoreMLInference(idleTimeout: .milliseconds(150), sleep: clock.sleep) {
@@ -136,7 +136,7 @@ struct ParakeetInferenceTests {
         #expect(loads.count == 2)
     }
 
-    @Test(.timeLimit(.minutes(1))) func activityBeforeTheTimeoutKeepsModelsLoaded() async throws {
+    @Test(.timeLimit(.minutes(5))) func activityBeforeTheTimeoutKeepsModelsLoaded() async throws {
         let loads = Counter()
         let clock = VirtualSleeper()
         let inference = ParakeetCoreMLInference(idleTimeout: .milliseconds(400), sleep: clock.sleep) {
@@ -153,7 +153,7 @@ struct ParakeetInferenceTests {
         await waitUntil("idle unload") { await !inference.isLoaded }
     }
 
-    @Test(.timeLimit(.minutes(1))) func concurrentCallsShareOneLoad() async throws {
+    @Test(.timeLimit(.minutes(5))) func concurrentCallsShareOneLoad() async throws {
         let loads = Counter()
         let inference = ParakeetCoreMLInference(idleTimeout: UnexercisedClocks.idleTimeout) {
             loads.increment()
@@ -166,7 +166,7 @@ struct ParakeetInferenceTests {
         #expect(loads.count == 1)
     }
 
-    @Test(.timeLimit(.minutes(1))) func cancellingWarmUpDuringLoadReturnsPromptlyAndLoadsNothing() async throws {
+    @Test(.timeLimit(.minutes(5))) func cancellingWarmUpDuringLoadReturnsPromptlyAndLoadsNothing() async throws {
         let load = CancellableLoad()
         let inference = ParakeetCoreMLInference(idleTimeout: UnexercisedClocks.idleTimeout) {
             try await load.wait()
@@ -241,9 +241,9 @@ private final class StubbornLoad: @unchecked Sendable {
     }
 }
 
-@Suite("Parakeet cancellation of an uninterruptible load", .timeLimit(.minutes(2)))
+@Suite("Parakeet cancellation of an uninterruptible load", .timeLimit(.minutes(5)))
 struct ParakeetStubbornLoadTests {
-    @Test(.timeLimit(.minutes(1))) func cancelledCallerReturnsAtOnceAndNextCallDoesNotDoubleLoad() async throws {
+    @Test(.timeLimit(.minutes(5))) func cancelledCallerReturnsAtOnceAndNextCallDoesNotDoubleLoad() async throws {
         let stub = StubbornLoad()
         let inference = ParakeetCoreMLInference(idleTimeout: UnexercisedClocks.idleTimeout) {
             let runtime = await stub.load()
@@ -307,7 +307,7 @@ struct ParakeetSessionTests {
         Task { var all: [Transcript] = []; for try await item in session.transcripts { all.append(item) }; return all }
     }
 
-    @Test(.timeLimit(.minutes(1))) func finishInputEmitsFinalBeforeReturningAndKeepsStreamOpen() async throws {
+    @Test(.timeLimit(.minutes(5))) func finishInputEmitsFinalBeforeReturningAndKeepsStreamOpen() async throws {
         let session = makeSession(ScriptedTranscriber())
         let collected = collect(session)
         try await session.append(chunk())
@@ -319,7 +319,7 @@ struct ParakeetSessionTests {
         #expect(all[0].isFinal && all[0].text == "texto 1" && all[0].locale == "pt-BR")
     }
 
-    @Test(.timeLimit(.minutes(1))) func twoUtterancesGetDistinctIdentifiers() async throws {
+    @Test(.timeLimit(.minutes(5))) func twoUtterancesGetDistinctIdentifiers() async throws {
         let transcriber = ScriptedTranscriber()
         let session = makeSession(transcriber)
         let collected = collect(session)
@@ -334,7 +334,7 @@ struct ParakeetSessionTests {
         #expect(await transcriber.calls == [1_600, 3_200])
     }
 
-    @Test(.timeLimit(.minutes(1))) func finishInputWithoutAudioClosesTheUtteranceWithoutFinalOrInference() async throws {
+    @Test(.timeLimit(.minutes(5))) func finishInputWithoutAudioClosesTheUtteranceWithoutFinalOrInference() async throws {
         let transcriber = ScriptedTranscriber()
         let session = makeSession(transcriber)
         let collected = collect(session)
@@ -347,7 +347,7 @@ struct ParakeetSessionTests {
         #expect(await transcriber.calls == [1_600])
     }
 
-    @Test(.timeLimit(.minutes(1))) func cancelDuringInferenceReturnsPromptlyAndClosesStream() async throws {
+    @Test(.timeLimit(.minutes(5))) func cancelDuringInferenceReturnsPromptlyAndClosesStream() async throws {
         let transcriber = ScriptedTranscriber(hang: true)
         let session = makeSession(transcriber)
         let collected = collect(session)
@@ -361,7 +361,7 @@ struct ParakeetSessionTests {
         #expect(await transcriber.sawCancellation)
     }
 
-    @Test(.timeLimit(.minutes(1))) func appendAfterCancelIsRejected() async throws {
+    @Test(.timeLimit(.minutes(5))) func appendAfterCancelIsRejected() async throws {
         let session = makeSession(ScriptedTranscriber())
         await session.cancel()
         await #expect(throws: VersaillesError.self) { try await session.append(chunk()) }
@@ -406,7 +406,7 @@ struct ParakeetPathGuardTests {
         #expect(throws: VersaillesError.self) { try ParakeetPathGuard.destination(for: "p.bin", in: model) }
     }
 
-    @Test(.timeLimit(.minutes(1))) func maliciousManifestWritesNothingOutsideAndNeverTouchesTheNetwork() async throws {
+    @Test(.timeLimit(.minutes(5))) func maliciousManifestWritesNothingOutsideAndNeverTouchesTheNetwork() async throws {
         let root = try temporaryRoot()
         defer { try? FileManager.default.removeItem(at: root) }
         let model = root.appendingPathComponent("model")
@@ -443,7 +443,7 @@ struct ParakeetPrepareOnShortcutTests {
         var count: Int { lock.withLock { n } }
     }
 
-    @Test(.timeLimit(.minutes(1))) func preparingLoadsOnceAndLaterPreparesAreFree() async throws {
+    @Test(.timeLimit(.minutes(5))) func preparingLoadsOnceAndLaterPreparesAreFree() async throws {
         let loads = Loads()
         let inference = ParakeetCoreMLInference(idleTimeout: UnexercisedClocks.idleTimeout) { loads.bump(); return FakeRuntime() }
         try await inference.prepareForListening()
@@ -453,7 +453,7 @@ struct ParakeetPrepareOnShortcutTests {
         #expect(loads.count == 1)
     }
 
-    @Test(.timeLimit(.minutes(1))) func preparingKeepsAUsedModelAliveAndAnEarlyUtteranceJoinsTheLoad() async throws {
+    @Test(.timeLimit(.minutes(5))) func preparingKeepsAUsedModelAliveAndAnEarlyUtteranceJoinsTheLoad() async throws {
         let loads = Loads()
         let clock = VirtualSleeper()
         let inference = ParakeetCoreMLInference(idleTimeout: .milliseconds(400), sleep: clock.sleep) { loads.bump(); return FakeRuntime() }

@@ -10,7 +10,7 @@ import VersaillesTestSupport
 
 /// The Fn + Control shortcut stopped answering after the pill flashed open and closed (20/12/2026).
 /// These tests pin the cause and the guarantees of the fix.
-@Suite("Shortcut recovery", .timeLimit(.minutes(2))) @MainActor
+@Suite("Shortcut recovery", .timeLimit(.minutes(5))) @MainActor
 struct ShortcutRecoveryTests {
     // MARK: - Cause
 

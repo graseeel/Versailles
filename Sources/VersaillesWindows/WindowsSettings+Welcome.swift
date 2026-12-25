@@ -761,7 +761,8 @@ extension WindowsSettings {
             return (
                 text("Tudo pronto.", "All set."),
                 OnboardingStrings.stepBody(.completed, locale: locale, on: .windows),
-                ""
+                text("O ícone do Versailles fica perto do relógio, atrás da setinha\u{00A0}^; você pode arrastá-lo para fora para deixá-lo à vista.",
+                     "The Versailles icon sits near the clock behind the ^\u{00A0}arrow; you can drag it out to keep it visible.")
             )
         }
     }

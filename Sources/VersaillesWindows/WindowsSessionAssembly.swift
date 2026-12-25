@@ -34,6 +34,7 @@ public final class WindowsSessionAssembly: @unchecked Sendable {
     public let eventBus = EventBus()
     public let catalog: InstalledAppsCatalog
     public let screenObserver: ScreenObserver
+    public let failureLog: FailureLogStore
 
     let voice: VoicePorts
     let secrets: any SecretStore
@@ -78,12 +79,18 @@ public final class WindowsSessionAssembly: @unchecked Sendable {
         secrets: (any SecretStore)? = nil,
         transport: any HTTPTransport = URLSessionTransport(),
         configurationStore: ConfigurationStore = ConfigurationStore(),
-        microphone: any AudioInput = WindowsAudioInput()
+        microphone: any AudioInput = WindowsAudioInput(),
+        failureLog: FailureLogStore? = nil
     ) {
         self.uiHost = uiHost
         self.includeConsoleHostsAsOwn = includeConsoleHostsAsOwn
         self.transport = transport
         self.configurationStore = configurationStore
+        self.failureLog = failureLog ?? FailureLogStore(
+            directoryURL: FailureLogStore.defaultDirectory(),
+            appVersion: WindowsSettings.installedVersion() ?? "dev",
+            isEnabled: UserDefaults.standard.bool(forKey: FailureLogStore.defaultsKey)
+        )
 
         let voice = VoicePorts(microphone: microphone)
         self.voice = voice

@@ -250,6 +250,8 @@ extension WindowsPillTests {
         #expect(new.enabled)
         #expect(new.command > 0)
         #expect(new.accelerator?.contains("N") == true)
+        let title = await WindowsNewItemMenuProbe().commandNMenuItemTitle(in: opened, timeout: .seconds(1))
+        #expect(title.map(ScreenIntentResolver.normalizedName) == ScreenIntentResolver.normalizedName(new.title))
     }
 
     /// "Volta pro Bloco de Notas" and "fecha o Bloco de Notas" used to open another window and leave the work behind.

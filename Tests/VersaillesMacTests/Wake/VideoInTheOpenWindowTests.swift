@@ -4,7 +4,11 @@ import VersaillesCore
 import VersaillesPlatform
 import VersaillesProviders
 import VersaillesRuntime
+#if canImport(VersaillesMac)
 @testable import VersaillesMac
+#else
+@testable import VersaillesWindows
+#endif
 
 @Suite("A video in the open window", .serialized)
 @MainActor
@@ -17,7 +21,7 @@ struct VideoInTheOpenWindowTests {
         "envia uma mensagem para a produção",
     ])
     func whatAVideoSaysInTheOpenWindowIsNotForTheAssistant(text: String) {
-        let fast = RoutingServices(registry: ProviderRegistry(), applications: InstalledAppsCatalog()).fastPath
+        let fast = wakeFastPath()
         let taken = HeardVoice.isForTheAssistant(text, fastPath: fast, locale: "pt-BR", soundPlaying: true)
         #expect(!taken)
     }
@@ -25,7 +29,7 @@ struct VideoInTheOpenWindowTests {
     /// What only moves the screen or the sound passes, whoever said it.
     @Test(arguments: ["aumenta o volume", "para tudo"])
     func volumeAndStopPassWithTheMacPlaying(text: String) {
-        let fast = RoutingServices(registry: ProviderRegistry(), applications: InstalledAppsCatalog()).fastPath
+        let fast = wakeFastPath()
         #expect(HeardVoice.isForTheAssistant(text, fastPath: fast, locale: "pt-BR", soundPlaying: true))
     }
 
@@ -124,7 +128,7 @@ struct VideoInTheOpenWindowTests {
         await controller.settleForTesting()
         var call = WakeActivation(source: .followUp, phrase: nil, request: "assinar o plano pessoal", soundWhileSaid: true)
         call.written = "assinar o plano pessoal"
-        call.sound = [AudioChunk(format: WakeEngineAudioSource.format, data: Data(count: 640), hostTimeNanos: 1)]
+        call.sound = [AudioChunk(format: AudioFormat(sampleRate: 16_000, channelCount: 1, encoding: .pcmInt16), data: Data(count: 640), hostTimeNanos: 1)]
         await controller.called(call)
         #expect(opened == (opens ? 1 : 0) && front.asked.value.count == (opens ? 1 : 0))
         controller.shutdown()

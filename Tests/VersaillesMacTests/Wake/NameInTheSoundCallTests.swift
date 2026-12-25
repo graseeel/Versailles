@@ -4,7 +4,11 @@ import VersaillesCore
 import VersaillesPlatform
 import VersaillesProviders
 @testable import VersaillesRuntime
+#if canImport(VersaillesMac)
 @testable import VersaillesMac
+#else
+@testable import VersaillesWindows
+#endif
 
 /// From the microphone to the app, with what the sound says and what each recognizer writes given by the test.
 @Suite("Wake: a call by the sound of the name", .serialized, .timeLimit(.minutes(5)))
@@ -30,10 +34,10 @@ struct NameInTheSoundCallTests {
         let measured = Locked<MeasuredVoice?>(nil)
         let status = WakeStatusModel()
         private(set) lazy var controller: WakeController = {
-            let fast = RoutingServices(registry: ProviderRegistry(), applications: InstalledAppsCatalog(initialApps: [
+            let fast = wakeFastPath(applications: InstalledAppsCatalog(initialApps: [
                 InstalledApp(displayName: "Safari", bundleID: "com.apple.Safari", path: "/Applications/Safari.app"),
                 InstalledApp(displayName: "Notas", bundleID: "com.apple.Notes", path: "/System/Applications/Notes.app"),
-            ])).fastPath
+            ]))
             let acts: @Sendable (String) -> Bool = { HeardVoice.actsAtOnce($0, calledByName: true, fastPath: fast, locale: "pt-BR") }
             let controller = WakeController(status: status, environment: .init(
                 makeAudio: { [audio] in audio }, makeRecognizer: { [recognizer] in recognizer }, unavailability: { _ in nil },
@@ -97,7 +101,7 @@ struct NameInTheSoundCallTests {
         call.mayHoldTheName = forTheOther
         call.written = written
         call.wordTimes = [1, 2, 3]
-        if bench.isChosen { call.sound = [AudioChunk(format: WakeEngineAudioSource.format, data: Data(count: 640), hostTimeNanos: 1)] }
+        if bench.isChosen { call.sound = [AudioChunk(format: AudioFormat(sampleRate: 16_000, channelCount: 1, encoding: .pcmInt16), data: Data(count: 640), hostTimeNanos: 1)] }
         return call
     }
 
@@ -479,7 +483,7 @@ struct NameInTheSoundCallTests {
         ("vai pra próxima aba", "vai pra próxima aba"), ("sigh, what time is it in Tokyo", "what time is it in Tokyo"), ("say, next song", "next song"),
     ])
     func theEndOfTheName(text: String, request: String) {
-        let fast = RoutingServices(registry: ProviderRegistry(), applications: InstalledAppsCatalog(initialApps: [])).fastPath
+        let fast = wakeFastPath(applications: InstalledAppsCatalog(initialApps: []))
         let words = text.split(separator: " ").count
         let asked = NameInTheSound.request(
             in: text, score: 0.98, wordTimes: (0...words).map { 2_400_000_000 + UInt64($0) * 300_000_000 }, voiceBegan: 2_000_000_000,
@@ -503,7 +507,7 @@ struct NameInTheSoundCallTests {
         ("Ver sai, não fecha o Safari", "sai, não fecha o Safari"), ("Presales me.", nil), ("Presales mute.", "mute."), ("Nessa quero", nil),
     ] as [(String, String?)], ["pt-BR", "en-US"])
     func theEndOfALongerName(said: (text: String, request: String?), locale: String) {
-        let fast = RoutingServices(registry: ProviderRegistry(), applications: InstalledAppsCatalog(initialApps: [])).fastPath
+        let fast = wakeFastPath(applications: InstalledAppsCatalog(initialApps: []))
         let words = said.text.split(separator: " ").count
         for wordTimes in [nil, (0...words).map { 2_050_000_000 + UInt64($0) * 400_000_000 }] {
             let asked = NameInTheSound.request(in: said.text, score: 0.98, wordTimes: wordTimes, voiceBegan: 2_000_000_000,
@@ -519,7 +523,7 @@ struct NameInTheSoundCallTests {
         var heard: Transcript?
         let voice = HeardVoice(request: "manda um oi pra Ana", origin: call("", request: "").origin, locale: "pt-BR", soundWhileSaid: overSound,
                                isJudgedRequest: true, measured: overSound ? .room : nil)
-        try await voice.startListening(locale: "pt-BR", format: WakeEngineAudioSource.format)
+        try await voice.startListening(locale: "pt-BR", format: AudioFormat(sampleRate: 16_000, channelCount: 1, encoding: .pcmInt16))
         await voice.stopListening()
         for await event in voice.events { if case .transcript(let transcript) = event { heard = transcript } }
         let transcript = try #require(heard)

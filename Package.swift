@@ -48,8 +48,10 @@ var targets: [Target] = [
 // One file a line, in alphabetical order.
 let sharedVoice: [String] = [
     "VersaillesMac/AppShell/HeardVoice.swift",
+    "VersaillesMac/AppShell/SecondReader.swift",
     "VersaillesMac/AppShell/ShortcutHold.swift",
     "VersaillesMac/AppShell/TurnCompletion.swift",
+    "VersaillesMac/AppShell/WakeController.swift",
     "VersaillesMac/Audio/CleanSpeech.swift",
     "VersaillesMac/Audio/EchoCanceller.swift",
     "VersaillesMac/Audio/ListeningVolume.swift",
@@ -119,6 +121,15 @@ let sharedTests: [String] = [
     "VersaillesMacTests/Support/SignalPolling.swift",
     "VersaillesMacTests/Support/TestEnvironment.swift",
     "VersaillesMacTests/System/SessionPresenceTests.swift",
+    "VersaillesMacTests/Wake/CallDuringTheDoubtTests.swift",
+    "VersaillesMacTests/Wake/MentionOfTheVoiceTestTests.swift",
+    "VersaillesMacTests/Wake/NameInTheSoundCallTests.swift",
+    "VersaillesMacTests/Wake/OrderWithItsTargetTests.swift",
+    "VersaillesMacTests/Wake/SecondReaderTests.swift",
+    "VersaillesMacTests/Wake/VideoInTheOpenWindowTests.swift",
+    "VersaillesMacTests/Wake/WakeControllerTests.swift",
+    "VersaillesMacTests/Wake/WakeFakes.swift",
+    "VersaillesMacTests/Wake/WhichOneInTheWindowTests.swift",
 ]
 // Everything else under Sources or Tests, folder by folder, so that SwiftPM does not warn about each file.
 func allBut(_ own: String, _ files: [String], in root: String) -> [String] {

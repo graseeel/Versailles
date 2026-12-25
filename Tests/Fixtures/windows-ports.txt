@@ -112,9 +112,6 @@ StopOnlyListener: V36
 Addressing: V26
 HeardVoice: V22d
 MicrophoneTail.closed(): V22a
-MicrophoneTail.hearTheCallAgain(): V22d
-MicrophoneTail.joined(): V22c
-MicrophoneTail.keep(): V22c
 MicrophoneTail.opening(): V22a
 MicrophoneTail.take(): V22a
 NameInTheSound: V24
@@ -140,9 +137,7 @@ WakeController: V22c
 WakeListener: V22c
 WakePhraseDetector.isOrder: V22d
 WakeRecognizer: V22b
-WakeSettings.isEnabled: V22d
 WakeSettingsText: V32
-WakeVoiceGate: V22c
 
 [8c the rest of the voice, for whoever comes first]
 BackedSpeechToText: V27

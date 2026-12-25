@@ -3,7 +3,11 @@ import Testing
 import VersaillesCore
 import VersaillesProviders
 @testable import VersaillesRuntime
+#if canImport(VersaillesMac)
 @testable import VersaillesMac
+#else
+@testable import VersaillesWindows
+#endif
 
 /// The voice test of Ajustes and the sentence heard again, together.
 @Suite("Wake: a mention said to the voice test", .serialized, .timeLimit(.minutes(5)))
@@ -37,7 +41,7 @@ struct MentionOfTheVoiceTestTests {
     private func mention(began: ContinuousClock.Instant?) -> WakeActivation {
         var call = WakeActivation(source: .wakePhrase, phrase: "Versailles", request: "apagou tudo", soundWhileSaid: false)
         (call.written, call.isMention, call.voiceSince) = ("Versailles apagou tudo", true, began)
-        call.sound = [AudioChunk(format: WakeEngineAudioSource.format, data: Data(count: 640), hostTimeNanos: 1)]
+        call.sound = [AudioChunk(format: AudioFormat(sampleRate: 16_000, channelCount: 1, encoding: .pcmInt16), data: Data(count: 640), hostTimeNanos: 1)]
         return call
     }
 

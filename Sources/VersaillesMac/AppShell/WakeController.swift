@@ -1118,6 +1118,11 @@ public final class WakeController {
         }
     }
 
+    #if os(Windows)
+    /// Everything asked so far is done: a listener that was on its way is there, or is not coming.
+    func settled() async { await commands?.value }
+    #endif
+
     /// Waits for the commands given so far (tests).
     func settleForTesting() async {
         while let commands { await commands.value }

@@ -86,6 +86,37 @@ struct WindowsWakeStateTests {
         #expect(audio.isOpen && wake.isLent)
     }
 
+    /// As in the app: nothing holds back the end of a request answered in silence, and what the listening needs is looked for on the disk.
+    @Test("a request that ends before the listening is there has its window, unless another one began", arguments: [false, true])
+    func theListeningTakesItsTime(another: Bool) async throws {
+        let (looking, found) = AsyncStream<Void>.makeStream()
+        let controller = WakeController(status: wake.status, environment: .init(
+            makeAudio: { [audio] in audio }, makeRecognizer: { [recognizer] in recognizer },
+            unavailability: { _ in
+                for await _ in looking {}
+                return nil
+            },
+            requestMicrophoneOpened: {}, assistantIsSpeaking: { false }, soundPlaying: { false }, clock: clock, tail: MicrophoneTail(now: { 0 })),
+            presence: session.presence)
+        wake.connect(controller) { [shown] until in shown.update { $0.append(until != nil) } }
+        wake.apply(settings())
+        wake.requestStarted(opensMicrophone: true)
+        let ending = Task { await wake.requestEnded(goesOn: true) }
+        // The end goes as far as it can.
+        for _ in 0..<1_000 { await Task.yield() }
+        if another { wake.requestStarted(opensMicrophone: true) }
+        found.finish()
+        await ending.value
+        if another {
+            await settle()
+            #expect(controller.requestRunning, "the end of the one before is not its end")
+            #expect(!audio.isOpen && !shown.value.contains(true))
+        } else {
+            await windowOpens()
+            #expect(audio.isOpen && wake.isLent)
+        }
+    }
+
     @Test("turned off, the window closes at once, with what was being said in it", arguments: [true, false])
     func turnedOff(name: Bool) async throws {
         wake.apply(settings(name: name))

@@ -205,7 +205,7 @@ extension WindowsSessionAssembly {
             makeRecognizer: { [weak self] in
                 // A scripted one too: what it asks of the internet for a request, it never asks here.
                 let test = self.flatMap { assembly in assembly.stateLock.withLock { assembly.test.recognizer } }
-                let local: (any OnDeviceSpeechRecognizing)? = if let test { (test as? WindowsParakeetProvider)?.onlyHere } else { self?.onDeviceSpeechToText() }
+                let local: (any OnDeviceSpeechRecognizing)? = if let test { (test as? WindowsParakeetProvider)?.onlyHere } else { self?.onDeviceSpeechToText(forWake: true) }
                 let chosen: any OnDeviceSpeechRecognizing = local ?? MissingOnDeviceSpeech()
                 VoiceInTheRoom.compareWords(with: chosen, from: .wake)
                 return WindowsWakeRecognizer(provider: chosen)

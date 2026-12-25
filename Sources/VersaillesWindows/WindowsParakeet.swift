@@ -482,9 +482,19 @@ struct WindowsOnDeviceParakeetProvider: OnDeviceSpeechRecognizing {
     private let inference: any ParakeetTranscribing
     private let partials: ParakeetPartialPolicy?
 
-    init(inference: any ParakeetTranscribing, livePartials: Bool = true) {
+    /// Avoids firing a pause partial at 200 ms right before `WakeVoiceGate`'s 500 ms hangover calls `finishInput()`:
+    /// on a serial non-cancellable queue, that discarded partial stalls the final against `finalDrain` (800 ms).
+    /// Periodic partials remain enabled so utterances longer than `verifyWindow` (3 s) are not dropped without text.
+    static let wakePartials: ParakeetPartialPolicy = {
+        var policy = ParakeetPartialPolicy.standard
+        policy.interval = .milliseconds(1_500)
+        policy.pause = .seconds(10)
+        return policy
+    }()
+
+    init(inference: any ParakeetTranscribing, livePartials: Bool = true, partials: ParakeetPartialPolicy? = nil) {
         self.inference = inference
-        self.partials = livePartials ? .standard : nil
+        self.partials = partials ?? (livePartials ? .standard : nil)
     }
 
     func supportedLocales() async -> [String] { WindowsParakeetProvider.languages.sorted() }

@@ -297,8 +297,10 @@ extension WindowsSessionAssembly {
     }
 
     /// Local-only recognizer for wake listening, "pare" and open conversation (V22b): never sends audio to the internet.
-    func onDeviceSpeechToText() -> (any OnDeviceSpeechRecognizing)? {
-        localEngine().map { WindowsOnDeviceParakeetProvider(inference: $0) }
+    func onDeviceSpeechToText(forWake: Bool = false) -> (any OnDeviceSpeechRecognizing)? {
+        localEngine().map {
+            forWake ? WindowsWakeRecognizer.onDeviceProvider(inference: $0) : WindowsOnDeviceParakeetProvider(inference: $0)
+        }
     }
 
     /// Who understands "sim", "não" and "para", whoever hears the requests. Nobody rather than somebody on the internet.

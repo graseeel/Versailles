@@ -8,9 +8,19 @@ import VersaillesRuntime
 public struct WindowsWakeRecognizer: WakeRecognizer {
     public let isOnDevice = true
     private let provider: any OnDeviceSpeechRecognizing
+    private let log: @Sendable (String) -> Void
 
     public init(provider: any OnDeviceSpeechRecognizing) {
+        self.init(provider: provider, log: { ShortcutTrace.log($0, category: "wake") })
+    }
+
+    init(provider: any OnDeviceSpeechRecognizing, log: @escaping @Sendable (String) -> Void) {
         self.provider = provider
+        self.log = log
+    }
+
+    static func onDeviceProvider(inference: any ParakeetTranscribing) -> WindowsOnDeviceParakeetProvider {
+        WindowsOnDeviceParakeetProvider(inference: inference, partials: WindowsOnDeviceParakeetProvider.wakePartials)
     }
 
     /// The model in use on this computer; nil when none is installed.
@@ -24,13 +34,16 @@ public struct WindowsWakeRecognizer: WakeRecognizer {
             folder: folder,
             verify: { WindowsVoiceModels.hasValidFiles(of: model, in: folder) },
             onLoadFailed: { Task { await models.markDamaged(folder: folder) } })
-        return WindowsWakeRecognizer(provider: WindowsOnDeviceParakeetProvider(inference: engine))
+        return WindowsWakeRecognizer(provider: onDeviceProvider(inference: engine))
     }
 
     public func makeWakeSession(locale: String, format: AudioFormat, contextualPhrases: [String]) async throws
         -> any SpeechToTextSession {
         _ = contextualPhrases
-        return try await provider.makeSession(locale: locale, format: format)
+        let inner = try await provider.makeSession(locale: locale, format: format)
+        let session = MeasuredWakeSession(inner: inner, format: format, log: log)
+        await session.begin()
+        return session
     }
 
     /// Why the listening cannot run now, or nil. Never asks for a permission and never downloads a model.
@@ -88,5 +101,109 @@ public struct WindowsWakeRecognizer: WakeRecognizer {
             }
             try await Task.sleep(for: .milliseconds(200))
         }
+    }
+}
+
+/// Records redacted wake-recognition diagnostics (audio duration, counts, latency and outcome) without spoken text.
+private actor MeasuredWakeSession: SpeechToTextSession {
+    private let inner: any SpeechToTextSession
+    private let sampleRate: Int
+    private let log: @Sendable (String) -> Void
+    private let pair = AsyncThrowingStream<Transcript, Error>.makeStream(bufferingPolicy: .bufferingOldest(64))
+    nonisolated let marksPauses: Bool
+    nonisolated var transcripts: AsyncThrowingStream<Transcript, Error> { pair.stream }
+
+    private var forwardingTask: Task<Void, Never>?
+    private var chunks = 0
+    private var totalFrames = 0
+    private var partials = 0
+    private var lastPartialChars = 0
+    private var finishStart: ContinuousClock.Instant?
+    private var finishing = false
+    private var finishCompleted = false
+    private var cancelled = false
+    private var logged = false
+
+    init(inner: any SpeechToTextSession, format: AudioFormat, log: @escaping @Sendable (String) -> Void) {
+        self.inner = inner
+        self.sampleRate = Int(format.sampleRate.rounded())
+        self.log = log
+        self.marksPauses = inner.marksPauses
+    }
+
+    func begin() {
+        forwardingTask = Task { [weak self, stream = inner.transcripts] in
+            do {
+                for try await transcript in stream {
+                    await self?.forward(transcript)
+                }
+                await self?.streamFinished(error: nil)
+            } catch {
+                await self?.streamFinished(error: error)
+            }
+        }
+    }
+
+    func append(_ chunk: AudioChunk) async throws {
+        let bytesPerSample = chunk.format.encoding == .pcmInt16 ? 2 : 4
+        let bytesPerFrame = bytesPerSample * max(1, chunk.format.channelCount)
+        chunks += 1
+        totalFrames += chunk.data.count / bytesPerFrame
+        try await inner.append(chunk)
+    }
+
+    func finishInput() async throws {
+        if finishStart == nil { finishStart = .now }
+        finishing = true
+        do {
+            try await inner.finishInput()
+            finishing = false
+            finishCompleted = true
+        } catch {
+            finishing = false
+            if !logged { emit(outcome: "error", finalChars: nil) }
+            throw error
+        }
+    }
+
+    func cancel() async {
+        guard !cancelled else { return }
+        cancelled = true
+        if !logged {
+            let outcome = finishing ? "late" : (finishCompleted ? "noFinal" : "aborted")
+            emit(outcome: outcome, finalChars: nil)
+        }
+        await inner.cancel()
+        forwardingTask?.cancel()
+        forwardingTask = nil
+        pair.continuation.finish()
+    }
+
+    private func forward(_ transcript: Transcript) {
+        guard !cancelled else { return }
+        pair.continuation.yield(transcript)
+        let length = transcript.text.trimmingCharacters(in: .whitespacesAndNewlines).count
+        if transcript.isFinal {
+            if !logged { emit(outcome: length == 0 ? "empty" : "final", finalChars: length) }
+        } else {
+            partials += 1
+            lastPartialChars = length
+        }
+    }
+
+    private func streamFinished(error: (any Error)?) {
+        if let error {
+            pair.continuation.finish(throwing: error)
+        } else {
+            pair.continuation.finish()
+        }
+    }
+
+    private func emit(outcome: String, finalChars: Int?) {
+        logged = true
+        let audioMs = sampleRate > 0 ? totalFrames * 1_000 / sampleRate : 0
+        let finishMs = finishStart.map { String(Int($0.duration(to: .now) / .milliseconds(1))) } ?? "-"
+        let chars = finalChars.map(String.init) ?? "-"
+        log("wake recognition end=\(outcome) audioMs=\(audioMs) chunks=\(chunks) partials=\(partials) lastPartialChars=\(lastPartialChars) finalChars=\(chars) finishMs=\(finishMs)")
     }
 }

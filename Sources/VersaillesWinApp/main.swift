@@ -4,10 +4,8 @@
 // settings window) plus the full session pipeline from
 // `WindowsSessionAssembly`. A second launch only makes the first one show
 // its Settings, as on the Mac.
-import CWinNative
 import Dispatch
 import Foundation
-import WinSDK
 import VersaillesCore
 import VersaillesPlatform
 import VersaillesProviders
@@ -16,21 +14,16 @@ import VersaillesWindows
 
 // A test run (`VERSAILLES_AGENT_TEST=1`, see `AgentTestOptions`): its log goes to the report, so it comes before anything logs.
 let agentTest = WindowsAgentTest.asked()
+let launch = WindowsLaunch()
+if let code = launch.errand() { exit(code) }
 
 adoptWindowsLanguages()
 enablePerMonitorV2DPIAwareness()
 
-// Single instance: the mutex stays alive for the process lifetime, so a
-// second launch sees ERROR_ALREADY_EXISTS and exits.
-var mutexName = [WCHAR]("Local\\VersaillesWinAppSingleInstance".utf16)
-mutexName.append(0)
-let singleInstanceMutex = mutexName.withUnsafeBufferPointer { buffer in
-    CreateMutexW(nil, false, buffer.baseAddress)
-}
-_ = singleInstanceMutex
-if GetLastError() == ERROR_ALREADY_EXISTS {
+// Held until the process ends: a second launch only makes the first one show itself.
+let place = launch.takePlace()
+if place == nil {
     agentTest?.endAsItIsOpenAlready()
-    versailles_win_ui_open_running()
     exit(0)
 }
 
@@ -72,7 +65,7 @@ host.onAction = { action in
         host.showInvocation(focusVoice: listens)
         if listens { Task { await assembly.listenForTheBar() } }
     case .typeRequested:
-        host.showInvocation(focusVoice: false)
+        Task { await WindowsLaunch.type(host, settings, assembly) }
     case .invocationOpened:
         assembly.personCalled()
     case .invocationListeningStopped:
@@ -101,8 +94,9 @@ host.onAction = { action in
 Task {
     await settings.start()
     if let agentTest { return await agentTest.run(assembly, on: host) }
+    // Before the session, which takes longer when there is a voice to load: a request made meanwhile waits for it.
+    await launch.show(host, settings, assembly)
     await assembly.start()
-    if await !assembly.hasEnabledProviders() { settings.open(welcome: true) }
 }
 
 // The native UI thread owns its own message loop; park the main thread so

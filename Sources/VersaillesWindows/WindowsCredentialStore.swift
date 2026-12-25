@@ -75,4 +75,22 @@ public struct WindowsCredentialStore: SecretStore, Sendable {
             }
         }
     }
+
+    /// Every secret of this service, whatever its name. It goes on past one that Windows refuses, and then says so.
+    func removeAll() throws {
+        var filter = wideString("\(service)/*")
+        var count: DWORD = 0, found: UnsafeMutablePointer<PCREDENTIALW?>?
+        guard filter.withUnsafeMutableBufferPointer({ CredEnumerateW($0.baseAddress, 0, &count, &found) }), let found else {
+            let code = GetLastError()
+            if code == DWORD(ERROR_NOT_FOUND) { return }
+            throw VersaillesError.system(operation: "credential.list", code: Int32(code))
+        }
+        defer { CredFree(found) }
+        var refusal: DWORD?
+        for credential in UnsafeBufferPointer(start: found, count: Int(count)).compactMap({ $0?.pointee })
+        where !CredDeleteW(credential.TargetName, credential.Type, 0) {
+            refusal = GetLastError()
+        }
+        if let refusal { throw VersaillesError.system(operation: "credential.delete", code: Int32(refusal)) }
+    }
 }

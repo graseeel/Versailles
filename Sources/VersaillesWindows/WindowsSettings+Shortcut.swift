@@ -49,6 +49,9 @@ extension WindowsSettings {
         }
     }
 
+    /// The one the person knows opens the bar. False when another program took it since.
+    var shortcutWorks: Bool { shortcut.inForce != nil && (savedShortcut ?? shortcut.inForce) == shortcut.inForce }
+
     private var savedShortcut: WindowsShortcut? { defaults.string(forKey: WindowsShortcut.defaultsKey).flatMap(WindowsShortcut.init) }
 
     private func isMine(_ shortcut: WindowsShortcut) -> Bool { outside.setShortcut(shortcut, name(of: shortcut)) }

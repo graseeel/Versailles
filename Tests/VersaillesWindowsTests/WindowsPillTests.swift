@@ -110,7 +110,7 @@ private func writeClipboardText(_ text: String) {
     GlobalFree(mem)
 }
 
-private func sampleWindowPixels(_ window: HWND) -> [UInt32] {
+private func sampleTextMask(_ window: HWND) -> [Bool] {
     SetWindowDisplayAffinity(window, DWORD(WDA_NONE))
     defer { SetWindowDisplayAffinity(window, DWORD(WDA_EXCLUDEFROMCAPTURE)) }
     var r = RECT()
@@ -121,13 +121,15 @@ private func sampleWindowPixels(_ window: HWND) -> [UInt32] {
     defer { DeleteDC(dc); DeleteObject(bitmap); ReleaseDC(nil, screen) }
     SelectObject(dc, bitmap)
     guard PrintWindow(window, dc, UINT(PW_RENDERFULLCONTENT)) else { return [] }
-    var samples: [UInt32] = []
-    for y in stride(from: h / 5, to: h * 4 / 5, by: 4) {
-        for x in stride(from: w / 5, to: w * 4 / 5, by: 6) {
-            samples.append(UInt32(GetPixel(dc, Int32(x), Int32(y))))
+    var mask: [Bool] = []
+    for y in stride(from: h / 5, to: h * 4 / 5, by: 3) {
+        for x in stride(from: w / 5, to: w * 4 / 5, by: 4) {
+            let px = UInt32(GetPixel(dc, Int32(x), Int32(y)))
+            let lum = ((px & 0xFF) + ((px >> 8) & 0xFF) + ((px >> 16) & 0xFF)) / 3
+            mask.append(lum > 165)
         }
     }
-    return samples
+    return mask
 }
 
 private func sendEscapeKey(extraInfo: ULONG_PTR) {
@@ -219,26 +221,32 @@ extension WindowsPillTests {
     /// D8: a long answer starts at its first lines and scrolls down with the wheel instead of jumping to the end.
     @Test func aLongAnswerShowsItsBeginningAndScrolls() async throws {
         let pill = ShownPill()
-        defer { pill.host.stop() }
+        var before = POINT()
+        GetCursorPos(&before)
+        defer {
+            SetCursorPos(before.x, before.y)
+            pill.host.stop()
+        }
+        SetCursorPos(10, 10)
         // A long answer starts at line 1 (top) and scrolls down with the wheel.
         pill.host.setTheme(.dark)
         let long = (1...10).map { "Linha \($0): esta resposta longa precisa começar no topo e permitir rolar." }.joined(separator: "\n")
         await pill.overlay.showAnswer(long, isComplete: true)
         #expect(await ShownPill.says { $0.hasPrefix("Linha 1:") }.hasPrefix("Linha 1:"))
-        try? await Task.sleep(for: .milliseconds(800))
+        try? await Task.sleep(for: .milliseconds(900))
         let window = try #require(ownWindow("VersaillesPill"))
-        let atTop = sampleWindowPixels(window)
-        #expect(!atTop.isEmpty)
-        // Scrolling up when already at the top changes nothing.
+        let atTop = sampleTextMask(window)
+        #expect(atTop.contains(true))
+        // Scrolling up when already at the top moves no text.
         let up = WPARAM(UInt64(UInt16(bitPattern: Int16(120))) << 16)
         SendMessageW(window, UINT(WM_MOUSEWHEEL), up, 0)
-        try? await Task.sleep(for: .milliseconds(120))
-        #expect(sampleWindowPixels(window) == atTop, "already at the beginning")
-        // Scrolling down reveals the lines below and notifies reading-time restart.
+        try? await Task.sleep(for: .milliseconds(150))
+        #expect(sampleTextMask(window) == atTop, "already at the beginning")
+        // Scrolling down moves the text from the beginning and notifies reading-time restart.
         let down = WPARAM(UInt64(UInt16(bitPattern: Int16(-120))) << 16)
         SendMessageW(window, UINT(WM_MOUSEWHEEL), down, 0)
-        try? await Task.sleep(for: .milliseconds(120))
-        #expect(sampleWindowPixels(window) != atTop, "the wheel moves down from the beginning")
+        try? await Task.sleep(for: .milliseconds(150))
+        #expect(sampleTextMask(window) != atTop, "the wheel moves down from the beginning")
         #expect(pill.received().contains(.answer(.scrolled)))
         pill.host.setTheme(.liquidGlass)
     }

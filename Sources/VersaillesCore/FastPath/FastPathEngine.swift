@@ -561,7 +561,7 @@ public struct FastPathEngine: Sendable {
             || TabCommands.reopens(words: afterWake) || isANewWindow
             || (TabCommands.isSwitchLine(lastActionLine)
                 && TabCommands.isFollowUp(words: TextNormalizer.words(Self.stripRequestLeadIns(joinedAfter))))
-            || (lastActionLine.map(FollowUpRequest.isKept) ?? true && (joinedAfter == "anterior" || joinedAfter == "a anterior"))
+            || (lastActionLine.map { FollowUpRequest.isKept($0, on: system) } ?? true && (joinedAfter == "anterior" || joinedAfter == "a anterior"))
         )
         let addressed = stripped.hasWakeWord || called || (sessionOpen && commandShaped)
         // A bare wake word followed by a long declarative is not a command to

@@ -56,6 +56,8 @@ let sharedVoice: [String] = [
 let sharedScreen: [String] = [
     "VersaillesMac/AppShell/SessionGateEnrichment.swift",
     "VersaillesMac/AppShell/WebPageContext.swift",
+    "VersaillesMac/Input/ClickPacing.swift",
+    "VersaillesMac/Input/UnicodeTypingChunker.swift",
     "VersaillesMac/System/BrowserHistorySites.swift",
 ]
 let sharedShell: [String] = [

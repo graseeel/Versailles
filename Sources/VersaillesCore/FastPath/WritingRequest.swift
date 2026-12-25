@@ -1130,7 +1130,11 @@ extension FastPathEngine {
         var words = CalledByName.words(said)
         // "Não, mais curto" corrects; "não escreve isso" forbids.
         if words.count > 1, ["nao", "no"].contains(words[0]), said.dropFirst(words[0].count).first == "," { words.removeFirst() }
-        let asked = WritingRequest.read(words, afterText: afterText, asks: text.contains("?"), isPlace: isApplicationOrSite)
+        func read(_ words: [String]) -> WritingRequest? { WritingRequest.read(words, afterText: afterText, asks: text.contains("?"), isPlace: isApplicationOrSite) }
+        var asked = read(words)
+        // "Deixa mais curto, se puder": known without the courtesy, when no word of theirs goes in the text. Who writes reads them all.
+        if case let plain = Courtesy.without(said, isWhole: true), plain != said,
+           let known = read(CalledByName.words(plain)), known.swapped == nil, known.added == nil, asked == nil || known.told.isEmpty { asked = known }
         return asked?.isOrderToWrite == true && WritingRequest.isMarkedAsText(said) ? nil : asked
     }
 
@@ -1142,7 +1146,7 @@ extension FastPathEngine {
     }
     func addition(in text: String, goingOn: Bool) -> WritingRequest? {
         guard !text.contains("?"), writing(in: text, afterText: true) == nil else { return nil }
-        let heard = LiveSpeechTokens(withoutTheCall(text))
+        let heard = LiveSpeechTokens(Self.additionAlone(withoutTheCall(text)))
         let added = WritingRequest.added(heard.words)
         guard let (what, isAtTheTop, whole) = added ?? (goingOn ? WritingRequest.oneMore(heard.words) : nil).map({ ($0, false, nil) }) else { return nil }
         var items: [String] = [], start = what.lowerBound
@@ -1167,6 +1171,14 @@ extension FastPathEngine {
         var asked = WritingRequest(kind: .remake, namesText: false)
         (asked.isOfAPart, asked.added) = (true, .init(items: items, isAtTheTop: isAtTheTop, whole: whole))
         return asked
+    }
+    /// "Bota leite na lista, se puder" and "e café, por gentileza" name the thing alone. A task may be for when somebody can, so there the end is
+    /// of its words: "e ligar pra Ana quando puder".
+    private static func additionAlone(_ said: String) -> String {
+        let asked = Courtesy.without(said, isWhole: true), words = LiveSpeechTokens(asked).words
+        guard let what = WritingRequest.added(words)?.what ?? WritingRequest.oneMore(words), what.upperBound == words.count,
+              SearchSites.isInfinitive(words[what.lowerBound]) || !WritingRequest.isAThing(words[what]) else { return asked }
+        return Courtesy.without(said, isWhole: true, keepsTheEnd: true)
     }
     /// Whether `text`, said with no name right after `earlier` had something put in a list, only tells something of somebody or of a thing.
     public func isTalk(_ text: String, after earlier: String) -> Bool {

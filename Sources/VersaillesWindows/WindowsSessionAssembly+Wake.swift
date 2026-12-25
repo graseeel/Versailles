@@ -313,6 +313,7 @@ extension WindowsSessionAssembly {
             await self?.isItsTargetHere(request, measured: measured) ?? false
         }
         controller.hearsCallsAgain = { [weak self] in self?.onDeviceSpeechToText() != nil }
+        controller.transcripts = ShortcutTrace.transcripts
         controller.secondReader = makeSecondReader()
     }
 

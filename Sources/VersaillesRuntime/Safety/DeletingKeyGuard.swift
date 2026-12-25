@@ -46,6 +46,9 @@ enum DeletingKeyGuard {
         var holder: ScreenElement
         /// The item chosen by the request, as it is now: what the confirmation names.
         var item: ScreenElement
+
+        /// What the gate judges. In a column of the Finder the item is the field with its name, and the key takes the file from the list, not that text.
+        var judged: ScreenElement { item.id != holder.id && FieldFinder.isTextField(item) ? holder : item }
     }
 
     /// The element that would take a deleting key meant for `subject`, read from `snapshot`; nil when the key would
@@ -57,7 +60,7 @@ enum DeletingKeyGuard {
     /// while the focus is in its editor, where Delete removes a letter.
     static func landing(for subject: ScreenElement, in snapshot: AccessibilitySnapshot) -> Landing? {
         guard let live = same(subject, in: snapshot),
-              let focused = snapshot.elements.first(where: \.isFocused), !isInAText(insteadOf: focused, in: snapshot) else { return nil }
+              let focused = focus(in: snapshot), !isInAText(insteadOf: focused, in: snapshot) else { return nil }
         let item = live
         if focused.id == live.id { return Landing(holder: focused, item: item) }
         let byID = Dictionary(snapshot.elements.map { ($0.id, $0) }, uniquingKeysWith: { first, _ in first })
@@ -71,6 +74,11 @@ enum DeletingKeyGuard {
             steps += 1
         }
         return nil
+    }
+
+    /// What the application says has the focus. In the Finder every cell claims it too, those of the places on the side first.
+    private static func focus(in snapshot: AccessibilitySnapshot) -> ScreenElement? {
+        snapshot.elements.first { $0.id == snapshot.focusedElement } ?? snapshot.elements.first(where: \.isFocused)
     }
 
     /// Whether the application says that the cursor is in a text while `focused` claims the focus too, as the chosen line does in the notes.
@@ -108,7 +116,7 @@ enum DeletingKeyGuard {
             return Landing(holder: live, item: live)
         }
         guard isFirst, !snapshot.truncated, snapshot.offscreenLeftOut != true,
-              let list = snapshot.elements.first(where: \.isFocused), list.role == .list, !isInAText(insteadOf: list, in: snapshot),
+              let list = focus(in: snapshot), list.role == .list, !isInAText(insteadOf: list, in: snapshot),
               observation.metadata?.ownVersaillesElementIDs.contains(list.id) != true else { return nil }
         let byID = Dictionary(snapshot.elements.map { ($0.id, $0) }, uniquingKeysWith: { first, _ in first })
         // Of a selected row, not also the cells in it.

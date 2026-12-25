@@ -1104,7 +1104,7 @@ extension WindowsSettings {
                      problem.message(preferredLanguages: languages, on: .windows)),
                 .status(.bad, problem.shortLabel(preferredLanguages: languages, on: .windows)),
             ]
-        } else if !provider.hasDecisionKey {
+        } else if !provider.hasDecisionKey, !provider.localOnly {
             lines += decisionMissingLines
         }
 
@@ -1163,7 +1163,7 @@ extension WindowsSettings {
         var lines: [SettingsLine] = [
             .row(text("Usar só o modo local, sem internet", "Use only local mode, no internet")),
             .toggle("provider.localOnly", provider.localOnly,
-                    enabled: !provider.localOnlyUnreadable && !(provider.localOnly && !provider.hasDecisionKey)),
+                    enabled: !provider.localOnlyUnreadable),
             .note(text("Comandos simples, como abrir um app ou rolar a página, funcionam. Pedidos que precisam de um modelo, não. A transcrição e a voz são escolhidas à parte.",
                        "Simple commands, like opening an app or scrolling the page, work. Requests that need a model don't. Transcription and voice are chosen separately.")),
         ]

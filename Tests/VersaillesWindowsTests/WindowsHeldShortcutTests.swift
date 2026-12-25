@@ -164,6 +164,17 @@ import WinSDK
         #expect(shortcut.hear(Self.modifier, UInt32(VK_RMENU), detail: 9, at: 2) == 0)
         #expect(phases.told().isEmpty)
     }
+
+    @Test func anotherKeyCancelsEvenAnIncompleteChord() {
+        let phases = Phases(), shortcut = Self.chord(phases)
+        #expect(shortcut.hear(Self.modifier, UInt32(VK_LCONTROL), detail: 1, at: 1) == 0)
+        #expect(shortcut.hear(Self.down, Self.letter, detail: 0, at: 2) == 0)
+        #expect(phases.told().isEmpty, "an incomplete chord never opened the app")
+        #expect(shortcut.hear(Self.modifier, UInt32(VK_LCONTROL), detail: 0, at: 3) == 0)
+        #expect(shortcut.hear(Self.modifier, UInt32(VK_LCONTROL), detail: 1, at: 4) == 0)
+        #expect(shortcut.hear(Self.modifier, UInt32(VK_LMENU), detail: 5, at: 5) == 1, "a later complete chord still works")
+        #expect(phases.told() == ["pressed 5"])
+    }
 }
 
 /// With a key no keyboard has, pressed as another program would: what is held is what Windows tells of it.

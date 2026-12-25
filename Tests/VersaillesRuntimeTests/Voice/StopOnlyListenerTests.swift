@@ -297,8 +297,8 @@ struct StopOnlyListenerTests {
         session.say("continua para")
         await time.waitForSleepers()
         time.advance(by: .milliseconds(600))
-        session.say("Continua para")
-        for _ in 0..<200 { await Task.yield() }
+        // Time goes on only once the rewrite was weighed: a count of turns can run out first.
+        await say(["Continua para"], session, to: listener)
         #expect(heard.values.isEmpty)
         time.advance(by: .milliseconds(100))
         #expect(await eventually { heard.values == [.stop] })

@@ -114,6 +114,8 @@ struct ParakeetAbandonedListeningTests {
         await settle()
         loads.release()
         try await hold.value
+        // The press can return before the task that keeps the loaded model has run.
+        await waitWhile { await !inference.isLoaded }
 
         #expect(loads.started == 2)
         #expect(await inference.isLoaded)

@@ -195,9 +195,20 @@ inline void glass(uint32_t* out, const Behind& behind, float x, float y, float w
             if (depth < line + 0.5f) {
                 const float along = (std::min)(1.0f, (std::max)(0.0f, ((px - x) / w + (py - y) / h) / 2)) * 3;
                 const float edge = (std::min)(1.0f, line + 0.5f - depth);
-                c = along < 1 ? mix(c, white, edge * (0.83f - 0.67f * along))
-                    : along < 2 ? mix(c, light ? black : white, edge * 0.16f)
-                                : mix(c, white, edge * (0.16f + 0.41f * (along - 2)));
+                const Light primary = light ? black : white;
+                Light stroke = white;
+                float alpha = 0.16f;
+                if (along < 1) {
+                    alpha = 0.83f - 0.67f * along;
+                } else if (along < 2) {
+                    stroke = mix(white, primary, along - 1);
+                } else {
+                    const float t = along - 2;
+                    alpha = 0.16f + 0.41f * t;
+                    const Light premul = mix(primary * 0.16f, white * 0.57f, t);
+                    stroke = premul * (1.0f / alpha);
+                }
+                c = mix(c, stroke, edge * alpha);
             }
             uint32_t& under = out[static_cast<size_t>(row) * behind.width + column];
             const auto channel = [&](float value, int shift) {

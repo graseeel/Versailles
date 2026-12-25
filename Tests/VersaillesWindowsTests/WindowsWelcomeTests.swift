@@ -11,13 +11,29 @@ import WinSDK
 
 /// Logic tests for the seven-step Windows welcome guide (A81, A82, A83) — run without a desktop.
 @Suite struct WindowsWelcomeTests {
-    private static func pc(memoryGiB: Double) -> HardwareInfo {
+    private static func pc(memoryGiB: Double, build: Int = 26_100) -> HardwareInfo {
         HardwareInfo(
             chip: "Intel Core i5", architecture: "x86_64",
             physicalMemoryBytes: UInt64(memoryGiB * 1_073_741_824.0),
             hasNeuralEngine: false, osName: "Windows",
-            osVersion: OSVersion(major: 10, minor: 0, patch: 26_100)
+            osVersion: OSVersion(major: 10, minor: 0, patch: build)
         )
+    }
+
+    @Test(arguments: [(26_100, "Windows 11"), (22_000, "Windows 11"), (19_045, "Windows 10")])
+    func voiceStepShowsWindowsMarketingName(_ build: Int, _ expected: String) async throws {
+        let bench = try Bench(languages: ["pt-BR"]) {
+            $0.computer = { Self.pc(memoryGiB: 16, build: build) }
+        }
+        defer { bench.end() }
+        await bench.settings.start()
+        await bench.settings.show(welcome: true)
+        await bench.take("welcome.next\t", "welcome.next\t")
+        let detail = await bench.settings.lines.compactMap { line -> String? in
+            if case let .setup(step, _, _, _, _, _, detail) = line, step == 3 { return detail }
+            return nil
+        }.first
+        #expect(detail == "Intel Core i5 · x86_64 · 16 GB · \(expected)")
     }
 
     private func footerButton(_ id: String, in lines: [SettingsLine]) -> (title: String, enabled: Bool)? {

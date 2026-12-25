@@ -119,7 +119,7 @@ struct PageInstructionScanBenchTests {
         // Generous ceilings, for a loaded test machine: the point is the order of magnitude, recorded above. On a machine
         // that is slow now, they follow the yardstick.
         let yard = Self.summary(yardsticks).median
-        let limit = Self.ceiling(120, yardstick: yard, times: 8)
+        let limit = Self.ceiling(120, yardstick: yard, times: 12)
         print(String(format: "BENCH page-scan yardstick median=%.2fms limit=%.2fms", yard, limit))
         // The whole reading crosses actors, so it can only be timed on the wall clock, where load only ever adds
         // time: the fastest run of each kind of page is what the code itself costs.

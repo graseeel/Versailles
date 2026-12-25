@@ -217,18 +217,7 @@ extension WindowsPillTests {
         let token = host.addPresenceListener { yieldSignal.yield($0) }
         defer { host.removePresenceListener(token) }
 
-        var window: HWND?
-        var current: HWND?
-        while let next = FindWindowExW(nil, current, "VersaillesKeys".withCString(encodedAs: UTF16.self) { $0 }, nil) {
-            current = next
-            var pid: DWORD = 0
-            GetWindowThreadProcessId(next, &pid)
-            if pid == GetCurrentProcessId() {
-                window = next
-                break
-            }
-        }
-        let target = try #require(window)
+        let target = try #require(ownWindow("VersaillesKeys"))
         func send(_ msg: Int32, _ w: Int32, _ l: LPARAM = 0) {
             SendMessageW(target, UINT(msg), WPARAM(w), l)
         }
@@ -263,15 +252,10 @@ extension WindowsPillTests {
         yieldSignal.finish()
         var received: [SessionPresence.Signal] = []
         for await signal in signals { received.append(signal) }
-        #expect(received == [
-            .screenLocked,
-            .screenUnlocked,
-            .sessionResigned,
-            .sessionActivated,
-            .willSleep,
-            .didWake,
-            .displayOff,
-            .displayOn,
+        // Windows tells of the display that is on by itself, a moment after it is asked to.
+        #expect(received.last == .displayOn)
+        #expect(received.filter { $0 != .displayOn } == [
+            .screenLocked, .screenUnlocked, .sessionResigned, .sessionActivated, .willSleep, .didWake, .displayOff,
         ])
     }
 }

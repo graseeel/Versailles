@@ -411,7 +411,7 @@ extension WindowsSessionAssembly {
             await listening.closeIfUnused()
             return say(trouble)
         }
-        wakeRequestStarted(opensMicrophone: true)
+        await wakeRequestStarted(opensMicrophone: true)
         watchWakeTurn(session: currentSession())
         lastVoiceTrouble.forget()
         stateLock.withLock { voiceState.called }?.press(held: held)

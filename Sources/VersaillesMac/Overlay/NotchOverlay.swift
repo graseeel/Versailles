@@ -225,6 +225,7 @@ public final class NotchOverlay: Overlay {
     /// What the pill shows now (tests).
     var presentedState: AgentState { state }
     var presentedDetail: String? { detail }
+    var presentedSummary: String? { if case let .confirmation(question) = controls { question } else { nil } }
 
     /// The point is the original mouseDown in Quartz global points. A missing point
     /// cannot establish that the click was inside the confirmation panel.
@@ -254,7 +255,7 @@ public final class NotchOverlay: Overlay {
             clearMarks()
             state = .awaitingConfirmation
             detail = nil
-            controls = .confirmation(Redactor.redact(request.summary))
+            controls = .confirmation(Redactor.redact(request.onScreen))
             signals.confirmationHint = nil
             signals.answerWords = nil
             presentedQuestion = request.id

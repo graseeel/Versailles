@@ -122,7 +122,7 @@ public struct GeminiGenerator: GeneratorProvider, Sendable {
                         .mapToGenerationEvents()
                 },
                 finalize: { state in
-                    [.finished(state.makeUsage())]
+                    [.finished(Self.usage(of: state))]
                 }
             )
         }
@@ -161,7 +161,7 @@ public struct GeminiGenerator: GeneratorProvider, Sendable {
                     try Self.processSSEEvent(sseEvent, state: &state, includeToolCalls: true)
                 },
                 finalize: { state in
-                    [.finished(state.makeUsage())]
+                    [.finished(Self.usage(of: state))]
                 }
             )
         }
@@ -299,6 +299,14 @@ public struct GeminiGenerator: GeneratorProvider, Sendable {
         }
     }
 
+    /// Every answer of Gemini's that ended has a reason, and one of them is the text's own end. With any other, known here or not, or with
+    /// none, because the stream ended first, the text is missing the rest.
+    private static func usage(of state: GeneratorSupport.StreamState) -> GenerationUsage {
+        var usage = state.makeUsage()
+        usage.wasCut = state.stopReason?.uppercased() != "STOP"
+        return usage
+    }
+
     private static func processSSEEvent(
         _ sseEvent: SSEEvent,
         state: inout GeneratorSupport.StreamState,
@@ -314,7 +322,7 @@ public struct GeminiGenerator: GeneratorProvider, Sendable {
         }
 
         if trimmed == "[DONE]" {
-            return .init(events: [.finished(state.makeUsage())], isDone: true)
+            return .init(events: [.finished(usage(of: state))], isDone: true)
         }
 
         let json = try GeneratorSupport.parseSSEJSON(
@@ -349,6 +357,8 @@ public struct GeminiGenerator: GeneratorProvider, Sendable {
 
         if let candidates = json["candidates"] as? [[String: Any]] {
             for candidate in candidates {
+                // It may come with no more text.
+                if let reason = candidate["finishReason"] as? String { state.stopReason = reason }
                 guard let content = candidate["content"] as? [String: Any],
                       let parts = content["parts"] as? [[String: Any]] else {
                     continue

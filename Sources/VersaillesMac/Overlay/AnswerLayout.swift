@@ -32,10 +32,12 @@ struct AnswerLayout: Equatable {
             start += count
         }
         func width(_ range: NSRange) -> CGFloat {
-            let line = string.substring(with: range).trimmingCharacters(in: .whitespaces)
+            let line = string.substring(with: range).trimmingCharacters(in: .whitespacesAndNewlines)
             return ceil((line as NSString).size(withAttributes: attributes).width)
         }
-        if isComplete, ranges.count > 1, let last = ranges.last, width(last) < maximumWidth * 0.2 {
+        // A text shown in its own lines keeps them: only a line broken for the width may give a word.
+        if isComplete, ranges.count > 1, let last = ranges.last, width(last) < maximumWidth * 0.2,
+           !string.substring(with: ranges[ranges.count - 2]).hasSuffix("\n") {
             let above = ranges[ranges.count - 2]
             let trimmed = string.substring(with: above).trimmingCharacters(in: .whitespaces) as NSString
             let space = trimmed.range(of: " ", options: .backwards)
@@ -49,7 +51,7 @@ struct AnswerLayout: Equatable {
                 }
             }
         }
-        lines = ranges.map { string.substring(with: $0).trimmingCharacters(in: .whitespaces) }
+        lines = ranges.map { string.substring(with: $0).trimmingCharacters(in: .whitespacesAndNewlines) }
         widestLine = ranges.map(width).max() ?? 0
     }
 

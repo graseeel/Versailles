@@ -57,6 +57,11 @@ struct AccessibilityWindowWalk {
         elementLimit = max(0, query.maxElements)
     }
 
+    /// Whether a page with something in it was read. A browser whose tree is not built shows an empty one, or none.
+    var hasPage: Bool {
+        entries.contains { entry in entry.parent.map { entries[$0].draft.rawRole == "AXWebArea" } ?? false }
+    }
+
     private var isOutOfTime: Bool { attributes.timeBudget?.isExhausted() ?? false }
 
     // MARK: The window
@@ -173,7 +178,7 @@ struct AccessibilityWindowWalk {
             }
             let handles = Array(wanted[start ..< min(start + Self.batch, wanted.count)])
             let answers = attributes.pageElements(handles, actions: policy) { [known, entries] parent in
-                known[AccessibilityHandle(parent)].map { entries[$0].draft.actions.contains("AXPress") } ?? false
+                known[AccessibilityHandle(parent)].map { Self.isPressed(entries[$0].draft.rawRole, entries[$0].draft.actions) } ?? false
             }
             for (handle, answer) in zip(handles, answers) where known[AccessibilityHandle(handle)] == nil {
                 if report.nodes >= maximumNodes { return stop(.limit, isOffscreen) }
@@ -209,6 +214,12 @@ struct AccessibilityWindowWalk {
         return false
     }
 
+    /// Whether the press of a text belongs to this holder. The light tree of a browser names no press, not even in a
+    /// button, and its elements are to be told apart as in the whole one.
+    static func isPressed(_ rawRole: String?, _ actions: [String]?) -> Bool {
+        actions?.contains("AXPress") == true || AccessibilityRoleMapper.role(rawRole: rawRole).isPressed
+    }
+
     /// Nil when the element is deeper than the reading goes.
     private mutating func add(
         _ handle: AXUIElement, _ values: AXPageElementValues, parent: Int, actions known: [String]? = nil
@@ -216,7 +227,8 @@ struct AccessibilityWindowWalk {
         let depth = entries[parent].draft.depth + 1
         guard depth <= query.maxDepth else { return nil }
         // The text of a button or a link: the press belongs to what holds it.
-        let isTextOfAControl = values.rawRole == "AXStaticText" && entries[parent].draft.actions.contains("AXPress")
+        let isTextOfAControl = values.rawRole == "AXStaticText"
+            && Self.isPressed(entries[parent].draft.rawRole, entries[parent].draft.actions)
         let hasNone = isTextOfAControl || !AccessibilityActionReadPolicy(for: query).shouldReadActions(rawRole: values.rawRole)
         var draft = values.draft(depth: depth, actions: hasNone ? [] : known ?? attributes.actionNames(handle))
         if query.record != .nothing { attributes.addSliderRange(to: &draft, of: handle) }

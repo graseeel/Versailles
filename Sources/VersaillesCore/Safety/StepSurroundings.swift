@@ -1,0 +1,85 @@
+import Foundation
+
+/// What is around the target of a step, read from the screen right before the gate judges it.
+///
+/// Three of the facts let a harmless step go without a question, and the gate believes them only for somebody near the Mac, on
+/// a screen nobody suspects (`SafetyGate.evaluate`). The others choose the words of a question and release nothing.
+///
+/// It holds text of the screen, so it is never encoded with the context that carries it.
+public struct StepSurroundings: Sendable, Hashable {
+    /// The press opens the place to write a reply or a comment, or the menu that shares, and there is nothing to send around it yet.
+    public var onlyOpens = false
+    /// Beside a button that may only open ("Responder") there is what it would send: a text, an attachment, the answer picked in a question,
+    /// whoever was chosen to receive it. It releases nothing: one request then sends once.
+    public var hasSomethingToSend = false
+    /// The control is the volume or the position of a player.
+    public var movesAPlayer = false
+    /// The text in focus is a document that fills its page, and no button there sends, buys or accepts anything.
+    public var isInADocument = false
+
+    /// What is selected in the text that takes the step.
+    public var selectedText = SelectedText.unknown
+    /// The items selected in the list the step acts on; nil when nobody could count them.
+    public var selectedItems: SelectedItems?
+    /// What goes when the step sends; nil when nobody knows for certain, or when it could not be read.
+    public var outgoing: OutgoingMessage?
+
+    public init() {}
+
+    public enum SelectedText: Sendable, Hashable {
+        case unknown
+        /// The cursor is in the text, with nothing selected.
+        case nothing
+        /// Something is selected: its text, when it could be read.
+        case something(String?)
+    }
+
+    public struct SelectedItems: Sendable, Hashable {
+        public var count: Int
+        /// How the screen calls the first of them.
+        public var firstName: String?
+        /// The reading of the screen hides that name, so it is only drawn on this Mac.
+        public var isNameHidden: Bool
+
+        public init(count: Int, firstName: String?, isNameHidden: Bool = false) {
+            self.count = count
+            self.firstName = firstName
+            self.isNameHidden = isNameHidden
+        }
+    }
+
+    public struct OutgoingMessage: Sendable, Hashable {
+        public var text: String
+        /// Who receives it, when the screen says it for certain.
+        public var recipient: String?
+        /// The button says that it publishes: anybody may read it.
+        public var publishes: Bool
+        /// The step itself types all of it: the text was not read from the screen.
+        public var isTypedByTheStep: Bool
+        /// What goes with it and the question does not show: something attached, another field with something written in it.
+        public var hasAttachment = false
+        public var hasMoreFields = false
+
+        public init(text: String, recipient: String? = nil, publishes: Bool = false, isTypedByTheStep: Bool = false) {
+            self.text = text
+            self.recipient = recipient
+            self.publishes = publishes
+            self.isTypedByTheStep = isTypedByTheStep
+        }
+    }
+}
+
+extension TargetContext {
+    /// Takes what is around the target for true, or forgets what would let the step go. The words of a question stay either way.
+    mutating func settleSurroundings(believed: Bool) {
+        guard believed else {
+            surroundings.onlyOpens = false
+            surroundings.movesAPlayer = false
+            surroundings.isInADocument = false
+            return
+        }
+        // Nothing is written yet, so the place being a conversation says nothing of the press that only opens where to write.
+        if surroundings.onlyOpens, OpeningButton.kind(of: element) != nil { sensitiveFlows.remove(.messaging) }
+        if surroundings.isInADocument { returnSendsNothing = true }
+    }
+}

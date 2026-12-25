@@ -211,6 +211,8 @@ enum ScreenlessRequest {
 
 extension TurnRouterEngine: ScreenlessRouting {
     public func screenNeed(_ transcript: Transcript, context: RoutingContext) -> ScreenNeed {
+        // Only the model decides these, whatever the grammar would make of them.
+        if transcript.goesOn == .perhaps { return .wholeScreen }
         let need = lightestNeed(transcript, context: context)
         guard need == .wholeScreen else { return need }
         if OrdinalReference.parse(transcript.text) != nil || fastPath.webSearchQuery(in: transcript) != nil
@@ -222,10 +224,12 @@ extension TurnRouterEngine: ScreenlessRouting {
     }
 
     public func needsNoModel(_ transcript: Transcript, on snapshot: AccessibilitySnapshot, context: RoutingContext) -> Bool {
+        if transcript.goesOn == .perhaps { return false }
         let decision = fastPath.evaluate(
             transcript: transcript, sessionOpen: context.sessionOpen, snapshot: snapshot,
             lastActionLine: RouterSessionContext(context).lastActionLine)
         guard decision.clarification == nil, !decision.stop else { return false }
+        if decision.route != .ignore, windowSteps(transcript, on: snapshot) != nil { return true }
         if let request = fieldTyping(transcript, decision, on: snapshot), let plan = plan(request, on: snapshot, generation: nil) {
             if case .model = plan { return false }
             return true
@@ -233,7 +237,7 @@ extension TurnRouterEngine: ScreenlessRouting {
         if let need = PlayerControls.need(of: transcript), PlayerControls.isMissing(need, in: snapshot) { return false }
         if decision.route == .local {
             guard let intent = decision.intent, decision.actions.isEmpty else { return !decision.actions.isEmpty }
-            if case let .item(request) = intent { return request.lacksText || context.chosenItem != nil || ItemButtonFinder(snapshot).find(request, pointer: context.pointer) != .none }
+            if case let .item(request) = intent { return request.lacksText || context.chosenItem != nil || ItemButtonFinder(snapshot).settles(request, pointer: context.pointer) }
             // As `screenIntentDecision` asks it.
             switch ScreenIntentResolver().resolve(
                 intent, on: snapshot, audioPlaying: context.audioPlaying,
@@ -265,6 +269,7 @@ extension TurnRouterEngine: ScreenlessRouting {
             return .nothing
         }
         guard decision.clarification == nil, !decision.stop else { return .wholeScreen }
+        if fastPath.mayHideAPartOfTheWindow(decision, transcript) { return .wholeScreen }
         if ScreenlessRequest.startsByOpening(decision, transcript) { return .nothing }
         if decision.route == .planner, decision.actions.isEmpty, siteSearch(before: transcript) != nil { return .nothing }
         guard decision.route == .local else { return .wholeScreen }

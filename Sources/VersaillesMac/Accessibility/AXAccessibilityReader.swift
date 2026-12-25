@@ -86,7 +86,15 @@ public final class AXAccessibilityReader: AccessibilityReader, @unchecked Sendab
         var report: AccessibilityReadingReport
         var focusedID: ElementID?
         var pageFingerprint: UInt64?
+        /// Whether a page with something in it was read; nil when the reading did not get to know.
+        var hasPage: Bool?
         var isSweep = false
+    }
+
+    private struct Reading {
+        var snapshot: AccessibilitySnapshot
+        var window: AXUIElement?
+        var hasPage: Bool?
     }
 
     private struct FocusedElement {
@@ -325,14 +333,30 @@ public final class AXAccessibilityReader: AccessibilityReader, @unchecked Sendab
         // before the time budget of the reading starts: the first reading of such an app may wait for it.
         var query = query
         var engineMilliseconds = 0
+        var hasWaited = false
+        let isShortCheck = query.maxDepth == 0
         if let target = try await webEngineTarget(query.app) {
             // Asked once: the reading is of the application the engine was looked up for.
             query.app = target
             let started = nowNanoseconds()
-            _ = await webEngines.prepare(target)
+            hasWaited = await webEngines.prepare(target, isShortCheck: isShortCheck) != .unchanged
             engineMilliseconds = Int((nowNanoseconds() - started) / 1_000_000)
         }
-        let snapshot = try await readTree(query, engineMilliseconds: engineMilliseconds)
+        let reading = try await readTree(query, engineMilliseconds: engineMilliseconds)
+        let snapshot = reading.snapshot
+        if !isShortCheck, let window = reading.window, let hasPage = reading.hasPage {
+            if hasPage {
+                webEngines.pageWasRead(snapshot.app, window: window)
+            } else if !hasWaited {
+                // One try for each reading, and none after `prepare` has just waited for the same page.
+                let started = nowNanoseconds()
+                if await webEngines.retryForPage(snapshot.app, window: window) {
+                    engineMilliseconds += Int((nowNanoseconds() - started) / 1_000_000)
+                    query.app = snapshot.app
+                    return try await readTree(query, engineMilliseconds: engineMilliseconds, isSecondTry: true).snapshot
+                }
+            }
+        }
         // Not recognised from its bundle, but its window came back nearly empty: one try, then read again.
         let app = snapshot.app
         if app.pid != ownProcessID,
@@ -342,9 +366,16 @@ public final class AXAccessibilityReader: AccessibilityReader, @unchecked Sendab
                hasWindow: snapshot.windowTitle != nil || snapshot.elements.contains { $0.rawRole == "AXWindow" }
            ) {
             query.app = app
-            return try await readTree(query, engineMilliseconds: engineMilliseconds)
+            return try await readTree(query, engineMilliseconds: engineMilliseconds).snapshot
         }
         return snapshot
+    }
+
+    /// Switches on the tree of the application in front before anybody reads it: the person just called, and a browser
+    /// takes 2 s to build the whole one. Nothing is read, and nothing is done when Versailles itself is in front.
+    public func prepareApplicationInFront() async {
+        guard environment.isProcessTrusted(), let app = try? await webEngineTarget(nil) else { return }
+        _ = await webEngines.prepare(app)
     }
 
     /// The external application a reading is about to target, nil for the own process or when unknown.
@@ -360,13 +391,13 @@ public final class AXAccessibilityReader: AccessibilityReader, @unchecked Sendab
     }
 
     private func readTree(
-        _ query: AccessibilityQuery, engineMilliseconds: Int
-    ) async throws -> AccessibilitySnapshot {
+        _ query: AccessibilityQuery, engineMilliseconds: Int, isSecondTry: Bool = false
+    ) async throws -> Reading {
         try await withSnapshotBudget(waitsItsTurn: query.record == .steps, resolve: {
             try await resolveApplication(query.app)
         }) { app, budget, snapshotStartedNanos in
             guard app.pid != ownProcessID else {
-                return ownProcessSnapshot(for: app)
+                return Reading(snapshot: ownProcessSnapshot(for: app))
             }
             let applicationElement = AXUIElementCreateApplication(app.pid)
             applyMessagingTimeout(to: applicationElement)
@@ -404,7 +435,7 @@ public final class AXAccessibilityReader: AccessibilityReader, @unchecked Sendab
                     emittedElements: 0,
                     truncated: empty.truncated
                 ))
-                return empty
+                return Reading(snapshot: empty)
             }
 
             let capturedAt = Date()
@@ -438,6 +469,7 @@ public final class AXAccessibilityReader: AccessibilityReader, @unchecked Sendab
                 pageFingerprint: traversal.pageFingerprint
             )
 
+            snapshot.windowIdentity = rootWindow.map { UInt64(CFHash($0)) }
             if traversal.offscreenLeftOut { snapshot.offscreenLeftOut = true }
 
             var handles = traversal.handles.merging(floating.map { ($0.draft.id, $0.handle) }) { first, _ in first }
@@ -451,6 +483,7 @@ public final class AXAccessibilityReader: AccessibilityReader, @unchecked Sendab
                 report.engineMilliseconds = engineMilliseconds
                 report.requests = attributes.count?.made ?? 0
                 report.cut = truncated
+                if isSecondTry, traversal.hasPage == true, [nil, .offscreen].contains(report.reason) { report.reason = .secondTry }
                 logSink.log(.info, category: "Accessibility", report.line)
             }
             recordMeasurement(SnapshotMeasurement(
@@ -459,7 +492,7 @@ public final class AXAccessibilityReader: AccessibilityReader, @unchecked Sendab
                 emittedElements: snapshot.elements.count,
                 truncated: snapshot.truncated
             ))
-            return snapshot
+            return Reading(snapshot: snapshot, window: rootWindow, hasPage: traversal.hasPage)
         }
     }
 
@@ -670,15 +703,7 @@ public final class AXAccessibilityReader: AccessibilityReader, @unchecked Sendab
         guard environment.isProcessTrusted() else {
             throw VersaillesError.permissionDenied(.accessibility)
         }
-        let entry = state.read { value -> (recorded: ScreenElement, handle: AXUIElement)? in
-            if let pinned = value.pinned.first(where: { $0.recorded.id == element.id }) {
-                return (pinned.recorded, pinned.handle)
-            }
-            guard let recorded = value.latestSnapshot?.elements.first(where: { $0.id == element.id }),
-                  let handle = value.handles[element.id] else { return nil }
-            return (recorded, handle)
-        }
-        guard let entry else { return .notRead }
+        guard let entry = recordedField(element) else { return .notRead }
         guard !WrittenFieldReading.isSecure(rawRole: entry.recorded.rawRole, subrole: entry.recorded.subrole),
               !WrittenFieldReading.isSecure(rawRole: element.rawRole, subrole: element.subrole) else { return .notRead }
         try requireExternal(entry.handle, operation: "re-read written field", element: element.id)
@@ -702,6 +727,71 @@ public final class AXAccessibilityReader: AccessibilityReader, @unchecked Sendab
         return Self.writtenFieldReading(draft: read.draft, focusedInApplication: focusedInApplication)
     }
 
+    private func recordedField(_ element: ScreenElement) -> (recorded: ScreenElement, handle: AXUIElement)? {
+        state.read { value in
+            if let pinned = value.pinned.first(where: { $0.recorded.id == element.id }) {
+                return (pinned.recorded, pinned.handle)
+            }
+            guard let recorded = value.latestSnapshot?.elements.first(where: { $0.id == element.id }),
+                  let handle = value.handles[element.id] else { return nil }
+            return (recorded, handle)
+        }
+    }
+
+    /// By the handle `pin` gave the field, like `readWrittenField`. What was asked for is read back: an editor may put the cursor
+    /// elsewhere, or count its text in another way, and what is typed next takes the place of what is selected.
+    public func place(_ placement: TextPlacement, in element: ScreenElement) async throws -> TextSelection? {
+        guard environment.isProcessTrusted() else {
+            throw VersaillesError.permissionDenied(.accessibility)
+        }
+        guard let (field, attributes) = try cursorReading(element, operation: "place the cursor"),
+              let value = attributes.string(field, "AXValue"), !WrittenFieldReading.isMasked(value) else { return nil }
+        let selected = attributes.selectedRange(of: field)
+        let place = placement.selection(in: value, selected: selected)
+        switch placement {
+        // The cursor is already there.
+        case .beside: return selected == nil ? nil : place
+        // Nothing is to be typed, so nothing moves.
+        case .instead where !place.foundText: return place
+        default: break
+        }
+        func isSelected(_ range: Range<Int>) -> Bool { attributes.select(range, in: field) && attributes.selectedRange(of: field) == range }
+        // For the cursor alone the number is all that comes back, and it is the one asked for: the words next to it tell where it is.
+        let words = place.range.isEmpty ? place.words(in: value) : place.range
+        let isThere = words.map { isSelected($0) && isWhat(attributes, selects: $0, of: value, in: field) } != false
+            && (!place.range.isEmpty || isSelected(place.range))
+        // With nothing to be typed there, the next key of the person must not take the place of the words selected to look.
+        if !isThere, let selected { _ = attributes.select(selected, in: field) }
+        // Not typed again, wherever the cursor is.
+        if case .unlessThere = placement, place.foundText { return place }
+        return isThere ? place : nil
+    }
+
+    public func selectedRange(in element: ScreenElement, holding value: String) async -> Range<Int>? {
+        guard environment.isProcessTrusted(), let (field, attributes) = try? cursorReading(element, operation: "read the selection"),
+              let range = attributes.selectedRange(of: field) else { return nil }
+        return range.isEmpty ? range.lowerBound <= value.utf16.count ? range : nil : isWhat(attributes, selects: range, of: value, in: field) ? range : nil
+    }
+
+    /// Whether the words selected in `field` are the ones `value` has in `range`.
+    private func isWhat(_ attributes: AXAttributeReader, selects range: Range<Int>, of value: String, in field: AXUIElement) -> Bool {
+        let place = TextSelection(range: range, before: "", foundText: true)
+        return attributes.string(field, "AXSelectedText").map { place.isWhat($0, selectedIn: value) } == true
+    }
+
+    /// A text field that may be asked where its cursor is, and a short reading of its own; nil for a secure one.
+    private func cursorReading(_ element: ScreenElement, operation: String) throws -> (field: AXUIElement, attributes: AXAttributeReader)? {
+        guard let entry = recordedField(element),
+              !WrittenFieldReading.isSecure(rawRole: entry.recorded.rawRole, subrole: entry.recorded.subrole),
+              !WrittenFieldReading.isSecure(rawRole: element.rawRole, subrole: element.subrole) else { return nil }
+        try requireExternal(entry.handle, operation: operation, element: element.id)
+        return (entry.handle, AXAttributeReader(
+            messagingTimeout: axMessagingTimeout,
+            timeBudget: AccessibilityTimeBudget(limitNanoseconds: Self.placingNanoseconds, nowNanoseconds: nowNanoseconds),
+            requests: requests
+        ))
+    }
+
     public func focusedElementNow(in app: AppRef) async throws -> ScreenElement? {
         guard app.pid != ownProcessID, environment.isProcessTrusted() else { return nil }
         let application = AXUIElementCreateApplication(app.pid)
@@ -716,6 +806,114 @@ public final class AXAccessibilityReader: AccessibilityReader, @unchecked Sendab
         return readFocusedElement(applicationElement: application, attributes: attributes).map {
             ScreenElement(draft: $0.draft, app: app)
         }
+    }
+
+    /// Where to ask `approved` more, in a short reading of its own. Nil when it is no longer the element approved.
+    private func stillThere(_ approved: ScreenElement, to operation: String, within limit: UInt64) -> (handle: AXUIElement, attributes: AXAttributeReader)? {
+        guard approved.app?.pid != ownProcessID, environment.isProcessTrusted() else { return nil }
+        let entry = state.read { value -> (recorded: ScreenElement, handle: AXUIElement)? in
+            if let pinned = value.pinned.first(where: { $0.recorded.id == approved.id }) { return (pinned.recorded, pinned.handle) }
+            guard let recorded = value.latestSnapshot?.elements.first(where: { $0.id == approved.id }),
+                  let handle = value.handles[approved.id] else { return nil }
+            return (recorded, handle)
+        }
+        guard let entry, (try? requireExternal(entry.handle, operation: operation, element: approved.id)) != nil else { return nil }
+        let attributes = AXAttributeReader(
+            messagingTimeout: axMessagingTimeout,
+            timeBudget: AccessibilityTimeBudget(limitNanoseconds: limit, nowNanoseconds: nowNanoseconds),
+            requests: requests
+        )
+        // A page draws itself again all the time: an id of the last reading may name another element by now.
+        guard let live = liveElement(at: entry.handle, id: approved.id, recorded: entry.recorded, attributes: attributes),
+              ElementIdentity.mismatch(approved: approved, live: live, approvedValueIsRedacted: true) == nil else { return nil }
+        return (entry.handle, attributes)
+    }
+
+    public func surroundings(of approved: ScreenElement) async -> AccessibilitySnapshot? {
+        guard let app = approved.app,
+              let (handle, attributes) = stillThere(approved, to: "read around", within: AccessibilityNeighborhoodWalk.nanoseconds) else { return nil }
+        var walk = AccessibilityNeighborhoodWalk(control: handle, app: app, attributes: attributes)
+        return walk.read(as: approved.id).map { AccessibilitySnapshot(app: app, windowTitle: nil, elements: $0, capturedAt: Date()) }
+    }
+
+    public func address(of approved: ScreenElement) async -> URL? {
+        guard let entry = stillThere(approved, to: "read link address", within: Self.writtenFieldReadNanoseconds) else { return nil }
+        let attributes = entry.attributes
+        return attributes.url(entry.handle, "AXURL")
+    }
+
+    public func selection(in approved: ScreenElement) async -> ElementSelection? {
+        guard !WrittenFieldReading.isSecure(rawRole: approved.rawRole, subrole: approved.subrole),
+              let asked = asking(approved, "read a selection", within: Self.writtenFieldReadNanoseconds) else { return nil }
+        switch approved.role {
+        case .textField, .textArea, .comboBox:
+            guard let text = asked.attributes.string(asked.handle, "AXSelectedText"), !WrittenFieldReading.isMasked(text) else { return nil }
+            // Only its beginning is ever shown.
+            return .text(String(text.prefix(1_000)))
+        case .list:
+            // A list of rows says which are selected; one of pictures, which of what it holds.
+            guard let selected = asked.attributes.optionalElements(asked.handle, "AXSelectedRows")
+                ?? asked.attributes.optionalElements(asked.handle, "AXSelectedChildren") else { return nil }
+            return .items(selected.count, first: selected.first.flatMap { Self.firstText(in: $0, asked.attributes) })
+        default:
+            return nil
+        }
+    }
+
+    /// What a person reads first in an item of a list, its fields too. Nil when a part of it did not answer.
+    private static func firstText(in item: AXUIElement, _ attributes: AXAttributeReader) -> String? {
+        var level = [item], texts: [ListRowName.Text] = [], count = 0
+        while !level.isEmpty, count <= ListRowName.maximumDescendants {
+            count += level.count
+            var next: [AXUIElement] = []
+            for answer in attributes.sweepElements(level) {
+                guard case let .read(values) = answer else { return nil }
+                let draft = values.draft(depth: 0, actions: [])
+                if ["AXStaticText", "AXTextField", "AXTextArea"].contains(draft.rawRole), let text = draft.value,
+                   !WrittenFieldReading.isSecure(rawRole: draft.rawRole, subrole: draft.subrole), !WrittenFieldReading.isMasked(text) {
+                    texts.append(.init(text: text, frame: draft.frame))
+                }
+                next += values.children ?? []
+            }
+            level = next
+        }
+        return ListRowName.name(from: texts)
+    }
+
+    public func textFields(around approved: ScreenElement) async -> [ScreenElement]? {
+        guard let asked = asking(approved, "read the text fields around an element", within: Self.textFieldSweepNanoseconds) else { return nil }
+        // The reading starts at the window in front.
+        let tree = ScreenTree(asked.screen)
+        guard let whole = tree.page(of: approved) ?? asked.screen.elements.first(where: { ["AXWindow", "AXSheet"].contains($0.rawRole) })
+        else { return nil }
+        // The search of a page may not go into one that another process draws: the ones the reading saw are asked too.
+        let parts = ([whole] + tree.inside(whole).filter(ScreenTree.isPage)).map { asked.handles[$0.id] }
+        guard !parts.contains(where: { $0 == nil }) else { return nil }
+        var sweep = TextFieldSweep(attributes: asked.attributes, app: asked.screen.app)
+        return sweep.fields(in: parts.compactMap { $0 })
+    }
+
+    /// Longer than the reading of one field: it only happens when the reading of the screen left a part out.
+    private static let textFieldSweepNanoseconds: UInt64 = 150_000_000
+
+    /// The handle of `approved` in the last reading, when it still is what was approved, with that reading and a way to ask more
+    /// until the time is over.
+    private func asking(
+        _ approved: ScreenElement, _ operation: String, within limit: UInt64
+    ) -> (handle: AXUIElement, screen: AccessibilitySnapshot, handles: [ElementID: AXUIElement], attributes: AXAttributeReader)? {
+        guard approved.app?.pid != ownProcessID, environment.isProcessTrusted() else { return nil }
+        let entry = state.read { value -> (screen: AccessibilitySnapshot, handles: [ElementID: AXUIElement])? in
+            if let beside = value.beside, beside.handles[approved.id] != nil { return (beside.snapshot, beside.handles) }
+            return value.latestSnapshot.map { ($0, value.handles) }
+        }
+        guard let entry, let recorded = entry.screen.elements.first(where: { $0.id == approved.id }), let handle = entry.handles[approved.id],
+              (try? requireExternal(handle, operation: operation, element: approved.id)) != nil else { return nil }
+        let attributes = AXAttributeReader(
+            messagingTimeout: axMessagingTimeout,
+            timeBudget: AccessibilityTimeBudget(limitNanoseconds: limit, nowNanoseconds: nowNanoseconds), requests: requests)
+        guard let live = liveElement(at: handle, id: approved.id, recorded: recorded, attributes: attributes),
+              ElementIdentity.mismatch(approved: approved, live: live, approvedValueIsRedacted: true) == nil else { return nil }
+        return (handle, entry.screen, entry.handles, attributes)
     }
 
     /// The handles are taken now, so that a reading that numbers the screen again changes nothing here.
@@ -814,6 +1012,8 @@ public final class AXAccessibilityReader: AccessibilityReader, @unchecked Sendab
 
     /// The longest the reading after writing may take (N3).
     static let writtenFieldReadNanoseconds: UInt64 = 100_000_000
+    /// The longest `place` may take, with its five requests: a long document is read whole.
+    static let placingNanoseconds: UInt64 = 300_000_000
 
     /// The reading of a field read again after writing: nothing from a secure or masked field; otherwise its value,
     /// and whether it has the focus (its own word, or the application's focused element, when that was asked).
@@ -1382,7 +1582,8 @@ public final class AXAccessibilityReader: AccessibilityReader, @unchecked Sendab
             offscreenLeftOut: walk.offscreenLeftOut,
             report: report,
             focusedID: focusedID,
-            pageFingerprint: walk.pageFingerprint
+            pageFingerprint: walk.pageFingerprint,
+            hasPage: walk.hasPage ? true : walk.truncated ? nil : false
         )
     }
 
@@ -1729,6 +1930,22 @@ struct AXAttributeReader {
         return AccessibilityGeometry.rect(position: position, size: size)
     }
 
+    /// What is selected in a field, in the units of `NSString`; empty where the cursor is.
+    func selectedRange(of element: AXUIElement) -> Range<Int>? {
+        guard let value = copyAttribute(element, "AXSelectedTextRange"), CFGetTypeID(value) == AXValueGetTypeID() else { return nil }
+        var range = CFRange()
+        guard AXValueGetValue(value as! AXValue, .cfRange, &range), range.location >= 0, range.length >= 0 else { return nil }
+        return range.location..<(range.location + range.length)
+    }
+
+    /// Whether the application took it, which says nothing of what is selected then.
+    func select(_ range: Range<Int>, in element: AXUIElement) -> Bool {
+        var wanted = CFRange(location: range.lowerBound, length: range.count)
+        guard OwnProcessAccessibility.permitsRequest(to: element, operation: "set AXSelectedTextRange"),
+              let value = AXValueCreate(.cfRange, &wanted), applyBudgetedTimeout(to: element) else { return false }
+        return requests.setAttribute(element, "AXSelectedTextRange", value) == .success
+    }
+
     func actionNames(_ element: AXUIElement) -> [String] {
         guard OwnProcessAccessibility.permitsRequest(to: element, operation: "read action names"),
               applyBudgetedTimeout(to: element) else { return [] }
@@ -1844,8 +2061,10 @@ struct AXAttributeReader {
             answer.actions = actionNames(handles[index])
         }
         guard policy.shouldReadActions(rawRole: "AXStaticText") else { return answers }
-        let pressed = Set(zip(handles, answers).compactMap { handle, answer in
-            answer.actions?.contains("AXPress") == true ? AccessibilityHandle(handle) : nil
+        let pressed = Set(zip(handles, answers).compactMap { handle, answer -> AccessibilityHandle? in
+            guard case let .read(values) = answer.element, values.rawRole != "AXStaticText",
+                  AccessibilityWindowWalk.isPressed(values.rawRole, answer.actions) else { return nil }
+            return AccessibilityHandle(handle)
         })
         inPairs(&answers) { index, answer in
             guard case let .read(values) = answer.element, values.rawRole == "AXStaticText" else { return }

@@ -11,6 +11,9 @@ public struct ItemRequest: Hashable, Sendable, Codable {
 
         /// It reaches other people: with two items that fit, none is chosen for the person.
         public var publishes: Bool { self == .repost || self == .comment }
+
+        /// Others see it was done: when a model finds the item, somebody else's than who was said is asked about first.
+        public var isSeenByOthers: Bool { publishes || self == .follow }
     }
 
     /// A comment was asked for and nobody said what to write.
@@ -26,6 +29,9 @@ public struct ItemRequest: Hashable, Sendable, Codable {
         case about([String])
         /// 1-based, in the order of the screen, or `last`.
         case position(Int)
+
+        /// Whose it is, when that was said.
+        public var name: [String]? { if case let .of(name) = self { name } else { nil } }
     }
 
     /// What the person called it, to answer with the same word.
@@ -36,6 +42,8 @@ public struct ItemRequest: Hashable, Sendable, Codable {
     }
 
     public static let last = -1
+    /// The `rationale` of the step that presses the button of an item, by which the gate knows it (`NamedClose.rationale`).
+    public static let rationale = "item button"
 
     public var action: Action
     /// "Descurte", "tira dos salvos", "deixa de seguir".
@@ -47,6 +55,9 @@ public struct ItemRequest: Hashable, Sendable, Codable {
     /// The verb is what recognizers often write for this one and also a word of its own ("discute" for "descurte"): it is
     /// this one only when the screen says there is something to take back.
     public var isGuess = false
+    /// It was asked with the verb of a subscription ("se inscreve", "subscribe", "cancela a inscrição"). "Segue" and "follow" ask only
+    /// to follow: a page may have a button for each, and the other one charges.
+    public var subscribes = false
 
     public init(action: Action, undoes: Bool = false, which: Which = .this, thing: Thing = .post, text: String? = nil) {
         self.action = action
@@ -103,9 +114,137 @@ extension ItemRequest {
             guard let item = item(object, said: said, at: start, for: opening.action) else { continue }
             var request = ItemRequest(action: opening.action, undoes: opening.undoes, which: item.which, thing: item.thing)
             request.isGuess = heardForUnlike.contains(own[0])
+            request.subscribes = opening.action == .follow && own[..<object.startIndex].contains(where: subscribing.contains)
             return request
         }
         return nil
+    }
+
+    /// What `text` says of `action` when `read` does not take it whole, and whose item it says that is: "curte e reposta o post da Joana",
+    /// "comenta que lindo no post da Joana", "follow Joana on Instagram". Only to compare with the item that a model chose.
+    public static func mention(of action: Action, in text: String, isTyped: Bool = false) -> (request: ItemRequest, owners: [[String]]) {
+        let own = all(in: text).filter { $0.action == action }
+        // "Reposta esse post e segue a Joana": the post is not hers. "Reposta e curte o post da Joana": it is.
+        let isSaid = own.contains { $0.which != .this || $0.thing != .item }
+        return (own.first ?? ItemRequest(action: action), isSaid ? own.compactMap(\.which.name) : owners(in: text, isTyped: isTyped))
+    }
+
+    /// Each part of `text` that is a request, or only says another item for the one before: "reposta o post do Davi e o da Joana". The
+    /// answer to a question comes on a line of its own.
+    private static func all(in text: String) -> [ItemRequest] {
+        var all: [ItemRequest] = []
+        for line in text.split(whereSeparator: \.isNewline) {
+            let said = LiveSpeechTokens(String(line))
+            var start = 0
+            for (index, token) in said.tokens.enumerated() {
+                let joins = CompoundRequest.connectors.contains(token.word), end = joins ? index : index + 1
+                guard joins || token.punctuationAfter || end == said.tokens.count else { continue }
+                defer { start = index + 1 }
+                guard start < end else { continue }
+                let part = said.text(of: start..<end)
+                if let request = read(part) {
+                    all.append(request)
+                } else if var same = all.last {
+                    switch ItemAnswer.read(part, for: same.action, isOpen: false) {
+                    case let .which(which)?: same.which = which
+                    // "Segue o Davi e a Joana", and not "segue o Davi e abre o Safari".
+                    case let .loosely(which)? where same.which.name != nil && which.name?.first.map(CalledByName.imperatives.contains) == false: same.which = which
+                    default: continue
+                    }
+                    all.append(same)
+                }
+            }
+        }
+        return all
+    }
+
+    /// The names in `text` of whom an item is said to be, or who is to be followed or answered. A name has a capital; in small letters it is
+    /// one word after "post da", before "'s post", or from who types.
+    private static func owners(in text: String, isTyped: Bool) -> [[String]] {
+        let said = LiveSpeechTokens(writtenForPost: text), words = said.words
+        func isCapital(_ index: Int) -> Bool { words.indices.contains(index) && said.text[said.tokens[index].range].first?.isUppercase == true }
+        func joins(_ index: Int, to next: Int) -> Bool { isCapital(index) || words.indices.contains(index) && linking.contains(words[index]) && isCapital(next) }
+        var owners: [[String]] = []
+        func add(_ range: ClosedRange<Int>, isMarked: Bool) {
+            let own = words[range].filter { !linking.contains($0) }
+            guard isAName(words[range]), !own.isEmpty, isMarked || isCapital(range.lowerBound), own.count > 1 || !isNobody(own[0]) else { return }
+            owners.append(own)
+        }
+        func addName(from start: Int, isMarked: Bool) {
+            guard words.indices.contains(start) else { return }
+            var end = start
+            while isCapital(start), !said.tokens[end].punctuationAfter, joins(end + 1, to: end + 2) { end += 1 }
+            add(start...end, isMarked: isMarked)
+        }
+        // The first word has the capital of the sentence.
+        func addName(upTo last: Int, isMarked: Bool) {
+            guard words.indices.contains(last) else { return }
+            var start = last
+            while isCapital(last), start > 1, joins(start - 1, to: start - 2) { start -= 1 }
+            add(start...last, isMarked: isMarked)
+        }
+        // "Comenta que amei a foto da Joana" tells what to write; "comenta que lindo no post da Joana" ends saying where.
+        let verb = words.firstIndex { answering.contains($0) || commenting.contains($0) }
+        let dictated = verb.flatMap { verb in
+            words.indices.first { $0 > verb && (dictating.contains(words[$0]) || said.text[said.tokens[$0 - 1].range.upperBound...].first == ":") }
+        } ?? words.count
+        for index in words.indices {
+            let isPlace = index < dictated || words[..<index].suffix(3).contains { ["no", "na", "ao", "on", "to", "in"].contains($0) }
+            if isPlace, let count = (noun(words[index...], for: .repost) ?? noun(words[index...], for: .follow))?.1,
+               let mark = words.dropFirst(index + count).first, owning.contains(mark) {
+                // "Comentário de parabéns", "foto de perfil".
+                addName(from: index + count + 1, isMarked: !["de", "from"].contains(mark))
+            }
+            if isPlace, words[index] == "s", words[(index + 1)...].prefix(3).contains(where: { noun([$0], for: .repost) != nil }) {
+                addName(upTo: index - 1, isMarked: true)
+            }
+            guard index < dictated else { continue }
+            if posting.contains(words[index]) { addName(upTo: index - 1, isMarked: isTyped) }
+            let isFollow = following.contains(words[index])
+            if isFollow || answering.contains(words[index]) {
+                addName(from: words.indices.first { $0 > index && !leading.contains(words[$0]) } ?? words.count, isMarked: isFollow && isTyped)
+            }
+        }
+        return owners
+    }
+
+    /// "Segue ela", "a foto de perfil".
+    private static func isNobody(_ word: String) -> Bool {
+        people.contains(word) || pointing.contains(word) || pronouns.contains(word) || noun([word], for: .repost) != nil || accounts.contains(word)
+    }
+
+    private static let owning: Set<String> = ["do", "da", "de", "dos", "das", "by", "from"]
+    private static let posting: Set<String> = [
+        "postou", "publicou", "compartilhou", "escreveu", "tuitou", "tweetou", "posted", "published", "shared", "wrote", "tweeted",
+    ]
+    private static let dictating: Set<String> = ["que", "dizendo", "falando", "com", "that", "saying", "with"]
+    private static let commenting = ActionVerbs.forms(["comentar"]).union(["comment"])
+    private static let following: Set<String> = ["segue", "siga", "seguir", "follow", "unfollow"]
+
+    /// The follow `text` takes back with the word that also stops the assistant: "para de seguir a Ana Luz", "stop following this
+    /// account". It is a request, as "deixa de seguir" is. "Para de seguir" alone says no more than "para". The text as it was said,
+    /// since a name is told by its capitals; who types (`isTyped`) may leave them out.
+    static func stopsFollowing(_ text: String, isTyped: Bool = false) -> ItemRequest? {
+        let said = LiveSpeechTokens(text), start = afterLeadIns(said.words)
+        let own = Array(said.words[start..<beforeCourtesy(said.words, from: start)])
+        guard own.first.map(stopping.contains) == true,
+              let object = follows.lazy.compactMap({ $0.object(of: own) }).first,
+              // "Para de seguir, Ana" is said to her.
+              !said.tokens[start + object.startIndex - 1].punctuationAfter else { return nil }
+        if let request = read(text) { return request }
+        // "A Ana Luz e abre o Safari", "a Ana luz": there is more to do, or part of the name was written as the word it also is. The
+        // model does it, as after "deixa de seguir".
+        let name = object.prefix { !["e", "and"].contains($0) }
+        guard name.contains(where: { !linking.contains($0) }),
+              isTyped ? isAName(name) : isWrittenAsAName(name, said: said, at: start, onlyTheFirst: true) else { return nil }
+        return ItemRequest(action: .follow, undoes: true, which: .of(name.filter { !linking.contains($0) }), thing: .account)
+    }
+
+    /// Whether `undone` may be this very follow: the same name or part of it, or whoever is in front.
+    public func isFollow(takenBackBy undone: ItemRequest) -> Bool {
+        guard action == .follow, !undoes else { return false }
+        guard case let .of(name) = which, case let .of(other) = undone.which else { return true }
+        return Set(name).isSubset(of: other) || Set(other).isSubset(of: name)
     }
 
     // MARK: - What is asked
@@ -177,12 +316,14 @@ extension ItemRequest {
         Opening(action: .repost, undoes: true, before: [["unrepost", "unretweet"]]),
     ]
 
+    private static let stopping: Set<String> = ActionVerbs.forms(["parar"]).union(["stop"])
+    private static let subscribing: Set<String> = ActionVerbs.forms(["inscrever"]).union(["inscricao", "subscribe", "unsubscribe"])
     private static let follows: [Opening] = {
         let follow: Set<String> = ["segue", "siga", "seguir"], join = ActionVerbs.forms(["inscrever"])
         return [
-            Opening(action: .follow, undoes: true, before: [ActionVerbs.forms(["deixar", "parar"]), ["de"], follow]),
+            Opening(action: .follow, undoes: true, before: [ActionVerbs.forms(["deixar"]).union(stopping), ["de"], follow]),
             Opening(action: .follow, undoes: true, before: [["unfollow", "unsubscribe"]]),
-            Opening(action: .follow, undoes: true, before: [["stop"], ["following"]]),
+            Opening(action: .follow, undoes: true, before: [stopping, ["following"]]),
             Opening(action: .follow, undoes: true, before: [ActionVerbs.forms(["cancelar"]), one, ["inscricao"]]),
             Opening(action: .follow, before: [follow.union(["follow", "subscribe"])]),
             Opening(action: .follow, before: [["se", "me"], join]),
@@ -190,7 +331,7 @@ extension ItemRequest {
         ]
     }()
 
-    private static let heardAsPast: Set<String> = ["curtiu", "salvo", "respondi"]
+    static let heardAsPast: Set<String> = ["curtiu", "salvo", "respondi"]
     private static let heardForUnlike: Set<String> = ["discute", "descute"]
 
     private static let answering = ActionVerbs.forms(["responder"]).union(["reply", "respondi"])
@@ -277,7 +418,8 @@ extension ItemRequest {
     }
 
     /// For following somebody with no noun ("segue a Débora Lima", "follow @debora"): with a capital in every word, or an "@".
-    private static func isWrittenAsAName(_ words: ArraySlice<String>, said: LiveSpeechTokens, at start: Int) -> Bool {
+    /// `onlyTheFirst`: the first of them is enough.
+    private static func isWrittenAsAName(_ words: ArraySlice<String>, said: LiveSpeechTokens, at start: Int, onlyTheFirst: Bool = false) -> Bool {
         guard isAName(words) else { return false }
         let name = Array(words)
         guard let place = (start...max(start, said.words.count - name.count)).last(where: { place in
@@ -285,7 +427,8 @@ extension ItemRequest {
         }) else { return false }
         let tokens = said.tokens[place..<(place + name.count)]
         if let first = tokens.first?.range.lowerBound, first > said.text.startIndex, said.text[said.text.index(before: first)] == "@" { return true }
-        return tokens.allSatisfy { linking.contains($0.word) || said.text[$0.range].first?.isUppercase == true }
+        let own = tokens.filter { !linking.contains($0.word) }
+        return (onlyTheFirst ? own.prefix(1) : own[...]).allSatisfy { said.text[$0.range].first?.isUppercase == true }
     }
 
     /// The noun that opens `words`, and how many of them it takes.
@@ -621,6 +764,56 @@ extension ItemRequest {
         while let courtesy = courtesies.first(where: { end - $0.count > start && Array(words[(end - $0.count)..<end]) == $0 }) { end -= courtesy.count }
         return end
     }
+
+    // MARK: - Said back
+
+    /// How a request comes back in the answer to a question about it ("Repostar o post de Davi Rocha?").
+    public enum SaidBack: Hashable, Sendable {
+        /// "Pode repostar", "dá RT", "retweet it", "yes, follow".
+        case act
+        /// The verb and nothing else, which is a word of any talk, too: "segue", "salva", "like".
+        case verb
+        /// The act, and of which item: "reposta o do Davi", "yes, retweet this post".
+        case item(Which)
+    }
+
+    /// What `text` says of this request, when all it says is to do it. Nil for any other act, for the opposite one, and for a word
+    /// left over, as "não" and "amanhã" are.
+    public func saidBack(in text: String) -> SaidBack? {
+        let said = LiveSpeechTokens(writtenForPost: Self.repostHeard(in: text) ?? text), words = said.words
+        var start = 0, agrees = false
+        while let lead = (Self.agreeing + Self.leadIns + Self.agreeingLoosely).first(where: { words[start...].starts(with: $0) }) {
+            if Self.agreeing.contains(lead) { agrees = true }
+            start += lead.count
+        }
+        guard start < words.count else { return nil }
+        var own = Array(words[start..<Self.beforeCourtesy(words, from: start)])
+        if own.count > 1, let last = own.last, ["sim", "yes"].contains(last) { own.removeLast() }
+        let isBare = own.count == 1 && !agrees
+        for opening in Self.openings where opening.action == action && opening.undoes == undoes {
+            guard let object = opening.object(of: own) else { continue }
+            if object.isEmpty { return isBare && !opening.standsAlone ? .verb : .act }
+            if object.count == 1, object.allSatisfy(Self.itself.contains) { return .act }
+            if let item = Self.item(object, said: said, at: start, for: action) { return .item(item.which) }
+            switch ItemAnswer.read(said.text(of: (start + object.startIndex)..<(start + object.endIndex)), for: action, isOpen: false) {
+            case let .which(which)?: return .item(which)
+            case .loosely(.this)?: return .item(.this)
+            default: continue
+            }
+        }
+        if undoes, Self.takingBack.contains(own[0]), own.dropFirst().allSatisfy(Self.itself.contains), own.count < 3 { return isBare ? .verb : .act }
+        // "Dá RT" is heard as something else with no post after it, too.
+        let isHeard = action == .repost && !undoes && Self.repostHeard(in: own.joined(separator: " ") + " nesse post") == "dá RT nesse post"
+        return isHeard ? .act : nil
+    }
+
+    /// Words that approve by themselves. The others are said before a yes and before anything else.
+    private static let agreeing: [[String]] = [["sim"], ["pode"], ["confirmo"], ["yes"], ["go", "ahead", "and"], ["go", "ahead"]]
+    private static let agreeingLoosely: [[String]] = [["isso"], ["claro"], ["certo"], ["beleza"], ["ok"], ["okay"], ["sure"], ["yeah"], ["yep"]]
+    /// What a question has just spoken of.
+    private static let itself: Set<String> = ["isso", "it", "that", "ele", "ela", "him", "her", "them"]
+    /// Not "cancela", which refuses the question.
+    private static let takingBack = undoing.subtracting(ActionVerbs.forms(["cancelar"])).subtracting(["cancel"])
 }
 
 extension LiveSpeechTokens {

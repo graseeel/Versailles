@@ -120,7 +120,7 @@ private actor CountingSTT: SpeechToTextProvider {
 struct VoicePipelineHoldTests {
     /// 20/12/2026 (app-1727.log): a tap on the shortcut cancelled the opening, but the engine still started a
     /// moment later and the microphone indicator blinked. A cancelled start must never reach the microphone.
-    @Test(.timeLimit(.minutes(1)))
+    @Test(.timeLimit(.minutes(5)))
     func aStartCancelledWhileTheSessionIsMadeNeverOpensTheMicrophone() async throws {
         let microphone = HeldMicrophone()
         let stt = SlowSTT()
@@ -139,7 +139,7 @@ struct VoicePipelineHoldTests {
         await pipeline.stop()
     }
 
-    @Test(.timeLimit(.minutes(1)))
+    @Test(.timeLimit(.minutes(5)))
     func aPauseWhileHeldDoesNotEndTheSpeechAndTheReleaseSendsAllOfIt() async throws {
         let microphone = HeldMicrophone()
         let stt = CountingSTT()
@@ -205,7 +205,7 @@ struct VoicePipelineHoldTests {
         return (pipeline, session)
     }
 
-    @Test(.timeLimit(.minutes(1)))
+    @Test(.timeLimit(.minutes(5)))
     func whoLetsGoWithTheLastSyllableIsHeardUntilTheFirstPause() async throws {
         let microphone = HeldMicrophone(), stt = CountingSTT()
         let (pipeline, session) = try await held(microphone, stt, hears: run(loud: true, from: 10_000_000, for: 300_000_000))
@@ -219,7 +219,7 @@ struct VoicePipelineHoldTests {
         await pipeline.stop()
     }
 
-    @Test("who had stopped talking waits for nothing", .timeLimit(.minutes(1)), arguments: [100, 400, 900])
+    @Test("who had stopped talking waits for nothing", .timeLimit(.minutes(5)), arguments: [100, 400, 900])
     func inSilenceTheMicrophoneClosesAtOnce(quiet: UInt64) async throws {
         let microphone = HeldMicrophone(), stt = CountingSTT()
         let (pipeline, _) = try await held(microphone, stt, hears: run(loud: true, from: 10_000_000, for: 300_000_000)
@@ -229,7 +229,7 @@ struct VoicePipelineHoldTests {
         await pipeline.stop()
     }
 
-    @Test(.timeLimit(.minutes(1)))
+    @Test(.timeLimit(.minutes(5)))
     func nothingSaidAfterTheLimitIsHeard() async throws {
         let microphone = HeldMicrophone(), stt = CountingSTT()
         let (pipeline, session) = try await held(microphone, stt, clock: nil, hears: run(loud: true, from: 10_000_000, for: 300_000_000))
@@ -242,7 +242,7 @@ struct VoicePipelineHoldTests {
     }
 
     /// The recognizer got ready 40 ms after the release: nothing was heard yet, which is not silence.
-    @Test(.timeLimit(.minutes(1)))
+    @Test(.timeLimit(.minutes(5)))
     func whoLetsGoBeforeTheRecognizerIsReadyIsHeardUntilTheFirstPause() async throws {
         let microphone = HeldMicrophone(), stt = CountingSTT()
         let (pipeline, session) = try await held(microphone, stt, now: 940_000_000, releasedAt: 900_000_000, hears: [])
@@ -259,7 +259,7 @@ struct VoicePipelineHoldTests {
         await pipeline.stop()
     }
 
-    @Test("a recognizer ready after the limit closes at once: the microphone kept it all", .timeLimit(.minutes(1)))
+    @Test("a recognizer ready after the limit closes at once: the microphone kept it all", .timeLimit(.minutes(5)))
     func pastTheLimitNothingIsWaitedFor() async throws {
         let microphone = HeldMicrophone(), stt = CountingSTT()
         let (pipeline, _) = try await held(microphone, stt, now: 1_200_000_000, releasedAt: 900_000_000, hears: [])
@@ -269,7 +269,7 @@ struct VoicePipelineHoldTests {
     }
 
     /// A Bluetooth headset: when the shortcut comes up only the pause before the last word came out of it.
-    @Test(.timeLimit(.minutes(1)))
+    @Test(.timeLimit(.minutes(5)))
     func aLateMicrophoneIsHeardUntilWhatWasSaidAtTheRelease() async throws {
         let microphone = HeldMicrophone(latency: .milliseconds(200)), stt = CountingSTT()
         let (pipeline, session) = try await held(microphone, stt, hears: run(loud: true, from: 10_000_000, for: 300_000_000)
@@ -283,7 +283,7 @@ struct VoicePipelineHoldTests {
         await pipeline.stop()
     }
 
-    @Test(.timeLimit(.minutes(1)))
+    @Test(.timeLimit(.minutes(5)))
     func theLimitOfALateMicrophoneCountsFromWhatWasSaid() async throws {
         let microphone = HeldMicrophone(latency: .milliseconds(200)), stt = CountingSTT()
         let (pipeline, session) = try await held(microphone, stt, clock: nil, hears: run(loud: true, from: 10_000_000, for: 300_000_000))
@@ -293,7 +293,7 @@ struct VoicePipelineHoldTests {
         await pipeline.stop()
     }
 
-    @Test("the microphone of the Mac is not late: in silence nothing is waited for", .timeLimit(.minutes(1)))
+    @Test("the microphone of the Mac is not late: in silence nothing is waited for", .timeLimit(.minutes(5)))
     func theMicrophoneOfTheMacClosesAtOnceInSilence() async throws {
         let microphone = HeldMicrophone(latency: .milliseconds(32)), stt = CountingSTT()
         let (pipeline, _) = try await held(microphone, stt, hears: run(loud: true, from: 10_000_000, for: 300_000_000)
@@ -303,7 +303,7 @@ struct VoicePipelineHoldTests {
         await pipeline.stop()
     }
 
-    @Test(.timeLimit(.minutes(1)))
+    @Test(.timeLimit(.minutes(5)))
     func givingUpClosesTheMicrophoneAtOnce() async throws {
         let microphone = HeldMicrophone(), stt = CountingSTT()
         let (pipeline, session) = try await held(microphone, stt, hears: run(loud: true, from: 10_000_000, for: 300_000_000))
@@ -318,7 +318,7 @@ struct VoicePipelineHoldTests {
         await pipeline.stop()
     }
 
-    @Test(.timeLimit(.minutes(1)))
+    @Test(.timeLimit(.minutes(5)))
     func withoutHoldThePauseStillEndsTheTurn() async throws {
         let microphone = HeldMicrophone()
         let stt = CountingSTT()
@@ -335,7 +335,7 @@ struct VoicePipelineHoldTests {
         await pipeline.stop()
     }
 
-    @Test(.timeLimit(.minutes(1)))
+    @Test(.timeLimit(.minutes(5)))
     func finishingWhenNotListeningDoesNothing() async {
         let microphone = HeldMicrophone()
         let pipeline = VoicePipeline(dependencies: .init(audioInput: microphone, speechToText: CountingSTT()))

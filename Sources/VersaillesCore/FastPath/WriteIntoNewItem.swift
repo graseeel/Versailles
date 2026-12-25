@@ -24,7 +24,7 @@ public enum WrittenComposition {
         ["musica"], ["cancao"], ["letra"], ["rascunho"], ["agradecimento"], ["parabens"], ["dedicatoria"],
         ["poem"], ["poems"], ["haiku"], ["letter"], ["note"], ["message"], ["mail"], ["text"], ["summary"],
         ["list"], ["story"], ["essay"], ["article"], ["paragraph"], ["sentence"], ["joke"], ["speech"],
-        ["report"], ["script"], ["caption"], ["description"], ["song"], ["draft"], ["invitation"],
+        ["report"], ["script"], ["caption"], ["description"], ["song"], ["draft"], ["invitation"], ["introduction"], ["conclusion"],
     ]
 
     /// Whether `text` (what comes after the writing verb) asks for a piece of writing to be composed.

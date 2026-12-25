@@ -215,11 +215,12 @@ public final class WindowsInputDriver: InputDriver, @unchecked Sendable {
         case let .scroll(at: point, dx, dy):
             move(to: point)
             var inputs: [INPUT] = []
-            let vertical = Self.wheel(dy), horizontal = -Self.wheel(dx)
-            if vertical != 0 { inputs.append(mouseInput(flags: DWORD(MOUSEEVENTF_WHEEL), data: vertical, agentTag: agentTag)) }
-            if horizontal != 0 { inputs.append(mouseInput(flags: DWORD(MOUSEEVENTF_HWHEEL), data: horizontal, agentTag: agentTag)) }
+            let vertical = Self.wheel(dy), horizontal = Self.wheel(-dx)
+            inputs += vertical.map { mouseInput(flags: DWORD(MOUSEEVENTF_WHEEL), data: $0, agentTag: agentTag) }
+            inputs += horizontal.map { mouseInput(flags: DWORD(MOUSEEVENTF_HWHEEL), data: $0, agentTag: agentTag) }
             if !inputs.isEmpty { try send(inputs) }
         case let .press(combo):
+            if Self.putsAway(combo) { return try Self.minimizeFrontWindow() }
             if combo.key == "return", combo.modifiers.isEmpty, try insert("\r", into: focusedWindow()) { return }
             try send(pressInputs(combo, agentTag: agentTag))
         case let .typeText(text):
@@ -235,9 +236,28 @@ public final class WindowsInputDriver: InputDriver, @unchecked Sendable {
     }
 
     /// Points, negative towards the end, as on the Mac. For Windows 120 is one click of the wheel, which moves about 100
-    /// points, with the same sign up and down and the other one to the sides. A message has 16 bits for it.
-    static func wheel(_ points: Double) -> Int32 {
-        points.isFinite ? Int32(min(max(points * 1.2, -32_767), 32_767)) : 0
+    /// points, with the same sign up and down and the other one to the sides. A message has 16 bits for it: the way to the end
+    /// of a page (`ScrollWay.bottom`) takes several.
+    static func wheel(_ points: Double) -> [Int32] {
+        guard points.isFinite else { return [] }
+        let most = 32_767, all = Int(min(max(points * 1.2, -1_000_000), 1_000_000))
+        return (Array(repeating: all.signum() * most, count: abs(all) / most) + [all % most]).filter { $0 != 0 }.map(Int32.init)
+    }
+
+    /// Cmd+M and Cmd+H: "minimiza a janela", "esconde o Edge". No key here does it to every window: Win+Down only makes a maximized one
+    /// smaller, and with Ctrl they are other commands.
+    static func putsAway(_ combo: KeyCombo) -> Bool { combo.modifiers == [.command] && ["m", "h"].contains(combo.key) }
+
+    // ponytail: the other windows of an app being hidden stay; go through all of its windows if somebody misses it.
+    private static func minimizeFrontWindow() throws {
+        guard let window = foregroundWindow(), !isTheDesktop(window) else {
+            throw VersaillesError.invalidInput("No application window in front to minimize")
+        }
+        ShowWindowAsync(window.handle, SW_MINIMIZE)
+    }
+
+    private static func isTheDesktop(_ window: WindowInfo) -> Bool {
+        ["Progman", "WorkerW", "Shell_TrayWnd"].contains(windowClass(window.handle))
     }
 
     private static func focusedWindow() -> HWND? {
@@ -342,7 +362,7 @@ public final class WindowsInputDriver: InputDriver, @unchecked Sendable {
         let chord = windowsChord(for: combo)
         // With the desktop or the taskbar in front, Alt+F4 asks to shut the computer down.
         if chord.key == "f4", chord.modifiers.contains(.option),
-           foregroundWindow().map({ ["Progman", "WorkerW", "Shell_TrayWnd"].contains(windowClass($0.handle)) }) ?? true {
+           foregroundWindow().map(isTheDesktop) ?? true {
             throw VersaillesError.invalidInput("No application window in front to close")
         }
         var inputs: [INPUT] = []

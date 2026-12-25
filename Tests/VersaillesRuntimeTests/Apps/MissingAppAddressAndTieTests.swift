@@ -126,6 +126,44 @@ struct MissingAppAddressAndTieTests {
         #expect(decision.clarification == nil)
     }
 
+    @Test("what is only pointed at goes to the model, never said to be a missing app", arguments: [
+        "abre ele", "Abre o mais recente", "Abre a mais nova", "abre o maior", "abre a Wikipédia sobre isso",
+        "open it", "Open the biggest one", "open the latest", "Open the Wikipedia page", "open wikipedia about this",
+    ])
+    func whatIsPointedAtIsTheModels(_ text: String) {
+        for typed in [true, false] {
+            let decision = decide(text, typed: typed)
+            #expect(decision.route == .decision, "\(text) typed=\(typed)")
+            #expect(decision.actions.isEmpty && decision.clarification == nil, "\(text) typed=\(typed)")
+        }
+    }
+
+    /// The normalizer writes "one" as "1".
+    @Test func theOneOfAColorIsPointedAtToo() {
+        for typed in [true, false] {
+            let decision = decide("open the red one", typed: typed)
+            #expect(decision.route == .decision && decision.clarification == nil, "typed=\(typed)")
+        }
+    }
+
+    @Test func anAppReallyCalledSoStillOpens() {
+        let named = InstalledAppsCatalog(initialApps: [
+            InstalledApp(displayName: "Mais Agora", bundleID: "dev.test.maisagora", path: "/Applications/Mais Agora.app"),
+            InstalledApp(displayName: "Home Page", bundleID: "dev.test.homepage", path: "/Applications/Home Page.app"),
+            InstalledApp(displayName: "Ele", bundleID: "dev.test.ele", path: "/Applications/Ele.app"),
+        ])
+        let now = Date()
+        for (text, app) in [("abre o Mais Agora", "Mais Agora"), ("open Home Page", "Home Page"), ("abre ele", "Ele")] {
+            let transcript = Transcript(id: UUID(), text: text, isFinal: true, locale: "pt-BR", startedAt: now,
+                                        updatedAt: now, providerID: FastPathEngine.typedProviderID)
+            let decision = FastPathEngine(appResolver: named)
+                .evaluate(transcript: transcript, sessionOpen: true, snapshot: nil, lastActionLine: nil)
+            #expect(decision.actions == [.openApplication(name: app)], "\(text)")
+        }
+        // A superlative is pointed at only after "the": this one is a name.
+        #expect(decide("open Best Buy").clarification == .applicationNotFound(name: "Best Buy"))
+    }
+
     @Test func searchesOnSitesAreUntouched() {
         let youtube = decide("pesquisa palácio de Versalhes no YouTube")
         #expect(youtube.route == .local && youtube.clarification == nil)

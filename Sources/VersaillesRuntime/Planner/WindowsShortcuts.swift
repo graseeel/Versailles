@@ -15,6 +15,8 @@ extension KeyCombo {
         // The start and the end of the whole text. Under their own names they are no command of the Mac, and were asked about.
         case ("home", [.control]): mac = try? KeyCombo(key: "up", modifiers: [.command])
         case ("end", [.control]): mac = try? KeyCombo(key: "down", modifiers: [.command])
+        // On the Mac these put the window or the app away, and here they do in the driver. In a Windows app they are other commands.
+        case ("m", [.control]), ("h", [.control]): mac = nil
         case ("tab", _), ("up", _), ("down", _), ("left-bracket", _), ("right-bracket", _): mac = nil
         case (_, [.control]): mac = try? KeyCombo(key: key, modifiers: [.command])
         case (_, [.control, .shift]): mac = try? KeyCombo(key: key, modifiers: [.command, .shift])

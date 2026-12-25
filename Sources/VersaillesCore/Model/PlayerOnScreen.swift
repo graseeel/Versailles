@@ -1,0 +1,141 @@
+import Foundation
+
+/// The accessible name of a control as it is compared: Portuguese and English, with the key and the aside at its end left out.
+public enum ControlName {
+    /// Lower case, no accents, no key at the end (`ShortcutHint`), no aside, single spaces.
+    public static func normalized(_ text: String) -> String { words(of: withoutAside(folded(text))) }
+
+    /// The same with the aside kept: "reproduzir pago".
+    public static func withoutKey(_ text: String) -> String { words(of: folded(text)) }
+
+    /// The element's names, normalized: label and title, or its help text when both are empty.
+    public static func all(of element: ScreenElement) -> [String] {
+        let primary = [element.label, element.title].compactMap { $0.map(normalized) }.filter { !$0.isEmpty }
+        if !primary.isEmpty { return primary }
+        return [element.help].compactMap { $0.map(normalized) }.filter { !$0.isEmpty }
+    }
+
+    /// Whether any of `words` appears in one of `names` as a whole word or phrase.
+    public static func mentions(_ words: [String], in names: [String]) -> Bool {
+        names.contains { name in
+            let padded = " \(name) "
+            return words.contains { padded.contains(" \($0) ") }
+        }
+    }
+
+    private static func folded(_ text: String) -> String {
+        ShortcutHint.removed(from: text)
+            .folding(options: [.caseInsensitive, .diacriticInsensitive, .widthInsensitive], locale: nil).lowercased()
+    }
+
+    private static func words(of text: String) -> String {
+        text.split { !$0.isLetter && !$0.isNumber }.joined(separator: " ")
+    }
+
+    /// Wider than what the safety gate does, on purpose: to find a button, whatever is in parentheses at the end is left out
+    /// ("Play (opens in a new window)"). The gate reads the whole name and asks when the aside says more than a key.
+    private static func withoutAside(_ text: String) -> String {
+        var text = text
+        while text.hasSuffix(")"), let open = text.lastIndex(of: "(") {
+            text = String(text[..<open])
+            while text.last?.isWhitespace == true { text.removeLast() }
+        }
+        return text
+    }
+}
+
+/// Whether what is on screen is a player, for whoever acts on it and for whoever must not take its buttons for the page's.
+public enum PlayerOnScreen {
+    public static let pause: Set<String> = ["pausar", "pausa", "pause"]
+    public static let play: Set<String> = ["reproduzir", "tocar", "play"]
+    public static let progressWords: [String] = [
+        "progresso", "progress", "seek", "posicao", "position", "timeline", "linha do tempo", "reproducao",
+        "playback", "scrubber", "tempo", "time", "duracao", "duration",
+        // "Controle deslizante de busca": the Portuguese for a seek slider.
+        "busca"
+    ]
+    public static let volumeWords: [String] = ["volume", "som", "sound", "mudo", "mute"]
+    public static let windowButtonSubroles: Set<String> = [
+        "AXFullScreenButton", "AXZoomButton", "AXCloseButton", "AXMinimizeButton"
+    ]
+
+    /// How sure the screen makes it that a player is there.
+    public enum Presence: Equatable, Sendable {
+        case none
+        /// Only a surface with the shape of a video, which may be a picture: its controls have to show up first.
+        case shapeOfOne
+        case player
+    }
+
+    public static func presence(among elements: [ScreenElement]) -> Presence {
+        if showsControls(elements) { return .player }
+        guard let surface = surface(among: elements) else { return .none }
+        return isNamedLikeOne(surface) ? .player : .shapeOfOne
+    }
+
+    /// Its play or pause button, or its progress bar, which stays when the buttons hide.
+    public static func showsControls(_ elements: [ScreenElement]) -> Bool {
+        !buttons(in: elements, named: pause.union(play)).isEmpty || elements.contains(where: isProgressBar)
+    }
+
+    /// Stricter than `presence`, so that a form is not taken for a player: a bar alone ("Tempo de entrega", "Session
+    /// duration") is none. It takes play or pause, a video that says it is one, or a bar on something shaped like a video.
+    public static func isPlainlyThere(among elements: [ScreenElement]) -> Bool {
+        if !buttons(in: elements, named: pause.union(play)).isEmpty { return true }
+        guard let surface = surface(among: elements) else { return false }
+        if isNamedLikeOne(surface) { return true }
+        guard let frame = surface.frame else { return false }
+        let withItsFoot = Rect(x: frame.minX, y: frame.minY, width: frame.size.width, height: frame.size.height + barBelow)
+        return elements.contains { isProgressBar($0) && $0.frame?.intersection(withItsFoot) != nil }
+    }
+
+    /// The bar of a video lies over its foot or right under it.
+    private static let barBelow: Double = 60
+
+    private static func isProgressBar(_ element: ScreenElement) -> Bool {
+        element.role == .slider && ControlName.mentions(progressWords, in: ControlName.all(of: element))
+            && !ControlName.mentions(volumeWords, in: ControlName.all(of: element))
+    }
+
+    /// Enabled buttons whose accessible name, once normalized, is exactly one of `names`.
+    public static func buttons(in elements: [ScreenElement], named names: Set<String>) -> [ScreenElement] {
+        elements.filter { element in
+            guard element.role == .button || element.role == .checkbox, element.isEnabled,
+                  !windowButtonSubroles.contains(element.subrole ?? "") else { return false }
+            return ControlName.all(of: element).contains { names.contains($0) }
+        }
+    }
+
+    public static func isNamedLikeOne(_ element: ScreenElement) -> Bool {
+        ControlName.mentions(names, in: ControlName.all(of: element))
+    }
+
+    /// The largest passive surface named like a player and wide like one, or else the largest with the shape of a 16:9 video.
+    public static func surface(among elements: [ScreenElement]) -> ScreenElement? {
+        func shape(_ element: ScreenElement) -> Double {
+            guard let size = element.frame?.size, size.height > 0 else { return 0 }
+            return size.width / size.height
+        }
+        func area(_ element: ScreenElement) -> Double {
+            (element.frame?.size.width ?? 0) * (element.frame?.size.height ?? 0)
+        }
+        let surfaces = elements.filter { element in
+            guard [.group, .image, .other].contains(element.role), element.rawRole != "AXWebArea",
+                  let size = element.frame?.size else { return false }
+            return size.width >= minimumWidth && size.height >= minimumHeight
+        }
+        // A column or a whole page may carry "video" in its name too: a player is wider than it is tall.
+        let named = surfaces.filter {
+            (1.2...2.6).contains(shape($0)) && isNamedLikeOne($0)
+        }
+        if let player = named.max(by: { area($0) < area($1) }) { return player }
+        return surfaces.filter { (1.70...1.85).contains(shape($0)) }.max { area($0) < area($1) }
+    }
+
+    private static let names = [
+        "video player", "player de video", "reprodutor de video", "media player", "reprodutor de midia", "player",
+        "reprodutor", "video",
+    ]
+    private static let minimumWidth: Double = 320
+    private static let minimumHeight: Double = 180
+}

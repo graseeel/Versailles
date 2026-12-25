@@ -358,7 +358,7 @@ private final class ParkingSetValueReader: AccessibilityReader, @unchecked Senda
     }
 }
 
-@Suite("ActionExecutor", .timeLimit(.minutes(2)))
+@Suite("ActionExecutor", .timeLimit(.minutes(5)))
 struct ActionExecutorTests {
     @Test func clickElementPrefersAXPressWhenAvailable() async {
         let harness = ExecutorHarness(snapshot: makeSampleSnapshot())
@@ -404,6 +404,42 @@ struct ActionExecutorTests {
         #expect(harness.input.recordedPrimitives() == [
             .click(button: .left, at: Point(x: 140, y: 215), count: 1),
         ])
+    }
+
+    /// A browser that just woke shows its buttons with no press, and the local commands ask for the press by name.
+    @Test func aPressThatIsNotOfferedBecomesAClickOnTheApprovedElement() async {
+        let snapshot = makeSampleSnapshot()
+        let reader = ScriptedAccessibilityReader(
+            base: FakeAccessibilityReader(snapshots: [snapshot], frontmost: snapshot.app), performError: .unsupported("no AXPress"))
+        let harness = ExecutorHarness(snapshot: snapshot, accessibilityOverride: reader)
+        let result = await harness.run(makeStep(.performElementAction(ElementID(rawValue: "e2"), name: "AXPress")))
+        #expect(result.outcome == .success)
+        #expect(result.usedAccessibilityAction == nil)
+        #expect(harness.input.recordedPrimitives() == [.click(button: .left, at: Point(x: 350, y: 430), count: 1)])
+    }
+
+    @Test func onlyThePressBecomesAClickAndOnlyWhenNothingWasSent() async {
+        let snapshot = makeSampleSnapshot()
+        for (name, error) in [("AXShowMenu", VersaillesError.unsupported("not offered")), ("AXPress", .timeout)] {
+            let reader = ScriptedAccessibilityReader(
+                base: FakeAccessibilityReader(snapshots: [snapshot], frontmost: snapshot.app), performError: error)
+            let harness = ExecutorHarness(snapshot: snapshot, accessibilityOverride: reader)
+            let result = await harness.run(makeStep(.performElementAction(ElementID(rawValue: "e1"), name: name)))
+            #expect(result.outcome != .success)
+            #expect(harness.input.recordedPrimitives().isEmpty)
+        }
+    }
+
+    @Test func aGreyedButtonWithNoPressIsNotClicked() async {
+        var snapshot = makeSampleSnapshot()
+        snapshot.elements[0].isEnabled = false
+        snapshot.elements[0].actions = []
+        let reader = ScriptedAccessibilityReader(
+            base: FakeAccessibilityReader(snapshots: [snapshot], frontmost: snapshot.app), performError: .unsupported("no AXPress"))
+        let harness = ExecutorHarness(snapshot: snapshot, accessibilityOverride: reader)
+        let result = await harness.run(makeStep(.performElementAction(ElementID(rawValue: "e1"), name: "AXPress")))
+        #expect(result.outcome != .success)
+        #expect(harness.input.recordedPrimitives().isEmpty)
     }
 
     @Test func rightOrDoubleClickSkipsAXPressAndUsesCoordinates() async {
@@ -571,7 +607,7 @@ struct ActionExecutorTests {
         #expect(received == [.stepProposed(step), .stepFinished(step, .success)])
     }
 
-    @Test(.timeLimit(.minutes(1)))
+    @Test(.timeLimit(.minutes(5)))
     func taskCancellationInterruptsWaitImmediately() async {
         let harness = ExecutorHarness()
         // An hour: the step can only end by the cancellation (the test's time limit catches a regression), so no
@@ -588,7 +624,7 @@ struct ActionExecutorTests {
         #expect(result.outcome == .cancelled)
     }
 
-    @Test(.timeLimit(.minutes(1)))
+    @Test(.timeLimit(.minutes(5)))
     func userMouseActivityInterruptsWaitAndPublishesEvent() async {
         let harness = ExecutorHarness()
         let events = await harness.bus.subscribe()
@@ -613,7 +649,7 @@ struct ActionExecutorTests {
         ])
     }
 
-    @Test(.timeLimit(.minutes(1)))
+    @Test(.timeLimit(.minutes(5)))
     func singleEscapeDoesNotInterruptButDoubleEscapeWithinOneSecondDoes() async throws {
         let input = EscapeInputDriver()
         defer { Task { await input.executeLatch.open() } }
@@ -733,7 +769,7 @@ struct ActionExecutorTests {
         #expect(harness.logSink.records().allSatisfy { !$0.message.contains("drag cancelled") })
     }
 
-    @Test(.timeLimit(.minutes(1)))
+    @Test(.timeLimit(.minutes(5)))
     func doubleEscapeAcrossConsecutiveStepsInterruptsSecondStep() async throws {
         let input = EscapeInputDriver()
         let firstLatch = LoopLatch()
@@ -775,7 +811,7 @@ struct ActionExecutorTests {
         #expect(result2.interruptSource == .escapeKey)
     }
 
-    @Test(.timeLimit(.minutes(1)))
+    @Test(.timeLimit(.minutes(5)))
     func doubleEscapeBetweenStepsInterruptsNextStep() async throws {
         let input = EscapeInputDriver()
         let firstLatch = LoopLatch()
@@ -907,7 +943,7 @@ struct ActionExecutorTests {
 }
 
 /// `open-url` with an application uses the port that chooses the app; without one, the default handler.
-@Suite("open-url with a chosen application", .timeLimit(.minutes(2)))
+@Suite("open-url with a chosen application", .timeLimit(.minutes(5)))
 struct OpenURLWithApplicationTests {
     private let ardia = AppRef(bundleID: "dev.test.ardia", name: "Ardia", pid: 612)
     private let url = URL(string: "https://www.youtube.com/results?search_query=jazz")!

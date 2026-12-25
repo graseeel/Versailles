@@ -53,6 +53,10 @@ public struct SafetyStepGateInput: Sendable {
     public var frontApplicationWasOpenedByThisRequest = false
     /// `StepGateContext.followsSensitiveApplication`.
     public var followsSensitiveApplication = false
+    /// `StepGateContext.linkAddress`.
+    public var linkAddress: URL?
+    /// `StepGateContext.again`.
+    public var again: StepReread?
 
     public init(
         snapshot: AccessibilitySnapshot? = nil,
@@ -148,6 +152,8 @@ public struct SafetyStepGate: StepGate {
     private let redactor: PrivacyRedactor
     /// Gets one line when the gate asks or refuses (`SafetyLogFormatter.decisionLine`).
     private let diagnostics: (@Sendable (String) -> Void)?
+    /// Reads again what is around one element, when the reading of the screen was cut (`AccessibilityReader.surroundings(of:)`).
+    private let readAround: (@Sendable (ScreenElement) async -> AccessibilitySnapshot?)?
 
     public init(
         safetyGate: SafetyGate = SafetyGate(),
@@ -155,9 +161,11 @@ public struct SafetyStepGate: StepGate {
         confirmationTimeout: Duration? = nil,
         ownProcessIdentity: AgentProcessIdentity = AgentProcessIdentity(),
         preferencesStore: any ConfirmationPreferencesStore = UserDefaultsConfirmationPreferencesStore(),
-        diagnostics: (@Sendable (String) -> Void)? = nil
+        diagnostics: (@Sendable (String) -> Void)? = nil,
+        readAround: (@Sendable (ScreenElement) async -> AccessibilitySnapshot?)? = nil
     ) {
         self.diagnostics = diagnostics
+        self.readAround = readAround
         self.preferencesStore = preferencesStore
         self.safetyGate = safetyGate
         self.taintTracker = taintTracker
@@ -168,8 +176,22 @@ public struct SafetyStepGate: StepGate {
         self.redactor = PrivacyRedactor()
     }
 
-    /// Maps the loop' raw-fact `StepGateContext` port into `SafetyStepGateInput`.
     public func evaluate(step: ActionStep, context: StepGateContext) async -> StepGateDecision {
+        await evaluate(step: step, input: Self.input(from: context))
+    }
+
+    public func lineBreaks(typedBy step: ActionStep, context: StepGateContext) async -> LineBreakRule {
+        let input = Self.input(from: context), preferences = preferencesStore.load()
+        let place = await safetyContext(for: step, input: input, preferences: preferences)
+        // The words of the request may release one text, never each piece of it.
+        let verdict = judge(step, in: place, input: input, taint: await taintTracker.state(), preferences: preferences, requestText: nil).verdict
+        // A document that fills its page is known by what is around it, which only the judgement above believes or not.
+        let isPlain = RiskClassifier.returnOnlyBreaksTheLine(in: place, policy: safetyGate.policy) || verdict == .allow && place.target.surroundings.isInADocument
+        return LineBreakRule(isPlain: isPlain, isAsked: verdict != .allow)
+    }
+
+    /// Maps the loop' raw-fact `StepGateContext` port into `SafetyStepGateInput`.
+    private static func input(from context: StepGateContext) -> SafetyStepGateInput {
         let metadata = ObservationMetadata(
             focusedApp: context.focusedApp,
             focusedElement: context.focusedElement,
@@ -208,26 +230,27 @@ public struct SafetyStepGate: StepGate {
         )
         input.frontApplicationWasOpenedByThisRequest = context.frontApplicationWasOpenedByThisRequest
         input.followsSensitiveApplication = context.followsSensitiveApplication
-        return await evaluate(step: step, input: input)
+        input.linkAddress = context.linkAddress
+        input.again = context.again
+        return input
     }
 
     /// Whether a page holds `element`; true too when nothing in the snapshot holds it, since then nobody knows.
-    private static func isInsidePage(_ element: ScreenElement?, in snapshot: AccessibilitySnapshot?) -> Bool {
-        guard let element, let elements = snapshot?.elements, let place = elements.firstIndex(where: { $0.id == element.id }) else { return true }
-        // Containment is the preorder and the depth, which hold when a holder in between was left out.
-        var depth = element.depth, isHeld = false
-        for holder in elements[..<place].reversed() where holder.depth < depth {
-            if holder.rawRole == "AXWebArea" { return true }
-            depth = holder.depth
-            isHeld = true
-        }
-        return !isHeld
+    private static func isInsidePage(_ element: ScreenElement?, in snapshot: AccessibilitySnapshot?) -> Bool { pages(around: element, in: snapshot) != 0 }
+
+    /// How many pages hold `element`, one inside another; nil when nothing in the snapshot holds it.
+    private static func pages(around element: ScreenElement?, in snapshot: AccessibilitySnapshot?) -> Int? {
+        guard let element, let elements = snapshot?.elements, let place = elements.firstIndex(where: { $0.id == element.id }) else { return nil }
+        let holders = UnreadParts.holders(of: place, in: elements)
+        return holders.isEmpty ? nil : holders.count { elements[$0].rawRole == "AXWebArea" }
     }
 
     /// Whether the screen may be taking a payment. A part that was not read may be the one that does.
     private static func mayTakeAPayment(_ snapshot: AccessibilitySnapshot?) -> Bool {
         guard let snapshot, !snapshot.truncated, snapshot.offscreenLeftOut != true else { return true }
-        if snapshot.windowTitle.map(SubscriptionButton.tellsOfAPayment) == true || hasASilentFrame(snapshot.elements) { return true }
+        // The fields of a payment are often in a page of their own, out of reach.
+        if snapshot.windowTitle.map(SubscriptionButton.tellsOfAPayment) == true || !UnreadParts.silentFrames(snapshot.elements).isEmpty { return true }
+        let hasPage = snapshot.elements.contains { $0.rawRole == "AXWebArea" }
         return snapshot.elements.contains { element in
             let texts = [element.title, element.label, element.value, element.placeholder, element.help].compactMap { $0 }
             if texts.contains(where: SubscriptionButton.tellsOfAPayment) { return true }
@@ -235,35 +258,74 @@ public struct SafetyStepGate: StepGate {
             case .textField, .textArea, .comboBox:
                 return PaymentAndIdentityData.isBlockedField(element, flows: [.checkout]) || texts.contains(where: SubscriptionButton.isAWayToPay)
             case .radio, .checkbox, .popUpButton: return texts.contains(where: SubscriptionButton.isAWayToPay)
+            // A bookmark called "PayPal", in the browser's own bar, pays nothing.
+            case .staticText, .button: return texts.contains(where: SubscriptionButton.isOnlyAWayToPay) && (!hasPage || isInsidePage(element, in: snapshot))
             default: return false
             }
         }
     }
 
-    /// A page inside the page with nothing to read in it: the fields of a payment are often in one, out of reach.
-    private static func hasASilentFrame(_ elements: [ScreenElement]) -> Bool {
-        var pages: [Int] = []
-        for (index, element) in elements.enumerated() {
-            pages.removeAll { elements[$0].depth >= element.depth }
-            guard element.rawRole == "AXWebArea" else { continue }
-            defer { pages.append(index) }
-            // One too small to be seen only counts visits.
-            if pages.isEmpty || element.frame.map({ $0.size.width < 10 || $0.size.height < 10 }) == true { continue }
-            let isRead = elements[(index + 1)...].prefix { $0.depth > element.depth }.contains { inside in
-                [inside.title, inside.label, inside.value, inside.placeholder].contains { $0?.contains(where: \.isLetter) == true }
-            }
-            if !isRead { return true }
+    /// `target` with what is around it that may decide about `step`: the button its key stands for and, where the person chose not to be
+    /// asked, whether sending may do something else too.
+    private func lookingAround(
+        _ target: TargetContext, for step: ActionStep, on snapshot: AccessibilitySnapshot, focused: ScreenElement?, maySendUnasked: Bool
+    ) async -> TargetContext {
+        var target = target
+        // The address of the page is the outer one's: a link of a page inside it may lead to that same page.
+        if (Self.pages(around: target.element, in: snapshot) ?? 1) > 1 { target.opensAnotherPage = false }
+        func reasons(_ step: ActionStep, _ target: TargetContext) -> [SafetyReason] {
+            RiskClassifier.classify(step: step, context: SafetyContext(target: target, now: .distantPast)).reasons
         }
-        return false
+        if let button = target.element, button.role == .button, KeyOnAButton.click(for: step, on: target, requestText: nil) != nil {
+            target.dialogOnlyTells = DialogText.onlyTells(around: button, in: snapshot)
+        }
+        var own = reasons(step, target)
+        // Where the key is known to send nothing, no button is its own. In a list of choices it may only choose, or send the form.
+        let maySend = KeyOnAButton.typesReturn(step.action) && (!own.isEmpty || KeyOnAButton.sendsItsForm(target.element))
+        if maySend { target.returnButton = ComposerNeighborhood.returnButton(for: target, in: snapshot) }
+        // What was left out may be that button, or be beside it. Only what is around the element is read again, once, and only where it
+        // may decide: for the button of a field, whoever speaks.
+        let isCut = snapshot.truncated || snapshot.offscreenLeftOut == true
+        let isLookingForIt = isCut && maySend && target.returnButton == nil && target.element.map(ComposerNeighborhood.mayHaveAButton) == true
+        var piece = isLookingForIt ? await around(target.element) : nil
+        if let piece { target.returnButton = ComposerNeighborhood.returnButton(for: target, in: piece) }
+        if let click = KeyOnAButton.click(for: step, on: target, requestText: nil) { own += reasons(click.step, click.target) }
+        let before = KeyOnAButton.clickBeforeTyping(step, on: target)
+        if let before { own += reasons(before.step, before.target) }
+        guard maySendUnasked, own.contains(.send) || own.contains(.submit) else { return target }
+
+        target.mayDoMoreThanSend = target.returnButton != nil || Self.sendingMayDoMore(around: target.element, on: snapshot, focused: focused)
+        guard isCut, !target.mayDoMoreThanSend else { return target }
+        if !isLookingForIt { piece = await around(target.element) }
+        // In doubt about something in sight it asks. What is out of sight never comes whole in a heavy page: only what was read of it counts.
+        target.mayDoMoreThanSend = snapshot.truncated && piece?.truncated != false
+            || piece.map { Self.sendingMayDoMore(around: target.element, on: $0, focused: nil) } == true
+        return target
     }
 
-    /// `step` as one that only opens a reply, if on this screen the press can send nothing: no dialog is open, and no field shows
-    /// something written. The address in a browser's bar and the words of a search are no draft.
+    private func around(_ element: ScreenElement?) async -> AccessibilitySnapshot? {
+        guard let element, let readAround else { return nil }
+        return await readAround(element)
+    }
+
+    /// Whether what is around `element` says that sending pays, erases, accepts or lets somebody in, or was not read beside it.
+    private static func sendingMayDoMore(around element: ScreenElement?, on snapshot: AccessibilitySnapshot, focused: ScreenElement?) -> Bool {
+        let place = DialogText.withoutTheDraft(in: focused, of: snapshot)
+        return SendingPlace.doesMoreThanSend(dialog: DialogText.around(element, in: place), elements: place.elements)
+            || DialogText.ownWords(around: element, in: place).map(SendingPlace.letsSomebodyIn) == true || UnreadParts.areWith(element, in: snapshot)
+    }
+
+    /// `step` as one that only opens a reply, if on this screen the press can send nothing: no dialog is open, nothing is attached or
+    /// picked beside the button, and no field shows something written. The address in a browser's bar and the words of a search are no
+    /// draft. A part in sight that was not read may be a field with one; what goes on below the view, as in any feed, is not beside the
+    /// button.
     private static func checkingTheReply(_ step: ActionStep, on snapshot: AccessibilitySnapshot?) -> ActionStep {
         guard step.opensAReply else { return step }
         var step = step
-        guard let snapshot, case let .performElementAction(id, _) = step.action, let button = snapshot.elements.first(where: { $0.id == id }),
-              ItemButtonWords.reading(of: button)?.action == .comment else {
+        guard let snapshot, !snapshot.truncated, case let .performElementAction(id, _) = step.action,
+              let button = snapshot.elements.first(where: { $0.id == id }),
+              ItemButtonWords.reading(of: button)?.action == .comment,
+              !StepSurroundingsReader.isSomethingChosen(for: button, by: step, in: snapshot) else {
             step.opensAReply = false
             return step
         }
@@ -301,6 +363,13 @@ public struct SafetyStepGate: StepGate {
             taint = .contaminated(since: input.now, reasons: [.externalInstructions])
         }
 
+        let preferences = preferencesStore.load()
+        let place = await safetyContext(for: step, input: input, preferences: preferences)
+        return await decide(step, in: place, input: input, taint: taint, preferences: preferences)
+    }
+
+    /// What the policy has to know of the place where `step` acts. It records nothing.
+    private func safetyContext(for step: ActionStep, input: SafetyStepGateInput, preferences: ConfirmationPreferences) async -> SafetyContext {
         // 3. Resolve the target element and derive every semantic flag from raw facts.
         let metadata = input.observationMetadata
         let focusedID = input.snapshot?.focusedElement
@@ -414,36 +483,60 @@ public struct SafetyStepGate: StepGate {
         target.followsSensitiveApplication = input.followsSensitiveApplication
         target.isInsidePage = input.isWebPage && Self.isInsidePage(element, in: input.snapshot)
         target.dialogText = input.snapshot.flatMap { DialogText.around(element, in: $0) }
+        target.opensAnotherPage = input.isWebPage && element?.role == .link && PageLink.opensAnotherPage(input.linkAddress, from: input.url)
+        target.surroundings = StepSurroundingsReader.read(
+            step, target: element, focus: focusedSnapshotElement, flows: input.sensitiveFlows, again: input.again, in: input.snapshot)
         if SubscriptionButton.opensAPlan(element) { target.mayTakeAPayment = Self.mayTakeAPayment(input.snapshot) }
-        let safetyContext = SafetyContext(
+        // The rest of the screen is worth reading only when it may decide: for a step that sends, with the question off.
+        if let snapshot = input.snapshot {
+            target = await lookingAround(target, for: step, on: snapshot, focused: focusedSnapshotElement,
+                                         maySendUnasked: !preferences.asksWhenSaidWithoutShortcut && [.caller, .anyone].contains(input.speaker))
+        }
+        return SafetyContext(
             target: target,
             clipboard: input.clipboard,
             injectionProbability: input.injectionProbability,
             now: input.now
         )
+    }
 
-        let asksBefore = preferencesStore.load().asksBefore
+    /// What the policy says of `step` there. It records nothing.
+    private func judge(
+        _ step: ActionStep, in safetyContext: SafetyContext, input: SafetyStepGateInput, taint: TaintState, preferences: ConfirmationPreferences,
+        requestText: String?
+    ) -> SafetyEvaluation {
+        safetyGate.evaluate(step: step, context: safetyContext, taint: taint,
+            bundleIdentifier: input.resolvedApplicationBundleID,
+            applicationDisplayName: input.resolvedApplicationDisplayName,
+            applicationNameFromUserRequest: input.applicationNameFromUserRequest,
+            asksBefore: preferences.asksBefore,
+            requestText: requestText,
+            speaker: input.speaker,
+            asksWithoutShortcut: preferences.asksWhenSaidWithoutShortcut)
+    }
+
+    private func decide(
+        _ step: ActionStep, in safetyContext: SafetyContext, input: SafetyStepGateInput, taint: TaintState, preferences: ConfirmationPreferences
+    ) async -> StepGateDecision {
         let evaluate = { (requestText: String?) in
-            safetyGate.evaluate(step: step, context: safetyContext, taint: taint,
-                bundleIdentifier: input.resolvedApplicationBundleID,
-                applicationDisplayName: input.resolvedApplicationDisplayName,
-                applicationNameFromUserRequest: input.applicationNameFromUserRequest,
-                asksBefore: asksBefore,
-                requestText: requestText,
-                speaker: input.speaker)
+            judge(step, in: safetyContext, input: input, taint: taint, preferences: preferences, requestText: requestText)
         }
         var evaluation = evaluate(input.userRequestText)
         if evaluation.verdict == .allow, step.origin == .planner, let turnID = input.turnID {
             // Allowed only because the person asked: the words release one action of the kind, not several.
             let unasked = evaluate(nil)
-            if unasked.verdict == .confirm,
-               await !requestLedger.covers(step, context: safetyContext, unasked: unasked, turnID: turnID,
+            // Words that only made the address of a link believed released a page to write on, not the sending.
+            let onlyOpensAPage = unasked.reasons.contains(.send) && !evaluation.reasons.contains(.send)
+            // The click before a text is what the words released, unless the text has a Return of its own.
+            let released = KeyOnAButton.typesReturn(step.action) ? step : KeyOnAButton.clickBeforeTyping(step, on: safetyContext.target)?.step ?? step
+            if unasked.verdict == .confirm, !onlyOpensAPage,
+               await !requestLedger.covers(released, context: safetyContext, unasked: unasked, turnID: turnID,
                                            requestText: input.userRequestText) {
                 evaluation = unasked
             }
         }
         if evaluation.verdict != .allow {
-            diagnostics?(SafetyLogFormatter.decisionLine(for: evaluation, step: step, element: element))
+            diagnostics?(SafetyLogFormatter.decisionLine(for: evaluation, step: step, element: safetyContext.target.element))
         }
         switch evaluation.verdict {
         case .allow:
@@ -548,12 +641,14 @@ public struct SafetyStepGate: StepGate {
     /// re-applies the redactor so the contract "nothing secret ever reaches overlay or voice"
     /// does not depend on a single layer.
     private func redacted(_ request: ConfirmationRequest) -> ConfirmationRequest {
-        ConfirmationRequest(
+        var clean = ConfirmationRequest(
             id: request.id,
             summary: redactor.redactText(request.summary).text,
             risk: request.risk,
             step: request.step,
             expiresAt: request.expiresAt
         )
+        clean.shown = request.shown.map { redactor.redactText($0).text }
+        return clean
     }
 }

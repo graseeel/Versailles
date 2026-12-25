@@ -245,6 +245,8 @@ public final class InvocationPanelController {
     /// This opening will not use the voice after all (a tap that types, or a microphone that is not there): the
     /// recognizer the press started loading gives back what it loaded. Called at most once per opening.
     private let voiceNotNeeded: (String) -> Void
+    /// The pill became the typing field, where nothing runs and no microphone is open (true), or what was typed is on its way.
+    private let typingChanged: (Bool) -> Void
 
     private var session: InvocationSession?
     private var idleTimer: Task<Void, Never>?
@@ -356,8 +358,9 @@ public final class InvocationPanelController {
     private var liveSpeechCreatedItem: AppRef?
     /// The session reported an error during the early clause running now (the pill shows it instead of what was done).
     private var liveSpeechActionFailed = false
-    /// A turn of the live speech queue (an early clause or the final) is running in the session now.
-    private var liveSpeechTurnRunning = false
+    /// The request of the live speech queue (an early clause or the final) that is running in the session now.
+    private var liveSpeechRunning: Transcript?
+    private var liveSpeechTurnRunning: Bool { liveSpeechRunning != nil }
     /// A stop said while holding, on its way to the session. Nothing queued starts before it arrives.
     private var liveSpeechStopTask: Task<Void, Never>?
     /// The session ignored a clause said while holding: the end says so instead of closing as done.
@@ -432,6 +435,7 @@ public final class InvocationPanelController {
         sessionPillYields: @escaping () -> Void = {},
         hideForAnswer: @escaping () -> Void = {},
         voiceNotNeeded: @escaping (String) -> Void = { _ in },
+        typingChanged: @escaping (_ isTyping: Bool) -> Void = { _ in },
         frontmostApplication: @escaping @MainActor () -> String? = {
             NSWorkspace.shared.frontmostApplication?.bundleIdentifier
         },
@@ -461,6 +465,7 @@ public final class InvocationPanelController {
         self.sessionPillYields = sessionPillYields
         self.hideForAnswer = hideForAnswer
         self.voiceNotNeeded = voiceNotNeeded
+        self.typingChanged = typingChanged
         self.frontmostApplication = frontmostApplication
         self.frontmostLimit = frontmostLimit
         self.microphoneCircumstances = microphoneCircumstances
@@ -1047,6 +1052,7 @@ public final class InvocationPanelController {
         guard holding || conversing || transcript.isFinal, liveSpeech != nil else { return }
         // Sizes and kinds only: never what the person said.
         if !transcript.isFinal { ShortcutTrace.log("live: partial chars=\(transcript.text.count) stable=false", level: .debug) }
+        liveSpeech?.hasRequestRunning = hasRequestRunning
         let requests = liveSpeech?.ingest(transcript) ?? []
         if transcript.isFinal { logFinal(requests, finalCharacters: transcript.text.count) }
         enqueueLiveRequests(conversing ? localClausesOnly(requests) : requests)
@@ -1082,6 +1088,7 @@ public final class InvocationPanelController {
     }
 
     private func enqueuePolled() {
+        liveSpeech?.hasRequestRunning = hasRequestRunning
         let requests = liveSpeech?.poll() ?? []
         enqueueLiveRequests(conversing ? localClausesOnly(requests) : requests)
     }
@@ -1177,8 +1184,9 @@ public final class InvocationPanelController {
             answer.text = words
             answer.origin = .wakePhrase
         }
+        let isAnAnswer = await (coordinator as? InvocationCoordinatorAdapter)?.session.isAnswer(answer.text) ?? ConfirmationMatcher.isAnswer(answer.text)
         // Not the rest: whoever is in the room, talk over sound takes no question's place.
-        if answer.conversation == .playing, !StopPhrases.stopsTheAssistant(answer.text), ConfirmationMatcher.isAnswer(answer.text)
+        if answer.conversation == .playing, !StopPhrases.stopsTheAssistant(answer.text), isAnAnswer
             || StopPhrases.isStop(normalized: TextNormalizer.normalize(answer.text), config: .default, isAtWork: true) {
             answer.measured = await conversation?.measure(heard)
         }
@@ -1193,7 +1201,7 @@ public final class InvocationPanelController {
         guard transcript.conversation == .playing else { return event }
         // "Espera que eu vou te mostrar" asks for nothing in silence, and reads as a stop over sound.
         guard conversation.isRequest(heard.text, false) || conversation.isRequest(heard.text, true)
-            || conversation.passesWhenNobodyCanTell(heard.text) else {
+            || conversation.passesWhenNobodyCanTell(heard.text) || stopsWhatRuns(heard.text) else {
             transcript.measured = conversation.measureBySound(transcript)
             return .transcript(transcript)
         }
@@ -1229,8 +1237,18 @@ public final class InvocationPanelController {
         }
     }
 
+    /// A request handed over runs, or waits its turn. In a conversation it was said in a sentence before this one.
+    private var hasRequestRunning: Bool { liveSpeechTurnRunning || !liveSpeechQueue.isEmpty }
+
+    /// "Pode cancelar", "chega, já entendi": about the request running, when there is one. With none, they are read as any
+    /// other words of the room.
+    private func stopsWhatRuns(_ text: String) -> Bool {
+        hasRequestRunning && StopPhrases.isAboutWhatRuns(normalized: TextNormalizer.normalize(text))
+    }
+
     /// By what the microphone said of the words: as in silence, never, or only what does no harm.
     private func isRequestOverSound(_ transcript: Transcript) -> Bool {
+        if stopsWhatRuns(transcript.text) { return transcript.measured != .loudspeaker }
         guard let conversation else { return false }
         switch transcript.measured {
         case .room, .silence: return conversation.isRequest(transcript.text, false)
@@ -1280,7 +1298,7 @@ public final class InvocationPanelController {
         }
         // "para": stops what runs; with nothing running it does nothing, and the pill goes on listening.
         if StopPhrases.isBareAssistantStop(normalized: normalized, config: .default) {
-            if liveSpeechTurnRunning || !liveSpeechQueue.isEmpty { stopLiveSpeech() }
+            if hasRequestRunning { stopLiveSpeech() }
             Task { [coordinator] in await coordinator.dropWhichOne() }
             startNextUtterance()
             return
@@ -1293,8 +1311,10 @@ public final class InvocationPanelController {
         let overSound = transcript.conversation == .playing
         // Somebody in the room said them: they are judged as in silence, here and by the safety gate.
         let isVoiceInTheRoom = overSound && transcript.measured == .room
-        let isRequest = overSound ? isRequestOverSound(transcript) : conversation?.isRequest(transcript.text, false) != false
-        if isVoiceInTheRoom, isRequest { transcript.isJudgedRequest = true }
+        let isRequest = overSound ? isRequestOverSound(transcript)
+            : stopsWhatRuns(transcript.text) || conversation?.isRequest(transcript.text, false) != false
+        // After the ones the pill was opened for, so are the words of a silent room (`RecentConversation.exchanges(for:)`).
+        if isRequest, isVoiceInTheRoom || !overSound && conversationHadRequest { transcript.isJudgedRequest = true }
         if !acted, conversationHadRequest || overSound, !isRequest {
             ShortcutTrace.log("conversation: not a request, ignored chars=\(transcript.text.count) sound=\(overSound)")
             transcripts.record(.discarded, transcript.text)
@@ -1304,6 +1324,7 @@ public final class InvocationPanelController {
             return
         }
         conversationHadRequest = true
+        liveSpeech?.hasRequestRunning = hasRequestRunning
         var requests = liveSpeech?.ingest(transcript) ?? []
         // Part of it already ran on its partial: over sound, the rest is judged by itself.
         if acted, overSound, !isRequest { requests = requests.filter(passesOverSound) }
@@ -1450,7 +1471,7 @@ public final class InvocationPanelController {
     private func enqueueLiveRequests(_ requests: [LiveSpeechRequest]) {
         guard !requests.isEmpty else { return }
         var incoming: [LiveSpeechRequest] = []
-        for request in requests {
+        for request in requests.flatMap(stoppingWhatItTakesBack) {
             switch request.kind {
             case .immediate, .clauseTurn, .deferred: ShortcutTrace.log("live: clause ready kind=\(request.clause.rawValue)")
             case .stop: ShortcutTrace.log("live: clause ready kind=stop")
@@ -1553,7 +1574,7 @@ public final class InvocationPanelController {
                     liveSpeechActionFailed = false
                     var ignored = false
                     let maybeTheVideos = conversing && transcript.conversation == .playing && transcript.measured == nil
-                    liveSpeechTurnRunning = true
+                    liveSpeechRunning = transcript
                     if case .finalTurn = request.kind, let created = liveSpeechCreatedItem {
                         // The session may write straight into the note this utterance created (the direct-writing
                         // direct writing), once it checks the app is still in front with an empty field.
@@ -1567,7 +1588,7 @@ public final class InvocationPanelController {
                     } else {
                         await coordinator.runTurn(transcript: transcript)
                     }
-                    liveSpeechTurnRunning = false
+                    liveSpeechRunning = nil
                     conversationPillShowsTurn = false
                     liveSpeechIgnoredRequest = ignored ? request : nil
                     if ignored {
@@ -1641,6 +1662,25 @@ public final class InvocationPanelController {
                 liveSpeechNeedsFinalTurn = false
                 handle(.endpointReached)
             }
+        }
+    }
+
+    /// "Para de seguir a Ana Luz" while following her is what runs: a stop, as it is for the session. Behind the queue she would be
+    /// followed first, and only then unfollowed. "… a Ana Luz e a Bia" asks for more, and runs after the stop.
+    private func stoppingWhatItTakesBack(_ request: LiveSpeechRequest) -> [LiveSpeechRequest] {
+        guard let running = liveSpeechRunning, let fastPath = liveSpeechGrammar?.fastPath else { return [request] }
+        func item(in transcript: Transcript) -> ItemRequest? {
+            let decision = fastPath.evaluate(transcript: transcript, sessionOpen: true, snapshot: nil, lastActionLine: nil)
+            return if case let .item(item)? = decision.intent { item } else { nil }
+        }
+        switch request.kind {
+        case let .immediate(said), let .clauseTurn(said), let .finalTurn(said):
+            guard let undone = fastPath.stopsFollowing(said.text), item(in: running)?.isFollow(takenBackBy: undone) == true else { return [request] }
+            let stop = LiveSpeechRequest(kind: .stop(said), detail: request.detail, clause: request.clause)
+            if item(in: said) == nil { return [stop, request] }
+            guard case .finalTurn = request.kind else { return [stop] }
+            return [stop, LiveSpeechRequest(kind: .finalHandled, detail: request.detail)]
+        case .deferred, .finalHandled, .corrected, .stop: return [request]
         }
     }
 
@@ -1870,6 +1910,11 @@ public final class InvocationPanelController {
         if invocation.state != lastLoggedState {
             lastLoggedState = invocation.state
             ShortcutTrace.log("panel state=\(String(describing: invocation.state))")
+            switch invocation.state {
+            case .text: typingChanged(true)
+            case .submitting(.text): typingChanged(false)
+            default: break
+            }
         }
         // While held, the person decides how long to talk; the limit counts from the release.
         armVoiceWatchdog(invocation.state == .voice && !holding && !conversing)

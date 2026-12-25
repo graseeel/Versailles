@@ -150,6 +150,11 @@ enum Sound {
         return key
     }
 
+    /// The sounds of a whole sentence. One that ends a word and opens the next is said once: "fecha aba" is "fechaba".
+    static func key(of words: [String]) -> [Character] {
+        words.reduce(into: []) { key, word in for sound in Self.key(word) where key.last != sound { key.append(sound) } }
+    }
+
     private static let vowels: Set<Character> = ["a", "e", "i", "o", "u"]
     private static let families: [(sounds: Set<Character>, cost: Double)] = [
         (["l", "L", "r"], 0.3), (["m", "n", "N"], 0.3), (["p", "b"], 0.3), (["t", "d"], 0.3), (["k", "g"], 0.3), (["f", "v"], 0.3),
@@ -181,5 +186,13 @@ enum Sound {
             row = next
         }
         return row[verb.count] / Double(max(heard.count, verb.count))
+    }
+}
+
+/// The same words written by two recognizers, as far as they sound.
+public enum WordSounds {
+    /// 0 (the same sounds) to 1: "Abri as notas" is at 0 from "abre as notas", and "Tiro som" at 0.11 from "tira o som".
+    public static func distance(_ one: String, _ other: String) -> Double {
+        Sound.distance(Sound.key(of: LiveSpeechTokens(one).words), Sound.key(of: LiveSpeechTokens(other).words))
     }
 }

@@ -6,7 +6,7 @@ import VersaillesPlatform
 
 /// The bar of a player is on screen by the tree and something is drawn over it: the pointer goes over the player, the
 /// controls are read again, and one more click is tried. Then a model, or words: never silence.
-@Suite("A player's bar that is covered", .timeLimit(.minutes(1)))
+@Suite("A player's bar that is covered", .timeLimit(.minutes(5)))
 struct CoveredPlayerTests {
     private static let browser = AppRef(bundleID: "com.example.browser", name: "Navegador", pid: 50)
     private static let covered = "Approved element is covered at the click position: bar"

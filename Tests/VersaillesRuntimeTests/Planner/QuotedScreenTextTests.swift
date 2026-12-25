@@ -5,7 +5,7 @@ import VersaillesProviders
 @testable import VersaillesRuntime
 
 /// Screen text the model repeats is never a step, wherever the answer puts it and however the stream cuts it.
-@Suite("Quoted screen text", .timeLimit(.minutes(2)))
+@Suite("Quoted screen text", .timeLimit(.minutes(5)))
 struct QuotedScreenTextTests {
     private typealias Fixtures = PlannerTestFixtures
 

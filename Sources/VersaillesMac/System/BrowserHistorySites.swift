@@ -106,6 +106,9 @@ public final class BrowserHistorySites: Sendable {
         return false
     }
 
+    /// A rebuild is on its way. Internal for tests.
+    var isBuilding: Bool { state.withLock { $0.building } }
+
     /// Reads every history found and replaces the index. Internal for tests.
     func rebuild() async {
         var entries: [BrowserHistoryIndex.Entry] = []
@@ -196,29 +199,68 @@ struct BrowserHistoryIndex: Sendable {
 
 #if !os(Windows)
 /// Finds history databases by their shape under the person's Library.
+///
+/// Nothing is listed or opened before `access(R_OK)` says it may be. macOS 27 refuses the data folders of some
+/// browsers: asking is silent, but listing one puts a "data access blocked" warning with this app's name on the
+/// screen. A refused folder is left alone, with all that is in it.
 enum BrowserHistorySources {
-    static func locate(home: URL = FileManager.default.homeDirectoryForCurrentUser) -> [URL] {
+    /// Asks whether `path` may be read without opening it, so a refusal is silent.
+    static func isReadable(_ path: String) -> Bool { access(path, R_OK) == 0 }
+
+    /// What is directly inside `folder`, hidden entries aside.
+    static func children(of folder: URL) -> [URL] {
+        (try? FileManager.default.contentsOfDirectory(at: folder, includingPropertiesForKeys: [.isDirectoryKey],
+                                                      options: [.skipsHiddenFiles])) ?? []
+    }
+
+    static func locate(
+        home: URL = FileManager.default.homeDirectoryForCurrentUser,
+        isReadable: (String) -> Bool = BrowserHistorySources.isReadable,
+        children: (URL) -> [URL] = BrowserHistorySources.children(of:)
+    ) -> [URL] {
         let library = home.appending(path: "Library", directoryHint: .isDirectory)
-        let support = library.appending(path: "Application Support", directoryHint: .isDirectory)
         var found: [URL] = []
-        let manager = FileManager.default
         // Chromium family: <vendor>/[<product>/][User Data/]<profile>/History, at most four levels down.
-        if let enumerator = manager.enumerator(at: support, includingPropertiesForKeys: [.isDirectoryKey],
-                                               options: [.skipsHiddenFiles, .skipsPackageDescendants]) {
-            for case let url as URL in enumerator {
-                if enumerator.level >= 4 { enumerator.skipDescendants() }
+        func search(_ folder: URL, level: Int) {
+            guard isReadable(folder.path(percentEncoded: false)), level == 0 || mayHoldHistory(folder, level: level) else {
+                return
+            }
+            for url in children(folder) {
                 let name = url.lastPathComponent
-                let parent = url.deletingLastPathComponent().lastPathComponent
-                if name == "History", parent == "Default" || parent.hasPrefix("Profile ") {
+                if name == "History", isProfile(folder.lastPathComponent) {
                     found.append(url)
-                } else if name == "places.sqlite", url.deletingLastPathComponent().deletingLastPathComponent()
-                    .lastPathComponent == "Profiles" {
+                } else if name == "places.sqlite", folder.deletingLastPathComponent().lastPathComponent == "Profiles" {
                     found.append(url)
+                }
+                // A link is no directory here, so it is never followed.
+                if level < 3, (try? url.resourceValues(forKeys: [.isDirectoryKey]))?.isDirectory == true {
+                    search(url, level: level + 1)
                 }
             }
         }
+        search(library.appending(path: "Application Support", directoryHint: .isDirectory), level: 0)
         found.append(library.appending(path: "Safari/History.db"))
-        return found.filter { manager.isReadableFile(atPath: $0.path(percentEncoded: false)) }
+        return found.filter { isReadable($0.path(percentEncoded: false)) }
+    }
+
+    /// Whether a history can turn up in `folder`, `level` levels under Application Support. Asked only of a folder
+    /// that may be read.
+    private static func mayHoldHistory(_ folder: URL, level: Int) -> Bool {
+        if (try? folder.resourceValues(forKeys: [.isPackageKey]))?.isPackage == true { return false }
+        let name = folder.lastPathComponent
+        // Every app's own folder is listed: a browser may sit inside its maker's.
+        if level == 1 || isProfile(name) || folder.deletingLastPathComponent().lastPathComponent == "Profiles" {
+            return true
+        }
+        // One further down, only what has the shape of a browser's data.
+        guard level == 2 else { return false }
+        return name == "Profiles" || name == "User Data" || ["Local State", "Default"].contains {
+            FileManager.default.fileExists(atPath: folder.appending(path: $0).path(percentEncoded: false))
+        }
+    }
+
+    private static func isProfile(_ name: String) -> Bool {
+        name == "Default" || name.hasPrefix("Profile ")
     }
 }
 

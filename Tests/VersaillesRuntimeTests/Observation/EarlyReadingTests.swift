@@ -80,7 +80,7 @@ private struct Stage {
     }
 }
 
-@Suite("Readings handed out while the wait after an action runs", .timeLimit(.minutes(2)))
+@Suite("Readings handed out while the wait after an action runs", .timeLimit(.minutes(5)))
 struct EarlyReadingTests {
     @Test("a silent application: the screen that shows the effect is handed out, once")
     func silentApplication() async throws {

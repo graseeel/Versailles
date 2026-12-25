@@ -46,7 +46,8 @@ public struct RoutingServices: Sendable {
                                                  knownSite: { sites.site(named: $0) },
                                                  firstKnownSitesArrived: { await sites.firstIndexArrived() },
                                                  isRunning: RunningApplication.isRunning,
-                                                 frontBundleID: { NSWorkspace.shared.frontmostApplication?.bundleIdentifier })
+                                                 frontBundleID: { NSWorkspace.shared.frontmostApplication?.bundleIdentifier },
+                                                 defaultMail: DefaultBrowser.mail)
     }
 
     public func makeRouter() async -> any TurnRouter {
@@ -180,6 +181,14 @@ struct InvokedRouter: TurnRouter, InvocationFastPathProviding, DirectTextWriting
         writer.directTextStream(instruction: instruction, locale: locale, hasTitle: hasTitle)
     }
 
+    func directTextStream(instruction: String, rewriting text: String, goingOn: Bool, locale: String) -> AsyncThrowingStream<String, Error>? {
+        writer.directTextStream(instruction: instruction, rewriting: text, goingOn: goingOn, locale: locale)
+    }
+
+    func directTextStream(instruction: String, revising text: String, isAgain: Bool, locale: String) -> AsyncThrowingStream<String, Error>? {
+        writer.directTextStream(instruction: instruction, revising: text, isAgain: isAgain, locale: locale)
+    }
+
     /// Once per router, that is, per press: the press asks for it, and so does the session when the pill opens.
     func warmUp() async {
         await warming.run { [engine] in
@@ -254,9 +263,10 @@ struct InvokedRouter: TurnRouter, InvocationFastPathProviding, DirectTextWriting
             screenImage: context.screenImage, context: session,
             speculated: preparedRoute) {
         // A menu item already did it (`screenIntentDecision`): there is nothing to run and nothing to explain.
-        case let .steps(steps, _, .local) where steps.isEmpty
-            && engine.fastPath.evaluate(transcript: transcript, sessionOpen: context.sessionOpen, snapshot: snapshot,
-                                        lastActionLine: context.history.last?.redactedLine).intent != nil:
+        case let .steps(steps, metrics, .local) where steps.isEmpty
+            && (metrics.pressedMenuItem || engine.fastPath.evaluate(
+                transcript: transcript, sessionOpen: context.sessionOpen, snapshot: snapshot,
+                lastActionLine: context.history.last?.redactedLine).intent != nil):
             return .local(steps: [], spokenReply: nil)
         case let .steps(steps, _, .local) where steps.isEmpty:
             return .local(steps: [], spokenReply: setAsideReply(transcript, context: context, snapshot: snapshot))
@@ -269,7 +279,8 @@ struct InvokedRouter: TurnRouter, InvocationFastPathProviding, DirectTextWriting
         case let .unableToDecide(message, _): return .local(steps: [], spokenReply: message)
         // A request made with the shortcut or the keyboard is set aside only when it is noise or half a sentence.
         // The person called on purpose, so it is answered on the pill, never with silence ("thinking" then idle
-        // in 60 ms, nothing done and nothing said).
+        // in 60 ms, nothing done and nothing said). Not words that nobody said were for the assistant.
+        case .ignored where transcript.goesOn == .perhaps: return .ignore
         case .ignored: return .local(steps: [], spokenReply: setAsideReply(transcript, context: context, snapshot: snapshot))
         case let .continuous(request, _): return .continuous(request)
         case .steps: return .ignore
@@ -357,7 +368,7 @@ public struct SessionAssembly: Sendable {
                 input: any InputDriver, applications: any ApplicationController,
                 microphone: any AudioInput, speakers: any AudioOutput, overlay: any Overlay,
                 observer: (any Observer)? = nil,
-                gateEnrichment: any StepGateContextEnrichmentProvider = SessionGateEnrichment(),
+                gateEnrichment: (any StepGateContextEnrichmentProvider)? = nil,
                 installedApplications: (any FastPathApplicationResolving)? = nil,
                 acceptsInput: @escaping @MainActor @Sendable (UserInputEvent, Point?) -> Bool = { _, _ in true },
                 confirmationPreferences: any ConfirmationPreferencesStore = UserDefaultsConfirmationPreferencesStore(),
@@ -380,7 +391,8 @@ public struct SessionAssembly: Sendable {
         listening = SharedMicrophone(microphone, tail: tail, mayOpen: mayOpenStopMicrophone ?? Self.microphoneIsAllowed)
         self.speakers = AssistantSpeakers(speakers, tail: tail)
         self.overlay = overlay
-        self.gateEnrichment = gateEnrichment
+        self.gateEnrichment = gateEnrichment ?? SessionGateEnrichment(
+            readAddress: { await accessibility.address(of: $0) }, readAgain: { await StepReread.of($0, on: $1, with: accessibility) })
         self.installedApplications = installedApplications
         self.acceptsInput = acceptsInput
     }
@@ -398,19 +410,22 @@ public struct SessionAssembly: Sendable {
     }
 
     // Keep the tracker scoped to one invocation, even when the assembly is reused.
-    private func makeGate() -> SafetyStepGate {
+    func makeGate() -> SafetyStepGate {
         SafetyStepGate(taintTracker: TaintTracker(), ownProcessIdentity: ShellIdentity.agent,
-                       preferencesStore: confirmationPreferences, diagnostics: { ShortcutTrace.log($0) })
+                       preferencesStore: confirmationPreferences, diagnostics: { ShortcutTrace.log($0) },
+                       readAround: { [accessibility] in await accessibility.surroundings(of: $0) })
     }
 
     /// Create a fresh stream subscription only for an explicitly invoked, authorized session.
     /// `listener`: what the request's microphone is read with, when it is more than `speech` alone (`HeldSecondHearing`).
+    /// `mayTakeWordsInDoubt`: as `SessionCoordinator.Dependencies.mayTakeWordsInDoubt`.
     @MainActor
     public func makeSession(router: any TurnRouter, speech: any SpeechToTextProvider,
                             listener: (any SpeechToTextProvider)? = nil,
                             synthesis: (any TextToSpeechProvider)?, silent: Bool,
                             events: EventBus, reopenListeningOnAsk: Bool = false,
-                            answerShortcut: String? = nil) throws -> SessionCoordinator {
+                            answerShortcut: String? = nil,
+                            mayTakeWordsInDoubt: (@Sendable () async -> Bool)? = nil) throws -> SessionCoordinator {
         let filtered = try filteredActivity()
         VoiceInTheRoom.compareWords(with: speech)
         let executor = ActionExecutor(input: input, applications: applications,
@@ -418,6 +433,7 @@ public struct SessionAssembly: Sendable {
                                       applicationResolver: installedApplications,
                                       textInserter: AXTextInserter(),
                                       pointerGuide: AzougueCursorGuide(),
+                                      menuCommand: AXMenuCommand(),
                                       logSink: StderrLogSink())
         // A recording says nothing of the microphone of this Mac.
         let isRecording = mayOpenStopMicrophone != nil
@@ -441,7 +457,9 @@ public struct SessionAssembly: Sendable {
             diagnostics: { ShortcutTrace.log($0) }, frontWaiter: WorkspaceFrontApplicationWaiter(),
             newItemMenuProbe: AXNewItemMenuProbe(), stopListener: stopListener,
             mediaPlayback: mediaPlayback, recentRequest: recentRequest,
-            measureVoice: { await VoiceInTheRoom.measure($0, at: $1) }),
+            measureVoice: { await VoiceInTheRoom.measure($0, at: $1) }, mayTakeWordsInDoubt: mayTakeWordsInDoubt,
+            openApplications: WorkspaceOpenApplications(),
+            clipboardChanges: { NSPasteboard.general.changeCount }),
             configuration: .init(silentMode: silent, reopenListeningOnAsk: reopenListeningOnAsk,
                                  answerShortcut: answerShortcut),
             applicationResolver: installedApplications.map(RoutingServices.resolver))

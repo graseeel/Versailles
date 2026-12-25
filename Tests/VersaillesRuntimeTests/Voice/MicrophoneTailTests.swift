@@ -29,7 +29,7 @@ private func all(_ from: Int, _ to: Int) -> [Int] { Array(from * 16..<to * 16) }
 
 private func eventually(_ condition: () async -> Bool) async -> Bool {
     let deadline = ContinuousClock.now + SignalWait.limit
-    while ContinuousClock.now < deadline {
+    while ContinuousClock.now < deadline, !Task.isCancelled {
         if await condition() { return true }
         try? await Task.sleep(for: .milliseconds(2))
     }

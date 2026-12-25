@@ -51,7 +51,9 @@ public struct ApplicationDeclaration: Sendable, Hashable {
 ///   `.messaging` a step that writes in its text box or clicks what may be its Send button. An application that
 ///   declares that it edits documents says so (`.documentEditing`).
 /// - Return: `.messaging` when the field has its own button to send, `.checkout` in a form that pays, `.plainReturn` in an
-///   application known to edit documents, and nothing when the reading does not tell.
+///   application known to edit documents, and nothing when the reading does not tell. The system's own mail has both `.messaging`
+///   and `.plainReturn`: what is written there goes to people, and Return only breaks its lines.
+/// - Links: the address of the one link a step presses, when its name says that it sends (`PageLink`).
 /// - Notices: a control inside a sheet, a popover or a dialog is marked `.notice`.
 /// - Web pages: in a browser, the page URL is read from the accessibility tree (`AXWebArea`/`AXURL`,
 ///   address bar as fallback) once per gated step, and the page is classified generically
@@ -67,18 +69,30 @@ public struct SessionGateEnrichment: StepGateContextEnrichmentProvider {
     /// Reads what an application declares about itself. Returns `nil` when it is not found.
     public typealias DeclarationReader = @Sendable (AppRef) async -> ApplicationDeclaration?
 
+    /// Reads the address of one link, now. Returns `nil` when it says none.
+    public typealias AddressReader = @Sendable (ScreenElement) async -> URL?
+
+    /// Asks the application what the reading of the screen does not say of a step (`StepReread`).
+    public typealias AgainReader = @Sendable (Action, AccessibilitySnapshot) async -> StepReread?
+
     private let readClipboard: ClipboardReader
     private let readPage: PageReader
     private let readDeclaration: DeclarationReader
+    private let readAddress: AddressReader
+    private let readAgain: AgainReader
 
     public init(
         readClipboard: @escaping ClipboardReader = SessionGateEnrichment.generalPasteboardText,
         readPage: @escaping PageReader = WebPageReader.read,
-        readDeclaration: @escaping DeclarationReader = ApplicationDeclaration.installed
+        readDeclaration: @escaping DeclarationReader = ApplicationDeclaration.installed,
+        readAddress: @escaping AddressReader = { _ in nil },
+        readAgain: @escaping AgainReader = { _, _ in nil }
     ) {
+        self.readAgain = readAgain
         self.readClipboard = readClipboard
         self.readPage = readPage
         self.readDeclaration = readDeclaration
+        self.readAddress = readAddress
     }
 
     #if canImport(AppKit)
@@ -106,12 +120,19 @@ public struct SessionGateEnrichment: StepGateContextEnrichmentProvider {
     ]
 
     public func enrichment(for step: ActionStep, snapshot: AccessibilitySnapshot?) async -> StepGateContextEnrichment {
+        var step = step
+        // A text sent to what is no text field is preceded by a click there, and what is read is what a click needs to know.
+        if case let .typeText(_, .element(id)?) = step.action, let element = Self.element(withID: id, in: snapshot),
+           let click = KeyOnAButton.clickBeforeTyping(step.action, on: element) {
+            step.action = click
+        }
         var result = StepGateContextEnrichment()
         if Self.isPasteAction(step.action, snapshot: snapshot) {
             // An unreadable clipboard stays nil: the gate then asks for confirmation.
             result.clipboard = await readClipboard().map(Self.assess)
         }
         guard let snapshot else { return result }
+        result.again = await readAgain(step.action, snapshot)
         let isWebPage = WebPageReader.isBrowser(snapshot.app, snapshot: snapshot)
         var isConversationApp = snapshot.app.bundleID.map(Self.messagingBundles.contains) ?? false
         var mayBeConversation = false
@@ -142,8 +163,21 @@ public struct SessionGateEnrichment: StepGateContextEnrichmentProvider {
             result.isWebPage = true
             let page = await readPage(snapshot.app)
             result.url = page?.url
-            result.sensitiveFlows.formUnion(WebPageClassifier.flows(
-                url: page?.url, title: snapshot.windowTitle ?? page?.title, snapshot: snapshot, step: step))
+            let flows = WebPageClassifier.flows(url: page?.url, title: snapshot.windowTitle ?? page?.title, snapshot: snapshot, step: step)
+            result.sensitiveFlows.formUnion(flows)
+            // A word in the title or the address is enough to ask about, and not to forget what was said before.
+            if flows.contains(.checkout), !WebPageClassifier.showsAPayment(url: page?.url, snapshot: snapshot) {
+                result.hintedFlows.insert(.checkout)
+            }
+            if let link = Self.pressed(step.action, in: snapshot), PageLink.saysItSends(link) {
+                result.linkAddress = await readAddress(link)
+            }
+        }
+        // An e-mail goes to people, and in its text Return only breaks the line. Of the system's own that write to people, the one that
+        // says it is made for work and not for talking is no chat. Another developer's may say so of a chat.
+        if isConversationApp, !isWebPage, !Self.declarationMatters(snapshot.app), result.sensitiveFlows.contains(.messaging),
+           ConversationTarget(step.action, in: snapshot).fieldThatGetsReturn != nil, await readDeclaration(snapshot.app)?.worksOnOwnThings == true {
+            result.sensitiveFlows.insert(.plainReturn)
         }
         // Return sends in a conversation, or when the field has its own button to send; in a form of a screen that sells,
         // it is the button that pays. With none of them in sight nothing is known, and the gate asks (`classifyReturn`).
@@ -168,6 +202,16 @@ public struct SessionGateEnrichment: StepGateContextEnrichmentProvider {
     private static func declarationMatters(_ app: AppRef) -> Bool {
         guard let id = app.bundleID?.lowercased() else { return false }
         return !id.hasPrefix("com.apple.") && !KnownApplications.isBrowser(id)
+    }
+
+    /// The element a step clicks or presses. Return follows the link in focus.
+    private static func pressed(_ action: Action, in snapshot: AccessibilitySnapshot) -> ScreenElement? {
+        switch action {
+        case let .press(combo) where combo.key == "return": snapshot.elements.first { snapshot.focusedElement == nil ? $0.isFocused : $0.id == snapshot.focusedElement }
+        case let .click(.element(id), _, _): element(withID: id, in: snapshot)
+        case let .performElementAction(id, name) where name == "AXPress": element(withID: id, in: snapshot)
+        default: nil
+        }
     }
 
     /// Whether the clicked element is inside a sheet, a popover or a dialog.
@@ -257,6 +301,7 @@ public struct SessionGateEnrichment: StepGateContextEnrichmentProvider {
             containsSensitiveData: classification.containsSensitiveData,
             containsShellSyntax: shellMarkers.contains { text.contains($0) },
             containsPaymentOrIdentityData: classification.containsPaymentCard
-                || PaymentAndIdentityData.containsBlockedValue(text))
+                || PaymentAndIdentityData.containsBlockedValue(text),
+            hasLineBreak: text.contains(where: \.isNewline))
     }
 }

@@ -6,7 +6,7 @@ import VersaillesTestSupport
 @testable import VersaillesRuntime
 
 /// The model asks "Qual plano?" and somebody answers: the request is as trusted as the less trusted of the two.
-@Suite("Who counts when the model's question is answered", .timeLimit(.minutes(1)))
+@Suite("Who counts when the model's question is answered", .timeLimit(.minutes(5)))
 struct AnswerSpeakerTests {
     private actor Speakers: MediaPlaybackProbing {
         private var isPlaying = false

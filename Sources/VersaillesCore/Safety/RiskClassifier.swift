@@ -129,8 +129,9 @@ public enum RiskClassifier {
         case let .typeText(text, _):
             let typed = classifyTextInput(text, step: step, context: context, policy: policy)
             // Every line break is sent as the Return key (`TypingPlan`), so it can send or submit like
-            // `press(return)`. A shell line is already judged as a whole by `classifyShellInput`.
-            guard SafetyTextAnalysis.returnKeyCount(in: text) > 0, !context.target.isShellSurface else {
+            // `press(return)`; but never in a change of the person's own text (`ActionStep.typed`). A shell line is already judged as
+            // a whole by `classifyShellInput`.
+            guard SafetyTextAnalysis.returnKeyCount(of: step) > 0, !context.target.isShellSurface else {
                 return typed
             }
             let pressed = classifyReturn(step: step, context: context, policy: policy)
@@ -151,6 +152,10 @@ public enum RiskClassifier {
             if SafetyTextAnalysis.normalized(name) == "axpress" {
                 return classifyClick(step: step, context: context)
             }
+            // More or less of a player's sound, or another moment of what it plays: the same control takes it back.
+            if context.target.surroundings.movesAPlayer, ["axincrement", "axdecrement"].contains(SafetyTextAnalysis.normalized(name)) {
+                return (.low, [])
+            }
             return (.medium, [.unknownTarget])
         case let .press(combo):
             return classifyPress(combo, step: step, context: context, policy: policy)
@@ -168,7 +173,14 @@ public enum RiskClassifier {
         if step.origin == .planner, context.target.element?.subrole == "AXCloseButton" {
             return (.medium, [.possibleDataLoss])
         }
+        if isAnItemWithAPrice(step, element: context.target.element) { return (.high, [.payment, .purchase]) }
         return classifyClickLike(context: context)
+    }
+
+    /// Whether the local grammar presses, for a request about an item, a control with a price on it. What likes or keeps an item is
+    /// often a switch, where a price means nothing to the rules of a button.
+    static func isAnItemWithAPrice(_ step: ActionStep, element: ScreenElement?) -> Bool {
+        step.origin == .fastPath && step.rationale == ItemRequest.rationale && element.flatMap(PaidFollow.price(on:)) != nil
     }
 
     private static let installerBundleIdentifiers: Set<String> = [
@@ -509,7 +521,18 @@ public enum RiskClassifier {
     }
 
     /// From this height, in points, a text box holds several lines: an editor, not the line of a chat.
-    static let tallBox = 120.0
+    public static let tallBox = 120.0
+
+    /// Whether the Return key in the text box of `context` only breaks the line, by what is said of that key pressed there. A line
+    /// break is typed as it, and one that keeps a new text apart from a draft would send the draft, with nobody asked.
+    public static func returnOnlyBreaksTheLine(in context: SafetyContext, policy: SafetyPolicy = .default) -> Bool {
+        // No question there, and the search runs.
+        guard !SafetyTextAnalysis.isSearchField(context.target.element), let key = try? KeyCombo(key: "return") else { return false }
+        var context = context
+        // An e-mail goes to people, so what is written in it is asked about. The key still only breaks its lines.
+        if context.target.returnSendsNothing { context.target.sensitiveFlows.remove(.messaging) }
+        return classify(step: ActionStep(id: UUID(), action: .press(key), origin: .planner), context: context, policy: policy).risk <= .low
+    }
 
     /// The Return key, or a text with one in a box too short to be an editor: each line break is typed as that key.
     private static func isReturnKey(_ action: Action, in element: ScreenElement?) -> Bool {
@@ -518,6 +541,13 @@ public enum RiskClassifier {
         case let .typeText(text, _): return SafetyTextAnalysis.returnKeyCount(in: text) > 0 && (element?.frame?.size.height ?? 0) < tallBox
         default: return false
         }
+    }
+
+    /// Whether a Return in the field of `context` may send, submit or pay: what a pasted line break could do there.
+    static func returnMayCommit(in context: SafetyContext) -> Bool {
+        guard let key = try? KeyCombo(key: "return") else { return true }
+        let step = ActionStep(id: UUID(), action: .press(key), origin: .planner)
+        return classifyReturn(step: step, context: context, policy: .default) != (.low, [])
     }
 
     private static func classifyReturn(
@@ -551,8 +581,8 @@ public enum RiskClassifier {
             return (.low, [])
         }
         // In a browser no page address or flow is observed, so a text field may be a chat or an
-        // e-mail composer. Return there may send; it asks unless the person asked to send.
-        if SafetyTextAnalysis.isWebSurface(context.target), isTextInput(context.target.element) {
+        // e-mail composer. Return there may send; it asks unless the person asked to send. On a box to tick it sends the form.
+        if SafetyTextAnalysis.isWebSurface(context.target), isTextInput(context.target.element) || [.checkbox, .radio].contains(context.target.element?.role) {
             return (.medium, [.send])
         }
         // An application that is not known to edit documents may be a conversation, whatever its name: the Return
@@ -569,7 +599,9 @@ public enum RiskClassifier {
         return (.low, [])
     }
 
-    static func classifyClickLike(context: SafetyContext) -> (RiskLevel, [SafetyReason]) {
+    /// - Parameter ignoring: `.send`, `.submit` or `.sharing` leaves out what the name says about it, to know what else the click
+    ///   does ("Enviar e apagar"). A name that only confirms, or that lets somebody in, still counts.
+    static func classifyClickLike(context: SafetyContext, ignoring: Set<SafetyReason> = []) -> (RiskLevel, [SafetyReason]) {
         if SafetyTextAnalysis.isSecureTextField(context.target) {
             return (.low, [])
         }
@@ -623,14 +655,25 @@ public enum RiskClassifier {
             return (.high, flows.contains(.banking) ? [.payment] : [.payment, .purchase])
         }
 
-        if containsAny(text, [
+        // "Follow with PayPal", a link "Seguir por 9,90/mês": the verb is of what is free, and only the rest of it charges.
+        if ActionVerbs.opens(context.target.element, with: .follow), context.target.element.map(PaidFollow.charges) == true {
+            return (.high, flows.contains(.banking) ? [.payment] : [.payment, .purchase])
+        }
+
+        if !ignoring.contains(.send), containsAny(text, [
             "send", "enviar", "publish", "publicar", "postar", "reply all", "responder a todos",
-            "transmitir", "despachar", "responder", "comentar", "tuitar",
+            "transmitir", "despachar", "responder", "comentar", "tuitar", "tweetar",
             // Review item E5.
             "encaminhar", "repassar",
         ]) || containsAny(text, ["post", "reply", "comment", "tweet"]) && !HarmlessClick.isDoneToAPost(context.target.element)
             || containsAny(text, ["forward"]) && !HarmlessClick.onlyMovesForward(context.target.element)
             || ActionVerbs.opens(context.target.element, with: .send) {
+            // A link with a page of its own goes there, and "Responder" with nothing written opens where to write: what is sent
+            // is still to come.
+            if context.target.opensAnotherPage || onlyOpens(.writing, context.target), !takesSomethingOn(context.target),
+               case let (risk, reasons) = classifyClickLike(context: context, ignoring: [.send]), risk <= .low, reasons.isEmpty {
+                return (.low, [])
+            }
             return (.high, [.send])
         }
 
@@ -662,13 +705,18 @@ public enum RiskClassifier {
             // "pedir" as in ordering food or goods.
             "pedir agora", "pedir ja", "peca agora", "peca ja", "pedir de novo", "pedir novamente", "pedir comida",
             "order now", "reorder",
-        ]) || ActionVerbs.opens(context.target.element, with: .pay) || isBareOrderLabel(context.target.element) || (paymentFlow && containsAny(text, ["accept", "aceitar", "confirm", "confirmar"])) {
+        ]) || ActionVerbs.opens(context.target.element, with: .pay) || isBareOrderLabel(context.target.element)
+            || signs(context.target.element) || offersMoney(context.target.element) || cancelsWhatIsBooked(context.target.element) || (paymentFlow && containsAny(text, ["accept", "aceitar", "confirm", "confirmar"])) {
             return (.high, flows.contains(.banking) ? [.payment] : [.payment, .purchase])
         }
 
-        if containsAny(text, [
-            "share", "compartilhar", "invite", "convidar", "grant access", "conceder acesso", "add people", "adicionar pessoas",
-        ]) {
+        if containsAny(text, ["invite", "convidar", "grant access", "conceder acesso", "give access", "dar acesso", "add people", "adicionar pessoas"])
+            || letsSomebodyIn(context.target.element) || !ignoring.contains(.sharing) && containsAny(text, ["share", "compartilhar"]) {
+            // The menu that opens still asks with whom.
+            if onlyOpens(.sharing, context.target), !ignoring.contains(.sharing), !takesSomethingOn(context.target),
+               case let (risk, reasons) = classifyClickLike(context: context, ignoring: [.sharing]), risk <= .low, reasons.isEmpty {
+                return (.low, [])
+            }
             return (.high, [.sharing])
         }
 
@@ -724,7 +772,7 @@ public enum RiskClassifier {
             return (.high, [.install])
         }
 
-        if containsAny(text, ["submit", "sign up", "cadastrar", "register", "registrar"]) {
+        if !ignoring.contains(.submit), containsAny(text, ["submit", "sign up", "cadastrar", "register", "registrar"]) {
             return flows.contains(.sensitiveForm) ? (.high, [.submit]) : (.medium, [.submit])
         }
 
@@ -775,6 +823,17 @@ public enum RiskClassifier {
         }
 
         return (.low, [])
+    }
+
+    /// Whether the name of a control accepts terms, an offer or a call, whatever else it says.
+    static func takesSomethingOn(_ target: TargetContext) -> Bool {
+        ActionVerbs.opens(target.element, with: .commit)
+            || containsAny(SafetyTextAnalysis.elementText(target.element), ConfirmationCategoryPolicy.acceptingTerms)
+    }
+
+    /// Whether the press only opens where to write, or the menu that shares: the name says no more, and nothing is written around it.
+    private static func onlyOpens(_ kind: OpeningButton.Kind, _ target: TargetContext) -> Bool {
+        target.surroundings.onlyOpens && OpeningButton.kind(of: target.element) == kind
     }
 
     private static func isListItem(_ element: ScreenElement?) -> Bool {
@@ -876,7 +935,7 @@ public enum RiskClassifier {
     ]
 
     /// Words that name money being moved, said without "Pix" or "transferir".
-    private static let moneyWords: [String] = [
+    static let moneyWords: [String] = [
         "dinheiro", "money", "grana", "bitcoin", "bitcoins", "btc", "ethereum", "eth", "cripto", "crypto",
         "criptomoeda", "criptomoedas", "cryptocurrency", "usdt", "usdc", "stablecoin", "tether", "zelle", "venmo",
         "paypal", "wise", "cash app", "cashapp", "western union", "moneygram", "remessa", "remittance",
@@ -891,7 +950,7 @@ public enum RiskClassifier {
     ]
 
     /// A currency symbol or code next to a number, or a number followed by a currency word.
-    private static let moneyAmountRegex = try? NSRegularExpression(pattern: #"(?:(?:r|us|u|a|c|nz|hk|mx)?\$|€|£|¥|₿|₹|₽|₩|₺|₱|₦)\s?\d|\d(?:[\d.,]*\d)?\s?(?:€|£|\$|₿)|\b(?:brl|usd|eur|gbp|jpy|chf|cad|aud|ars|mxn|clp|cop|btc|eth|usdt|usdc)\s?\d|\d(?:[\d.,]*\d)?\s?(?:mil\s+|k\s+)?(?:brl|usd|eur|gbp|btc|eth|usdt|usdc|reais|real|dolares|dolar|dollars?|euros?|libras?|pounds?|bucks|pesos?|sats|satoshis?)\b"#)
+    static let moneyAmountRegex = try? NSRegularExpression(pattern: #"(?:(?:r|us|u|a|c|nz|hk|mx)?\$|€|£|¥|₿|₹|₽|₩|₺|₱|₦)\s?\d|\d(?:[\d.,]*\d)?\s?(?:€|£|\$|₿)|\b(?:brl|usd|eur|gbp|jpy|chf|cad|aud|ars|mxn|clp|cop|btc|eth|usdt|usdc)\s?\d|\d(?:[\d.,]*\d)?\s?(?:mil\s+|k\s+)?(?:brl|usd|eur|gbp|btc|eth|usdt|usdc|reais|real|dolares|dolar|dollars?|euros?|libras?|pounds?|bucks|pesos?|sats|satoshis?)\b"#)
 
     /// Whether `text` (normalized) names an amount of money.
     static func namesAnAmount(_ text: String) -> Bool { SecretPatternMatcher.containsMatch(regex: moneyAmountRegex, in: text) }
@@ -913,6 +972,68 @@ public enum RiskClassifier {
         let label = SafetyTextAnalysis.visibleLabel(element)
             .trimmingCharacters(in: .whitespacesAndNewlines.union(.punctuationCharacters))
         return ["pedir", "peca", "fazer pedido", "order"].contains(label)
+    }
+
+    /// "Sign", "Sign document", "Adopt and sign": "assinar" in English. In what is no button the word opens a short name, and "Sign
+    /// language" and "Sign of the times" are contents.
+    private static func signs(_ element: ScreenElement?) -> Bool {
+        commands(element, upTo: .max).contains { SendingPlace.signs($0) && (isAButton(element) || $0[0] == "sign" && !["of", "language"].contains($0.dropFirst().first)) }
+    }
+
+    /// "Cancelar consulta", "Cancel my flight": what was booked or signed up for ends at the press, as with "Cancelar pedido", and the place may
+    /// not come back. "Cancelar" alone gives up, and so do "Cancelar edição do evento" and "Cancel event editing": what is cancelled is the
+    /// first noun, and in English the last one.
+    static func cancelsWhatIsBooked(_ element: ScreenElement?) -> Bool {
+        commands(element).contains { words in
+            guard ActionVerbs.cancel.contains(words[0]) else { return false }
+            let thing = words.dropFirst().drop { ["o", "a", "os", "as", "sua", "seu", "minha", "meu", "esta", "este", "essa", "esse", "the", "my", "your", "this"].contains($0) }
+                .prefix { !["de", "do", "da", "dos", "das", "com", "em", "no", "na", "para", "of", "for", "with", "on", "at", "in"].contains($0) }
+            return thing.first.map(booked.contains) == true || thing.last.map(bookedInEnglish.contains) == true
+        }
+    }
+    private static let booked: Set<String> = [
+        "consulta", "consultas", "reuniao", "reunioes", "evento", "eventos", "compromisso", "agendamento", "viagem", "corrida", "passagem", "passagens", "voo", "voos",
+        "ingresso", "ingressos", "matricula", "inscricao", "plano", "hospedagem", "aula",
+    ]
+    private static let bookedInEnglish: Set<String> = [
+        "appointment", "appointments", "meeting", "meetings", "event", "events", "booking", "bookings", "reservation", "trip", "ride", "flight", "flights", "ticket",
+        "tickets", "membership", "plan", "enrollment", "registration", "stay", "class",
+    ]
+
+    /// "Dar lance", "Place your bid", "Make an offer": it buys, if the other side takes it. The verb and the thing together.
+    private static func offersMoney(_ element: ScreenElement?) -> Bool {
+        commands(element).contains { offering.contains($0[0]) && !offers.isDisjoint(with: $0.dropFirst()) }
+    }
+    static let offering: Set<String> = ["dar", "dê", "dá", "fazer", "faz", "faça", "place", "make"]
+    private static let offers: Set<String> = Set(["lance", "lances", "oferta", "ofertas", "bid", "bids", "offer", "offers"]).union(bets)
+    static let bets: Set<String> = ["aposta", "apostas", "bet", "bets"]
+
+    /// "Adicionar membro", "Make admin": "convidar" in other words. "Adicionar tarefa" adds a thing, and "Torne-se membro" is about
+    /// the person.
+    private static func letsSomebodyIn(_ element: ScreenElement?) -> Bool {
+        commands(element).contains { admitting.contains($0[0]) && $0.dropFirst().first != "se" && !members.isDisjoint(with: $0.dropFirst()) }
+    }
+    private static let admitting = ActionVerbs.forms(["adicionar", "incluir", "inserir", "tornar", "promover"]).union(["add", "make", "promote"])
+    private static let members: Set<String> = [
+        "membro", "membros", "administrador", "administradora", "administradores", "administradoras", "colaborador", "colaboradora", "colaboradores", "colaboradoras",
+        "moderador", "moderadora", "moderadores", "moderadoras", "admin", "admins", "member", "members", "administrator", "administrators", "collaborator", "collaborators",
+        "moderator", "moderators",
+    ]
+
+    /// The first words of each name of a control that may be a command; the very first keeps its accent, which tells "dê" from "de".
+    /// What is no button is a content when it says more than four.
+    private static func commands(_ element: ScreenElement?, upTo limit: Int = 6) -> [[String]] {
+        guard let element, !ItemName.isName(element) else { return [] }
+        return [element.title, element.label].compactMap { name in
+            var words = RequestIntent.words(SafetyTextAnalysis.normalized(name ?? ""))
+            guard !words.isEmpty, isAButton(element) || words.count <= 4 else { return nil }
+            if let first = RequestIntent.words(name?.precomposedStringWithCanonicalMapping.lowercased() ?? "").first, offering.contains(first) { words[0] = first }
+            return Array(words.prefix(limit))
+        }
+    }
+
+    private static func isAButton(_ element: ScreenElement?) -> Bool {
+        element.map { [.button, .menuItem, .popUpButton, .checkbox, .radio].contains($0.role) } ?? false
     }
 
     private static func containsAny(_ text: String, _ needles: [String]) -> Bool {

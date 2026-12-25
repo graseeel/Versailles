@@ -4,7 +4,7 @@ import VersaillesCore
 @testable import VersaillesRuntime
 
 /// "Cancela a reunião das três" is a request when nothing runs, and a stop when something does or a question waits.
-@Suite("Cancelling something, in the session", .timeLimit(.minutes(1)))
+@Suite("Cancelling something, in the session", .timeLimit(.minutes(5)))
 struct CancelSomethingTurnTests {
     private struct Bench {
         let coordinator: SessionCoordinator

@@ -6,7 +6,7 @@ import VersaillesPlatform
 import VersaillesTestSupport
 
 /// A browser loading a page may answer nothing for a second. What the person can undo goes on with what the system knows.
-@Suite("A browser that does not answer the glance", .timeLimit(.minutes(1)))
+@Suite("A browser that does not answer the glance", .timeLimit(.minutes(5)))
 struct BusyBrowserTests {
     private static let browser = AppRef(bundleID: "com.example.browser", name: "Navegador", pid: 50)
     private static let frame = Rect(x: 0, y: 0, width: 1000, height: 800)

@@ -10,6 +10,8 @@ struct AccessibilityRequests: Sendable {
     var actionNames: @Sendable (AXUIElement) -> [String]?
     /// What a web page answers to a search inside `page`, in reading order.
     var search: @Sendable (_ page: AXUIElement, WebPageSearch) -> (found: [AXUIElement]?, error: AXError)
+    /// The only one that changes something: where the cursor of a field is.
+    var setAttribute: @Sendable (AXUIElement, String, CFTypeRef) -> AXError = { AXUIElementSetAttributeValue($0, $1 as CFString, $2) }
 
     static let live = AccessibilityRequests(
         attribute: { element, name in
@@ -47,6 +49,8 @@ struct WebPageSearch: Hashable, Sendable {
         case controls = "AXControlSearchKey"
         case links = "AXLinkSearchKey"
         case texts = "AXStaticTextSearchKey"
+        case textFields = "AXTextFieldSearchKey"
+        case frames = "AXFrameSearchKey"
     }
 
     var kind = Kind.everything
@@ -75,6 +79,8 @@ struct AccessibilityReadingReport: Equatable, Sendable {
     /// Why the tree was walked in a page's place, or what was left out.
     enum Reason: String, Sendable {
         case noPage, noSearch, searchFailed, searchEmpty, time, limit, unanswered, offscreen
+        /// The page was missing and came when the browser was asked once more.
+        case secondTry
     }
 
     var path = Path.tree

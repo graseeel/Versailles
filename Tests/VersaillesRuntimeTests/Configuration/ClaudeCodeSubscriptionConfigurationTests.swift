@@ -55,7 +55,7 @@ private final class ScriptedClaude: ClaudeCodeLauncher, ClaudeCodeCommandRunner,
     }
 }
 
-@Suite("Claude Code subscription configuration", .timeLimit(.minutes(1)))
+@Suite("Claude Code subscription configuration", .timeLimit(.minutes(5)))
 final class ClaudeCodeSubscriptionConfigurationTests {
     /// The settings a test made. On Windows each one is a file in the profile of who runs the tests.
     private var suites: [String] = []

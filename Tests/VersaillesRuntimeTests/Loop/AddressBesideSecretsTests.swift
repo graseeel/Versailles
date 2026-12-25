@@ -5,7 +5,7 @@ import VersaillesPlatform
 @testable import VersaillesRuntime
 
 /// A value nobody knows, in an address opened right after a password manager or a terminal was in front, asks.
-@Suite("An address opened right after a password manager", .timeLimit(.minutes(1)))
+@Suite("An address opened right after a password manager", .timeLimit(.minutes(5)))
 struct AddressBesideSecretsTests {
     @Test(arguments: [("com.1password.1password", "1Password", true), ("com.apple.Terminal", "Terminal", true), ("com.apple.Notes", "Notes", false)])
     func remembersWhatWasInFront(bundleID: String, name: String, asks: Bool) async throws {

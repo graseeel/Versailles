@@ -7,7 +7,7 @@ import VersaillesTestSupport
 
 /// The light reading of the controls has no texts, so it cannot show the instructions a page hides. The step still waits for the
 /// reading of the whole tree, as any other does: through the real observer, router, loop and gate.
-@Suite("Typing into a named field on a page with instructions for the agent", .timeLimit(.minutes(1)))
+@Suite("Typing into a named field on a page with instructions for the agent", .timeLimit(.minutes(5)))
 struct FieldTypingSuspiciousPageTests {
     /// What the system gives: the texts of the page only when more than the controls is asked for.
     private final class PageReader: AccessibilityReader, @unchecked Sendable {

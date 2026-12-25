@@ -25,13 +25,58 @@ public struct SafetyGate: Sendable {
     ///     these words ask for that kind of action.
     ///   - speaker: Who may have said those words. When it may be anyone, what would run because the words asked for
     ///     it is asked first, if it sends, pays, deletes, quits, copies or pastes.
-    public func evaluate(step: ActionStep, context: SafetyContext, taint: TaintState,
+    ///   - asksWithoutShortcut: Whether what sends or publishes waits when the words were said without the shortcut (Ajustes).
+    public func evaluate(
+        step: ActionStep, context: SafetyContext, taint: TaintState, bundleIdentifier: String? = nil, applicationDisplayName: String? = nil,
+        applicationNameFromUserRequest: Bool = false, asksBefore: Set<ConfirmationCategory>? = nil, requestText: String? = nil,
+        speaker: RequestSpeaker = .person, asksWithoutShortcut: Bool = true
+    ) -> SafetyEvaluation {
+        func judge(_ step: ActionStep, on target: TargetContext, asAQuestion: Bool = false) -> SafetyEvaluation {
+            var context = context
+            context.target = target
+            // The address of a link is the site's own word: a model's step takes the person's too.
+            if step.origin == .planner, target.opensAnotherPage {
+                context.target.opensAnotherPage = ConfirmationCategoryPolicy.asksForAPageToWriteOn(step, context: context, requestText: requestText)
+            }
+            return outcome(
+                step: step, context: context, taint: taint, bundleIdentifier: bundleIdentifier, applicationDisplayName: applicationDisplayName,
+                applicationNameFromUserRequest: applicationNameFromUserRequest, asksBefore: asksBefore, requestText: requestText, speaker: speaker,
+                asksWithoutShortcut: asksWithoutShortcut, asAQuestion: asAQuestion)
+        }
+        var alone = context.target
+        let before = KeyOnAButton.clickBeforeTyping(step, on: context.target)
+        // What is around the place tells of the click, and nothing of the text.
+        if before != nil { alone.surroundings = StepSurroundings() }
+        var itself = judge(step, on: alone)
+        if let before { itself = KeyOnAButton.stricter(itself, judge(before.step, on: before.target)) }
+        guard let click = KeyOnAButton.click(for: step, on: context.target, requestText: requestText) else { return itself }
+        var clicked = judge(click.step, on: click.target)
+        if KeyOnAButton.onlyOpens(itself, clicked, by: step, on: click.target) { return clicked }
+        // The key waits in a field: the person is asked about the button it presses, and the yes has to be enough for that too.
+        let asksOfTheButton = context.target.returnButton != nil && KeyOnAButton.waitsAsAKey(itself)
+        if asksOfTheButton, clicked.verdict == .allow { clicked = judge(click.step, on: click.target, asAQuestion: true) }
+        return KeyOnAButton.stricter(itself, clicked, namesTheButton: asksOfTheButton)
+    }
+
+    /// The step by itself, whatever a key of it presses. `asAQuestion`: what would be asked about it, if it waited.
+    private func outcome(step: ActionStep, context: SafetyContext, taint: TaintState,
                          bundleIdentifier: String? = nil,
                          applicationDisplayName: String? = nil,
                          applicationNameFromUserRequest: Bool = false,
                          asksBefore: Set<ConfirmationCategory>? = nil,
                          requestText: String? = nil,
-                         speaker: RequestSpeaker = .person) -> SafetyEvaluation {
+                         speaker: RequestSpeaker = .person,
+                         asksWithoutShortcut: Bool = true,
+                         asAQuestion: Bool = false) -> SafetyEvaluation {
+        // Where a link goes is believed only on a page nobody suspects, and for somebody who is there to see it.
+        var context = context
+        let isSuspected = step.origin == .untrusted || CommonActionPolicy.hasStrongContamination(taint)
+            || context.injectionProbability.map({ !($0 < policy.injectionLogThreshold) }) == true
+        if isSuspected || speaker == .loudspeaker {
+            context.target.opensAnotherPage = false
+        }
+        // So is what is around the target, and never when the words came over the sound of this Mac.
+        context.target.settleSurroundings(believed: !isSuspected && [.person, .caller, .anyone].contains(speaker))
         let absoluteReasons = AbsoluteBlockDetector.evaluate(step: step, context: context)
         let stateIsContaminated: Bool
         if case .contaminated = taint {
@@ -146,13 +191,14 @@ public struct SafetyGate: Sendable {
             if verdict == .confirm,
                EverydayActionPolicy.runsWithoutQuestion(step, risk: risk, reasons: reasons, context: context,
                                                         strongContamination: strongContamination,
-                                                        requestText: requestText) {
+                                                        requestText: requestText, speaker: speaker) {
                 verdict = .allow
                 preferenceChanged = true
             }
         }
         // The words may be a video's: what cannot be taken back waits for the person.
-        if verdict == .allow, ConfirmationCategoryPolicy.asks(step, askedBy: speaker, reasons: reasons, context: context, requestText: requestText) {
+        if verdict == .allow, ConfirmationCategoryPolicy.asks(step, askedBy: speaker, reasons: reasons, context: context, requestText: requestText,
+                                                                 asksWithoutShortcut: asksWithoutShortcut) {
             verdict = .confirm
             preferenceChanged = true
         }
@@ -160,8 +206,13 @@ public struct SafetyGate: Sendable {
            ConfirmationCategoryPolicy.switchesTab(step, askedBy: speaker, context: context) {
             verdict = .allow
         }
-        if verdict == .confirm, !strongContamination, ConfirmationCategoryPolicy.publishesNothingNew(step, reasons: reasons) {
+        if verdict == .confirm, !strongContamination, ConfirmationCategoryPolicy.publishesNothingNew(step, reasons: reasons, context: context) {
             verdict = .allow
+            preferenceChanged = true
+        }
+        // Nobody is sure that it is the item asked for.
+        if verdict == .allow, step.mayBeAnotherItem || asAQuestion {
+            verdict = .confirm
             preferenceChanged = true
         }
         let forcePhysicalNoVoice = SafetyTextAnalysis.isDragWithSecureFocus(step.action, target: context.target)
@@ -193,10 +244,11 @@ public struct SafetyGate: Sendable {
             risk: risk,
             step: step,
             context: context,
+            reasons: reasons,
             applicationDisplayName: applicationDisplayName
         )
 
-        return SafetyEvaluation(
+        var evaluation = SafetyEvaluation(
             verdict: verdict,
             risk: risk,
             reasons: reasons,
@@ -206,6 +258,10 @@ public struct SafetyGate: Sendable {
             sessionRememberAllowed: sessionRememberAllowed,
             voiceApproval: .needed(for: step, risk: risk, reasons: reasons, context: context, bundleIdentifier: bundleIdentifier)
         )
+        if verdict == .confirm {
+            evaluation.shown = ConfirmationQuestion.shown(for: step.typed, replacing: step.replacement, context: context, reasons: reasons)
+        }
+        return evaluation
     }
 
     /// Adjusts the origin-matrix verdict for `.openApplication` steps.
@@ -315,13 +371,14 @@ public struct SafetyGate: Sendable {
         risk: RiskLevel,
         step: ActionStep,
         context: SafetyContext,
+        reasons: [SafetyReason],
         applicationDisplayName: String? = nil
     ) -> String {
         if verdict == .block, case let .typeText(text, _) = step.action, ControlCharacterPolicy.containsForbidden(text) {
             // Said as is to the person, who would not otherwise guess why a plain text was refused.
             return ControlCharacterPolicy.refusal
         }
-        let action = SafetyTextAnalysis.actionDescription(step.action, applicationDisplayName: applicationDisplayName)
+        let action = SafetyTextAnalysis.actionDescription(step.typed, applicationDisplayName: applicationDisplayName)
         if case .openApplication = step.action {
             // An app open is about the named app, never the frontmost one, so no "em <target>" is added.
             switch verdict {
@@ -337,7 +394,7 @@ public struct SafetyGate: Sendable {
         }
         if verdict == .confirm {
             // A question the person answers with a yes or no, in their words (M10).
-            return ConfirmationQuestion.text(for: step.action, context: context)
+            return ConfirmationQuestion.text(for: step.typed, replacing: step.replacement, context: context, reasons: reasons)
         }
         let target: String
         if verdict != .block,

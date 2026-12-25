@@ -41,6 +41,8 @@ final class LiveTreeAccessibilityReader: AccessibilityReader, @unchecked Sendabl
         var focusError: VersaillesError?
         /// What happens on screen while `perform` is running.
         var onPerform: (@Sendable (inout State) -> Void)?
+        /// What the application says is selected in the text with the focus; nil when it does not say.
+        var selectedText: Range<Int>?
     }
 
     let app: AppRef
@@ -163,6 +165,10 @@ final class LiveTreeAccessibilityReader: AccessibilityReader, @unchecked Sendabl
             guard !state.ignoresFocusRequests else { return }
             state.focusedKey = state.effects.last?.key
         }
+    }
+
+    func place(_ placement: TextPlacement, in element: ScreenElement) async throws -> TextSelection? {
+        withState { state in state.selectedText.map { placement.selection(in: element.value ?? "", selected: $0) } }
     }
 
     func changes(for app: AppRef?) -> AsyncStream<AccessibilityChange> {

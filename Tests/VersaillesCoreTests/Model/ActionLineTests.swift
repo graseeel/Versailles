@@ -20,6 +20,20 @@ import Testing
     #expect(waitLine == "wait 300")
 }
 
+@Test(arguments: [("down", -600.0), ("up", 600), ("top", 100_000), ("bottom", -100_000)])
+func aScrollIsReadInAWordAndKeptInNumbers(_ word: String, _ dy: Double) throws {
+    let action = Action.scroll(target: .element(ElementID(rawValue: "e3")), dx: 0, dy: dy)
+    #expect(Action(line: "scroll @e3 \(word)") == action)
+    #expect(try action.line == "scroll @e3 0,\(Int(dy))")
+    #expect(ScrollWay(dx: 0, dy: dy)?.rawValue == word)
+}
+
+@Test func onlyAScrollThatGoesUpOrDownHasAWord() {
+    #expect(ScrollWay(dx: 0, dy: -20) == .down && ScrollWay(dx: 0, dy: 400) == .up)
+    #expect(ScrollWay(dx: 10, dy: -20) == nil && ScrollWay(dx: 0, dy: 0) == nil)
+    #expect(Action(line: "scroll @e3 Down") == nil && Action(line: "scroll @e3 left") == nil)
+}
+
 @Test func actionLineRoundTripCoversAtLeastTwentyFiveCases() throws {
     let element = ElementID(rawValue: "e42")
     let cases: [Action] = [

@@ -623,7 +623,9 @@ struct SessionCoordinatorTests {
                     summary: "Confirmar?",
                     risk: .high,
                     step: step,
-                    expiresAt: Date().addingTimeInterval(10)
+                    // What is left of this is read on the real clock: ten seconds could be gone before the question was up. The
+                    // session's own limit, on the test's time, still holds.
+                    expiresAt: .distantFuture
                 )
             )
         }

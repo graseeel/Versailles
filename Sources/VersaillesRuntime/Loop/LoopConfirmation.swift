@@ -75,6 +75,24 @@ public enum ConfirmationMatcher: Sendable {
         return voiceAllowed ? .approve : .nonAuthorizingAffirmative
     }
 
+    /// The same, when the question is about an item: what it asks to do, said back, answers it too.
+    static func classify(
+        _ text: String, to act: ItemAct?, evaluation: SafetyEvaluation?, voiceAllowed: Bool, expectedTerms: [String]
+    ) -> ConfirmationUtteranceClassification {
+        let asSaid = classify(text, evaluation: evaluation, voiceAllowed: voiceAllowed, expectedTerms: expectedTerms)
+        guard asSaid != .approve, asSaid != .reject, let answer = act?.answer(in: text) else { return asSaid }
+        return classify(answer, evaluation: evaluation, voiceAllowed: voiceAllowed, expectedTerms: expectedTerms)
+    }
+
+    static func isAnswer(_ text: String, to act: ItemAct?) -> Bool { isAnswer(text) || act?.answer(in: text) != nil }
+
+    static func isAnswerAlone(_ text: String, to act: ItemAct?) -> Bool {
+        let worth = act?.answer(in: text)
+        // "Pode responder" names an act of any question that sends something: to this one, it is worth what `act` makes of it.
+        if act?.isAsked == true, let worth { return isAnswerAlone(worth) }
+        return isAnswerAlone(text) || worth.map { isAnswerAlone($0) } == true
+    }
+
     /// Whether `text` can only be an answer to a question: an approval, alone or naming what is approved ("pode mandar"), or a
     /// refusal. What it answers, if anything, is `classify`'s to say.
     public static func isAnswer(_ text: String) -> Bool {
@@ -92,7 +110,7 @@ public enum ConfirmationMatcher: Sendable {
     }
 
     /// The recognizer writes the mark when the voice goes up at the end.
-    private static func asks(_ text: String) -> Bool { text.contains { "?\u{FF1F}".contains($0) } }
+    static func asks(_ text: String) -> Bool { text.contains { "?\u{FF1F}".contains($0) } }
 
     static func isRefusal(_ text: String) -> Bool { genericRejectionPhrases.contains(normalize(text)) }
 

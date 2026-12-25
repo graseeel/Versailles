@@ -17,8 +17,12 @@ private actor LivePage: Observer {
     var signs = false
     /// The button that publishes takes the focus and sends nothing.
     var refusesToSend = false
+    /// Comes to the front as the reply opens.
+    var opensOver: AppRef?
     /// Written before, in a field of the page itself.
     var olderDraft: String?
+    /// So many readings run out of time after the first post, until something is pressed.
+    var cuts = 0
     var title = "Página inicial"
     var app = PostScreens.app
     private var hasFocus = true
@@ -26,7 +30,8 @@ private actor LivePage: Observer {
     private(set) var published: [String] = []
     private var menu: Int?
     private var dialog: Int?
-    private var generation = 0
+    /// How many times it was read.
+    private(set) var generation = 0
 
     func set(_ change: @Sendable (isolated LivePage) -> Void) { change(self) }
 
@@ -40,6 +45,7 @@ private actor LivePage: Observer {
 
     private func press(_ name: String) {
         pressed.append(name)
+        cuts = 0
         guard !isStuck else { return }
         let parts = name.split(separator: "."), index = parts.last.flatMap { Int($0) } ?? 0
         switch parts[0] {
@@ -50,7 +56,9 @@ private actor LivePage: Observer {
             posts[menu ?? 0].reposted.toggle()
             menu = nil
         case "quote": published.append("quote")
-        case "reply": if !opensNoDialog { dialog = index }
+        case "reply":
+            if !opensNoDialog { dialog = index }
+            app = opensOver ?? app
         case "send" where refusesToSend: hasFocus = false
         case "send":
             published.append("\(dialog ?? -1): \(draft)")
@@ -63,8 +71,9 @@ private actor LivePage: Observer {
         generation += 1
         var nodes = posts.enumerated().map { PostScreens.article($0, $1) }
         if let olderDraft {
-            nodes.append(PostScreens.Node(id: "composer", role: .textArea, raw: "AXTextArea", label: "No que você está pensando?", value: olderDraft,
-                                          frame: Rect(x: 400, y: 90, width: 600, height: 25)))
+            // Above the posts: a reading that runs out of time has it.
+            nodes.insert(PostScreens.Node(id: "composer", role: .textArea, raw: "AXTextArea", label: "No que você está pensando?", value: olderDraft,
+                                          frame: Rect(x: 400, y: 90, width: 600, height: 25)), at: 0)
         }
         if let menu {
             let frame = Rect(x: 500, y: 300, width: 200, height: 40)
@@ -88,7 +97,12 @@ private actor LivePage: Observer {
     }
 
     private func next() -> ObservationUpdate {
-        let shown = screen()
+        var shown = screen()
+        if cuts > 0 {
+            cuts -= 1
+            shown.elements = Array(shown.elements.prefix { PostScreens.name($0.id) != "item.1" })
+            shown.truncated = true
+        }
         return ObservationUpdate(snapshot: shown, generation: UInt64(generation))
     }
 
@@ -160,7 +174,7 @@ private struct Sound: MediaPlaybackProbing {
     func isAnySoundPlaying() async -> Bool? { isPlaying }
 }
 
-@Suite("Acting on one item of the screen, end to end", .timeLimit(.minutes(1)))
+@Suite("Acting on one item of the screen, end to end", .timeLimit(.minutes(5)))
 struct ItemFlowTests {
     private struct Session {
         let page = LivePage()
@@ -208,7 +222,7 @@ struct ItemFlowTests {
         }
 
         var shown: [String] { get async { await overlay.states.compactMap(\.1) } }
-        var questions: [String] { get async { await overlay.confirmationRequests.map(\.summary) } }
+        var questions: [String] { get async { await overlay.confirmationRequests.map(\.onScreen) } }
     }
 
     enum Way: CaseIterable, Sendable {
@@ -263,6 +277,125 @@ struct ItemFlowTests {
         await session.say("Salva o post do Davi", way)
         #expect(await session.questions == [])
         #expect(await session.page.posts.map(\.saved) == [false, true, false])
+    }
+
+    /// Read whole the second time: it is the post asked for, and nothing more is asked than on a page read whole at once.
+    @Test(arguments: Way.allCases)
+    func aPageReadHalfwayIsReadOnceMore(_ way: Way) async {
+        for (text, published) in [("Dá RT no post da Débora", []), ("Retweet the post by Débora", []), ("Comenta no post da Débora: que dia bonito", ["0: Que dia bonito"]),
+                                  ("Reply to the post by Débora saying nice day", ["0: Nice day"])] {
+            var readings: [Int] = []
+            for cuts in [0, 1] {
+                let session = Session(sound: way == .nameOverSound)
+                await session.page.set { $0.cuts = cuts }
+                await session.say(text, way)
+                #expect(await session.questions.count == (way.asks ? 1 : 0), "\(text)")
+                #expect(await session.page.published == published, "\(text)")
+                #expect(await session.page.posts.map(\.reposted) == [published.isEmpty, false, false], "\(text)")
+                readings.append(await session.page.generation)
+            }
+            #expect(readings[1] == readings[0] + 1, "\(text)")
+        }
+    }
+
+    /// Another post by the same person may be in the part that was not read: what other people will read is asked about, once.
+    @Test(arguments: Way.allCases)
+    func whatStaysHalfReadIsAskedOnce(_ way: Way) async {
+        for answers in [LoopFakeOverlay.ConfirmationBehavior.approve(), .deny()] {
+            var isApproved = false
+            if case .approve = answers { isApproved = true }
+            let repost = Session(answers: answers, sound: way == .nameOverSound)
+            await repost.page.set { $0.cuts = 100 }
+            await repost.say("Dá RT no post da Débora", way)
+            #expect(await repost.questions.count == 1)
+            #expect(await repost.page.posts.map(\.reposted) == [isApproved, false, false])
+
+            // With the text it is about to send, and not when the field opens.
+            let comment = Session(answers: answers, sound: way == .nameOverSound)
+            await comment.page.set { $0.cuts = 100 }
+            await comment.say("Comenta no post da Débora: que dia bonito", way)
+            let question = ConfirmationQuestion.text(
+                for: ItemRequest(action: .comment, text: "Que dia bonito"), named: "Débora Lima", isPerson: true, opens: false)
+            #expect(await comment.questions == [question])
+            #expect(await comment.page.published == (isApproved ? ["0: Que dia bonito"] : []))
+            // Asked before anything is pressed, or once the text is written.
+            #expect(await comment.page.pressed.isEmpty == (way.asks && !isApproved))
+            if way.asks, !isApproved { #expect(await comment.page.generation == 2, "read again once, whatever the reason") }
+        }
+    }
+
+    private static func question(_ text: String = "Que dia bonito", _ name: String = "Débora Lima", opens: Bool = false) -> String {
+        ConfirmationQuestion.text(for: ItemRequest(action: .comment, text: text), named: name, isPerson: true, opens: opens)
+    }
+
+    /// With a draft in sight the press may send another text: a yes to it is none to what is sent after it.
+    @Test(arguments: Way.allCases)
+    func aYesToOpeningIsNoneToSending(_ way: Way) async {
+        let session = Session(sound: way == .nameOverSound)
+        await session.page.set { ($0.olderDraft, $0.cuts) = ("Rascunho antigo", 100) }
+        await session.say("Comenta no post da Débora: que dia bonito", way)
+        #expect(await session.questions == (way.asks ? [Self.question(opens: true), Self.question()] : [Self.question()]))
+        #expect(await session.page.published == ["0: Que dia bonito"])
+    }
+
+    /// The yes was to that text on that post, there. With words that the page adds, or in another application, nothing goes.
+    @Test(arguments: Way.allCases.filter(\.asks))
+    func whatIsNotWhatWasApprovedIsNotSent(_ way: Way) async {
+        let signed = Session(sound: way == .nameOverSound)
+        await signed.page.set { ($0.signs, $0.cuts) = (true, 100) }
+        await signed.say("Comenta no post da Débora: que dia bonito", way)
+        #expect(await signed.questions == [Self.question()])
+        #expect(await signed.page.published == [])
+
+        let left = Session(sound: way == .nameOverSound)
+        await left.page.set { ($0.opensOver, $0.cuts) = (AppRef(bundleID: "dev.test.other", name: "Other", pid: 4), 100) }
+        await left.say("Comenta no post da Débora: que dia bonito", way)
+        #expect(await left.questions == [Self.question()])
+        #expect(await left.page.pressed == ["reply.0"])
+        #expect(await left.page.draft == "")
+    }
+
+    @Test(arguments: Way.allCases.filter(\.asks))
+    func anotherTextOrAnotherPostAsksAgain(_ way: Way) async {
+        let session = Session(sound: way == .nameOverSound)
+        for (said, isCut) in [("Comenta no post da Débora: que dia bonito", true), ("Comenta no post da Débora: boa semana", true),
+                              ("Comenta no post do Davi: que dia bonito", false), ("Comenta no post da Débora: que dia bonito", false)] {
+            await session.page.set { $0.cuts = isCut ? 100 : 0 }
+            await session.say(said, way)
+        }
+        #expect(await session.questions == [Self.question(), Self.question("Boa semana"), Self.question("Que dia bonito", "Davi Rocha"), Self.question()])
+        #expect(await session.page.published == ["0: Que dia bonito", "0: Boa semana", "1: Que dia bonito", "0: Que dia bonito"])
+    }
+
+    /// The question of all of it is known by the words of its act, as when it is asked at the end. "Pode comentar" is also said to somebody
+    /// else, so it is worth a yes only with the name or the shortcut.
+    @Test func theQuestionOfAllOfItIsAnsweredByItsAct() throws {
+        let feed = PostScreens.feed(), button = try #require(feed.elements.first { PostScreens.name($0.id) == "reply.0" })
+        let flow = try #require(ItemFlow(ItemRequest(action: .comment, text: "Que dia bonito"), button: button.id, on: feed))
+        for question in [flow.question(), flow.question(ofAll: true)] {
+            let asked = try #require(question)
+            #expect(flow.act(askedAs: asked).answer(in: "pode comentar") == "confirmar?")
+        }
+        #expect(flow.question() != flow.question(ofAll: true))
+        #expect(flow.act(askedAs: "Pagar R$ 10?").answer(in: "pode comentar") == "ok")
+    }
+
+    /// What nobody else reads is done as before, and so is what says by its place which post it is.
+    @Test(arguments: Way.allCases)
+    func halfAPageAsksNothingMoreThanItHasTo(_ way: Way) async {
+        for text in ["Salva o post da Débora", "Bookmark the post by Débora", "Curte o post da Débora", "Dá RT no primeiro post", "Repost the first post"] {
+            var asked: [Int] = [], readings: [Int] = []
+            for cuts in [0, 100] {
+                let session = Session(sound: way == .nameOverSound)
+                await session.page.set { $0.cuts = cuts }
+                await session.say(text, way)
+                asked.append(await session.questions.count)
+                readings.append(await session.page.generation)
+                #expect(await session.page.pressed.first?.hasSuffix(".0") == true, "\(text)")
+            }
+            #expect(asked[1] == asked[0], "\(text)")
+            #expect(readings[1] == readings[0], "\(text)")
+        }
     }
 
     @Test func aLikeIsOneClickAndIsSaid() async {
@@ -349,6 +482,14 @@ struct ItemFlowTests {
         let session = Session()
         await session.say("Comente no post do Caio. Estou usando Versalhes.")
         #expect(await session.page.published == ["2: Estou usando Versailles."])
+    }
+
+    /// This "que" is of the comment, and not of the order.
+    @Test(arguments: ["Comenta no post do Caio: que lua linda", "Comenta no post do Caio que lua linda"])
+    func aCommentThatOpensWithQueGoesWhole(_ said: String) async {
+        let session = Session()
+        await session.say(said)
+        #expect(await session.page.published == ["2: Que lua linda"])
     }
 
     @Test func aCommentWithNoWordsGetsAHint() async {

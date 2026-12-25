@@ -141,7 +141,7 @@ struct LiveSpeechDirectWritingTests {
         let overlay: LoopFakeOverlay
     }
 
-    private func harness(screen: ObservationUpdate) async -> Harness {
+    private func harness(screen: ObservationUpdate, time: TextModelWaitClock = .continuous) async -> Harness {
         let writing: [GenerationEvent] = ["Lista de compras\n", "Arroz\nFeijão\n", "Café\n"].map { .textDelta($0) }
             + [.finished(GenerationUsage(model: "fake", inputTokens: 0, outputTokens: 12, total: .zero))]
         // The planner, if it is ever called, answers nothing executable.
@@ -165,7 +165,7 @@ struct LiveSpeechDirectWritingTests {
                 interruptedDisplayDuration: .milliseconds(50), confirmationTimeout: .milliseconds(200),
                 speakReplies: false
             ),
-            applicationResolver: NotesCatalog()
+            applicationResolver: NotesCatalog(), timeSource: time
         )
         return Harness(
             coordinator: coordinator, executor: executor, generator: generator,
@@ -236,10 +236,13 @@ struct LiveSpeechDirectWritingTests {
     }
 
     @Test func theFocusedFieldMustBeEmpty() async throws {
-        let h = await harness(screen: newNote(value: "Reunião de segunda"))
+        // Words in it: that is the note that was there, and the new one did not open.
+        let h = await harness(screen: newNote(value: "Reunião de segunda"), time: ManualTimeSource().movedByShortWaits)
         await h.coordinator.runTurn(transcript: spoken(Self.rest), createdItemApplication: createdByLiveSpeech)
         #expect(typedText(await h.executor.executedSteps).isEmpty)
-        #expect(!h.generator.recordedRequests().contains(where: isWritingRequest))
+        // The list is not lost: it is written once, for the pill.
+        #expect(h.generator.recordedRequests().filter(isWritingRequest).count == 1)
+        #expect(await h.overlay.answers.last?.text.hasSuffix("Lista de compras\nArroz\nFeijão\nCafé") == true)
     }
 
     @Test func aRestThatDoesMoreThanWriteGoesToThePlanner() async throws {

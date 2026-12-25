@@ -115,6 +115,8 @@ final class AppComposition {
         get { opening.hold }
         set { opening.hold = newValue }
     }
+    /// A few words without the name that may be for somebody there: beside the invocation, and never in its way.
+    private lazy var inDoubt = WordsInDoubt(ended: { [weak self] in self?.settled() })
     /// What opens after the pill that is closing.
     private lazy var opening = NextOpening(invocation: { [weak self] in self?.invocation }, session: { [weak self] in self?.session })
     /// The music goes down, when `ListeningVolume` says it should, while the person holds the shortcut to talk or says
@@ -128,8 +130,9 @@ final class AppComposition {
     var stopRequested: () -> Void = {}
     var retryRequested: () -> Void = {}
 
+    private let accessibilityReader = AXAccessibilityReader()
     private lazy var assembly = SessionAssembly(
-        screen: ScreenCaptureKitSource(), accessibility: AXAccessibilityReader(),
+        screen: ScreenCaptureKitSource(), accessibility: accessibilityReader,
         input: CGEventInputDriver(beforeVolumeKey: { [listeningVolume] in await listeningVolume.giveBackNow() }),
         applications: WorkspaceApplicationController(),
         microphone: microphone, speakers: EngineAudioOutput(), overlay: HumanOverlay(base: HeldSpeechOverlay(base: overlay,
@@ -353,10 +356,11 @@ final class AppComposition {
 
     // MARK: - Wake by voice
 
-    /// "Versailles abriu notas" calls when there is an app called so.
+    /// "Versailles abriu notas" calls when there is an app called so, and "Versailles, o do Caio" while "Which one?" waits for it.
     private var isAnOrderHeardWrong: @Sendable (String) -> Bool {
-        { [installedApplications] in
-            RoutingServices(registry: ProviderRegistry(), applications: installedApplications).fastPath.isAnOrderHeardWrong($0)
+        { [installedApplications, recent = assembly.recentRequest] in
+            recent.isAnswered(byName: $0)
+                || RoutingServices(registry: ProviderRegistry(), applications: installedApplications).fastPath.isAnOrderHeardWrong($0)
         }
     }
 
@@ -417,6 +421,9 @@ final class AppComposition {
             }
         }
         controller.isNamedInFront = { [accessibility = assembly.accessibility] in await NamedInFront.isNamed($0, by: accessibility) }
+        controller.mayGoOn = { [weak model, recent = assembly.recentRequest] in
+            model?.hasTextModel == true && recent.conversation.mayGoOn($0, locale: WakeSettings.recognizerLocale())
+        }
         controller.passesWhenNobodyCanTell = { [installedApplications] in
             let local = RoutingServices(registry: ProviderRegistry(), applications: installedApplications).fastPath
             return HeardVoice.opensOrClosesByName($0, fastPath: local, locale: WakeSettings.recognizerLocale())
@@ -436,11 +443,18 @@ final class AppComposition {
                                           locale: WakeSettings.recognizerLocale(), lastActionLine: $0)
                 }
             })
+        controller.callBegan = { [weak self] in
+            // Not when the pill does not open: the setup, or another request running.
+            if self?.mayOpenForVoice == true { self?.prepareApplicationInFront() }
+        }
         controller.callHeard = { [weak self] in self?.earlyCall.hear($0) }
         controller.callLevel = { [weak self] in self?.earlyCall.level($0) }
         controller.callEnded = { [weak self] in self?.earlyCall.end() }
+        controller.callHeld = { [weak self] in self?.earlyCall.hold() }
         controller.rested = { [weak self] in self?.settled() }
+        controller.takenBack = { [weak self] in self?.inDoubt.takeBack() == true }
         controller.personLeft = { [weak self] in
+            self?.inDoubt.leave()
             // Called by voice and still listening: nobody is there to finish the sentence.
             guard let self, calledByVoice, !requestMade else { return }
             invocation?.cancel()
@@ -478,7 +492,7 @@ final class AppComposition {
     /// Nothing asked, answered, listened to or on the pill: the app may leave, or say something of its own.
     var isFree: Bool {
         !running && !invoking && answering == nil && session == nil && !overlay.isPresenting && !openMicrophone.isVisible
-            && invocationModel.phase == .hidden && wake?.requestRunning != true
+            && invocationModel.phase == .hidden && wake?.requestRunning != true && !inDoubt.areJudged
     }
 
     /// Something ended; what waits for a free moment looks again, once this turn is over.
@@ -499,16 +513,25 @@ final class AppComposition {
         return true
     }
 
-    private var mayOpenForVoice: Bool {
+    private var mayOpenForVoice: Bool { takesVoiceCalls && !invoking }
+
+    private var takesVoiceCalls: Bool {
         // A test by recording does not depend on the setup, here as with the shortcut.
-        model.ready && (voiceTest != nil || model.state.currentStep == .completed) && !running && !invoking && acceptsVoiceCalls()
+        model.ready && (voiceTest != nil || model.state.currentStep == .completed) && !running && acceptsVoiceCalls()
     }
 
     private func openForVoice(_ activation: WakeActivation) -> Bool {
-        guard !earlyCall.refuses(activation), mayOpenForVoice else { return false }
+        guard !earlyCall.refuses(activation), mayOpenForVoice || typingGivesWay(to: activation) else { return false }
+        if activation.goesOn == .perhaps { return judge(activation) }
         model.notice = nil
-        toggleInvocation(wake: activation)
+        if invoking { listenInsteadOfTyping(wake: activation) } else { toggleInvocation(wake: activation) }
         return true
+    }
+
+    private func typingGivesWay(to call: WakeActivation) -> Bool {
+        takesVoiceCalls && invocation?.isActive == true && !opening.replacesTyping
+            // The listening for the name decided already that the words are for the app, as after a pause.
+            && invocationModel.givesWay(to: call, isAnswer: { assembly.recentRequest.isAnswered(byName: ", \($0)") })
     }
 
     /// `said`: a request already heard with the shortcut held; no microphone opens for it.
@@ -531,6 +554,7 @@ final class AppComposition {
             return
         }
         opening.begins(held: holdToTalk)
+        inDoubt.leave()
         let voiceSkipped = textOnly || model.state.selectedSpeechEngine == nil || model.state.skippedSteps.contains(.voice)
         // Called by voice with the request already said: its words are here and no microphone opens.
         let heard = activation?.request ?? said
@@ -548,6 +572,8 @@ final class AppComposition {
         dismissFailure()
         Task { [applicationsMonitor] in await applicationsMonitor.refresh() }
         ShortcutTrace.log("invocation preparing voice=\(!voiceSkipped) hold=\(holdToTalk) wake=\(activation != nil)")
+        // Called over sound, the pill was not there from the name on.
+        if activation != nil, !practice, !invocationModel.isEarlyCall { prepareApplicationInFront() }
         // Load the recognizer in parallel with the checks below and the person speaking.
         if opensMicrophone { voicePrewarm = Task { [model] in await model.prewarmVoice() } }
         // And the microphone: the person speaks with the key, not with the pill.
@@ -596,6 +622,7 @@ final class AppComposition {
             }
             do {
                 await orphanClosing.value
+                await inDoubt.gone()
                 let events = EventBus()
                 let router = await preparedRouter.value
                 let speech: any SpeechToTextProvider
@@ -606,14 +633,14 @@ final class AppComposition {
                 } else {
                     (speech, synthesis) = try await model.voiceProviders()
                 }
-                // A call by name has its own second hearing, and the spoken test shows what the chosen voice hears.
                 let secondHearing = HeldSecondHearing()
+                let call = activation?.isUnfinished == true ? unwrittenCall(activation) : nil
                 var listener: (any SpeechToTextProvider)?
-                if !voiceSkipped, !practice, activation == nil, heard == nil, model.state.selectedSpeechEngine == .parakeetLocal,
+                if opensMicrophone, HeldSecondHearing.helps(model.state.selectedSpeechEngine, in: practice ? .practice : activation == nil ? .shortcut : .call),
                    let invoked = router as? InvocationFastPathProviding {
                     let told = voiceTest?.heardTwice
                     listener = secondHearing.behind(speech, fastPath: invoked.invocationFastPath,
-                                                    line: { [recent = assembly.recentRequest] in recent.line() },
+                                                    line: { [recent = assembly.recentRequest] in recent.line() }, call: call,
                                                     decided: { outcome in Task { @MainActor in told?(outcome) } })
                 }
                 let current = try assembly.makeSession(
@@ -632,17 +659,18 @@ final class AppComposition {
                 if let heard {
                     voice = HeardVoice(request: heard, origin: activation?.origin ?? .shortcut, locale: WakeSettings.recognizerLocale(),
                                        soundWhileSaid: activation?.soundWhileSaid, isJudgedRequest: activation?.isJudgedRequest ?? false,
-                                       measured: activation?.measured)
+                                       measured: activation?.measured, goesOn: activation?.goesOn)
                 } else {
                     // The panel opened because the person called: what it hears is a request, not side conversation.
                     // Called only by the sound of the name, it has the authority of the open window.
                     let isByTheSound = activation?.isByTheSound == true
                     let origin: RequestOrigin = activation == nil ? .shortcut : isByTheSound ? .openMicrophone : .wakePhrase
-                    let call = activation?.isUnfinished == true ? unwrittenCall(activation) : nil
-                    voice = CalledVoice(await InvocationVoiceAdapter(pipeline: pipeline), origin: origin,
-                                        soundPlaying: activation == nil ? nil : { @Sendable in CoreAudioPlaybackProbe.anotherProcessIsAudible() },
-                                        soundBefore: activation?.soundWhileSaid, measure: { await VoiceInTheRoom.measure($0) },
-                                        call: call, isJudged: isByTheSound)
+                    let called = CalledVoice(await InvocationVoiceAdapter(pipeline: pipeline), origin: origin,
+                                             soundPlaying: activation == nil ? nil : { @Sendable in CoreAudioPlaybackProbe.anotherProcessIsAudible() },
+                                             soundBefore: activation?.soundWhileSaid, measure: { await VoiceInTheRoom.measure($0) },
+                                             call: call, isJudged: isByTheSound)
+                    secondHearing.follow(called)
+                    voice = called
                 }
                 let watched = practice ? model.spokenTest.following(voice) : voiceTest?.voice?(voice) ?? voice
                 // Called by voice, the person's hands are elsewhere: the pill does not take the keyboard.
@@ -663,9 +691,7 @@ final class AppComposition {
                         if practice { self?.model.spokenTest.closed() }
                         Task { await self?.finishInvocation(current) }
                     },
-                    announce: { if practice { return }; NSAccessibility.post(element: NSApp as Any,
-                        notification: .announcementRequested,
-                        userInfo: [.announcement: $0, .priority: NSAccessibilityPriorityLevel.high.rawValue]) },
+                    announce: { if !practice { Self.announce($0) } },
                     onFailure: { [weak self] in
                         self?.listeningVolume.listeningEnded()
                         if practice { self?.model.spokenTest.failed() } else { self?.model.notice = $0 }
@@ -684,6 +710,9 @@ final class AppComposition {
                     sessionPillYields: { [weak self] in self?.overlay.yieldToTypingField() },
                     hideForAnswer: { [weak self] in self?.invocationWindow.hide() },
                     voiceNotNeeded: { [weak self] reason in self?.voiceNotNeeded(reason) },
+                    typingChanged: { [weak self] in
+                        if $0 { self?.wake?.requestIsTyped() } else { self?.wake?.requestStarted(opensMicrophone: false) }
+                    },
                     microphoneCircumstances: { MicrophoneCircumstances.current() })
                 secondHearing.panel = controller
                 // Live speech acts while the shortcut is held, and there is no key to release here.
@@ -733,38 +762,13 @@ final class AppComposition {
                 session = current
                 currentToStop = nil
                 opened = true
-                invocationWatcher?.cancel()
-                invocationWatcher = Task { [weak self] in
-                    for await event in stream {
-                        if case let .stateChanged(state) = event {
-                            ShortcutTrace.log("session state=\(state.rawValue)")
-                            self?.stateChanged(state)
-                            if state == .thinking || state == .acting { self?.requestMade = true }
-                            if state == .error || (state == .idle && self?.invocation?.isActive != true) { break }
-                        } else if case let .stepProposed(step) = event {
-                            // When each action starts, to measure the gap between visible actions.
-                            // The verb only, never its text.
-                            let verb = (try? step.action.line)?.split(separator: " ").first.map(String.init) ?? "?"
-                            ShortcutTrace.log("step start action=\(verb) origin=\(step.loggedOrigin)")
-                        } else if case let .failure(error) = event {
-                            ShortcutTrace.log("session failure kind=\(TextModelCallReport.kind(of: error))", level: .warning)
-                        } else if case let .stepFinished(step, outcome) = event, case let .failed(reason) = outcome {
-                            // Why a step failed, so a refused click can be told from a changed window. Only the
-                            // verb of the action (never its text) and the executor's own wording, which names
-                            // element ids and attributes, not what is on the screen.
-                            let verb = (try? step.action.line)?.split(separator: " ").first.map(String.init) ?? "?"
-                            ShortcutTrace.log("step failed action=\(verb) origin=\(step.loggedOrigin) reason=\(reason.prefix(200))",
-                                              level: .warning)
-                        }
-                    }
-                    guard !Task.isCancelled else { return }
-                    await self?.finishInvocation(current)
-                }
+                follow(current, stream)
                 // The pill remembers the app in front when it opens: the test's app, not Versailles.
                 await voiceTest?.restoreFront?()
                 controller.open(mode: spoken ? .voiceOnly : .unified,
                                 voiceSkippedInOnboarding: voiceSkipped && heard == nil, hold: holdToTalk,
                                 words: activation != nil && invocationModel.isEarlyCall ? activation?.request : nil)
+                if activation?.isNotUnderstood == true { Self.announce(invocationModel.askAgain()) }
                 if holdToTalk {
                     // The keys may have come up (or another key joined) while the pill was being prepared.
                     switch hold.opened() {
@@ -781,20 +785,136 @@ final class AppComposition {
         }
     }
 
-    /// The microphone of the typing field, or the shortcut held over it: what each does with no field open, once this one is
-    /// gone. The app that was in front has the front back first, or the next pill would take Versailles for it.
-    private func listenInsteadOfTyping(holdToTalk: Bool = false) {
+    /// Of the open invocation: its states, and its end.
+    private func follow(_ current: SessionCoordinator, _ stream: AsyncStream<AgentEvent>) {
+        invocationWatcher?.cancel()
+        invocationWatcher = Task { [weak self] in
+            for await event in stream {
+                if case let .stateChanged(state) = event {
+                    ShortcutTrace.log("session state=\(state.rawValue)")
+                    self?.stateChanged(state)
+                    if state == .thinking || state == .acting { self?.requestMade = true }
+                    if state == .error || (state == .idle && self?.invocation?.isActive != true) { break }
+                } else if case let .stepProposed(step) = event {
+                    // When each action starts, to measure the gap between visible actions.
+                    // The verb only, never its text.
+                    let verb = (try? step.action.line)?.split(separator: " ").first.map(String.init) ?? "?"
+                    ShortcutTrace.log("step start action=\(verb) origin=\(step.loggedOrigin)")
+                } else if case let .failure(error) = event {
+                    ShortcutTrace.log("session failure kind=\(TextModelCallReport.kind(of: error))", level: .warning)
+                } else if case let .stepFinished(step, outcome) = event, case let .failed(reason) = outcome {
+                    // Why a step failed, so a refused click can be told from a changed window. Only the
+                    // verb of the action (never its text) and the executor's own wording, which names
+                    // element ids and attributes, not what is on the screen.
+                    let verb = (try? step.action.line)?.split(separator: " ").first.map(String.init) ?? "?"
+                    ShortcutTrace.log("step failed action=\(verb) origin=\(step.loggedOrigin) reason=\(reason.prefix(200))",
+                                      level: .warning)
+                }
+            }
+            guard !Task.isCancelled else { return }
+            await self?.finishInvocation(current)
+        }
+    }
+
+    /// Only the model tells whether these words are for the assistant. Until it does nothing shows, the listening for the name goes
+    /// on, and whoever calls finds the app free (`WordsInDoubt`). Taken, they go on as the request of any call. With nothing to ask
+    /// the model with, they are for nobody here, and nothing is said of that either.
+    private func judge(_ activation: WakeActivation) -> Bool {
+        guard !invoking, session == nil, let request = activation.request, let ticket = inDoubt.begin() else { return false }
+        ShortcutTrace.log("words in doubt: the model tells whom they are for")
+        Task { [applicationsMonitor] in await applicationsMonitor.refresh() }
+        prepareApplicationInFront()
+        let preparedRouter = PressedRouter.prepare { [self] in await makeRouter() }
+        Task { [self] in
+            do {
+                if voiceTest == nil, await model.missingPermission(voice: false) != nil { return inDoubt.end(ticket) }
+                var providers: (speech: any SpeechToTextProvider, synthesis: (any TextToSpeechProvider)?) = (AppleSpeechProvider(), nil)
+                if model.state.selectedSpeechEngine != nil, !model.state.skippedSteps.contains(.voice) { providers = try await model.voiceProviders() }
+                let events = EventBus()
+                let router = await preparedRouter.value
+                await inDoubt.gone()
+                let current = try assembly.makeSession(
+                    router: router, speech: providers.speech, synthesis: providers.synthesis ?? AppleTextToSpeechProvider(),
+                    silent: model.silent || voiceTest != nil, events: events, answerShortcut: answerShortcut,
+                    mayTakeWordsInDoubt: { [weak self] in await self?.mayTake(ticket) == true })
+                if let voiceTest { await observe(current, events: events, for: voiceTest) }
+                let voice = HeardVoice(request: request, origin: activation.origin, locale: WakeSettings.recognizerLocale(),
+                                       soundWhileSaid: activation.soundWhileSaid, isJudgedRequest: activation.isJudgedRequest,
+                                       measured: activation.measured, goesOn: activation.goesOn)
+                let controller = InvocationPanelController(
+                    // Of its own: the pill's is for whoever opens meanwhile.
+                    model: InvocationPanelModel(installedApplications: installedApplications),
+                    voice: voiceTest?.voice?(voice) ?? voice,
+                    coordinator: InvocationCoordinatorAdapter(session: current),
+                    present: {},
+                    dismiss: { [weak self] in
+                        guard let self else { return }
+                        guard session === current else { return inDoubt.end(ticket) }
+                        opening.pillClosed()
+                        Task { await self.finishInvocation(current) }
+                    },
+                    announce: { _ in },
+                    releaseFocus: { [weak self] in await self?.voiceTest?.restoreFront?() })
+                await controller.prepareVoice()
+                let stream = await events.subscribe()
+                await voiceTest?.restoreFront?()
+                let isWanted = inDoubt.judge(ticket, taken: { [weak self] in
+                    guard let self else { return }
+                    model.notice = nil
+                    dismissFailure()
+                    (calledByVoice, requestMade, practice) = (true, true, false)
+                    invocation = controller
+                    session = current
+                    follow(current, stream)
+                    wake?.wordsInDoubtTaken()
+                }, stop: { await current.stop(quietly: true) })
+                if isWanted { controller.open(mode: .voiceOnly) }
+            } catch {
+                ShortcutTrace.log("words in doubt left: \(ShortcutTrace.describe(error))", level: .warning)
+                inDoubt.end(ticket)
+            }
+        }
+        return true
+    }
+
+    private func mayTake(_ ticket: WordsInDoubt.Ticket) async -> Bool {
+        await inDoubt.take(ticket) { [weak self] in await self?.wake?.nobodyCalls() == true }
+    }
+
+    /// The microphone of the typing field, the shortcut held over it, or a call by name: what each does with no field open, once
+    /// this one is gone. The app that was in front has the front back first, or the next pill would take Versailles for it.
+    private func listenInsteadOfTyping(holdToTalk: Bool = false, wake call: WakeActivation? = nil) {
         guard invocation?.isActive == true, !opening.replacesTyping else { return }
-        ShortcutTrace.log("typing field: listening instead hold=\(holdToTalk)")
+        ShortcutTrace.log("typing field: listening instead hold=\(holdToTalk) wake=\(call != nil)")
+        let listen: @MainActor () -> Void = { [weak self] in
+            guard let self else { return }
+            // Something was written meanwhile, or the app is busy with something else: the listening for the name goes on.
+            if call != nil, !mayOpenForVoice { wake?.callGivenUp(); return }
+            toggleInvocation(holdToTalk: holdToTalk, wake: call)
+        }
         opening.replaceTyping(
             held: holdToTalk,
             hasText: { [invocationModel] in !invocationModel.draft.isEmpty },
             releaseFocus: { [weak self] in await self?.invocationWindow.releaseFocus() },
             typeAgain: { [weak self] in self?.showPill(focus: true) },
-            listen: { [weak self] in self?.toggleInvocation(holdToTalk: holdToTalk) })
+            // The person may have closed the field just then: that is no reason to lose the call.
+            gaveUp: { [weak self] in if call != nil { self?.opening.onceIdle(listen) } },
+            listen: listen)
+    }
+
+    /// The request will read what is in front, and a browser nobody has read yet takes 2 s to show its whole page.
+    /// Beside everything: neither the pill nor the voice waits for it.
+    private func prepareApplicationInFront() {
+        Task.detached(priority: .userInitiated) { [accessibilityReader] in await accessibilityReader.prepareApplicationInFront() }
+    }
+
+    private static func announce(_ text: String) {
+        NSAccessibility.post(element: NSApp as Any, notification: .announcementRequested,
+                             userInfo: [.announcement: text, .priority: NSAccessibilityPriorityLevel.high.rawValue])
     }
 
     private func showPill(focus: Bool) {
+        if focus, !practice { prepareApplicationInFront() }
         overlay.answerStepsAside()
         invocationWindow.show(
             focus: focus,
@@ -936,6 +1056,7 @@ final class AppComposition {
         // Loaded before the recording starts, as in an app that has been open for a while.
         await model.prewarmVoice()
         voiceTest = hooks
+        VoiceInTheRoom.hearsARecording(true)
         return nil
     }
 
@@ -963,7 +1084,7 @@ final class AppComposition {
     func pressShortcutForTest() { shortcutPhase(.pressed) }
     func releaseShortcutForTest() { shortcutPhase(.released) }
 
-    var recordingTestIsIdle: Bool { invocation == nil && session == nil && !invocationGate.isPreparing }
+    var recordingTestIsIdle: Bool { invocation == nil && session == nil && !invocationGate.isPreparing && !inDoubt.areJudged }
 
     /// Open and only listening: no request running.
     func recordingTestIsQuiet() async -> Bool {
@@ -977,12 +1098,14 @@ final class AppComposition {
     func interruptRecordingTest() async { await session?.interrupt(source: .ui) }
 
     func endRecordingTest() async {
+        inDoubt.leave()
         invocation?.cancel()
         if voiceTest?.room != nil { wake?.shutdown() }
         await (microphone as? AgentTestAudioInput)?.stop()
         for task in voiceTestObservers { task.cancel() }
         voiceTestObservers = []
         voiceTest = nil
+        VoiceInTheRoom.hearsARecording(false)
     }
 
     private func observe(_ current: SessionCoordinator, events: EventBus, for test: AgentTestHooks) async {
@@ -1123,6 +1246,7 @@ final class AppComposition {
     }
 
     func stop() {
+        inDoubt.leave()
         invocation?.cancel()
         guard running, !stopping else { return }
         stopping = true
@@ -1133,6 +1257,7 @@ final class AppComposition {
     func run(_ trigger: Trigger, agentTest: AgentTestHooks? = nil) async -> Bool {
         guard !running else { return false }
         opening.begins(held: false)
+        inDoubt.leave()
         running = true
         calculatorResult = .actionDidNotRun
         let listening: Bool
@@ -1192,6 +1317,7 @@ final class AppComposition {
                 synthesis = nil
             }
             guard !stopping else { return false }
+            await inDoubt.gone()
             current = try assembly.makeSession(router: router, speech: speech,
                 synthesis: synthesis ?? AppleTextToSpeechProvider(), silent: agentTest != nil || model.silent,
                 events: events,

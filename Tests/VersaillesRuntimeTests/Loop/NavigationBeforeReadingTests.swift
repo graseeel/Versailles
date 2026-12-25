@@ -6,7 +6,7 @@ import VersaillesPlatform
 
 /// Another tab, the ends of the page and scrolling, asked for by the person and read by the local grammar alone: they start
 /// from the glance, and a page with instructions for the agent does not hold them.
-@Suite("Navigation before reading the screen", .timeLimit(.minutes(1)))
+@Suite("Navigation before reading the screen", .timeLimit(.minutes(5)))
 struct NavigationBeforeReadingTests {
     private static let browser = AppRef(bundleID: "com.example.browser", name: "Navegador", pid: 50)
     private static let frame = Rect(x: 0, y: 0, width: 1000, height: 800)

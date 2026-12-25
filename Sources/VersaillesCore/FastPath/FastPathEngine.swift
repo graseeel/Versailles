@@ -8,7 +8,7 @@ public struct FastPathEngine: Sendable {
 
     /// Tunables.
     public var config: FastPathConfig
-    private let appResolver: (any FastPathApplicationResolving)?
+    let appResolver: (any FastPathApplicationResolving)?
 
     var grammar: CommandGrammar {
         CommandGrammar(config: config, appResolver: appResolver)
@@ -117,8 +117,8 @@ public struct FastPathEngine: Sendable {
             && grammar.couldNameASite(Array(words.dropFirst()))
     }
 
-    /// Evaluates one transcript against the local grammar. An order that is denied ("não rola pra baixo") is never done here,
-    /// whatever part of the grammar read it.
+    /// Evaluates one transcript against the local grammar. An order that is denied ("não rola pra baixo", "acho que não rola
+    /// pra baixo") is never done here, whatever part of the grammar read it.
     ///
     /// Words the person only starts talking with ("agora vai", "okay so") are taken away when what is left is a whole local
     /// order, and only then (`LeadWords`). When nothing at all matches, a verb the recognizer heard wrong is put back
@@ -139,7 +139,8 @@ public struct FastPathEngine: Sendable {
             return evaluate(transcript: whole, sessionOpen: sessionOpen || isCalled, snapshot: snapshot, lastActionLine: nil)
         }
         let decision = evaluateAsSaid(transcript: transcript, sessionOpen: sessionOpen, snapshot: snapshot, lastActionLine: lastActionLine)
-        guard !decision.stop, !Self.isWholeOrder(decision) else { return decision }
+        // Without its "chega", nothing would deny the rest of "chega de tela cheia".
+        guard !decision.stop, !Self.isWholeOrder(decision), decision.reason != .deniedOrder else { return decision }
         let rests = withoutLeadWords(transcript)
         let isOpen = sessionOpen || Addressing.stripWake(
             normalized: TextNormalizer.normalize(transcript.text), original: transcript.text, config: config).hasWakeWord
@@ -173,15 +174,26 @@ public struct FastPathEngine: Sendable {
     /// to the model and to the safety gate is this. Words nobody called for are touched only when they were said in silence,
     /// and known to be; what the loudspeaker may have said never is.
     ///
+    /// The assistant's name is written as it is where the words are about it ("enviado do Versalhes"): they may be typed, or
+    /// be read by the model.
+    ///
     /// `inABrowser`: whether a browser is in front, for whoever knows it better than the platform's own answer.
     public func restored(_ transcript: Transcript, inABrowser: Bool? = nil) -> Transcript {
+        var asked = asRequested(transcript, inABrowser: inABrowser)
+        guard asked.origin != .typed, asked.origin.isDeliberate || !asked.mayBeTheLoudspeaker else { return asked }
+        asked.text = SpokenName.written(in: asked.text)
+        return asked
+    }
+
+    private func asRequested(_ transcript: Transcript, inABrowser: Bool?) -> Transcript {
+        if let denied = withTheNoFirst(transcript) { return denied }
         func heardOrder(_ transcript: Transcript) -> Transcript { self.heardOrder(transcript, inABrowser: inABrowser) }
         guard transcript.origin != .typed, transcript.origin.isDeliberate || !transcript.mayBeTheLoudspeaker else { return transcript }
         guard SaidRequest.mayOpen(transcript.text) || startsWithTheName(transcript.text) else { return heardOrder(transcript) }
         let stripped = Addressing.stripWake(
             normalized: TextNormalizer.normalize(transcript.text), original: transcript.text, config: config)
         let called = transcript.isDeliberate || stripped.hasWakeWord
-        guard called || transcript.soundWhileSaid == false else { return transcript }
+        guard called || transcript.wasSaidInSilence else { return transcript }
         let said = stripped.hasWakeWord ? stripped.originalRemainder ?? "" : transcript.text
         guard let reading = SaidRequest.reading(
             said, called: called, pastToo: transcript.isDeliberate && transcript.origin != .wakePhrase && !stripped.hasWakeWord)
@@ -193,7 +205,8 @@ public struct FastPathEngine: Sendable {
         guard reading.isCertain || isWholeOrder(asked, called: called) else { return heardOrder(transcript) }
         // The name stays in front: it says that the assistant was called.
         if stripped.hasWakeWord, transcript.text.hasSuffix(said) { asked.text = transcript.text.dropLast(said.count) + reading.text }
-        return asked
+        // "Ó, abre o Safari não".
+        return withTheNoFirst(asked) ?? asked
     }
 
     /// The same words with the order they were heard for (`HeardOrder`), when this Mac can do the whole of it.
@@ -203,7 +216,7 @@ public struct FastPathEngine: Sendable {
         let stripped = hasName ? Addressing.stripWake(
             normalized: TextNormalizer.normalize(transcript.text), original: transcript.text, config: config) : nil
         let called = transcript.isDeliberate || stripped?.hasWakeWord == true
-        guard called || transcript.soundWhileSaid == false else { return transcript }
+        guard called || transcript.wasSaidInSilence else { return transcript }
         let said = stripped?.hasWakeWord == true ? stripped?.originalRemainder ?? "" : transcript.text
         guard let reading = HeardOrder.reading(said, inABrowser: { inABrowser ?? isBrowserInFront }) else { return transcript }
         var asked = transcript
@@ -228,6 +241,65 @@ public struct FastPathEngine: Sendable {
         return asked
     }
 
+    /// "Rola para baixo não" with the "não" before the verb, so that whoever reads the request finds the denial where it always
+    /// is; nil when the last word is none. It is one after an order that is done at once and takes none of the person's words, or
+    /// that only points. "Escreve que hoje não" and "vai para a aba agora não" end in what is written and in a name.
+    func withTheNoFirst(_ transcript: Transcript) -> Transcript? {
+        guard DeniedOrder.endsInNo(transcript.text) else { return nil }
+        let stripped = Addressing.stripWake(
+            normalized: TextNormalizer.normalize(transcript.text), original: transcript.text, config: config)
+        let said = stripped.hasWakeWord ? stripped.originalRemainder ?? "" : transcript.text
+        guard let last = DeniedOrder.saidLast(said), transcript.text.hasSuffix(said) else { return nil }
+        func asked(_ words: String) -> Transcript {
+            var asked = transcript
+            asked.text = transcript.text.dropLast(said.count) + words
+            return asked
+        }
+        // An app of the person's may be called so: "abre o Talvez Não".
+        let words = stripped.words
+        if DeniedOrder.opensOrCloses(last.verb), words.indices.dropFirst().contains(where: { grammar.wholeNameOpening(Array(words[$0...])) != nil }) { return nil }
+        if DeniedOrder.namesNothing(last.order) { return asked(last.denied) }
+        let order = evaluate(transcript: asked(last.order), sessionOpen: true, snapshot: nil, lastActionLine: nil)
+        guard !order.stop, Self.isWholeOrder(order), !takesWords(order, in: asked(last.order)) else { return nil }
+        return asked(last.denied)
+    }
+
+    /// The same for words heard by the open microphone.
+    func withTheNoFirst(_ text: String) -> String? {
+        let now = Date()
+        return withTheNoFirst(Transcript(id: UUID(), text: text, isFinal: true, locale: "", startedAt: now, updatedAt: now, providerID: "",
+                                         origin: .openMicrophone, soundWhileSaid: false))?.text
+    }
+
+    /// Whether what `order` does holds words of the person's: to write, to look for, or a name that only the screen knows. An app
+    /// or a site is known by its whole name, and one that only resembles what was heard, by a name that does not end so.
+    private func takesWords(_ order: FastPathDecision, in asked: Transcript) -> Bool {
+        func isKnown(_ name: String) -> Bool { grammar.wholeNameOpening(TextNormalizer.words(name)) != nil }
+        switch order.intent {
+        case let .tab(.named(name, _)), let .closeTab(name): return !isKnown(name)
+        case let .close(close): return !isKnown(close.name)
+        case let .item(item):
+            // "Comenta nesse post não" may say what to write.
+            guard item.action != .comment else { return true }
+            switch item.which {
+            case .this, .position: return false
+            case .of, .about: return true
+            }
+        default: break
+        }
+        return order.actions.contains { action in
+            switch action {
+            case .typeText, .setValue: true
+            case let .openApplication(name):
+                !opensOrClosesByName(order, in: asked)
+                    && (appResolver?.resolveExactApplication(named: name) == nil || TextNormalizer.words(name).last == "nao")
+            // A search has them in the address.
+            case let .openURL(url): url.query != nil || !["", "/"].contains(url.path)
+            default: false
+            }
+        }
+    }
+
     private var isBrowserInFront: Bool { appResolver?.isBrowserInFront() == true }
 
     private func isACommand(_ asked: Transcript) -> Bool {
@@ -236,22 +308,49 @@ public struct FastPathEngine: Sendable {
         return decision.stop || Self.isWholeOrder(decision)
     }
 
-    /// Whether `words`, heard after the assistant's name, are an order that was only written wrong or said with a sound before
-    /// it: "abriu notas", with an app called so, "a nota comprar leite", "ó, abre o Safari". For telling a call from talk about
-    /// the name. A comma or another mark before them says that there was a pause after the name.
+    /// Whether `words`, heard after the assistant's name, are an order though they do not open as one: written wrong or said with
+    /// a sound before it ("abriu notas", with an app called so, "a nota comprar leite", "ó, abre o Safari"), or done here to the
+    /// last word ("página anterior"). For telling a call from talk about the name. A comma or another mark before them says that
+    /// there was a pause after the name.
     public func isAnOrderHeardWrong(_ words: String) -> Bool {
         let request = String(words.drop { !$0.isLetter && !$0.isNumber }), isPaused = request.count < words.count, now = Date()
         func said(_ text: String) -> Transcript {
             Transcript(id: UUID(), text: text, isFinal: true, locale: "", startedAt: now, updatedAt: now, providerID: "",
                        origin: .wakePhrase, soundWhileSaid: false)
         }
-        if misheardOpening(said(request), sessionOpen: true, snapshot: nil, lastActionLine: nil) != nil || restored(said(request)).text != request { return true }
+        if misheardOpening(said(request), sessionOpen: true, snapshot: nil, lastActionLine: nil) != nil
+            || asRequested(said(request), inABrowser: nil).text != request { return true }
         // "Versailles, leu a página": with no pause, the name did it.
         if isPaused, SaidRequest.reading(request, called: true, pastToo: true)?.isCertain == true { return true }
-        // "É abre o Safari": the sound with no pause after it.
         let tokens = LiveSpeechTokens(request).tokens
-        guard tokens.count > 1, request[tokens[0].range].lowercased() == "é", CalledByName.imperatives.contains(tokens[1].word) else { return false }
-        return isACommand(said(String(request[tokens[1].range.lowerBound...])))
+        func from(_ index: Int) -> Transcript { said(String(request[tokens[index].range.lowerBound...])) }
+        // "É abre o Safari": the sound with no pause after it.
+        if tokens.count > 1, request[tokens[0].range].lowercased() == "é", CalledByName.imperatives.contains(tokens[1].word) { return isACommand(from(1)) }
+        // "Página anterior", "dez segundos para frente", "tá, rola para baixo": all of it is an order, with no word left over. Of
+        // the name, "abre às nove" was read already.
+        guard CalledByName.reading(of: request, paused: isPaused) == .unclear, !DeniedOrder.deniesAnOrder(request) else { return false }
+        return ([0] + LeadWords.cuts(tokens.map(\.word))).contains { start in
+            start < tokens.count && isWholeByItself(from(start), without: start + 1 < tokens.count ? from(start + 1) : nil)
+        }
+    }
+
+    /// Whether the grammar does all of `asked` now, and its first word says what: the last words of some sentences are done
+    /// whatever comes before them. What is only written down, or opened by its name, may be anything.
+    private func isWholeByItself(_ asked: Transcript, without rest: Transcript?) -> Bool {
+        func order(_ transcript: Transcript) -> FastPathDecision { evaluate(transcript: transcript, sessionOpen: true, snapshot: nil, lastActionLine: nil) }
+        let whole = order(asked)
+        guard !whole.stop, Self.isWholeOrder(whole), !whole.actions.contains(where: Self.writesOrOpens) else { return false }
+        // `CalledByName` read what is asked of an item of the screen, and left out what may be news: "se inscreve na Copa do Mundo".
+        if case .item? = whole.intent { return false }
+        guard let rest = rest.map(order) else { return true }
+        return rest.actions != whole.actions || rest.intent != whole.intent
+    }
+
+    private static func writesOrOpens(_ action: Action) -> Bool {
+        switch action {
+        case .typeText, .openApplication, .openURL: true
+        default: false
+        }
     }
 
     /// Quick, and it may say yes to what is not the name: `Addressing` decides.
@@ -277,7 +376,7 @@ public struct FastPathEngine: Sendable {
     private func withoutLeadWords(_ transcript: Transcript) -> [Transcript] {
         let normalized = TextNormalizer.normalize(transcript.text)
         let stripped = Addressing.stripWake(normalized: normalized, original: transcript.text, config: config)
-        let cuts = LeadWords.cuts(stripped.words)
+        let cuts = LeadWords.cuts(stripped.words, alsoDropping: LeadWords.enough)
         guard !cuts.isEmpty else { return [] }
         let tokens = LiveSpeechTokens(transcript.text).tokens
         let before = TextNormalizer.words(normalized).count - stripped.words.count
@@ -302,15 +401,39 @@ public struct FastPathEngine: Sendable {
         lastActionLine: String?
     ) -> FastPathDecision {
         let decision = read(transcript, sessionOpen: sessionOpen, snapshot: snapshot, lastActionLine: lastActionLine)
-        guard !decision.stop, !decision.actions.isEmpty || decision.intent != nil else { return decision }
+        guard !decision.stop else { return decision }
         let stripped = Addressing.stripWake(normalized: TextNormalizer.normalize(transcript.text), original: transcript.text, config: config)
-        let said = originalRemainderAfterWake(original: transcript.text, stripped: stripped, bodyNormalized: stripped.words.joined(separator: " "))
-        guard let denied = said.flatMap(DeniedOrder.reading) else { return decision }
-        switch denied {
+        // "Acho que não rola para baixo", "chega de tela cheia": whoever called has it read by the model, whole, once it is all
+        // said. In the room it is talk.
+        let called = transcript.isDeliberate || stripped.hasWakeWord
+        let denied = FastPathDecision(addressed: called, stop: false, route: called && transcript.isFinal ? .planner : .ignore, reason: .deniedOrder)
+        if DeniedOrder.isEnoughOf(stripped.words) { return denied }
+        guard !decision.actions.isEmpty || decision.intent != nil,
+              let said = originalRemainderAfterWake(original: transcript.text, stripped: stripped, bodyNormalized: stripped.words.joined(separator: " "))
+        else { return decision }
+        guard let opening = DeniedOrder.reading(said) else {
+            func order(_ words: String) -> FastPathDecision? {
+                var piece = transcript
+                (piece.text, piece.origin, piece.isFinal) = (words, .shortcut, true)
+                let order = read(piece, sessionOpen: true, snapshot: snapshot, lastActionLine: lastActionLine)
+                return order.stop || order.actions.isEmpty && order.intent == nil ? nil : order
+            }
+            return DeniedOrder.isDeniedFurtherOn(said, isDone: { order($0) != nil }, doesTheSame: {
+                order($0).map { $0.actions == decision.actions && $0.intent == decision.intent } == true
+            }) ? denied : decision
+        }
+        switch opening {
         case .alone: return FastPathDecision(addressed: decision.addressed, stop: false, route: .ignore, reason: .trivialFragment)
         // "não rola pra baixo, rola pra cima": the rest is for the model, which reads the two.
         case .withMoreAfter: return FastPathDecision(addressed: decision.addressed, stop: false, route: .planner, reason: .compositeCommand)
         }
+    }
+
+    /// The follow that "para de seguir a Ana Luz" takes back (`ItemRequest.stopsFollowing`), said with the name before it or without.
+    /// `isTyped`: written by hand with nothing to stop, when the capitals of the name may be missing.
+    public func stopsFollowing(_ text: String, isTyped: Bool = false) -> ItemRequest? {
+        Addressing.stripWake(normalized: TextNormalizer.normalize(text), original: text, config: config).originalRemainder
+            .flatMap { ItemRequest.stopsFollowing($0, isTyped: isTyped) }
     }
 
     private func read(
@@ -335,11 +458,14 @@ public struct FastPathEngine: Sendable {
 
         // 1) Stop is pre-grammar (fastpath.md §2), including on partials (§6).
         //    Checked on the full normalized text (stop after a wake word counts).
+        //    "Para de seguir a Ana Luz" stops nothing here: it is asked of an item, below.
         let stopProbe = stripped.words.isEmpty ? normalized : stripped.words.joined(separator: " ")
-        if StopPhrases.isStop(normalized: stopProbe, config: config) {
+        let isQuestion = StopPhrases.endsAsAQuestion(original)
+        if StopPhrases.isStop(normalized: stopProbe, config: config, isQuestion: isQuestion),
+           stopsFollowing(original, isTyped: transcript.origin == .typed) == nil {
             return FastPathDecision(addressed: true, stop: true, route: .local, actions: [], reason: .stopPhrase)
         }
-        if stripped.hasWakeWord, StopPhrases.isStop(normalized: normalized, config: config) {
+        if stripped.hasWakeWord, StopPhrases.isStop(normalized: normalized, config: config, isQuestion: isQuestion) {
             return FastPathDecision(addressed: true, stop: true, route: .local, actions: [], reason: .stopPhrase)
         }
 
@@ -354,7 +480,7 @@ public struct FastPathEngine: Sendable {
         // In an open voice session without a wake word, a bare non-tab new-item phrase without a verb
         // (such as "nova mensagem" or "another window") may be side conversation and must not press Cmd+N.
         // "Nova janela" and nothing else, in silence, is the command.
-        let isANewWindow = transcript.soundWhileSaid == false && ["nova janela", "janela nova", "new window"].contains(joinedAfter)
+        let isANewWindow = transcript.wasSaidInSilence && ["nova janela", "janela nova", "new window"].contains(joinedAfter)
         let bareSpokenNewItem = !stripped.hasWakeWord && !called && !isANewWindow
             && matchedNewItem.map { !$0.hasVerb && $0.kind != .tab } == true
         let noteReading = NoteRequest.reading(original), note = noteReading == .forSomebody ? nil : noteReading
@@ -427,7 +553,7 @@ public struct FastPathEngine: Sendable {
         }
         // "Próxima", "a anterior", alone, with nothing playing and after no request of the media or of a tab: of what, only the
         // screen can tell. Called, it is for the model; in the room, for nobody.
-        if transcript.soundWhileSaid == false, Self.isABareStep(bodyNormalized), !FollowUpRequest.isOfMediaOrTab(lastActionLine) {
+        if transcript.wasSaidInSilence, Self.isABareStep(bodyNormalized), !FollowUpRequest.isOfMediaOrTab(lastActionLine) {
             // "Aba anterior" with its first word lost: in a browser, what was before and is feminine is a tab.
             if bodyNormalized == "a anterior", isBrowserInFront, let tab = tabDecision("aba anterior", wake: stripped.hasWakeWord, lastActionLine: nil) {
                 return tab
@@ -456,12 +582,12 @@ public struct FastPathEngine: Sendable {
             return FastPathDecision(addressed: true, stop: false, route: .local, actions: [.press(combo)],
                                     reason: reason, actionItemKinds: [item.kind])
         }
+        let itemWords = TextNormalizer.words(bodyNormalized)
+        let itemOriginal = originalRemainderAfterWake(original: original, stripped: stripped, bodyNormalized: bodyNormalized)
+        let item = CompoundRequest.sayingTheWriting(words: itemWords, original: itemOriginal) ?? (itemWords, itemOriginal)
         // "cria uma nota chamada Tarefas para mim": the shortcut at once, then the title written straight into the
         // new item, whole, as after an opening (`CompoundRequest.titledNewItem`).
-        if let titled = CompoundRequest.titledNewItem(
-            words: TextNormalizer.words(bodyNormalized),
-            original: originalRemainderAfterWake(original: original, stripped: stripped, bodyNormalized: bodyNormalized)
-        ) {
+        if let titled = CompoundRequest.titledNewItem(words: item.words, original: item.original, maker: maker) {
             return FastPathDecision(addressed: true, stop: false, route: .planner, actions: [titled.action],
                                     reason: .compositeCommand, remainder: titled.remainder,
                                     directWriteTitle: titled.directWriteTitle, actionItemKinds: [titled.kind])
@@ -469,8 +595,9 @@ public struct FastPathEngine: Sendable {
         // "no TextEdit, cria um documento novo e escreve …" (M8): the app named as a place comes forward, the new
         // item is made at once, and only the rest goes on, so the text never lands in the document already open.
         if let split = CompoundRequest.newItemThenRest(
-            words: TextNormalizer.words(bodyNormalized),
-            original: originalRemainderAfterWake(original: original, stripped: stripped, bodyNormalized: bodyNormalized),
+            words: item.words,
+            original: item.original,
+            maker: maker,
             parse: { prefix, originalPrefix in
                 grammar.parse(normalized: prefix, originalRemainder: originalPrefix, snapshot: snapshot, lastActionLine: lastActionLine)
             }
@@ -551,8 +678,8 @@ public struct FastPathEngine: Sendable {
             // shortcuts right after it run now, in order; the rest goes to the model with the screen they
             // leave. Nothing of the request is dropped.
             if reason == .compositeCommand, let split = CompoundRequest.leadingLocalSteps(
-                words: bodyWords,
-                original: bodyOriginal,
+                words: item.words,
+                original: item.original,
                 parse: { prefix, originalPrefix in
                     grammar.parse(
                         normalized: prefix, originalRemainder: originalPrefix,

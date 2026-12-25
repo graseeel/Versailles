@@ -98,6 +98,9 @@ struct RequestedNewItemTests {
         ("write a poem in a new note", .note),
         ("cria uma nota e escreve oi", .note),
         ("abre um arquivo em branco e escreve oi", .file),
+        ("cria outra nota com o resumo desta página", .note),
+        ("cria uma outra nota com um resumo dessa página", .note),
+        ("create another document with a summary of this page", .document),
     ])
     func found(_ request: String, _ kind: NewItemKind) {
         #expect(NewItemKind.requested(in: request) == kind)
@@ -106,6 +109,9 @@ struct RequestedNewItemTests {
     @Test("Not a new item", arguments: [
         "escreve no outro documento um resumo",
         "escreve um poema no documento aberto",
+        "faz a outra nota ficar mais curta",
+        "make the other note shorter",
+        "abre a outra nota",
         "abre uma nova aba",
         "apaga a nota Teste",
         "na Calculadora, calcula 2 mais 2",

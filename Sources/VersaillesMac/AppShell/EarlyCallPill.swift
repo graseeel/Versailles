@@ -16,7 +16,8 @@ public final class EarlyCallPill {
     static let openingPatience: Duration = .seconds(10)
     nonisolated static let leaving: TimeInterval = 0.24
 
-    private enum State { case away, shown, leaving, taken }
+    /// `held`: with the words of a call that was none, until the other recognizer says whether to ask for them again.
+    private enum State { case away, shown, held, leaving, taken }
 
     private let model: InvocationPanelModel
     private let mayShow: () -> Bool
@@ -70,7 +71,7 @@ public final class EarlyCallPill {
     /// The app has something to say in the same place: gone at once, with nothing left to dismiss later. False when
     /// it was not there, or already belongs to what opens.
     func yields() -> Bool {
-        guard state == .shown || state == .leaving, model.isEarlyCall else { return false }
+        guard [.shown, .held, .leaving].contains(state), model.isEarlyCall else { return false }
         forget()
         model.earlyCallLeft()
         return true
@@ -79,10 +80,11 @@ public final class EarlyCallPill {
     /// Whether it waits for something: a timer runs (tests).
     var isIdle: Bool { timer == nil }
 
-    /// Whether the person already said no to this call.
+    /// Whether the person already said no to this call, or it only asks for its request again and the pill is no longer there:
+    /// nothing opens for that.
     public func refuses(_ call: WakeActivation) -> Bool {
         defer { closedTheLast = false }
-        return wasClosed || (closedTheLast && call.wasTakenBack)
+        return wasClosed || (closedTheLast && call.wasTakenBack) || (call.isNotUnderstood && ![.shown, .held, .leaving].contains(state))
     }
 
     /// The name was heard, or the request after it grew.
@@ -96,10 +98,10 @@ public final class EarlyCallPill {
             model.configure(draftChanged: { _ in }, submit: {}, cancel: { [weak self] in self?.close() })
             model.showEarlyCall(request)
             present()
-        case .shown, .leaving:
+        case .shown, .held, .leaving:
             guard model.isEarlyCall else { return forget() }
             // Another call, before the one that was none had left.
-            if state == .leaving { model.forgetHeard() }
+            if state != .shown { model.forgetHeard() }
             model.showEarlyCall(request)
         }
         state = .shown
@@ -114,14 +116,22 @@ public final class EarlyCallPill {
     public func end() {
         closedTheLast = wasClosed
         wasClosed = false
-        if state == .shown { leave() }
+        if state == .shown || state == .held { leave() }
+    }
+
+    /// It may have to ask for the request again: it does not go away to come back. Not once the person closed it.
+    public func hold() {
+        guard state == .leaving, !closedTheLast, model.isEarlyCall else { return }
+        model.showEarlyCall(nil)
+        state = .held
+        after(Self.patience) { $0.leave() }
     }
 
     /// Something opens now, and the pill on screen is its own from here on.
     public func take() {
         wasClosed = false
         closedTheLast = false
-        guard state == .shown || state == .leaving, model.isEarlyCall else { return forget() }
+        guard [.shown, .held, .leaving].contains(state), model.isEarlyCall else { return forget() }
         // Asked for again while it was going away.
         model.showEarlyCall(nil)
         state = .taken
@@ -136,7 +146,7 @@ public final class EarlyCallPill {
     }
 
     private func close() {
-        guard state == .shown || state == .taken else { return }
+        guard [.shown, .held, .taken].contains(state) else { return }
         wasClosed = true
         leave()
     }

@@ -69,11 +69,44 @@ struct CalledByNameTests {
         }
     }
 
+    @Test("an order written like its past, when only an order ends so", arguments: ["put Safari on the left", "put Notes on the right please", "put Mail and Notes side by side"])
+    func puttingAWindowIsACall(_ rest: String) {
+        guard case .match = detector.evaluate(Self.said(rest), isFinal: true) else {
+            Issue.record("the person has to say it again")
+            return
+        }
+    }
+
     @Test("the same words telling about the name", arguments: [
+        "put France on the map", "put the left in power",
         "será palco de uma cúpula", "será reaberto em maio", "está fechado hoje", ", who lost two to nil, plays again on Sunday",
         ", where the treaty was signed, reopens", ", where was signed the treaty of 1919, reopens",
     ])
     func theSameWordsAboutThePalaceAreNoCall(_ rest: String) {
+        #expect(detector.evaluate(Self.said(rest), isFinal: true) == .noMatch)
+    }
+
+    @Test("a window sent to a side of the screen is a call, also while the sentence is still being heard", arguments: [
+        ", put Safari on the left", "put Safari on the left", ", set Notes on the right half of the screen",
+        ", put the player on the right side please", ", põe o Safari na esquerda",
+    ])
+    func aWindowSentToASideIsACall(_ rest: String) {
+        let sentence = Self.said(rest)
+        guard case .match = detector.evaluate(sentence, isFinal: true) else {
+            Issue.record("the person has to say it again")
+            return
+        }
+        let words = sentence.split(separator: " ")
+        for count in 1...words.count {
+            #expect(detector.evaluate(words.prefix(count).joined(separator: " "), isFinal: false) != .noMatch, "after \(count) words")
+        }
+    }
+
+    @Test("the same verbs in the past are still talk about the palace", arguments: [
+        "put France on the map", ", put the town on the right path", "set the standard on the left bank of the river",
+        "colocou a cidade no mapa",
+    ])
+    func talkWithTheSameVerbsIsNoCall(_ rest: String) {
         #expect(detector.evaluate(Self.said(rest), isFinal: true) == .noMatch)
     }
 

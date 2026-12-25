@@ -63,7 +63,7 @@ struct NearOrderTests {
         #expect(!passes(FastPathEngine(appResolver: Apps(running: false)), heard))
     }
 
-    @Test(arguments: ["Adio Safari.", "Adia Notas.", "A do Safari."])
+    @Test(arguments: ["Adio Safari.", "Adia Notas.", "A do Safari.", "Abil Safari.", "Abil Notas."])
     func openWithItsMiddleLost(heard: String) {
         expect(heard, isDoneAs: heard.hasSuffix("Notas.") ? "abre Notas" : "abre o Safari", by: anywhere)
     }
@@ -104,8 +104,9 @@ struct NearOrderTests {
         }
     }
 
-    /// "Fecha essa" is said of a drawer too: only the name in the same sentence, or the shortcut held, makes it the tab's.
-    @Test(arguments: ["Fecha essa", "Feche essa."])
+    /// "Fecha essa" is said of a drawer too, also with somebody's name after it: only the name in the same sentence, or the shortcut
+    /// held, makes it the tab's.
+    @Test(arguments: ["Fecha essa", "Feche essa.", "Fecha essa Ana.", "Feche esta Ada", "Fecha essa ava."])
     func whatIsNotNamedIsClosedOnlyWhenCalled(text: String) {
         let wanted = evaluate(browsing, said("fecha essa aba", .shortcut))
         #expect(!wanted.actions.isEmpty)
@@ -121,6 +122,32 @@ struct NearOrderTests {
             #expect(browsing.restored(open).text == text && evaluate(browsing, open).actions.isEmpty)
         }
         #expect(evaluate(browsing, said("Fecha essa aba", .openMicrophone)).actions == wanted.actions)
+    }
+
+    @Test("said fast, two words are written as one: every sound is there", arguments: [
+        ("Fechaba.", "fecha essa aba"), ("Fechabba", "fecha essa aba"), ("Novaba.", "nova aba"), ("Proximaba", "próxima aba"), ("Newtab.", "new tab"),
+        ("Closetab", "close tab"), ("Reabreaba", "reabre a aba"),
+    ])
+    func wordsRunTogether(heard: String, command: String) {
+        expect(heard, isDoneAs: command, by: browsing)
+        for origin in Self.origins { #expect(anywhere.restored(said(heard, origin)).text == heard, "\(heard) \(origin)") }
+    }
+
+    @Test("a tab named by a word near it, or only pointed at, is one for whoever called", arguments: [
+        ("Nova arba.", "nova aba"), ("Nova alba", "nova aba"), ("Novada.", "nova aba"), ("Novala.", "nova aba"), ("Novaga.", "nova aba"),
+        ("Fechá-la.", "fecha essa aba"), ("Fecha-la", "fecha essa aba"),
+    ])
+    func aTabOnlyForWhoeverCalled(heard: String, command: String) {
+        let wanted = evaluate(browsing, said(command, .shortcut))
+        #expect(!wanted.actions.isEmpty)
+        for called in [said(heard, .shortcut), said(heard, .wakePhrase), said("Versailles, " + heard, .openMicrophone)] {
+            #expect(evaluate(browsing, called).actions == wanted.actions, "\(called.text) \(called.origin)")
+            #expect(anywhere.restored(called).text == called.text, "\(called.text) \(called.origin)")
+        }
+        var judged = said(heard, .openMicrophone)
+        judged.isJudgedRequest = true
+        for open in [said(heard, .openMicrophone), judged] { #expect(browsing.restored(open).text == heard) }
+        #expect(browsing.isAnOrderHeardWrong(heard) && !anywhere.isAnOrderHeardWrong(heard))
     }
 
     @Test func theOneBeforeIsTheMediasWhileItPlays() {
@@ -145,6 +172,9 @@ struct NearOrderTests {
                       "Fechou a aba", "Fecha a arma", "Close the tap", "Cola para baixo da folha", "Fecha a saia", "Fecha a sopa", "Fecha a sala",
                       "Fecha a ata", "Fecha a asa", "Fecha a ala", "Fecha a saca", "Fecha a Sara", "Abre uma nova ata", "Adia o Safari",
                       "Next time", "Next up", "Next town over", "Speak up", "Reabre a sala fechada",
+                      "Fechava", "Fechada.", "Fechara", "Fecha lá", "Fechá-lo", "Visitá-la", "Abri-la", "Novata.", "Novato", "Novela", "Nova.", "Inovava",
+                      "Nova ala", "Nova área", "Nova arma", "Nova asa", "Nova ata", "Nova aula", "Nova casa", "Nova arba?", "Uma nova alba",
+                      "Newton.", "New lab", "Abel Safari", "Abril Notas", "Ideal Notas",
                       "Cola abaixo", "Coloca abaixo.", "Coloca acima."])
     func isNeverProposed(text: String) {
         for origin in Self.origins { #expect(browsing.restored(said(text, origin)).text == text, "\(text)") }
@@ -154,6 +184,25 @@ struct NearOrderTests {
         for text in ["Cola para baixo.", "Diminuiu o zoom.", "Fecha saba.", "Defaz.", "Fecho Notas."] {
             #expect(browsing.restored(said(text, .openMicrophone, sound: true)).text == text)
             #expect(browsing.restored(said(text, .openMicrophone, sound: true, measured: .loudspeaker)).text == text)
+        }
+    }
+
+    /// Something had its output open, and it was measured that nothing of it could be heard: the same as with nothing playing.
+    @Test(arguments: [("Nova janela.", RequestOrigin.openMicrophone), ("New window.", .openMicrophone), ("Próxima.", .openMicrophone), ("Next.", .openMicrophone),
+                      ("Próxima.", .wakePhrase), ("Next.", .wakePhrase), ("A anterior.", .wakePhrase), ("Fecha saba.", .openMicrophone),
+                      ("Diminuiu o zoom.", .openMicrophone), ("Ele cria uma nova nota.", .openMicrophone), ("Um, close the tab.", .openMicrophone)])
+    func measuredSilenceIsSilence(text: String, origin: RequestOrigin) {
+        for engine in [anywhere, browsing] {
+            let inSilence = evaluate(engine, said(text, origin)), measured = said(text, origin, sound: true, measured: .silence)
+            #expect(evaluate(engine, measured) == inSilence)
+            #expect(engine.restored(measured).text == engine.restored(said(text, origin)).text)
+        }
+        // Over sound it is another thing, whether nobody measured it or somebody near said it while the sound played.
+        for voice in [nil, MeasuredVoice.room] {
+            #expect([anywhere, browsing].contains { engine in
+                let over = said(text, origin, sound: true, measured: voice)
+                return evaluate(engine, over) != evaluate(engine, said(text, origin)) || engine.restored(over).text != engine.restored(said(text, origin)).text
+            }, "\(voice.map(\.rawValue) ?? "not measured")")
         }
     }
 

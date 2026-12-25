@@ -87,6 +87,8 @@ public struct WakeActivation: Hashable, Sendable {
     public var wordTimes: [UInt64]?
     /// As `Transcript.measured`.
     public var measured: MeasuredVoice?
+    /// As `Transcript.goesOn`: `perhaps` when the words were judged to be for nobody here and may still go on with the last exchange.
+    public var goesOn: GoingOn?
     /// The app showed this utterance as a call and took it back when the name was rewritten.
     public var wasTakenBack = false
     /// The person went on talking after the name and none of it was written: the request's microphone hears it again.
@@ -107,6 +109,9 @@ public struct WakeActivation: Hashable, Sendable {
     public var isByTheSound = false
     /// How much its sound is that of the name.
     public var nameScore: Float = 0
+    /// Somebody called, and no recognizer wrote what they asked (`SecondHearing.isACallMisheard`): the pill that was showing asks
+    /// for it once more.
+    public var isNotUnderstood = false
     /// When the voice of ``isByTheSound`` began, on the clock of `AudioChunk.hostTimeNanos`, as ``wordTimes``.
     public var voiceBegan: UInt64?
 
@@ -145,6 +150,9 @@ public enum WakeEvent: Hashable, Sendable {
     /// The app closed without a request (a tap that typed nothing, words that were not for the assistant).
     /// No new window opens; one that was open keeps its own deadline.
     case requestDismissed
+    /// The app's typing field is open, and its microphone is not coming: the name calls meanwhile, and nothing else. The
+    /// field ends as any request: sent (``requestStarted``) or closed.
+    case requestIsTyped
     /// The person closed the open window (clicked the microphone indicator).
     case endFollowUp
     /// Time passed; checks the limits.
@@ -314,6 +322,8 @@ public struct WakeListeningMachine: Sendable {
     private var rest: Rest = .dormant
     /// The open window the app's opening interrupted, for ``WakeEvent/requestDismissed``.
     private var interruptedWindow: ContinuousClock.Instant?
+    /// The listening is back while the person types: the window waits for the field to close.
+    private var isTyped = false
     private var voiceActive = false
     private var appBusy = false
     /// Why the state last changed.
@@ -416,6 +426,8 @@ public struct WakeListeningMachine: Sendable {
             return requestFinished()
         case .requestDismissed:
             return requestDismissed()
+        case .requestIsTyped:
+            return requestIsTyped()
         case .endFollowUp:
             return endFollowUp()
         case .tick:
@@ -476,6 +488,7 @@ public struct WakeListeningMachine: Sendable {
         phase = .disabled
         rest = .dormant
         interruptedWindow = nil
+        isTyped = false
         voiceActive = false
         return effects
     }
@@ -649,7 +662,8 @@ public struct WakeListeningMachine: Sendable {
                 phase = .recognizing(recognition)
                 return []
             }
-            if hearsMentionsAgain, recognition.heardPhrase || detector.onlyMentionsTheName(text) {
+            let goesByTheSound = recognition.sound == .awaited && !hasTheNameWritten(recognition) || hasTheNameInTheSound(recognition)
+            if hearsMentionsAgain, !goesByTheSound, recognition.heardPhrase || detector.onlyMentionsTheName(text) {
                 let effects: [WakeEffect] = recognition.prepared ? [.dismissPreparedVoiceMode] : []
                 if recognition.prepared { recognition.tookBack = true }
                 recognition.shown = nil
@@ -658,7 +672,7 @@ public struct WakeListeningMachine: Sendable {
                 return effects
             }
             // The sound tells by itself, once enough of it was heard; with the name in it, the sentence is heard to its end.
-            if recognition.sound == .awaited && !hasTheNameWritten(recognition) || hasTheNameInTheSound(recognition) {
+            if goesByTheSound {
                 if isCalledFurtherOn(in: recognition), let effects = readNewSpeech(of: recognition, by: .words, goesOn: false) { return effects }
                 recognition.heldSince = recognition.heldSince ?? text
                 let effects = showTheOrder(in: &recognition)
@@ -682,7 +696,7 @@ public struct WakeListeningMachine: Sendable {
         guard case .recognizing(var recognition) = phase, recognition.sound == .awaited else { return [] }
         recognition.sound = .scored(score)
         phase = .recognizing(recognition)
-        guard recognition.drainingSince == nil, recognition.hasWords, !recognition.heardPhrase else { return [] }
+        guard recognition.drainingSince == nil, recognition.hasWords, !hasTheNameWritten(recognition) else { return [] }
         return transcript(recognition.lastText, isFinal: false)
     }
 
@@ -691,10 +705,12 @@ public struct WakeListeningMachine: Sendable {
         if case .recognizing(let recognition) = phase { recognition.sound == .awaited } else { false }
     }
 
-    /// Once written, the name goes by the rules of the words, which also tell a mention.
+    /// Once written, the name goes by the rules of the words, which also tell a mention. Only as the text is now: with the whole
+    /// sentence, a recognizer writes "Vê Sales, tira o som" where it had "Versalhes".
     private func hasTheNameWritten(_ recognition: Recognition) -> Bool {
-        recognition.heardPhrase || detector.onlyMentionsTheName(recognition.lastText)
-            || detector.wordsAfterTheName(in: recognition.lastText) != nil
+        let text = recognition.lastText
+        if case .match = detector.evaluate(text, isFinal: true) { return true }
+        return detector.onlyMentionsTheName(text) || detector.wordsAfterTheName(in: text) != nil
     }
 
     private func hasTheNameInTheSound(_ recognition: Recognition) -> Bool {
@@ -763,12 +779,14 @@ public struct WakeListeningMachine: Sendable {
         }
 
         guard case .match(let phrase, let request) = detector.evaluate(text, isFinal: true) else {
-            if let call = calledByTheSound(text, recognition) {
+            if var call = calledByTheSound(text, recognition) {
                 changedBy = recognition.endedBy
+                call.wasTakenBack = recognition.tookBack
                 return openApp(call)
             }
-            return refuse(recognition, by: recognition.endedBy) + mention(text, in: recognition, source: .wakePhrase)
-                + unnamed(UnwrittenName.joined(recognition.before, text), in: recognition)
+            // Heard again once, by what says that the name is there: the sound, or a name that was written.
+            let unnamed = unnamed(UnwrittenName.joined(recognition.before, text), in: recognition)
+            return refuse(recognition, by: recognition.endedBy) + (unnamed.isEmpty ? mention(text, in: recognition, source: .wakePhrase) : unnamed)
         }
         changedBy = recognition.endedBy
         var call = WakeActivation(source: .wakePhrase, phrase: phrase, request: request)
@@ -780,6 +798,7 @@ public struct WakeListeningMachine: Sendable {
         guard hearsMentionsAgain, recognition.heardPhrase || detector.onlyMentionsTheName(text) else { return [] }
         var call = WakeActivation(source: source, phrase: settings.phrases.first, request: detector.wordsAfterTheName(in: text) ?? text)
         call.wasTakenBack = recognition.tookBack || recognition.prepared
+        if case .scored(let score) = recognition.sound { call.nameScore = score }
         call.isMention = true
         return [.hearAgain(call)]
     }
@@ -794,6 +813,7 @@ public struct WakeListeningMachine: Sendable {
         // the name written by it calls, as when the sound has none.
         if hearsMentionsAgain, recognition.hasWords, !NameInTheSound.isForSomebodyElse(recognition.lastText), case .scored(let score) = recognition.sound, hasTheNameInTheSound(recognition) {
             var call = callByTheSound(recognition.lastText, score: score)
+            call.wasTakenBack = recognition.tookBack || recognition.prepared
             call.mayHoldTheName = true
             return [.hearAgain(call)]
         }
@@ -951,16 +971,8 @@ public struct WakeListeningMachine: Sendable {
     }
 
     private mutating func requestFinished() -> [WakeEffect] {
-        appBusy = false
-        guard case .busy = phase else { return [] }
-        changedBy = .requestOver
-        guard settings.isActive else {
-            phase = .disabled
-            return []
-        }
-        phase = .resting
         interruptedWindow = nil
-        var effects: [WakeEffect] = [.startListening]
+        guard var effects = listensAgain() else { return [] }
         if let window = settings.followUpDuration {
             let until = clock.now + window
             rest = .followUp(until: until)
@@ -972,24 +984,45 @@ public struct WakeListeningMachine: Sendable {
     }
 
     private mutating func rememberWindow() {
+        // The typing field interrupted it before.
+        guard !isTyped else { return }
         if case .followUp(let until) = rest { interruptedWindow = until } else { interruptedWindow = nil }
     }
 
     private mutating func requestDismissed() -> [WakeEffect] {
-        appBusy = false
         let window = interruptedWindow
         interruptedWindow = nil
-        guard case .busy = phase else { return [] }
-        changedBy = .requestOver
-        guard settings.isActive else {
-            phase = .disabled
-            return []
-        }
-        phase = .resting
+        guard let effects = listensAgain() else { return [] }
         rest = .dormant
-        guard let window, settings.followUpDuration != nil, clock.now < window else { return [.startListening] }
+        guard let window, settings.followUpDuration != nil, clock.now < window else { return effects }
         rest = .followUp(until: window)
-        return [.startListening, .followUpOpened(until: window)]
+        return effects + [.followUpOpened(until: window)]
+    }
+
+    private mutating func requestIsTyped() -> [WakeEffect] {
+        let effects = listensAgain() ?? []
+        isTyped = true
+        return effects
+    }
+
+    /// What brings the listening back after a request: nothing, if it was typed and the listening is back already. Nil when
+    /// there is none to give a window to.
+    private mutating func listensAgain() -> [WakeEffect]? {
+        let wasTyped = isTyped
+        (appBusy, isTyped) = (false, false)
+        switch phase {
+        case .busy:
+            changedBy = .requestOver
+            guard settings.isActive else {
+                phase = .disabled
+                return nil
+            }
+            phase = .resting
+            return [.startListening]
+        // What is being said now goes on, and it began with no window.
+        case .resting, .ignoring: return wasTyped ? [] : nil
+        case .recognizing, .disabled: return nil
+        }
     }
 
     private mutating func endFollowUp() -> [WakeEffect] {

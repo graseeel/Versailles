@@ -73,9 +73,16 @@ public protocol Observer: Sendable {
     func watchBeforeAction(on target: ElementID?) async -> ScreenWatch?
     /// Waits for the first sign that something changed since then, at most the usual ceiling. Nil when nothing did.
     func firstChange(since watch: ScreenWatch) async -> ScreenChangeSign?
+    /// A way to ask later whether `fields` hold something else than now, and whether the window has another `title` when that matters.
+    /// Only they are asked, each in the time one field has, whatever is read meanwhile; what does not answer says nothing. Nil when the
+    /// observer cannot tell.
+    func watchFields(_ fields: [ScreenElement], title: Bool) async -> (@Sendable () async -> Bool)?
     /// The application in front, its window and the focus, read once and without the tree. Nil for whatever a decision
     /// may hang on (a system dialog, a password field in focus, no window): the screen is then read in full.
     func glance() async -> ObservationUpdate?
+    /// Whether `tab`, of the last whole reading, is still the selected one, whatever its title says by now: only it is asked. Nil when
+    /// the observer cannot tell.
+    func isStillSelected(_ tab: ScreenElement) async -> Bool?
     /// The window in front and only the controls of the page it shows, with no picture (`ScreenNeed.controls`). Nil when
     /// the observer has none, or has the whole screen at hand: that one is then used.
     func controls() async -> ObservationUpdate?
@@ -105,7 +112,9 @@ public extension Observer {
     func readiness(of app: AppRef, forTyping: Bool) async -> StepReadiness? { nil }
     func watchBeforeAction(on target: ElementID?) async -> ScreenWatch? { nil }
     func firstChange(since watch: ScreenWatch) async -> ScreenChangeSign? { nil }
+    func watchFields(_ fields: [ScreenElement], title: Bool) async -> (@Sendable () async -> Bool)? { nil }
     func glance() async -> ObservationUpdate? { nil }
+    func isStillSelected(_ tab: ScreenElement) async -> Bool? { nil }
     func controls() async -> ObservationUpdate? { nil }
     func controlsNow() async -> ObservationUpdate? { nil }
     func frontNow() async -> ObservationUpdate? { nil }
@@ -164,6 +173,9 @@ public struct RoutingContext: Sendable {
     /// steps after it the loop kept). Written by the loop from the parser's own words, never from screen or
     /// request text; nil on every ordinary round.
     public var plannerNote: String? = nil
+    /// What the loop knows of this request and the list does not say, told beside `plannerNote`. Nothing went wrong, so it makes
+    /// the model neither think nor see the picture.
+    public var plannerHint: String? = nil
     /// The line of the last request of an earlier turn, only while `RecentRequest.window` has not passed since it ran:
     /// "mais", "de novo" then do it again. Nil otherwise, and on every round after the first.
     public var recentRequestLine: String? = nil
@@ -344,6 +356,10 @@ public struct StepGateContext: Sendable {
     public var frontApplicationWasOpenedByThisRequest = false
     /// A password manager or a terminal was in front in the last minute (`TargetContext.followsSensitiveApplication`).
     public var followsSensitiveApplication = false
+    /// The address of the link the step presses, read just now (`StepGateContextEnrichment.linkAddress`).
+    public var linkAddress: URL?
+    /// `StepGateContextEnrichment.again`.
+    public var again: StepReread?
     /// Legacy surface hints (default `false`). The coordinator never sets them; the official
     /// `SafetyStepGate` ORs them conservatively with its own raw-fact derivation. Kept so the
     /// official gate compiles against this port until Runtime/Safety drops the legacy path.
@@ -437,11 +453,19 @@ public struct StepGateContextEnrichment: Sendable {
     public var clipboard: ClipboardAssessment?
     public var effectiveInput: EffectiveInputState?
     public var sensitiveFlows: Set<SensitiveFlow>
+    /// Those of `sensitiveFlows` that only a word in the name of the page suggests: the gate asks for them like for any
+    /// other, and nothing said before is forgotten because of them.
+    public var hintedFlows: Set<SensitiveFlow> = []
     public var expectedConfirmationTerms: [String]
     public var url: URL?
     /// True when the front app is a web page (a browser, or an app showing an `AXWebArea`), even when its
     /// address could not be read. The gate then treats fields as connected.
     public var isWebPage: Bool
+    /// The address of the link the step presses, when its name says that it publishes (`PageLink`). Nil when it has none or
+    /// it could not be read: the click is then judged by the name.
+    public var linkAddress: URL?
+    /// What the reading of the screen does not say of this step, asked of the application.
+    public var again: StepReread?
 
     public init(
         injectionProbability: Double? = nil,
@@ -482,11 +506,59 @@ public enum StepGateDecision: Hashable, Sendable {
     case block(reason: String)
 }
 
+/// What a line break is in the field a step types into, said before there is a text to judge (`StepGate.lineBreaks`). Each one is
+/// typed as the Return key.
+public struct LineBreakRule: Hashable, Sendable {
+    /// The key only breaks the line there, and nobody is asked about it: one may go before a text, though the gate never saw it.
+    public var isPlain: Bool
+    /// A text with one is not simply typed there, so it has to be whole when it is asked about.
+    public var isAsked: Bool
+
+    public init(isPlain: Bool = false, isAsked: Bool = false) { (self.isPlain, self.isAsked) = (isPlain, isAsked) }
+}
+
 /// Gate port invoked for every action step before execution.
 ///
 /// Plugs the official `SafetyStepGate` into `SafetyGate` directly into the coordinator.
 public protocol StepGate: Sendable {
     func evaluate(step: ActionStep, context: StepGateContext) async -> StepGateDecision
+    /// What a line break is where `step`, a text with one in it, would be typed. Nothing is allowed or recorded by it. From a gate that
+    /// does not tell (the default) no line break is plain, and each text is judged as it comes.
+    func lineBreaks(typedBy step: ActionStep, context: StepGateContext) async -> LineBreakRule
+}
+
+extension StepGate {
+    public func lineBreaks(typedBy step: ActionStep, context: StepGateContext) async -> LineBreakRule { LineBreakRule() }
+}
+
+/// A text the assistant typed, as the field holds it now.
+public struct TextLeft: Hashable, Sendable {
+    public var whole: String
+    /// Where it begins in the field, in UTF-16 units.
+    public var start: Int
+    /// It goes on with an earlier one, and both are in `whole`.
+    public var isMoreOfAnother = false
+
+    public init(whole: String, start: Int, isMoreOfAnother: Bool = false) {
+        (self.whole, self.start, self.isMoreOfAnother) = (whole, start, isMoreOfAnother)
+    }
+}
+
+/// What the field the person is in holds, for a request about that very text. Only in memory: never in a log, nor in a request about
+/// anything else.
+public struct FieldText: Hashable, Sendable {
+    public var whole: String
+    /// In UTF-16 units of `whole`, and empty when it is only the cursor; nil when the application does not say.
+    public var selected: Range<Int>?
+
+    public init(whole: String, selected: Range<Int>? = nil) { (self.whole, self.selected) = (whole, selected) }
+
+    /// The words that are selected; nil when there are none.
+    public var selection: String? {
+        guard let selected, !selected.isEmpty, selected.upperBound <= whole.utf16.count else { return nil }
+        let words = String(decoding: Array(whole.utf16)[selected], as: UTF16.self)
+        return words.allSatisfy(\.isWhitespace) ? nil : words
+    }
 }
 
 /// Execution port fulfilled directly by `ActionExecutor`.
@@ -536,6 +608,8 @@ public protocol StepExecutor: Sendable {
     func pointerGone() async
     /// Where the pointer is and what the screens show, to choose where a scroll goes.
     func pointerSurroundings() async -> PointerSurroundings
+    /// Whether `element` is selected now or, of a text field, whether some text is selected in it. Nil when the application does not say.
+    func isSelected(_ element: ScreenElement) async -> Bool?
     /// Whether a continuous scroll goes on by `glide` after a first whole step.
     var glidesScrolls: Bool { get }
     /// One more small turn of the wheel where the last whole step turned it. `checksWindow`: only while the window of
@@ -543,6 +617,16 @@ public protocol StepExecutor: Sendable {
     func glide(dx: Double, dy: Double, at point: Point, in app: AppRef, checksWindow: Bool) async -> Bool
     /// Whether the wheel at `point` still reaches `area`: the check of a whole step, with nothing sent.
     func wheelReaches(_ area: ScreenElement, at point: Point) async -> Bool
+    /// `typed`, which the assistant typed in `field`, as it is there now: the system corrects what is typed (`TypedText`). With
+    /// `earlier`, a text the assistant typed before, both when nothing of anybody else's is between them. Nil when somebody changed it or
+    /// took it out, and when the field cannot be read. Nothing else that the field holds comes back.
+    func textLeft(of typed: String, with earlier: String?, in field: ScreenElement, allowing corrections: TypedText.Corrections) async -> TextLeft?
+    /// All that `field` holds and what is selected in it, for a request about that very text. Nil for a secret, and when the field
+    /// cannot be read.
+    func text(in field: ScreenElement) async -> FieldText?
+    /// Selects in `field` what was selected when it was read as `before`, and puts the cursor where it was: for what was asked about and not
+    /// done. Nothing happens when the field holds anything else by now.
+    func selectAgain(_ before: FieldText, in field: ScreenElement) async
     func resetInterruptState() async
     func stopMonitoring()
 }
@@ -606,10 +690,18 @@ public extension StepExecutor {
 
     func pointerSurroundings() async -> PointerSurroundings { PointerSurroundings() }
 
+    /// Default for executors that read no element.
+    func isSelected(_ element: ScreenElement) async -> Bool? { nil }
+
     /// Default for executors that only run whole steps.
     var glidesScrolls: Bool { false }
     func glide(dx: Double, dy: Double, at point: Point, in app: AppRef, checksWindow: Bool) async -> Bool { false }
     func wheelReaches(_ area: ScreenElement, at point: Point) async -> Bool { false }
+
+    /// Default for executors that read no field.
+    func textLeft(of typed: String, with earlier: String?, in field: ScreenElement, allowing corrections: TypedText.Corrections) async -> TextLeft? { nil }
+    func text(in field: ScreenElement) async -> FieldText? { nil }
+    func selectAgain(_ before: FieldText, in field: ScreenElement) async {}
 }
 
 extension ActionExecutor: StepExecutor {}
@@ -650,6 +742,8 @@ public enum StopListeningActivity: Hashable, Sendable {
 public struct ExpectedAnswer: Hashable, Sendable {
     /// What the assistant reads out while the question waits; nil when it says nothing.
     public var aloud: String?
+    /// What it asks to do to an item, which said back answers it.
+    var act: ItemAct?
 
     public init(aloud: String? = nil) { self.aloud = aloud }
 }

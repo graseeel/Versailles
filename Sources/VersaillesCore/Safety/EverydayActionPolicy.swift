@@ -8,10 +8,13 @@ import Foundation
 /// - a click at a point where nothing can be read, in an application known to work on documents (`.documentEditing`);
 /// - a plain key (Space, arrows, letters), also when the focused element cannot be read;
 /// - a common shortcut (`CommonActionPolicy.isCommonShortcut`), reloading, saving, full screen and moving by word;
-/// - a digit, when the focus was read and is no protected field, or when the person said that digit.
+/// - a digit, when the focus was read and is no protected field, or when the person said that digit;
+/// - for whoever asks from near the Mac, going to the start or the end of a text, the folders of the Finder's Go menu, and the
+///   Return that lets the name of an item of the Finder be written.
 ///
 /// Sending, closing, quitting, copying and pasting are never decided here, whatever the focus: they belong to
-/// `ConfirmationCategoryPolicy`, which lets them run when the person's own words asked for them. A step with
+/// `ConfirmationCategoryPolicy`, which lets them run when the person's own words asked for them. The one key it does not
+/// know is Safari's "Close Other Tabs", which here follows the words too. A step with
 /// any reason of its own (send, payment, data loss, install...) is refused by the same rule.
 enum EverydayActionPolicy {
     /// Whether `step`, which the gate would confirm, runs without a question.
@@ -19,13 +22,15 @@ enum EverydayActionPolicy {
     /// - Parameters:
     ///   - strongContamination: an injection signal or any contamination stronger than screen reading.
     ///   - requestText: the person's own words for this turn.
+    ///   - speaker: who may have said them.
     static func runsWithoutQuestion(
         _ step: ActionStep,
         risk: RiskLevel,
         reasons: [SafetyReason],
         context: SafetyContext,
         strongContamination: Bool,
-        requestText: String?
+        requestText: String?,
+        speaker: RequestSpeaker
     ) -> Bool {
         let target = context.target
         if step.origin != .untrusted, !strongContamination, target.app != nil, !target.isSystemSecurityDialog,
@@ -59,7 +64,7 @@ enum EverydayActionPolicy {
                 && risk == .low && own.isEmpty && isHarmlessControl(target)
         case let .press(combo):
             // An unknown focus is the only thing that may be wrong with the key.
-            return own.isSubset(of: [.unknownTarget]) && isHarmlessKey(combo, context: context, requestText: requestText)
+            return own.isSubset(of: [.unknownTarget]) && isHarmlessKey(combo, context: context, requestText: requestText, speaker: speaker)
         default:
             return false
         }
@@ -119,7 +124,9 @@ enum EverydayActionPolicy {
     /// Player marks, and more or less of something.
     private static let playerSymbols = Set("+−-▶►⏵⏸⏯⏹⏺⏭⏮⏩⏪🔇🔈🔉🔊⛶".unicodeScalars)
 
-    private static func isHarmlessKey(_ combo: KeyCombo, context: SafetyContext, requestText: String?) -> Bool {
+    private static func isHarmlessKey(
+        _ combo: KeyCombo, context: SafetyContext, requestText: String?, speaker: RequestSpeaker
+    ) -> Bool {
         let target = context.target
         let isShortcut = CommonActionPolicy.isCommonShortcut(combo, in: target.app, webPage: target.isWebPage)
             || isReversibleShortcut(combo)
@@ -127,11 +134,20 @@ enum EverydayActionPolicy {
         // Moving around or finding something in a conversation sends nothing.
         if isShortcut || isNavigation { return target.sensitiveFlows.isSubset(of: [.messaging]) }
 
-        // "Aperta delete" in a text takes away a letter or a word.
-        if ["delete", "forward-delete"].contains(combo.key), combo.modifiers.isSubset(of: [.option]),
-           target.element.map({ textRoles.contains($0.role) }) == true, target.sensitiveFlows.isSubset(of: [.messaging]) {
-            return RequestIntent(requestText).dictates(combo)
+        let isInText = target.element.map { textRoles.contains($0.role) } == true && target.sensitiveFlows.isSubset(of: [.messaging])
+        let isNear = [.person, .caller, .anyone].contains(speaker)
+        // "Aperta delete" in a text takes away a letter or a word, and so does "apaga o coração". Undo brings it back.
+        if ["delete", "forward-delete"].contains(combo.key), combo.modifiers.isSubset(of: [.option]), isInText {
+            let intent = RequestIntent(requestText)
+            return intent.dictates(combo) || isNear && intent.asksToTakeAway
         }
+        // Selecting to the end of the line or of the text.
+        if isInText, isNear, combo.modifiers == [.command, .shift], ["up", "down", "left", "right"].contains(combo.key) { return true }
+        // Going to the start or the end of the text.
+        if isInText, isNear, combo.modifiers == [.command], ["home", "end"].contains(combo.key) { return true }
+        if isNear, opensAFolder(combo, in: target.app) || startsRenaming(combo, target) { return true }
+        if isNear, combo.key == "w", combo.modifiers == [.command, .option], target.app?.bundleID?.lowercased() == "com.apple.safari",
+           RequestIntent(requestText).asksToCloseTheOtherTabs { return true }
 
         // Return sends or submits and Delete deletes. A character written in the text box of a conversation is
         // the message, not its sending.
@@ -159,6 +175,27 @@ enum EverydayActionPolicy {
         if modifiers == [.command] { return ["r", "s", "p"].contains(combo.key) }
         if modifiers == [.control, .command] { return combo.key == "f" }
         return modifiers == [.option] && ["up", "down", "left", "right"].contains(combo.key)
+    }
+
+    /// The Finder's Go menu: these keys only show a folder, and mean something else in any other application. "Connect to
+    /// Server" is not one of them.
+    private static func opensAFolder(_ combo: KeyCombo, in app: AppRef?) -> Bool {
+        guard app?.bundleID?.lowercased() == "com.apple.finder" else { return false }
+        return combo.modifiers == [.command, .option] && combo.key == "l"
+            || combo.modifiers == [.command, .shift] && goMenuKeys.contains(combo.key)
+    }
+
+    /// Applications, computer, desktop, recents, "go to folder", home, iCloud Drive, network, library, documents, AirDrop, shared
+    /// and utilities, in the order of their keys.
+    private static let goMenuKeys: Set<String> = ["a", "c", "d", "f", "g", "h", "i", "k", "l", "o", "r", "s", "u"]
+
+    /// Return on an item of the Finder lets its name be written. A dialog over the list takes the key for its own button, and in
+    /// the window that connects to a server Return connects.
+    private static func startsRenaming(_ combo: KeyCombo, _ target: TargetContext) -> Bool {
+        guard combo.key == "return", combo.modifiers.isEmpty, target.app?.bundleID?.lowercased() == "com.apple.finder",
+              target.sensitiveFlows.isEmpty, target.dialogText == nil, !target.isInsideNotice, let role = target.element?.role else { return false }
+        let window = SafetyTextAnalysis.normalized(target.windowTitle ?? "")
+        return [.list, .row, .cell, .image].contains(role) && !["servidor", "server"].contains(where: window.contains)
     }
 
     private static let navigationKeys: Set<String> = [

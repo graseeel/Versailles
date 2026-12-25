@@ -89,6 +89,11 @@ struct RecentConversationTests {
         #expect(chain(["50 reais mais 40 reais", "menos 12,50", "dividido por 4"]) == ["R$ 90,00 − R$ 12,50 = R$ 77,50", "R$ 77,50 ÷ 4 ≈ R$ 19,38"])
         #expect(chain(["2 metros vezes 3", "mais 50"]) == ["6 metros + 50 metros = 56 metros"])
         #expect(chain(["90 times 52", "with a 20% tip"], locale: "en-US") == ["4,680 + 20% = 5,616"])
+        #expect(chain(["Quanto é 1250 menos 18 por cento?", "menos 10 por cento", "Divide por 3"])
+            == ["1.025 − 10% = 922,5", "922,5 ÷ 3 = 307,5"])
+        #expect(chain(["What is 1,250 minus 18 percent?", "minus ten percent", "divide by 3"], locale: "en-US")
+            == ["1,025 − 10% = 922.5", "922.5 ÷ 3 = 307.5"])
+        #expect(chain(["33,33 menos 7,5%", "menos 7,5%"]) == ["30,8303 − 7,5% ≈ 28,52"])
         for unclear in ["mais 10 vezes 2", "dividido por 0", "menos 5 minutos", "menos 150%", "mais", "vezes", "menos", "200", "mais dois amigos",
                         "metade é sua", "menos mal", "15% de 200", "mais 10 segundos"] {
             #expect(SpokenArithmetic.goOn(unclear, from: .init(value: 600), locale: "pt-BR") == nil, "\(unclear)")
@@ -109,6 +114,40 @@ struct RecentConversationTests {
         // With nothing before, none of this has a say.
         #expect(RecentConversation(clock: testClock()).goesOn(heard, locale: "pt-BR", now: after(5)) == nil)
         #expect(await RecentConversation(clock: testClock()).answer(heard, locale: "pt-BR", now: after(5)) == nil)
+    }
+
+    /// The words that were a sum leave its value, and the next ones go on from it.
+    @Test(arguments: [
+        ("Quanto é 1250 menos 18 por cento?", "Divide por 3.", "pt-BR", "1.025 ÷ 3 ≈ 341,6667"),
+        ("What is 1,250 minus 18 percent?", "Divide it by 5.", "en-US", "1,025 ÷ 5 = 205"),
+    ])
+    func aPercentageLeavesItsValue(_ asked: String, _ next: String, _ locale: String, _ told: String) async throws {
+        let conversation = RecentConversation(clock: testClock()), sum = try #require(SpokenArithmetic.answer(asked, locale: locale))
+        conversation.note(answered(asked, sum.text, conversation.thread(of: asked, answered: sum.text, locale: locale, wakeWords: [])), at: start)
+        #expect(conversation.goesOn(next, locale: locale, now: after(5)) == true)
+        #expect(await conversation.answer(next, locale: locale, now: after(5))?.text == told)
+    }
+
+    /// "Split that three ways" went on to the window filter and was ignored.
+    @Test(arguments: [
+        ("Split that three ways.", "en-US", "600 ÷ 3 = 200"), ("split it 4 ways", "en-US", "600 ÷ 4 = 150"),
+        ("Split the bill three ways", "en-US", "600 ÷ 3 = 200"), ("split it into four equal parts", "en-US", "600 ÷ 4 = 150"),
+        ("Divide isso em três.", "pt-BR", "600 ÷ 3 = 200"),
+        ("divide a conta em 3 partes iguais", "pt-BR", "600 ÷ 3 = 200"), ("Racha em quatro", "pt-BR", "600 ÷ 4 = 150"),
+        ("Divide por 3.", "pt-BR", "600 ÷ 3 = 200"),
+    ])
+    func aSumIsSplitIntoShares(_ heard: String, _ locale: String, _ told: String) async {
+        let conversation = await ConversationSentencesTests.conversation(after: "conta600")
+        #expect(conversation.goesOn(heard, locale: locale, now: after(5)) == true)
+        #expect(await conversation.answer(heard, locale: locale, now: after(5))?.text == told)
+    }
+
+    @Test(arguments: [
+        "divide a tela em três", "divide em três colunas", "split the screen two ways", "split that one way", "split it 2.5 ways",
+        "divide isso em partes", "split that both ways", "split that into two columns",
+    ])
+    func splittingSomethingElseIsNoSum(_ heard: String) {
+        #expect(SpokenArithmetic.goOn(heard, from: .init(value: 600), locale: heard.hasPrefix("split") ? "en-US" : "pt-BR") == nil, "\(heard)")
     }
 
     @Test(arguments: ["Em menos 12 anos.", "Em menos de 10 minutos.", "Em menos de uma hora", "Em Londres.", "Em 200.", "menos de 10% de 50", "-200 pico quanto."])
@@ -252,26 +291,58 @@ struct ConversationTurnTests {
     }
 
     final class Room {
+        /// The states the last turn showed.
+        private(set) var shown: [AgentState] = []
         let recent = RecentRequest(conversation: RecentConversation(clock: testClock())), time = ManualTimeSource()
         let model: Model
+        /// Asked instead of `model`.
+        var other: (any GeneratorProvider)?
+        /// What the page in front is about, and what holds that when only the page is asked about.
+        var flows: Set<SensitiveFlow> = [], telling: LoopLatch?
+        /// What the page under the step was about, when that is not what comes after it.
+        var flowsUnderTheStep: Set<SensitiveFlow>?
+        /// Those of `flows` that only the name of the page suggests.
+        var hinted: Set<SensitiveFlow> = []
+        /// Holds the screen after a step, which comes with the request already over.
+        var reading: LoopLatch?
+        private var last: LoopTestHarness?
+        private struct Page: StepGateContextEnrichmentProvider {
+            let flows: Set<SensitiveFlow>, underTheStep: Set<SensitiveFlow>?, hinted: Set<SensitiveFlow>, telling: LoopLatch?
+            func enrichment(for step: ActionStep, snapshot: AccessibilitySnapshot?) async -> StepGateContextEnrichment {
+                let isAlone = if case .wait = step.action { true } else { false }
+                var page = StepGateContextEnrichment(sensitiveFlows: isAlone ? flows : underTheStep ?? flows)
+                page.hintedFlows = hinted
+                if isAlone { await telling?.enterAndWait() }
+                return page
+            }
+        }
         var snapshot = AccessibilitySnapshot(app: AppRef(bundleID: "dev.test.notes", name: "Notes", pid: 3), elements: [
             ScreenElement(id: ElementID(rawValue: "b"), role: .button, rawRole: "AXButton", label: "Nova nota",
                           frame: Rect(x: 0, y: 0, width: 50, height: 20), actions: ["AXPress"]),
         ], capturedAt: Date(timeIntervalSince1970: 1_700_000_000))
         init(_ replies: [String] = []) { model = Model(replies) }
 
-        func say(_ text: String, locale: String = "pt-BR", origin: RequestOrigin = .shortcut) async -> (answers: [String], steps: [String]) {
-            var engine = TurnRouterEngine(fastPath: FastPathEngine(), generator: model)
+        func say(_ text: String, locale: String = "pt-BR", origin: RequestOrigin = .shortcut, goesOn: GoingOn? = nil) async -> (answers: [String], steps: [String]) {
+            var engine = TurnRouterEngine(fastPath: FastPathEngine(), generator: other ?? model)
             engine.spokenClock = testClock()
+            engine.textModelWait = WritingRouter.patient
             let router = engine, executor = FakeStepExecutor(), overlay = LoopFakeOverlay()
+            // Every reading has a number of its own, as in the application.
+            let observer = FakeObserver(snapshot: snapshot, reobserveHandler: { [snapshot] in ObservationUpdate(snapshot: snapshot, generation: UInt64($1) + 2) })
+            if let reading { await observer.holdReobserve(on: reading) }
             let harness = LoopTestHarness(
-                time: time, observer: FakeObserver(snapshot: snapshot),
+                time: time, observer: observer,
                 router: FakeTurnRouter(routeHandler: { try await router.route(transcript: $0, context: $1) }),
-                executor: executor, overlay: overlay, recentRequest: recent)
+                executor: executor, overlay: overlay, recentRequest: recent,
+                gateContextEnrichmentProvider: flows.isEmpty ? nil : Page(flows: flows, underTheStep: flowsUnderTheStep, hinted: hinted, telling: telling))
             let now = Date()
-            await harness.coordinator.runTurn(transcript: Transcript(
+            var transcript = Transcript(
                 id: UUID(), text: text, isFinal: true, locale: locale, startedAt: now, updatedAt: now, providerID: "apple-speech",
-                origin: origin, soundWhileSaid: false, isJudgedRequest: origin == .openMicrophone))
+                origin: origin, soundWhileSaid: false, isJudgedRequest: origin == .openMicrophone && goesOn == nil)
+            transcript.goesOn = goesOn
+            last = harness
+            await harness.coordinator.runTurn(transcript: transcript)
+            shown = await overlay.states.map(\.0)
             return (await overlay.answers.map(\.text), await executor.executedSteps.compactMap { try? $0.action.line })
         }
 
@@ -427,14 +498,14 @@ struct EarlierBlockTests {
         let transcript = Transcript(id: UUID(), text: "clica nele", isFinal: true, locale: "pt-BR", startedAt: now, updatedAt: now, providerID: "t")
         let plain = builder.makeRequest(transcript: transcript, snapshot: snapshot, note: "note")
         #expect(builder.makeRequest(transcript: transcript, snapshot: snapshot, note: "note", earlier: []) == plain)
-        #expect(builder.tells([], for: "clica nele", in: plain))
+        #expect(builder.tells([], for: transcript, in: plain))
         let exchange = RecentConversation.Exchange(said: "abre o X", outcome: .did(["open \"X\""]))
         let told = builder.makeRequest(transcript: transcript, snapshot: snapshot, note: "note", earlier: [exchange])
         #expect(told.messages[0] == plain.messages[0])
         #expect(told.messages[1].content.count == plain.messages[1].content.count + 1)
         #expect(Array(told.messages[1].content.dropFirst()) == plain.messages[1].content)
-        #expect(builder.tells([exchange], for: "clica nele", in: told) && !builder.tells([], for: "clica nele", in: told)
-            && !builder.tells([exchange], for: "clica nele", in: plain))
+        #expect(builder.tells([exchange], for: transcript, in: told) && !builder.tells([], for: transcript, in: told)
+            && !builder.tells([exchange], for: transcript, in: plain))
     }
 
     /// A request that says all of it costs and does what it did before there was a conversation.

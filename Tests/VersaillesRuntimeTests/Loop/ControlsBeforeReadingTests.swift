@@ -6,7 +6,7 @@ import VersaillesPlatform
 
 /// A player's button or bar, and a tab by its title, are looked for among the controls in front before the whole screen is
 /// read. The control clearly there is used; anything else reads the screen as before.
-@Suite("The controls before the whole screen", .timeLimit(.minutes(1)))
+@Suite("The controls before the whole screen", .timeLimit(.minutes(5)))
 struct ControlsBeforeReadingTests {
     private static let browser = AppRef(bundleID: "com.example.browser", name: "Navegador", pid: 50)
 

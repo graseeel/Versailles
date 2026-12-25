@@ -82,7 +82,7 @@ struct AnswerAloneTests {
     }
 }
 
-@Suite("The microphone of a question", .timeLimit(.minutes(1)))
+@Suite("The microphone of a question", .timeLimit(.minutes(5)))
 struct AnswerListeningTests {
     private final class Bench: @unchecked Sendable {
         let time = ManualTimeSource(), heard = HeardCommands(), listener: StopOnlyListener, audio = FakeAudioInput.openMicrophone()

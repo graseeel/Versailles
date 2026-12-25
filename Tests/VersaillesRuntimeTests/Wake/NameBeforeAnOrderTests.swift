@@ -56,6 +56,23 @@ struct NameBeforeAnOrderTests {
     ])
     func talkThatNamesItIsNoCall(text: String) { #expect(!calls(knowing, text), "\(text)") }
 
+    /// With or without a pause after the name.
+    @Test("a request that this Mac does or answers to the last word is a call", arguments: [
+        "página anterior", "aba quatro", "aba do YouTube", "dez segundos para frente", "ten more seconds", "favorita essa receita", "follow this account",
+        "tá, rola para baixo", "alright, scroll down", "dois mais dois", "15% de 80", "twelve times twelve",
+    ])
+    func allOfItIsDoneHere(request: String) {
+        for text in ["Versailles, " + request, "Versailles " + request] { #expect(calls(knowing, text), "\(text)") }
+    }
+
+    @Test("a word left over, something only written down or named, or a denial makes it none", arguments: [
+        "Versailles recebeu visitantes e rola para baixo", "Versailles, escreve mais um capítulo da sua história", "Versailles, 1682", "Versailles, 300 metros",
+        "Versailles, dez segundos depois", "Versailles, a página do palácio desce a página", "Versailles acho que não rola para baixo", "Versailles dois séculos depois",
+        "Versailles página virada", "Versailles, fotos", "Versailles notas de viagem", "Versailles ten years later", "Versailles, eles não fecham a aba",
+        "Versailles, the people here don't close this tab",
+    ])
+    func notAllOfItIsDoneHere(text: String) { #expect(!calls(knowing, text), "\(text)") }
+
     @Test func theAppIsWaitedForWhileThePersonSpeaks() {
         #expect(knowing.evaluate("Versailles abriu o", isFinal: false) == .pending)
         #expect(plain.evaluate("Versailles abriu o", isFinal: false) == .noMatch)

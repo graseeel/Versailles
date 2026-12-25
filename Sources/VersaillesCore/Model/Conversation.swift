@@ -51,6 +51,8 @@ public struct Transcript: Hashable, Codable, Sendable {
     /// (`MeasuredVoice.isSomebodyNear`), they are read as words said in silence, by whoever decides whether they are for the
     /// assistant and by the safety gate. Nil: nobody can tell.
     public var measured: MeasuredVoice?
+    /// Set only for words with no name said right after an exchange, and never written down.
+    public var goesOn: GoingOn?
 
     /// `origin`: when not given, the keyboard provider's text is typed and anything else is overheard speech.
     public init(
@@ -94,18 +96,30 @@ public struct Transcript: Hashable, Codable, Sendable {
     /// They were said over sound, and nobody measured that they did not come from it.
     public var mayBeTheLoudspeaker: Bool { !isMeasuredNear && (conversation == .playing || soundWhileSaid == true) }
 
+    /// Nothing of this Mac could be heard while they were said: nothing played, or it was measured that only silence did. Not
+    /// the same as `soundWhileSaid != true`, which nobody may have watched.
+    public var wasSaidInSilence: Bool { soundWhileSaid == false || measured == .silence }
+
     private var isMeasuredNear: Bool { measured?.isSomebodyNear == true }
 
     /// Who may have said the words, for the safety gate. A conversation the person opened knows what it heard them
     /// over; for the rest, `soundPlaying` as in `RequestOrigin.speaker(soundPlaying:)`. Sound heard while they were said
     /// counts even when it is over by now, unless they were measured. Somebody in the room of an open conversation, over
-    /// sound, is anyone: what plays may have led them to speak, or spoken with them.
+    /// sound, is anyone: what plays may have led them to speak, or spoken with them. Words that may be for somebody else are
+    /// overheard at most, even when the model takes them: nobody but the model says that they are a request.
     public func speaker(soundPlaying: Bool?) -> RequestSpeaker {
+        let speaker = whoSpoke(soundPlaying: soundPlaying)
+        return goesOn == .perhaps ? speaker.lessTrusted(.overheard) : speaker
+    }
+
+    private func whoSpoke(soundPlaying: Bool?) -> RequestSpeaker {
         switch (conversation, measured) {
         case (.silence, _), (.playing, .silence): .person
         case (.playing, .room): .anyone
         case (.playing, _): .loudspeaker
         case (nil, _) where isMeasuredNear: origin.speaker(soundPlaying: false)
+        // Nobody looked whether this Mac was playing: that is not silence.
+        case (nil, _) where origin == .openMicrophone && soundWhileSaid == nil && soundPlaying == nil: .overheard
         case (nil, _): origin.speaker(soundPlaying: soundWhileSaid == true ? true : soundPlaying)
         }
     }
@@ -191,9 +205,17 @@ public enum InterruptSource: String, CaseIterable, Hashable, Codable, Sendable {
 public struct ConfirmationRequest: Hashable, Codable, Sendable {
     public var id: UUID
     public var summary: String
+    /// `summary` with text of the screen in it, when there is some: only for what is drawn on this Mac. It is not encoded, and
+    /// goes to no voice, event or report.
+    public var shown: String?
     public var risk: RiskLevel
     public var step: ActionStep
     public var expiresAt: Date
+
+    /// The question as it is drawn.
+    public var onScreen: String { shown ?? summary }
+
+    private enum CodingKeys: String, CodingKey { case id, summary, risk, step, expiresAt }
 
     public init(id: UUID, summary: String, risk: RiskLevel, step: ActionStep, expiresAt: Date) {
         self.id = id

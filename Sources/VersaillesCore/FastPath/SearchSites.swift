@@ -466,17 +466,40 @@ extension SearchSites {
         return nil
     }
 
+    /// "Na internet", "on the web": the person said where to search.
+    public static func saysTheWeb(_ utterance: String) -> Bool {
+        let words = TextNormalizer.words(TextNormalizer.normalize(utterance))
+        return theWeb.contains { phrase in words.indices.contains { words[$0...].starts(with: phrase) } }
+    }
+
+    /// Whether the browser's window is a search engine's: its home page or a page of its results, by the title.
+    public static func isSearchEnginePage(title: String?, in app: AppRef) -> Bool {
+        guard let title else { return false }
+        var parts = [PageName.pageTitle(of: title, in: app) ?? title]
+        for separator in PageName.marks { parts = parts.flatMap { $0.components(separatedBy: separator) } }
+        let named = parts.map { TextNormalizer.words(TextNormalizer.normalize($0)) }.filter { !$0.isEmpty }
+        return (named.suffix(2) + named.prefix(1)).contains { part in
+            searchEngines.contains(part) || part.suffix(2) == ["at", "duckduckgo"]
+        }
+    }
+    /// What the engines call themselves in a window title.
+    private static let searchEngines: Set<[String]> = [
+        ["google"], ["pesquisa", "google"], ["google", "search"], ["pesquisa", "do", "google"], ["busca", "google"], ["bing"],
+        ["microsoft", "bing"], ["duckduckgo"], ["brave", "search"], ["yahoo", "search"], ["yahoo", "search", "results"], ["ecosia"],
+        ["startpage"], ["startpage", "search", "results"], ["kagi"], ["kagi", "search"],
+    ]
+
     /// What to search on the web, in the person's own words; nil unless the request is clearly that and nothing more.
     ///
     /// "Pesquisa", "search for" and "look up" ask for it by themselves. "Procura", "busca" and "find" are also said of
     /// things on the screen, so an article or the name of a kind of thing after them leaves the request to the model
     /// ("procura o contrato"). For any verb it does too when the words point at a place here ("nesta página", "na
-    /// pasta"), name a site of the table (`request(words:original:)` reads those) or ask for a second step.
+    /// pasta", "nas minhas mensagens"), name a site of the table (`request(words:original:)` reads those) or ask for a second step.
     static func webSearchQuery(words: [String], original: String?) -> String? {
         guard let verb = words.first else { return nil }
         let looksUp = verb == "look" && words.dropFirst().first == "up"
         guard searchVerbs.contains(verb) || looksUp else { return nil }
-        var isClear = looksUp || !["procura", "procure", "procurar", "busca", "busque", "buscar", "find"].contains(verb)
+        var isClear = !lookingVerbs.contains(verb)
         var lower = looksUp ? 2 : 1
         var upper = words.count
 
@@ -502,7 +525,7 @@ extension SearchSites {
         guard let first = rest.first, !nonQueryStarts.contains(first), !rest.contains(where: sequencers.contains),
               !pointsAtTheScreen(rest), !rest.contains("aqui"), !rest.contains("here") else { return nil }
         if articles.contains(first), !isClear || rest.dropFirst().first.map(placeNouns.contains) == true { return nil }
-        if !isClear, rest.prefix(2).contains(where: { placeNouns.contains($0) || thingNouns.contains($0) }) { return nil }
+        if !isClear, joiningEmail(rest).prefix(2).contains(where: { placeNouns.contains($0) || thingNouns.contains($0) }) { return nil }
         for index in rest.indices.dropFirst() where sitePrepositions.contains(rest[index - 1]) && site(at: index, in: rest) != nil {
             return nil
         }
@@ -527,15 +550,59 @@ extension SearchSites {
         return query.isEmpty ? nil : query
     }
 
+    /// Verbs of `searchVerbs` that are also said of what is on the screen.
+    private static let lookingVerbs: Set<String> = ["procura", "procure", "procurar", "busca", "busque", "buscar", "find"]
+
+    /// Whether a search in these words is for the web wherever it is said: by its verb ("pesquisa", "search for", "look up",
+    /// "googla") or because it says so ("procura … na internet"). When not, a page with a search of its own may be meant.
+    static func asksForTheWeb(words: [String]) -> Bool {
+        words.first.map(lookingVerbs.contains) == false || saysTheWeb(words.joined(separator: " "))
+    }
+
     private static func isInfinitive(_ word: String) -> Bool {
         word.count > 3 && ["ar", "er", "ir"].contains(where: word.hasSuffix)
     }
 
-    /// "Na página", "nesta janela", "in the folder": a place in front, two words at most after the preposition.
-    private static func pointsAtTheScreen(_ words: [String]) -> Bool {
+    /// "Na página", "nesta janela", "in the folder": a place in front, two words at most after the preposition. A shop is
+    /// one only when it is this one ("nesta loja"): "tênis na loja da marca" is a search.
+    package static func pointsAtTheScreen(_ words: [String]) -> Bool {
         words.indices.contains { index in
-            guard placeNouns.contains(words[index]) else { return false }
-            return words[max(0, index - 2)..<index].contains(where: placePrepositions.contains)
+            let before = words[max(0, index - 2)..<index]
+            if ["loja", "store", "shop"].contains(words[index]) {
+                return before.last.map(["nesta", "nessa", "this"].contains) == true
+            }
+            return placeNouns.contains(words[index]) && before.contains(where: placePrepositions.contains)
+        } || pointsAtTheirOwn(joiningEmail(words))
+    }
+
+    /// "Nos meus contratos", "in my library", "neste portal", "this receipt": something of the person, or in front, that the web
+    /// does not have. Not when ("neste mês", "this summer"), nor where the person lives ("na minha rua", "in my town").
+    private static func pointsAtTheirOwn(_ words: [String]) -> Bool {
+        // How to do something with one's own things is asked of the web: "how to block ads in my browser".
+        let asksHow = words.first.map(["como", "how", "why"].contains) == true
+        return words.indices.contains { index in
+            let word = words[index], before = words[max(0, index - 2)..<index]
+            if ["email", "emails"].contains(word), !asksHow, before.contains(where: placePrepositions.contains),
+               !before.contains(where: ["um", "uma", "a", "an"].contains) { return true }
+            // "Dentro dos meus": the preposition is one word further back.
+            let isTheirs = possessives.contains(word) && !asksHow
+                && (before.first == "dentro" || before.last.map { placePrepositions.contains($0) || $0 == "through" } == true)
+            guard isTheirs || pointingHere.contains(word) else { return false }
+            let rest = words[(index + 1)...]
+            // The desktop of the Mac, in Portuguese.
+            if rest.starts(with: ["area", "de", "trabalho"]) { return true }
+            let thing = rest.prefix(1) + rest.dropFirst().prefix { !endsAThing.contains($0) }.prefix(3)
+            guard let first = thing.first, let last = thing.last, !["is", "was"].contains(first) else { return false }
+            // In English the thing is the last word: "in my home folder", "this holiday season".
+            if ["my", "this", "these"].contains(word) { return !thing.contains(where: times.contains) && !life.contains(last) }
+            return !thing.prefix(2).contains { times.contains($0) || life.contains($0) }
+        }
+    }
+
+    /// The words with "e-mail" back in one piece: once normalized it is two.
+    private static func joiningEmail(_ words: [String]) -> [String] {
+        words.reduce(into: []) { joined, word in
+            if ["mail", "mails"].contains(word), joined.last == "e" { joined[joined.count - 1] = "e" + word } else { joined.append(word) }
         }
     }
 
@@ -556,6 +623,35 @@ extension SearchSites {
     private static let placePrepositions: Set<String> = [
         "na", "no", "nas", "nos", "em", "nesta", "neste", "nessa", "nesse", "desta", "deste", "dessa", "desse", "naquela",
         "naquele", "dentro", "in", "on", "within", "inside",
+    ]
+    private static let possessives: Set<String> = ["meu", "minha", "meus", "minhas", "my"]
+    private static let pointingHere: Set<String> = ["neste", "nesta", "nestes", "nestas", "nesse", "nessa", "nesses", "nessas", "this", "these"]
+    /// What comes after these is no longer the name of the thing.
+    private static let endsAThing: Set<String> = articles.union(placePrepositions).union(connectors).union(sequencers).union([
+        "de", "do", "da", "dos", "das", "com", "sem", "por", "pra", "para", "que", "of", "from", "for", "with", "to", "at", "by", "about", "that",
+        "hoje", "ontem", "amanha", "agora", "today", "yesterday", "tomorrow", "now", "last", "next",
+    ])
+    private static let times: Set<String> = days.union([
+        "semana", "semanas", "mes", "meses", "ano", "anos", "dia", "dias", "hora", "horas", "manha", "tarde", "noite", "madrugada", "fim", "final",
+        "inicio", "comeco", "momento", "tempo", "epoca", "periodo", "temporada", "semestre", "trimestre", "bimestre", "decada", "seculo", "data",
+        "feriado", "feriados", "ferias", "quinzena", "virada", "instante", "verao", "inverno", "outono", "primavera", "natal", "pascoa", "carnaval", "reveillon", "aniversario",
+        "eleicao", "eleicoes", "copa", "segunda", "terca", "quarta", "quinta", "sexta", "sabado", "domingo",
+        "janeiro", "fevereiro", "marco", "abril", "maio", "junho", "julho", "agosto", "setembro", "outubro", "novembro", "dezembro",
+        "week", "weeks", "weekend", "weekends", "fortnight", "month", "months", "year", "years", "day", "days", "hour", "hours", "morning", "afternoon", "evening",
+        "night", "moment", "time", "season", "semester", "quarter", "term", "decade", "century", "summer", "winter", "spring", "fall", "autumn",
+        "holiday", "holidays", "christmas", "easter", "halloween", "thanksgiving", "birthday", "election", "elections",
+    ])
+    /// Where the person lives, what they have there, their body, and what fits them: "no meu tamanho".
+    private static let life: Set<String> = [
+        "bairro", "cidade", "regiao", "estado", "pais", "mundo", "rua", "area", "zona", "vizinhanca", "municipio", "predio", "condominio", "casa",
+        "apartamento", "quarto", "sala", "cozinha", "banheiro", "quintal", "jardim", "garagem", "carro", "moto", "vida", "familia", "casamento", "festa",
+        "escola", "faculdade", "corpo", "cabeca", "cabelo", "rosto", "pele", "olho", "olhos", "ouvido", "boca", "dente", "dentes", "garganta", "pescoco",
+        "ombro", "braco", "mao", "maos", "dedo", "peito", "costas", "barriga", "perna", "pernas", "joelho", "tornozelo", "pe", "pes", "unha", "unhas",
+        "tamanho", "orcamento", "idade", "idioma",
+        "neighborhood", "neighbourhood", "city", "town", "region", "state", "country", "county", "world", "street", "house", "home", "apartment", "room",
+        "bedroom", "bathroom", "kitchen", "yard", "backyard", "garden", "garage", "car", "life", "family", "wedding", "party", "school", "college", "body",
+        "head", "hair", "face", "skin", "eye", "eyes", "ear", "ears", "mouth", "tooth", "teeth", "throat", "neck", "shoulder", "arm", "hand", "hands",
+        "finger", "chest", "back", "stomach", "leg", "legs", "knee", "ankle", "foot", "feet", "toe", "nail", "nails", "size", "budget", "age", "language",
     ]
     /// Where things are on this computer.
     private static let placeNouns: Set<String> = [
@@ -582,4 +678,11 @@ extension SearchSites {
         .subtracting(["text", "post", "comment", "order", "book", "release", "transfer", "message", "comenta"])
     /// The person changes their mind: what counts is for the model to tell.
     private static let takeBacks: Set<String> = ["nao", "alias", "melhor", "quer", "digo", "cancela", "no", "actually"]
+}
+
+extension FastPathEngine {
+    /// Whether a search asks for the web by its own words, whatever page is in front (`SearchSites.asksForTheWeb`).
+    public func asksForTheWeb(_ transcript: Transcript) -> Bool {
+        SearchSites.asksForTheWeb(words: body(of: transcript).words)
+    }
 }

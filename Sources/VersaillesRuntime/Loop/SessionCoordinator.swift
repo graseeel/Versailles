@@ -42,6 +42,8 @@ public struct SessionCoordinatorConfiguration: Hashable, Sendable {
     /// Longest wait, by event, for an application the turn just opened to come to the front before one of
     /// the turn's own shortcuts (Cmd+N) is sent to it. Past it, the shortcut is not sent.
     public var openedApplicationFrontTimeout: Duration
+    /// The same for one that was closed: it takes seconds to open, and more on a busy Mac.
+    public var launchedApplicationFrontTimeout: Duration
     /// How long a sentence that explains a stop (a safety refusal) stays on the pill in `.interrupted` before
     /// the session goes back to `.idle`: as long as the pill keeps an error readable. A plain interruption
     /// still uses `interruptedDisplayDuration`.
@@ -70,6 +72,7 @@ public struct SessionCoordinatorConfiguration: Hashable, Sendable {
         highlightStyle: HighlightStyle = .outline,
         terminalCleanupTimeout: Duration = .milliseconds(100),
         openedApplicationFrontTimeout: Duration = .seconds(3),
+        launchedApplicationFrontTimeout: Duration = .seconds(8),
         explanationDisplayDuration: Duration = .seconds(3),
         answerShortcut: String? = nil
     ) {
@@ -90,6 +93,7 @@ public struct SessionCoordinatorConfiguration: Hashable, Sendable {
         self.highlightStyle = highlightStyle
         self.terminalCleanupTimeout = min(max(terminalCleanupTimeout, .zero), .milliseconds(100))
         self.openedApplicationFrontTimeout = max(openedApplicationFrontTimeout, .zero)
+        self.launchedApplicationFrontTimeout = max(launchedApplicationFrontTimeout, .zero)
         self.explanationDisplayDuration = max(explanationDisplayDuration, .zero)
     }
 }
@@ -145,6 +149,13 @@ public actor SessionCoordinator {
         /// What the microphone says of words heard while this Mac had an output open, by when each one was said
         /// (`Transcript.wordTimes`). Only asked of words nobody measured yet. Nil: nobody can tell.
         public var measureVoice: (@Sendable (_ words: String, _ times: [UInt64]) async -> MeasuredVoice?)?
+        /// Asked once, when the model says that words in doubt (`Transcript.goesOn`) are for the assistant, before anything of
+        /// them shows or runs. False: somebody called meanwhile, and goes first. Nil: nobody can.
+        public var mayTakeWordsInDoubt: (@Sendable () async -> Bool)?
+        /// The applications that are open, for a new item that the one in front does not make. Nil: only those installed are known.
+        public var openApplications: (any OpenApplicationsListing)?
+        /// How many times something was put in the clipboard, never what is in it. Nil: nobody can tell whether a copy worked.
+        public var clipboardChanges: (@Sendable () -> Int)?
 
         public init(
             router: any TurnRouter,
@@ -163,11 +174,17 @@ public actor SessionCoordinator {
             stopListener: (any StopOnlyListening)? = nil,
             mediaPlayback: (any MediaPlaybackProbing)? = nil,
             recentRequest: RecentRequest = RecentRequest(),
-            measureVoice: (@Sendable (_ words: String, _ times: [UInt64]) async -> MeasuredVoice?)? = nil
+            measureVoice: (@Sendable (_ words: String, _ times: [UInt64]) async -> MeasuredVoice?)? = nil,
+            mayTakeWordsInDoubt: (@Sendable () async -> Bool)? = nil,
+            openApplications: (any OpenApplicationsListing)? = nil,
+            clipboardChanges: (@Sendable () -> Int)? = nil
         ) {
             self.router = router
+            self.openApplications = openApplications
             self.recentRequest = recentRequest
             self.measureVoice = measureVoice
+            self.mayTakeWordsInDoubt = mayTakeWordsInDoubt
+            self.clipboardChanges = clipboardChanges
             self.mediaPlayback = mediaPlayback
             self.gate = gate
             self.executor = executor
@@ -208,6 +225,8 @@ public actor SessionCoordinator {
         /// The question, when the assistant reads it out, and when it was over: the microphone hears it back.
         var aloud: String?
         var aloudUntil: ContinuousClock.Instant?
+        /// What it asks to do to an item, which said back answers it.
+        var act: ItemAct?
     }
 
     /// The person talking to a panel that has its own microphone (`beginPanelSpeech`).
@@ -317,6 +336,46 @@ public actor SessionCoordinator {
     private var turnReply: RecentConversation.Exchange.Outcome?
     /// What that answer leaves to go on from, when the turn already knows.
     private var turnThread: RecentConversation.Thread?
+    /// The text this turn typed, or the whole of what it answered, for the next request to put elsewhere, change or go on with.
+    private var turnText: RecentConversation.Text?
+    /// The field that text was just typed in, while nothing else was done since: what is typed next goes on with it.
+    private var turnTextField: ElementID?
+    /// The field that text was typed in, whatever was done since, and where in it the text begins, when that is known: what stayed
+    /// there is what the next request is about.
+    private var turnTextPlace: (field: ScreenElement, start: Int?)?
+    /// The assistant's own text this turn goes on with, as the field holds it: what is typed after it is more of it, and what is typed
+    /// after the person's is not.
+    private var turnOwnText: RecentConversation.Text?
+    /// The texts there were when the request began, by which it is told whose words a step takes out of a field: the model may be told of none
+    /// of them (`write`), and they are still whose they were.
+    private var turnTexts: [RecentConversation.Text] = []
+    /// The ones that the words may change with nobody asked (`RecentConversation.mayChange`).
+    private var turnTextsInReach: Set<RecentConversation.Text> = []
+    /// Whether the field was seen to hold it, as it was typed: one that they changed, or that nobody can read, may be the person's by now.
+    private var turnOwnTextIsThere = false
+    /// What was selected in a field before the model selected some of it, to be selected again when what that was for gets no yes.
+    private var turnSelectionBefore: (field: ScreenElement, text: FieldText)?
+    /// The person asked for text where they are, and the planner is the one to write it (`WritingPlan.hint`).
+    private var turnWritesWhereTheyAre = false
+    /// Where the steps of this turn left the cursor.
+    private var turnCursor = ExistingTextProtection.Cursor.asTheyLeftIt
+    /// The field of one line this turn has just filled, which the Return after it is for.
+    private var turnFilledField: ScreenElement?
+    /// Whether the text the last typing was to go by was in the field as it was typed (`TextPlacement`).
+    private var turnFoundItsText = false
+    /// The step that a stop cancelled had typed over a text and could not end the new one, for the stop to say so.
+    private var turnStoppedHalfway = false
+    /// The request that a stop cancelled, until it is over: a text it was typing over another goes to its end first.
+    private var stoppedTurnTask: Task<Void, Never>?
+    /// Whether the gate saw a bank's page or a checkout under a step of this turn, and the last reading it looked at.
+    private var turnWasOnMoney = false
+    private var turnPageLookedAt: UInt64?
+    /// The page of the item came cut and was read once more. It is not read over and over.
+    private var turnReadItsPageAgain = false
+    /// A dialog changed under a question of this turn, which was asked once more. It is not asked over and over.
+    private var turnDialogChanged = false
+    /// The look at the page of a request that came to nothing, which the end of its turn does not wait for.
+    private(set) var lateLook: Task<Void, Never>?
     /// This turn only answered a "thank you" or the like, and is no exchange to go on from.
     private var turnIsSmallTalk = false
     /// Where the media was when this turn was routed, if better known than by the bar.
@@ -383,7 +442,7 @@ public actor SessionCoordinator {
     private var recentScreensKept: Int { configuration.maxStepsPerTurn + 4 }
     private var pendingConfirmation: PendingConfirmation?
     /// The last question that ended, and how: an answer that comes late is told from one that was already given.
-    private var endedQuestion: (id: UUID, outcome: ConfirmationOutcome)?
+    private var endedQuestion: (id: UUID, outcome: ConfirmationOutcome, act: ItemAct?)?
     /// The listening for "pare" that an answer with the shortcut held closed, to open again after it.
     private var stopListeningPaused: (transcript: Transcript, generation: UInt64)?
     /// The shortcut is held over a question: its microphone is the only one.
@@ -439,6 +498,8 @@ public actor SessionCoordinator {
     private var panelSpeechWasCancelled = false
     private var isStarted = false
     private var hasStopped = false
+    /// ``stop(quietly:)`` is over, and the screen is observed for somebody else: the panel's own goodbye must not end that.
+    private var hasLeftQuietly = false
     /// Typed refusal from a `start()` call after `stop()` (L-R7-3); `nil` while unused.
     public private(set) var startError: SessionCoordinatorStartError?
     private var latestPartialText: String?
@@ -462,6 +523,13 @@ public actor SessionCoordinator {
     private var pendingPreparedRoute: PendingPreparedRoute?
     /// The application the current turn opened locally, for the turn's own shortcuts that follow it.
     private var turnOpenedApplication: AppRef?
+    /// The screen the turn's last local step acted on: nobody waits for the one after it, and the place is still that one. Nil after a
+    /// step that goes somewhere else.
+    private var turnActedOn: ObservationUpdate?
+    /// It was closed, and still had its windows to make.
+    private var turnLaunchedIt = false
+    /// The shortcut kept from an application that never came forward, and what the turn was told: nobody waits for it twice.
+    private var refusedShortcut: (step: UUID, result: StepFlowResult)?
     /// When the words being heard now began.
     private var speechStart = SpeechStart()
     /// The item this turn's last step chose (clicked, typed into, filled, pressed by accessibility): the only one a
@@ -469,9 +537,25 @@ public actor SessionCoordinator {
     /// Where the person's own words ask to go in this turn, when the local grammar alone reads it (`PersonNavigation`).
     private var turnNavigation: PersonNavigation?
     private var turnSubject: ScreenElement?
+    /// The field where this turn's own keys just selected text; nil again as soon as anything else is done.
+    private var turnSelectedField: ScreenElement?
     /// The application in which the current turn's own "new item" shortcut (Cmd+N) just ran.
     private var turnCreatedItemApplication: AppRef?
-    /// What the planner is told when the app has no item of the requested kind (see `shouldHandOffCommandNToPlanner`).
+    /// The item this request makes with that shortcut, as far as it went.
+    private var turnItem: NewItemMade?
+    /// The text for that item, asked for while the application that takes it still opens.
+    private var turnItemText: ItemText?
+    /// The texts that were in front when that shortcut was pressed: never the new item.
+    private var turnTextsBefore: [ScreenElement] = []
+    /// The field this turn found empty and wrote in: what is there now is its own.
+    private var turnEmptyField: ScreenElement?
+    /// The application in front when the person began this request.
+    private var turnFrontBefore: AppRef?
+    /// What a clause that ran while the person spoke left for the rest of the same request.
+    private var spokenPart: SpokenPart?
+    /// When the last speech ended: what its clauses left is not for the words of the next one.
+    private var lastSpeechEnd = Date.distantPast
+    /// What the planner is told when the app has no item of the requested kind (see `itemPlace`).
     private var turnMissingItemNotice: String?
     /// Cached Command-N menu item titles keyed by application PID.
     private var commandNMenuTitleCache: [Int32: String] = [:]
@@ -522,6 +606,47 @@ public actor SessionCoordinator {
         /// Who may have asked, or answered before, whoever of them is less trusted: an answer does not vouch for a request.
         var speaker: RequestSpeaker
         var expiresAt: ContinuousClock.Instant
+        /// What the model is told with the answer, for a question of the assistant's own (`WritingPlan.hint`).
+        var hint: String?
+    }
+
+    /// A new item that the request asks for, made by its own shortcut.
+    private struct NewItemMade {
+        var kind: NewItemKind
+        var application: AppRef
+        /// All that this request typed in it.
+        var holds: String?
+        /// It could not be made, or never showed itself: nothing of this request is typed for it any more.
+        var isLost = false
+    }
+
+    /// What goes in that item.
+    private struct ItemText {
+        var title: String?
+        /// Said word for word, with nothing for a model to write.
+        var words: String?
+        /// All of it is the person's own words.
+        var isDictated = false
+        var stream: AsyncThrowingStream<String, Error>?
+        var isFromScreen = false
+        /// What the model was asked (`WritingExcuse`).
+        var asked = ""
+        /// The same text, asked for once more.
+        var again: () -> AsyncThrowingStream<String, Error>? = { nil }
+    }
+
+    /// "Cria uma nota" and "abre as Notas" may run while the person still says "… e escreve um poema": the rest of that speech is
+    /// for the item, or for the application, that its beginning brought.
+    private struct SpokenPart {
+        /// When the clause was cut from the speech, which began before that.
+        var cutAt: Date
+        var item: NewItemMade?
+        var opened: AppRef?
+        var launched = false
+        var frontBefore: AppRef?
+        var filled: ScreenElement?
+        /// The next clause of the same speech is cut within it.
+        static let speech: TimeInterval = 20
     }
 
     /// What the person hears after refusing.
@@ -627,9 +752,14 @@ public actor SessionCoordinator {
     /// Stops background monitors, cancels any active turn, and hides the overlay. Idempotent
     /// and terminal (L-R7-3): after `stop()` this instance cannot be restarted — build a new
     /// coordinator for a new session (`SessionAssembly.makeSession` already does).
-    public func stop() async {
+    ///
+    /// `quietly`: it only judged words in doubt, and never took them. Nothing of it was shown, said or listened to, and by now
+    /// the pill and the microphone may be of somebody who called: both are left alone. Whoever called looks at the same screen
+    /// next, so its own look is over when this returns.
+    public func stop(quietly: Bool = false) async {
         hasStopped = true
         isStarted = false
+        if quietly { for cleanup in pendingTerminalCleanups { await cleanup.value } }
         // Fence and cancel in-flight detached terminal cleanups first (L-R6-3): stop()
         // must never let a late cleanup speak/teardown after shutdown.
         invalidateTerminalCleanups()
@@ -648,7 +778,14 @@ public actor SessionCoordinator {
         endVerification()
 
         resolvePendingConfirmation(.cancelled)
+        let observes = activeTurnTask != nil || panelSpeech != nil
         await cancelActiveTurnAndWait()
+        guard !quietly else {
+            dependencies.executor.stopMonitoring()
+            if observes { await cancelPanelSpeech() }
+            hasLeftQuietly = true
+            return
+        }
         await cancelPanelSpeech()
         await endListeningForStop()
         await dependencies.stopListener?.close()
@@ -779,6 +916,8 @@ public actor SessionCoordinator {
     /// The panel closed or turned into the typing field before the speech became a request: the screen reading and
     /// the model call started for it end now.
     public func cancelPanelSpeech() async {
+        guard !hasLeftQuietly else { return }
+        lastSpeechEnd = Date()
         let speech = panelSpeech
         panelSpeech = nil
         isPanelListening = false
@@ -859,6 +998,7 @@ public actor SessionCoordinator {
     /// The words heard so far ended in a request that came here by another way (`runTurn`).
     public func endUtterance() {
         _ = speechStart.end()
+        lastSpeechEnd = Date()
         // The shortcut came up over a question a clause of it already raised: the answer gets a microphone now.
         isPanelListening = false
         listenForAnswer()
@@ -870,6 +1010,8 @@ public actor SessionCoordinator {
     /// note, window or tab of this same request was already created while the person spoke (live speech). The
     /// rest of the request may then be written straight into it, as when the turn's own Cmd+N ran.
     public func runTurn(transcript: Transcript, createdItemApplication: AppRef? = nil) async {
+        // Words in doubt that were left before their turn began.
+        if hasStopped, transcript.goesOn == .perhaps { return }
         await processIncomingTranscript(transcript, awaitCompletion: true, createdItemApplication: createdItemApplication)
     }
 
@@ -917,10 +1059,12 @@ public actor SessionCoordinator {
         lastInterruptedGeneration = activeTurnGeneration
         // A plan drafted for a request that stops here is never used; without waiting for its end.
         pendingPreparedRoute = nil
+        turnItemText = nil
         Task { [router = dependencies.router] in await router.cancelSpeculation() }
         let capturedTurnID = activeTurnID
         let taskToCancel = activeTurnTask
         activeTurnTask = nil
+        if let taskToCancel { stoppedTurnTask = taskToCancel }
 
         resolvePendingConfirmation(.cancelled)
         taskToCancel?.cancel()
@@ -953,6 +1097,10 @@ public actor SessionCoordinator {
         }
         if let taskToCancel {
             await taskToCancel.value
+            if stoppedTurnTask == taskToCancel { stoppedTurnTask = nil }
+            // Over the words of the stop, unless another request took the pill since.
+            if turnStoppedHalfway, activeTurnGeneration == lastInterruptedGeneration { await showStoppedHalfway() }
+            turnStoppedHalfway = false
         }
         await stopVoiceTask.value
 
@@ -1037,6 +1185,9 @@ public actor SessionCoordinator {
     /// The question on the screen, for whoever takes a moment to read an answer to it (``handleAnswer(_:to:)``).
     public var pendingQuestion: UUID? { pendingConfirmation?.id }
 
+    /// Whether `text` can only be an answer to that question.
+    public func isAnswer(_ text: String) -> Bool { ConfirmationMatcher.isAnswer(text, to: pendingConfirmation?.act) }
+
     /// What is said now answers something: a confirmation, or the model's question that ended the turn before.
     public var isAsking: Bool {
         pendingConfirmation != nil || openQuestion.map { timeSource.now() < $0.expiresAt } == true
@@ -1058,19 +1209,44 @@ public actor SessionCoordinator {
     private func answerToWhichOne(_ transcript: Transcript) -> ItemAnswered? {
         guard transcript.measured != .loudspeaker else { return nil }
         let isOpen = transcript.origin == .openMicrophone
-        guard let question = dependencies.recentRequest.takeQuestion(now: timeSource.now(), wasOpen: isOpen), pendingConfirmation == nil,
+        // Called by name, the words were taken a moment ago too.
+        guard let question = dependencies.recentRequest.takeQuestion(now: timeSource.now(), wasOpen: isOpen || transcript.origin == .wakePhrase),
+              pendingConfirmation == nil,
               !isOpen || transcript.isDeliberate || transcript.measured?.isSomebodyNear == true
                 || transcript.conversation == nil && transcript.soundWhileSaid == false,
-              let reply = question.reply(to: transcript.text, isOpen: isOpen),
+              let (answer, isNamed, reply) = Self.reply(to: question, in: transcript),
               // "Para tudo" takes the request back by stopping, as with no question.
-              reply != .refuses || !Self.isImmediateStopCommand(normalized: TextNormalizer.normalize(transcript.text)) else { return nil }
+              reply != .refuses || !Self.isImmediateStopCommand(normalized: TextNormalizer.normalize(answer.text)) else { return nil }
         diagnose("which one answered refused=\(reply == .refuses)")
-        return ItemAnswered(question: question, reply: reply, heard: transcript)
+        return ItemAnswered(question: question, reply: reply, heard: answer, isNamed: isNamed)
+    }
+
+    /// "Versailles, o do Caio" is "o do Caio", said to the assistant and to nobody else in the room. Where it was heard stays what it
+    /// was: the name makes nobody more trusted.
+    private static func reply(to question: ItemQuestion, in transcript: Transcript) -> (answer: Transcript, isNamed: Bool, reply: ItemQuestion.Reply)? {
+        var answer = transcript
+        let words = WakePhraseDetector(settings: .load()).wordsAfterTheName(in: transcript.text)
+        if let words { answer.text = words }
+        return question.reply(to: answer.text, isOpen: transcript.origin == .openMicrophone && words == nil).map { (answer, words != nil, $0) }
+    }
+
+    /// "Não, o da Débora" to a question about an item refuses it and does the same to another one, as if it had been chosen: who
+    /// asked first still counts, and the gate asks again.
+    private func another(_ transcript: Transcript, than act: ItemAct?) -> ItemAnswered? {
+        guard let act, let own = act.item, case .item? = turnIntent, let screen = currentObservation?.snapshot, let asked = currentRequestText,
+              let (request, isLoose) = act.another(in: transcript.text, isOpen: transcript.origin == .openMicrophone) else { return nil }
+        let finder = ItemButtonFinder(screen)
+        guard !finder.mayBeAnother(request), case let .press(item) = finder.find(request),
+              // A word alone is the name of who wrote one of them, and never what a post says.
+              !isLoose || ItemQuestion.names(item, in: request),
+              finder.again(own, for: request.action)?.button.id != item.button.id,
+              let question = ItemQuestion(request, said: asked, by: currentSpeaker, items: [own, item], on: screen) else { return nil }
+        return ItemAnswered(question: question, reply: .picks(.item(item)), heard: transcript)
     }
 
     /// Words said to the question `id`. It may be gone when they get here: an answer is then nobody's, and no request.
     public func handleAnswer(_ transcript: Transcript, to id: UUID) async {
-        guard pendingConfirmation?.id == id || !ConfirmationMatcher.isAnswer(transcript.text)
+        guard pendingConfirmation?.id == id || !ConfirmationMatcher.isAnswer(transcript.text, to: endedQuestion?.id == id ? endedQuestion?.act : nil)
             || StopPhrases.stopsTheAssistant(transcript.text) else {
             return diagnose("confirmation answer ignored reason=theQuestionIsGone")
         }
@@ -1136,6 +1312,30 @@ public actor SessionCoordinator {
     private func justActed() async -> Bool {
         guard let last = await dependencies.journal.entries().last else { return false }
         return Date().timeIntervalSince(last.recordedAt) <= configuration.stopAfterStepWindow
+    }
+
+    /// What is a stop only because of what goes on. "Versailles, pode cancelar" is about what runs. "Pode cancelar" asks for
+    /// nothing with no name in a microphone left open, where it is said to somebody there, nor right after the assistant's
+    /// last step, which is over, unless a button that cancels is in front. At any other time it may be about such a button.
+    private func isAStopNow(_ transcript: Transcript) async -> Bool {
+        let normalized = TextNormalizer.normalize(transcript.text)
+        guard !hasWorkToStop else { return StopPhrases.isAboutWhatRuns(normalized: normalized) }
+        let words = TextNormalizer.words(normalized)
+        guard StopPhrases.asksOnlyToCancel(normalized: words.dropFirst(Addressing.lengthOfTheName(words)).joined(separator: " ")) else {
+            return false
+        }
+        if transcript.origin == .openMicrophone, !Addressing.saysTheName(words) { return true }
+        guard state != .interrupted else { return true }
+        guard await justActed() else { return false }
+        // What that step opened may be what the person wants cancelled.
+        guard let screen = await screenAfterTheLastStep() else { return true }
+        return !StopPhrases.showsACancel(on: screen)
+    }
+
+    /// The last reading of the screen. One still on its way is waited for and left where it is, for the request that may follow.
+    private func screenAfterTheLastStep() async -> AccessibilitySnapshot? {
+        if let pending = verification, let left = await pending.value { return left.snapshot }
+        return try? await currentObservationForLoop().snapshot
     }
 
     /// A request that starts no turn still ends: whoever waits for the session to come to rest is told (the test
@@ -1229,7 +1429,9 @@ public actor SessionCoordinator {
             return
         }
 
-        let whichOne = answerToWhichOne(transcript)
+        // Words that answer it are for the assistant.
+        let isUnaddressed = transcript.goesOn == .perhaps
+        var whichOne = isUnaddressed ? nil : answerToWhichOne(transcript)
 
         // Stop and exact confirmation replies are handled before turn startup. The transcript
         // event is published in these branches here; for a new turn it is published inside the
@@ -1240,7 +1442,15 @@ public actor SessionCoordinator {
         // pause what is playing (a turn of its own, below), and any other ends right here.
         var pausesPlayer = false
         // Read once: with something running or a question on the screen, "cancela" stops whatever comes after it.
-        let stops = StopPhrases.isStop(normalized: normalized, config: .default, isAtWork: hasWorkToStop)
+        let unfollows = asksToUnfollow(transcript)
+        // "Pode cancelar esse", right after something done, may be of that: the model reads it. A stop said alone never comes marked
+        // (`mayGoOn`).
+        var stops = false
+        if !unfollows, !isUnaddressed {
+            stops = StopPhrases.isStop(normalized: normalized, config: .default, isAtWork: hasWorkToStop,
+                                       isQuestion: StopPhrases.endsAsAQuestion(transcript.text))
+            if !stops { stops = await isAStopNow(transcript) }
+        }
         if stops, !isAtWork, whichOne == nil {
             var isBare = StopPhrases.isBarePause(normalized: normalized, config: .default)
             // "pare" just after the assistant's last step is for the assistant, which already finished: the key
@@ -1265,9 +1475,9 @@ public actor SessionCoordinator {
             }
         }
 
-        // A sentence of a video that starts as a stop does ("espera que eu vou te mostrar") stops nothing.
+        // A sentence of a video that starts as a stop does ("espera que eu vou te mostrar") stops nothing, and asks for nothing.
         let isBareStop = StopPhrases.stopsTheAssistant(transcript.text)
-        if transcript.measured == .loudspeaker, !isBareStop, stops {
+        if transcript.measured == .loudspeaker, !isBareStop, stops || unfollows {
             diagnose("stop ignored reason=loudspeaker")
             return
         }
@@ -1275,7 +1485,7 @@ public actor SessionCoordinator {
         // 1. Unambiguous stop commands ("para", "pare", "interrompe", "stop", "halt", "abort")
         // always interrupt immediately, even while confirmation is pending: there, a longer one that a video may have said
         // does not.
-        var stopsNow = !pausesPlayer && whichOne == nil && Self.isImmediateStopCommand(normalized: normalized)
+        var stopsNow = !pausesPlayer && whichOne == nil && !unfollows && Self.isImmediateStopCommand(normalized: normalized)
         if stopsNow, !isBareStop, pendingConfirmation != nil { stopsNow = await !mayBeThisMacsOwnSound(transcript) }
         if stopsNow {
             openQuestion = nil
@@ -1293,12 +1503,14 @@ public actor SessionCoordinator {
             var transcript = transcript
             // Said with the name, in a microphone that heard the name too: the rest is the answer.
             if transcript.origin == .openMicrophone,
-               let words = WakePhraseDetector(settings: .load()).wordsAfterTheName(in: transcript.text), ConfirmationMatcher.isAnswer(words) {
+               let words = WakePhraseDetector(settings: .load()).wordsAfterTheName(in: transcript.text),
+               ConfirmationMatcher.isAnswer(words, to: pending.act) || pending.act?.isCorrected(by: words) == true {
                 transcript.text = words
                 transcript.origin = .wakePhrase
             }
             let classification = ConfirmationMatcher.classify(
                 transcript.text,
+                to: pending.act,
                 evaluation: pending.evaluation,
                 voiceAllowed: pending.voiceAllowed,
                 expectedTerms: pending.expectedTerms
@@ -1344,6 +1556,14 @@ public actor SessionCoordinator {
                 await sayHowToAnswer(pending.id, reason: "notByVoice")
                 return
             case .bargeIn:
+                // Words that may be for somebody else choose nothing.
+                whichOne = isUnaddressed ? nil : another(transcript, than: pending.act)
+                // "Não, obrigado", "não reposta": it is only a no, and asks for nothing else.
+                if whichOne == nil, pending.act?.isRefused(by: transcript.text) == true {
+                    await dependencies.eventBus.publish(.transcript(transcript))
+                    resolvePendingConfirmation(.declined)
+                    return
+                }
                 // Compound or unrelated text counts as "não" for the pending action and then
                 // starts a fresh turn with that same sentence. Record the decline before the
                 // generation bump below: once the new turn owns the generation, the old turn's
@@ -1365,7 +1585,11 @@ public actor SessionCoordinator {
 
         // 3. Remaining stop phrases (e.g. "cancela", "pode parar") interrupt when no confirmation is pending.
         // Said to the model's question, "cancela" and "espera" drop the request: the turn says so and ends.
-        let continuedQuestion = openQuestion.flatMap { timeSource.now() < $0.expiresAt ? $0 : nil }
+        // Words that may be for somebody else are no answer, and the question still waits for one.
+        let continuedQuestion = isUnaddressed ? nil : openQuestion.flatMap { asked in
+            timeSource.now() < asked.expiresAt && !RecentConversation.isAnotherRequest(
+                transcript.text, than: asked.request, question: asked.question, with: FastPathEngine(appResolver: applicationResolver)) ? asked : nil
+        }
         let refusesQuestion = continuedQuestion != nil && RequestRefusal.dropsRequest(transcript.text)
         if !pausesPlayer, !refusesQuestion, whichOne == nil, stops {
             openQuestion = nil
@@ -1379,14 +1603,16 @@ public actor SessionCoordinator {
         }
 
         // M17: a request right after the model's question is its answer; the turn goes on with what was asked.
-        openQuestion = nil
+        if !isUnaddressed { openQuestion = nil }
 
         // "Resumo que está escrito aqui": from here on, the model and the safety gate read it as it was said. The answer to a
         // question stays as it was heard.
-        let goesOn = continuedQuestion == nil && !pausesPlayer && whichOne == nil
+        let said = continuedQuestion == nil && whichOne == nil ? rightAfter(transcript) : transcript
+        // Nor is an order read into words that nobody knows whom they are for.
+        let goesOn = isUnaddressed || continuedQuestion == nil && !pausesPlayer && whichOne == nil
             && dependencies.recentRequest.conversation.mayAnswer(transcript.text, locale: transcript.locale, now: timeSource.now())
         let heard = continuedQuestion == nil && !goesOn && whichOne == nil
-            ? FastPathEngine().restored(transcript, inABrowser: applicationResolver?.isBrowserInFront()) : transcript
+            ? FastPathEngine().restored(said, inABrowser: applicationResolver?.isBrowserInFront()) : said
         // "mais 10" right after a skip: from here on, the request is the whole one it stands for.
         let transcript = whichOne?.transcript ?? (continuedQuestion != nil || pausesPlayer || goesOn ? heard : FastPathEngine().wholeRequest(
             heard, after: dependencies.recentRequest.line(now: timeSource.now())) ?? heard)
@@ -1439,7 +1665,7 @@ public actor SessionCoordinator {
             Self.preparedRoute(pending, appliesToFinalTranscript: transcript.text) ? pending.route : nil
         }
         let publishesBargeInInterruption = previousTurnTask != nil
-        let turnTask = Task { [weak self] in
+        let turnTask = Task { [weak self, whichOne] in
             guard let self else { return }
             await self.executeTurn(
                 transcript: transcript,
@@ -1460,6 +1686,16 @@ public actor SessionCoordinator {
         if awaitCompletion {
             await turnTask.value
         }
+    }
+
+    /// `transcript`, marked when it has no name and comes right after an exchange: the model is then told of it. The same for a draft
+    /// and for the final, or the draft would never be used.
+    private func rightAfter(_ transcript: Transcript) -> Transcript {
+        guard transcript.goesOn == nil, transcript.origin == .openMicrophone,
+              dependencies.recentRequest.conversation.isRightAfter(now: timeSource.now()) else { return transcript }
+        var transcript = transcript
+        transcript.goesOn = .surely
+        return transcript
     }
 
     /// What a yes that does not count is short of.
@@ -1489,7 +1725,7 @@ public actor SessionCoordinator {
     private func missing(_ origin: RequestOrigin, _ words: String, measured: MeasuredVoice?, _ pending: PendingConfirmation) -> MissingProof? {
         func counts(_ origin: RequestOrigin) -> Bool {
             SpokenApproval.counts(origin, inSilence: measured == .silence, inTheRoom: measured == .room, requestedBy: currentSpeaker,
-                                  evaluation: pending.evaluation, words: words)
+                                  evaluation: pending.evaluation, words: words, act: pending.act)
         }
         if counts(origin) { return nil }
         return pending.evaluation?.voiceApproval == .byName && counts(.wakePhrase) ? .theName : .notKnownToBeThePerson
@@ -1591,20 +1827,24 @@ public actor SessionCoordinator {
     public func answer(_ transcript: Transcript, to id: UUID) async -> HeldAnswerEnding {
         let said = transcript.text.contains { $0.isLetter || $0.isNumber }
         let isAsked = pendingConfirmation?.id == id && endedQuestion?.id != id
-        let stops = StopPhrases.isStop(normalized: TextNormalizer.normalize(transcript.text), config: .default, isAtWork: isAsked)
+        let normalized = TextNormalizer.normalize(transcript.text)
+        let stops = !asksToUnfollow(transcript)
+            && (StopPhrases.isStop(normalized: normalized, config: .default, isAtWork: isAsked)
+                || StopPhrases.isRequestAtRest(normalized: normalized, config: .default))
         if let pending = pendingConfirmation, isAsked {
             guard said else {
                 await sayHowToAnswer(id, reason: "noWords")
                 return .taken
             }
-            let reading = ConfirmationMatcher.classify(transcript.text, evaluation: pending.evaluation,
+            let reading = ConfirmationMatcher.classify(transcript.text, to: pending.act, evaluation: pending.evaluation,
                                                        voiceAllowed: pending.voiceAllowed, expectedTerms: pending.expectedTerms)
-            guard stops || reading != .bargeIn else { return .request }
+            let refuses = pending.act?.isRefused(by: transcript.text) == true && another(transcript, than: pending.act) == nil
+            guard stops || refuses || reading != .bargeIn else { return .request }
             await processIncomingTranscript(transcript, awaitCompletion: false)
             return .taken
         }
         guard questionExpired(id) else { return .closed }
-        return !said || stops || ConfirmationMatcher.isAnswer(transcript.text) ? .expired : .request
+        return !said || stops || ConfirmationMatcher.isAnswer(transcript.text, to: endedQuestion?.act) ? .expired : .request
     }
 
     /// Whether the question ended because nobody answered in time.
@@ -1695,8 +1935,7 @@ public actor SessionCoordinator {
     private func prepareRoute(forPartial transcript: Transcript) async {
         // What is said now answers the model's question: it goes on with that request, in a call of its own. A plan
         // drafted from these words alone would never be used, and a "não" is not sent anywhere.
-        let answersWhichOne = dependencies.recentRequest.question(now: timeSource.now())?
-            .reply(to: transcript.text, isOpen: transcript.origin == .openMicrophone) != nil
+        let answersWhichOne = dependencies.recentRequest.question(now: timeSource.now()).flatMap { Self.reply(to: $0, in: transcript) } != nil
         if answersWhichOne || openQuestion.map({ timeSource.now() < $0.expiresAt }) == true {
             pendingPreparedRoute = nil
             await dependencies.router.cancelSpeculation()
@@ -1750,6 +1989,16 @@ public actor SessionCoordinator {
     }
 
     private func prepareRoute(forPartial transcript: Transcript, on observation: ObservationUpdate?) async -> PreparedRoute? {
+        // What is written straight into the field the person is in, or is about a text already written, has no draft either.
+        let earlier = whatCameBefore(transcript)
+        let engine = FastPathEngine(appResolver: applicationResolver)
+        let isWritten = RecentConversation.writing(
+            transcript.text, after: earlier, with: engine,
+            on: observation?.snapshot).map { asked, text in WritingPlan(asked, about: text, on: observation) != .asUsual } == true
+        if isWritten || engine.textPlace(in: transcript.text) != nil {
+            await dependencies.router.cancelSpeculation()
+            return nil
+        }
         var context = RoutingContext(
             snapshot: observation?.snapshot,
             screenImage: observation?.image,
@@ -1766,10 +2015,10 @@ public actor SessionCoordinator {
             screenImageFrameInPoints: observation?.imageFrameInPoints,
             observationMetadata: observation?.metadata
         )
-        context.earlier = dependencies.recentRequest.conversation.exchanges(now: timeSource.now())
+        context.earlier = earlier
         context.pictureCheck = pictureCheck(for: observation)
         context.speech = panelSpeech?.id ?? ownSpeech
-        return await dependencies.router.speculate(transcript: transcript, context: context)
+        return await dependencies.router.speculate(transcript: rightAfter(transcript), context: context)
     }
 
     // MARK: - Observation Integration
@@ -1886,6 +2135,7 @@ public actor SessionCoordinator {
             verification = nil
             currentObservation = updated
             observationLacksPicture = true
+            forgetWhereItIsPrivate(updated)
             return updated
         } catch is CancellationError {
             return nil
@@ -2185,16 +2435,23 @@ public actor SessionCoordinator {
             await previousTurnTask.value
             await dependencies.voice.stopSpeaking()
         }
+        // One that was stopped a moment ago may still be typing the end of a change. Once this one is stopped too, it is this one that is
+        // waited for.
+        if activeTurnGeneration == generation {
+            await stoppedTurnTask?.value
+            turnStoppedHalfway = false
+        }
 
         await emitSpeechEndedOnce(detail: "final")
         turnRequest = (transcript, generation)
-        listenForStop(during: transcript, generation: generation)
+        // Words in doubt are nobody's request yet, and the listening for the name goes on: this microphone would take its place.
+        if transcript.goesOn != .perhaps { listenForStop(during: transcript, generation: generation) }
 
         // Every request listens to the screen, however it came in (the panel never goes through `beginListening`).
         // Starting returns at once: nothing waits for the notifications to be registered.
         // The words may say that a light reading is enough: the whole one, started now, would only hold it up.
         let needsWholeScreen: Bool
-        if createdItemApplication == nil, continuedQuestion == nil, let router = dependencies.router as? any ScreenlessRouting {
+        if createdItemApplication == nil, continuedQuestion == nil, transcript.goesOn != .perhaps, let router = dependencies.router as? any ScreenlessRouting {
             let context = RoutingContext(history: await currentTurnHistory(), sessionOpen: true)
             needsWholeScreen = router.screenNeed(transcript, context: context) == .wholeScreen
                 && FastPathEngine().playerRequest(transcript) == nil
@@ -2247,6 +2504,9 @@ public actor SessionCoordinator {
         turnBody.cancel()
         deadlineTask.cancel()
         raceContinuation.finish()
+        // The one thing that is not left behind: a text typed over another goes to its end, a moment later, and what comes next would type
+        // in the middle of it, or take the focus from it.
+        if (dependencies.executor as? any ChangingText)?.isChangingText == true { await turnBody.value }
         // However the turn ended (done, cancelled, failed), the observation ends with it, once.
         defer {
             if tornDownGeneration != generation { launchDetachedTeardownIfActive(generation: generation) }
@@ -2261,11 +2521,15 @@ public actor SessionCoordinator {
             // The terminal notice and observer teardown then run concurrently in a detached
             // task bounded by `terminalCleanupTimeout` (<= 100 ms); past the budget the task is
             // abandoned. The cleanup token fences any late completion from a newer turn.
-            await dependencies.eventBus.publish(.assistantSpeech(appText("Atingi o limite de tempo deste turno.", "I reached the time limit for this request.")))
+            // Nobody waits for words in doubt that the model never took, and nobody is told.
+            let isUnaddressed = transcript.goesOn == .perhaps && state == .idle
+            if !isUnaddressed {
+                await dependencies.eventBus.publish(.assistantSpeech(appText("Atingi o limite de tempo deste turno.", "I reached the time limit for this request.")))
+            }
             if !finishedTurnIDs.contains(turnID) {
                 await emitTiming(stage: .turnFinished, turnID: turnID, detail: "limit")
             }
-            if state != .interrupted {
+            if state != .interrupted, !isUnaddressed {
                 await transition(to: .idle, detail: nil, expectedGeneration: generation)
             }
             // Detached cleanup (L-R5-3): observer teardown and the terminal notice run
@@ -2273,7 +2537,7 @@ public actor SessionCoordinator {
             // late steps: a new turn / interrupt bumps it and cancels the cleanup task, so a
             // notice left pending behind a slow teardown never speaks into the next turn.
             let text = appText("Atingi o limite de tempo deste turno.", "I reached the time limit for this request.")
-            let speak = configuration.speakReplies && !configuration.silentMode
+            let speak = configuration.speakReplies && !configuration.silentMode && !isUnaddressed
             let locale = configuration.defaultLocale
             if speak {
                 let token = nextTerminalCleanupToken()
@@ -2327,20 +2591,46 @@ public actor SessionCoordinator {
         endPhrase()
         var executedSteps = 0
         turnOpenedApplication = nil
+        turnActedOn = nil
+        turnLaunchedIt = false
+        refusedShortcut = nil
+        turnItemText = nil
+        turnMissingItemNotice = nil
+        turnTextsBefore = []
+        // The beginning of this same request may have run while the rest was being said.
+        let spoken = takeSpokenPart(for: transcript)
+        turnItem = spoken?.item
+        turnEmptyField = spoken?.filled
+        defer { keepSpokenPart(of: transcript, generation: generation) }
         turnSubject = nil
+        turnSelectedField = nil
         turnNavigation = nil
         turnUntoldFailure = nil
         turnIsAboutPlayer = false
         turnSkip = nil
         noteWhatIsAsked(continuedQuestion == nil && !pausesPlayer ? transcript : nil)
-        turnEarlier = dependencies.recentRequest.conversation.exchanges(now: timeSource.now())
+        turnEarlier = whatCameBefore(transcript)
+        turnTexts = turnEarlier.compactMap(\.text)
+        turnTextsInReach = textsInReach(of: transcript)
         turnTimesForgotten = dependencies.recentRequest.conversation.timesForgotten
         turnReply = nil
+        turnReadItsPageAgain = false
+        turnDialogChanged = false
         turnChosenItem = nil
         turnPointer = nil
         turnThread = nil
+        turnText = nil
+        turnTextField = nil
+        turnTextPlace = nil
+        turnOwnText = nil
+        turnOwnTextIsThere = false
+        turnSelectionBefore = nil
+        turnWritesWhereTheyAre = false
+        turnCursor = .asTheyLeftIt
+        turnFilledField = nil
+        turnFoundItsText = false
         turnIsSmallTalk = false
-        turnCreatedItemApplication = createdItemApplication
+        turnCreatedItemApplication = createdItemApplication ?? turnItem.flatMap { $0.isLost ? nil : $0.application }
         // M17: the request this turn serves is the one the question was about, answered now.
         let requestText = continuedQuestion?.request ?? transcript.text
         turnConversation = continuedQuestion.map { asked in
@@ -2351,7 +2641,11 @@ public actor SessionCoordinator {
         }
         let answeredText = continuedQuestion == nil ? transcript.text : requestText + "\n" + transcript.text
         turnRequestedNewItem = NewItemKind.requested(in: answeredText)
-        turnPressedNewItemShortcut = false
+        turnPressedNewItemShortcut = turnItem?.isLost == false
+        if turnRequestedNewItem != nil, turnItem == nil, let opened = spoken?.opened {
+            // "Abre as Notas" ran, and "cria uma nota…" is for what may still be opening.
+            (turnOpenedApplication, turnLaunchedIt) = (opened, spoken?.launched == true)
+        }
         turnRefusedOpenItem = nil
         turnWithheldKinds = WithheldRequestData.kinds(in: answeredText)
         turnWithheldDataNotice = SpokenMessages.withheldData(turnWithheldKinds)
@@ -2363,6 +2657,8 @@ public actor SessionCoordinator {
             turnJournalBaseline = await dependencies.journal.entries().last?.id
             turnStepsDoneWhileSpeaking = []
             turnLocalSteps = []
+            turnWasOnMoney = false
+            turnPageLookedAt = nil
         }
         typedIntoHiddenFields.reset()
         turnScenes.removeAll()
@@ -2388,20 +2684,40 @@ public actor SessionCoordinator {
             return
         }
 
-        if createdItemApplication == nil, continuedQuestion == nil, !transcript.continuesLastAction,
+        // Nobody said that these are for the assistant: only the model takes them, and nothing here answers them.
+        let isUnaddressed = transcript.goesOn == .perhaps
+        if createdItemApplication == nil, continuedQuestion == nil, !transcript.continuesLastAction, !isUnaddressed,
            await answerGoingOn(transcript, turnID: turnID, generation: generation) { return }
-        if createdItemApplication == nil, continuedQuestion == nil, !transcript.continuesLastAction,
+        if createdItemApplication == nil, continuedQuestion == nil, !transcript.continuesLastAction, !isUnaddressed,
            await answerSmallTalk(transcript, turnID: turnID, generation: generation) { return }
+
+        var transcript = transcript, preparedRoute = preparedRoute
+        let isANewRequest = createdItemApplication == nil && turnConversation == nil && whichOne == nil && !transcript.continuesLastAction && !isUnaddressed
+        if isANewRequest, let meant = heardAsRedo(transcript) ?? heardAsOneMoreItem(transcript) {
+            transcript.text = meant
+            readRequest(as: transcript, generation: generation)
+            // Drafted from the words as they were heard.
+            preparedRoute = nil
+            await dependencies.router.cancelSpeculation()
+        }
+        // Read before what may be of a player or of the screen: "continua", after some text, is of the text.
+        let writing = isANewRequest ? whatIsAskedOfAText(transcript) : nil
+
+        let place = isANewRequest && turnItem == nil ? namedPlace(in: transcript) : nil
+        let isOfAText = writing != nil || place != nil
 
         // "Vai pro meio", "pula 10": about the media only if a player is there, which the screen says.
         // "Vai para o Mail" said of the app stays the app's, even over a video in full screen.
-        let asked = createdItemApplication == nil && turnConversation == nil
+        let asked = createdItemApplication == nil && turnConversation == nil && !isOfAText && !isUnaddressed
             ? FastPathEngine().playerRequest(transcript).flatMap { $0.isHeardWrong && Self.endsWithAnAppsName(transcript.text, applicationResolver) ? nil : $0 } : nil
+        let ofTheirText = isANewRequest && asked == nil ? whatIsAskedOfTheirText(transcript) : nil
+        let isAboutAText = writing != nil || ofTheirText != nil
         let asSaid = transcript
-        var transcript = transcript
 
-        // Also when it already thinks: the last request does while its failure is read aloud, and the pill still has those words.
-        await showThinking(detail: nil, expectedGeneration: generation)
+        // Words that may be for somebody else are a request once the model takes them (`executePlannerLoop`). Until then nothing says
+        // that there is one: an answer being read stays, and the open window is not renewed.
+        // Drawn also when it already thinks: the last request does while its failure is read aloud, and the pill still has those words.
+        if !isUnaddressed { await showThinking(detail: nil, expectedGeneration: generation) }
         // Logged from here, not from the main thread that logs "session state=thinking": the two apart show a busy
         // main thread (field test 1.6, 21/12/2026: 3.0 s from the Enter to "thinking").
         diagnoseMark("thinking")
@@ -2420,7 +2736,7 @@ public actor SessionCoordinator {
                 observationIsPartial = true
                 observationIsControls = true
                 await emitTiming(stage: .snapshotUpdated, detail: "controls")
-            } else if !mayBeAPlayers, createdItemApplication == nil, turnConversation == nil,
+            } else if !mayBeAPlayers, createdItemApplication == nil, turnConversation == nil, !isAboutAText, place == nil,
                let glance = await glanceForNewRequest(transcript) {
                 try Task.checkCancellation()
                 initialObservation = glance.update
@@ -2429,7 +2745,7 @@ public actor SessionCoordinator {
                 observationIsGlance = true
                 observationIsUnanswered = glance.isUnanswered
                 await emitTiming(stage: .snapshotUpdated, detail: "glance")
-            } else if !mayBeAPlayers, createdItemApplication == nil, turnConversation == nil,
+            } else if !mayBeAPlayers, createdItemApplication == nil, turnConversation == nil, !isAboutAText, place == nil,
                       let read = await screenWithoutPicture(transcript) {
                 try Task.checkCancellation()
                 initialObservation = read.update
@@ -2445,6 +2761,7 @@ public actor SessionCoordinator {
                 observationLacksPicture = screen.lacksPicture
                 await emitTiming(stage: .snapshotUpdated, detail: "initial")
             }
+            turnFrontBefore = spoken?.frontBefore ?? initialObservation.metadata?.focusedApp ?? initialObservation.snapshot.app
 
             if let whichOne, case let .picks(pick) = whichOne.reply {
                 let screen = initialObservation.snapshot
@@ -2456,8 +2773,8 @@ public actor SessionCoordinator {
                 try Task.checkCancellation()
                 if turnChosenItem == nil {
                     diagnose("which one: another page, or the mouse on none")
-                    guard whichOne.heard.origin != .openMicrophone else {
-                        // Without the question, the open microphone takes these words for a talk.
+                    guard whichOne.heard.origin != .openMicrophone || whichOne.isNamed else {
+                        // Without the question and the name, the open microphone takes these words for a talk.
                         await dependencies.router.cancelSpeculation()
                         launchDetachedTeardownIfActive(generation: generation)
                         guard canContinueGeneration(generation) else { return }
@@ -2472,10 +2789,20 @@ public actor SessionCoordinator {
                 }
             }
 
+            if turnItem == nil, createdItemApplication == nil, turnRequestedNewItem == nil, let opened = spoken?.opened,
+               let instruction = DirectWriteRequest.instruction(fromRemainder: Self.droppingLeadingConnector(transcript.text)) {
+                // Live speech opened the application, and the rest only writes: it is for a new item there.
+                (turnOpenedApplication, turnLaunchedIt) = (opened, spoken?.launched == true)
+                switch await makePage(for: instruction, of: transcript, turnDeadline: turnDeadline, executedSteps: &executedSteps, generation: generation) {
+                case .ready: break
+                case .ended: return
+                case .model: (turnOpenedApplication, turnLaunchedIt) = (nil, false)
+                }
+            }
             // Live speech already created the note this request writes into: the rest is written
             // straight into it, before any routing, when that app is still in front with an empty editable
             // field in focus. Otherwise the request is routed as usual.
-            if createdItemApplication != nil,
+            if createdItemApplication != nil || turnItem != nil,
                let outcome = await directWriteIfReady(
                    transcript: transcript, turnDeadline: turnDeadline,
                    executedSteps: &executedSteps, generation: generation, afterLiveSpeech: true
@@ -2501,12 +2828,46 @@ public actor SessionCoordinator {
                 var asked = transcript
                 asked.text = requestText
                 diagnose("planner continues after a question exchanges=\(conversation.exchanges.count)")
+                turnWritesWhereTheyAre = conversation.hint != nil
                 await handOffToPlanner(
                     transcript: asked, turnDeadline: turnDeadline, executedSteps: &executedSteps,
-                    generation: generation, note: PlannerRoundPolicy.answeredQuestionNote(conversation.exchanges)
+                    generation: generation, note: PlannerRoundPolicy.answeredQuestionNote(conversation.exchanges), hint: conversation.hint
                 )
                 return
             }
+
+            if let place, await write(in: place, transcript: transcript, turnID: turnID, turnDeadline: turnDeadline,
+                                      executedSteps: &executedSteps, generation: generation) { return }
+            if isAboutAText {
+                var readings = writing == nil ? [] : [whatIsAskedOfAText(transcript, on: currentObservation?.snapshot)].compactMap { $0 }
+                if let (asked, text) = readings.first, let text, await isElsewhere(text, for: asked) {
+                    // What was written in one note goes in no other, nor to the model because of it.
+                    for index in turnEarlier.indices { turnEarlier[index].text = nil }
+                    diagnose("text asked of another field")
+                    readings = [whatIsAskedOfAText(transcript, on: currentObservation?.snapshot)].compactMap { $0 }
+                }
+                guard canContinueGeneration(generation) else { return }
+                // "Mais um parágrafo" is more of what they have there, before it is a new text.
+                if let ofTheirText, readings.first?.text == nil { readings.insert((ofTheirText, nil), at: 0) }
+                for (asked, text) in readings
+                where await write(asked, about: text, transcript: transcript, turnID: turnID, turnDeadline: turnDeadline,
+                                  executedSteps: &executedSteps, generation: generation) { return }
+                // "Um poema maior" is a new one, with none there.
+                if let ofTheirText, !readings.contains(where: { $0.asked.kind == .compose }),
+                   await askToChange(ofTheirText, transcript: transcript, turnDeadline: turnDeadline, executedSteps: &executedSteps, generation: generation) { return }
+            } else if isANewRequest, place == nil, dependencies.recentRequest.conversation.isForSomebodyThere(
+                transcript, on: currentObservation?.snapshot, now: timeSource.now(), with: FastPathEngine(appResolver: applicationResolver)) {
+                // Said too late for the text it would change, and of nothing else that is there: no model is asked whom it was for.
+                diagnose("set aside reason=tooLateForTheText")
+                await dependencies.router.cancelSpeculation()
+                return await endUnaddressed(refused: false, generation: generation)
+            }
+            // A model that goes on with the item made while the person spoke is held to it as to one of its own.
+            turnRequestedNewItem = turnRequestedNewItem ?? turnItem?.kind
+            // "Resume essa página nas notas" too is for a new note, and not for the one the application opens on.
+            if isANewRequest, turnRequestedNewItem == nil, transcript.origin.isDeliberate || !transcript.mayBeTheLoudspeaker,
+               let asked = FastPathEngine(appResolver: applicationResolver).placeForWhatIsShown(in: transcript.text),
+               WritingPlan.editor(on: currentObservation, named: .named(asked.name)) == nil { turnRequestedNewItem = asked.kind }
 
             // A request about a position or a control of a player whose controls are hidden: the pointer brings
             // them back and the screen is read again, before anyone decides on it.
@@ -2538,9 +2899,10 @@ public actor SessionCoordinator {
                     return
                 }
             }
-            turnIsAboutPlayer = PlayerControls.need(of: transcript) != nil
-            if let need = PlayerControls.need(of: transcript),
-               PlayerControls.isMissing(need, in: initialObservation.snapshot),
+            // Nor does the pointer move for them.
+            let need = isUnaddressed ? nil : PlayerControls.need(of: transcript)
+            turnIsAboutPlayer = need != nil
+            if let need, PlayerControls.isMissing(need, in: initialObservation.snapshot),
                need != .relativePosition || PlayerControls.player(in: initialObservation.snapshot) != nil {
                 var revealed = false
                 if let player = PlayerControls.player(in: initialObservation.snapshot) {
@@ -2608,6 +2970,19 @@ public actor SessionCoordinator {
                 }
             }
 
+            // What other people will read is not chosen on half a page: it is read once more, and what is still in doubt is asked.
+            if case let .item(request)? = turnIntent, turnChosenItem == nil, routingObservation.snapshot.truncated,
+               ItemButtonFinder(routingObservation.snapshot).mayBeAnother(request, pointer: await pointerForItem()),
+               let again = try? await dependencies.observer.readNow() {
+                try Task.checkCancellation()
+                routingObservation = again
+                currentObservation = again
+                turnReadItsPageAgain = true
+                diagnose("item page read again cut=\(again.snapshot.truncated)")
+                route = nil
+                await dependencies.router.cancelSpeculation()
+            }
+
             // A single-use second decision: when the first action of a batch was refused because its target
             // changed, nothing has been done yet, so the request is routed again from the new screen.
             let redecisionReason = try await routeAndExecute(
@@ -2662,6 +3037,7 @@ public actor SessionCoordinator {
             await emitTiming(stage: .turnFinished, turnID: turnID, detail: cancellationFinishDetail(generation: generation))
         } catch {
             guard !Task.isCancelled, activeTurnGeneration == generation else { return }
+            if isUnaddressed, state == .idle { return await endUnaddressed(refused: false, generation: generation) }
             launchDetachedTeardownIfActive(generation: generation)
             await publishFailure(error, detail: appText("Não consegui concluir o pedido.", "I couldn't complete the request."), expectedGeneration: generation)
             await emitTiming(stage: .turnFinished, turnID: turnID, detail: "error")
@@ -2679,6 +3055,7 @@ public actor SessionCoordinator {
         launchDetachedTeardownIfActive(generation: generation)
         if let shown = await showAnswer(PlannerAnswer(text: told.text, readsScreen: false), isComplete: true, generation: generation) {
             turnReply = .answered(shown)
+            turnText = .init(whole: shown)
             turnThread = told.thread
             await speakReply(shown, generation: generation)
         }
@@ -2714,9 +3091,14 @@ public actor SessionCoordinator {
     private func rememberTurn(ending detail: String?) async {
         guard !turnIsSmallTalk, let said = turnRequest?.transcript, turnRequest?.generation == activeTurnGeneration else { return }
         let conversation = dependencies.recentRequest.conversation, now = timeSource.now()
+        // With a local last step the screen after it is still to come: the place is the one it acted on, or the app it opened.
+        let screen = currentObservation ?? turnActedOn, app = screen?.snapshot.app ?? turnOpenedApplication
+        let isPrivate = screen.map(Self.isPrivate) ?? Self.isPrivate(app)
         // Talk nobody asked for, and what the person took back, say nothing about what comes next.
-        if ["ignored", "declined"].contains(detail) || detail?.hasPrefix("interrupted") == true { return }
-        let app = currentObservation?.snapshot.app
+        if ["ignored", "declined"].contains(detail) || detail?.hasPrefix("interrupted") == true {
+            if let screen { forgetWhereItIsPrivate(screen) }
+            return
+        }
         if suspiciousPage.markedFront != nil || turnScreenInstructionScore >= SafetyPolicy.default.injectionTaintThreshold
             || SurfaceClassifier.isPasswordManagerSurface(app: app) || !turnWithheldKinds.isEmpty {
             conversation.forget()
@@ -2729,8 +3111,9 @@ public actor SessionCoordinator {
             thread = conversation.thread(of: said.text, answered: text, locale: said.locale, wakeWords: wakeWords)
         }
         // A sum or the time comes from no page.
+        if thread == nil, isPrivate { return conversation.forgetExchanges() }
         if thread == nil, await isAboutMoney() {
-            conversation.forget()
+            conversation.forgetWhatWasSaid()
             return
         }
         if let turnReply {
@@ -2743,8 +3126,29 @@ public actor SessionCoordinator {
             let steps = await currentTurnHistory().filter { $0.outcome == .success }.compactMap(shortLine)
             outcome = steps.isEmpty ? .notDone : .did(Array(steps.prefix(4)))
         }
-        conversation.note(.init(said: said.text, outcome: outcome, thread: thread), at: now, begun: turnTimesForgotten)
+        turnText?.keepOwner(from: turnEarlier.compactMap(\.text))
+        let earlier = turnText.flatMap { textBefore($0, asked: said.text) }
+        if var typed = turnText, let left = await textLeft(of: typed, with: earlier?.whole, typedIn: turnTextPlace) {
+            (typed.whole, typed.start, typed.isMoreOfTheLast) = (left.whole, left.start, left.isMoreOfAnother)
+            if left.isMoreOfAnother, let earlier {
+                // A line more in a text of the person's leaves it theirs, and the title above it is still its title.
+                (typed.isOfThePerson, typed.hasTitle) = (typed.isOfThePerson || earlier.isOfThePerson, earlier.hasTitle)
+            }
+            turnText = typed
+        }
+        if turnText?.isAPieceOfAnother == true { turnText = nil }
+        let exchange = RecentConversation.Exchange(said: said.text, outcome: outcome, thread: thread, text: turnText)
+        if outcome == .notDone, turnPageLookedAt == nil, let snapshot = currentObservation?.snapshot, let provider = dependencies.gateContextEnrichmentProvider {
+            // No step made the gate look at the page, and what was asked there may be about money. It is kept once that is known.
+            lateLook = Task.detached(priority: .utility) { [begun = turnTimesForgotten, cleared = conversation.timesCleared] in
+                if await Self.isOfMoney(snapshot, provider) { return conversation.forgetWhatWasSaid() }
+                conversation.note(exchange, at: now, begun: begun, cleared: cleared)
+            }
+            return
+        }
+        conversation.note(exchange, at: now, begun: turnTimesForgotten)
         diagnose("conversation exchanges=\(conversation.exchanges(now: now).count)")
+        if turnReply == nil, turnText == nil, let screen { forgetWhereItIsPrivate(screen) }
         if case let .clock(_, language)? = thread {
             // The next words may bring a place: its name has to be known before they are judged.
             let places = conversation.clock.places
@@ -2752,13 +3156,57 @@ public actor SessionCoordinator {
         }
     }
 
-    /// Whether what this turn told may come from a bank's page or a checkout.
+    /// Whether this turn may be about a bank's page or a checkout. The gate looked at the page under each step: only what was told
+    /// or typed from a later reading needs another look, which takes a moment on a long page.
     private func isAboutMoney() async -> Bool {
-        guard turnReply != nil, let snapshot = currentObservation?.snapshot else { return false }
+        if turnWasOnMoney { return true }
+        guard turnReply != nil || turnText != nil, let observation = currentObservation, observation.generation != turnPageLookedAt,
+              let provider = dependencies.gateContextEnrichmentProvider else { return false }
+        return await Self.isOfMoney(observation.snapshot, provider)
+    }
+
+    private static func isOfMoney(_ snapshot: AccessibilitySnapshot, _ provider: any StepGateContextEnrichmentProvider) async -> Bool {
+        isOfMoney(await look(at: snapshot, provider))
+    }
+
+    private static func look(at snapshot: AccessibilitySnapshot, _ provider: any StepGateContextEnrichmentProvider) async -> StepGateContextEnrichment {
         // Only the page is asked about: the step is never run.
-        let flows = await dependencies.gateContextEnrichmentProvider?.enrichment(
-            for: ActionStep(id: UUID(), action: .wait(milliseconds: 0), origin: .fastPath), snapshot: snapshot).sensitiveFlows
-        return flows?.isDisjoint(with: [.banking, .checkout]) == false
+        await provider.enrichment(for: ActionStep(id: UUID(), action: .wait(milliseconds: 0), origin: .fastPath), snapshot: snapshot)
+    }
+
+    private static let moneyFlows: Set<SensitiveFlow> = [.banking, .checkout]
+
+    /// Whether the page shows that money moves there. What only its name suggests is for the gate to ask about.
+    private static func isOfMoney(_ enrichment: StepGateContextEnrichment) -> Bool {
+        !enrichment.sensitiveFlows.subtracting(enrichment.hintedFlows).isDisjoint(with: moneyFlows)
+    }
+
+    /// A password manager, a password being typed or a terminal in front: no talk of somebody nearby takes that to a model.
+    private static func isPrivate(_ screen: ObservationUpdate) -> Bool {
+        TurnRouterEngine.showsSecrets(RoutingContext(snapshot: screen.snapshot, observationMetadata: screen.metadata))
+            || isPrivate(screen.snapshot.app) || isPrivate(screen.metadata?.focusedApp)
+    }
+
+    private static func isPrivate(_ app: AppRef?) -> Bool {
+        SurfaceClassifier.isPasswordManagerSurface(app: app) || SurfaceClassifier.isShellSurface(app: app)
+    }
+
+    /// Nothing said before is gone on with once such a place, a bank's page or a checkout is in front. The page is asked about
+    /// behind the request, which waits for none of this, and even when its session is over by then.
+    private func forgetWhereItIsPrivate(_ screen: ObservationUpdate) {
+        let conversation = dependencies.recentRequest.conversation
+        if Self.isPrivate(screen) { return conversation.forgetExchanges() }
+        if let looked = turnPageLookedAt, looked != 0, screen.generation == looked {
+            // The gate has already told what this one is about.
+            if turnWasOnMoney { conversation.forgetExchanges() }
+            return
+        }
+        guard let provider = dependencies.gateContextEnrichmentProvider, let kept = conversation.lastKept else { return }
+        Task {
+            // What was said since then was kept with a look at its own place.
+            guard await Self.isOfMoney(screen.snapshot, provider), conversation.lastKept == kept else { return }
+            conversation.forgetExchanges()
+        }
     }
 
     /// A step done, with the name of what it acted on in place of a reference that says nothing later.
@@ -2803,10 +3251,29 @@ public actor SessionCoordinator {
                 observation = currentObservation ?? observation
             }
         }
+        if transcript.goesOn == .perhaps {
+            var isPrivate = Self.isPrivate(observation), forgets = isPrivate
+            if !isPrivate, let provider = dependencies.gateContextEnrichmentProvider {
+                let page = await Self.look(at: observation.snapshot, provider)
+                // A word in the name of the page is enough to keep words in doubt from a model.
+                isPrivate = !page.sensitiveFlows.isDisjoint(with: Self.moneyFlows)
+                forgets = Self.isOfMoney(page)
+            }
+            if isPrivate {
+                diagnose("words in doubt over a private place: asked of no model")
+                if forgets { dependencies.recentRequest.conversation.forgetExchanges() }
+                await endUnaddressed(refused: false, generation: generation)
+                return nil
+            }
+            try Task.checkCancellation()
+        }
         let remainingTime = remainingDuration(until: turnDeadline)
+        // The picture is of the whole display, and what is beside the window in front was looked at by nobody. For words in doubt the list
+        // of that window is enough to tell whom they are for; once they are taken, the next rounds see what those of any request do.
+        let pictured = transcript.goesOn == .perhaps ? nil : observation
         var routingContext = RoutingContext(
             snapshot: typedIntoHiddenFields.annotating(observation.snapshot),
-            screenImage: observation.image,
+            screenImage: pictured?.image,
             history: history,
             iteration: 0,
             remainingSteps: max(0, configuration.maxStepsPerTurn - executedSteps),
@@ -2816,11 +3283,11 @@ public actor SessionCoordinator {
             snapshotGeneration: observation.generation,
             replanReason: redecisionReason,
             // Geometry and metadata travel with the image/snapshot from the same observation.
-            screenImageFrameInPoints: observation.imageFrameInPoints,
+            screenImageFrameInPoints: pictured?.imageFrameInPoints,
             observationMetadata: observation.metadata
         )
         routingContext.earlier = turnEarlier
-        routingContext.pictureCheck = pictureCheck(for: observation)
+        routingContext.pictureCheck = pictureCheck(for: pictured)
         if PlayerControls.playsOrPauses(transcript) {
             routingContext.audioPlaying = await dependencies.mediaPlayback?.isAudioPlaying()
         }
@@ -2831,6 +3298,8 @@ public actor SessionCoordinator {
         routingContext.recentRequestLine = dependencies.recentRequest.line(now: timeSource.now())
         turnMediaPosition = await mediaPosition(on: observation.snapshot)
         routingContext.mediaPosition = turnMediaPosition
+        routingContext.plannerHint = await newItemHint(for: transcript, generation: generation)
+        try Task.checkCancellation()
 
         let route = try await dependencies.router.route(
             transcript: transcript,
@@ -2846,6 +3315,10 @@ public actor SessionCoordinator {
             guard canContinueGeneration(generation) else { return nil }
             if turnUntoldFailure != nil {
                 await endWithUntoldFailure(generation: generation)
+                return nil
+            }
+            if transcript.goesOn == .perhaps {
+                await endUnaddressed(refused: false, generation: generation)
                 return nil
             }
             launchDetachedTeardownIfActive(generation: generation)
@@ -2959,11 +3432,13 @@ public actor SessionCoordinator {
         // about which app was meant). It goes on the pill, not only to the speaker, which may be off.
         if steps.isEmpty, let reply = spokenReply?.trimmingCharacters(in: .whitespacesAndNewlines), !reply.isEmpty {
             guard !Task.isCancelled, activeTurnGeneration == generation else { return nil }
-            keepTheQuestion(about: transcript)
+            let asks = keepTheQuestion(about: transcript)
+            if asks { rememberAsking(reply) }
             launchDetachedTeardownIfActive(generation: generation)
             await presentFailure(reply, generation: generation)
             guard canContinueGeneration(generation) else { return nil }
-            await emitTiming(stage: .turnFinished, detail: "replied")
+            // As the model's question: the typing field waits for the answer.
+            await emitTiming(stage: .turnFinished, detail: asks ? "ask" : "replied")
             await transition(to: .idle, detail: nil, expectedGeneration: generation)
             return nil
         }
@@ -3007,11 +3482,14 @@ public actor SessionCoordinator {
                     return nil
                 }
             }
-            if await shouldHandOffCommandNToPlanner(before: step, generation: generation) {
+            let readiness = await placeNewItem(step, of: transcript, onlyMakes: true, turnDeadline: turnDeadline,
+                                               executedSteps: &executedSteps, generation: generation)
+            if case .ended = readiness { return nil }
+            if case .model = readiness {
                 guard !Task.isCancelled, activeTurnGeneration == generation else { return nil }
                 // The planner is given a screen, waited for and read in full.
-                if observationIsPartial, index > 0,
-                   let updated = try? await reobserveForLoop(after: steps[index - 1].action) {
+                if observationIsPartial,
+                   let updated = try? await (index > 0 ? reobserveForLoop(after: steps[index - 1].action) : currentObservationForLoop()) {
                     guard !Task.isCancelled, activeTurnGeneration == generation else { return nil }
                     currentObservation = updated
                 }
@@ -3023,7 +3501,9 @@ public actor SessionCoordinator {
                 )
                 return nil
             }
-            if openItemWriteRefusal(for: step) != nil {
+            // What was dictated for the item just made goes in it, or nowhere.
+            if await endsWithoutTheItem(step, before: steps[(index + 1)...], generation: generation) { return nil }
+            if await openItemKept(from: step, generation: generation) != nil {
                 // M8: a batch has no new round to make the item first; nothing is written into the one open.
                 diagnose("step refused action=\(LoopDiagnostics.verb(of: step.action)) origin=\(step.origin.rawValue) reason=newItemNotCreated; batch stopped")
                 let outcome: ActionOutcome = .failed(reason: Self.newItemNotCreatedReason)
@@ -3197,8 +3677,12 @@ public actor SessionCoordinator {
 
     // MARK: - One item of the screen
 
-    /// The step the person last said yes to.
-    private var lastApprovedStep: UUID?
+    /// The step the person last said yes to, and the question they answered.
+    private var lastApproved: (step: UUID, question: String)?
+    /// The step being run on an item: a question about it knows what it asks.
+    private var itemStep: (id: UUID, flow: ItemFlow)?
+    /// The step on an item that got its yes and is judged again on a new reading, and what the yes was for.
+    private var approvedItemStep: (id: UUID, evaluation: SafetyEvaluation?)?
 
     /// Where the person points, for "esse": asked only for a request about an item.
     private func pointerForItem() async -> Point? {
@@ -3207,10 +3691,128 @@ public actor SessionCoordinator {
     }
 
     /// The turn ends asking which item: a short answer goes on with it (`ItemQuestion`). An answer is not asked about again.
-    private func keepTheQuestion(about transcript: Transcript) {
+    /// Returns whether a question waits.
+    private func keepTheQuestion(about transcript: Transcript) -> Bool {
         guard turnChosenItem == nil, case let .item(request)? = turnIntent, !request.lacksText, let screen = currentObservation?.snapshot,
-              case let .several(items) = ItemButtonFinder(screen).find(request, pointer: turnPointer) else { return }
-        dependencies.recentRequest.ask(ItemQuestion(request, said: transcript.text, by: currentSpeaker, items: items, on: screen), at: timeSource.now())
+              case let .several(items) = ItemButtonFinder(screen).find(request, pointer: turnPointer),
+              let question = ItemQuestion(request, said: transcript.text, by: currentSpeaker, items: items, on: screen) else { return false }
+        dependencies.recentRequest.ask(question, at: timeSource.now())
+        return true
+    }
+
+    /// The conversation keeps that this was asked. Not the words, when they are of the ones it never keeps: it would forget
+    /// everything, and with it the question, before anybody answers.
+    private func rememberAsking(_ question: String) {
+        let asked = RecentConversation.Exchange.Outcome.asked(question)
+        turnReply = RecentConversation.isSensitive(.init(said: "", outcome: asked, thread: nil)) ? nil : asked
+    }
+
+    /// The acts that others will see in what was asked for, and whose items were said for each. A request for one item alone says it by
+    /// itself; in any other, only an act with a name counts.
+    private var askedOfItems: [(request: ItemRequest, owners: [[String]])] {
+        if case let .item(request)? = turnIntent { return request.action.isSeenByOthers ? [(request, [request.which.name].compactMap(\.self))] : [] }
+        guard let text = currentRequestText else { return [] }
+        let isTyped = turnRequest?.transcript.origin == .typed
+        return ItemRequest.Action.allCases.filter(\.isSeenByOthers).map { ItemRequest.mention(of: $0, in: text, isTyped: isTyped) }.filter { !$0.owners.isEmpty }
+    }
+
+    /// The model may be the one that finds the item. The question says whose it is all the same, and half a page is as little to go by.
+    /// Somebody else's than who was said is asked about before other people see it, whatever the words of the request release.
+    private func knowingTheItem(_ step: ActionStep, pressing button: ScreenElement?, asking question: String?) -> (step: ActionStep, question: String?) {
+        guard question == nil, step.origin == .planner, Self.presses(step.action), let button, let screen = currentObservation?.snapshot else { return (step, question) }
+        guard let (flow, owners) = askedOfItems.lazy.compactMap({ asked in
+            ItemFlow(asked.request, button: button.id, on: screen).map { ($0, asked.owners) }
+        }).first else { return (step, question) }
+        let request = flow.request, finder = ItemButtonFinder(screen), isAlone = turnIntent == .item(request)
+        let isToDo = request.action == .comment || flow.item.isDone == request.undoes
+        // In a sentence of any other kind the name may be of who writes in a chat: only what is known to be by somebody else is asked about.
+        let isAnothers = (isAlone || flow.item.isPerson) && !owners.isEmpty && owners.allSatisfy { finder.isAnothers(flow.item, than: $0, in: currentRequestText) }
+        guard isAnothers || isAlone && request.action.publishes && isToDo else { return (step, question) }
+        var known = step
+        known.mayBeAnotherItem = isAnothers || finder.mayBeAnother(request, pointer: turnPointer)
+        // Done already, the press takes it back: the gate's own question says which button that is.
+        guard isToDo || flow.item.isDone == nil else { return (known, question) }
+        itemStep = (step.id, flow)
+        return (known, flow.question())
+    }
+
+    /// The question of a reply held only because its screen came cut again: were that all of it, the press would go. Asked about now, it is
+    /// asked once, for all of it, and a yes covers sending that text there (`actOnItem`).
+    private func questionOfAll(_ step: ActionStep, heldBy decision: StepGateDecision, in context: StepGateContext) async -> String? {
+        guard step.opensAReply, case .confirm = decision, context.snapshot?.truncated == true, let itemStep, itemStep.id == step.id else { return nil }
+        var whole = context
+        whole.snapshot?.truncated = false
+        guard case .allow = await dependencies.gate.evaluate(step: step, context: whole) else { return nil }
+        return itemStep.flow.question(ofAll: true)
+    }
+
+    /// A scroll over a button presses nothing, nor does a Tab from it.
+    private static func presses(_ action: Action) -> Bool {
+        switch action {
+        case .click, .performElementAction: true
+        case let .press(combo): combo.modifiers.isEmpty && ["return", "space"].contains(combo.key)
+        default: false
+        }
+    }
+
+    /// The button of an item that a click by position lands on: whose it is counts as much as when the model names the button.
+    private func itemButton(under action: Action, hits: [ObservedHit]) -> ScreenElement? {
+        guard case let .click(.point(point), _, _) = action else { return nil }
+        let asked = askedOfItems
+        guard !asked.isEmpty, let screen = currentObservation?.snapshot else { return nil }
+        let finder = ItemButtonFinder(screen)
+        return asked.lazy.compactMap { finder.button(at: point, hitting: hits.first?.id, for: $0.request.action) }.first
+    }
+
+    /// `step` after its yes, on the screen as it is now: the yes is for the item of the question, wherever it is by then. Only after a
+    /// question, so what asks none is as quick as it was. Nil when that item is not there: nothing is pressed, and the person hears it.
+    private func onTheItemAskedAbout(_ step: ActionStep, generation: UInt64) async -> ActionStep? {
+        guard var flow = itemStep?.flow else { return step }
+        var asked: ItemFlow.Asked?
+        // Once more when it is not there: the page may be drawing, or have been read only halfway.
+        for isLast in [false, true] {
+            if let update = try? await dependencies.observer.readNow(), canContinueGeneration(generation) {
+                currentObservation = update
+                asked = flow.buttonAskedAbout(on: update.snapshot)
+            }
+            if case .press? = asked { break }
+            guard !isLast, (try? await timeSource.sleep(timeSource.now().advanced(by: ItemFlow.pollInterval))) != nil else { break }
+        }
+        guard canContinueGeneration(generation) else { return nil }
+        guard case let .press(button)? = asked else {
+            diagnose("item gone after the yes stage=\(flow.stage.rawValue)")
+            let outcome: ActionOutcome = .failed(reason: "the item asked about is not there any more")
+            await dependencies.journal.record(step: step, outcome: outcome, duration: .zero, effectApplied: false)
+            await dependencies.eventBus.publish(.stepFinished(step, outcome))
+            let message = switch asked {
+            case .alreadyDone?: flow.alreadyDoneMessage()
+            case .none: appText("Não consegui observar a tela.", "I couldn't read the screen.")
+            default: flow.goneMessage()
+            }
+            await presentFailure(message, generation: generation)
+            return nil
+        }
+        itemStep = (step.id, flow)
+        var again = step
+        again.action = switch step.action {
+        case let .click(_, side, count): .click(target: .element(button.id), button: side, count: count)
+        case let .performElementAction(_, name): .performElementAction(button.id, name: name)
+        case .press: ItemFlow.press(button)
+        default: step.action
+        }
+        again.provenance = StepProvenance(
+            referencedElementIDs: [button.id], textFromScreen: step.provenance?.textFromScreen == true,
+            snapshotGeneration: currentObservation?.generation ?? 0)
+        return again
+    }
+
+    /// Whether `step` already has the yes for all that `evaluation` asks about.
+    private func hasItsYes(_ step: ActionStep, for evaluation: SafetyEvaluation?) -> Bool {
+        guard let approved = approvedItemStep, approved.id == step.id else { return false }
+        approvedItemStep = nil
+        guard let now = evaluation, let then = approved.evaluation else { return evaluation == nil }
+        return now.risk <= then.risk && Set(now.reasons).isSubset(of: then.reasons)
+            && (now.voiceConfirmationAllowed || !then.voiceConfirmationAllowed)
     }
 
     /// Presses the button of an item and goes on with what it opens (`ItemFlow`), with no model. Each step has its own
@@ -3229,11 +3831,16 @@ public actor SessionCoordinator {
         var next: ActionStep? = opening
         // A quick reading may leave a draft out: held on it, the press is decided again on the whole screen.
         if observationIsControls { next?.opensAReply = false }
+        // A comment asks once, when it is sent.
+        if request.action == .comment { next?.mayBeAnotherItem = false }
         while let step = next {
             next = nil
+            itemStep = (step.id, flow)
             let result = await runSingleStep(
                 step, turnDeadline: turnDeadline, executedSteps: &executedSteps, generation: generation,
-                reobserveAfter: false, asking: flow.question())
+                reobserveAfter: false, asking: flow.question(), mayDecideAgain: mayRedecide && step.id == opening.id)
+            // Asked about, it was read again.
+            if let now = itemStep, now.id == step.id { flow = now.flow }
             if step.id == opening.id, mayRedecide, case let .failure(reason, userMessage, true, _) = result {
                 turnUntoldFailure = userMessage
                 return reason
@@ -3255,8 +3862,11 @@ public actor SessionCoordinator {
             switch end {
             case let .run(action):
                 var following = self.step(on: action, origin: .planner)
-                // The menu's "Repostar" is the act the person has just said yes to.
-                following.finishesWhatWasApproved = flow.stage == .choosing && lastApprovedStep == opening.id
+                // The menu's "Repostar" is the act the person has just said yes to. So is sending a reply, when what they answered was
+                // this very question, with this text and whose item it is, and not whether to open it.
+                let answered = lastApproved.flatMap { $0.step == opening.id ? $0.question : nil }
+                following.finishesWhatWasApproved = answered != nil && (flow.stage == .choosing || flow.stage == .publishing && answered == flow.question())
+                following.mayBeAnotherItem = flow.stage == .publishing && opening.mayBeAnotherItem && !following.finishesWhatWasApproved
                 next = following
             case .done:
                 await presentNotice(flow.doneMessage(), generation: generation, state: .acting)
@@ -3425,6 +4035,38 @@ public actor SessionCoordinator {
         return TabSearch.comparable(was) == TabSearch.comparable(now)
     }
 
+    /// Whether what was in front as the model was asked about words in doubt still is. Nothing shows that they are being judged, so
+    /// whoever is there goes on working, and a key goes to the window of the moment.
+    private func isStillInFront(_ asked: AccessibilitySnapshot?, generation: UInt64) async -> Bool {
+        guard let asked else { return false }
+        let now: AccessibilitySnapshot
+        if let glance = await dependencies.observer.glance() {
+            now = glance.snapshot
+        } else {
+            // No window, a dialog of the system or a password field: the glance leaves them to a whole reading.
+            guard let whole = try? await reobserveForLoop(after: .wait(milliseconds: 0), picture: false),
+                  activeTurnGeneration == generation, !Self.isPrivate(whole) else { return false }
+            currentObservation = whole
+            observationLacksPicture = true
+            now = whole.snapshot
+        }
+        if let isTheSame = FrontWindow.isTheSame(now, as: asked) { return isTheSame }
+        if let tab = FrontWindow.tab(of: asked), let isSelected = await dependencies.observer.isStillSelected(tab) { return isSelected }
+        return FrontWindow.hasTheSameTitle(now, as: asked)
+    }
+
+    /// The words were for somebody else in the room. Nothing is shown, said or kept of them, and the open window goes on.
+    /// `refused`: the model said so. With no answer of it, nothing says that people are talking there.
+    private func endUnaddressed(refused: Bool, generation: UInt64) async {
+        guard canContinueGeneration(generation) else { return }
+        if refused { dependencies.recentRequest.conversation.noteNotForIt() }
+        launchDetachedTeardownIfActive(generation: generation)
+        await emitTiming(stage: .turnFinished, detail: "ignored")
+        guard canContinueGeneration(generation) else { return }
+        currentRequestText = nil
+        await endRequestWithNothingToDo()
+    }
+
     private func executePlannerLoop(
         transcript: Transcript,
         initialStream: AsyncThrowingStream<PlannedStep, Error>,
@@ -3507,11 +4149,19 @@ public actor SessionCoordinator {
         var lastActed: Action?
         // The same step with where it was taken, so that a new round does not do it again.
         var worked: [RepeatedStepGuard.Worked] = []
+        var screenBeforeLastActed: AccessibilitySnapshot?
         var repeatRefused = false
         // The screen before the last page was opened, and whether its results were already waited for.
         var screenBeforeOpening: AccessibilitySnapshot?
         var resultsAwaited = false
         var waits = WaitingAnswers(request: transcript.text)
+        // Nobody knows yet whether the words are for the assistant: the first line of the model that serves them says that they are.
+        var isUnaddressed = transcript.goesOn == .perhaps
+        // "Quanto custa isso?", and what goes on with an answer. Words in return for anything else ("que barulho") are only talk.
+        let mayBeAnswered = transcript.text.contains("?") || StandaloneQuestion.searchWords(transcript.text).isQuestion
+            || turnEarlier.last.map { $0.isAboutAnAnswer || $0.asks } == true
+        // What the model ends with is held against what was seen: one new round for the whole request.
+        var ends = EndCheck.Watch(request: transcript.text, copiesBefore: dependencies.clipboardChanges?(), after: turnEarlier.last)
 
         while let stream = currentStream, !Task.isCancelled, activeTurnGeneration == generation {
             if timeSource.now() >= turnDeadline {
@@ -3537,6 +4187,7 @@ public actor SessionCoordinator {
             var clickedThePage = false
             let screenWhenAnswered = currentObservation?.snapshot
             waits.see(screenWhenAnswered)
+            ends.asked(round: iteration, on: screenWhenAnswered)
             // Read ahead only where the next round can be asked for early.
             let answer = asksAhead ? PlannerAnswerAhead(stream) : nil
             var stepsTaken = 0
@@ -3574,6 +4225,26 @@ public actor SessionCoordinator {
                         await emitTiming(stage: .firstPlannerLine, detail: "iter:\(iteration)")
                     }
 
+                    if isUnaddressed {
+                        switch plannedStep {
+                        case .control(.notForIt), .control(.done), .lineError: break
+                        case .answering where !mayBeAnswered, .control(.answer) where !mayBeAnswered: break reading
+                        case .action, .answering, .control:
+                            guard await isStillInFront(routedScreen, generation: generation) else {
+                                diagnose("words in doubt: what was in front is not there any more")
+                                return await endUnaddressed(refused: false, generation: generation)
+                            }
+                            if let mayTake = dependencies.mayTakeWordsInDoubt, await !mayTake() {
+                                return await endUnaddressed(refused: false, generation: generation)
+                            }
+                            guard canContinueGeneration(generation) else { return }
+                            isUnaddressed = false
+                            // The first that anybody sees of them.
+                            await transition(to: .thinking, detail: transcript.text, expectedGeneration: generation)
+                            listenForStop(during: transcript, generation: generation)
+                        }
+                    }
+
                     switch plannedStep {
                     case let .action(step) where keptStepIDs.contains(step.id):
                         // Kept from an earlier answer (M8): already counted in that answer's reply line.
@@ -3596,6 +4267,9 @@ public actor SessionCoordinator {
                         replyFromModel = true
                         replyVerbs.append("answer")
                         replyCharacters += answer.text.count
+                    case .control(.notForIt):
+                        replyFromModel = true
+                        replyVerbs.append(PlannerPromptBuilder.notForItLine)
                     case .lineError:
                         replyFromModel = true
                         replyVerbs.append("invalid")
@@ -3603,9 +4277,15 @@ public actor SessionCoordinator {
                         break
                     }
 
+                    // A refusal, a failure or a step already told about is what the end of this request says. Words that may be for
+                    // somebody else in the room are never pushed on: a question about them is the careful end.
+                    let mayDoubt = onlyAnswer == nil && untoldRefusal == nil && unrecoveredFailure == nil && !foundDoneWhileSpeaking
+                        && transcript.goesOn != .perhaps
                     if case let .answering(answer) = plannedStep {
-                        // A step refused on the way is what the person will be told: no answer is begun over it.
-                        guard untoldRefusal == nil, unreadableLines.isEmpty else { continue }
+                        // A step refused on the way is what the person will be told: no answer is begun over it. Nor is one that
+                        // will be asked for again.
+                        guard untoldRefusal == nil, unreadableLines.isEmpty,
+                              !mayDoubt || ends.isSpent || doubt(.answer(answer.text), ends, worked: worked) == nil else { continue }
                         await showAnswer(answer, isComplete: false, generation: generation)
                         continue
                     }
@@ -3643,8 +4323,18 @@ public actor SessionCoordinator {
                         }
                     }
 
+                    // An end the screen does not bear out never reaches the person: one new round. `done` waits for the
+                    // answer to be over.
+                    if mayDoubt, !ends.isSpent, let end = EndCheck.End(plannedStep), let found = doubt(end, ends, worked: worked) {
+                        diagnose("planner round=\(iteration) end doubted reason=\(found.name); one new round")
+                        pendingPlannerNote = PlannerRoundPolicy.joinedNotes(pendingPlannerNote, ends.spend(on: found, of: plannedStep))
+                        consecutiveNoProgress = 0
+                        shouldReplan = true
+                        break reading
+                    }
+
                     switch plannedStep {
-                    case .control(.done):
+                    case .control(.done), .control(.notForIt):
                         sawTerminal = true
                         break
 
@@ -3684,6 +4374,12 @@ public actor SessionCoordinator {
                     case let .action(step) where wasDoneWhileSpeaking(step):
                         foundDoneWhileSpeaking = true
                         continue
+
+                    case let .action(step) where excuse(in: step, for: transcript.text) != nil:
+                        // Asked for a text, the model wrote to the person: that is for the pill.
+                        sawTerminal = true
+                        finalAnswer = excuse(in: step, for: transcript.text)
+                        break
 
                     case .action(var step):
                         let isDraftStep = step.origin == .planner && Self.isPlanned(step, before: routedGeneration)
@@ -3734,7 +4430,7 @@ public actor SessionCoordinator {
                             streamExecutableActions += 1
                             continue
                         }
-                        if let openItem = openItemWriteRefusal(for: step) {
+                        if let openItem = await openItemKept(from: step, generation: generation) {
                             // M8: the request asks for a new item and this step would write into the one already
                             // open, with text in it. It never runs; one new round is told to create the item first.
                             let verb = LoopDiagnostics.verb(of: step.action)
@@ -3782,9 +4478,16 @@ public actor SessionCoordinator {
                             shouldReplan = true
                             break
                         }
-                        if await shouldHandOffCommandNToPlanner(before: step, generation: generation) {
+                        let rest = Self.isNewItemShortcut(step.action) ? restForItem(of: transcript) : nil
+                        switch await placeNewItem(step, of: transcript, onlyMakes: rest != nil, writing: rest, turnDeadline: turnDeadline,
+                                                  executedSteps: &executedSteps, generation: generation) {
+                        case .ready:
+                            break
+                        case .model:
                             guard activeTurnGeneration == generation else { return }
                             continue
+                        case .ended:
+                            return
                         }
                         streamExecutableActions += 1
                         if step.origin != .fastPath { modelStepsRunThisAnswer += 1 }
@@ -3794,6 +4497,7 @@ public actor SessionCoordinator {
                             resultsAwaited = false
                         }
                         let doneBefore = executedSteps
+                        let screenBeforeStep = currentObservation?.snapshot
                         // Silent before a request to play: from the first step that acts on, sound is the proof that it is done.
                         let asksToPlay = soundBefore == false && step.origin == .planner
                             && PlaybackRequest.asks(transcript.text, opened: opened)
@@ -3803,6 +4507,7 @@ public actor SessionCoordinator {
                             return
                         }
                         let mayStartTheMedia = mayStartTheMedia(step.action)
+                        let copiesBeforeStep = step.origin == .planner && EndCheck.copies(step.action) ? dependencies.clipboardChanges?() : nil
                         // A local step of a compound request came from no prompt at all: no screen text
                         // went into it, exactly as for the same step on the `.local` route.
                         let flow = await runSingleStep(
@@ -3840,11 +4545,26 @@ public actor SessionCoordinator {
                                 waitedThisAnswer = true
                             } else {
                                 lastActed = step.action
+                                screenBeforeLastActed = screenBeforeStep
                                 worked.append(RepeatedStepGuard.Worked(
                                     action: step.action, scene: turnScenes[step.id] ?? StepScene(),
-                                    changedScreen: lastStepChangedScreen, round: iteration, byModel: step.origin != .fastPath
+                                    changedScreen: lastStepChangedScreen, pictureChange: currentObservation?.changeRatio,
+                                    round: iteration, byModel: step.origin != .fastPath, stepID: step.id
                                 ))
                                 actedThisAnswer = true
+                            }
+                            if let copiesBeforeStep, onlyAnswer == nil, await !wasCopied(since: copiesBeforeStep) {
+                                // The rest of the answer would paste, somewhere else, what was in the clipboard before.
+                                guard canContinueGeneration(generation) else { return }
+                                guard !ends.isSpent else {
+                                    await tellNotDone(.nothingCopied, round: iteration, generation: generation)
+                                    return
+                                }
+                                diagnose("planner round=\(iteration) nothing copied; one new round")
+                                turnScenes[step.id]?.effect = .noEffect
+                                pendingPlannerNote = PlannerRoundPolicy.joinedNotes(pendingPlannerNote, ends.spend(on: .nothingCopied, of: .control(.done)))
+                                shouldReplan = true
+                                break
                             }
                             if asksToPlay, mayStartTheMedia {
                                 actedOnThePage = true
@@ -3857,6 +4577,15 @@ public actor SessionCoordinator {
                                     return
                                 }
                                 guard canContinueGeneration(generation) else { return }
+                            }
+                            // Also after a wait: the page asked for may have been still loading.
+                            if OnePressRequest.isDone(transcript.text, by: worked.last, on: screenBeforeLastActed,
+                                                      leaving: currentObservation?.snapshot) {
+                                diagnose("planner round=\(iteration) the one press asked for is done; turn finished")
+                                launchDetachedTeardownIfActive(generation: generation)
+                                await emitTiming(stage: .turnFinished, detail: "done")
+                                await transition(to: .idle, detail: nil, expectedGeneration: generation)
+                                return
                             }
                             if let turnSkip, step.origin != .fastPath,
                                turnSkip.isDone(on: currentObservation?.snapshot, at: timeSource.now()) {
@@ -3933,6 +4662,7 @@ public actor SessionCoordinator {
                             }
                             failureReplanUsed = true
                             if refused { untoldRefusal = userMessage }
+                            if ExistingTextProtection.isToldToThePlanner(reason) { pendingPlannerNote = PlannerRoundPolicy.joinedNotes(pendingPlannerNote, reason) }
                             lastFailureMessage = userMessage
                             unrecoveredFailure = userMessage
                             pendingFailureReplanReason = reason
@@ -3954,6 +4684,8 @@ public actor SessionCoordinator {
                 return
             } catch {
                 guard !Task.isCancelled, activeTurnGeneration == generation else { return }
+                // With no model to tell, they are for nobody here, as they were.
+                if isUnaddressed { return await endUnaddressed(refused: false, generation: generation) }
                 var message = SpokenMessages.textModelFailure(error)
                 if TextModelRetry.isLate(error) {
                     if lateRetryRound == replyRound {
@@ -4004,6 +4736,8 @@ public actor SessionCoordinator {
             // Release the consumed stream promptly before starting the next iteration.
             currentStream = nil
             answer?.stop()
+            // Not for it, or an answer with nothing in it.
+            if isUnaddressed { return await endUnaddressed(refused: true, generation: generation) }
 
             // The same key over and over: what was asked is done, and the model does not see it. Nothing to tell the person.
             if !sawTerminal, !shouldReplan, unreadableLines.isEmpty,
@@ -4036,6 +4770,12 @@ public actor SessionCoordinator {
                     )
                 }
             }
+
+            // "Abre as Notas e escreve um poema": in a new note, and never in the one it opened on.
+            if !sawTerminal, !shouldReplan, iteration == 0, streamExecutableActions > 0, pendingFailureReplanReason == nil,
+               turnItem == nil, turnOpenedApplication != nil, let instruction = restForItem(of: transcript)?.plan.instruction,
+               case .ended = await makePage(for: instruction, of: transcript, turnDeadline: turnDeadline,
+                                            executedSteps: &executedSteps, generation: generation) { return }
 
             // The request's own local steps are done and only "write …" is left: write it straight into
             // the note they created instead of planning the screen.
@@ -4146,6 +4886,9 @@ public actor SessionCoordinator {
                 } else if let shown = await showAnswer(finalAnswer, isComplete: true, generation: generation) {
                     answered = true
                     turnReply = .answered(shown)
+                    if turnText == nil, !UncertainAnswer.declines(shown) {
+                        turnText = .init(whole: AnswerText.whole(finalAnswer.text), isFromScreen: finalAnswer.readsScreen)
+                    }
                     await speakReply(shown, generation: generation)
                 } else {
                     // Nothing in it could be shown.
@@ -4201,6 +4944,28 @@ public actor SessionCoordinator {
                     await transition(to: .idle, detail: nil, expectedGeneration: generation)
                     return
                 }
+            } else if sawTerminal, onlyAnswer == nil, untoldRefusal == nil, unrecoveredFailure == nil, !foundDoneWhileSpeaking,
+                      let first = doubt(.done, ends, worked: worked) {
+                // The screen may be a moment behind: it is read again before it is held against the model.
+                if first.isReadOnTheScreen {
+                    _ = await readScreenAnew(generation: generation)
+                    guard canContinueGeneration(generation) else { return }
+                }
+                let found = doubt(.done, ends, worked: worked)
+                if let found, !ends.isSpent {
+                    diagnose("planner round=\(iteration) done doubted reason=\(found.name); one new round")
+                    if case .nothingWritten = found, let step = EndCheck.writing(worked)?.stepID, let at = worked.lastIndex(where: { $0.stepID == step }) {
+                        // It may be tried again, in the right place this time.
+                        worked[at].changedScreen = false
+                        turnScenes[step]?.effect = .noEffect
+                    }
+                    pendingPlannerNote = PlannerRoundPolicy.joinedNotes(pendingPlannerNote, ends.spend(on: found, of: .control(.done)))
+                    consecutiveNoProgress = 0
+                    sawTerminal = false
+                } else if let found, found.message != nil {
+                    await tellNotDone(found, round: iteration, generation: generation)
+                    return
+                }
             }
 
             if sawTerminal {
@@ -4253,6 +5018,9 @@ public actor SessionCoordinator {
             var waitedEnough = false
             if waitedThisAnswer, !actedThisAnswer {
                 waitedEnough = waits.waited(before: screenWhenAnswered, after: currentObservation?.snapshot)
+                if waits.wasForNothing {
+                    pendingPlannerNote = PlannerRoundPolicy.joinedNotes(pendingPlannerNote, PlannerRoundPolicy.waitedForNothingNote(after: lastActed))
+                }
             } else {
                 waits.acted()
             }
@@ -4312,6 +5080,10 @@ public actor SessionCoordinator {
                     transcript: transcript,
                     context: nextContext
                 ) else {
+                    if let end = ends.takeBack() {
+                        currentStream = AsyncThrowingStream { $0.yield(end); $0.finish() }
+                        continue
+                    }
                     if keptSteps != nil {
                         // No model to ask for the unreadable step: the kept steps do not run without it.
                         launchDetachedTeardownIfActive(generation: generation)
@@ -4390,6 +5162,31 @@ public actor SessionCoordinator {
         currentObservation = next
         await emitTiming(stage: .snapshotUpdated, detail: "reobserve")
         return true
+    }
+
+    private func doubt(_ end: EndCheck.End, _ ends: EndCheck.Watch, worked: [RepeatedStepGuard.Worked]) -> EndCheck.Doubt? {
+        ends.doubt(end, now: currentObservation?.snapshot, worked: worked, copies: dependencies.clipboardChanges?())
+    }
+
+    /// The model had its one more round, and it is still not done: the person hears that, and never "Pronto".
+    private func tellNotDone(_ doubt: EndCheck.Doubt, round: Int, generation: UInt64) async {
+        diagnose("planner round=\(round) still not done reason=\(doubt.name); told the person")
+        launchDetachedTeardownIfActive(generation: generation)
+        await presentFailure(doubt.message ?? SpokenMessages.plannerGaveNoAction(), generation: generation)
+        guard canContinueGeneration(generation) else { return }
+        await emitTiming(stage: .turnFinished, detail: "failed")
+        await transition(to: .idle, detail: nil, expectedGeneration: generation)
+    }
+
+    /// Whether something was put in the clipboard since `count`. The application writes there a moment after the keys: only a
+    /// copy that did not happen is waited for.
+    private func wasCopied(since count: Int) async -> Bool {
+        guard let changes = dependencies.clipboardChanges else { return true }
+        for _ in 0..<5 {
+            if changes() != count { return true }
+            guard (try? await timeSource.sleep(timeSource.now().advanced(by: .milliseconds(100)))) != nil else { return true }
+        }
+        return changes() != count
     }
 
     /// Reads the screen until the results of the page opened for `url` are there and stop growing between two
@@ -4533,6 +5330,7 @@ public actor SessionCoordinator {
         guard let element, !SurfaceClassifier.isSecureTextField(element),
               observation?.metadata?.secureElementIDs.contains(element.id) != true else { return scene }
         scene.targetRole = element.role
+        scene.targetFrame = element.frame
         scene.isInDialog = snapshot.map { DialogText.holds(element, in: $0) } ?? false
         scene.targetName = [element.label, element.title, element.placeholder, element.role == .staticText ? element.value : nil]
             .compactMap { $0?.trimmingCharacters(in: .whitespacesAndNewlines) }.first { !$0.isEmpty }
@@ -4619,7 +5417,9 @@ public actor SessionCoordinator {
         picture: Bool = true,
         afterwards: AfterStep = .reobserve,
         next: NextRoundAhead? = nil,
-        asking question: String? = nil
+        asking question: String? = nil,
+        mayDecideAgain: Bool = false,
+        approved: AskedAboutSending? = nil
     ) async -> StepFlowResult {
         guard !Task.isCancelled, activeTurnGeneration == generation else {
             return .stopTurnInterrupted
@@ -4640,6 +5440,7 @@ public actor SessionCoordinator {
         guard !Task.isCancelled, activeTurnGeneration == generation else {
             return .stopTurnInterrupted
         }
+        var step = apart(step, isFirst: executedSteps == 0)
 
         // 0. The turn's own shortcut right after the turn's own opening goes only to the app it opened, once
         // that app is in front (waited for by event, never a fixed sleep).
@@ -4748,15 +5549,66 @@ public actor SessionCoordinator {
             resolvedElement = scroll?.area
         }
 
+        // 1a''. The order itself is never what is written: "chama de Viagem" gives a name, and "responde que eu topo" the words after it.
+        // A dictated comment is taken out of its order before ("que lua linda" is all of it), and goes as it is.
+        if step.origin == .planner, step.rationale != ActionStep.directWriteRationale, itemStep?.id != step.id, let request = currentRequestText {
+            func written(_ text: String) -> String { WordsToWrite.withoutTheOrder(text, asked: request) }
+            switch step.action {
+            case let .typeText(text, into): step.action = .typeText(text: written(text), into: into)
+            case let .setValue(id, text): step.action = .setValue(id, value: written(text))
+            default: break
+            }
+        }
+
+        // 1b'. What is typed where the person has text takes the place of some of it only as they ask.
+        switch await overTheirText(step, in: resolvedElement) {
+        case .asItIs: break
+        case .below:
+            step.userAskedToReplaceText = false
+        case let .at(place):
+            guard activeTurnGeneration == generation else { return .stopTurnInterrupted }
+            step.textPlacement = place
+            // Only the title, for the whole of the text.
+            if place == .atTop, case let .setValue(id, title) = step.action { step.action = .typeText(text: title, into: .element(id)) }
+            if case .instead = place {
+                step.takesOnlyItsOwnText = isOnlyItsOwn(place) && isInReach(place)
+                step.replacesFieldText = !step.takesOnlyItsOwnText
+            }
+        case .refused:
+            guard activeTurnGeneration == generation else { return .stopTurnInterrupted }
+            diagnose("step refused action=\(LoopDiagnostics.verb(of: step.action)) reason=losesText")
+            let outcome: ActionOutcome = .failed(reason: ExistingTextProtection.lossReason)
+            await dependencies.journal.record(step: step, outcome: outcome, duration: .zero, effectApplied: false)
+            await dependencies.eventBus.publish(.stepFinished(step, outcome))
+            return .failure(reason: ExistingTextProtection.lossReason, userMessage: SpokenMessages.newTextLeftSomeOut(), refused: true)
+        }
+
+        // 1b''. The Return after a field of a bar is for that field, and none of the model's takes the place of what is selected in a text.
+        if await returnFallsInTheText(step, focused: resolvedElement) {
+            guard activeTurnGeneration == generation else { return .stopTurnInterrupted }
+            diagnose("step refused action=press reason=returnInText")
+            let outcome: ActionOutcome = .failed(reason: ExistingTextProtection.returnReason)
+            await dependencies.journal.record(step: step, outcome: outcome, duration: .zero, effectApplied: false)
+            await dependencies.eventBus.publish(.stepFinished(step, outcome))
+            return .failure(reason: ExistingTextProtection.returnReason, userMessage: SpokenMessages.returnNotSent(), refused: true)
+        }
+
         // 1b. A deleting key lands only on the item this request chose, focused or selected there (G4). A key the
         // person named themselves ("aperta delete") with nothing chosen before it is for the focus they left, which
         // the executor checks like any other key.
         var deletingKeyLanding: DeletingKeyGuard.Landing?
         if case let .press(combo) = step.action, DeletingKeyGuard.deletes(combo),
            turnSubject != nil || DeletingKeyGuard.needsSubject(step.origin) {
-            guard let landing = turnSubject.flatMap({ subject in
-                      currentObservation.flatMap { DeletingKeyGuard.landing(for: subject, in: $0.snapshot) }
-                  }) else {
+            let landing = if let turnSubject {
+                currentObservation.flatMap {
+                    DeletingKeyGuard.takesTextForAnItem(asked: currentRequestText, selectedIn: turnSelectedField, on: $0)
+                        ? nil : DeletingKeyGuard.landing(for: turnSubject, in: $0.snapshot)
+                }
+            } else {
+                await landingAsked(of: combo, isFirst: executedSteps == 0)
+            }
+            guard !Task.isCancelled, activeTurnGeneration == generation else { return .stopTurnInterrupted }
+            guard let landing else {
                 diagnose("step refused action=press reason=deletingKeyOffSubject subject="
                     + (turnSubject == nil ? "none" : "notFocusedOrSelected"))
                 let outcome: ActionOutcome = .failed(reason: DeletingKeyGuard.reason)
@@ -4783,7 +5635,8 @@ public actor SessionCoordinator {
             screenTextInPrompt: screenTextInPrompt,
             pointHits: pointHits
         )
-        let decision = await dependencies.gate.evaluate(step: step, context: gateContext)
+        let (known, itsQuestion) = knowingTheItem(step, pressing: resolvedElement ?? itemButton(under: step.action, hits: pointHits), asking: question)
+        let decision = await dependencies.gate.evaluate(step: known, context: gateContext)
         await emitTiming(stage: .gateEvaluated, detail: Self.gateDetail(for: decision))
 
         guard !Task.isCancelled, activeTurnGeneration == generation else {
@@ -4801,7 +5654,8 @@ public actor SessionCoordinator {
             currentObservation = whole
             return await runSingleStep(
                 step, turnDeadline: turnDeadline, executedSteps: &executedSteps, generation: generation,
-                screenTextInPrompt: screenTextInPrompt, reobserveAfter: reobserveAfter, picture: picture, afterwards: afterwards, next: next, asking: question)
+                screenTextInPrompt: screenTextInPrompt, reobserveAfter: reobserveAfter, picture: picture, afterwards: afterwards, next: next, asking: question,
+                mayDecideAgain: mayDecideAgain)
         }
 
         // So may the screen from before the typing: Return names no element, so it is judged again on what is there now.
@@ -4816,7 +5670,8 @@ public actor SessionCoordinator {
             observationLacksPicture = true
             return await runSingleStep(
                 step, turnDeadline: turnDeadline, executedSteps: &executedSteps, generation: generation,
-                screenTextInPrompt: screenTextInPrompt, reobserveAfter: reobserveAfter, picture: picture, afterwards: afterwards, next: next, asking: question)
+                screenTextInPrompt: screenTextInPrompt, reobserveAfter: reobserveAfter, picture: picture, afterwards: afterwards, next: next, asking: question,
+                mayDecideAgain: mayDecideAgain)
         }
 
         // The controls alone may only let a step go, too. Another reading numbers its elements anew, so the request is
@@ -4830,6 +5685,17 @@ public actor SessionCoordinator {
             guard !Task.isCancelled, activeTurnGeneration == generation else { return .stopTurnInterrupted }
             currentObservation = whole
             return .failure(reason: "held on the controls alone", userMessage: SpokenMessages.targetChanged(), targetChanged: true)
+        }
+
+        // Read in part, the screen does not tell whether a reply only opens. It is read once more before asking anybody.
+        if mayDecideAgain, !turnReadItsPageAgain, step.opensAReply, currentObservation?.snapshot.truncated == true, case .confirm = decision {
+            let again = try? await dependencies.observer.readNow()
+            guard !Task.isCancelled, activeTurnGeneration == generation else { return .stopTurnInterrupted }
+            if let again {
+                diagnose("reply held on half a screen; read again whole=\(!again.snapshot.truncated)")
+                currentObservation = again
+                return .failure(reason: "held on half a screen", userMessage: SpokenMessages.targetChanged(), targetChanged: true)
+            }
         }
 
         // What the executor would refuse anyway is refused now, never after the person said yes.
@@ -4846,27 +5712,99 @@ public actor SessionCoordinator {
             return .failure(reason: refusal.reason, userMessage: refusal.userMessage, refused: true)
         }
 
+        // Not before: a step judged again on another reading, above, looks for its item there.
+        let given = question
+        let question = await questionOfAll(step, heldBy: decision, in: gateContext) ?? itsQuestion
+        guard !Task.isCancelled, activeTurnGeneration == generation else { return .stopTurnInterrupted }
         switch decision {
         case .allow:
             break
 
         case let .confirm(request, evaluation, voiceAllowed, expectedTerms):
+            if hasItsYes(step, for: evaluation) { break }
             var asked = request
-            // Only the words of the question: whether to ask, and what a yes allows, are the gate's.
-            if let question { asked.summary = question }
-            let outcome = await runConfirmation(
-                request: asked,
-                evaluation: evaluation,
-                voiceAllowed: voiceAllowed,
-                expectedTerms: expectedTerms,
-                generation: generation
-            )
+            // Only the words of the question: whether to ask, and what a yes allows, are the gate's. About money, the words too: they
+            // show the button, and "Seguir Ana?" would hide what it charges.
+            if let question, evaluation?.reasons.contains(where: { $0 == .payment || $0 == .purchase }) != true {
+                (asked.summary, asked.shown) = (question, nil)
+            }
+            // A post has its own way to know that it is still the one asked about.
+            let sending = question == nil ? askedAboutSending(step, asked, reasons: evaluation?.reasons ?? [], target: approvedTarget, context: gateContext) : nil
+            async let hasChanged = watchFields(of: sending)
+            let dialog = dialogAsked(by: step, on: approvedTarget, in: gateContext.snapshot, isSending: sending != nil), askedAt = timeSource.now()
+            let outcome = if let sending, sending.message != nil, sending == approved { ConfirmationOutcome.approved } else {
+                await runConfirmation(
+                    request: asked,
+                    evaluation: evaluation,
+                    voiceAllowed: voiceAllowed,
+                    expectedTerms: expectedTerms,
+                    generation: generation
+                )
+            }
             guard !Task.isCancelled, activeTurnGeneration == generation else {
                 return .stopTurnInterrupted
             }
             switch outcome {
             case .approved:
-                lastApprovedStep = step.id
+                if let sending, sending != approved, await hasChanged?() == true {
+                    guard !Task.isCancelled, activeTurnGeneration == generation else { return .stopTurnInterrupted }
+                    diagnose("what was asked about changed; judged again")
+                    guard let whole = try? await dependencies.observer.readNow() else {
+                        guard !Task.isCancelled, activeTurnGeneration == generation else { return .stopTurnInterrupted }
+                        return .failure(reason: "screen not read", userMessage: appText("Não consegui observar a tela.", "I couldn't read the screen."))
+                    }
+                    guard !Task.isCancelled, activeTurnGeneration == generation else { return .stopTurnInterrupted }
+                    currentObservation = whole
+                    // Another reading numbers its elements anew. A key goes to whatever has the focus.
+                    guard Self.elementReferences(in: step.action).isEmpty else {
+                        return .failure(reason: "changed under the question", userMessage: SpokenMessages.targetChanged(), targetChanged: true)
+                    }
+                    return await runSingleStep(
+                        step, turnDeadline: turnDeadline, executedSteps: &executedSteps, generation: generation,
+                        screenTextInPrompt: screenTextInPrompt, reobserveAfter: reobserveAfter, picture: picture, afterwards: afterwards, next: next,
+                        mayDecideAgain: mayDecideAgain, approved: sending)
+                }
+                // "OK" does what its dialog asks, and the yes was for what that one said: another may have taken its place, with a button just like it.
+                if let dialog {
+                    guard let whole = try? await dependencies.observer.readNow() else {
+                        guard !Task.isCancelled, activeTurnGeneration == generation else { return .stopTurnInterrupted }
+                        return .failure(reason: "screen not read", userMessage: appText("Não consegui observar a tela.", "I couldn't read the screen."))
+                    }
+                    guard !Task.isCancelled, activeTurnGeneration == generation else { return .stopTurnInterrupted }
+                    let there = dialog.button(on: whole.snapshot)
+                    let isTheSame = DialogText.around(there, in: whole.snapshot).map { DialogText.asksTheSame(dialog.words, $0, after: askedAt.duration(to: timeSource.now())) } == true
+                    if !isTheSame {
+                        diagnose("the dialog asked about changed; judged again")
+                        guard !turnDialogChanged else {
+                            let skipped: ActionOutcome = .skipped(reason: "the dialog changed again under the question")
+                            await dependencies.journal.record(step: step, outcome: skipped, duration: .zero, effectApplied: false)
+                            await dependencies.eventBus.publish(.stepFinished(step, skipped))
+                            await presentFailure(SpokenMessages.targetChanged(), generation: generation)
+                            return .stopTurnCleanly
+                        }
+                        turnDialogChanged = true
+                    }
+                    currentObservation = whole
+                    // Another reading numbers its elements anew. A key goes to whatever has the focus.
+                    guard let again = Self.elementReferences(in: step.action).isEmpty ? step : there.flatMap({ Self.step(step, on: $0, generation: whole.generation) }) else {
+                        return .failure(reason: "changed under the question", userMessage: SpokenMessages.targetChanged(), targetChanged: true)
+                    }
+                    if isTheSame { (lastApproved, approvedItemStep) = ((step.id, asked.summary), (step.id, evaluation)) }
+                    return await runSingleStep(
+                        again, turnDeadline: turnDeadline, executedSteps: &executedSteps, generation: generation,
+                        screenTextInPrompt: screenTextInPrompt, reobserveAfter: reobserveAfter, picture: picture, afterwards: afterwards, next: next,
+                        asking: isTheSame ? given : nil, mayDecideAgain: mayDecideAgain)
+                }
+                lastApproved = (step.id, asked.summary)
+                if let itemStep, itemStep.id == step.id, itemStep.flow.stage != .writing {
+                    guard let again = await onTheItemAskedAbout(step, generation: generation) else {
+                        return canContinueGeneration(generation) ? .stopTurnCleanly : .stopTurnInterrupted
+                    }
+                    approvedItemStep = (step.id, evaluation)
+                    return await runSingleStep(
+                        again, turnDeadline: turnDeadline, executedSteps: &executedSteps, generation: generation,
+                        screenTextInPrompt: screenTextInPrompt, reobserveAfter: reobserveAfter, picture: picture, afterwards: afterwards, next: next, asking: given)
+                }
             case .declined:
                 let skipped: ActionOutcome = .skipped(reason: "confirmation declined")
                 await dependencies.journal.record(
@@ -4876,6 +5814,7 @@ public actor SessionCoordinator {
                     effectApplied: false
                 )
                 await dependencies.eventBus.publish(.stepFinished(step, skipped))
+                await selectWhatWasSelected()
                 await presentNotice(Self.declinedMessage, generation: generation)
                 return .stopTurnCleanly
             case .expired:
@@ -4887,6 +5826,7 @@ public actor SessionCoordinator {
                     effectApplied: false
                 )
                 await dependencies.eventBus.publish(.stepFinished(step, skipped))
+                await selectWhatWasSelected()
                 await presentFailure(appText("A confirmação expirou, cancelei a ação.", "The confirmation timed out, so I canceled the action."), generation: generation)
                 return .stopTurnCleanly
             case .cancelled:
@@ -4896,6 +5836,7 @@ public actor SessionCoordinator {
         case let .block(reason):
             return await refuseForSafety(step, reason: reason, generation: generation)
         }
+        let mayBreakTheLine = await mayBreakTheLine(before: step, in: resolvedElement)
 
         guard !Task.isCancelled, activeTurnGeneration == generation else {
             return .stopTurnInterrupted
@@ -4906,12 +5847,17 @@ public actor SessionCoordinator {
         if case .openApplication = step.action,
            let displayName = gateContext.resolvedApplicationDisplayName,
            !displayName.isEmpty {
-            detail = ActionJournal.sanitizedActionLine(for: .openApplication(name: displayName))
+            let isForAnItem = step.rationale == ActionStep.itemPlaceRationale
+            detail = isForAnItem ? SpokenMessages.openingForItem(displayName) : ActionJournal.sanitizedActionLine(for: .openApplication(name: displayName))
         } else {
             detail = ActionJournal.sanitizedActionLine(for: step.action)
         }
         // Typing does not wait for what is drawn, which protects nothing: the field is checked again before every key.
         let drawsBehind = if case .typeText = step.action { true } else { false }
+        if let detail, step.rationale == ActionStep.itemPlaceRationale {
+            // Nobody asked for this application by name: the pill tells which one, over whatever it said.
+            await showActing(detail: detail, expectedGeneration: generation)
+        }
         await transition(to: .acting, detail: detail, expectedGeneration: generation, drawsBehind: drawsBehind)
 
         if let frame = scroll?.visible ?? resolvedElement?.frame {
@@ -4931,6 +5877,12 @@ public actor SessionCoordinator {
             watch = await dependencies.observer.watchBeforeAction(on: resolvedElement?.id)
         }
 
+        // What the model selects is only on the way to something that may be asked about.
+        if turnSelectionBefore == nil, step.origin == .planner, ExistingTextProtection.Cursor(after: step.action) == .selecting,
+           let field = approvedTarget, FieldFinder.isTextField(field), let before = await dependencies.executor.text(in: field) {
+            turnSelectionBefore = (field, before)
+        }
+
         // The overlay highlight can yield the actor; recheck cancellation immediately before
         // crossing into the executor, then once more after timing emission.
         guard !Task.isCancelled, activeTurnGeneration == generation else {
@@ -4946,7 +5898,8 @@ public actor SessionCoordinator {
             await dependencies.observer.listenBeforeAction()
         }
         // Hand over the very element the gate evaluated; the executor acts on it or refuses.
-        let marked = ExistingTextProtection.marked(step, request: currentRequestText)
+        var marked = ExistingTextProtection.marked(step, request: currentRequestText, mayBeNobody: currentSpeaker == .loudspeaker)
+        marked.mayBreakTheLine = mayBreakTheLine
         let target = scroll != nil && observationIsUnanswered ? nil : approvedTarget
         var executionResult = if reobserveAfter, afterwards.endsTheRequest, AfterStep.isClick(step.action) {
             await dependencies.executor.executeLastStep(
@@ -4993,17 +5946,31 @@ public actor SessionCoordinator {
                     lastClickPoint = approvedTarget?.frame?.center
                 }
             }
-            if Self.isNewItemShortcut(step.action) { turnPressedNewItemShortcut = true }
+            noteTexts(of: step, into: resolvedElement)
             typedIntoHiddenFields.record(step.action, into: resolvedElement, metadata: resolvedMetadata)
+            turnCursor = .init(after: step.action) ?? turnCursor
+            keepTyped(marked, into: resolvedElement, result: executionResult, frontApplication: gateContext.focusedApp)
             if DeletingKeyGuard.choosesItem(step.action), let approvedTarget { turnSubject = approvedTarget }
+            switch step.action {
+            case .typeText, .setValue: turnFilledField = resolvedElement.flatMap { ExistingTextProtection.isMultiline($0) ? nil : $0 }
+            case .click, .performElementAction, .press, .openApplication, .openURL, .activate: turnFilledField = nil
+            default: break
+            }
+        }
+        if case .wait = step.action {} else {
+            let selects = executionResult.outcome == .success && DeletingKeyGuard.selectsText(step.action)
+            turnSelectedField = selects ? observationBefore.flatMap(DeletingKeyGuard.textField) : nil
         }
 
+        // A stop that waits for a change of text waits until here, where it is known how that ended, and never for the voice further on.
+        (dependencies.executor as? any ChangingText)?.resultWasRead()
         if Task.isCancelled || activeTurnGeneration != generation {
+            turnStoppedHalfway = executionResult.stoppedHalfway
             return .stopTurnInterrupted
         }
 
         if let interruptSource = executionResult.interruptSource {
-            await triggerPostExecutionInterrupt(source: interruptSource, generation: generation)
+            await triggerPostExecutionInterrupt(source: interruptSource, isHalfway: executionResult.stoppedHalfway, generation: generation)
             return .stopTurnInterrupted
         }
 
@@ -5011,11 +5978,19 @@ public actor SessionCoordinator {
             return .stopTurnInterrupted
         }
 
+        // Half of a change is there: nothing else of the request may go on over it.
+        if executionResult.stoppedHalfway {
+            await showStoppedHalfway()
+            await speakReply(SpokenMessages.stoppedHalfway(isSpoken: true), generation: generation)
+            return .stopTurnCleanly
+        }
+
         // 5. Re-observe screen after action. Pieces of one direct write skip it: the focused field is the
         // same, the executor checks it again before every key, and the writer observes once at the end.
         guard reobserveAfter else {
             if case let .failed(reason) = executionResult.outcome {
-                return .failure(reason: reason, userMessage: appText("Não consegui concluir essa ação.", "I couldn't complete that action."))
+                return .failure(reason: reason, userMessage: reason.contains(ExistingTextProtection.unseenTextReason) ? SpokenMessages.textChangedMeanwhile()
+                    : appText("Não consegui concluir essa ação.", "I couldn't complete that action."))
             }
             return .continueTurn
         }
@@ -5108,6 +6083,10 @@ public actor SessionCoordinator {
                 } else if ActionExecutor.isTextNotKept(reason) {
                     // N3: written, and gone right after; said simply, never "Pronto".
                     message = SpokenMessages.textNotKept()
+                } else if reason.contains(ExistingTextProtection.unseenTextReason) {
+                    message = SpokenMessages.textChangedMeanwhile()
+                } else if let half = ActionExecutor.windowNotPlaced(reason) {
+                    message = SpokenMessages.windowNotPlaced(half)
                 }
                 return .failure(reason: reason, userMessage: message)
             }
@@ -5119,6 +6098,15 @@ public actor SessionCoordinator {
         }
 
         return .continueTurn
+    }
+
+    /// Where a deleting key may land when this turn acted on no item. The selection is asked about once more: it may be gone since
+    /// the screen was read. An application that does not say leaves the turn's own keys as the proof.
+    private func landingAsked(of combo: KeyCombo, isFirst: Bool) async -> DeletingKeyGuard.Landing? {
+        guard let landing = currentObservation.flatMap({
+            DeletingKeyGuard.landing(of: combo, asked: currentRequestText, selectedIn: turnSelectedField, isFirst: isFirst, on: $0)
+        }), await dependencies.executor.isSelected(landing.item) != false else { return nil }
+        return landing
     }
 
     /// A target that other windows hide whole and that takes only a real click: the page is scrolled until it comes out
@@ -5150,7 +6138,7 @@ public actor SessionCoordinator {
         isExecutingStep = true
         defer { isExecutingStep = false }
         return await dependencies.executor.executeStep(
-            ExistingTextProtection.marked(step, request: currentRequestText), approvedTarget: moved,
+            ExistingTextProtection.marked(step, request: currentRequestText, mayBeNobody: currentSpeaker == .loudspeaker), approvedTarget: moved,
             approvedDropTarget: nil, approvedApplication: application, openURLWith: nil, scrollPoint: nil)
     }
 
@@ -5271,7 +6259,7 @@ public actor SessionCoordinator {
         guard !isOwnVoice(answer.words, began: answer.began, over: pending) else {
             return diagnose("confirmation answer ignored reason=ownVoice")
         }
-        switch ConfirmationMatcher.classify(answer.words, evaluation: pending.evaluation, voiceAllowed: pending.voiceAllowed,
+        switch ConfirmationMatcher.classify(answer.words, to: pending.act, evaluation: pending.evaluation, voiceAllowed: pending.voiceAllowed,
                                             expectedTerms: pending.expectedTerms) {
         case .approve:
             guard answer.began >= pending.since else {
@@ -5297,7 +6285,17 @@ public actor SessionCoordinator {
             guard activeTurnGeneration == generation, pendingConfirmation?.id == pending.id else { return }
             resolvePendingConfirmation(.declined)
         case .nonAuthorizingAffirmative: await sayHowToAnswer(pending.id, reason: "notByVoice")
-        case .bargeIn: diagnose("confirmation answer ignored reason=noAnswer")
+        case .bargeIn:
+            guard answer.isByName, pending.act?.isCorrected(by: answer.words) == true else { return diagnose("confirmation answer ignored reason=noAnswer") }
+            let measured = await measure(answer.words, answer.wordTimes)
+            guard activeTurnGeneration == generation, pendingConfirmation?.id == pending.id else { return }
+            // "Versailles, não, o da Débora": the question about hers is asked as after the same words with the shortcut held.
+            var said = Transcript(
+                id: UUID(), text: answer.words, isFinal: true, locale: turnRequest?.transcript.locale ?? configuration.defaultLocale,
+                startedAt: Date(), updatedAt: Date(), providerID: "stop-listening", origin: .wakePhrase, wordTimes: answer.wordTimes)
+            said.measured = measured
+            guard another(said, than: pending.act) != nil else { return resolvePendingConfirmation(.declined) }
+            await processIncomingTranscript(said, awaitCompletion: false)
         }
     }
 
@@ -5718,6 +6716,10 @@ public actor SessionCoordinator {
             for: step,
             snapshot: snapshot
         )
+        if let enrichment, let observation {
+            turnWasOnMoney = turnWasOnMoney || Self.isOfMoney(enrichment)
+            turnPageLookedAt = observation.generation
+        }
         let metadata = observation?.metadata
         var context = StepGateContext(
             snapshot: snapshot,
@@ -5760,6 +6762,8 @@ public actor SessionCoordinator {
         context.frontApplicationWasOpenedByThisRequest = turnOpenedApplication.map {
             Self.sameApplication(metadata?.focusedApp ?? snapshot?.app, $0)
         } ?? false
+        context.linkAddress = enrichment?.linkAddress
+        context.again = enrichment?.again
         context.followsSensitiveApplication = sensitiveApplicationSeenAt.map {
             timeSource.now() - $0 < Self.sensitiveApplicationMemory
         } ?? false
@@ -5915,6 +6919,76 @@ public actor SessionCoordinator {
 
     // MARK: - Confirmation Flow
 
+    /// What a yes to a step that sends is for: the question as it was drawn and, whole, the message it may show only the beginning of.
+    private struct AskedAboutSending: Equatable {
+        var question: String
+        var message: StepSurroundings.OutgoingMessage?
+        /// Where that is written, to be asked again.
+        var fields: [ScreenElement]
+        /// In a window with no page, its title says with whom the conversation is.
+        var hasTitle: Bool
+
+        static func == (one: Self, other: Self) -> Bool { one.question == other.question && one.message == other.message }
+    }
+
+    /// The dialog that a press answers, as it was when it was asked about.
+    private struct DialogAsked {
+        var words: String
+        var pressed: ScreenElement
+
+        /// The button that was asked about, on another reading: where it was, or the only one of that name in a dialog.
+        func button(on snapshot: AccessibilitySnapshot) -> ScreenElement? {
+            if let same = snapshot.elements.first(where: { ElementIdentity.mismatch(approved: pressed, live: $0, approvedValueIsRedacted: true) == nil }) { return same }
+            let alike = snapshot.elements.filter {
+                $0.role == pressed.role && $0.title == pressed.title && $0.label == pressed.label && DialogText.holds($0, in: snapshot)
+            }
+            return alike.count == 1 ? alike[0] : nil
+        }
+    }
+
+    /// Nil when `step` presses nothing or no dialog is there. An item has its own way to be found again after the yes, and so does a message written
+    /// in the dialog, where other words come and go ("Rascunho salvo").
+    private func dialogAsked(by step: ActionStep, on target: ScreenElement?, in snapshot: AccessibilitySnapshot?, isSending: Bool) -> DialogAsked? {
+        switch step.action {
+        case .click, .performElementAction, .press: break
+        default: return nil
+        }
+        guard itemStep?.id != step.id, let snapshot,
+              let pressed = target ?? snapshot.elements.first(where: { $0.id == snapshot.focusedElement || $0.isFocused }),
+              let words = DialogText.around(pressed, in: snapshot), !(isSending && DialogText.holdsAField(around: pressed, in: snapshot)) else { return nil }
+        return DialogAsked(words: words, pressed: pressed)
+    }
+
+    /// The same press on `button`, of a newer reading.
+    private static func step(_ step: ActionStep, on button: ScreenElement, generation: UInt64?) -> ActionStep? {
+        var again = step
+        switch step.action {
+        case let .click(_, side, count): again.action = .click(target: .element(button.id), button: side, count: count)
+        case let .performElementAction(_, name): again.action = .performElementAction(button.id, name: name)
+        default: return nil
+        }
+        again.provenance = StepProvenance(
+            referencedElementIDs: [button.id], textFromScreen: step.provenance?.textFromScreen == true, snapshotGeneration: generation ?? 0)
+        return again
+    }
+
+    private func askedAboutSending(
+        _ step: ActionStep, _ request: ConfirmationRequest, reasons: [SafetyReason], target: ScreenElement?, context: StepGateContext
+    ) -> AskedAboutSending? {
+        guard !Set(reasons).isDisjoint(with: [.send, .submit, .sharing]), let target, let snapshot = context.snapshot else { return nil }
+        let focus = snapshot.elements.first { $0.id == snapshot.focusedElement }
+        return AskedAboutSending(
+            question: request.onScreen,
+            message: StepSurroundingsReader.read(step, target: target, focus: focus, flows: context.sensitiveFlows, again: context.again, in: snapshot).outgoing,
+            fields: StepSurroundingsReader.fieldsSent(by: step, from: target, in: snapshot),
+            hasTitle: ScreenTree(snapshot).page(of: target) == nil)
+    }
+
+    private func watchFields(of sending: AskedAboutSending?) async -> (@Sendable () async -> Bool)? {
+        guard let sending else { return nil }
+        return await dependencies.observer.watchFields(sending.fields, title: sending.hasTitle)
+    }
+
     private func runConfirmation(
         request asked: ConfirmationRequest,
         evaluation: SafetyEvaluation?,
@@ -5925,6 +6999,10 @@ public actor SessionCoordinator {
         // M16: whoever confirms reads first what will be left empty ("Não preencho senha nem cartão.").
         var shown = asked
         shown.summary = withheldDataPrefixed(asked.summary)
+        // What was read from the screen is only drawn: it is not said, kept, nor taken for the echo of the question.
+        shown.shown = asked.shown.map { shown.summary.dropLast(asked.summary.count) + $0 }
+        let drawn = shown
+        shown.shown = nil
         let request = shown
         let (voiceStream, voiceContinuation) = AsyncStream.makeStream(
             of: ConfirmationOutcome.self,
@@ -5940,7 +7018,12 @@ public actor SessionCoordinator {
         )
         let shouldSpeak = configuration.speakReplies && !configuration.silentMode
         pendingConfirmation?.aloud = shouldSpeak ? request.summary : nil
-        await dependencies.stopListener?.expectAnswer(ExpectedAnswer(aloud: shouldSpeak ? request.summary : nil))
+        let act = itemStep.flatMap { $0.id == asked.step.id ? $0.flow.act(askedAs: asked.summary) : nil }
+            ?? SafetyStepGate.resolveElement(for: asked.step, in: currentObservation?.snapshot).flatMap(ItemAct.init(of:))
+        pendingConfirmation?.act = act
+        var expected = ExpectedAnswer(aloud: shouldSpeak ? request.summary : nil)
+        expected.act = act
+        await dependencies.stopListener?.expectAnswer(expected)
 
         await transition(to: .awaitingConfirmation, detail: request.summary, expectedGeneration: generation)
         await dependencies.eventBus.publish(.confirmationRequested(request))
@@ -5967,7 +7050,7 @@ public actor SessionCoordinator {
         let (outcomeStream, outcomeContinuation) = AsyncStream.makeStream(of: ConfirmationOutcome.self)
 
         let overlayTask = Task {
-            let approved = await overlay.requestConfirmation(request)
+            let approved = await overlay.requestConfirmation(drawn)
             outcomeContinuation.yield(Task.isCancelled ? .cancelled : (approved ? .approved : .declined))
         }
         listenForAnswer()
@@ -6001,7 +7084,7 @@ public actor SessionCoordinator {
             outcomeContinuation.yield(.cancelled)
         }
 
-        endedQuestion = (request.id, outcome)
+        endedQuestion = (request.id, outcome, act)
         overlayTask.cancel()
         invitation.cancel()
         endListeningForAnswer()
@@ -6160,7 +7243,7 @@ public actor SessionCoordinator {
         diagnose("turn mark=\(mark) ms=\(TextModelCallReport.milliseconds(origin.duration(to: clock.clock.now)))")
     }
 
-    private static func sameApplication(_ lhs: AppRef?, _ rhs: AppRef) -> Bool {
+    static func sameApplication(_ lhs: AppRef?, _ rhs: AppRef) -> Bool {
         guard let lhs else { return false }
         if let left = lhs.bundleID, let right = rhs.bundleID {
             return left.caseInsensitiveCompare(right) == .orderedSame
@@ -6205,15 +7288,46 @@ public actor SessionCoordinator {
         default:
             return nil
         }
-        guard let target, target.role == .textArea || target.rawRole.lowercased() == "axtextarea" else { return nil }
-        let value = target.value ?? ""
-        guard !value.isEmpty, value != ObservationValuePolicy.hiddenValueMarker(for: "") else { return nil }
-        if let refused = turnRefusedOpenItem,
-           ElementIdentity.mismatch(approved: refused, live: target, approvedValueIsRedacted: true) == nil {
-            return target
-        }
+        guard let target, target.role == .textArea || target.rawRole.lowercased() == "axtextarea", !Self.isBlank(target) else { return nil }
+        func isIt(_ other: ScreenElement) -> Bool { ElementIdentity.mismatch(approved: other, live: target, approvedValueIsRedacted: true) == nil }
+        // It was empty when this request began to write in it.
+        if let turnEmptyField, isIt(turnEmptyField) { return nil }
+        if let refused = turnRefusedOpenItem, isIt(refused) { return target }
         let madeNewItem = turnCreatedItemApplication != nil || turnPressedNewItemShortcut
-        return madeNewItem ? nil : target
+        // A new note is empty, so one with text was there before it. A document may open with a text of its own: only the one that was in
+        // front before the shortcut is not it.
+        guard madeNewItem, turnRequestedNewItem != .note else { return target }
+        return turnTextsBefore.contains { $0.value == target.value && isIt($0) } ? target : nil
+    }
+
+    private static func isBlank(_ field: ScreenElement) -> Bool {
+        let value = field.value ?? ""
+        return value.isEmpty || value == ObservationValuePolicy.hiddenValueMarker(for: "")
+    }
+
+    /// `openItemWriteRefusal`, given the time a new item takes to open: right after its shortcut the focus is still in the one before.
+    private func openItemKept(from step: ActionStep, generation: UInt64) async -> ScreenElement? {
+        guard let open = openItemWriteRefusal(for: step) else { return nil }
+        guard turnPressedNewItemShortcut, case let .typeText(_, into) = step.action, into == nil || into == .focused,
+              let front = currentObservation?.metadata?.focusedApp ?? currentObservation?.snapshot.app else { return open }
+        let isStillThere = await newItemRefusal(in: front, kind: .note, generation: generation) != nil
+        return isStillThere && canContinueGeneration(generation) ? open : nil
+    }
+
+    /// Of the texts on the screen `step` just ran on: the ones that were there before a new item are not it, and one that was empty when the
+    /// request wrote in it is its own.
+    private func noteTexts(of step: ActionStep, into field: ScreenElement?) {
+        if Self.isNewItemShortcut(step.action) { turnPressedNewItemShortcut = true }
+        // The short check between two steps does not say what a field holds.
+        guard !observationIsPartial else { return }
+        switch step.action {
+        case _ where Self.isNewItemShortcut(step.action):
+            turnTextsBefore += currentObservation?.snapshot.elements.filter { ExistingTextProtection.isMultiline($0) && !Self.isBlank($0) } ?? []
+        case .typeText, .setValue:
+            if let field, ExistingTextProtection.isMultiline(field), Self.isBlank(field) { turnEmptyField = field }
+        default:
+            break
+        }
     }
 
     /// M16: `text` with the withheld-data sentence before it, the first time only.
@@ -6243,20 +7357,24 @@ public actor SessionCoordinator {
     }
 
     /// The fact that the app in front has no item of the kind the request names (its new-item menu offers a
-    /// different kind, `newItem menu mismatch`), for the planner's `<runtime>` note. It makes the planner tell the
-    /// person, or point to the right kind of app, instead of making another kind of item and giving it the
-    /// requested name (a note titled "Planilha", M2). The words are Versailles's own; only the app name comes from
-    /// outside, redacted and kept to one line.
-    static func missingItemNote(application: String, kind: NewItemKind) -> String {
-        let name = PrivacyRedactor().redactText(application).text
-            .components(separatedBy: .newlines).joined(separator: " ")
-            .replacingOccurrences(of: "\"", with: "'")
-            .trimmingCharacters(in: .whitespaces)
-        return """
-        App fact (from Versailles, not from the screen): the app in front, "\(name)", has no "\(kind.rawValue)" item: its new-item menu offers a different kind. \
-        Do not make another kind of item and give it the requested name (no note or document titled "\(kind.rawValue)"). \
-        Tell the person this app does not make it: end with cannot "REASON", short, in the person's language, naming the app and what it lacks, \
-        and the kind of app that does if you know one. Act in this app only if the request can really be done here.
+    /// different kind, `newItem menu mismatch`), for the planner's `<runtime>` note. It keeps the planner from making another kind of
+    /// item with the requested name (a note titled "Planilha", M2). `maker`: the installed application that makes it, where the
+    /// request is to be done; with none, the planner tells the person, or points to the right kind of app. The words are
+    /// Versailles's own; only the names of the applications come from outside, redacted and kept to one line.
+    static func missingItemNote(application: String, kind: NewItemKind, maker: String? = nil) -> String {
+        let fact = """
+        App fact (from Versailles, not from the screen): the app in front, "\(NewItemPlace.shown(application))", has no "\(kind.rawValue)" item: its new-item menu offers a different kind. \
+        Do not make another kind of item and give it the requested name (no note or document titled "\(kind.rawValue)").
+        """
+        guard let maker else {
+            return fact + " " + """
+            Tell the person this app does not make it: end with cannot "REASON", short, in the person's language, naming the app and what it lacks, \
+            and the kind of app that does if you know one. Act in this app only if the request can really be done here.
+            """
+        }
+        return fact + " " + """
+        "\(NewItemPlace.shown(maker))" is installed and makes it: open it, make a new one there with cmd+n and do the request in that one, never in \
+        one already open. If the request names another app or site, use that one. Never end with cannot because the app in front lacks it.
         """
     }
 
@@ -6269,51 +7387,81 @@ public actor SessionCoordinator {
         return combo.key == "n"
     }
 
-    /// Checks whether a fast-path Command-N step matches the frontmost app's actual Command-N menu item.
+    /// Where the item of the request's own shortcut is made.
+    private enum ItemPlace {
+        /// In the application in front, or in the one the request opened, as far as anybody knows.
+        case here
+        /// In this one, still to be opened.
+        case elsewhere(FastPathApplication)
+        /// By the model, told so. `isPossible`: something on this Mac makes it.
+        case model(note: String, isPossible: Bool)
+    }
+
+    /// Where `step`, a Command-N of the request's own, makes its item: in the application in front, when the table of the known ones
+    /// or its menu says so (`ItemApplications.isMade`); by a button of the page in front; else in the application for that kind
+    /// (`NewItemPlace`). One that nobody knows and whose menu does not say gets the shortcut, as ever; with `isCertain`, it does not.
     ///
-    /// Uses a bounded AX probe whose answer is kept by PID: an app's first read is cold and gets 150 ms (at
-    /// 50 ms, every read in the logs of 21/12/2026 gave up). If the probe times out or returns nil, logs it and
-    /// allows Command-N to proceed. Returns `true` only when the menu item names a different item kind.
-    private func shouldHandOffCommandNToPlanner(before step: ActionStep, generation: UInt64) async -> Bool {
-        guard step.origin == .fastPath,
-              case let .press(combo) = step.action,
-              combo.modifiers == [.command],
-              combo.key == "n",
-              let requestedKind = step.newItemKind,
-              let probe = dependencies.newItemMenuProbe else {
-            return false
-        }
+    /// `onlyMakes`: all that is left to do is the item itself, with its title and a text that the words of the request are enough for.
+    private func itemPlace(
+        for step: ActionStep, of transcript: Transcript, onlyMakes: Bool, isCertain: Bool = false, generation: UInt64
+    ) async -> ItemPlace {
+        guard step.origin == .fastPath, Self.isNewItemShortcut(step.action), let kind = step.newItemKind,
+              let probe = dependencies.newItemMenuProbe else { return .here }
         // If this turn just opened an app, wait until it is in front before probing its menu bar.
-        if turnOpenedApplication != nil {
-            if await ensureOpenedApplicationInFront(before: step, generation: generation) != nil {
-                return false
-            }
+        if turnOpenedApplication != nil, await ensureOpenedApplicationInFront(before: step, generation: generation) != nil { return .here }
+        guard let front = turnOpenedApplication ?? currentObservation?.metadata?.focusedApp ?? currentObservation?.snapshot.app else { return .here }
+        let isMail = kind == .message && ItemApplications.asksForMail(transcript.text)
+        let mayGo = ItemApplications.kinds.contains(kind) || isMail
+        // A window of the assistant's own makes nothing.
+        let isOurs = mayGo && AgentProcessIdentity().matches(front)
+        if !isOurs {
+            let title = await commandNMenuTitle(of: front, from: probe)
+            guard canContinueGeneration(generation) else { return .here }
+            if title == nil { diagnose("newItem menu probe unavailable app=\(front.bundleID ?? "?") kind=\(kind.rawValue)") }
+            let isKnown = ItemApplications.kinds(madeBy: front.bundleID).contains(kind) || title.map { ItemApplications.menuItem($0, names: kind) } == true
+            if isKnown || !isCertain && ItemApplications.isMade(kind, by: front.bundleID, menuItem: title, isMail: isMail) { return .here }
         }
-        guard let targetApp = turnOpenedApplication
-                ?? currentObservation?.metadata?.focusedApp
-                ?? currentObservation?.snapshot.app else {
-            return false
+        diagnose("newItem menu mismatch app=\(front.bundleID ?? "?") kind=\(kind.rawValue)")
+        if kind == .message, !isMail { return .model(note: NewItemPlace.messageNote(application: front.name), isPossible: true) }
+        guard mayGo else { return .model(note: Self.missingItemNote(application: front.name, kind: kind), isPossible: false) }
+        if turnOpenedApplication == nil, !isOurs, let button = await pageButton(for: kind, isMail: isMail, in: front, generation: generation) {
+            return .model(note: NewItemPlace.pageNote(kind: kind, button: button), isPossible: true)
         }
-        let menuTitle: String?
-        if targetApp.pid > 0, let cached = commandNMenuTitleCache[targetApp.pid] {
-            menuTitle = cached
-        } else {
-            let probed = await probe.commandNMenuItemTitle(in: targetApp, timeout: Self.commandNMenuProbeTimeout)
-            if targetApp.pid > 0, let probed {
-                commandNMenuTitleCache[targetApp.pid] = probed
-            }
-            menuTitle = probed
+        let (maker, titles) = await NewItemPlace(resolver: applicationResolver, listing: dependencies.openApplications, probe: probe, timeSource: timeSource)
+            .choose(kind, isMail: isMail, besides: front, knowing: commandNMenuTitleCache)
+        guard canContinueGeneration(generation) else { return .here }
+        commandNMenuTitleCache.merge(titles) { $1 }
+        guard let maker else {
+            return .model(note: isMail ? NewItemPlace.messageNote(application: front.name) : Self.missingItemNote(application: front.name, kind: kind), isPossible: isMail)
         }
-        guard let menuTitle else {
-            diagnose("newItem menu probe unavailable app=\(targetApp.bundleID ?? "?") kind=\(requestedKind.rawValue)")
-            return false
+        // The request said another application, or asks for more than this Mac does alone. A file with its name is one to be saved.
+        guard onlyMakes, turnOpenedApplication == nil, kind != .file || !ItemApplications.isAFileName(transcript.text) else {
+            return .model(note: Self.missingItemNote(application: front.name, kind: kind, maker: maker.displayName), isPossible: true)
         }
-        guard !NewItemKind.menuItemTitleMatches(menuTitle, requested: requestedKind) else {
-            return false
+        diagnose("newItem place app=\(maker.bundleID) kind=\(kind.rawValue)")
+        return .elsewhere(maker)
+    }
+
+    /// How the menu of `application` calls the item its Command-N makes; nil when it does not say in time. The answer is kept by PID: an
+    /// app's first read is cold and gets 150 ms (at 50 ms, every read in the logs of 21/12/2026 gave up).
+    private func commandNMenuTitle(of application: AppRef, from probe: any NewItemMenuProbing) async -> String? {
+        if application.pid > 0, let known = commandNMenuTitleCache[application.pid] { return known }
+        let title = await probe.commandNMenuItemTitle(in: application, timeout: Self.commandNMenuProbeTimeout)
+        if application.pid > 0, let title { commandNMenuTitleCache[application.pid] = title }
+        return title
+    }
+
+    /// The button of the page in front that makes a new item of `kind` (`NewItemPlace.button`), on a whole reading of it. Nil for a page
+    /// with orders to the assistant in it, which chooses neither where nor what.
+    private func pageButton(for kind: NewItemKind, isMail: Bool, in front: AppRef, generation: UInt64) async -> String? {
+        guard !KnownApplications.isPasswordManager(front.bundleID) else { return nil }
+        if currentObservation == nil || observationIsPartial {
+            guard let whole = try? await currentObservationForLoop(), canContinueGeneration(generation) else { return nil }
+            currentObservation = whole
         }
-        diagnose("newItem menu mismatch app=\(targetApp.bundleID ?? "?") kind=\(requestedKind.rawValue)")
-        turnMissingItemNotice = Self.missingItemNote(application: targetApp.name, kind: requestedKind)
-        return true
+        guard let snapshot = currentObservation?.snapshot, let button = NewItemPlace.button(for: kind, isMail: isMail, on: snapshot) else { return nil }
+        await readWholePageIfNeeded()
+        return suspiciousPage.markedFront == nil ? button : nil
     }
 
     private func handOffToPlanner(
@@ -6322,6 +7470,7 @@ public actor SessionCoordinator {
         executedSteps: inout Int,
         generation: UInt64,
         note: String? = nil,
+        hint: String? = nil,
         onlyAnswer: String? = nil
     ) async {
         await takePictureIfMissing(generation: generation)
@@ -6346,6 +7495,7 @@ public actor SessionCoordinator {
         context.pictureCheck = pictureCheck(for: observation)
         // The M2 fact travels in the loop's own `<runtime>` note, once.
         context.plannerNote = PlannerRoundPolicy.joinedNotes(turnMissingItemNotice, note)
+        context.plannerHint = hint
         turnMissingItemNotice = nil
         let screenTextInPrompt = observation.map(observationCarriesScreenText) ?? false
         guard let stream = try? await dependencies.router.continuePlanner(transcript: transcript, context: context) else {
@@ -6373,10 +7523,16 @@ public actor SessionCoordinator {
     private func noteTurnLocalProgress(step: ActionStep, result: ActionExecutionResult, frontApplication: AppRef?) {
         guard result.outcome == .success, step.origin == .fastPath else { return }
         turnLocalSteps.append(step.action)
+        turnActedOn = currentObservation
         switch step.action {
+        case .openURL:
+            turnActedOn = nil
         case .openApplication:
+            turnActedOn = nil
             turnOpenedApplication = result.openedApplication ?? turnOpenedApplication
+            turnLaunchedIt = result.openedApplicationWasRunning == false
             turnCreatedItemApplication = nil
+            turnItem = nil
         case let action where Self.isNewItemShortcut(action):
             if let opened = turnOpenedApplication {
                 if Self.sameApplication(frontApplication, opened) {
@@ -6389,6 +7545,10 @@ public actor SessionCoordinator {
                 turnCreatedItemApplication = frontApplication
                 diagnoseMark("newItem")
             }
+            if let kind = step.newItemKind { turnItem = turnCreatedItemApplication.map { NewItemMade(kind: kind, application: $0) } }
+        case let .typeText(text, _):
+            let held = turnItem?.holds ?? ""
+            turnItem?.holds = held + text
         default:
             break
         }
@@ -6401,12 +7561,13 @@ public actor SessionCoordinator {
     private func ensureOpenedApplicationInFront(before step: ActionStep, generation: UInt64) async -> StepFlowResult? {
         guard step.origin == .fastPath, case let .press(combo) = step.action, combo.targetsFrontApplication,
               let opened = turnOpenedApplication else { return nil }
+        if let refusedShortcut, refusedShortcut.step == step.id { return refusedShortcut.result }
         if Self.sameApplication(currentObservation?.metadata?.focusedApp ?? currentObservation?.snapshot.app, opened) {
             diagnoseMark("front")
             return nil
         }
         let cameForward = await dependencies.frontWaiter?.waitUntilFront(
-            opened, timeout: configuration.openedApplicationFrontTimeout
+            opened, timeout: turnLaunchedIt ? configuration.launchedApplicationFrontTimeout : configuration.openedApplicationFrontTimeout
         ) ?? false
         guard !Task.isCancelled, activeTurnGeneration == generation else { return .stopTurnInterrupted }
         if cameForward, let updated = try? await currentObservationForLoop() {
@@ -6422,11 +7583,13 @@ public actor SessionCoordinator {
         await dependencies.journal.record(step: step, outcome: outcome, duration: .zero, effectApplied: false)
         await dependencies.eventBus.publish(.stepFinished(step, outcome))
         diagnose("step refused action=\(LoopDiagnostics.verb(of: step.action)) origin=fastPath reason=openedAppNotInFront")
-        return .failure(
+        let refusal = StepFlowResult.failure(
             reason: reason,
             userMessage: SpokenMessages.openedApplicationNotInFront(opened.name),
             refused: true
         )
+        refusedShortcut = (step.id, refusal)
+        return refusal
     }
 
     /// "e preencha uma lista…" → "preencha uma lista…": the final turn after live speech keeps the connector
@@ -6451,31 +7614,37 @@ public actor SessionCoordinator {
         case stopped
     }
 
-    /// Why the focused field is not an empty editable text field of `application` (fixed words, for the log);
-    /// nil when it is.
-    private func emptyEditableFocusRefusal(in application: AppRef) -> String? {
-        guard let observation = currentObservation else { return "noObservation" }
+    /// Why the field with the focus is not one to write in, in the fixed words of the log.
+    private enum FocusRefusal: String {
+        case noObservation, appNotInFront, noFocusedField, focusNotMultilineText, focusInOtherApp, focusNotEmptyText, itemNotMade
+    }
+
+    /// Why the focused field is not an empty editable text field of `application`; nil when it is. `held`: what this request already
+    /// typed there, which it may hold.
+    private func emptyEditableFocusRefusal(in application: AppRef, holding held: String? = nil) -> FocusRefusal? {
+        guard let observation = currentObservation else { return .noObservation }
         let snapshot = observation.snapshot
         guard Self.sameApplication(observation.metadata?.focusedApp ?? snapshot.app, application) else {
-            return "appNotInFront"
+            return .appNotInFront
         }
         guard let focusedID = observation.metadata?.focusedElement?.id ?? snapshot.focusedElement
                 ?? snapshot.elements.first(where: \.isFocused)?.id,
-              let element = snapshot.elements.first(where: { $0.id == focusedID }) else { return "noFocusedField" }
+              let element = snapshot.elements.first(where: { $0.id == focusedID }) else { return .noFocusedField }
         // Direct writing (title or body) is allowed only in a multiline editor (such as AXTextArea).
         // Single-line fields (AXTextField, search, combo, URL bar, recipient) must go through the normal path.
         let isMultiline = element.role == .textArea || element.rawRole.lowercased() == "axtextarea"
-        guard isMultiline, element.isEnabled else { return "focusNotMultilineText" }
+        guard isMultiline, element.isEnabled else { return .focusNotMultilineText }
         let owner = observation.metadata?.elementOwners[element.id] ?? element.app ?? snapshot.app
-        guard Self.sameApplication(owner, application) else { return "focusInOtherApp" }
-        let value = element.value ?? ""
-        guard value.isEmpty || value == ObservationValuePolicy.hiddenValueMarker(for: "") else { return "focusNotEmptyText" }
+        guard Self.sameApplication(owner, application) else { return .focusInOtherApp }
+        guard Self.isBlank(element) || held.map({ NewItemPlace.holds(element.value, only: $0) }) == true else { return .focusNotEmptyText }
         return nil
     }
 
     /// The rest of the request is only "write …" and the turn's own Cmd+N left an empty field in focus:
     /// the text model writes the words directly and each piece is typed as it arrives. Nil when that does
     /// not apply (or there is no text model), so the planner continues as before.
+    ///
+    /// The text of an item that never showed itself goes to the pill instead (`fill`).
     ///
     /// `afterLiveSpeech`: the note was created while the person spoke, so the whole transcript is the rest
     /// ("e preencha uma lista…"), with no local step of its own before it.
@@ -6486,7 +7655,7 @@ public actor SessionCoordinator {
         generation: UInt64,
         afterLiveSpeech: Bool = false
     ) async -> DirectWriteOutcome? {
-        guard let created = turnCreatedItemApplication else { return nil }
+        guard let created = turnCreatedItemApplication ?? turnItem?.application else { return nil }
         // Writing into the item this request created never needs the screen; when it does not apply, say why.
         let skipped = { (reason: String) in self.diagnose("direct write skipped reason=\(reason) app=\(created.bundleID ?? "?")") }
         guard let writer = dependencies.router as? any DirectTextWriting else {
@@ -6507,49 +7676,63 @@ public actor SessionCoordinator {
             }
             plan = built
         }
-        if let refusal = emptyEditableFocusRefusal(in: created) {
-            skipped(refusal)
-            return nil
+        return await fill(created, afterLiveSpeech: afterLiveSpeech, turnDeadline: turnDeadline, executedSteps: &executedSteps, generation: generation) {
+            // Only a title attached to the new-item clause itself is typed on the first line.
+            itemText(plan, locale: transcript.locale, from: writer)
         }
-        // Only a title attached to the new-item clause itself is typed on the first line.
-        // A title-only request needs no model call at all.
-        let title = plan.title
-        let stream: AsyncThrowingStream<String, Error>?
-        if plan.titleOnly {
-            stream = nil
-        } else if let modelStream = writer.directTextStream(
-            instruction: plan.instruction, locale: transcript.locale, hasTitle: title != nil
-        ) {
-            stream = modelStream
-        } else {
-            skipped("noTextModel")
-            return nil
-        }
-        diagnose("direct write start app=\(created.bundleID ?? "?")\(afterLiveSpeech ? " source=liveSpeech" : "")"
-            + (title == nil ? "" : " title=\(stream == nil ? "only" : "first")"))
+    }
+
+    /// Types what the text model writes in the field with the focus, piece by piece as it arrives, after `title` when there is
+    /// one. `placement`: where in the field the first piece goes. One that takes the place of a text waits to be whole, and so does
+    /// one that is asked about. `asked`: what the model was asked; when it excuses itself instead (`WritingExcuse`), that is told on the
+    /// pill. `again`: the same text asked for once more.
+    private func typeOut(
+        title: String?, stream: AsyncThrowingStream<String, Error>?, asked: String, placement: TextPlacement? = nil, isFromScreen: Bool = false,
+        isDictated: Bool = false, turnDeadline: ContinuousClock.Instant, executedSteps: inout Int, generation: UInt64,
+        again: () -> AsyncThrowingStream<String, Error>?
+    ) async -> DirectWriteOutcome {
+        let takesAPlace = switch placement { case .replacing?, .instead?: true; default: false }
         // From here the pill says the text is being written. The turn is often acting already, for the step that
         // opened the app, and that step's words ("Abrindo …") would otherwise stay up through the whole writing.
         await showActing(detail: SpokenMessages.writing(), expectedGeneration: generation)
+        // Where a line break is asked about, the question is one, with all of the text in it.
+        let waitsForAll = if takesAPlace || stream == nil { takesAPlace } else { await asksAboutLineBreaksInTheFocus() }
         var buffer = DirectWriteBuffer()
-        if let title { await buffer.append(stream == nil ? title : title + "\n") }
+        if let title, !waitsForAll { await buffer.append(stream == nil ? title : title + "\n") }
         // Whether the model wrote anything at all (a title typed from the request is not the model's text).
         let modelWrote = DirectWriteProgress()
         func startPump(_ source: AsyncThrowingStream<String, Error>?, into buffer: DirectWriteBuffer) -> Task<Void, Never> {
             Task {
+                // After a title the model's text starts on the next line: blank lines before it are dropped.
+                var started = title == nil, failure: (any Error)?
+                // What waits: all of it, or its first words, until they are known to be of a text.
+                var held = "", reading = WritingExcuse.Reading.open
                 do {
-                    // After a title the model's text starts on the next line: blank lines before it are dropped.
-                    var started = title == nil
                     for try await piece in source ?? AsyncThrowingStream(String.self, { $0.finish() }) {
                         let text = started ? Substring(piece) : piece.drop(while: \.isWhitespace)
                         guard !text.isEmpty else { continue }
                         started = true
                         await modelWrote.mark()
-                        await buffer.append(String(text))
+                        guard reading != .text else { await buffer.append(String(text)); continue }
+                        held += text
+                        guard !waitsForAll, reading == .open else { continue }
+                        reading = WritingExcuse.read(held, asked: asked, isWhole: false)
+                        if reading == .text { await buffer.append(held) }
                     }
-                    await buffer.finish(nil)
                 } catch {
-                    await buffer.finish(error)
+                    failure = error
                 }
+                if reading != .text, failure == nil || failure is DirectTextCut {
+                    if waitsForAll { held = held.trimmingCharacters(in: .whitespacesAndNewlines) }
+                    let whole = waitsForAll ? [title, held].compactMap { $0 }.filter { !$0.isEmpty }.joined(separator: "\n") : held
+                    // An excuse that was cut is still one. Half a text is worth keeping only where nothing gives way to it.
+                    if WritingExcuse.read(held, asked: asked, isWhole: true) == .excuse {
+                        failure = UntypedText.excuse(held)
+                    } else if !whole.isEmpty, failure == nil || !takesAPlace {
+                        await buffer.append(whole)
+                    }
+                }
+                await buffer.finish(failure)
             }
         }
         var pump = startPump(stream, into: buffer)
@@ -6561,6 +7744,7 @@ public actor SessionCoordinator {
         var typedCharacters = 0
         var pieces = 0
         var lastAction: Action?
+        var isCut = false
         while true {
             guard !Task.isCancelled, activeTurnGeneration == generation else { return .stopped }
             let piece: String?
@@ -6568,13 +7752,20 @@ public actor SessionCoordinator {
                 piece = try await buffer.next()
             } catch {
                 guard !Task.isCancelled, activeTurnGeneration == generation else { return .stopped }
+                if let untyped = error as? UntypedText {
+                    await tell(untyped, asked: asked, generation: generation)
+                    return .stopped
+                }
+                // All that came is typed, and it stays.
+                if error is DirectTextCut, typedCharacters > 0 {
+                    isCut = true
+                    break
+                }
                 let wroteAnything = await modelWrote.wrote
                 let lateBeforeAnyText = TextModelRetry.isLate(error) && !wroteAnything
                 if lateBeforeAnyText, !lateRetryUsed {
                     lateRetryUsed = true
-                    let retried = TextModelRetry.$isSecondAttempt.withValue(true) {
-                        writer.directTextStream(instruction: plan.instruction, locale: transcript.locale, hasTitle: title != nil)
-                    }
+                    let retried = TextModelRetry.$isSecondAttempt.withValue(true) { again() }
                     if let retried {
                         diagnose("direct write late attempt=1; new try attempt=2 kind=\(TextModelRetry.kind(of: error))")
                         await showActing(detail: TextModelRetry.retryingMessage(), expectedGeneration: generation)
@@ -6611,13 +7802,26 @@ public actor SessionCoordinator {
             guard let piece else { break }
             let text = DirectWriteText.cleaned(piece, atStart: typedCharacters == 0)
             guard !text.isEmpty else { continue }
-            let step = ActionStep(
+            // The executor would bring the application of a new item back over the one that came to the front meanwhile.
+            if let item = turnItem, await dependencies.frontWaiter?.waitUntilFront(item.application, timeout: .zero) == false {
+                guard canContinueGeneration(generation) else { return .stopped }
+                diagnose("direct write stopped reason=\(FocusRefusal.appNotInFront.rawValue) typed=\(typedCharacters)")
+                await stopSinceTheyLeft(hasWritten: typedCharacters > 0, generation: generation)
+                return .stopped
+            }
+            var step = ActionStep(
                 id: UUID(),
                 action: .typeText(text: text, into: .focused),
                 rationale: ActionStep.directWriteRationale,
                 origin: .planner,
-                provenance: StepProvenance(textFromScreen: false, snapshotGeneration: currentObservation?.generation ?? 0)
+                provenance: StepProvenance(textFromScreen: isFromScreen, snapshotGeneration: currentObservation?.generation ?? 0)
             )
+            if typedCharacters == 0 {
+                step.textPlacement = placement
+                // What the assistant typed itself is changed as it is written again: with no question. What they dictated is theirs.
+                step.takesOnlyItsOwnText = turnOwnTextIsThere && placement.map(isOnlyItsOwn) == true
+                if case .instead? = placement, !step.takesOnlyItsOwnText { step.replacesFieldText = true }
+            }
             // The whole write counts as one step of the turn, however many pieces it arrives in.
             var stepCounter = executedSteps
             let flow = await runSingleStep(
@@ -6627,6 +7831,12 @@ public actor SessionCoordinator {
             switch flow {
             case .continueTurn:
                 if typedCharacters == 0 { diagnoseMark("firstChar") }
+                // Kept as theirs: it is no part of the text above it, and no version of it may leave some out.
+                if isDictated {
+                    turnText?.isDictated = true
+                    turnText?.isALineOfItsOwn = true
+                }
+                if title != nil, stream != nil { turnText?.hasTitle = true }
                 typedCharacters += text.count
                 pieces += 1
                 lastAction = step.action
@@ -6638,6 +7848,9 @@ public actor SessionCoordinator {
             case .stopTurnInterrupted:
                 launchDetachedTeardownIfActive(generation: generation)
                 return .stopped
+            case let .failure(reason, _, _, _) where reason.contains(ExistingTextProtection.lineBreakReason):
+                await tell(.maySend(text), asked: asked, generation: generation)
+                return .stopped
             case let .failure(_, userMessage, _, _):
                 launchDetachedTeardownIfActive(generation: generation)
                 await presentFailure(userMessage, generation: generation)
@@ -6648,7 +7861,7 @@ public actor SessionCoordinator {
             }
         }
         executedSteps += 1
-        diagnose("direct write done pieces=\(pieces) chars=\(typedCharacters)")
+        diagnose("direct write done pieces=\(pieces) chars=\(typedCharacters)\(isCut ? " cut" : "")")
         diagnoseMark("written")
         if typedCharacters == 0 {
             launchDetachedTeardownIfActive(generation: generation)
@@ -6662,7 +7875,990 @@ public actor SessionCoordinator {
            activeTurnGeneration == generation {
             currentObservation = updated
         }
+        if isCut {
+            // Read first: the assignment holds the text while it works out what to write in it.
+            let isInALine = turnText?.whole.last?.isNewline == false
+            turnText?.isCut = isInALine
+            launchDetachedTeardownIfActive(generation: generation)
+            await presentNotice(SpokenMessages.textStoppedShort(), generation: generation)
+        }
         return .finished
+    }
+
+    // MARK: - A new item in the application that makes it
+
+    /// What the request's own new-item shortcut finds when it is about to run.
+    private enum ItemReadiness {
+        /// The application that makes the item is in front, as far as anybody knows.
+        case ready
+        /// The model goes on (`turnMissingItemNotice`).
+        case model
+        /// The turn ended here, and the person was told why.
+        case ended
+    }
+
+    /// Whose the field with the focus is, for a text that goes in the item this request made.
+    private enum ItemField {
+        /// The item's: empty after the shortcut, or with only what this request typed there.
+        case itsOwn
+        /// Another application is in front now.
+        case elsewhere
+        /// The item did not show up.
+        case missing
+        /// Nobody knows: a document may open on a choice of models, which is for a model that reads the screen to make.
+        case unknown
+    }
+
+    /// How long a new item may take to open, and how often it is looked for.
+    private static let newItemWait: Duration = .milliseconds(1500)
+    private static let newItemLook: Duration = .milliseconds(150)
+
+    /// What the request still asks for once its item is made, when that is a title, or a text its own words are enough for.
+    private typealias ItemRest = (plan: DirectWritePlan, writer: any DirectTextWriting)
+
+    private func restForItem(of transcript: Transcript) -> ItemRest? {
+        guard let writer = dependencies.router as? any DirectTextWriting,
+              let plan = writer.directWritingPlan(for: transcript, snapshot: currentObservation?.snapshot),
+              plan.titleOnly || !WritingRequest.pointsAtTheScreen(plan.instruction) else { return nil }
+        return (plan, writer)
+    }
+
+    /// A title alone needs no model call at all. Nil without a text model.
+    private func itemText(_ plan: DirectWritePlan, locale: String, from writer: any DirectTextWriting) -> ItemText? {
+        guard !plan.titleOnly else { return ItemText(title: plan.title, isDictated: true) }
+        let ask = { writer.directTextStream(instruction: plan.instruction, locale: locale, hasTitle: plan.title != nil) }
+        return ask().map { ItemText(title: plan.title, stream: $0, asked: plan.instruction, again: ask) }
+    }
+
+    /// The new-item shortcut, for an item the words ask for without saying it.
+    private func shortcut(for kind: NewItemKind) -> ActionStep? {
+        guard let combo = try? KeyCombo(key: "n", modifiers: [.command]) else { return nil }
+        var newItem = step(on: .press(combo), origin: .fastPath)
+        newItem.rationale = ActionStep.newItemRationale(for: kind)
+        return newItem
+    }
+
+    /// Sees to it that `step`, when it is the request's own new-item shortcut, runs where the item is made. An application that is not in
+    /// front is opened first, by the step that "abre as Notas e cria uma nota" opens it with, and no model is asked. `rest`: what goes
+    /// in the item, asked for while the application opens.
+    private func placeNewItem(
+        _ step: ActionStep, of transcript: Transcript, onlyMakes: Bool, writing rest: ItemRest? = nil,
+        turnDeadline: ContinuousClock.Instant, executedSteps: inout Int, generation: UInt64
+    ) async -> ItemReadiness {
+        guard step.origin == .fastPath, Self.isNewItemShortcut(step.action), step.newItemKind != nil else { return .ready }
+        switch await itemPlace(for: step, of: transcript, onlyMakes: onlyMakes, generation: generation) {
+        case .here:
+            // One that never comes forward is told by the step itself.
+            _ = await openedNotReady(before: step, generation: generation)
+            return .ready
+        case let .model(note, _):
+            turnMissingItemNotice = note
+            return .model
+        case let .elsewhere(application):
+            // Over a sound that may have said it, nothing is paid for before the safety gate has seen the first step.
+            if let rest, rest.plan.titleOnly || transcript.origin.isDeliberate || !transcript.mayBeTheLoudspeaker {
+                turnItemText = itemText(rest.plan, locale: transcript.locale, from: rest.writer)
+            }
+            return await open(application, for: step, turnDeadline: turnDeadline, executedSteps: &executedSteps, generation: generation)
+        }
+    }
+
+    /// Opens `application` for the item of `newItem`, with a verdict of its own from the safety gate, and waits until it is in front.
+    private func open(
+        _ application: FastPathApplication, for newItem: ActionStep,
+        turnDeadline: ContinuousClock.Instant, executedSteps: inout Int, generation: UInt64
+    ) async -> ItemReadiness {
+        let target = Self.reference(to: application)
+        var opening = step(on: .openApplication(name: application.displayName), origin: .fastPath)
+        opening.rationale = ActionStep.itemPlaceRationale
+        turnOpenedApplication = nil
+        var result = await runSingleStep(
+            opening, turnDeadline: turnDeadline, executedSteps: &executedSteps, generation: generation, picture: false,
+            afterwards: AfterStep(after: opening, next: newItem))
+        if case .continueTurn = result {
+            turnOpenedApplication = turnOpenedApplication ?? target
+            if let refusal = await openedNotReady(before: newItem, generation: generation) { result = refusal }
+        }
+        guard case .continueTurn = result, let opened = turnOpenedApplication else {
+            await endWithoutTheItem(newItem, in: target, after: result, generation: generation)
+            return .ended
+        }
+        guard newItem.newItemKind == .message, let probe = dependencies.newItemMenuProbe else { return .ready }
+        // The application for e-mail is the one the person chose, and nobody knows what its shortcut makes.
+        let title = await commandNMenuTitle(of: opened, from: probe)
+        guard !ItemApplications.isMade(.message, by: opened.bundleID, menuItem: title, isMail: true) else { return .ready }
+        turnMissingItemNotice = NewItemPlace.messageNote(application: opened.name)
+        return .model
+    }
+
+    /// Runs the shortcut of `newItem` in `application`, opened first when it is not in front; nil: in the one that is.
+    private func makeItem(
+        _ newItem: ActionStep, in application: FastPathApplication?,
+        turnDeadline: ContinuousClock.Instant, executedSteps: inout Int, generation: UInt64
+    ) async -> ItemReadiness {
+        let front = turnOpenedApplication ?? currentObservation?.metadata?.focusedApp ?? currentObservation?.snapshot.app
+        guard let target = application.map(Self.reference(to:)) ?? front else { return .model }
+        var refusal: StepFlowResult?
+        if let application, !Self.sameApplication(front, target) {
+            let readiness = await open(application, for: newItem, turnDeadline: turnDeadline, executedSteps: &executedSteps, generation: generation)
+            guard case .ready = readiness else { return readiness }
+        } else {
+            refusal = await openedNotReady(before: newItem, generation: generation)
+        }
+        let result = if let refusal { refusal } else {
+            await runSingleStep(newItem, turnDeadline: turnDeadline, executedSteps: &executedSteps, generation: generation, picture: false)
+        }
+        guard case .continueTurn = result else {
+            await endWithoutTheItem(newItem, in: target, after: result, generation: generation)
+            return .ended
+        }
+        return .ready
+    }
+
+    private static func reference(to application: FastPathApplication) -> AppRef {
+        AppRef(bundleID: application.bundleID, name: application.displayName, pid: 0)
+    }
+
+    /// Waits for the application this turn opened to be in front, and to have a window when it was closed. Not nil: it never came.
+    private func openedNotReady(before newItem: ActionStep, generation: UInt64) async -> StepFlowResult? {
+        if let refusal = await ensureOpenedApplicationInFront(before: newItem, generation: generation) { return refusal }
+        // Started just now, it may be in front before there is a window to make the item in.
+        if turnLaunchedIt, !observationIsPartial, let opened = turnOpenedApplication,
+           case let .ready(screen)? = await dependencies.observer.readiness(of: opened, forTyping: false), canContinueGeneration(generation) {
+            currentObservation = screen
+            observationIsPartial = true
+        }
+        return nil
+    }
+
+    /// The item could not be made: the turn ends as `result` asks. A text already on its way is not lost, and is typed nowhere.
+    private func endWithoutTheItem(_ newItem: ActionStep, in application: AppRef, after result: StepFlowResult, generation: UInt64) async {
+        guard activeTurnGeneration == generation else { return }
+        turnItem = newItem.newItemKind.map { NewItemMade(kind: $0, application: application, isLost: true) }
+        guard case let .failure(_, message, _, _) = result, let text = turnItemText, text.stream != nil || text.words != nil else {
+            turnItemText = nil
+            _ = await goesOn(after: result, generation: generation)
+            return
+        }
+        let why = refusedShortcut == nil ? message + " " + SpokenMessages.hereIsTheText() : SpokenMessages.applicationNotOpened(application.name)
+        await leaveOnThePill(text, saying: why, orElse: message, generation: generation)
+    }
+
+    /// Whose the field with the focus is, after the shortcut that made the item in `application`. A page of text is given the time it
+    /// takes to open. `reason`: in the fixed words of the log.
+    private func fieldOfItem(in application: AppRef, generation: UInt64) async -> (field: ItemField, reason: FocusRefusal?) {
+        guard turnItem?.isLost != true else { return (.missing, .itemNotMade) }
+        guard let kind = kindOfItem(in: application), ItemApplications.pagesOfText.contains(kind) else {
+            let refusal = emptyEditableFocusRefusal(in: application)
+            return (refusal == nil ? .itsOwn : .unknown, refusal)
+        }
+        guard let refusal = await newItemRefusal(in: application, kind: kind, holding: turnItem?.holds, generation: generation) else { return (.itsOwn, nil) }
+        if refusal == .appNotInFront { return (.elsewhere, refusal) }
+        return (kind == .note || refusal == .focusNotEmptyText ? .missing : .unknown, refusal)
+    }
+
+    /// Nil when only the shortcut is known, sent while the person spoke to an application that nobody knows.
+    private func kindOfItem(in application: AppRef) -> NewItemKind? {
+        turnItem?.kind ?? (ItemApplications.kinds(madeBy: application.bundleID).contains(.note) ? .note : nil)
+    }
+
+    /// Why the field with the focus is not the one of the new item; nil when it is. Until an item opens, the focus is in the one that was
+    /// there, so the screen is read again for a while (`newItemWait`). Not for another application in front, nor for a document that
+    /// opened on something else than a text.
+    private func newItemRefusal(in application: AppRef, kind: NewItemKind, holding held: String? = nil, generation: UInt64) async -> FocusRefusal? {
+        var refusal = observationIsPartial ? .noObservation : emptyEditableFocusRefusal(in: application, holding: held)
+        let limit = timeSource.now().advanced(by: Self.newItemWait)
+        while let why = refusal, why != .appNotInFront, kind == .note || [.noObservation, .noFocusedField, .focusNotEmptyText].contains(why),
+              timeSource.now() < limit {
+            guard (try? await timeSource.sleep(min(limit, timeSource.now().advanced(by: Self.newItemLook)))) != nil else { break }
+            let screen = try? await dependencies.observer.readNow()
+            guard canContinueGeneration(generation) else { break }
+            guard let screen else { continue }
+            currentObservation = screen
+            observationLacksPicture = true
+            refusal = emptyEditableFocusRefusal(in: application, holding: held)
+        }
+        return refusal
+    }
+
+    /// Writes what `ask` gives, or what was already asked for, in the item this request made, once the field with the focus is the item's.
+    /// While it is not, nothing is typed. Nil when what is there is for a model that reads the screen, or without a text model.
+    private func fill(
+        _ created: AppRef, afterLiveSpeech: Bool = false,
+        turnDeadline: ContinuousClock.Instant, executedSteps: inout Int, generation: UInt64, with ask: () -> ItemText?
+    ) async -> DirectWriteOutcome? {
+        let (field, reason) = await fieldOfItem(in: created, generation: generation)
+        guard canContinueGeneration(generation) else {
+            launchDetachedTeardownIfActive(generation: generation)
+            return .stopped
+        }
+        if let reason { diagnose("direct write skipped reason=\(reason.rawValue) app=\(created.bundleID ?? "?")") }
+        switch field {
+        case .itsOwn, .missing:
+            break
+        case .elsewhere:
+            await stopSinceTheyLeft(generation: generation)
+            return .stopped
+        case .unknown:
+            turnItemText = nil
+            return nil
+        }
+        guard let text = turnItemText ?? ask() else {
+            diagnose("direct write skipped reason=noTextModel app=\(created.bundleID ?? "?")")
+            return nil
+        }
+        turnItemText = nil
+        guard case .itsOwn = field else {
+            let kind = kindOfItem(in: created) ?? .note
+            await leaveOnThePill(text, saying: SpokenMessages.newItemNotOpened(kind, hasText: true),
+                                 orElse: SpokenMessages.newItemNotOpened(kind, hasText: false), generation: generation)
+            return .stopped
+        }
+        diagnose("direct write start app=\(created.bundleID ?? "?")\(afterLiveSpeech ? " source=liveSpeech" : "")"
+            + (text.title == nil ? "" : " title=\(text.stream == nil ? "only" : "first")"))
+        let held = turnItem?.holds
+        let outcome = await typeOut(
+            title: text.title ?? text.words, stream: text.stream, asked: text.asked, placement: held == nil ? nil : .ownLine, isFromScreen: text.isFromScreen,
+            isDictated: text.isDictated, turnDeadline: turnDeadline, executedSteps: &executedSteps, generation: generation, again: text.again)
+        if case .finished = outcome, let typed = turnText?.whole ?? text.title ?? text.words {
+            turnItem?.holds = [held, typed].compactMap { $0 }.joined(separator: "\n")
+        }
+        return outcome
+    }
+
+    /// The person, or another application, went elsewhere: nothing more is typed and the request ends.
+    private func stopSinceTheyLeft(hasWritten: Bool = false, generation: UInt64) async {
+        turnItemText = nil
+        launchDetachedTeardownIfActive(generation: generation)
+        await presentNotice(SpokenMessages.anotherApplicationInFront(hasWritten: hasWritten), generation: generation)
+        guard canContinueGeneration(generation) else { return }
+        await emitTiming(stage: .turnFinished, detail: "stopped")
+        await transition(to: .idle, detail: nil, expectedGeneration: generation)
+    }
+
+    /// Whether the turn ended because `step`, words dictated for the item just made, has no such item to go in. They go to the pill,
+    /// with the ones of `rest`.
+    private func endsWithoutTheItem(_ step: ActionStep, before rest: ArraySlice<ActionStep>, generation: UInt64) async -> Bool {
+        guard step.origin == .fastPath, case let .typeText(text, into) = step.action, into == nil || into == .focused,
+              let item = turnItem, item.holds == nil, ItemApplications.pagesOfText.contains(item.kind) else { return false }
+        let (field, reason) = await fieldOfItem(in: item.application, generation: generation)
+        guard canContinueGeneration(generation), let reason else { return false }
+        switch field {
+        case .itsOwn, .unknown:
+            return false
+        case .elsewhere, .missing:
+            diagnose("step refused action=type origin=fastPath reason=\(reason.rawValue); batch stopped")
+        }
+        if case .elsewhere = field {
+            await stopSinceTheyLeft(generation: generation)
+        } else {
+            let words = [text] + rest.compactMap { if case let .typeText(text, _) = $0.action { text } else { nil } }
+            await leaveOnThePill(ItemText(words: words.joined(separator: "\n"), isDictated: true), saying: SpokenMessages.newItemNotOpened(item.kind, hasText: true),
+                                 orElse: SpokenMessages.newItemNotOpened(item.kind, hasText: false), generation: generation)
+        }
+        return true
+    }
+
+    /// The item never showed itself, so nothing is typed anywhere: the text goes whole to the pill, after `message`. With none to show,
+    /// `failure` is said. Ends the turn.
+    private func leaveOnThePill(_ text: ItemText, saying message: String, orElse failure: String, generation: UInt64) async {
+        turnItem?.isLost = true
+        turnItemText = nil
+        // The person's own words are shown as they were said.
+        var shown = text.words ?? ""
+        if text.stream != nil {
+            await showActing(detail: SpokenMessages.writing(), expectedGeneration: generation)
+            shown = await allOf(text, generation: generation).map { AnswerText.whole([text.title, $0].compactMap { $0 }.joined(separator: "\n")) } ?? ""
+        }
+        await drawing?.value
+        launchDetachedTeardownIfActive(generation: generation)
+        guard canContinueGeneration(generation) else { return }
+        if shown.isEmpty {
+            await presentFailure(failure, generation: generation)
+        } else {
+            await dependencies.overlay.showAnswer(message + "\n" + shown, isComplete: true)
+            turnReply = .answered(shown)
+            turnText = .init(whole: shown, isFromScreen: text.isFromScreen)
+            turnText?.isDictated = text.isDictated
+            await speakReply(message, generation: generation)
+        }
+        guard canContinueGeneration(generation) else { return }
+        await emitTiming(stage: .turnFinished, detail: shown.isEmpty ? "failed" : "answered")
+        await transition(to: .idle, detail: nil, expectedGeneration: generation)
+    }
+
+    /// All that the model writes, asked once more when nothing came in time. Nil when it did not end well: half a text is none.
+    private func allOf(_ text: ItemText, generation: UInt64) async -> String? {
+        var stream = text.stream
+        for isSecond in [false, true] {
+            guard let source = stream else { return nil }
+            var written = ""
+            do {
+                for try await piece in source { written += piece }
+                written = DirectWriteText.cleaned(written, atStart: true).trimmingCharacters(in: .whitespacesAndNewlines)
+                return written.isEmpty || WritingExcuse.read(written, asked: text.asked, isWhole: true) == .excuse ? nil : written
+            } catch {
+                guard !isSecond, written.isEmpty, TextModelRetry.isLate(error), canContinueGeneration(generation) else { return nil }
+                stream = TextModelRetry.$isSecondAttempt.withValue(true) { text.again() }
+            }
+        }
+        return nil
+    }
+
+    // MARK: - A text for a place the words name
+
+    /// The new item in a place that `transcript` names and wants a text in (`TextPlace`). Nil over sound that may have said it, and when it
+    /// names what is never written.
+    private func namedPlace(in transcript: Transcript) -> TextPlace? {
+        guard transcript.origin.isDeliberate || !transcript.mayBeTheLoudspeaker, turnWithheldKinds.isEmpty else { return nil }
+        return FastPathEngine(appResolver: applicationResolver).textPlace(in: transcript.text)
+    }
+
+    /// "Escreve um poema nas notas", "anota nas notas: comprar pão": in a new note, with no model to plan it. With the cursor in one already
+    /// it goes there, as any text asked for by voice. False: the request is decided as any other, and nothing was done.
+    private func write(
+        in place: TextPlace, transcript: Transcript, turnID: UUID,
+        turnDeadline: ContinuousClock.Instant, executedSteps: inout Int, generation: UInt64
+    ) async -> Bool {
+        guard let writer = dependencies.router as? any DirectTextWriting else { return false }
+        let isThere = place.asPut == nil && WritingPlan.editor(on: currentObservation, named: .named(place.name)) != nil
+        var text = ItemText(title: place.title)
+        switch place.content {
+        case let .words(words):
+            (text.words, text.isDictated) = (words, true)
+        case .lastText:
+            guard !isThere, let last = RecentConversation.writing(
+                place.asPut ?? transcript.text, after: turnEarlier, with: FastPathEngine(appResolver: applicationResolver), on: currentObservation?.snapshot)?.text
+            else { return false }
+            (text.words, text.isFromScreen, text.isDictated) = (last.whole, last.isFromScreen, last.isDictated)
+        case let .toWrite(request):
+            guard !isThere else { return false }
+            text.asked = request
+            text.again = { writer.directTextStream(instruction: request, locale: transcript.locale, hasTitle: place.title != nil) }
+        }
+        guard let newItem = shortcut(for: place.kind) else { return false }
+        var application = place.application
+        if application == nil, !isThere {
+            // "Num documento": in front, or in the application that makes one. Nobody can tell without the menus.
+            guard dependencies.newItemMenuProbe != nil else { return false }
+            switch await itemPlace(for: newItem, of: transcript, onlyMakes: true, isCertain: true, generation: generation) {
+            case .here:
+                break
+            case let .elsewhere(maker):
+                application = maker
+            case let .model(note, _):
+                await dependencies.router.cancelSpeculation()
+                guard canContinueGeneration(generation) else { return true }
+                turnRequestedNewItem = place.kind
+                turnMissingItemNotice = note
+                await handOffToPlanner(transcript: transcript, turnDeadline: turnDeadline, executedSteps: &executedSteps, generation: generation)
+                return true
+            }
+        }
+        guard canContinueGeneration(generation) else { return true }
+        if text.words == nil {
+            text.stream = text.again()
+            guard text.stream != nil else { return false }
+        }
+        await dependencies.router.cancelSpeculation()
+        guard canContinueGeneration(generation) else { return true }
+        diagnose("text asked for a place kind=\(place.kind.rawValue) app=\(isThere ? "cursor" : application?.bundleID ?? "front")")
+        await emitTiming(stage: .routeDecided, detail: "write")
+        let outcome: DirectWriteOutcome?
+        if isThere {
+            outcome = await typeOut(title: text.words, stream: nil, asked: text.asked, placement: .ownLine, isDictated: text.isDictated, turnDeadline: turnDeadline,
+                                    executedSteps: &executedSteps, generation: generation, again: text.again)
+        } else {
+            turnRequestedNewItem = place.kind
+            turnItemText = text
+            switch await makeItem(newItem, in: application, turnDeadline: turnDeadline, executedSteps: &executedSteps, generation: generation) {
+            case .ended:
+                return true
+            case .ready:
+                outcome = if let item = turnItem {
+                    await fill(item.application, turnDeadline: turnDeadline, executedSteps: &executedSteps, generation: generation, with: { nil })
+                } else { nil }
+            case .model:
+                outcome = nil
+            }
+        }
+        switch outcome {
+        case .stopped:
+            break
+        case .finished:
+            guard canContinueGeneration(generation) else { return true }
+            launchDetachedTeardownIfActive(generation: generation)
+            await emitTiming(stage: .turnFinished, turnID: turnID, detail: "done")
+            await transition(to: .idle, detail: nil, expectedGeneration: generation)
+        case nil:
+            guard canContinueGeneration(generation) else { return true }
+            await handOffToPlanner(transcript: transcript, turnDeadline: turnDeadline, executedSteps: &executedSteps, generation: generation)
+        }
+        return true
+    }
+
+    /// "Abre as Notas e escreve um poema": the text is for a new item of the application just opened, and never for the one it opened on.
+    /// With the cursor in a text there already, that is where the person is writing. `.model`: nothing was done, since that is not what was
+    /// asked, or it makes no page of text that way.
+    private func makePage(
+        for instruction: String, of transcript: Transcript,
+        turnDeadline: ContinuousClock.Instant, executedSteps: inout Int, generation: UInt64
+    ) async -> ItemReadiness {
+        guard turnItem == nil, turnCreatedItemApplication == nil, refusedShortcut == nil, turnMissingItemNotice == nil,
+              let opened = turnOpenedApplication,
+              transcript.origin.isDeliberate || !transcript.mayBeTheLoudspeaker, turnWithheldKinds.isEmpty,
+              let asked = FastPathEngine(appResolver: applicationResolver).writing(in: instruction, afterText: false),
+              asked.kind == .compose, asked.isWhole, asked.place == nil else { return .model }
+        if Self.sameApplication(turnFrontBefore, opened), WritingPlan.editor(on: currentObservation, named: nil) != nil {
+            guard turnRequestedNewItem == nil, let turnID = activeTurnID else { return .model }
+            var rest = transcript
+            rest.text = instruction
+            return await write(asked, about: nil, transcript: rest, turnID: turnID, turnDeadline: turnDeadline,
+                               executedSteps: &executedSteps, generation: generation) ? .ended : .model
+        }
+        guard let writer = dependencies.router as? any DirectTextWriting,
+              // Of a kind that the words name, only that one is made.
+              let kind = await pageOfText(madeBy: opened), [nil, kind].contains(turnRequestedNewItem),
+              canContinueGeneration(generation), let newItem = shortcut(for: kind),
+              let text = itemText(DirectWritePlan(instruction: instruction), locale: transcript.locale, from: writer) else { return .model }
+        turnRequestedNewItem = kind
+        turnItemText = text
+        return await makeItem(newItem, in: nil, turnDeadline: turnDeadline, executedSteps: &executedSteps, generation: generation)
+    }
+
+    /// The page of text that `application` makes with its new-item shortcut, by the table of the known ones, else by its menu.
+    private func pageOfText(madeBy application: AppRef) async -> NewItemKind? {
+        let pages: [NewItemKind] = [.note, .document, .file], known = ItemApplications.kinds(madeBy: application.bundleID)
+        guard known.isEmpty else { return pages.first(where: known.contains) }
+        guard !ItemApplications.makesNone(application.bundleID), let probe = dependencies.newItemMenuProbe,
+              let title = await commandNMenuTitle(of: application, from: probe) else { return nil }
+        return pages.first { ItemApplications.menuItem(title, names: $0) }
+    }
+
+    /// For the model that plans a request with a new item in it and no local step ("cria uma nota com o resumo desta página"): where the
+    /// item is made, when the application in front does not make it.
+    private func newItemHint(for transcript: Transcript, generation: UInt64) async -> String? {
+        guard let kind = turnRequestedNewItem, ItemApplications.kinds.contains(kind), turnItem == nil, dependencies.newItemMenuProbe != nil,
+              let newItem = shortcut(for: kind) else { return nil }
+        let heard = FastPathEngine(appResolver: applicationResolver)
+            .evaluate(transcript: transcript, sessionOpen: true, snapshot: currentObservation?.snapshot, lastActionLine: nil)
+        guard heard.route == .planner, heard.actions.isEmpty, heard.intent == nil, heard.clarification == nil,
+              case let .model(note, true) = await itemPlace(for: newItem, of: transcript, onlyMakes: false, generation: generation) else { return nil }
+        return note
+    }
+
+    // MARK: - The rest of a speech whose beginning ran
+
+    /// What the beginning of the same speech left, for the clause cut right after it, or for the final it was cut from.
+    private func takeSpokenPart(for transcript: Transcript) -> SpokenPart? {
+        defer { spokenPart = nil }
+        guard let spokenPart else { return nil }
+        guard transcript.providerID == LiveSpeechCoordinator.clauseProviderID else { return transcript.startedAt < spokenPart.cutAt ? spokenPart : nil }
+        // Both are cut as they are said, so the end of the speech between them makes the second one of another.
+        let isOver = lastSpeechEnd > spokenPart.cutAt && lastSpeechEnd < transcript.startedAt
+        return !isOver && transcript.startedAt.timeIntervalSince(spokenPart.cutAt) < SpokenPart.speech ? spokenPart : nil
+    }
+
+    /// As a turn ends: what a clause made or opened is for the rest of the speech it was cut from.
+    private func keepSpokenPart(of transcript: Transcript, generation: UInt64) {
+        guard activeTurnGeneration == generation else { return }
+        turnItemText = nil
+        let opened = refusedShortcut == nil ? turnOpenedApplication : nil
+        guard transcript.providerID == LiveSpeechCoordinator.clauseProviderID, turnItem != nil || opened != nil else { return }
+        spokenPart = SpokenPart(cutAt: transcript.startedAt, item: turnItem, opened: opened, launched: turnLaunchedIt,
+                                frontBefore: turnFrontBefore, filled: turnEmptyField)
+    }
+
+    // MARK: - Text asked for by voice
+
+    /// The last exchanges, for what `transcript` says (`RecentConversation.exchanges(for:)`).
+    private func whatCameBefore(_ transcript: Transcript) -> [RecentConversation.Exchange] {
+        dependencies.recentRequest.conversation.exchanges(for: transcript, now: timeSource.now(), with: FastPathEngine(appResolver: applicationResolver))
+    }
+
+    /// Over sound that may have said it, for a new item, which has to be made first, and when it names what is never written, a request
+    /// is not read as one about a text.
+    private func mayBeAboutAText(_ transcript: Transcript) -> Bool {
+        (transcript.origin.isDeliberate || !transcript.mayBeTheLoudspeaker) && turnRequestedNewItem == nil && turnWithheldKinds.isEmpty
+    }
+
+    /// What `transcript` asks of a piece of text, and the one it is about (`RecentConversation.writing`). Nil with nothing to change.
+    private func whatIsAskedOfAText(_ transcript: Transcript, on screen: AccessibilitySnapshot? = nil) -> (asked: WritingRequest, text: RecentConversation.Text?)? {
+        guard mayBeAboutAText(transcript) else { return nil }
+        return RecentConversation.writing(transcript.text, after: turnEarlier, with: FastPathEngine(appResolver: applicationResolver), on: screen)
+            .flatMap { $0.asked.kind == .compose || $0.text != nil ? $0 : nil }
+    }
+
+    /// The same of the text the person has in the field they are in: only words that are said of a text and of nothing else, or that name
+    /// some of its own ("troca amanhã por sexta").
+    private func whatIsAskedOfTheirText(_ transcript: Transcript) -> WritingRequest? {
+        guard mayBeAboutAText(transcript), let asked = FastPathEngine(appResolver: applicationResolver).writing(in: transcript.text, afterText: true),
+              asked.isOfAText || asked.isOfAPart && asked.swapped != nil, asked.kind == .remake || asked.kind == .goOn else { return nil }
+        return asked
+    }
+
+    /// "Refaz", when it was heard as "e faz" with some text of the assistant's left to do again; nil for any other words.
+    private func heardAsRedo(_ transcript: Transcript) -> String? {
+        guard mayBeAboutAText(transcript), turnEarlier.contains(where: { $0.text != nil }) else { return nil }
+        return FastPathEngine(appResolver: applicationResolver).writing(in: transcript.text, afterText: true)?.meant
+    }
+
+    /// "Cria outra", when what came before was a new item ("cria uma nota com um poema"): the request for one more of it, and not for more of
+    /// the text in the one that is open. Nil for any other words.
+    private func heardAsOneMoreItem(_ transcript: Transcript) -> String? {
+        guard mayBeAboutAText(transcript), !turnEarlier.isEmpty else { return nil }
+        let engine = FastPathEngine(appResolver: applicationResolver)
+        // "Mais curto", said in between, was of its text.
+        let earlier = turnEarlier.last { engine.writing(in: $0.said, afterText: true).map { $0.kind == .compose || $0.kind == .put } != false }
+        return earlier.flatMap { engine.oneMoreItem(transcript.text, after: $0.said) }
+    }
+
+    /// A text to write, to put somewhere, to write again or to go on with, in the field of several lines the person is in
+    /// (`WritingPlan`). False: the request is decided as any other, and nothing was done.
+    private func write(
+        _ asked: WritingRequest, about text: RecentConversation.Text?, transcript: Transcript, turnID: UUID,
+        turnDeadline: ContinuousClock.Instant, executedSteps: inout Int, generation: UInt64
+    ) async -> Bool {
+        let engine = FastPathEngine(appResolver: applicationResolver), instruction = engine.withoutTheCall(transcript.text), locale = transcript.locale
+        let writer = dependencies.router as? any DirectTextWriting
+        var text = text, there: FieldText?
+        let field = WritingPlan.editor(on: currentObservation, named: asked.place)
+        if asked.kind == .remake || asked.kind == .goOn, let field { there = await dependencies.executor.text(in: field) }
+        // What is written again is what is there now.
+        var isThere = false
+        if asked.kind != .compose {
+            let left = await textThere(text, for: asked)
+            isThere = left.isThere
+            // One that is gone, or is another by now, has no part to be changed: the words are of what the field holds. So are they after
+            // words of the person's own that they changed there since. And a line they dictated has no title: that is of all of the text.
+            let isTheirOwn = asked.kind == .remake && left.text.map { text in
+                (text.isDictated || text.isOfThePerson) && text.app.map { app in field?.app.map { Self.sameApplication($0, app) } == true } == true
+            } == true
+            text = (left.isThere ? !(isTheirOwn && WritingRequest.isTitle(asked.part)) : !(asked.isOfAPart || isTheirOwn)) ? left.text : nil
+        }
+        guard canContinueGeneration(generation) else { return true }
+        // "Faz um poema maior", in a note with a title: the poem alone.
+        let toChange = asked.kind == .remake && !asked.isOfAPart ? text?.belowItsTitle ?? text : text
+        var plan = WritingPlan(asked, about: toChange, on: currentObservation), isTheirs = false
+        if let field, let there, let snapshot = currentObservation?.snapshot, let own = WritingPlan(asked, over: there, after: text, in: field, on: snapshot) {
+            (plan, isTheirs) = (own, true)
+        }
+        var whole: String?, stream: AsyncThrowingStream<String, Error>?, placement = TextPlacement.ownLine
+        var again: () -> AsyncThrowingStream<String, Error>? = { nil }
+        switch plan {
+        case .asUsual:
+            // The model is not told that it is about the assistant's own text.
+            if isTheirs { for index in turnEarlier.indices { turnEarlier[index].text = nil } }
+            guard text == nil, !isTheirs, asked.isOrderToWrite, holdsNothing(field, there) else { return false }
+            await dependencies.router.cancelSpeculation()
+            guard canContinueGeneration(generation) else { return true }
+            diagnose("text asked kind=\(asked.kind) reason=noText")
+            if asked.kind == .goOn {
+                await endAsking(SpokenMessages.writeMoreAboutWhat(), asked: instruction, hint: WritingPlan.hint, generation: generation)
+            } else {
+                await endTelling(SpokenMessages.noTextToRewrite(), generation: generation)
+            }
+            return true
+        case .model:
+            if isTheirs { for index in turnEarlier.indices { turnEarlier[index].text = nil } }
+        case let .type(text, place):
+            (whole, placement) = (text, place)
+        case let .write(place):
+            // What the grammar types as it was said, or in a field the words name, is not for the model to write.
+            let heard = engine.evaluate(transcript: transcript, sessionOpen: true, snapshot: currentObservation?.snapshot, lastActionLine: nil)
+            guard heard.route == .planner, heard.actions.isEmpty, heard.intent == nil, heard.clarification == nil,
+                  engine.fieldTyping(in: transcript)?.isCertain != true else { return false }
+            again = { writer?.directTextStream(instruction: instruction, locale: locale) }
+            stream = again()
+            guard stream != nil else { return false }
+            placement = place
+        case let .rewrite(text, goingOn, place):
+            again = { writer?.directTextStream(instruction: instruction, rewriting: text, goingOn: goingOn, locale: locale) }
+            stream = again()
+            placement = place
+        case let .revise(old):
+            again = {
+                DirectTextWriter.losingNothing(of: old, asked: instruction) {
+                    writer?.directTextStream(instruction: instruction, revising: old, isAgain: $0, locale: locale)
+                }
+            }
+            stream = again()
+            placement = .instead(of: old)
+        case .tooLong:
+            await dependencies.router.cancelSpeculation()
+            guard canContinueGeneration(generation) else { return true }
+            diagnose("text asked kind=\(asked.kind) reason=tooLong")
+            await endTelling(SpokenMessages.textTooLongToChange(), generation: generation)
+            return true
+        }
+        if !isTheirs { (turnOwnText, turnOwnTextIsThere) = (text, isThere) }
+        await dependencies.router.cancelSpeculation()
+        guard canContinueGeneration(generation) else { return true }
+        guard whole != nil || stream != nil else {
+            let hint: String? = if case let .model(hint) = plan { hint } else { nil }
+            turnWritesWhereTheyAre = hint != nil && !isTheirs
+            diagnose("text asked of the model kind=\(asked.kind)")
+            await handOffToPlanner(transcript: transcript, turnDeadline: turnDeadline, executedSteps: &executedSteps, generation: generation, hint: hint)
+            return true
+        }
+        diagnose("text asked kind=\(asked.kind)\(isTheirs ? " of=theirs" : "")")
+        await emitTiming(stage: .routeDecided, detail: "write")
+        let outcome = await typeOut(title: whole, stream: stream, asked: instruction, placement: placement,
+                                    isFromScreen: isTheirs || asked.kind != .compose && text?.isFromScreen == true,
+                                    turnDeadline: turnDeadline, executedSteps: &executedSteps, generation: generation, again: again)
+        guard case .finished = outcome, canContinueGeneration(generation) else { return true }
+        launchDetachedTeardownIfActive(generation: generation)
+        // Nothing was typed, and nothing else would tell that the request was heard.
+        if case .type(_, .unlessThere) = plan, turnFoundItsText { await presentNotice(SpokenMessages.alreadyWritten(), generation: generation) }
+        guard canContinueGeneration(generation) else { return true }
+        await emitTiming(stage: .turnFinished, turnID: turnID, detail: "done")
+        await transition(to: .idle, detail: nil, expectedGeneration: generation)
+        return true
+    }
+
+    /// "Make it shorter", "traduz o título", with no text of the assistant's and none in the field they are in: the model that sees the screen
+    /// is told that it can be done, and what the one draft in view holds. False: it may be of anything else, and nothing was done.
+    private func askToChange(
+        _ asked: WritingRequest, transcript: Transcript, turnDeadline: ContinuousClock.Instant, executedSteps: inout Int, generation: UInt64
+    ) async -> Bool {
+        guard asked.kind == .remake, asked.isOfAText, let snapshot = currentObservation?.snapshot else { return false }
+        let mayBeOfAPage = asked.mayBeOf == .page
+        var hint = WritingPlan.hint()
+        if asked.isOfAPart {
+            // A title may be in a field of its own, or be one that nobody can edit.
+            guard mayBeOfAPage, WritingRequest.isTitle(asked.part) else { return false }
+        } else {
+            // "Traduz o texto da página" is of no draft.
+            guard asked.isWhole, WritingPlan.editor(on: currentObservation, named: nil).map(WritingPlan.isEmpty) != false else { return false }
+            if let draft = WritingPlan.onlyDraft(on: currentObservation), !(mayBeOfAPage && WritingPlan.hasMoreToRead(snapshot, besides: draft)) {
+                // One with a secret in it is read by no model.
+                guard let there = await dependencies.executor.text(in: draft), asked.fits(there.whole, askedAs: ""), WritingPlan.isFreeToLeave(there.whole) else { return false }
+                hint = WritingPlan.hint(toChange: there.whole, in: draft)
+            } else if mayBeOfAPage {
+                return false
+            }
+        }
+        await dependencies.router.cancelSpeculation()
+        guard canContinueGeneration(generation) else { return true }
+        diagnose("text in view asked of the model")
+        await handOffToPlanner(transcript: transcript, turnDeadline: turnDeadline, executedSteps: &executedSteps, generation: generation, hint: hint)
+        return true
+    }
+
+    /// Whether nothing is there to go on with or to write again: no field, or one that is surely empty.
+    private func holdsNothing(_ field: ScreenElement?, _ there: FieldText?) -> Bool {
+        if let there { return there.whole.allSatisfy(\.isWhitespace) }
+        guard let focused = field ?? (currentObservation?.snapshot).flatMap(FieldFinder.focused) else { return true }
+        return WritingPlan.isEmpty(focused)
+    }
+
+    /// What the text model wrote is not typed: its words go to the pill, or why nothing changed.
+    private func tell(_ untyped: UntypedText, asked: String, generation: UInt64) async {
+        switch untyped {
+        case .losesSome:
+            diagnose("direct write untyped reason=losesSome")
+            return await endTelling(SpokenMessages.newTextLeftSomeOut(), isFailure: true, generation: generation)
+        case .changesNothing:
+            diagnose("direct write untyped reason=changesNothing")
+            return await endTelling(SpokenMessages.nothingToChange(), generation: generation)
+        case let .maySend(text):
+            diagnose("direct write untyped reason=lineBreakMaySend chars=\(text.count)")
+            launchDetachedTeardownIfActive(generation: generation)
+            await drawing?.value
+            guard canContinueGeneration(generation) else { return }
+            // In its lines, and all of it: it is there to be copied.
+            let whole = AnswerText.whole(text)
+            await dependencies.overlay.showAnswer(whole, isComplete: true)
+            (turnReply, turnText) = (.answered(AnswerText.visible(text, isComplete: true)), .init(whole: whole, isFromScreen: true))
+            // Still of whoever wrote the one it was to take the place of.
+            turnText?.isOfThePerson = turnOwnText?.isOfThePerson != false
+            turnText?.isDictated = turnOwnText?.isDictated == true
+            await speakReply(SpokenMessages.newTextToCopy(), generation: generation)
+        case let .excuse(words):
+            diagnose("direct write untyped reason=excuse chars=\(words.count)")
+            if words.contains("?") { return await endAsking(AnswerText.visible(words, isComplete: true), asked: asked, hint: WritingPlan.hint, generation: generation) }
+            launchDetachedTeardownIfActive(generation: generation)
+            if let shown = await showAnswer(PlannerAnswer(text: words), isComplete: true, generation: generation) {
+                turnReply = .answered(shown)
+                await speakReply(shown, generation: generation)
+            } else {
+                await presentFailure(SpokenMessages.plannerGaveNoAction(), generation: generation)
+            }
+        }
+        guard canContinueGeneration(generation) else { return }
+        await emitTiming(stage: .turnFinished, detail: "answered")
+        await transition(to: .idle, detail: nil, expectedGeneration: generation)
+    }
+
+    /// Ends the turn with a few words on the pill, and nothing done.
+    private func endTelling(_ message: String, isFailure: Bool = false, generation: UInt64) async {
+        launchDetachedTeardownIfActive(generation: generation)
+        if isFailure { await presentFailure(message, generation: generation) } else { await presentNotice(message, generation: generation) }
+        guard canContinueGeneration(generation) else { return }
+        await emitTiming(stage: .turnFinished, detail: isFailure ? "failed" : "nothing-done")
+        await transition(to: .idle, detail: nil, expectedGeneration: generation)
+    }
+
+    /// Ends the turn with a question of the assistant's own: as after one of the model's, the next request is its answer.
+    private func endAsking(_ question: String, asked request: String, hint: String?, generation: UInt64) async {
+        turnReply = .asked(question)
+        openQuestion = OpenQuestion(request: request, exchanges: [], question: question, speaker: currentSpeaker,
+                                    expiresAt: timeSource.now().advanced(by: Self.openQuestionLifetime), hint: hint)
+        await speakReply(question, generation: generation)
+        guard canContinueGeneration(generation) else { return }
+        await emitTiming(stage: .turnFinished, detail: "ask")
+        guard canContinueGeneration(generation) else { return }
+        guard configuration.reopenListeningOnAsk else {
+            launchDetachedTeardownIfActive(generation: generation)
+            await presentNotice(question, generation: generation, speak: false)
+            guard canContinueGeneration(generation) else { return }
+            return await transition(to: .idle, detail: nil, expectedGeneration: generation)
+        }
+        await transition(to: .listening, detail: question, expectedGeneration: generation)
+        guard canContinueGeneration(generation) else { return }
+        do {
+            try await dependencies.voice.startListening(locale: configuration.defaultLocale, format: configuration.defaultAudioFormat)
+        } catch {
+            guard canContinueGeneration(generation) else { return }
+            await publishFailure(error, detail: appText("Não consegui retomar a escuta.", "I couldn't start listening again."), expectedGeneration: generation)
+        }
+    }
+
+    /// The words of a step that would type an excuse of the model's where the person asked for a text.
+    private func excuse(in step: ActionStep, for request: String) -> PlannerAnswer? {
+        guard turnWritesWhereTheyAre, step.origin == .planner else { return nil }
+        let text: String? = switch step.action { case let .typeText(text, _): text; case let .setValue(_, value): value; default: nil }
+        return text.flatMap { WritingExcuse.read($0, asked: request, isWhole: true) == .excuse ? PlannerAnswer(text: $0) : nil }
+    }
+
+    /// No text is glued to the one before it: neither a line dictated right after what the assistant wrote there, nor what the
+    /// planner writes where the person is. One that moved the cursor first knows where it types.
+    private func apart(_ step: ActionStep, isFirst: Bool) -> ActionStep {
+        guard step.textPlacement == nil, !step.replacesFieldText, case let .typeText(text, into) = step.action else { return step }
+        let isInTheFocus = into == nil || into == .focused
+        var step = step
+        if step.origin == .planner {
+            let text = String(text.drop(while: \.isNewline))
+            guard turnWritesWhereTheyAre, isFirst, !text.isEmpty, let field = WritingPlan.editor(on: currentObservation, named: nil),
+                  isInTheFocus || into == .element(field.id) else { return step }
+            step.action = .typeText(text: text, into: into)
+            step.textPlacement = .ownLine
+        } else if step.origin == .fastPath, isInTheFocus, let last = turnEarlier.last(where: { $0.text?.app != nil })?.text, !last.isDictated || last.isALineOfItsOwn,
+                  let front = currentObservation?.snapshot.app, Self.sameApplication(last.app, front) {
+            step.textPlacement = .beside(last.whole)
+        }
+        return step
+    }
+
+    /// What a line break is in the field that `step` types into, as the gate tells of a text with one in it (`StepGate.lineBreaks`).
+    private func lineBreaks(typedBy step: ActionStep, in field: ScreenElement?) async -> LineBreakRule {
+        guard case let .typeText(_, into) = step.action else { return LineBreakRule() }
+        var sample = step
+        // The facts of the place depend on whether Return is pressed there, which a change of the person's own text never says it is.
+        sample.action = .typeText(text: "\n", into: into)
+        if case .instead? = step.textPlacement { sample.textPlacement = nil }
+        let context = await makeGateContext(for: sample, resolvedElement: field, screenTextInPrompt: false)
+        return await dependencies.gate.lineBreaks(typedBy: sample, context: context)
+    }
+
+    /// Whether the text of `step` may start on a new line, and, for a change in the person's own, whether its line breaks may be typed
+    /// as Return. In a box too short for a new line nobody has to ask.
+    private func mayBreakTheLine(before step: ActionStep, in field: ScreenElement?) async -> Bool {
+        let isTall = (field?.frame?.size.height ?? 0) >= RiskClassifier.tallBox
+        switch step.textPlacement {
+        case nil: return false
+        case .instead?:
+            guard case let .typeText(text, _) = step.action, text.contains(where: \.isNewline) else { return false }
+        // One that stopped in the middle of a sentence goes on there.
+        case let .after(text)? where turnOwnText?.isCut == true && turnOwnText?.whole == text: return false
+        default: guard isTall else { return false }
+        }
+        return await lineBreaks(typedBy: step, in: field).isPlain
+    }
+
+    /// Whether a text typed where the person is would be asked about for a line break in it.
+    private func asksAboutLineBreaksInTheFocus() async -> Bool {
+        let step = ActionStep(id: UUID(), action: .typeText(text: "", into: .focused), rationale: ActionStep.directWriteRationale, origin: .planner)
+        return await lineBreaks(typedBy: step, in: implicitFocusedElement(for: step.action, observation: currentObservation)).isAsked
+    }
+
+    /// Where `step` goes in the text the person has in `field` (`ExistingTextProtection.place`). Dictation takes the place of nothing they
+    /// selected either: only "troca por…" does.
+    private func overTheirText(_ step: ActionStep, in field: ScreenElement?) async -> ExistingTextProtection.Place {
+        guard step.rationale != ActionStep.directWriteRationale, !step.replacesFieldText, let field, let app = field.app ?? currentObservation?.snapshot.app,
+              WritingPlan.isEditor(field, app: app), !WritingPlan.isEmpty(field) else { return .asItIs }
+        let isTyped = if case .typeText = step.action { true } else { false }
+        switch step.textPlacement {
+        case nil, .beside?: break
+        default: return .asItIs
+        }
+        let isDictated = isTyped && step.origin == .fastPath
+        guard isDictated || step.origin == .planner, let request = currentRequestText else { return .asItIs }
+        let there = await dependencies.executor.text(in: field)
+        if isDictated { return there?.selection == nil ? .asItIs : .at(.afterSelected) }
+        let engine = FastPathEngine(appResolver: applicationResolver), said = engine.withoutTheCall(request)
+        let asked = ExistingTextProtection.Asked(
+            said, writing: engine.writing(in: request, afterText: true), mayBeNobody: currentSpeaker == .loudspeaker, cursor: turnCursor)
+        // An editor that tells nothing of what it holds may still have something selected.
+        return ExistingTextProtection.place(for: step.action, over: there ?? FieldText(whole: ""), asked: asked)
+    }
+
+    /// Whether what `place` takes the place of is only what the assistant wrote there: whoever talks to it may have that changed, and is not
+    /// asked. The person's own words, and what they dictated, never are.
+    private func isOnlyItsOwn(_ place: TextPlacement) -> Bool {
+        let those = texts(takenBy: place)
+        return !those.isEmpty && those.allSatisfy { !$0.isOfThePerson && !$0.isDictated }
+    }
+
+    /// Whether the words may be of the text that `place` takes the place of: one written for this very request, the one they were found to be
+    /// about, or one in their reach.
+    private func isInReach(_ place: TextPlacement) -> Bool {
+        texts(takenBy: place).contains { $0 == turnText || $0 == turnOwnText || turnTextsInReach.contains($0) }
+    }
+
+    /// The texts that are all of what `place` takes the place of.
+    private func texts(takenBy place: TextPlacement) -> [RecentConversation.Text] {
+        let old: String
+        switch place {
+        case let .instead(text, _), let .replacing(text, _): old = text
+        default: return []
+        }
+        return ([turnText, turnOwnText].compactMap { $0 } + turnTexts).filter { text in
+            [text, text.belowItsTitle].contains { $0.map { TextPlacement.isAll($0.whole, of: old) } == true }
+        }
+    }
+
+    private func textsInReach(of transcript: Transcript) -> Set<RecentConversation.Text> {
+        let now = timeSource.now(), engine = FastPathEngine(appResolver: applicationResolver)
+        return Set(turnTexts.filter { RecentConversation.mayChange($0, transcript.text, now: now, with: engine) })
+    }
+
+    /// What the model selected for a step that got no yes is let go: they may type next, over all of their text.
+    private func selectWhatWasSelected() async {
+        guard let before = turnSelectionBefore else { return }
+        turnSelectionBefore = nil
+        await dependencies.executor.selectAgain(before.text, in: before.field)
+    }
+
+    /// Whether `step` is a Return of the model's that would fall in a text: after a field of a bar, with the focus back there, or over what
+    /// is selected, which it would erase.
+    private func returnFallsInTheText(_ step: ActionStep, focused: ScreenElement?) async -> Bool {
+        guard case let .press(combo) = step.action, step.origin == .planner, combo.key == "return", combo.modifiers.isSubset(of: [.shift]),
+              let focused, ExistingTextProtection.isMultiline(focused) else { return false }
+        if let filled = turnFilledField { return ElementIdentity.mismatch(approved: filled, live: focused, approvedValueIsRedacted: true) != nil }
+        // In the box of a chat it sends what is there, whatever is selected; and what the model went and selected it means to change.
+        guard turnCursor != .selecting, (focused.frame?.size.height ?? 0) >= RiskClassifier.tallBox else { return false }
+        return await dependencies.executor.text(in: focused)?.selection != nil
+    }
+
+    /// What was typed into a field of several lines is what the next request may be about. Text that was there before is the
+    /// person's, and is not kept as the assistant's.
+    private func keepTyped(_ step: ActionStep, into field: ScreenElement?, result: ActionExecutionResult, frontApplication: AppRef?) {
+        if case .wait = step.action { return }
+        let last = turnTextField
+        turnTextField = nil
+        guard let field, let app = field.app ?? frontApplication, WritingPlan.isEditor(field, app: app) else { return }
+        let typed = last == nil || turnText?.app != app ? nil : turnText
+        var kept = RecentConversation.Text(whole: "", app: app, isFromScreen: step.provenance?.textFromScreen == true), start = result.typedFrom
+        switch step.action {
+        case let .typeText(text, into):
+            kept.whole = text
+            switch step.textPlacement {
+            case let .after(before)? where result.foundItsText == true && before == turnOwnText?.whole:
+                let between = step.mayBreakTheLine ? TextPlacement.separator(after: before) : " "
+                kept.whole = before.trimmingCharacters(in: .whitespacesAndNewlines) + between + text
+                kept.isOfThePerson = turnOwnText?.isOfThePerson == true || turnOwnText?.isDictated == true
+                kept.hasTitle = turnOwnText?.hasTitle == true
+                start = turnOwnText?.start
+            case let .replacing(old, _)? where result.foundItsText == true && old == turnOwnText?.belowItsTitle?.whole:
+                // The title is still above it.
+                guard let own = turnOwnText else { break }
+                kept.whole = own.whole.dropLast(old.count) + text
+                (kept.hasTitle, start) = (true, own.start)
+            case let .instead(old, _)?:
+                kept.isOfThePerson = turnOwnText?.isOfThePerson ?? !isOnlyItsOwn(.instead(of: old))
+                (kept.isDictated, kept.isALineOfItsOwn) = (turnOwnText?.isDictated == true, turnOwnText?.isALineOfItsOwn == true)
+                kept.hasTitle = turnOwnText?.keepsATitle(as: text) == true
+            case nil where typed != nil && (into == nil || into == .focused || field.id == last):
+                guard let typed else { break }
+                kept.whole = typed.whole + text
+                kept.isFromScreen = kept.isFromScreen || typed.isFromScreen
+                (kept.isDictated, kept.isOfThePerson, kept.isAdded, kept.hasTitle) = (typed.isDictated, typed.isOfThePerson, typed.isAdded, typed.hasTitle)
+                kept.isALineOfItsOwn = typed.isALineOfItsOwn
+                start = turnTextPlace?.start
+            case nil, .beside?, .afterSelected?, .apart?:
+                (kept.isDictated, kept.isAdded) = (step.origin == .fastPath, step.textPlacement == .apart)
+            case .after?, .ownLine?, .replacing?, .unlessThere?, .atTop?, .cursor?:
+                break
+            }
+        case let .press(combo):
+            // Between two lines of the same text.
+            guard let typed, combo.key == "return", combo.modifiers.isSubset(of: [.shift]) else { return }
+            (kept, start) = (typed, turnTextPlace?.start)
+            kept.whole += "\n"
+        case let .setValue(_, value) where WritingPlan.isEmpty(field):
+            (kept.whole, start) = (value, 0)
+        case let .setValue(_, value):
+            // All of the text, as they asked for it to be: theirs still, unless all of it was the assistant's.
+            guard case let .instead(old, _)? = step.textPlacement else { return }
+            (kept.whole, kept.isOfThePerson, start) = (value, !isOnlyItsOwn(.instead(of: old)), 0)
+            if let said = turnEarlier.last(where: { $0.text.map { $0.isDictated && TextPlacement.isAll($0.whole, of: old) } == true })?.text {
+                (kept.isDictated, kept.isALineOfItsOwn) = (true, said.isALineOfItsOwn)
+            }
+        default:
+            return
+        }
+        turnText = kept
+        turnTextField = field.id
+        turnTextPlace = (field, start)
+        turnFoundItsText = result.foundItsText == true
+    }
+
+    /// The assistant's text that `asked` is about, as the field holds it now. When the last one is gone ("desfaz"), the one before it that
+    /// is still there; and `text`, as it was typed, when none is (`isThere`), or when it was only shown.
+    private func textThere(_ text: RecentConversation.Text?, for asked: WritingRequest) async -> (text: RecentConversation.Text?, isThere: Bool) {
+        let texts = turnEarlier.compactMap(\.text), last = text.flatMap(texts.lastIndex) ?? texts.count
+        var candidates = [text].compactMap { $0 }
+        // One the person dictated is theirs, and only the request that is about it changes it.
+        candidates += texts[..<last].reversed().filter { !$0.isDictated && WritingRequest.isSame(asked.pointed ?? asked.noun, as: $0.noun) != false && asked.fits($0.whole, askedAs: "") }
+        for var one in candidates {
+            guard let left = await textLeft(of: one) else { continue }
+            one.whole = left.whole
+            return (one, true)
+        }
+        return (text, text?.app == nil)
+    }
+
+    /// Whether `text`, which `asked` would be about, is in another note, another tab or another field, and the one the person is in holds
+    /// another text: the words are then of what is there. One they changed with their own hands is still that text, told by most of its words.
+    private func isElsewhere(_ text: RecentConversation.Text, for asked: WritingRequest) async -> Bool {
+        guard asked.kind == .remake || asked.kind == .goOn, text.app != nil, let field = WritingPlan.editor(on: currentObservation, named: asked.place),
+              let there = await dependencies.executor.text(in: field), !there.whole.allSatisfy(\.isWhitespace) else { return false }
+        let left = await textThere(text, for: asked)
+        guard left.isThere, let own = left.text else { return !TextChange.isMostly(text.whole, in: there.whole) }
+        return TextPlacement.isOfAnother(own.whole, from: own.start, in: there.whole, cursor: there.selected?.upperBound)
+    }
+
+    /// The assistant's text that `typed` may be more of ("põe protetor também", below a list): the last one of the same application. Nil when
+    /// the request was for another text, and when the words are the person's own.
+    private func textBefore(_ typed: RecentConversation.Text, asked request: String) -> RecentConversation.Text? {
+        guard !typed.isDictated, typed.app != nil, let last = turnEarlier.last(where: { $0.text?.app == typed.app && $0.text?.isDictated == false })?.text else { return nil }
+        let writing = RecentConversation.writing(request, after: turnEarlier, with: FastPathEngine(appResolver: applicationResolver))
+        return writing?.asked.kind == .compose ? nil : last
+    }
+
+    /// `text` as the field it was typed in holds it (`StepExecutor.textLeft`), together with the `earlier` one it goes on with. `place`: it
+    /// was typed there just now. A field may have taken its name from its first line since, and be told only as it was last read.
+    private func textLeft(
+        of text: RecentConversation.Text, with earlier: String? = nil, typedIn place: (field: ScreenElement, start: Int?)? = nil
+    ) async -> TextLeft? {
+        guard let app = text.app else { return nil }
+        let corrections: TypedText.Corrections = place.map { .justTyped(from: $0.start) } ?? .aWord
+        for field in [place?.field, WritingPlan.editor(on: currentObservation, named: nil)].compactMap({ $0 })
+        where field.app.map({ Self.sameApplication($0, app) }) != false {
+            if let left = await dependencies.executor.textLeft(of: text.whole, with: earlier, in: field, allowing: corrections) { return left }
+        }
+        return nil
     }
 
     // MARK: - State, Timing & Helpers
@@ -6738,7 +8934,7 @@ public actor SessionCoordinator {
         await dependencies.overlay.show(state: .acting, detail: detail)
     }
 
-    private func triggerPostExecutionInterrupt(source: InterruptSource, generation: UInt64) async {
+    private func triggerPostExecutionInterrupt(source: InterruptSource, isHalfway: Bool, generation: UInt64) async {
         guard activeTurnGeneration == generation else { return }
         activeTurnGeneration &+= 1
         endVerification()
@@ -6747,8 +8943,15 @@ public actor SessionCoordinator {
         diagnose("interrupted source=\(source.rawValue) reason=duringAction")
         await dependencies.eventBus.publish(.interrupted(source))
         await transition(to: .interrupted, detail: Self.interruptDetail(for: source))
+        if isHalfway { await showStoppedHalfway() }
         await dependencies.voice.stopSpeaking()
         scheduleInterruptedReset()
+    }
+
+    /// Half of a change is on the screen: how to have the old text back matters more than anything else the pill says.
+    private func showStoppedHalfway() async {
+        await drawing?.value
+        await dependencies.overlay.show(state: .error, detail: SpokenMessages.stoppedHalfway())
     }
 
     private func scheduleInterruptedReset(hold: Duration? = nil) {
@@ -6783,6 +8986,7 @@ public actor SessionCoordinator {
         if let task {
             await task.value
         }
+        turnStoppedHalfway = false
     }
 
     /// Writes the answer on the pill; returns what was shown, nil when there was nothing to show (yet).
@@ -7168,6 +9372,16 @@ public actor SessionCoordinator {
         let fallbackSeconds = Double(fallback.components.seconds) + Double(fallback.components.attoseconds) / 1e18
         let chosen = min(remainingSeconds, fallbackSeconds > 0 ? fallbackSeconds : remainingSeconds)
         return .nanoseconds(Int64(chosen * 1_000_000_000))
+    }
+
+    /// "Para de seguir a Ana Luz": a request as "deixa de seguir" is, and it stops nothing. While following her is what is being
+    /// done, it stops that.
+    private func asksToUnfollow(_ transcript: Transcript) -> Bool {
+        // Typed without capitals, "a ana luz" reads as "o cursor" does: with anything to stop, it is a stop.
+        let isTyped = transcript.origin == .typed && !hasWorkToStop
+        guard let undone = FastPathEngine().stopsFollowing(transcript.text, isTyped: isTyped) else { return false }
+        guard activeTurnTask != nil, turnRequest?.generation == activeTurnGeneration, case let .item(request)? = turnIntent else { return true }
+        return !request.isFollow(takenBackBy: undone)
     }
 
     private static func isImmediateStopCommand(normalized: String) -> Bool {

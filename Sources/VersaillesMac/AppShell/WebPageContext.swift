@@ -104,6 +104,42 @@ enum WebPageClassifier {
         return flows
     }
 
+    // MARK: Proof of a payment
+
+    /// Whether the page itself shows that money moves, and not only a word of its name: the address of a checkout, a field or
+    /// a choice of how to pay, or a button that pays.
+    static func showsAPayment(url: URL?, snapshot: AccessibilitySnapshot?) -> Bool {
+        if url.map(isCheckoutAddress) == true { return true }
+        guard let snapshot else { return false }
+        return ComposerNeighborhood.hasPayButton(in: snapshot) || snapshot.elements.contains(where: asksHowToPay)
+    }
+
+    /// Whether a part of the address is a checkout ("/carrinho", "/finalizar-compra", "pay.example.com") and no headline that
+    /// has such a word in it ("/quem-deve-pagar-o-iptu").
+    static func isCheckoutAddress(_ url: URL) -> Bool {
+        let parts = (url.host?.split(separator: ".").map(String.init) ?? []) + url.pathComponents
+            + (url.fragment?.split(separator: "/").map(String.init) ?? [])
+        return parts.contains { part in
+            let words = normalized(part).split(separator: " ").map(String.init).filter { !$0.contains(where: \.isNumber) }
+            return words.contains(where: checkoutWords.contains) && words.allSatisfy { checkoutWords.contains($0) || besideCheckout.contains($0) }
+        }
+    }
+
+    private static let besideCheckout: Set<String> = [
+        "compra", "compras", "pedido", "order", "shopping", "de", "do", "da", "of", "my", "meu", "minha", "secure", "step", "etapa",
+        "one", "page", "onepage", "html", "htm", "php", "aspx", "jsp",
+    ]
+
+    /// Labels only, never what was typed or chosen there.
+    private static func asksHowToPay(_ element: ScreenElement) -> Bool {
+        if isTextInput(element) {
+            let label = labelText(of: element)
+            return containsCardPhrase(normalizedLabel: normalized(label)) || SubscriptionButton.tellsOfAPayment(label)
+        }
+        guard [.radio, .checkbox, .popUpButton].contains(element.role) else { return false }
+        return [element.title, element.label].contains { $0.map(SubscriptionButton.isOnlyAWayToPay) == true }
+    }
+
     // MARK: Helpers
 
     /// Host, path and fragment, as words. The query string is left out: it carries what was typed.

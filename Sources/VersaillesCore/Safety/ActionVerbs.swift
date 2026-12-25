@@ -68,7 +68,7 @@ enum ActionVerbs {
 
     /// The kinds of verb a label can open with.
     enum LabelKind {
-        case send, pay, delete, destroy, clear, empty, close, install, copy, confirm, download, commit
+        case send, pay, delete, destroy, clear, empty, close, install, copy, confirm, download, commit, follow
 
         fileprivate var words: Set<String> {
             switch self {
@@ -85,13 +85,19 @@ enum ActionVerbs {
             case .confirm: return ActionVerbs.labelConfirm
             case .download: return ActionVerbs.labelDownload
             case .commit: return ActionVerbs.labelCommit
+            case .follow: return ActionVerbs.labelFollow
             }
         }
     }
 
     private static let labelSend = send.union(forward).subtracting(forms(["avisar", "disparar"]))
         .union(forms(["transmitir", "despachar"]))
-    private static let labelPay = pay.union(forms(["alugar"])).union(["reserve", "rent"])
+    private static let labelPay = pay.union(forms(["alugar"])).union(["reserve", "rent"]).union(bet).union(sell).union(forms(["arrematar"]))
+        .subtracting(["aposta", "venda"])   // Sections and kinds: "Venda", "Aposta simples".
+    /// They take money at the press, as buying does. A request with one of them asks for no other payment (`RequestIntent.asksForTheSame`).
+    static let bet = forms(["apostar"]).union(["bet"])
+    static let sell = forms(["vender"]).union(["sell"])
+    static let cancel = forms(["cancelar", "desmarcar"]).union(["cancel"])
     private static let labelDelete = delete.subtracting(discard)
     private static let labelClose = forms(["fechar", "sair", "desconectar", "deslogar"])
     private static let labelInstall = forms(["instalar"])
@@ -100,6 +106,8 @@ enum ActionVerbs {
     /// Takes an offer or a call, starts one, enters a meeting, follows or cuts somebody off, or writes over what was there.
     private static let labelCommit = forms(["aceitar", "atender", "ligar", "participar", "ingressar", "bloquear", "substituir"])
         .union(["accept", "answer", "call", "join", "block", "replace", "overwrite", "seguir", "siga", "follow"])
+    /// For free, unless the rest of the label says more (`PaidFollow`).
+    static let labelFollow = forms(["inscrever"]).union(["seguir", "siga", "follow", "subscribe"])
 
     /// Longest text of a link or a list item still read as a command; past it, it is a headline or a content.
     private static let commandWordLimit = 6

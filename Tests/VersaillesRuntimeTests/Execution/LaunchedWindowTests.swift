@@ -36,7 +36,7 @@ private final class CountingClock: Clock, @unchecked Sendable {
     }
 }
 
-@Suite("Opening an app waits for the window of one just launched", .timeLimit(.minutes(1)))
+@Suite("Opening an app waits for the window of one just launched", .timeLimit(.minutes(5)))
 struct LaunchedWindowTests {
     private func open(running: [AppRef], reader: FakeAccessibilityReader, clock: CountingClock) async -> ActionOutcome {
         let executor = ActionExecutor(

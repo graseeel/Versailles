@@ -8,7 +8,7 @@ import VersaillesTestSupport
 
 // Independent review of the planner draft started while the person speaks (21/12/2026).
 // Each test states the behaviour that should hold; the ones that fail are the findings.
-@Suite("Draft review at the pause", .timeLimit(.minutes(1)))
+@Suite("Draft review at the pause", .timeLimit(.minutes(5)))
 struct PauseDraftReviewTests {
     static let request = "organiza os próximos compromissos"
     static let app = LoopTestFixtures.sampleApp

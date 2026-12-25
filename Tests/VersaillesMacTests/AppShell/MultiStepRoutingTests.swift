@@ -92,4 +92,23 @@ struct MultiStepRoutingTests {
         #expect(next.count == 1)
         if case .control(.cannot)? = next.first {} else { Issue.record("got \(next)") }
     }
+
+    private struct WindowMenu: MenuCommandPressing {
+        func pressMenuItem(titledAnyOf titles: [String], in app: AppRef, timeout: Duration) async -> MenuCommandOutcome { .notPressed }
+        func pressMenuItem(titledAnyOf titles: [String], inSubmenuTitledAnyOf submenus: [String], in app: AppRef, timeout: Duration) async -> MenuCommandOutcome {
+            .pressed
+        }
+    }
+
+    @Test func aWindowPlacedByItsMenuLeavesNothingToRunNorToExplain() async throws {
+        var engine = try #require(await services().makeRouter() as? InvokedRouter).engine
+        engine.menuCommand = WindowMenu()
+        guard case let .local(steps, reply) = try await InvokedRouter(engine: engine).route(
+            transcript: typed("Põe o Ardia na esquerda"), context: RoutingContext(snapshot: browser, sessionOpen: true)
+        ) else {
+            Issue.record("expected it done")
+            return
+        }
+        #expect(steps.isEmpty && reply == nil)
+    }
 }

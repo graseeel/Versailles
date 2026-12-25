@@ -371,6 +371,66 @@ struct WindowsSessionWakeTests {
         assembly.use(hooks)
         #expect(assembly.wakeOnMainForTest.controller?.mayGoOn("e da Espanha?") == true)
     }
+
+    @Test @MainActor func secondReaderStaysNilWithoutASecondModelAndMapsWordTimes() async throws {
+        let assembly = makeAssembly(AgentTestAudioInput(recording: AgentTestWAV(samples: [Int16](repeating: 0, count: 1_600))))
+        defer { assembly.stopWake() }
+        #expect(assembly.makeSecondReader() == nil)
+
+        struct TimedTranscriber: ParakeetTranscribing {
+            func transcribe(_ samples: [Float]) async throws -> (text: String, confidence: Double?) {
+                ("Versailles, scroll down", nil)
+            }
+            func read(_ samples: [Float]) async throws -> ParakeetReading {
+                ParakeetReading(text: "Versailles, scroll down", confidence: nil, wordMarks: [0, 160, 320])
+            }
+        }
+        let provider = WindowsOnDeviceParakeetProvider(inference: TimedTranscriber())
+        let format = AudioFormat(sampleRate: 16_000, channelCount: 1, encoding: .pcmInt16)
+        let reading = try #require(await provider.read([
+            AudioChunk(format: format, data: Data(count: 640), hostTimeNanos: 1_000_000_000),
+            AudioChunk(format: format, data: Data(count: 640), hostTimeNanos: 1_020_000_000),
+        ]))
+        #expect(reading.text == "Versailles, scroll down")
+        #expect(reading.wordTimes == [980_000_000, 990_000_000, 1_000_000_000])
+    }
+
+    @Test func windowsUnwrittenCallStripsWakePhraseAndUsesSoundFallback() {
+        let names = WakePhraseDetector(settings: WakeSettings(isEnabled: true, phrases: ["Versailles"], preferredLanguages: ["pt-BR"]))
+        var call = WindowsUnwrittenCall(names: names, isInTheSound: { true }, requestWithoutTheName: {
+            $0.text.hasPrefix("Ver sales") ? "abre a Calculadora" : nil
+        })
+        let now = Date()
+        func transcript(_ text: String, final: Bool, times: [UInt64]? = nil) -> Transcript {
+            Transcript(id: UUID(), text: text, isFinal: final, locale: "pt-BR", startedAt: now, updatedAt: now,
+                       providerID: "test", wordTimes: times)
+        }
+        #expect(call.take(.transcript(transcript("Versailles", final: false))).isEmpty)
+        #expect(call.take(.endpointReached).isEmpty)
+        let stripped = call.take(.transcript(transcript("Versailles, para", final: true, times: [10, 20, 30])))
+        #expect(stripped.count == 3)
+        if case let .transcript(heard) = stripped[1] {
+            #expect(heard.text == "para")
+            #expect(heard.wordTimes == [20, 30])
+        } else {
+            Issue.record("expected stripped transcript")
+        }
+
+        var bySound = WindowsUnwrittenCall(names: names, isInTheSound: { true }, requestWithoutTheName: {
+            $0.text.hasPrefix("Ver sales") ? "abre a Calculadora" : nil
+        })
+        let fallback = bySound.take(.transcript(transcript("Ver sales abre a Calculadora", final: true)))
+        #expect(fallback.count == 2)
+        if case let .transcript(heard) = fallback[1] {
+            #expect(heard.text == "abre a Calculadora")
+        } else {
+            Issue.record("expected fallback transcript")
+        }
+
+        var outside = WindowsUnwrittenCall(names: names, isInTheSound: { false })
+        let untouched = outside.take(.transcript(transcript("abre a Calculadora", final: true)))
+        #expect(untouched.count == 1)
+    }
 }
 
 private actor PlannedRouter: TurnRouter {

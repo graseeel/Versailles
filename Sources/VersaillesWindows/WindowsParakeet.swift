@@ -507,11 +507,27 @@ extension WindowsOnDeviceParakeetProvider: PlayedSpeechReading {
     func readNow(_ samples: [Float]) async -> PlayedSpeech.Reading? {
         await (inference as? WindowsParakeet)?.readNow(samples)
     }
+
+    func read(_ sound: [AudioChunk]) async -> SecondReader.Reading? {
+        guard let first = sound.first, first.format.sampleRate == 16_000, first.format.encoding == .pcmInt16 else { return nil }
+        let samples = WindowsParakeet.mono(sound, channels: first.format.channelCount)
+        guard !samples.isEmpty, let reading = try? await inference.read(samples) else { return nil }
+        var heardAt = UtteranceClock(rate: 16_000)
+        let bytesPerFrame = 2 * first.format.channelCount
+        for chunk in sound {
+            heardAt.append(chunk.data.count / bytesPerFrame, endingAt: chunk.hostTimeNanos)
+        }
+        return .init(text: reading.text, wordTimes: heardAt.times(ofSamples: reading.wordMarks))
+    }
 }
 
 extension WindowsParakeetProvider: PlayedSpeechReading {
     func readNow(_ samples: [Float]) async -> PlayedSpeech.Reading? {
         await (inference as? WindowsParakeet)?.readNow(samples)
+    }
+
+    func read(_ sound: [AudioChunk]) async -> SecondReader.Reading? {
+        await onlyHere.read(sound)
     }
 }
 

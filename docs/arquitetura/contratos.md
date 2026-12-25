@@ -261,7 +261,7 @@ Configuração e registro:
 - `HTTPTransport`, para testar sem rede:
   - O protocolo `protocol HTTPTransport: Sendable { func send(_ request: HTTPRequest) async throws -> HTTPResponse }` e os tipos `HTTPRequest` e `HTTPResponse` portáteis.
   - `HTTPRequest` é `Codable` para fixtures e diagnóstico estruturado, mas a codificação é intencionalmente com perda de sigilo: cabeçalhos sensíveis (`Authorization`, `x-api-key`, `x-goog-api-key`, `Cookie`, `Proxy-Authorization` e nomes que contenham os mesmos fragmentos de credencial já usados pela redação) são escritos como `<redacted>`; valores de outros cabeçalhos ainda passam pelo `Redactor`. O corpo é preservado para permitir fixtures, então a forma codificada não é automaticamente segura para log quando o corpo contém dados da pessoa. O transporte real usa o valor em memória, não uma cópia decodificada; portanto uma requisição decodificada com `<redacted>` não deve ser reenviada.
-  - `URLSessionTransport`, com uma única `URLSession` reaproveitada e HTTP/2.
+  - `URLSessionTransport` reaproveita a sessão e oferece HTTP/2. Usa [WinHTTP no Windows](notas/cancelamento-http-windows.md) e `URLSession` nos demais sistemas.
   - Um método de streaming, `func stream(_:) -> AsyncThrowingStream<Data, Error>`, para SSE.
 
 ## 6. VersaillesPlatform, protocolos

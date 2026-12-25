@@ -4,9 +4,14 @@ import PackageDescription
 import Foundation
 #endif
 
+var providerDependencies: [Target.Dependency] = ["VersaillesCore"]
+#if os(Windows)
+providerDependencies.append("CWinNative")
+#endif
+
 var targets: [Target] = [
     .target(name: "VersaillesCore", path: "Sources/VersaillesCore"),
-    .target(name: "VersaillesProviders", dependencies: ["VersaillesCore"], path: "Sources/VersaillesProviders"),
+    .target(name: "VersaillesProviders", dependencies: providerDependencies, path: "Sources/VersaillesProviders"),
     .target(name: "VersaillesPlatform", dependencies: ["VersaillesCore"], path: "Sources/VersaillesPlatform"),
     // Stands in for Accelerate where there is none. On a Mac only the tests use it, side by side with the original.
     .target(name: "PortableAccelerate", path: "Sources/PortableAccelerate"),
@@ -200,6 +205,7 @@ targets += [
             .linkedLibrary("comctl32"),
             .linkedLibrary("shlwapi"),
             .linkedLibrary("winsqlite3"),
+            .linkedLibrary("winhttp"),
             .linkedLibrary("wtsapi32"),
             .linkedLibrary("elscore"),
             .linkedLibrary("d3d11"),

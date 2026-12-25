@@ -22,6 +22,7 @@
 #include "versailles_win_screen.h"
 
 #include "versailles_win_hands.h"
+#include "versailles_win_http.h"
 #include "versailles_win_keys.h"
 #include "versailles_win_loopback.h"
 #include "versailles_win_settings.h"

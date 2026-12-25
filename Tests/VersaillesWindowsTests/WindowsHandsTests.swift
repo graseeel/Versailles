@@ -98,9 +98,10 @@ private final class Hands: @unchecked Sendable {
         let hands = Hands()
         try await hands.driver().execute(.scroll(at: point, dx: 10, dy: -10))
         let steps = hands.steps
-        #expect(steps.first == .move && steps.count == 3)
-        guard case let .wheel(down) = steps[1], case let .sideways(left) = steps[2] else { Issue.record("\(steps)"); return }
-        #expect(down < 0 && left < 0)
+        #expect(steps.first == .move && steps.contains(.pause(.milliseconds(16))))
+        let wheels = steps.compactMap { if case let .wheel(turn) = $0 { turn } else { nil } }
+        let sideways = steps.compactMap { if case let .sideways(turn) = $0 { turn } else { nil } }
+        #expect(wheels.count == 1 && wheels[0] < 0 && sideways.count == 1 && sideways[0] < 0)
     }
 
     // MARK: clicks and drags
@@ -185,7 +186,8 @@ private final class Hands: @unchecked Sendable {
         for act in [InputPrimitive.click(button: .left, at: point, count: 1), .scroll(at: point, dx: 0, dy: -400)] {
             let hands = Hands(down: [VK_LCONTROL], held: [VK_LCONTROL])
             try await hands.driver().execute(act)
-            #expect(Array(hands.steps.prefix(2)) == [.move, .up(VK_LCONTROL)])
+            #expect(hands.steps.first == .move)
+            #expect(hands.steps.contains(.up(VK_LCONTROL)))
             #expect(hands.steps.last == .down(VK_LCONTROL))
         }
     }

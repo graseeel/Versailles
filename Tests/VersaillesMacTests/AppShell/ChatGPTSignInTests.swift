@@ -330,6 +330,24 @@ struct ChatGPTSignInFlowTests {
         #expect(model.message == nil)
     }
 
+    /// The person shuts the browser: nothing ever comes back, and only the deadline ends the wait.
+    @Test func aBrowserThatNeverComesBackEndsInAMessageAndTheButton() async throws {
+        let browser = FakeBrowser()
+        let clock = ManualClock()
+        let model = ChatGPTSignInModel(
+            secretStore: secrets, transport: try await FakeOpenAI().transport, gate: gate,
+            openBrowser: { url in browser.visit(url, steps: []) }, clock: clock
+        )
+        await model.load()
+        model.signIn()
+        await pollWhile { await clock.pendingCount == 0 }
+        await clock.advance(by: .seconds(300))
+        await model.settle()
+        #expect(model.phase == .signedOut(lastEmail: nil))
+        #expect(model.message == ChatGPTSignInError.timedOut.messagePtBR)
+        #expect(!isListening(try #require(browser.redirectURI)))
+    }
+
     @Test func modelReturnsToTheButtonAfterCancelling() async throws {
         let model = ChatGPTSignInModel(
             secretStore: secrets, transport: try await FakeOpenAI().transport, gate: gate, openBrowser: { _ in true }

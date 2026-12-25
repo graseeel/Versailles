@@ -216,7 +216,7 @@ extension WindowsPillTests {
         defer { settings.host.stop() }
         for (name, lines) in all {
             settings.open(lines, .providers)
-            for scale in [96, 120, 144] {
+            for scale in [96, 120, 144, 192] {
                 settings.size(760, 520, scale: scale)
                 #expect(settings.misplaced(scale: scale) == [], "\(name) at \(scale)")
             }

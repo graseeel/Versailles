@@ -79,13 +79,13 @@ func windowsCancellationRacesCompletion() async throws {
     let request = HTTPRequest(url: server.url("/redirect-same"))
     enum Stop: Error { case refused, tooLarge }
     await #expect(throws: Stop.refused) {
-        try await session.download(request, redirects: .validate { _ in throw Stop.refused },
+        try await session.download(request, redirects: .validate { _, _ in throw Stop.refused },
                                    headers: { _ in Issue.record("Unexpected headers") },
                                    chunk: { _ in Issue.record("Unexpected bytes") })
     }
     #expect(server.recordedRequests.count == 1)
     await #expect(throws: Stop.tooLarge) {
-        try await session.download(request, redirects: .validate { _ in },
+        try await session.download(request, redirects: .validate { _, _ in },
                                    headers: { response in
                                        #expect(response.statusCode == 200)
                                        throw Stop.tooLarge

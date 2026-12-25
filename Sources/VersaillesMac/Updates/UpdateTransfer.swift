@@ -7,6 +7,9 @@ import Foundation
 #if canImport(FoundationNetworking)
 import FoundationNetworking
 #endif
+#if os(Windows)
+import VersaillesProviders
+#endif
 import VersaillesRuntime
 
 enum UpdateTransferError: Error, Equatable {
@@ -95,32 +98,28 @@ struct UpdateTransfer: Sendable {
         guard source.allows(url) else { throw UpdateTransferError.foreignAddress }
         if url.isFileURL { return try read(url, limit: limit, file: file) }
         if !metered, UpdateNetwork.isMetered() { throw UpdateTransferError.networkNotForThis }
+        let receiver = try Receiver(source: source, limit: limit, file: file)
         #if os(Windows)
-        var next = url
-        for redirect in 0...5 {
-            // A redirect has no body of its own: keep every response in memory and write the destination only once, at 200.
-            let result = try await runOnce(next, limit: limit, file: nil, metered: metered)
-            if let response = result.response, (301...308).contains(response.statusCode), response.statusCode != 304 {
-                guard let location = response.value(forHTTPHeaderField: "Location"),
-                      let target = URL(string: location, relativeTo: next)?.absoluteURL,
-                      redirect < 5, source.allowsRedirect(from: next, to: target)
-                else { throw UpdateTransferError.foreignAddress }
-                next = target
-                continue
+        // Injected URL protocols answer the shared tests in memory. All real Windows transfers use WinHTTP.
+        if protocols.isEmpty {
+            var headers = ["User-Agent": "Versailles", "Accept-Language": "en"]
+            if file == nil { headers["Accept"] = "application/vnd.github+json, */*" }
+            let request = HTTPRequest(url: url, headers: headers)
+            do {
+                try await WindowsHTTPSession(timeout: 30).download(request, redirects: .validate { previous, target in
+                    guard source.allowsRedirect(from: previous, to: target) else { throw UpdateTransferError.foreignAddress }
+                }, headers: { response in
+                    let length = response.headers.first { $0.key.lowercased() == "content-length" }?.value
+                    try receiver.validate(status: response.statusCode, length: length.flatMap(Int64.init) ?? -1)
+                }, chunk: { try receiver.append($0) })
+            } catch {
+                receiver.close()
+                throw error
             }
-            if let file { try write(result.data, to: file) }
-            let digest = UpdateDigest.sha256(result.data)
-            return (file == nil ? result.data : Data(), .init(bytes: result.data.count, sha256: digest))
+            receiver.close()
+            return receiver.result()
         }
-        throw UpdateTransferError.foreignAddress
-        #else
-        let result = try await runOnce(url, limit: limit, file: file, metered: metered)
-        return (result.data, result.received)
         #endif
-    }
-
-    private func runOnce(_ url: URL, limit: Int, file: URL?, metered: Bool) async throws
-        -> (data: Data, received: Receiver.Received, response: HTTPURLResponse?) {
         let configuration = URLSessionConfiguration.ephemeral
         configuration.urlCache = nil
         configuration.httpCookieStorage = nil
@@ -137,7 +136,6 @@ struct UpdateTransfer: Sendable {
         configuration.httpAdditionalHeaders = ["User-Agent": "Versailles", "Accept-Language": "en"]
         var request = URLRequest(url: url, cachePolicy: .reloadIgnoringLocalCacheData)
         if file == nil { request.setValue("application/vnd.github+json, */*", forHTTPHeaderField: "Accept") }
-        let receiver = try Receiver(source: source, limit: limit, file: file)
         let session = URLSession(configuration: configuration, delegate: receiver, delegateQueue: nil)
         defer { session.finishTasksAndInvalidate() }
         let task = session.dataTask(with: request)
@@ -181,7 +179,7 @@ enum UpdateNetwork {
     }
 }
 
-/// Its state is only touched on the session's serial delegate queue, and by `start` before the task runs.
+/// Only the serial delegate or WinHTTP queue touches the receiver during a transfer.
 private final class Receiver: NSObject, URLSessionDataDelegate, @unchecked Sendable {
     struct Received { let bytes: Int; let sha256: String }
 
@@ -192,8 +190,7 @@ private final class Receiver: NSObject, URLSessionDataDelegate, @unchecked Senda
     private var data = Data()
     private var bytes = 0
     private var failure: (any Error)?
-    private var response: HTTPURLResponse?
-    private var continuation: CheckedContinuation<(Data, Received, HTTPURLResponse?), any Error>?
+    private var continuation: CheckedContinuation<(Data, Received), any Error>?
 
     init(source: UpdateSource, limit: Int, file: URL?) throws {
         self.source = source
@@ -210,7 +207,7 @@ private final class Receiver: NSObject, URLSessionDataDelegate, @unchecked Senda
         } else { self.file = nil }
     }
 
-    func start(_ task: URLSessionTask, _ continuation: CheckedContinuation<(Data, Received, HTTPURLResponse?), any Error>) {
+    func start(_ task: URLSessionTask, _ continuation: CheckedContinuation<(Data, Received), any Error>) {
         self.continuation = continuation
         task.resume()
     }
@@ -227,38 +224,39 @@ private final class Receiver: NSObject, URLSessionDataDelegate, @unchecked Senda
 
     func urlSession(_ session: URLSession, dataTask: URLSessionDataTask, didReceive response: URLResponse,
                     completionHandler: @escaping (URLSession.ResponseDisposition) -> Void) {
-        if let http = response as? HTTPURLResponse {
-            self.response = http
-            #if os(Windows)
-            if (301...308).contains(http.statusCode), http.statusCode != 304 {
-                completionHandler(.cancel)
-                return
-            }
-            #endif
-            if http.statusCode != 200 { failure = failure ?? UpdateTransferError.refusedByServer }
-        }
-        if response.expectedContentLength > Int64(limit) {
-            failure = UpdateTransferError.wrongSize
-        }
+        do { try validate(status: (response as? HTTPURLResponse)?.statusCode, length: response.expectedContentLength) }
+        catch { failure = failure ?? error }
         completionHandler(failure == nil ? .allow : .cancel)
+    }
+
+    func validate(status: Int?, length: Int64) throws {
+        if let status, status != 200 { throw UpdateTransferError.refusedByServer }
+        guard length <= Int64(limit) else { throw UpdateTransferError.wrongSize }
     }
 
     func urlSession(_ session: URLSession, dataTask: URLSessionDataTask, didReceive piece: Data) {
         guard failure == nil else { return }
-        bytes += piece.count
-        guard bytes <= limit else {
-            failure = UpdateTransferError.wrongSize
-            return dataTask.cancel()
-        }
-        guard let file else { return data.append(piece) }
-        do { try file.write(contentsOf: piece) } catch {
+        do { try append(piece) } catch {
             failure = error
             dataTask.cancel()
         }
     }
 
+    func append(_ piece: Data) throws {
+        bytes += piece.count
+        guard bytes <= limit else { throw UpdateTransferError.wrongSize }
+        if let file { try file.write(contentsOf: piece) } else { data.append(piece) }
+    }
+
+    func close() { try? file?.close() }
+
+    func result() -> (Data, Received) {
+        let digest = written.flatMap(UpdateDigest.sha256(of:)) ?? UpdateDigest.sha256(data)
+        return (data, Received(bytes: bytes, sha256: digest))
+    }
+
     func urlSession(_ session: URLSession, task: URLSessionTask, didCompleteWithError error: (any Error)?) {
-        try? file?.close()
+        close()
         #if os(macOS)
         let blocked = (error as? URLError)?.networkUnavailableReason
         let ending = failure ?? (blocked == .expensive || blocked == .constrained
@@ -266,16 +264,8 @@ private final class Receiver: NSObject, URLSessionDataDelegate, @unchecked Senda
         #else
         let ending = failure ?? error
         #endif
-        #if os(Windows)
-        if let response, (301...308).contains(response.statusCode), response.statusCode != 304 {
-            continuation?.resume(returning: (Data(), Received(bytes: 0, sha256: ""), response))
-            continuation = nil
-            return
-        }
-        #endif
         if let ending { continuation?.resume(throwing: ending) } else {
-            let digest = written.flatMap(UpdateDigest.sha256(of:)) ?? UpdateDigest.sha256(data)
-            continuation?.resume(returning: (data, Received(bytes: bytes, sha256: digest), response))
+            continuation?.resume(returning: result())
         }
         continuation = nil
     }

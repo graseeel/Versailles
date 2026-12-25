@@ -119,9 +119,10 @@ extension SettingsLine {
             "tts.model": { $0.speechReply?.model ?? "" },
             "tts.voice": { $0.speechReply?.options["voice"] ?? "" },
             "speech.language": { SpeechLanguage.current(in: $0.defaults).rawValue },
-            "wake.enabled": { WakeSettings.load(from: $0.defaults).isEnabled ? "1" : "0" },
-            "wake.phrases": { WakeSettings.load(from: $0.defaults).phrases.joined(separator: ", ") },
-            "wake.sensitivity": { WakeSettings.load(from: $0.defaults).sensitivity.rawValue },
+            "wake.enabled": { WakeSettings.load(from: $0.defaults, preferredLanguages: ["pt-BR"]).isEnabled ? "1" : "0" },
+            "wake.phrase:1": { WakeSettings.load(from: $0.defaults, preferredLanguages: ["pt-BR"]).phrases.first ?? "" },
+            "wake.phrase:2": { WakeSettings.load(from: $0.defaults, preferredLanguages: ["pt-BR"]).phrases.dropFirst().first ?? "" },
+            "wake.sensitivity": { WakeSettings.load(from: $0.defaults, preferredLanguages: ["pt-BR"]).sensitivity.rawValue },
             "followUp.enabled": { WakeSettings.load(from: $0.defaults).followUpEnabled ? "1" : "0" },
             "followUp.seconds": { String(WakeSettings.load(from: $0.defaults).followUpSeconds) },
             "sound.lowers": { ListeningVolume.rule(defaults: $0.defaults)() ? "1" : "0" },
@@ -155,7 +156,13 @@ extension SettingsLine {
             return Array(lines[voice...])
         }
         for line in await bench.settings.lines {
-            guard let id = line.id, !id.hasPrefix("provider."), let value = id == "tts.voice" ? "exemplo" : line.another else { continue }
+            guard let id = line.id, !id.hasPrefix("provider.") else { continue }
+            let chosen = switch id {
+            case "tts.voice": "exemplo"
+            case "wake.phrase:2": "Outro exemplo"
+            default: line.another
+            }
+            guard let value = chosen else { continue }
             changed.insert(id)
             let (before, had) = (await bench.settings.lines, Self.read.mapValues { $0(bench) })
             await bench.settings.take("\(id)\t\(value)")
@@ -486,8 +493,8 @@ extension SettingsLine {
         }
         defer { bench.end() }
         WakeSettings(isEnabled: false, phrases: ["Versailles"], preferredLanguages: ["pt-BR"]).save(to: bench.defaults)
-        await bench.take("wake.enabled\t1", "wake.phrases\tVersailles, Oi Versailles", "wake.sensitivity\tlenient", "followUp.enabled\t0")
-        let saved = WakeSettings.load(from: bench.defaults)
+        await bench.take("wake.enabled\t1", "wake.phrase.add\t", "wake.phrase:2\tOi Versailles", "wake.sensitivity\tlenient", "followUp.enabled\t0")
+        let saved = WakeSettings.load(from: bench.defaults, preferredLanguages: ["pt-BR"])
         #expect(saved.isEnabled && saved.phrases == ["Versailles", "Oi Versailles"])
         #expect(saved.sensitivity == .lenient && !saved.followUpEnabled)
         #expect(changed.take() == [
@@ -496,8 +503,38 @@ extension SettingsLine {
             "true|Versailles,Oi Versailles|lenient|true",
             "true|Versailles,Oi Versailles|lenient|false",
         ])
-        await bench.take("wake.phrases\toi")
-        #expect(WakeSettings.load(from: bench.defaults).phrases == ["Versailles", "Oi Versailles"], "an invalid phrase changes nothing")
+
+        // Invalid draft stays in the field with its reason and does not overwrite saved phrases.
+        await bench.take("wake.phrase:1\toi")
+        #expect(WakeSettings.load(from: bench.defaults, preferredLanguages: ["pt-BR"]).phrases == ["Versailles", "Oi Versailles"])
+        #expect(changed.take().isEmpty)
+        let invalidLines = await bench.settings.lines
+        #expect(invalidLines.contains(.text("wake.phrase:1", value: "oi", width: 260, hint: "Ex.: Versailles")))
+        #expect(invalidLines.contains(.status(.bad, WakeSettingsText.problem(.noNameWord, preferredLanguages: ["pt-BR"]))))
+
+        // Duplicate draft resolves automatically when the conflicting row is removed.
+        await bench.take("wake.phrase:1\tOi Versailles")
+        #expect(await bench.settings.lines.contains(.status(.bad, WakeSettingsText.problem(.duplicate, preferredLanguages: ["pt-BR"]))))
+        await bench.take("wake.phrase.remove:2\t")
+        #expect(WakeSettings.load(from: bench.defaults, preferredLanguages: ["pt-BR"]).phrases == ["Oi Versailles"])
+        #expect(await !bench.settings.lines.contains(.status(.bad, WakeSettingsText.problem(.duplicate, preferredLanguages: ["pt-BR"]))))
+
+        // Add button disables at maximumPhrases, restore brings back the suggested list, and closing drops unsaved drafts.
+        for number in 2...WakeSettings.maximumPhrases {
+            await bench.take("wake.phrase.add\t")
+            let ids = await bench.settings.lines.compactMap { $0.id?.hasPrefix("wake.phrase:") == true ? $0.id : nil }
+            let newest = try #require(ids.last)
+            await bench.take("\(newest)\tChamada\(number)")
+        }
+        #expect(WakeSettings.load(from: bench.defaults, preferredLanguages: ["pt-BR"]).phrases.count == WakeSettings.maximumPhrases)
+        #expect(await bench.settings.lines.contains(.button("wake.phrase.add", "Adicionar frase", enabled: false)))
+
+        await bench.take("wake.phrase.restore\t")
+        #expect(WakeSettings.load(from: bench.defaults, preferredLanguages: ["pt-BR"]).phrases == ["Versailles", "Oi Versailles"])
+        #expect(await bench.settings.lines.contains(.button("wake.phrase.add", "Adicionar frase", enabled: true)))
+
+        await bench.take("wake.phrase.add\t", "window.closed\t")
+        #expect(await bench.settings.lines.filter { $0.id?.hasPrefix("wake.phrase:") == true }.count == 2)
     }
 
     @Test func onlyWhatTheSessionIsBuiltWithBuildsItAgain() async throws {

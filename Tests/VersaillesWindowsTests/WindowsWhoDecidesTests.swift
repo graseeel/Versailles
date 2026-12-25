@@ -8,7 +8,7 @@ import VersaillesTestSupport
 @testable import VersaillesWindows
 
 /// With a model chosen and nothing to build it, nobody decides here, and nothing says so.
-@Suite("Who decides on Windows")
+@Suite("Who decides on Windows", .serialized)
 struct WindowsWhoDecidesTests {
     @Test(arguments: [ConfiguredProvider.jev(), .geminiDecision(), .openCodeDecision(), .quebraGalhoDecision()])
     func theOneThatWasChosenIsAsked(_ entry: ConfiguredProvider) async throws {

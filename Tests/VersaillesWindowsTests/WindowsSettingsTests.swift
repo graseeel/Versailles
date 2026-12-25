@@ -338,7 +338,7 @@ extension SettingsLine {
         defer { smallBench.end() }
         await smallBench.settings.show()
         let smallLines = await smallBench.settings.lines
-        #expect(smallLines.contains { if case let .note(text) = $0 { text.contains("at least 8 GB") } else { false } })
+        #expect(smallLines.contains { if case let .note(text) = $0 { text.contains("at least 6 GB") } else { false } })
     }
 
     /// With a request under way, the model it uses takes long to leave. The window goes on.

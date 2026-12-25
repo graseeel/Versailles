@@ -421,4 +421,58 @@ struct WindowsMicrophoneTests {
         #expect(values == [10, 11, 12, 13])
         #expect(first.references == 0 && second.references == 0)
     }
+
+    // MARK: - V14: the voice level learned for each microphone
+
+    @Test func aHeldRequestTeachesTheVoiceMemory() async throws {
+        let suite = "voz-aprendida-\(UUID().uuidString)"
+        let defaults = try #require(UserDefaults(suiteName: suite))
+        defer { defaults.removePersistentDomain(forName: suite) }
+        let device = FakeWindowsMicrophone()
+        let assembly = WindowsSessionAssembly(secrets: InMemorySecretStore(), microphone: WindowsAudioInput(device: device.opened))
+        let memory = MicrophoneVoiceMemory(defaults: defaults, microphone: { "microfone-de-teste" })
+        let now = Date()
+        let recognizer = FakeSpeechToText(script: [.init(id: UUID(), text: "teste", isFinal: true, locale: "pt-BR",
+                                                        startedAt: now, updatedAt: now, providerID: "fake-stt")])
+        var hooks = WindowsSessionAssembly.TestHooks()
+        hooks.recognizer = recognizer
+        assembly.use(hooks)
+        let voice = await assembly.makeVoice(registry: ProviderRegistry(), voiceMemory: memory)
+        let events = voice.events
+        let finished = Task {
+            for await event in events {
+                if event == .endpointReached { return true }
+            }
+            return false
+        }
+        voice.press(held: true)
+        try await voice.startListening(locale: "pt-BR", format: try #require(WindowsHoldToTalk.inputOfARequest.format))
+        await device.isListenedTo()
+        // HeldVoiceLevel needs 400 ms before it can tell how loud the voice is.
+        device.hear(Array(repeating: Self.packet(8_000), count: 40))
+        await assembly.finishHeldUtterance()
+        #expect(await finished.value, "the held request reached its final transcript")
+        #expect(memory.level != nil, "the level of the held request reaches the memory of its microphone")
+        await voice.stopListening()
+    }
+
+    @Test func aRecordingTeachesNothingOfTheComputerMicrophone() async throws {
+        let suite = "voz-gravada-\(UUID().uuidString)"
+        let defaults = try #require(UserDefaults(suiteName: suite))
+        defer { defaults.removePersistentDomain(forName: suite) }
+        let recording = AgentTestWAV(samples: Array(repeating: 8_000, count: 6_400))
+        let assembly = WindowsSessionAssembly(secrets: InMemorySecretStore(), microphone: AgentTestAudioInput(recording: recording))
+        let memory = MicrophoneVoiceMemory(defaults: defaults, microphone: { "microfone-de-teste" })
+        let now = Date()
+        var hooks = WindowsSessionAssembly.TestHooks()
+        hooks.recognizer = FakeSpeechToText(script: [.init(id: UUID(), text: "teste", isFinal: true, locale: "pt-BR",
+                                                          startedAt: now, updatedAt: now, providerID: "fake-stt")])
+        assembly.use(hooks)
+        let voice = await assembly.makeVoice(registry: ProviderRegistry(), voiceMemory: memory)
+        voice.press(held: true)
+        try await voice.startListening(locale: "pt-BR", format: AgentTestAudioInput.format)
+        await assembly.finishHeldUtterance()
+        await voice.stopListening()
+        #expect(memory.level == nil)
+    }
 }

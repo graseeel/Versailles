@@ -78,9 +78,14 @@ extension WindowsSessionAssembly {
         let withPoint = input.userActivityWithPoint
         let overlay = self.uiOverlay
         return AsyncStream { continuation in
-            let task = Task {
+            let task = Task { [weak self] in
                 for await (event, point) in withPoint {
                     if let point, overlay?.isOwnPoint(point) == true { continue }
+                    // As on the Mac: the pill of "Ativar escuta" has no keyboard, and the key still goes to the app in front.
+                    if case .escapePressed = event, let self, isConversing {
+                        await endConversation(by: .escapeKey)
+                        continue
+                    }
                     continuation.yield(event)
                 }
                 continuation.finish()

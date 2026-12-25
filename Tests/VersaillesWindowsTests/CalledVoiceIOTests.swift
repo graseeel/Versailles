@@ -244,7 +244,7 @@ struct OpenConversationTests {
     }
 
     private func conversation(_ voice: CalledVoiceIO, _ log: Log, window: Duration = .milliseconds(200),
-                              hearsHere: Bool = true, isSomebodyThere: Bool = true) -> OpenConversation {
+                              hearsHere: Bool = true, isSomebodyThere: Bool = true, pause: Duration = .milliseconds(10)) -> OpenConversation {
         OpenConversation(
             voice: voice,
             session: .init(listen: {
@@ -256,7 +256,7 @@ struct OpenConversationTests {
                 log.add("close")
                 await voice.stopListening()
             }, hearsHere: { hearsHere }, tellHow: { log.add("tell") }, over: { log.add("over") }),
-            window: { window }, volume: { if $0 { log.add("low") } }, pause: .milliseconds(10), reading: .milliseconds(10))
+            window: { window }, volume: { if $0 { log.add("low") } }, pause: pause, reading: .milliseconds(10))
     }
 
     @Test("with nobody on this computer to hear it, it closes, and the pill says how to speak again, unless it has something to read",
@@ -328,6 +328,16 @@ struct OpenConversationTests {
         while !source.open { try await Task.sleep(for: .milliseconds(5)) }
         #expect(log.all == ["listen"] && voice.isConversing)
         await open.end()
+    }
+
+    @Test("ended in the pause between two requests, it does not open again, and is over", .timeLimit(.minutes(1)))
+    func endsInThePause() async throws {
+        let (source, voice) = try await pressed()
+        let log = Log(), open = conversation(voice, log, pause: .milliseconds(300))
+        for state in [AgentState.listening, .thinking, .idle] { await open.handle(.stateChanged(state)) }
+        voice.endConversation()
+        while log.all.last != "over" { try await Task.sleep(for: .milliseconds(5)) }
+        #expect(log.all == ["low", "over"] && !source.open)
     }
 
     @Test("a typed request opens no microphone")

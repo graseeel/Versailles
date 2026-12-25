@@ -52,6 +52,7 @@ extension WindowsSessionAssembly {
             isConversing: { [weak self] in self?.isConversing == true },
             isAtRest: { [weak self] in
                 guard let session = self?.currentSession() else { return true }
+                guard self?.isMidRequest != true else { return false }
                 return await session.state == .idle
             }))
     }

@@ -35,12 +35,6 @@ TabSearchSurface: T48
 [7 microphone, shortcut and speech]
 
 [8a conversation by the shortcut]
-InvocationFastPathProviding: V45
-InvocationLiveSpeech: V45
-InvocationLiveSpeechHost: V45
-InvocationTurnCoordinating: V45
-ItemRequest: V45
-LiveSpeechCoordinator: V45
 
 [8b the name]
 Addressing: V26
@@ -96,7 +90,6 @@ UnwrittenName: V27
 AppMentionFilter: A28
 ConfirmationRequest.step: A16
 ConfirmationRequest.summary: A16
-InstalledAppsCatalog.snapshot(): A28
 Transcript.mentionedApplications: A28
 
 [10a providers and accounts]
@@ -117,6 +110,12 @@ InstalledAppEligibility: It tells apps from the helpers of macOS. The Start menu
 PaidCallLimitedTransport.limit: The Mac writes the default in full.
 InvocationConfiguration.typingTimeout: The Mac writes the default in full.
 InvocationConfiguration.voiceSkippedInOnboarding: A bar with no voice opens in the text mode of the same rule.
+InvocationLiveSpeech.endpointPending: The end of the speech ends no request there: the queue does, with the last part of it.
+InvocationLiveSpeech.grammar: It is set with `configure`. Only the test of the shortcut on the Mac sets it to hear and do nothing.
+InvocationLiveSpeech.ignoredClause: What was ignored is told with the microphone closed, and the next sentence starts anew.
+InvocationLiveSpeech.needsFinalTurn: No panel waits for the final to close.
+InvocationLiveSpeech.transcripts: Only the test of the shortcut on the Mac turns them off.
+InvocationLiveSpeech.utteranceEnded: No panel closes in the middle of a sentence. `giveUp` ends it.
 OnboardingFlow.connectionStatuses(): The Providers page reads them from `onboarding.json` by itself.
 OnboardingFlow.decisionKeyReadProblem(): The Providers page reads the key, and what stopped it, by itself.
 OnboardingFlow.demoCommand(): The app asks `OnboardingStrings` for the same sentence.
@@ -137,5 +136,4 @@ SafetyStepGate.taintTracker: Each gate makes its own, and each session has its o
 ScreenTree: UI Automation is asked for the page and what is inside it by itself, and keeps no list to look them up in.
 ScreenSource.isCaptureAllowed: There is no permission to take a picture. A screen out of reach says so in `ScreenSource.outOfReach`.
 ScreenSource.prepareCapture(_:): There is no permission to ask for, and nothing that is slow to start.
-SessionCoordinator.endUtterance(): The session has the microphone, and not the panel, so it knows where the words ended.
 TaintTracker: Each gate makes its own, and each session has its own gate, as on the Mac.

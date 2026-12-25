@@ -217,6 +217,8 @@ public final class WindowsInvocation: @unchecked Sendable {
             // The open conversation closes by itself.
             case .conversation: limits?.ends()
             }
+            // It listens on to a sentence that ran in part: the person is talking already.
+            if assembly.isMidRequest { limits?.hears(.userSpeechStarted) }
         } else if field != .gone {
             limits?.types()
         } else {

@@ -13,6 +13,22 @@ struct WindowInfo {
     var isForeground: Bool
 
     var appRef: AppRef { processAppRef(pid: pid, fallbackName: title) }
+
+    /// The name the taskbar groups it by. Nil for the windows of most programs, which go by their file.
+    var appID: String? { nativeString(versailles_win_window_app_id(handle)) }
+
+    /// Whether the person would say that it is a window of an application: the ones in the taskbar, and not the desktop, a tip,
+    /// a question that a window opened, nor the frame of an app of the Store that sleeps.
+    var isOfAnApplication: Bool {
+        guard isVisible else { return false }
+        let style = DWORD(truncatingIfNeeded: GetWindowLongPtrW(handle, GWL_EXSTYLE))
+        let hasOwner = GetWindow(handle, UINT(GW_OWNER)) != nil
+        guard style & DWORD(WS_EX_APPWINDOW) != 0 || (!hasOwner && style & DWORD(WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE) == 0),
+              !["Progman", "WorkerW", "Shell_TrayWnd", "Shell_SecondaryTrayWnd"].contains(windowClass(handle)) else { return false }
+        var cloaked: DWORD = 0
+        _ = DwmGetWindowAttribute(handle, DWORD(DWMWA_CLOAKED.rawValue), &cloaked, DWORD(MemoryLayout<DWORD>.size))
+        return cloaked == 0 || versailles_win_window_is_in_another_desktop(handle) != 0
+    }
 }
 
 /// One connected display as Win32 reports it.
@@ -93,6 +109,9 @@ func collectWindows() -> [WindowInfo] {
     _ = EnumWindows(windowEnumProc, parameter)
     return collector.windows
 }
+
+/// The windows of the applications that are open, the one used last first. A minimized one too.
+func applicationWindows() -> [WindowInfo] { collectWindows().filter(\.isOfAnApplication) }
 
 func foregroundWindow() -> WindowInfo? {
     guard let window = GetForegroundWindow() else { return nil }
@@ -192,10 +211,20 @@ private func applicationPID(of window: HWND) -> Int32 {
     _ = GetWindowThreadProcessId(window, &pid)
     var inner: DWORD = 0
     if windowClass(window) == "ApplicationFrameWindow",
-       let core = FindWindowExW(window, nil, wideString("Windows.UI.Core.CoreWindow"), nil) {
+       let core = FindWindowExW(window, nil, wideString("Windows.UI.Core.CoreWindow"), nil) ?? contentOutside(of: window) {
         _ = GetWindowThreadProcessId(core, &inner)
     }
     return Int32(bitPattern: inner > 0 ? inner : pid)
+}
+
+/// The window inside leaves the frame of a Store app while it is minimized: it is the one with the same name in the taskbar.
+private func contentOutside(of frame: HWND) -> HWND? {
+    guard let app = nativeString(versailles_win_window_app_id(frame)) else { return nil }
+    var core = FindWindowExW(nil, nil, wideString("Windows.UI.Core.CoreWindow"), nil)
+    while let window = core, nativeString(versailles_win_window_app_id(window)) != app {
+        core = FindWindowExW(nil, window, wideString("Windows.UI.Core.CoreWindow"), nil)
+    }
+    return core
 }
 
 func windowClass(_ window: HWND) -> String {

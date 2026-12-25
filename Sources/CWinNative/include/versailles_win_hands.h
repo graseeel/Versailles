@@ -1,0 +1,30 @@
+// versailles_win_hands.h - What acting on the computer needs to ask of Windows through C++: which modifier keys are under the
+// person's fingers, and which application a window or a shortcut belongs to.
+//
+// Strings are malloc'd UTF-8 (release with versailles_win_free) or NULL.
+
+#ifndef VERSAILLES_WIN_HANDS_H
+#define VERSAILLES_WIN_HANDS_H
+
+#ifdef __cplusplus
+extern "C" {
+#endif
+
+// The modifier keys the keyboard itself says are down, whatever programs sent since. Bit 0: left Shift, 1: right Shift,
+// 2: left Ctrl, 3: right Ctrl, 4: left Alt, 5: right Alt, 6: left Windows, 7: right Windows. -1 when no hook of
+// versailles_win_hooks_start is on to know it.
+int versailles_win_hooks_held_modifiers(void);
+
+// The name the taskbar groups a window by (its AppUserModelID): its own, or the one of the package its program came in.
+// NULL for a window that has none, as those of most programs.
+char* versailles_win_window_app_id(void* window);
+// The same name, as a shortcut of the Start menu gives it.
+char* versailles_win_shortcut_app_id(const char* path_utf8);
+// 1 when the window is in another virtual desktop, where it is as hidden as one of an app that sleeps.
+int versailles_win_window_is_in_another_desktop(void* window);
+
+#ifdef __cplusplus
+}
+#endif
+
+#endif // VERSAILLES_WIN_HANDS_H

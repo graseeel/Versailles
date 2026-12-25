@@ -171,6 +171,9 @@ struct WindowsInvokedRouter: TurnRouter, DirectTextWriting, EarlyRoundPlanning, 
         writer.directTextStream(instruction: instruction, locale: locale, hasTitle: hasTitle)
     }
 
+    // PORT: the writer also changes a text there already (`directTextStream(instruction:rewriting:goingOn:locale:)` and
+    // `directTextStream(instruction:revising:isAgain:locale:)`). It takes the reader's `place(_:in:)` and `selectedRange(in:holding:)`.
+
     func cancelSpeculation() async {
         await engine.cancelSpeculation()
     }
@@ -485,6 +488,7 @@ public final class WindowsSessionAssembly: @unchecked Sendable {
         await stateLock.withLock { readingApplications }?.value
         let registry = await buildRegistry()
         let router = await makeRouter(registry: registry)
+        // PORT: `menuCommand`, which presses an item of the menu of an application: delete, undo, a player's controls.
         let executor = ActionExecutor(
             input: input,
             applications: applications,
@@ -515,10 +519,17 @@ public final class WindowsSessionAssembly: @unchecked Sendable {
             },
             wordsCount: { [uiHost] in uiHost?.invocationGivesWay() ?? true })
         stateLock.withLock { (calledVoice, canListen) = (voice, !(speechToText is UnavailableSpeechToTextProvider)) }
+        // PORT: `readAround`, over the reader's `surroundings(of:)`.
         let gate = SafetyStepGate(
             ownProcessIdentity: agentIdentity(),
             preferencesStore: UserDefaultsConfirmationPreferencesStore()
         )
+        // PORT: `SessionGateEnrichment(readAddress:readAgain:)`, over the reader's `address(of:)`, `selection(in:)` and `textFields(around:)`.
+        // PORT: `openApplications`, the ones that are open, the one used last first, for a new item that the one in front does not make.
+        // PORT: `newItemMenuProbe`, whether Ctrl+N makes a note, a document or a window in an application.
+        // PORT: `clipboardChanges` (GetClipboardSequenceNumber), to know that a copy worked before it is pasted.
+        // PORT: `mayTakeWordsInDoubt`, together with the words in doubt of `CalledVoiceIO`.
+        // PORT: `stopListener` and `measureVoice`, the microphone that hears "para" in a long action, and whether a voice was in the room.
         return SessionCoordinator(
             dependencies: .init(
                 router: router,
@@ -583,6 +594,7 @@ public final class WindowsSessionAssembly: @unchecked Sendable {
         // "abre o X": a short name that is no installed app opens the site the browsers' history knows by it.
         let sites = BrowserHistorySites.shared
         sites.setupFinished()
+        // PORT: `defaultMail`, the program that opens `mailto:`, where a new e-mail is written; and `frontBundleID`.
         let resolver = DefaultBrowserApplicationResolver(
             base: catalog, defaultBrowser: WindowsApplicationController.defaultBrowser,
             knownSite: { sites.site(named: $0) }, firstKnownSitesArrived: { await sites.firstIndexArrived() },

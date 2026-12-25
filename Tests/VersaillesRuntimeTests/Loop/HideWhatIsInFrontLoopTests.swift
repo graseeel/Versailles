@@ -1,3 +1,5 @@
+// Windows has no key that hides an app, and there the request is the model's (`CommandGrammar.hideCommand`).
+#if !os(Windows)
 import Foundation
 import Testing
 import VersaillesCore
@@ -85,3 +87,4 @@ struct HideWhatIsInFrontLoopTests {
         #expect(outcome.readsWithPicture == 0)
     }
 }
+#endif

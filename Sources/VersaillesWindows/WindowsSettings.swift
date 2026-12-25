@@ -572,6 +572,8 @@ extension WindowsSettings {
         ]
     }
 
+    // PORT: the line right below "Enviar ou publicar", for what is asked without the shortcut (`ConfirmationPreferences.asksWithoutShortcut`). It
+    // is on until somebody can turn it off here. Its text says "Mac" (`ConfirmationPreferencesStrings.withoutShortcutDetails`).
     private var confirmationsPage: [SettingsLine] {
         typealias Shared = ConfirmationPreferencesStrings
         let locale = OnboardingLocale.system(preferredLanguages: languages), preferences = confirmations.load()

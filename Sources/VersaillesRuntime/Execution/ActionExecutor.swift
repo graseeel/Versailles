@@ -2179,12 +2179,17 @@ public struct ActionExecutor: Sendable {
     /// sheet, a list and a page take the others as they come, a shell goes to its marks with the arrows and the file manager opens what is
     /// selected. In a box with nothing in it the arrow may be for the last message sent. With no answer about the focus, nobody knows which it is.
     private func asThisMacTakesIt(_ combo: KeyCombo, in app: AppRef) async -> KeyCombo {
+        #if os(Windows)
+        // Control with Home or End is the way there, and with Shift the arrows would select a paragraph instead.
+        return combo
+        #else
         guard let arrow = ["home": "up", "end": "down"][combo.key], !combo.modifiers.isDisjoint(with: [.command, .control]),
               !combo.modifiers.contains(.option), !KnownApplications.isTerminal(app.bundleID), app.bundleID?.lowercased() != "com.apple.finder",
               let focused = await focusedNow(in: app), focused.role != .comboBox, Self.takesText(focused),
               focused.value?.contains(where: { !$0.isWhitespace }) == true, !Self.isOfACell(focused) else { return combo }
         return (try? KeyCombo(
             key: Self.movesWithHomeAndEnd(app) ? combo.key : arrow, modifiers: combo.modifiers.subtracting([.control]).union([.command]))) ?? combo
+        #endif
     }
 
     /// Whether a box is where a cell of a sheet is written, called by its place: "B12", "Célula AA7".

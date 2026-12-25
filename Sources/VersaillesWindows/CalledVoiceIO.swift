@@ -10,6 +10,10 @@ public protocol InvocationVoiceControlling: Sendable {}
 /// Falar is marked as a request (`RequestOrigin.shortcut`). What the same microphone hears next goes on to the session
 /// only when it is for the assistant (`isRequest`), answers its question or stops it: talk with somebody else in the
 /// room ends here.
+// PORT: an order heard over sound passes on the Mac when what it is about is open here (`HeardVoice.hasItsTarget`, `TargetHere`). It needs
+// the titles of the tabs a browser shows (`OpenTabsReading`) and when a key was last pressed.
+// PORT: going on with a conversation without the name (`RecentConversation.mayGoOn`), and words only the model can tell whom they are for
+// (`Transcript.goesOn`, the Mac's `WordsInDoubt`).
 final class CalledVoiceIO: VoiceIO, @unchecked Sendable {
     /// Who the next sentence is for.
     private enum Next { case request, answer, anybody }

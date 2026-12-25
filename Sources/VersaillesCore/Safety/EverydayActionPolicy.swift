@@ -214,12 +214,17 @@ enum EverydayActionPolicy {
     /// Tiling a window, filling the screen with it and putting it back as it was, all the windows at once, and the next desktop. macOS takes
     /// these keys before any application does.
     private static func arrangesWindows(_ combo: KeyCombo) -> Bool {
+        #if os(Windows)
+        // There Control goes to the application, and there is no fn: Control, fn and C would copy.
+        return false
+        #else
         let isArrow = ["up", "down", "left", "right"].contains(combo.key)
         switch combo.modifiers {
         case [.control], [.control, .function, .shift], [.control, .function, .shift, .option]: return isArrow
         case [.control, .function]: return isArrow || ["f", "c", "r"].contains(combo.key)
         default: return false
         }
+        #endif
     }
 
     /// The Finder's view options and quick look, and a browser's favourite, which its own panel takes back, and the list of them. A

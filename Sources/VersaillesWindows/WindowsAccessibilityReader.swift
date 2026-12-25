@@ -342,6 +342,17 @@ public final class WindowsAccessibilityReader: AccessibilityReader, @unchecked S
         return window.frame
     }
 
+    // What the Mac's reader answers and this one does not yet. The defaults of `AccessibilityReader` stand in: whoever asks goes on
+    // as if there were nothing to know.
+    // PORT: `surroundings(of:)`, the dialog, the form or what is beside the element of a step, read again when the screen was cut.
+    // PORT: `address(of:)`, where a link goes, for one whose name says that it publishes.
+    // PORT: `selection(in:)`, what is selected in a text or a list, before a step that would delete it or type over it.
+    // PORT: `textFields(around:)`, whether something is written in the fields around a button that answers or closes.
+    // PORT: `place(_:in:)`, the cursor or the selection at a place of the text ("no começo", "troca essa frase").
+    // PORT: `selectedRange(in:holding:)`, the words that are selected, and where the cursor is to put it back.
+    // PORT: `signs(of:)` and `observesChanges(of:)`, to notice a change without reading the whole screen again.
+    // PORT: `windowCover(over:)` and `windowCover(overFrontWindowOf:)`, what another application has over a control.
+
     /// The address and the title of the page a browser shows, for the safety gate. Never part of a snapshot.
     static func page(of app: AppRef) -> (url: URL, title: String)? {
         guard let window = largestVisibleWindow(pid: app.pid),

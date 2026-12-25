@@ -131,7 +131,8 @@ public struct PlannerPromptBuilder: Sendable {
         // N2: a request that names withheld data (a password, a card) also carries the fixed sentence that
         // the model may neither ask for it nor use it, on every round, the first one included.
         let withheld = PlannerRoundPolicy.withheldDataNote(WithheldRequestData.kinds(in: transcript.text))
-        let hints = RequestHints.note(for: transcript.text, isInAField: FieldFinder.withTheFocus(on: snapshot) != nil, now: transcript.updatedAt, calendar: calendar)
+        let hints = RequestHints.note(for: transcript.text, isInAField: FieldFinder.withTheFocus(on: snapshot) != nil, isWindows: configuration.isWindows,
+                                      now: transcript.updatedAt, calendar: calendar)
         // The text of a field that goes with a hint may have been written by anybody: it is data as the rest of the screen, never in the block
         // below, which is the only one that the fixed text does not call so.
         let told = hint?.split(separator: WritingPlan.dataFollows, maxSplits: 1, omittingEmptySubsequences: false).map(String.init) ?? []
@@ -140,6 +141,7 @@ public struct PlannerPromptBuilder: Sendable {
             userContent.append(.text(dataBlock(tag: "screen", content: told[1], stringCache: &stringCache)))
         }
         let notes = [citedApplicationsNote(citedApplications), withheld, told.first, hints, note].reduce(nil, PlannerRoundPolicy.joinedNotes)
+            .map { configuration.isWindows ? Self.withWindowsKeys($0) : $0 }
         if let note = notes?.trimmingCharacters(in: .whitespacesAndNewlines),
            !note.isEmpty {
             userContent.append(.text("<runtime>\n\(note)\n</runtime>"))
@@ -391,6 +393,12 @@ public struct PlannerPromptBuilder: Sendable {
     private static let noProseRule = "- No prose, markdown, bullets, numbering, comments, or code fences."
 
     /// Without it Gemini 3.5 Flash Lite takes the computer for a Mac: `cmd+shift+3` for a picture of the screen (23/12/2026).
+    /// The notes name the Mac's keys, as the rest of the app does, and in Windows the model is told to write that system's.
+    private static func withWindowsKeys(_ note: String) -> String {
+        note.replacingOccurrences(of: "cmd+up", with: "ctrl+home").replacingOccurrences(of: "cmd+", with: "ctrl+")
+            .replacingOccurrences(of: "the Mac completes", with: "the app completes")
+    }
+
     private static let windowsRule = """
 
         - This computer runs Windows, not macOS: use Windows shortcuts. home and end go to the ends of a line, ctrl+home and ctrl+end to those of a text; f2 renames, f11 is full screen, alt+f4 closes the app. The key delete is Backspace and forward-delete is Del.

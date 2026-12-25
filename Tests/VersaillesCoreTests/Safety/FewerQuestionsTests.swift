@@ -113,6 +113,7 @@ struct ArrangingKeysTests {
                 "\(line) \(app.name)", sourceLocation: sourceLocation)
     }
 
+    #if !os(Windows)
     @Test("the windows of the Mac", arguments: [
         "ctrl+fn+left", "ctrl+fn+right", "ctrl+fn+up", "ctrl+fn+down", "ctrl+fn+f", "ctrl+fn+c", "ctrl+fn+r", "ctrl+fn+shift+left", "ctrl+up", "ctrl+down", "ctrl+left", "ctrl+right",
     ])
@@ -124,8 +125,13 @@ struct ArrangingKeysTests {
         let terminal = Room.app("com.apple.Terminal", "Terminal")
         #expect(try Room.verdict(Room.key(line), on: Room.element("shell", in: terminal), in: terminal, by: .person, target: { $0.isShellSurface = true }) != .allow)
     }
+    private static let ofTheSystem: [String] = []
+    #else
+    /// There they go to the application in front.
+    private static let ofTheSystem = ["ctrl+fn+left", "ctrl+fn+f", "ctrl+fn+c", "ctrl+fn+r", "ctrl+fn+shift+left", "ctrl+up", "ctrl+down"]
+    #endif
 
-    @Test("other keys with the same modifiers", arguments: ["ctrl+fn+q", "ctrl+fn+delete", "ctrl+f", "ctrl+fn+n", "ctrl+option+left", "ctrl+cmd+up"])
+    @Test("other keys with the same modifiers", arguments: ["ctrl+fn+q", "ctrl+fn+delete", "ctrl+f", "ctrl+fn+n", "ctrl+option+left", "ctrl+cmd+up"] + ofTheSystem)
     func otherKeys(line: String) throws {
         try Self.expect(line, on: Room.element("Nota", in: Room.notes), in: Room.notes, .confirm)
     }

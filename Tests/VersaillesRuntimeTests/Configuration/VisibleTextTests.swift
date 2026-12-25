@@ -1,5 +1,6 @@
 import Foundation
 import Testing
+import VersaillesTestSupport
 
 /// Reads the app's own source: every sentence on its screens must come in Portuguese and in English.
 @Suite("Visible text in both languages")
@@ -60,9 +61,65 @@ struct VisibleTextTests {
         #expect(SourceLiterals.pairs(#"appText("Um \(n)", "One \(n)")"#).map(\.english) == ["One "])
     }
 
-    private static func sources(of target: String) throws -> [(String, String)] {
+    // MARK: Windows speaks of Windows
+
+    /// The sentences of the common code, and of the Windows one, that name something only a Mac has: the Mac's half of a
+    /// sentence written once per system, and what is read from a screen. Each file is listed with how many of its literals
+    /// do, so that no new one comes without being looked at. The Windows half is built and read by `SystemWordsTests`.
+    private static let macSentences: [String: Int] = [
+        "ChatGPTSubscriptionError.swift": 2, "ConfirmationPreferences.swift": 3, "LocalizedText.swift": 12, "OnboardingStrings.swift": 32,
+        "SafetyTextAnalysis.swift": 14, "SecretAccessProblem.swift": 17, "SpokenMessages.swift": 4, "VoiceProblem.swift": 10,
+        "WakeSettingsText.swift": 18,
+        // Words it takes out of the shared sentences, which no longer have them there.
+        "WindowsSettings+Confirmations.swift": 6,
+    ]
+
+    /// What marks a file as one with sentences in the person's language.
+    private static let textMarks = ["preferredLanguages", "OnboardingLocale", "appText(", "localizedText("]
+
+    private static func hasSentences(_ source: String) -> Bool { textMarks.contains(where: source.contains) }
+
+    @Test(arguments: ["VersaillesCore", "VersaillesProviders", "VersaillesPlatform", "VersaillesRuntime", "VersaillesWindows", "VersaillesWinApp"])
+    func noNewSentenceNamesAThingOfTheMac(target: String) throws {
+        let sources = try Self.sources(of: target)
+        #expect(!sources.isEmpty)
+        for (file, text) in sources where Self.hasSentences(text) {
+            let named = SourceLiterals.scan(text).filter { !MacWords.found(in: $0.text).isEmpty }
+            #expect(named.count <= Self.macSentences[file, default: 0],
+                    """
+                    \(file) names a thing of the Mac in more literals than it did. Take the name from `SystemNames`, or give Windows \
+                    a sentence of its own, and then raise the count in `macSentences`: \
+                    \(named.map { "\($0.line): \($0.text)" }.joined(separator: " | "))
+                    """)
+        }
+    }
+
+    /// A sentence that changes with the system is written so that any machine builds the Windows one, and some test does.
+    @Test func everySentenceThatTakesASystemIsBuiltForWindows() throws {
+        let built = try [
+            "VersaillesRuntimeTests/Configuration/SystemWordsTests.swift", "VersaillesCoreTests/Safety/WindowsWordsTests.swift",
+            "VersaillesCoreTests/Model/KeyNamesTests.swift",
+        ].map { try String(contentsOf: Self.root.appendingPathComponent("Tests/\($0)"), encoding: .utf8) }.joined()
+        let declared = #/func\s+(\w+)\([^{]*?on system: HostSystem[^{]*?->\s*String\??/#
+        var sentences = 0
+        for target in ["VersaillesCore", "VersaillesProviders", "VersaillesRuntime"] {
+            for (file, text) in try Self.sources(of: target) where Self.hasSentences(text) {
+                for match in text.matches(of: declared) {
+                    sentences += 1
+                    #expect(built.contains("\(match.1)("), "\(file): no test builds `\(match.1)` for Windows")
+                }
+            }
+        }
+        #expect(sentences > 20, "the search for them found almost none")
+    }
+
+    private static var root: URL {
         var root = URL(fileURLWithPath: #filePath)
         for _ in 0..<4 { root.deleteLastPathComponent() }
+        return root
+    }
+
+    private static func sources(of target: String) throws -> [(String, String)] {
         let folder = root.appendingPathComponent("Sources").appendingPathComponent(target)
         let files = try #require(FileManager.default.enumerator(at: folder, includingPropertiesForKeys: nil))
         return try files.compactMap { $0 as? URL }.filter { $0.pathExtension == "swift" }.map {

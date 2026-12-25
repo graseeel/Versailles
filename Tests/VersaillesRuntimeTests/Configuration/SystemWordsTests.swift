@@ -22,6 +22,7 @@ struct SystemWordsTests {
     func theNet() {
         #expect(MacWords.found(in: "Abra Ajustes do Sistema no seu Mac e aperte ⌘S.") == ["Ajustes", "Mac", "⌘"])
         #expect(MacWords.found(in: "A máquina volta ao app: return to the app, commands, chaves.").isEmpty)
+        #expect(MacWords.found(in: "Abra o Prompt de Comando (Command Prompt).").isEmpty, "a name of Windows's own")
     }
 
     @Test(arguments: languages) func whatIsSaid(languages: [String]) {
@@ -138,6 +139,19 @@ struct SystemWordsTests {
             for appleVoice in [true, false] {
                 shown.append(OnboardingStrings.speechOptionTitle(option, appleVoice: appleVoice, locale: locale, on: .windows))
                 shown.append(OnboardingStrings.speechOptionSummary(option, appleVoice: appleVoice, locale: locale, on: .windows))
+            }
+        }
+        for installed in ["640 MB", nil] as [String?] {
+            shown += SpeechEngineOption.allCases.map { recommended in
+                OnboardingStrings.speechRecommendationReason(
+                    recommended: recommended, chip: "Processador de teste", osVersion: OSVersion(major: 10, minor: 0, patch: 22631),
+                    supportsAppleSpeech: false, isAppleSiliconWithANE: false, supportsParakeet: true, roundedGB: 16,
+                    formattedInstalledSize: installed, locale: locale, on: .windows)
+            }
+            for (enough, comfortable) in [(false, false), (true, false), (true, true)] {
+                shown.append(OnboardingStrings.parakeetHardwareNote(
+                    isAppleSiliconWithANE: false, hasSufficientMemory: enough, hasComfortableMemory: comfortable,
+                    chip: "Processador de teste", roundedGB: 8, formattedInstalledSize: installed, locale: locale, on: .windows))
             }
         }
         expectNoMacWords(shown)

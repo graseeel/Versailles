@@ -95,6 +95,9 @@ struct HeldAnswerTests {
         private var working: Set<String> = []
         func work(on request: String) { working.insert(request); held.insert(request) }
         private func isHeld(_ request: String) -> Bool { held.contains(request) }
+        /// Requests that ask, though they are not the first.
+        private var asking: Set<String> = []
+        func ask(on request: String) { asking.insert(request) }
         /// Runs as a request gets here, before anything else is made of it.
         private var arrival: (request: String, run: @Sendable () -> Void)?
         func when(_ request: String, _ run: @escaping @Sendable () -> Void) { arrival = (request, run) }
@@ -126,8 +129,8 @@ struct HeldAnswerTests {
                     throw error
                 }
             }
-            return .planner(stream: AsyncThrowingStream { [count = steps] steps in
-                for _ in 0..<(first ? count : 0) {
+            return .planner(stream: AsyncThrowingStream { [count = asking.contains(transcript.text) ? 1 : first ? steps : 0] steps in
+                for _ in 0..<count {
                     steps.yield(.action(ActionStep(id: UUID(), action: .openApplication(name: "Notas"), risk: .low, origin: .planner)))
                 }
                 steps.yield(.control(.done))
@@ -813,7 +816,7 @@ struct HeldAnswerTests {
         await bench.session.stop()
     }
 
-    @Test("a stop said while the request is on its way to the session is for it too: it never starts", arguments: ["pare", "Para.", "stop"], [false, true])
+    @Test("a stop said while the request is on its way to the session is for it too: it never starts", arguments: ["pare", "Para.", "stop", "pare já entendi"], [false, true])
     func theStopOnTheWay(words: String, afterAPause: Bool) async {
         let bench = await Bench(.possibleDataLoss, asks: false)
         var says: (() -> Void)?
@@ -928,6 +931,30 @@ struct HeldAnswerTests {
         await bench.end()
     }
 
+    /// The conversation asked for something before, so words that are no request are left alone, as "pode cancelar" is with nothing running.
+    @Test("a stop reaches a typed request, at work or with its question on the screen", arguments: [
+        "pare", "pode cancelar", "pare já entendi", "chega, já entendi",
+    ], [true, false])
+    func theStopOfATypedOne(words: String, asks: Bool) async {
+        let bench = await Bench(.possibleDataLoss, asks: false, questions: 0)
+        let (controller, voice) = await conversation(bench, asks: false, first: "tela cheia", isRequest: { $0 != words })
+        await Self.until { !controller.hasRequestRunningForTesting }
+        if asks { await bench.router.ask(on: "vai para o topo") } else { await bench.router.work(on: "vai para o topo") }
+        bench.controller.open(voiceSkippedInOnboarding: true)
+        bench.model.draft = "vai para o topo"
+        bench.model.submit()
+        await Self.until { asks ? bench.overlay.isAsking : await bench.executor.ownSteps == 1 }
+        voice.hear(words, final: true)
+        await Self.until { asks ? !bench.overlay.isAsking : await bench.router.cutShort == ["vai para o topo"] }
+        voice.hear("rola para baixo", final: true)
+        let arrived = await arrivals(bench, controller, until: "rola para baixo")
+        #expect(arrived == ["vai para o topo", "rola para baixo"], "what reached the router: \(arrived)")
+        #expect(await bench.executor.steps == 0)
+        #expect(await bench.executor.ownSteps == (asks ? 0 : 1))
+        controller.cancel()
+        await bench.end()
+    }
+
     /// The words came with the shortcut held, and no answer: the conversation runs them in the place of the question.
     @Test("a request said with the shortcut held over the question: a stop reaches it, and the next one waits for it",
           arguments: [true, false], [true, false])
@@ -982,29 +1009,34 @@ struct HeldAnswerTests {
         await bench.session.stop()
     }
 
+    enum Moment: CaseIterable { case overTheQuestion, running, afterAPause }
+
+    /// Who writes down what was heard seldom puts the comma.
     @Test("a stop with talk after it stops, and the talk is no request", arguments: [
-        "Pare, já entendi.", "para, tá bom assim", "para de rolar",
-    ], [true, false])
-    func aStopAndTalk(words: String, overTheQuestion: Bool) async {
+        "Pare, já entendi.", "pare já entendi", "para tá bom assim", "para de rolar", "para para para", "stop that's fine",
+    ], Moment.allCases)
+    func aStopAndTalk(words: String, moment: Moment) async {
         let bench = await Bench(.possibleDataLoss, asks: false)
         await bench.router.work(on: "vai para o topo")
         let (controller, voice) = await conversation(bench, isRequest: { $0 != words })
-        if !overTheQuestion {
+        if moment != .overTheQuestion {
             voice.hear("vai para o topo", final: true)
             await Self.until { await bench.executor.ownSteps == 1 }
         }
+        if moment == .afterAPause { voice.hear(words, pause: true) }
         voice.hear(words, final: true)
-        await Self.until { overTheQuestion ? !bench.overlay.isAsking : await bench.router.cutShort == ["vai para o topo"] }
+        await Self.until { moment == .overTheQuestion ? !bench.overlay.isAsking : await bench.router.cutShort == ["vai para o topo"] }
         voice.hear("rola para baixo", final: true)
         let arrived = await arrivals(bench, controller, until: "rola para baixo")
-        #expect(arrived == (overTheQuestion ? [] : ["vai para o topo"]) + ["rola para baixo"], "what reached the router: \(arrived)")
+        #expect(arrived == (moment == .overTheQuestion ? [] : ["vai para o topo"]) + ["rola para baixo"], "what reached the router: \(arrived)")
         #expect(await bench.executor.steps == 0)
         controller.cancel()
         await bench.session.stop()
     }
 
     @Test("words that only begin like a stop wait for their turn, and what runs goes on", arguments: [
-        "para baixo", "para o topo", "para a próxima aba", "para o vídeo", "para de seguir a Ana Luz", "pare o cronômetro",
+        "para baixo", "para o topo", "para a próxima aba", "para, o vídeo", "para de seguir a Ana Luz", "pare o cronômetro", "pare, o cronômetro",
+        "para mim abre o Safari", "stop the timer", "stop sharing",
     ])
     func whatIsNoStop(words: String) async {
         let bench = await Bench(.possibleDataLoss, asks: false)

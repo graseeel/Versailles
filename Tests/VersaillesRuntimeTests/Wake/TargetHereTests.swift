@@ -148,12 +148,8 @@ struct TargetHereTests {
         #expect(await !isHere(said, on: Self.mail))
     }
 
-    /// Windows has no key that hides an app: there these words are left to the model.
-    #if os(Windows)
-    private static let hiding: [String] = [], hides = false
-    #else
+    /// Hiding an app is a local command on both systems; Windows minimizes its windows instead of typing Ctrl+H.
     private static let hiding = ["esconde o Notas"], hides = true
-    #endif
 
     @Test("what an app does with a key of its own is still about it", arguments: ["fecha o Notas", "abre o Notas e cria uma nota"] + hiding)
     func theKeysOfAnApp(said: String) async {

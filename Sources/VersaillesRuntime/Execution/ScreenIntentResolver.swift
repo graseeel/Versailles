@@ -67,7 +67,11 @@ extension MenuCommandPressing {
 /// A seek clicks the progress slider at the asked fraction of its width: the only slider named like a progress
 /// bar, or else the clearly widest horizontal one. Two that fit alike go to the decision model: never a guess.
 public struct ScreenIntentResolver: Sendable {
-    public init() {}
+    private let system: HostSystem
+
+    public init(on system: HostSystem = .current) {
+        self.system = system
+    }
 
     /// `namesWhatIsHeard`: the request said "música" or "som", so what sounds is meant, not what is on screen.
     /// `audioPlaying`: whether another process is sending sound out right now; nil when that cannot be known.
@@ -177,7 +181,7 @@ public struct ScreenIntentResolver: Sendable {
         }
         // The player offers only the way out: the video is already full screen.
         if enter, !Self.buttons(in: elements, named: ScreenControlVocabulary.exitFullScreen).isEmpty { return .alreadyDone }
-        let fallback: Action = enter ? Self.fullScreenKey : Self.escape
+        let fallback: Action = enter ? Self.fullScreenKey(on: system) : Self.escape
         return .menu(titles: Self.fullScreenMenuTitles(enter: enter), fallback: [fallback])
     }
 
@@ -669,11 +673,9 @@ public struct ScreenIntentResolver: Sendable {
 
     // Valid canonical keys; the force-unwrap-free fallbacks below never run.
     static let escape: Action = Action(line: "press escape") ?? .wait(milliseconds: 0)
-    #if os(Windows)
-    static let fullScreenKey: Action = Action(line: "press f11") ?? .wait(milliseconds: 0)
-    #else
-    static let fullScreenKey: Action = Action(line: "press ctrl+cmd+f") ?? .wait(milliseconds: 0)
-    #endif
+    static func fullScreenKey(on system: HostSystem) -> Action {
+        Action(line: system == .windows ? "press f11" : "press ctrl+cmd+f") ?? .wait(milliseconds: 0)
+    }
     static let mediaKey: Action = Action(line: "press media-play-pause") ?? .wait(milliseconds: 0)
     static let nextKey: Action = Action(line: "press media-next") ?? .wait(milliseconds: 0)
     static let previousKey: Action = Action(line: "press media-previous") ?? .wait(milliseconds: 0)

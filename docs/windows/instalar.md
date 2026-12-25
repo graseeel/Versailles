@@ -1,6 +1,6 @@
 # Como instalar o Versailles no Windows
 
-O Versailles ainda **não tem um selo pago de identificação** (o certificado digital que custa por ano e diz ao Windows quem fez o programa). Por isso, o navegador e o Windows mostram avisos antes de deixar o instalador abrir. É esperado — não quer dizer que o arquivo tenha vírus.
+O Versailles **não tem assinatura digital** (um certificado pago que confirma para o Windows quem publicou o programa). Por isso, o navegador e o Windows mostram avisos antes de deixar o instalador abrir. É esperado — não quer dizer que o arquivo tenha vírus.
 
 Siga os passos abaixo só se você baixou o instalador direto da página oficial de versões do Versailles.
 
@@ -35,7 +35,7 @@ O Windows pode abrir uma tela azul com o título **"O Windows protegeu o computa
 
 ![Aviso inicial do Windows SmartScreen (tela em inglês): "Windows protected your PC", link "More info" e botão "Don't run"](figuras/smartscreen-aviso-en.png)
 
-2. Confira se o nome do arquivo é `Versailles-Setup-<versão>.exe`. O campo de editor aparecerá como **Editor desconhecido** (*Unknown publisher*) justamente porque o app ainda não tem o selo pago.
+2. Confira se o nome do arquivo é `Versailles-Setup-<versão>.exe`. O campo de editor aparecerá como **Editor desconhecido** (*Unknown publisher*) porque o app não tem assinatura digital.
 3. Clique em **Executar assim mesmo** (*Run anyway*).
 
 ![Segunda tela do aviso (em inglês): "App: Versailles-Setup-0.0.3.exe", "Publisher: Unknown publisher" e botão "Run anyway"](figuras/smartscreen-executar-en.png)
@@ -49,17 +49,17 @@ Depois disso, siga as telas do instalador normalmente. O Versailles é instalado
 Ao terminar, deixe marcada a opção **Iniciar o Versailles** e clique em **Concluir**.
 
 - O ícone do Versailles fica perto do relógio, na barra de tarefas.
-- Na primeira vez que abre, ele mostra automaticamente a tela de configuração inicial para você escolher o idioma, o atalho e como quer usar o app.
+- Na primeira vez que abre, ele abre a configuração inicial.
 
 ## 5. E se aparecer o "Controle Inteligente de Aplicativos"?
 
-Em alguns computadores mais novos com Windows 11, um recurso chamado **Controle Inteligente de Aplicativos** (*Smart App Control*) vem ligado de fábrica. Segundo a [documentação oficial da Microsoft](https://support.microsoft.com/pt-br/windows/perguntas-frequentes-sobre-o-controle-inteligente-de-aplicativos-285ea03d-fa88-4d56-882e-6698afdb7003), quando ele barra um programa sem selo pago de identificação:
+Em alguns computadores mais novos com Windows 11, um recurso chamado **Controle Inteligente de Aplicativos** (*Smart App Control*) vem ligado de fábrica. Segundo a [documentação oficial da Microsoft](https://support.microsoft.com/pt-br/windows/perguntas-frequentes-sobre-o-controle-inteligente-de-aplicativos-285ea03d-fa88-4d56-882e-6698afdb7003), quando ele barra um programa sem assinatura digital:
 
 - **não aparece** o botão **Executar assim mesmo**;
 - **não existe** opção para liberar só um aplicativo.
 
-Se isso acontecer no seu computador, **não desligue o antivírus nem a proteção do Windows**. Avise a gente para que saibamos quantas pessoas foram barradas e aguarde uma versão assinada.
+Se isso acontecer no seu computador, **não desligue o antivírus nem a proteção do Windows**. Nesse computador o Versailles ainda não instala, e a gente quer saber disso: abra um aviso em [github.com/graseeel/Versailles/issues](https://github.com/graseeel/Versailles/issues).
 
 ---
 
-*Nota sobre as figuras: as duas telas acima foram capturadas de verdade no Windows com o instalador oficial (sistema em inglês). As telas de aviso do Edge, do Chrome e do Controle Inteligente de Aplicativos não puderam ser capturadas na máquina de teste e estão descritas só em texto.*
+*Nota sobre as figuras: as duas telas acima foram capturadas de verdade no Windows com um instalador de teste (sistema em inglês). As telas de aviso do Edge, do Chrome e do Controle Inteligente de Aplicativos não puderam ser capturadas na máquina de teste e estão descritas só em texto.*

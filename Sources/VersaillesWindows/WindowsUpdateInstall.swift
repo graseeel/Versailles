@@ -73,6 +73,18 @@ struct WindowsUpdateInstall: Sendable {
         }
     }
 
+    /// Rechecks the kept installer after the old app has left and immediately before it runs.
+    func checkReady(_ version: AppVersionNumber) throws {
+        let name = UpdateFeed.fileName(of: version, on: .windows)
+        let installer = folder.installer(named: name)
+        let list = try Data(contentsOf: folder.ready.appending(path: name + ".sha256"))
+        let signature = try Data(contentsOf: folder.ready.appending(path: name + ".sha256.sig"))
+        guard let digest = UpdateFeed.digest(of: name, in: list),
+              let size = (try? FileManager.default.attributesOfItem(atPath: installer.path)[.size] as? NSNumber)?.intValue
+        else { throw UpdateRefusal.unreadable }
+        try check(installer: installer, version: version, size: size, digest: digest, list: list, signature: signature)
+    }
+
     /// Rechecked at the moment of opening. The old folder is kept until the new one says it is open.
     func install(_ version: AppVersionNumber, reopen: Bool) throws {
         guard let ready = try readyVersion(), ready == version else { throw UpdateRefusal.unreadable }

@@ -297,6 +297,26 @@ public final class WindowsUIHost: @unchecked Sendable {
         withHandle { versailles_win_ui_overlay_live_words($0, words) }
     }
 
+    /// Open-microphone indicator (A12): countdown ring, live words or explanation, close button.
+    public func overlayOpenMicrophone(remaining: Int, total: Int, face: OpenWindowHearing.Face = .ready) {
+        let (code, text): (Int32, String?) = switch face {
+        case .ready: (0, nil)
+        case .words(let words): (1, words)
+        case .explanation(let line): (2, line)
+        }
+        withHandle { versailles_win_ui_overlay_microphone($0, Int32(remaining), Int32(total), code, text) }
+    }
+
+    /// Hides the open-microphone indicator.
+    public func hideOpenMicrophone() {
+        withHandle { versailles_win_ui_overlay_microphone($0, 0, 0, 0, nil) }
+    }
+
+    /// Shows "Ainda transcrevendo / Esc cancela" (A30): thinking ring, stop button, and Esc cancels.
+    public func overlayTranscribing() {
+        withHandle { versailles_win_ui_overlay_transcribing($0) }
+    }
+
     public func overlayHide() {
         withHandle { versailles_win_ui_overlay_hide($0) }
     }
@@ -544,6 +564,27 @@ public final class WindowsOverlay: Overlay, @unchecked Sendable {
     public func showLiveWords(_ words: String) {
         let trimmed = words.trimmingCharacters(in: .whitespacesAndNewlines)
         host?.overlayLiveWords(trimmed.isEmpty ? "" : Self.drawn(trimmed))
+    }
+
+    /// Open-microphone indicator (A12): countdown ring, words or explanation, close button.
+    public func showOpenMicrophone(remaining: Int, total: Int, face: OpenWindowHearing.Face = .ready) {
+        let safeFace: OpenWindowHearing.Face = switch face {
+        case .ready: .ready
+        case .words(let words): .words(Self.drawn(words))
+        case .explanation(let line): .explanation(Self.drawn(line))
+        }
+        host?.overlayOpenMicrophone(remaining: remaining, total: total, face: safeFace)
+    }
+
+    /// Hides the open-microphone indicator.
+    public func hideOpenMicrophone() {
+        host?.hideOpenMicrophone()
+    }
+
+    /// Shows "Ainda transcrevendo / Esc cancela" (A30): thinking ring, stop button, and Esc cancels.
+    public func showTranscribing() {
+        lock.withLock { answerExpiry?.cancel(); answerExpiry = nil }
+        host?.overlayTranscribing()
     }
 
     public func hide() async {

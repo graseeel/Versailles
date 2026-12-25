@@ -255,6 +255,12 @@ void versailles_win_ui_overlay_answer(void* handle, const char* text_utf8, int i
 void versailles_win_ui_overlay_answer_read(void* handle);
 // Partial or final words being heard right now while listening (bar or pill). NULL or empty clears them.
 void versailles_win_ui_overlay_live_words(void* handle, const char* words_utf8);
+// Open-microphone pill (A12): countdown ring, words or explanation, close button.
+// face: 0 = ready ("Pode falar" + "Microfone aberto · N s"), 1 = live words, 2 = explanation note.
+// remaining_s <= 0 && total_s <= 0 hides it.
+void versailles_win_ui_overlay_microphone(void* handle, int remaining_s, int total_s, int face, const char* text_utf8);
+// Shows "Ainda transcrevendo / Esc cancela" (A30): thinking ring, stop button, and Esc cancels.
+void versailles_win_ui_overlay_transcribing(void* handle);
 void versailles_win_ui_overlay_hide(void* handle);
 // The agent's own mouse and lookups by point must reach the app under the pill, never the pill's buttons: call it
 // right before each. The pill takes the mouse again 400 ms after the last call. Without a UI it does nothing.

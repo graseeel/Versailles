@@ -176,13 +176,20 @@ struct UiEngine {
     bool answerPointed = false;
     POINT answerPointer{};       // the pointer when it came: one that does not move is not over it
     HHOOK answerKeys = nullptr;
+    bool transcribing = false;   // A30: "Ainda transcrevendo / Esc cancela"
+    HHOOK transcribingKeys = nullptr;
 
-    // The microphone still open under an answer that is being read
+    // The microphone still open (OpenMicrophonePill), at the top or under an answer
     HWND microphoneHwnd = nullptr;
     dobra::Glass microphoneGlass;
     bool microphoneShown = false;
     double microphoneBegan = 0;
     bool microphoneHovered = false;
+    int micTotal = 0;            // whole window in seconds, for the countdown ring
+    double micDeadline = 0;      // dobra::seconds() when the open window expires (0 = no countdown)
+    int micFace = 0;             // 0 = ready, 1 = words, 2 = explanation
+    std::wstring micText;
+    LiveWordsState micWords;
     RECT microphoneScreenRect{}; // with pillRectMutex
 
     // Highlight + pointer state
@@ -636,7 +643,7 @@ PillLayout computePillLayout(UiEngine* e, Graphics& g, PillFonts& fonts, REAL s)
             const REAL title = measureText(g, pillStateTitle(e), fonts.title, 10000).Width;
             const REAL words = detail.empty() ? title : max(title, measureText(g, detail, fonts.detail, 10000).Width);
             const bool notice = state == 0 && !e->pillTitle.empty();
-            const REAL least = notice ? 396 : detail.empty() ? widths[state & 7] : 350;
+            const REAL least = e->transcribing ? 270 : notice ? 396 : detail.empty() ? widths[state & 7] : 350;
             L.width = static_cast<int>(min(640 * s, max(least * s, L.textX + words + right + 8 * s)));
             L.height = static_cast<int>(dobra::kCapsule * s);
         }
@@ -1292,10 +1299,17 @@ void clearMarks(UiEngine* e) {
 }
 
 // What waits for the pill's words to be read waits no more.
+void stopTranscribing(UiEngine* e) {
+    e->transcribing = false;
+    if (e->transcribingKeys) UnhookWindowsHookEx(e->transcribingKeys);
+    e->transcribingKeys = nullptr;
+}
+
 void stopWaiting(UiEngine* e) {
     e->pillHolding = false;
     e->actionReadable = 0;
     e->afterAction = nullptr;
+    stopTranscribing(e);
     for (UINT_PTR timer : {IDT_PILL_READ, IDT_ACTION_READ}) KillTimer(e->pillHwnd, timer);
 }
 
@@ -1450,19 +1464,46 @@ bool copyText(HWND owner, const std::wstring& text) {
     return copied;
 }
 
+// Esc cancels "Ainda transcrevendo" (A30), without swallowing the key.
+LRESULT CALLBACK transcribingKeysProc(int code, WPARAM message, LPARAM lParam) {
+    if (code == HC_ACTION && message == WM_KEYDOWN) {
+        const auto* key = reinterpret_cast<const KBDLLHOOKSTRUCT*>(lParam);
+        if (key->vkCode == VK_ESCAPE && key->dwExtraInfo != VERSAILLES_WIN_AGENT_TAG) {
+            postCommand(g_engine, [e = g_engine] {
+                if (e && e->transcribing) {
+                    hidePill(e);
+                    fireAction(e, 1, "");
+                }
+            });
+        }
+    }
+    return CallNextHookEx(nullptr, code, message, lParam);
+}
+
 // ---------------------------------------------------------------------------
-// The microphone still open while an answer is read (OpenMicrophonePill), under it
+// The microphone still open (OpenMicrophonePill), at the top or under an answer
 // ---------------------------------------------------------------------------
 
 void renderMicrophone(UiEngine* e) {
     if (!e->microphoneHwnd || !e->microphoneShown) return;
     const REAL s = dpiForWindow(e->microphoneHwnd) / 96.0f;
     const double now = dobra::seconds();
-    const std::wstring title = pillStateTitle(e), detail = wideFromUtf8(e->pillDetail);
+    const bool reduced = dobra::reducedMotion();
+    const int remaining = (e->micTotal > 0 && e->micDeadline > 0)
+        ? max(0, static_cast<int>(std::ceil(e->micDeadline - now)))
+        : 0;
+    const bool wide = e->micFace != 0 && !e->micText.empty();
+    const int width = static_cast<int>((wide ? 380 : 246) * s), height = static_cast<int>(48 * s), margin = static_cast<int>(30 * s);
+    const std::wstring title = e->micTotal > 0 ? std::wstring(say(L"Pode falar", L"Go ahead")) : pillStateTitle(e);
+    const std::wstring detail = e->micTotal > 0
+        ? (std::wstring(say(L"Microfone aberto \u00b7 ", L"Microphone open \u00b7 ")) + std::to_wstring(remaining) + L" s")
+        : wideFromUtf8(e->pillDetail);
+    const std::wstring accessible = wide ? e->micText : (detail.empty() ? title : title + L"\n" + detail);
+    SetWindowTextW(e->microphoneHwnd, accessible.c_str());
+
     const FontFamily strong(pickFamily(L"Segoe UI Variable Text Semibold", L"Segoe UI Semibold")), plain(pickFamily(L"Segoe UI Variable Text", L"Segoe UI"));
     const Font titleFont(&strong, 14 * s, FontStyleRegular, UnitPixel), detailFont(&plain, 12 * s, FontStyleRegular, UnitPixel);
 
-    const int width = static_cast<int>(246 * s), height = static_cast<int>(48 * s), margin = static_cast<int>(30 * s);
     LayeredSurface surface;
     if (!surface.create(width + margin * 2, height + margin * 2)) return;
     RECT workArea = activeMonitorWorkArea(e->microphoneHwnd);
@@ -1476,18 +1517,36 @@ void renderMicrophone(UiEngine* e) {
     g.SetSmoothingMode(SmoothingModeAntiAlias);
     g.SetTextRenderingHint(TextRenderingHintAntiAlias);
     const RectF card(static_cast<REAL>(margin), static_cast<REAL>(margin), static_cast<REAL>(width), static_cast<REAL>(height));
-    const double shown = dobra::reducedMotion() ? 1 : dobra::ease((now - e->microphoneBegan) / 0.2);
+    const double shown = reduced ? 1 : dobra::ease((now - e->microphoneBegan) / 0.2);
     drawFaded(g, surface.width, surface.height, shown, [&](Graphics& g) {
         e->microphoneGlass.draw(g, x - margin, y - margin, surface.width, surface.height, card, 24 * s, s);
         const dobra::Inks inks = dobra::inks();
         const PointF mark(card.X + 24 * s, card.Y + 24 * s);
+        const RectF ringRect(mark.X - 14.75f * s, mark.Y - 14.75f * s, 29.5f * s, 29.5f * s);
         Pen ring(dobra::rgb(inks.text, 0.14), 2.5f * s);
-        g.DrawEllipse(&ring, mark.X - 14.75f * s, mark.Y - 14.75f * s, 29.5f * s, 29.5f * s);
+        g.DrawEllipse(&ring, ringRect);
+        if (e->micTotal > 0 && remaining > 0) {
+            const REAL frac = min(1.0f, max(0.0f, static_cast<REAL>(remaining) / static_cast<REAL>(e->micTotal)));
+            if (liquid::highContrast()) {
+                Pen arc(dobra::rgb(inks.accent), 2.5f * s);
+                arc.SetStartCap(LineCapRound);
+                arc.SetEndCap(LineCapRound);
+                g.DrawArc(&arc, ringRect, -90.0f, 360.0f * frac);
+            } else {
+                LinearGradientBrush grad(PointF(ringRect.X, ringRect.Y), PointF(ringRect.X, ringRect.GetBottom()),
+                                         dobra::rgb(inks.light ? 0x0e47b0 : 0xffffff),
+                                         dobra::rgb(inks.light ? 0x2382eb : 0x7096ff));
+                Pen arc(&grad, 2.5f * s);
+                arc.SetStartCap(LineCapRound);
+                arc.SetEndCap(LineCapRound);
+                g.DrawArc(&arc, ringRect, -90.0f, 360.0f * frac);
+            }
+        }
         const double level = e->audioLevel.load();
         SolidBrush voice(dobra::rgb(inks.accent, 0.42 * level));
-        const REAL reach = static_cast<REAL>(16 * (0.62 + 0.38 * level)) * s;
+        const REAL reach = static_cast<REAL>(16 * (reduced ? 1.0 : (0.62 + 0.38 * level))) * s;
         g.FillEllipse(&voice, mark.X - reach, mark.Y - reach, reach * 2, reach * 2);
-        const REAL size = static_cast<REAL>(20 * (1 + 0.16 * level)) * s;
+        const REAL size = static_cast<REAL>(20 * (reduced ? 1.0 : (1.0 + 0.16 * level))) * s;
         dobra::microphoneMark(g, mark.X - size / 2, mark.Y - size / 2, size);
 
         StringFormat line;
@@ -1496,8 +1555,14 @@ void renderMicrophone(UiEngine* e) {
         line.SetLineAlignment(StringAlignmentCenter);
         const SolidBrush primary(dobra::rgb(inks.text)), secondary(dobra::rgb(inks.detail));
         const REAL textX = card.X + 51 * s, textW = card.Width - (51 + 6 + 40) * s;
-        g.DrawString(title.c_str(), -1, &titleFont, RectF(textX, card.Y + (detail.empty() ? 0 : 7 * s), textW, detail.empty() ? card.Height : 18 * s), &line, &primary);
-        g.DrawString(detail.c_str(), -1, &detailFont, RectF(textX, card.Y + 25 * s, textW, 16 * s), &line, &secondary);
+        if (wide && e->micFace == 1) {
+            drawLiveWords(g, e->micWords, RectF(textX, card.Y + (card.Height - 28 * s) / 2, textW, 28 * s), s, now);
+        } else if (wide && e->micFace == 2) {
+            g.DrawString(e->micText.c_str(), -1, &titleFont, RectF(textX, card.Y, textW, card.Height), &line, &primary);
+        } else {
+            g.DrawString(title.c_str(), -1, &titleFont, RectF(textX, card.Y + (detail.empty() ? 0 : 7 * s), textW, detail.empty() ? card.Height : 18 * s), &line, &primary);
+            g.DrawString(detail.c_str(), -1, &detailFont, RectF(textX, card.Y + 25 * s, textW, 16 * s), &line, &secondary);
+        }
         const RectF button(card.GetRight() - 40 * s, card.Y + 8 * s, 32 * s, 32 * s);
         const Color ink = drawGlassButton(g, button, false, e->microphoneHovered);
         SolidBrush brush(ink);
@@ -1511,7 +1576,8 @@ void renderMicrophone(UiEngine* e) {
         std::lock_guard<std::mutex> lock(e->pillRectMutex);
         e->microphoneScreenRect = {x, y, x + width, y + height};
     }
-    SetTimer(e->microphoneHwnd, IDT_MICROPHONE, 33, nullptr);
+    const bool busy = shown < 0.99 || e->audioLevel.load() > 0.02 || (wide && e->micFace == 1 && e->micWords.animating(now, reduced));
+    SetTimer(e->microphoneHwnd, IDT_MICROPHONE, busy ? 33 : (e->micTotal > 0 ? 500 : 100), nullptr);
 }
 
 void showMicrophone(UiEngine* e) {
@@ -1523,6 +1589,11 @@ void showMicrophone(UiEngine* e) {
 void hideMicrophone(UiEngine* e) {
     if (!e->microphoneShown) return;
     e->microphoneShown = e->microphoneHovered = false;
+    e->micTotal = 0;
+    e->micDeadline = 0;
+    e->micFace = 0;
+    e->micText.clear();
+    e->micWords.clear();
     KillTimer(e->microphoneHwnd, IDT_MICROPHONE);
     ShowWindow(e->microphoneHwnd, SW_HIDE);
     std::lock_guard<std::mutex> lock(e->pillRectMutex);
@@ -2593,6 +2664,7 @@ DWORD WINAPI uiThreadProc(LPVOID param) {
 
     // Cleanup (timers die with their windows).
     if (e->answerKeys) UnhookWindowsHookEx(e->answerKeys);
+    if (e->transcribingKeys) UnhookWindowsHookEx(e->transcribingKeys);
     settings::close();
     keys::stop();
     tray::stop();
@@ -2811,6 +2883,51 @@ void versailles_win_ui_overlay_live_words(void* handle, const char* words_utf8) 
             namePill(e);
             renderPill(e);
         }
+    });
+}
+
+void versailles_win_ui_overlay_microphone(void* handle, int remaining_s, int total_s, int face, const char* text_utf8) {
+    UiEngine* e = static_cast<UiEngine*>(handle);
+    if (!e) return;
+    postCommand(e, [e, remaining_s, total_s, face, text = std::string(text_utf8 ? text_utf8 : "")] {
+        if (!e->microphoneHwnd) return;
+        if (remaining_s <= 0 && total_s <= 0) {
+            hideMicrophone(e);
+            return;
+        }
+        const double now = dobra::seconds();
+        e->micTotal = max(1, total_s);
+        e->micDeadline = now + max(0, remaining_s);
+        e->micFace = face;
+        e->micText = wideFromUtf8(text);
+        if (face == 1 && !e->micText.empty()) {
+            const REAL s = dpiForWindow(e->microphoneHwnd) / 96.0f;
+            updateLiveWords(e->micWords, e->micText, 283.0, s, now);
+            e->micWords.newest = true;
+        } else {
+            e->micWords.clear();
+        }
+        showMicrophone(e);
+    });
+}
+
+void versailles_win_ui_overlay_transcribing(void* handle) {
+    UiEngine* e = static_cast<UiEngine*>(handle);
+    if (!e) return;
+    postCommand(e, [e] {
+        if (!e->pillHwnd) return;
+        if (e->invocationShown) hideInvocationBar(e);
+        hideMicrophone(e);
+        closeAnswer(e);
+        stopWaiting(e);
+        e->pillState = 2;
+        e->pillTitle = utf8FromWide(say(L"Ainda transcrevendo", L"Still transcribing"));
+        e->pillDetail = utf8FromWide(say(L"Esc cancela", L"Esc cancels"));
+        e->transcribing = true;
+        if (!e->transcribingKeys) {
+            e->transcribingKeys = SetWindowsHookExW(WH_KEYBOARD_LL, transcribingKeysProc, GetModuleHandleW(nullptr), 0);
+        }
+        showPill(e);
     });
 }
 

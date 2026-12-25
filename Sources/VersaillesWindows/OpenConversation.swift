@@ -90,6 +90,7 @@ actor OpenConversation {
         guard (try? await Task.sleep(for: wait)) != nil, !Task.isCancelled else { return }
         guard session.hearsHere() else {
             voice.endConversation()
+            if voice.isOpen { await voice.stopListening() }
             await session.over()
             // A question or an error says by itself what to do now.
             if !isRead { await session.tellHow() }

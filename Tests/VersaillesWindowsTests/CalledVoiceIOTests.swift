@@ -259,11 +259,10 @@ struct OpenConversationTests {
             window: { window }, volume: { if $0 { log.add("low") } }, pause: .milliseconds(10), reading: .milliseconds(10))
     }
 
-    @Test("with nobody on this computer to hear it, it does not open, and the pill says how to speak again, unless it has something to read",
+    @Test("with nobody on this computer to hear it, it closes, and the pill says how to speak again, unless it has something to read",
           .timeLimit(.minutes(1)), arguments: [AgentState.acting, .error])
     func nobodyHere(before state: AgentState) async throws {
         let (source, voice) = try await pressed()
-        await voice.stopListening()
         let log = Log(), open = conversation(voice, log, hearsHere: false), told = state == .error ? ["low", "over"] : ["low", "over", "tell"]
         for state in [AgentState.listening, .thinking, state, .idle] { await open.handle(.stateChanged(state)) }
         while log.all.count < told.count { try await Task.sleep(for: .milliseconds(5)) }

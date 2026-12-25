@@ -396,7 +396,7 @@ extension WindowsSessionAssembly {
                     await coordinator.handleAnswer(words, to: question)
                 } else if case let .transcript(words) = event, words.isFinal, called.wasOverAReply(words), StopPhrases.stopsTheAssistant(words.text) {
                     // Said to the voice that was reading, and not to the music that plays.
-                    await coordinator.interrupt(source: .voice)
+                    await coordinator.interrupt(source: .voice, keepsMicrophone: called.isConversing && self?.hearsHere == true)
                 } else if case let .transcript(words) = event, words.isFinal, StopPhrases.stopsTheAssistant(words.text),
                           await self?.isBetweenRequests(coordinator) == true {
                     // Nothing runs, so there is nothing to stop, and the conversation listens on.
@@ -651,9 +651,15 @@ extension WindowsSessionAssembly {
     /// The person types instead, or closed the bar: the microphone closes, and nothing is told to be interrupted.
     public func endListening() async {
         // Before the session is asked: with a part of a sentence running it does not listen, and would once the part is done.
-        stateLock.withLock { voiceState.called }?.endConversation()
-        guard let session = currentSession(), await session.state == .listening else { return }
-        await session.endListening()
+        let called = stateLock.withLock { voiceState.called }
+        called?.endConversation()
+        guard let session = currentSession() else { return }
+        let state = await session.state
+        if state == .listening {
+            await session.endListening()
+        } else if state == .interrupted || state == .idle, let called, called.isOpen {
+            await called.stopListening()
+        }
     }
 
     /// The bar closed, by hand or by itself: what runs of a sentence still being said stops too, as on the Mac.

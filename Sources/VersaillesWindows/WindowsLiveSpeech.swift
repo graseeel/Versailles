@@ -30,7 +30,7 @@ final class WindowsLiveSpeech {
     private var isReleased = false
     private var preparesForSpeech = false
     /// Words came, and not their final.
-    private var isMidSentence = false
+    private(set) var isMidSentence = false
     /// What ran last was a part of a sentence, or a stop said in it: no turn of the session ends the request.
     private var owesTheEnd = false { didSet { voice?.setMidRequest(owesTheEnd) } }
     /// A stop said here is on its way, or arrived: the session being stopped is no reason to drop what is said after it.

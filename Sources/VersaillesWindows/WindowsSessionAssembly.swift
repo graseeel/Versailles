@@ -326,7 +326,8 @@ public final class WindowsSessionAssembly: @unchecked Sendable {
             diagnostics: { WindowsTrace.log($0) },
             recentRequest: recentRequest,
             mayTakeWordsInDoubt: mayTakeWordsInDoubt,
-            confirmPresent: { [weak self] in await self?.confirmSessionPresent() ?? true }
+            confirmPresent: { [weak self] in await self?.confirmSessionPresent() ?? true },
+            keepsMicrophoneOnVoiceStop: { [weak self, weak called] in called?.isConversing == true && self?.hearsHere == true }
         )
         connectScreen(to: &dependencies)
         connectVoice(to: &dependencies)

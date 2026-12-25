@@ -1490,7 +1490,7 @@ struct AppShellTests {
             draft.submit(operation, model: fixture.model) { closed = true }
             // Check before dismissal, even when the editor stays open.
             #expect(draft.key.isEmpty)
-            await pollWhile(every: .milliseconds(10)) { fixture.model.busy }
+            await waitWhile(every: .milliseconds(10)) { fixture.model.busy }
             #expect(closed == (operation == .save))
             #expect(draft.key.isEmpty)
             #expect(fixture.transport.recordedRequests().isEmpty)
@@ -1935,7 +1935,7 @@ struct AppShellTests {
         draft.key = UUID().uuidString
         draft.entry.model = "zeta"
         draft.submit(.save, model: model) {}
-        await pollWhile(every: .milliseconds(10)) { model.busy }
+        await waitWhile(every: .milliseconds(10)) { model.busy }
         #expect(model.configuration.providers.first { $0.id == entry.id }?.model == "zeta")
         #expect(try await fixture.secrets.secret(for: sessionRef) == original)
         #expect(await model.availableModels(draft.entry, key: nil) == ["zeta", "alpha"])

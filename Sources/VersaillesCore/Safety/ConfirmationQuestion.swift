@@ -415,10 +415,17 @@ public enum ConfirmationQuestion {
 
     private static func keyName(_ combo: KeyCombo, english: Bool = false) -> String {
         var parts: [String] = []
+        #if os(Windows) || os(Linux)
+        // What is on the keys here: Command is typed as Ctrl.
+        if !combo.modifiers.isDisjoint(with: [.control, .command]) { parts.append("Ctrl+") }
+        if combo.modifiers.contains(.option) { parts.append("Alt+") }
+        if combo.modifiers.contains(.shift) { parts.append("Shift+") }
+        #else
         if combo.modifiers.contains(.control) { parts.append("⌃") }
         if combo.modifiers.contains(.option) { parts.append("⌥") }
         if combo.modifiers.contains(.shift) { parts.append("⇧") }
         if combo.modifiers.contains(.command) { parts.append("⌘") }
+        #endif
         let names: [String: String] = [
             "return": "Return", "enter": "Enter", "delete": "Delete", "forward-delete": english ? "Forward Delete" : "Delete para a frente",
             "escape": "Esc", "tab": "Tab", "space": english ? "Space" : "Espaço", "up": "↑", "down": "↓", "left": "←", "right": "→",

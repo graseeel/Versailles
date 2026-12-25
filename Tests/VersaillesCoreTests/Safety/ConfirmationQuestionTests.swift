@@ -170,8 +170,13 @@ struct ConfirmationQuestionTests {
         #expect(try press("delete", [.command], context(finder, element: file, windowTitle: "Apagar permanentemente")) == "Apagar o item “foto.png” em Finder?")
         #expect(try press("delete", [.command], context(finder, element: name)) == "Apagar o campo “nome” em Finder?")
         #expect(try press("delete", [.command], context(Self.notes, element: noteRow)) == "Apagar a nota “Teste Versailles”?")
-        #expect(try press("q", [.command, .shift], context(Self.calculator, element: nil)).hasPrefix("Apertar ⇧⌘Q"))
-        #expect(try press("s", [.command], context(Self.notes, element: noteRow)) == "Apertar ⌘S na nota “Teste Versailles”?")
+        #if os(Windows) || os(Linux)
+        let (quitAll, save) = ("Ctrl+Shift+Q", "Ctrl+S")
+        #else
+        let (quitAll, save) = ("⇧⌘Q", "⌘S")
+        #endif
+        #expect(try press("q", [.command, .shift], context(Self.calculator, element: nil)).hasPrefix("Apertar \(quitAll)"))
+        #expect(try press("s", [.command], context(Self.notes, element: noteRow)) == "Apertar \(save) na nota “Teste Versailles”?")
     }
 
     @Test func keyWithoutAKnownFieldSaysSo() throws {

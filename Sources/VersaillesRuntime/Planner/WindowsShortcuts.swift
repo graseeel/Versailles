@@ -12,6 +12,9 @@ extension KeyCombo {
         case ("f4", [.control]): mac = try? KeyCombo(key: "w", modifiers: [.command])
         // Shift+Del erases without the Recycle Bin, as Cmd+Opt+Delete does in the Finder.
         case ("forward-delete", [.shift]): mac = try? KeyCombo(key: "delete", modifiers: [.command, .option])
+        // The start and the end of the whole text. Under their own names they are no command of the Mac, and were asked about.
+        case ("home", [.control]): mac = try? KeyCombo(key: "up", modifiers: [.command])
+        case ("end", [.control]): mac = try? KeyCombo(key: "down", modifiers: [.command])
         case ("tab", _), ("up", _), ("down", _), ("left-bracket", _), ("right-bracket", _): mac = nil
         case (_, [.control]): mac = try? KeyCombo(key: key, modifiers: [.command])
         case (_, [.control, .shift]): mac = try? KeyCombo(key: key, modifiers: [.command, .shift])

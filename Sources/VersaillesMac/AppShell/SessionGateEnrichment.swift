@@ -1,4 +1,6 @@
+#if canImport(AppKit)
 import AppKit
+#endif
 import Foundation
 import VersaillesCore
 import VersaillesRuntime
@@ -28,6 +30,7 @@ public struct ApplicationDeclaration: Sendable, Hashable {
 
     var isSocial: Bool { category == "public.app-category.social-networking" }
 
+    #if canImport(AppKit)
     /// The declaration of the installed application, or nil when it is not found.
     @Sendable
     public static func installed(_ app: AppRef) async -> ApplicationDeclaration? {
@@ -36,6 +39,7 @@ public struct ApplicationDeclaration: Sendable, Hashable {
         }
         return Bundle(url: url)?.infoDictionary.map(ApplicationDeclaration.init(info:))
     }
+    #endif
 }
 
 /// Session-scoped safety facts that the observer does not collect. Absent facts stay `nil`, and the gate treats
@@ -91,10 +95,12 @@ public struct SessionGateEnrichment: StepGateContextEnrichmentProvider {
         self.readAddress = readAddress
     }
 
+    #if canImport(AppKit)
     @MainActor
     public static func generalPasteboardText() -> String? {
         NSPasteboard.general.string(forType: .string)
     }
+    #endif
 
     static let messagingBundles: Set<String> = [
         "com.apple.MobileSMS", "com.apple.mail", "com.tinyspeck.slackmacgap", "net.whatsapp.WhatsApp",

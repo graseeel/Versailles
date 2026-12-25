@@ -281,6 +281,20 @@ struct CommonActionsWithoutConfirmationTests {
             .verdict == .confirm)
     }
 
+    #if os(Windows)
+    @Test(arguments: ["press show-desktop", "press print-screen", "press start-menu", "press volume-up"])
+    func theSystemsOwnKeysDoNotAsk(_ line: String) throws {
+        let press = try step(line)
+        for taint in [TaintState.clean, screenTaint, injectionTaint] {
+            for score in [nil, 0.8] {
+                let result = gate.evaluate(step: press, context: context(app: safari, injection: score), taint: taint)
+                #expect(result.verdict == .allow, "\(line) \(taint) \(score ?? 0): \(result.risk) \(result.reasons)")
+            }
+        }
+        #expect(gate.evaluate(step: try step(line, origin: .untrusted), context: context(app: safari), taint: injectionTaint).verdict != .allow)
+    }
+    #endif
+
     @Test func untrustedOriginStillAsksOrIsBlocked() throws {
         let type = ActionStep(id: UUID(), action: .typeText(text: "Leite", into: nil), origin: .untrusted)
         #expect(gate.evaluate(step: type, context: context(app: notes, element: noteBody), taint: .clean).verdict == .confirm)

@@ -1,5 +1,8 @@
 // swift-tools-version: 6.0
 import PackageDescription
+#if os(Windows)
+import Foundation
+#endif
 
 var targets: [Target] = [
     .target(name: "VersaillesCore", path: "Sources/VersaillesCore"),
@@ -38,6 +41,73 @@ var targets: [Target] = [
     ),
 ]
 
+#if os(Windows)
+// The parts of the Mac layer that touch no Apple framework, or guard the ones that do: one copy of each rule.
+let shared = [
+    "VersaillesMac/AppShell/HeardVoice.swift",
+    "VersaillesMac/AppShell/SessionGateEnrichment.swift",
+    "VersaillesMac/AppShell/WebPageContext.swift",
+    "VersaillesMac/Audio/ListeningVolume.swift",
+    "VersaillesMac/Speech/PersonalWords.swift",
+    "VersaillesMac/System/BrowserHistorySites.swift",
+]
+// Everything else under Sources, folder by folder, so that SwiftPM does not warn about each file.
+func inside(_ folder: String) -> [String] {
+    ((try? FileManager.default.contentsOfDirectory(atPath: Context.packageDirectory + "/Sources/" + folder)) ?? [])
+        .map { folder.isEmpty ? $0 : folder + "/" + $0 }
+}
+let sharedFolders = Set(shared.map { $0.split(separator: "/").dropLast().joined(separator: "/") })
+let notShared = (inside("") + inside("VersaillesMac") + sharedFolders.sorted().flatMap(inside)).filter {
+    $0 != "VersaillesWindows" && $0 != "VersaillesMac" && !sharedFolders.contains($0) && !shared.contains($0)
+}
+targets += [
+    .target(
+        name: "CWinUIA",
+        dependencies: [],
+        path: "Sources/CWinUIA",
+        linkerSettings: [.linkedLibrary("ole32"), .linkedLibrary("oleaut32"), .linkedLibrary("uiautomationcore"), .linkedLibrary("user32")]
+    ),
+    .target(
+        name: "CWinNative",
+        dependencies: [],
+        path: "Sources/CWinNative",
+        linkerSettings: [
+            .linkedLibrary("user32"),
+            .linkedLibrary("gdi32"),
+            .linkedLibrary("windowscodecs"),
+            .linkedLibrary("ole32"),
+            .linkedLibrary("oleaut32"),
+            .linkedLibrary("advapi32"),
+            .linkedLibrary("bcrypt"),
+            .linkedLibrary("mmdevapi"),
+            .linkedLibrary("uuid"),
+            .linkedLibrary("gdiplus"),
+            .linkedLibrary("shell32"),
+            .linkedLibrary("dwmapi"),
+            .linkedLibrary("comctl32"),
+            .linkedLibrary("shlwapi"),
+            .linkedLibrary("winsqlite3"),
+            .linkedLibrary("wtsapi32"),
+        ]
+    ),
+    .target(name: "VersaillesWindows", dependencies: ["VersaillesCore", "VersaillesPlatform", "VersaillesProviders", "VersaillesRuntime", "CWinUIA", "CWinNative"], path: "Sources", exclude: notShared, sources: ["VersaillesWindows"] + shared),
+    .executableTarget(name: "versailles-win", dependencies: ["VersaillesCore", "VersaillesPlatform", "VersaillesProviders", "VersaillesRuntime", "VersaillesWindows"], path: "Sources/versailles-win"),
+    .executableTarget(name: "VersaillesWinApp", dependencies: ["VersaillesCore", "VersaillesPlatform", "VersaillesProviders", "VersaillesRuntime", "VersaillesWindows"], path: "Sources/VersaillesWinApp"),
+    .testTarget(
+        name: "VersaillesWindowsTests",
+        dependencies: [
+            "VersaillesWindows",
+            "VersaillesCore",
+            "VersaillesPlatform",
+            "VersaillesProviders",
+            "VersaillesRuntime",
+            "VersaillesTestSupport",
+        ],
+        path: "Tests/VersaillesWindowsTests"
+    ),
+]
+#endif
+
 #if os(macOS)
 targets += [
     .target(name: "VersaillesMac", dependencies: ["VersaillesPlatform", "VersaillesCore", "VersaillesProviders", "VersaillesRuntime"], path: "Sources/VersaillesMac", exclude: ["AppShell/Shaders/Mare.metal"]),
@@ -67,5 +137,13 @@ let package = Package(
 package.products += [
     .library(name: "VersaillesMac", targets: ["VersaillesMac"]),
     .executable(name: "VersaillesApp", targets: ["VersaillesApp"]),
+]
+#endif
+
+#if os(Windows)
+package.cxxLanguageStandard = .cxx17
+package.products += [
+    .executable(name: "versailles-win", targets: ["versailles-win"]),
+    .executable(name: "VersaillesWinApp", targets: ["VersaillesWinApp"]),
 ]
 #endif

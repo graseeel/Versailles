@@ -87,7 +87,11 @@ struct AgentTestKeysTests {
         ])
     }
 
-    @Test func rejectsWrongPermissions() throws {
+#if os(Windows)
+    // POSIX mode bits do not exist on Windows filesystems; the loader
+    // substitutes a profile-containment check (see rejectsKeysFileOutsideUserProfile).
+    @Test(.disabled("keys-file permission bits are POSIX-only; Windows loader requires the file inside the user profile instead"))
+    func rejectsWrongPermissions() throws {
         for badMode in [0o644, 0o660, 0o666, 0o400, 0o700] {
             let (dir, file) = try makeTempKeysFile(content: "VERSAILLES_GEMINI_API_KEY=secret\n",
                                                    permissions: badMode)
@@ -98,6 +102,39 @@ struct AgentTestKeysTests {
             }
         }
     }
+
+    @Test func rejectsKeysFileOutsideUserProfile() throws {
+        let outside = URL(fileURLWithPath: "C:\\Users\\Public", isDirectory: true)
+            .appendingPathComponent("versailles-keys-outside-\(UUID().uuidString).env")
+        try "VERSAILLES_GEMINI_API_KEY=secret\n".write(to: outside, atomically: true, encoding: .utf8)
+        defer { try? FileManager.default.removeItem(at: outside) }
+
+        #expect(throws: (any Error).self) {
+            try AgentTestKeys.loadEnvironment(from: outside)
+        }
+
+        // The same file referenced via a `..` hop out of the profile must
+        // also be refused after standardization/resolution.
+        let viaTraversal = URL(fileURLWithPath: FileManager.default.homeDirectoryForCurrentUser.path
+            + "\\..\\Public\\" + outside.lastPathComponent)
+        #expect(throws: (any Error).self) {
+            try AgentTestKeys.loadEnvironment(from: viaTraversal)
+        }
+    }
+#else
+    @Test
+    func rejectsWrongPermissions() throws {
+        for badMode in [0o644, 0o660, 0o666, 0o400, 0o700] {
+            let (dir, file) = try makeTempKeysFile(content: "VERSAILLES_GEMINI_API_KEY=secret\n",
+                                                   permissions: badMode)
+            defer { try? FileManager.default.removeItem(at: dir) }
+
+            #expect(throws: (any Error).self) {
+                try AgentTestKeys.loadEnvironment(from: file)
+            }
+        }
+    }
+#endif
 
     @Test func rejectsWrongOwner() throws {
         let (dir, file) = try makeTempKeysFile(content: "VERSAILLES_GEMINI_API_KEY=secret\n",

@@ -567,3 +567,5 @@ As fixtures ficam em `Tests/Fixtures/`. Inclua pelo menos um snapshot AX realist
 - `StepExecutor.selection(in:)` (Runtime): o que a própria lista diz que está escolhido nela. Quem não implementa responde `nil`.
 - `RoutingContext.chosenName` (Runtime): como a lista chama o arquivo escolhido, quando a leitura da tela esconde esse nome. Serve à gramática e à pergunta na tela. Não vai a modelo, voz, diário nem log.
 - `MenuCommandPressing.offersMenuItem(beginningWithAnyOf:in:timeout:)` e `StepExecutor.offersToUndoADeletion(in:)` (Runtime): se o menu do app oferece desfazer o que acabou de apagar. Não apertam nada. Quem não implementa responde `false`.
+- `SearchSite.isTold` (Core): se o modelo fica sabendo da página de busca do site. Com `false`, só os comandos locais a usam, e o texto fixo do pedido não cresce.
+- `SystemNames` (Core, só dentro do pacote): como a pessoa chama o computador, o sistema e o navegador dele, para os textos que todos os sistemas mostram.

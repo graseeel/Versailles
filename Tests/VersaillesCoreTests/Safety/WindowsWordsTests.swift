@@ -63,6 +63,59 @@ struct WindowsWordsTests {
         for refusal in refusals { #expect(MacWords.found(in: refusal).isEmpty, "\(refusal)") }
     }
 
+    @Test("No question the gate can put to somebody on Windows names a thing of the Mac", arguments: [["pt-BR"], ["en-US"]])
+    func everyQuestion(languages: [String]) throws {
+        var chosen = context(Self.editor, role: .textArea, label: "Texto")
+        chosen.target.surroundings.selectedText = .something("trecho inventado")
+        let contexts = [
+            context(Self.explorer, role: .row, label: "convite.png", selected: 3), context(Self.editor, role: .textArea, label: "Texto"),
+            context(Self.editor, role: .button, label: "Enviar"), chosen,
+        ]
+        var actions: [Action] = [
+            .typeText(text: "bom dia\n", into: nil), .typeText(text: "a\nb\n", into: nil), .openApplication(name: "Bloco de Notas"),
+            .click(target: .element(ElementID(rawValue: "e1")), button: .left, count: 1), .setValue(ElementID(rawValue: "e1"), value: "x"),
+        ]
+        for key in ["delete", "forward-delete", "return", "a", "c", "v", "x", "z", "s", "q", "w", "comma", "up"] {
+            for modifiers in [[], [.command], [.command, .shift], [.command, .option]] as [Set<Modifier>] {
+                actions.append(try press(key, modifiers))
+            }
+        }
+        for action in actions {
+            for context in contexts {
+                let questions = [
+                    ConfirmationQuestion.text(for: action, context: context, preferredLanguages: languages, on: .windows),
+                    ConfirmationQuestion.text(for: action, replacing: ("antigo", "novo"), context: context, preferredLanguages: languages, on: .windows),
+                ] + [ConfirmationQuestion.shown(for: action, context: context, preferredLanguages: languages, on: .windows)].compactMap(\.self)
+                for question in questions { #expect(MacWords.found(in: question).isEmpty, "\(question)") }
+            }
+        }
+    }
+
+    @Test("No refusal on Windows names a thing of the Mac", arguments: [["pt-BR"], ["en-US"]])
+    func everyRefusal(languages: [String]) throws {
+        let reasons: [SafetyReason] = [
+            .secureField, .paymentOrIdentityData, .suspiciousScreenText, .grantOrApprove, .secretPayload, .secretExfiltration, .permissionDialog,
+            .selfApproval, .payment, .purchase, .send, .submit, .sharing, .permanentDelete, .massDelete, .install, .shellReadOnly, .shellWrite,
+            .shellNetwork, .remoteCodeExecution, .securityTampering, .catastrophicDestruction, .dangerousURLScheme, .customURLScheme,
+            .passwordManager, .systemSettings, .upload, .download, .possibleDataLoss, .sensitiveFlow, .credentialAutofill,
+            .authenticationApproval, .clipboardSecret, .clipboardSensitiveData, .clipboardBulkTransfer, .sensitiveDataInput,
+            .personalDataInput, .urlDataExfiltration, .unresolvedEffectiveInput, .unknownTarget, .untrustedOrigin, .contaminatedSession,
+            .injectionObserved, .injectionSuspected, .controlCharacter,
+        ]
+        let actions: [Action] = [
+            try press("s", [.command]), try press("delete", [.command, .shift]), .typeText(text: "a\n", into: nil), .openApplication(name: "Bloco de Notas"),
+        ]
+        for reason in reasons {
+            for action in actions {
+                let refusal = SafetyBlockMessage.message(
+                    for: SafetyEvaluation(verdict: .block, risk: .high, reasons: [reason], summary: "", requiresPhysicalConfirmation: false,
+                                          voiceConfirmationAllowed: false, sessionRememberAllowed: false),
+                    step: ActionStep(id: UUID(), action: action, origin: .planner), preferredLanguages: languages, on: .windows)
+                #expect(MacWords.found(in: refusal).isEmpty, "\(reason): \(refusal)")
+            }
+        }
+    }
+
     @Test("A program that does not open is Windows's to open", arguments: [["pt-BR"], ["en-US"]])
     func openingAProgram(languages: [String]) throws {
         let reason = ApplicationOpenFailure.launchFailedReason("Ardia", detail: "teste")

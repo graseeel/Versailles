@@ -352,6 +352,20 @@ public actor WindowsSettings {
 
     func text(_ portuguese: String, _ english: String) -> String { appText(portuguese, english, preferredLanguages: languages) }
 
+    /// What the General page shows of the updates, as last told.
+    public nonisolated func showUpdates(status: String, action: String, actionId: String, automatic: Bool) {
+        turns.yield { await $0.applyUpdates(status: status, action: action, actionId: actionId, automatic: automatic) }
+    }
+
+    private func applyUpdates(status: String, action: String, actionId: String, automatic: Bool) {
+        general.hasUpdates = true
+        general.updateStatus = status
+        general.updateAction = action
+        general.updateActionId = actionId
+        general.automatic = automatic
+        showChanges()
+    }
+
     /// The choice the app comes with has a mark.
     func option<Value: RawRepresentable<String>>(
         _ id: String, _ value: Value, now: Value, factory: Value, _ title: String, _ detail: String, sample: SettingsLine.Sample = .none

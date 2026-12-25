@@ -8,7 +8,7 @@ import VersaillesRuntime
 public final class WindowsTray: @unchecked Sendable {
     /// The number is what Windows gives back. The one of the settings is also what a second launch of the app says to the first.
     enum Choice: Int32, CaseIterable, Sendable {
-        case type = 1001, listen, settings, welcome, stop, quit
+        case type = 1001, listen, settings, welcome, stop, quit, update, updated
 
         var action: WindowsUIAction {
             switch self {
@@ -18,6 +18,8 @@ public final class WindowsTray: @unchecked Sendable {
             case .welcome: .openOnboarding
             case .stop: .stopRequested
             case .quit: .quitRequested
+            case .update: .updateRequested
+            case .updated: .updateSeen
             }
         }
     }
@@ -34,6 +36,8 @@ public final class WindowsTray: @unchecked Sendable {
     private let languages: [String]
     private let version: String?
     private var state = AgentState.idle
+    private var updateTitle: String?
+    private var updatedTitle: String?
 
     /// The icon comes with the first state it is told, and that is this one.
     public convenience init(host: WindowsUIHost) {
@@ -51,13 +55,20 @@ public final class WindowsTray: @unchecked Sendable {
         tell()
     }
 
-    private func tell() {
-        let state = lock.withLock { state }
-        host.setTray(look: WindowsOverlay.stateCode(for: state), tip: "Versailles · \(state.dobraTitle)",
-                     menu: Self.encode(Self.menu(state, version: version, languages)))
+    /// The line of a new version, and the one that says this copy was just updated.
+    public func show(update title: String?, updated: String?) {
+        lock.withLock { updateTitle = title; updatedTitle = updated }
+        tell()
     }
 
-    static func menu(_ state: AgentState, version: String?, _ languages: [String]) -> [Line] {
+    private func tell() {
+        let (state, updateTitle, updatedTitle) = lock.withLock { (state, updateTitle, updatedTitle) }
+        host.setTray(look: WindowsOverlay.stateCode(for: state), tip: "Versailles · \(state.dobraTitle)",
+                     menu: Self.encode(Self.menu(state, version: version, languages, update: updateTitle, updated: updatedTitle)))
+    }
+
+    static func menu(_ state: AgentState, version: String?, _ languages: [String],
+                     update: String? = nil, updated: String? = nil) -> [Line] {
         func say(_ portuguese: String, _ english: String) -> String { appText(portuguese, english, preferredLanguages: languages) }
         return [
             // One or the other: there is nothing to stop while it waits.
@@ -67,7 +78,9 @@ public final class WindowsTray: @unchecked Sendable {
             .choice(.settings, say("Configurações…", "Settings…")),
             .choice(.welcome, say("Assistente inicial…", "Welcome Guide…")),
             .divider,
-        ] + (version.map { [.text("Versailles \($0)"), .divider] } ?? [])
+        ] + (version.map { [.text("Versailles \($0)")] } ?? [])
+            + (updated.map { [.choice(.updated, $0)] } ?? [])
+            + [.choice(.update, update ?? say("Procurar atualização…", "Check for Updates…")), .divider]
             + [.choice(.quit, say("Sair do Versailles", "Quit Versailles"))]
     }
 

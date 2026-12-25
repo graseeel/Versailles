@@ -95,7 +95,14 @@ let sharedShell: [String] = [
     "VersaillesMac/Overlay/StateTitles.swift",
     "VersaillesMac/System/SessionPresence.swift",
 ]
-let shared = sharedVoice + sharedScreen + sharedShell
+let sharedUpdates: [String] = [
+    "VersaillesMac/Updates/UpdateModel.swift",
+    "VersaillesMac/Updates/UpdateReleaseSignature.swift",
+    "VersaillesMac/Updates/UpdateSchedule.swift",
+    "VersaillesMac/Updates/UpdateText.swift",
+    "VersaillesMac/Updates/UpdateTransfer.swift",
+]
+let shared = sharedVoice + sharedScreen + sharedShell + sharedUpdates
 // The Mac's tests of those files, which run here too: one copy of each test.
 let sharedTests: [String] = [
     "VersaillesMacTests/AppShell/ConfirmationSettingsTests.swift",
@@ -121,6 +128,8 @@ let sharedTests: [String] = [
     "VersaillesMacTests/Support/SignalPolling.swift",
     "VersaillesMacTests/Support/TestEnvironment.swift",
     "VersaillesMacTests/System/SessionPresenceTests.swift",
+    "VersaillesMacTests/Updates/UpdateModelTests.swift",
+    "VersaillesMacTests/Updates/UpdateTransferTests.swift",
     "VersaillesMacTests/Wake/CallDuringTheDoubtTests.swift",
     "VersaillesMacTests/Wake/MentionOfTheVoiceTestTests.swift",
     "VersaillesMacTests/Wake/NameInTheSoundCallTests.swift",

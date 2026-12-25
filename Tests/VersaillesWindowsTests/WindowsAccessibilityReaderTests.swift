@@ -9,10 +9,15 @@ import WinSDK
 /// A window that, like a browser's, has its page only after it was asked for a while. Out of the screen.
 private final class SlowPage: @unchecked Sendable {
     /// One look at an empty window takes three.
-    nonisolated(unsafe) private static var questionsToGo = 45
+    nonisolated(unsafe) private static var questionsToGo = 0
+    /// What was asked is remembered by program, and they are all of this one: one at a time, each from nothing.
+    private static let turn = DispatchSemaphore(value: 1)
     private(set) var window: HWND?
 
-    init() {
+    init(questions: Int = 45, patience: UInt32 = 0) {
+        Self.turn.wait()
+        Self.questionsToGo = questions
+        versailles_uia_forget_pages(patience)
         let ready = DispatchSemaphore(value: 0)
         Thread.detachNewThread { [self] in
             LoadLibraryW(wideString("Msftedit.dll"))
@@ -46,7 +51,13 @@ private final class SlowPage: @unchecked Sendable {
         ready.wait()
     }
 
-    func close() { PostMessageW(window, UINT(WM_CLOSE), 0, 0) }
+    func showItsPage() { SendMessageW(window, UINT(WM_APP), 0, 0) }
+
+    func close() {
+        PostMessageW(window, UINT(WM_CLOSE), 0, 0)
+        versailles_uia_forget_pages(0)
+        Self.turn.signal()
+    }
 }
 
 @Suite("WindowsAccessibilityReader own-process detection")
@@ -77,6 +88,26 @@ struct WindowsAccessibilityStreamTests {
         let text = try #require(versailles_uia_snapshot_for_window(UInt(bitPattern: window), 50, 0, 8, 0, 1))
         defer { versailles_uia_free(text) }
         #expect(String(cString: text).contains("Document"))
+    }
+
+    /// It answered that there were no password fields, and the picture went out with one that showed what was typed.
+    @Test func aPageThatIsStillToComeIsCoveredWithNoFurtherWait() throws {
+        let browser = SlowPage(questions: .max)
+        defer { browser.close() }
+        let window = try #require(browser.window), whole = try #require(wholeWindowRect(window))
+        #expect(passwordRects(of: window) == [whole])
+        let clock = ContinuousClock(), start = clock.now
+        #expect(passwordRects(of: window) == [whole], "it may still come")
+        #expect(clock.now - start < .milliseconds(1_500), "the wait of two seconds is made once")
+        browser.showItsPage()
+        #expect(passwordRects(of: window) == [], "it came, and has no password field")
+    }
+
+    /// Some programs are made with a browser and never tell of a page: covered for ever, nothing could be done in them.
+    @Test func aProgramThatNeverHasAPageIsNotCoveredForEver() throws {
+        let program = SlowPage(questions: .max, patience: 1)
+        defer { program.close() }
+        #expect(passwordRects(of: try #require(program.window)) == [])
     }
 
     /// The rows of the lists of older programs have no identity of their own.

@@ -198,7 +198,23 @@ std::unique_lock<std::recursive_mutex> rowsTurn(IUIAutomationElement* window) {
 // A browser, and a program made with one, has its page in the tree only some time after it is first asked (0.8 s for a long
 // page), and takes it out again when nobody asks for a while. Not waited for, the first reading finds a window with no page,
 // and the first picture shows the password fields. When it was asked a short while ago there is nothing to wait for.
-void awaitPage(IUIAutomation* uia, IUIAutomationElement* root, HWND window) {
+//
+// False: its page may still come, and what the window shows is not known. The wait is made once, however long the page takes:
+// with `isLooked`, who has to know looks once more each time. A program that has gone on for PAGE_PATIENCE_MS with no page
+// has none to show: some are made with a browser and never tell of it.
+constexpr ULONGLONG PAGE_WAIT_MS = 2000, PAGE_ASKED_MS = 20000, PAGE_PATIENCE_MS = 10000;
+
+struct AskedPage {
+    ULONGLONG asked = 0; // last time
+    ULONGLONG since = 0; // first time, with no page yet
+    bool isHere = false;
+    bool isNone = false;
+};
+std::mutex pagesMutex;
+std::unordered_map<DWORD, AskedPage> pages; // by process
+ULONGLONG pagePatience = PAGE_PATIENCE_MS;
+
+bool awaitPage(IUIAutomation* uia, IUIAutomationElement* root, HWND window, bool isLooked) {
     DWORD pid = 0;
     const auto look = [](HWND window, LPARAM pid) -> BOOL {
         wchar_t name[20] = L"";
@@ -208,16 +224,19 @@ void awaitPage(IUIAutomation* uia, IUIAutomationElement* root, HWND window) {
         return FALSE;
     };
     if (look(window, reinterpret_cast<LPARAM>(&pid))) EnumChildWindows(window, look, reinterpret_cast<LPARAM>(&pid));
-    if (pid == 0) return;
-    static std::mutex mutex;
-    static std::unordered_map<DWORD, ULONGLONG> lastAsked;
+    if (pid == 0) return true;
     const ULONGLONG start = GetTickCount64();
+    ULONGLONG wait = PAGE_WAIT_MS;
     {
-        std::lock_guard<std::mutex> lock(mutex);
-        const auto known = lastAsked.find(pid);
-        if (known != lastAsked.end() && start - known->second < 20000) {
-            known->second = start;
-            return;
+        std::lock_guard<std::mutex> lock(pagesMutex);
+        AskedPage& page = pages[pid];
+        if (page.asked != 0 && start - page.asked < PAGE_ASKED_MS) {
+            page.asked = start;
+            if (page.isHere || !isLooked) return page.isHere || page.isNone;
+            wait = 0;
+        } else {
+            page.isHere = false;
+            page.since = start;
         }
     }
     VARIANT document;
@@ -226,22 +245,32 @@ void awaitPage(IUIAutomation* uia, IUIAutomationElement* root, HWND window) {
     ComPtr<IUIAutomationCondition> isDocument;
     ComPtr<IUIAutomationTreeWalker> walker;
     if (FAILED(uia->CreatePropertyCondition(UIA_ControlTypePropertyId, document, isDocument.out()))
-        || FAILED(uia->get_ControlViewWalker(walker.out())) || !walker) return;
-    while (GetTickCount64() - start < 2000) {
+        || FAILED(uia->get_ControlViewWalker(walker.out())) || !walker) return false;
+    bool isHere = false;
+    while (true) {
         ComPtr<IUIAutomationElement> page, inside;
-        if (SUCCEEDED(root->FindFirst(TreeScope_Descendants, isDocument.get(), page.out())) && page
-            && SUCCEEDED(walker->GetFirstChildElement(page.get(), inside.out())) && inside) break;
+        isHere = SUCCEEDED(root->FindFirst(TreeScope_Descendants, isDocument.get(), page.out())) && page
+            && SUCCEEDED(walker->GetFirstChildElement(page.get(), inside.out())) && inside;
+        if (isHere || GetTickCount64() - start >= wait) break;
         Sleep(20);
     }
-    std::lock_guard<std::mutex> lock(mutex);
-    lastAsked[pid] = GetTickCount64();
+    std::lock_guard<std::mutex> lock(pagesMutex);
+    AskedPage& page = pages[pid];
+    page.asked = GetTickCount64();
+    // Another window of the same program may have shown its own meanwhile.
+    page.isHere = page.isHere || isHere;
+    page.isNone = !page.isHere && (page.isNone || page.asked - page.since >= pagePatience);
+    return page.isHere || page.isNone;
 }
 
-// A window, with the page it shows unless only the window matters.
-bool windowElement(IUIAutomation* uia, uintptr_t hwnd, ComPtr<IUIAutomationElement>& root, bool withPage = true) {
+// A window, with the page it shows unless only the window matters. `isKnown`: whether that page came (`awaitPage`).
+bool windowElement(IUIAutomation* uia, uintptr_t hwnd, ComPtr<IUIAutomationElement>& root, bool withPage = true, bool* isKnown = nullptr) {
     const HWND window = reinterpret_cast<HWND>(hwnd);
     if (!uia || !window || FAILED(uia->ElementFromHandle(window, root.out())) || !root) return false;
-    if (withPage) awaitPage(uia, root.get(), window);
+    if (withPage) {
+        const bool came = awaitPage(uia, root.get(), window, isKnown != nullptr);
+        if (isKnown) *isKnown = came;
+    }
     return true;
 }
 
@@ -1948,9 +1977,16 @@ char* versailles_uia_page_address(uintptr_t hwnd) {
     }
 }
 
+void versailles_uia_forget_pages(unsigned int patience_ms) {
+    std::lock_guard<std::mutex> lock(pagesMutex);
+    pages.clear();
+    pagePatience = patience_ms ? patience_ms : PAGE_PATIENCE_MS;
+}
+
 // How many password fields were written, or -1 when they could not be checked: a program that does not answer, a
-// read that fails, or a field with no usable position. Zero is a checked window with no password fields. The three
-// answers differ in what the caller may show: only a complete read may leave the window unpainted.
+// page that did not come yet, a read that fails, or a field with no usable position. Zero is a checked window with no
+// password fields. The three answers differ in what the caller may show: only a complete read may leave the window
+// unpainted.
 int versailles_uia_password_rects(uintptr_t hwnd, double* rects, int capacity) {
     try {
         IUIAutomation* uia = sharedUIA();
@@ -1961,9 +1997,11 @@ int versailles_uia_password_rects(uintptr_t hwnd, double* rects, int capacity) {
         VARIANT yes;
         yes.vt = VT_BOOL;
         yes.boolVal = VARIANT_TRUE;
+        bool isKnown = false;
         // Windows answers for a program that stopped answering only after a long wait: one that hung is not asked,
         // it is reported unchecked and covered whole, without holding the picture up.
-        if (!uia || !rects || capacity < 0 || IsHungAppWindow(reinterpret_cast<HWND>(hwnd)) || !windowElement(uia, hwnd, root)
+        if (!uia || !rects || capacity < 0 || IsHungAppWindow(reinterpret_cast<HWND>(hwnd))
+            || !windowElement(uia, hwnd, root, true, &isKnown) || !isKnown
             || FAILED(uia->CreateCacheRequest(cache.out())) || FAILED(cache->AddProperty(UIA_BoundingRectanglePropertyId))
             || FAILED(uia->CreatePropertyCondition(UIA_IsPasswordPropertyId, yes, isPassword.out()))) return -1;
         const auto turn = rowsTurn(root.get());

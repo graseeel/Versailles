@@ -47,7 +47,9 @@ public final class WindowsInvocation: @unchecked Sendable {
         assembly.settlesTheAnswer { [weak self] in await self?.settleAnswer() }
         host.onInvocationField = { [weak self] in self?.fieldChanged($0) }
         let followed = host.followShortcut(for: assembly, situation: { [weak self] in
-            self?.situation(isTaken: isTaken()) ?? .init(canHold: false)
+            guard let there = self?.situation(isTaken: isTaken()) else { return .init(canHold: false) }
+            if there.isTaken, assembly.testsTheName { assembly.shortcutInTheNameTest() }
+            return there
         }, act: { [weak self] in self?.act($0) }, defaults: hints)
         hold.withLock { $0 = followed }
         watching = [Task { [weak self, bus = assembly.eventBus] in
@@ -70,10 +72,11 @@ public final class WindowsInvocation: @unchecked Sendable {
     func situation(isTaken: Bool = false) -> WindowsHoldToTalk.Situation {
         let now = now.withLock { $0 }, hears = assembly.hearsSpeech, isAsked = isAsked(now)
         let overTyping = now.field.isBlank && now.state != .listening
-        // The voice test has what is pressed at rest. A question, or a request that goes on, keeps its shortcut.
+        // The voice test has what is pressed at rest, and so has the test of the name. A question, or a request that goes on, keeps its
+        // shortcut.
         return .init(canHold: hears && now.state.isResting && (now.field == .gone || overTyping), tapCloses: overTyping,
                      canAnswer: isAsked && assembly.hearsAnswers, answerWaits: now.answerWaits,
-                     isTaken: isTaken && now.state.isResting)
+                     isTaken: (isTaken || now.field == .gone && assembly.testsTheName) && now.state.isResting)
     }
 
     private func isAsked(_ now: Now) -> Bool { now.state == .awaitingConfirmation && assembly.uiOverlay?.isAsking != false }

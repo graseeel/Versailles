@@ -143,6 +143,25 @@ extension WindowsPillTests {
         await bench.end()
     }
 
+    /// Nothing of the test runs, not even what is said with the keys down.
+    @Test(.timeLimit(.minutes(1))) @MainActor func theShortcutOpensNothingInTheTestOfTheName() async throws {
+        let bench = try AnswerBench(answer: "")
+        await bench.assembly.start()
+        bench.assembly.applyWakeNow(WakeSettings(isEnabled: true, phrases: ["Versailles"], preferredLanguages: ["pt-BR"]))
+        bench.assembly.setWakeTesting(true)
+        #expect(bench.invocation.situation().isTaken)
+        let pressed = WindowsAudioInput.hostTimeNanos()
+        bench.host.onShortcut?(.pressed, pressed)
+        bench.host.onShortcut?(.released, pressed + 1_000_000_000)
+        await bench.until { bench.assembly.wakeTestSnapshot().test.saysNoShortcut }
+        #expect(await bench.assembly.currentSession()?.state == .idle)
+        #expect(!bench.assembly.wakeStateForTest().busy, "no request took the microphone of the test")
+        bench.assembly.setWakeTesting(false)
+        #expect(!bench.invocation.situation().isTaken)
+        await bench.end()
+        bench.assembly.stopWake()
+    }
+
     /// Without the voice on this computer nobody would understand the yes, and none is ever sent out to be understood.
     @Test(.timeLimit(.minutes(1))) @MainActor func withoutAVoiceOnThisComputerTheShortcutAnswersNothing() async throws {
         let bench = try AnswerBench()

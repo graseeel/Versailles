@@ -127,6 +127,57 @@ struct WindowsWakeStateTests {
         #expect(told.value == 0)
     }
 
+    @Test("the test of the name is refused with the name off, and what is said in the window after a request is still a request")
+    func noTestWithTheNameOff() async throws {
+        wake.apply(settings())
+        wake.setTesting(true)
+        await settle()
+        #expect(!wake.status.isTesting && wake.testStarted == nil && wake.controller?.isIdle == true && !audio.log.value.contains("open"))
+        try await ask()
+        await windowOpens()
+        wake.setTesting(true)
+        #expect(!wake.status.isTesting, "also while the window has the listening")
+        await speak()
+        recognizer.sessions.value.last?.hear("abre a calculadora")
+        await waitWhile { opened.value.isEmpty }
+        #expect(opened.value == ["abre a calculadora"])
+    }
+
+    @Test("the name turned off ends its test, with the microphone closed")
+    func theTestEndsWithTheName() async throws {
+        wake.apply(settings(name: true))
+        wake.setTesting(true)
+        await waitWhile { !audio.isOpen }
+        #expect(wake.status.isTesting && audio.isOpen)
+        #expect(wake.status.takesTheShortcut())
+        wake.tellTheTest(settings(name: true)) { _ in false }
+        #expect(wake.voiceTest.saysNoShortcut)
+        wake.status.hearing = .words("Versailles")
+        for _ in 1...2 { wake.tellTheTest(settings(name: true)) { _ in false } }
+        #expect(!wake.voiceTest.saysNoShortcut, "the line goes with the next words, however often it is asked")
+        wake.apply(settings())
+        await waitWhile { audio.isOpen || wake.controller?.isIdle != true }
+        #expect(!wake.status.isTesting && wake.testStarted == nil)
+        // The next window is no test either.
+        try await ask()
+        await windowOpens()
+        clock.advance(by: .seconds(61))
+        await waitWhile { audio.isOpen || wake.controller?.isIdle != true }
+        #expect(!audio.isOpen && !wake.isLent)
+    }
+
+    @Test("a voice test over the open window takes it away, and nothing listens after it")
+    func aVoiceTestOverTheWindow() async throws {
+        wake.apply(settings())
+        try await ask()
+        await windowOpens()
+        wake.requestStarted(opensMicrophone: true)
+        await waitWhile { audio.isOpen }
+        await wake.requestEnded(goesOn: false)
+        await waitWhile { wake.controller?.isIdle != true }
+        #expect(!audio.isOpen && !wake.isLent && shown.value.last == false && clock.pending() == 0)
+    }
+
     @Test("with no voice model, nothing listens and none is downloaded: the shortcut is how to speak again")
     func nobodyHere() async throws {
         wake.hearsHere = { false }

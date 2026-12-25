@@ -81,6 +81,8 @@ extension WindowsSessionAssembly {
         var requests: RequestUnderWay?
         /// "Sim", "não" and "para" are understood on this computer.
         var hearsAnswers = false
+        /// "Testar se ele me ouve" runs, for the thread of the keys.
+        var testsTheName = false
         /// The keys that open the bar, as they are written.
         var shortcut: String?
         /// Whoever counts how long the microphone waits.
@@ -518,6 +520,8 @@ extension WindowsSessionAssembly {
 
     /// A question may be answered by voice with the shortcut held.
     var hearsAnswers: Bool { stateLock.withLock { voiceState.hearsAnswers } }
+
+    var testsTheName: Bool { stateLock.withLock { voiceState.testsTheName } }
 
     /// Another shortcut is in force: a question asked from now on teaches that one.
     func shortcutIs(_ name: String) {

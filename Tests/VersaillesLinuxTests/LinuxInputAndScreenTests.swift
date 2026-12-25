@@ -27,7 +27,7 @@ struct LinuxKeysTests {
     }
 
     @Test("The wheel goes about as far as was asked, the way of the Mac", arguments: [
-        (-400, 40), (400, -40), (-50, 5), (0, 0), (-1e9, 1000), (.nan, 0), (.infinity, 0),
+        (-400, 40), (400, -40), (-50, 5), (0, 0), (-100_000, 10_000), (100_000, -10_000), (-1e9, 10_000), (.nan, 0), (.infinity, 0),
     ] as [(Double, Double)])
     func wheel(_ points: Double, _ told: Double) { #expect(LinuxInputDriver.wheel(points) == told) }
 
@@ -35,6 +35,7 @@ struct LinuxKeysTests {
         ("c", [.command], [0xFFE3, 0x63]), ("t", [.command, .shift], [0xFFE3, 0xFFE1, 0x74]), ("tab", [.option], [0xFFE9, 0xFF09]),
         ("q", [.command], [0xFFE9, 0xFFC1]), ("f", [.command, .control], [0xFFC8]), ("up", [.command], [0xFFE3, 0xFF50]),
         ("left-bracket", [.command], [0xFFE9, 0xFF51]), ("delete", [.command, .option], [0xFFE1, 0xFFFF]),
+        ("m", [.command], [0xFFEB, 0x68]), ("h", [.command], [0xFFEB, 0x68]), ("m", [.control], [0xFFE3, 0x6D]), ("h", [.control], [0xFFE3, 0x68]),
         ("show-desktop", [], [0xFFEB, 0x64]), ("return", [], [0xFF0D]), ("f5", [], [0xFFC2]), ("7", [], [0x37]),
     ] as [(String, Set<Modifier>, [UInt32])])
     func chords(key: String, modifiers: Set<Modifier>, expected: [UInt32]) throws {

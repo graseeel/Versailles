@@ -356,7 +356,7 @@ public actor SessionCoordinator {
     /// What was selected in a field before the model selected some of it, to be selected again when what that was for gets no yes.
     private var turnSelectionBefore: (field: ScreenElement, text: FieldText)?
     /// The field this turn changed a text in: all of it before the first step there, and after the last one (`ChangedText`).
-    private var turnChange: (field: ScreenElement, before: String, after: String?)?
+    private var turnChange: (field: ScreenElement, place: ChangedText.Place, before: String, after: String?)?
     /// The changes there are left to go back from, when this turn went back.
     private var turnChangesLeft: [ChangedText]?
     /// The person asked for text where they are, and the planner is the one to write it (`WritingPlan.hint`).
@@ -9381,7 +9381,7 @@ public actor SessionCoordinator {
         guard turnChange == nil, turnChangesLeft == nil, Self.changesAText(step.action),
               let field = field ?? WritingPlan.editor(on: currentObservation, named: nil), let app = field.app ?? currentObservation?.snapshot.app,
               WritingPlan.isEditor(field, app: app), !WritingPlan.isEmpty(field), let there = await dependencies.executor.text(in: field) else { return }
-        turnChange = (field, there.whole, nil)
+        turnChange = (field, ChangedText.Place(app: app, field: field, on: currentObservation?.snapshot, holding: there.whole), there.whole, nil)
     }
 
     /// Read right after the step, before the person types any more.
@@ -9393,10 +9393,10 @@ public actor SessionCoordinator {
     /// The changes there are to go back from, with the one this turn made; nil when it made none, and none at all when nobody knows what it left.
     private func changesOfTheText(after earlier: [ChangedText]) -> [ChangedText]? {
         guard let turnChange else { return nil }
-        guard let after = turnChange.after, let app = turnChange.field.app ?? currentObservation?.snapshot.app else { return [] }
+        guard let after = turnChange.after else { return [] }
         guard after != turnChange.before else { return nil }
-        let text = turnTexts.last { $0.app.map { Self.sameApplication($0, app) } == true && turnChange.before.contains($0.whole) }
-        guard var change = ChangedText(before: turnChange.before, after: after, app: app, text: text) else { return [] }
+        let text = turnTexts.last { $0.app.map { Self.sameApplication($0, turnChange.place.app) } == true && turnChange.before.contains($0.whole) }
+        guard var change = ChangedText(before: turnChange.before, after: after, at: turnChange.place, text: text) else { return [] }
         change.begins = turnRequest.flatMap { FastPathEngine(appResolver: applicationResolver).writing(in: $0.transcript.text, afterText: true) }?.kind == .compose
         return earlier + [change]
     }
@@ -9408,8 +9408,8 @@ public actor SessionCoordinator {
     ) async -> Bool {
         let changes = dependencies.recentRequest.conversation.changes(now: timeSource.now())
         guard let field = WritingPlan.editor(on: currentObservation, named: nil), let app = field.app ?? currentObservation?.snapshot.app,
-              let there = await dependencies.executor.text(in: field)?.whole,
-              let before = ChangedText.goBack(going, from: there, in: app, after: changes) else { return false }
+              let there = await dependencies.executor.text(in: field)?.whole, let before = ChangedText.goBack(
+                  going, from: there, in: ChangedText.Place(app: app, field: field, on: currentObservation?.snapshot, holding: there), after: changes) else { return false }
         await dependencies.router.cancelSpeculation()
         guard canContinueGeneration(generation) else { return true }
         diagnose("text put back changes=\(changes.count - before.left.count)")
@@ -9419,7 +9419,8 @@ public actor SessionCoordinator {
         var step = ActionStep(
             id: UUID(), action: .typeText(text: before.whole, into: .focused), rationale: ActionStep.directWriteRationale, origin: .planner,
             provenance: StepProvenance(textFromScreen: true, snapshotGeneration: currentObservation?.generation ?? 0))
-        (step.textPlacement, step.takesOnlyItsOwnText) = (ChangedText.isBlank(there) ? nil : .instead(of: there), true)
+        // In a box left empty too: the lines it had go back as lines, and never as a Return that sends the first one.
+        (step.textPlacement, step.takesOnlyItsOwnText) = (.instead(of: ChangedText.isBlank(there) ? "" : there), true)
         let result = await runSingleStep(step, turnDeadline: turnDeadline, executedSteps: &executedSteps, generation: generation, reobserveAfter: false)
         guard await goesOn(after: result, generation: generation) else { return true }
         turnChangesLeft = before.left

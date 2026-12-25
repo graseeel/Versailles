@@ -137,6 +137,18 @@ struct ChangeByKeysTests {
         #expect(note.text == better && note.sent.contains("return") && !note.sent.contains("shift+return"))
     }
 
+    /// All of a draft goes back in the box it was erased from. Its lines were there, so none of them is sent; and what was typed there since stays.
+    @Test(arguments: [true, false]) func aDraftGoesBackInAnEmptyBox(_ takesInsertion: Bool) async {
+        let draft = "Oi, Ana\nte vejo amanhã\nabraço", chat = Self.editor("", takesInsertion: takesInsertion, returnSends: true)
+        #expect(await Self.write(draft, .instead(of: ""), in: chat).outcome == .success)
+        #expect(chat.text == draft && chat.messages.isEmpty)
+        let other = Self.editor("Já comecei outra", takesInsertion: takesInsertion, returnSends: true), result = await Self.write(draft, .instead(of: ""), in: other)
+        #expect(result.outcome != .success && !result.effectApplied && other.text == "Já comecei outra" && other.sent.isEmpty)
+        let note = Self.editor("")
+        #expect(await Self.write(draft, .instead(of: ""), mayBreakTheLine: true, in: note).outcome == .success)
+        #expect(note.text == draft && !note.sent.contains("shift+return"))
+    }
+
     /// A draft of one line never showed which key breaks a line there: the new text goes in all at once, or not at all.
     @Test(arguments: [(true, false), (false, false), (true, true)]) func aFirstLineBreakIsNeverAKey(_ tellsSelection: Bool, _ takesInsertion: Bool) async {
         let draft = "pão, leite e café", list = "pão\nleite\ncafé"

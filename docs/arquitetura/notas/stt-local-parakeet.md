@@ -17,7 +17,9 @@ try await provider.warmUp()           // carrega os modelos; cancelável
 - O modelo fica em `~/Library/Application Support/Versailles/Models/parakeet-ultra-coreml/`.
 - O download usa `Range` e `.partial`; arquivo com SHA-256 errado é recusado. Caminhos do manifesto com `..`, absolutos ou com link simbólico são rejeitados antes de qualquer escrita.
 - `state` calcula o SHA uma vez por processo e depois só compara tamanho, mtime e inode. Uma alteração que preserve os três não é vista até a verificação completa seguinte.
-- O TDT é em lote, sem parciais: `finishInput()` transcreve o enunciado inteiro e emite um final. Sem áudio, não emite nada.
+- O TDT é em lote: os parciais, até 30 s de fala, são novas leituras do que já foi dito, e `finishInput()` emite um final que cobre o enunciado inteiro. Sem áudio, não emite nada.
+- O modelo lê em janelas de 14,9 s. A janela que já tem áudio depois dela não muda mais, então o que saiu dela fica guardado (`ParakeetProgress`) e ninguém a lê de novo. Depois dos 30 s, cada janela que termina é lida em segundo plano, uma por vez, sem publicar nada. Ao soltar a tecla, falta só o que ainda não foi lido.
+- Janela em silêncio só é lida antes do fim se vier voz depois dela: um microfone esquecido aberto não segura o modelo na memória. Se a fala acabar em silêncio, o final lê esse trecho.
 - Os modelos carregam sob demanda e são descarregados após 60 s ociosos. A preferência é CPU e Neural Engine, com alternativa para todas as unidades se a carga falhar.
 - Cancelar durante a carga devolve o controle na hora; o `MLModel.load` em andamento termina em segundo plano e a chamada seguinte o reaproveita, sem carga dupla.
 

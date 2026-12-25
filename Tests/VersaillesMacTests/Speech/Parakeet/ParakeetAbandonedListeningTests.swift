@@ -156,4 +156,37 @@ struct ParakeetAbandonedListeningTests {
         #expect(await inference.listeningAbandoned() == .nothing)
         #expect(await !inference.isLoaded)
     }
+
+    /// A window read while the person spoke is for nobody once the listening is given up.
+    @Test(.timeLimit(.minutes(5))) func aWindowBeingReadStopsWithTheListening() async throws {
+        // The first window it reads is the warm-up.
+        let reader = WindowedReader(held: [1]), progress = ParakeetProgress()
+        let inference = ParakeetCoreMLInference(idleTimeout: .seconds(60), sleep: neverFires) { reader }
+        try await inference.prepareForListening()
+        let ahead = Task { try await inference.readAhead(WindowedReader.voice(238_080), words: PersonalWords(), progress: progress) }
+        try await waitUntil("the window begins") { reader.isHeld(1) }
+
+        #expect(await inference.listeningAbandoned() == .released)
+        reader.release(1)
+        await #expect(throws: CancellationError.self) { try await ahead.value }
+        #expect(progress.count == 0)
+        #expect(await !inference.isLoaded)
+        #expect(await inference.unloadScheduled == false)
+    }
+
+    /// The model left during a long silence and a window was loading it again: nobody asks for that load once more.
+    @Test(.timeLimit(.minutes(5))) func aWindowWaitingForTheModelDoesNotLoadItAgain() async throws {
+        let loads = HeldLoads()
+        let inference = ParakeetCoreMLInference(idleTimeout: .seconds(60), sleep: neverFires) { try await loads.load() }
+        let ahead = Task { try await inference.readAhead([], words: PersonalWords(), progress: ParakeetProgress()) }
+        try await waitUntil("the load begins") { loads.started == 1 }
+
+        #expect(await inference.listeningAbandoned() == .released)
+        loads.release()
+        await #expect(throws: CancellationError.self) { try await ahead.value }
+        await settle()
+        #expect(loads.started == 1)
+        #expect(await !inference.isLoaded)
+        #expect(await inference.unloadScheduled == false)
+    }
 }

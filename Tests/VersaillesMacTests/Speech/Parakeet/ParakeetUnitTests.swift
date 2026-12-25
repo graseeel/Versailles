@@ -1,3 +1,4 @@
+@preconcurrency import CoreML
 import Foundation
 import Testing
 @testable import VersaillesMac
@@ -195,6 +196,64 @@ struct ParakeetUnitTests {
         let b = ParakeetGlobalToken(id: 2, frame: 5, probability: 1)
         let c = ParakeetGlobalToken(id: 3, frame: 5, probability: 1)
         #expect(ParakeetWindowing.mergeAll([[a, b, c]]).map(\.id) == [1, 2, 3])
+    }
+
+    /// Readings of the audio so far, each going on from the one before, then the whole. Every length is tried one sample
+    /// before the end of a window, at it and one after.
+    @Test(arguments: [238_080, 444_160, 650_240], [-1, 0, 1]) func whatWasReadBeforeDoesNotChangeTheWhole(end: Int, offset: Int) async throws {
+        let audio = WindowedReader.voice(end + offset), reader = WindowedReader(), progress = ParakeetProgress()
+        for said in [100_000, 238_079, 238_080, 238_081, 300_000, 444_160, 444_161] where said < audio.count {
+            let reading = try await reader.read(Array(audio[..<said]), words: PersonalWords(), progress: progress)
+            #expect(try await reading.text == WindowedReader().read(Array(audio[..<said])).text, "\(said)")
+            #expect(progress.count == ParakeetWindowing.windows(totalSamples: said).count - 1, "a window that ends the audio may still change")
+        }
+        let read = reader.started.count, had = progress.count
+        let reading = try await reader.read(audio, words: PersonalWords(), progress: progress), whole = try await WindowedReader().read(audio)
+        #expect(reading.text == whole.text)
+        #expect(reading.confidence == whole.confidence)
+        #expect(reading.wordMarks == whole.wordMarks)
+        #expect(Array(reader.started.dropFirst(read)) == Array(ParakeetWindowing.windows(totalSamples: audio.count).dropFirst(had)))
+    }
+
+    @Test(arguments: [false, true]) func aReadingCutShortKeepsOnlyTheWindowsItEnded(cancelled: Bool) async throws {
+        let audio = WindowedReader.voice(600_000), progress = ParakeetProgress()
+        let reader = WindowedReader(held: [1], failing: cancelled ? [] : [1])
+        let reading = Task { try await reader.read(audio, words: PersonalWords(), progress: progress) }
+        try await waitUntil("the second window begins") { reader.isHeld(1) }
+        if cancelled { reading.cancel() }
+        reader.release(1)
+        await #expect(throws: (any Error).self) { _ = try await reading.value }
+        #expect(progress.count == 1)
+        #expect(try await reader.read(audio, words: PersonalWords(), progress: progress).text == WindowedReader().read(audio).text)
+        #expect(reader.started.dropFirst(2) == ParakeetWindowing.windows(totalSamples: audio.count).dropFirst())
+    }
+
+    /// The model writes the decoder's arrays in place, and its last answer is read at the next step.
+    @Test func whatTheDecoderCarriesIsCopiedNotShared() throws {
+        func filled(_ shape: [NSNumber], _ value: Float) throws -> MLMultiArray {
+            let array = try MLMultiArray(shape: shape, dataType: .float32)
+            for index in 0..<array.count { array[index] = NSNumber(value: value + Float(index)) }
+            return array
+        }
+        // The projection as the graph may give it: the pieces along the last axis.
+        let projection = try filled([1, 1, 640], 3)
+        var state = try ParakeetDecoderState()
+        (state.hidden, state.cell, state.lastToken) = (try filled([2, 1, 640], 1), try filled([2, 1, 640], 2), 7)
+        state.cachedPrediction = try MLDictionaryFeatureProvider(dictionary: [
+            "decoder": MLFeatureValue(multiArray: projection), "h_out": MLFeatureValue(multiArray: state.hidden),
+        ])
+        let progress = ParakeetProgress()
+        progress.windows = ParakeetReadWindows(pieces: [[]], timeJump: 0, decoder: try state.copied())
+        let next = try ParakeetDecoderState(after: progress)
+        for array in [state.hidden, state.cell, projection, next.hidden, next.cell] { array[5] = -1 }
+
+        let again = try ParakeetDecoderState(after: progress)
+        #expect(again.lastToken == 7)
+        #expect(again.hidden[5].floatValue == 6 && again.hidden[1_279].floatValue == 1_280)
+        #expect(again.cell[5].floatValue == 7 && again.cell[1_279].floatValue == 1_281)
+        let kept = try #require(again.cachedPrediction?.featureValue(for: "decoder")?.multiArrayValue)
+        #expect(kept[5].floatValue == 8 && kept[639].floatValue == 642)
+        #expect(again.cachedPrediction?.featureNames == ["decoder"])
     }
 
     @Test func invalidDurationCannotTrapOrLoop() throws {

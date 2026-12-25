@@ -166,6 +166,28 @@ struct ParakeetInferenceTests {
         #expect(loads.count == 1)
     }
 
+    /// The windows already read are still good for the model that comes after: unloaded for being idle, or dropped for
+    /// an error of its own.
+    @Test(.timeLimit(.minutes(5)), arguments: [false, true]) func aModelLoadedAgainGoesOnFromTheWindowsAlreadyRead(fails: Bool) async throws {
+        let loads = Counter(), reader = WindowedReader(failing: fails ? [1] : [])
+        let inference = ParakeetCoreMLInference(idleTimeout: UnexercisedClocks.idleTimeout) { loads.increment(); return reader }
+        let audio = WindowedReader.voice(600_000), windows = ParakeetWindowing.windows(totalSamples: audio.count)
+        let progress = ParakeetProgress()
+        try await inference.readAhead(Array(audio[windows[0]]), words: PersonalWords(), progress: progress)
+        #expect(await inference.unloadScheduled, "a window read ahead leaves the idle timer armed")
+        if fails {
+            await #expect(throws: VersaillesError.self) {
+                try await inference.readAhead(Array(audio[windows[1]]), words: PersonalWords(), progress: progress)
+            }
+        } else { await inference.unload() }
+        #expect(await !inference.isLoaded)
+
+        let reading = try await inference.read(audio, words: PersonalWords(), progress: progress)
+        #expect(try await reading.text == WindowedReader().read(audio).text)
+        #expect(loads.count == 2)
+        #expect(Array(reader.started.suffix(2)) == Array(windows.dropFirst()))
+    }
+
     @Test(.timeLimit(.minutes(5))) func cancellingWarmUpDuringLoadReturnsPromptlyAndLoadsNothing() async throws {
         let load = CancellableLoad()
         let inference = ParakeetCoreMLInference(idleTimeout: UnexercisedClocks.idleTimeout) {

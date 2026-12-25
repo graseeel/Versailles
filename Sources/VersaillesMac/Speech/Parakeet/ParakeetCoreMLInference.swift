@@ -10,6 +10,10 @@ protocol ParakeetRuntime: Sendable {
     func read(_ samples: [Float]) async throws -> ParakeetReading
     /// The same, with the person's words where they were said (`ParakeetWordFixer`).
     func read(_ samples: [Float], words: PersonalWords) async throws -> ParakeetReading
+    /// The same, without reading again the windows `progress` has.
+    func read(_ samples: [Float], words: PersonalWords, progress: ParakeetProgress) async throws -> ParakeetReading
+    /// Reads one more window for `progress`. `window`: its audio, all of it, of an utterance that goes on after it.
+    func readAhead(_ window: [Float], words: PersonalWords, progress: ParakeetProgress) async throws
 }
 
 /// What was read in an utterance. `wordMarks`: the samples where each word starts and then where the last one ends, or
@@ -27,6 +31,12 @@ extension ParakeetRuntime {
     }
 
     func read(_ samples: [Float], words _: PersonalWords) async throws -> ParakeetReading { try await read(samples) }
+
+    func read(_ samples: [Float], words: PersonalWords, progress _: ParakeetProgress) async throws -> ParakeetReading {
+        try await read(samples, words: words)
+    }
+
+    func readAhead(_: [Float], words _: PersonalWords, progress _: ParakeetProgress) async throws {}
 }
 
 /// Model loading policy: cancellation between loads, release on cancel, compute-unit fallback.
@@ -82,6 +92,8 @@ actor ParakeetCoreMLInference {
     /// The warm-up of the last press, owned here so that giving the press up (`listeningAbandoned`) stops it: a
     /// warm-up still waiting would start the load again.
     private var preparation: Task<Void, Error>?
+    /// The window being read while the person speaks, owned here for the same reason.
+    private var readingAhead: Task<Void, Error>?
     /// A load given up while it ran (`listeningAbandoned`): it cannot be stopped mid-model, and what it produces
     /// is not kept.
     private var droppedLoad: Task<any ParakeetRuntime, Error>?
@@ -158,6 +170,8 @@ actor ParakeetCoreMLInference {
         preparedFromCold = false
         preparation?.cancel()
         preparation = nil
+        readingAhead?.cancel()
+        readingAhead = nil
         guard runtime != nil || loading != nil else { return .nothing }
         // A `MLModel.load` already running cannot be stopped: if the load still ends well, `finishLoading` drops it.
         droppedLoad = loading
@@ -178,6 +192,34 @@ actor ParakeetCoreMLInference {
     func read(_ samples: [Float]) async throws -> ParakeetReading { try await read(samples, words: PersonalWords()) }
 
     func read(_ samples: [Float], words: PersonalWords) async throws -> ParakeetReading {
+        try await read(samples, words: words, progress: ParakeetProgress())
+    }
+
+    func read(_ samples: [Float], words: PersonalWords, progress: ParakeetProgress) async throws -> ParakeetReading {
+        try await withRuntime { try await $0.read(samples, words: words, progress: progress) }
+    }
+
+    nonisolated func nextWindow(after progress: ParakeetProgress) -> Range<Int> { ParakeetWindowing.window(progress.count) }
+
+    func readAhead(_ window: [Float], words: PersonalWords, progress: ParakeetProgress) async throws {
+        try Task.checkCancellation()
+        // The model left during a long silence, and it is this listening that loads it now: given up, it goes back.
+        if runtime == nil, loading == nil { preparedFromCold = true }
+        let reading = Task {
+            try await self.withRuntime { try await $0.readAhead(window, words: words, progress: progress) }
+        }
+        readingAhead = reading
+        defer { if readingAhead == reading { readingAhead = nil } }
+        try await withTaskCancellationHandler {
+            try await reading.value
+        } onCancel: {
+            reading.cancel()
+        }
+    }
+
+    private func withRuntime<Result: Sendable>(
+        _ body: @Sendable (any ParakeetRuntime) async throws -> Result
+    ) async throws -> Result {
         idleTask?.cancel()
         // Every exit with a loaded runtime re-arms the idle unload, including a cancelled caller
         // that never reaches the inference: otherwise the cancel above would leave no timer.
@@ -185,7 +227,7 @@ actor ParakeetCoreMLInference {
         let ready = try await loadedRuntime()
         try Task.checkCancellation()
         do {
-            return try await ready.read(samples, words: words)
+            return try await body(ready)
         } catch {
             if !(error is CancellationError) { runtime = nil }
             throw error
@@ -277,9 +319,9 @@ actor ParakeetCoreMLInference {
 /// `@unchecked Sendable` justification: `MLModel` is not annotated `Sendable`, but the four models
 /// are `let`s that are never mutated after `init`, and Core ML documents `prediction` as safe to
 /// call concurrently. All per-utterance state (decoder LSTM, `MLMultiArray` scratch buffers,
-/// prediction options) is created inside `transcribe` and never stored on `self`, so concurrent
-/// calls (possible through actor reentrancy in `ParakeetCoreMLInference`) share nothing mutable but `prepared`, which
-/// has its lock.
+/// prediction options) is created inside `read`, or copied from its `ParakeetProgress`, and never stored on `self`, so
+/// concurrent calls (possible through actor reentrancy in `ParakeetCoreMLInference`) share nothing mutable but
+/// `prepared`, which has its lock.
 private final class ParakeetTDTRuntime: ParakeetRuntime, @unchecked Sendable {
     private let preprocessor: MLModel
     private let encoder: MLModel
@@ -329,15 +371,26 @@ private final class ParakeetTDTRuntime: ParakeetRuntime, @unchecked Sendable {
     }
 
     func read(_ input: [Float], words: PersonalWords) async throws -> ParakeetReading {
+        try await read(input, words: words, progress: ParakeetProgress())
+    }
+
+    func readAhead(_ window: [Float], words: PersonalWords, progress: ParakeetProgress) async throws {
+        var state = try ParakeetDecoderState(after: progress)
+        let list = list(words)
+        try await ParakeetWindowing.decodeNextWindow(of: progress, decoder: { try state.copied() }) { _, startFrame in
+            try await runWindow(window[...], isLast: false, startFrame: startFrame, list: list, state: &state)
+        }
+    }
+
+    func read(_ input: [Float], words: PersonalWords, progress: ParakeetProgress) async throws -> ParakeetReading {
         guard !input.isEmpty else { return ParakeetReading(text: "") }
         let samples = input.count < 16_000 ? input + Array(repeating: 0, count: 16_000 - input.count) : input
-        var state = try DecoderState()
+        var state = try ParakeetDecoderState(after: progress)
         let list = list(words)
-        let merged = try await ParakeetWindowing.decodeUtterance(totalSamples: samples.count) { range, isLast, startFrame in
-            let alignedCount = min(ParakeetWindowing.modelSamples, ((range.count + 1279) / 1280) * 1280)
-            var window = Array(samples[range])
-            window.append(contentsOf: repeatElement(0, count: ParakeetWindowing.modelSamples - window.count))
-            return try await runWindow(window, actualLength: alignedCount, isLast: isLast, startFrame: startFrame, list: list, state: &state)
+        let merged = try await ParakeetWindowing.decodeUtterance(
+            totalSamples: samples.count, progress: progress, decoder: { try state.copied() }
+        ) { range, isLast, startFrame in
+            try await runWindow(samples[range], isLast: isLast, startFrame: startFrame, list: list, state: &state)
         }
         let confidence = merged.isEmpty ? nil : Double(merged.reduce(0) { $0 + $1.probability } / Float(merged.count))
         // Words only: the pieces inside them say nothing new, and a full stop is placed in the silence after them. A
@@ -349,13 +402,15 @@ private final class ParakeetTDTRuntime: ParakeetRuntime, @unchecked Sendable {
     }
 
     private func runWindow(
-        _ audio: [Float],
-        actualLength: Int,
+        _ samples: ArraySlice<Float>,
         isLast: Bool,
         startFrame: Int,
         list: ParakeetWordList?,
-        state: inout DecoderState
+        state: inout ParakeetDecoderState
     ) async throws -> ParakeetWindowDecoding {
+        let actualLength = min(ParakeetWindowing.modelSamples, ((samples.count + 1279) / 1280) * 1280)
+        var audio = Array(samples)
+        audio.append(contentsOf: repeatElement(0, count: ParakeetWindowing.modelSamples - audio.count))
         let audioArray = try MLMultiArray(shape: [1, 240_000], dataType: .float32)
         audio.withUnsafeBufferPointer { source in
             audioArray.dataPointer.bindMemory(to: Float.self, capacity: audio.count)
@@ -384,7 +439,7 @@ private final class ParakeetTDTRuntime: ParakeetRuntime, @unchecked Sendable {
         isLast: Bool,
         startFrame: Int,
         list: ParakeetWordList?,
-        state: inout DecoderState
+        state: inout ParakeetDecoderState
     ) throws -> ParakeetWindowDecoding {
         guard frameCount > 1 else { return .init(tokens: [], timeJump: 0) }
         let view = try EncoderFrames(frames)
@@ -530,7 +585,11 @@ private extension MLMultiArray {
     }
 }
 
-private struct DecoderState {
+/// What the decoder carries from one piece to the next. The model writes `hidden` and `cell` in place.
+///
+/// `@unchecked Sendable` justification: each reading works on arrays of its own, and the ones kept in a
+/// `ParakeetProgress` are never written, only copied (`copied()`).
+struct ParakeetDecoderState: @unchecked Sendable {
     var hidden: MLMultiArray
     var cell: MLMultiArray
     var lastToken: Int?
@@ -540,6 +599,25 @@ private struct DecoderState {
         cell = try MLMultiArray(shape: [2, 1, 640], dataType: .float32)
         hidden.dataPointer.assumingMemoryBound(to: Float.self).initialize(repeating: 0, count: hidden.count)
         cell.dataPointer.assumingMemoryBound(to: Float.self).initialize(repeating: 0, count: cell.count)
+    }
+
+    /// Goes on from the windows already read, or starts.
+    init(after progress: ParakeetProgress) throws {
+        self = try (progress.windows.decoder as? ParakeetDecoderState)?.copied() ?? ParakeetDecoderState()
+    }
+
+    /// The same, sharing no array. Of the last prediction, only the part the next step reads: the whole answer would keep
+    /// arrays of the model, which may be unloaded before anyone goes on from here.
+    func copied() throws -> ParakeetDecoderState {
+        var own = self
+        own.hidden = try hidden.copied()
+        own.cell = try cell.copied()
+        if let projection = cachedPrediction?.featureValue(for: "decoder")?.multiArrayValue {
+            let kept = try MLMultiArray(shape: [1, 640, 1], dataType: .float32)
+            try copy(projection, to: kept, hiddenSize: 640)
+            own.cachedPrediction = try MLDictionaryFeatureProvider(dictionary: ["decoder": MLFeatureValue(multiArray: kept)])
+        }
+        return own
     }
 }
 

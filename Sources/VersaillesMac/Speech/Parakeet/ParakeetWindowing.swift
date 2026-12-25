@@ -7,6 +7,27 @@ struct ParakeetGlobalToken: Equatable, Sendable {
     let probability: Float
 }
 
+/// What `ParakeetProgress` keeps for this model.
+///
+/// A window with audio after it has a fixed range and is not the last one: its pieces, where the next one starts and what
+/// the decoder carries to it are the same whatever is said next. It comes in once it was read to its end, never before.
+struct ParakeetReadWindows: Sendable {
+    var pieces: [[ParakeetGlobalToken]] = []
+    var timeJump: Int?
+    /// What the runtime's decoder carries to the next window. A reading writes over its own, so this is a copy, and is
+    /// copied again by whoever goes on from it.
+    var decoder: (any Sendable)?
+}
+
+extension ParakeetProgress {
+    var windows: ParakeetReadWindows {
+        get { kept as? ParakeetReadWindows ?? ParakeetReadWindows() }
+        set { kept = newValue }
+    }
+
+    var count: Int { windows.pieces.count }
+}
+
 /// Window geometry and overlap merge for utterances longer than one model input.
 ///
 /// Geometry and merge strategy are adapted from FluidAudio's `ChunkProcessor` and `TdtDecoderV3`
@@ -44,22 +65,50 @@ enum ParakeetWindowing {
         (sampleCount + samplesPerFrame - 1) / samplesPerFrame
     }
 
-    /// Runs every window through `runWindow(range, isLast, startFrame)` and merges the overlap.
-    /// The window decoder carries its own state; this function owns only the resume/merge policy.
+    /// The range of a window that has audio after it.
+    static func window(_ index: Int) -> Range<Int> {
+        index * strideSamples..<index * strideSamples + windowSamples
+    }
+
+    /// Runs the windows `progress` does not have through `runWindow(range, isLast, startFrame)`, keeps there the ones that
+    /// can no longer change, and merges the overlap of all of them.
+    /// The window decoder carries its own state, and `decoder` gives a copy of it; this function owns only the
+    /// resume/merge policy.
     static func decodeUtterance(
         totalSamples: Int,
+        progress: ParakeetProgress = ParakeetProgress(),
+        decoder: () throws -> (any Sendable)? = { nil },
         runWindow: (_ range: Range<Int>, _ isLast: Bool, _ startFrame: Int) async throws -> ParakeetWindowDecoding
     ) async throws -> [ParakeetGlobalToken] {
-        var timeJump: Int?
-        var perWindow: [[ParakeetGlobalToken]] = []
-        for range in windows(totalSamples: totalSamples) {
-            try Task.checkCancellation()
-            let output = try await runWindow(range, range.upperBound == totalSamples, startFrame(previousTimeJump: timeJump))
-            let offset = range.lowerBound / samplesPerFrame
-            perWindow.append(output.tokens.map { .init(id: $0.id, frame: $0.frame + offset, probability: $0.probability) })
-            timeJump = output.timeJump
+        guard let last = windows(totalSamples: totalSamples).last else { return [] }
+        while window(progress.count).upperBound < totalSamples {
+            try await decodeNextWindow(of: progress, decoder: decoder) { try await runWindow($0, false, $1) }
         }
-        return mergeAll(perWindow)
+        try Task.checkCancellation()
+        let read = progress.windows
+        let output = try await runWindow(last, true, startFrame(previousTimeJump: read.timeJump))
+        return mergeAll(read.pieces + [placed(output.tokens, in: last)])
+    }
+
+    /// Reads one more window, which has audio after it, and keeps it in `progress`.
+    static func decodeNextWindow(
+        of progress: ParakeetProgress,
+        decoder: () throws -> (any Sendable)?,
+        runWindow: (_ range: Range<Int>, _ startFrame: Int) async throws -> ParakeetWindowDecoding
+    ) async throws {
+        try Task.checkCancellation()
+        var read = progress.windows
+        let range = window(read.pieces.count)
+        let output = try await runWindow(range, startFrame(previousTimeJump: read.timeJump))
+        read.pieces.append(placed(output.tokens, in: range))
+        read.timeJump = output.timeJump
+        read.decoder = try decoder()
+        progress.windows = read
+    }
+
+    private static func placed(_ tokens: [ParakeetTimedToken], in window: Range<Int>) -> [ParakeetGlobalToken] {
+        let offset = window.lowerBound / samplesPerFrame
+        return tokens.map { .init(id: $0.id, frame: $0.frame + offset, probability: $0.probability) }
     }
 
     /// First frame to decode in a window, from the previous window's `timeJump` (nil for the first).

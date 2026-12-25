@@ -141,4 +141,26 @@ struct ParakeetPartialTests {
         #expect(await transcriber.calls.isEmpty)
         await session.cancel()
     }
+
+    /// A reader that keeps no windows gets what it always got: all the audio each time, and nothing past the partials.
+    @Test(.timeLimit(.minutes(5))) func aReaderThatKeepsNothingIsGivenTheWholeAudioAndNothingAhead() async throws {
+        let transcriber = CountingTranscriber()
+        let session = session(transcriber)
+        var published = session.transcripts.makeAsyncIterator()
+        // A whole second in each append, so that each one starts one partial at most.
+        let second = AudioChunk(format: format, data: Data((0..<10).flatMap { _ in chunk(loud: true).data }), hostTimeNanos: 0)
+        for count in 1...30 {
+            try await session.append(second)
+            #expect(try await published.next()?.text == "texto de \(count * 16_000) amostras")
+        }
+        for _ in 31...45 {
+            try await session.append(second)
+            for _ in 0..<50 { await Task.yield() }
+        }
+        #expect(await transcriber.calls == (1...30).map { $0 * 16_000 })
+        try await session.finishInput()
+        #expect(try await published.next()?.isFinal == true)
+        #expect(await transcriber.calls.dropFirst(30) == [45 * 16_000])
+        await session.cancel()
+    }
 }

@@ -91,6 +91,25 @@ extension SessionGateEnrichment {
     }
 }
 
+/// Whether a file is signed by Microsoft, remembered by file and by its modification date: the check walks the
+/// trust provider and the system's catalogs, far too slow to repeat at every step the gate judges.
+private final class MicrosoftSignature: @unchecked Sendable {
+    static let shared = MicrosoftSignature()
+
+    private let lock = NSLock()
+    private var remembered: [String: (modified: TimeInterval, signed: Bool)] = [:]
+
+    func isSignedByMicrosoft(_ path: String) -> Bool {
+        let modified = (try? FileManager.default.attributesOfItem(atPath: path))?[.modificationDate] as? Date
+        let key = path.lowercased()
+        let stamp = modified?.timeIntervalSinceReferenceDate ?? -1
+        if let hit = lock.withLock({ remembered[key] }), hit.modified == stamp { return hit.signed }
+        let signed = versailles_win_is_microsoft_signed(path) == 1
+        lock.withLock { remembered[key] = (stamp, signed) }
+        return signed
+    }
+}
+
 extension ApplicationDeclaration {
     /// Programs whose whole purpose is conversation. Windows programs declare nothing of the kind, so they are listed.
     private static let conversations: Set<String> = [
@@ -104,10 +123,13 @@ extension ApplicationDeclaration {
 
     @Sendable
     public static func installed(_ app: AppRef) async -> ApplicationDeclaration? {
-        // One of the system's own: in the Windows folder and signed by Microsoft — never by name. A signed copy in
-        // Downloads is not one, and an unsigned program sitting in the folder is not one either.
-        if let path = app.bundleID, KnownApplications.comesWithWindows(path) {
-            guard versailles_win_is_microsoft_signed(path) == 1 else { return nil }
+        // One of the system's own: in the Windows folder (or a Store package that is the system's own, by the
+        // closed list) and signed by Microsoft — never by name. A signed copy in Downloads is not one, and an
+        // unsigned program sitting in the folder is not one either. Every other Store app keeps its declaration
+        // below: WhatsApp from the Store is still a conversation.
+        if let path = app.bundleID,
+           KnownApplications.comesWithWindows(path) || KnownApplications.isSystemStoreProgram(path) {
+            guard MicrosoftSignature.shared.isSignedByMicrosoft(path) else { return nil }
             return .init(category: nil, editsDocuments: true, isSystemProgram: true)
         }
         let stem = executableStem(ofPath: app.bundleID ?? app.name).lowercased()

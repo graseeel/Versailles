@@ -21,6 +21,23 @@ struct SystemAppTests {
         #expect(KnownApplications.comesWithWindows(identifier), "\(identifier)")
     }
 
+    /// WindowsApps holds every Store app, so it is not the system's folder: only Calculator and Notepad of the
+    /// Store are, by their closed list with Microsoft's publisher suffix.
+    @Test("Store packages of the system, and no other Store app", arguments: [
+        (#"C:\Program Files\WindowsApps\Microsoft.WindowsCalculator_11.0_x64__8wekyb3d8bbwe\CalculatorApp.exe"#, true),
+        (#"C:\Program Files\WindowsApps\Microsoft.WindowsNotepad_11.0_x64__8wekyb3d8bbwe\Notepad.exe"#, true),
+        (#"C:\Program Files\WindowsApps\5319275A.WhatsApp_2.0_x64__8wekyb3d8bbwe\WhatsApp.exe"#, false),
+        (#"C:\Program Files\WindowsApps\MSTeams_1.0_x64__8wekyb3d8bbwe\ms-teams.exe"#, false),
+        (#"C:\Program Files\WindowsApps\Microsoft.OutlookForWindows_1.0_x64__8wekyb3d8bbwe\olk.exe"#, false),
+        (#"C:\Program Files\WindowsApps\Microsoft.WindowsCalculator_11.0_x64__otherpub\CalculatorApp.exe"#, false),
+        (#"C:\Program Files\WindowsApps\Microsoft.WindowsCalculator_11.0\CalculatorApp.exe"#, false),
+    ])
+    func storePackages(_ identifier: String, _ isSystem: Bool) {
+        #expect(KnownApplications.isSystemStoreProgram(identifier) == isSystem, "\(identifier)")
+        #expect(!KnownApplications.isSystemApp(identifier), "\(identifier): WindowsApps is not the Windows folder")
+        #expect(!KnownApplications.comesWithWindows(identifier), "\(identifier)")
+    }
+
     @Test("A copy outside the folder is not, whatever it is called", arguments: [
         #"C:\Users\Ana\Downloads\calc.exe"#, #"C:\Users\Ana\Downloads\notepad.exe"#,
         #"C:\Program Files\Vendor\calc.exe"#, "calc.exe", "calculator", "com.example.calculator", nil,

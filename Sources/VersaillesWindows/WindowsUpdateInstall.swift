@@ -156,17 +156,18 @@ struct WindowsUpdateInstall: Sendable {
             else { throw UpdateRefusal.swapFailed }
             let damaged = folder.root.appending(path: "Versailles-update-damaged-" + UUID().uuidString)
             if FileManager.default.fileExists(atPath: app.path) {
-                try FileManager.default.moveItem(at: app, to: damaged)
+                try Self.move(app, to: damaged)
             }
             do {
-                try FileManager.default.moveItem(at: previous, to: app)
+                try Self.move(previous, to: app)
             } catch {
                 if FileManager.default.fileExists(atPath: damaged.path), !FileManager.default.fileExists(atPath: app.path) {
-                    try? FileManager.default.moveItem(at: damaged, to: app)
+                    try? Self.move(damaged, to: app)
                 }
                 throw error
             }
-            if FileManager.default.fileExists(atPath: damaged.path) { try FileManager.default.removeItem(at: damaged) }
+            // The old one is already back. What is still in use goes later, in `clean`.
+            try? FileManager.default.removeItem(at: damaged)
             Self.writeDisplayVersion(exchange.from, of: app)
             if refusing { try folder.refuse(exchange.to) }
             try folder.write(nil)
@@ -174,6 +175,15 @@ struct WindowsUpdateInstall: Sendable {
             try folder.clearConfirmed()
             return true
         } catch { return false }
+    }
+
+    /// Windows and the antivirus go on reading for a moment what was just copied or started, and its folder does not move meanwhile.
+    static func move(_ folder: URL, to place: URL, pause: () -> Void = { Sleep(250) }) throws {
+        for _ in 0..<40 {
+            if (try? FileManager.default.moveItem(at: folder, to: place)) != nil { return }
+            pause()
+        }
+        try FileManager.default.moveItem(at: folder, to: place)
     }
 
     func confirm() throws {

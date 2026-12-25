@@ -1492,7 +1492,7 @@ struct AppShellTests {
             draft.submit(operation, model: fixture.model) { closed = true }
             // Check before dismissal, even when the editor stays open.
             #expect(draft.key.isEmpty)
-            await pollWhile(every: .milliseconds(10)) { fixture.model.busy }
+            await waitWhile(every: .milliseconds(10)) { fixture.model.busy }
             #expect(closed == (operation == .save))
             #expect(draft.key.isEmpty)
             #expect(fixture.transport.recordedRequests().isEmpty)

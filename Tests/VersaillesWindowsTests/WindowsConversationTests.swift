@@ -52,7 +52,7 @@ private struct HearsWhatIsSaid: ParakeetTranscribing {
         let hints = try #require(UserDefaults(suiteName: suite))
         invocation = WindowsInvocation(host, assembly, hints: hints, clock: time, sleep: { [time] in try await time.sleep($0) })
         await assembly.start()
-        session = try #require(assembly.currentSession())
+        session = assembly.currentSession()
     }
 
     func over() async {

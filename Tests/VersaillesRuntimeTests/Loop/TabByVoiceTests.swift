@@ -103,13 +103,13 @@ struct TabStripResolutionTests {
         #expect(resolve(named("planilha 2"), screen) == pressed("p2"))
     }
 
-    @Test func oneThatIsNotInFrontWinsAndATieIsThePlanners() {
+    @Test func oneThatIsNotInFrontWinsAndATieTakesTheFirstBehind() {
         var elements = browserElements()
         elements[3] = tab("t2", "Vídeo - YouTube", x: 110)
         elements[2] = tab("t1", "Música - YouTube", x: 0, selected: true)
         #expect(resolve(named("youtube"), snapshot(elements)) == pressed("t2"))
         elements[2] = tab("t1", "Música - YouTube", x: 0)
-        #expect(resolve(named("youtube"), snapshot(elements)) == .needsPlanner)
+        #expect(resolve(named("youtube"), snapshot(elements)) == pressed("t1"))
         // A close is never guessed between two, even with one of them in front.
         elements[2] = tab("t1", "Música - YouTube", x: 0, selected: true)
         #expect(resolve(.closeTab(name: "youtube"), snapshot(elements)) == .needsPlanner)

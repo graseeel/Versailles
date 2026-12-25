@@ -6064,7 +6064,27 @@ public actor SessionCoordinator {
     }
 
     private func doubt(_ end: EndCheck.End, _ ends: EndCheck.Watch, worked: [RepeatedStepGuard.Worked]) -> EndCheck.Doubt? {
-        ends.doubt(end, now: currentObservation?.snapshot, worked: worked, copies: dependencies.clipboardChanges?())
+        if let found = ends.doubt(end, now: currentObservation?.snapshot, worked: worked, copies: dependencies.clipboardChanges?()) {
+            return found
+        }
+        // "Done" over a tab that was asked for by name, with another one still in front: nothing changed for the person.
+        guard case .done = end, let now = currentObservation?.snapshot,
+              let name = Self.tabNameAsked(ends.request, on: now),
+              let selected = TabStrip.strips(in: now).flatMap(\.tabs).first(where: TabStrip.isSelected),
+              TabStrip.score(selected, name: TabStrip.words(name)) == 0 else { return nil }
+        return .nothingChanged
+    }
+
+    /// The tab a request asks for by name, as the grammar reads it on the screen in hand.
+    private static func tabNameAsked(_ request: String, on snapshot: AccessibilitySnapshot) -> String? {
+        let now = Date()
+        let transcript = Transcript(
+            id: UUID(), text: request, isFinal: true, locale: "pt-BR", startedAt: now, updatedAt: now,
+            providerID: FastPathEngine.typedProviderID)
+        guard case let .tab(.named(name, _))? = FastPathEngine().evaluate(
+            transcript: transcript, sessionOpen: true, snapshot: snapshot, lastActionLine: nil).intent
+        else { return nil }
+        return name
     }
 
     /// The model had its one more round, and it is still not done: the person hears that, and never "Pronto".

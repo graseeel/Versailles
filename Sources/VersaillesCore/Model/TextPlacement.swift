@@ -29,6 +29,14 @@ public enum TextPlacement: Hashable, Sendable {
     /// The cursor alone, at this place in UTF-16 units: where the person had it.
     case cursor(Int)
 
+    /// The text whose place the new one takes.
+    public var givesWay: String? {
+        switch self {
+        case let .replacing(text, _), let .instead(text, _): text
+        default: nil
+        }
+    }
+
     /// What to select in a field that holds `value`, where `selected` is what is selected now. In UTF-16 units, as
     /// accessibility counts.
     public func selection(in value: String, selected: Range<Int>?) -> TextSelection {

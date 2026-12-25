@@ -244,6 +244,9 @@ public struct WakePhraseDetector: Sendable {
                     // "Versailles, acabou o café, abre o site do mercado": the name written right, a comma, and an order further on.
                     if reading != .request, isFinal, !overSound, let request, tokens[start..<end].last?.normalized == phrase.words.last,
                        Self.isPaused(text[tokens[end - 1].range.upperBound..<tokens[end].range.lowerBound]), LongerSentence.asksAfterARemark(request) { reading = .request }
+                    // "Versailles, agora em inglês": there may be a text to change, and with none the request ends in silence.
+                    if reading != .request, isFinal, !overSound, let request,
+                       CalledByName.saysOnlyHow(request, paused: Self.isPaused(text[tokens[end - 1].range.upperBound..<tokens[end].range.lowerBound])) { reading = .request }
                     if reading != .request, let request, let isOrder {
                         let isPaused = Self.isPaused(text[tokens[end - 1].range.upperBound..<tokens[end].range.lowerBound])
                         if isOrder(isPaused ? ", " + request : request) { reading = .request } else if !isFinal, tokens.count - end <= Self.wordsOfAnOrder { reading = .unclear }

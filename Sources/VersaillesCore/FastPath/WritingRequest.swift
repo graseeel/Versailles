@@ -25,8 +25,8 @@ public struct WritingRequest: Hashable, Sendable {
     }
 
     /// What else the words are said of, when they name no text: "continua" and "põe no YouTube" of a video, "traduz isso" and
-    /// "adiciona mais um" of a page.
-    public enum Other: Hashable, Sendable { case video, page }
+    /// "adiciona mais um" of a page, "um embaixo do outro" and "em ordem alfabética" of windows and of files.
+    public enum Other: Hashable, Sendable { case video, page, things }
 
     public var kind: Kind
     public var place: Place?
@@ -63,6 +63,13 @@ public struct WritingRequest: Hashable, Sendable {
     public var part: String?
     /// "Põe um título", "add a title: Compras": it is not there yet, and takes the place of nothing.
     public var addsATitle = false
+    /// "Põe um embaixo do outro", "em ordem alfabética", "tudo em maiúscula": every word stays, and only how they are laid out is another.
+    public var layout: TextLayout?
+    /// "Bota macarrão no final": what goes in the list there is, as it was said. Only with `FastPathEngine.addition`.
+    public var added: Added?
+    public struct Added: Hashable, Sendable {
+        public var items: [String], isAtTheTop: Bool
+    }
 
     /// Whether it may be about `text`, which `said` asked for: what is to be taken out is in it, and what is told of it in one of the two.
     public func fits(_ text: String, askedAs said: String) -> Bool {
@@ -86,6 +93,12 @@ public struct WritingRequest: Hashable, Sendable {
         // "Make a list", and "faz a lista": the same letter is another article.
         let rest = words.dropFirst().map { $0 == "a" && english.contains(first) ? "an" : $0 }
         if let whole = withTheTextNamed(first, rest) { return read([first] + whole, afterText: afterText, isPlace: isPlace) }
+        // "Sem emoji", "sem o último parágrafo": as "tira o emoji".
+        if afterText, let what = without(first, rest), var asked = read(["tira"] + what, afterText: true, isPlace: isPlace) {
+            // With no verb it does not say which text: it is of the last one only right after it.
+            if what.count == 2 { (asked.noun, asked.pointed, asked.namesText) = (nil, nil, false) }
+            return asked
+        }
         // "Type" dictates, but for more of a text and for the same again: "type some more", "type it again".
         if first == "type", more(rest) != nil || again.contains(Array(rest.dropFirst(pointed(rest)))) { first = "write" }
         if let place = onlyPlace(first, rest, afterText: afterText, isPlace: isPlace) {
@@ -115,7 +128,9 @@ public struct WritingRequest: Hashable, Sendable {
         }
         request.isOfAText = request.isOrderToWrite || request.kind == .remake && !isOfAnything(first, said) || request.namesText && request.kind != .compose
             || request.kind == .goOn && more([first] + said) == true
-        if !isNext, let named = named(said, by: first) {
+        if request.layout != nil {
+            (request.pointed, request.mayBeOf) = (named(said, by: first)?.0, .things)
+        } else if !isNext, let named = named(said, by: first) {
             (request.pointed, request.told) = named
         } else if request.isAboutText || !request.namesText {
             let goesOn = continuing.contains(first) || first == "keep" || first == "resume" && (rest.isEmpty || rest == ["it"])
@@ -329,6 +344,11 @@ public struct WritingRequest: Hashable, Sendable {
         func request(_ names: Bool) -> WritingRequest? { names || afterText ? .init(kind: .remake, namesText: names) : nil }
         // "Maior", "bem mais curto", "em inglês".
         if afterText, isManner([first] + rest) { return request(false) }
+        if afterText, let (layout, namesText) = laidOut(first, rest) {
+            var asked = request(namesText)
+            asked?.layout = layout
+            return asked
+        }
         if changing.contains(first) {
             if noun(in: rest) != nil { return request(true) }
             let tail = Array(rest.dropFirst(pointed(rest)))
@@ -361,6 +381,33 @@ public struct WritingRequest: Hashable, Sendable {
         let isThatOne = definite.contains(rest[0]) && (noun + 1 == rest.count || isManner(Array(rest[(noun + 1)...])))
         guard isAnother || afterText && isThatOne else { return nil }
         return .init(kind: afterText ? .remake : .compose, namesText: true)
+    }
+
+    /// "Põe um embaixo do outro", "coloca a lista em ordem alfabética", "um por linha", "numera os itens": how the words are to be laid out, by a closed
+    /// class of words, and after "o", "esse" or "tudo" what is. "Põe um copo embaixo do outro" and "o leite embaixo do arroz" name one more thing.
+    private static func laidOut(_ first: String, _ rest: [String]) -> (TextLayout, namesText: Bool)? {
+        let said = TextIntent.arranging.contains(first) || [putting, turning, leaving, making, replacing, organizing].contains { $0.contains(first) } ? rest : [first] + rest
+        let named = pointed(said), start = said.indices.first { ($0 >= named || TextIntent.cases(said[$0...])) && TextIntent.laysOut(said[$0...]) } ?? said.count, object = said[..<start]
+        guard object.count <= 5, object.first.map({ definite.contains($0) || pointers.contains($0) || ["them", "eles", "elas"].contains($0) }) != false, noun(in: said).map({ definite.contains(said[0]) && $0 < start }) != false,
+              !object.contains(where: { OpenMicrophoneFilter.isOfAPage($0) && !isText($0) && $0 != "tudo" && !smallParts.contains($0) }), !isOfTheHouse(Array(object)) else { return nil }
+        var layout = TextLayout(Array(said[start...]))
+        if ActionVerbs.forms(["numerar", "enumerar"]).contains(first) || first == "number" { layout = TextLayout(shape: .numbers, isSorted: layout?.isSorted == true) }
+        // "Ordena" alone is of anything, and by the date it needs more than the words.
+        if ActionVerbs.forms(["ordenar"]).contains(first) || first == "sort", start == said.count, !object.isEmpty { layout = TextLayout(isSorted: true) }
+        // "Numera a página" was left out above; of what follows the verb, nothing else may be left.
+        guard let layout, start < said.count || object.count <= 2 || pointsAtAText(said) else { return nil }
+        return (layout, object.contains(where: isText))
+    }
+
+    /// "Organiza em ordem alfabética", and with nothing said of how it is any other request.
+    private static let organizing = ActionVerbs.forms(["organizar", "arrumar"]).union(["organize"])
+
+    /// "(Sem) emoji", "(sem) o título": what is to go, as after a verb. "Sem palavras" says that somebody has none.
+    private static func without(_ first: String, _ rest: [String]) -> [String]? {
+        guard ["sem", "without"].contains(first), let next = rest.first else { return nil }
+        if definite.contains(next) { return aPart(rest) != nil || ofATitle("tira", rest) != nil ? rest : nil }
+        guard rest.count == 1, smallParts.contains(next) && !["palavra", "palavras", "word", "words"].contains(next) || titles.contains(next) else { return nil }
+        return [first == "without" ? "the" : "o", next]
     }
 
     /// What follows a verb of making says how, and nothing else: "de novo", "maior", "um mais curto", "bem melhor".
@@ -521,6 +568,42 @@ public struct WritingRequest: Hashable, Sendable {
         // "A linha do tempo" is no line of a text.
         return (ofTheText.contains(next) || ["de", "of", "from", "in"].contains(next)) && isOfText(tail.last) ? part : nil
     }
+
+    /// Which of `words` go in the list there is, and whether they go first: "bota macarrão no final", "põe café e açúcar na lista", "add pasta to the
+    /// list". Nil for what has to be made out before it is written ("a data", "um coração"), and for what is of the screen.
+    static func added(_ words: [String]) -> (what: Range<Int>, isAtTheTop: Bool)? {
+        var left = opened(words).words
+        while let closing = (closings + [["tambem"], ["too"]]).first(where: { left.count > $0.count && Array(left.suffix($0.count)) == $0 }) { left.removeLast(closing.count) }
+        if left.first == "also" || left.first == "tambem" { left.removeFirst() }
+        guard let start = words.indices.first(where: { words[$0...].starts(with: left) }), let verb = left.first, putting.contains(verb) || adding.contains(verb) || noting.contains(verb) else { return nil }
+        let rest = Array(left.dropFirst()), lists = [["na", "lista"], ["nessa", "lista"], ["nesta", "lista"], ["a", "lista"], ["to", "the", "list"], ["on", "the", "list"], ["in", "the", "list"], ["to", "this", "list"], ["nela"], ["to", "it"]]
+        let ofAList = lists.first { rest.count > $0.count && Array(rest.suffix($0.count)) == $0 }.map { rest.count - $0.count }
+        // "Acrescenta macarrão", "add milk": in few words, and no "adiciona 5 minutos".
+        let isShort = adding.contains(verb) && rest.count <= 4 && prepositions.union(["para", "pra", "pro", "ao", "aos", "at", "for"]).isDisjoint(with: rest)
+            && rest.first.map { !numbers.contains($0) && $0.first?.isNumber != true } == true
+        let isLast = [["por", "ultimo"], ["last"]].first { rest.count > $0.count && Array(rest.suffix($0.count)) == $0 }.map { rest.count - $0.count }
+        guard let end = ofAList ?? isLast ?? atAnEnd(rest) ?? (isShort ? rest.count : nil), let what = itself(rest, 0..<end), what.count <= 12 else { return nil }
+        // "Põe a música no final" may be of a player. "Pasta" is a folder in Portuguese alone.
+        guard ofAList != nil || !rest[what].contains(where: { (OpenMicrophoneFilter.isOfAPage($0) || isText($0)) && !($0 == "pasta" && english.contains(verb)) }) else { return nil }
+        return ((start + 1 + what.lowerBound)..<(start + 1 + what.upperBound), !tops.isDisjoint(with: rest[end...]))
+    }
+    /// The thing itself, with no article and none of the "aí" and "também" around it; nil when it says no more than "isso", "mais um" or "a data".
+    static func itself(_ words: [String], _ item: Range<Int>) -> Range<Int>? {
+        var (start, end) = (item.lowerBound, item.upperBound)
+        while start < end, around.contains(words[start]) || ["o", "a", "os", "as", "the", "some"].contains(words[start]) { start += 1 }
+        while start < end, around.contains(words[end - 1]) { end -= 1 }
+        guard start < end, ![definite, indefinite, pointers, another, function, toMakeOut].contains(where: { $0.contains(words[start]) }) else { return nil }
+        return start..<end
+    }
+    private static let around: Set<String> = ["ai", "la", "aqui", "ali", "tambem", "there", "here", "also", "too"]
+    /// "Anota macarrão na lista", "joga no final": only of a place that is said.
+    private static let noting = ActionVerbs.forms(["anotar", "meter", "jogar"])
+    /// They stand for something else: the sign, the day, who writes, how much it all is, where it is.
+    private static let toMakeOut: Set<String> = [
+        "ponto", "pontos", "virgula", "espaco", "exclamacao", "interrogacao", "carinha", "coracao", "coracoes", "data", "hora", "horario", "nome", "nomes", "total", "soma", "numero", "numeros", "todos", "todas",
+        "telefone", "endereco", "preco", "precos", "valor", "valores", "senha", "phone", "address", "price", "prices", "password",
+        "period", "dot", "comma", "space", "exclamation", "question", "smiley", "heart", "hearts", "date", "time", "name", "names", "sum", "number", "numbers",
+    ]
 
     static func isAtTheTop(_ words: [String]) -> Bool { !tops.isDisjoint(with: words) }
     /// "No final", "at the beginning", which a story has too.
@@ -921,6 +1004,28 @@ extension FastPathEngine {
         if words.count > 1, ["nao", "no"].contains(words[0]), said.dropFirst(words[0].count).first == "," { words.removeFirst() }
         let asked = WritingRequest.read(words, afterText: afterText, asks: text.contains("?"), isPlace: isApplicationOrSite)
         return asked?.isOrderToWrite == true && WritingRequest.isMarkedAsText(said) ? nil : asked
+    }
+
+    /// "Bota macarrão no final", "adiciona café e açúcar na lista": things to go in a list. Only the text that is there says whether it is one, so
+    /// these words are read apart from `writing`.
+    public func addition(in text: String) -> WritingRequest? {
+        guard !text.contains("?"), writing(in: text, afterText: true) == nil else { return nil }
+        let heard = LiveSpeechTokens(withoutTheCall(text))
+        guard let (what, isAtTheTop) = WritingRequest.added(heard.words) else { return nil }
+        var items: [String] = [], start = what.lowerBound
+        for index in what {
+            let joins = ["e", "and"].contains(heard.words[index]), isLast = index + 1 == what.upperBound || heard.tokens[index].punctuationAfter
+            if joins || isLast {
+                if start < index || !joins {
+                    guard let item = WritingRequest.itself(heard.words, start..<(joins ? index : index + 1)) else { return nil }
+                    items.append(heard.text(of: item))
+                }
+                start = index + 1
+            }
+        }
+        var asked = WritingRequest(kind: .remake, namesText: false)
+        (asked.isOfAPart, asked.added) = (true, .init(items: items, isAtTheTop: isAtTheTop))
+        return asked
     }
 
     /// The words without the assistant's name in front, as they were said.

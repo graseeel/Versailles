@@ -61,6 +61,15 @@ public enum CalledByName {
         return .unclear
     }
 
+    /// "(Versailles,) agora em inglês", "sem emoji", "um por linha": all of it says how a text is to be, with no verb. It is for the assistant only when there
+    /// is a text to change, which the words do not tell: `reading` leaves it unclear, and whoever sees the screen decides. "Versailles em inglês"
+    /// may be a book, and the "now" of "Versailles agora em inglês" is of an order.
+    public static func saysOnlyHow(_ rest: String, paused: Bool) -> Bool {
+        guard paused || ["agora", "now"].contains(words(rest).first ?? ""), !rest.contains("?"), reading(of: rest, paused: paused) != .request,
+              let asked = FastPathEngine().writing(in: rest, afterText: true) else { return false }
+        return asked.kind == .remake && asked.isOfAText && asked.isWhole && asked.swapped == nil && asked.told.isEmpty
+    }
+
     /// Requests that name a thing of this Mac, or of the day, and no verb: "battery level", "modo não perturbe", "brightness
     /// down", "e o tempo amanhã", "any new emails", "lembrete pra regar as plantas".
     private static func isAboutTheScreenOrTheMac(_ words: [String]) -> Bool {

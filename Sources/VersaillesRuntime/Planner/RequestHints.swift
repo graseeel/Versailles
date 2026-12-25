@@ -84,11 +84,11 @@ enum RequestHints {
 
     // MARK: - People
 
-    private static let addressing = "A name is enough in To and Cc: type it there, the Mac completes it. Never ask for an address. "
+    private static let addressing = "A name is enough in To and Cc: type it there, the \(SystemNames.computer) completes it. Never ask for an address. "
         + "A new message opens with fields of its own: stop without done to see them, then type each text into its own @eN, never with "
         + "tab (it may go to Cc). To write or forward is not to send: once it is filled in, write done, unless the request says to send."
     private static let inviting = "To call or invite someone, with an event open on the screen, type the name in its invitees field, "
-        + "though no such name is listed: the Mac completes it. Never ask for an address."
+        + "though no such name is listed: the \(SystemNames.computer) completes it. Never ask for an address."
 
     /// A message to be written or passed on, not one to be found or read.
     static func writesToSomeone(_ words: [String]) -> Bool {

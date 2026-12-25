@@ -42,15 +42,16 @@ enum SettledHitTest {
     /// and says nothing of what is drawn in it, as with the browser's own `<video controls>`. With something over the bar alone,
     /// the other controls still answer for themselves. The first answers may be old ones or guesses: only what stays counts.
     static func isBlind(
-        inside places: [Point], ask: (Point) throws -> Void, answersTheHolder: (Point) throws -> Bool, sleep: (Duration) async throws -> Void
+        inside places: [Point], ask: (Point) async throws -> Void, answersTheHolder: (Point) async throws -> Bool,
+        sleep: (Duration) async throws -> Void
     ) async throws -> Bool {
         guard !places.isEmpty else { return false }
         for place in places.prefix(blindPlaces) {
-            try ask(place)
+            try await ask(place)
             var inARow = 0
             for _ in 0..<blindReadings where inARow < confirmations {
                 try await sleep(lookup)
-                inARow = try answersTheHolder(place) ? inARow + 1 : 0
+                inARow = try await answersTheHolder(place) ? inARow + 1 : 0
             }
             guard inARow == confirmations else { return false }
         }

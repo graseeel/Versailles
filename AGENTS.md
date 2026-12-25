@@ -26,6 +26,7 @@ scripts/package-app.sh                         # signed .app under ~/.versailles
 - `Sources/VersaillesRuntime`: agent loop, planner, routing, execution, settings, onboarding. Builds on Linux.
 - `Sources/VersaillesMac`: Accessibility, capture, input, audio, speech, overlay, windows, updates. Mac only.
 - `Sources/VersaillesApp`: entry point and menu bar. Mac only.
+- `Sources/VersaillesLinux`, `Resources/linux`: Ubuntu with GNOME. Linux only. See `docs/arquitetura/linux.md`.
 - `relay/`: Node server that turns "Report a problem" into an issue. Test: `cd relay && node --test`.
 - `bench/`: measurements. `spikes/`: early experiments. Neither is part of the root package or CI.
 

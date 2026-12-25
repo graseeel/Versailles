@@ -127,7 +127,10 @@ public struct FoundationClaudeCodeLauncher: ClaudeCodeLauncher, ClaudeCodeComman
     }
 
     private static let brokenPipeIgnored: Bool = {
+#if !os(Windows)
+        // Windows has no SIGPIPE: the write itself fails.
         signal(SIGPIPE, SIG_IGN)
+#endif
         return true
     }()
 
@@ -162,10 +165,13 @@ private func start(_ process: Process) throws {
 private func stop(_ process: Process) {
     guard process.isRunning else { return }
     process.terminate()
+#if !os(Windows)
+    // On Windows `terminate` is TerminateProcess, which already does not ask.
     Task.detached {
         try? await Task.sleep(for: .seconds(1))
         if process.isRunning { kill(process.processIdentifier, SIGKILL) }
     }
+#endif
 }
 
 private final class OutputCollector: @unchecked Sendable {

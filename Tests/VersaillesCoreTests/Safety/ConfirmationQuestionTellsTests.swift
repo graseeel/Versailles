@@ -108,8 +108,13 @@ struct ConfirmationQuestionTellsTests {
         }
         // Another application gives the same keys a meaning nobody knows here.
         let row = Self.context(Self.notes, Self.element(.row, "Compras")) { $0.surroundings.selectedItems = .init(count: 1, firstName: "Compras") }
+        #if os(Windows) || os(Linux)
+        let keys = "Ctrl+Shift+Delete"
+        #else
+        let keys = "⇧⌘Delete"
+        #endif
         #expect(try Self.said(Self.key("delete", [.command, .shift]), row)
-            == ["Apertar ⇧⌘Delete na nota “Compras”?", "Press ⇧⌘Delete in the note “Compras”?"])
+            == ["Apertar \(keys) na nota “Compras”?", "Press \(keys) in the note “Compras”?"])
     }
 
     // MARK: What is sent

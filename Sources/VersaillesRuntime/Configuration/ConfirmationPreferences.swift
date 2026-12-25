@@ -170,8 +170,8 @@ public enum ConfirmationPreferencesStrings: Sendable {
         switch (isCovered, locale) {
         case (true, .ptBR): return "Já incluído em “\(title(.sendOrPublish, locale: locale))”."
         case (true, .en): return "Already covered by the line above."
-        case (false, .ptBR): return "Desligado, qualquer pessoa perto do Mac pode publicar ou enviar por você."
-        case (false, .en): return "When this is off, anyone near the Mac can post or send for you."
+        case (false, .ptBR): return "Desligado, qualquer pessoa perto do \(SystemNames.computer) pode publicar ou enviar por você."
+        case (false, .en): return "When this is off, anyone near the \(SystemNames.computer) can post or send for you."
         }
     }
 

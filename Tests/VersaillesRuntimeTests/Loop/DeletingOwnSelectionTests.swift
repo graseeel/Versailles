@@ -179,6 +179,30 @@ struct DeletingOwnSelectionTests {
         #expect(lands(focus: "Lista") && !lands(focus: "Editor"))
     }
 
+    /// GNOME gives the focus to a line, not to its list, and the arrows with Ctrl leave it on another one than the selected.
+    @Test("the line with the focus stands for its list", arguments: ["Contrato", "Recibo", "célula"])
+    func aLineWithTheFocus(_ focus: String) throws {
+        func lands(selected: Set<String>, isCut: Bool = false) throws -> DeletingKeyGuard.Landing? {
+            var snapshot = LiveTreeAccessibilityReader(app: LoopTestFixtures.sampleApp, nodes: nodes(selected: selected), focusedKey: focus).capture()
+            snapshot.truncated = isCut
+            return DeletingKeyGuard.landing(of: try KeyCombo(key: "forward-delete"), asked: "apaga esse arquivo", selectedIn: nil, isFirst: true,
+                                            on: ObservationUpdate(snapshot: snapshot, generation: 1))
+        }
+        let landing = try #require(try lands(selected: ["Contrato"]))
+        #expect(landing.item.title == "Contrato" && landing.holder.title == (focus == "célula" ? "PDF" : focus))
+        // The same for an item that the request chose itself.
+        func chosen(_ index: Int, focus: String) -> DeletingKeyGuard.Landing? {
+            let snapshot = LiveTreeAccessibilityReader(app: LoopTestFixtures.sampleApp, nodes: nodes(selected: ["Contrato"]), focusedKey: focus).capture()
+            return DeletingKeyGuard.landing(for: snapshot.elements[index], in: snapshot)
+        }
+        #expect(chosen(1, focus: focus)?.item.title == "Contrato")
+        #expect(chosen(1, focus: "Editor") == nil, "the focus is out of the list")
+        #expect(focus == "Recibo" || chosen(2, focus: focus) == nil, "it is not the one selected")
+        #expect(try lands(selected: []) == nil)
+        #expect(try lands(selected: ["Contrato", "Recibo"]) == nil)
+        #expect(try lands(selected: ["Contrato"], isCut: true) == nil)
+    }
+
     @Test func theItemChosenStillDecides() async {
         let click = Action.performElementAction(ElementID(rawValue: "e2"), name: "AXPress")
         let done = await OpenWindow(focus: "Editor", answers: [[click, key("cmd+a"), key("delete")]]).say("apaga isso")

@@ -198,7 +198,8 @@ public enum RiskClassifier {
     static func isInstaller(_ app: AppRef?) -> Bool {
         guard let app else { return false }
         if let bundle = normalizedBundleIdentifier(app.bundleID),
-           installerBundleIdentifiers.contains(bundle) || bundle.hasPrefix("com.apple.installassistant") || bundle.split(separator: ".").contains(where: {
+           installerBundleIdentifiers.contains(bundle) || KnownApplications.installerDesktopNames.contains(bundle)
+               || bundle.hasPrefix("com.apple.installassistant") || bundle.split(separator: ".").contains(where: {
                $0.hasPrefix("installer") || $0.hasSuffix("installer") && !$0.hasSuffix("uninstaller")
            }) { return true }
         let name = RequestIntent.words(SafetyTextAnalysis.normalized(app.name))
@@ -269,7 +270,13 @@ public enum RiskClassifier {
 
     /// Whether `application` is an installer or one of those tools: what is pressed in it is no ordinary button.
     static func changesTheSystem(_ application: String?) -> Bool {
-        normalizedBundleIdentifier(application).map { installerBundleIdentifiers.union(systemToolBundleIdentifiers).contains($0) } ?? false
+        normalizedBundleIdentifier(application).map {
+            installerBundleIdentifiers.contains($0) || KnownApplications.installerDesktopNames.contains($0) || isSystemTool($0)
+        } ?? false
+    }
+
+    private static func isSystemTool(_ bundle: String) -> Bool {
+        systemToolBundleIdentifiers.contains(bundle) || KnownApplications.isSystemTool(bundle)
     }
 
     /// Why an open-application step needs a confirmation even at low risk, or nil.
@@ -281,7 +288,7 @@ public enum RiskClassifier {
         if let bundle {
             // Terminals and script runners (`KnownApplications`, Review item E7) run arbitrary commands.
             if KnownApplications.runsCommands(bundle) { return .remoteCodeExecution }
-            if systemToolBundleIdentifiers.contains(bundle) { return .systemSettings }
+            if isSystemTool(bundle) { return .systemSettings }
             if bundle.contains("updater") { return .install }
         }
         let normalized = SafetyTextAnalysis.normalized(name)

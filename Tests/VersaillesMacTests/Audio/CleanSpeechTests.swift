@@ -1,6 +1,10 @@
 import Foundation
 import Testing
+#if os(Linux)
+@testable import VersaillesLinux
+#else
 @testable import VersaillesMac
+#endif
 
 /// Needs 40 blocks of music to find the room. Until then it takes nothing out and says nobody speaks, as the real one
 /// does; after, it notices a voice only at its third block.

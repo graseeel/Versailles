@@ -19,6 +19,8 @@ public struct OpenAISpeechConfiguration: Sendable {
     public var ttsSampleRate: Int
     /// Locales advertised by STT sessions created from this configuration.
     public var sttLocales: [String]
+    /// Optional recognition hint (`prompt` field) passed to OpenAI-compatible transcriptions.
+    public var sttPrompt: String?
 
     public init(
         baseURL: URL = URL(string: "https://api.openai.com") ?? URL(fileURLWithPath: "/"),
@@ -28,7 +30,8 @@ public struct OpenAISpeechConfiguration: Sendable {
         defaultVoice: String = "alloy",
         ttsResponseFormat: String = "pcm",
         ttsSampleRate: Int = 24_000,
-        sttLocales: [String] = ["pt-BR", "en-US"]
+        sttLocales: [String] = ["pt-BR", "en-US"],
+        sttPrompt: String? = nil
     ) {
         self.baseURL = baseURL
         self.apiKey = apiKey
@@ -38,10 +41,12 @@ public struct OpenAISpeechConfiguration: Sendable {
         self.ttsResponseFormat = ttsResponseFormat
         self.ttsSampleRate = ttsSampleRate
         self.sttLocales = sttLocales
+        self.sttPrompt = sttPrompt
     }
 
     /// Builds a configuration from a frozen ``ProviderConfig`` plus its secret.
     public init(config: ProviderConfig, apiKey: Secret? = nil) {
+        let prompt = config.options["prompt"]?.trimmingCharacters(in: .whitespacesAndNewlines)
         self.init(
             baseURL: config.baseURL ?? URL(string: "https://api.openai.com") ?? URL(fileURLWithPath: "/"),
             apiKey: apiKey,
@@ -50,7 +55,8 @@ public struct OpenAISpeechConfiguration: Sendable {
             defaultVoice: config.options["voice"] ?? "alloy",
             ttsResponseFormat: config.options["responseFormat"] ?? "pcm",
             ttsSampleRate: Int(config.options["sampleRate"] ?? "") ?? 24_000,
-            sttLocales: config.options["locales"].map { $0.split(separator: ",").map(String.init) } ?? ["pt-BR", "en-US"]
+            sttLocales: config.options["locales"].map { $0.split(separator: ",").map(String.init) } ?? ["pt-BR", "en-US"],
+            sttPrompt: (prompt?.isEmpty == false) ? prompt : nil
         )
     }
 
@@ -59,6 +65,12 @@ public struct OpenAISpeechConfiguration: Sendable {
         while base.hasSuffix("/") { base.removeLast() }
         let clean = path.hasPrefix("/") ? String(path.dropFirst()) : path
         return URL(string: base + "/" + clean) ?? baseURL
+    }
+
+    /// Opper transcribes at its own address and takes JSON; its OpenAI-compatible base has no audio route.
+    var opperTranscriptionURL: URL? {
+        guard let host = baseURL.host?.lowercased(), host == "opper.ai" || host.hasSuffix(".opper.ai") else { return nil }
+        return URL(string: "https://\(host)/v3/audio/transcriptions")
     }
 
     func authorizationHeader() -> [String: String] {
@@ -197,6 +209,24 @@ public final class OpenAISpeechToTextSession: SpeechToTextSession, @unchecked Se
         }
     }
 
+    /// A microphone left open may wait a minute for the sentence. That wait is not sent: only the second before the
+    /// first sound that is anything next to the loudest one.
+    public static func withoutLeadingSilence(_ chunks: [AudioChunk]) -> [AudioChunk] {
+        guard chunks.allSatisfy({ $0.format.encoding == .pcmInt16 }) else { return chunks }
+        let peaks = chunks.map { chunk in
+            chunk.data.withUnsafeBytes { bytes in bytes.bindMemory(to: Int16.self).reduce(0) { max($0, abs(Int($1))) } }
+        }
+        let floor = (peaks.max() ?? 0) / 10
+        guard let first = peaks.firstIndex(where: { $0 > floor }) else { return chunks }
+        var (start, before) = (first, 0.0)
+        while start > 0, before < 1 {
+            start -= 1
+            let format = chunks[start].format
+            before += Double(chunks[start].data.count / (2 * max(1, format.channelCount))) / format.sampleRate
+        }
+        return Array(chunks[start...])
+    }
+
     /// Uploads the buffered utterance and only returns after yielding the
     /// final transcript to `transcripts` (or returning cleanly with no final
     /// when no audio was buffered or the server returned empty text) —
@@ -215,24 +245,10 @@ public final class OpenAISpeechToTextSession: SpeechToTextSession, @unchecked Se
         let startedAt = snapshot.startedAt
         guard !chunks.isEmpty else { return }
 
-        guard let wav = WAVEncoder.wav(from: chunks) else {
+        guard let wav = WAVEncoder.wav(from: Self.withoutLeadingSilence(chunks)) else {
             throw VersaillesError.invalidInput("No audio to transcribe")
         }
-        let boundary = MultipartFormData.makeBoundary()
-        let parts: [MultipartFormData.Part] = [
-            MultipartFormData.Part(name: "file", value: wav, filename: "audio.wav", contentType: "audio/wav"),
-            MultipartFormData.Part(name: "model", value: Data(configuration.sttModel.utf8)),
-            MultipartFormData.Part(name: "language", value: Data(locale.utf8)),
-            MultipartFormData.Part(name: "response_format", value: Data("json".utf8)),
-        ]
-        var headers = configuration.authorizationHeader()
-        headers["Content-Type"] = "multipart/form-data; boundary=\(boundary)"
-        let request = HTTPRequest(
-            url: configuration.appendingPath("v1/audio/transcriptions"),
-            method: "POST",
-            headers: headers,
-            body: MultipartFormData.body(parts: parts, boundary: boundary)
-        )
+        let request = try configuration.opperTranscriptionURL.map { try opperRequest(url: $0, wav: wav) } ?? uploadRequest(wav: wav)
 
         let response: HTTPResponse
         do {
@@ -257,6 +273,41 @@ public final class OpenAISpeechToTextSession: SpeechToTextSession, @unchecked Se
             updatedAt: Date(),
             providerID: providerID
         ))
+    }
+
+    private func opperRequest(url: URL, wav: Data) throws -> HTTPRequest {
+        var payload = [
+            "model": configuration.sttModel,
+            "audio": "data:audio/wav;base64," + wav.base64EncodedString(),
+            "language": locale,
+        ]
+        if let prompt = configuration.sttPrompt?.trimmingCharacters(in: .whitespacesAndNewlines), !prompt.isEmpty {
+            payload["prompt"] = prompt
+        }
+        var headers = configuration.authorizationHeader()
+        headers["Content-Type"] = "application/json"
+        return HTTPRequest(url: url, method: "POST", headers: headers, body: try JSONSerialization.data(withJSONObject: payload))
+    }
+
+    private func uploadRequest(wav: Data) -> HTTPRequest {
+        let boundary = MultipartFormData.makeBoundary()
+        var parts: [MultipartFormData.Part] = [
+            MultipartFormData.Part(name: "file", value: wav, filename: "audio.wav", contentType: "audio/wav"),
+            MultipartFormData.Part(name: "model", value: Data(configuration.sttModel.utf8)),
+            MultipartFormData.Part(name: "language", value: Data(locale.utf8)),
+            MultipartFormData.Part(name: "response_format", value: Data("json".utf8)),
+        ]
+        if let prompt = configuration.sttPrompt?.trimmingCharacters(in: .whitespacesAndNewlines), !prompt.isEmpty {
+            parts.append(MultipartFormData.Part(name: "prompt", value: Data(prompt.utf8)))
+        }
+        var headers = configuration.authorizationHeader()
+        headers["Content-Type"] = "multipart/form-data; boundary=\(boundary)"
+        return HTTPRequest(
+            url: configuration.appendingPath("v1/audio/transcriptions"),
+            method: "POST",
+            headers: headers,
+            body: MultipartFormData.body(parts: parts, boundary: boundary)
+        )
     }
 
     public func cancel() async {

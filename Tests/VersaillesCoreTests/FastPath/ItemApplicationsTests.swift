@@ -44,6 +44,8 @@ struct ItemApplicationsTests {
 
     @Test("An identifier is compared whole, whatever its case")
     func oneRowByIdentifier() {
+        #expect(ItemApplications.kinds(madeBy: "org.gnome.TextEditor").contains(.note))
+        #expect(ItemApplications.kinds(madeBy: "libreoffice-calc") == [.spreadsheet])
         #expect(ItemApplications.kinds(madeBy: "COM.APPLE.NOTES") == [.note])
         #expect(ItemApplications.kinds(madeBy: "com.apple.Notes.extra").isEmpty)
         #expect(ItemApplications.kinds(madeBy: nil).isEmpty)
@@ -123,7 +125,7 @@ struct ItemApplicationsTests {
 
     @Test("A mail application makes an e-mail whatever its menu says")
     func mailApplications() {
-        for bundleID in ["com.apple.mail", "com.microsoft.Outlook"] {
+        for bundleID in ["com.apple.mail", "com.microsoft.Outlook", "org.mozilla.thunderbird", "org.gnome.Geary"] {
             #expect(ItemApplications.says(.message, by: bundleID, menuItem: nil, isMail: true), "\(bundleID)")
             #expect(!ItemApplications.says(.message, by: bundleID, menuItem: nil), "a message is no e-mail")
         }

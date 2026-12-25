@@ -537,6 +537,8 @@ public actor SessionCoordinator {
     private var requestStop: (generation: UInt64, transcript: Transcript, activity: StopListeningActivity, task: Task<Void, Never>)?
     /// What the assistant is saying aloud now, so a stop word of its own is not taken for the person's.
     private var speakingNow: String?
+    /// A reply is being read aloud, and nothing is asked: whoever calls now wants to speak, as after it ended.
+    public var isReadingAloud: Bool { speakingNow != nil && pendingConfirmation == nil }
     /// Applications explicitly tagged with `@` in the current turn (only the tagged ones, never the catalog).
     private var currentMentionedApplications: [MentionedApplication] = []
     /// The highest score of instructions aimed at the agent found in the screen text read during this
@@ -584,7 +586,7 @@ public actor SessionCoordinator {
     /// What the planner is told when the app has no item of the requested kind (see `itemPlace`).
     private var turnMissingItemNotice: String?
     /// Cached Command-N menu item titles keyed by application PID.
-    private var commandNMenuTitleCache: [pid_t: String] = [:]
+    private var commandNMenuTitleCache: [Int32: String] = [:]
     /// What this turn typed into fields the planner sees only by their length; the planner is told.
     private var typedIntoHiddenFields = HiddenFieldTyping()
     /// Where each step of this turn was taken, by step, for the planner's next rounds. In memory, this turn only.
@@ -898,6 +900,23 @@ public actor SessionCoordinator {
             guard canContinueGeneration(generation) else { return }
             await publishFailure(error, detail: appText("Não consegui iniciar a escuta.", "I couldn't start listening."), expectedGeneration: generation)
         }
+    }
+
+    /// Goes on listening after a request ended, unless another one started meanwhile. False when it did not.
+    public func listenAgain() async -> Bool {
+        guard state == .idle, !hasStopped else { return false }
+        await beginListening()
+        return state == .listening
+    }
+
+    /// Nobody said anything else: the microphone closes, and nothing is told to be interrupted.
+    public func endListening() async {
+        guard state == .listening else { return }
+        let generation = activeTurnGeneration
+        await dependencies.voice.stopListening()
+        guard activeTurnGeneration == generation, state == .listening else { return }
+        launchDetachedTeardownIfActive(generation: generation)
+        await transition(to: .idle, detail: nil, expectedGeneration: generation)
     }
 
     /// The panel opened for speech with its own microphone, so `beginListening` never runs: reads the screen and
@@ -1802,7 +1821,7 @@ public actor SessionCoordinator {
         let needed = SpokenApproval.needed(pending.evaluation, voiceAllowed: pending.voiceAllowed)
         guard needed >= .byName else { return await inviteTheShortcut(to: id) }
         let hears: Bool
-        if turnRequest?.transcript.conversation != nil || voiceMonitorTask != nil {
+        if turnRequest?.transcript.conversation != nil || hearsByItself {
             hears = true
         } else if requestStop != nil {
             hears = await dependencies.stopListener?.isListening == true
@@ -2763,7 +2782,8 @@ public actor SessionCoordinator {
         // listening only after a turn that was seen to think or to act.
         let isUnaddressed = transcript.goesOn == .perhaps
         if !pausesPlayer {
-            if !isUnaddressed { await transition(to: .thinking, detail: nil, expectedGeneration: generation) }
+            // Drawn also when it already thinks: the last request does while its failure is read aloud, and the pill still has those words.
+            if !isUnaddressed { await showThinking(detail: nil, expectedGeneration: generation) }
             // Logged from here, not from the main thread that logs "session state=thinking": the two apart show a busy
             // main thread (field test 1.6, 21/12/2026: 3.0 s from the Enter to "thinking").
             diagnoseMark("thinking")
@@ -7210,12 +7230,15 @@ public actor SessionCoordinator {
     /// would only make it slower.
     static let requestStopDelay: Duration = .milliseconds(250)
 
+    /// The session reads its own microphone, and it is open: a call by name starts a request with it closed.
+    private var hearsByItself: Bool { voiceMonitorTask != nil && dependencies.voice.isListening }
+
     /// A request made without holding the shortcut (by name, or in the microphone left open) leaves the hands
     /// elsewhere: while it runs, the stop-only microphone of the scroll listens for "pare". It opens beside the turn,
     /// which never waits for it, and closes with it. A session that reads its own microphone already hears the word, and
     /// so does an open conversation, whose microphone this would close; a continuous scroll opens its own.
     private func listenForStop(during transcript: Transcript, generation: UInt64) {
-        guard transcript.origin == .wakePhrase || transcript.origin == .openMicrophone, voiceMonitorTask == nil,
+        guard transcript.origin == .wakePhrase || transcript.origin == .openMicrophone, !hearsByItself,
               transcript.conversation == nil, !ScreenIntent.isContinuousScroll(transcript.text),
               canContinueGeneration(generation) else { return }
         listen(during: .request, of: transcript, generation: generation)
@@ -7225,7 +7248,7 @@ public actor SessionCoordinator {
     /// answer, and closes with the question. Not while another one hears the person, and never for a typed request.
     private func listenForAnswer() {
         guard let (transcript, generation) = turnRequest, transcript.origin == .shortcut, transcript.conversation == nil,
-              pendingConfirmation?.continuation != nil, requestStop == nil, !isAnsweringHeld, !isPanelListening, voiceMonitorTask == nil,
+              pendingConfirmation?.continuation != nil, requestStop == nil, !isAnsweringHeld, !isPanelListening, !hearsByItself,
               canContinueGeneration(generation) else { return }
         listen(during: .question, of: transcript, generation: generation)
     }
@@ -10087,7 +10110,7 @@ public actor SessionCoordinator {
     /// turn is already acting this replaces the words of the step that started it.
     /// Thinking, with `detail` in the pill (the new try after a late answer). Same reason as `showActing`: while the
     /// turn already thinks, `transition` would not reach the pill.
-    private func showThinking(detail: String, expectedGeneration: UInt64) async {
+    private func showThinking(detail: String?, expectedGeneration: UInt64) async {
         await drawing?.value
         guard activeTurnGeneration == expectedGeneration else { return }
         guard state == .thinking else {

@@ -684,11 +684,16 @@ public actor ScreenObserver: EarlyReadingObserver, PageInstructionScanning {
         return reused(reading)
     }
 
-    public func readNow() async throws -> ObservationUpdate {
-        try throwIfStopped()
+    /// What was read, or is being read, is of before something that nobody announces.
+    public func forgetReading() {
         invalidateLatestGeneration()
         inflightObservation?.task.cancel()
         inflightObservation = nil
+    }
+
+    public func readNow() async throws -> ObservationUpdate {
+        try throwIfStopped()
+        forgetReading()
         // With its number and owners, as any reading a step may point at.
         let read = try await currentDetailedObservation()
         var update = read.update

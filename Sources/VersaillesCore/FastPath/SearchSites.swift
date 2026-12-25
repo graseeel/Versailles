@@ -35,10 +35,13 @@ public struct SearchSite: Sendable, Hashable {
     /// It has a home for each country or language, and what is searched is searched in the one in front.
     public var hasManyHomes: Bool
 
+    /// Whether the model is told its search page. Its fixed text has little room, and the grammar already searches by name.
+    public var isTold: Bool
+
     public init(
         names: [String], home: String, page: Page, playsVideo: Bool = false,
         hosts: [String] = [], titles: [String] = [], onlyFor: Set<String> = [],
-        paths: Set<String> = [], sells: Bool = false, hasManyHomes: Bool = false
+        paths: Set<String> = [], sells: Bool = false, hasManyHomes: Bool = false, isTold: Bool = true
     ) {
         self.names = names
         (self.hosts, self.titles, self.onlyFor) = (hosts, titles, onlyFor)
@@ -47,6 +50,7 @@ public struct SearchSite: Sendable, Hashable {
         self.home = URL(string: home) ?? URL(fileURLWithPath: "/")
         self.page = page
         self.playsVideo = playsVideo
+        self.isTold = isTold
     }
 
     /// Whether `address` is a page of the site.
@@ -115,6 +119,11 @@ public enum SearchSites {
             names: ["YouTube", "You Tube"], home: "https://www.youtube.com",
             page: .queryItem(base: "https://www.youtube.com/results", name: "search_query"), playsVideo: true,
             hosts: ["youtube.com", "www.youtube.com", "m.youtube.com"]
+        ),
+        SearchSite(
+            names: ["YouTube Music", "You Tube Music", "YT Music"], home: "https://music.youtube.com",
+            page: .queryItem(base: "https://music.youtube.com/search", name: "q"),
+            hosts: ["music.youtube.com"], isTold: false
         ),
         SearchSite(
             names: ["Google"], home: "https://www.google.com",

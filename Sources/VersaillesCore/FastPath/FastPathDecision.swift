@@ -141,6 +141,8 @@ public struct FastPathConfig: Sendable, Hashable, Codable {
     public var appAliases: [String: String]
     /// Normalized stop phrases (verb position only, fastpath.md §2).
     public var stopPhrases: [String]
+    /// Normalized folder name -> what opens it, where the file manager has no shortcut for that folder.
+    public var systemFolders: [String: String] = [:]
 
     public init(
         followUpTimeout: Duration = .seconds(8),

@@ -551,6 +551,10 @@ As fixtures ficam em `Tests/Fixtures/`. Inclua pelo menos um snapshot AX realist
 - `MenuCommandPressing.pressMenuItem(titledAnyOf:inSubmenuTitledAnyOf:in:timeout:)` (Runtime): o mesmo para um item de um submenu ("Mover e Redimensionar" → "Esquerda"). Quem não implementa responde `notPressed`.
 - `ActionExecutor(menuCommand:)` (Runtime): põe a janela na metade da tela pelo item do menu Janela quando o passo é a tecla do macOS para isso (`WindowHalf`). Sem ele, a tecla é enviada.
 - `RoutingMetrics.pressedMenuItem` (Runtime): um item de menu já fez o pedido, ou o começo dele. Sem passos a dar, não há o que explicar.
+- `SearchSite.isTold` (Core): se o modelo fica sabendo da página de busca do site. Com `false`, só os comandos locais a usam, e o texto fixo do pedido não cresce.
+- `SystemNames` (Core, só dentro do pacote): como a pessoa chama o computador, o sistema e o navegador dele, para os textos que todos os sistemas mostram.
+- `VoiceIO.isListening` (Runtime): se o microfone da sessão está aberto. Numa sessão que lê o próprio microfone, é o que diz se ela já ouve um “pare” e uma resposta, ou se precisa do microfone que só ouve isso. Quem não implementa responde que sim, como antes.
+- Linux: nenhum protocolo novo. `VersaillesLinux` cumpre os de `VersaillesPlatform` e compartilha com o Windows a sessão, a voz e os Ajustes. Ver [`linux.md`](linux.md).
 - `TextPlacement.atEnd` (Core): numa linha só dele, depois de tudo o que o campo tem, onde quer que esteja o cursor.
 - `FastPathDecision.textPlacement` (Core): onde entra o ditado que disse um lugar antes dos dois-pontos ("embaixo: ligar pro João"). `nil` é onde está o cursor. O roteador copia para o `ActionStep.textPlacement`.
 - `AskedDeletion.thing(in:)`, `Kind` e `Thing` (Core): a única coisa que a fala pede para apagar, pelo tipo e pelo nome. `nil` quando é mais de uma, um pedaço de texto ou outro pedido junto. Ver [`fastpath.md`](fastpath.md) §3.10.

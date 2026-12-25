@@ -1,4 +1,10 @@
 import Foundation
+#if os(Windows)
+// Restricted imports: importing all of WinSDK would shadow Foundation types.
+import struct WinSDK.FILETIME
+import func WinSDK.GetCurrentThread
+import func WinSDK.GetThreadTimes
+#endif
 import Testing
 import VersaillesCore
 import VersaillesPlatform
@@ -63,10 +69,18 @@ struct PageInstructionScanBenchTests {
     /// CPU time of the calling thread. The synchronous work below is timed with it: a loaded runner that preempts
     /// the test adds wall time and no CPU time, so the ceilings keep their meaning.
     private static func threadCPUTime() -> Duration {
+#if os(Windows)
+        var creation = FILETIME(), exitTime = FILETIME(), kernel = FILETIME(), user = FILETIME()
+        precondition(GetThreadTimes(GetCurrentThread(), &creation, &exitTime, &kernel, &user), "thread CPU clock unavailable") // portable-allow-trap: test helper, must not measure with a dead clock
+        // FILETIME ticks are 100 ns intervals.
+        let ticks = [kernel, user].map { UInt64($0.dwLowDateTime) | (UInt64($0.dwHighDateTime) << 32) }.reduce(0, +)
+        return .nanoseconds(Int64(ticks * 100))
+#else
         var spec = timespec()
         // A failed call would leave zeros and make every ceiling pass vacuously.
         precondition(clock_gettime(CLOCK_THREAD_CPUTIME_ID, &spec) == 0, "thread CPU clock unavailable") // portable-allow-trap: test helper, must not measure with a dead clock
         return .seconds(Int64(spec.tv_sec)) + .nanoseconds(Int64(spec.tv_nsec))
+#endif
     }
 
     /// The same page's text gone through once, on the same clock: what this machine takes now for work of the same

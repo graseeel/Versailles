@@ -769,6 +769,26 @@ struct SessionCoordinatorTests {
         await harness.coordinator.stop()
     }
 
+    @Test("A request made while the last failure is read aloud takes its words off the pill")
+    func requestOverASpokenFailure() async {
+        let voice = FakeVoiceIO(speakDelay: .seconds(60))
+        // Nothing ran: it still thinks while it says so. After a step it would be acting, and any request is drawn.
+        let router = FakeTurnRouter { _, _ in .planner(stream: makePlannedStream([.control(.cannot("Não alcancei a barra."))])) }
+        let harness = LoopTestHarness(router: router, voice: voice)
+
+        await harness.coordinator.handleTranscript(LoopTestFixtures.transcript("clica no botão"))
+        #expect(await waitUntil { await harness.coordinator.isReadingAloud })
+        #expect(await harness.coordinator.state == .thinking)
+        let before = await harness.overlay.states
+        #expect(before.last?.0 == .error)
+
+        await harness.coordinator.handleTranscript(LoopTestFixtures.transcript("clica no outro"))
+        #expect(await waitUntil { await harness.overlay.states.dropFirst(before.count).contains { $0.0 == .thinking && $0.1 == nil } })
+        await harness.coordinator.stop()
+        // The voice lets go a moment after it is told to.
+        #expect(await waitUntil { await !harness.coordinator.isReadingAloud })
+    }
+
     @Test("Barge-in with unrelated utterance cancels pending confirmation and runs new turn")
     func bargeInDuringPendingConfirmation() async {
         let risky = LoopTestFixtures.step(.click(target: .element(ElementID(rawValue: "e3")), button: .left, count: 1), risk: .high)

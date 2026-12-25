@@ -537,10 +537,12 @@ actor FakeVoiceIO: VoiceIO {
     private(set) var spokenTexts: [String] = []
     private(set) var stopSpeakingCount = 0
     private var speakDelay: Duration
+    nonisolated let isListening: Bool
     /// The clock the reading's delay runs on: a test's own, so a slow machine cannot end the reading early.
     private let waitClock: TextModelWaitClock
 
-    init(speakDelay: Duration = .zero, waitClock: TextModelWaitClock = .continuous) {
+    init(speakDelay: Duration = .zero, isListening: Bool = true, waitClock: TextModelWaitClock = .continuous) {
+        self.isListening = isListening
         self.waitClock = waitClock
         let (stream, continuation) = AsyncStream.makeStream(
             of: VoiceEvent.self,

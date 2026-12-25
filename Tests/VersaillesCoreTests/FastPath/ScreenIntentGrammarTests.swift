@@ -77,7 +77,11 @@ import Testing
 
     @Test func fullScreenWordsInsideOtherSpeechAreNotAnIntent() {
         #expect(evaluate("a tela cheia de janelas abertas me irrita", typed: true).intent == nil)
+        #if os(Linux)
+        #expect(evaluate("maximiza a janela").actionLines == ["press ctrl+fn+f"])
+        #else
         #expect(evaluate("maximiza a janela").actionLines == ["press ctrl+cmd+f"])
+        #endif
     }
 
     // MARK: - Seek

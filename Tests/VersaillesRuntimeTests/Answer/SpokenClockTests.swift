@@ -142,6 +142,14 @@ struct SpokenClockTests {
             == "8:12 AM on Wednesday in Tokyo")
     }
 
+    #if os(Windows) || os(Linux)
+    /// There Foundation calls everybody's place "en_001", and a computer in Portuguese was told "9:57 PM".
+    @Test(arguments: [("pt-BR", true), ("pt-PT", true), ("en-GB", true), ("en-US", false)])
+    func theLanguageSaysWhichClock(_ language: String, _ is24Hour: Bool) {
+        #expect(SpokenClock.uses24Hour(languages: [language, "en-US"]) == is24Hour)
+    }
+    #endif
+
     @Test(arguments: [("pt-BR", "que horas são"), ("en-US", "what time is it")])
     func noonAndMidnightAreTwelve(_ language: String, _ said: String) async {
         let noon = testClock(language: language, uses24Hour: false, now: instant - 8 * 3600)

@@ -89,8 +89,13 @@ struct WholeChangeTests {
     }
 
     @Test func whatIsSaidIsInBothLanguages() {
-        #expect(SpokenMessages.stoppedHalfway(preferredLanguages: ["pt-BR"]) == "Parei no meio da troca. ⌘Z traz o texto de antes.")
-        #expect(SpokenMessages.stoppedHalfway(preferredLanguages: ["en-US"]) == "I stopped halfway through. ⌘Z brings the old text back.")
-        #expect(["pt-BR", "en-US"].allSatisfy { !SpokenMessages.stoppedHalfway(isSpoken: true, preferredLanguages: [$0]).contains("⌘") })
+        #if os(Windows) || os(Linux)
+        let undo = "Ctrl+Z"
+        #else
+        let undo = "⌘Z"
+        #endif
+        #expect(SpokenMessages.stoppedHalfway(preferredLanguages: ["pt-BR"]) == "Parei no meio da troca. \(undo) traz o texto de antes.")
+        #expect(SpokenMessages.stoppedHalfway(preferredLanguages: ["en-US"]) == "I stopped halfway through. \(undo) brings the old text back.")
+        #expect(["pt-BR", "en-US"].allSatisfy { !SpokenMessages.stoppedHalfway(isSpoken: true, preferredLanguages: [$0]).contains(undo) })
     }
 }

@@ -37,6 +37,7 @@ struct SiteByNameTests {
         "abre a página da wikipedia", "abre o site wikipedia", "open the wikipedia website",
         "open wikipedia's site", "open the website of wikipedia", "vai para o site da wikipedia",
         "abre o site da wikipedia, por favor", "entra no site da wikipedia",
+        "abre a wikipedia no navegador", "abra o site da wikipedia no navegador.", "open wikipedia in the browser",
     ])
     func knownSite(text: String) {
         let decision = evaluate(text)
@@ -46,6 +47,7 @@ struct SiteByNameTests {
 
     @Test("a site only the history knows opens too", arguments: [
         "abre o site da exemplar", "abre a página do exemplar", "open the exemplar website", "open exemplar's site",
+        "abre o exemplar no meu navegador",
     ])
     func historySite(text: String) {
         #expect(opened(evaluate(text)) == "https://exemplar.example", "\(text)")
@@ -54,12 +56,18 @@ struct SiteByNameTests {
     @Test("with no known address the planner gets it, not the choice of a screen item", arguments: [
         "abre o site do banco", "abre a página da escola", "open the bank website", "open the school's site",
         "abre o site que mostra o tempo", "abre a página de configurações", "abre o site do primeiro resultado",
+        "abre o spotify no navegador", "abre o arquivo relatório no navegador",
     ])
     func unknownSite(text: String) {
         let decision = evaluate(text)
         #expect(decision.route == .planner, "\(text): \(decision.route)")
         #expect(decision.actions.isEmpty, "\(text): \(decision.actions)")
         #expect(decision.clarification == nil, "\(text)")
+    }
+
+    @Test("YouTube Music is not YouTube", arguments: ["Abra o YT Music no navegador.", "abre o youtube music", "entra no YouTube Music"])
+    func youTubeMusic(text: String) {
+        #expect(opened(evaluate(text)) == "https://music.youtube.com", "\(text)")
     }
 
     @Test("without 'site' the installed app still wins, and an address still opens as written")

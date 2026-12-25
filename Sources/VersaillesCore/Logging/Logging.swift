@@ -22,7 +22,7 @@ public struct StderrLogSink: LogSink, Hashable, Sendable {
     public func log(_ level: LogLevel, category: String, _ message: String) {
         let line = Self.formattedLine(level: level, category: category, message: message)
         if let data = line.data(using: .utf8) {
-            FileHandle.standardError.write(data)
+            try? FileHandle.standardError.write(contentsOf: data)
         }
     }
 

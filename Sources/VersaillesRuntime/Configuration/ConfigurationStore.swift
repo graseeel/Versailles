@@ -741,6 +741,15 @@ enum SecureFileStorage {
     /// Linux); scripts/check-portable.sh forbids importing Glibc/Darwin
     /// directly in portable targets.
     static func renameAtomically(_ source: URL, to destination: URL, errorLabel: String) throws {
+#if os(Windows)
+        // The MSVC CRT `rename` refuses to replace an existing destination, portable targets
+        // may not import WinSDK for MoveFileExW, and corelibs-foundation's replaceItemAt traps
+        // ("not yet implemented") on Windows. Data.write(.atomic) goes through the
+        // temp-file + MoveFileExW(REPLACE_EXISTING) path that corelibs does implement.
+        let data = try Data(contentsOf: source)
+        try data.write(to: destination, options: .atomic)
+        try? FileManager.default.removeItem(at: source)
+#else
         let result = source.path.withCString { oldPath in
             destination.path.withCString { newPath in
                 rename(oldPath, newPath)
@@ -749,12 +758,21 @@ enum SecureFileStorage {
         guard result == 0 else {
             throw VersaillesError.system(operation: "\(errorLabel).atomicWrite", code: errno)
         }
+#endif
     }
 
     static func verifyOwnedByCurrentUser(_ attrs: [FileAttributeKey: Any], errorLabel: String) throws {
+#if os(Windows)
+        // Ownership is not verified on Windows: corelibs reports
+        // ownerAccountID 0 and no owner name there, and NT ACL ownership is
+        // not modelled by this layer. (Skipping can only over-accept files
+        // inside the per-user config directory, whose ACLs are per-user.)
+        return
+#endif
         // Compare against the effective UID, not a user name:
         // ProcessInfo.userName availability/semantics differ in
         // swift-corelibs-foundation on Linux.
+#if !os(Windows)
         if let ownerID = attrs[.ownerAccountID] as? NSNumber {
             guard ownerID.uint32Value == geteuid() else {
                 throw VersaillesError.invalidInput("\(errorLabel) is not owned by the current user")
@@ -766,6 +784,7 @@ enum SecureFileStorage {
                 throw VersaillesError.permissionDenied(.accessibility)
             }
         }
+#endif
     }
 }
 

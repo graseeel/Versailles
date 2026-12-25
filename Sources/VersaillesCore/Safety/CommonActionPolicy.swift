@@ -60,6 +60,8 @@ public enum CommonActionPolicy {
         switch step.action {
         case .wait, .activate, .openApplication: return !target.isSystemSecurityDialog
         case let .openURL(url): return !target.isSystemSecurityDialog && !urlCarriesPersonalData(url)
+        // The system's own keys do not reach that window either.
+        case let .press(combo) where SuspiciousPagePolicy.isSystemKey(combo): return !target.isSystemSecurityDialog
         default: break
         }
         // In a chat (the only flow is `.messaging`), typing the message is not the risky part; the

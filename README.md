@@ -114,6 +114,157 @@ in System Settings.
 | Input Monitoring | Notice when you take over | Yes |
 | Microphone, Speech Recognition | Voice | Only for voice |
 
+## Windows
+
+The portable targets (`VersaillesCore`, `VersaillesProviders`,
+`VersaillesPlatform`, `VersaillesRuntime`, `versailles-mcp`) build on
+Windows, along with a full Windows platform layer, a desktop app, and a
+CLI agent.
+
+Prerequisites: Visual Studio 2022 (any edition) with the **C++ workload**
+and a Windows 11 SDK, plus Swift 6.4+ (`winget install --id Swift.Toolchain`).
+
+### Desktop app — `VersaillesWinApp`
+
+A native Win32 shell (no SwiftUI): system-tray icon, a global hotkey
+(`Ctrl+Alt+Space` until you record another), a floating invocation bar for
+text/voice input, and a Settings window with the nine sections of the Mac's,
+in Portuguese or English, that stores API keys in Windows Credential
+Manager. While the agent works, a GDI+ status pill shows state, audio
+level, and confirmations; a highlight frame and a travelling pointer guide
+show where it is about to act. All overlay windows are excluded from screen
+capture (`WDA_EXCLUDEFROMCAPTURE`), so they never appear in screenshots sent
+to providers.
+
+### CLI — `versailles-win`
+
+```bat
+scripts\build-windows.cmd build --build-system native
+scripts\build-windows.cmd run --build-system native versailles-win probe
+scripts\build-windows.cmd run --build-system native versailles-win screenshot --output shot.jpg --format jpeg --quality 0.9
+scripts\build-windows.cmd run --build-system native versailles-win run "set the text box content to hello" --model <vision-model> --app-pid <pid>
+scripts\build-windows.cmd run --build-system native versailles-win run "open notepad and type hello" --runtime --overlay
+scripts\build-windows.cmd run --build-system native versailles-win hardware
+scripts\build-windows.cmd run --build-system native versailles-win permissions
+scripts\build-windows.cmd run --build-system native versailles-win secrets set provider.openai.apiKey
+scripts\build-windows.cmd run --build-system native versailles-win speak "olá, mundo"
+```
+
+Run the exe through the script (it puts the Swift runtime DLLs on PATH) or
+add `%LOCALAPPDATA%\Programs\Swift\Runtimes\*\usr\bin` to PATH yourself —
+the bare exe fails with `STATUS_DLL_NOT_FOUND` otherwise. The `run` examples
+need a configured provider (settings/`providers.json` + a key via
+`secrets set`, Credential Manager, or a mapped env var) or a local
+OpenAI-compatible server; they are unverified without one.
+
+- `run` drives the classic vision loop: screenshot → model → canonical
+  actions, with `--steps`, `--display`, `--app-pid` (scope observation and
+  capture to one process), `--dry-run`, `--actions-file`, `--response-file`,
+  `--save-frames`, `--format jpeg|png`, `--quality`, `--start-delay`.
+- `--overlay` shows the same native pill/highlight/pointer and asks
+  confirmations on it instead of the terminal `y/N` prompt.
+- `--runtime` runs the task through the full session pipeline
+  (`WindowsSessionAssembly`: `SessionCoordinator` + `TurnRouterEngine` +
+  `FastPathEngine` + `ScreenObserver` + `ActionExecutor` + `SafetyStepGate`),
+  like the desktop app; it cannot be combined with `--dry-run`,
+  `--actions-file` or `--response-file`, and uses the saved provider
+  configuration rather than `--model`/`--base-url`/`--api-key-env`.
+- `hardware`, `permissions`, `secrets` and `speak` are diagnostics and
+  utilities (`secrets status` reports present/missing only, never values).
+
+### What it shares with the Mac app
+
+Requests go through the same grammar, planner and safety gate, so these work
+the same: tabs by voice, by position or by name; the player ("pausa",
+"próxima música", "pula 30 segundos", full screen) and the volume; continuous
+scrolling; requests in several steps; opening a site by the short name your
+browsers' history knows; the system's default browser; writing straight into
+the field; the sound of the computer lowered while you speak; the answer to a question
+written under the pill while it comes; and your Claude
+plan through an installed Claude Code (`claude.exe`), after a notice of the
+risk. The gate also gets the same facts: the clipboard before a paste, the
+address and kind of a web page (payment, bank, conversation), and dialogs.
+
+Mac shortcuts are translated on the way out (`Cmd+Q` is `Alt+F4`, full screen
+is `F11`, back is `Alt+Left`; the others are the same key with `Ctrl`).
+
+Voice on Windows is recognized on your computer once you download a model in
+Settings › Voice: Parakeet v3 (693 MB, the faster one) or
+Fluid Speech Pro (822 MB, fewer errors, some seven times slower on a laptop's
+processor). Both know 25 languages, Portuguese and English among them, and need
+no key. "Voice over the internet" uses your provider's transcription instead.
+
+Not on Windows: calling by name and the stop-only microphone, music and echo
+filtering of the microphone, the tab search of a browser whose tab strip
+cannot be read, and ChatGPT sign-in.
+
+### Implemented platform layer
+
+- **Capture**: WIC JPEG/PNG encoding (`--format`, `--quality`), per-monitor
+  GDI capture, and masking of UIA secure-text-field rectangles before
+  frames reach a provider.
+- **Accessibility**: UIA patterns with a property cache (invoke, toggle,
+  value, selection, grid, scroll), `SetWinEventHook` change events, element
+  pinning with descendant hit-testing, and `WindowsTextInserter` (refuses
+  secure fields and terminal value writes so keystrokes stay the fallback).
+- **Input**: `SendInput` with an agent tag in `dwExtraInfo`, plus
+  `WH_KEYBOARD_LL`/`WH_MOUSE_LL` hooks that report real user activity —
+  Esc×2 or the pill stop button interrupts a running task.
+- **Apps**: `WindowsApplicationController` + `InstalledAppsCatalog` with
+  localized aliases (Calculadora/Calculator, Bloco de Notas/Notepad), URL
+  scheme allow-listing, and browser-targeted `open(url:with:)`.
+- **Secrets**: Windows Credential Manager (`WindowsCredentialStore`),
+  chained over environment variables (`ChainedSecretStore`).
+- **Audio**: WASAPI capture/playback with live level broadcast, and SAPI
+  text-to-speech as the local TTS fallback.
+
+### Caveats
+
+- `--build-system native` is currently required on Swift 6.4.4 Windows:
+  `swiftbuild` does not propagate `INCLUDE` to the C++ targets.
+- Screenshot masking covers UIA-reported password fields and what shows of
+  the windows of known password managers; there is no OCR-based masking.
+- `activate` surfaces Windows' foreground denial as an error instead of
+  bypassing it; with `--app-pid` the capture is cropped to that window only
+  (otherwise the whole monitor). Config-file ownership is not verified on
+  Windows (no POSIX mode/owner model); the agent-test keys file is only
+  accepted inside the user profile directory. A wrong-port connection may
+  be reported as a timeout instead of unreachable (corelibs URLSession).
+
+## Linux
+
+Ubuntu 26.04 with its GNOME desktop (GNOME Shell 50, on Wayland). Other
+desktops and versions are not supported yet; the portable targets build on any
+Linux, and the desktop part only where its libraries are.
+
+```sh
+sudo apt install libglib2.0-dev libsecret-1-dev libpng-dev libturbojpeg0-dev libpulse-dev libsqlite3-dev dpkg-dev
+scripts/package-linux.sh                        # a .deb in ~/.versailles-build/
+sudo apt install ~/.versailles-build/versailles_*.deb
+```
+
+Open Versailles, then **log out and in again, once**: on Wayland only the shell
+may see the windows, press keys and take pictures, so Versailles brings a small
+GNOME extension, which GNOME loads at login. It obeys only the programs in
+`/usr/lib/versailles`, takes no picture and presses nothing while the system
+asks for a password, and is off while the screen is locked.
+
+`Ctrl+Alt+Space` opens the bar, until you record another shortcut. The pill,
+the questions and the icon by the clock are drawn by the extension and are left
+out of the pictures sent to providers. Keys go to the system keyring. Speech is
+recognized on the computer, with the models of Settings › Voice. The natural
+voice of the answers, in Portuguese and English, is a download there too
+(169 MB); without it, and in other languages, eSpeak NG reads them.
+
+It shares the session, the grammar, the safety gate and Settings with the
+Windows app, so what is in "What it shares with the Mac app" works here too.
+
+`versailles-linux` does from a terminal what is useful to diagnose: `probe`,
+`windows`, `screenshot`, `run "…"`, `open`, `say`, `listen`, `permissions`,
+`hardware` and `secrets`. For the extension to answer a build of yours, start
+the shell with `VERSAILLES_SHELL_TRUSTS=<folder of the build>/` (the last slash counts). More in
+[`docs/arquitetura/linux.md`](docs/arquitetura/linux.md) (Portuguese).
+
 ## Privacy
 
 - **No telemetry.** The app sends no usage data or error reports on its own.
@@ -149,7 +300,7 @@ in System Settings.
 
 ## Not there yet
 
-- Windows and Linux. Parts of the code are portable, but there is no app.
+- Linux beyond Ubuntu 26.04 with GNOME.
 - A TV, another device or people talking nearby can still confuse it. It only
   removes sound that comes from this Mac.
 - The MCP server (`versailles-mcp`) is only a placeholder.

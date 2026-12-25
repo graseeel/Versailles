@@ -12,14 +12,6 @@ protocol ParakeetRuntime: Sendable {
     func read(_ samples: [Float], words: PersonalWords) async throws -> ParakeetReading
 }
 
-/// What was read in an utterance. `wordMarks`: the samples where each word starts and then where the last one ends, or
-/// none when nobody says.
-struct ParakeetReading: Sendable {
-    var text: String
-    var confidence: Double?
-    var wordMarks: [Int] = []
-}
-
 extension ParakeetRuntime {
     func read(_ samples: [Float]) async throws -> ParakeetReading {
         let (text, confidence) = try await transcribe(samples)

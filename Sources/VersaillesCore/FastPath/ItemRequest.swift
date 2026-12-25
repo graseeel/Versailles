@@ -29,6 +29,8 @@ public struct ItemRequest: Hashable, Sendable, Codable {
         case about([String])
         /// 1-based, in the order of the screen, or `last`.
         case position(Int)
+        /// "De cima", "do meio", "de baixo", "o outro": among those in sight.
+        case place(Place)
 
         /// Whose it is, when that was said.
         public var name: [String]? { if case let .of(name) = self { name } else { nil } }
@@ -58,6 +60,8 @@ public struct ItemRequest: Hashable, Sendable, Codable {
     /// It was asked with the verb of a subscription ("se inscreve", "subscribe", "cancela a inscrição"). "Segue" and "follow" ask only
     /// to follow: a page may have a button for each, and the other one charges.
     public var subscribes = false
+    /// "O post", with neither "esse" nor which: nobody pointed at it, so where the mouse was left says nothing.
+    public var isUnpointed = false
 
     public init(action: Action, undoes: Bool = false, which: Which = .this, thing: Thing = .post, text: String? = nil) {
         self.action = action
@@ -111,8 +115,10 @@ extension ItemRequest {
                 guard opening.standsAlone else { continue }
                 return ItemRequest(action: opening.action, undoes: opening.undoes, thing: .item)
             }
-            guard let item = item(object, said: said, at: start, for: opening.action) else { continue }
+            guard let item = item(object, said: said, at: start, for: opening.action, isPlainlyAsked: opening.standsAlone) ?? withNoNoun(object, said: said, at: start, for: opening)
+            else { continue }
             var request = ItemRequest(action: opening.action, undoes: opening.undoes, which: item.which, thing: item.thing)
+            request.isUnpointed = item.isUnpointed
             request.isGuess = heardForUnlike.contains(own[0])
             request.subscribes = opening.action == .follow && own[..<object.startIndex].contains(where: subscribing.contains)
             return request
@@ -273,13 +279,13 @@ extension ItemRequest {
     private static let openings: [Opening] = likes + saves + reposts + follows + comments
 
     private static let one: Set<String> = ["um", "uma", "1", "o", "a", "meu", "minha", "the", "my"]
-    private static let giving = ActionVerbs.forms(["deixar", "mandar", "botar"]).union(["da", "de", "dar", "poe", "ponha"])
+    private static let giving = ActionVerbs.forms(["deixar", "mandar", "botar", "meter", "tacar", "soltar"]).union(["da", "de", "dar", "poe", "ponha", "hit", "drop"])
     private static let taking = ActionVerbs.forms(["tirar", "remover", "retirar"]).union(["remove", "delete", "take"])
     private static let undoing = taking.union(ActionVerbs.forms(["cancelar"])).union(["desfaz", "desfaca", "desfazer", "undo", "cancel"])
     private static let putting = ActionVerbs.forms(["adicionar", "colocar", "botar", "guardar", "salvar"])
         .union(["poe", "ponha", "add", "put", "save"])
 
-    private static let likeWords: Set<String> = ["like", "curtida", "joinha"]
+    private static let likeWords: Set<String> = ["like", "curtida", "curtir", "joinha", "coracao"]
     private static let likes: [Opening] = [
         Opening(action: .like, before: [ActionVerbs.forms(["curtir"]).union(["like", "curtiu"])]),
         Opening(action: .like, before: [giving, one, likeWords]),
@@ -345,9 +351,11 @@ extension ItemRequest {
 
     /// Reads all of `words` as the name of one item. `at` is where the order starts in the sentence, to look at how a name
     /// was written.
-    private static func item(
-        _ words: ArraySlice<String>, said: LiveSpeechTokens, at start: Int, for action: Action
-    ) -> (which: Which, thing: Thing)? {
+    ///
+    /// `isPlainlyAsked`: the order can only be of an item ("dá like no vídeo"), and the noun needs no "esse".
+    static func item(
+        _ words: ArraySlice<String>, said: LiveSpeechTokens, at start: Int, for action: Action, isPlainlyAsked: Bool = false
+    ) -> (which: Which, thing: Thing, isUnpointed: Bool)? {
         var rest = words
         var isPointed = false
         var steps = 0
@@ -362,51 +370,78 @@ extension ItemRequest {
             // "Curte isso", "like this". A bare "salva isso" is the file as much as the item.
             guard let last = words.last, pronouns.contains(last), action != .save || said.words[start...].contains(where: explicit.contains)
             else { return nil }
-            return (.this, .item)
+            return (.this, .item, false)
         }
-        if action == .follow, rest.count == 1, people.contains(first) { return (.this, .account) }
+        if action == .follow, rest.count == 1, people.contains(first) { return (.this, .account, false) }
 
-        // "O primeiro post", "o post 2", "o último vídeo".
+        // "O primeiro post", "o post 2", "o último vídeo", "o primeiro post de cima".
         if let position = ordinals[first], rest.count >= 2 {
-            guard let (thing, used) = noun(rest.dropFirst(), for: action), used + 1 == rest.count else { return nil }
-            return (.position(position), thing)
+            guard let (thing, used) = noun(rest.dropFirst(), for: action) else { return nil }
+            let after = rest.dropFirst(used + 1)
+            guard after.isEmpty || position > 0 && Place(after) == .top else { return nil }
+            return (.position(position), thing, false)
         }
+        // "O outro post", "the top post", "the video right below" is said after it.
+        if let place = placeBefore(first), let (thing, used) = noun(rest.dropFirst(), for: action), used + 1 == rest.count { return (.place(place), thing, false) }
         // "Debora's post".
         if let owner = rest.firstIndex(of: "s"), owner > rest.startIndex, let (thing, used) = noun(rest[(owner + 1)...], for: action),
            owner + 1 + used == rest.endIndex, isAName(rest[..<owner]) {
-            return (.of(Array(rest[..<owner])), thing)
+            return (.of(Array(rest[..<owner])), thing, false)
         }
         guard let (thing, used) = noun(rest, for: action) else {
             guard action == .follow, isWrittenAsAName(rest, said: said, at: start) else { return nil }
-            return (.of(rest.filter { !linking.contains($0) }), .account)
+            return (.of(rest.filter { !linking.contains($0) }), .account, false)
         }
         let after = rest.dropFirst(used)
         guard let next = after.first else {
             // "Curte o vídeo" may be the film: "esse vídeo" is the one on the screen.
-            return isPointed || plain.contains(first) ? (.this, thing) : nil
+            return isPointed || isPlainlyAsked || plain.contains(first) || steps > 0 && thing == .post ? (.this, thing, !isPointed) : nil
         }
+        // "O post de cima", "esse vídeo lá embaixo", "the post at the top".
+        if let place = Place(after) { return (.place(place), thing, false) }
         if after.count <= 2, let number = ordinals[after.last ?? ""] ?? after.last.flatMap(Int.init), (1...20).contains(number) || number == last,
            after.count == 1 || ["numero", "number"].contains(next) {
-            return (.position(number), thing)
+            return (.position(number), thing, false)
         }
-        return qualifier(after).map { ($0, thing) }
+        return qualifier(after, for: action).map { ($0, thing, false) }
     }
 
-    /// "Da Débora", "que fala do foguete", "sobre o foguete", "by Débora", "that mentions the rocket".
-    private static func qualifier(_ words: ArraySlice<String>) -> Which? {
+    /// "Curte o de baixo", "dá like no segundo", "salva o do Davi", "like the top one": the item is said and its noun is not, as in the
+    /// answer to a question. A name with no mark ("curte Davi") and "esse" alone are words of any talk.
+    private static func withNoNoun(
+        _ object: ArraySlice<String>, said: LiveSpeechTokens, at start: Int, for opening: Opening
+    ) -> (which: Which, thing: Thing, isUnpointed: Bool)? {
+        guard opening.action != .follow, opening.after.isEmpty,
+              case let .which(which)? = ItemAnswer.read(said.text(of: (start + object.startIndex)..<(start + object.endIndex)), for: opening.action, isOpen: false)
+        else { return nil }
+        // "Dá like de baixo" lost only its article; "salva do Davi" says what is his, and not which.
+        if which.name != nil, !object.contains("s"), !["o", "a", "no", "na", "ao", "the", "esse", "essa"].contains(object.first ?? "") { return nil }
+        // "It's like the last one", "like the other one" compare two things as often as they ask.
+        if said.words[start] == "like", which == .position(last) || which == .place(.other) { return nil }
+        return (which, .item, false)
+    }
+
+    /// "Da Débora", "que fala do foguete", "sobre o foguete", "com a foto do gato", "by Débora", "that mentions the rocket".
+    static func qualifier(_ words: ArraySlice<String>, for action: Action) -> Which? {
         var rest = words
         var isAbout = false
         if ["que", "that", "which"].contains(rest.first ?? "") {
             guard rest.count >= 3, telling.contains(rest[rest.startIndex + 1]) else { return nil }
             rest.removeFirst(2)
             isAbout = true
-        } else if ["sobre", "about"].contains(rest.first ?? "") {
+        } else if ["sobre", "about"].contains(rest.first ?? "") || action != .comment && ["com", "with"].contains(rest.first ?? "") {
             rest.removeFirst()
             isAbout = true
         } else if ["da", "do", "de", "das", "dos", "by", "from"].contains(rest.first ?? "") {
             rest.removeFirst()
         } else { return nil }
-        while let first = rest.first, linking.contains(first) || ["sobre", "about", "no", "na", "em"].contains(first) { rest.removeFirst() }
+        while let first = rest.first, linking.contains(first) || ["sobre", "about", "no", "na", "em", "um", "uma", "1", "an"].contains(first) { rest.removeFirst() }
+        // "O post da foto do gato": what is in the picture, which the page may not call one.
+        if let first = rest.first, rest.count > 1, action != .follow, [.photo, .video].contains(nouns[first]) {
+            rest.removeFirst()
+            isAbout = true
+            while let first = rest.first, rest.count > 1, linking.contains(first) || ["com", "with"].contains(first) { rest.removeFirst() }
+        }
         let name = rest.filter { !linking.contains($0) }
         guard isAName(rest), !name.isEmpty else { return nil }
         return isAbout ? .about(name) : .of(name)
@@ -443,6 +478,8 @@ extension ItemRequest {
             // "Segue esse post" follows a talk, which no button here means.
             return nil
         }
+        // Nobody likes a gas station: after such a verb it is a post, written as it was heard.
+        if [.like, .repost].contains(action), LiveSpeechTokens.heardForPost.contains(first) { return (.post, 1) }
         guard let thing = nouns[first], thing != .email || action == .save else { return nil }
         return (thing, 1)
     }
@@ -463,16 +500,18 @@ extension ItemRequest {
     ]
     private static let people: Set<String> = ["ele", "ela", "him", "her", "them"]
 
-    private static let leading: Set<String> = ["em", "no", "na", "ao", "a", "o", "do", "da", "de", "pra", "pro", "para", "to", "on", "in", "from", "off", "at", "the", "of"]
+    private static let leading: Set<String> = ["em", "no", "na", "ao", "a", "o", "do", "da", "de", "pra", "pro", "para", "to", "on", "in", "from", "off", "at", "the", "of",
+                                              // "Curte ali o post", "salva pra mim o de baixo".
+                                              "ali", "la", "ai", "aqui", "mim"]
     private static let pointing: Set<String> = [
         "esse", "essa", "este", "esta", "isso", "isto", "nesse", "nessa", "neste", "nesta", "nisso", "nisto", "desse", "dessa", "deste", "desta",
-        "disso", "disto", "this", "that", "it",
+        "disso", "disto", "aquele", "aquela", "naquele", "naquela", "daquele", "daquela", "this", "that", "it",
     ]
     private static let pronouns: Set<String> = ["isso", "isto", "nisso", "nisto", "disso", "disto", "this", "that", "it"]
     /// Words of keeping an item, which no file is kept with.
     private static let explicit: Set<String> = kept.union(["bookmark", "favorita", "favorite", "favoritar", "unsave", "unbookmark", "desfavorita", "salvos", "saved"])
     static let linking: Set<String> = ["o", "a", "os", "as", "do", "da", "de", "dos", "das", "the", "of"]
-    private static let telling: Set<String> = ["fala", "falam", "diz", "menciona", "cita", "trata", "conta", "mostra", "says", "mentions", "talks", "shows"]
+    private static let telling: Set<String> = ["fala", "falam", "diz", "menciona", "cita", "trata", "conta", "mostra", "tem", "says", "mentions", "talks", "shows", "has"]
     private static let neverInAName: Set<String> = [
         "e", "and", "que", "se", "if", "quando", "when", "depois", "then", "amanha", "tomorrow", "nao", "not", "ou", "or", "mas", "but", "para", "pra",
         "to", "todos", "todas", "all", "every", "cada", "frente", "adiante", "instrucoes", "instructions",
@@ -552,6 +591,8 @@ extension ItemRequest {
             if !goesOn { return end }
         }
         guard isIn else { return nil }
+        // "No post de baixo que lindo", "on the post below nice shot": the place says by itself where the item ends.
+        if let (_, used) = noun(words[index...], for: .comment), let placed = Place.opening(words[(index + used)...]) { return index + used + placed }
         // A name has no end of its own: only where the recognizer heard a pause.
         for end in (head + 1)...words.count {
             let isMarked = end == words.count || said.tokens[end - 1].punctuationAfter || marks.contains(words[end]) || words[end] == "com"
@@ -753,13 +794,13 @@ extension ItemRequest {
         ["por", "favor"], ["pra", "mim"], ["para", "mim"], ["for", "me"], ["please"], ["agora"], ["now"], ["ai"], ["aqui"], ["here"], ["pfv"],
     ]
 
-    private static func afterLeadIns(_ words: [String]) -> Int {
+    static func afterLeadIns(_ words: [String]) -> Int {
         var start = 0
         while let lead = leadIns.first(where: { words[start...].starts(with: $0) }) { start += lead.count }
         return start
     }
 
-    private static func beforeCourtesy(_ words: [String], from start: Int) -> Int {
+    static func beforeCourtesy(_ words: [String], from start: Int) -> Int {
         var end = words.count
         while let courtesy = courtesies.first(where: { end - $0.count > start && Array(words[(end - $0.count)..<end]) == $0 }) { end -= courtesy.count }
         return end
@@ -826,12 +867,20 @@ extension LiveSpeechTokens {
         for index in tokens.indices where Self.heardForPost.contains(words[index]) {
             let isPointed = index > 0 && Self.pointed.contains(words[index - 1])
             let isSomebodys = index + 2 < words.count && ["da", "do"].contains(words[index + 1])
-            if isPointed || isSomebodys || words[index] == "posth" { tokens[index].word = "post" }
+            if isPointed || isSomebodys || words[index] == "posth" || Self.isPlaced(index, in: heard) { tokens[index].word = "post" }
         }
         self.text = heard.text
         self.tokens = tokens
     }
 
-    private static let heardForPost: Set<String> = ["posto", "poste", "poco", "pulso", "push", "posth"]
+    /// "O posto de baixo", "o outro posto", "o primeiro posto": one of the few in sight, and not where the car is filled.
+    private static func isPlaced(_ index: Int, in heard: LiveSpeechTokens) -> Bool {
+        let words = heard.words
+        if index > 0, ItemRequest.ordinals[words[index - 1]] != nil || ItemRequest.placeBefore(words[index - 1]) != nil { return true }
+        let end = (index..<words.count).first { heard.tokens[$0].punctuationAfter }.map { $0 + 1 } ?? words.count
+        return index + 1 < end && (ItemRequest.Place(words[(index + 1)..<end]) != nil || ItemRequest.Place.opening(words[(index + 1)..<end]) != nil)
+    }
+
+    static let heardForPost: Set<String> = ["posto", "poste", "poco", "pulso", "push", "posth"]
     private static let pointed: Set<String> = ["esse", "este", "nesse", "neste", "desse", "deste"]
 }

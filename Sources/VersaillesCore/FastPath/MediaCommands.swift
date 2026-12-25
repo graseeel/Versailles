@@ -55,6 +55,10 @@ enum MediaCommands {
         guard let verb = words.first, pauseVerbs.contains(verb) else { return false }
         var index = 1
         while index < words.count, determiners.contains(words[index]) { index += 1 }
+        // "Pausa o de baixo", "pause the other one": one of the players in sight. "Para" goes on being for the assistant.
+        if index > 1, ["pausa", "pausar", "pause"].contains(verb), ItemRequest.Place(words[index...]) != nil { return true }
+        // "Pausa o outro vídeo", "pause the bottom video".
+        if index + 1 < words.count, ItemRequest.placeBefore(words[index]) != nil || ItemRequest.ordinals[words[index]] != nil { index += 1 }
         return index < words.count && (mediaNouns.contains(words[index]) || soundNouns.contains(words[index]))
     }
 
@@ -175,15 +179,22 @@ enum MediaCommands {
         "coloca", "coloque", "poe", "ponha", "bota", "deixa", "deixe", "entra", "entre", "entrar", "ativa",
         "ative", "liga", "faz", "faca", "abre", "vai", "em", "no", "na", "da", "do", "de", "modo", "pra", "para",
         "o", "a", "isso", "isto", "enter", "go", "make", "it", "put", "switch", "to", "into", "in", "mode", "on",
-        "the", "this", "of", "tela", "cheia", "full", "screen",
+        "the", "this", "of", "tela", "cheia", "full", "screen", "toda", "inteira", "whole", "mim", "me", "clipe",
     ]
+    /// The ways to say it. "A tela toda" is only where something goes: "fecha a tela toda" leaves no player.
+    static let wholeScreen: [[String]] = [["tela", "cheia"], ["full", "screen"], ["tela", "toda"], ["tela", "inteira"], ["toda", "a", "tela"], ["whole", "screen"]]
+    /// Verbs of seeing something larger, or at all, which only the words above make a request of this.
+    static let showingVerbs = ActionVerbs.forms(["ampliar", "expandir", "aumentar", "assistir", "abrir", "ver"])
+        .union(["quero", "ver", "show", "watch", "play", "view", "expand", "open", "see"])
 
     private static func fullScreen(_ words: [String]) -> ScreenIntent? {
-        let hasPhrase = contains(words, ["tela", "cheia"]) || contains(words, ["full", "screen"])
-        guard hasPhrase else { return nil }
+        guard let phrase = wholeScreen.first(where: { contains(words, $0) }) else { return nil }
         let rest = words.filter { !mediaNouns.contains($0) }
-        guard only(rest, fullScreenFiller.union(exitVerbs)) else { return nil }
+        guard only(rest, fullScreenFiller.union(determiners).union(putVerbs).union(showingVerbs).union(exitVerbs)) else { return nil }
         let exits = words.contains { exitVerbs.contains($0) }
+        if phrase != ["tela", "cheia"], phrase != ["full", "screen"] {
+            guard !exits, words.first.map({ putVerbs.contains($0) || showingVerbs.contains($0) || ["make", "put"].contains($0) }) == true else { return nil }
+        }
         // "turn off full screen" exits; "turn on full screen" enters.
         if words.contains("turn") { return .fullScreen(enter: !words.contains("off")) }
         return .fullScreen(enter: !exits)

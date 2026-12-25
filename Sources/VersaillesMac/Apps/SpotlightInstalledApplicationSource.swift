@@ -570,6 +570,8 @@ final class SpotlightScanSerializer: @unchecked Sendable {
     private var tail: Task<[InstalledApp], Error>?
 
     func scan(_ body: @escaping @Sendable () async throws -> [InstalledApp]) async throws -> [InstalledApp] {
+        // A caller already cancelled must not create the task: it can start before the handler below cancels it.
+        try Task.checkCancellation()
         let task = lock.withLock { () -> Task<[InstalledApp], Error> in
             let previous = tail
             let task = Task {

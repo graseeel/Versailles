@@ -80,7 +80,9 @@ struct SpotlightInstalledApplicationSourceTests {
         #expect(events.values == ["first-end", "second-end"])
     }
 
+    @available(macOS 15, *)
     @Test(.timeLimit(.minutes(5))) func cancellingQueuedScanSkipsItsBodyAndReleasesNext() async throws {
+        let executor = OneJobAtATimeExecutor()
         let serializer = SpotlightScanSerializer()
         let gate = SerializerTestGate()
         let events = LockedEvents()
@@ -93,12 +95,14 @@ struct SpotlightInstalledApplicationSourceTests {
             }
         }
         await gate.waitUntilFirstStarted()
-        let cancelled = Task {
+        let cancelled = Task(executorPreference: executor) {
             try await serializer.scan {
                 events.append("cancelled-ran")
                 return []
             }
         }
+        // Cancelled any earlier, it could still be on its way into the queue.
+        await executor.waitForQueuedJobs()
         let last = Task {
             try await serializer.scan {
                 events.append("last-ran")
@@ -111,6 +115,41 @@ struct SpotlightInstalledApplicationSourceTests {
         _ = try? await cancelled.value
         _ = try await last.value
         #expect(events.values == ["last-ran"])
+    }
+
+    @available(macOS 15, *)
+    @Test(.timeLimit(.minutes(5))) func alreadyCancelledScanIsRefusedWithoutQueueing() async throws {
+        let executor = OneJobAtATimeExecutor()
+        let serializer = SpotlightScanSerializer()
+        let gate = SerializerTestGate()
+        let events = LockedEvents()
+
+        let first = Task {
+            try await serializer.scan {
+                await gate.markFirstStarted()
+                await gate.waitUntilOpen()
+                return []
+            }
+        }
+        await gate.waitUntilFirstStarted()
+        let late = Task(executorPreference: executor) {
+            withUnsafeCurrentTask { $0?.cancel() }
+            do {
+                _ = try await serializer.scan {
+                    events.append("late-ran")
+                    return []
+                }
+            } catch {
+                events.append("late-refused")
+            }
+        }
+        await executor.waitForQueuedJobs()
+        // Refused with the read ahead still running: nothing of this scan is left to start later.
+        #expect(events.values == ["late-refused"])
+        await gate.open()
+        _ = try await first.value
+        await late.value
+        #expect(events.values == ["late-refused"])
     }
 
     @Test(.timeLimit(.minutes(5))) func cancellingActiveScanCancelsBodyAndReleasesNext() async throws {
@@ -475,6 +514,22 @@ private final class LockedEvents: @unchecked Sendable {
 
     func append(_ event: String) {
         lock.withLock { stored.append(event) }
+    }
+}
+
+/// Runs one job at a time, in order. A block queued behind a task's first job therefore runs once that task
+/// has finished or suspended, which tells a test how far it got without waiting on the clock.
+@available(macOS 15, *)
+private final class OneJobAtATimeExecutor: TaskExecutor {
+    private let queue = DispatchQueue(label: "spotlight-serializer-test")
+
+    func enqueue(_ job: consuming ExecutorJob) {
+        let job = UnownedJob(job)
+        queue.async { job.runSynchronously(on: self.asUnownedTaskExecutor()) }
+    }
+
+    func waitForQueuedJobs() async {
+        await withCheckedContinuation { continuation in queue.async { continuation.resume() } }
     }
 }
 

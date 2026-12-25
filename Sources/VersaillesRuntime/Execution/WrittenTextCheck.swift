@@ -37,6 +37,12 @@ enum WrittenTextCheck {
         return current.isEmpty || current == folded(before ?? "")
     }
 
+    /// An editor that draws its own text (VS Code) takes the keys in a field of no size, which is always empty.
+    static func tellsNothing(_ field: ScreenElement, now: String?) -> Bool {
+        guard now?.isEmpty == true, let size = field.frame?.size else { return false }
+        return size.width <= 0 || size.height <= 0
+    }
+
     /// Lowercased letters and digits only, without accents.
     static func folded(_ text: String) -> String {
         let decomposed = text.lowercased().decomposedStringWithCanonicalMapping

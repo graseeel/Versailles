@@ -161,6 +161,19 @@ struct WrittenTextReadbackTests {
         #expect(await set.setValue("Marina").outcome == .success)
     }
 
+    @Test("A field of no size is where an editor takes the keys, not where its text is: empty says nothing")
+    func aFieldOfNoSizeTellsNothing() async {
+        var hidden = field()
+        hidden.frame = Rect(x: 40, y: 80, width: 0, height: 19)
+        let empty = WrittenFieldReading.read(value: "", isFocused: true)
+        #expect(await ReadBackHarness(target: hidden, answers: [empty]).type("Marina").outcome == .success)
+        // The focus left, or nothing was typed: still what it was.
+        let left = ReadBackHarness(target: hidden, answers: [.read(value: "", isFocused: false)])
+        #expect(failureReason(await left.type("Marina")).map(ActionExecutor.isTextNotKept) == true)
+        let set = ReadBackHarness(target: hidden, answers: [empty])
+        #expect(failureReason(await set.setValue("Marina")).map(ActionExecutor.isTextNotKept) == true)
+    }
+
     @Test("A sum typed with its = is not looked for: the result takes its place, and may be the one already there")
     func aSumLeavesItsResult() async {
         let again = ReadBackHarness(target: field(value: "144"), answers: [.read(value: "144", isFocused: true)])

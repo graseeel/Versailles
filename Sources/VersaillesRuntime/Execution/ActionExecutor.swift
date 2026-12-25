@@ -1961,7 +1961,8 @@ public struct ActionExecutor: Sendable {
                 logSink?.log(.info, category: "ActionExecutor", "written text not read back element=\(field.id.rawValue)")
                 return nil
             }
-            guard case let .read(value, isFocused) = reading else { return nil }
+            guard case let .read(answer, isFocused) = reading else { return nil }
+            let value = typed && WrittenTextCheck.tellsNothing(field, now: answer) ? nil : answer
             let lost: Bool
             if let value {
                 lost = WrittenTextCheck.isLost(written: text, before: before, now: value)

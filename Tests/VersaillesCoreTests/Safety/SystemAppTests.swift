@@ -31,6 +31,9 @@ struct SystemAppTests {
         (#"C:\Program Files\WindowsApps\Microsoft.OutlookForWindows_1.0_x64__8wekyb3d8bbwe\olk.exe"#, false),
         (#"C:\Program Files\WindowsApps\Microsoft.WindowsCalculator_11.0_x64__otherpub\CalculatorApp.exe"#, false),
         (#"C:\Program Files\WindowsApps\Microsoft.WindowsCalculator_11.0\CalculatorApp.exe"#, false),
+        // The same folder name anywhere else is anyone's to create, and deeper inside WindowsApps is not the package itself.
+        (#"C:\Users\Ana\Downloads\Microsoft.WindowsCalculator_1__8wekyb3d8bbwe\cmd.exe"#, false),
+        (#"C:\Program Files\WindowsApps\Outro_1.0_x64__8wekyb3d8bbwe\Microsoft.WindowsCalculator_11.0_x64__8wekyb3d8bbwe\CalculatorApp.exe"#, false),
     ])
     func storePackages(_ identifier: String, _ isSystem: Bool) {
         #expect(KnownApplications.isSystemStoreProgram(identifier) == isSystem, "\(identifier)")

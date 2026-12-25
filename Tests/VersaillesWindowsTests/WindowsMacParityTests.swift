@@ -263,8 +263,8 @@ import VersaillesPlatform
     @Test func systemProgramsSignedThroughTheCatalog() async throws {
         let system32 = #"C:\Windows\System32"#
         let programs = [
-            #"C:\Windows\explorer.exe"#, system32 + #"\\notepad.exe"#, system32 + #"\\taskmgr.exe"#,
-            system32 + #"\\cmd.exe"#, system32 + #"\\mmc.exe"#,
+            #"C:\Windows\explorer.exe"#, system32 + #"\notepad.exe"#, system32 + #"\taskmgr.exe"#,
+            system32 + #"\cmd.exe"#, system32 + #"\mmc.exe"#,
             #"C:\Program Files (x86)\Microsoft\Edge\Application\msedge.exe"#,
         ]
         for path in programs {
@@ -289,7 +289,7 @@ import VersaillesPlatform
             let declared = await ApplicationDeclaration.installed(AppRef(bundleID: path, name: "App", pid: 1))
             #expect(declared?.isSystemProgram == true, "\(path): \(String(describing: declared))")
         }
-        let notepad = system32 + #"\\notepad.exe"#
+        let notepad = system32 + #"\notepad.exe"#
         let first = ContinuousClock.now
         _ = await ApplicationDeclaration.installed(AppRef(bundleID: notepad, name: "Notepad", pid: 1))
         let firstTook = first.duration(to: .now)

@@ -111,13 +111,26 @@ public enum KnownApplications {
         "microsoft.windowscalculator_", "microsoft.windowsnotepad_",
     ]
 
-    /// Whether `identifier` lives in one of `systemStorePackagePrefixes` with the `__8wekyb3d8bbwe` publisher suffix.
+    /// Whether `identifier` is a program of one of `systemStorePackagePrefixes` with the `__8wekyb3d8bbwe`
+    /// publisher suffix, in the folder right after `<drive>:\Program Files\WindowsApps\` — the only place
+    /// Windows protects. The same folder named deeper in a path (Downloads, or nested inside WindowsApps)
+    /// is anyone's to create, and counts for nothing.
     public static func isSystemStoreProgram(_ identifier: String?) -> Bool {
         guard let id = identifier?.lowercased() else { return false }
-        return id.split(separator: "\\").contains { segment in
-            segment.hasSuffix("__8wekyb3d8bbwe")
-                && systemStorePackagePrefixes.contains(where: { segment.hasPrefix($0) })
+        let folder = #"program files\windowsapps\"#
+        let afterWindowsApps: Substring
+        if let root = [#"%systemroot\"#, #"%windir\"#].first(where: { id.hasPrefix($0 + folder) }) {
+            afterWindowsApps = id.dropFirst(root.count + folder.count)
+        } else {
+            // `<drive>:\Program Files\WindowsApps\`: a letter, a colon, then the folder.
+            guard id.count > 3 + folder.count, id.first?.isLetter == true,
+                  id[id.index(after: id.startIndex)] == ":",
+                  id.dropFirst(3).hasPrefix(folder) else { return false }
+            afterWindowsApps = id.dropFirst(3 + folder.count)
         }
+        guard let segment = afterWindowsApps.split(separator: "\\").first else { return false }
+        return segment.hasSuffix("__8wekyb3d8bbwe")
+            && systemStorePackagePrefixes.contains(where: { segment.hasPrefix($0) })
     }
 
     /// Whether `identifier` is of one of the system's own applications: Apple's there, a program of the Windows

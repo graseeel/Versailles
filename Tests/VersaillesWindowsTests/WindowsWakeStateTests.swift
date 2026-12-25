@@ -217,4 +217,35 @@ struct WindowsWakeStateTests {
         await settle()
         #expect(!wake.isLent && wake.controller?.isIdle == true && clock.pending(atLeast: .seconds(20)) == 0)
     }
+
+    @Test("not listening notice runs once per reason after a request ends")
+    func notListeningNoticeRunsOnceAfterARequest() async throws {
+        var notices: [WakeUnavailability] = []
+        wake.tellNotListening = { [wake] in
+            if let reason = wake.notListening.reason(wake.status.unavailability, isSolvingItself: wake.status.downloadProgress != nil) {
+                notices.append(reason)
+                wake.notListening.wasSaid(reason)
+            }
+        }
+        missing.value = .speechModelNotInstalled
+        wake.apply(settings(name: true))
+        await settle()
+        #expect(notices.isEmpty, "nothing is said before a request ends")
+
+        wake.requestStarted(opensMicrophone: false)
+        await settle()
+        await wake.requestEnded(goesOn: true)
+        await waitWhile { clock.pending(atLeast: .milliseconds(350)) == 0 }
+        clock.advance(by: .milliseconds(400))
+        await waitWhile { notices.isEmpty }
+        #expect(notices == [.speechModelNotInstalled])
+
+        wake.requestStarted(opensMicrophone: false)
+        await settle()
+        await wake.requestEnded(goesOn: true)
+        await waitWhile { clock.pending(atLeast: .milliseconds(350)) == 0 }
+        clock.advance(by: .milliseconds(400))
+        await settle()
+        #expect(notices == [.speechModelNotInstalled], "the same reason is not repeated")
+    }
 }

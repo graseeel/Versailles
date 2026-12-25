@@ -40,10 +40,6 @@ TabSearchSurface: T48
 Addressing: V26
 HeardVoice: V22d
 NameInTheSound: V24
-NotListeningNotice: V32
-RecentConversation.mayGoOn(): V29
-SessionCoordinator.Dependencies.mayTakeWordsInDoubt: V29
-SessionCoordinator.stop(quietly:): V29
 TargetHere: V30
 VoicePipeline.expectVoice(): V22d
 SecondReader.measure: V22d
@@ -58,12 +54,8 @@ WakeActivation.voiceSince: V22d
 WakeActivation.wordTimes: V22d
 WakeController.callGivenUp(): V22c
 WakeController.isItsTargetHere: V30
-WakeController.mayGoOn: V29
-WakeController.nobodyCalls(): V22c
 WakeController.secondReader: V22d
-WakeController.takenBack: V31
 WakeController.transcripts: V22c
-WakeController.wordsInDoubtTaken(): V31
 WakeListener.settle(): V22c
 
 [8c the rest of the voice, for whoever comes first]

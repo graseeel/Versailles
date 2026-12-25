@@ -21,6 +21,11 @@ final class WindowsWakeState {
     private var pressesTold = 0
     /// The pill shown as soon as the name is heard.
     var earlyCall = WindowsEarlyCall()
+    /// Words heard in the open window that only the model can tell whom they are for.
+    private(set) lazy var inDoubt = WordsInDoubt(ended: { [weak self] in self?.onSettled() })
+    /// Tells the pill once per reason after a request when calling by voice cannot run.
+    var notListening = NotListeningNotice()
+    var tellNotListening: @MainActor () -> Void = {}
 
     private(set) var controller: WakeController?
     /// What the person chose.
@@ -40,7 +45,15 @@ final class WindowsWakeState {
             windowChanged(until)
             if until == nil { self?.giveBackOnceItIsOver() }
         }
-        controller.rested = { [weak self] in self?.giveBackOnceItIsOver() }
+        controller.rested = { [weak self] in
+            self?.giveBackOnceItIsOver()
+            self?.onSettled()
+        }
+    }
+
+    private func onSettled() {
+        guard !inDoubt.areJudged, controller?.requestRunning != true else { return }
+        tellNotListening()
     }
 
     func apply(_ settings: WakeSettings) {
@@ -71,6 +84,7 @@ final class WindowsWakeState {
 
     func requestStarted(opensMicrophone: Bool) {
         earlyCall.taken()
+        inDoubt.leave()
         guard let controller else { return }
         isSpoken = opensMicrophone
         controller.requestStarted(opensMicrophone: opensMicrophone)
@@ -79,6 +93,7 @@ final class WindowsWakeState {
     /// `goesOn`: there was a request, and the person may want to say another one.
     func requestEnded(goesOn: Bool) async {
         guard let controller else { return }
+        if goesOn { notListening.aRequestEnded() }
         let hears = hearsHere()
         if !goesOn {
             // With the name off, and no window to come, it does not listen even for a moment.
@@ -100,6 +115,7 @@ final class WindowsWakeState {
 
     func shutdown() {
         isLent = false
+        inDoubt.leave()
         setTesting(false)
         controller?.shutdown()
     }

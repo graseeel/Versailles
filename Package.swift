@@ -56,6 +56,7 @@ var targets: [Target] = [
 let sharedVoice: [String] = [
     "VersaillesMac/AppShell/HeardVoice.swift",
     "VersaillesMac/AppShell/HeldAnswer.swift",
+    "VersaillesMac/AppShell/InvocationGate.swift",
     "VersaillesMac/AppShell/InvocationLiveSpeech.swift",
     "VersaillesMac/AppShell/InvocationTurns.swift",
     "VersaillesMac/AppShell/InvocationVoice.swift",
@@ -63,6 +64,7 @@ let sharedVoice: [String] = [
     "VersaillesMac/AppShell/ShortcutHold.swift",
     "VersaillesMac/AppShell/TurnCompletion.swift",
     "VersaillesMac/AppShell/WakeController.swift",
+    "VersaillesMac/AppShell/WordsInDoubt.swift",
     "VersaillesMac/Audio/CleanSpeech.swift",
     "VersaillesMac/Audio/EchoCanceller.swift",
     "VersaillesMac/Audio/ListeningVolume.swift",

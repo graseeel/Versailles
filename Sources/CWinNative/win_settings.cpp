@@ -847,7 +847,7 @@ int placeFlow(std::vector<Item>& items, int left, int right, int startY, bool tw
                 edge -= width + s(k > first && isIcon(control) && isIcon(items[k - 1]) ? kPad / 2 : kPad); // of the same family
                 tallest = (std::max)(tallest, height);
             }
-            const int room = (std::max)(1, edge + (first == end ? s(kPad) : 0) - x);
+            const int room = (std::max)(1, edge - x); // the words keep the same margin on the right as on the left
             const SIZE title = measure(item.text, Body, room), below = measure(detail.text, Small, room);
             const int text = title.cy + below.cy + (progress ? s(11) : 0);
             const int height = (std::max)(s(52), (std::max)(text, tallest) + s(20));

@@ -99,8 +99,8 @@ Credential Manager, or a mapped env var) or a local OpenAI-compatible server.
 - **Input**: `SendInput` with an agent tag in `dwExtraInfo`, Mac-to-Windows
   shortcut translation (`Cmd+Q` → `Alt+F4`, full screen → `F11`, back →
   `Alt+Left`, others with `Ctrl`), and `WH_KEYBOARD_LL`/`WH_MOUSE_LL` hooks
-  that report real user activity (clicks, keys and Esc×2 interrupt; mouse move
-  alone does not).
+  that report real user activity (mouse moves, clicks, keys and Esc×2
+  interrupt).
 - **Apps**: `WindowsApplicationController` + `InstalledAppsCatalog` (Store
   packages, `App Paths`, Start Menu shortcuts, system apps with localized
   aliases), URL scheme allow-listing (`http`, `https`, `mailto`), browser

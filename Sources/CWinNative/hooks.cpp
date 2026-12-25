@@ -18,8 +18,18 @@
 
 namespace {
 
-constexpr double kMoveMinDistancePx = 3.0;
-constexpr auto kMoveMinInterval = std::chrono::milliseconds(40);
+// Windows 96 DPI SM_CXDRAG is 4x4 (diagonal 5.66 px) and peak-to-peak +-2 px
+// optical sensor jitter also reaches sqrt(32) ~ 5.66 px; 6.0 px stays above
+// both while still firing on any intentional hand movement.
+constexpr double kMoveMinDistancePx = 6.0;
+constexpr int64_t kMoveMinIntervalMs = 40;
+constexpr int64_t kMoveIdleResetMs = 500;
+
+int64_t steadyTimeMs() {
+    return std::chrono::duration_cast<std::chrono::milliseconds>(
+               std::chrono::steady_clock::now().time_since_epoch())
+        .count();
+}
 
 // In the order of the bits of versailles_win_hooks_held_modifiers.
 constexpr int kModifiers[] = {VK_LSHIFT, VK_RSHIFT, VK_LCONTROL, VK_RCONTROL, VK_LMENU, VK_RMENU, VK_LWIN, VK_RWIN};
@@ -56,11 +66,7 @@ struct HookWatcher {
     uintptr_t agentTag = 0;
     versailles_win_input_callback callback = nullptr;
     void* context = nullptr;
-    // Move-throttle state; only touched on the hook thread.
-    bool hasLastMove = false;
-    LONG lastMoveX = 0;
-    LONG lastMoveY = 0;
-    std::chrono::steady_clock::time_point lastMoveTime{};
+    versailles_win_mouse_filter mouseFilter{};
 };
 
 thread_local HookWatcher* t_hookWatcher = nullptr;
@@ -71,9 +77,9 @@ bool keyboardIsInjectedOrOurs(const KBDLLHOOKSTRUCT* kb, uintptr_t agentTag) {
     return agentTag != 0 && kb->dwExtraInfo == agentTag;
 }
 
-bool mouseIsInjectedOrOurs(const MSLLHOOKSTRUCT* ms, uintptr_t agentTag) {
-    if ((ms->flags & (LLMHF_INJECTED | LLMHF_LOWER_IL_INJECTED)) != 0) return true;
-    return agentTag != 0 && ms->dwExtraInfo == agentTag;
+bool mouseIsInjectedOrOurs(uint32_t flags, uintptr_t extraInfo, uintptr_t agentTag) {
+    if ((flags & (LLMHF_INJECTED | LLMHF_LOWER_IL_INJECTED)) != 0) return true;
+    return agentTag != 0 && extraInfo == agentTag;
 }
 
 LRESULT CALLBACK keyboardProc(int nCode, WPARAM wParam, LPARAM lParam) {
@@ -106,33 +112,18 @@ LRESULT CALLBACK mouseProc(int nCode, WPARAM wParam, LPARAM lParam) {
     HookWatcher* watcher = t_hookWatcher;
     if (nCode == HC_ACTION && watcher && watcher->callback) {
         const auto* ms = reinterpret_cast<const MSLLHOOKSTRUCT*>(lParam);
-        if (!mouseIsInjectedOrOurs(ms, watcher->agentTag)) {
-            if (wParam == WM_LBUTTONDOWN || wParam == WM_RBUTTONDOWN || wParam == WM_MBUTTONDOWN) {
-                watcher->callback(2, static_cast<double>(ms->pt.x), static_cast<double>(ms->pt.y),
-                                  unixTimeMs(), watcher->context);
-                watcher->lastMoveTime = std::chrono::steady_clock::now();
-            } else if (wParam == WM_MOUSEMOVE) {
-                const auto now = std::chrono::steady_clock::now();
-                if (!watcher->hasLastMove) {
-                    // First observed move only establishes the baseline;
-                    // comparing against (0,0) would emit a phantom move.
-                    watcher->lastMoveX = ms->pt.x;
-                    watcher->lastMoveY = ms->pt.y;
-                    watcher->hasLastMove = true;
-                    watcher->lastMoveTime = now;
-                } else {
-                    const double dx = static_cast<double>(ms->pt.x - watcher->lastMoveX);
-                    const double dy = static_cast<double>(ms->pt.y - watcher->lastMoveY);
-                    const bool movedFar = (dx * dx + dy * dy) >= kMoveMinDistancePx * kMoveMinDistancePx;
-                    if (movedFar && now - watcher->lastMoveTime >= kMoveMinInterval) {
-                        watcher->callback(1, static_cast<double>(ms->pt.x), static_cast<double>(ms->pt.y),
-                                          unixTimeMs(), watcher->context);
-                        watcher->lastMoveX = ms->pt.x;
-                        watcher->lastMoveY = ms->pt.y;
-                        watcher->lastMoveTime = now;
-                    }
-                }
-            }
+        const int kind = versailles_win_hooks_classify_mouse(
+            &watcher->mouseFilter,
+            static_cast<uint32_t>(wParam),
+            static_cast<int32_t>(ms->pt.x),
+            static_cast<int32_t>(ms->pt.y),
+            static_cast<uint32_t>(ms->flags),
+            static_cast<uintptr_t>(ms->dwExtraInfo),
+            steadyTimeMs()
+        );
+        if (kind >= 0) {
+            watcher->callback(kind, static_cast<double>(ms->pt.x), static_cast<double>(ms->pt.y),
+                              unixTimeMs(), watcher->context);
         }
     }
     return CallNextHookEx(nullptr, nCode, wParam, lParam);
@@ -143,10 +134,14 @@ DWORD WINAPI hookThreadProc(LPVOID param) {
     t_hookWatcher = watcher;
 
     POINT cursor{};
-    GetCursorPos(&cursor);
-    watcher->lastMoveX = cursor.x;
-    watcher->lastMoveY = cursor.y;
-    watcher->lastMoveTime = std::chrono::steady_clock::now();
+    watcher->mouseFilter.agent_tag = watcher->agentTag;
+    if (GetPhysicalCursorPos(&cursor) || GetCursorPos(&cursor)) {
+        watcher->mouseFilter.has_position = 1;
+        watcher->mouseFilter.anchor_x = static_cast<int32_t>(cursor.x);
+        watcher->mouseFilter.anchor_y = static_cast<int32_t>(cursor.y);
+        watcher->mouseFilter.last_x = static_cast<int32_t>(cursor.x);
+        watcher->mouseFilter.last_y = static_cast<int32_t>(cursor.y);
+    }
 
     watcher->keyboardHook = SetWindowsHookExW(WH_KEYBOARD_LL, keyboardProc, GetModuleHandleW(nullptr), 0);
     if (watcher->includeMouse) {
@@ -325,6 +320,76 @@ void* startHooks(uintptr_t agent_tag, versailles_win_input_callback callback, vo
 } // namespace
 
 extern "C" {
+
+int versailles_win_hooks_classify_mouse(
+    versailles_win_mouse_filter* filter,
+    uint32_t message,
+    int32_t x,
+    int32_t y,
+    uint32_t flags,
+    uintptr_t extra_info,
+    int64_t now_ms
+) {
+    if (!filter) return -1;
+    if (mouseIsInjectedOrOurs(flags, extra_info, filter->agent_tag)) {
+        if (message == WM_MOUSEMOVE
+            || message == WM_LBUTTONDOWN || message == WM_LBUTTONUP
+            || message == WM_RBUTTONDOWN || message == WM_RBUTTONUP
+            || message == WM_MBUTTONDOWN || message == WM_MBUTTONUP) {
+            // Keep the anchor at where synthetic/agent input moved the cursor so a
+            // subsequent 0 px WM_MOUSEMOVE or 1-2 px jitter never looks like a jump.
+            filter->anchor_x = x;
+            filter->anchor_y = y;
+            filter->last_x = x;
+            filter->last_y = y;
+            filter->has_position = 1;
+            filter->has_last_event = 0;
+            filter->has_emitted = 0;
+        }
+        return -1;
+    }
+    if (message == WM_LBUTTONDOWN || message == WM_RBUTTONDOWN || message == WM_MBUTTONDOWN) {
+        filter->anchor_x = x;
+        filter->anchor_y = y;
+        filter->last_x = x;
+        filter->last_y = y;
+        filter->has_position = 1;
+        filter->last_event_ms = now_ms;
+        filter->has_last_event = 1;
+        return 2;
+    }
+    if (message == WM_MOUSEMOVE) {
+        if (!filter->has_position) {
+            filter->anchor_x = x;
+            filter->anchor_y = y;
+            filter->last_x = x;
+            filter->last_y = y;
+            filter->has_position = 1;
+            filter->last_event_ms = now_ms;
+            filter->has_last_event = 1;
+            return -1;
+        }
+        if (x == filter->last_x && y == filter->last_y) return -1;
+        if (filter->has_last_event && now_ms - filter->last_event_ms >= kMoveIdleResetMs) {
+            filter->anchor_x = filter->last_x;
+            filter->anchor_y = filter->last_y;
+        }
+        filter->last_x = x;
+        filter->last_y = y;
+        filter->last_event_ms = now_ms;
+        filter->has_last_event = 1;
+        const double dx = static_cast<double>(x) - static_cast<double>(filter->anchor_x);
+        const double dy = static_cast<double>(y) - static_cast<double>(filter->anchor_y);
+        if ((dx * dx + dy * dy) < kMoveMinDistancePx * kMoveMinDistancePx) return -1;
+        if (filter->has_emitted && now_ms - filter->last_emit_ms < kMoveMinIntervalMs) return -1;
+        filter->anchor_x = x;
+        filter->anchor_y = y;
+        filter->last_emit_ms = now_ms;
+        filter->has_emitted = 1;
+        return 1;
+    }
+    return -1;
+}
 
 void* versailles_win_hooks_start(uintptr_t agent_tag, versailles_win_input_callback callback, void* context) {
     return startHooks(agent_tag, callback, context, true);

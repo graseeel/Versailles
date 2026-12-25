@@ -52,6 +52,30 @@ typedef void (*versailles_win_input_callback)(
     void* context
 );
 
+typedef struct {
+    int has_position;
+    int32_t anchor_x;
+    int32_t anchor_y;
+    int32_t last_x;
+    int32_t last_y;
+    int has_last_event;
+    int64_t last_event_ms;
+    int has_emitted;
+    int64_t last_emit_ms;
+    uintptr_t agent_tag;
+} versailles_win_mouse_filter;
+
+// Returns 1=mouseMoved, 2=mouseClicked, or -1 when ignored.
+int versailles_win_hooks_classify_mouse(
+    versailles_win_mouse_filter* filter,
+    uint32_t message,
+    int32_t x,
+    int32_t y,
+    uint32_t flags,
+    uintptr_t extra_info,
+    int64_t now_ms
+);
+
 void* versailles_win_hooks_start(uintptr_t agent_tag, versailles_win_input_callback callback, void* context);
 void* versailles_win_hooks_start_keyboard(uintptr_t agent_tag, versailles_win_input_callback callback, void* context);
 void versailles_win_hooks_stop(void* handle);

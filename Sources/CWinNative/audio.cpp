@@ -1,8 +1,8 @@
 // WASAPI capture/render + SAPI speech synthesis.
 //
 // Threading model:
-//  - input: a dedicated capture thread owns the IAudioClient; stop() sets
-//    an atomic flag and joins.
+//  - input: a dedicated capture thread owns the IAudioClient and sleeps
+//    until Windows has sound for it or stop() ends it; stop() joins.
 //  - output: the caller's thread owns the IAudioClient (open/write/drain/
 //    stop/close are expected on one thread); a mutex serializes the
 //    WASAPI calls so stop() from another thread can interrupt a blocked
@@ -57,9 +57,18 @@ bool microphone(ComPtr<IMMDevice>& device) {
     return defaultEndpoint(eCapture, eCommunications, device) || defaultEndpoint(eCapture, eConsole, device);
 }
 
+// The performance counter in nanoseconds: the clock of what is heard, and of the keys.
+uint64_t hostTime() {
+    LARGE_INTEGER ticks, perSecond;
+    QueryPerformanceCounter(&ticks);
+    QueryPerformanceFrequency(&perSecond);
+    const uint64_t count = ticks.QuadPart, rate = perSecond.QuadPart;
+    return count / rate * 1'000'000'000 + count % rate * 1'000'000'000 / rate;
+}
+
 // Opens `device` for 16-bit samples at the rate and channels Swift asked for: Windows converts them to and from what the
-// device uses, and across the seams between one piece and the next.
-HRESULT openClient(IMMDevice* device, int sampleRate, int channels, ComPtr<IAudioClient>& client) {
+// device uses, and across the seams between one piece and the next. `heard`: signaled when a microphone has sound to be taken.
+HRESULT openClient(IMMDevice* device, int sampleRate, int channels, HANDLE heard, ComPtr<IAudioClient>& client) {
     WAVEFORMATEX format{};
     format.wFormatTag = WAVE_FORMAT_PCM;
     format.nChannels = static_cast<WORD>(channels);
@@ -67,11 +76,17 @@ HRESULT openClient(IMMDevice* device, int sampleRate, int channels, ComPtr<IAudi
     format.wBitsPerSample = 16;
     format.nBlockAlign = static_cast<WORD>(channels * sizeof(int16_t));
     format.nAvgBytesPerSec = format.nSamplesPerSec * format.nBlockAlign;
-    const HRESULT hr = device->Activate(__uuidof(IAudioClient), CLSCTX_ALL, nullptr, ppv(client));
-    if (FAILED(hr)) return hr;
-    // 200 ms: the loops below sleep for some 15 ms at a time, and what Windows gives by itself is 22.
-    return client->Initialize(AUDCLNT_SHAREMODE_SHARED, AUDCLNT_STREAMFLAGS_AUTOCONVERTPCM | AUDCLNT_STREAMFLAGS_SRC_DEFAULT_QUALITY,
-                              2'000'000, 0, &format, nullptr);
+    const DWORD flags = AUDCLNT_STREAMFLAGS_AUTOCONVERTPCM | AUDCLNT_STREAMFLAGS_SRC_DEFAULT_QUALITY | (heard ? AUDCLNT_STREAMFLAGS_EVENTCALLBACK : 0);
+    HRESULT hr = E_FAIL;
+    // The output needs room between writes. A larger input buffer also tolerates scheduling delays, but some drivers
+    // require the shared event stream to use the default period and buffer size.
+    for (const REFERENCE_TIME length : {heard ? 5'000'000 : 2'000'000, 0}) {
+        // Another client each time: one that refused may refuse everything after.
+        if (FAILED(hr = device->Activate(__uuidof(IAudioClient), CLSCTX_ALL, nullptr, ppv(client)))) return hr;
+        hr = client->Initialize(AUDCLNT_SHAREMODE_SHARED, flags, length, 0, &format, nullptr);
+        if (SUCCEEDED(hr) || !heard) break;
+    }
+    return SUCCEEDED(hr) && heard ? client->SetEventHandle(heard) : hr;
 }
 
 float rmsLevel(const std::vector<int16_t>& samples) {
@@ -88,47 +103,117 @@ int16_t floatToPcm16(float v) {
 // ---------------------------------------------------------------- input ----
 
 struct AudioInputState {
-    std::atomic<bool> stop{false};
+    const HANDLE stopped = CreateEventW(nullptr, TRUE, FALSE, nullptr);
+    const HANDLE heard = CreateEventW(nullptr, FALSE, FALSE, nullptr);
     HANDLE thread = nullptr;
     int sampleRate = 0;
     int channels = 0;
+    DWORD pieceMs = 0;
+    versailles_win_microphone_finder find = nullptr;
+    void* findContext = nullptr;
     versailles_win_audio_chunk_callback onChunk = nullptr;
     versailles_win_audio_error_callback onError = nullptr;
     void* context = nullptr;
+    std::atomic<int64_t> latency{0};
+
+    // The owner and the capture thread can finish in either order, even if the driver outlasts the join timeout.
+    void release() {
+        if (--owners == 0) delete this;
+    }
+    ~AudioInputState() {
+        if (stopped) CloseHandle(stopped);
+        if (heard) CloseHandle(heard);
+    }
+    bool isStopped() const { return WaitForSingleObject(stopped, 0) == WAIT_OBJECT_0; }
+
+    // Nothing is told any more to who listened: the stop gave up waiting for the thread, and they are gone.
+    void abandon() {
+        std::lock_guard<std::mutex> lock(telling);
+        isAbandoned = true;
+    }
+    template <typename Tell> void tell(const Tell& tell) {
+        std::lock_guard<std::mutex> lock(telling);
+        if (!isAbandoned) tell();
+    }
+
+private:
+    std::atomic<int> owners{2};
+    std::mutex telling;
+    bool isAbandoned = false;
 };
+
+// When the last sample of a packet was heard, as its device tells it. Some tell nothing, or a moment that cannot be: then it
+// is when the packet came. One that waited for a busy computer is seconds old, and still true.
+uint64_t endOfPacket(UINT64 counter, DWORD flags, UINT32 frames, int sampleRate) {
+    const uint64_t now = hostTime(), end = counter * 100 + frames * 1'000'000'000ull / sampleRate;
+    const bool isTold = counter != 0 && !(flags & AUDCLNT_BUFFERFLAGS_TIMESTAMP_ERROR) && end <= now && now - end < 10'000'000'000;
+    return isTold ? end : now;
+}
 
 DWORD WINAPI audioInputThreadProc(LPVOID param) {
     auto* state = static_cast<AudioInputState*>(param);
+    struct ReleaseOnExit {
+        AudioInputState* state;
+        ~ReleaseOnExit() { state->release(); }
+    } release{state};
     // After a stop nobody is there to hear of it.
     const auto fail = [state](int32_t code, const char* message) -> DWORD {
-        if (state->onError && !state->stop.load(std::memory_order_relaxed)) state->onError(code, message, state->context);
+        if (state->onError && !state->isStopped()) state->tell([&] { state->onError(code, message, state->context); });
         return 0;
     };
     useCOM();
     ComPtr<IMMDevice> device;
     ComPtr<IAudioClient> client;
     ComPtr<IAudioCaptureClient> capture;
-    if (!microphone(device)) return fail(1, "audio input: no capture endpoint");
-    if (FAILED(openClient(device.get(), state->sampleRate, state->channels, client))) return fail(5, "audio input: IAudioClient::Initialize failed");
+    if (state->find) *device.out() = static_cast<IMMDevice*>(state->find(state->findContext));
+    else microphone(device);
+    if (!device) return fail(1, "audio input: no capture endpoint");
+    if (FAILED(openClient(device.get(), state->sampleRate, state->channels, state->heard, client))) return fail(5, "audio input: IAudioClient::Initialize failed");
     if (FAILED(client->GetService(__uuidof(IAudioCaptureClient), ppv(capture))) || !capture) return fail(6, "audio input: IAudioCaptureClient unavailable");
+    // Hand larger pieces to Swift only when the driver has room for them and for a late reader.
+    UINT32 room = 0;
+    const size_t pieceFrames = static_cast<size_t>(state->sampleRate) * state->pieceMs / 1000;
+    const size_t pieceSamples = pieceFrames && SUCCEEDED(client->GetBufferSize(&room)) && room / 2 >= pieceFrames
+        ? pieceFrames * state->channels : 0;
+    REFERENCE_TIME latency = 0;
+    if (SUCCEEDED(client->GetStreamLatency(&latency))) state->latency.store(latency * 100, std::memory_order_relaxed);
     if (FAILED(client->Start())) return fail(7, "audio input: IAudioClient::Start failed");
 
     std::vector<int16_t> pcm;
-    while (!state->stop.load(std::memory_order_relaxed)) {
-        BYTE* data = nullptr;
-        UINT32 frames = 0;
-        DWORD flags = 0;
-        // Unplugged, most often. This client never hears again.
-        if (FAILED(capture->GetBuffer(&data, &frames, &flags, nullptr, nullptr))) return fail(8, "audio input: GetBuffer failed");
-        if (frames == 0) {
-            Sleep(5);
-            continue;
+    uint64_t end = 0;
+    const auto give = [&] {
+        if (pcm.empty()) return;
+        state->tell([&] { state->onChunk(pcm.data(), pcm.size(), rmsLevel(pcm), state->sampleRate, state->channels, end, state->context); });
+        pcm.clear();
+    };
+    const HANDLE wakes[] = {state->stopped, state->heard};
+    for (bool goesOn = true; goesOn;) {
+        // A device that went away may signal nothing: asked once a second, it says so.
+        const DWORD woke = WaitForMultipleObjects(2, wakes, FALSE, 1000);
+        if (woke == WAIT_FAILED) return fail(9, "audio input: wait failed");
+        // What was said until the stop still goes.
+        goesOn = woke != WAIT_OBJECT_0;
+        for (;;) {
+            BYTE* data = nullptr;
+            UINT32 frames = 0;
+            DWORD flags = 0;
+            UINT64 counter = 0;
+            if (FAILED(capture->GetBuffer(&data, &frames, &flags, nullptr, &counter))) {
+                // Unplugged, most often. This client never hears again.
+                give();
+                return fail(8, "audio input: GetBuffer failed");
+            }
+            if (frames == 0) break;
+            // Something was lost before this one: together they would be one piece with a hole that nobody knows of.
+            if (flags & AUDCLNT_BUFFERFLAGS_DATA_DISCONTINUITY) give();
+            const size_t before = pcm.size();
+            pcm.resize(before + static_cast<size_t>(frames) * state->channels, 0);
+            if (data && !(flags & AUDCLNT_BUFFERFLAGS_SILENT)) std::memcpy(pcm.data() + before, data, (pcm.size() - before) * sizeof(int16_t));
+            capture->ReleaseBuffer(frames);
+            end = endOfPacket(counter, flags, frames, state->sampleRate);
+            if (pcm.size() >= pieceSamples) give();
         }
-        pcm.assign(static_cast<size_t>(frames) * state->channels, 0);
-        if (data && !(flags & AUDCLNT_BUFFERFLAGS_SILENT)) std::memcpy(pcm.data(), data, pcm.size() * sizeof(int16_t));
-        capture->ReleaseBuffer(frames);
-        if (state->stop.load(std::memory_order_relaxed)) break; // it took so long that who listened may be gone
-        state->onChunk(pcm.data(), pcm.size(), rmsLevel(pcm), state->sampleRate, state->channels, state->context);
+        if (!goesOn || woke == WAIT_TIMEOUT) give();
     }
     client->Stop();
     return 0;
@@ -149,17 +234,28 @@ struct AudioOutputState {
 
 extern "C" {
 
+uint64_t versailles_win_host_time(void) {
+    return hostTime();
+}
+
 void* versailles_win_audio_input_start(
     int target_sample_rate,
     int target_channels,
+    int piece_ms,
+    versailles_win_microphone_finder find,
+    void* find_context,
     versailles_win_audio_chunk_callback on_chunk,
     versailles_win_audio_error_callback on_error,
     void* context) {
     try {
         if (target_sample_rate <= 0 || !on_chunk) return nullptr;
         auto state = std::make_unique<AudioInputState>();
+        if (!state->stopped || !state->heard) return nullptr;
         state->sampleRate = target_sample_rate;
         state->channels = target_channels > 0 ? target_channels : 1;
+        state->pieceMs = static_cast<DWORD>(std::clamp(piece_ms, 0, 100));
+        state->find = find;
+        state->findContext = find_context;
         state->onChunk = on_chunk;
         state->onError = on_error;
         state->context = context;
@@ -170,14 +266,20 @@ void* versailles_win_audio_input_start(
     }
 }
 
+int64_t versailles_win_audio_input_latency(void* handle) {
+    auto* state = static_cast<AudioInputState*>(handle);
+    return state ? state->latency.load(std::memory_order_relaxed) : 0;
+}
+
 void versailles_win_audio_input_stop(void* handle) {
     auto* state = static_cast<AudioInputState*>(handle);
     if (!state) return;
-    state->stop.store(true, std::memory_order_relaxed);
+    SetEvent(state->stopped);
     const bool ended = WaitForSingleObject(state->thread, 10000) == WAIT_OBJECT_0;
     CloseHandle(state->thread);
     // A driver that holds the thread for longer than that keeps what the thread reads when it comes back.
-    if (ended) delete state;
+    if (!ended) state->abandon();
+    state->release();
 }
 
 int versailles_win_has_microphone(void) {
@@ -193,7 +295,7 @@ void* versailles_win_audio_output_open(int sample_rate, int channels) {
         auto state = std::make_unique<AudioOutputState>();
         state->channels = static_cast<size_t>(channels);
         ComPtr<IMMDevice> device;
-        if (!defaultEndpoint(eRender, eConsole, device) || FAILED(openClient(device.get(), sample_rate, channels, state->client))
+        if (!defaultEndpoint(eRender, eConsole, device) || FAILED(openClient(device.get(), sample_rate, channels, nullptr, state->client))
             || FAILED(state->client->GetService(__uuidof(IAudioRenderClient), ppv(state->render))) || !state->render
             || FAILED(state->client->GetBufferSize(&state->bufferFrames)) || state->bufferFrames == 0
             || FAILED(state->client->Start())) return nullptr;

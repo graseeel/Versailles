@@ -1,4 +1,3 @@
-import CWinNative
 import Foundation
 import WinSDK
 import VersaillesCore
@@ -28,7 +27,7 @@ public struct UnavailableSpeechToTextProvider: SpeechToTextProvider {
 extension WindowsSessionAssembly {
     /// The microphone, the speakers and the sound of the computer, one of each for every session.
     struct VoicePorts {
-        let microphone = WindowsAudioInput()
+        let microphone: WindowsAudioInput
         let tail: MicrophoneTail
         let listening: SharedMicrophone
         let speakers = WindowsAudioOutput()
@@ -37,12 +36,14 @@ extension WindowsSessionAssembly {
         let volume = ListeningVolume()
         let models = WindowsVoiceModels()
 
-        init() {
+        init(microphone: WindowsAudioInput) {
+            self.microphone = microphone
             tail = MicrophoneTail(
-                now: { UInt64(Date().timeIntervalSince1970 * 1_000_000_000) },
+                now: { WindowsAudioInput.hostTimeNanos() },
+                latency: { microphone.latency },
                 soundPlaying: { await CoreAudioPlaybackProbe().isAnySoundPlaying() }
             )
-            listening = SharedMicrophone(microphone, tail: tail, mayOpen: { versailles_win_has_microphone() != 0 })
+            listening = SharedMicrophone(microphone, tail: tail, mayOpen: { microphone.isThere })
             assistantSpeakers = AssistantSpeakers(speakers, tail: tail)
         }
     }
@@ -93,7 +94,9 @@ extension WindowsSessionAssembly {
             audioInput: listening.requests,
             speechToText: speechToText,
             textToSpeech: textToSpeech,
-            audioOutput: voice.assistantSpeakers
+            audioOutput: voice.assistantSpeakers,
+            hostTime: { WindowsAudioInput.hostTimeNanos() },
+            releasedAt: { [tail] in tail.releasedAt }
         )), soundPlaying: { CoreAudioPlaybackProbe.anotherProcessIsAudible() != false },
             isRequest: { [weak self, accessibility] words, soundPlaying in
                 if self?.isForTheConversation(words, soundPlaying: soundPlaying) == true { return true }

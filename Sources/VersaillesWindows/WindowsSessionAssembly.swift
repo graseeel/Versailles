@@ -68,6 +68,7 @@ public final class WindowsSessionAssembly: @unchecked Sendable {
     ///     `uiHost`.
     ///   - secrets: defaults to Credential Manager chained over env vars.
     ///   - transport: what asks the providers; injectable for tests.
+    ///   - microphone: injectable for tests.
     public init(
         uiHost: WindowsUIHost? = nil,
         includeConsoleHostsAsOwn: Bool = true,
@@ -75,14 +76,15 @@ public final class WindowsSessionAssembly: @unchecked Sendable {
         pointerGuide: WindowsPointerGuide? = nil,
         secrets: (any SecretStore)? = nil,
         transport: any HTTPTransport = URLSessionTransport(),
-        configurationStore: ConfigurationStore = ConfigurationStore()
+        configurationStore: ConfigurationStore = ConfigurationStore(),
+        microphone: WindowsAudioInput = WindowsAudioInput()
     ) {
         self.uiHost = uiHost
         self.includeConsoleHostsAsOwn = includeConsoleHostsAsOwn
         self.transport = transport
         self.configurationStore = configurationStore
 
-        let voice = VoicePorts()
+        let voice = VoicePorts(microphone: microphone)
         self.voice = voice
         voiceState = VoiceState(models: voice.models, configurationStore: configurationStore)
         screen = WindowsScreenSource()

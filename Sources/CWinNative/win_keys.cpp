@@ -43,6 +43,7 @@ void notifyPresence(int signal) {
 
 constexpr UINT WM_APP_SHORTCUT = WM_APP + 1;  // wParam: when it went down, lParam: WM_HOTKEY
 constexpr UINT WM_APP_UNHOOK = WM_APP + 2;
+constexpr UINT WM_APP_MODE = WM_APP + 3;      // wParam: modifier chord, lParam: physical mask
 constexpr UINT_PTR TIMER_LOOK = 1;
 constexpr UINT LOOK_MS = 250;
 
@@ -71,6 +72,7 @@ uint64_t moment(DWORD stamp) {
 }
 
 LRESULT CALLBACK keyProc(int code, WPARAM message, LPARAM data);
+void selectModeOnKeysThread(Keys& keys, bool modifierChord, unsigned int chordMask);
 
 unsigned int normalizedModifier(const KBDLLHOOKSTRUCT& key) {
     UINT scan = key.scanCode | ((key.flags & LLKHF_EXTENDED) ? 0xE000 : 0);
@@ -131,6 +133,7 @@ LRESULT CALLBACK keyProc(int code, WPARAM message, LPARAM data) {
         const auto* key = reinterpret_cast<const KBDLLHOOKSTRUCT*>(data);
         const bool isDown = message == WM_KEYDOWN || message == WM_SYSKEYDOWN;
         if (t_keys->isModifierChord) {
+            if (key->dwExtraInfo == VERSAILLES_WIN_AGENT_TAG || (key->flags & LLKHF_INJECTED)) return CallNextHookEx(nullptr, code, message, data);
             const unsigned int modifier = normalizedModifier(*key);
             if (modifier) {
                 if (isDown) t_keys->physicalModifiers |= modifier;
@@ -140,7 +143,7 @@ LRESULT CALLBACK keyProc(int code, WPARAM message, LPARAM data) {
                 return CallNextHookEx(nullptr, code, message, data);
             }
         }
-        if (t_keys->isFollowing) {
+        if (t_keys->isFollowing || t_keys->isModifierChord) {
             if (tell(*t_keys, isDown ? VERSAILLES_WIN_KEYS_DOWN : VERSAILLES_WIN_KEYS_UP,
                      normalizedKey(*key), key->dwExtraInfo, moment(key->time)) == 2) return 1;
         }
@@ -162,13 +165,19 @@ LRESULT CALLBACK heldProc(HWND window, UINT message, WPARAM wParam, LPARAM lPara
         }
         return 0;
     case WM_TIMER:
-        if (keys->isFollowing) tell(*keys, VERSAILLES_WIN_KEYS_LOOK, 0, 0, versailles_win_host_time());
+        if (keys->isFollowing) {
+            const uintptr_t detail = keys->isModifierChord ? keys->physicalModifiers : 0;
+            tell(*keys, VERSAILLES_WIN_KEYS_LOOK, 0, detail, versailles_win_host_time());
+        }
         return 0;
     case WM_APP_UNHOOK:
         if (!keys->hookInstalled && keys->hook) {
             UnhookWindowsHookEx(keys->hook);
             keys->hook = nullptr;
         }
+        return 0;
+    case WM_APP_MODE:
+        selectModeOnKeysThread(*keys, wParam != 0, static_cast<unsigned int>(lParam));
         return 0;
     case WM_DESTROY:
         if (keys->hook) UnhookWindowsHookEx(keys->hook);
@@ -208,8 +217,6 @@ bool prepare(versailles_win_keys_callback callback, void* context) {
     auto keys = std::make_unique<Keys>();
     keys->callback = callback;
     keys->context = context;
-    keys->callback = callback;
-    keys->context = context;
     keys->ready = CreateEventW(nullptr, TRUE, FALSE, nullptr);
     if (!keys->ready) return false;
     keys->thread = CreateThread(nullptr, 0, keysThreadProc, keys.get(), 0, nullptr);
@@ -227,19 +234,23 @@ bool prepare(versailles_win_keys_callback callback, void* context) {
 
 void selectMode(bool modifierChord, unsigned int chordMask) {
     if (!held) return;
-    held->isModifierChord = modifierChord;
-    held->chordTarget = chordMask;
-    held->physicalModifiers = 0;
-    held->isFollowing = false;
-    KillTimer(held->window, TIMER_LOOK);
+    SendMessageW(held->window, WM_APP_MODE, modifierChord ? 1 : 0, chordMask);
+}
+
+void selectModeOnKeysThread(Keys& keys, bool modifierChord, unsigned int chordMask) {
+    keys.isModifierChord = modifierChord;
+    keys.chordTarget = chordMask;
+    keys.physicalModifiers = 0;
+    keys.isFollowing = false;
+    KillTimer(keys.window, TIMER_LOOK);
     const bool needsHook = modifierChord;
-    if (needsHook == held->hookInstalled) return;
-    held->hookInstalled = needsHook;
+    if (needsHook == keys.hookInstalled) return;
+    keys.hookInstalled = needsHook;
     if (needsHook) {
-        if (!held->hook) held->hook = SetWindowsHookExW(WH_KEYBOARD_LL, keyProc, GetModuleHandleW(nullptr), 0);
-        held->hookInstalled = held->hook != nullptr;
+        if (!keys.hook) keys.hook = SetWindowsHookExW(WH_KEYBOARD_LL, keyProc, GetModuleHandleW(nullptr), 0);
+        keys.hookInstalled = keys.hook != nullptr;
     } else {
-        PostMessageW(held->window, WM_APP_UNHOOK, 0, 0);
+        PostMessageW(keys.window, WM_APP_UNHOOK, 0, 0);
     }
 }
 
@@ -390,11 +401,14 @@ int versailles_win_ui_set_modifier_chord(void* handle, unsigned int physical_mod
     ui::post(handle, [physical_modifiers, name = wideFromUtf8(name_utf8 ? name_utf8 : ""), answer, callback, context] {
         if (!prepare(callback, context)) return answer->set_value(0);
         if (physical_modifiers != registeredChordMask || registeredHotkeyVk) {
+            selectMode(true, physical_modifiers);
+            if (!held || !held->hookInstalled) {
+                selectMode(false, 0);
+                return answer->set_value(0);
+            }
             if (registeredHotkeyVk) UnregisterHotKey(window, hotkeyId);
             registeredHotkeyVk = registeredHotkeyMods = 0;
             registeredChordMask = physical_modifiers;
-            selectMode(true, physical_modifiers);
-            if (!held || !held->hookInstalled) return answer->set_value(0);
         }
         hotkeyName = name;
         ui::redrawBar();

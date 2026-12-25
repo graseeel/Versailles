@@ -19,6 +19,7 @@ import VersaillesProviders
         ("press ctrl+v", "press cmd+v"), ("press ctrl+w", "press cmd+w"), ("press ctrl+enter", "press cmd+return"),
         ("press ctrl+shift+delete", "press cmd+shift+delete"), ("press alt+f4", "press cmd+q"), ("press ctrl+f4", "press cmd+w"),
         ("press shift+forward-delete", "press cmd+opt+delete"), ("press ctrl+tab", "press ctrl+tab"), ("press ctrl+up", "press ctrl+up"),
+        ("press ctrl+end", "press cmd+down"), ("press ctrl+home", "press cmd+up"), ("press ctrl+shift+end", "press cmd+shift+end"),
         ("press ctrl+alt+s", "press ctrl+opt+s"), ("press f2", "press f2"), ("press cmd+s", "press cmd+s"),
     ])
     func aWindowsShortcutIsReadByItsMacName(_ written: String, _ read: String) async throws {

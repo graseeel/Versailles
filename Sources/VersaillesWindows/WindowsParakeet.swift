@@ -156,6 +156,12 @@ final class WindowsParakeet: @unchecked Sendable {
     var isLoaded: Bool { lock.withLock { handle != nil } }
     var hasUnloadScheduled: Bool { lock.withLock { idleTask != nil } }
 
+    /// 16 kHz audio, only if the model is loaded. Nil if it is not, or on a failure.
+    func readNow(_ samples: [Float]) async -> PlayedSpeech.Reading? {
+        guard isLoaded, let reading = try? await read(samples) else { return nil }
+        return .init(text: reading.text, times: reading.wordMarks.map { Double($0) / 16_000 })
+    }
+
     /// Measured on Windows: 8 threads was slowest at every duration; 2–4 wins (1 s: 74 ms / 113 ms, 12 s: 639 ms / 520 ms).
     static func threadCount(cores: Int = ProcessInfo.processInfo.processorCount) -> Int32 {
         Int32(min(4, max(2, cores / 2)))
@@ -494,6 +500,18 @@ struct WindowsOnDeviceParakeetProvider: OnDeviceSpeechRecognizing {
             locale: locale, format: format, providerID: id.rawValue,
             inference: inference, partials: partials
         )
+    }
+}
+
+extension WindowsOnDeviceParakeetProvider: PlayedSpeechReading {
+    func readNow(_ samples: [Float]) async -> PlayedSpeech.Reading? {
+        await (inference as? WindowsParakeet)?.readNow(samples)
+    }
+}
+
+extension WindowsParakeetProvider: PlayedSpeechReading {
+    func readNow(_ samples: [Float]) async -> PlayedSpeech.Reading? {
+        await (inference as? WindowsParakeet)?.readNow(samples)
     }
 }
 

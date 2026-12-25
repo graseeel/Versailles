@@ -345,6 +345,79 @@ extension WindowsPillTests {
         #expect(versailles_win_explorer_has_no_bin(nil) == 0)
     }
 
+    /// Of two windows of a program, what is said is about the one in front, not about the largest.
+    @Test func theWindowInFrontIsTheOneThatIsRead() async throws {
+        let large = TouchedWindow(isSizable: true), small = TouchedWindow()
+        defer { small.close(); large.close() }
+        let own = Int32(bitPattern: GetCurrentProcessId())
+        #expect(await WindowsApplicationController.maximize(large.window))
+        for window in [small, large, small] {
+            let handle: HWND = try #require(window.window)
+            #expect(await WindowsApplicationController.bringForward(handle))
+            let read = largestVisibleWindow(pid: own)
+            #expect(read.map { handleValue($0.handle) } == handleValue(handle))
+        }
+    }
+
+    /// One click on a file chooses it, as by hand: what opens it is the second one. What comes next reaches it: the field of its
+    /// name, the bin. The folder is of this test, and comes back from the bin before it is thrown away.
+    @Test func oneClickOnAFileChoosesItWithoutOpeningIt() async throws {
+        let around = FileManager.default.temporaryDirectory.appendingPathComponent("versailles-escolha-\(UUID().uuidString.prefix(8))")
+        let name = "Boletos de teste", folder = around.appendingPathComponent(name)
+        try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: around) }
+        func opened() -> WindowInfo? {
+            applicationWindows().first { windowClass($0.handle) == "CabinetWClass" && $0.title.contains(around.lastPathComponent) }
+        }
+        try await openFolder(around.path.replacingOccurrences(of: "/", with: "\\"))
+        #expect(await settles { opened() != nil })
+        let window = try #require(opened())
+        defer { PostMessageW(window.handle, UINT(WM_CLOSE), 0, 0) }
+        // Smaller than the desktop, which is of the same program.
+        ShowWindow(window.handle, SW_RESTORE)
+        #expect(SetWindowPos(window.handle, nil, 40, 40, 1000, 640, UINT(SWP_NOZORDER | SWP_NOACTIVATE)))
+        #expect(await WindowsApplicationController.bringForward(window.handle))
+
+        let reader = WindowsAccessibilityReader()
+        func screen() async throws -> AccessibilitySnapshot {
+            try await reader.snapshot(AccessibilityQuery(app: window.appRef, maxElements: 600, maxDepth: 40, interactiveOnly: false, includeOffscreen: false))
+        }
+        func seen(_ isDone: (AccessibilitySnapshot) -> Bool) async throws -> AccessibilitySnapshot? {
+            for _ in 0..<60 {
+                let now = try await screen()
+                if isDone(now) { return now }
+                try await Task.sleep(for: .milliseconds(50))
+            }
+            return nil
+        }
+        func item(_ screen: AccessibilitySnapshot) -> ScreenElement? { screen.elements.first { $0.role == .row && $0.title == name } }
+
+        let first = try await seen { item($0) != nil }
+        let read = try await screen(), rows = read.elements.filter { $0.role == .row }.map { $0.title ?? "-" }
+        let file = try #require(first.flatMap(item), "\(read.windowTitle ?? "-"): \(rows)")
+        #expect(file.actions.contains("AXPress"))
+        try await reader.perform("AXPress", on: file.id)
+        let chosen = try await seen { item($0)?.isSelected == true }
+        #expect(chosen != nil)
+        #expect(opened() != nil, "it was opened")
+
+        // Its name is the field that is being written in, and Escape leaves it as it was.
+        try await driver.execute(.press(try KeyCombo(key: "f2")))
+        func isWriting() async -> Bool { await reader.focusedElement()?.role == .textField }
+        for _ in 0..<60 where await !isWriting() { try await Task.sleep(for: .milliseconds(50)) }
+        let written = await isWriting()
+        #expect(written)
+        try await driver.execute(.press(try KeyCombo(key: "escape")))
+        for _ in 0..<60 where await isWriting() { try await Task.sleep(for: .milliseconds(50)) }
+        let isStillWritten = await isWriting()
+        #expect(!isStillWritten)
+
+        try await driver.execute(.press(try KeyCombo(key: "forward-delete")))
+        #expect(await settles { !FileManager.default.fileExists(atPath: folder.path) }, "it was not deleted")
+        try await driver.execute(.press(try KeyCombo(key: "z", modifiers: [.command])))
+        #expect(await settles { FileManager.default.fileExists(atPath: folder.path) }, "it did not come back")
+    }
+
     private func openFolder(_ path: String) async throws {
         let process = Process()
         process.executableURL = URL(fileURLWithPath: #"C:\Windows\explorer.exe"#)

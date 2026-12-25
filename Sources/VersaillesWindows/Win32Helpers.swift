@@ -143,13 +143,16 @@ public func foregroundWindowSummary() -> ForegroundWindowSummary? {
     return ForegroundWindowSummary(pid: window.pid, title: window.title, frame: window.frame)
 }
 
-/// Largest visible top-level window of a pid. Console-hosted GUI processes
+/// The window of a pid that is in front, or else its largest visible top-level one. Console-hosted GUI processes
 /// also own internal top-level windows ("Internal Console Management
 /// Window") that enumerate first and must not be mistaken for the app window.
 func largestVisibleWindow(pid: Int32) -> WindowInfo? {
-    collectWindows()
-        .filter { $0.pid == pid && $0.isVisible }
-        .max(by: { area($0) < area($1) })
+    let shown = collectWindows().filter { $0.pid == pid && $0.isVisible }
+    // The desktop is a window of the program that shows the folders, larger than any of them.
+    func isDesktop(_ window: WindowInfo) -> Bool { ["Progman", "WorkerW"].contains(windowClass(window.handle)) }
+    return shown.first { $0.isForeground && ($0.isOfAnApplication || isDesktop($0)) }
+        ?? shown.filter { !isDesktop($0) }.max(by: { area($0) < area($1) })
+        ?? shown.first
 }
 
 private func area(_ window: WindowInfo) -> Double {

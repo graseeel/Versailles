@@ -20,6 +20,15 @@
 #ifndef MyCompression
   #define MyCompression "lzma2/max"
 #endif
+; Windows 10 1709: the program imports UiaRaiseNotificationEvent and GetUserDefaultGeoName outright, so on an older one it does not
+; even open. The Swift runtime beside it asks for less (1607).
+#ifndef MyMinVersion
+  #define MyMinVersion "10.0.16299"
+#endif
+; The program is x64: x64 PCs, and Windows 11 on ARM, which runs it emulated.
+#ifndef MyArchitectures
+  #define MyArchitectures "x64compatible"
+#endif
 
 #define MyAppName "Versailles"
 #define MyAppPublisher "Versailles"
@@ -41,7 +50,8 @@ DefaultDirName={localappdata}\Programs\{#MyAppName}
 DefaultGroupName={#MyAppName}
 DisableProgramGroupPage=yes
 PrivilegesRequired=lowest
-ArchitecturesAllowed=x64compatible
+MinVersion={#MyMinVersion}
+ArchitecturesAllowed={#MyArchitectures}
 ArchitecturesInstallIn64BitMode=x64compatible
 OutputDir={#OutDir}
 OutputBaseFilename=Versailles-Setup-{#MyAppVersion}
@@ -65,6 +75,10 @@ Name: "english"; MessagesFile: "compiler:Default.isl"
 ; Over the question about the data: Inno Setup's own says only "Uninstall".
 brazilianportuguese.UninstallAppTitle=Desinstalar o Versailles
 english.UninstallAppTitle=Uninstall Versailles
+; A computer that cannot run it is told what it takes. Inno Setup says this one sentence whether the version of Windows or the
+; processor is what is wrong, so it names both.
+brazilianportuguese.WindowsVersionNotSupported=O Versailles precisa do Windows 10 versão 1709 ou mais novo, em um computador com processador Intel ou AMD de 64 bits. Com processador ARM, precisa do Windows 11.
+english.WindowsVersionNotSupported=Versailles needs Windows 10 version 1709 or later, on a PC with a 64-bit Intel or AMD processor. With an ARM processor, it needs Windows 11.
 
 [CustomMessages]
 brazilianportuguese.AutoStartTask=Iniciar o Versailles automaticamente com o Windows

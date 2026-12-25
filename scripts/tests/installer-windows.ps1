@@ -3,9 +3,11 @@
 #
 #   powershell -File scripts\tests\installer-windows.ps1 -Prepare    packs three versions from the build made for the tests
 #   powershell -File scripts\tests\installer-windows.ps1             about two minutes; keep the hands off the mouse
+#   powershell -File scripts\tests\installer-windows.ps1 -Refusals   only the computers it refuses: installs and deletes nothing
 [CmdletBinding()]
 param(
     [switch]$Prepare,
+    [switch]$Refusals,
     [string]$ScratchPath = "",
     # The three installers, and the pictures and logs of the last run.
     [string]$Folder = ""
@@ -26,6 +28,14 @@ if ($Prepare) {
     }
     & (Join-Path $RepoRoot "scripts\package-windows.ps1") -SkipBuild -Configuration debug -Compression none -Version "0.0.6" -BreakApp `
         -ScratchPath $ScratchPath -StageDir "$Folder\stage" -OutDir $Folder
+    # The same script as it would be for a Windows of the future and for another processor: this computer is refused by both.
+    $iscc = @((Get-Command ISCC.exe -ErrorAction SilentlyContinue).Source, "$env:LOCALAPPDATA\Programs\Inno Setup 6\ISCC.exe",
+        "${env:ProgramFiles(x86)}\Inno Setup 6\ISCC.exe", "$env:ProgramFiles\Inno Setup 6\ISCC.exe") | Where-Object { $_ -and (Test-Path $_) } | Select-Object -First 1
+    foreach ($refused in @{ name = "windows"; define = "/DMyMinVersion=10.0.65535" }, @{ name = "processor"; define = "/DMyArchitectures=arm64" }) {
+        & $iscc /Q $refused.define "/DStageDir=$Folder\stage" "/DOutDir=$Folder" "/DRepoRoot=$RepoRoot" /DMyCompression=none `
+            "/FVersailles-Setup-refused-$($refused.name)" (Join-Path $RepoRoot "scripts\installer.iss")
+        if ($LASTEXITCODE -ne 0) { throw "ISCC failed for the refused $($refused.name)." }
+    }
     return
 }
 
@@ -208,6 +218,33 @@ function New-Leftovers {
     cmdkey /generic:dev.versailles.secretsother/provider.prova /user:prova /pass:inventada | Out-Null
 }
 
+# Before the look for a Versailles here: a refused installer touches nothing, and nothing is pressed but the OK of its message.
+# The patterns leave the accented words out: Windows PowerShell does not read them from this file.
+function Test-Refusals {
+    New-Item -ItemType Directory "$Folder\pictures" -Force | Out-Null
+    $says = @{ brazilianportuguese = "O Versailles precisa do Windows 10 vers.*1709.*Intel ou AMD de 64 bits.*Windows 11"
+        english = "Versailles needs Windows 10 version 1709 or later.*64-bit Intel or AMD processor.*Windows 11" }
+    foreach ($case in @("windows", "brazilianportuguese"), @("windows", "english"), @("processor", "brazilianportuguese"), @("processor", "english")) {
+        $kind, $language = $case
+        $sentence = $says[$language]
+        $setup = Start-Process "$Folder\Versailles-Setup-refused-$kind.exe" "/LANG=$language" -PassThru
+        $dialog = Wait-For { [Win]::Shown("#32770") | Where-Object { (Read-Dialog $_) -match $sentence } | Select-Object -First 1 } 30
+        Check "another $kind is refused in $language, saying what it takes" $dialog
+        if ($dialog) {
+            Take-Picture "refused-$kind-$language"
+            [Win]::Press(([Win]::Inside($dialog, "Button") | Select-Object -First 1))
+            Check "and the installer leaves" (Wait-For { $setup.HasExited } 10)
+        } elseif ([Win]::Shown("TWizardForm").Count) { Stop-Setup }
+        # A wrong message stays on the screen; only what this started is ended.
+        if (-not $setup.HasExited) { taskkill /f /t /pid $setup.Id | Out-Null }
+    }
+}
+if ($Refusals) {
+    Test-Refusals
+    Say "$(if ($script:failures) { "$($script:failures) failed" } else { 'all proved' })"
+    exit $script:failures
+}
+
 if ((Test-Path $App) -or (Test-Path $Data) -or (Test-Path $Plist) -or (Test-Path $InstalledKey) -or (Get-StartWithWindows) -or (Test-Key "dev.versailles.secrets") -or (Test-IsOpen)) {
     throw "There is a Versailles here already, or something of one. Nothing was touched."
 }
@@ -215,6 +252,9 @@ Remove-Item "$Folder\pictures", "$Folder\*.log" -Recurse -Force -ErrorAction Sil
 New-Item -ItemType Directory "$Folder\pictures" -Force | Out-Null
 
 try {
+    Say "-- refused on a computer that cannot run it"
+    Test-Refusals
+
     Say "-- installed for the first time, by its screens"
     Start-Setup 1 "/LANG=brazilianportuguese /TASKS=desktopicon,autostart" | Out-Null
     $pages = @(Step-Through "install")

@@ -4,6 +4,7 @@ import Foundation
 import Testing
 import VersaillesCore
 import VersaillesRuntime
+import WinSDK
 @testable import VersaillesWindows
 
 /// The window of that class of this process: the person may have their own Versailles open.
@@ -284,6 +285,35 @@ extension WindowsPillTests {
         key(VK_SHIFT, scan: 0x2A, up: true)
         key(VK_CONTROL, scan: 0x1D, up: true)
         #expect(settings.heard().last == "record=6,0", "a combination with an owner says it has one, not a modifier chord")
+
+        // Releasing Enter right after activating the recorder by keyboard must not poison a subsequent modifier chord.
+        settings.enter(button)
+        key(VK_RETURN, scan: 0x1C, up: true)
+        key(VK_CONTROL, scan: 0x1D, up: false)
+        key(VK_MENU, scan: 0x38, up: false)
+        key(VK_MENU, scan: 0x38, up: true)
+        key(VK_CONTROL, scan: 0x1D, up: true)
+        #expect(settings.heard().last == "record=3,0,5", "Ctrl+Alt stays a physical chord after an unrelated Enter release")
+
+        // If modifiers are released while the stolen ordinary key is still physically down, it must still say taken.
+        var f23Down = INPUT()
+        f23Down.type = DWORD(INPUT_KEYBOARD)
+        f23Down.ki.wVk = WORD(VK_F23)
+        var f23Up = f23Down
+        f23Up.ki.dwFlags = DWORD(KEYEVENTF_KEYUP)
+        defer { _ = SendInput(1, &f23Up, Int32(MemoryLayout<INPUT>.size)) }
+        settings.enter(button)
+        key(VK_CONTROL, scan: 0x1D, up: false)
+        key(VK_MENU, scan: 0x38, up: false)
+        #expect(SendInput(1, &f23Down, Int32(MemoryLayout<INPUT>.size)) == 1)
+        for _ in 0..<20 where GetAsyncKeyState(VK_F23) >= 0 { Thread.sleep(forTimeInterval: 0.005) }
+        #expect(GetAsyncKeyState(VK_F23) < 0)
+        key(VK_MENU, scan: 0x38, up: true)
+        key(VK_CONTROL, scan: 0x1D, up: true)
+        _ = SendInput(1, &f23Up, Int32(MemoryLayout<INPUT>.size))
+        let recorded = try #require(settings.heard().last)
+        #expect(recorded == "record=3,0", "modifiers released while an owned key is still down must not become Ctrl+Alt alone")
+        #expect(WindowsShortcut(String(recorded.dropFirst("record=".count)))?.refusal() == .taken)
     }
 
     @Test func eachThingDoneIsToldOnce() throws {

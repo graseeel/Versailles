@@ -5,7 +5,7 @@ import VersaillesCore
 /// its title and by whose it is (the channel, the artist). Only a list of things that have a length: a page with the name
 /// somewhere in a text has none of them.
 struct ShownByName {
-    struct Item: Equatable {
+    struct Item: Equatable, Sendable {
         let element: ScreenElement
         /// Without its length, for the person to read.
         let title: String
@@ -38,8 +38,10 @@ struct ShownByName {
     func find(_ play: PlayByName) -> Finding {
         let name = PlayByName.terms(play.query)
         guard !name.isEmpty else { return .none }
-        // A karaoke or a cover is not the song that was named, unless it was pointed at.
-        let items = play.isPointed ? items : items.filter { !play.isOtherVersion($0.title) || Set($0.lines.flatMap(PlayByName.terms)).isSuperset(of: name) }
+        // A karaoke or a cover is not the song that was named, unless it was pointed at. No number is heard as another: "episódio 5" is not the 4.
+        let numbers = Set(name.filter { Int($0) != nil })
+        let items = items.filter { numbers.isSubset(of: Self.texts(of: $0).joined()) }
+            .filter { play.isPointed || !play.isOtherVersion($0.title) || Set($0.lines.flatMap(PlayByName.terms)).isSuperset(of: name) }
         // One word is in the title of anything: alone, it is looked for inside one only when pointed at, or when it says what the video is about.
         let isAnywhere = name.count > 1 || play.isPointed || play.looksInside && name[0].count > 4
         var found = items.compactMap { item in Self.distance(name, in: item, isAnywhere: isAnywhere).map { (item: item, distance: $0) } }
@@ -174,7 +176,8 @@ struct ShownByName {
 extension ShownByName {
     /// "Qual deles: …?": what was offered, so that a short answer is taken without a model.
     struct Offer: Equatable, Sendable {
-        let titles: [String]
+        let items: [Item]
+        var titles: [String] { items.map(\.title) }
 
         /// How many are named in the question.
         static let named = 3
@@ -191,7 +194,7 @@ extension ShownByName {
             var left = ShownByName(snapshot).items
             let shown = titles.compactMap { title in left.firstIndex { $0.title == title }.map { left.remove(at: $0) } }
             guard shown.count == titles.count else { return nil }
-            if let position = OrdinalReference.position(alone: answer) ?? OrdinalReference.parse(answer)?.position {
+            if let position = OrdinalReference.position(alone: answer) ?? Self.number(answer) ?? OrdinalReference.parse(answer)?.position {
                 // "O último" of a question that names three of ten may be either.
                 if position == OrdinalReference.last { return shown.count <= Self.named ? shown.last : nil }
                 return shown.indices.contains(position - 1) ? shown[position - 1] : nil
@@ -212,8 +215,8 @@ extension ShownByName {
     func offer(for play: PlayByName) -> Offer? {
         switch find(play) {
         case .one: return nil
-        case let .several(items): return play.asksWhich ? Offer(titles: items.map(\.title)) : nil
-        case .none: return play.asksWhich && play.isPointed && !items.isEmpty ? Offer(titles: items.map(\.title)) : nil
+        case let .several(items): return play.asksWhich ? Offer(items: items) : nil
+        case .none: return play.asksWhich && play.isPointed && !items.isEmpty ? Offer(items: items) : nil
         }
     }
 }
@@ -222,11 +225,37 @@ extension ShownByName.Offer {
     /// Whether `answer` says one of them by its number, its place or the whole of its title, and is no order of its own.
     func isNamed(by answer: String) -> Bool {
         let said = PlayByName.terms(answer)
-        return OrdinalReference.position(alone: answer) != nil || Self.place(answer) != nil || titles.contains { PlayByName.terms($0) == said }
+        return OrdinalReference.position(alone: answer) != nil || Self.number(answer) != nil || Self.place(answer) != nil
+            || titles.contains { PlayByName.terms($0) == said }
+    }
+
+    /// Whether `transcript` asks for something else to play, by a name that none of them has: "toca Djavan", asked which of the videos by
+    /// somebody else. What may describe one of them ("o mais curto", "o do Davi") is an answer.
+    func lacks(whatIsAskedIn transcript: Transcript) -> Bool {
+        guard let play = PlayByName.read(transcript, front: nil), play.page != nil, play.isWritten else { return false }
+        return ShownByName(items).find(PlayByName(answer: play.query)) == .none
+    }
+
+    /// "A 3", "número 2", "pode ser o 2", and "2" alone.
+    private static func number(_ answer: String) -> Int? {
+        [answer, PlayByName.answerWords(answer).joined(separator: " ")].lazy.compactMap { OrdinalReference.number(alone: $0, answers: true) }.first
+    }
+
+    /// "Mais alto", "põe mais baixo", "pra baixo", "a bit lower", "scroll down": how loud, or which way to go, and not where one of them is.
+    /// "O mais pra baixo" and "the one down there" are.
+    static func isAnAmountOrAWay(_ answer: String) -> Bool {
+        var words = TextNormalizer.words(TextNormalizer.normalize(answer))[...]
+        while words.count > 1, let last = words.last, ["por", "favor", "please", "ai", "agora", "now", "um", "pouco", "pouquinho"].contains(last) { words.removeLast() }
+        guard let last = words.last else { return false }
+        let before = words.dropLast().last
+        if before == "mais", ["alto", "alta", "baixo", "baixa"].contains(last) { return true }
+        guard !words.contains(where: ["o", "a", "os", "as", "esse", "essa", "este", "esta", "aquele", "aquela", "the", "this", "that", "1", "one"].contains) else { return false }
+        return ["pra", "para"].contains(before) && ["baixo", "cima"].contains(last) || ["up", "down", "lower", "higher", "louder", "quieter"].contains(last)
     }
 
     /// "O de baixo", "o vídeo do meio", "pode ser o de cima", "the top one".
     private static func place(_ answer: String) -> ItemRequest.Place? {
+        guard !isAnAmountOrAWay(answer) else { return nil }
         let bare = PlayByName.answerWords(answer).filter { !PlayByName.namesMedia($0) }.joined(separator: " ")
         for said in [answer, bare] {
             if case let .which(.place(place))? = ItemAnswer.read(said, for: .like, isOpen: false) { return place }

@@ -32,6 +32,11 @@ public struct OrdinalReference: Hashable, Sendable {
     /// "clica no resultado", two requests in one).
     public static func parse(_ text: String) -> OrdinalReference? {
         var words = core(of: text)
+        // "Coloca o vídeo 3", "volta pra música 2": of what plays, to put it on. "Coloca a segunda foto" is to put it somewhere.
+        if let verb = words.first, putVerbs.contains(verb) {
+            words = core(of: words.dropFirst().joined(separator: " "))
+            guard words.contains(where: playedNouns.contains), !verb.hasPrefix("vol") || words.contains(where: { Int($0) != nil }) else { return nil }
+        }
         if words.count >= 2, let noun = nouns[words[0]] {
             // "o vídeo número 3", "result number 2".
             let numbered = words.count >= 3 && ["numero", "number"].contains(words[1])
@@ -53,6 +58,23 @@ public struct OrdinalReference: Hashable, Sendable {
         while let first = words.first, ["e", "and", "agora", "now"].contains(first) { words.removeFirst() }
         while let first = words.first, fillerWords.contains(first) || verbs.contains(first) { words.removeFirst() }
         return words.count == 1 ? ordinal(words[0]) : nil
+    }
+
+    /// "A 3", "toca o 2", "número 3", "play number 3": one of a list by its number, of the first ten. Anywhere else a number with neither the
+    /// article nor "número" is any word ("toca 3"); what `answers` which of them needs none.
+    public static func number(alone text: String, answers: Bool = false) -> Int? {
+        var words = LocalTargetWords.trimCourtesy(TextNormalizer.words(TextNormalizer.normalize(text)))
+        if let first = words.first, putVerbs.contains(first) || ["toca", "toque", "tocar", "play"].contains(first) { words.removeFirst() }
+        var isMarked = answers
+        for mark in [["o", "a", "the"], ["numero", "number"]] {
+            guard let first = words.first, mark.contains(first) else { continue }
+            words.removeFirst()
+            isMarked = true
+        }
+        // "The one": the number words are read as digits.
+        guard isMarked, words.count == 1, let number = Int(words[0]), (1...10).contains(number),
+              number > 1 || !text.lowercased().contains("the one") else { return nil }
+        return number
     }
 
     /// The words without courtesy, the verb and the articles in front.
@@ -81,6 +103,9 @@ public struct OrdinalReference: Hashable, Sendable {
         "seleciona", "selecione", "selecionar", "escolhe", "escolha", "aperta", "aperte", "vai", "va", "assiste",
         "assista", "click", "open", "play", "select", "choose", "pick", "tap", "press", "go", "watch",
     ]
+    /// What is put on is played: "coloca o segundo vídeo".
+    private static let putVerbs: Set<String> = ["coloca", "coloque", "colocar", "bota", "bote", "botar", "poe", "ponha", "put", "volta", "volte", "voltar"]
+    private static let playedNouns: Set<String> = ["video", "musica", "song"]
     private static let fillerWords: Set<String> = [
         "no", "na", "em", "o", "a", "ao", "pro", "pra", "para", "on", "the", "to", "in", "into",
     ]

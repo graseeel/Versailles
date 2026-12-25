@@ -66,6 +66,13 @@ enum Shelf {
     }
 }
 
+extension ShownByName.Offer {
+    /// Of titles alone, wherever they were.
+    init(titles: [String]) {
+        self.init(items: titles.map { .init(element: Shelf.element("offered", .link, $0, Rect(x: 0, y: 0, width: 9, height: 9)), title: $0, lines: []) })
+    }
+}
+
 @Suite("What the page already lists: found by name")
 struct ShownByNameTests {
     @Test("by its title or by whose it is, pointed at or not, in many ways of asking", arguments: [
@@ -496,5 +503,81 @@ extension WhichToPlayTests {
     func aSideIsTheModels(_ answer: String) {
         let page = Shelf.page([("Mão esquerda no violão", "Aula Boa"), ("Drible pela direita", "Bola na Rede"), ("Left and right", "Outro Lado"), ("Esse cara aqui", "The Other One")])
         #expect(ShownByName.Offer(titles: ShownByName(page).items.map(\.title)).picked(by: answer, on: page) == nil)
+    }
+}
+
+/// Which of them, by a number.
+extension ShownByNameRoutingTests {
+    @Test("the number of one is its place in the list in view, and with none it is a name as before", arguments: [
+        ("toca a 3", "press t2?"), ("o 2", "press t1?"), ("número 3", "press t2?"), ("coloca a 1", "press t0?"), ("play number 3", "press t2?"), ("the number 2", "press t1?"),
+        ("toca o segundo vídeo", "press t1?"), ("coloca o vídeo 3", "press t2?"), ("bota o segundo vídeo", "press t1?"), ("volta pra música 2", "press t1?"), ("put the second video", "press t1?"),
+    ])
+    func byItsNumber(_ text: String, _ done: String) async throws {
+        let (listed, alone) = (try await outcome(text, on: Column.page), try await outcome(text, on: Shelf.page([])))
+        #expect(listed == done)
+        #expect(!alone.hasPrefix("press"))
+        // Side by side, "a 3" is the third as they are read.
+        if !text.contains("v") { #expect(try await outcome(text) == done) }
+    }
+
+    @Test func aNumberIsANameWithNoListInView() async throws {
+        #expect(try await outcome("toca a 3", on: Shelf.page([])) == "open")
+        for name in ["toca 1979", "toca 22", "toca 7 Rings", "play 4 Minutes"] { #expect(try await outcome(name) == "open", "\(name)") }
+    }
+
+    @Test("an episode by its number is looked for in view, and never searched for by the number alone", arguments: [
+        "coloca o episódio 5", "toca o episódio 5", "toca a faixa 7", "play episode 5", "play track 7",
+    ])
+    func anEpisode(_ text: String) async throws {
+        let series = Shelf.page([("Nave Perdida - Episódio 4", "Canal da Nave"), ("Nave Perdida - Episódio 5", "Canal da Nave"), ("Faixa 7 - Mar Aberto", "Banda Um"), ("Lost Ship - Episode 5", "Ship Channel"), ("Track 7 - Open Sea", "Band One")])
+        let number = text.contains("7")
+        let card = text.hasPrefix("p") ? number ? 4 : 3 : number ? 2 : 1
+        let others = Shelf.page([("Nave Perdida - Episódio 4", "Canal da Nave"), ("Faixa 8 - Mar Fechado", "Banda Um"), ("Lost Ship - Episode 6", "Ship Channel"), ("Track 9 - Closed Sea", "Band One")])
+        let (found, missing, none) = (try await outcome(text, on: series), try await outcome(text, on: others), try await outcome(text))
+        #expect(found == "press t\(card)")
+        for done in [missing, none] { #expect(done != "open" && !done.hasPrefix("press"), "\(done)") }
+    }
+
+    @Test("a video that may be the person's own, the sound and an hour of the day open no search", arguments: [
+        "toca aquele vídeo do casamento", "bota aquele vídeo da formatura", "play that video of the wedding", "coloca o áudio de novo", "put the audio on again", "start the movie at 8:30",
+    ])
+    func noSearch(_ text: String) async throws {
+        let done = try await outcome(text)
+        #expect(done != "open" && !done.hasPrefix("press"), "\(done)")
+    }
+}
+
+/// After "Qual deles?", what is no answer.
+extension WhichToPlayTests {
+    @Test("louder, lower, up and down are the volume's and the page's", arguments: [
+        "mais alto", "mais baixo", "põe mais baixo", "coloca mais alto", "pra baixo", "pra cima", "mais pra baixo", "vai pra baixo", "um pouco mais alto", "louder", "scroll down",
+    ])
+    func anAmountOrAWay(_ text: String) {
+        #expect(Column.offer.picked(by: text, on: Column.page) == nil)
+        #expect(!Column.offer.isNamed(by: text))
+        #expect(RecentConversation.isAnotherOrder(said(text), than: Column.offer, with: FastPathEngine()), "\(FastPathEngine().evaluate(transcript: said(text), sessionOpen: true, snapshot: nil, lastActionLine: nil))")
+    }
+
+    @Test("where one of them is", arguments: [("o de cima", 0), ("lá em cima", 0), ("em cima", 0), ("embaixo", 2), ("lá embaixo", 2), ("o mais pra baixo", 2), ("the one at the bottom", 2)])
+    func whereItIs(_ text: String, _ card: Int) {
+        #expect(Column.offer.picked(by: text, on: Column.page)?.element.id.rawValue == "t\(card)")
+        #expect(!RecentConversation.isAnotherOrder(said(text), than: Column.offer, with: FastPathEngine()))
+    }
+
+    @Test("by its number", arguments: [("a 3", 2), ("o 2", 1), ("número 3", 2), ("toca a 1", 0), ("2", 1), ("the number 2", 1), ("number 3", 2)])
+    func byItsNumber(_ text: String, _ card: Int) {
+        #expect(Column.offer.picked(by: text, on: Column.page)?.element.id.rawValue == "t\(card)")
+        #expect(!RecentConversation.isAnotherOrder(said(text), than: Column.offer, with: FastPathEngine()))
+    }
+
+    @Test("a name none of them has is something else to play", arguments: [
+        ("Toca Djavan", true), ("toca a música Evidências", true), ("play Hello by Adele", true), ("coloca uma música da Marina Sena", true), ("toca Caetano Veloso", true),
+        ("toca Lia", false), ("toca Kami Kit", false), ("toca o da Cozinha da Lia", false), ("toca o mais curto", false), ("toca o vídeo oficial", false), ("toca qualquer um", false), ("toca outro", false),
+        ("toca o do Davi", false), ("Djavan", false), ("play the shorter one", false),
+    ])
+    func somethingElseToPlay(_ text: String, _ isNew: Bool) throws {
+        let page = Shelf.page([("Gato tenta abrir a geladeira", "KamiKit"), ("Como fazer pão em casa", "Cozinha da Lia")])
+        let play = try #require(Shelf.play("coloca esse vídeo do Astronauta ali")), offer = try #require(ShownByName(page).offer(for: play))
+        #expect(RecentConversation.isAnotherOrder(said(text), than: offer, with: FastPathEngine()) == isNew)
     }
 }

@@ -60,8 +60,10 @@ public final class WindowsSessionAssembly: @unchecked Sendable {
     var test = TestHooks()
     private var rebuilding: Task<Void, Never>?
     private var needsRebuild = false
+    var storedWake: WindowsWakeState?
     private let makePresence: @MainActor @Sendable () -> SessionPresence
     @MainActor private var activePresence: SessionPresence?
+    @MainActor var presenceForWake: SessionPresence { ensurePresenceStarted() }
 
     /// - Parameters:
     ///   - uiHost: native shell; when nil the overlay is effectively headless.
@@ -136,6 +138,9 @@ public final class WindowsSessionAssembly: @unchecked Sendable {
     /// No-op while a session is alive.
     public func start() async {
         await ensureSession()
+        await MainActor.run { [self] in
+            if storedWake == nil { applyWakeNow(WakeSettings.load()) }
+        }
     }
 
     /// Stops the active session (terminal for that coordinator).
@@ -148,6 +153,7 @@ public final class WindowsSessionAssembly: @unchecked Sendable {
         }
         await stopPresence()
         stopFollowing()
+        stopWake()
         if let current {
             await current.stop()
         }
@@ -305,6 +311,8 @@ public final class WindowsSessionAssembly: @unchecked Sendable {
     /// addressed to the assistant).
     public func submitText(_ text: String) async {
         guard let (transcript, session) = await typed(text) else { return }
+        wakeRequestStarted(opensMicrophone: false)
+        watchWakeTurn(session: session)
         await session.runTurn(transcript: transcript)
     }
 

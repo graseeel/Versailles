@@ -922,6 +922,10 @@ struct ItemDeletionTests {
         #expect(ItemDeletion("apaga o arquivo relatório", on: screen)?.name == "Relatório.pdf")
         #expect(ItemDeletion("apaga o arquivo relatório final", on: screen)?.name == "Relatório final.pdf")
         #expect(ItemDeletion("apaga esse arquivo", on: screen)?.name == "Relatório final.pdf")
+        // A list that hides the endings: the whole name still finds it, and another word is no ending.
+        let hidden = icons(["Relatório", "Notas"], chosen: "Notas", namesAreApart: namesAreApart)
+        #expect(ItemDeletion("apaga o arquivo relatório.pdf", on: hidden)?.name == "Relatório")
+        #expect(ItemDeletion("apaga o arquivo relatório final", on: hidden) == nil)
         // Two that fit as much: the model reads it.
         let two = icons(["Relatório novo.pdf", "Relatório final.pdf"], chosen: "Relatório final.pdf", namesAreApart: namesAreApart)
         #expect(ItemDeletion("apaga o arquivo relatório", on: two) == nil)

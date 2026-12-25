@@ -163,7 +163,7 @@ import VersaillesPlatform
     @Test func aTaskbarButtonReadsAsADockItem() async throws {
         let tray = try #require(FindWindowW(nil, wideString("Shell_TrayWnd")), "no taskbar on this machine")
         var rect = RECT()
-        #expect(GetWindowRect(tray, &rect) != 0)
+        #expect(GetWindowRect(tray, &rect))
         let reader = WindowsAccessibilityReader()
         let midY = Double(rect.top + rect.bottom) / 2
         var button: ScreenElement?

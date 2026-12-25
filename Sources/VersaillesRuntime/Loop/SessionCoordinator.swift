@@ -765,8 +765,10 @@ public actor SessionCoordinator {
         guard !isStarted else { return }
         isStarted = true
 
-        let voiceEvents = dependencies.voice.events
+        // Not monitoring: whoever reads the voice already is its only reader. Taking `events` here would
+        // start a second reading on a voice that begins one on access, and the two would split what is said.
         if monitorVoice {
+            let voiceEvents = dependencies.voice.events
             voiceMonitorTask = Task { [weak self] in
                 for await event in voiceEvents {
                     if Task.isCancelled { break }

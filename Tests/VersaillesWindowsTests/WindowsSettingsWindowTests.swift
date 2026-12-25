@@ -487,7 +487,7 @@ extension WindowsPillTests {
             host.setTheme(theme)
             host.overlayAnswer("Paris", isComplete: true)
             _ = host.invocationGivesWay()
-            let window = try #require(ownWindow("VersaillesAnswer"))
+            let window = try #require(ownWindow("VersaillesPill"))
             SetWindowDisplayAffinity(window, DWORD(WDA_NONE)) // it leaves itself out of every picture of the screen
             var r = RECT()
             GetWindowRect(window, &r)

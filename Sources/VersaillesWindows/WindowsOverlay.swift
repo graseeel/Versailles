@@ -37,6 +37,14 @@ public enum WindowsUIAction: Sendable, Equatable {
     case personLeft
     /// Something done in the Settings window: `"id\tvalue"`.
     case settingsChanged(String)
+    /// The person's pointer on a whole answer.
+    case answer(AnswerPointer)
+    /// Pill "Tentar de novo" / "Try Again" button on an error.
+    case retryRequested
+
+    public enum AnswerPointer: String, Sendable {
+        case over, away, scrolled
+    }
 }
 
 /// Owns the native Win32 UI thread created by `versailles_win_ui_start`.
@@ -126,6 +134,10 @@ public final class WindowsUIHost: @unchecked Sendable {
         case 17:
             guard let choice = Int32(text).flatMap(WindowsTray.Choice.init) else { return }
             action = choice.action
+        case 18:
+            guard let pointer = WindowsUIAction.AnswerPointer(rawValue: text) else { return }
+            action = .answer(pointer)
+        case 19: action = .retryRequested
         default: return
         }
         let heard = lock.withLock { () -> (@Sendable (WindowsUIAction) -> Void)? in
@@ -170,8 +182,20 @@ public final class WindowsUIHost: @unchecked Sendable {
     /// `stateCode`: 0=idle, 1=listening, 2=thinking, 3=acting,
     /// 4=awaitingConfirmation, 5=speaking, 6=interrupted, 7=error.
     public func overlayShow(stateCode: Int, title: String? = nil, detail: String? = nil) {
-        withHandle { versailles_win_ui_overlay_show($0, Int32(stateCode), title, detail) }
+        let state: AgentState? = stateCode == 6 ? .interrupted : stateCode == 7 ? .error : nil
+        let hold = state.flatMap { PillReadingTime.hold(for: $0, detail: detail) }
+        withHandle { versailles_win_ui_overlay_show($0, Int32(stateCode), title, detail, Self.milliseconds(hold ?? .zero)) }
     }
+
+    /// Something short from the app itself, with nothing going on: read once, it leaves by itself. False when the place is
+    /// taken.
+    func overlayNotice(title: String, text: String) -> Bool {
+        var shown = false
+        withHandle { shown = versailles_win_ui_overlay_notice($0, title, text, Self.milliseconds(PillReadingTime.error)) != 0 }
+        return shown
+    }
+
+    private static func milliseconds(_ duration: Duration) -> Int32 { Int32(duration / .milliseconds(1)) }
 
     public func setAudioLevel(_ level: Float) {
         withHandle { versailles_win_ui_overlay_set_audio_level($0, level) }
@@ -207,6 +231,11 @@ public final class WindowsUIHost: @unchecked Sendable {
 
     public func overlayAnswer(_ text: String, isComplete: Bool) {
         withHandle { versailles_win_ui_overlay_answer($0, text, isComplete ? 1 : 0) }
+    }
+
+    /// The time to read a whole answer is over.
+    func overlayAnswerRead() {
+        withHandle { versailles_win_ui_overlay_answer_read($0) }
     }
 
     public func overlayHide() {
@@ -286,21 +315,35 @@ public final class WindowsOverlay: Overlay, @unchecked Sendable {
     /// Called when the pill's stop button (or tray "Parar") arrives
     /// through `handleAction`.
     public let onStop: (@Sendable () -> Void)?
+    /// Called when the error pill's "Tentar de novo" button arrives through `handleAction`.
+    public let onRetry: (@Sendable () -> Void)?
     private var confirmations: [String: CheckedContinuation<Bool, Never>] = [:]
     private var presentedQuestion: Foundation.UUID?
     private var invitation: (question: Foundation.UUID, text: String)?
     private var currentHint: String?
     private var onAnswer: (@Sendable (String) -> Void)?
+    /// How long the answer on the screen still stays.
+    private var reading = AnswerReadingTime()
+    private var answerExpiry: Task<Void, Never>?
 
-    public init(host: WindowsUIHost? = nil, headless: Bool = false, onStop: (@Sendable () -> Void)? = nil) {
+    public init(host: WindowsUIHost? = nil, headless: Bool = false,
+                onStop: (@Sendable () -> Void)? = nil, onRetry: (@Sendable () -> Void)? = nil) {
         self.host = host
         self.headless = headless
         self.onStop = onStop
+        self.onRetry = onRetry
+    }
+
+    deinit {
+        answerExpiry?.cancel()
     }
 
     // MARK: - Overlay protocol
 
     public func show(state: AgentState, detail: String?) async {
+        if state != .idle && state != .listening {
+            lock.withLock { answerExpiry?.cancel(); answerExpiry = nil }
+        }
         host?.overlayShow(stateCode: Self.stateCode(for: state), detail: detail.map(Self.drawn))
     }
 
@@ -388,8 +431,40 @@ public final class WindowsOverlay: Overlay, @unchecked Sendable {
     }
 
     public func showAnswer(_ text: String, isComplete: Bool) async {
-        if isComplete { lock.withLock { onAnswer }?(text) }
+        guard !text.isEmpty else { return }
+        if isComplete {
+            lock.withLock { onAnswer }?(text)
+        } else {
+            lock.withLock { answerExpiry?.cancel(); answerExpiry = nil }
+        }
         host?.overlayAnswer(text, isComplete: isComplete)
+        if isComplete { countReading { $0 = AnswerReadingTime(characters: text.count) } }
+    }
+
+    public func showCourtesy(_ text: String) async {
+        guard !text.isEmpty else { return }
+        lock.withLock { onAnswer }?(text)
+        host?.overlayAnswer(text, isComplete: true)
+        countReading { $0 = AnswerReadingTime(lasting: AnswerReadingTime.courtesy) }
+    }
+
+    /// The answer leaves when its reading time is over; asked again whenever the pointer stops or restarts it.
+    private func countReading(_ change: (inout AnswerReadingTime) -> Void) {
+        lock.withLock {
+            change(&reading)
+            answerExpiry?.cancel()
+            guard let left = reading.remaining() else { return }
+            answerExpiry = Task { [weak host] in
+                do { try await Task.sleep(for: left) } catch { return }
+                host?.overlayAnswerRead()
+            }
+        }
+    }
+
+    /// Something short from the app itself, with nothing going on: read once, it leaves by itself. False when the place is
+    /// taken.
+    public func showNotice(_ title: String, _ text: String) -> Bool {
+        host?.overlayNotice(title: Self.drawn(title), text: Self.drawn(text)) ?? false
     }
 
     /// A test run writes down what the pill answered.
@@ -437,6 +512,15 @@ public final class WindowsOverlay: Overlay, @unchecked Sendable {
             resolveConfirmation(id: requestID, approved: approved)
         case .stopRequested:
             onStop?()
+        case .retryRequested:
+            onRetry?()
+        case .answer(.over):
+            countReading { $0.pause() }
+        case .answer(.away):
+            countReading { $0.resume() }
+        case .answer(.scrolled):
+            // Read by the wheel: the time starts over.
+            countReading { $0.restart() }
         default:
             break
         }

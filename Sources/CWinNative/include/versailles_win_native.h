@@ -179,6 +179,9 @@ float versailles_win_output_volume(const char* device_id_utf8);
 int versailles_win_set_output_volume(const char* device_id_utf8, float level);
 
 // --- Native Win32 Overlay, PointerGuide & Desktop Shell --------------------
+// What the agent's own keys and clicks carry (`WindowsInputDriver.agentTag`): an Esc of its own closes no answer.
+#define VERSAILLES_WIN_AGENT_TAG 0x5645525341494C4CULL
+
 // action_id:
 //   1 = stop requested
 //   2 = confirmation approved (payload = request_id)
@@ -193,6 +196,8 @@ int versailles_win_set_output_volume(const char* device_id_utf8, float level);
 //  15 = nobody is at the computer any more: locked, asleep or another user
 //  16 = something done in the Settings window (payload = "id<TAB>value"; also "window.activated" and "window.closed")
 //  17 = chosen from the icon by the clock or its menu (payload = id; versailles_win_tray.h)
+//  18 = the pointer on a whole answer (payload = "over", "away" or "scrolled")
+//  19 = retry requested from the error pill ("Tentar de novo" / "Try Again")
 typedef void (*versailles_win_ui_action_callback)(
     int action_id,
     const char* payload_utf8,
@@ -205,7 +210,10 @@ void* versailles_win_ui_start(int enable_shell, int portuguese, versailles_win_u
 int versailles_win_ui_stop(void* handle, uint32_t wait_ms);
 
 // state_code: 0=idle, 1=listening, 2=thinking, 3=acting, 4=awaitingConfirmation, 5=speaking, 6=interrupted, 7=error
-void versailles_win_ui_overlay_show(void* handle, int state_code, const char* title_utf8, const char* detail_utf8);
+// hold_ms: how long its words stay, although the session ends right after; 0 for a state with nothing to be read.
+void versailles_win_ui_overlay_show(void* handle, int state_code, const char* title_utf8, const char* detail_utf8, int hold_ms);
+// Something short from the app itself, with nothing going on. 0: the place is taken, and nothing was shown.
+int versailles_win_ui_overlay_notice(void* handle, const char* title_utf8, const char* text_utf8, int hold_ms);
 void versailles_win_ui_overlay_set_audio_level(void* handle, float level);
 // style: 0=outline, 1=fill, 2=pulse
 void versailles_win_ui_overlay_highlight(void* handle, double x, double y, double width, double height, int style);
@@ -217,8 +225,10 @@ void versailles_win_ui_overlay_confirm(void* handle, const char* request_id_utf8
 void versailles_win_ui_overlay_confirm_hint(void* handle, const char* hint_utf8);
 // Invitation under the question saying how to answer by voice; hint takes precedence, NULL/empty clears it.
 void versailles_win_ui_overlay_confirm_invitation(void* handle, const char* invitation_utf8);
-// All of the answer so far; complete, it closes by itself after the time it takes to read.
+// All of the answer so far, written in the pill. Complete, it stays until it was read, Esc or what comes next.
 void versailles_win_ui_overlay_answer(void* handle, const char* text_utf8, int is_complete);
+// The time to read a whole answer is over.
+void versailles_win_ui_overlay_answer_read(void* handle);
 void versailles_win_ui_overlay_hide(void* handle);
 // The agent's own mouse and lookups by point must reach the app under the pill, never the pill's buttons: call it
 // right before each. The pill takes the mouse again 400 ms after the last call. Without a UI it does nothing.

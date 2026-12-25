@@ -73,6 +73,18 @@ struct Motion {
 
     double duration() const { return closing ? 0.657 : opening ? 0.85 : 0.38; }
 
+    // Seconds from `start` until the words can be read.
+    double readable() const { return closing ? 0 : opening ? 0.62 : 0.16; }
+
+    // Still, of this size: where the next motion starts from.
+    static Motion resting(double now, double width, double height) {
+        Motion m;
+        m.start = m.asked = now - 10;
+        m.fromWidth = m.toWidth = width;
+        m.fromHeight = m.toHeight = height;
+        return m;
+    }
+
     Frame frame(double now) const {
         const double t = (std::max)(0.0, now - start);
         const double shrinking = (std::max)(0.0, now - asked - 0.05 * fromContent);
@@ -107,6 +119,51 @@ struct Motion {
         m.toHeight = closing ? kCapsule : height;
         m.fromContent = closing || !newWords ? f.content : 0;
         return m;
+    }
+};
+
+// One length of the pill on its spring (DobraSpring). A new target starts from where the length is and how fast it goes, so an
+// answer that grows while the pill is still opening never makes it stop or jump.
+struct Spring {
+    static constexpr double duration = 0.6;
+    double start = 0, target = 0, displacement = 0, velocity = 0;
+
+    void rest(double value) {
+        target = value;
+        start = displacement = velocity = 0;
+    }
+
+    void move(double to, double now) {
+        if (to == target) return;
+        double speed = 0;
+        const double from = at(now, speed);
+        start = now;
+        target = to;
+        displacement = from - to;
+        velocity = speed;
+    }
+
+    double value(double now) const {
+        double speed = 0;
+        return at(now, speed);
+    }
+
+    bool moving(double now) const { return (displacement != 0 || velocity != 0) && now - start < duration; }
+
+private:
+    double at(double now, double& speed) const {
+        const double t = (std::max)(0.0, now - start);
+        speed = 0;
+        if (!moving(now)) return target;
+        const double omega = 2 * 3.14159265358979 / 0.34, decay = 0.9 * omega, wave = omega * std::sqrt(1 - 0.9 * 0.9);
+        const double b = (velocity + decay * displacement) / wave;
+        const double envelope = std::exp(-decay * t), c = std::cos(wave * t), s = std::sin(wave * t);
+        const double x = envelope * (displacement * c + b * s);
+        const double v = envelope * ((b * wave - decay * displacement) * c - (displacement * wave + decay * b) * s);
+        // The last of it is taken to zero before the drawing stops.
+        const double rest = 1 - ease((t - 0.4) / (duration - 0.4));
+        speed = v * rest;
+        return target + x * rest;
     }
 };
 
@@ -156,11 +213,11 @@ inline void shadow(Graphics& g, const RectF& r, REAL radius, REAL blur, REAL dow
 }
 
 // The words and the marks over the Liquid Glass (DobraPalette), which follow Windows' light or dark mode.
-struct Inks { bool light; int text, detail, error, interrupted, confirmation; };
+struct Inks { bool light; int text, detail, error, interrupted, confirmation, accent; };
 
 inline Inks inks() {
-    if (liquid::lightTheme()) return {true, 0x101b30, 0x0b3270, 0x9e0f29, 0x33486e, 0x114ea8};
-    return {false, 0xffffff, 0xc4f2ff, 0xff9caf, 0xb9cbff, kAction};
+    if (liquid::lightTheme()) return {true, 0x101b30, 0x0b3270, 0x9e0f29, 0x33486e, 0x114ea8, 0x1152b5};
+    return {false, 0xffffff, 0xc4f2ff, 0xff9caf, 0xb9cbff, kAction, kAction};
 }
 
 inline void glassShadow(Graphics& g, const RectF& r, REAL radius, REAL s) {
@@ -264,6 +321,39 @@ inline void ribbon(Graphics& g, REAL x, REAL y, REAL size) {
     diagonal(tip, brush, rim);
     { Pen pen(brush, 10); g.DrawPath(&pen, &tip); }
     delete brush;
+    g.Restore(saved);
+}
+
+// The microphone of the open window, folded from the same glass (DobraMicrophone), inside a square of `size` pixels.
+inline void microphoneMark(Graphics& g, REAL x, REAL y, REAL size) {
+    const GraphicsState saved = g.Save();
+    g.TranslateTransform(x, y);
+    g.ScaleTransform(size / 400, size / 400);
+    GraphicsPath cradle, stem, head;
+    cradle.AddBezier(88, 178, 88, 254, 134, 300, 200, 300);
+    cradle.AddBezier(200, 300, 266, 300, 312, 254, 312, 178);
+    stem.AddBezier(200, 300, 200, 340, 214, 364, 246, 368);
+    LinearGradientBrush prism(PointF(80, 170), PointF(320, 376), Color(), Color());
+    setStops(prism, evenly({rgb(0xffffff), rgb(0x9eeaff), rgb(0x3abfff), rgb(0x1162ff), rgb(0x1925c4), rgb(0xa185ff), rgb(0xffffff)}));
+    Pen thick(&prism, 38);
+    thick.SetStartCap(LineCapRound);
+    thick.SetEndCap(LineCapRound);
+    g.DrawPath(&thick, &cradle);
+    g.DrawPath(&thick, &stem);
+    head.AddArc(138, 24, 124, 124, 180, 180);
+    head.AddArc(138, 118, 124, 124, 0, 180);
+    head.CloseFigure();
+    LinearGradientBrush body(PointF(136, 22), PointF(264, 244), Color(), Color());
+    setStops(body, evenly({rgb(0xffffff), rgb(kReflection), rgb(0x309fff), rgb(0x305bff), rgb(kAction)}));
+    g.FillPath(&body, &head);
+    LinearGradientBrush edge(PointF(136, 22), PointF(264, 244), Color(), Color());
+    setStops(edge, evenly({rgb(0xffffff), rgb(kReflection), rgb(0x669cff), rgb(0xffffff)}));
+    Pen rim(&edge, 12);
+    g.DrawPath(&rim, &head);
+    Pen fold(rgb(0xffffff, 0.92), 13);
+    fold.SetStartCap(LineCapRound);
+    fold.SetEndCap(LineCapRound);
+    g.DrawBezier(&fold, 172, 190, 158, 116, 184, 62, 226, 58);
     g.Restore(saved);
 }
 
@@ -389,6 +479,35 @@ inline void stopIcon(Graphics& g, PointF c, REAL s, const Color& color) {
     GraphicsPath square;
     roundRect(square, RectF(c.X - 6 * s, c.Y - 6 * s, 12 * s, 12 * s), 3 * s);
     g.FillPath(&brush, &square);
+}
+
+// Two sheets, one in front of the other: the answer can be copied.
+inline void copyIcon(Graphics& g, PointF c, REAL s, const Color& color) {
+    Pen pen(color, 1.8f * s);
+    roundPen(pen);
+    GraphicsPath front;
+    roundRect(front, RectF(c.X - 3.5f * s, c.Y - 4.5f * s, 11 * s, 14 * s), 2.5f * s);
+    g.DrawPath(&pen, &front);
+    // Of the one behind, only what the front one leaves out.
+    GraphicsPath behind;
+    const REAL left = c.X - 7.5f * s, top = c.Y - 9.5f * s, right = c.X + 3.5f * s, d = 5 * s;
+    behind.AddLine(right, c.Y - 7.8f * s, right, top + d / 2);
+    behind.AddArc(right - d, top, d, d, 0, -90);
+    behind.AddLine(right - d / 2, top, left + d / 2, top);
+    behind.AddArc(left, top, d, d, 270, -90);
+    behind.AddLine(left, top + d / 2, left, c.Y + 2 * s);
+    behind.AddArc(left, c.Y - 0.5f * s, d, d, 180, -90);
+    g.DrawPath(&pen, &behind);
+}
+
+// The answer was copied.
+inline void copiedIcon(Graphics& g, PointF c, REAL s, const Color& color, const Color& check) {
+    SolidBrush brush(color);
+    g.FillEllipse(&brush, c.X - 9.5f * s, c.Y - 9.5f * s, 19 * s, 19 * s);
+    Pen pen(check, 2 * s);
+    roundPen(pen);
+    const PointF stroke[] = {{c.X - 4.2f * s, c.Y + 0.4f * s}, {c.X - 1.2f * s, c.Y + 3.6f * s}, {c.X + 4.4f * s, c.Y - 3.6f * s}};
+    g.DrawLines(&pen, stroke, 3);
 }
 
 // ---------------------------------------------------------------------------

@@ -67,7 +67,7 @@ public actor ListeningVolume {
     static func rule(
         defaults: UserDefaults = .standard,
         separatesVoice: @escaping @Sendable () -> Bool = {
-            #if os(macOS)
+            #if os(macOS) || os(Windows)
             SystemAudioReference.Driver.live.mayCapture()
             #else
             false

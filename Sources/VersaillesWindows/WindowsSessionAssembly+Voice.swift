@@ -1,0 +1,247 @@
+import CWinNative
+import Foundation
+import WinSDK
+import VersaillesCore
+import VersaillesPlatform
+import VersaillesProviders
+import VersaillesRuntime
+
+/// Stand-in `SpeechToTextProvider` used when no transcription provider is
+/// configured: the pipeline builds and text turns work, while `startListening`
+/// fails with a clear `.unsupported` error instead of trapping.
+public struct UnavailableSpeechToTextProvider: SpeechToTextProvider {
+    public let id = ProviderID(rawValue: "windows-unavailable-stt")
+    public let kind: ProviderKind = .speechToText
+    public let displayName = appText("Reconhecimento de voz indisponível", "Speech recognition unavailable")
+    public let capabilities: Set<Capability> = [.speechToText]
+
+    public init() {}
+
+    public func supportedLocales() async -> [String] { [] }
+
+    public func makeSession(locale: String, format: AudioFormat) async throws -> any SpeechToTextSession {
+        throw VersaillesError.unsupported(appText("Nenhum reconhecimento de voz está configurado", "No speech recognition is set up"))
+    }
+}
+
+// The voice: what hears, what speaks, and when the microphone opens and closes.
+extension WindowsSessionAssembly {
+    /// The microphone, the speakers and the sound of the computer, one of each for every session.
+    struct VoicePorts {
+        let microphone = WindowsAudioInput()
+        let tail: MicrophoneTail
+        let listening: SharedMicrophone
+        let speakers = WindowsAudioOutput()
+        let assistantSpeakers: AssistantSpeakers
+        /// Lowers the sound of the computer while the person speaks, and gives it back.
+        let volume = ListeningVolume()
+        let models = WindowsVoiceModels()
+
+        init() {
+            tail = MicrophoneTail(
+                now: { UInt64(Date().timeIntervalSince1970 * 1_000_000_000) },
+                soundPlaying: { await CoreAudioPlaybackProbe().isAnySoundPlaying() }
+            )
+            listening = SharedMicrophone(microphone, tail: tail, mayOpen: { versailles_win_has_microphone() != 0 })
+            assistantSpeakers = AssistantSpeakers(speakers, tail: tail)
+        }
+    }
+
+    /// What the voice keeps from one session to the next. Under `stateLock`.
+    struct VoiceState {
+        var called: CalledVoiceIO?
+        /// There is a recognizer for what the person says.
+        var canListen: Bool
+        var parakeet: WindowsParakeet?
+        var silentMode = UserDefaults.standard.bool(forKey: WindowsSessionAssembly.silentModeDefaultsKey)
+        /// Goes on listening after a request, while there is a session.
+        var following: Task<Void, Never>?
+
+        /// The person may call before the first session is ready, which tells it for sure.
+        init(models: WindowsVoiceModels, configurationStore: ConfigurationStore) {
+            canListen = models.inUse != nil
+                || (try? configurationStore.load()).flatMap(WindowsProviderForm.speech)?.enabled == true
+        }
+    }
+
+    public var microphone: WindowsAudioInput { voice.microphone }
+    public var listening: SharedMicrophone { voice.listening }
+    public var tail: MicrophoneTail { voice.tail }
+    public var speakers: WindowsAudioOutput { voice.speakers }
+    var voiceModels: WindowsVoiceModels { voice.models }
+
+    /// `UserDefaults` key mirroring the settings window's silent-mode toggle.
+    public static let silentModeDefaultsKey = "Versailles.silentMode"
+
+    // MARK: - In a session
+
+    func connectVoice(to dependencies: inout SessionCoordinator.Dependencies) {
+        dependencies.mediaPlayback = CoreAudioPlaybackProbe()
+        // PORT: `mayTakeWordsInDoubt`, together with the words in doubt of `CalledVoiceIO`.
+        // PORT: `stopListener` and `measureVoice`, the microphone that hears "para" in a long action, and whether a voice was in the room.
+    }
+
+    func connectVoice(to configuration: inout SessionCoordinatorConfiguration) {
+        configuration.defaultLocale = Self.speechLocale()
+        configuration.silentMode = stateLock.withLock { voiceState.silentMode }
+    }
+
+    func makeVoice(registry: ProviderRegistry) async -> CalledVoiceIO {
+        let speechToText = onThisComputer(await registry.speechToTextProvider()) ?? UnavailableSpeechToTextProvider()
+        let textToSpeech = await registry.textToSpeechProvider() ?? WindowsSapiTextToSpeechProvider()
+        let called = CalledVoiceIO(VoicePipeline(dependencies: .init(
+            audioInput: listening.requests,
+            speechToText: speechToText,
+            textToSpeech: textToSpeech,
+            audioOutput: voice.assistantSpeakers
+        )), soundPlaying: { CoreAudioPlaybackProbe.anotherProcessIsAudible() != false },
+            isRequest: { [weak self, accessibility] words, soundPlaying in
+                if self?.isForTheConversation(words, soundPlaying: soundPlaying) == true { return true }
+                // As the Mac's open window: what that rule refused may be written on something to click in front.
+                guard !soundPlaying else { return false }
+                return await Self.answers(before: { try? await Task.sleep(for: .milliseconds(250)) }) {
+                    await NamedInFront.isNamed(words, by: accessibility)
+                }
+            },
+            wordsCount: { [uiHost] in uiHost?.invocationGivesWay() ?? true })
+        stateLock.withLock { (voiceState.called, voiceState.canListen) = (called, !(speechToText is UnavailableSpeechToTextProvider)) }
+        return called
+    }
+
+    /// The model chosen for this computer, in front of the recognizer from Settings if there is one. With none in use,
+    /// it leaves the memory.
+    private func onThisComputer(_ reserve: (any SpeechToTextProvider)?) -> (any SpeechToTextProvider)? {
+        guard let model = voiceModels.inUse, let folder = voiceModels.folder(of: model) else {
+            stateLock.withLock { voiceState.parakeet = nil }
+            return reserve
+        }
+        let engine = stateLock.withLock { () -> WindowsParakeet in
+            let engine = voiceState.parakeet.flatMap { $0.folder == folder ? $0 : nil } ?? WindowsParakeet(folder: folder)
+            voiceState.parakeet = engine
+            return engine
+        }
+        return WindowsParakeetProvider(hear: { try await engine.words(in: $0) }, reserve: reserve)
+    }
+
+    /// Goes on listening after each request of `coordinator`, for what the person says next.
+    func follow(_ coordinator: SessionCoordinator) async {
+        voice.volume.recover()
+        let events = await eventBus.subscribe()
+        let (before, called) = stateLock.withLock { (voiceState.following, voiceState.called) }
+        before?.cancel()
+        let conversation = called.map { openConversation(over: $0, coordinator) }
+        let following = Task {
+            for await event in events { await conversation?.handle(event) }
+            await conversation?.end()
+        }
+        stateLock.withLock { voiceState.following = following }
+    }
+
+    /// No session any more: nobody listens on, and the sound of the computer comes back.
+    func stopFollowing() {
+        stateLock.withLock { voiceState.following }?.cancel()
+        voice.volume.giveBackBeforeQuitting()
+    }
+
+    private func openConversation(over called: CalledVoiceIO, _ coordinator: SessionCoordinator) -> OpenConversation {
+        OpenConversation(
+            voice: called,
+            session: .init(listen: { [uiHost] in
+                guard await coordinator.listenAgain() else { return false }
+                uiHost?.overlayShow(stateCode: WindowsOverlay.stateCode(for: .listening), detail: appText("Pode continuar a falar", "You can keep talking"))
+                return true
+            }, close: { await coordinator.endListening() }),
+            window: {
+                let settings = WakeSettings.load()
+                return settings.followUpEnabled ? settings.listeningDuration : nil
+            },
+            volume: { [volume = voice.volume] in $0 ? volume.listeningBegan() : volume.listeningEnded() })
+    }
+
+    /// Whether words heard after the request, in the microphone still open, are for the assistant: the Mac's own rule,
+    /// given what was just said, answered and asked back.
+    func isForTheConversation(_ words: String, soundPlaying: Bool) -> Bool {
+        guard let fastPath = stateLock.withLock({ fastPath }) else { return false }
+        return recentRequest.accepts { [recentRequest] line in
+            HeardVoice.isForTheConversation(words, fastPath: fastPath, locale: Self.speechLocale(), soundPlaying: soundPlaying,
+                                            names: WakePhraseDetector(settings: .load()), lastActionLine: line,
+                                            conversation: recentRequest.conversation, question: recentRequest.question())
+        }
+    }
+
+    /// What `ask` answers, or no when `limit` ends first: the words said next wait behind it.
+    static func answers(before limit: @escaping @Sendable () async -> Void, _ ask: @escaping @Sendable () async -> Bool) async -> Bool {
+        let (answers, answer) = AsyncStream<Bool>.makeStream(bufferingPolicy: .bufferingOldest(1))
+        let asking = Task { answer.yield(await ask()) }
+        let waiting = Task { await limit(); answer.finish() }
+        defer { asking.cancel(); waiting.cancel() }
+        return await answers.first { _ in true } ?? false
+    }
+
+    /// The language of recognition and of the voice, from Windows itself: Foundation answers `en-001` here whatever
+    /// the person's language, and Portuguese speech would be recognized as English.
+    static func speechLocale() -> String {
+        var format = [WCHAR](repeating: 0, count: Int(LOCALE_NAME_MAX_LENGTH)), region = format
+        _ = GetUserDefaultLocaleName(&format, Int32(format.count))
+        _ = GetUserDefaultGeoName(&region, Int32(region.count))
+        func text(_ name: [WCHAR]) -> String { String(decoding: name.prefix { $0 != 0 }, as: UTF16.self) }
+        return SpeechLanguage.current().locale(preferredLanguages: personLanguages() + [text(format)], region: text(region))
+    }
+
+    // MARK: - What the app asks
+
+    /// Starts a voice listening turn.
+    public func startListening() async {
+        await ensureSession()
+        guard hearsSpeech else { return await sayThereIsNoVoice() }
+        stateLock.withLock { voiceState.called }?.press()
+        await currentSession()?.beginListening(locale: nil)
+    }
+
+    /// Before the microphone: with nothing to understand it, opening it would only end in "couldn't start listening".
+    private func sayThereIsNoVoice() async {
+        uiHost?.overlayShow(stateCode: WindowsOverlay.stateCode(for: .error),
+                            detail: appText("Baixe uma voz em Configurações › Voz", "Download a voice in Settings › Voice"))
+        try? await Task.sleep(for: .seconds(6))
+        if await currentSession()?.state == .idle { uiHost?.overlayHide() }
+    }
+
+    /// There is a recognizer for what the person says.
+    public var hearsSpeech: Bool { stateLock.withLock { voiceState.canListen } }
+
+    /// The bar opened to speak or type: listens at once, unless a request is under way.
+    public func listenForTheBar() async {
+        await ensureSession()
+        // Still open from the last request: this is a new one.
+        await endListening()
+        guard let state = await currentSession()?.state, [.idle, .interrupted, .error].contains(state) else { return }
+        await startListening()
+    }
+
+    /// The person types instead, or closed the bar: the microphone closes, and nothing is told to be interrupted.
+    public func endListening() async {
+        guard let session = currentSession(), await session.state == .listening else { return }
+        stateLock.withLock { voiceState.called }?.endConversation()
+        await session.endListening()
+    }
+
+    /// Stops voice listening (and any active turn) back to idle.
+    public func stopListening() async {
+        await currentSession()?.interrupt(source: .ui)
+    }
+
+    /// Listening when idle/thinking, stopped when listening.
+    public func toggleListening() async {
+        if await currentSession()?.state == .listening {
+            await stopListening()
+        } else {
+            await startListening()
+        }
+    }
+
+    /// For the session there is and the ones built after it.
+    func setSilentMode(_ on: Bool) async {
+        stateLock.withLock { voiceState.silentMode = on }
+        await currentSession()?.setSilentMode(on)
+    }
+}

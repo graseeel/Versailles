@@ -30,6 +30,7 @@ enum RequestHints {
             if asksWhatTimeOrDay(words) { hints.append(clock(now, calendar) + (isKnownHere ? tellingTheTime(words, now, calendar) : "")) }
             if !isTheirs, asksTheWay(words) { hints.append(directions) }
         }
+        if later == nil, !isEvent, asksForAText(request, words), let asSaid = datesAsSaid(in: request, now: now, calendar: calendar) { hints.append(asSaid) }
         if renamesAFile(words) { hints.append(renaming) }
         if scrolls(words) { hints.append(scrolling) }
         if writesAtTheStart(words) { hints.append(atTheStart) }
@@ -345,6 +346,53 @@ enum RequestHints {
         let offset = "UTC\(minutes < 0 ? "-" : "+")\(abs(minutes) / 60)" + (minutes % 60 == 0 ? "" : ":\(two(abs(minutes) % 60))")
         return "Now it is \(weekday) \(date), \(time), \(zone.identifier), \(offset). "
     }
+
+    // MARK: - A text with a day in it
+
+    /// What goes with a text to be written that names a day, a month or an hour: which day today is, and that what they said is what is written.
+    /// Told nothing, the model finds a day for "na quinta" by itself, and a notice asked for on a Thursday came out "amanhã, quinta-feira".
+    /// Told the date alone, it writes that too. Nil when `request` names none.
+    static func datesAsSaid(in request: String, now: Date, calendar: Calendar) -> String? {
+        guard saysADate(words(request)) else { return nil }
+        let (weekday, date, _) = parts(of: now, in: calendar.timeZone)
+        return "Today is \(weekday) \(date), for you to know and not to write. The text names days, dates and hours only as the user did: never add "
+            + "\"today\", \"tomorrow\", a weekday or a date of your own. Work one out only when they ask for the date itself."
+    }
+
+    /// Whether the words ask for a text: to write, to send or to answer with, at once or after another step ("abre as notas e escreve um aviso").
+    private static func asksForAText(_ request: String, _ words: [String]) -> Bool {
+        if writesToSomeone(words) || makesAMail(words) || WritingRequest.saysWhatToWrite(request) { return true }
+        let said = RequestHints.words(FastPathEngine().withoutTheCall(request))
+        let first = said.firstIndex { $0.count > 1 && !courtesy.contains($0) && !leadingUp.contains($0) }
+        return said.indices.contains { index in
+            let verb = said[index], next = said.dropFirst(index + 1)
+            if ["escreve", "escreva", "escrever", "redige", "redija", "redigir", "write", "compose"].contains(verb) { return true }
+            // Anywhere else "text", "post" and "manda" may be of what is there already.
+            guard index == first || index > 0 && ["e", "and", "then", "depois", "quero", "queria", "preciso", "to"].contains(said[index - 1]) else { return false }
+            // "Diz pra Ana que", and not "me diz"; "let Sam know", and not "let me know".
+            if telling.contains(verb) { return index == first && !isToBeTold(request) }
+            if verb == "let" { return !["me", "us", "s"].contains(next.first ?? "me") }
+            return texting.contains(verb) || (making.contains(verb) || putting.contains(verb)) && !Set(next.prefix(5)).isDisjoint(with: texts)
+        }
+    }
+    private static let texting: Set<String> = [
+        "digita", "digite", "digitar", "anota", "anote", "anotar", "responde", "responda", "responder", "avisa", "avise", "avisar", "manda", "mande", "mandar", "envia", "envie", "enviar",
+        "posta", "poste", "postar", "publica", "publique", "publicar", "draft", "type", "jot", "reply", "respond", "answer", "send", "text", "message", "post",
+    ]
+    private static let putting: Set<String> = ["bota", "bote", "poe", "ponha", "coloca", "coloque", "deixa", "deixe", "cria", "crie", "put", "leave", "create"]
+    private static let texts: Set<String> = [
+        "aviso", "texto", "textinho", "recado", "bilhete", "mensagem", "convite", "comunicado", "carta", "legenda", "post", "nota", "anuncio", "cartaz", "resposta", "lista",
+        "notice", "message", "note", "invitation", "letter", "caption", "announcement", "sign", "poster", "reply", "text", "list", "memo",
+    ]
+
+    /// A day of the week, today and the ones beside it, a month with something that makes it one ("em março", "3 de maio", "May 3"), or an hour.
+    static func saysADate(_ words: [String]) -> Bool {
+        // "Mais tarde" is no hour.
+        let words = words.indices.filter { words[$0] != "tarde" || $0 == 0 || !["mais", "muito", "tao", "ja"].contains(words[$0 - 1]) }.map { words[$0] }
+        return !Set(words).isDisjoint(with: namedDays) || saysTheHour(words) || matches(words.joined(separator: " "), inAMonth)
+    }
+    private static let namedDays = days.subtracting(["semana", "dia", "week"]).union(["ontem", "anteontem", "yesterday"])
+    private static let inAMonth = #"\b(?:\d{1,2}(?:st|nd|rd|th)?|em|de|do|ate|desde|in|on|of|by|until|since|this|next|last) "# + monthName + #"\b|\b"# + monthName + #" \d{1,4}(?:st|nd|rd|th)?\b|\b\d{1,2} ?h(?:\d{2})?\b"#
 
     /// In the year of the model's calendar, whatever this Mac shows.
     private static func parts(of now: Date, in zone: TimeZone) -> (weekday: String, date: String, time: String) {

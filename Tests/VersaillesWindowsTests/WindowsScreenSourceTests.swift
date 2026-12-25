@@ -266,8 +266,12 @@ struct WindowsScreenSourceTests {
         let behind = try middle(excluded: true)
         #expect(behind != colour && behind != painted, "what is behind it shows in its place: \(behind)")
         #expect(try middle(excluded: false) == colour)
-        var affinity: DWORD = 1
-        #expect(GetWindowDisplayAffinity(square.window, &affinity) && affinity == DWORD(WDA_NONE), "a call can still show it")
+        // In turn: the picture of another test leaves out every window of this process while it is taken.
+        let affinity = OwnWindows.leftOut([]) { _ in
+            var affinity: DWORD = 1
+            return GetWindowDisplayAffinity(square.window, &affinity) ? affinity : nil
+        }
+        #expect(affinity == DWORD(WDA_NONE), "a call can still show it")
     }
 
     private func window(_ number: Int, _ name: String, _ frame: Rect = Rect(x: 0, y: 0, width: 100, height: 100), pid: Int32 = 1_000_000,

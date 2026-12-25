@@ -99,7 +99,7 @@ WindowsSettings.swift                     win_settings.cpp
   grava onde o app já lê
 ```
 
-- `Sources/VersaillesWindows/WindowsSettings.swift` monta as páginas, guarda o rascunho de Provedores e aplica cada mudança nos lugares que o app já lê: `ActionStyle`, `ConfirmationPreferences`, `SpeechLanguage`, `WakeSettings`, `ListeningVolume`, `PersonalWords`, `PrivacySettings`, `PillThemeSettings`, `Versailles.silentMode` e `providers.json`.
+- `Sources/VersaillesWindows/WindowsSettings.swift` monta as páginas, guarda o rascunho de Provedores e aplica cada mudança nos lugares que o app já lê: `ActionStyle`, `ConfirmationPreferences`, `SpeechLanguage`, `WakeSettings`, `ListeningVolume`, `PersonalWords`, `PrivacySettings`, `PillThemeSettings`, `Versailles.silent` e `providers.json`.
 - Vem de `WindowsSessionAssembly`, sem mudar as regras, a parte que reconhece qual provedor da lista é o salvo, preenche os campos dele e sabe em que nome cada chave está guardada.
 - `Sources/CWinNative/win_settings.cpp` conhece só tipos de linha, nenhum ajuste. Roda na mesma thread das outras janelas.
 

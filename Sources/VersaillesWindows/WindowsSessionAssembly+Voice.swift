@@ -57,7 +57,7 @@ extension WindowsSessionAssembly {
         /// There is a recognizer for what the person says.
         var canListen: Bool
         var parakeet: WindowsParakeet?
-        var silentMode = UserDefaults.standard.bool(forKey: WindowsSessionAssembly.silentModeDefaultsKey)
+        var silentMode = SilentReplies.isOn()
         /// Goes on listening after a request, while there is a session.
         var following: Task<Void, Never>?
 
@@ -73,9 +73,6 @@ extension WindowsSessionAssembly {
     public var tail: MicrophoneTail { voice.tail }
     public var speakers: WindowsAudioOutput { voice.speakers }
     var voiceModels: WindowsVoiceModels { voice.models }
-
-    /// `UserDefaults` key mirroring the settings window's silent-mode toggle.
-    public static let silentModeDefaultsKey = "Versailles.silentMode"
 
     // MARK: - In a session
 

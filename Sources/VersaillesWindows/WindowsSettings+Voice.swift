@@ -19,8 +19,33 @@ struct VoicePageState {
     var told: VoiceTrouble?
 }
 
+/// If the replies are only written, never spoken. The Mac's name and the Mac's beginning.
+enum SilentReplies {
+    static let key = "Versailles.silent"
+    /// From when they began spoken on Windows.
+    static let olderKey = "Versailles.silentMode"
+
+    static func isOn(in defaults: UserDefaults = .standard) -> Bool {
+        defaults.object(forKey: key) as? Bool ?? defaults.object(forKey: olderKey) as? Bool ?? true
+    }
+
+    /// Who used the app while they began spoken goes on hearing them. Decided once: later, a saved provider says nothing of it.
+    static func settle(in defaults: UserDefaults, alreadyUses: Bool) {
+        guard defaults.object(forKey: key) == nil else { return }
+        defaults.set(defaults.object(forKey: olderKey) as? Bool ?? !alreadyUses, forKey: key)
+        defaults.synchronize()
+    }
+}
+
 /// Voice: how it hears, and if it speaks.
 extension WindowsSettings {
+    /// Before the first session is put together.
+    func startVoice() async {
+        let before = SilentReplies.isOn(in: defaults)
+        SilentReplies.settle(in: defaults, alreadyUses: (try? store.load())?.providers.contains(where: \.enabled) == true)
+        if SilentReplies.isOn(in: defaults) != before { await outside.setSilent(!before) }
+    }
+
     func takeVoice(_ id: String, _ value: String) async -> Taken {
         let on = value == "1"
         switch id {
@@ -35,7 +60,7 @@ extension WindowsSettings {
         case "sound.lowers": defaults.set(on, forKey: ListeningVolume.enabledKey)
         case "words": keep(words: value)
         case "replies.silent":
-            defaults.set(on, forKey: WindowsSessionAssembly.silentModeDefaultsKey)
+            defaults.set(on, forKey: SilentReplies.key)
             await outside.setSilent(on)
         case "voice.credit":
             await outside.openPage(Self.voiceLicense)
@@ -140,7 +165,7 @@ extension WindowsSettings {
         return lines + [
             .group(text("Respostas", "Replies")),
             .row(text("Modo silencioso", "Silent mode"), text("Desativa as respostas faladas.", "Turns off spoken replies.")),
-            .toggle("replies.silent", defaults.bool(forKey: WindowsSessionAssembly.silentModeDefaultsKey)),
+            .toggle("replies.silent", SilentReplies.isOn(in: defaults)),
         ]
     }
 

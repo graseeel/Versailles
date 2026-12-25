@@ -510,6 +510,9 @@ public actor VoicePipeline {
         guard isSpeaking, speechGeneration == generation else { return }
         bargeIn.begin(at: clock.now)
     }
+
+    /// How many replies gave way to the person. `speak` returns with its own counted, whenever `.bargeInDetected` comes.
+    public var timesSpokenOver: UInt64 { bargeIns }
     #endif
 
     /// Stops playback immediately. Idempotent.

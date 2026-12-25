@@ -218,8 +218,7 @@ final class CalledVoiceIO: VoiceIO, @unchecked Sendable {
             return event
         case .bargeInDetected:
             // The voice is quiet already, and reading a reply is the last thing a request does: nothing is left to stop. Told of it, the
-            // session would close the microphone the person is speaking in.
-            if await live?.isMidRequest != true { lock.withLock { talksOver = open } }
+            // session would close the microphone the person is speaking in. `speak` knows of it.
             return nil
         case let .transcript(transcript):
             let asked = transcript.isFinal ? await lock.withLock({ question })?.pending() : nil
@@ -367,7 +366,11 @@ final class CalledVoiceIO: VoiceIO, @unchecked Sendable {
     func speak(_ text: String, voice: String?, locale: String) async throws {
         lock.withLock { readings += 1 }
         defer { lock.withLock { readings -= 1 } }
+        let before = await base.timesSpokenOver
         try await base.speak(text, voice: voice, locale: locale)
+        // Before the session goes on: its turn ends here, and with it a microphone that was open for one request.
+        guard await base.timesSpokenOver != before, await live?.isMidRequest != true else { return }
+        lock.withLock { talksOver = open }
     }
 
     func stopSpeaking() async { await base.stopSpeaking() }

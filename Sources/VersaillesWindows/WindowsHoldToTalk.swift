@@ -8,10 +8,13 @@ protocol WindowsRequestVoice: VoiceIO {
     func setManualEndpointing(_ manual: Bool) async
     func finishUtterance() async
     func expectVoice(like level: Float?) async
+    /// How many replies gave way to the person.
+    var timesSpokenOver: UInt64 { get async }
 }
 
 extension WindowsRequestVoice {
     func expectVoice(like level: Float?) async {}
+    var timesSpokenOver: UInt64 { get async { 0 } }
 }
 
 extension VoicePipeline: WindowsRequestVoice {}

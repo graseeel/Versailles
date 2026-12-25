@@ -17,10 +17,10 @@ public actor WindowsSettings {
         var isScreenReaderActive: @Sendable () -> Bool = { versailles_win_screen_reader_active() != 0 }
         var setFailureLog: @Sendable (Bool) async -> Void = { _ in }
         var prepareSpokenTest: @Sendable () async -> String? = { nil }
-        var beginSpokenTestListening: @Sendable (@Sendable @escaping (String) -> Void) async -> String? = { _ in nil }
+        var beginSpokenTestListening: @Sendable (@Sendable @escaping (String) -> Void, @Sendable @escaping () -> Void) async -> String? = { _, _ in nil }
         var finishSpokenTestListening: @Sendable () async -> SpokenTestCaptureResult = { .heardNothing(microphone: nil) }
         var cancelSpokenTestListening: @Sendable () async -> Void = {}
-        var beginMicrophoneTest: @Sendable (@Sendable @escaping (Int) -> Void, @Sendable @escaping (Bool) -> Void) async -> Bool = { _, _ in false }
+        var beginMicrophoneTest: @Sendable (@Sendable @escaping (Int) -> Void, @Sendable @escaping (Bool) -> Void) async -> MicrophoneTestStartResult = { _, _ in .failed }
         var stopMicrophoneTest: @Sendable () async -> Void = {}
         var autoCloseDelay: Duration = .milliseconds(2150)
         var setTheme: @Sendable (PillTheme) -> Void = { _ in }
@@ -197,7 +197,9 @@ public actor WindowsSettings {
                 if !on { WindowsTrace.removeAllFiles() }
             },
             prepareSpokenTest: { await assembly.prepareSpokenTest() },
-            beginSpokenTestListening: { onWords in await assembly.beginSpokenTestListening(onWords: onWords) },
+            beginSpokenTestListening: { onWords, onCancelled in
+                await assembly.beginSpokenTestListening(onWords: onWords, onCancelled: onCancelled)
+            },
             finishSpokenTestListening: { await assembly.finishSpokenTestListening() },
             cancelSpokenTestListening: { await assembly.cancelSpokenTestListening() },
             beginMicrophoneTest: { onLevel, onEnded in

@@ -20,7 +20,7 @@ extension WindowsPillTests {
                 $0.voiceTrouble = { why }
                 $0.openCalculator = { calculator }
                 if let wakeTest { $0.wakeTest = { wakeTest } }
-                if micTesting { $0.beginMicrophoneTest = { _, _ in true } }
+                if micTesting { $0.beginMicrophoneTest = { _, _ in .started } }
             }
             defer { bench.end() }
             for model in WindowsVoiceModel.all { try bench.voice.pretendToHave(model) }

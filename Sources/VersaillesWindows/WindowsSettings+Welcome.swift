@@ -577,9 +577,10 @@ extension WindowsSettings {
             welcomeState.spokenPressedAt = .now
             welcomeState.spokenPhase = .listening(words: "")
             showChanges()
-            let problem = await outside.beginSpokenTestListening { [turns] words in
-                turns.yield { await $0.heardSpokenWords(words) }
-            }
+            let problem = await outside.beginSpokenTestListening(
+                { [turns] words in turns.yield { await $0.heardSpokenWords(words) } },
+                { [turns] in turns.yield { await $0.spokenTestPreempted() } }
+            )
             guard welcome, welcomeState.state.currentStep == .shortcutAndDemo, welcomeState.showingDemo,
                   !welcomeState.state.demoCompleted else {
                 await outside.cancelSpokenTestListening()
@@ -621,6 +622,17 @@ extension WindowsSettings {
         guard !trimmed.isEmpty, case .listening = welcomeState.spokenPhase else { return }
         welcomeState.spokenPhase = .listening(words: trimmed)
         showChanges()
+    }
+
+    private func spokenTestPreempted() {
+        welcomeState.spokenPressedAt = nil
+        if case .listening = welcomeState.spokenPhase {
+            welcomeState.spokenPhase = .waiting
+            showChanges()
+        } else if case .understanding = welcomeState.spokenPhase {
+            welcomeState.spokenPhase = .waiting
+            showChanges()
+        }
     }
 
     private func applySpokenOutcome(_ outcome: SpokenTestCaptureResult) async {

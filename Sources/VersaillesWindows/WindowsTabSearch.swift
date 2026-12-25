@@ -80,7 +80,7 @@ public struct WindowsOpenTabs: OpenTabsReading, Sendable {
     }
 }
 
-/// Opens Edge's tab search on Windows (`Ctrl+Shift+A`) when no classic menu item answers to `TabSearch.titles`.
+/// Opens the tab search of Edge and of Chrome on Windows (`Ctrl+Shift+A`) when no classic menu item answers to `TabSearch.titles`.
 /// No other browser gets it: Firefox opens its add-ons with it, and how the others list their tabs was never seen here.
 public struct WindowsTabSearchMenu: MenuCommandPressing, Sendable {
     private static let searchTitles = Set(TabSearch.titles.map(ScreenIntentResolver.normalizedName))
@@ -121,7 +121,7 @@ public struct WindowsTabSearchMenu: MenuCommandPressing, Sendable {
     }
 
     static func supportsTabSearchShortcut(_ app: AppRef) -> Bool {
-        executableStem(ofPath: app.bundleID ?? app.name).lowercased() == "msedge"
+        ["msedge", "chrome"].contains(executableStem(ofPath: app.bundleID ?? app.name).lowercased())
     }
 }
 
@@ -135,23 +135,35 @@ public struct WindowsTabSearchSurface: TabSearchSurface, Sendable {
         var value: String?
         var web: Bool
         var depth: Int?
+        var help: String?
+        var automation_id: String?
+    }
+
+    struct Row: Equatable {
+        var id: String
+        var title: String
     }
 
     /// What the last reading of the list found, kept from one step of the search to the next.
     private final class Reading: @unchecked Sendable {
         private let lock = NSLock()
         private var open: (field: String, section: String)?
-        private var rows: [String] = []
+        private var rows: [Row] = []
         private var down = 0
         /// Return was sent to a row and the search has not closed yet.
         private var isChoosing = false
+        /// The section of Edge's open tabs that was closed, and that this search opened.
+        private var opened: String?
+        var openedSection: String? { lock.withLock { opened } }
+        func didOpen(_ section: String?) { lock.withLock { opened = section } }
         var mayMoveKeys: Bool { lock.withLock { !isChoosing } }
         func leftTheSearch() { lock.withLock { isChoosing = false } }
         func keepOpen(_ section: String, for field: String) { lock.withLock { open = (field, section) } }
+        var section: String? { lock.withLock { open?.section } }
         func openSection(for field: String) -> String? { lock.withLock { open?.field == field ? open?.section : nil } }
-        func keep(rows found: [String]) { lock.withLock { rows = found } }
+        func keep(rows found: [Row]) { lock.withLock { rows = found } }
         func goDown() { lock.withLock { down += 1 } }
-        func takeChosen() -> String? {
+        func takeChosen() -> Row? {
             lock.withLock {
                 defer { (down, isChoosing) = (0, true) }
                 return rows.indices.contains(down) ? rows[down] : nil
@@ -184,10 +196,9 @@ public struct WindowsTabSearchSurface: TabSearchSurface, Sendable {
         guard let element = await reader.focusedElement(), element.app?.pid == app.pid else { return nil }
         let holders = Self.decodeHolders(versailles_uia_holders(element.id.rawValue))
         // Opened again, Edge's search has the keys where they were left, in a row and not in the field.
-        if let list = holders.dropFirst().first(where: \.web), list.value?.hasPrefix("edge://tab-search") == true {
-            if holders[0].role != "Edit", reading.mayMoveKeys {
-                let fields = Self.decodeHolders(versailles_uia_snapshot_of_element(list.id, 200, 14)).filter { $0.role == "Edit" }
-                if fields.count == 1 { _ = versailles_uia_perform(fields[0].id, "AXFocus") }
+        if let list = Self.list(holding: holders) {
+            if !["Edit", "ComboBox"].contains(holders[0].role), reading.mayMoveKeys {
+                await returnTheKeys(in: list)
                 return nil
             }
         } else {
@@ -195,6 +206,32 @@ public struct WindowsTabSearchSurface: TabSearchSurface, Sendable {
         }
         return Self.focus(element, inPage: Self.isInPage(holders: holders))
     }
+
+    /// The page the browser draws its own search in.
+    private static func list(holding holders: [Holder]) -> Holder? {
+        holders.dropFirst().first(where: \.web).flatMap { page in
+            ["edge://tab-search", "chrome://tab-search"].contains { page.value?.hasPrefix($0) == true } ? page : nil
+        }
+    }
+
+    private static func elements(of list: Holder) -> [Holder] {
+        decodeHolders(versailles_uia_snapshot_of_element(list.id, 200, 16))
+    }
+
+    @discardableResult
+    private func returnTheKeys(in list: Holder) async -> Bool {
+        let fields = Self.elements(of: list).filter { ["Edit", "ComboBox"].contains($0.role) }
+        guard fields.count == 1 else { return false }
+        return await takesTheKeys(fields[0].id)
+    }
+
+    /// The search in front of `app`, when it has the keys.
+    private func openList(in app: AppRef) async -> Holder? {
+        guard let element = await reader.focusedElement(), element.app?.pid == app.pid else { return nil }
+        return Self.list(holding: Self.decodeHolders(versailles_uia_holders(element.id.rawValue)))
+    }
+
+    func listed(in app: AppRef) async -> [Holder] { await openList(in: app).map(Self.elements) ?? [] }
 
     /// Whether an ancestor web area holds a real page. Chromium draws its own tab search inside a web area at an
     /// internal address (`edge://`, `chrome://`), which is part of the browser's interface; a web area with no address
@@ -210,24 +247,75 @@ public struct WindowsTabSearchSurface: TabSearchSurface, Sendable {
     public func rows(listedWith field: TabSearchFocus, in app: AppRef) async -> [String]? {
         guard let focused = await reader.focusedElement(), focused.id.rawValue == field.id, focused.app?.pid == app.pid else { return nil }
         let holders = Self.decodeHolders(versailles_uia_holders(focused.id.rawValue))
-        guard let list = holders.dropFirst().first(where: \.web), !Self.isInPage(holders: holders) else { return [] }
-        func shown() -> [Holder] { Self.decodeHolders(versailles_uia_snapshot_of_element(list.id, 200, 14)) }
-        var elements = shown()
-        if let header = Self.openSection(beside: field.id, in: elements) {
+        guard let list = Self.list(holding: holders) else { return [] }
+        var elements = Self.elements(of: list)
+        if list.value?.hasPrefix("edge:") == true, let header = Self.openSection(beside: field.id, in: elements) {
             reading.keepOpen(header.name, for: field.id)
             // Edge keeps the section closed until someone opens it, and opening it takes the keys from the field.
             if !Self.isListed(header.name, in: elements), versailles_uia_perform(header.id, "AXExpand") == 0 {
+                reading.didOpen(header.name)
                 for _ in 0..<20 where !Self.isListed(header.name, in: elements) {
                     try? await Task.sleep(for: .milliseconds(20))
-                    elements = shown()
+                    elements = Self.elements(of: list)
                 }
                 guard await takesTheKeys(field.id) else { return nil }
             }
         }
-        guard let name = reading.openSection(for: field.id) else { return [] }
-        let rows = Self.rows(of: name, in: elements)
-        reading.keep(rows: rows.map(\.id))
-        return rows.map { Self.title(ofRow: $0.name) }
+        let rows = Self.rows(in: elements, of: list, section: reading.openSection(for: field.id))
+        reading.keep(rows: rows)
+        return rows.map(\.title)
+    }
+
+    /// Edge keeps the section open for the next time, and a person who had it closed did not ask for that. Return closes the search at
+    /// once, so after a change of tab it is opened again for this. Its elements answer after it closes and take the keys from the page:
+    /// nothing is touched while it is not seen open.
+    public func putBack(in app: AppRef) async {
+        guard let section = reading.openedSection else { return }
+        if !reading.mayMoveKeys { _ = await settles { await openList(in: app) == nil } }
+        var list = await openList(in: app)
+        let isReopened = list == nil
+        if isReopened {
+            guard await isInFront(app), let open = try? KeyCombo(key: "a", modifiers: [.command, .shift]),
+                  (try? await input.execute(.press(open))) != nil else { return }
+            _ = await settles {
+                list = await openList(in: app)
+                return list != nil
+            }
+        }
+        guard let list, list.value?.hasPrefix("edge:") == true else { return }
+        reading.leftTheSearch()
+        if await closes(section, in: list) { reading.didOpen(nil) }
+        await returnTheKeys(in: list)
+        guard isReopened, let escape = try? KeyCombo(key: "escape", modifiers: []) else { return }
+        for _ in 0..<2 {
+            guard await isInFront(app), await openList(in: app) != nil else { return }
+            try? await input.execute(.press(escape))
+            if await settles({ await openList(in: app) == nil }) { return }
+        }
+    }
+
+    private func closes(_ section: String, in list: Holder) async -> Bool {
+        // A name that no open tab answers to leaves the section out of the list: it comes back with the field empty.
+        guard await returnTheKeys(in: list), let all = try? KeyCombo(key: "a", modifiers: [.command]), let delete = try? KeyCombo(key: "delete", modifiers: []),
+              (try? await input.execute(.press(all))) != nil, (try? await input.execute(.press(delete))) != nil else { return false }
+        var elements: [Holder] = [], header: Holder?
+        _ = await settles {
+            elements = Self.elements(of: list)
+            header = elements.first { $0.role == "Button" && $0.name == section }
+            return header != nil
+        }
+        guard let header else { return false }
+        if !Self.isListed(section, in: elements) { return true }
+        guard versailles_uia_perform(header.id, "AXCollapse") == 0 else { return false }
+        return await settles { !Self.isListed(section, in: Self.elements(of: list)) }
+    }
+
+    private func settles(_ isDone: () async -> Bool) async -> Bool {
+        for _ in 0..<40 {
+            if await isDone() { return true }
+            try? await Task.sleep(for: .milliseconds(20))
+        }
+        return false
     }
 
     private func takesTheKeys(_ element: String) async -> Bool {
@@ -252,10 +340,29 @@ public struct WindowsTabSearchSurface: TabSearchSurface, Sendable {
         return elements[(place + 1)...].first { $0.role == "Button" && !$0.name.isEmpty }
     }
 
-    static func rows(of section: String, in elements: [Holder]) -> [Holder] {
+    static func rows(of section: String, in elements: [Holder]) -> [Row] {
         guard let place = elements.firstIndex(where: { $0.role == "List" && $0.name == section }) else { return [] }
         let depth = elements[place].depth ?? 0
         return elements[(place + 1)...].prefix { ($0.depth ?? 0) > depth }.filter { $0.role == "ListItem" }
+            .map { Row(id: $0.id, title: title(ofRow: $0.name)) }
+    }
+
+    /// Chrome lists the tabs that were closed among the others, and only an open one has a button to close it. The row's name runs the
+    /// title into the address; the button's is what it does, which is its help, and the title.
+    static func chromeRows(in elements: [Holder]) -> [Row] {
+        elements.indices.compactMap { place in
+            let row = elements[place], depth = row.depth ?? 0
+            guard row.role == "ListItem",
+                  let close = elements[(place + 1)...].prefix(while: { ($0.depth ?? 0) > depth }).first(where: { $0.automation_id == "closeButton" }),
+                  let action = close.help, !action.isEmpty, close.name.hasPrefix(action + " ") else { return nil }
+            let title = String(close.name.dropFirst(action.count + 1))
+            return title.isEmpty || !row.name.hasPrefix(title) ? nil : Row(id: row.id, title: title)
+        }
+    }
+
+    private static func rows(in elements: [Holder], of list: Holder, section: String?) -> [Row] {
+        if list.value?.hasPrefix("chrome:") == true { return chromeRows(in: elements) }
+        return section.map { rows(of: $0, in: elements) } ?? []
     }
 
     /// A row says "title, address, how long ago".
@@ -265,12 +372,14 @@ public struct WindowsTabSearchSurface: TabSearchSurface, Sendable {
     }
 
     public func windowTitle(of app: AppRef) async -> String? {
-        largestVisibleWindow(pid: app.pid).map { Self.withoutTheCount($0.title) }
+        largestVisibleWindow(pid: app.pid).map { Self.title(ofWindow: $0.title, in: app.name) }
     }
 
-    /// "Receitas and 3 more pages - Profile 1 - Microsoft Edge": the title of the page is what comes before the count.
-    static func withoutTheCount(_ title: String) -> String {
-        title.replacing(#/ (?:and \d+ more pages?|e mais \d+ páginas?)(?: - .*)?(?= [-–—] [^-–—]*$)/#, with: "")
+    /// "Receitas and 3 more pages - Profile 1 - Microsoft Edge" is "Receitas - msedge": the page's title and the name this system gives
+    /// the program, which is what tells where the title ends.
+    static func title(ofWindow title: String, in app: String) -> String {
+        title.replacing(#/(?: (?:and \d+ more pages?|e mais \d+ páginas?)(?: - .*)?)? [-–—] Microsoft\u{200B}? Edge$/#, with: " - \(app)")
+            .replacing(#/ - Google Chrome$/#, with: " - \(app)")
     }
 
     /// Return in Edge's field chooses nothing: the row takes the keys first, and the arrows would go through what is not a tab.
@@ -279,7 +388,7 @@ public struct WindowsTabSearchSurface: TabSearchSurface, Sendable {
         case let .press(combo) where combo.key == "down" && combo.modifiers.isEmpty:
             reading.goDown()
         case let .press(combo) where combo.key == "return" && combo.modifiers.isEmpty:
-            guard let row = reading.takeChosen(), await takesTheKeys(row) else {
+            guard let chosen = reading.takeChosen(), await takesTheKeys(rowOf: chosen) else {
                 reading.leftTheSearch()
                 throw VersaillesError.providerUnavailable("The row of the tab did not take the keys")
             }
@@ -288,6 +397,24 @@ public struct WindowsTabSearchSurface: TabSearchSurface, Sendable {
             reading.startAgain()
             try await input.execute(primitive)
         }
+    }
+
+    /// The browser draws its list again while the name is typed: the row that was read may be gone, or be another tab's by now.
+    private func takesTheKeys(rowOf chosen: Row) async -> Bool {
+        for _ in 0..<3 {
+            guard let focused = await reader.focusedElement(),
+                  let list = Self.list(holding: Self.decodeHolders(versailles_uia_holders(focused.id.rawValue))) else { return false }
+            func rows() -> [Row] { Self.rows(in: Self.elements(of: list), of: list, section: reading.section) }
+            if let row = Self.row(for: chosen, in: rows()), await takesTheKeys(row.id), rows().contains(row) { return true }
+            try? await Task.sleep(for: .milliseconds(40))
+        }
+        return false
+    }
+
+    static func row(for chosen: Row, in rows: [Row]) -> Row? {
+        if rows.contains(chosen) { return chosen }
+        let same = rows.filter { $0.title == chosen.title }
+        return same.count == 1 ? same[0] : nil
     }
 
     static func focus(_ element: ScreenElement, inPage: Bool = false) -> TabSearchFocus {

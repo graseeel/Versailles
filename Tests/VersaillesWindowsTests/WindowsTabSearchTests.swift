@@ -54,7 +54,7 @@ struct WindowsTabSearchTests {
         #expect(await tabs.openTabs(of: app, within: .seconds(1)) == ["Receitas", "Clube"])
     }
 
-    @Test func theShortcutGoesOnlyToEdge() async {
+    @Test func theShortcutGoesOnlyToEdgeAndChrome() async {
         let input = RecordingInput()
         let empty = WindowsMenuCommand(read: { _ in nil }, press: { _, _ in .refused })
         let menu = WindowsTabSearchMenu(menu: empty, input: input)
@@ -64,11 +64,11 @@ struct WindowsTabSearchTests {
         let notepad = AppRef(bundleID: #"c:\windows\system32\notepad.exe"#, name: "Notepad", pid: 13)
 
         #expect(await menu.pressMenuItem(titledAnyOf: TabSearch.titles, in: edge, timeout: .milliseconds(100)) == .pressed)
-        #expect(await menu.pressMenuItem(titledAnyOf: TabSearch.titles, in: chrome, timeout: .milliseconds(100)) == .notPressed)
+        #expect(await menu.pressMenuItem(titledAnyOf: TabSearch.titles, in: chrome, timeout: .milliseconds(100)) == .pressed)
         #expect(await menu.pressMenuItem(titledAnyOf: TabSearch.titles, in: firefox, timeout: .milliseconds(100)) == .notPressed)
         #expect(await menu.pressMenuItem(titledAnyOf: TabSearch.titles, in: notepad, timeout: .milliseconds(100)) == .notPressed)
         #expect(await menu.pressMenuItem(titledAnyOf: ["Enter Full Screen"], in: edge, timeout: .milliseconds(100)) == .notPressed)
-        #expect(input.pressed.count == 1)
+        #expect(input.pressed.count == 2)
         #expect(input.pressed.allSatisfy { $0.key == "a" && $0.modifiers == [.command, .shift] })
     }
 
@@ -102,20 +102,46 @@ struct WindowsTabSearchTests {
         let open = ["Receitas da Ana, exemplo.com, 5 s atrás", "Bolo, torta e pão, exemplo.com, 1 h atrás"], closed = ["Clube do Livro, exemplo.com, 7 h atrás"]
         let before = list(typed: "\u{FFFC}", open: open, closed: closed)
         #expect(WindowsTabSearchSurface.openSection(beside: "f", in: before)?.name == "Guias abertas")
-        #expect(WindowsTabSearchSurface.rows(of: "Guias abertas", in: before).map { WindowsTabSearchSurface.title(ofRow: $0.name) } == ["Receitas da Ana", "Bolo, torta e pão"])
+        #expect(WindowsTabSearchSurface.rows(of: "Guias abertas", in: before).map(\.title) == ["Receitas da Ana", "Bolo, torta e pão"])
         let typed = list(typed: "clube", open: [], closed: closed)
         #expect(WindowsTabSearchSurface.openSection(beside: "f", in: typed) == nil, "what is listed after typing says nothing about the first section")
         #expect(WindowsTabSearchSurface.rows(of: "Guias abertas", in: typed).isEmpty)
     }
 
+    /// As Chrome lists them.
+    @Test func inChromeOnlyWhatCanBeClosedIsARow() {
+        func one(_ role: String, _ name: String, _ depth: Int, help: String = "", automation: String = "", id: String = "") -> WindowsTabSearchSurface.Holder {
+            WindowsTabSearchSurface.Holder(id: id, name: name, role: role, label: nil, value: nil, web: false, depth: depth, help: help, automation_id: automation)
+        }
+        let list = [
+            one("ComboBox", "Pesquisar guias Ctrl+Shift+A", 1, automation: "searchInput"), one("List", "", 1, automation: "tabsList"), one("Text", "Guias abertas", 2),
+            one("ListItem", "Bolo, torta e pão exemplo.com há 1 s Guia aberta", 2, id: "a"),
+            one("Group", "Fechar guia Bolo, torta e pão", 3, help: "Fechar guia", automation: "closeButton"),
+            one("ListItem", "Outro título exemplo.com há 1 s Guia aberta", 2, id: "b"),
+            one("Group", "Fechar guia Título que mudou", 3, help: "Fechar guia", automation: "closeButton"),
+            one("Text", "Fechadas recentemente", 2), one("ListItem", "Clube do Livro exemplo.com há 7 h Guia fechada", 2, id: "c"),
+        ]
+        #expect(WindowsTabSearchSurface.chromeRows(in: list) == [.init(id: "a", title: "Bolo, torta e pão")])
+    }
+
+    @Test func aRowDrawnAgainIsFoundByItsTitleOnlyWhenNoOtherHasIt() {
+        let read = WindowsTabSearchSurface.Row(id: "a", title: "Receitas")
+        let other = WindowsTabSearchSurface.Row(id: "a", title: "Clube do Livro"), again = WindowsTabSearchSurface.Row(id: "b", title: "Receitas")
+        #expect(WindowsTabSearchSurface.row(for: read, in: [other, read, again]) == read)
+        #expect(WindowsTabSearchSurface.row(for: read, in: [other, again]) == again)
+        #expect(WindowsTabSearchSurface.row(for: read, in: [other]) == nil)
+        #expect(WindowsTabSearchSurface.row(for: read, in: [again, .init(id: "c", title: "Receitas")]) == nil)
+    }
+
     @Test(arguments: [
-        ("Receitas and 3 more pages - Profile 1 - Microsoft\u{200B} Edge", "Receitas - Microsoft\u{200B} Edge"),
-        ("Receitas e mais 1 página - Microsoft Edge", "Receitas - Microsoft Edge"),
-        ("Sal - e - Pimenta e mais 12 páginas - Pessoal — Microsoft Edge", "Sal - e - Pimenta — Microsoft Edge"),
-        ("Receitas - Microsoft Edge", "Receitas - Microsoft Edge"),
+        ("Receitas and 3 more pages - Profile 1 - Microsoft\u{200B} Edge", "Receitas - msedge"),
+        ("Receitas e mais 1 página - Microsoft Edge", "Receitas - msedge"),
+        ("Sal - e - Pimenta e mais 12 páginas - Pessoal — Microsoft Edge", "Sal - e - Pimenta - msedge"),
+        ("Receitas - Microsoft Edge", "Receitas - msedge"),
+        ("Receitas and 3 more pages - Google Chrome", "Receitas and 3 more pages - msedge"),
     ])
-    func theCountOfPagesIsNotTheTitle(window: String, title: String) {
-        #expect(WindowsTabSearchSurface.withoutTheCount(window) == title)
+    func theTitleOfTheWindowEndsWithTheNameOfTheProgram(window: String, title: String) {
+        #expect(WindowsTabSearchSurface.title(ofWindow: window, in: "msedge") == title)
     }
 }
 

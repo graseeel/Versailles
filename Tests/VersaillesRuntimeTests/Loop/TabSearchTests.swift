@@ -40,6 +40,8 @@ private final class SearchBrowser: TabSearchSurface, MenuCommandPressing, @unche
         /// The app lists nothing it can be read from.
         var listsNothing = false
         var onSleep: (@Sendable (inout State) -> Void)?
+        /// Whether the search was open at each time what it changed was put back.
+        var putBack: [Bool] = []
     }
 
     private let lock = NSLock()
@@ -144,6 +146,10 @@ private final class SearchBrowser: TabSearchSurface, MenuCommandPressing, @unche
     }
 }
 
+extension SearchBrowser {
+    func putBack(in app: AppRef) async { with { $0.putBack.append($0.isOpen) } }
+}
+
 private final class Reports: @unchecked Sendable {
     private let lock = NSLock()
     private var all: [TabSearchReport] = []
@@ -151,9 +157,10 @@ private final class Reports: @unchecked Sendable {
     var last: TabSearchReport? { lock.withLock { all.last } }
 }
 
-private func search(_ app: SearchBrowser, reports: Reports = Reports()) -> TabSearch {
+private func search(_ app: SearchBrowser, reports: Reports = Reports(), system: HostSystem = .mac) -> TabSearch {
     var search = TabSearch(menu: app, surface: app, onReport: { reports.add($0) })
     search.clock = app.clock
+    search.system = system
     return search
 }
 
@@ -542,6 +549,27 @@ struct TabSearchTests {
         await #expect(throws: CancellationError.self) { try await task.value }
         #expect(app.sent == ["type brasil", "press escape"])
         #expect(!app.isOpen)
+        #expect(app.with { $0.putBack } == [true], "put back before it closes")
+    }
+
+    @Test func whatTheSearchChangedIsPutBackHoweverItEnds() async throws {
+        for (name, change, isOpen) in [("banco central", { _ in }, false), ("nada disso", { _ in }, true),
+                                       ("brasil", { $0.listsNothing = true }, true)] as [(String, (inout SearchBrowser.State) -> Void, Bool)] {
+            let app = SearchBrowser(wikipedia, change: change)
+            _ = try await search(app).run(name: TabStrip.words(name), query: name, closing: false, in: browser)
+            #expect(app.with { $0.putBack } == [isOpen], "\(name)")
+        }
+    }
+
+    @Test func onWindowsAChangeNeverChoosesBetweenDifferentTabs() async throws {
+        let several = SearchBrowser(wikipedia) { $0.current = 5 }
+        #expect(try await search(several, system: .windows).run(name: ["wikipedia"], query: "wikipedia", closing: false, in: browser).end == .ambiguous)
+        #expect(several.sent == ["type wikipedia", "press escape"] && several.title == "Banco Central do Brasil")
+
+        let one = SearchBrowser(["Caixa de entrada", "O fim do YouTube? | Jornal da Tarde", "YouTube"])
+        #expect(try await search(one, system: .windows).run(name: ["youtube"], query: "youtube", closing: false, in: browser).end == .switched)
+        #expect(one.title == "YouTube", "one is the name itself, the other mentions it")
+        #expect(SpokenMessages.tabAmbiguous(name: "youtube", said: "", closing: false, preferredLanguages: ["pt-BR"]).hasSuffix("diga o título dela."))
     }
 
     @Test func theLogLineSaysCountsAndTimeAndNoTitle() async throws {

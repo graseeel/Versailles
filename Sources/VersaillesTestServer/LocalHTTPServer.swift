@@ -31,21 +31,31 @@ private func sendBytes(_ fd: SocketFD, _ pointer: UnsafeRawPointer, _ length: In
 private typealias SocketFD = Int32
 #endif
 
-/// A tiny loopback HTTP server used only by transport tests. It has no TLS, virtual hosts,
+/// A tiny loopback HTTP server for the tests of the transport and of the updates. It has no TLS, virtual hosts,
 /// or external network exposure; every listener is bound to 127.0.0.1 on an ephemeral port.
-final class LocalHTTPServer: @unchecked Sendable {
+public final class LocalHTTPServer: @unchecked Sendable {
     /// One received request: the path from the request line and its headers
     /// keyed by lowercased name, so tests can prove what a redirect carried.
-    struct RecordedRequest: Sendable {
-        var path: String
-        var headers: [String: String]
+    public struct RecordedRequest: Sendable {
+        public var path: String
+        public var headers: [String: String]
     }
 
     /// A scripted response for one exact path (query excluded).
-    struct CannedResponse: Sendable {
+    public struct CannedResponse: Sendable {
         var status: Int
         var contentType: String
-        var body: String
+        var body: Data
+
+        public init(status: Int, contentType: String, body: String) {
+            self.init(status: status, contentType: contentType, body: Data(body.utf8))
+        }
+
+        public init(status: Int, contentType: String, body: Data) {
+            self.status = status
+            self.contentType = contentType
+            self.body = body
+        }
     }
 
     private struct SocketError: Error, CustomStringConvertible {
@@ -96,11 +106,11 @@ final class LocalHTTPServer: @unchecked Sendable {
     private var cannedResponses: [String: CannedResponse] = [:]
     private var writeFailureCount = 0
     private var acceptThread: Thread?
-    let port: UInt16
+    public let port: UInt16
 
     private let signal: @Sendable () -> Void
 
-    init(signal: @escaping @Sendable () -> Void = {}) throws {
+    public init(signal: @escaping @Sendable () -> Void = {}) throws {
         self.signal = signal
         #if os(Windows)
         var wsaData = WSADATA()
@@ -161,27 +171,27 @@ final class LocalHTTPServer: @unchecked Sendable {
         stop()
     }
 
-    func url(_ path: String) -> URL {
+    public func url(_ path: String) -> URL {
         URL(string: "http://127.0.0.1:\(port)\(path)")!
     }
 
-    var observedWriteFailures: Int {
+    public var observedWriteFailures: Int {
         locked { writeFailureCount }
     }
 
-    var recordedRequests: [RecordedRequest] {
+    public var recordedRequests: [RecordedRequest] {
         locked { requestLog }
     }
 
     /// Absolute Location used by the `/redirect-elsewhere` endpoint, so a test
     /// can point one loopback server at another (a different origin).
-    var redirectLocation: String? {
+    public var redirectLocation: String? {
         get { locked { redirectLocationValue } }
         set { locked { redirectLocationValue = newValue } }
     }
 
     /// Scripts the response for `path`; it wins over the built-in endpoints.
-    func setResponse(_ response: CannedResponse, for path: String) {
+    public func setResponse(_ response: CannedResponse, for path: String) {
         locked { cannedResponses[path] = response }
     }
 
@@ -189,7 +199,7 @@ final class LocalHTTPServer: @unchecked Sendable {
         locked { requestLog.append(RecordedRequest(path: path, headers: headers)) }
     }
 
-    func stop() {
+    public func stop() {
         let alreadyStopping = locked { () -> Bool in
             let current = stopping
             stopping = true
@@ -295,7 +305,7 @@ final class LocalHTTPServer: @unchecked Sendable {
                 status: canned.status, reason: "Scripted", body: canned.body,
                 contentType: canned.contentType, to: client
             )
-        } else if path.hasPrefix("/redirect-same") {
+        } else if path.hasPrefix("/redirect-same") || path.hasPrefix("/redirect-file") {
             sendRedirect(location: "/ok", to: client)
         } else if path.hasPrefix("/redirect-elsewhere") {
             sendRedirect(location: redirectLocation ?? "/ok", to: client)
@@ -309,6 +319,9 @@ final class LocalHTTPServer: @unchecked Sendable {
                 guard sendChunk(String(piece), to: client) else { return }
             }
             _ = sendAll(Data("0\r\n\r\n".utf8), to: client)
+        } else if path == "/leaves" {
+            // Lets the client keep the connection, then closes it.
+            _ = sendAll(Data("HTTP/1.1 200 OK\r\nContent-Length: 2\r\n\r\nok".utf8), to: client)
         } else if path == "/size" {
             let count = request.components(separatedBy: "\r\n\r\n").last?.utf8.count ?? 0
             sendFixedResponse(status: 200, reason: "OK", body: String(count), to: client)
@@ -378,9 +391,13 @@ final class LocalHTTPServer: @unchecked Sendable {
     }
 
     private func sendFixedResponse(status: Int, reason: String, body: String, contentType: String = "text/plain", headers: [String: String] = [:], to client: SocketFD) {
+        sendFixedResponse(status: status, reason: reason, body: Data(body.utf8), contentType: contentType, headers: headers, to: client)
+    }
+
+    private func sendFixedResponse(status: Int, reason: String, body: Data, contentType: String = "text/plain", headers: [String: String] = [:], to client: SocketFD) {
         let extraHeaders = headers.map { "\($0.key): \($0.value)\r\n" }.joined()
-        let response = "HTTP/1.1 \(status) \(reason)\r\nContent-Type: \(contentType)\r\n\(extraHeaders)Content-Length: \(body.utf8.count)\r\nConnection: close\r\n\r\n\(body)"
-        _ = sendAll(Data(response.utf8), to: client)
+        let head = "HTTP/1.1 \(status) \(reason)\r\nContent-Type: \(contentType)\r\n\(extraHeaders)Content-Length: \(body.count)\r\nConnection: close\r\n\r\n"
+        _ = sendAll(Data(head.utf8) + body, to: client)
     }
 
     private func sendFiniteStream(to client: SocketFD) {

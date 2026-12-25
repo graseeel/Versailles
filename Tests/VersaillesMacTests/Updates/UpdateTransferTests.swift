@@ -10,6 +10,7 @@ import os
 #endif
 import Testing
 import VersaillesRuntime
+import VersaillesTestServer
 #if canImport(VersaillesMac)
 @testable import VersaillesMac
 #else
@@ -151,7 +152,7 @@ struct UpdateTransferTests {
     }
 
     @Test func realHTTPRedirectsStayInsideTheSource() async throws {
-        let server = try UpdateHTTPServer()
+        let server = try LocalHTTPServer()
         defer { server.stop() }
         let source = try #require(UpdateSource(localFeed: server.url("/feed").absoluteString))
         let transfer = UpdateTransfer(source: source)
@@ -166,7 +167,7 @@ struct UpdateTransferTests {
             #expect(request.headers["user-agent"] == "Versailles")
         }
 
-        let other = try UpdateHTTPServer()
+        let other = try LocalHTTPServer()
         defer { other.stop() }
         server.redirectLocation = other.url("/secret").absoluteString
         await #expect(throws: UpdateTransferError.foreignAddress) {

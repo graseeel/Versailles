@@ -1,6 +1,7 @@
 import Foundation
 import Testing
 @testable import VersaillesProviders
+import VersaillesTestServer
 
 /// M1 (21/12/2026): the planner's one new try after a late first text goes out on a session of its
 /// own, so it cannot wait on the warm connection the first call waited on.

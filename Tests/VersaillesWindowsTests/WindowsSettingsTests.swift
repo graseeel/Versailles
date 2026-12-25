@@ -119,6 +119,7 @@ extension SettingsLine {
             "sound.lowers": { ListeningVolume.rule(defaults: $0.defaults)() ? "1" : "0" },
             "words": { PersonalWords.load(from: $0.defaults).words.joined(separator: ", ") },
             "replies.silent": { SilentReplies.isOn(in: $0.defaults) ? "1" : "0" },
+            "voice.alwaysReady": { VoiceModelResidency.keepVoiceModelLoaded(in: $0.defaults) ? "1" : "0" },
             "typing": { TypingSettings.load(from: $0.defaults).mode.rawValue },
             "visibility": { ActionVisibilitySettings.load(from: $0.defaults).visibility.rawValue },
             "theme": { PillThemeSettings.load(from: $0.defaults).theme.rawValue },
@@ -308,6 +309,35 @@ extension SettingsLine {
         let enLines = await enBench.settings.modelLines(.failed("parakeet-v3", .download), damaged: ["parakeet-v3"])
         #expect(enLines.contains(.button("voice.get:parakeet-v3", "Download again")))
         #expect(!enLines.contains(.status(.ok, "In use")))
+    }
+
+    @Test func alwaysReadyToggleAndLocalWordsCopyAndHardwareRecommendation() async throws {
+        let big = HardwareInfo(chip: "Test CPU", architecture: "x86_64", physicalMemoryBytes: 16 * 1_073_741_824,
+                               performanceCores: 8, efficiencyCores: nil, hasNeuralEngine: false, osName: "Windows",
+                               osVersion: OSVersion(major: 10, minor: 0, patch: 26100))
+        let notified = Asked()
+        let bench = try Bench(languages: ["pt-BR"]) {
+            $0.computer = { big }
+            $0.voiceResidencyChanged = { notified.note("residency") }
+        }
+        defer { bench.end() }
+        await bench.settings.show()
+        let lines = await bench.settings.lines
+        #expect(lines.contains(.toggle("voice.alwaysReady", false)))
+        #expect(lines.contains { if case let .note(text) = $0 { text.contains("Parakeet v3") && text.contains("1,8–3,9") } else { false } })
+        #expect(!lines.contains { if case let .row(_, detail) = $0 { detail.contains("Só valem na voz pela internet") } else { false } })
+        await bench.take("voice.alwaysReady\t1")
+        #expect(VoiceModelResidency.keepVoiceModelLoaded(in: bench.defaults))
+        #expect(notified.take() == ["residency"])
+
+        let small = HardwareInfo(chip: "Small CPU", architecture: "x86_64", physicalMemoryBytes: 4 * 1_073_741_824,
+                                 performanceCores: 2, efficiencyCores: nil, hasNeuralEngine: false, osName: "Windows",
+                                 osVersion: OSVersion(major: 10, minor: 0, patch: 26100))
+        let smallBench = try Bench(languages: ["en-US"]) { $0.computer = { small } }
+        defer { smallBench.end() }
+        await smallBench.settings.show()
+        let smallLines = await smallBench.settings.lines
+        #expect(smallLines.contains { if case let .note(text) = $0 { text.contains("at least 8 GB") } else { false } })
     }
 
     /// With a request under way, the model it uses takes long to leave. The window goes on.

@@ -8,8 +8,11 @@
 #include "versailles_win_native.h"
 
 #include <windows.h>
+#include <elscore.h>
+#include <elssrvc.h>
 
 #include <algorithm>
+#include <atomic>
 #include <cctype>
 #include <cmath>
 #include <cstdlib>
@@ -23,6 +26,7 @@ namespace {
 
 // MSVC C++ exception code on Windows.
 constexpr DWORD kMsvcCppException = 0xE06D7363;
+std::atomic<uint32_t> gLastFault{0};
 
 // The versions `RecognizerConfig` was tried with. The Windows files published as 1.12.37 say 1.12.36.
 bool isKnownEngine(const char* version) {
@@ -152,11 +156,13 @@ bool hasWordContent(const char* token) {
 }
 
 bool safeCopyReading(const Result* result, int count, int sampleRate,
-                     char** outText, double* outConfidence, float** outMarks, int* outMarkCount) {
+                     char** outText, double* outConfidence, float** outMarks, int* outMarkCount,
+                     float** outWordMinLogProbs) {
     *outText = nullptr;
     *outConfidence = -1.0;
     *outMarks = nullptr;
     *outMarkCount = 0;
+    if (outWordMinLogProbs) *outWordMinLogProbs = nullptr;
     if (!result) return false;
 
     const float durationSec = static_cast<float>(static_cast<double>(count) / static_cast<double>(sampleRate));
@@ -182,7 +188,9 @@ bool safeCopyReading(const Result* result, int count, int sampleRate,
 
         if (result->tokensArr && result->timestamps && result->count > 0) {
             std::vector<float> marks;
+            std::vector<float> minLogs;
             marks.reserve(static_cast<size_t>(result->count) + 1);
+            minLogs.reserve(static_cast<size_t>(result->count));
             float lastWordEnd = 0.0f;
             for (int32_t i = 0; i < result->count; ++i) {
                 const char* tok = result->tokensArr[i];
@@ -196,11 +204,15 @@ bool safeCopyReading(const Result* result, int count, int sampleRate,
                 const float tokDur = (result->durations && std::isfinite(result->durations[i]) && result->durations[i] > 0.0f)
                     ? result->durations[i] : 0.0f;
                 const float end = std::clamp(start + tokDur, start, durationSec);
+                const float tokLog = (result->ysLogProbs && std::isfinite(result->ysLogProbs[i]))
+                    ? result->ysLogProbs[i] : 0.0f;
                 if (prefixed || marks.empty()) {
                     marks.push_back(start);
+                    minLogs.push_back(tokLog);
                     lastWordEnd = end;
-                } else if (end > lastWordEnd) {
-                    lastWordEnd = end;
+                } else {
+                    if (tokLog < minLogs.back()) minLogs.back() = tokLog;
+                    if (end > lastWordEnd) lastWordEnd = end;
                 }
             }
             if (!marks.empty()) {
@@ -215,6 +227,14 @@ bool safeCopyReading(const Result* result, int count, int sampleRate,
                     *outMarks = buffer;
                     *outMarkCount = static_cast<int>(marks.size());
                 }
+                if (outWordMinLogProbs && result->ysLogProbs && !minLogs.empty() && *outMarks) {
+                    const size_t logBytes = minLogs.size() * sizeof(float);
+                    auto* logBuffer = static_cast<float*>(std::malloc(logBytes));
+                    if (logBuffer) {
+                        std::memcpy(logBuffer, minLogs.data(), logBytes);
+                        *outWordMinLogProbs = logBuffer;
+                    }
+                }
             }
         }
         return true;
@@ -223,6 +243,10 @@ bool safeCopyReading(const Result* result, int count, int sampleRate,
         *outText = nullptr;
         std::free(*outMarks);
         *outMarks = nullptr;
+        if (outWordMinLogProbs) {
+            std::free(*outWordMinLogProbs);
+            *outWordMinLogProbs = nullptr;
+        }
         *outMarkCount = 0;
         *outConfidence = -1.0;
         return false;
@@ -270,6 +294,7 @@ bool find(HMODULE library, const char* name, F& function) {
 } // namespace
 
 void* versailles_win_parakeet_load(const char* folder_utf8, int threads) {
+    gLastFault.store(0, std::memory_order_relaxed);
     try {
         if (!folder_utf8 || folder_utf8[0] == '\0') return nullptr;
         const std::string folder(folder_utf8);
@@ -313,6 +338,7 @@ void* versailles_win_parakeet_load(const char* folder_utf8, int threads) {
             }
         }
         if (!engine.recognizer) {
+            gLastFault.store(static_cast<uint32_t>(faultCode), std::memory_order_relaxed);
             // If a non-C++ fault happened inside the DLL, keep it mapped in case it started worker threads.
             if (faultCode == 0 || faultCode == kMsvcCppException) FreeLibrary(library);
             return nullptr;
@@ -344,6 +370,10 @@ char* versailles_win_parakeet_transcribe(void* handle, const float* samples, int
     }
 }
 
+uint32_t versailles_win_parakeet_last_fault(void) {
+    return gLastFault.load(std::memory_order_relaxed);
+}
+
 int versailles_win_parakeet_read(
     void* handle,
     const float* samples,
@@ -352,7 +382,8 @@ int versailles_win_parakeet_read(
     char** out_text,
     double* out_confidence,
     float** out_word_marks,
-    int* out_mark_count
+    int* out_mark_count,
+    float** out_word_min_log_probs
 ) {
     try {
         if (!out_text || !out_confidence || !out_word_marks || !out_mark_count) return 0;
@@ -360,12 +391,14 @@ int versailles_win_parakeet_read(
         *out_confidence = -1.0;
         *out_word_marks = nullptr;
         *out_mark_count = 0;
+        if (out_word_min_log_probs) *out_word_min_log_probs = nullptr;
         auto* engine = static_cast<Engine*>(handle);
         if (!engine || !engine->recognizer || !samples || count <= 0 || sample_rate <= 0) return 0;
         const void* stream = nullptr;
         const Result* result = nullptr;
         const bool ran = safeRunTranscribe(engine, samples, count, sample_rate, &stream, &result);
-        const bool copied = ran && safeCopyReading(result, count, sample_rate, out_text, out_confidence, out_word_marks, out_mark_count);
+        const bool copied = ran && safeCopyReading(result, count, sample_rate, out_text, out_confidence,
+                                                   out_word_marks, out_mark_count, out_word_min_log_probs);
         safeDestroyResult(engine, result);
         safeDestroyStream(engine, stream);
         return copied ? 1 : 0;
@@ -381,5 +414,72 @@ void versailles_win_parakeet_unload(void* handle) {
         safeDestroyRecognizer(engine); // the engine's code stays mapped: it may still have threads ending
         delete engine;
     } catch (...) {
+    }
+}
+
+namespace {
+
+bool safeDetectLanguage(PMAPPING_SERVICE_INFO service, const wchar_t* text, DWORD length, char** outCsv) {
+    *outCsv = nullptr;
+    MAPPING_PROPERTY_BAG bag{};
+    bag.Size = sizeof(bag);
+    __try {
+        if (FAILED(MappingRecognizeText(service, text, length, 0, nullptr, &bag))) return false;
+        if (bag.dwRangesCount == 0 || !bag.prgResultRanges || !bag.prgResultRanges[0].pData) {
+            MappingFreePropertyBag(&bag);
+            return false;
+        }
+        const auto* data = reinterpret_cast<const wchar_t*>(bag.prgResultRanges[0].pData);
+        const size_t chars = bag.prgResultRanges[0].dwDataSize / sizeof(wchar_t);
+        std::string csv;
+        bool needComma = false;
+        for (size_t i = 0; i < chars;) {
+            if (data[i] == L'\0') { ++i; continue; }
+            std::wstring one;
+            while (i < chars && data[i] != L'\0') { one.push_back(data[i]); ++i; }
+            const int n = WideCharToMultiByte(CP_UTF8, 0, one.c_str(), static_cast<int>(one.size()), nullptr, 0, nullptr, nullptr);
+            if (n <= 0) continue;
+            std::string utf8(static_cast<size_t>(n), '\0');
+            WideCharToMultiByte(CP_UTF8, 0, one.c_str(), static_cast<int>(one.size()), utf8.data(), n, nullptr, nullptr);
+            if (needComma) csv.push_back(',');
+            csv += utf8;
+            needComma = true;
+        }
+        MappingFreePropertyBag(&bag);
+        if (csv.empty()) return false;
+        *outCsv = _strdup(csv.c_str());
+        return *outCsv != nullptr;
+    } __except (EXCEPTION_EXECUTE_HANDLER) {
+        return false;
+    }
+}
+
+} // namespace
+
+char* versailles_win_detect_language(const char* text_utf8) {
+    try {
+        if (!text_utf8 || text_utf8[0] == '\0') return nullptr;
+        static std::mutex serviceLock;
+        static PMAPPING_SERVICE_INFO service = nullptr;
+        static bool lookedUp = false;
+        const std::wstring text = wide(text_utf8);
+        if (text.empty()) return nullptr;
+        std::lock_guard<std::mutex> lock(serviceLock);
+        if (!lookedUp) {
+            lookedUp = true;
+            GUID guid = ELS_GUID_LANGUAGE_DETECTION;
+            MAPPING_ENUM_OPTIONS options{};
+            options.Size = sizeof(options);
+            options.pGuid = &guid;
+            DWORD count = 0;
+            if (FAILED(MappingGetServices(&options, &service, &count)) || count == 0) {
+                service = nullptr;
+            }
+        }
+        if (!service) return nullptr;
+        char* csv = nullptr;
+        return safeDetectLanguage(service, text.c_str(), static_cast<DWORD>(text.size()), &csv) ? csv : nullptr;
+    } catch (...) {
+        return nullptr;
     }
 }

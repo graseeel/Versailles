@@ -32,6 +32,8 @@ public actor WindowsSettings {
         /// The person's yes to the notice about their Claude plan.
         var acceptsClaudeRisk: @Sendable () async -> Bool = { false }
         var setSilent: @Sendable (Bool) async -> Void = { _ in }
+        /// Called after "Keep voice always ready" changes so a loaded engine arms or cancels its idle unload.
+        var voiceResidencyChanged: @Sendable () -> Void = {}
         /// False when another program has it: the one before stays.
         var setShortcut: @Sendable (WindowsShortcut, _ name: String) -> Bool = { _, _ in true }
         /// How loud it is now, from 0 to 100, for the `.level` of the page. Any thread, many times a second.
@@ -101,6 +103,7 @@ public actor WindowsSettings {
             sessionPartsChanged: { assembly.sessionPartsChanged() },
             acceptsClaudeRisk: { Self.askAboutClaudeRisk() },
             setSilent: { await assembly.setSilentMode($0) },
+            voiceResidencyChanged: { assembly.voiceResidencyChanged() },
             setShortcut: { host.setShortcut($0, name: $1) },
             openURL: { Self.openInBrowser($0) },
             test: { await ProviderConnectionTester(secretStore: assembly.secrets, transport: transport).test($0) },

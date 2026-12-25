@@ -108,6 +108,7 @@ extension WindowsSessionAssembly {
                     await NamedInFront.isNamed(words, by: accessibility)
                 }
             },
+            isForeign: { HeardLanguage.isForeign($0) },
             wordsCount: { [uiHost] in uiHost?.invocationGivesWay() ?? true }, heard: test.heard)
         stateLock.withLock { (voiceState.called, voiceState.canListen) = (called, !(speechToText is UnavailableSpeechToTextProvider)) }
         return called
@@ -124,6 +125,11 @@ extension WindowsSessionAssembly {
     /// Local-only recognizer for wake listening, "pare" and open conversation (V22b): never sends audio to the internet.
     func onDeviceSpeechToText() -> (any OnDeviceSpeechRecognizing)? {
         localEngine().map { WindowsOnDeviceParakeetProvider(inference: $0) }
+    }
+
+    /// Applies a change to "Keep voice always ready" to the loaded engine immediately.
+    func voiceResidencyChanged() {
+        stateLock.withLock { voiceState.parakeet }?.residencyChanged()
     }
 
     /// The model in use; a test with a recording hears with any that is installed.

@@ -21,6 +21,8 @@ final class CalledVoiceIO: VoiceIO, @unchecked Sendable {
     private let base: any WindowsRequestVoice
     private let soundPlaying: @Sendable () async -> Bool
     private let isRequest: @Sendable (_ words: String, _ soundPlaying: Bool) async -> Bool
+    /// True when the final text is plainly in a language the person does not use (V48).
+    private let isForeign: @Sendable (_ words: String) -> Bool
     /// Before the session gets words. False: the person types instead.
     private let wordsCount: @Sendable () -> Bool
     /// A test run writes down all that the microphone brings, also what goes no further than here.
@@ -37,10 +39,12 @@ final class CalledVoiceIO: VoiceIO, @unchecked Sendable {
 
     init(_ base: any WindowsRequestVoice, soundPlaying: @escaping @Sendable () async -> Bool = { false },
          isRequest: @escaping @Sendable (_ words: String, _ soundPlaying: Bool) async -> Bool = { _, _ in true },
+         isForeign: @escaping @Sendable (_ words: String) -> Bool = { _ in false },
          wordsCount: @escaping @Sendable () -> Bool = { true }, heard: (@Sendable (VoiceEvent) async -> Void)? = nil) {
         self.base = base
         self.soundPlaying = soundPlaying
         self.isRequest = isRequest
+        self.isForeign = isForeign
         self.wordsCount = wordsCount
         self.heard = heard
     }
@@ -98,6 +102,13 @@ final class CalledVoiceIO: VoiceIO, @unchecked Sendable {
             return (next, asking)
         }
         if saidFor == .request { transcript.origin = .shortcut }
+        if heard.isFinal,
+           !StopPhrases.isStop(normalized: TextNormalizer.normalize(heard.text), config: .default),
+           !(answers && ConfirmationMatcher.isAnswer(heard.text)),
+           isForeign(heard.text) {
+            WindowsTrace.log("speech in another language, set aside chars=\(heard.text.count)")
+            return nil
+        }
         guard saidFor == .anybody, heard.isFinal else { return transcript }
         if StopPhrases.isStop(normalized: TextNormalizer.normalize(heard.text), config: .default) { return transcript }
         // An answer keeps its own proof of who said it.

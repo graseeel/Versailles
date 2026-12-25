@@ -65,6 +65,9 @@ extension WindowsSettings {
         case "voice.credit":
             await outside.openPage(Self.voiceLicense)
             return .quiet
+        case "voice.alwaysReady":
+            VoiceModelResidency.setKeepVoiceModelLoaded(on, in: defaults)
+            outside.voiceResidencyChanged()
         case let id where id.hasPrefix("voice."): return await takeVoiceModel(String(id.dropFirst("voice.".count)))
         default: return .elsewhere
         }
@@ -131,13 +134,26 @@ extension WindowsSettings {
     var voicePage: [SettingsLine] {
         let wake = WakeSettings.load(from: defaults)
         var lines: [SettingsLine] = [.page(.voice, title: text("Voz", "Voice"))]
-        lines += troubleLines + [.group(text("Voz neste computador", "Voice on this computer"))] + modelLines(hearing.phase, damaged: hearing.damaged)
+        lines += troubleLines + [.group(text("Voz neste computador", "Voice on this computer"))]
+        if let hardware = general.computer {
+            let locale: OnboardingLocale = languages.first?.lowercased().hasPrefix("en") == true ? .en : .ptBR
+            let recommendation = SpeechRecommendation.recommend(for: hardware, locale: locale)
+            let detail = recommendation.recommended == .parakeetLocal
+                ? text("\(recommendation.reason) Padrão recomendado: Parakeet v3 (0,1–0,5 s no teste; Fluid Speech Pro levou 1,8–3,9 s).",
+                       "\(recommendation.reason) Recommended default: Parakeet v3 (0.1–0.5 s in our test; Fluid Speech Pro took 1.8–3.9 s).")
+                : recommendation.reason
+            lines.append(.note(detail))
+        }
+        lines += modelLines(hearing.phase, damaged: hearing.damaged)
         lines += [
+            .row(text("Manter a voz sempre pronta", "Keep voice always ready"),
+                 text("Responde mais rápido ao apertar o atalho, mas ocupa cerca de 710 MB de memória o tempo todo. Desligado, a memória volta após 60 segundos sem uso.",
+                      "Responds faster when you press the shortcut, but keeps about 710 MB of memory in use. When off, memory is freed after 60 seconds idle.")),
+            .toggle("voice.alwaysReady", VoiceModelResidency.keepVoiceModelLoaded(in: defaults)),
             .row(text("Quem fez estas vozes", "Who made these voices"),
                  text("Parakeet v3: NVIDIA, convertida pelo projeto sherpa-onnx. Fluid Speech Pro: FluidVoice, feita sobre ela.",
                       "Parakeet v3: NVIDIA, converted by the sherpa-onnx project. Fluid Speech Pro: FluidVoice, built on it.")),
             .button("voice.credit", "CC BY 4.0", .link),
-            .note(text("A voz em uso ocupa de 0,8 a 1,2 GB de memória.", "The voice in use takes 0.8 to 1.2 GB of memory.")),
             .group(text("Voz pela internet", "Voice over the internet")),
         ] + speechLines
         lines += [
@@ -154,8 +170,8 @@ extension WindowsSettings {
                  text("Ajuda o Versailles a ouvir você com música.", "Helps Versailles hear you over music.")),
             .toggle("sound.lowers", ListeningVolume.rule(defaults: defaults)()),
             .row(text("Palavras que você usa", "Words you use"),
-                 text("Nomes que ele escreve errado, separados por vírgula. Só valem na voz pela internet.",
-                      "Names it misspells, separated by commas. Only the voice over the internet uses them.")),
+                 text("Nomes que ele escreve errado, separados por vírgula. Valem na voz deste computador e na pela internet.",
+                      "Names it misspells, separated by commas. Used by voice on this computer and over the internet.")),
             .text("words", value: PersonalWords.load(from: defaults).words.joined(separator: ", "), width: 260, hint: ""),
         ]
         if hearing.leftWordsOut {

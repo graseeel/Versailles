@@ -34,15 +34,15 @@ import VersaillesTestSupport
         #expect(bench.input.stopCount() == 1)
     }
 
-    @Test func leavingWhileTheCaptureIsOpeningAlsoStopsTheDevice() async throws {
+    @Test(.timeLimit(.minutes(1))) func leavingWhileTheCaptureIsOpeningAlsoStopsTheDevice() async throws {
         let bench = try await CaptureBench()
         defer { bench.end() }
         await bench.assembly.prepareVoiceForListening()
 
         let opening = Task { await bench.assembly.beginSpokenTestListening(onWords: { _ in }) }
-        for _ in 0..<100 where bench.input.recordedConfigurations().isEmpty {
-            try? await Task.sleep(for: .milliseconds(10))
-        }
+        // The session is built on the way to the device, which takes as long as the computer takes: leaving before the device
+        // was asked for is another case.
+        while bench.input.recordedConfigurations().isEmpty { try await Task.sleep(for: .milliseconds(10)) }
         #expect(bench.input.recordedConfigurations().count == 1)
         await bench.assembly.cancelSpokenTestListening()
         _ = await opening.value

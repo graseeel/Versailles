@@ -240,7 +240,7 @@ public struct TurnRouterEngine: TurnRouting, Sendable {
 
         // A search and then an order on its results: the search page opens now and the loop goes on (`SearchThenOrder`).
         if fast.route != .ignore, !fast.stop, fast.intent == nil, fast.clarification == nil,
-           let page = searchPage(before: transcript, fast: fast, on: snapshot),
+           let page = searchPage(before: transcript, fast: fast, on: snapshot, opened: Self.lastOpened(context.earlier)),
            SearchThenOrder(page: page, request: transcript.text) != nil {
             let action = Action.openURL(page)
             let step = ActionStep(
@@ -468,7 +468,7 @@ public struct TurnRouterEngine: TurnRouting, Sendable {
         case .planner:
             // An ordinal the screen settles ("clica no segundo resultado") or a search ("pesquisa X") closes here,
             // without a model. Anything less than clear goes on as before.
-            if let local = localScreenSteps(transcript, on: snapshot, generation: context.snapshotGeneration) {
+            if let local = localScreenSteps(transcript, on: snapshot, generation: context.snapshotGeneration, earlier: context.earlier) {
                 metrics.totalDuration = started.duration(to: clock.now)
                 return .steps(local, metrics: metrics, route: .local)
             }
@@ -503,7 +503,7 @@ public struct TurnRouterEngine: TurnRouting, Sendable {
         case .decision:
             // An ordinal the screen settles ("clica no segundo resultado") or a search ("pesquisa X") closes here,
             // without a model. Anything less than clear goes on as before.
-            if let local = localScreenSteps(transcript, on: snapshot, generation: context.snapshotGeneration) {
+            if let local = localScreenSteps(transcript, on: snapshot, generation: context.snapshotGeneration, earlier: context.earlier) {
                 metrics.totalDuration = started.duration(to: clock.now)
                 return .steps(local, metrics: metrics, route: .local)
             }
@@ -590,11 +590,14 @@ public struct TurnRouterEngine: TurnRouting, Sendable {
 
     /// The steps of a request that needs no model: an ordinal the screen settles, or a search that names no site.
     func localScreenSteps(
-        _ transcript: Transcript, on snapshot: AccessibilitySnapshot?, generation: UInt64?
+        _ transcript: Transcript, on snapshot: AccessibilitySnapshot?, generation: UInt64?,
+        earlier: [RecentConversation.Exchange] = []
     ) -> [ActionStep]? {
-        if let query = fastPath.webSearchQuery(in: transcript) {
+        let opened = Self.lastOpened(earlier)
+        if let query = fastPath.webSearchQuery(in: transcript) ?? siteOnlyQuery(transcript, on: snapshot, opened: opened) {
             switch WebSearchRouting.place(
-                for: query, utterance: transcript.text, asksForTheWeb: fastPath.asksForTheWeb(transcript), on: snapshot) {
+                for: query, utterance: transcript.text, asksForTheWeb: fastPath.asksForTheWeb(transcript), opened: opened,
+                on: snapshot) {
             case let .page(page)?:
                 let action = Action.openURL(page)
                 return [ActionStep(
@@ -607,6 +610,22 @@ public struct TurnRouterEngine: TurnRouting, Sendable {
         }
         return dictationSteps(transcript, on: snapshot, generation: generation)
             ?? decisionBatchBuilder.localSteps(transcript: transcript, snapshot: snapshot, snapshotGeneration: generation)
+    }
+
+    /// "Procura um fone", "busca a Marina": a search only where a site in front takes it, or what no site has.
+    private func siteOnlyQuery(_ transcript: Transcript, on snapshot: AccessibilitySnapshot?, opened: URL?) -> String? {
+        guard let snapshot, let site = SearchSites.site(inFrontOf: snapshot),
+              let query = fastPath.webSearchQuery(in: transcript, onSite: true),
+              SearchSites.takes(site, query: query, utterance: transcript.text, justOpened: opened.map(site.isAt) == true)
+                || SearchSites.isOfTheWeb(query) else { return nil }
+        return query
+    }
+
+    /// The page the request just before this one opened, by the line of its step.
+    private static func lastOpened(_ earlier: [RecentConversation.Exchange]) -> URL? {
+        guard case let .did(steps)? = earlier.last?.outcome,
+              let line = steps.last(where: { $0.hasPrefix("open-url ") }) else { return nil }
+        return line.dropFirst("open-url ".count).split(separator: " ").first.flatMap { URL(string: String($0)) }
     }
 
     func reportOrdinal(_ transcript: Transcript, on snapshot: AccessibilitySnapshot?) {
@@ -639,7 +658,7 @@ public struct TurnRouterEngine: TurnRouting, Sendable {
     /// The search results a request with a second order asks for first: of a site of the table, or of the web when
     /// no site is named and the screen has no search of its own for it. Nil for any other request.
     private func searchPage(
-        before transcript: Transcript, fast: FastPathDecision, on snapshot: AccessibilitySnapshot?
+        before transcript: Transcript, fast: FastPathDecision, on snapshot: AccessibilitySnapshot?, opened: URL?
     ) -> URL? {
         guard let split = NextOrder.split(transcript.text) else { return nil }
         if fast.actions.count == 1, case let .openURL(page) = fast.actions[0] { return page }
@@ -649,7 +668,7 @@ public struct TurnRouterEngine: TurnRouting, Sendable {
         head.text = split.head
         guard let query = fastPath.webSearchQuery(in: head),
               case let .page(page) = WebSearchRouting.place(
-                for: query, utterance: head.text, asksForTheWeb: fastPath.asksForTheWeb(head), on: snapshot) else { return nil }
+                for: query, utterance: head.text, asksForTheWeb: fastPath.asksForTheWeb(head), opened: opened, on: snapshot) else { return nil }
         return page
     }
 
@@ -1635,7 +1654,7 @@ extension TurnRouterEngine: TurnRouter, EarlyRoundPlanning {
             // readable in front opens in the browser. A draft of any of them would be paid for and thrown away.
             guard transcript.mentionedApplications.isEmpty,
                   evaluate(partial: transcript, context: context).actions.isEmpty,
-                  localScreenSteps(transcript, on: snapshot, generation: context.snapshotGeneration) == nil,
+                  localScreenSteps(transcript, on: snapshot, generation: context.snapshotGeneration, earlier: context.earlier) == nil,
                   windowSteps(transcript, on: snapshot) == nil,
                   !typesIntoAField(transcript, evaluate(partial: transcript, context: context), on: snapshot),
                   !snapshot.elements.isEmpty || SearchSites.webSearchPage(forUtterance: transcript.text) == nil else {

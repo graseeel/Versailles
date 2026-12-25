@@ -42,10 +42,11 @@ public struct FastPathEngine: Sendable {
     }
 
     /// What a request with no site asks to search on the web, in the person's own words; nil for any other request, and
-    /// when its end names an installed app or a site the browser knows ("… no Slack"): that is where to search.
-    public func webSearchQuery(in transcript: Transcript) -> String? {
+    /// when its end names an installed app or a site the browser knows ("… no Slack"): that is where to search. `onSite`:
+    /// see `SearchSites.webSearchQuery`.
+    public func webSearchQuery(in transcript: Transcript, onSite: Bool = false) -> String? {
         let (words, original) = body(of: transcript)
-        guard let query = SearchSites.webSearchQuery(words: words, original: original) else { return nil }
+        guard let query = SearchSites.webSearchQuery(words: words, original: original, onSite: onSite) else { return nil }
         let asked = TextNormalizer.words(TextNormalizer.normalize(query))
         for index in asked.indices.dropLast() where SearchSites.sitePrepositions.contains(asked[index]) && asked.count - index <= 4 {
             if isApplicationOrSite(TextNormalizer.stripLeadingArticle(asked[(index + 1)...].joined(separator: " "))) { return nil }

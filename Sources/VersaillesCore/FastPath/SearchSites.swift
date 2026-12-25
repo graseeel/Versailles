@@ -22,13 +22,29 @@ public struct SearchSite: Sendable, Hashable {
     public var page: Page
     /// Its results are videos that play when pressed: where something named is played when no place is said.
     public var playsVideo: Bool
+    /// The hosts its pages are on; "*.domain" is every name under it.
+    public var hosts: [String]
+    /// What its pages call themselves in a window title besides `names`, as Wikipedia's home page does.
+    public var titles: [String]
+    /// When not empty, only a search said to be of one of these is the site's, unless it was just opened by request.
+    public var onlyFor: Set<String>
 
-    public init(names: [String], home: String, page: Page, playsVideo: Bool = false) {
+    public init(
+        names: [String], home: String, page: Page, playsVideo: Bool = false,
+        hosts: [String] = [], titles: [String] = [], onlyFor: Set<String> = []
+    ) {
         self.names = names
+        (self.hosts, self.titles, self.onlyFor) = (hosts, titles, onlyFor)
         // A table row is fixed text: a wrong address is a mistake of the table, caught by its tests.
         self.home = URL(string: home) ?? URL(fileURLWithPath: "/")
         self.page = page
         self.playsVideo = playsVideo
+    }
+
+    /// Whether `address` is a page of the site.
+    public func isAt(_ address: URL) -> Bool {
+        guard let host = address.host()?.lowercased() else { return false }
+        return hosts.contains { $0.hasPrefix("*.") ? host.hasSuffix($0.dropFirst()) : host == $0 }
     }
 
     /// The site's search page for `query`, or nil when the text leaves nothing to search.
@@ -65,27 +81,36 @@ public enum SearchSites {
     public static let standard: [SearchSite] = [
         SearchSite(
             names: ["YouTube", "You Tube"], home: "https://www.youtube.com",
-            page: .queryItem(base: "https://www.youtube.com/results", name: "search_query"), playsVideo: true
+            page: .queryItem(base: "https://www.youtube.com/results", name: "search_query"), playsVideo: true,
+            hosts: ["youtube.com", "www.youtube.com", "m.youtube.com"]
         ),
         SearchSite(
             names: ["Google"], home: "https://www.google.com",
-            page: .queryItem(base: "https://www.google.com/search", name: "q")
+            page: .queryItem(base: "https://www.google.com/search", name: "q"),
+            hosts: ["google.com", "www.google.com", "google.com.br", "www.google.com.br"]
         ),
         SearchSite(
             names: ["Wikipédia"], home: "https://pt.wikipedia.org",
-            page: .queryItem(base: "https://pt.wikipedia.org/w/index.php", name: "search")
+            page: .queryItem(base: "https://pt.wikipedia.org/w/index.php", name: "search"),
+            hosts: ["wikipedia.org", "*.wikipedia.org"],
+            titles: ["Wikipédia, a enciclopédia livre", "Wikipedia, the free encyclopedia"]
         ),
         SearchSite(
             names: ["Mercado Livre", "Mercadolivre"], home: "https://www.mercadolivre.com.br",
-            page: .pathSlug(base: "https://lista.mercadolivre.com.br/")
+            page: .pathSlug(base: "https://lista.mercadolivre.com.br/"),
+            hosts: ["mercadolivre.com.br", "*.mercadolivre.com.br"]
         ),
         SearchSite(
             names: ["Amazon"], home: "https://www.amazon.com.br",
-            page: .queryItem(base: "https://www.amazon.com.br/s", name: "k")
+            page: .queryItem(base: "https://www.amazon.com.br/s", name: "k"),
+            hosts: ["amazon.com.br", "www.amazon.com.br", "amazon.com", "www.amazon.com"], titles: ["Amazon.com. Spend less. Smile more."]
         ),
         SearchSite(
             names: ["GitHub", "Git Hub"], home: "https://github.com",
-            page: .queryItem(base: "https://github.com/search", name: "q")
+            page: .queryItem(base: "https://github.com/search", name: "q"),
+            hosts: ["github.com", "www.github.com", "gist.github.com"],
+            onlyFor: ["codigo", "code", "repositorio", "repositorios", "repo", "repos", "repository", "repositories", "projeto", "projetos",
+                      "project", "projects", "issue", "issues", "pull request", "pull requests"]
         ),
     ]
 }
@@ -452,11 +477,86 @@ extension SearchSites {
         for separator in [" - ", " – ", " — ", " | ", " · ", ": "] { parts = parts.flatMap { $0.components(separatedBy: separator) } }
         let named = parts.map { Array(TextNormalizer.words(TextNormalizer.normalize($0)).drop { $0.allSatisfy(\.isNumber) }) }
         for part in [named.first].compactMap({ $0 }) + named.suffix(2) {
+            if let own = standard.first(where: { $0.titles.contains { TextNormalizer.words(TextNormalizer.normalize($0)) == part } }) { return own }
             guard let found = site(at: 0, in: part) else { continue }
-            // "Amazon.com.br": the rest of the address.
-            if part.dropFirst(found.count).allSatisfy(["com", "br", "org"].contains) { return found.site }
+            // "Amazon.com.br", "Mercado Livre Brasil": the rest of the address, or the country.
+            if part.dropFirst(found.count).allSatisfy(["com", "br", "org", "brasil", "brazil"].contains) { return found.site }
         }
         return nil
+    }
+
+    /// The site of the table whose page is in front of a browser: by the address its bar shows, else by the title.
+    public static func site(inFrontOf screen: AccessibilitySnapshot) -> SearchSite? {
+        guard KnownApplications.isBrowser(screen.app.bundleID) else { return nil }
+        if let address = PageName.address(on: screen), address.host() != nil { return standard.first { $0.isAt(address) } }
+        return site(ofPageTitled: screen.windowTitle.map { PageName.pageTitle(of: $0, in: screen.app) ?? $0 })
+    }
+
+    /// Whether the site in front takes a search that names no place: not when the person says the web or Google, nor what is
+    /// plainly no site's. One that is only for some things needs them said, or to have just been opened by request.
+    public static func takes(_ site: SearchSite, query: String, utterance: String, justOpened: Bool = false) -> Bool {
+        // Google is the web.
+        guard !site.names.contains("Google") else { return true }
+        let said = TextNormalizer.words(TextNormalizer.normalize(utterance))
+        if saysElsewhere(said) || isOfTheWeb(query) { return false }
+        guard !site.onlyFor.isEmpty, !justOpened else { return true }
+        return said.indices.contains { index in
+            site.onlyFor.contains(said[index]) || index + 1 < said.count && site.onlyFor.contains(said[index] + " " + said[index + 1])
+        }
+    }
+
+    /// "Na internet", "no Google", "googla …", "search the web for …".
+    private static func saysElsewhere(_ words: [String]) -> Bool {
+        let places: [[String]] = [
+            ["na", "internet"], ["na", "web"], ["no", "navegador"], ["on", "the", "web"], ["on", "the", "internet"], ["in", "the", "browser"],
+            ["no", "google"], ["pelo", "google"], ["on", "google"],
+        ]
+        let openings: [[String]] = [["google"], ["search", "google"], ["search", "the", "web"], ["search", "the", "internet"]]
+        return words.contains("googla") || openings.contains(where: words.starts(with:)) || places.contains { holds(words, $0) }
+    }
+
+    /// Whether what is searched is nowhere in one site: the weather, an address or the way there, what is near, when a place opens.
+    public static func isOfTheWeb(_ query: String) -> Bool {
+        let words = TextNormalizer.words(TextNormalizer.normalize(query))
+        if ofTheWeb.contains(where: { holds(words, $0) }) { return true }
+        // "A farmácia mais próxima" is nearest to them; "o planeta mais próximo do Sol" is not.
+        if words.dropLast().last == "mais", ["proximo", "proxima", "proximos", "proximas"].contains(words.last ?? "") { return true }
+        let first = words.first { $0 != "the" }
+        return ["nearest", "closest"].contains(first ?? "") && !words.contains("to") || words.last == "endereco"
+    }
+
+    private static let ofTheWeb: [[String]] = [
+        "previsao do tempo", "previsao de chuva", "vai chover", "tempo hoje", "tempo amanha", "clima hoje", "clima amanha", "clima em",
+        "clima de hoje", "clima de amanha", "endereco de", "endereco do", "endereco da", "como chegar", "rota para", "rota pra", "onde fica",
+        "perto de mim", "perto daqui", "perto de casa", "perto do trabalho", "aqui perto", "por perto", "proximo de mim", "proxima de mim",
+        "horario de funcionamento", "que horas abre", "que horas fecha", "telefone do", "telefone da",
+        "weather", "forecast", "address of", "directions to", "where is", "how to get to", "near me", "nearby", "near here", "close to me",
+        "opening hours", "phone number",
+    ].map { $0.split(separator: " ").map(String.init) }
+
+    private static func holds(_ words: [String], _ phrase: [String]) -> Bool {
+        words.indices.contains { words[$0...].starts(with: phrase) }
+    }
+
+    /// What is typed in the site. In one that takes only what is said to be its own, the words that say so are no part of
+    /// what is looked for: "o repositório do X" and "the X repository" look for X.
+    public static func siteQuery(_ query: String, on site: SearchSite) -> String {
+        guard !site.onlyFor.isEmpty else { return query }
+        var tokens = query.split(whereSeparator: \.isWhitespace).map(String.init)
+        func word(_ index: Int) -> String { tokens.indices.contains(index) ? TextNormalizer.normalize(tokens[index]) : "" }
+        let lead = queryDeterminers.contains(word(0)) ? 1 : 0
+        if ["repositorio", "repo", "projeto", "codigo", "repository", "project", "code"].contains(word(lead)) {
+            var end = lead + 1
+            while ["de", "do", "da", "of", "for", "chamado", "chamada", "called", "named"].contains(word(end)) { end += 1 }
+            // "Código de conduta", "project management": there the noun alone is part of what is looked for.
+            let isSaidOfIt = lead > 0 || ["repositorio", "repo"].contains(word(lead)) || end > lead + 1 && !["codigo", "code"].contains(word(lead))
+            if isSaidOfIt, end < tokens.count { tokens.removeFirst(end) }
+        }
+        if tokens.count > 1, ["repositorio", "repo", "repository"].contains(word(tokens.count - 1)) {
+            tokens.removeLast()
+            if tokens.count > 1, queryDeterminers.contains(word(0)) { tokens.removeFirst() }
+        }
+        return tokens.joined(separator: " ")
     }
 
     /// "Na internet", "on the web": the person said where to search.
@@ -488,7 +588,9 @@ extension SearchSites {
     /// things on the screen, so an article or the name of a kind of thing after them leaves the request to the model
     /// ("procura o contrato"). For any verb it does too when the words point at a place here ("nesta página", "na
     /// pasta", "nas minhas mensagens"), name a site of the table (`request(words:original:)` reads those) or ask for a second step.
-    static func webSearchQuery(words: [String], original: String?) -> String? {
+    ///
+    /// `onSite`: a site of the table is in front, so "procura um fone" and "busca a Marina" may be the site's.
+    static func webSearchQuery(words: [String], original: String?, onSite: Bool = false) -> String? {
         guard let verb = words.first else { return nil }
         let looksUp = verb == "look" && words.dropFirst().first == "up"
         guard searchVerbs.contains(verb) || looksUp else { return nil }
@@ -517,7 +619,14 @@ extension SearchSites {
         let rest = Array(words[lower..<upper])
         guard let first = rest.first, !nonQueryStarts.contains(first), !rest.contains(where: sequencers.contains),
               !pointsAtTheScreen(rest), !rest.contains("aqui"), !rest.contains("here") else { return nil }
-        if articles.contains(first), !isClear || rest.dropFirst().first.map(placeNouns.contains) == true { return nil }
+        if articles.contains(first), !isClear || rest.dropFirst().first.map(placeNouns.contains) == true {
+            // On a site: "um fone", or a name written as one. Never a place or a thing of the screen.
+            let isAny = ["um", "uma", "uns", "umas"].contains(first) || verb == "find" && ["a", "an"].contains(first)
+            let named = OriginalAlignment(words: words, original: original).originalText(wordRange: (lower + 1)..<min(lower + 2, upper))
+            guard onSite, rest.count > 1, !placeNouns.contains(rest[1]),
+                  isAny || named?.first?.isUppercase == true || ["repositorio", "repo", "projeto", "repository", "project"].contains(rest[1]),
+                  !rest.contains(where: { thingNouns.contains($0) }), !["la", "ali", "there"].contains(rest[rest.count - 1]) else { return nil }
+        }
         if !isClear, joiningEmail(rest).prefix(2).contains(where: { placeNouns.contains($0) || thingNouns.contains($0) }) { return nil }
         for index in rest.indices.dropFirst() where sitePrepositions.contains(rest[index - 1]) && site(at: index, in: rest) != nil {
             return nil

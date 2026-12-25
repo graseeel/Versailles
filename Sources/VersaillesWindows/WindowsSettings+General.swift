@@ -10,6 +10,7 @@ struct GeneralPageState {
     var updateAction = ""
     var updateActionId = "general.updates.look"
     var automatic = true
+    var canReplace = false
     var hasUpdates = false
 }
 
@@ -64,7 +65,14 @@ extension WindowsSettings {
                 lines.append(.button(general.updateActionId, general.updateAction,
                                      general.updateActionId == "general.updates.look" ? .plain : .main))
             }
-            lines.append(.row(words.automatic, words.automaticDetail))
+            let automaticTitle = general.canReplace
+                ? words.automatic
+                : text("Avisar sobre versão nova", "Notify about new versions")
+            let automaticDetail = general.canReplace
+                ? words.automaticDetail
+                : text("Uma vez por dia, pergunta ao GitHub se há versão nova, sem enviar nada sobre você, e avisa. Você baixa pela página. Desligado, só procura quando você pede.",
+                       "Once a day, asks GitHub if there is a new version, without sending anything about you, and lets you know. You download it from the page. When off, it only checks when you ask.")
+            lines.append(.row(automaticTitle, automaticDetail))
             lines.append(.toggle("general.updates.automatic", general.automatic))
         }
         lines += [

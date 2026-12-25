@@ -60,7 +60,11 @@ public final class UpdateModel {
     @ObservationIgnored public var leave: () -> Void = { UpdateHost.leave() }
     @ObservationIgnored var openPage: (URL) -> Void = { UpdateHost.open($0) }
 
+    #if os(Windows)
+    public let canReplace: Bool
+    #else
     private let canReplace: Bool
+    #endif
     private let settings: UpdateSettings
     private let work: Work
     private let now: () -> Date

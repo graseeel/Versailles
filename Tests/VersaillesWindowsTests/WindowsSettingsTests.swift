@@ -255,6 +255,59 @@ extension SettingsLine {
         #expect(WindowsSettings.installedVersion(beside: program) == "9.8.7")
     }
 
+    @Test(arguments: ["pt-BR", "en-US"])
+    func generalPageUpdateCopyFollowsWhetherTheAppCanReplaceItself(_ language: String) async throws {
+        let bench = try Bench(languages: [language]) { $0.version = "0.1.0" }
+        defer { bench.end() }
+        let words = UpdateText(preferredLanguages: [language])
+        let next = try #require(AppVersionNumber("0.2.0"))
+        await bench.settings.show(welcome: false)
+
+        let (notifyOnly, autoReplace) = await MainActor.run {
+            let store = UpdateSettings(defaults: bench.defaults)
+            return (
+                UpdateModel(current: next, canReplace: false, settings: store, work: .unavailable).canReplace,
+                UpdateModel(current: next, canReplace: true, settings: store, work: .unavailable).canReplace
+            )
+        }
+        #expect(!notifyOnly && autoReplace)
+
+        await bench.settings.applyUpdates(
+            status: words.status(.available(next), restartsWhenFree: false, lastCheck: nil),
+            action: words.openPage, actionId: "general.updates.page", automatic: true, canReplace: false
+        )
+        let notifyLines = await bench.settings.lines
+        let notifyEncoded = SettingsLine.encode(notifyLines).replacingOccurrences(of: "Português", with: "")
+        #expect(MacWords.found(in: notifyEncoded).isEmpty)
+        #expect(notifyLines.contains(.toggle("general.updates.automatic", true)))
+        #expect(!notifyLines.contains(.row(words.automatic, words.automaticDetail)))
+        if language == "pt-BR" {
+            #expect(notifyLines.contains {
+                if case let .row(title, detail) = $0 {
+                    title == "Avisar sobre versão nova" && detail.contains("avisa") && detail.contains("baixa pela página") && !detail.contains("e a baixa")
+                } else { false }
+            })
+        } else {
+            #expect(notifyLines.contains {
+                if case let .row(title, detail) = $0 {
+                    title == "Notify about new versions" && detail.contains("lets you know") && detail.contains("download it from the page") && !detail.contains("downloads it")
+                } else { false }
+            })
+        }
+        await bench.take("general.updates.automatic\t0")
+        #expect(await bench.settings.lines.contains(.toggle("general.updates.automatic", false)))
+
+        await bench.settings.applyUpdates(
+            status: words.status(.upToDate, restartsWhenFree: false, lastCheck: .now),
+            action: words.lookNow, actionId: "general.updates.look", automatic: true, canReplace: true
+        )
+        let autoLines = await bench.settings.lines
+        let autoEncoded = SettingsLine.encode(autoLines).replacingOccurrences(of: "Português", with: "")
+        #expect(MacWords.found(in: autoEncoded).isEmpty)
+        #expect(autoLines.contains(.row(words.automatic, words.automaticDetail)))
+        #expect(autoLines.contains(.toggle("general.updates.automatic", true)))
+    }
+
     @Test func theWelcomeIsThereUntilTheWindowCloses() async throws {
         // An existing user (with a provider) revisiting the welcome guide from General returns to Settings after closing.
         let bench = try Bench(saved: [.quebraGalho()])

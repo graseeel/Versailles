@@ -148,12 +148,17 @@ final class CalledVoiceIO: VoiceIO, @unchecked Sendable {
     func answers(_ question: Question) { lock.withLock { self.question = question } }
     /// The question that was on the screen when `heard` came. Asked once.
     func question(of heard: Transcript) -> UUID? { lock.withLock { saidTo.removeValue(forKey: heard.id) } }
-    var listensFor: Reason { lock.withLock { reason } }
+    var listensFor: Reason { lock.withLock { listeningFor } }
+    /// With the lock held. The session says it listens before it opens the microphone: until then it is what the next one is for.
+    private var listeningFor: Reason { open && opening == .answer ? reason : Self.reason(for: opening, held: held) }
+    private static func reason(for next: Next, held: Bool) -> Reason {
+        switch next { case .request: .request(held: held); case .answer: .answer; case .anybody: .conversation }
+    }
     /// How long after the microphone opened the sound of the computer goes down; nil, it stays as it is. Only for who holds the shortcut,
     /// which by then is no tap, and for who called by name: any other microphone waits with nobody speaking most of the time.
     var lowersTheSound: Duration? {
         lock.withLock {
-            guard case let .request(held) = reason else { return nil }
+            guard case let .request(held) = listeningFor else { return nil }
             return held ? ShortcutHold.tapLimit : origin == .wakePhrase ? .zero : nil
         }
     }
@@ -347,7 +352,7 @@ final class CalledVoiceIO: VoiceIO, @unchecked Sendable {
             opening = .answer
             open = true
             let manual = next == .request && held
-            reason = switch next { case .request: .request(held: manual); case .answer: .answer; case .anybody: .conversation }
+            reason = Self.reason(for: next, held: manual)
             // After the name, whose words they are is only known at the end.
             return (manual, next == .request && origin == .shortcut, next == .anybody || next == .request && origin == .shortcut)
         }

@@ -57,6 +57,62 @@ private actor TakesItsTime: TurnRouter, StepExecutor {
     nonisolated func stopMonitoring() {}
 }
 
+/// The microphone and the recognizer of an app that just opened: each part takes until the test lets it go.
+private final class SlowVoice: AudioInput, SpeechToTextProvider {
+    enum Part: CaseIterable { case microphone, recognizer, end, answer }
+    let id = ProviderID(rawValue: "teste"), kind = ProviderKind.speechToText, displayName = "Teste"
+    let capabilities: Set<Capability> = [.speechToText]
+    private let said: String
+    private let ready = OSAllocatedUnfairLock(initialState: Set<Part>())
+    private let sound = OSAllocatedUnfairLock<AsyncThrowingStream<AudioChunk, Error>.Continuation?>(initialState: nil)
+
+    init(hears said: String) { self.said = said }
+
+    func isReady(_ part: Part) { ready.withLock { _ = $0.insert(part) } }
+    func takesItsTimeAgain() { ready.withLock { $0 = [] } }
+    private func waits(for part: Part) async {
+        while !ready.withLock({ $0.contains(part) }), !Task.isCancelled { try? await Task.sleep(for: .milliseconds(5)) }
+    }
+
+    var level: AsyncStream<Float> { AsyncStream { $0.finish() } }
+    func start(_ config: AudioInputConfiguration) async throws -> AsyncThrowingStream<AudioChunk, Error> {
+        await waits(for: .microphone)
+        let (stream, sound) = AsyncThrowingStream<AudioChunk, Error>.makeStream()
+        self.sound.withLock { $0 = sound }
+        return stream
+    }
+    func stop() async {
+        await waits(for: .end)
+        sound.withLock { $0?.finish(); $0 = nil }
+    }
+
+    func supportedLocales() async -> [String] { ["pt-BR"] }
+    func makeSession(locale: String, format: AudioFormat) async throws -> any SpeechToTextSession {
+        await waits(for: .recognizer)
+        return Session(self)
+    }
+
+    private final class Session: SpeechToTextSession {
+        let transcripts: AsyncThrowingStream<Transcript, Error>
+        private let write: AsyncThrowingStream<Transcript, Error>.Continuation
+        private let voice: SlowVoice
+        init(_ voice: SlowVoice) {
+            self.voice = voice
+            (transcripts, write) = AsyncThrowingStream<Transcript, Error>.makeStream()
+        }
+        func append(_ chunk: AudioChunk) async throws {}
+        func finishInput() async throws {
+            await voice.waits(for: .answer)
+            // As the one of the app: it says nothing when it heard no words.
+            guard !voice.said.isEmpty else { return write.finish() }
+            write.yield(Transcript(id: Foundation.UUID(), text: voice.said, isFinal: true, locale: "pt-BR", startedAt: Date(), updatedAt: Date(),
+                                   providerID: "teste"))
+            write.finish()
+        }
+        func cancel() async { write.finish() }
+    }
+}
+
 /// The app as it opens, with its real windows and no hands: the shortcut, the bar and what is said with the shortcut held.
 @MainActor private final class AnswerBench {
     let folder = FileManager.default.temporaryDirectory.appendingPathComponent("versailles-win-tests-\(Foundation.UUID().uuidString)", isDirectory: true)
@@ -72,7 +128,9 @@ private actor TakesItsTime: TurnRouter, StepExecutor {
     /// `answer`: what the voice on this computer makes of the recording; nil when there is no such voice.
     /// `fails`: what is asked cannot be done, and the reply that says so is read without end.
     /// `saying`: what is said comes a part at a time, to something that takes its time with each.
-    init(answer: String? = nil, playing: Bool = false, fails: Bool = false, saying: (speech: WrittenSpeech, to: TakesItsTime)? = nil) throws {
+    /// `slow`: it is the microphone and the voice that take theirs.
+    init(answer: String? = nil, playing: Bool = false, fails: Bool = false, saying: (speech: WrittenSpeech, to: TakesItsTime)? = nil,
+         slow: (voice: SlowVoice, to: TakesItsTime)? = nil) throws {
         try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
         hints = try #require(UserDefaults(suiteName: suite))
         // Silence, a voice (a tone) and silence.
@@ -81,7 +139,7 @@ private actor TakesItsTime: TurnRouter, StepExecutor {
         recording = AgentTestAudioInput(room: AgentTestRoom(recording: AgentTestWAV(samples: samples), clock: clock, hostTime: WindowsAudioInput.hostTimeNanos))
         assembly = WindowsSessionAssembly(uiHost: host, secrets: InMemorySecretStore(),
                                           configurationStore: ConfigurationStore(fileURL: folder.appendingPathComponent("providers.json")),
-                                          microphone: recording, voicesFolder: folderWithNoVoices())
+                                          microphone: slow?.voice ?? recording, voicesFolder: folderWithNoVoices())
         var hooks = WindowsSessionAssembly.TestHooks()
         (hooks.router, hooks.observer, hooks.executor) = (AsksBeforeQuitting(), NotepadInFront(), hands)
         hooks.recognizer = answer.map { words in WindowsParakeetProvider(hear: { _ in words }, reserve: nil) }
@@ -90,6 +148,7 @@ private actor TakesItsTime: TurnRouter, StepExecutor {
         hooks.silent = !fails
         if fails { (hooks.router, hooks.executor, hooks.textToSpeech) = (CannotDoIt(), CannotDoIt(), ReadsWithoutEnd()) }
         if let saying { (hooks.recognizer, hooks.router, hooks.executor) = (saying.speech, saying.to, saying.to) }
+        if let slow { (hooks.recognizer, hooks.router, hooks.executor) = (slow.voice, slow.to, slow.to) }
         assembly.use(hooks)
         invocation = WindowsInvocation(host, assembly, hints: hints, clock: time, sleep: { [time] in try await time.sleep($0) })
     }
@@ -237,6 +296,33 @@ extension WindowsPillTests {
         #expect(bench.recording.hasStarted)
         bench.host.onShortcut?(.cancelled, WindowsAudioInput.hostTimeNanos())
         await bench.until { await session.state == .idle }
+        await bench.end()
+    }
+
+    /// As right after the app opens, with the model still loading: the end of the press waits for them, and comes. No time goes by here,
+    /// so nothing closes by itself.
+    @Test("the shortcut comes up before the microphone and the recognizer are ready", .timeLimit(.minutes(1)), arguments: ["", "que horas são"])
+    @MainActor func theShortcutComesUpBeforeAnythingIsReady(said: String) async throws {
+        let slow = SlowVoice(hears: said), part = TakesItsTime(.thinking)
+        let bench = try AnswerBench(slow: (slow, part)), bar = try #require(ownWindow("VersaillesInvocationBar"))
+        await bench.assembly.start()
+        let session = try #require(bench.assembly.currentSession())
+        for press in 1...3 {
+            await bench.until { bench.invocation.situation().canHold && !bench.assembly.isWaitingForWords }
+            slow.takesItsTimeAgain()
+            // A while ago: what the microphone brings after a release is not waited for.
+            let released = WindowsAudioInput.hostTimeNanos() - 2_000_000_000
+            bench.host.onShortcut?(.pressed, released - 1_000_000_000)
+            await bench.until { await session.state == .listening }
+            bench.host.onShortcut?(.released, released)
+            for each in SlowVoice.Part.allCases { slow.isReady(each) }
+            if !said.isEmpty {
+                await bench.until { await part.asked == press }
+                part.letGo()
+            }
+            await bench.until { await session.state == .idle && !IsWindowVisible(bar) }
+        }
+        #expect(await part.asked == (said.isEmpty ? 0 : 3))
         await bench.end()
     }
 

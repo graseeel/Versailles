@@ -32,6 +32,10 @@ inline bool highContrast() {
     HIGHCONTRASTW hc{sizeof(hc)};
     return SystemParametersInfoW(SPI_GETHIGHCONTRAST, sizeof(hc), &hc, 0) && (hc.dwFlags & HCF_HIGHCONTRASTON) != 0;
 }
+// The two surfaces of the Mac that are not the system's glass (PillTheme): navy, the person's "Dark", and paper, their
+// "Light". "Same as Windows" stays glass. High contrast takes all three.
+inline bool navy() { return barTheme == 1 && !highContrast(); }
+inline bool paper() { return barTheme == 2 && !highContrast(); }
 
 // What is on the screen in a rectangle.
 struct Behind {
@@ -146,6 +150,36 @@ inline Light sysLight(int index) {
     return {static_cast<float>(GetRValue(c)), static_cast<float>(GetGValue(c)), static_cast<float>(GetBValue(c))};
 }
 
+// DobraPalette's `.dark` and `.light` surfaces over what is behind them: a wash from top to bottom, lit from the top left.
+// `down`: 0 at the top of the card, 1 at its foot. `away`: points from (7% of the width, top).
+inline Light wash(Light behind, bool dark, bool opaque, float down, float away) {
+    const Light top = dark ? Light{0x14, 0x24, 0x49} : Light{0xf4, 0xf7, 0xfb};
+    const Light middle = dark ? Light{0x06, 0x0b, 0x1c} : Light{0xeb, 0xef, 0xf6};
+    const Light foot = dark ? Light{0x14, 0x13, 0x35} : Light{0xe3, 0xe9, 0xf3};
+    const float first = dark ? 0.90f : 0.84f, second = dark ? 0.96f : 0.88f, third = dark ? 0.91f : 0.85f;
+    const float half = (std::min)(1.0f, (std::max)(0.0f, down)) * 2;
+    const Light tone = half < 1 ? mix(top, middle, half) : mix(middle, foot, half - 1);
+    const float covers = opaque ? 1.0f : half < 1 ? first + (second - first) * half : second + (third - second) * (half - 1);
+    const float glow = (dark ? (opaque ? 0.28f : 0.35f) : (opaque ? 0.38f : 0.40f)) * (std::max)(0.0f, 1 - away / 115);
+    return mix(mix(behind, tone, covers), dark ? Light{0x63, 0x9e, 0xff} : Light{255, 255, 255}, glow);
+}
+
+// The edge of those two: three colors from the top to the foot, one point wide.
+inline void washEdge(Light& c, bool dark, float down, float cover) {
+    const float half = (std::min)(1.0f, (std::max)(0.0f, down)) * 2;
+    const Light white{255, 255, 255}, action{0xa9, 0xed, 0xff}, ink{0x16, 0x2a, 0x4d};
+    Light stroke;
+    float alpha;
+    if (half < 1) {
+        stroke = dark ? white : mix(white, ink, half);
+        alpha = dark ? 0.6f * (1 - half) : 0.92f + (0.18f - 0.92f) * half;
+    } else {
+        stroke = dark ? action : ink;
+        alpha = dark ? 0.6f * (half - 1) : 0.18f + 0.06f * (half - 1);
+    }
+    c = mix(c, stroke, cover * alpha);
+}
+
 // Draws the glass over what `out` has (premultiplied, the size of `behind`). `x`, `y`, `w`, `h`: where it is in it; `s`: pixels per point.
 inline void glass(uint32_t* out, const Behind& behind, float x, float y, float w, float h, float radius, float s, bool light, bool opaque, bool contrast = false) {
     if (contrast) opaque = true;
@@ -161,6 +195,8 @@ inline void glass(uint32_t* out, const Behind& behind, float x, float y, float w
     const float veiled = light ? 0.36f : 0.57f;
     const Light flat = contrast ? sysLight(COLOR_WINDOW) : (light ? Light{0xf0, 0xf2, 0xf7} : Light{0x1b, 0x20, 0x2b});
     const Light contrastBorder = contrast ? sysLight(COLOR_WINDOWTEXT) : white;
+    const bool dark = navy(), washed = !contrast && (dark || paper());
+    const float thin = 1.0f * s; // the edge of navy and paper is one point; the glass's, a little more
 
     const int fromX = (std::max)(0, static_cast<int>(x) - 1), toX = (std::min)(behind.width, static_cast<int>(x + w) + 2);
     const int fromY = (std::max)(0, static_cast<int>(y) - 1), toY = (std::min)(behind.height, static_cast<int>(y + h) + 2);
@@ -182,8 +218,13 @@ inline void glass(uint32_t* out, const Behind& behind, float x, float y, float w
             if (cover <= 0) continue;
             nx = std::copysign(nx, cx), ny = std::copysign(ny, cy);
 
+            const float down = (py - y) / h;
             Light c = flat;
-            if (!opaque) {
+            if (washed) {
+                const float fromLight = std::hypot(px - x - 0.07f * w, py - y) / s;
+                c = wash(opaque ? (dark ? Light{0x06, 0x0b, 0x1c} : Light{0xed, 0xf1, 0xf7}) : soft.at(px, py), dark, opaque, down, fromLight);
+                if (depth < thin + 0.5f) washEdge(c, dark, down, (std::min)(1.0f, thin + 0.5f - depth));
+            } else if (!opaque) {
                 const float slope = 1 - (std::min)(1.0f, (std::max)(0.0f, depth / bezel));
                 if (slope > 0) {
                     // A round edge: the closer to it, the more it shows of what is further in, and each color a little more.
@@ -206,7 +247,7 @@ inline void glass(uint32_t* out, const Behind& behind, float x, float y, float w
                 const float facing = std::fabs(nx * 0.55f + ny * 0.835f);
                 c = mix(c, white, 0.34f * facing * facing * std::exp(-(std::max)(0.0f, depth - line) / (2.6f * s)));
             }
-            if (depth < line + 0.5f) {
+            if (!washed && depth < line + 0.5f) {
                 const float edge = (std::min)(1.0f, line + 0.5f - depth);
                 if (contrast) {
                     c = mix(c, contrastBorder, edge);

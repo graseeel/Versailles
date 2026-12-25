@@ -295,6 +295,7 @@ extension WindowsSessionAssembly {
             wake?.windowEnds = until
         }
         controller.isForTheAssistant = { [weak self] (request: String, playing: Bool?) in
+            if StopPhrases.endsTheConversation(request) { return true }
             guard let self, let fastPath = self.stateLock.withLock({ self.fastPath }) else { return false }
             return self.recentRequest.accepts { line in
                 HeardVoice.isForTheAssistant(request, fastPath: fastPath, locale: WakeSettings.recognizerLocale(),
@@ -484,6 +485,13 @@ extension WindowsSessionAssembly {
             return false
         }
         if let request = call.request?.trimmingCharacters(in: .whitespacesAndNewlines), !request.isEmpty {
+            if StopPhrases.endsTheConversation(request) {
+                recentRequest.forget()
+                await session.dropWhichOne()
+                uiHost?.hideInvocation()
+                await wakeOnMain.endWindowAfterRequest()
+                return true
+            }
             await requests.begins(opensMicrophone: true)
             let now = Date()
             var transcript = Transcript(

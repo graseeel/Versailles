@@ -34,6 +34,8 @@ final class WindowsWakeState {
     private(set) var chosen = WakeSettings(isEnabled: false)
     /// On for one window, with the name off.
     private(set) var isLent = false
+    /// Paused after "pare de ouvir" while the name stays on, so closing the call does not reopen its interrupted window.
+    private var windowPaused = false
     private(set) var windowIsOpen = false
     var windowEnds: ContinuousClock.Instant?
     private var isSpoken = false
@@ -63,7 +65,7 @@ final class WindowsWakeState {
     func apply(_ settings: WakeSettings) {
         // "Keep listening after a request" was turned off: the window that is open closes now, with what was being said in it.
         if !settings.followUpEnabled { controller?.endWindow() }
-        (chosen, isLent) = (settings, false)
+        (chosen, isLent, windowPaused) = (settings, false, false)
         if !settings.isActive { setTesting(false) }
         updateKeyWatching(settings.isActive)
         status.settingsChanged(settings)
@@ -91,6 +93,10 @@ final class WindowsWakeState {
         earlyCall.taken()
         inDoubt.leave()
         guard let controller else { return }
+        if windowPaused {
+            windowPaused = false
+            controller.apply(chosen)
+        }
         requestsStarted += 1
         isSpoken = opensMicrophone
         controller.requestStarted(opensMicrophone: opensMicrophone)
@@ -123,11 +129,24 @@ final class WindowsWakeState {
     /// The person closed what listens after a request.
     func endWindow() { controller?.endWindow() }
 
+    /// "Pare de ouvir" / "stop listening" ends the open window without reopening it. With the name off, the microphone closes.
+    func endWindowAfterRequest() async {
+        guard let controller else { return }
+        if chosen.isActive {
+            windowPaused = true
+            var withoutWindow = chosen
+            withoutWindow.followUpEnabled = false
+            controller.apply(withoutWindow)
+        }
+        await requestEnded(goesOn: false)
+        await controller.settled()
+    }
+
     /// Words said in a window that was turned off while they were on their way are nobody's.
     func isLate(_ call: WakeActivation) -> Bool { call.source == .followUp && !chosen.followUpEnabled }
 
     func shutdown() {
-        isLent = false
+        (isLent, windowPaused) = (false, false)
         updateKeyWatching(false)
         inDoubt.leave()
         setTesting(false)

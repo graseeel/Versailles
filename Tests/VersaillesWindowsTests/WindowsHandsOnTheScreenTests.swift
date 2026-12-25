@@ -215,20 +215,21 @@ extension WindowsPillTests {
 
     @Test(.enabled(if: TouchedWindow.hasScreen, "there is no desktop to touch"))
     func minimizeMaximizeAndHalfAreAskedOfTheWindow() async throws {
-        let window = TouchedWindow()
+        let window = TouchedWindow(isSizable: true)
         defer { window.close() }
         try #require(await window.isUnderTheMouse())
-        try await driver.execute(.press(KeyCombo(key: "m", modifiers: [.command])))
+        let own = processAppRef(pid: Int32(bitPattern: GetCurrentProcessId()))
+        try await apps.perform(.minimizeWindow, in: own)
         #expect(await window.settles { IsIconic(window.window) })
         #expect(await WindowsApplicationController.bringForward(window.window))
-        try await driver.execute(.press(KeyCombo(key: "f", modifiers: [.command, .control])))
+        try await apps.perform(.maximizeWindow, in: own)
         #expect(await window.settles { IsZoomed(window.window) })
-        try await driver.execute(.press(KeyCombo(key: "left", modifiers: [.control, .function])))
+        try await apps.perform(.windowLeft, in: own)
         var place = RECT()
         #expect(GetWindowRect(window.window, &place))
         let mid = GetSystemMetrics(SM_CXSCREEN) / 2
         #expect(place.left < 40 && place.right <= mid + 40, "left \(place.left) right \(place.right) mid \(mid)")
-        try await driver.execute(.press(KeyCombo(key: "h", modifiers: [.command])))
+        try await apps.perform(.hideApp, in: own)
         #expect(await window.settles { IsIconic(window.window) })
     }
 

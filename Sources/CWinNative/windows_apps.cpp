@@ -21,7 +21,9 @@
 
 #include <cstdlib>
 #include <cstring>
+#include <cwchar>
 #include <string>
+#include <thread>
 
 namespace {
 
@@ -105,6 +107,24 @@ ComPtr<IFolderView2> filesOnShow(HWND window) {
     return none;
 }
 
+// One that nobody could read counts as having none: the question then says that it is for good.
+bool showsWhatHasNoBin(HWND window) {
+    ComPtr<IFolderView2> files = filesOnShow(window);
+    if (!files) return true;
+    ComPtr<IShellItemArray> chosen;
+    DWORD count = 0;
+    // Of many, one that would be gone is enough: they are nearly always of one folder.
+    if (files->GetSelection(FALSE, chosen.out()) == S_OK && chosen && SUCCEEDED(chosen->GetCount(&count)) && count > 0) {
+        for (DWORD index = 0; index < count && index < 20; ++index) {
+            ComPtr<IShellItem> item;
+            if (SUCCEEDED(chosen->GetItemAt(index, item.out())) && hasNoBin(pathOf(item.get()))) return true;
+        }
+        return false;
+    }
+    ComPtr<IShellItem> folder;
+    return SUCCEEDED(files->GetFolder(__uuidof(IShellItem), ppv(folder))) && hasNoBin(pathOf(folder.get()));
+}
+
 } // namespace
 
 extern "C" {
@@ -119,23 +139,24 @@ int versailles_win_path_has_no_bin(const char* path_utf8) {
 
 int versailles_win_explorer_has_no_bin(void* window) {
     try {
-        useCOM();
-        ComPtr<IFolderView2> files = filesOnShow(static_cast<HWND>(window));
-        if (!files) return 0;
-        ComPtr<IShellItemArray> chosen;
-        DWORD count = 0;
-        // Of many, one that would be gone is enough: they are nearly always of one folder.
-        if (files->GetSelection(FALSE, chosen.out()) == S_OK && chosen && SUCCEEDED(chosen->GetCount(&count)) && count > 0) {
-            for (DWORD index = 0; index < count && index < 20; ++index) {
-                ComPtr<IShellItem> item;
-                if (SUCCEEDED(chosen->GetItemAt(index, item.out())) && hasNoBin(pathOf(item.get()))) return 1;
+        HWND handle = static_cast<HWND>(window);
+        wchar_t kind[32] = {};
+        // The desktop is of this computer.
+        if (!handle || !GetClassNameW(GetAncestor(handle, GA_ROOT), kind, ARRAYSIZE(kind)) || std::wcscmp(kind, L"CabinetWClass") != 0) return 0;
+        // Windows only says which tab a folder is in to a thread that has an apartment of its own.
+        int answer = 1;
+        std::thread([&] {
+            if (FAILED(CoInitializeEx(nullptr, COINIT_APARTMENTTHREADED))) return;
+            try {
+                answer = showsWhatHasNoBin(handle) ? 1 : 0;
+            } catch (...) {
+                answer = 1;
             }
-            return 0;
-        }
-        ComPtr<IShellItem> folder;
-        return SUCCEEDED(files->GetFolder(__uuidof(IShellItem), ppv(folder))) && hasNoBin(pathOf(folder.get())) ? 1 : 0;
+            CoUninitialize();
+        }).join();
+        return answer;
     } catch (...) {
-        return 0;
+        return 1;
     }
 }
 

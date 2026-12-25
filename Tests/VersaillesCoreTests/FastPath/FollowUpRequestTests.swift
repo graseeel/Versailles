@@ -88,7 +88,7 @@ struct FollowUpRequestTests {
 
     @Test(arguments: ["pt-BR", "en-US"])
     func whatIsCounted(locale: String) throws {
-        let redo = try Action.press(KeyCombo(key: "z", modifiers: [.command, .shift])).line
+        let redo = try Action.press(#require(CommonCommand.redo.keys().first)).line
         for said in Self.once {
             for named in ["heard", "media", "alone"] {
                 #expect(evaluate(said, after: "track next \(named)", locale: locale).intent == .media(.next), "\(said)")

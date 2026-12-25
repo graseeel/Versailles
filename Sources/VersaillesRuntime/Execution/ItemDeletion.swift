@@ -17,8 +17,8 @@ struct ItemDeletion {
     enum Way: Int, CaseIterable { case own, menu, key }
 
     let app: AppRef
-    /// Whose keys it takes: an application known by its program is one of Windows, on any machine.
-    private var isOfWindows: Bool { HostSystem.current == .windows || app.bundleID.map { KnownApplications.isOfWindows($0) } == true }
+    /// Whose keys and menus it goes by.
+    private let system: HostSystem
     private let thing: AskedDeletion.Thing
     /// What the application lists, or what the person called it.
     let kind: AskedDeletion.Kind?
@@ -46,12 +46,13 @@ struct ItemDeletion {
 
     /// Nil when the words ask for anything else, or the screen does not settle which one: the model decides, as before. `chosenName`: how its list
     /// calls what is chosen in it, for one whose name the reading hides.
-    init?(_ request: String?, on screen: AccessibilitySnapshot, calling chosenName: String? = nil) {
-        guard let thing = AskedDeletion.thing(in: request), let deletion = Self(thing, on: screen, calling: chosenName) else { return nil }
+    init?(_ request: String?, on screen: AccessibilitySnapshot, calling chosenName: String? = nil, of system: HostSystem = .current) {
+        guard let thing = AskedDeletion.thing(in: request), let deletion = Self(thing, on: screen, calling: chosenName, of: system) else { return nil }
         self = deletion
     }
 
-    init?(_ thing: AskedDeletion.Thing, on screen: AccessibilitySnapshot, calling chosenName: String? = nil) {
+    init?(_ thing: AskedDeletion.Thing, on screen: AccessibilitySnapshot, calling chosenName: String? = nil, of system: HostSystem) {
+        self.system = system
         // By what the application itself says: in the notes the chosen line claims the focus too, with the cursor in the text.
         isBesideAText = FieldFinder.withTheFocus(on: screen) != nil
         // "Apaga isso", with the cursor in a text, is about the text, and "esse item" may be a line of it. So may a name be, and "essa mensagem",
@@ -125,11 +126,11 @@ struct ItemDeletion {
         switch way {
         case .own: return Self.ownAction(of: row, on: screen)
         // The menu takes whatever is chosen, where the focus is. In Windows nobody presses the ones of other applications.
-        case .menu: return !isOfWindows && isAlone && isWhereTheMenuActs ? .performElementAction(row.id, name: menuAction) : nil
+        case .menu: return system == .mac && isAlone && isWhereTheMenuActs ? .performElementAction(row.id, name: menuAction) : nil
         // The guard of the key says where it would land (`DeletingKeyGuard`). In Windows it is Del: Backspace goes back a folder.
         case .key:
             guard isAlone, DeletingKeyGuard.landing(for: row, in: screen) != nil else { return nil }
-            return .press(KeyCombo(isOfWindows ? .forwardDelete : .delete))
+            return .press(KeyCombo(system == .windows ? .forwardDelete : .delete))
         }
     }
 
@@ -198,7 +199,7 @@ struct ItemDeletion {
 
     /// The same item once it was chosen, on another reading, which numbers its elements anew. Nil while it is not.
     func chosen(on screen: AccessibilitySnapshot) -> ItemDeletion? {
-        guard screen.app.pid == app.pid, let again = ItemDeletion(thing, on: screen, calling: isNameHidden ? name : nil), again.name == name, again.isAlone,
+        guard screen.app.pid == app.pid, let again = ItemDeletion(thing, on: screen, calling: isNameHidden ? name : nil, of: system), again.name == name, again.isAlone,
               again.choosing == nil else { return nil }
         return again
     }
@@ -621,7 +622,8 @@ extension TurnRouterEngine {
     func itemDeletionStep(
         _ transcript: Transcript, on snapshot: AccessibilitySnapshot?, calling chosenName: String? = nil, knowsItsName: Bool = false, generation: UInt64?
     ) -> ActionStep? {
-        guard let snapshot, let deletion = ItemDeletion(transcript.text, on: snapshot, calling: chosenName), !knowsItsName || !deletion.needsItsName,
+        guard let snapshot, let deletion = ItemDeletion(
+            transcript.text, on: snapshot, calling: chosenName, of: plannerPromptBuilder.configuration.isWindows ? .windows : .mac), !knowsItsName || !deletion.needsItsName,
               let action = deletion.next(on: snapshot)?.action ?? deletion.choosing else { return nil }
         var step = ActionStep(
             id: UUID(), action: action, rationale: ItemDeletion.rationale, origin: .fastPath,

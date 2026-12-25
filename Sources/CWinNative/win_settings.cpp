@@ -17,6 +17,7 @@
 #include <dwmapi.h>
 #include <initguid.h>
 #include <oleacc.h>
+#include <shobjidl.h>
 #include <uiautomation.h>
 #include <uxtheme.h>
 
@@ -341,12 +342,12 @@ struct Window {
 
     std::vector<Item>& items() {
         static std::vector<Item> none; // before the first description
-        return pages.empty() ? none : pages[shown].items;
+        return shown >= pages.size() ? none : pages[shown].items;
     }
 
     const SetupInfo& setup() const {
         static const SetupInfo none{};
-        return pages.empty() ? none : pages[shown].setup;
+        return shown >= pages.size() ? none : pages[shown].setup;
     }
 };
 Window* g = nullptr;
@@ -1541,7 +1542,7 @@ void announce(const std::vector<Item>& before) {
 
 HWND fallbackFocus() {
     if (g->setupMode) return GetNextDlgTabItem(g->main, nullptr, FALSE);
-    return g->tabs.empty() ? nullptr : g->tabs[g->shown];
+    return g->shown < g->tabs.size() ? g->tabs[g->shown] : nullptr;
 }
 
 // A control that was turned off has no keys to give: the keyboard goes on from a button of its row, or from what comes next.
@@ -1831,6 +1832,30 @@ void receive(const std::string& description, const std::wstring& section) {
                 if (HWND first = fallbackFocus()) SetFocus(first);
             }
         }
+    } else if (pages.size() != g->pages.size()) {
+        // The settings as a whole, or the one page of "Report a problem" over them: another bar, and the page of the same name.
+        const std::wstring before = g->shown < g->pages.size() ? g->pages[g->shown].id : std::wstring();
+        const HWND focused = GetFocus();
+        const bool hadFocus = focused && (focused == g->main || IsChild(g->main, focused));
+        size_t wanted = 0;
+        for (size_t i = 0; i < pages.size(); ++i)
+            if (pages[i].id == section || (section.empty() && pages[i].id == before)) { wanted = i; break; }
+        commitAll();
+        g->ours = true;
+        removeControls();
+        g->pages.swap(pages);
+        g->shown = wanted;
+        for (HWND tab : g->tabs) DestroyWindow(tab);
+        g->tabs.clear();
+        for (const Page& page : g->pages) {
+            g->tabs.push_back(make(L"BUTTON", page.title, WS_VISIBLE | BS_AUTORADIOBUTTON | (g->tabs.empty() ? WS_TABSTOP | WS_GROUP : 0), g->main, controlProc, true));
+            dress(g->tabs.back());
+        }
+        SetWindowPos(g->page, HWND_BOTTOM, 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE);
+        placeTabs();
+        show(wanted);
+        if (hadFocus && wanted < g->tabs.size()) SetFocus(g->tabs[wanted]);
+        RedrawWindow(g->main, nullptr, nullptr, RDW_INVALIDATE | RDW_ALLCHILDREN | RDW_UPDATENOW);
     } else if (sameControls(g->items(), pages[g->shown].items)) {
         g->ours = true;
         refresh(g->items(), pages[g->shown].items);
@@ -2254,4 +2279,37 @@ extern "C" void versailles_win_settings_level(int32_t percent) {
 extern "C" int32_t versailles_win_screen_reader_active(void) {
     BOOL active = FALSE;
     return SystemParametersInfoW(SPI_GETSCREENREADER, 0, &active, 0) && active ? 1 : 0;
+}
+
+extern "C" char* versailles_win_save_file(const char* default_name, const char* filter_name, const char* filter_spec, const char* default_ext) {
+    const HRESULT com = CoInitializeEx(nullptr, COINIT_APARTMENTTHREADED);
+    const bool ownsCom = SUCCEEDED(com);
+    char* result = nullptr;
+    IFileSaveDialog* dialog = nullptr;
+    if (SUCCEEDED(CoCreateInstance(CLSID_FileSaveDialog, nullptr, CLSCTX_INPROC_SERVER, IID_PPV_ARGS(&dialog))) && dialog) {
+        const std::wstring wName = wideFromUtf8(default_name ? default_name : "");
+        const std::wstring wFilterName = wideFromUtf8(filter_name ? filter_name : "All files");
+        const std::wstring wFilterSpec = wideFromUtf8(filter_spec ? filter_spec : "*.*");
+        const std::wstring wExt = wideFromUtf8(default_ext ? default_ext : "");
+        COMDLG_FILTERSPEC spec[] = {{wFilterName.c_str(), wFilterSpec.c_str()}};
+        dialog->SetFileTypes(1, spec);
+        if (!wExt.empty()) dialog->SetDefaultExtension(wExt.c_str());
+        if (!wName.empty()) dialog->SetFileName(wName.c_str());
+        if (SUCCEEDED(dialog->Show(nullptr))) {
+            IShellItem* item = nullptr;
+            if (SUCCEEDED(dialog->GetResult(&item)) && item) {
+                PWSTR path = nullptr;
+                if (SUCCEEDED(item->GetDisplayName(SIGDN_FILESYSPATH, &path)) && path) {
+                    const std::string utf8 = utf8FromWide(path);
+                    result = static_cast<char*>(malloc(utf8.size() + 1));
+                    if (result) memcpy(result, utf8.c_str(), utf8.size() + 1);
+                    CoTaskMemFree(path);
+                }
+                item->Release();
+            }
+        }
+        dialog->Release();
+    }
+    if (ownsCom) CoUninitialize();
+    return result;
 }

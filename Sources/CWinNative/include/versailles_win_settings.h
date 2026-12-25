@@ -15,6 +15,10 @@ void versailles_win_settings_level(int32_t percent);
 /// 1 when Windows reports an active screen reader (SPI_GETSCREENREADER), 0 otherwise.
 int32_t versailles_win_screen_reader_active(void);
 
+/// Shows the native `IFileSaveDialog` and returns a malloc'd UTF-8 file path (release with `versailles_win_free`), or NULL when
+/// cancelled or failed.
+char* versailles_win_save_file(const char* default_name, const char* filter_name, const char* filter_spec, const char* default_ext);
+
 #ifdef __cplusplus
 }
 #endif

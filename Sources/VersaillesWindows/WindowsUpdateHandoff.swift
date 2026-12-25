@@ -104,7 +104,11 @@ public enum WindowsUpdateHandoff {
         }
         guard let destination = AppVersionNumber(exchange.to) else { return putBack() }
         let installer = install.folder.installer(named: UpdateFeed.fileName(of: destination, on: .windows))
-        guard (try? install.checkReady(destination)) != nil, world.runInstaller(installer, reopen) else { return putBack() }
+        let installed = try? holding(installer) {
+            try install.checkReady(destination)
+            return world.runInstaller(installer, reopen)
+        }
+        guard installed == true else { return putBack() }
         if !reopen { return .opened }
         var seen = false
         for _ in 0..<world.patience {
@@ -116,6 +120,15 @@ public enum WindowsUpdateHandoff {
         }
         if install.folder.isConfirmed || install.folder.exchange == nil { return .opened }
         return world.isRunning(install.app) ? .stillOpening : putBack()
+    }
+
+    /// Others may read the file, as Windows does to run it, but not write, replace or delete it until `body` ends.
+    static func holding<Result>(_ file: URL, _ body: () throws -> Result) throws -> Result {
+        let handle = CreateFileW(wideString(file.path), DWORD(GENERIC_READ), DWORD(FILE_SHARE_READ), nil, DWORD(OPEN_EXISTING),
+                                 DWORD(FILE_ATTRIBUTE_NORMAL), nil)
+        guard handle != INVALID_HANDLE_VALUE else { throw UpdateRefusal.unreadable }
+        defer { CloseHandle(handle) }
+        return try body()
     }
 
     static func startFollowing(in folder: WindowsUpdateFolder, installer: URL, reopen: Bool) throws -> Bool {

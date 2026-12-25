@@ -98,7 +98,10 @@ final class LocalHTTPServer: @unchecked Sendable {
     private var acceptThread: Thread?
     let port: UInt16
 
-    init() throws {
+    private let signal: @Sendable () -> Void
+
+    init(signal: @escaping @Sendable () -> Void = {}) throws {
+        self.signal = signal
         #if os(Windows)
         var wsaData = WSADATA()
         guard WSAStartup(0x0202, &wsaData) == 0 else { throw SocketError(description: "WSAStartup() failed") }
@@ -275,6 +278,18 @@ final class LocalHTTPServer: @unchecked Sendable {
             sendRedirect(location: redirectLocation ?? "/ok", to: client)
         } else if path.hasPrefix("/redirect-https") {
             sendRedirect(location: "https://127.0.0.1:\(port)/ok", to: client)
+        } else if path == "/challenge" {
+            sendFixedResponse(status: 401, reason: "Unauthorized", body: "no",
+                              headers: ["WWW-Authenticate": "Basic realm=\"test\""], to: client)
+            signal()
+        } else if path.hasPrefix("/race/") {
+            if path == "/race/start" { signal() }
+            _ = sendHeaders(to: client)
+            _ = sendChunk("a", to: client)
+            if path == "/race/middle" { signal() }
+            _ = sendChunk("b", to: client)
+            _ = sendAll(Data("0\r\n\r\n".utf8), to: client)
+            if path == "/race/end" { signal() }
         } else if path.hasPrefix("/stream-endless") {
             sendEndlessStream(to: client)
         } else if path.hasPrefix("/stream") {

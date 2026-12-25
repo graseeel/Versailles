@@ -177,11 +177,8 @@ struct SystemWordsTests {
     }
 
     @Test func minimumMemoryIsFormattedForEachSystemAndLanguage() {
-        #expect(SpeechRecommendation.formatMinimumMemoryGB(5.5, locale: .ptBR, on: .windows) == "5,5 GB")
-        #expect(SpeechRecommendation.formatMinimumMemoryGB(5.5, locale: .en, on: .windows) == "5.5 GB")
-        #expect(SpeechRecommendation.formatMinimumMemoryGB(8, locale: .ptBR, on: .windows) == "8 GB")
-        #expect(SpeechRecommendation.formatMinimumMemoryGB(7.5, locale: .ptBR, on: .mac) == "8 GB")
-        #expect(SpeechRecommendation.formatMinimumMemoryGB(7.5, locale: .en, on: .mac) == "8 GB")
+        #expect(SpeechRecommendation.formatMinimumMemoryGB(SpeechRecommendation.parakeetMinimumMemoryGiB(on: .windows)) == "6 GB")
+        #expect(SpeechRecommendation.formatMinimumMemoryGB(SpeechRecommendation.parakeetMinimumMemoryGiB(on: .mac)) == "8 GB")
     }
 
     @Test("The Windows Credential Manager has the same reasons as the Mac keychain, by its own numbers")

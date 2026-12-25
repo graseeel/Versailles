@@ -323,7 +323,7 @@ public enum OnboardingStrings: Sendable {
         case .appleSpeech:
             return appleSpeechUnavailableNote(locale: locale, on: .windows)
         case .cloudBYOK:
-            let minimum = SpeechRecommendation.formatMinimumMemoryGB(SpeechRecommendation.parakeetMinimumMemoryGiB)
+            let minimum = SpeechRecommendation.formatMinimumMemoryGB(SpeechRecommendation.parakeetMinimumMemoryGiB(on: .windows))
             return portuguese
                 ? "O Parakeet local pede pelo menos \(minimum) de memória. Por enquanto, recomendamos a nuvem com sua própria chave."
                 : "Local Parakeet needs at least \(minimum) of memory. For now, cloud with your own key is recommended."
@@ -347,7 +347,7 @@ public enum OnboardingStrings: Sendable {
                 : "Requires Apple Silicon with Neural Engine and at least 8 GB of memory."
         }
         guard hasSufficientMemory else {
-            let minimum = SpeechRecommendation.formatMinimumMemoryGB(SpeechRecommendation.parakeetMinimumMemoryGiB)
+            let minimum = SpeechRecommendation.formatMinimumMemoryGB(SpeechRecommendation.parakeetMinimumMemoryGiB(on: system))
             return locale == .ptBR
                 ? "Exige pelo menos \(minimum) de memória (este \(computer) tem \(roundedGB) GB)."
                 : "Requires at least \(minimum) of memory (this \(computer) has \(roundedGB) GB)."

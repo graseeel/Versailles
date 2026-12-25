@@ -2,6 +2,7 @@ import CWinNative
 import Foundation
 import Testing
 import WinSDK
+import VersaillesCore
 import VersaillesRuntime
 @testable import VersaillesWindows
 
@@ -105,6 +106,126 @@ extension WindowsPillTests {
         try? await Task.sleep(for: .milliseconds(200))
         #expect(!submitted(bar.heard()), "forged commands and synthetic clicks on Send must not submit")
         #expect(IsWindowVisible(window))
+    }
+
+    /// Tab and Shift+Tab walk through the field and the three buttons, in both directions.
+    @Test func tabWalksTheFieldAndButtonsInBothDirections() async throws {
+        let bar = HiddenBar()
+        var shiftDown = false
+        func sendKey(_ vk: Int32, up: Bool) {
+            var input = INPUT()
+            input.type = DWORD(INPUT_KEYBOARD)
+            input.ki.wVk = WORD(vk)
+            input.ki.dwFlags = up ? DWORD(KEYEVENTF_KEYUP) : 0
+            #expect(SendInput(1, &input, Int32(MemoryLayout<INPUT>.size)) == 1)
+        }
+        defer {
+            if shiftDown { sendKey(VK_SHIFT, up: true) }
+            bar.host.hideInvocation()
+            bar.host.stop()
+        }
+        let window = try #require(ownWindow("VersaillesInvocationBar"))
+        bar.host.showInvocation(focusVoice: false)
+        for _ in 0..<100 {
+            if IsWindowVisible(window), GetForegroundWindow() == window { break }
+            SetForegroundWindow(window)
+            try? await Task.sleep(for: .milliseconds(20))
+        }
+        #expect(IsWindowVisible(window))
+        let field = try #require(bar.controls("EDIT").first)
+        let buttons = bar.controls("BUTTON")
+        #expect(buttons.count == 3)
+        func focused() -> HWND? {
+            var thread = GUITHREADINFO()
+            thread.cbSize = DWORD(MemoryLayout<GUITHREADINFO>.size)
+            GetGUIThreadInfo(GetWindowThreadProcessId(window, nil), &thread)
+            return thread.hwndFocus
+        }
+        func waitFocus(_ expected: HWND) async -> HWND? {
+            for _ in 0..<50 {
+                let current = focused()
+                if current == expected { return current }
+                try? await Task.sleep(for: .milliseconds(15))
+            }
+            return focused()
+        }
+        func pressTab(shift: Bool = false) {
+            if shift { sendKey(VK_SHIFT, up: false); shiftDown = true }
+            sendKey(VK_TAB, up: false)
+            sendKey(VK_TAB, up: true)
+            if shift { sendKey(VK_SHIFT, up: true); shiftDown = false }
+        }
+
+        SendMessageW(window, UINT(WM_SETFOCUS), 0, 0)
+        #expect(await waitFocus(field) == field, "starts on the field")
+        pressTab()
+        #expect(await waitFocus(buttons[0]) == buttons[0], "Tab from the field reaches Send")
+        pressTab()
+        #expect(await waitFocus(buttons[1]) == buttons[1], "Tab reaches Speak")
+        pressTab()
+        #expect(await waitFocus(buttons[2]) == buttons[2], "Tab reaches Close")
+        pressTab()
+        #expect(await waitFocus(field) == field, "Tab wraps to the field")
+        pressTab(shift: true)
+        #expect(await waitFocus(buttons[2]) == buttons[2], "Shift+Tab wraps to Close")
+        pressTab(shift: true)
+        #expect(await waitFocus(buttons[1]) == buttons[1], "Shift+Tab reaches Speak")
+        pressTab(shift: true)
+        #expect(await waitFocus(buttons[0]) == buttons[0], "Shift+Tab reaches Send")
+        pressTab(shift: true)
+        #expect(await waitFocus(field) == field, "Shift+Tab returns to the field")
+        #expect(bar.text(field).isEmpty, "Tab never writes a tab character into the field")
+    }
+
+    /// A101: confirming a security question still requires a click or voice; Tab and Enter never confirm it.
+    @Test func tabAndEnterNeverConfirmASecurityQuestion() async throws {
+        let host = WindowsUIHost(languages: ["pt-BR"])
+        let overlay = WindowsOverlay(host: host)
+        host.onAction = { overlay.handleAction($0) }
+        let request = ConfirmationRequest(
+            id: UUID(),
+            summary: "Apagar o arquivo?",
+            risk: .high,
+            step: ActionStep(id: UUID(), action: .wait(milliseconds: 1), origin: .planner),
+            expiresAt: Date() + 60
+        )
+        let asked = Task { await overlay.requestConfirmation(request) }
+        var shiftDown = false
+        func sendKey(_ vk: Int32, up: Bool) {
+            var input = INPUT()
+            input.type = DWORD(INPUT_KEYBOARD)
+            input.ki.wVk = WORD(vk)
+            input.ki.dwFlags = up ? DWORD(KEYEVENTF_KEYUP) : 0
+            #expect(SendInput(1, &input, Int32(MemoryLayout<INPUT>.size)) == 1)
+        }
+        defer {
+            if shiftDown { sendKey(VK_SHIFT, up: true) }
+            asked.cancel()
+            host.stop()
+        }
+        let pill = try #require(ownWindow("VersaillesPill"))
+        for _ in 0..<100 where !IsWindowVisible(pill) || overlay.pendingConfirmationCount == 0 {
+            try? await Task.sleep(for: .milliseconds(20))
+        }
+        #expect(IsWindowVisible(pill))
+        #expect(overlay.pendingConfirmationCount == 1)
+
+        // Direct messages and keyboard input (Tab, Shift+Tab, Enter, Space) must never resolve the question.
+        for vk in [VK_TAB, VK_RETURN, VK_SPACE] {
+            SendMessageW(pill, UINT(WM_KEYDOWN), WPARAM(vk), 0)
+            SendMessageW(pill, UINT(WM_KEYUP), WPARAM(vk), 0)
+            PostMessageW(pill, UINT(WM_KEYDOWN), WPARAM(vk), 0)
+            PostMessageW(pill, UINT(WM_KEYUP), WPARAM(vk), 0)
+        }
+        sendKey(VK_TAB, up: false); sendKey(VK_TAB, up: true)
+        sendKey(VK_SHIFT, up: false); shiftDown = true
+        sendKey(VK_TAB, up: false); sendKey(VK_TAB, up: true)
+        sendKey(VK_SHIFT, up: true); shiftDown = false
+        sendKey(VK_RETURN, up: false); sendKey(VK_RETURN, up: true)
+        sendKey(VK_SPACE, up: false); sendKey(VK_SPACE, up: true)
+
+        try await Task.sleep(for: .milliseconds(300))
+        #expect(overlay.pendingConfirmationCount == 1, "Tab and Enter must never confirm a security question")
     }
 
     /// Whoever cannot see the bar hears them.

@@ -773,9 +773,9 @@ public actor OnboardingFlow {
     public func evaluateSpeechRecommendation() async -> SpeechRecommendation {
         let info = await hardware.current()
         let modelDirectory = parakeetModelDirectory
-        let installedBytes = await Task.detached(priority: .utility) {
+        let installedBytes = await isParakeetModelReady() ? await Task.detached(priority: .utility) {
             SpeechRecommendation.measureDirectoryBytes(at: modelDirectory)
-        }.value
+        }.value : nil
         return SpeechRecommendation.recommend(
             for: info,
             locale: state.locale,

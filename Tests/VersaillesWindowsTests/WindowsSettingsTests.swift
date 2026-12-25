@@ -233,6 +233,28 @@ private extension SettingsLine {
         #endif
     }
 
+    @Test(arguments: [
+        (0.2, "abre a porta", .status(.ok, "Ouvi: “abre a porta”")), (0.2, nil, .status(.ok, "Ouvi você.")),
+        (0.001, nil, .status(.bad, "Não ouvi nada. Veja qual microfone está escolhido no sistema, e o volume dele.")),
+        (nil, nil, .status(.bad, "Não foi possível testar o microfone.")),
+    ] as [(Float?, String?, SettingsLine)])
+    func theMicrophoneIsTested(level: Float?, words: String?, answer: SettingsLine) async throws {
+        let bench = try Bench {
+            $0.microphone = { .granted }
+            $0.hearMicrophone = { level.map { ($0, words) } }
+        }
+        defer { bench.end() }
+        #expect(await !bench.settings.lines.contains(.button("permission.hear", "Testar")), "no microphone, nothing to test")
+        await bench.settings.show(welcome: false)
+        #expect(await bench.settings.lines.contains(.button("permission.hear", "Testar")))
+        await bench.take("permission.hear\t")
+        await bench.settings.hearing?.value
+        let lines = await bench.settings.lines
+        #expect(lines.contains(answer) && lines.contains(.button("permission.hear", "Testar")))
+        await bench.take("window.closed\t")
+        #expect(await !bench.settings.lines.contains(answer))
+    }
+
     @Test func theVersionIsTheOneBesideTheProgram() throws {
         let folder = FileManager.default.temporaryDirectory.appendingPathComponent("versão-\(UUID().uuidString)", isDirectory: true)
         try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)

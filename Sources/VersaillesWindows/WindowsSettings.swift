@@ -16,6 +16,9 @@ public actor WindowsSettings {
         var setTheme: @Sendable (PillTheme) -> Void = { _ in }
         var microphone: @Sendable () async -> PermissionStatus = { .unknown }
         var openMicrophoneSettings: @Sendable () async -> Void = {}
+        /// Listens for some seconds: how loud the loudest moment was, and the words when a model of this computer reads them.
+        /// Nil: the microphone did not open.
+        var hearMicrophone: @Sendable () async -> (level: Float, words: String?)? = { nil }
         var computer: @Sendable () async -> HardwareInfo? = { nil }
         /// Of an installed app; a build made by hand has none.
         var version: String?
@@ -44,6 +47,9 @@ public actor WindowsSettings {
     private let events: AsyncStream<Event>.Continuation
     private var welcome = false
     private var microphone = PermissionStatus.unknown
+    /// What the test of the microphone says, and the test while it listens.
+    private var heardMicrophone: SettingsLine?
+    private(set) var hearing: Task<Void, Never>?
     private var computer: HardwareInfo?
 
     /// The provider as it is saved, and as the person left the fields. `draft` is nil while they are the same.
@@ -90,6 +96,7 @@ public actor WindowsSettings {
             setTheme: { host.setTheme($0) },
             microphone: { await permissions.status(.microphone) },
             openMicrophoneSettings: { await permissions.openSystemSettings(for: .microphone) },
+            hearMicrophone: { await assembly.hearMicrophone() },
             computer: { await WindowsHardwareProfileProvider().current() },
             version: Self.installedVersion(),
             sessionPartsChanged: { assembly.sessionPartsChanged() },
@@ -153,7 +160,7 @@ public actor WindowsSettings {
         switch id {
         case "window.activated": await look()
         case "window.closed":
-            (welcome, refusedSpeech, leftWordsOut, shortcutProblem) = (false, nil, false, nil)
+            (welcome, refusedSpeech, leftWordsOut, shortcutProblem, heardMicrophone) = (false, nil, false, nil, nil)
             return await edit { $0 = saved }
         case "provider.type": await edit { $0.choose(value) }
         case "provider.model": await edit { $0.model = value }
@@ -208,6 +215,7 @@ public actor WindowsSettings {
             PillThemeSettings(theme: theme).save(to: defaults)
             outside.setTheme(theme)
         case "permission.microphone": return await outside.openMicrophoneSettings()
+        case "permission.hear": testMicrophone()
         case "privacy.history": PrivacySettings(useBrowserHistory: on).save(to: defaults)
         case "general.welcome": return await show(welcome: true)
         default: return
@@ -220,6 +228,33 @@ public actor WindowsSettings {
         microphone = await outside.microphone()
         if computer == nil { computer = await outside.computer() }
         await readProvider()
+    }
+
+    /// The words are shown here and kept nowhere.
+    private func testMicrophone() {
+        guard hearing == nil else { return }
+        heardMicrophone = .status(.plain, text("Fale alguma coisa…", "Say something…"))
+        hearing = Task {
+            let heard = await outside.hearMicrophone()
+            hearing = nil
+            heardMicrophone = switch heard {
+            case nil: .status(.bad, text("Não foi possível testar o microfone.", "Couldn't test the microphone."))
+            case let heard? where heard.level < Self.quietestVoice:
+                .status(.bad, text("Não ouvi nada. Veja qual microfone está escolhido no sistema, e o volume dele.",
+                                   "I heard nothing. Check which microphone the system uses, and its volume."))
+            case let heard?:
+                .status(.ok, heard.words.map { text("Ouvi: “\($0)”", "I heard: “\($0)”") } ?? text("Ouvi você.", "I heard you."))
+            }
+            outside.update(SettingsLine.encode(lines))
+        }
+    }
+
+    /// With less than this the listening for the name does not notice a voice either.
+    private static let quietestVoice: Float = 0.012
+
+    var microphoneTest: [SettingsLine] {
+        [.row(text("Testar o microfone", "Test the microphone"), text("Fale por alguns segundos. Nada é gravado.", "Speak for a few seconds. Nothing is recorded.")),
+         heardMicrophone, hearing == nil ? .button("permission.hear", text("Testar", "Test")) : nil].compactMap { $0 }
     }
 
     private var confirmations: UserDefaultsConfirmationPreferencesStore { .init(defaults: defaults) }
@@ -707,6 +742,7 @@ extension WindowsSettings {
             .row(text("Microfone", "Microphone"), text("Para ouvir seus pedidos.", "To hear your requests.")),
             hears,
             .button("permission.microphone", text("Abrir no Windows", "Open in Windows")),
+        ] + (microphone == .granted ? microphoneTest : []) + [
             .row(text("Ler a tela, clicar e digitar", "Read the screen, click and type"),
                  text("O Windows não pede permissão para isto.", "Windows asks for no permission for this.")),
             allowed,
@@ -715,7 +751,7 @@ extension WindowsSettings {
         ]
     }
     #else
-    private var permissionsPage: [SettingsLine] { linuxPermissionsPage(microphone) }
+    private var permissionsPage: [SettingsLine] { linuxPermissionsPage(microphone, test: microphone == .granted ? microphoneTest : []) }
     #endif
 
     private var privacyPage: [SettingsLine] {

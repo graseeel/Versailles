@@ -22,7 +22,7 @@ extension WindowsSettings {
     }
 
     /// Nothing here is allowed one by one: the extension is on or it is not.
-    func linuxPermissionsPage(_ microphone: PermissionStatus, reads: Bool = GnomeShell().answersNow()) -> [SettingsLine] {
+    func linuxPermissionsPage(_ microphone: PermissionStatus, test: [SettingsLine] = [], reads: Bool = GnomeShell().answersNow()) -> [SettingsLine] {
         let allowed = SettingsLine.status(.ok, text("Liberado", "Allowed"))
         return [
             .page(.permissions, title: text("Permissões", "Permissions")),
@@ -30,6 +30,7 @@ extension WindowsSettings {
             .row(text("Microfone", "Microphone"), text("Para ouvir seus pedidos.", "To hear your requests.")),
             microphone == .granted ? allowed : .status(.plain, text("Nenhum microfone encontrado", "No microphone found")),
             .button("permission.microphone", text("Abrir no sistema", "Open in the system")),
+        ] + test + [
             .row(text("Ler a tela, clicar e digitar", "Read the screen, click and type"),
                  text("Pela extensão do GNOME que vem com o Versailles.", "Through the GNOME extension that comes with Versailles.")),
             reads ? allowed : .status(.bad, text("Desligada", "Off")),

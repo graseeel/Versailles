@@ -132,7 +132,8 @@ const CONTROLS = {
     },
 
     status([tone, text]) {
-        const control = new Gtk.Label({label: text, wrap: true, valign: Gtk.Align.CENTER, xalign: 1, max_width_chars: 36});
+        // Two words by themselves are never cut in two lines.
+        const control = new Gtk.Label({label: text, wrap: text.length > 20, valign: Gtk.Align.CENTER, xalign: 1, max_width_chars: 36});
         control.add_css_class(TONES[tone] ?? 'dim-label');
         return control;
     },

@@ -68,6 +68,8 @@ enum PlayerControls {
     /// so, or, with the controls hidden, it covers the whole window.
     static func fillsTheWindow(_ snapshot: AccessibilitySnapshot) -> Bool {
         if !ScreenIntentResolver.buttons(in: snapshot.elements, named: ScreenControlVocabulary.exitFullScreen).isEmpty { return true }
+        // Nothing else is there to be asked about; whether it is a player, its controls say when they come.
+        if PlayerOnScreen.alone(among: snapshot.elements) != nil { return true }
         guard presence(in: snapshot) == .player, let player = player(in: snapshot)?.frame,
               let window = snapshot.elements.first(where: { $0.role == .window || $0.rawRole == "AXWindow" })?.frame,
               let seen = player.intersection(window) else { return false }
@@ -96,6 +98,21 @@ enum PlayerControls {
     private static let barUnderThePlayer: Double = 48
 
     static func player(among elements: [ScreenElement]) -> ScreenElement? { PlayerOnScreen.surface(among: elements) }
+
+    /// For words that name the media ("o meio do vídeo") where nothing looks like a player: the largest box of the page with nothing
+    /// to read in it nor to press. A video of any shape, without a name, is one; the pointer over it presses nothing.
+    static func likelyPlayer(in snapshot: AccessibilitySnapshot) -> ScreenElement? {
+        if let player = player(in: snapshot) { return player }
+        let elements = snapshot.elements
+        guard let start = elements.firstIndex(where: { $0.rawRole == "AXWebArea" }), let page = elements[start].frame else { return nil }
+        func shown(_ index: Int) -> Double { elements[index].frame?.intersection(page).map { $0.size.width * $0.size.height } ?? 0 }
+        let boxes = elements.indices.dropFirst(start + 1).filter { index in
+            guard let size = elements[index].frame?.size, size.width >= 200, size.height >= 110 else { return false }
+            return PlayerOnScreen.saysNothing(elements[index])
+                && elements[(index + 1)...].prefix { $0.depth > elements[index].depth }.allSatisfy(PlayerOnScreen.saysNothing)
+        }
+        return boxes.max { shown($0) < shown($1) }.map { elements[$0] }
+    }
 
     /// The pointer goes into the player and then down to where the control bar is drawn: two moves, so there is
     /// motion even when it was already resting there, and it ends where the controls stay up. A player scrolled
@@ -148,11 +165,40 @@ enum PlayerControls {
     }
 
     static let underWindowNote = "Another window is drawn over the player's control, so it cannot be clicked, and the control "
-        + "did not move by itself. Nothing was changed. Find another way, or say it cannot be done."
+        + "did not move by itself. Nothing was changed. " + whereAPlaceIs + "Find another way, or say it cannot be done."
 
     /// For the model that takes the request over.
     static let coveredNote = "The click on the player's control was refused twice because something else is drawn over it, also "
-        + "after moving the pointer over the player. Nothing was changed. Find another way, or say it cannot be done."
+        + "after moving the pointer over the player. Nothing was changed. " + whereAPlaceIs
+        + "Find another way, or say it cannot be done."
+
+    /// The bar never showed up.
+    static let missingBarNote = "The player's progress bar is not on screen, also after moving the pointer over what looks like the "
+        + "player. Nothing was changed. " + whereAPlaceIs + "Bring the bar up and act on it, or say it cannot be done."
+
+    static let pictureNote = "Your click was on the picture of the player and was not run. " + whereAPlaceIs
+        + "If no such slider is on screen, say it cannot be done."
+
+    /// Whether a click by `action` falls on the picture of the player: on no control, and not at its foot, where the bar is drawn
+    /// even when the tree does not have it.
+    static func isOnThePicture(_ action: Action, in snapshot: AccessibilitySnapshot?) -> Bool {
+        guard let snapshot, case let .click(target, _, _) = action, let picture = likelyPlayer(in: snapshot)?.frame else { return false }
+        let point: Point
+        switch target {
+        case let .point(place): point = place
+        case let .element(id):
+            guard let element = snapshot.elements.first(where: { $0.id == id }), !element.role.isControl,
+                  let center = element.frame?.center else { return false }
+            point = center
+        case .focused: return false
+        }
+        return picture.contains(point) && point.y < picture.minY + picture.size.height * 0.8
+            && !snapshot.elements.contains { $0.role.isControl && $0.frame?.contains(point) == true }
+    }
+
+    /// "The middle of the video" is a time, and the middle of its picture is a button.
+    private static let whereAPlaceIs = "A place of the media (its middle, a minute) is a place of its progress bar, the time slider: "
+        + "never click on the picture for it, that only plays or pauses. "
 }
 
 /// The bar's own value, and the keys a slider has to take (Home, End, Page Up, Page Down, arrows), for a place far from where

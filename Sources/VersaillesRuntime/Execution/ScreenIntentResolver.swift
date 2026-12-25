@@ -411,8 +411,20 @@ public struct ScreenIntentResolver: Sendable {
               let read = position(of: slider), abs(read - time.current) <= 2,
               let goal = goal(of: intent, from: mediaPosition ?? time.current, total: time.total) else { return nil }
         if case .seek = intent { return placeMark + String(goal) }
+        // A bar that says in words where it is is kept up to date by its page; the browser's own may be old while the media plays.
+        if case let .skip(seconds) = intent, mediaPosition == nil, timePair(slider.valueDescription ?? "") == nil, timePair(slider.value ?? "") == nil {
+            return seekMark + String(goal) + fromHereMark + String(seconds)
+        }
         return seekMark + String(goal)
     }
+
+    private static let fromHereMark = " from here "
+    /// So many seconds from where the media is, which the bar may not say yet. Nil for a time said as such.
+    static func secondsFromHere(_ rationale: String?) -> Int? {
+        guard let rationale, rationale.hasPrefix(seekMark), let mark = rationale.range(of: fromHereMark) else { return nil }
+        return Int(rationale[mark.upperBound...])
+    }
+    static func seekRationale(to second: Int) -> String { seekMark + String(second) }
 
     /// The second `intent` leaves the media at; nil for one that is no time of it.
     private static func goal(of intent: ScreenIntent, from current: Int, total: Int) -> Int? {
@@ -440,7 +452,7 @@ public struct ScreenIntentResolver: Sendable {
     }
 
     static func seekTarget(of rationale: String?) -> Int? {
-        rationale.flatMap { $0.hasPrefix(seekMark) ? Int($0.dropFirst(seekMark.count)) : nil }
+        rationale.flatMap { $0.hasPrefix(seekMark) ? Int($0.dropFirst(seekMark.count).prefix { $0 != " " }) : nil }
     }
 
     /// The second a click on the bar is for, whether or not it is read back.

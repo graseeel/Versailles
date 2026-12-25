@@ -62,7 +62,7 @@ public enum PlayerOnScreen {
     /// How sure the screen makes it that a player is there.
     public enum Presence: Equatable, Sendable {
         case none
-        /// Only a surface with the shape of a video, which may be a picture: its controls have to show up first.
+        /// Only a surface with the shape of a video, or alone in full screen, which may be a picture: its controls have to show up first.
         case shapeOfOne
         case player
     }
@@ -110,8 +110,8 @@ public enum PlayerOnScreen {
         ControlName.mentions(names, in: ControlName.all(of: element))
     }
 
-    /// The largest passive surface named like a player and wide like one, or else the largest with the shape of a 16:9 video. What is
-    /// scrolled out of the page takes up nothing of it.
+    /// The largest passive surface named like a player and wide like one, or else the largest with the shape of a 16:9 video, or what is
+    /// alone in full screen. What is scrolled out of the page takes up nothing of it.
     public static func surface(among elements: [ScreenElement]) -> ScreenElement? {
         func shape(_ element: ScreenElement) -> Double {
             guard let size = element.frame?.size, size.height > 0 else { return 0 }
@@ -135,7 +135,27 @@ public enum PlayerOnScreen {
             (1.2...2.6).contains(shape($0)) && isNamedLikeOne($0)
         }
         if let player = named.max(by: isLess) { return player }
-        return surfaces.filter { (1.70...1.85).contains(shape($0)) }.max(by: isLess)
+        return surfaces.filter { (1.70...1.85).contains(shape($0)) }.max(by: isLess) ?? alone(among: elements)
+    }
+
+    /// The one thing a page in full screen shows. A video takes the shape of the screen there, with its black bars, and while its
+    /// controls are hidden nothing says what it is: only that there is nothing else to see.
+    public static func alone(among elements: [ScreenElement]) -> ScreenElement? {
+        guard let start = elements.firstIndex(where: { $0.rawRole == "AXWebArea" }), let page = elements[start].frame,
+              let window = elements.first(where: { $0.role == .window || $0.rawRole == "AXWindow" })?.frame, fills(page, window) else { return nil }
+        let shown = elements[(start + 1)...].prefix { $0.depth > elements[start].depth }
+        guard shown.allSatisfy(saysNothing) else { return nil }
+        return shown.first { $0.frame.map { fills($0, page) } == true }
+    }
+
+    /// A box with nothing to read in it and nothing to press.
+    public static func saysNothing(_ element: ScreenElement) -> Bool {
+        [.group, .image, .other].contains(element.role) && element.value?.isEmpty != false && ControlName.all(of: element).isEmpty
+    }
+
+    private static func fills(_ inner: Rect, _ outer: Rect) -> Bool {
+        guard let seen = inner.intersection(outer) else { return false }
+        return seen.size.width >= outer.size.width * 0.97 && seen.size.height >= outer.size.height * 0.97
     }
 
     private static let names = [

@@ -11,13 +11,10 @@
 ActionExecutor.menuCommand: T53
 SafetyStepGate.diagnostics: T60
 SafetyStepGate.readAround: T60
-ScreenObserverConfiguration.ownBundleIdentifiers: T64
-ScreenObserverConfiguration.ownProcessID: T64
 SessionCoordinator.Dependencies.newItemMenuProbe: T54
 SessionGateEnrichment.readAddress: T61
 SessionGateEnrichment.readAgain: T61
 TabSearch: T55
-The session knows the apps, the sites and the mail that the router knows: T57
 TurnRouterEngine.menuCommand: T53
 TurnRouterEngine.tabSearch: T55
 

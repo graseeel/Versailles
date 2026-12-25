@@ -1,4 +1,8 @@
+#if canImport(Accelerate)
 import Accelerate
+#else
+import PortableAccelerate
+#endif
 import Foundation
 
 /// Takes out of the microphone what the Mac itself is playing. One call at a time.
@@ -73,7 +77,8 @@ final class EchoCanceller {
 
     // MARK: - State
 
-    private let setup: FFTSetup
+    /// Nil only without memory for it: nothing is taken out then.
+    private let setup: FFTSetup?
     private let memory: UnsafeMutablePointer<Float>
     private let memoryCount: Int
 
@@ -106,7 +111,9 @@ final class EchoCanceller {
     private var candidate: Int?
     private var detector = VoiceOverMusic()
 
-    init() {
+    convenience init() { self.init(setup: vDSP_create_fftsetup(Self.log2Size, FFTRadix(kFFTRadix2))) }
+
+    init(setup: FFTSetup?) {
         let bins = Self.bins, size = Self.fftSize
         let filter = Self.channels * Self.partitions
         let spectra = Self.channels * Self.historyBlocks + filter + Self.lagBlocks + 3
@@ -114,9 +121,6 @@ final class EchoCanceller {
         memoryCount = count
         memory = .allocate(capacity: count)
         memory.initialize(repeating: 0, count: count)
-        guard let setup = vDSP_create_fftsetup(Self.log2Size, FFTRadix(kFFTRadix2)) else {
-            fatalError("vDSP has no FFT of \(size) points")
-        }
         self.setup = setup
 
         var next = memory
@@ -183,7 +187,7 @@ final class EchoCanceller {
     /// One block that was played while the microphone was not heard (it closed and opened again). Its echo is still to
     /// come: without it the next third of a second would go out with the music, and the room would be learned wrong.
     func playedUnheard(left: UnsafePointer<Float>, right: UnsafePointer<Float>) {
-        guard Self.isUsable(left), Self.isUsable(right) else { return }
+        guard setup != nil, Self.isUsable(left), Self.isUsable(right) else { return }
         _ = pushReference(left: left, right: right)
         blocksHeard = 0
     }
@@ -198,6 +202,13 @@ final class EchoCanceller {
             reset()
             vDSP_vclr(output, 1, length)
             return Report(remaining: 0, echo: 0, personSpeaking: false)
+        }
+        guard setup != nil else {
+            // As it came, and nobody can tell that it is not a voice.
+            memmove(output, microphone, block * MemoryLayout<Float>.size)
+            var remaining: Float = 0
+            vDSP_rmsqv(output, 1, &remaining, length)
+            return Report(remaining: remaining, echo: 0, personSpeaking: true)
         }
         let playing = pushReference(left: left, right: right)
         blocksHeard += 1
@@ -471,7 +482,7 @@ final class EchoCanceller {
         time.withMemoryRebound(to: DSPComplex.self, capacity: half) {
             vDSP_ctoz($0, 2, &split, 1, vDSP_Length(half))
         }
-        vDSP_fft_zrip(setup, &split, 1, Self.log2Size, FFTDirection(kFFTDirection_Forward))
+        if let setup { vDSP_fft_zrip(setup, &split, 1, Self.log2Size, FFTDirection(kFFTDirection_Forward)) }
         var scale: Float = 0.5
         vDSP_vsmul(packed, 1, &scale, spectrum.real, 1, vDSP_Length(half))
         vDSP_vsmul(packed + half, 1, &scale, spectrum.imaginary, 1, vDSP_Length(half))
@@ -488,7 +499,7 @@ final class EchoCanceller {
         vDSP_vsmul(spectrum.imaginary, 1, &scale, packed + half, 1, vDSP_Length(half))
         packed[half] = spectrum.real[half] * scale
         var split = DSPSplitComplex(realp: packed, imagp: packed + half)
-        vDSP_fft_zrip(setup, &split, 1, Self.log2Size, FFTDirection(kFFTDirection_Inverse))
+        if let setup { vDSP_fft_zrip(setup, &split, 1, Self.log2Size, FFTDirection(kFFTDirection_Inverse)) }
         time.withMemoryRebound(to: DSPComplex.self, capacity: half) {
             vDSP_ztoc(&split, 1, $0, 2, vDSP_Length(half))
         }

@@ -1,9 +1,15 @@
+#if canImport(CoreAudio)
 import CoreAudio
+#endif
 import Foundation
 import Testing
 import VersaillesCore
 import VersaillesRuntime
+#if canImport(VersaillesMac)
 @testable import VersaillesMac
+#else
+@testable import VersaillesWindows
+#endif
 
 /// Recorded voices (origin and license in `NOTICE`), read into memory. Nothing is played.
 struct RecordedVoice: Sendable, CustomTestStringConvertible {
@@ -74,9 +80,7 @@ struct PlayedSilenceTests {
         for piece in 0..<max(0, Int(((end - start) / 0.02).rounded(.down))) {
             let begin = start + Double(piece) * 0.02
             let sound = (0..<320).map { signal(begin + Double($0) / 16_000) }
-            let loudest = sound.map(\.left).withUnsafeBufferPointer { left in
-                sound.map(\.right).withUnsafeBufferPointer { PlayedSilence.loudest([left.baseAddress!, $0.baseAddress!], frames: 320) }
-            }
+            let loudest = PlayedSilence.loudest(PlayedAudio(left: sound.map(\.left), right: sound.map(\.right)))
             silence.captured(loudest, from: begin, to: begin + 0.02)
         }
     }
@@ -328,6 +332,7 @@ struct PlayedSilenceTests {
     }
 }
 
+#if canImport(CoreAudio)
 @Suite("Audio: an output that is open and nobody hears")
 struct OpenOutputTests {
     /// `silence` is why nobody hears what plays.
@@ -416,3 +421,4 @@ struct OpenOutputTests {
                                                     displayStaysOn: { displayStaysOn }) == why)
     }
 }
+#endif

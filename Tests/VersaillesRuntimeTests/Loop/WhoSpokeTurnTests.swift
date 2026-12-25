@@ -22,12 +22,12 @@ struct WhoSpokeTurnTests {
         let executor = FakeStepExecutor(), overlay = LoopFakeOverlay(confirmationBehavior: .hang), listener = FakeStopListener()
         let playback: CountingPlayback
         let hold = LoopLatch()
+        /// It passes only when the test moves it: on a slow machine a question does not end before its answer.
+        let time = ManualTimeSource()
 
         /// The model answers with a click on "Enviar"; `slow` keeps it thinking until the latch opens. The real gate
-        /// takes no spoken yes for a send; `voiceMayAnswer` puts one in its place whose question does. With `time`, the
-        /// loop's waits pass only when the test moves it.
-        init(playing: Bool?, slow: Bool = false, voiceMayAnswer: Bool = false, scrolls: Bool = false,
-             time: ManualTimeSource? = nil) {
+        /// takes no spoken yes for a send; `voiceMayAnswer` puts one in its place whose question does.
+        init(playing: Bool?, slow: Bool = false, voiceMayAnswer: Bool = false, scrolls: Bool = false) {
             playback = CountingPlayback(playing)
             let send = LoopTestFixtures.step(scrolls ? Action(line: "press page-down")!
                 : .click(target: .element(LoopTestFixtures.buttonE1.id), button: .left, count: 1), origin: .planner)
@@ -36,17 +36,28 @@ struct WhoSpokeTurnTests {
                 if slow { await hold.enterAndWait() }
                 return .planner(stream: makePlannedStream([.action(send), .control(.done)]))
             }
+            // A question also carries the date it ends at, on the Mac's own clock: far off, only `time` counts.
             let gate: any StepGate = voiceMayAnswer ? FakeStepGate { step, _ in
                 .confirm(request: ConfirmationRequest(id: UUID(), summary: "Confirmar ação?", risk: .medium, step: step,
                                                       expiresAt: Date().addingTimeInterval(3_600)), voiceConfirmationAllowed: true)
-            } : SafetyStepGate(preferencesStore: InMemoryConfirmationPreferencesStore())
+            } : SafetyStepGate(confirmationTimeout: .seconds(3_600), preferencesStore: InMemoryConfirmationPreferencesStore())
             coordinator = SessionCoordinator(dependencies: SessionCoordinator.Dependencies(
                 router: router, gate: gate,
                 executor: executor, observer: FakeObserver(), voice: FakeVoiceIO(), overlay: overlay,
                 journal: ActionJournal(), eventBus: EventBus(), stopListener: listener, mediaPlayback: playback),
-                // A question the test answers, and its turn, outlive a slow machine.
-                configuration: SessionCoordinatorConfiguration(turnTimeLimit: .seconds(3_600), confirmationTimeout: .seconds(3_600)),
-                timeSource: time?.source ?? .continuous)
+                configuration: SessionCoordinatorConfiguration(), timeSource: time.source)
+        }
+
+        /// The microphone of the request opens once its delay passed, and no other time does.
+        func listens() async -> Bool {
+            await time.advanceUntil(within: SessionCoordinator.requestStopDelay) { await listener.isOpen }
+        }
+
+        /// The model thinks, and the time the microphone waits for has passed twice.
+        func thinksForLong() async {
+            #expect(await hold.waitUntilEntered())
+            time.advance(by: SessionCoordinator.requestStopDelay * 2)
+            try? await Task.sleep(for: WhoSpokeTurnTests.answerTime)
         }
 
         func said(_ text: String, _ origin: RequestOrigin, conversation: ConversationSound? = nil) -> Transcript {
@@ -123,7 +134,7 @@ struct WhoSpokeTurnTests {
         let bench = Bench(playing: playing, voiceMayAnswer: true)
         let turn = Task { await bench.coordinator.runTurn(transcript: bench.said("manda oi pra Ana", origin)) }
         #expect(await waitUntil { await !bench.overlay.confirmationRequests.isEmpty })
-        #expect(await waitUntil { await bench.listener.isOpen }, "it listens while it asks")
+        #expect(await bench.listens(), "it listens while it asks")
         await bench.listener.hearAnswer(words)
         await turn.value
         #expect(await bench.executor.executedSteps.count == steps)
@@ -183,7 +194,7 @@ struct WhoSpokeTurnTests {
     func aConversationOpensNoSecondMicrophone() async {
         let bench = Bench(playing: false, slow: true)
         let turn = Task { await bench.coordinator.runTurn(transcript: bench.said("resume a página", .openMicrophone, conversation: .playing)) }
-        try? await Task.sleep(for: SessionCoordinator.requestStopDelay * 2)
+        await bench.thinksForLong()
         #expect(await bench.listener.openCount == 0)
         await bench.hold.open()
         await bench.coordinator.stop()
@@ -191,7 +202,7 @@ struct WhoSpokeTurnTests {
     }
 
     /// An accepted answer runs its step a moment after the words were handed over: long enough to see it run.
-    private static let answerTime: Duration = .milliseconds(150)
+    fileprivate static let answerTime: Duration = .milliseconds(150)
 
     @Test("a 'sim' without the name, or with it while the Mac plays, answers nothing; the button does", arguments: [
         (RequestOrigin.openMicrophone, true as Bool?, false), (.openMicrophone, nil, false), (.openMicrophone, false, false),
@@ -231,7 +242,7 @@ struct WhoSpokeTurnTests {
     func pareEndsARequestMadeWithTheMicrophoneOpen(origin: RequestOrigin) async {
         let bench = Bench(playing: false, slow: true)
         let turn = Task { await bench.coordinator.runTurn(transcript: bench.said("resume a página", origin)) }
-        #expect(await waitUntil { await bench.listener.isOpen }, "it listens while the model thinks")
+        #expect(await bench.listens(), "it listens while the model thinks")
         await bench.listener.hearDirection(up: true)
         await bench.listener.hearStop()
         #expect(await waitUntil { await bench.coordinator.state == .interrupted })
@@ -245,7 +256,7 @@ struct WhoSpokeTurnTests {
     @Test func theListeningClosesWhenTheRequestEnds() async {
         let bench = Bench(playing: false, slow: true)
         let turn = Task { await bench.coordinator.runTurn(transcript: bench.said("manda oi pra Ana", .wakePhrase)) }
-        #expect(await waitUntil { await bench.listener.isOpen })
+        #expect(await bench.listens())
         await bench.hold.open()
         // Sending waits for an answer, and it goes on listening for it.
         #expect(await waitUntil { await !bench.overlay.confirmationRequests.isEmpty })
@@ -261,8 +272,7 @@ struct WhoSpokeTurnTests {
     }
 
     @Test func aRequestDoneAtOnceNeverOpensTheMicrophone() async {
-        // The microphone opens only after a delay: on the real clock, a loaded machine could take longer than it.
-        let bench = Bench(playing: false, scrolls: true, time: ManualTimeSource())
+        let bench = Bench(playing: false, scrolls: true)
         await bench.coordinator.runTurn(transcript: bench.said("desce a página", .wakePhrase))
         #expect(await bench.executor.executedSteps.count == 1)
         #expect(await bench.listener.openCount == 0)
@@ -273,7 +283,7 @@ struct WhoSpokeTurnTests {
         // Slow on purpose: a request done at once opens no microphone whoever made it.
         let bench = Bench(playing: false, slow: true)
         let turn = Task { await bench.coordinator.runTurn(transcript: bench.said("manda oi pra Ana", origin)) }
-        try? await Task.sleep(for: SessionCoordinator.requestStopDelay * 2)
+        await bench.thinksForLong()
         #expect(await bench.listener.openCount == 0)
         await bench.hold.open()
         await turn.value

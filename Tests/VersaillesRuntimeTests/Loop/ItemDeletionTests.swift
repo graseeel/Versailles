@@ -1252,6 +1252,12 @@ struct ItemDeletionTests {
         return window
     }
 
+    /// The question about the first of them, with the place of deleted files as this system calls it.
+    private var askedAboutTheFile: String {
+        let words = SystemNames.on(.current)
+        return localizedText("Mover “IMG_0412.jpg” \(words.toTheBin)?", "Move “IMG_0412.jpg” to \(words.englishTheBin)?")
+    }
+
     @Test("a file in a list is called by its name, and never by its date or by what hides it", arguments: [false, true])
     func aFileInAList(_ isAsked: Bool) async {
         let window = files(), session = Session(window, sound: isAsked)
@@ -1278,7 +1284,7 @@ struct ItemDeletionTests {
         let session = Session(window, sound: true, steps: (clicksFirst ? [LoopTestFixtures.step(.performElementAction(row.id, name: "AXPress"))] : []) + [key])
         await session.say("apaga esse arquivo", byShortcut: false)
         _ = window.snapshot()
-        #expect(await session.questions == [localizedText("Mover “IMG_0412.jpg” para o Lixo?", "Move “IMG_0412.jpg” to the Trash?")])
+        #expect(await session.questions == [askedAboutTheFile])
         #expect(window.deleted == ["IMG_0412.jpg"])
     }
 
@@ -1308,7 +1314,7 @@ struct ItemDeletionTests {
         let isTheSame = chosen == ["IMG_0412.jpg"]
         await session.say("apaga esse arquivo", byShortcut: false)
         _ = window.snapshot()
-        #expect(await session.questions == [localizedText("Mover “IMG_0412.jpg” para o Lixo?", "Move “IMG_0412.jpg” to the Trash?")])
+        #expect(await session.questions == [askedAboutTheFile])
         #expect(window.deleted == (isTheSame ? ["IMG_0412.jpg"] : []) && window.ways.contains("tecla") == isTheSame, "\(window.ways)")
         #expect(await (session.said == SpokenMessages.targetChanged()) == !isTheSame)
     }
@@ -1325,7 +1331,7 @@ struct ItemDeletionTests {
         let session = Session(window, sound: true, steps: [LoopTestFixtures.step(.performElementAction(row.id, name: "AXPress")), key])
         await session.say("apaga esse arquivo", byShortcut: false)
         _ = window.snapshot()
-        #expect(await session.questions == (goes ? [localizedText("Mover “IMG_0412.jpg” para o Lixo?", "Move “IMG_0412.jpg” to the Trash?")] : []))
+        #expect(await session.questions == (goes ? [askedAboutTheFile] : []))
         #expect(window.deleted == (goes ? ["IMG_0412.jpg"] : []) && window.ways.contains("tecla") == goes, "\(window.ways)")
     }
 

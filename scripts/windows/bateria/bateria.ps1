@@ -17,7 +17,10 @@ param(
     [string]$AppExe = "",
     [string]$OutRoot = "C:\a\labrouste\bateria-out",
     [switch]$LoadKeys,
-    [int]$MaxPaidCalls = 0
+    [int]$MaxPaidCalls = 0,
+    [switch]$Everything,
+    [int]$MaxMinutes = 35,
+    [switch]$NoResume
 )
 $ErrorActionPreference = "Continue"
 $here = $PSScriptRoot
@@ -266,8 +269,57 @@ function Foreground-Window {
 $exe = Find-Exe
 Prepare-Path $exe
 $data = Get-Content $Pedidos -Encoding UTF8 -Raw | ConvertFrom-Json
+if ($Everything -and $MaxPaidCalls -eq 0) { $MaxPaidCalls = 200 }
 $stamp = Get-Date -Format "yyyyMMdd-HHmmss"
 $runRoot = Join-Path $OutRoot $stamp
+$runStarted = Get-Date
+# Retomada: o que ja deu certo na rodada anterior (mais recente) e pulado, para rerodar sem perder nem repetir.
+$alreadyPassed = @{}
+if ($Everything -and -not $NoResume -and (Test-Path $OutRoot)) {
+    $prevDirs = @(Get-ChildItem $OutRoot -Directory -ErrorAction SilentlyContinue | Sort-Object Name -Descending)
+    foreach ($pd in $prevDirs) {
+        $pr = Join-Path $pd.FullName "resultado.json"
+        if (Test-Path $pr) {
+            try {
+                foreach ($row in @(Get-Content $pr -Encoding UTF8 -Raw | ConvertFrom-Json)) {
+                    if ($row.Resultado -eq "certo") { $alreadyPassed[$row.Id] = $row }
+                }
+            } catch { }
+            break
+        }
+    }
+    if ($alreadyPassed.Count -gt 0) { Write-Host "retomada: $($alreadyPassed.Count) ja certos serao pulados" }
+}
+function Write-Results {
+    $mdPathLocal = Join-Path $runRoot "resultado.md"
+    $jsonPathLocal = Join-Path $runRoot "resultado.json"
+    $linesLocal = New-Object System.Collections.Generic.List[string]
+    $linesLocal.Add("# Bateria $stamp")
+    $linesLocal.Add("")
+    $linesLocal.Add("| pedido | resultado | primeira ação | fim | pílula (relato) | foto |")
+    $linesLocal.Add("|---|---|---|---|---|---|")
+    foreach ($r in $results) {
+        $firstTxtLocal = if ($r.PrimeiraAcaoMs -ne $null) { "$($r.PrimeiraAcaoMs)ms" } else { "-" }
+        $linesLocal.Add("| $($r.Id): $($r.Pedido) | $($r.Resultado) | $firstTxtLocal | $($r.FimMs)ms | $($r.Pilula) | $($r.Foto) |")
+    }
+    $linesLocal.Add("")
+    foreach ($r in $results) {
+        $linesLocal.Add("## $($r.Id) — $($r.Resultado)")
+        $linesLocal.Add("")
+        $linesLocal.Add("- Pedido: $($r.Pedido)")
+        $linesLocal.Add("- Outcome do relatório: $($r.Outcome)")
+        $linesLocal.Add("- Detalhes: $($r.Detalhes)")
+        $linesLocal.Add("- Foto: $($r.Foto)")
+        $linesLocal.Add("")
+    }
+    Write-Host "WR1 md=$mdPathLocal linhas=$($linesLocal.Count) tipo=$($linesLocal.GetType().FullName)"
+    [IO.File]::WriteAllLines($mdPathLocal, $linesLocal, (New-Object Text.UTF8Encoding $false))
+    Write-Host "WR2 md gravado"
+    $jsonText = (@($results) | ConvertTo-Json -Depth 4)
+    Write-Host "WR3 json tipo=$(if ($null -eq $jsonText) { 'null' } else { $jsonText.GetType().FullName })" 
+    if ($null -eq $jsonText) { $jsonText = "[]" }
+    [IO.File]::WriteAllText($jsonPathLocal, [string]$jsonText, (New-Object Text.UTF8Encoding $false))
+}
 New-Item -ItemType Directory -Force -Path $runRoot | Out-Null
 Write-Host "bateria: $exe"
 Write-Host "saida: $runRoot"
@@ -280,13 +332,26 @@ foreach ($entry in $data.pedidos) {
     $id = $entry.id
     $onlyList = @($Only -split '[,\s]+' | Where-Object { $_ })
     if ($onlyList.Count -gt 0 -and $onlyList -notcontains $id) { continue }
+    if ($Everything -and $alreadyPassed.ContainsKey($id)) {
+        $prev = $alreadyPassed[$id]
+        $results.Add([pscustomobject]@{ Id = $id; Pedido = $prev.Pedido; Resultado = "pulado (ja certo)"; Outcome = $prev.Outcome; PrimeiraAcaoMs = $prev.PrimeiraAcaoMs; FimMs = $prev.FimMs; Pilula = $prev.Pilula; Foto = $prev.Foto; Detalhes = "retomada: resultado da rodada anterior reaproveitado" })
+        Write-Host "[$id] pulado (ja certo na rodada anterior)"
+        Write-Results
+        continue
+    }
+    if ($Everything -and ((Get-Date) - $runStarted).TotalMinutes -ge $MaxMinutes) {
+        $results.Add([pscustomobject]@{ Id = $id; Pedido = [string]$entry.pedido; Resultado = "pulado (teto de minutos)"; Outcome = "-"; PrimeiraAcaoMs = $null; FimMs = 0; Pilula = "-"; Foto = ""; Detalhes = "teto de $MaxMinutes minutos da rodada atingido" })
+        Write-Host "[$id] pulado (teto de $MaxMinutes minutos)"
+        Write-Results
+        continue
+    }
     if ($MaxPaidCalls -gt 0 -and $totalPaid -ge $MaxPaidCalls) {
         Write-Host "[$id] pulado (teto total de chamadas pagas $MaxPaidCalls ja atingido: $totalPaid)"
         $paidCapHit = $true
         continue
     }
     $scriptFile = $entry.script
-    if ($entry.needsModel -and -not $WithModel -and -not $scriptFile) {
+    if ($entry.needsModel -and -not $WithModel -and -not $scriptFile -and -not $Everything) {
         Write-Host "[$id] pulado (precisa de modelo)"
         continue
     }
@@ -692,6 +757,7 @@ foreach ($entry in $data.pedidos) {
     } catch {
         $detail += "erro no roteiro: $_"
         $results.Add([pscustomobject]@{ Id = $id; Pedido = [string]$entry.pedido; Resultado = "errado"; Outcome = "erro-roteiro"; PrimeiraAcaoMs = $null; FimMs = 0; Pilula = "-"; Foto = (Join-Path $reportDir "after.png"); Detalhes = ($detail -join "; ") })
+        try { Write-Results } catch { }
         Write-Host "[$id] ERRO NO ROTEIRO: $_"
     } finally {
         # Limpa so o que esta bateria abriu: janelas novas desde a linha de base
@@ -717,6 +783,7 @@ foreach ($entry in $data.pedidos) {
             foreach ($onePid in $pidsToStop) { if ($onePid -gt 0) { Stop-Process -Id $onePid -Force -ErrorAction SilentlyContinue } }
             if ($pidsToStop.Count -gt 0) { $detail += "encerrados os pids da bateria: $($pidsToStop -join ',')" }
         } catch { }
+        try { Write-Results } catch { Write-Host "aviso: resultado parcial nao gravado ($id): $_" }
         Start-Sleep -Seconds 3
     }
 }

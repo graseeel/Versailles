@@ -1,4 +1,5 @@
 import Foundation
+import VersaillesCore
 import VersaillesRuntime
 
 /// Redacted diagnostic lines (planner calls, blocked steps, interrupts, timings).
@@ -12,6 +13,19 @@ enum WindowsTrace {
         file.append(line) { formatted in
             // A GUI launch has no stderr: `write(_:)` traps there, the throwing form only fails.
             try? FileHandle.standardError.write(contentsOf: Data("[versailles] \(formatted)\n".utf8))
+        }
+    }
+
+    /// What the Mac writes as a request goes: its states, the verb of each action and why it stopped. Never the words.
+    static func line(of event: AgentEvent) -> String? {
+        func verb(_ step: ActionStep) -> Substring { (try? step.action.line)?.split(separator: " ").first ?? "?" }
+        return switch event {
+        case let .stateChanged(state): "session state=\(state.rawValue)"
+        case let .stepProposed(step): "step start action=\(verb(step)) origin=\(step.loggedOrigin)"
+        case let .failure(error): "session failure kind=\(TextModelCallReport.kind(of: error))"
+        case let .stepFinished(step, .failed(reason)):
+            "step failed action=\(verb(step)) origin=\(step.loggedOrigin) reason=\(reason.prefix(200))"
+        default: nil
         }
     }
 

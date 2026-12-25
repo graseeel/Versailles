@@ -342,6 +342,7 @@ extension WindowsSessionAssembly {
         if let called, let conversation { await actBeforeTheEnd(of: coordinator, over: called, conversation, requests) }
         let following = Task { [weak self] in
             for await event in events {
+                if let line = WindowsTrace.line(of: event) { WindowsTrace.log(line) }
                 self?.noteSession(event)
                 // Between the parts of a sentence it rests and listens again, and the request goes on. Its end is told apart.
                 if case let .stateChanged(state) = event, [.idle, .listening].contains(state), called?.isMidRequest == true { continue }

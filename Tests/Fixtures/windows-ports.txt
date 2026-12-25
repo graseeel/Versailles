@@ -72,7 +72,6 @@ UnwrittenName: V27
 [11 life of the app]
 
 [12 failure log and report]
-TextModelWait: A86
 
 [does not apply]
 AccessibilityQuery.unlimited: UI Automation goes on from where it stopped, so no part of a page starts from its first element again.

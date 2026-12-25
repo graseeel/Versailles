@@ -113,4 +113,23 @@ struct WindowsSessionPortsTests {
         #expect(bench.router.directTextStream(instruction: "corrige só o final", revising: text, isAgain: false, locale: "pt-BR") != nil)
         #expect(bench.router.directTextStream(instruction: "corrige de novo", revising: text, isAgain: true, locale: "pt-BR") != nil)
     }
+
+    /// What a failure report has to go on: the kind of what stopped a request and the verb of each action, never the words.
+    @Test(.timeLimit(.minutes(1))) func theRecordSaysWhyARequestStoppedAndNothingThatWasSaid() async throws {
+        let bench = try await SessionBench([.jev(), .anthropic()])
+        await bench.assembly.ensureSession()
+        let step = ActionStep(id: UUID(), action: .typeText(text: "frase inventada", into: nil), origin: .planner)
+        await bench.assembly.eventBus.publish(.stepFinished(step, .failed(reason: "no window")))
+        await bench.assembly.eventBus.publish(.failure(.http(status: 418, bodyPreview: "corpo inventado")))
+        let file = FailureLogStore.defaultDirectory().appendingPathComponent(TraceLogFile.activeFilename)
+        var written = ""
+        while !written.contains("session failure kind=http-418"), !Task.isCancelled {
+            try await Task.sleep(for: .milliseconds(20))
+            WindowsTrace.flush()
+            written = (try? String(contentsOf: file, encoding: .utf8)) ?? ""
+        }
+        #expect(written.contains("step failed action=type origin="))
+        #expect(!written.contains("frase inventada") && !written.contains("corpo inventado"))
+        await bench.assembly.stop()
+    }
 }

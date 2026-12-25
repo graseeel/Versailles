@@ -9,17 +9,21 @@ public struct FastPathEngine: Sendable {
     /// Tunables.
     public var config: FastPathConfig
     public let appResolver: (any FastPathApplicationResolving)?
+    /// Whose keyboard the person says the keys of.
+    let system: HostSystem
 
     var grammar: CommandGrammar {
-        CommandGrammar(config: config, appResolver: appResolver)
+        CommandGrammar(config: config, appResolver: appResolver, system: system)
     }
 
     public init(
         config: FastPathConfig = .default,
-        appResolver: (any FastPathApplicationResolving)? = nil
+        appResolver: (any FastPathApplicationResolving)? = nil,
+        system: HostSystem = .current
     ) {
         self.config = config
         self.appResolver = appResolver
+        self.system = system
     }
 
     /// Exact installed-app identity for conservative partial-speech execution.

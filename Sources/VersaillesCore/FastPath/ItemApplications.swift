@@ -57,7 +57,7 @@ public enum ItemApplications {
     /// Applications known to make none of these with Command-N, whatever their menu says or does not: a window, a tab or
     /// a line of commands is all they have.
     public static func makesNone(_ bundleID: String?) -> Bool {
-        bundleID == CommandGrammar.fileManagerBundleID || KnownApplications.isBrowser(bundleID)
+        KnownApplications.isFileManager(bundleID) || KnownApplications.isBrowser(bundleID)
             || KnownApplications.runsCommands(bundleID) || KnownApplications.isPasswordManager(bundleID)
     }
 

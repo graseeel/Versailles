@@ -21,7 +21,7 @@ enum PageHistory {
     /// Whether `front` goes back by page. `screen`: what is seen of it, when it was read; a document open in a browser has
     /// pages of its own.
     static func isKept(by front: String?, showing screen: AccessibilitySnapshot?) -> Bool {
-        guard let front, front == CommandGrammar.fileManagerBundleID || KnownApplications.isBrowser(front) else { return false }
+        guard let front, KnownApplications.isFileManager(front) || KnownApplications.isBrowser(front) else { return false }
         return screen.map(PageName.isADocument) != true
     }
 }

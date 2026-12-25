@@ -50,6 +50,9 @@ struct ItemApplicationsTests {
         #expect(Set(ItemApplications.standard.map { $0.bundleID.lowercased() }).count == ItemApplications.standard.count)
     }
 
+    @Test("A note is made nowhere in the file manager", arguments: ["com.apple.finder", #"c:\windows\explorer.exe"#])
+    func theFileManager(_ identifier: String) { #expect(ItemApplications.makesNone(identifier) && ItemApplications.hereIsNowhere(identifier)) }
+
     @Test("The application in front makes it", arguments: [
         ("com.apple.Notes", "Nova Nota", NewItemKind.note), ("com.apple.Notes", nil, .note),
         // It says only that it is new, and is known for it.

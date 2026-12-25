@@ -20,13 +20,17 @@ public struct CommandGrammar: Sendable {
     /// Current config snapshot (aliases are looked up per call so tests can vary them).
     public var config: FastPathConfig
     let appResolver: (any FastPathApplicationResolving)?
+    /// Whose keyboard the person says the keys of.
+    let system: HostSystem
 
     public init(
         config: FastPathConfig = .default,
-        appResolver: (any FastPathApplicationResolving)? = nil
+        appResolver: (any FastPathApplicationResolving)? = nil,
+        system: HostSystem = .current
     ) {
         self.config = config
         self.appResolver = appResolver
+        self.system = system
     }
 
     // MARK: - helpers
@@ -1145,8 +1149,8 @@ public struct CommandGrammar: Sendable {
             "pagedown": "page-down", "pageup": "page-up",
             "plus": "equal", "-": "minus", "[": "left-bracket", "]": "right-bracket"
         ]
-        if let mapped = legacy[token], let action = comboAction(key: mapped) { return action }
-        if KeyCombo.isValidKeyName(token), let action = comboAction(key: token) { return action }
+        if let mapped = legacy[token], let action = saidCombo(key: mapped) { return action }
+        if case let key = keyName(token), KeyCombo.isValidKeyName(key), let action = saidCombo(key: key) { return action }
         let parts = token.split(separator: "+").map(String.init)
         guard parts.count >= 2, let last = parts.last else { return nil }
         var mods: [Modifier] = []
@@ -1160,8 +1164,20 @@ public struct CommandGrammar: Sendable {
             default: return nil
             }
         }
-        let key = legacy[last] ?? last
-        return comboAction(key: key, modifiers: mods)
+        let key = legacy[last] ?? keyName(last)
+        return saidCombo(key: key, modifiers: mods)
+    }
+
+    /// "Delete" on the keyboard of a PC is the key that deletes a file, called forward delete here, and what is called delete here is "Backspace".
+    private func keyName(_ said: String) -> String {
+        guard system == .windows else { return said }
+        return ["delete": "forward-delete", "del": "forward-delete", "backspace": "delete"][said] ?? said
+    }
+
+    /// The keys the person said. A step has the ones of Windows by the Mac's names for them: "aperta control v" pastes, and is checked as a paste.
+    private func saidCombo(key: String, modifiers: [Modifier] = []) -> Action? {
+        guard case let .press(combo)? = comboAction(key: key, modifiers: modifiers) else { return nil }
+        return .press(system == .windows ? combo.fromWindows : combo)
     }
 
     private func spokenKeyAction(key: String, modifiers: [Modifier]) -> Action? {
@@ -1175,9 +1191,10 @@ public struct CommandGrammar: Sendable {
             "f1": "f1", "f2": "f2", "f3": "f3", "f4": "f4", "f5": "f5", "f6": "f6",
             "f7": "f7", "f8": "f8", "f9": "f9", "f10": "f10", "f11": "f11", "f12": "f12"
         ]
-        if let mapped = spoken[key] { return comboAction(key: mapped, modifiers: modifiers) }
-        if key.count == 1 { return comboAction(key: key, modifiers: modifiers) }
-        if KeyCombo.isValidKeyName(key) { return comboAction(key: key, modifiers: modifiers) }
+        if system == .windows, case let named = keyName(key), named != key { return saidCombo(key: named, modifiers: modifiers) }
+        if let mapped = spoken[key] { return saidCombo(key: mapped, modifiers: modifiers) }
+        if key.count == 1 { return saidCombo(key: key, modifiers: modifiers) }
+        if KeyCombo.isValidKeyName(key) { return saidCombo(key: key, modifiers: modifiers) }
         return nil
     }
 

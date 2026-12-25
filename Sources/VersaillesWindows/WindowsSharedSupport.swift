@@ -120,6 +120,9 @@ extension ApplicationDeclaration {
         "notepad", "notepad++", "winword", "excel", "powerpnt", "onenote", "code", "devenv", "sublime_text", "wordpad",
         "soffice.bin", "obsidian", "mspaint", "photoshop", "illustrator", "gimp", "acrobat", "explorer",
     ]
+    private static let remoteDesktopHosts: Set<String> = [
+        "mstsc", "msra", "wwahost", "applicationframehost",
+    ]
 
     @Sendable
     public static func installed(_ app: AppRef) async -> ApplicationDeclaration? {
@@ -130,6 +133,7 @@ extension ApplicationDeclaration {
         if let path = app.bundleID,
            KnownApplications.comesWithWindows(path) || KnownApplications.isSystemStoreProgram(path) {
             guard MicrosoftSignature.shared.isSignedByMicrosoft(path) else { return nil }
+            guard !remoteDesktopHosts.contains(executableStem(ofPath: path).lowercased()) else { return nil }
             return .init(category: nil, editsDocuments: true, isSystemProgram: true)
         }
         let stem = executableStem(ofPath: app.bundleID ?? app.name).lowercased()

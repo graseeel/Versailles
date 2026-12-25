@@ -257,6 +257,14 @@ import VersaillesPlatform
         #expect(absent == nil, "in the folder without Microsoft's signature is not the system's own")
     }
 
+    @Test func remoteDesktopHostsAreNotSystemPrograms() async {
+        for name in ["mstsc.exe", "msra.exe", "wwahost.exe", "applicationframehost.exe"] {
+            let path = #"C:\Windows\System32\"# + name
+            let declared = await ApplicationDeclaration.installed(AppRef(bundleID: path, name: name, pid: 1))
+            #expect(declared?.isSystemProgram != true, "\(path) must ask for confirmation on a blind click")
+        }
+    }
+
     /// Many programs of Windows carry no signature in the file: the system's catalog names them by their hash.
     /// The function must answer for those too, and fast enough not to hold up a request; the reader remembers
     /// the answer by file and date, so the second reading does not walk the catalogs again.

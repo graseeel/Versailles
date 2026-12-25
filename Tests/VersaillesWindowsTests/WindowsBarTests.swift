@@ -1,3 +1,4 @@
+import CWinNative
 import Foundation
 import Testing
 import WinSDK
@@ -95,5 +96,26 @@ extension WindowsPillTests {
         SendMessageW(window, UINT(WM_ENDSESSION), 1, 0)
         #expect(bar.heard() == [.quitRequested])
         #expect(window != nil && ownWindow(WindowsLaunch.window) == window)
+    }
+
+    /// On a busy computer the windows can take long to leave: what they still used was freed, and the app fell.
+    @Test func whatTheWindowsUseIsThereUntilTheyLeave() throws {
+        /// Whoever they call, held in the middle of the call.
+        final class Busy: Sendable { let called = DispatchSemaphore(value: 0), free = DispatchSemaphore(value: 0) }
+        let busy = Busy()
+        let started = versailles_win_ui_start(0, 1, { _, _, context in
+            guard let context else { return }
+            let busy = Unmanaged<Busy>.fromOpaque(context).takeUnretainedValue()
+            busy.called.signal()
+            busy.free.wait()
+        }, Unmanaged.passUnretained(busy).toOpaque())
+        let windows = try #require(started)
+        PostMessageW(ownWindow(WindowsLaunch.window), UINT(WM_CLOSE), 0, 0)
+        busy.called.wait()
+        #expect(versailles_win_ui_stop(windows, 0) == 0)
+        #expect(ownWindow(WindowsLaunch.window) != nil)
+        busy.free.signal()
+        #expect(versailles_win_ui_stop(windows, .max) == 1)
+        #expect(ownWindow(WindowsLaunch.window) == nil)
     }
 }

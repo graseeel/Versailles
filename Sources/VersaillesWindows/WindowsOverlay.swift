@@ -149,7 +149,8 @@ public final class WindowsUIHost: @unchecked Sendable {
             return pair
         }
         if let handle {
-            versailles_win_ui_stop(handle)
+            // However long it takes: what its thread still uses goes next. Whoever cannot wait ends the process, as the app does.
+            versailles_win_ui_stop(handle, .max)
         }
         if let context {
             Unmanaged<WindowsUIHost>.fromOpaque(context).release()

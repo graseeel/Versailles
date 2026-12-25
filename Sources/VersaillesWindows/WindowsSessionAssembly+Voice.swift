@@ -7,7 +7,7 @@ import VersaillesRuntime
 
 /// Stand-in `SpeechToTextProvider` used when no transcription provider is
 /// configured: the pipeline builds and text turns work, while `startListening`
-/// fails with a clear `.unsupported` error instead of trapping.
+/// fails with the named `VoiceProblem` instead of trapping or saying something generic.
 public struct UnavailableSpeechToTextProvider: SpeechToTextProvider {
     public let id = ProviderID(rawValue: "windows-unavailable-stt")
     public let kind: ProviderKind = .speechToText
@@ -19,7 +19,7 @@ public struct UnavailableSpeechToTextProvider: SpeechToTextProvider {
     public func supportedLocales() async -> [String] { [] }
 
     public func makeSession(locale: String, format: AudioFormat) async throws -> any SpeechToTextSession {
-        throw VersaillesError.unsupported(appText("Nenhum reconhecimento de voz está configurado", "No speech recognition is set up"))
+        throw VoiceProblem.noVoiceChosen
     }
 }
 

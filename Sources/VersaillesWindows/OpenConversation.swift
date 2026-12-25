@@ -1,10 +1,10 @@
 import Foundation
 import VersaillesCore
-import VersaillesRuntime
 
-/// After a request said with Falar, the microphone goes on for a while, so the next one needs no button: the Mac's
-/// open conversation. It is on the pill the whole time, and closed at the end: between requests the microphone is
-/// either shown listening or off.
+/// "Ativar escuta" asks to be listened to until told otherwise: after each request the microphone goes on for a while, so the next one
+/// needs no button. The Mac's open conversation, whatever the open window after a request is set to; that one is of the listening for the
+/// name (`WakeController`). It is on the pill the whole time, and closed at the end: between requests the microphone is either shown
+/// listening or off.
 actor OpenConversation {
     struct Session: Sendable {
         /// Shows the pill and opens the microphone, unless a request started meanwhile. False: it did not.
@@ -15,18 +15,15 @@ actor OpenConversation {
         var hearsHere: @Sendable () -> Bool = { true }
         /// Says that the shortcut is how to speak again.
         var tellHow: @Sendable () async -> Void = {}
-    }
-
-    /// Nil also with the name on: the listening for it has a window of its own after a request, and one microphone is enough.
-    static func window(of settings: WakeSettings) -> Duration? {
-        settings.isActive ? nil : settings.followUpDuration
+        /// The conversation is over, with nothing listening that would tell it.
+        var over: @Sendable () async -> Void = {}
     }
 
     private let voice: CalledVoiceIO
     private let session: Session
     private let volume: @Sendable (_ lowered: Bool) -> Void
-    /// Nil: the person turned the open window off.
-    private let window: @Sendable () -> Duration?
+    /// How long it waits for the next request.
+    private let window: @Sendable () -> Duration
     /// A request just ended still tidies up.
     private let pause: Duration
     /// What went wrong stays on the pill this long first.
@@ -36,7 +33,7 @@ actor OpenConversation {
     private var stopped = false
     private var toRead = false
 
-    init(voice: CalledVoiceIO, session: Session, window: @escaping @Sendable () -> Duration?,
+    init(voice: CalledVoiceIO, session: Session, window: @escaping @Sendable () -> Duration,
          volume: @escaping @Sendable (_ lowered: Bool) -> Void, pause: Duration = .milliseconds(300), reading: Duration = .seconds(3)) {
         self.voice = voice
         self.session = session
@@ -52,19 +49,6 @@ actor OpenConversation {
         case let .stateChanged(state): changed(to: state)
         default: break
         }
-    }
-
-    /// The person changed what `window` says. Turned off, it is off now: what waits closes, what was about to open does not, and what was
-    /// being said goes nowhere. A request they started stays, and ends the conversation when it is done.
-    func windowChanged() async {
-        guard window() == nil, goesOn || waiting != nil else { return }
-        let before = waiting
-        waiting = nil
-        before?.cancel()
-        // It may be just opening the microphone.
-        await before?.value
-        voice.endConversation()
-        if voice.isWaiting { await session.close() }
     }
 
     func end() {
@@ -98,7 +82,7 @@ actor OpenConversation {
 
     /// `inItsPlace`: something is on the pill to be read.
     private func goOn(after wait: Duration, inItsPlace isRead: Bool) async {
-        guard voice.isConversing, let window = window() else {
+        guard voice.isConversing else {
             voice.endConversation()
             if voice.isOpen { await voice.stopListening() }
             return
@@ -106,14 +90,20 @@ actor OpenConversation {
         guard (try? await Task.sleep(for: wait)) != nil, !Task.isCancelled else { return }
         guard session.hearsHere() else {
             voice.endConversation()
+            await session.over()
             // A question or an error says by itself what to do now.
             if !isRead { await session.tellHow() }
             return
         }
         goesOn = true
         voice.goOn()
-        guard await session.listen() else { return }
-        guard (try? await Task.sleep(for: window)) != nil else { return }
+        guard await session.listen() else {
+            // Nobody at the computer. A request of the person that came first is what cancels this.
+            guard !Task.isCancelled else { return }
+            voice.endConversation()
+            return await session.over()
+        }
+        guard (try? await Task.sleep(for: window())) != nil else { return }
         while voice.isHearing { guard (try? await Task.sleep(for: .milliseconds(200))) != nil else { return } }
         guard !Task.isCancelled else { return }
         voice.endConversation()

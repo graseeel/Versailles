@@ -61,7 +61,6 @@ RecentRequest.forgetLine(): V28
 RecentRequest.isAnswered(): V26
 SessionCoordinator.Dependencies.mayTakeWordsInDoubt: V29
 SessionCoordinator.stop(quietly:): V29
-stopListeningAfterTheRequest: V28
 TargetHere: V30
 VoicePipeline.expectVoice(): V22d
 SecondReader.measure: V22d
@@ -76,10 +75,8 @@ WakeActivation.voiceSince: V22d
 WakeActivation.wordTimes: V22d
 WakeController.Environment.actsAtOnce: V22c
 WakeController.Environment.closesMicrophoneFirst: V22c
-WakeController.apply(): V22c
 WakeController.callBegan: V22c
 WakeController.callGivenUp(): V22c
-WakeController.endWindow(): V29
 WakeController.isItsTargetHere: V30
 WakeController.mayGoOn: V29
 WakeController.measure: V22d
@@ -89,12 +86,10 @@ WakeController.personLeft: V22c
 WakeController.refresh(): V22c
 WakeController.requestIsTyped(): V22c
 WakeController.requestMicrophoneNotNeeded(): V22c
-WakeController.rested: V22c
 WakeController.secondReader: V22d
 WakeController.takenBack: V31
 WakeController.transcripts: V22c
 WakeController.wordsInDoubtTaken(): V31
-WakeListener.endFollowUp(): V29
 WakeListener.settle(): V22c
 
 [8c the rest of the voice, for whoever comes first]

@@ -67,27 +67,26 @@ private let format = AudioFormat(sampleRate: 16_000, channelCount: 1, encoding: 
 }
 
 /// V7: "Ativar escuta" in the tray menu opens a conversation that goes on listening between requests,
-/// and not a bar that listens once. `CalledVoiceIO.press()` marks the voice as conversing, and
+/// and not a bar that listens once. `CalledVoiceIO.press(conversation:)` marks the voice as conversing, and
 /// `WindowsSessionAssembly.startListening()` calls it before opening the microphone.
 @Suite struct WindowsStartListeningConversationTests {
     /// The press of "Ativar escuta" starts a conversation: the microphone goes on between requests.
     @Test func thePressOpensAConversation() async throws {
         let source = Source(), voice = CalledVoiceIO(source)
         #expect(!voice.isConversing)
-        voice.press(held: false)
+        voice.press(conversation: true)
         #expect(voice.isConversing, "Ativar escuta keeps the conversation open between requests")
         voice.endConversation()
         #expect(!voice.isConversing)
     }
 
-    /// A held shortcut also starts one, and the release does not close it: the conversation is of the menu, not of the key.
-    @Test func aHeldPressAlsoOpensAConversation() async throws {
+    /// The bar and the shortcut ask for one request: what may be said after it is heard by the listening for the name (`WakeController`).
+    @Test(arguments: [true, false]) func aPressIsNoConversation(held: Bool) async throws {
         let source = Source(), voice = CalledVoiceIO(source)
-        voice.press(held: true)
-        #expect(voice.isConversing)
+        voice.press(held: held)
         try await voice.startListening(locale: "pt-BR", format: format)
-        #expect(source.isHeld, "the held request waits for the key")
-        #expect(voice.isConversing)
+        #expect(source.isHeld == held, "the held request waits for the key")
+        #expect(!voice.isConversing)
         await voice.stopListening()
     }
 

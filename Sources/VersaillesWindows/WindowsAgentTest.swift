@@ -179,6 +179,8 @@ extension WindowsSessionAssembly {
         /// What asks is always the real gate.
         var observer: (any Observer)?
         var executor: (any StepExecutor)?
+        /// The time by which the listening for the name counts, when the recorded room has its own.
+        var wakeClock: (any WakeClock)?
         /// In the place of the voice on this computer, for "para" and the answer. Never a cloud recognizer.
         var stopRecognizer: (any OnDeviceSpeechRecognizing)?
         /// Whether something is playing, when the test must not depend on the speakers of this computer.

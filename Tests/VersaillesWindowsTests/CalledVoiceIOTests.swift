@@ -111,6 +111,37 @@ struct CalledVoiceIOTests {
         #expect(second?.soundWhileSaid == true && second?.measured == .room)
     }
 
+    /// A video can say the name. What follows it is a request, but no key vouches for who made it.
+    @Test("the sentence after the name alone is a request called by name, with what played while it was said")
+    func afterTheNameAlone() async throws {
+        let source = Source(), playing = Flag(false), measured = OSAllocatedUnfairLock<MeasuredVoice?>(initialState: .room)
+        let voice = CalledVoiceIO(source, soundPlaying: { playing.value }, measure: { _ in measured.withLock { $0 } })
+        var events = voice.events.makeAsyncIterator()
+        func next() async -> Transcript? {
+            guard case let .transcript(heard)? = await events.next() else { return nil }
+            return heard
+        }
+        func ask() async throws -> Transcript? {
+            voice.press(origin: .wakePhrase)
+            try await voice.startListening(locale: "pt-BR", format: format)
+            source.say("abre o navegador")
+            let heard = await next()
+            await voice.stopListening()
+            return heard
+        }
+        let quiet = try await ask()
+        #expect(quiet?.origin == .wakePhrase && quiet?.soundWhileSaid == false && quiet?.measured == nil)
+        playing.value = true
+        let near = try await ask()
+        #expect(near?.origin == .wakePhrase && near?.soundWhileSaid == true && near?.measured == .room)
+        measured.withLock { $0 = .loudspeaker }
+        #expect(try await ask()?.text == "", "what this computer said is nobody's request")
+        voice.press()
+        try await voice.startListening(locale: "pt-BR", format: format)
+        source.say("abre o navegador")
+        #expect(await next()?.origin == .shortcut, "the next press is a press again")
+    }
+
     @Test("words heard while the person types do not reach the session")
     func typingWins() async throws {
         let source = Source(), typing = Flag(true)
@@ -180,61 +211,20 @@ struct OpenConversationTests {
         var all: [String] { lock.withLock { lines } }
     }
 
-    private func conversation(_ voice: CalledVoiceIO, _ log: Log, window: Duration? = .milliseconds(200), isOn: Flag = Flag(true),
-                              pause: Duration = .milliseconds(10), hearsHere: Bool = true) -> OpenConversation {
+    private func conversation(_ voice: CalledVoiceIO, _ log: Log, window: Duration = .milliseconds(200),
+                              hearsHere: Bool = true, isSomebodyThere: Bool = true) -> OpenConversation {
         OpenConversation(
             voice: voice,
             session: .init(listen: {
                 log.add("listen")
+                guard isSomebodyThere else { return false }
                 try? await voice.startListening(locale: "pt-BR", format: format)
                 return true
             }, close: {
                 log.add("close")
                 await voice.stopListening()
-            }, hearsHere: { hearsHere }, tellHow: { log.add("tell") }),
-            window: { isOn.value ? window : nil }, volume: { if $0 { log.add("low") } }, pause: pause, reading: .milliseconds(10))
-    }
-
-    /// A request was made and is done, and the microphone waits for another one.
-    private func waiting(_ open: OpenConversation, _ log: Log, _ source: Source) async throws {
-        for state in [AgentState.listening, .thinking, .idle] { await open.handle(.stateChanged(state)) }
-        while !(log.all.contains("listen") && source.open) { try await Task.sleep(for: .milliseconds(5)) }
-    }
-
-    @Test("turned off, the microphone that waits closes at once", .timeLimit(.minutes(1)))
-    func turnedOffItCloses() async throws {
-        let (source, voice) = try await pressed()
-        let log = Log(), isOn = Flag(true), open = conversation(voice, log, window: .seconds(600), isOn: isOn)
-        try await waiting(open, log, source)
-        await open.windowChanged()
-        #expect(source.open, "still on")
-        isOn.value = false
-        await open.windowChanged()
-        #expect(log.all.last == "close" && !source.open && !voice.isConversing)
-    }
-
-    @Test("turned off between the request and the microphone, it does not open")
-    func turnedOffBeforeItOpens() async throws {
-        let (source, voice) = try await pressed()
-        await voice.stopListening()
-        let log = Log(), isOn = Flag(true), open = conversation(voice, log, isOn: isOn, pause: .seconds(600))
-        for state in [AgentState.listening, .thinking, .idle] { await open.handle(.stateChanged(state)) }
-        isOn.value = false
-        await open.windowChanged()
-        #expect(log.all == ["low"] && !source.open && !voice.isConversing)
-    }
-
-    @Test("turned off, a request the person started goes on", .timeLimit(.minutes(1)))
-    func turnedOffItKeepsARequest() async throws {
-        let (source, voice) = try await pressed()
-        let log = Log(), isOn = Flag(true), open = conversation(voice, log, window: .seconds(600), isOn: isOn)
-        try await waiting(open, log, source)
-        // The shortcut, before the news of it get here.
-        voice.press()
-        try await voice.startListening(locale: "pt-BR", format: format)
-        isOn.value = false
-        await open.windowChanged()
-        #expect(source.open && !log.all.contains("close"))
+            }, hearsHere: { hearsHere }, tellHow: { log.add("tell") }, over: { log.add("over") }),
+            window: { window }, volume: { if $0 { log.add("low") } }, pause: .milliseconds(10), reading: .milliseconds(10))
     }
 
     @Test("with nobody on this computer to hear it, it does not open, and the pill says how to speak again, unless it has something to read",
@@ -242,18 +232,25 @@ struct OpenConversationTests {
     func nobodyHere(before state: AgentState) async throws {
         let (source, voice) = try await pressed()
         await voice.stopListening()
-        let log = Log(), isOn = Flag(true), open = conversation(voice, log, isOn: isOn, hearsHere: false)
+        let log = Log(), open = conversation(voice, log, hearsHere: false), told = state == .error ? ["low", "over"] : ["low", "over", "tell"]
         for state in [AgentState.listening, .thinking, state, .idle] { await open.handle(.stateChanged(state)) }
-        while voice.isConversing { try await Task.sleep(for: .milliseconds(5)) }
-        // Waits for whatever was still going on.
-        isOn.value = false
-        await open.windowChanged()
-        #expect(log.all == (state == .error ? ["low"] : ["low", "tell"]) && !source.open)
+        while log.all.count < told.count { try await Task.sleep(for: .milliseconds(5)) }
+        #expect(log.all == told && !source.open && !voice.isConversing)
+    }
+
+    @Test("with nobody at the computer it does not listen again, and is over", .timeLimit(.minutes(1)))
+    func nobodyThere() async throws {
+        let (source, voice) = try await pressed()
+        await voice.stopListening()
+        let log = Log(), open = conversation(voice, log, isSomebodyThere: false)
+        for state in [AgentState.listening, .thinking, .idle] { await open.handle(.stateChanged(state)) }
+        while log.all.last != "over" { try await Task.sleep(for: .milliseconds(5)) }
+        #expect(log.all == ["low", "listen", "over"] && !source.open && !voice.isConversing)
     }
 
     private func pressed() async throws -> (Source, CalledVoiceIO) {
         let source = Source(), voice = CalledVoiceIO(source)
-        voice.press()
+        voice.press(conversation: true)
         try await voice.startListening(locale: "pt-BR", format: format)
         return (source, voice)
     }
@@ -270,11 +267,13 @@ struct OpenConversationTests {
         #expect(log.all == ["low", "listen", "close"] && !source.open && !voice.isConversing)
     }
 
-    @Test("stopped by the person, or with the window turned off, the microphone does not stay open",
+    @Test("stopped by the person, or not asked for as a conversation, the microphone does not stay open",
           arguments: [true, false])
     func closesForGood(stopped: Bool) async throws {
         let (source, voice) = try await pressed()
-        let log = Log(), open = conversation(voice, log, window: stopped ? .seconds(60) : nil)
+        // The shortcut, and not "Ativar escuta".
+        if !stopped { voice.press() }
+        let log = Log(), open = conversation(voice, log, window: .seconds(60))
         await open.handle(.stateChanged(.thinking))
         if stopped {
             await open.handle(.interrupted(.escapeKey))
@@ -284,17 +283,6 @@ struct OpenConversationTests {
         try await Task.sleep(for: .milliseconds(200))
         #expect(log.all.isEmpty && !source.open)
         #expect(!voice.isConversing)
-    }
-
-    @Test("with the name on, the listening for it keeps the window: there is never a second microphone")
-    func oneOwnerOfTheWindow() {
-        var settings = WakeSettings(isEnabled: false, phrases: ["Versailles"], followUpEnabled: true, followUpSeconds: 40)
-        #expect(OpenConversation.window(of: settings) == .seconds(40))
-        settings.isEnabled = true
-        #expect(OpenConversation.window(of: settings) == nil)
-        settings.isEnabled = false
-        settings.followUpEnabled = false
-        #expect(OpenConversation.window(of: settings) == nil)
     }
 
     @Test("a typed request opens no microphone")

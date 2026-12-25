@@ -86,6 +86,78 @@ struct WindowsSessionWakeTests {
         await assembly.stop()
     }
 
+    @Test("with the name off, the sentence after a request needs no shortcut, and then nothing listens")
+    @MainActor func theWindowAfterASpokenRequest() async throws {
+        // Somebody who talks now and then: whenever the window opens, there is a sentence still to be heard in it.
+        let clock = JumpingClock(until: .zero), room = AgentTestWAV(samples: (0..<60_000 * 16).map { index in
+            (200..<900).contains(index / 16 % 4_000) ? Int16(8_000 * sin(Double(index) * 2 * .pi * 440 / 16_000)) : 0
+        })
+        let recording = AgentTestAudioInput(room: AgentTestRoom(recording: room, clock: clock, hostTime: WindowsAudioInput.hostTimeNanos))
+        let assembly = makeAssembly(recording)
+        defer { clock.letGo(); assembly.stopWake() }
+        let isPortuguese = WindowsSessionAssembly.speechLocale().hasPrefix("pt")
+        let left = Locked(isPortuguese ? ["quanto é 2 mais 2", "quanto é 3 mais 3"] : ["what is 2 plus 2", "what is 3 plus 3"])
+        let answered = Locked(0)
+        var hooks = WindowsSessionAssembly.TestHooks()
+        hooks.recognizer = WindowsParakeetProvider(hear: { _ in left.update { $0.isEmpty ? "" : $0.removeFirst() } }, reserve: nil)
+        hooks.timing = { event in if event.stage == .turnFinished, event.detail == "answered" { answered.update { $0 += 1 } } }
+        (hooks.observer, hooks.executor, hooks.silent) = (NotepadInFront(), HandsThatOnlyCount(), true)
+        hooks.playback = SoundPlaying(false)
+        hooks.wakeClock = RoomWakeClock(clock)
+        assembly.use(hooks)
+        assembly.applyWakeNow(WakeSettings(isEnabled: false, followUpEnabled: true))
+        await assembly.start()
+        #expect(assembly.wakeStateForTest().idle)
+        // The room is quiet until the session listens: a microphone opened ahead of it does not wait for ever, and a busy computer is slow.
+        #expect(await assembly.listenForTheBar())
+        clock.goOn(until: .milliseconds(2_400))
+        await waitWhile { answered.value == 0 }
+        let openings = recording.openedSpans.count
+        let talking = Task {
+            for step in 1...570 where !Task.isCancelled {
+                clock.goOn(until: .milliseconds(2_400 + 100 * step))
+                try? await Task.sleep(for: .milliseconds(5))
+            }
+        }
+        defer { talking.cancel() }
+        await waitWhile { answered.value == 1 }
+        #expect(answered.value == 2 && left.value.isEmpty && recording.openedSpans.count == openings, "the microphone of the request did not open again")
+        assembly.applyWakeNow(WakeSettings(isEnabled: false, followUpEnabled: false))
+        await waitWhile { !assembly.wakeStateForTest().idle }
+        #expect(assembly.wakeStateForTest().idle)
+        await assembly.stop()
+        await recording.stop()
+    }
+
+    @Test("a press with nothing said, and a request that ran, both bring the listening for the name back", arguments: [true, false])
+    @MainActor func theListeningComesBack(nothingSaid: Bool) async throws {
+        let assembly = makeAssembly(AgentTestAudioInput(recording: AgentTestWAV(samples: [Int16](repeating: 0, count: 1_600))))
+        defer { assembly.stopWake() }
+        var hooks = WindowsSessionAssembly.TestHooks()
+        (hooks.router, hooks.observer) = (RecordingRouter(), NotepadInFront())
+        hooks.recognizer = WindowsParakeetProvider(hear: { _ in "" }, reserve: nil)
+        assembly.use(hooks)
+        assembly.applyWakeNow(WakeSettings(isEnabled: true, phrases: ["Versailles"], preferredLanguages: ["pt-BR"]))
+        await assembly.start()
+        if nothingSaid {
+            #expect(await assembly.listenForTheBar())
+            #expect(assembly.wakeStateForTest().busy, "one microphone at a time")
+            await assembly.endListening()
+        } else {
+            await assembly.submitText("abre a Calculadora")
+        }
+        await waitWhile { assembly.wakeStateForTest().busy }
+        #expect(!assembly.wakeStateForTest().busy)
+        await assembly.stop()
+    }
+
+    @MainActor private func makeAssembly(_ microphone: AgentTestAudioInput) -> WindowsSessionAssembly {
+        WindowsSessionAssembly(
+            secrets: InMemorySecretStore(),
+            configurationStore: ConfigurationStore(fileURL: FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)),
+            microphone: microphone, presence: { SessionPresence(observe: { _ in {} }, read: { .init(locked: false, onScreen: true) }) })
+    }
+
     @Test func aWakeRefusalLogKeepsTheReasonAndCountButNeverTheWords() {
         let secret = "frase particular que não pode vazar"
         let line = ShortcutTrace.transcriptLine(.wake, secret, reason: "notARequest")
@@ -103,8 +175,6 @@ struct WindowsSessionWakeTests {
             microphone: AgentTestAudioInput(recording: AgentTestWAV(samples: [])),
             presence: { SessionPresence(observe: { _ in {} }, read: { .init(locked: false, onScreen: true) }) })
         #expect(assembly.wakeListeningProblem() == nil)
-        // The end of the request is told to the listening a moment after it.
-        await waitWhile { await !assembly.wakeIsAtRest() }
         #expect(await assembly.wakeIsAtRest())
         #expect(!assembly.hasWakeController)
         assembly.stopWake()

@@ -77,8 +77,8 @@ extension WindowsSessionAssembly {
         var hearing: Task<Void, Never>?
         /// The recognizer is on this computer, and knows the person's language: it may hear what nobody asked to be heard.
         var hearsHere = false
-        /// The microphone left open after a request, while there is a session.
-        var conversation: OpenConversation?
+        /// The request of the person that runs, whatever the session.
+        var requests: RequestUnderWay?
         /// "Sim", "não" and "para" are understood on this computer.
         var hearsAnswers = false
         /// The keys that open the bar, as they are written.
@@ -318,12 +318,14 @@ extension WindowsSessionAssembly {
         let (before, called) = stateLock.withLock { (voiceState.following, voiceState.called) }
         before?.cancel()
         noteSession(.stateChanged(.idle))
-        let conversation = called.map { openConversation(over: $0, coordinator) }
-        stateLock.withLock { voiceState.conversation = conversation }
+        let requests = requests
+        let conversation = called.map { openConversation(over: $0, coordinator, requests) }
         let following = Task { [weak self] in
             for await event in events {
                 self?.noteSession(event)
+                // In this order: whether the conversation goes on is known by then.
                 await conversation?.handle(event)
+                await requests.handle(event)
             }
             await conversation?.end()
         }
@@ -360,7 +362,7 @@ extension WindowsSessionAssembly {
         voice.volume.giveBackBeforeQuitting()
     }
 
-    private func openConversation(over called: CalledVoiceIO, _ coordinator: SessionCoordinator) -> OpenConversation {
+    private func openConversation(over called: CalledVoiceIO, _ coordinator: SessionCoordinator, _ requests: RequestUnderWay) -> OpenConversation {
         OpenConversation(
             voice: called,
             session: .init(listen: { [uiOverlay] in
@@ -368,12 +370,9 @@ extension WindowsSessionAssembly {
                     await coordinator.listenAgain()
                 }
             }, close: { await coordinator.endListening() },
-            hearsHere: { [weak self] in self?.stateLock.withLock { self?.voiceState.hearsHere } == true },
-            tellHow: { [weak self] in
-                guard let self, await coordinator.state == .idle, uiOverlay?.hasAnAnswer != true else { return }
-                await overlay.show(state: .interrupted, detail: Self.howToSpeakAgain())
-            }),
-            window: { OpenConversation.window(of: .load()) },
+            hearsHere: { [weak self] in self?.hearsHere == true },
+            tellHow: { [weak self] in await self?.tellHowToSpeakAgain(coordinator) }, over: { await requests.conversationEnded() }),
+            window: { WakeSettings.load().listeningDuration },
             // A tap of the shortcut is no speech: the sound stays as it is until it is known to be held.
             volume: { [volume = voice.volume] in
                 guard $0 else { return volume.listeningEnded() }
@@ -396,8 +395,26 @@ extension WindowsSessionAssembly {
         await leaveConversation()
     }
 
-    /// "Continuar ouvindo depois do pedido", or the name, was turned on or off.
-    func followUpChanged() async { await stateLock.withLock { voiceState.conversation }?.windowChanged() }
+    /// The recognizer on this computer knows the person's language: it may hear what nobody asked to be heard.
+    /// A model found to be damaged no longer does.
+    var hearsHere: Bool {
+        let (hears, isTest) = stateLock.withLock { (voiceState.hearsHere, test.recognizer != nil) }
+        return hears && (isTest || voiceModels.inUse != nil)
+    }
+    var requests: RequestUnderWay {
+        stateLock.withLock {
+            if let requests = voiceState.requests { return requests }
+            let requests = makeRequestUnderWay()
+            voiceState.requests = requests
+            return requests
+        }
+    }
+
+    /// Not over an answer, a question or an error: they say by themselves what to do now.
+    func tellHowToSpeakAgain(_ coordinator: SessionCoordinator) async {
+        guard await coordinator.state == .idle, uiOverlay?.hasAnAnswer != true else { return }
+        await overlay.show(state: .interrupted, detail: Self.howToSpeakAgain())
+    }
 
     /// The microphone does not stay open, or could not: what the pill says then.
     static func howToSpeakAgain(preferredLanguages: [String] = Locale.preferredLanguages) -> String {
@@ -437,19 +454,32 @@ extension WindowsSessionAssembly {
 
     // MARK: - What the app asks
 
-    /// Starts a voice listening turn.
-    public func startListening(held: Bool = false) async {
+    /// "Ativar escuta": listens, and goes on listening after each request until it is told otherwise.
+    public func startListening() async {
+        await requests.begins(opensMicrophone: true)
+        await listen(conversation: true)
+    }
+
+    /// Starts a voice listening turn, of a request that began.
+    private func listen(held: Bool = false, conversation: Bool = false) async {
         await ensureSession()
         if let trouble = await whyItCannotHear() {
             // The shortcut and the bar may have opened it ahead.
             await listening.closeIfUnused()
+            await requests.cameBack(goesOn: false)
             return say(trouble)
         }
-        await wakeRequestStarted(opensMicrophone: true)
-        watchWakeTurn(session: currentSession())
         lastVoiceTrouble.forget()
-        stateLock.withLock { voiceState.called }?.press(held: held)
+        stateLock.withLock { voiceState.called }?.press(held: held, conversation: conversation)
         await currentSession()?.beginListening(locale: nil)
+        await requests.cameBack(goesOn: false)
+    }
+
+    /// Words of the person that are a request already, said with the shortcut.
+    func run(_ said: Transcript) async {
+        await requests.begins(opensMicrophone: true)
+        await currentSession()?.runTurn(transcript: said)
+        await requests.cameBack(goesOn: true)
     }
 
     /// There is a recognizer for what the person says.
@@ -458,6 +488,8 @@ extension WindowsSessionAssembly {
     /// The bar opened to speak or type: listens at once, unless a request is under way. False: nothing is listening.
     @discardableResult
     public func listenForTheBar(held: Bool = false) async -> Bool {
+        // Now, and not when the session is ready: the person speaks with the key.
+        await requests.begins(opensMicrophone: true)
         // A held shortcut already opened it on key down. A plain invocation may still be waiting for the first session.
         let opening = !held && hearsSpeech ? Task { await listening.openAhead(WindowsHoldToTalk.inputOfARequest) } : nil
         await ensureSession()
@@ -465,9 +497,10 @@ extension WindowsSessionAssembly {
         guard let state = await currentSession()?.state, [.idle, .interrupted, .error].contains(state), hearsSpeech else {
             await opening?.value
             await listening.closeIfUnused()
+            await requests.cameBack(goesOn: false)
             return false
         }
-        await startListening(held: held)
+        await listen(held: held)
         return await currentSession()?.state == .listening
     }
 
@@ -543,6 +576,7 @@ extension WindowsSessionAssembly {
     func leaveConversation() async {
         stateLock.withLock { voiceState.called }?.endConversation()
         await endListening()
+        await endTheWindow()
     }
 
     /// Stops voice listening (and any active turn) back to idle.
@@ -555,7 +589,8 @@ extension WindowsSessionAssembly {
         if await currentSession()?.state == .listening {
             await stopListening()
         } else {
-            await startListening()
+            await requests.begins(opensMicrophone: true)
+            await listen()
         }
     }
 

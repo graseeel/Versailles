@@ -161,6 +161,7 @@ public final class WindowsSessionAssembly: @unchecked Sendable {
         }
         await stopPresence()
         stopFollowing()
+        await requests.leave()
         stopWake()
         if let current {
             await answerSettles()
@@ -322,9 +323,9 @@ public final class WindowsSessionAssembly: @unchecked Sendable {
     /// addressed to the assistant).
     public func submitText(_ text: String) async {
         guard let (transcript, session) = await typed(text) else { return }
-        await wakeRequestStarted(opensMicrophone: false)
-        watchWakeTurn(session: session)
+        await requests.begins(opensMicrophone: false)
         await session.runTurn(transcript: transcript)
+        await requests.cameBack(goesOn: true)
     }
 
     func typed(_ text: String) async -> (Transcript, SessionCoordinator)? {
@@ -348,5 +349,6 @@ public final class WindowsSessionAssembly: @unchecked Sendable {
     /// Immediately interrupts the active turn or listening state.
     public func interrupt() async {
         await currentSession()?.interrupt(source: .ui)
+        await endTheWindow()
     }
 }

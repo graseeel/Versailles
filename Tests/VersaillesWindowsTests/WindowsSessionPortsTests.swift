@@ -57,6 +57,30 @@ struct WindowsSessionPortsTests {
         }
     }
 
+    /// The rest of the conversation knows the default browser and mail that the router knows, and not only the catalog of apps.
+    @Test func theSessionKnowsWhatTheRouterKnows() async throws {
+        let bench = try await SessionBench([.jev(), .anthropic()]), session = await bench.assembly.makeSession()
+        let own = try #require(Mirror(reflecting: session).children.first { $0.label == "applicationResolver" })
+        let resolver = try #require(find(DefaultBrowserApplicationResolver.self, in: own.value, depth: 2),
+                                      "the session's own resolver is the router's kind")
+        let routerResolver = try #require(bench.router.engine.fastPath.appResolver)
+        if let browser = routerResolver.defaultBrowser() {
+            #expect(resolver.defaultBrowser()?.bundleID == browser.bundleID, "the same default browser")
+        }
+        if let mail = routerResolver.defaultMailApplication() {
+            #expect(resolver.defaultMailApplication()?.bundleID == mail.bundleID, "the same default mail")
+        }
+    }
+
+    /// The observer knows this program and its own process: its windows are the assistant's own on this computer too.
+    @Test func theObserverKnowsItsOwnWindows() async throws {
+        let bench = try await SessionBench([.jev(), .anthropic()])
+        let configuration = try #require(find(ScreenObserverConfiguration.self, in: bench.assembly.screenObserver))
+        #expect(configuration.ownProcessID == ProcessInfo.processInfo.processIdentifier)
+        let ownBundle = try #require(processAppRef(pid: ProcessInfo.processInfo.processIdentifier).bundleID)
+        #expect(configuration.ownBundleIdentifiers.contains(ownBundle))
+    }
+
     /// The applications that are open, one per program, the app in front among them: for a new item that the one in front does not make.
     @Test func theOpenApplicationsOfASession() async throws {
         let bench = try await SessionBench([.jev(), .anthropic()]), session = await bench.assembly.makeSession()

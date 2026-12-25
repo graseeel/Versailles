@@ -124,7 +124,10 @@ public final class WindowsSessionAssembly: @unchecked Sendable {
             primary: WindowsCredentialStore(),
             fallback: EnvironmentSecretStore()
         )
-        var observation = ScreenObserverConfiguration()
+        // Its own windows are its own by the program as well: the ones of another copy of it, or of the terminal it runs in.
+        var observation = ScreenObserverConfiguration(
+            ownProcessID: ProcessInfo.processInfo.processIdentifier,
+            ownBundleIdentifiers: Set(accessibility.ownProcessIDs.compactMap { processAppRef(pid: $0).bundleID }))
         // As in the Mac app: the first notification is often only the start of a change.
         observation.notificationsEndWait = false
         screenObserver = ScreenObserver(accessibilityReader: accessibility, screenSource: screen, configuration: observation)
@@ -269,7 +272,8 @@ public final class WindowsSessionAssembly: @unchecked Sendable {
         )
         connectScreen(to: &dependencies)
         connectVoice(to: &dependencies)
-        return SessionCoordinator(dependencies: dependencies, configuration: sessionConfiguration(), applicationResolver: catalog, system: .windows)
+        return SessionCoordinator(dependencies: dependencies, configuration: sessionConfiguration(), applicationResolver: namedApplications(),
+                                  system: .windows)
     }
 
     func sessionConfiguration() -> SessionCoordinatorConfiguration {

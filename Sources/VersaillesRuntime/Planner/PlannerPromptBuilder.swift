@@ -405,7 +405,7 @@ public struct PlannerPromptBuilder: Sendable {
 
     private static let linuxRule = """
 
-        - This computer runs Linux with the GNOME desktop, not macOS: use its shortcuts. home and end go to the ends of a line, ctrl+home and ctrl+end to those of a text; f2 renames, f11 is full screen, alt+f4 closes the window. The key delete is Backspace and forward-delete is Del.
+        - This computer runs Linux with the GNOME desktop, not macOS: use its shortcuts. home and end go to the ends of a line, ctrl+home and ctrl+end to those of a text; f2 renames, f11 is full screen, ctrl+fn+f maximizes the window, ctrl+fn+left and ctrl+fn+right put it on half of the screen, alt+f4 closes it. The key delete is Backspace and forward-delete is Del.
         - There is no Super key here, and ctrl does not replace it. Three keys do its work: press print-screen saves a picture of the whole screen in Pictures, press show-desktop shows the desktop, press start-menu opens the overview, where programs are searched for. To start an app write open "NAME" (files: open "Files"; system settings: open "Settings"). To lock the computer or run a command, write only this one line, with the reason in the user's language: cannot "REASON"
         """
 

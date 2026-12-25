@@ -78,6 +78,10 @@ private func snapshot(named name: String?) -> AccessibilitySnapshot? {
 
 private func canonicalizeExpected(_ line: String) -> String {
     var result = line
+    #if os(Linux)
+    // "Maximiza esta janela": there it is not going full screen.
+    if result == "press cmd+ctrl+f" { return "press ctrl+fn+f" }
+    #endif
     let map: [(String, String)] = [
         ("press pagedown", "press page-down"),
         ("press pageup", "press page-up"),

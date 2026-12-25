@@ -629,9 +629,12 @@ final class AccessibilityBus: Sendable {
         "object:property-change:accessible-value", "window",
     ]
 
-    /// Asks the programs to tell what changes in them, until `task` ends: they only do it, and only cost, while somebody asks.
-    func changes(of process: Int32?, _ heard: @escaping @Sendable (AccessibilityChange.Kind, String) -> Void) async -> [SessionBus.Subscription] {
-        guard let bus = try? await connection.bus() else { return [] }
+    /// Asks the programs to tell what changes in them, while what it returns is held: they only do it, and only cost, while
+    /// somebody asks. `isKnown` is whether the one of `process` was found; without it, every program is heard.
+    func changes(
+        of process: Int32?, _ heard: @escaping @Sendable (AccessibilityChange.Kind, String) -> Void
+    ) async -> (held: [SessionBus.Subscription], isKnown: Bool) {
+        guard let bus = try? await connection.bus() else { return ([], false) }
         var program: String?
         if let process {
             program = await together(await programs()) { ($0, await self.process(of: $0)) }.first { $0.1 == process }?.0.program
@@ -654,7 +657,7 @@ final class AccessibilityBus: Sendable {
             for event in Self.events { _ = try? await registry(isListening ? "RegisterEvent" : "DeregisterEvent", event, on: bus) }
         }
         await connection.listen(1, tell)
-        return subscriptions + [SessionBus.Subscription { [connection] in Task { await connection.listen(-1, tell) } }]
+        return (subscriptions + [SessionBus.Subscription { [connection] in Task { await connection.listen(-1, tell) } }], program != nil)
     }
 
     private func registry(_ method: String, _ event: String, on bus: SessionBus) async throws {

@@ -1,6 +1,7 @@
 import Testing
 import VersaillesCore
 import VersaillesPlatform
+import VersaillesRuntime
 @testable import VersaillesLinux
 
 @Suite("The text of a field, whatever objects hold its parts")
@@ -82,9 +83,16 @@ struct FieldTextTests {
         #expect(field.selection([Self.root: 8..<12]) == 8..<12)
     }
 
+    @Test func onlyTheTwoItemsOfFullScreenAreTheShells() {
+        #expect(LinuxWindowCommand.entersFullScreen(ScreenIntentResolver.fullScreenMenuTitles(enter: true)) == true)
+        #expect(LinuxWindowCommand.entersFullScreen(ScreenIntentResolver.fullScreenMenuTitles(enter: false)) == false)
+        #expect(LinuxWindowCommand.entersFullScreen(["Delete"]) == nil)
+    }
+
     @Test func halfOfTheScreenIsSuperAndAnArrow() throws {
         #expect(try LinuxInputDriver.symbols(for: KeyCombo(key: "left", modifiers: [.control, .function])) == [0xFFEB, 0xFF51])
         #expect(try LinuxInputDriver.symbols(for: KeyCombo(key: "right", modifiers: [.control, .function])) == [0xFFEB, 0xFF53])
+        #expect(try LinuxInputDriver.symbols(for: KeyCombo(key: "f", modifiers: [.control, .function])) == [0xFFEB, 0xFF52])
         #expect(try LinuxInputDriver.symbols(for: KeyCombo(key: "left", modifiers: [.control])) == [0xFFE3, 0xFF51])
     }
 }

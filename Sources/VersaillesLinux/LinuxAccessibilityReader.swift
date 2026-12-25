@@ -15,6 +15,8 @@ public final class LinuxAccessibilityReader: AccessibilityReader, @unchecked Sen
     private let lock = NSLock()
     /// The last windows read: the object of each and its number in the shell.
     private var homes: [Accessible: UInt64] = [:]
+    /// The programs whose changes are being told, and how many listen to each.
+    private var listenedTo: [Int32: Int] = [:]
     /// Where the keyboard was in the last reading. Asked first, and searched for only when it is not there any more.
     private var lastFocus: Accessible?
 
@@ -367,16 +369,21 @@ public final class LinuxAccessibilityReader: AccessibilityReader, @unchecked Sen
         if let app, ownProcessIDs.contains(app.pid) { return AsyncStream { $0.finish() } }
         return AsyncStream { continuation in
             let listening = Task { [bus] in
-                let subscriptions = await bus.changes(of: app?.pid) { kind, _ in
+                let listening = await bus.changes(of: app?.pid) { kind, _ in
                     continuation.yield(AccessibilityChange(kind: kind, app: app, at: Date()))
                 }
+                let known = listening.isKnown ? app?.pid : nil
+                if let known { lock.withLock { listenedTo[known, default: 0] += 1 } }
                 // Held until the stream is let go of.
                 while !Task.isCancelled { try? await Task.sleep(for: .seconds(3600 * 24)) }
-                withExtendedLifetime(subscriptions) {}
+                if let known { lock.withLock { listenedTo[known, default: 1] -= 1 } }
+                withExtendedLifetime(listening.held) {}
             }
             continuation.onTermination = { _ in listening.cancel() }
         }
     }
+
+    public func observesChanges(of app: AppRef) -> Bool? { lock.withLock { listenedTo[app.pid, default: 0] > 0 } }
 }
 
 /// The parts of `rect` outside `cover`.

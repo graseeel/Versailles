@@ -338,6 +338,18 @@ const METHODS = {
         Main.activateWindow(this._window(id));
     },
 
+    /** Puts a window in full screen or takes it out. False when there was nothing to take out: a page or a program may still
+     *  fill its own window, and it leaves that with Esc. `byKey` is for browsers: Chrome taken out by the shell leaves its
+     *  notice about Esc on the screen for good, and in other programs F11 may be something else. */
+    async FullScreen({id, on, byKey}) {
+        const window = this._window(id);
+        if (!on && !window.is_fullscreen()) return false;
+        if (on) window.make_fullscreen();
+        else if (byKey) await METHODS.Keys.call(this, {symbols: [Clutter.KEY_F11]});
+        else window.unmake_fullscreen();
+        return true;
+    },
+
     /** Brings a program to the front, opening it first when it is not open. The shell gives it the right to come to the front;
      *  opened by another program, Wayland leaves it behind the others. */
     async Open({app}) {

@@ -757,6 +757,9 @@ public final class WindowsSessionAssembly: @unchecked Sendable {
         engine.citedApplications = CitedApplicationFinder(
             applications: resolver, openBundleIDs: { WindowsApplicationController.openIdentities() })
         engine.onScreenIntent = { report in WindowsTrace.log(report.logLine) }
+        #if os(Linux)
+        engine.menuCommand = LinuxWindowCommand()
+        #endif
         engine.onOrdinalGiveUp = { report in WindowsTrace.log(report.logLine) }
         engine.onStageText = { stage, text in ShortcutTrace.transcripts.record(stage, text) }
         return WindowsInvokedRouter(engine: engine, agent: agentIdentity())

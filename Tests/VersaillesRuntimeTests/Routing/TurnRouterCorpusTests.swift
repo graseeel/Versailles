@@ -81,6 +81,10 @@ private let typedOnTheScreen = ["escreve 'reunião cancelada' no campo de notas"
 /// Same legacy-spelling map as the FastPath corpus harness.
 private func canonicalizeExpected(_ line: String) -> String {
     var result = line
+    #if os(Linux)
+    // "Maximiza esta janela": there it is not going full screen.
+    if result == "press cmd+ctrl+f" { return "press ctrl+fn+f" }
+    #endif
     let map: [(String, String)] = [
         ("press pagedown", "press page-down"),
         ("press pageup", "press page-up"),

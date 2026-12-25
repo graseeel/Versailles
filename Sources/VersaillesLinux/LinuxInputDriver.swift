@@ -1,6 +1,7 @@
 import Foundation
 import VersaillesCore
 import VersaillesPlatform
+import VersaillesRuntime
 
 /// Moves the mouse and types through the shell: on Wayland no other program may.
 public final class LinuxInputDriver: InputDriver, @unchecked Sendable {
@@ -93,7 +94,7 @@ public final class LinuxInputDriver: InputDriver, @unchecked Sendable {
             (x, y) = (min(max(point.x, -100_000), 100_000), min(max(point.y, -100_000), 100_000))
         }
     }
-    private struct Keys: Encodable, Sendable { var symbols: [UInt32] }
+    struct Keys: Encodable, Sendable { var symbols: [UInt32] }
     private struct Text: Encodable, Sendable { var text: String }
 
     private static func number(_ button: MouseButton) -> Int { button == .left ? 1 : button == .right ? 3 : 2 }
@@ -160,6 +161,7 @@ public final class LinuxInputDriver: InputDriver, @unchecked Sendable {
         // Half of the screen: Super and an arrow.
         case ("left", [.control, .function]): ("half-left", [])
         case ("right", [.control, .function]): ("half-right", [])
+        case ("f", [.control, .function]): ("maximize", [])
         case ("delete", [.command, .option]): ("forward-delete", [.shift])
         case ("up", [.command]): ("home", [.control])
         case ("down", [.command]): ("end", [.control])
@@ -178,7 +180,7 @@ public final class LinuxInputDriver: InputDriver, @unchecked Sendable {
         if !chord.modifiers.isDisjoint(with: [.control, .command]) { symbols.append(0xFFE3) }
         if chord.modifiers.contains(.option) { symbols.append(0xFFE9) }
         if chord.modifiers.contains(.shift) { symbols.append(0xFFE1) }
-        if ["show-desktop", "minimize", "half-left", "half-right"].contains(chord.key) { symbols.append(0xFFEB) }
+        if ["show-desktop", "minimize", "maximize", "half-left", "half-right"].contains(chord.key) { symbols.append(0xFFEB) }
         return symbols + [try symbol(for: chord.key)]
     }
 
@@ -190,7 +192,7 @@ public final class LinuxInputDriver: InputDriver, @unchecked Sendable {
             "left-bracket": 0x5B, "right-bracket": 0x5D, "semicolon": 0x3B, "quote": 0x27, "grave": 0x60,
             "media-play-pause": 0x1008_FF14, "media-next": 0x1008_FF17, "media-previous": 0x1008_FF16,
             "volume-up": 0x1008_FF13, "volume-down": 0x1008_FF11, "volume-mute": 0x1008_FF12,
-            "print-screen": 0xFF61, "show-desktop": 0x64, "minimize": 0x68, "half-left": 0xFF51, "half-right": 0xFF53, "start-menu": 0xFFEB,
+            "print-screen": 0xFF61, "show-desktop": 0x64, "minimize": 0x68, "maximize": 0xFF52, "half-left": 0xFF51, "half-right": 0xFF53, "start-menu": 0xFFEB,
         ]
         if let symbol = named[key] { return symbol }
         if key.count == 1, let letter = key.lowercased().first, let code = letter.asciiValue, letter.isLetter || letter.isNumber { return UInt32(code) }
@@ -211,5 +213,35 @@ public final class LinuxInputDriver: InputDriver, @unchecked Sendable {
             }
         }
         return symbols
+    }
+}
+
+/// What the Window menu does on the Mac for the window in front: the shell does it here, for any program. As keys, F11 is a
+/// switch that could enter instead of leaving, and Esc takes few programs out of full screen.
+struct LinuxWindowCommand: MenuCommandPressing {
+    private let shell = GnomeShell()
+    private struct FullScreen: Encodable, Sendable { var id: UInt64, on: Bool, byKey: Bool }
+
+    func pressMenuItem(titledAnyOf titles: [String], in app: AppRef, timeout: Duration) async -> MenuCommandOutcome {
+        guard let on = Self.entersFullScreen(titles), let window = try? await shell.state().front, window.pid == app.pid,
+              (try? await shell.call(
+                "FullScreen", FullScreen(id: window.id, on: on, byKey: KnownApplications.isBrowser(app.bundleID)), as: Bool.self)) == true
+        else { return .notPressed }
+        return .pressed
+    }
+
+    /// Nil when the item is another one: no program has a menu bar to look for it in.
+    static func entersFullScreen(_ titles: [String]) -> Bool? {
+        [true, false].first { ScreenIntentResolver.fullScreenMenuTitles(enter: $0) == titles }
+    }
+
+    func pressMenuItem(
+        titledAnyOf titles: [String], inSubmenuTitledAnyOf submenus: [String], in app: AppRef, timeout: Duration
+    ) async -> MenuCommandOutcome {
+        guard let side = ["Left", "Right"].first(where: titles.contains)?.lowercased(),
+              let window = try? await shell.state().front, window.pid == app.pid,
+              let symbols = try? LinuxInputDriver.symbols(for: KeyCombo(key: side, modifiers: [.control, .function])),
+              (try? await shell.call("Keys", LinuxInputDriver.Keys(symbols: symbols))) != nil else { return .notPressed }
+        return .pressed
     }
 }

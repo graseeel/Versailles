@@ -509,8 +509,13 @@ public struct CommandGrammar: Sendable {
         case "minimiza esta janela", "minimize this window", "minimiza a janela":
             return combo("m", [.command])
         case "maximiza esta janela", "maximize this window", "maximiza a janela":
+            #if os(Linux)
+            // Not full screen, as it is on the Mac: the window fills the screen and keeps its bar. The Mac's keys for "Fill".
+            return combo("f", [.control, .function])
+            #else
             // Full-screen toggle: cmd+ctrl+f (fastpath.md corpus).
             return combo("f", [.command, .control])
+            #endif
         case "seleciona tudo", "select all":
             return combo("a", [.command])
         case "salva o arquivo", "save the file":

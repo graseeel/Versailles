@@ -40,14 +40,18 @@ public actor WindowsSettings {
         /// The person's yes to the notice about their Claude plan.
         var acceptsClaudeRisk: @Sendable () async -> Bool = { false }
         /// Where the Claude subscription stands: accepted, installed, signed in, ready.
-        var claudeState: @Sendable () async -> ClaudeCodeSubscriptionModel.State = { await ClaudeCodeSubscriptionModel().state() }
+        var claudeState: @Sendable () async -> ClaudeCodeSubscriptionModel.State = {
+            await ClaudeCodeSubscriptionModel(consent: ClaudeCodeRiskConsent()).state()
+        }
         /// Shows the risk notice again, without accepting or withdrawing anything.
         var showClaudeNotice: @Sendable () async -> Void = {}
         /// Withdraws the acceptance: the provider stops at once.
-        var revokeClaudeRisk: @Sendable () async -> Void = { await ClaudeCodeSubscriptionModel().revokeRisk() }
+        var revokeClaudeRisk: @Sendable () async -> Void = {
+            await ClaudeCodeSubscriptionModel(consent: ClaudeCodeRiskConsent()).revokeRisk()
+        }
         /// One short real request through the person's Claude Code; counts toward the plan's usage limit.
         var testClaude: @Sendable (String) async -> ClaudeCodeSubscriptionModel.TestResult = { model in
-            await ClaudeCodeSubscriptionModel().testConnection(model: model)
+            await ClaudeCodeSubscriptionModel(consent: ClaudeCodeRiskConsent()).testConnection(model: model)
         }
         var setSilent: @Sendable (Bool) async -> Void = { _ in }
         /// Called after "Keep voice always ready" changes so a loaded engine arms or cancels its idle unload.

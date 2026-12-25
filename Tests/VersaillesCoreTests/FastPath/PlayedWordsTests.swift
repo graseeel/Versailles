@@ -137,4 +137,10 @@ struct PlayedWordsTests {
         ("pausa", false), ("pause", false), ("pausa a música", false), ("fecha a aba", false),
     ])
     func stops(text: String, stops: Bool) { #expect(StopPhrases.stopsTheAssistant(text) == stops) }
+
+    @Test("only being told to stop listening ends a conversation", arguments: [
+        ("Pare de ouvir.", true), ("para de ouvir", true), ("Pode parar de ouvir", true), ("Stop listening.", true),
+        ("para", false), ("stop", false), ("pare de rolar", false), ("pare de ouvir música", false), ("stop listening to music", false),
+    ])
+    func endsTheConversation(text: String, ends: Bool) { #expect(StopPhrases.endsTheConversation(text) == ends) }
 }

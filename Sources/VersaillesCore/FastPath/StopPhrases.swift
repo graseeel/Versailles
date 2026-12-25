@@ -91,6 +91,15 @@ public enum StopPhrases: Sendable {
         bareStop(TextNormalizer.normalize(text), config: .default).map(assistantStopWords.contains) == true
     }
 
+    /// What a person says to end a conversation left open. "Para" is only about the request that runs. The Mac's panel reads the same
+    /// phrases from its own list.
+    private static let endOfConversation: Set<String> = [
+        "pare de ouvir", "para de ouvir", "parar de ouvir", "pode parar de ouvir", "stop listening",
+    ]
+    public static func endsTheConversation(_ text: String) -> Bool {
+        endOfConversation.contains(TextNormalizer.words(TextNormalizer.normalize(text)).joined(separator: " "))
+    }
+
     /// Whether `text`, said in silence while a request runs, stops it and asks for nothing else: "cancela isso", "interrompe tudo, por favor",
     /// "espera um pouco", "para o que você está fazendo". "Pausa" is the player's. "Cancela a reunião de amanhã" and "cancela isso e abre o
     /// Notas" are requests.

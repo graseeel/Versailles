@@ -3,22 +3,6 @@ import VersaillesCore
 import VersaillesPlatform
 import VersaillesRuntime
 
-/// Event-driven wait for an application the turn opened to come to the front.
-/// Polls the Win32 foreground window; no fixed sleeps beyond the 50 ms tick.
-public struct WindowsFrontApplicationWaiter: FrontApplicationWaiting {
-    public init() {}
-
-    public func waitUntilFront(_ app: AppRef, timeout: Duration) async -> Bool {
-        let clock = ContinuousClock()
-        let deadline = clock.now.advanced(by: timeout)
-        while true {
-            if foregroundWindowSummary()?.pid == app.pid { return true }
-            if clock.now >= deadline || Task.isCancelled { return false }
-            try? await Task.sleep(nanoseconds: 50_000_000)
-        }
-    }
-}
-
 // The ports of the screen, of the applications and of the gate.
 extension WindowsSessionAssembly {
     /// What the screen keeps from one session to the next. Under `stateLock`.
@@ -101,6 +85,7 @@ extension WindowsSessionAssembly {
     /// person ends the phrase.
     public func personCalled() {
         DispatchQueue.global(qos: .utility).async { _ = hiddenRects() }
+        readApplications()
     }
 
     // MARK: - Applications

@@ -447,10 +447,12 @@ public actor SessionCoordinator {
     /// The request is for a place of the media: a model that took it over does not click on the picture for it, but once, when the
     /// media may not have been started.
     private var turnSeeksAPlace = false
-    /// A pause button, or the bar, was on some screen of this request: a click on the picture would only pause the media.
+    /// The media was seen or heard to play on some screen of this request, or nobody can say that it does not: a click on the picture would
+    /// only pause it.
     private var turnSawItStarted = false
-    /// What the request acts on when a model took it over because it was not on screen: once it comes up, no model is needed.
-    private var turnAwaitsItsBar: PlayerControls.Need?
+    /// A model took the request over because the bar was not on screen: once it comes up, no model is needed. So much forward or back waits
+    /// for it only until a step that may have moved the media.
+    private var turnAwaitsItsBar = false
     /// A time forward or back that a model took over: the request ends when the bar has gone that far.
     private var turnSkip: MediaSkip?
     /// The page in front found carrying instructions aimed at the agent (`SuspiciousPagePolicy`): read from
@@ -1448,7 +1450,7 @@ public actor SessionCoordinator {
         if !transcript.isFinal {
             // The draft starts from the words the final will be read as.
             let isAnswer = pendingConfirmation != nil || openQuestion != nil
-            await handlePartialTranscript(isAnswer ? transcript : FastPathEngine().restored(transcript))
+            await handlePartialTranscript(isAnswer ? transcript : FastPathEngine().withoutCourtesy(FastPathEngine().restored(transcript)))
             return
         }
 
@@ -1662,9 +1664,9 @@ public actor SessionCoordinator {
             && dependencies.recentRequest.conversation.mayAnswer(transcript.text, locale: transcript.locale, now: timeSource.now())
         let heard = continuedQuestion == nil && !goesOn && whichOne == nil
             ? FastPathEngine().restored(said, inABrowser: applicationResolver?.isBrowserInFront()) : said
-        // "mais 10" right after a skip: from here on, the request is the whole one it stands for.
-        let transcript = whichOne?.transcript ?? (continuedQuestion != nil || pausesPlayer || goesOn ? heard : FastPathEngine().wholeRequest(
-            heard, after: dependencies.recentRequest.line(now: timeSource.now())) ?? heard)
+        // "mais 10" right after a skip: from here on, the request is the whole one it stands for. "Por gentileza" is no part of it.
+        let transcript = whichOne?.transcript ?? (continuedQuestion != nil || pausesPlayer || goesOn ? heard : FastPathEngine().withoutCourtesy(
+            FastPathEngine().wholeRequest(heard, after: dependencies.recentRequest.line(now: timeSource.now())) ?? heard))
 
         // Only a new turn replaces the person's request: a "sim"/"não" to a confirmation, or a stop, is not a
         // request, and the turn's next steps keep being judged with the original words (rodada 4).
@@ -2701,7 +2703,7 @@ public actor SessionCoordinator {
         turnIsAboutPlayer = false
         turnSeeksAPlace = false
         turnSawItStarted = false
-        turnAwaitsItsBar = nil
+        turnAwaitsItsBar = false
         turnSkip = nil
         noteWhatIsAsked(continuedQuestion == nil && !pausesPlayer ? transcript : nil)
         turnEarlier = whatCameBefore(transcript)
@@ -3049,7 +3051,7 @@ public actor SessionCoordinator {
             // Without a player nor words that name the media, the time may be of something else, and so may the picture clicked on.
             turnSeeksAPlace = need?.isPosition == true
                 && (FastPathEngine().namesTheMedia(transcript) || PlayerControls.player(in: initialObservation.snapshot) != nil)
-            turnSawItStarted = !PlayerControls.mayNotHaveStarted(in: initialObservation.snapshot)
+            turnSawItStarted = need?.isPosition == true ? await mayHaveStarted(on: initialObservation.snapshot) : false
             if let need, PlayerControls.isMissing(need, in: initialObservation.snapshot),
                need != .relativePosition || PlayerControls.player(in: initialObservation.snapshot) != nil {
                 var revealed = false
@@ -3121,11 +3123,11 @@ public actor SessionCoordinator {
                     turnSeeksAPlace = false
                 } else if need.isPosition, PlayerControls.isMissing(need, in: routingObservation.snapshot) {
                     // No bar to click on: the planner looks and acts; a decision among what is there is a guess.
-                    turnSawItStarted = turnSawItStarted || !PlayerControls.mayNotHaveStarted(in: routingObservation.snapshot)
+                    if !turnSawItStarted { turnSawItStarted = await mayHaveStarted(on: routingObservation.snapshot) }
                     diagnose("player bar missing; player=\(player == nil ? "none" : "found") revealed=\(revealed) "
                         + "started=\(turnSawItStarted ? "yes" : "maybe"); asking the text model")
                     await dependencies.router.cancelSpeculation()
-                    turnAwaitsItsBar = need
+                    turnAwaitsItsBar = true
                     await handOffToPlanner(
                         transcript: transcript, turnDeadline: turnDeadline, executedSteps: &executedSteps, generation: generation,
                         note: turnSawItStarted ? PlayerControls.missingBarNote : PlayerControls.notStartedNote)
@@ -3627,7 +3629,7 @@ public actor SessionCoordinator {
             guard activeTurnGeneration == generation else { return true }
             guard let screen = currentObservation, isThere(), let turnID = activeTurnID else { return false }
             // Refused there, it is the model's again.
-            turnAwaitsItsBar = nil
+            turnAwaitsItsBar = false
             diagnose("the bar came up; the place asked for is taken on it")
             return try await routeAndExecute(
                 transcript: transcript, turnID: turnID, observation: screen, preparedRoute: nil, turnDeadline: turnDeadline,
@@ -3637,6 +3639,14 @@ public actor SessionCoordinator {
             launchDetachedTeardownIfActive(generation: generation)
             return true
         }
+    }
+
+    /// Whether the media on `screen` was started already, for all that can be told: a click on its picture would then pause it. With its
+    /// controls away, what the Mac plays and no other tab does is it; and so it counts when nobody can say whether anything plays.
+    private func mayHaveStarted(on screen: AccessibilitySnapshot) async -> Bool {
+        guard PlayerControls.mayNotHaveStarted(in: screen) else { return true }
+        guard let sounds = await dependencies.mediaPlayback?.isAudioPlaying() else { return true }
+        return sounds && !ScreenIntentResolver.anotherMayTakeTheKey(on: screen)
     }
 
     /// A player is drawn, and starts, within a second or two of the click on its picture.
@@ -4024,7 +4034,9 @@ public actor SessionCoordinator {
     private func videoWithoutControls(_ transcript: Transcript, on screen: AccessibilitySnapshot) async -> (video: VideosOnScreen.Video?, isMeant: Bool) {
         guard let request = VideosOnScreen.request(in: transcript) else { return (nil, false) }
         let videos = VideosOnScreen(screen)
-        guard !videos.videos.isEmpty, case let (video?, why) = videos.choose(request, pointer: await pointerForItem(), looks: pointerLeft == nil) else { return (nil, false) }
+        guard !videos.videos.isEmpty else { return (nil, false) }
+        let heard = request.act == .pause ? await dependencies.mediaPlayback?.isAudioPlaying() == true : false
+        guard case let (video?, why) = videos.choose(request, pointer: await pointerForItem(), looks: pointerLeft == nil, heard: heard) else { return (nil, false) }
         return (why == .hiding || videos.move(request.act, on: video) == .hidden ? video : nil, true)
     }
 
@@ -4921,7 +4933,10 @@ public actor SessionCoordinator {
                     if isUnaddressed {
                         switch plannedStep {
                         case .control(.notForIt), .control(.done), .lineError: break
-                        case .answering where !mayBeAnswered, .control(.answer) where !mayBeAnswered: break reading
+                        case .answering where !mayBeAnswered, .control(.answer) where !mayBeAnswered:
+                            // Talk, and not an answer that could not be read.
+                            unreadableLines.removeAll()
+                            break reading
                         case .action, .answering, .control:
                             guard await isStillInFront(routedScreen, generation: generation) else {
                                 diagnose("words in doubt: what was in front is not there any more")
@@ -4985,6 +5000,8 @@ public actor SessionCoordinator {
                     }
 
                     if case let .lineError(lineError) = plannedStep {
+                        // Nobody is told of an answer to words that may not be for the assistant.
+                        if unreadableRepairUsed, isUnaddressed { return await endUnaddressed(refused: true, generation: generation) }
                         if unreadableRepairUsed {
                             // The one new round for an unreadable step is spent: stop here, before anything
                             // after this line runs.
@@ -5194,7 +5211,7 @@ public actor SessionCoordinator {
                         let isOnThePicture = step.origin == .planner && turnSeeksAPlace
                             && PlayerControls.isOnThePicture(step.action, in: currentObservation?.snapshot)
                         if isOnThePicture, pictureClick == nil, !turnSawItStarted, let screen = currentObservation?.snapshot,
-                           PlayerControls.mayNotHaveStarted(in: screen) {
+                           await !mayHaveStarted(on: screen) {
                             diagnose("click on the picture let through: nothing says that the media was started")
                             pictureClick = step.id
                         } else if isOnThePicture {
@@ -5251,6 +5268,10 @@ public actor SessionCoordinator {
                         } == true
                         let mayStartTheMedia = isTheAct || mayStartTheMedia(step.action)
                         let copiesBeforeStep = step.origin == .planner && EndCheck.copies(step.action) ? dependencies.clipboardChanges?() : nil
+                        // So much forward or back counts from where the media is, and this step may move it: the bar that comes up later would do
+                        // it twice. A place of the media stays where it is.
+                        if turnAwaitsItsBar, step.origin == .planner, step.id != pictureClick, !PlayerControls.leavesTheMediaThere(step.action),
+                           PlayerControls.countsFromWhereItIs(transcript) { turnAwaitsItsBar = false }
                         // A local step of a compound request came from no prompt at all: no screen text
                         // went into it, exactly as for the same step on the `.local` route.
                         let flow = await runSingleStep(
@@ -5367,9 +5388,7 @@ public actor SessionCoordinator {
                                 await transition(to: .idle, detail: nil, expectedGeneration: generation)
                                 return
                             }
-                            // A time forward or back counts from where the media is: not again after a step that may have moved it.
-                            if let turnAwaitsItsBar, turnSeeksAPlace, step.origin == .planner,
-                               turnAwaitsItsBar != .relativePosition || pictureClick == step.id || PlayerControls.leavesTheMediaThere(step.action),
+                            if turnAwaitsItsBar, turnSeeksAPlace, step.origin == .planner,
                                await seekWithTheBarThatCameUp(
                                    for: transcript, startedBy: pictureClick == step.id, turnDeadline: turnDeadline,
                                    executedSteps: &executedSteps, generation: generation) { return }
@@ -5480,7 +5499,7 @@ public actor SessionCoordinator {
                 launchDetachedTeardownIfActive(generation: generation)
                 await emitTiming(stage: .turnFinished, detail: cancellationFinishDetail(generation: generation))
                 return
-            } catch VersaillesError.invalidInput where !unreadableLines.isEmpty && !isUnaddressed {
+            } catch VersaillesError.invalidInput where !unreadableLines.isEmpty {
                 // So many unreadable lines in a row that the parser gave the answer up: it ends there, and none of what came between
                 // them is worth keeping.
                 guard !Task.isCancelled, activeTurnGeneration == generation else { return }
@@ -5539,8 +5558,8 @@ public actor SessionCoordinator {
             // Release the consumed stream promptly before starting the next iteration.
             currentStream = nil
             answer?.stop()
-            // Not for it, or an answer with nothing in it.
-            if isUnaddressed { return await endUnaddressed(refused: true, generation: generation) }
+            // Not for it, or an answer with nothing in it. One that could not be read says neither: asked for again, as any other, and unseen.
+            if isUnaddressed, unreadableLines.isEmpty || timeSource.now() >= turnDeadline { return await endUnaddressed(refused: true, generation: generation) }
 
             // The same key over and over: what was asked is done, and the model does not see it. Nothing to tell the person.
             if !sawTerminal, !shouldReplan, unreadableLines.isEmpty,
@@ -5558,7 +5577,7 @@ public actor SessionCoordinator {
                     consecutiveNoProgress = 0
                 }
                 unreadableRepairUsed = true
-                pendingPlannerNote = unreadWholeAnswer ? PlannerRoundPolicy.unreadableAnswerNote(lines: unreadableLines)
+                pendingPlannerNote = unreadWholeAnswer ? PlannerRoundPolicy.unreadableAnswerNote(lines: unreadableLines, inDoubt: isUnaddressed)
                     : PlannerRoundPolicy.unreadableStepNote(lines: unreadableLines, kept: heldAfterUnreadable)
                 pendingKeptSteps = heldAfterUnreadable
                 shouldReplan = true
@@ -5899,6 +5918,8 @@ public actor SessionCoordinator {
                 executedSteps: executedSteps, turnDeadline: turnDeadline
             )
             if earlyRound?.turn == generation { nextContext.earlyRound = earlyRound?.call }
+            // As in their first round: nobody looked at what is beside the window in front.
+            if isUnaddressed { (nextContext.isInDoubt, nextContext.screenImage, nextContext.screenImageFrameInPoints, nextContext.pictureCheck) = (true, nil, nil, nil) }
             defer { closeEarlyRound(nextIteration, turn: generation) }
 
             do {
@@ -5910,6 +5931,7 @@ public actor SessionCoordinator {
                         currentStream = AsyncThrowingStream { $0.yield(end); $0.finish() }
                         continue
                     }
+                    if isUnaddressed { return await endUnaddressed(refused: false, generation: generation) }
                     if keptSteps != nil {
                         // No model to ask for the unreadable step: the kept steps do not run without it.
                         launchDetachedTeardownIfActive(generation: generation)
@@ -5950,12 +5972,13 @@ public actor SessionCoordinator {
                     currentStream = nextStream
                 }
                 streamScreenTextInPrompt = nextStreamScreenTextInPrompt
-                await transition(to: .thinking, detail: nil, expectedGeneration: generation)
+                if !isUnaddressed { await transition(to: .thinking, detail: nil, expectedGeneration: generation) }
             } catch is CancellationError {
                 launchDetachedTeardownIfActive(generation: generation)
                 return
             } catch {
                 guard !Task.isCancelled, activeTurnGeneration == generation else { return }
+                if isUnaddressed { return await endUnaddressed(refused: false, generation: generation) }
                 launchDetachedTeardownIfActive(generation: generation)
                 if replanReason != nil {
                     await presentFailure(appText("Não consegui recuperar o plano depois dessa falha.", "I couldn't recover the plan after that failure."), generation: generation)

@@ -325,9 +325,10 @@ enum PlannerRoundPolicy {
     }
 
     /// The same of an answer with nothing in it that could be read: nothing of it was done, and it is asked for again.
-    static func unreadableAnswerNote(lines: [PlannerLineError]) -> String {
+    /// `inDoubt`: nobody knows yet whether the words are for the assistant, and to be asked again says nothing of it.
+    static func unreadableAnswerNote(lines: [PlannerLineError], inDoubt: Bool = false) -> String {
         "Nothing in your previous answer could be read, so nothing was done: \(told(lines)). Answer the request again from this screen, in plan "
-            + "lines only; words for the person go in answer \"TEXT\"."
+            + "lines only; words for the person go in answer \"TEXT\"." + (inDoubt ? " Words that are not for you are still \(PlannerPromptBuilder.notForItLine)." : "")
     }
 
     private static func told(_ lines: [PlannerLineError]) -> String {

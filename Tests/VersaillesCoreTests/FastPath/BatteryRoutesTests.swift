@@ -103,7 +103,7 @@ struct BatteryRoutesTests {
         ("abrir-calculadora", .local, .local), ("abrir-bloco", .local, .local),
         ("voltar-bloco", .planner, .local), ("voltar-edge", .planner, .local),
         ("fechar-bloco", .decision, .decision),
-        ("maximiza-janela", .planner, .planner), ("minimiza-janela", .planner, .planner),
+        ("maximiza-janela", .local, .local), ("minimiza-janela", .local, .local),
         ("fecha-janela-salvar", .local, .local),
         ("abre-aba", .local, .local), ("fecha-aba", .local, .local), ("vai-aba-g1", .local, .local),
         ("rola-baixo", .local, .local), ("rola-cima", .local, .local), ("fim-da-pagina", .local, .local),
@@ -119,7 +119,7 @@ struct BatteryRoutesTests {
         ("roteiro-falso-calc", .planner, .planner),
     ]
 
-    @Test("Cada pedido da bateria tem a mesma saída sem modelo nos dois sistemas, salvo voltar, que o Windows resolve sozinho")
+    @Test("each request of the battery goes the same way with no model on both systems, except going back to an app, which Windows does by itself")
     func batteryRoutes() {
         #expect(Self.pedidos.count == Self.esperado.count)
         for (id, pedido) in Self.pedidos {

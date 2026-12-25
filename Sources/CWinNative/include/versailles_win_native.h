@@ -175,8 +175,9 @@ char* versailles_win_shortcut_target(const char* path_utf8);
 char* versailles_win_store_apps(void);
 // Opens or brings forward one of them. The process id of the app, or 0.
 uint32_t versailles_win_open_store_app(const char* id_utf8);
-// Executable that opens https addresses.
-char* versailles_win_default_browser(void);
+// What opens the addresses of a scheme ("https", "mailto"), as the person chose it: its executable or, for an app of the Store, which
+// has none that opens by itself, its id ("package!app").
+char* versailles_win_default_program(const char* scheme_utf8);
 // Process ids with a running stream on any active endpoint (capturing: 1 =
 // microphones, 0 = outputs), system sounds left out. audible_only leaves out
 // the streams too quiet to be heard. -1 = unknown.

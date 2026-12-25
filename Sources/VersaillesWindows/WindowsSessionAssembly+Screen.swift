@@ -107,11 +107,11 @@ extension WindowsSessionAssembly {
         // "abre o X": a short name that is no installed app opens the site the browsers' history knows by it.
         let sites = BrowserHistorySites.shared
         sites.setupFinished()
-        // PORT: `defaultMail`, the program that opens `mailto:`, where a new e-mail is written; and `frontBundleID`.
         return DefaultBrowserApplicationResolver(
-            base: catalog, defaultBrowser: WindowsApplicationController.defaultBrowser,
+            base: catalog, defaultBrowser: applications.defaultBrowser,
             knownSite: { sites.site(named: $0) }, firstKnownSitesArrived: { await sites.firstIndexArrived() },
-            isRunning: WindowsApplicationController.isRunning)
+            isRunning: WindowsApplicationController.isRunning,
+            frontBundleID: { foregroundWindow()?.appRef.bundleID }, defaultMail: applications.defaultMail)
     }
 
     func makeFastPath(over applications: any FastPathApplicationResolving) -> FastPathEngine {

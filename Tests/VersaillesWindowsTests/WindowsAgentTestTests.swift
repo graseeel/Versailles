@@ -173,7 +173,24 @@ struct WindowsAgentTestTests {
         #expect(assembly.hearsSpeech && !recording.hasStarted)
         #expect(await assembly.listenForTheBar())
         bench.speaks()
-        let end = await stages.first { $0.stage == .turnFinished }
+        let timedOut = OSAllocatedUnfairLock(initialState: false)
+        let timeout = Task {
+            try? await Task.sleep(for: .seconds(90))
+            timedOut.withLock { $0 = true }
+            stage.finish()
+        }
+        defer { timeout.cancel() }
+        var seen: [LoopTimingStage] = []
+        var end: LoopTimingEvent?
+        for await event in stages {
+            seen.append(event.stage)
+            if event.stage == .turnFinished { end = event; break }
+        }
+        if end == nil {
+            let session = assembly.currentSession()
+            let state: AgentState? = await session?.state
+            Issue.record("turnFinished did not arrive\(timedOut.withLock { $0 } ? " in 90 s" : ""); stages: \(seen.map(\.rawValue).joined(separator: ", ")); session: \(String(describing: state))")
+        }
         #expect(end?.detail == "answered")
         #expect(heard.withLock { $0 }.count == 1)
         #expect(recording.openedSpans.first?.startMs == 0)

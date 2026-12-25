@@ -23,6 +23,7 @@ public struct TurnCompletion: Sendable {
         await finishDetail() == "ignored"
     }
 
+    #if canImport(AppKit)
     /// How a request said or typed in the panel ended: asking the person something (the planner's `ask`), set aside, or done with.
     /// Call only after the turn returns, as `succeeded`.
     func submittedEnding() async -> InvocationTurnEnding {
@@ -32,6 +33,7 @@ public struct TurnCompletion: Sendable {
         default: .finished
         }
     }
+    #endif
 
     /// The detail of the first `turnFinished` buffered for this turn; nil when none came in time.
     private func finishDetail() async -> String? {

@@ -27,7 +27,8 @@ public struct UnavailableSpeechToTextProvider: SpeechToTextProvider {
 extension WindowsSessionAssembly {
     /// The microphone, the speakers and the sound of the computer, one of each for every session.
     struct VoicePorts {
-        let microphone: WindowsAudioInput
+        /// The device, or the recording of a test (`WindowsAgentTest`): then no device is ever opened.
+        let microphone: any AudioInput
         let tail: MicrophoneTail
         let listening: SharedMicrophone
         let speakers = WindowsAudioOutput()
@@ -36,14 +37,16 @@ extension WindowsSessionAssembly {
         let volume = ListeningVolume()
         let models = WindowsVoiceModels()
 
-        init(microphone: WindowsAudioInput) {
+        init(microphone: any AudioInput) {
             self.microphone = microphone
+            // A recording is always there, and comes with no delay.
+            let device = microphone as? WindowsAudioInput
             tail = MicrophoneTail(
                 now: { WindowsAudioInput.hostTimeNanos() },
-                latency: { microphone.latency },
+                latency: { device?.latency ?? .zero },
                 soundPlaying: { await CoreAudioPlaybackProbe().isAnySoundPlaying() }
             )
-            listening = SharedMicrophone(microphone, tail: tail, mayOpen: { microphone.isThere })
+            listening = SharedMicrophone(microphone, tail: tail, mayOpen: { device?.isThere ?? true })
             assistantSpeakers = AssistantSpeakers(speakers, tail: tail)
         }
     }
@@ -65,7 +68,7 @@ extension WindowsSessionAssembly {
         }
     }
 
-    public var microphone: WindowsAudioInput { voice.microphone }
+    public var microphone: any AudioInput { voice.microphone }
     public var listening: SharedMicrophone { voice.listening }
     public var tail: MicrophoneTail { voice.tail }
     public var speakers: WindowsAudioOutput { voice.speakers }
@@ -84,11 +87,13 @@ extension WindowsSessionAssembly {
 
     func connectVoice(to configuration: inout SessionCoordinatorConfiguration) {
         configuration.defaultLocale = Self.speechLocale()
-        configuration.silentMode = stateLock.withLock { voiceState.silentMode }
+        configuration.silentMode = stateLock.withLock { voiceState.silentMode || test.silent }
     }
 
     func makeVoice(registry: ProviderRegistry) async -> CalledVoiceIO {
-        let speechToText = onThisComputer(await registry.speechToTextProvider()) ?? UnavailableSpeechToTextProvider()
+        let test = stateLock.withLock { self.test }
+        let elsewhere = await registry.speechToTextProvider()
+        let speechToText = test.recognizer ?? onThisComputer(elsewhere) ?? UnavailableSpeechToTextProvider()
         let textToSpeech = await registry.textToSpeechProvider() ?? WindowsSapiTextToSpeechProvider()
         let called = CalledVoiceIO(VoicePipeline(dependencies: .init(
             audioInput: listening.requests,
@@ -106,7 +111,7 @@ extension WindowsSessionAssembly {
                     await NamedInFront.isNamed(words, by: accessibility)
                 }
             },
-            wordsCount: { [uiHost] in uiHost?.invocationGivesWay() ?? true })
+            wordsCount: { [uiHost] in uiHost?.invocationGivesWay() ?? true }, heard: test.heard)
         stateLock.withLock { (voiceState.called, voiceState.canListen) = (called, !(speechToText is UnavailableSpeechToTextProvider)) }
         return called
     }
@@ -114,9 +119,11 @@ extension WindowsSessionAssembly {
     /// The model chosen for this computer, in front of the recognizer from Settings if there is one. With none in use,
     /// it leaves the memory.
     private func onThisComputer(_ reserve: (any SpeechToTextProvider)?) -> (any SpeechToTextProvider)? {
-        guard let model = voiceModels.inUse, let folder = voiceModels.folder(of: model) else {
+        let onlyHere = stateLock.withLock { test.hearsOnThisComputer }
+        let model = voiceModels.inUse ?? (onlyHere ? voiceModels.models.first(where: voiceModels.isInstalled) : nil)
+        guard let model, let folder = voiceModels.folder(of: model) else {
             stateLock.withLock { voiceState.parakeet = nil }
-            return reserve
+            return onlyHere ? nil : reserve
         }
         let engine = stateLock.withLock { () -> WindowsParakeet in
             let engine = voiceState.parakeet.flatMap { $0.folder == folder && !$0.didFailToLoad ? $0 : nil }
@@ -129,7 +136,7 @@ extension WindowsSessionAssembly {
             voiceState.parakeet = engine
             return engine
         }
-        return WindowsParakeetProvider(hear: { try await engine.words(in: $0) }, reserve: reserve)
+        return WindowsParakeetProvider(hear: { try await engine.words(in: $0) }, reserve: onlyHere ? nil : reserve)
     }
 
     /// Goes on listening after each request of `coordinator`, for what the person says next.
@@ -242,6 +249,15 @@ extension WindowsSessionAssembly {
         guard let session = currentSession(), await session.state == .listening else { return }
         stateLock.withLock { voiceState.called }?.endConversation()
         await session.endListening()
+    }
+
+    /// The conversation goes on after the request: the microphone opens again, or is about to.
+    var isConversing: Bool { stateLock.withLock { voiceState.called }?.isConversing ?? false }
+
+    /// The person leaves: what listens closes, and nothing opens again.
+    func leaveConversation() async {
+        stateLock.withLock { voiceState.called }?.endConversation()
+        await endListening()
     }
 
     /// Stops voice listening (and any active turn) back to idle.

@@ -263,6 +263,7 @@ public final class WindowsOverlay: Overlay, @unchecked Sendable {
     private var presentedQuestion: Foundation.UUID?
     private var invitation: (question: Foundation.UUID, text: String)?
     private var currentHint: String?
+    private var onAnswer: (@Sendable (String) -> Void)?
 
     public init(host: WindowsUIHost? = nil, headless: Bool = false, onStop: (@Sendable () -> Void)? = nil) {
         self.host = host
@@ -360,8 +361,12 @@ public final class WindowsOverlay: Overlay, @unchecked Sendable {
     }
 
     public func showAnswer(_ text: String, isComplete: Bool) async {
+        if isComplete { lock.withLock { onAnswer }?(text) }
         host?.overlayAnswer(text, isComplete: isComplete)
     }
+
+    /// A test run writes down what the pill answered.
+    func watchAnswers(_ answered: @escaping @Sendable (String) -> Void) { lock.withLock { onAnswer = answered } }
 
     public func hide() async {
         host?.overlayHide()

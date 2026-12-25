@@ -142,8 +142,8 @@ extension WindowsSettings {
             let locale: OnboardingLocale = languages.first?.lowercased().hasPrefix("en") == true ? .en : .ptBR
             let recommendation = SpeechRecommendation.recommend(for: hardware, locale: locale)
             let detail = recommendation.recommended == .parakeetLocal
-                ? text("\(recommendation.reason) Padrão recomendado: Parakeet v3 (0,1–0,5 s no teste; Fluid Speech Pro levou 1,8–3,9 s).",
-                       "\(recommendation.reason) Recommended default: Parakeet v3 (0.1–0.5 s in our test; Fluid Speech Pro took 1.8–3.9 s).")
+                ? text("\(recommendation.reason) Recomendamos a Parakeet v3: no teste, escreveu em 0,1–0,5 s (menos de meio segundo); a Fluid Speech Pro levou 1,8–3,9 s e demora mais.",
+                       "\(recommendation.reason) We recommend Parakeet v3: in our test it transcribed in 0.1–0.5 s (under half a second); Fluid Speech Pro took 1.8–3.9 s and takes longer.")
                 : recommendation.reason
             lines.append(.note(detail))
         }
@@ -157,6 +157,7 @@ extension WindowsSettings {
                  text("Parakeet v3: NVIDIA, convertida pelo projeto sherpa-onnx. Fluid Speech Pro: FluidVoice, feita sobre ela.",
                       "Parakeet v3: NVIDIA, converted by the sherpa-onnx project. Fluid Speech Pro: FluidVoice, built on it.")),
             .button("voice.credit", "CC BY 4.0", .link),
+            .note(text("A voz em uso ocupa de 0,8 a 1,2 GB de memória.", "The voice in use takes 0.8 to 1.2 GB of memory.")),
             .group(text("Voz pela internet", "Voice over the internet")),
         ] + speechLines
         lines += [

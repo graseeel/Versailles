@@ -84,12 +84,16 @@ script publica nada: a publicação é o último passo, à mão.
 5. **Monte o instalador do Windows**, numa máquina Windows, a partir do **mesmo commit** e com o
    **mesmo número**. São precisos o Swift, o Visual Studio Build Tools e o Inno Setup 6:
 
-   ```powershell
-   pwsh -File scripts\package-windows.ps1 -Version 0.1.0
-   ```
+    ```powershell
+    pwsh -File scripts\package-windows.ps1 -Version 0.1.0 -ForRelease -ReportUrl "https://<endereço>"
+    ```
 
-   Ele sai em `.build\dist\Versailles-Setup-0.1.0.exe`. Não publique o de `-Configuration debug`:
-   ele aceita chaves de teste.
+    O endereço é o mesmo que você passou no passo 4 para o Mac. Com `-ForRelease` e sem endereço, o
+    pacote para antes de montar, com a mensagem do que falta; uma compilação de teste, sem
+    `-ForRelease`, continua saindo sem ele (o app só copia ou salva o relatório).
+
+    Ele sai em `.build\dist\Versailles-Setup-0.1.0.exe`. Não publique o de `-Configuration debug`:
+    ele aceita chaves de teste.
 6. **Teste o instalador** no Windows antes de assinar: instale, abra e faça um pedido. Copie para
    o Mac o mesmo arquivo que você testou, na pasta do `.dmg`.
 7. **Faça o resumo e assine**, no Mac. O instalador tem de estar pronto: se ele mudar depois,
@@ -103,11 +107,12 @@ script publica nada: a publicação é o último passo, à mão.
 
    O `openssl` pede a senha da chave no terminal. O script confere a assinatura com a chave
    pública do código e só então grava o `.sig`.
-8. **Confira os cinco arquivos.** O script falha se faltar algum, se um resumo não bater ou se a
-   assinatura não for da chave do app:
+8. **Confira os cinco arquivos.** O script falha se faltar algum, se um resumo não bater, se a
+   assinatura não for da chave do app ou se `VERSAILLES_REPORT_URL` não estiver posto (o mesmo
+   endereço do passo 5):
 
    ```sh
-   scripts/check-release-files.sh ~/.versailles-build/release/dist 0.1.0
+   VERSAILLES_REPORT_URL="https://<endereço>" scripts/check-release-files.sh ~/.versailles-build/release/dist 0.1.0
    ```
 
 9. **Teste o `.dmg` como quem baixou**, de preferência em outro Mac ou em um usuário novo. Baixe o
@@ -181,6 +186,10 @@ o escreve em preto quando há imagem de fundo: deixe claro o que fica atrás del
 - **"is not the digest of":** o instalador mudou depois do resumo, ou o resumo foi feito com outro
   programa. Refaça com o `shasum`, no Mac, e assine de novo.
 - **"do NOT publish":** as linhas `FAILED` dizem qual dos cinco arquivos está errado.
+- **`FAILED  VERSAILLES_REPORT_URL is set`:** o endereço dos relatos não foi posto ao conferir,
+  ou o instalador foi montado sem ele. Ponha a variável com o mesmo endereço do passo 5; se o
+  instalador saiu sem endereço, monte-o de novo com `-ForRelease -ReportUrl`, e refaça o resumo
+  e a assinatura (passo 7).
 - **A Apple recusou:** o script imprime o relatório da notarização, que aponta o arquivo e
   o motivo. Nenhum `.dmg` fica em `dist/`.
 - **"library not inside the app":** o executável depende de uma biblioteca que só existe

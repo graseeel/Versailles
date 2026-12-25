@@ -24,9 +24,6 @@ int versailles_win_capture_monitor(
     int* width,
     int* height
 );
-// Closes a capture session if one was left open. Idle, this does nothing.
-void versailles_win_capture_close(void);
-
 #ifdef __cplusplus
 }
 #endif

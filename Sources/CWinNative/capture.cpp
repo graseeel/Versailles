@@ -109,9 +109,15 @@ IGraphicsCaptureSessionStatics : IInspectable {
 
 std::mutex turn;
 
-void ensureRo() {
+// RoInitialize binds to the calling thread: the thread that asks for the first picture may be gone by the next one.
+// One MTA for the whole process instead, started once; its cookie is kept on purpose until the process ends.
+void ensureCom() {
     static std::once_flag once;
-    std::call_once(once, [] { RoInitialize(RO_INIT_MULTITHREADED); });
+    std::call_once(once, [] {
+        CoInitializeEx(nullptr, COINIT_MULTITHREADED);
+        CO_MTA_USAGE_COOKIE cookie = nullptr;
+        CoIncrementMTAUsage(&cookie);
+    });
 }
 
 HSTRING name(const wchar_t* text) {
@@ -156,11 +162,9 @@ bool wrapDevice(ID3D11Device* device, ComPtr<IInspectable>& wrapped) {
 
 extern "C" int versailles_win_capture_supported(void) {
     std::lock_guard<std::mutex> lock(turn);
-    ensureRo();
+    ensureCom();
     return supported() ? 1 : 0;
 }
-
-extern "C" void versailles_win_capture_close(void) {}
 
 extern "C" int versailles_win_capture_monitor(int left, int top, int timeout_ms, uint8_t** bgra, int* width, int* height) {
     if (!bgra || !width || !height) return 1;
@@ -168,7 +172,7 @@ extern "C" int versailles_win_capture_monitor(int left, int top, int timeout_ms,
     *width = 0;
     *height = 0;
     std::lock_guard<std::mutex> lock(turn);
-    ensureRo();
+    ensureCom();
     if (!supported()) return 2;
     POINT point{left, top};
     HMONITOR monitor = MonitorFromPoint(point, MONITOR_DEFAULTTONEAREST);
@@ -199,9 +203,15 @@ extern "C" int versailles_win_capture_monitor(int left, int top, int timeout_ms,
     if (SUCCEEDED(session->QueryInterface(IID_IGraphicsCaptureSession2, reinterpret_cast<void**>(session2.out())))) {
         session2->put_IsCursorCaptureEnabled(0);
     }
+    // Where the border cannot be turned off (Windows 10, older 11), Windows draws a yellow border around every
+    // capture: the person would see a flash per picture. Give up before StartCapture; the caller uses BitBlt.
     ComPtr<IGraphicsCaptureSession3> session3;
-    if (SUCCEEDED(session->QueryInterface(IID_IGraphicsCaptureSession3, reinterpret_cast<void**>(session3.out())))) {
-        session3->put_IsBorderRequired(0);
+    if (FAILED(session->QueryInterface(IID_IGraphicsCaptureSession3, reinterpret_cast<void**>(session3.out())))
+        || !session3 || FAILED(session3->put_IsBorderRequired(0))) {
+        ComPtr<IClosable> closeSession, closePool;
+        if (SUCCEEDED(session->QueryInterface(IID_IClosable, reinterpret_cast<void**>(closeSession.out())))) closeSession->Close();
+        if (SUCCEEDED(pool->QueryInterface(IID_IClosable, reinterpret_cast<void**>(closePool.out())))) closePool->Close();
+        return 14;
     }
     if (FAILED(session->StartCapture())) {
         ComPtr<IClosable> closeSession, closePool;

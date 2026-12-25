@@ -424,7 +424,6 @@ struct WindowsScreenSourceTests {
         #expect(frame.image.pixelWidth > 0)
         #expect(automatic.lastWay == (graphicsWorked ? .graphics : .gdi))
         print("FOTO automatica \(automatic.lastWay.rawValue) \(String(format: "%.0f", ms)) ms")
-        versailles_win_capture_close()
     }
 
     /// Each connected display can be photographed. Two scales, when the machine has them.

@@ -6511,13 +6511,19 @@ public actor SessionCoordinator {
         var deletingKeyLanding: DeletingKeyGuard.Landing?
         if case let .press(combo) = step.action, DeletingKeyGuard.deletes(combo),
            turnSubject != nil || DeletingKeyGuard.needsSubject(step.origin) {
-            let landing = if let turnSubject {
+            func whereItLands(_ subject: ScreenElement) -> DeletingKeyGuard.Landing? {
                 currentObservation.flatMap {
                     DeletingKeyGuard.takesTextForAnItem(asked: currentRequestText, selectedIn: turnSelectedField, on: $0)
-                        ? nil : DeletingKeyGuard.landing(for: turnSubject, in: $0.snapshot)
+                        ? nil : DeletingKeyGuard.landing(for: subject, in: $0.snapshot)
                 }
-            } else {
-                await landingAsked(of: combo, isFirst: executedSteps == 0)
+            }
+            var landing = if let turnSubject { whereItLands(turnSubject) } else { await landingAsked(of: combo, isFirst: executedSteps == 0) }
+            // A reading with no time for the whole window may leave the item out: it is read once more before that is a refusal.
+            if landing == nil, let turnSubject, currentObservation?.snapshot.truncated == true, let again = try? await dependencies.observer.readNow() {
+                guard !Task.isCancelled, activeTurnGeneration == generation else { return .stopTurnInterrupted }
+                diagnose("deleting key held on half a screen; read again whole=\(!again.snapshot.truncated)")
+                currentObservation = again
+                landing = whereItLands(turnSubject)
             }
             guard !Task.isCancelled, activeTurnGeneration == generation else { return .stopTurnInterrupted }
             if landing == nil, let own = ownDeletion(insteadOf: step) {
@@ -6552,7 +6558,7 @@ public actor SessionCoordinator {
         let approvedDropTarget = underPoints[1]
         var gateContext = await makeGateContext(
             for: step,
-            resolvedElement: (deletingKeyLanding?.item ?? resolvedElement ?? pointHitElement(Self.preferredPointHit(in: pointHits)) ?? dragged[0])
+            resolvedElement: (deletingKeyLanding?.judged ?? resolvedElement ?? pointHitElement(Self.preferredPointHit(in: pointHits)) ?? dragged[0])
                 .map { ListItemName.named($0, in: currentObservation?.snapshot) },
             screenTextInPrompt: screenTextInPrompt,
             pointHits: pointHits
@@ -6696,7 +6702,8 @@ public actor SessionCoordinator {
             // A post has its own way to know that it is still the one asked about.
             let sending = question == nil ? askedAboutSending(step, asked, reasons: evaluation?.reasons ?? [], target: approvedTarget, context: gateContext) : nil
             async let hasChanged = watchFields(of: sending)
-            let dialog = dialogAsked(by: step, on: approvedTarget, in: gateContext.snapshot, isSending: sending != nil), askedAt = timeSource.now()
+            // What it deletes is found again by itself, below: the name that a gallery shows over the one chosen is no dialog that answers for it.
+            let dialog = deleted != nil ? nil : dialogAsked(by: step, on: approvedTarget, in: gateContext.snapshot, isSending: sending != nil), askedAt = timeSource.now()
             let outcome = if let sending, sending.message != nil, sending == approved { ConfirmationOutcome.approved } else {
                 await runConfirmation(
                     request: asked,

@@ -307,6 +307,43 @@ private final class PermissionBox: @unchecked Sendable {
     func set(_ next: PermissionStatus) { lock.withLock { current = next } }
 }
 
+extension WindowsSpokenTestLifecycleTests {
+    /// The person leaves before the new test has its capture, while the test before it is still closing.
+    @Test(.timeLimit(.minutes(1))) func leavingBeforeTheSpokenTestHasItsCaptureOpensNothing() async throws {
+        let microphone = CountingAudioInput()
+        let bench = try await SpokenLifeBench(microphone: microphone)
+        defer { bench.end() }
+        #expect(await bench.assembly.beginMicrophoneTest(onLevel: { _ in }, onEnded: { _ in }) == .started)
+        let gate = microphone.holdTheNextClose()
+
+        let opening = Task { await bench.assembly.beginSpokenTestListening(onWords: { _ in }) }
+        while !microphone.enteredStop { try await Task.sleep(for: .milliseconds(10)) }
+        await bench.assembly.cancelSpokenTestListening()
+        gate.finish()
+        _ = await opening.value
+
+        #expect(microphone.starts == 1)
+        #expect(microphone.stops == 1)
+    }
+
+    @Test(.timeLimit(.minutes(1))) func stoppingBeforeTheMicrophoneTestHasItsCaptureOpensNothing() async throws {
+        let microphone = CountingAudioInput()
+        let bench = try await MicTestBench(welcome: false, microphone: microphone)
+        defer { bench.end() }
+        #expect(await bench.assembly.beginMicrophoneTest(onLevel: { _ in }, onEnded: { _ in }) == .started)
+        let gate = microphone.holdTheNextClose()
+
+        let again = Task { await bench.assembly.beginMicrophoneTest(onLevel: { _ in }, onEnded: { _ in }) }
+        while !microphone.enteredStop { try await Task.sleep(for: .milliseconds(10)) }
+        await bench.assembly.stopMicrophoneTest()
+        gate.finish()
+
+        #expect(await again.value != .started)
+        #expect(microphone.starts == 1)
+        #expect(microphone.stops == 1)
+    }
+}
+
 private struct SpokenLifeBench {
     let microphone: CountingAudioInput
     let assembly: WindowsSessionAssembly
@@ -374,6 +411,8 @@ private final class CountingAudioInput: AudioInput, @unchecked Sendable {
     private let gateBeforeOpen: AsyncStream<Void>?
     private let failStart: Bool
     private var startedBeforeGate = false
+    private var closeGate: AsyncStream<Void>?
+    private var heldAtClose = false
     private var openCount = 0
     private var closeCount = 0
     private var isOpen = false
@@ -386,6 +425,13 @@ private final class CountingAudioInput: AudioInput, @unchecked Sendable {
     }
 
     var enteredStart: Bool { lock.withLock { startedBeforeGate } }
+    var enteredStop: Bool { lock.withLock { heldAtClose } }
+    /// The next `stop` waits until what comes back is finished.
+    func holdTheNextClose() -> AsyncStream<Void>.Continuation {
+        let gate = AsyncStream<Void>.makeStream()
+        lock.withLock { closeGate = gate.stream }
+        return gate.continuation
+    }
     var starts: Int { lock.withLock { openCount } }
     var stops: Int { lock.withLock { closeCount } }
 
@@ -413,6 +459,12 @@ private final class CountingAudioInput: AudioInput, @unchecked Sendable {
     }
 
     func stop() async {
+        let gate = lock.withLock { () -> AsyncStream<Void>? in
+            defer { closeGate = nil }
+            heldAtClose = heldAtClose || closeGate != nil
+            return closeGate
+        }
+        if let gate { for await _ in gate {} }
         let active = lock.withLock { () -> AsyncThrowingStream<AudioChunk, Error>.Continuation? in
             defer { activeChunks = nil }
             return activeChunks

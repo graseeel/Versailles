@@ -4145,9 +4145,10 @@ public actor SessionCoordinator {
         var waits = WaitingAnswers(request: transcript.text)
         // Nobody knows yet whether the words are for the assistant: the first line of the model that serves them says that they are.
         var isUnaddressed = transcript.goesOn == .perhaps
-        // "Quanto custa isso?", "dá pra ver o preço", and what goes on with an answer. Words in return for anything else ("que barulho") are only talk.
+        // "Quanto custa isso?", "dá pra ver o preço", "me explica isso", and what goes on with an answer. Words in return for anything else ("que barulho")
+        // are only talk.
         let mayBeAnswered = transcript.text.contains("?") || StandaloneQuestion.searchWords(transcript.text).isQuestion || LongerSentence.hasAQuestion(transcript.text)
-            || turnEarlier.last.map { $0.isAboutAnAnswer || $0.asks } == true
+            || LongerSentence.asksForWords(transcript.text) || turnEarlier.last.map { $0.isAboutAnAnswer || $0.asks } == true
         // What the model ends with is held against what was seen: one new round for the whole request.
         var ends = EndCheck.Watch(request: transcript.text, copiesBefore: dependencies.clipboardChanges?(), after: turnEarlier.last)
 

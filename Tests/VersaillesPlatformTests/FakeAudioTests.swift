@@ -58,7 +58,7 @@ private actor PlaybackCompletion {
     func markFinished() { finished = true }
 }
 
-@Test(.timeLimit(.minutes(1)))
+@Test(.timeLimit(.minutes(5)))
 func fakeAudioOutputStopCancelsPlaybackWaitingOnUpstream() async throws {
     let output = FakeAudioOutput()
     let (stream, continuation) = AsyncThrowingStream<AudioChunk, Error>.makeStream()

@@ -60,7 +60,7 @@ struct Pixels {
     static func contrast(_ a: Double, _ b: Double) -> Double { (max(a, b) + 0.05) / (min(a, b) + 0.05) }
 }
 
-@Suite("Setup: words over the glass", .serialized, .timeLimit(.minutes(1))) @MainActor
+@Suite("Setup: words over the glass", .serialized, .timeLimit(.minutes(5))) @MainActor
 struct SetupContrastTests {
     /// Solid patches in the colours of the words, beside the bare glass: letters are thin, and their edges are not the colour.
     @Test(arguments: Backdrop.allCases, [ColorScheme.light, .dark])

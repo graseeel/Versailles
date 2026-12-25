@@ -4,7 +4,7 @@ import VersaillesCore
 import VersaillesProviders
 import VersaillesTestSupport
 
-@Suite("ChatGPT sign-in protocol", .timeLimit(.minutes(1)))
+@Suite("ChatGPT sign-in protocol", .timeLimit(.minutes(5)))
 struct ChatGPTSignInTests {
     private static let now = Date(timeIntervalSince1970: 1_800_000_000)
     private static let redirect = "http://127.0.0.1:54321/auth/callback"

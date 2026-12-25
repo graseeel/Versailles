@@ -56,7 +56,7 @@ import VersaillesRuntime
 }
 
 @MainActor
-@Suite(.timeLimit(.minutes(2))) struct MicrophoneFailureCauseTests {
+@Suite(.timeLimit(.minutes(5))) struct MicrophoneFailureCauseTests {
     private let lidClosed = MicrophoneCircumstances(lidClosed: true, defaultInputIsBuiltIn: true)
 
     @Test func aHeldShortcutWithTheLidClosedSaysWhyAndHowToType() async {

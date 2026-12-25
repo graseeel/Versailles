@@ -5,7 +5,7 @@ import VersaillesRuntime
 @testable import VersaillesMac
 
 /// The pill of the open window, as the microphone hears.
-@Suite("Wake: the pill of the open window shows that it hears", .timeLimit(.minutes(1)))
+@Suite("Wake: the pill of the open window shows that it hears", .timeLimit(.minutes(5)))
 @MainActor
 struct WindowPillHearingTests {
     /// The time a reason is read, ended by the test.

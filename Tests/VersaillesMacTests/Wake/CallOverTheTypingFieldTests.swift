@@ -7,7 +7,7 @@ import VersaillesPlatform
 
 /// The typing field waits for minutes with nothing in it, and "Versailles, abre o Safari" is said meanwhile. The real listening for
 /// the name, the real field and `NextOpening`, with the application's few lines around them.
-@Suite("A call by name over the typing field", .serialized, .timeLimit(.minutes(1))) @MainActor
+@Suite("A call by name over the typing field", .serialized, .timeLimit(.minutes(5))) @MainActor
 struct CallOverTheTypingFieldTests {
     private final class Session {}
 

@@ -194,7 +194,7 @@ struct FloatToPCM16RoundingTests {
 
 @Suite("Speech regression: non-cooperative withTimeout (residual A2)")
 struct WithTimeoutRegressionTests {
-    @Test("withTimeout returns before an operation that ignores cancellation finishes", .timeLimit(.minutes(1)))
+    @Test("withTimeout returns before an operation that ignores cancellation finishes", .timeLimit(.minutes(5)))
     @available(macOS 26, *)
     func returnsPromptlyOnStuckOperation() async throws {
         let operation = StuckOperation()

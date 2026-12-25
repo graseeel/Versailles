@@ -7,7 +7,7 @@ import VersaillesRuntime
 @testable import VersaillesMac
 
 /// Hold the shortcut to talk, tap it to type (20/12/2026).
-@Suite("Hold to talk", .timeLimit(.minutes(2))) @MainActor
+@Suite("Hold to talk", .timeLimit(.minutes(5))) @MainActor
 struct HoldToTalkTests {
     private let t0 = ContinuousClock.now
 

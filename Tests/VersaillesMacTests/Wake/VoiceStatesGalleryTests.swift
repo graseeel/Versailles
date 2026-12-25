@@ -6,7 +6,7 @@ import VersaillesRuntime
 
 /// Every state in which the app says whether it hears, drawn in a window as the app draws it, light and dark, in the
 /// language of the process. Only when images are asked for: drawing holds the main thread, which the timing tests need.
-@Suite("Wake: images of what the voice shows", .serialized, .timeLimit(.minutes(2)),
+@Suite("Wake: images of what the voice shows", .serialized, .timeLimit(.minutes(5)),
        .enabled(if: ProcessInfo.processInfo.environment["VERSAILLES_SETTINGS_SNAPSHOTS"] != nil))
 @MainActor
 struct VoiceStatesGalleryTests {

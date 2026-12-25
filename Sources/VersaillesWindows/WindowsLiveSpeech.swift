@@ -163,6 +163,11 @@ final class WindowsLiveSpeech {
     private func end(_ final: Transcript, saidTo question: UUID?) async -> Bool {
         let acted = hasActed
         guard acted || live.hasRequestRunning else {
+            // What ran of it was taken back: all of it is the session's, once it listens again.
+            if owesTheEnd {
+                await resuming?.value
+                (owesTheEnd, pillStays, kept) = (false, false, (nil, nil))
+            }
             endSentence()
             return false
         }
@@ -358,7 +363,8 @@ extension WindowsLiveSpeech: InvocationLiveSpeechHost {
     func queueEnded() async {
         guard !Task.isCancelled else { return }
         if let correction { return await fail(correction) }
-        if isMidSentence, hasActed { return resume() }
+        // The person is still talking, even when all that ran was taken back for the whole sentence to do.
+        if isMidRequest { return resume() }
         live.finalHandled = false
         live.createdItem = nil
         if owesTheEnd { await finish() }

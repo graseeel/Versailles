@@ -36,7 +36,7 @@ struct ConfirmationQuestionTests {
     }
 
     private static func portuguese(for action: Action, context: SafetyContext) -> String {
-        ConfirmationQuestion.text(for: action, context: context, preferredLanguages: ["pt-BR"])
+        ConfirmationQuestion.text(for: action, context: context, preferredLanguages: ["pt-BR"], on: .mac)
     }
 
     private var noteRow: ScreenElement { element(.row, label: "Teste Versailles", app: Self.notes) }
@@ -96,8 +96,8 @@ struct ConfirmationQuestionTests {
         func asked(_ placement: TextPlacement, _ new: String, _ language: String, _ place: SafetyContext) -> (said: String, shown: String?) {
             var step = ActionStep(id: UUID(), action: .typeText(text: new, into: .focused), origin: .planner)
             step.textPlacement = placement
-            return (ConfirmationQuestion.text(for: step.typed, replacing: step.replacement, context: place, preferredLanguages: [language]),
-                    ConfirmationQuestion.shown(for: step.typed, replacing: step.replacement, context: place, preferredLanguages: [language]))
+            return (ConfirmationQuestion.text(for: step.typed, replacing: step.replacement, context: place, preferredLanguages: [language], on: .mac),
+                    ConfirmationQuestion.shown(for: step.typed, replacing: step.replacement, context: place, preferredLanguages: [language], on: .mac))
         }
         let poem = "O mar acorda cedo\ne chama a lua", other = "A chuva desce"
         let portuguese = asked(.replacing(poem), other, "pt-BR", place), english = asked(.replacing(poem), other, "en-US", place)
@@ -186,7 +186,7 @@ struct ConfirmationQuestionTests {
         for (key, context, portuguese, english) in rows {
             let action = Action.press(try KeyCombo(key: key, modifiers: [.command]))
             #expect(Self.portuguese(for: action, context: context) == portuguese)
-            #expect(ConfirmationQuestion.text(for: action, context: context, preferredLanguages: ["en-US"]) == english)
+            #expect(ConfirmationQuestion.text(for: action, context: context, preferredLanguages: ["en-US"], on: .mac) == english)
         }
     }
 
@@ -199,7 +199,7 @@ struct ConfirmationQuestionTests {
         ] {
             let action = Action.press(try KeyCombo(key: key, modifiers: [.command]))
             #expect(Self.portuguese(for: action, context: unnamed) == portuguese)
-            #expect(ConfirmationQuestion.text(for: action, context: unnamed, preferredLanguages: ["en-US"]) == english)
+            #expect(ConfirmationQuestion.text(for: action, context: unnamed, preferredLanguages: ["en-US"], on: .mac) == english)
         }
     }
 
@@ -235,7 +235,7 @@ struct ConfirmationQuestionTests {
 
     @Test func theSameQuestionsInEnglish() throws {
         func english(_ action: Action, _ context: SafetyContext) -> String {
-            ConfirmationQuestion.text(for: action, context: context, preferredLanguages: ["en-US"])
+            ConfirmationQuestion.text(for: action, context: context, preferredLanguages: ["en-US"], on: .mac)
         }
         #expect(english(.press(try KeyCombo(key: "delete")), context(Self.notes, element: noteRow, selected: (1, "Teste Versailles")))
             == "Delete the note “Teste Versailles”?")

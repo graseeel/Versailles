@@ -108,8 +108,8 @@ struct QuestionOnThePillTests {
              ("Enviar “recado inventado” para Fulana Inventada?", "Send “recado inventado” to Fulana Inventada?")),
             (note, choosing("note"), .pressing("delete"), ("Apagar o texto selecionado em Notas?", "Delete the selected text in Notas?"),
              ("Apagar o texto selecionado “trecho inventado” em Notas?", "Delete the selected text “trecho inventado” in Notas?")),
-            (folder, choosing("files"), .pressing("cmd+delete"), ("Mover os 5 itens selecionados para o Lixo?", "Move the 5 selected items to the Trash?"),
-             ("Mover “arquivo inventado.png” e mais 4 itens para o Lixo?", "Move “arquivo inventado.png” and 4 more items to the Trash?")),
+            (folder, choosing("files"), .pressing("cmd+delete"), ("Mover os 5 itens selecionados \(SystemNames.on(.current).toTheBin)?", "Move the 5 selected items to \(SystemNames.on(.current).englishTheBin)?"),
+             ("Mover “arquivo inventado.png” e mais 4 itens \(SystemNames.on(.current).toTheBin)?", "Move “arquivo inventado.png” and 4 more items to \(SystemNames.on(.current).englishTheBin)?")),
         ] {
             let bench = await Bench(screen, first, action), turn = await bench.ask()
             let question = try #require(await bench.overlay.confirmationRequests.first), said = localizedText(said.0, said.1)

@@ -26,9 +26,9 @@ public enum ConfirmationQuestion {
     /// `reasons` tell whether the step is sure to send something.
     public static func text(
         for action: Action, replacing replaced: (old: String, new: String)? = nil, context: SafetyContext, reasons: [SafetyReason] = [],
-        preferredLanguages languages: [String] = Locale.preferredLanguages
+        preferredLanguages languages: [String] = Locale.preferredLanguages, on system: HostSystem = .current
     ) -> String {
-        question(action, replacing: replaced, context, reasons, quotesTheScreen: false, languages)
+        question(action, replacing: replaced, context, reasons, quotesTheScreen: false, languages, system)
     }
 
     /// The same question with what was read from the screen in it: the message that goes and who gets it, the text that is erased or gives
@@ -37,15 +37,16 @@ public enum ConfirmationQuestion {
     /// it is the same.
     public static func shown(
         for action: Action, replacing replaced: (old: String, new: String)? = nil, context: SafetyContext, reasons: [SafetyReason] = [],
-        preferredLanguages languages: [String] = Locale.preferredLanguages
+        preferredLanguages languages: [String] = Locale.preferredLanguages, on system: HostSystem = .current
     ) -> String? {
-        let shown = question(action, replacing: replaced, context, reasons, quotesTheScreen: true, languages)
-        return shown == text(for: action, replacing: replaced, context: context, reasons: reasons, preferredLanguages: languages) ? nil : shown
+        let shown = question(action, replacing: replaced, context, reasons, quotesTheScreen: true, languages, system)
+        let said = text(for: action, replacing: replaced, context: context, reasons: reasons, preferredLanguages: languages, on: system)
+        return shown == said ? nil : shown
     }
 
     private static func question(
         _ action: Action, replacing replaced: (old: String, new: String)?, _ context: SafetyContext, _ reasons: [SafetyReason],
-        quotesTheScreen: Bool, _ languages: [String]
+        quotesTheScreen: Bool, _ languages: [String], _ system: HostSystem
     ) -> String {
         let isEnglish = localizedText("pt", "en", languages) == "en"
         var context = context
@@ -54,9 +55,9 @@ public enum ConfirmationQuestion {
             if context.target.surroundings.selectedItems?.isNameHidden == true { context.target.surroundings.selectedItems?.firstName = nil }
         }
         let question = sending(context.target, reasons, quotesTheScreen: quotesTheScreen, english: isEnglish)
-            ?? inThePlace(of: replaced, action, context, quotesTheScreen: quotesTheScreen, english: isEnglish)
-            ?? overASelection(action, context.target, quotesTheScreen: quotesTheScreen, english: isEnglish)
-            ?? (isEnglish ? english(action, context: context) : portuguese(action, context: context))
+            ?? inThePlace(of: replaced, action, context, quotesTheScreen: quotesTheScreen, english: isEnglish, system)
+            ?? overASelection(action, context.target, quotesTheScreen: quotesTheScreen, english: isEnglish, system)
+            ?? (isEnglish ? english(action, context: context, system) : portuguese(action, context: context, system))
         return PrivacyRedactor().redactText(question).text
     }
 
@@ -95,8 +96,8 @@ public enum ConfirmationQuestion {
     /// What other people will read is shown whole: a request has at most 80 words (`ItemRequest.read`).
     private static let publishedLimit = 1_000
 
-    private static func portuguese(_ action: Action, context: SafetyContext) -> String {
-        let target = context.target
+    private static func portuguese(_ action: Action, context: SafetyContext, _ system: HostSystem) -> String {
+        let target = context.target, names = SystemNames.on(system)
         var item = Item(target: target)
         if item.named == nil, target.element == nil, SafetyTextAnalysis.isFocusedKeyboardAction(action) {
             // The field that would take the keys is not known: say so, it is why this is asked.
@@ -114,9 +115,9 @@ public enum ConfirmationQuestion {
             case .quit: return "Encerrar o app \(app ?? "da frente")?"
             case .closeTab: return "Fechar a aba\(place.map { " em \($0)" } ?? " da frente")?"
             case .closeWindow: return "Fechar a janela\(place.map { " em \($0)" } ?? " da frente")?"
-            case .moveToTrash: return "Mover \(selectedItems(target, english: false)) para o Lixo?"
+            case .moveToTrash: return "Mover \(selectedItems(target, english: false)) \(names.toTheBin)?"
             case .deleteForGood: return "Apagar para sempre \(selectedItems(target, english: false))?"
-            case .emptyTrash: return "Esvaziar o Lixo?"
+            case .emptyTrash: return "Esvaziar \(names.theBin)?"
             case .copy: return "Copiar\(from)\(here)?"
             case .cut: return "Recortar\(from)\(here)?"
             case .paste: return "Colar\(item.named.map { " \(preposition(for: item))\($0)" } ?? "")\(here)?"
@@ -132,10 +133,10 @@ public enum ConfirmationQuestion {
                 return "Apagar\(forGood) \(named)\(noun != nil && items?.firstName != nil ? "" : inPlace)?"
             }
             if let named = item.named { return "Apagar \(named)\(inPlace)?" }
-            return "Apertar \(keyName(combo))\(inPlace)?"
+            return "Apertar \(combo.written(on: system, english: false))\(inPlace)?"
         case let .press(combo):
             let on = item.named.map { " \(preposition(for: item))\($0)" } ?? ""
-            return "Apertar \(keyName(combo))\(on)\(item.impliesApplication ? "" : inPlace)\(answered(action, target))?"
+            return "Apertar \(combo.written(on: system, english: false))\(on)\(item.impliesApplication ? "" : inPlace)\(answered(action, target))?"
         case let .click(_, button, count):
             let verb: String
             switch (button, count) {
@@ -150,7 +151,7 @@ public enum ConfirmationQuestion {
         case let .typeText(text, _):
             let what = showsValue ? quoted(cut(text, limit: valueLimit)) ?? "um texto" : "um texto"
             let returns = SafetyTextAnalysis.returnKeyCount(in: text)
-            let then = returns == 0 ? "" : returns == 1 ? " e apertar Return" : " e apertar Return \(returns) vezes"
+            let then = returns == 0 ? "" : returns == 1 ? " e apertar \(names.returnKey)" : " e apertar \(names.returnKey) \(returns) vezes"
             let into = item.named.map { " \(preposition(for: item))\($0)" } ?? ""
             return "Escrever \(what)\(into)\(inPlace)\(then)?"
         case let .setValue(_, value):
@@ -343,8 +344,10 @@ public enum ConfirmationQuestion {
     /// The question about a text that takes the place of another one in the field. The one that goes is quoted on the pill alone, as what was
     /// read there, and elsewhere only the beginning of the new one is said. Nil when none goes.
     private static func inThePlace(
-        of replaced: (old: String, new: String)?, _ action: Action, _ context: SafetyContext, quotesTheScreen: Bool, english: Bool
+        of replaced: (old: String, new: String)?, _ action: Action, _ context: SafetyContext, quotesTheScreen: Bool, english: Bool,
+        _ system: HostSystem
     ) -> String? {
+        let names = SystemNames.on(system)
         let target = context.target, limit = quotesTheScreen ? messageLimit : valueLimit
         guard let replaced, let old = excerpt(replaced.old, limit: limit) else { return nil }
         let showsValue = !SafetyTextAnalysis.isSecureTextField(target) && !target.isFocusedElementSecure
@@ -354,19 +357,19 @@ public enum ConfirmationQuestion {
         let returns = RiskClassifier.returnOnlyBreaksTheLine(in: context) ? 0 : SafetyTextAnalysis.returnKeyCount(in: replaced.new)
         let place = placeName(target).map { english ? " in \($0)" : " em \($0)" } ?? ""
         if english {
-            let then = returns == 0 ? "" : " and press Return" + (returns == 1 ? "" : " \(returns) times")
+            let then = returns == 0 ? "" : " and press \(names.returnKey)" + (returns == 1 ? "" : " \(returns) times")
             return "Replace \(gone) with \(new)\(EnglishItem(action: action, target: target).named.map { " in \($0)" } ?? "")\(place)\(then)?"
         }
         var item = Item(target: target)
         if item.named == nil, target.element == nil { item.named = "um campo de destino desconhecido" }
-        let then = returns == 0 ? "" : " e apertar Return" + (returns == 1 ? "" : " \(returns) vezes")
+        let then = returns == 0 ? "" : " e apertar \(names.returnKey)" + (returns == 1 ? "" : " \(returns) vezes")
         return "Trocar \(gone) por \(new)\(item.named.map { " \(preposition(for: item))\($0)" } ?? "")\(place)\(then)?"
     }
 
     /// The question about a step that takes the place of the text selected in the field, or erases it. Nil when nothing is
     /// known to be selected there.
     private static func overASelection(
-        _ action: Action, _ target: TargetContext, quotesTheScreen: Bool, english: Bool
+        _ action: Action, _ target: TargetContext, quotesTheScreen: Bool, english: Bool, _ system: HostSystem
     ) -> String? {
         guard case let .something(selected) = target.surroundings.selectedText, RiskClassifier.isTextInput(target.element) else { return nil }
         let showsValue = !SafetyTextAnalysis.isSecureTextField(target) && !target.isFocusedElementSecure
@@ -380,12 +383,14 @@ public enum ConfirmationQuestion {
             return english ? "Paste over the selected text\(place)?" : "Colar no lugar do texto selecionado\(place)?"
         case let .press(combo) where combo.key == "return" && combo.modifiers.isSubset(of: [.shift]):
             // It may send the text or write a line in the place of the selection: nobody knows which here.
-            return english ? "Press \(keyName(combo, english: true)) with text selected\(place)?" : "Apertar \(keyName(combo)) com texto selecionado\(place)?"
+            let keys = combo.written(on: system, english: english)
+            return english ? "Press \(keys) with text selected\(place)?" : "Apertar \(keys) com texto selecionado\(place)?"
         case let .typeText(text, _):
             let written = showsValue ? excerpt(text, limit: valueLimit) : nil
             let what = quoted(written) ?? (english ? "some text" : "um texto")
             let returns = SafetyTextAnalysis.returnKeyCount(in: text)
-            let then = returns == 0 ? "" : (english ? " and press Return" : " e apertar Return")
+            let key = SystemNames.on(system).returnKey
+            let then = returns == 0 ? "" : (english ? " and press \(key)" : " e apertar \(key)")
                 + (returns == 1 ? "" : " \(returns) \(english ? "times" : "vezes")")
             if quotesTheScreen, let written, goesLast(written) {
                 return english ? "Replace the selected text\(place) with this one\(then): \(what)?" : "Trocar o texto selecionado\(place) por este\(then): \(what)?"
@@ -442,8 +447,8 @@ public enum ConfirmationQuestion {
     }
 
     /// The same questions in English. The item goes after the verb with no article to agree with.
-    private static func english(_ action: Action, context: SafetyContext) -> String {
-        let target = context.target
+    private static func english(_ action: Action, context: SafetyContext, _ system: HostSystem) -> String {
+        let target = context.target, names = SystemNames.on(system)
         let item = EnglishItem(action: action, target: target)
         let named = item.named
         let anyPlace = placeName(target).map { " in \($0)" } ?? ""
@@ -459,9 +464,9 @@ public enum ConfirmationQuestion {
             case .quit: return "Quit the app \(app ?? "in front")?"
             case .closeTab: return "Close the tab\(anyPlace.isEmpty ? " in front" : anyPlace)?"
             case .closeWindow: return "Close the window\(anyPlace.isEmpty ? " in front" : anyPlace)?"
-            case .moveToTrash: return "Move \(selectedItems(target, english: true)) to the Trash?"
+            case .moveToTrash: return "Move \(selectedItems(target, english: true)) to \(names.englishTheBin)?"
             case .deleteForGood: return "Delete \(selectedItems(target, english: true)) forever?"
-            case .emptyTrash: return "Empty the Trash?"
+            case .emptyTrash: return "Empty \(names.englishTheBin)?"
             case .copy: return "Copy\(from)\(here)?"
             case .cut: return "Cut\(from)\(here)?"
             case .paste: return "Paste\(named.map { " in \($0)" } ?? "")\(here)?"
@@ -478,9 +483,9 @@ public enum ConfirmationQuestion {
                 return "Delete \(named)\(noun != nil && items?.firstName != nil ? "" : anyPlace)\(forGood)?"
             }
             if let named { return "Delete \(named)\(anyPlace)?" }
-            return "Press \(keyName(combo, english: true))\(anyPlace)?"
+            return "Press \(combo.written(on: system, english: true))\(anyPlace)?"
         case let .press(combo):
-            return "Press \(keyName(combo, english: true))\(named.map { " in \($0)" } ?? "")\(place)\(answered(action, target, english: true))?"
+            return "Press \(combo.written(on: system, english: true))\(named.map { " in \($0)" } ?? "")\(place)\(answered(action, target, english: true))?"
         case let .click(_, button, count):
             let verb = switch (button, count) {
             case (.left, 2): "Double-click"
@@ -493,7 +498,7 @@ public enum ConfirmationQuestion {
         case let .typeText(text, _):
             let what = showsValue ? quoted(cut(text, limit: valueLimit)) ?? "some text" : "some text"
             let returns = SafetyTextAnalysis.returnKeyCount(in: text)
-            let then = returns == 0 ? "" : returns == 1 ? " and press Return" : " and press Return \(returns) times"
+            let then = returns == 0 ? "" : returns == 1 ? " and press \(names.returnKey)" : " and press \(names.returnKey) \(returns) times"
             return "Type \(what)\(named.map { " in \($0)" } ?? "")\(anyPlace)\(then)?"
         case let .setValue(_, value):
             // Not "an empty value": the spoken answer reads "empty" as a deletion.
@@ -686,21 +691,6 @@ public enum ConfirmationQuestion {
     static func deletes(_ actionName: String?) -> Bool {
         guard let name = actionName.map(TextNormalizer.normalize) else { return false }
         return deletingActionWords.contains { name.contains($0) }
-    }
-
-    private static func keyName(_ combo: KeyCombo, english: Bool = false) -> String {
-        var parts: [String] = []
-        if combo.modifiers.contains(.control) { parts.append("⌃") }
-        if combo.modifiers.contains(.option) { parts.append("⌥") }
-        if combo.modifiers.contains(.shift) { parts.append("⇧") }
-        if combo.modifiers.contains(.command) { parts.append("⌘") }
-        let names: [String: String] = [
-            "return": "Return", "enter": "Enter", "delete": "Delete", "forward-delete": english ? "Forward Delete" : "Delete para a frente",
-            "escape": "Esc", "tab": "Tab", "space": english ? "Space" : "Espaço", "up": "↑", "down": "↓", "left": "←", "right": "→",
-            "home": "Home", "end": "End", "page-up": "Page Up", "page-down": "Page Down",
-        ]
-        let key = names[combo.key] ?? combo.key.uppercased()
-        return parts.isEmpty ? key : parts.joined() + key
     }
 
     private static func quoted(_ text: String?) -> String? {

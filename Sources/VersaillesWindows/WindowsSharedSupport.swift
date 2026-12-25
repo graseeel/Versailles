@@ -8,7 +8,17 @@ import VersaillesRuntime
 // What the files shared with the Mac layer (see `Package.swift`) ask of the system, under the names they use.
 
 enum ShortcutTrace {
-    static func log(_ message: String, level: LogLevel = .info, category: String = "") { WindowsTrace.log(message) }
+    /// Who also gets each line, without its time: the recorded agent test, for its report. Nobody otherwise.
+    private static let observer = OSAllocatedUnfairLock<(@Sendable (_ message: String, _ category: String) -> Void)?>(initialState: nil)
+
+    static func observe(_ line: (@Sendable (_ message: String, _ category: String) -> Void)?) {
+        observer.withLock { $0 = line }
+    }
+
+    static func log(_ message: String, level: LogLevel = .info, category: String = "") {
+        WindowsTrace.log(message)
+        observer.withLock { $0 }?(message, category)
+    }
 
     /// The error's type and, for `VersaillesError`, its case name. Never its associated text.
     static func describe(_ error: any Error) -> String {

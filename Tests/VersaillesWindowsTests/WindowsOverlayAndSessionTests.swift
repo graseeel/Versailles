@@ -65,6 +65,17 @@ struct WindowsOverlayConfirmationTests {
         #expect(await task.value == false)
     }
 
+    @Test("the agent test declines the presented question without approving it")
+    func agentTestDeclines() async {
+        let overlay = WindowsOverlay(headless: true)
+        let request = makeRequest()
+        let task = Task { await overlay.requestConfirmation(request) }
+        await waitForPending(overlay)
+        overlay.declinePresentedConfirmation()
+        #expect(await task.value == false)
+        #expect(overlay.pendingConfirmationCount == 0)
+    }
+
     @Test("expiry resolves false automatically")
     func expires() async {
         let overlay = WindowsOverlay(headless: true)

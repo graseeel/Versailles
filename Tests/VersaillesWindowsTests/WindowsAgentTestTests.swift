@@ -321,6 +321,26 @@ struct WindowsAgentTestTests {
         }
         return code
     }
+
+    @Test func thePaidCallLimitIsSignaledOnceByTheTransport() async throws {
+        let bench = try Bench()
+        defer { bench.end() }
+        let test = try WindowsAgentTest(bench.options())
+        let transport = PaidCallLimitedTransport(base: MockHTTPTransport(), onLimitExceeded: {
+            test.paidCallLimit.exceeded()
+        })
+        let notified = OSAllocatedUnfairLock(initialState: 0)
+        test.paidCallLimit.onLimit { notified.withLock { $0 += 1 } }
+        let request = HTTPRequest(url: try #require(URL(string: "https://example.invalid/v1")), method: "POST",
+                                  headers: [:], body: Data("{}".utf8))
+        for _ in 0..<PaidCallLimitedTransport.defaultLimit {
+            _ = try? await transport.send(request)
+        }
+        _ = try? await transport.send(request)
+        _ = try? await transport.send(request)
+        #expect(transport.usage.limitExceeded)
+        #expect(notified.withLock { $0 } == 1)
+    }
 }
 
 /// They open a pill of their own: a program has one, and these take turns with the others that do.

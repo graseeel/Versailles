@@ -57,6 +57,23 @@ extension WindowsSessionAssembly {
                 wake.controller?.requestRunning ?? false, presenceForWake.isObserving)
     }
 
+    /// V61: the voice data for a failure report. No device name and no word that was said.
+    @MainActor
+    func voiceForFailureReport() async -> FailureReportVoice? {
+        guard let controller = wakeOnMain.controller else { return nil }
+        var report = await controller.report()
+        #if os(Windows)
+        // The shared controller has no CoreAudio branch: Windows fills only the kind and format, never the device name.
+        let microphone = MicrophoneInUse.current()
+        report = FailureReportVoice(
+            appleModel: nil, recognizerFailures: report.recognizerFailures,
+            noise: report.noise.map(Float.init), minimum: report.minimum.map(Float.init),
+            loudestVoice: report.loudestVoice.map(Float.init), microphone: microphone?.kind,
+            sampleRate: microphone?.sampleRate, channels: microphone?.channels)
+        #endif
+        return report
+    }
+
     @MainActor
     func wakeListeningProblem() -> String? {
         let settings = WakeSettings.load()
@@ -73,6 +90,10 @@ extension WindowsSessionAssembly {
         if let session = currentSession(), await session.state != .idle { return false }
         return await wakeOnMain.controller?.isBusy != true
     }
+
+    /// The controller for the recorded test, which adds its report timeline around the app's callbacks.
+    @MainActor
+    var wakeOnMainForTest: WindowsWakeState { wakeOnMain }
 
     @MainActor
     private var wakeOnMain: WindowsWakeState {

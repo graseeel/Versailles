@@ -5,6 +5,15 @@ import VersaillesPlatform
 import VersaillesProviders
 import VersaillesRuntime
 
+/// The first paid call past the limit, shared by the transport and the app running the test.
+final class PaidCallLimitSignal: @unchecked Sendable {
+    private let lock = NSLock()
+    private var action: (@Sendable () -> Void)?
+
+    func onLimit(_ action: @escaping @Sendable () -> Void) { lock.withLock { self.action = action } }
+    func exceeded() { lock.withLock { action }?() }
+}
+
 /// One run of the app as a test (`AgentTestOptions`, the same as on the Mac): a typed request, or a recording in the
 /// microphone's place. What the app did goes to a folder, and the app quits. Nothing from outside the process is listened
 /// to, and no confirmation is ever approved.
@@ -16,6 +25,7 @@ public struct WindowsAgentTest: Sendable {
     let options: AgentTestOptions
     let recording: AgentTestAudioInput?
     let paidCalls: PaidCallLimitedTransport?
+    let paidCallLimit: PaidCallLimitSignal
     private let keys: [String: String]?
 
     enum Launch {
@@ -63,7 +73,11 @@ public struct WindowsAgentTest: Sendable {
             AgentTestAudioInput(room: AgentTestRoom(recording: try AgentTestWAV.load(audio.file), hostTime: WindowsAudioInput.hostTimeNanos))
         }
         keys = options.loadKeys ? try AgentTestKeys.loadEnvironment(from: AgentTestKeys.defaultFileURL) : nil
-        paidCalls = options.loadKeys ? PaidCallLimitedTransport(base: URLSessionTransport()) : nil
+        let limit = PaidCallLimitSignal()
+        paidCallLimit = limit
+        paidCalls = options.loadKeys ? PaidCallLimitedTransport(base: URLSessionTransport(), onLimitExceeded: {
+            limit.exceeded()
+        }) : nil
     }
 
     /// What the app logs goes to a file beside the report from here on. It has to come before the first line logged:
@@ -118,6 +132,10 @@ public struct WindowsAgentTest: Sendable {
             await assembly.stop()
             ui.stop()
             exit(code)
+        }
+        paidCallLimit.onLimit {
+            WindowsTrace.log("agent test: paid call limit exceeded")
+            Task { @MainActor in await app.stop() }
         }
         _ = await AgentTestDriver(options: options, host: app).run()
     }
@@ -221,6 +239,8 @@ final class WindowsAgentTestHost: AgentTestHost, AgentTestVoiceSurface {
     private let release: @Sendable () -> Void
     private let quit: @Sendable (Int32) async -> Void
     private var timeline = AgentTestVoiceTimeline()
+    /// Only in a run called by name.
+    private var calls = AgentTestCallTimeline()
     private var state = AgentState.idle
     /// From the press to the microphone, or to what went wrong on the way.
     private var isOpening = false
@@ -257,16 +277,23 @@ final class WindowsAgentTestHost: AgentTestHost, AgentTestVoiceSurface {
     func runTurn(command: String, registry: ProviderRegistry?, onEvent: @escaping @Sendable (AgentEvent) async -> Void,
                  onTiming: @escaping @Sendable (LoopTimingEvent) async -> Void) async -> AgentTestTurnOutcome {
         assembly.use(await hooks(registry: registry, onTiming: onTiming))
-        assembly.uiOverlay?.watchAnswers { [answer] text in answer.withLock { $0 = text } }
+        let recording = test.recording
+        assembly.uiOverlay?.watchAnswers { [answer, weak self, recording] text in
+            answer.withLock { $0 = text }
+            Task { @MainActor in self?.calls.answered(atMs: recording?.positionMs ?? 0) }
+        }
         let events = await assembly.eventBus.subscribe()
-        let watching = Task {
+        let watching = Task { [weak self] in
             for await event in events {
+                guard let self else { break }
                 happened(event)
+                if let recording = test.recording { calls.record(event, atMs: recording.positionMs) }
                 await onEvent(event)
             }
         }
         defer { watching.cancel() }
         await assembly.start()
+        if test.options.audio?.mode == .wake { followTheListening() }
         var outcome: AgentTestTurnOutcome
         if let audio = test.options.audio, let recording = test.recording {
             outcome = await play(recording, audio)
@@ -306,6 +333,7 @@ final class WindowsAgentTestHost: AgentTestHost, AgentTestVoiceSurface {
         }
         await assembly.leaveConversation()
         await recording.stop()
+        if audio.mode == .wake { ShortcutTrace.observe(nil) }
         for line in await audioReport()?.summary ?? [] { WindowsTrace.log(line) }
         problem = problem ?? (timeline.routed ? nil : "no request was routed")
         return AgentTestTurnOutcome(succeeded: problem == nil, notice: problem)
@@ -315,6 +343,40 @@ final class WindowsAgentTestHost: AgentTestHost, AgentTestVoiceSurface {
         stopped = true
         await assembly.interrupt()
         await assembly.leaveConversation()
+    }
+
+    /// No to the question on the screen, as Esc: the run goes on with the next utterance.
+    func declineConfirmation() async {
+        guard let overlay = assembly.uiOverlay, overlay.pendingConfirmationCount > 0 else {
+            await stop()
+            return
+        }
+        overlay.declinePresentedConfirmation()
+    }
+
+    /// In a run called by name, the controller's calls and refusals go to their own timeline.
+    private func followTheListening() {
+        guard let recording = test.recording, let controller = MainActor.assumeIsolated({ assembly.wakeOnMainForTest.controller }) else { return }
+        let open = controller.open
+        controller.open = { [weak self] call in
+            let opened = open(call)
+            Task { @MainActor in
+                self?.calls.called(phrase: call.phrase, request: call.request, opened: opened,
+                                   lastWordMs: call.wordTimes?.last.flatMap(recording.room.positionMs(ofHostTime:)),
+                                   atMs: recording.positionMs)
+            }
+            return opened
+        }
+        let transcripts = controller.transcripts
+        controller.transcripts = TranscriptDebugLog(handingOver: { [weak self] stage, text, reason in
+            transcripts.record(stage, text, reason: reason)
+            guard stage == .wake else { return }
+            Task { @MainActor in self?.calls.refused(text, reason: reason ?? "refused", atMs: recording.positionMs) }
+        })
+        ShortcutTrace.observe { [weak self] line, category in
+            guard category == "wake" else { return }
+            Task { @MainActor in self?.calls.listening(line, atMs: recording.positionMs) }
+        }
     }
 
     // MARK: - What happened
@@ -340,6 +402,9 @@ final class WindowsAgentTestHost: AgentTestHost, AgentTestVoiceSurface {
         case .endpointReached: isBeingSaid = false
         case let .transcript(words):
             timeline.heard(words.text, isFinal: words.isFinal, atMs: recording.positionMs)
+            calls.heard(words.text, isFinal: words.isFinal,
+                        lastWordMs: words.wordTimes?.last.flatMap(recording.room.positionMs(ofHostTime:)),
+                        atMs: recording.positionMs)
             // The words are in the report and never in the log.
             WindowsTrace.log("audio heard t=\(recording.positionMs) \(words.isFinal ? "final" : "partial") chars=\(words.text.count)")
         default: break
@@ -347,7 +412,10 @@ final class WindowsAgentTestHost: AgentTestHost, AgentTestVoiceSurface {
     }
 
     private func measured(_ timing: LoopTimingEvent) {
-        if let recording = test.recording { timeline.record(timing, atMs: recording.positionMs) }
+        if let recording = test.recording {
+            timeline.record(timing, atMs: recording.positionMs)
+            calls.record(timing, atMs: recording.positionMs)
+        }
     }
 
     // MARK: - The shortcut and the pill
@@ -401,7 +469,11 @@ final class WindowsAgentTestHost: AgentTestHost, AgentTestVoiceSurface {
 
     func audioReport() async -> AgentTestAudioReport? {
         guard let audio = test.options.audio, let recording = test.recording else { return nil }
-        return timeline.report(options: audio, recording: recording.recording, microphone: recording.openedSpans)
+        var report = timeline.report(options: audio, recording: recording.recording, microphone: recording.openedSpans)
+        if audio.mode == .wake {
+            report.utterances = calls.utterances(of: recording.recording.speechSpans(), journal: await assembly.journal.entries())
+        }
+        return report
     }
 
     func extraTimeout() async -> Duration {

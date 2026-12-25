@@ -59,6 +59,8 @@ struct Keys {
     bool hookInstalled = false;
     bool isModifierChord = false;
     unsigned int physicalModifiers = 0;
+    // Of those, the ones the agent let go to act: Windows has them up, and only the person's hand knows.
+    unsigned int letGoByAgent = 0;
     unsigned int chordTarget = 0;
 };
 
@@ -128,17 +130,27 @@ int tell(Keys& keys, int event, UINT key, uintptr_t detail, uint64_t at) {
     return answer;
 }
 
+// What this thread was told of the modifiers. A release told to nobody leaves it wrong, so whoever hears it asks Windows too.
+uintptr_t chordDetail(const Keys& keys) { return keys.physicalModifiers | keys.letGoByAgent << 8; }
+
 LRESULT CALLBACK keyProc(int code, WPARAM message, LPARAM data) {
     if (code == HC_ACTION && t_keys) {
         const auto* key = reinterpret_cast<const KBDLLHOOKSTRUCT*>(data);
         const bool isDown = message == WM_KEYDOWN || message == WM_SYSKEYDOWN;
         if (t_keys->isModifierChord) {
-            if (key->dwExtraInfo == VERSAILLES_WIN_AGENT_TAG || (key->flags & LLKHF_INJECTED)) return CallNextHookEx(nullptr, code, message, data);
             const unsigned int modifier = normalizedModifier(*key);
+            if (key->dwExtraInfo == VERSAILLES_WIN_AGENT_TAG || (key->flags & LLKHF_INJECTED)) {
+                if (key->dwExtraInfo == VERSAILLES_WIN_AGENT_TAG) {
+                    if (isDown) t_keys->letGoByAgent &= ~modifier;
+                    else t_keys->letGoByAgent |= modifier & t_keys->physicalModifiers;
+                }
+                return CallNextHookEx(nullptr, code, message, data);
+            }
             if (modifier) {
+                t_keys->letGoByAgent &= ~modifier;
                 if (isDown) t_keys->physicalModifiers |= modifier;
                 else t_keys->physicalModifiers &= ~modifier;
-                const int answer = tell(*t_keys, VERSAILLES_WIN_KEYS_MODIFIER, normalizedKey(*key), t_keys->physicalModifiers, moment(key->time));
+                const int answer = tell(*t_keys, VERSAILLES_WIN_KEYS_MODIFIER, normalizedKey(*key), chordDetail(*t_keys), moment(key->time));
                 if (answer == 2) return 1;
                 return CallNextHookEx(nullptr, code, message, data);
             }
@@ -166,8 +178,7 @@ LRESULT CALLBACK heldProc(HWND window, UINT message, WPARAM wParam, LPARAM lPara
         return 0;
     case WM_TIMER:
         if (keys->isFollowing) {
-            const uintptr_t detail = keys->isModifierChord ? keys->physicalModifiers : 0;
-            tell(*keys, VERSAILLES_WIN_KEYS_LOOK, 0, detail, versailles_win_host_time());
+            tell(*keys, VERSAILLES_WIN_KEYS_LOOK, 0, keys->isModifierChord ? chordDetail(*keys) : 0, versailles_win_host_time());
         }
         return 0;
     case WM_APP_UNHOOK:
@@ -240,7 +251,7 @@ void selectMode(bool modifierChord, unsigned int chordMask) {
 void selectModeOnKeysThread(Keys& keys, bool modifierChord, unsigned int chordMask) {
     keys.isModifierChord = modifierChord;
     keys.chordTarget = chordMask;
-    keys.physicalModifiers = 0;
+    keys.physicalModifiers = keys.letGoByAgent = 0;
     keys.isFollowing = false;
     KillTimer(keys.window, TIMER_LOOK);
     const bool needsHook = modifierChord;

@@ -38,6 +38,12 @@ struct WindowsModifierFlags: OptionSet, ModifierFlagSet {
         }
     }
 
+    /// The ones Windows says are down now.
+    static func down(_ isDown: (UInt32) -> Bool) -> Self {
+        [VK_LCONTROL, VK_RCONTROL, VK_LMENU, VK_RMENU, VK_LSHIFT, VK_RSHIFT, VK_LWIN, VK_RWIN].map { UInt32($0) }
+            .filter(isDown).reduce(into: Self()) { $0.formUnion(Self(key: $1)) }
+    }
+
     init(modifiers: UInt32) {
         var flags = Self()
         if modifiers & WindowsShortcut.control != 0 { flags.formUnion(.control) }
@@ -109,8 +115,28 @@ struct WindowsModifierFlags: OptionSet, ModifierFlagSet {
 struct WindowsModifierChord {
     typealias Signal = ModifierChordSignal
 
+    /// What the thread of the keys knows (`detail` in `versailles_win_keys.h`).
+    struct Told {
+        /// It was told that these went down, and not that they came up: wrong once Windows stops telling.
+        let down: WindowsModifierFlags
+        /// Of those, the ones the agent let go to act. Windows has them up, and only the person's hand knows.
+        let letGoByAgent: WindowsModifierFlags
+
+        init(_ detail: UInt) {
+            down = WindowsModifierFlags(rawValue: UInt16(detail & 0xFF))
+            letGoByAgent = WindowsModifierFlags(rawValue: UInt16(detail >> 8 & 0xFF))
+        }
+    }
+
+    /// Checks in a row, five seconds of them, that the agent may keep the keys up. Longer than anything it does with the mouse,
+    /// and not for ever: a lost release would leave the microphone open.
+    static let patience = 20
+
     let flags: WindowsModifierFlags
     private var state: ModifierChordState<WindowsModifierFlags>
+    /// When Windows first said that a key of the chord is up, with nobody having told of it.
+    private var missedAt: UInt64?
+    private var looksWithTheAgent = 0
 
     init?(flags: WindowsModifierFlags, held: WindowsModifierFlags = []) {
         guard flags.refusal == nil else { return nil }
@@ -123,6 +149,38 @@ struct WindowsModifierChord {
 
     mutating func update(key: UInt32, flags raw: WindowsModifierFlags) -> Signal {
         state.update(flags: raw, key: WindowsModifierFlags(key: key).isEmpty ? nil : WindowsModifierFlags(key: key))
+    }
+
+    /// `key` changed. Another whose release was told to nobody is no part of a press: Ctrl let go in a window of an
+    /// administrator, and then Alt alone, would open the microphone.
+    mutating func hear(key: UInt32, told: Told, isDown: (UInt32) -> Bool) -> Signal {
+        let own = WindowsModifierFlags(key: key)
+        // While it is held, `look` is who says so: it asks twice, and a key on its way back from the agent is no release.
+        let stale = isPressed ? [] : told.down.subtracting(own).subtracting(told.letGoByAgent).subtracting(.down(isDown))
+        let signal = update(key: key, flags: told.down.subtracting(stale))
+        if signal == .pressed { (missedAt, looksWithTheAgent) = (nil, 0) }
+        return signal
+    }
+
+    /// Now and then while it is held, in case Windows stopped telling: a permission window, or the one of an administrator, hides
+    /// the release. Asks Windows, and takes two answers in a row, as `HeldShortcut` and the Mac. With when it was first seen up.
+    mutating func look(told: Told, isDown: (UInt32) -> Bool, at moment: UInt64) -> (signal: Signal, at: UInt64) {
+        let down = WindowsModifierFlags.down(isDown)
+        guard isPressed, !down.isSuperset(of: flags) else {
+            (missedAt, looksWithTheAgent) = (nil, 0)
+            return (.none, moment)
+        }
+        if down.union(told.letGoByAgent).isSuperset(of: flags), looksWithTheAgent < Self.patience {
+            looksWithTheAgent += 1
+            missedAt = nil
+            return (.none, moment)
+        }
+        guard let missedAt else {
+            missedAt = moment
+            return (.none, moment)
+        }
+        self.missedAt = nil
+        return (releaseLost(current: down), missedAt)
     }
 
     mutating func interrupt() -> Signal { state.interrupt() }

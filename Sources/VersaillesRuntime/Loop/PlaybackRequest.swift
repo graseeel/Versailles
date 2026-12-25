@@ -140,7 +140,10 @@ enum PlaybackRequest {
     ) -> Bool {
         guard let screen else { return false }
         let isNew = before.map { isAnotherScreen(screen, than: $0) } ?? true
-        let pauses = controls(ScreenControlVocabulary.pause, on: screen), paused = isNew ? [] : before.map { controls(ScreenControlVocabulary.pause, on: $0) } ?? []
+        let shown = controls(ScreenControlVocabulary.pause, on: screen), paused = isNew ? [] : before.map { controls(ScreenControlVocabulary.pause, on: $0) } ?? []
+        // Of a page that opened, only its own video tells: an advertisement beside it plays by itself.
+        let pauses = isNew ? ofTheMainVideo(shown, on: screen) : shown
+        if isNew, isMainVideoStopped(on: screen) { return false }
         // Beside another video that was playing already, only the button that was pressed tells.
         if paused.isEmpty ? !pauses.isEmpty : isOne(of: pauses, at: pressed) && !isOne(of: paused, at: pressed) { return true }
         guard paused.isEmpty else { return false }
@@ -153,13 +156,25 @@ enum PlaybackRequest {
     /// Whether the page that opened shows its video stopped, waiting for one more press: a button to play it, by its name or in the middle
     /// of the video, and nothing that pauses it. The button of another video of that page says nothing of this one.
     static func isSeenStopped(on screen: AccessibilitySnapshot) -> Bool {
-        guard controls(ScreenControlVocabulary.pause, on: screen).isEmpty else { return false }
+        guard ofTheMainVideo(controls(ScreenControlVocabulary.pause, on: screen), on: screen).isEmpty else { return false }
         let plays = controls(ScreenControlVocabulary.play, on: screen)
         guard let video = PlayerOnScreen.surface(among: screen.elements)?.frame else { return !plays.isEmpty }
         return plays.contains { PlayerControls.isOnThePlayer($0, video) } || screen.elements.contains { element in
             guard element.role == .button, element.isEnabled, let frame = element.frame, frame.size.width * 2 < video.size.width else { return false }
             return abs(frame.center.x - video.center.x) <= video.size.width / 10 && abs(frame.center.y - video.center.y) <= video.size.height / 10
         }
+    }
+
+    /// The buttons on the main video of the page; all of them where nothing has the shape of one.
+    private static func ofTheMainVideo(_ buttons: [ScreenElement], on screen: AccessibilitySnapshot) -> [ScreenElement] {
+        guard let video = PlayerOnScreen.surface(among: screen.elements)?.frame else { return buttons }
+        return buttons.filter { PlayerControls.isOnThePlayer($0, video) }
+    }
+
+    /// Whether the main video of the page has the button that plays it: what moves elsewhere is something else.
+    private static func isMainVideoStopped(on screen: AccessibilitySnapshot) -> Bool {
+        PlayerOnScreen.surface(among: screen.elements) != nil && ofTheMainVideo(controls(ScreenControlVocabulary.pause, on: screen), on: screen).isEmpty
+            && !ofTheMainVideo(controls(ScreenControlVocabulary.play, on: screen), on: screen).isEmpty
     }
 
     /// Another page, another window or another application.

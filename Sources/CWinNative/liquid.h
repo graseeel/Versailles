@@ -267,6 +267,9 @@ inline void glass(uint32_t* out, const Behind& behind, float x, float y, float w
                         stroke = premul * (1.0f / alpha);
                     }
                     c = mix(c, stroke, edge * alpha);
+                    // One point of the inks all round, on the outside: the white of the rim is lost against a white page, and
+                    // the outline then seemed to jump inwards half way along, where the rim turns color.
+                    c = mix(c, primary, 0.12f * (std::min)(1.0f, (std::max)(0.0f, s + 0.5f - depth)));
                 }
             }
             uint32_t& under = out[static_cast<size_t>(row) * behind.width + column];

@@ -88,7 +88,17 @@ private func glass(behind bar: HWND) -> HWND? {
 
 /// What is on the screen where the window is, as the person sees it: the glass, its edge and its shadow. The window is left out of
 /// pictures of the screen, so that it never sees itself; it is let in only while its thread stands still, or it would draw itself.
-private func photograph(_ window: HWND, over under: HWND? = nil, to file: URL) throws {
+private struct Picture {
+    /// Red, green, blue and an alpha that is always full, row by row from the top.
+    var pixels: [UInt8], width: Int32, height: Int32
+
+    func light(_ x: Int32, _ y: Int32) -> Int {
+        let at = Int(y * width + x) * 4
+        return (Int(pixels[at]) + Int(pixels[at + 1]) + Int(pixels[at + 2])) / 3
+    }
+}
+
+private func look(_ window: HWND, over under: HWND? = nil) throws -> Picture {
     var area = RECT()
     GetWindowRect(under ?? window, &area)
     let (width, height) = (area.right - area.left, area.bottom - area.top)
@@ -112,8 +122,13 @@ private func photograph(_ window: HWND, over under: HWND? = nil, to file: URL) t
                                       biYPelsPerMeter: 0, biClrUsed: 0, biClrImportant: 0)
     #expect(GetDIBits(memory, bitmap, 0, UINT(height), &pixels, &info, UINT(DIB_RGB_COLORS)) == height)
     for at in stride(from: 0, to: pixels.count, by: 4) { (pixels[at], pixels[at + 2], pixels[at + 3]) = (pixels[at + 2], pixels[at], 255) }
+    return Picture(pixels: pixels, width: width, height: height)
+}
+
+private func photograph(_ window: HWND, over under: HWND? = nil, to file: URL) throws {
+    let picture = try look(window, over: under)
     var bytes: UnsafeMutablePointer<UInt8>?, count = 0
-    #expect(versailles_win_encode_image(pixels, width, height, 0, 0, &bytes, &count) == 0)
+    #expect(versailles_win_encode_image(picture.pixels, picture.width, picture.height, 0, 0, &bytes, &count) == 0)
     defer { versailles_win_free(bytes) }
     try Data(bytes: try #require(bytes), count: count).write(to: file)
 }
@@ -161,11 +176,35 @@ extension WindowsPillTests {
         #expect(paper.red > 200 && paper.green > 200 && paper.blue > 200, "light over a black page should be nearly white, was \(paper)")
     }
 
-    /// Every state of the pill, of the open microphone and of the bar, for the eye. `VERSAILLES_PILL_PICTURES=<folder>`, and only
-    /// this test: the theme is of the whole program.
+    /// The rim of the glass turns color along the edge, as on the Mac. Where its white met a white page the outline was
+    /// lost, and the line seemed to move half way (at 150%): the top edge starts on the same row of pixels on both sides.
+    @Test(arguments: [100, 150, 200]) func theOutlineOfTheGlassDoesNotJump(_ scale: Int) async throws {
+        let host = WindowsUIHost(languages: ["pt-BR"]), overlay = WindowsOverlay(host: host)
+        defer { host.stop() }
+        let pill = try #require(ownWindow("VersaillesPill"))
+        let backdrop = Backdrop(rgb(0xff, 0xff, 0xff), lines: false)
+        defer { backdrop.close() }
+        host.setTheme(.liquidGlass)
+        let dpi = scale * 96 / 100
+        var place = RECT(left: 0, top: 0, right: 100, bottom: 100)
+        _ = withUnsafeMutablePointer(to: &place) {
+            SendMessageW(pill, UINT(WM_DPICHANGED), WPARAM(dpi << 16 | dpi), LPARAM(Int(bitPattern: $0)))
+        }
+        await overlay.show(state: .thinking, detail: nil)
+        backdrop.goBehind(pill)
+        try await Task.sleep(for: .milliseconds(900))
+        let seen = try look(pill)
+        func firstRow(_ x: Int32) -> Int32? {
+            (1..<seen.height / 2).first { seen.light(x, 0) - seen.light(x, $0) > 12 }
+        }
+        let near = try #require(firstRow(seen.width * 3 / 10)), far = try #require(firstRow(seen.width * 7 / 10))
+        #expect(near == far, "the outline starts at row \(near) on the left and \(far) on the right")
+    }
+
     /// Every state of the pill, of the open microphone and of the bar, for the eye. `VERSAILLES_PILL_PICTURES=<folder>`, and only
     /// this test: the theme is of the whole program. `VERSAILLES_PILL_LANGUAGE=pt-BR` or `en-US` takes one language, so a run
-    /// stays short on a desktop that is shared.
+    /// stays short on a desktop that is shared. `VERSAILLES_PILL_THEMES` (of `claro`, `escuro`, `vidro`, the glass of "same as
+    /// Windows") and `VERSAILLES_PILL_SCALES` (percent) narrow or widen what is taken.
     @Test(.enabled(if: ProcessInfo.processInfo.environment["VERSAILLES_PILL_PICTURES"] != nil), arguments: ["pt-BR", "en-US"])
     func picturesOfEveryState(_ language: String) async throws {
         let environment = ProcessInfo.processInfo.environment
@@ -185,10 +224,12 @@ extension WindowsPillTests {
         }
         let pill = try #require(ownWindow("VersaillesPill")), mic = try #require(ownWindow("VersaillesMicrophone"))
         let bar = try #require(ownWindow("VersaillesInvocationBar"))
-        for (theme, themeName) in [(PillTheme.light, "claro"), (.dark, "escuro")] {
+        let themes = environment["VERSAILLES_PILL_THEMES"]?.split(separator: ",").map(String.init) ?? ["claro", "escuro", "vidro"]
+        let scales = environment["VERSAILLES_PILL_SCALES"]?.split(separator: ",").compactMap { Int($0) }
+        for (theme, themeName) in [(PillTheme.light, "claro"), (.dark, "escuro"), (.liquidGlass, "vidro")] where themes.contains(themeName) {
             host.setTheme(theme)
             for sheet in portuguese ? sheets : [sheets[0]] {
-                for dpi in portuguese && sheet.name == "cinza" ? [96, 144] : [96] {
+                for dpi in scales?.map({ $0 * 96 / 100 }) ?? (portuguese && sheet.name == "cinza" ? [96, 144] : [96]) {
                     // The scale of another screen, told the way Windows tells it: with the place the window is to take.
                     var place = RECT(left: 0, top: 0, right: 100, bottom: 100)
                     for window in [pill, mic, bar] {

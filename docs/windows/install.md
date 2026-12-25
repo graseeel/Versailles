@@ -1,6 +1,6 @@
 # How to install Versailles on Windows
 
-Versailles **does not yet have a paid identification seal** (a yearly digital certificate that tells Windows who made the program). Because of that, your browser and Windows show warnings before letting the installer open. This is expected — it does not mean the file contains a virus.
+Versailles does not have a **digital signature** (a paid certificate that confirms to Windows who published the app). Because of that, your browser and Windows show warnings before letting the installer open. This is expected — it does not mean the file contains a virus.
 
 Follow the steps below only if you downloaded the installer straight from the official Versailles releases page.
 
@@ -33,7 +33,7 @@ Windows may show a blue screen titled **"Windows protected your PC"**.
 
 ![Initial Windows SmartScreen warning: "Windows protected your PC", "More info" link, and "Don't run" button](figuras/smartscreen-aviso-en.png)
 
-2. Check that the **App** line matches `Versailles-Setup-<version>.exe`. The **Publisher** line says **Unknown publisher** because the app does not have the paid seal yet.
+2. Check that the **App** line matches `Versailles-Setup-<version>.exe`. The **Publisher** line says **Unknown publisher** because the app does not have a digital signature.
 3. Click **Run anyway**.
 
 ![Expanded Windows SmartScreen warning: "App: Versailles-Setup-0.0.3.exe", "Publisher: Unknown publisher", and "Run anyway" button](figuras/smartscreen-executar-en.png)
@@ -47,17 +47,17 @@ After that, follow the installer screens as usual. Versailles installs only for 
 When the installer finishes, keep **Launch Versailles** checked and click **Finish**.
 
 - The Versailles icon sits near the clock, on the taskbar.
-- The first time it opens, it automatically shows the setup screen so you can pick your shortcut and how you want to use the app.
+- The first time it opens, it opens the initial setup.
 
 ## 5. What if "Smart App Control" blocks it?
 
-On some newer Windows 11 PCs, a feature called **Smart App Control** comes turned on by default. According to [Microsoft's official documentation](https://support.microsoft.com/en-us/windows/smart-app-control-frequently-asked-questions-285ea03d-fa88-4d56-882e-6698afdb7003), when it blocks an app without a paid identification seal:
+On some newer Windows 11 PCs, a feature called **Smart App Control** comes turned on by default. According to [Microsoft's official documentation](https://support.microsoft.com/en-us/windows/smart-app-control-frequently-asked-questions-285ea03d-fa88-4d56-882e-6698afdb7003), when it blocks an app without a digital signature:
 
 - there is **no "Run anyway" button**;
 - there is **no way** to allow just one app through.
 
-If this happens on your PC, **do not turn off your antivirus or Windows protection**. Let us know so we can track how many people hit this, and wait for a signed release.
+If this happens on your PC, **do not turn off your antivirus or Windows protection**. On that PC Versailles cannot be installed yet, and we want to hear about it: open a report at [github.com/graseeel/Versailles/issues](https://github.com/graseeel/Versailles/issues).
 
 ---
 
-*About the screenshots: both images above were captured on Windows using the official installer. The Edge, Chrome, and Smart App Control warnings could not be captured on the test machine and are described in text only.*
+*About the screenshots: both images above were captured on Windows using a test installer. The Edge, Chrome, and Smart App Control warnings could not be captured on the test machine and are described in text only.*

@@ -503,9 +503,12 @@ extension WindowsSessionAssembly {
             transcript.goesOn = call.goesOn
             uiHost?.hideInvocation()
             await session.runTurn(transcript: transcript)
-            // "Para" ends "Which one?" too, and the window, with nothing running to stop.
+            // "Para" ends "Which one?" too. With nothing running to stop, the window goes on.
             let stops = StopPhrases.stopsTheAssistant(request)
-            if stops { await session.dropWhichOne() }
+            if stops {
+                await session.dropWhichOne()
+                wakeOnMain.nothingToStop()
+            }
             await requests.cameBack(goesOn: !stops)
             return true
         }

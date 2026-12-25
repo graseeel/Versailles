@@ -612,6 +612,42 @@ struct WindowsSessionWakeTests {
         #expect(wake.windowIsOpen)
         await assembly.stop()
     }
+
+    @Test("a stop with nothing running keeps the follow-up window for the time it had left, with the name off",
+          arguments: ["para", "pare", "stop"])
+    @MainActor func aStopWithNothingRunningKeepsTheWindow(phrase: String) async throws {
+        let clock = SteppedClock()
+        let router = RecordingRouter()
+        let assembly = makeAssembly(AgentTestAudioInput(recording: AgentTestWAV(samples: [Int16](repeating: 0, count: 1_600))))
+        defer { assembly.stopWake() }
+        var hooks = WindowsSessionAssembly.TestHooks()
+        (hooks.router, hooks.observer, hooks.silent) = (router, NotepadInFront(), true)
+        hooks.recognizer = WindowsParakeetProvider(hear: { _ in "" }, reserve: nil)
+        hooks.wakeClock = clock
+        assembly.use(hooks)
+        assembly.stateLock.withLock { assembly.fastPath = assembly.makeFastPath(over: assembly.namedApplications()) }
+        assembly.applyWakeNow(WakeSettings(isEnabled: false, followUpEnabled: true, followUpSeconds: 60, preferredLanguages: ["pt-BR"]))
+        await assembly.start()
+
+        let wake = assembly.wakeOnMainForTest
+        wake.requestStarted(opensMicrophone: true)
+        await wake.controller?.settleForTesting()
+        await wake.requestEnded(goesOn: true)
+        await waitWhile { !wake.windowIsOpen || wake.controller?.listenerForTesting == nil }
+
+        clock.advance(by: .seconds(20))
+        #expect(await assembly.openWakeCall(WakeActivation(source: .followUp, phrase: nil, request: phrase)))
+        await waitWhile { wake.controller?.requestRunning == true }
+        await wake.controller?.settleForTesting()
+        #expect(wake.windowIsOpen && wake.isLent)
+        #expect(wake.controller?.listenerForTesting != nil)
+        #expect(router.heard == nil)
+
+        clock.advance(by: .seconds(41))
+        await waitWhile { wake.windowIsOpen || wake.isLent }
+        #expect(!wake.windowIsOpen && !wake.isLent)
+        await assembly.stop()
+    }
 }
 
 private actor PlannedRouter: TurnRouter {

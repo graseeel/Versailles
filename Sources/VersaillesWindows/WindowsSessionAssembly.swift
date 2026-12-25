@@ -257,7 +257,7 @@ public final class WindowsSessionAssembly: @unchecked Sendable {
         )
         connectScreen(to: &dependencies)
         connectVoice(to: &dependencies)
-        return SessionCoordinator(dependencies: dependencies, configuration: sessionConfiguration(), applicationResolver: catalog)
+        return SessionCoordinator(dependencies: dependencies, configuration: sessionConfiguration(), applicationResolver: catalog, system: .windows)
     }
 
     func sessionConfiguration() -> SessionCoordinatorConfiguration {

@@ -132,14 +132,15 @@ struct NewItemPlace: Sendable {
 
     /// The page in front speaks of such items (`ItemApplications.areSpokenOf`): whether it makes one is for who sees it. `maker`: the
     /// application that does.
-    static func pageMayNote(kind: NewItemKind, maker: String?) -> String {
+    static func pageMayNote(kind: NewItemKind, maker: String?, on system: HostSystem = .current) -> String {
+        let newItem = system == .windows ? "ctrl+n" : "cmd+n"
         let fact = """
         App fact (from Versailles, not from the screen): the page in front may make a new \(kind.rawValue) itself. If it does, do the request here, \
         in a new one, never in one already open, and open no other application for it.
         """
         guard let maker else { return fact }
         return fact + " " + """
-        If it does not, "\(shown(maker))" is installed and makes it: open it, make a new one there with cmd+n and do the request in that one.
+        If it does not, "\(shown(maker))" is installed and makes it: open it, make a new one there with \(newItem) and do the request in that one.
         """
     }
 

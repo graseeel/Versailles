@@ -821,6 +821,34 @@ extension SettingsLine {
         #expect(await Self.providerLines(bench).contains(.group("Falta quem decide")))
     }
 
+    @Test(arguments: ["pt-BR", "en-US"])
+    func localOnlyIsNotAMissingDecisionAndTheChoiceCanBeTurnedOff(_ language: String) async throws {
+        let bench = try Bench(languages: [language], saved: [.jev(), .anthropic()])
+        defer { bench.end() }
+        let onboarding = await bench.settings.onboardingStore
+        try onboarding.save(OnboardingState(
+            currentStep: .completed,
+            completedSteps: [.welcome, .permissions, .shortcutAndDemo, .completed],
+            skippedSteps: [.voice, .providers],
+            welcomeAcknowledged: true,
+            fastPathOnlyMode: true,
+            fastPathOnlyUserChoice: true,
+            demoCompleted: true
+        ))
+        await bench.settings.show(welcome: false)
+
+        let page = await Self.providerLines(bench)
+        let missing = language == "pt-BR" ? "Falta quem decide" : "Decision key missing"
+        #expect(!page.contains(.group(missing)))
+        #expect(page.contains(.toggle("provider.localOnly", true, enabled: true)))
+        let explanation = SettingsLine.encode(page)
+        #expect(explanation.contains(language == "pt-BR" ? "Comandos simples" : "Simple commands"))
+
+        await bench.take("provider.localOnly\t0")
+        #expect(try LocalOnlyChoice.isOn(in: onboarding) == false)
+        #expect(await Self.providerLines(bench).contains(.toggle("provider.localOnly", false, enabled: true)))
+    }
+
     @Test func localOnlyChoicePersistsBesideTheProvidersAndADecisionKeyClearsIt() async throws {
         let bench = try Bench(saved: [.jev(), .anthropic()])
         defer { bench.end() }
@@ -831,8 +859,8 @@ extension SettingsLine {
         await bench.take("provider.localOnly\t1")
         #expect(try LocalOnlyChoice.isOn(in: store) == true)
         #expect(try #require(try store.loadIfPresent()).fastPathOnlyMode == true)
-        #expect(await Self.providerLines(bench).contains(.toggle("provider.localOnly", true, enabled: false)),
-                "turned on with no decision key, it stays until a key arrives")
+        #expect(await Self.providerLines(bench).contains(.toggle("provider.localOnly", true, enabled: true)),
+                "with no decision key, the person can still turn local mode off")
 
         // Saving a decision key clears the choice, like the welcome does.
         await bench.take("provider.edit:jev\t", "provider.edit.key\tjev-key-exemplo-1234", "provider.edit.save\t")

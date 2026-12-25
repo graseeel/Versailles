@@ -6,11 +6,20 @@ import VersaillesPlatform
 /// Hardware profile for onboarding decisions, read from the registry and
 /// `GetNativeSystemInfo`/`GlobalMemoryStatusEx`.
 public struct WindowsHardwareProfileProvider: HardwareProfileProvider, Sendable {
-    public init() {}
+    private let nativeArchitecture: @Sendable () -> USHORT?
+
+    public init(nativeArchitecture: @escaping @Sendable () -> USHORT? = {
+        var processMachine: USHORT = 0, nativeMachine: USHORT = 0
+        guard isWow64Process2(GetCurrentProcess(), &processMachine, &nativeMachine) == true, nativeMachine != 0 else { return nil }
+        return nativeMachine
+    }) {
+        self.nativeArchitecture = nativeArchitecture
+    }
 
     public func current() async -> HardwareInfo {
         var sysInfo = SYSTEM_INFO()
         GetNativeSystemInfo(&sysInfo)
+        if let nativeMachine = nativeArchitecture() { sysInfo.wProcessorArchitecture = nativeMachine }
 
         var memory = MEMORYSTATUSEX()
         memory.dwLength = DWORD(MemoryLayout<MEMORYSTATUSEX>.size)

@@ -120,12 +120,24 @@ extension WindowsSessionAssembly {
     /// it leaves the memory.
     private func onThisComputer(_ reserve: (any SpeechToTextProvider)?) -> (any SpeechToTextProvider)? {
         let onlyHere = stateLock.withLock { test.hearsOnThisComputer }
+        guard let engine = localEngine() else { return onlyHere ? nil : reserve }
+        return WindowsParakeetProvider(inference: engine, reserve: onlyHere ? nil : reserve)
+    }
+
+    /// Local-only recognizer for wake listening, "pare" and open conversation (V22b): never sends audio to the internet.
+    func onDeviceSpeechToText() -> (any OnDeviceSpeechRecognizing)? {
+        localEngine().map { WindowsOnDeviceParakeetProvider(inference: $0) }
+    }
+
+    /// The model in use; a test with a recording hears with any that is installed.
+    private func localEngine() -> WindowsParakeet? {
+        let onlyHere = stateLock.withLock { test.hearsOnThisComputer }
         let model = voiceModels.inUse ?? (onlyHere ? voiceModels.models.first(where: voiceModels.isInstalled) : nil)
         guard let model, let folder = voiceModels.folder(of: model) else {
             stateLock.withLock { voiceState.parakeet = nil }
-            return onlyHere ? nil : reserve
+            return nil
         }
-        let engine = stateLock.withLock { () -> WindowsParakeet in
+        return stateLock.withLock { () -> WindowsParakeet in
             let engine = voiceState.parakeet.flatMap { $0.folder == folder && !$0.didFailToLoad ? $0 : nil }
                 ?? WindowsParakeet(folder: folder,
                                    verify: { WindowsVoiceModels.hasValidFiles(of: model, in: folder) },
@@ -136,7 +148,6 @@ extension WindowsSessionAssembly {
             voiceState.parakeet = engine
             return engine
         }
-        return WindowsParakeetProvider(hear: { try await engine.words(in: $0) }, reserve: onlyHere ? nil : reserve)
     }
 
     /// Goes on listening after each request of `coordinator`, for what the person says next.

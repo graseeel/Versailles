@@ -9,11 +9,15 @@
 
 #include <windows.h>
 
+#include <algorithm>
+#include <cctype>
+#include <cmath>
 #include <cstdlib>
 #include <cstring>
 #include <memory>
 #include <mutex>
 #include <string>
+#include <vector>
 
 namespace {
 
@@ -51,8 +55,19 @@ struct RecognizerConfig {
     void* rest[128]; // other models and decoding options, larger than the real one: zero is the engine's default
 };
 
+// Prefix of SherpaOnnxOfflineRecognizerResult (sherpa-onnx 1.12.36/1.12.37 c-api.h, Apache 2.0).
 struct Result {
-    const char* text; // the fields after it are not read
+    const char* text;
+    float* timestamps;
+    int32_t count;
+    const char* tokens;
+    const char* const* tokensArr;
+    const char* json;
+    const char* lang;
+    const char* emotion;
+    const char* event;
+    float* durations;
+    float* ysLogProbs;
 };
 
 struct Engine {
@@ -112,6 +127,105 @@ char* safeCopyResultText(const Result* result) {
         return result->text ? _strdup(result->text) : nullptr;
     } __except (EXCEPTION_EXECUTE_HANDLER) {
         return nullptr;
+    }
+}
+
+bool hasWordStartPrefix(const char* token, size_t& skip) {
+    skip = 0;
+    if (token[0] == ' ') {
+        skip = 1;
+        return true;
+    }
+    const auto* bytes = reinterpret_cast<const unsigned char*>(token);
+    if (bytes[0] == 0xE2 && bytes[1] == 0x96 && bytes[2] == 0x81) {
+        skip = 3;
+        return true;
+    }
+    return false;
+}
+
+bool hasWordContent(const char* token) {
+    for (const auto* p = reinterpret_cast<const unsigned char*>(token); *p; ++p) {
+        if (*p >= 0x80 || std::isalnum(*p)) return true;
+    }
+    return false;
+}
+
+bool safeCopyReading(const Result* result, int count, int sampleRate,
+                     char** outText, double* outConfidence, float** outMarks, int* outMarkCount) {
+    *outText = nullptr;
+    *outConfidence = -1.0;
+    *outMarks = nullptr;
+    *outMarkCount = 0;
+    if (!result) return false;
+
+    const float durationSec = static_cast<float>(static_cast<double>(count) / static_cast<double>(sampleRate));
+    constexpr float kFallbackLastWordSec = 0.45f; // Matches Mac ParakeetTDTRuntime.lastWord (7200 / 16000 s).
+    __try {
+        if (!result->text) return false;
+        char* textCopy = _strdup(result->text);
+        if (!textCopy) return false;
+        *outText = textCopy;
+
+        if (result->ysLogProbs && result->count > 0) {
+            double total = 0.0;
+            int valid = 0;
+            for (int32_t i = 0; i < result->count; ++i) {
+                const float lp = result->ysLogProbs[i];
+                if (std::isfinite(lp)) {
+                    total += std::clamp(std::exp(static_cast<double>(lp)), 0.0, 1.0);
+                    ++valid;
+                }
+            }
+            if (valid > 0) *outConfidence = total / static_cast<double>(valid);
+        }
+
+        if (result->tokensArr && result->timestamps && result->count > 0) {
+            std::vector<float> marks;
+            marks.reserve(static_cast<size_t>(result->count) + 1);
+            float lastWordEnd = 0.0f;
+            for (int32_t i = 0; i < result->count; ++i) {
+                const char* tok = result->tokensArr[i];
+                if (!tok || tok[0] == '\0') continue;
+                size_t skip = 0;
+                const bool prefixed = hasWordStartPrefix(tok, skip);
+                if (!hasWordContent(tok + skip)) continue;
+                const float rawStart = result->timestamps[i];
+                if (!std::isfinite(rawStart)) continue;
+                const float start = std::clamp(rawStart, 0.0f, durationSec);
+                const float tokDur = (result->durations && std::isfinite(result->durations[i]) && result->durations[i] > 0.0f)
+                    ? result->durations[i] : 0.0f;
+                const float end = std::clamp(start + tokDur, start, durationSec);
+                if (prefixed || marks.empty()) {
+                    marks.push_back(start);
+                    lastWordEnd = end;
+                } else if (end > lastWordEnd) {
+                    lastWordEnd = end;
+                }
+            }
+            if (!marks.empty()) {
+                const float finalEnd = result->durations
+                    ? std::max(marks.back(), lastWordEnd)
+                    : std::min(durationSec, marks.back() + kFallbackLastWordSec);
+                marks.push_back(finalEnd);
+                const size_t bytes = marks.size() * sizeof(float);
+                auto* buffer = static_cast<float*>(std::malloc(bytes));
+                if (buffer) {
+                    std::memcpy(buffer, marks.data(), bytes);
+                    *outMarks = buffer;
+                    *outMarkCount = static_cast<int>(marks.size());
+                }
+            }
+        }
+        return true;
+    } __except (EXCEPTION_EXECUTE_HANDLER) {
+        std::free(*outText);
+        *outText = nullptr;
+        std::free(*outMarks);
+        *outMarks = nullptr;
+        *outMarkCount = 0;
+        *outConfidence = -1.0;
+        return false;
     }
 }
 
@@ -227,6 +341,36 @@ char* versailles_win_parakeet_transcribe(void* handle, const float* samples, int
         return text;
     } catch (...) {
         return nullptr;
+    }
+}
+
+int versailles_win_parakeet_read(
+    void* handle,
+    const float* samples,
+    int count,
+    int sample_rate,
+    char** out_text,
+    double* out_confidence,
+    float** out_word_marks,
+    int* out_mark_count
+) {
+    try {
+        if (!out_text || !out_confidence || !out_word_marks || !out_mark_count) return 0;
+        *out_text = nullptr;
+        *out_confidence = -1.0;
+        *out_word_marks = nullptr;
+        *out_mark_count = 0;
+        auto* engine = static_cast<Engine*>(handle);
+        if (!engine || !engine->recognizer || !samples || count <= 0 || sample_rate <= 0) return 0;
+        const void* stream = nullptr;
+        const Result* result = nullptr;
+        const bool ran = safeRunTranscribe(engine, samples, count, sample_rate, &stream, &result);
+        const bool copied = ran && safeCopyReading(result, count, sample_rate, out_text, out_confidence, out_word_marks, out_mark_count);
+        safeDestroyResult(engine, result);
+        safeDestroyStream(engine, stream);
+        return copied ? 1 : 0;
+    } catch (...) {
+        return 0;
     }
 }
 

@@ -200,10 +200,10 @@ extension WindowsSessionAssembly {
     // MARK: - What the app asks
 
     /// Starts a voice listening turn.
-    public func startListening() async {
+    public func startListening(held: Bool = false) async {
         await ensureSession()
         guard hearsSpeech else { return await sayThereIsNoVoice() }
-        stateLock.withLock { voiceState.called }?.press()
+        stateLock.withLock { voiceState.called }?.press(held: held)
         await currentSession()?.beginListening(locale: nil)
     }
 
@@ -219,12 +219,22 @@ extension WindowsSessionAssembly {
     public var hearsSpeech: Bool { stateLock.withLock { voiceState.canListen } }
 
     /// The bar opened to speak or type: listens at once, unless a request is under way.
-    public func listenForTheBar() async {
+    public func listenForTheBar(held: Bool = false) async {
+        // A held shortcut already opened it on key down. A plain invocation may still be waiting for the first session.
+        let opening = !held && hearsSpeech ? Task { await listening.openAhead(WindowsHoldToTalk.inputOfARequest) } : nil
         await ensureSession()
-        // Still open from the last request: this is a new one.
         await endListening()
-        guard let state = await currentSession()?.state, [.idle, .interrupted, .error].contains(state) else { return }
-        await startListening()
+        guard let state = await currentSession()?.state, [.idle, .interrupted, .error].contains(state), hearsSpeech else {
+            await opening?.value
+            await listening.closeIfUnused()
+            return
+        }
+        await startListening(held: held)
+    }
+
+    /// The release ends a held request through the same recognizer as the press.
+    public func finishHeldUtterance() async {
+        await stateLock.withLock { voiceState.called }?.finishUtterance()
     }
 
     /// The person types instead, or closed the bar: the microphone closes, and nothing is told to be interrupted.

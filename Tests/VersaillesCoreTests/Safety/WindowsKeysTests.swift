@@ -44,19 +44,19 @@ private enum Desk {
 
     static func evaluation(
         _ action: Action, at target: TargetContext, said: String? = nil, by speaker: RequestSpeaker = .person, origin: ActionOrigin = .planner,
-        clipboard: ClipboardAssessment? = nil, locale: String? = nil
+        clipboard: ClipboardAssessment? = nil
     ) -> SafetyEvaluation {
         SafetyGate().evaluate(
             step: ActionStep(id: UUID(), action: action, origin: origin),
-            context: SafetyContext(target: target, clipboard: clipboard, now: now, locale: locale),
+            context: SafetyContext(target: target, clipboard: clipboard, now: now),
             taint: .contaminated(since: now, reasons: [.externalInstructions]), asksBefore: [], requestText: said, speaker: speaker)
     }
 
     static func press(
         _ line: String, at target: TargetContext, said: String? = nil, by speaker: RequestSpeaker = .person, origin: ActionOrigin = .planner,
-        clipboard: ClipboardAssessment? = nil, locale: String? = nil
+        clipboard: ClipboardAssessment? = nil
     ) throws -> SafetyEvaluation {
-        evaluation(.press(try key(line)), at: target, said: said, by: speaker, origin: origin, clipboard: clipboard, locale: locale)
+        evaluation(.press(try key(line)), at: target, said: said, by: speaker, origin: origin, clipboard: clipboard)
     }
 
     /// The question about a key, as the gate would ask it.
@@ -237,19 +237,6 @@ struct WindowsKeysTests {
         let asked = try Desk.press("ctrl+end", at: Desk.file(), by: .loudspeaker)
         #expect(asked.verdict == .confirm, "\(asked.verdict)")
         #expect(!asked.summary.contains("⌘"), "\(asked.summary)")
-    }
-
-    /// D12: a question asked in the language it was asked in, whatever the machine's language.
-    @Test("a confirmation is asked in the language of the request")
-    func questionLanguage() throws {
-        let english = try Desk.press("forward-delete", at: Desk.file(), said: "open the documents folder", locale: "en-US")
-        #expect(english.verdict == .confirm, "\(english.verdict): \(english.summary)")
-        #expect(english.summary.contains("Move"), "\(english.summary)")
-        #expect(english.summary.contains("Recycle Bin"), "\(english.summary)")
-        let portuguese = try Desk.press("forward-delete", at: Desk.file(), said: "abre a pasta de documentos", locale: "pt-BR")
-        #expect(portuguese.verdict == .confirm, "\(portuguese.verdict): \(portuguese.summary)")
-        #expect(portuguese.summary.contains("Mover"), "\(portuguese.summary)")
-        #expect(portuguese.summary.contains("Lixeira"), "\(portuguese.summary)")
     }
 
     @Test("Alt+← from a field of the page asks: what is written there goes with it")

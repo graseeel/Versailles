@@ -43,8 +43,6 @@ public struct SafetyStepGateInput: Sendable {
     public var applicationNameFromUserRequest: Bool
     /// The person's own words for this turn, for the confirmation preferences.
     public var userRequestText: String?
-    /// The language of those words, for the language of a confirmation question.
-    public var locale: String?
     /// The turn of those words (`StepGateContext.turnID`).
     public var turnID: UUID?
     /// Who may have said those words (`StepGateContext.speaker`).
@@ -86,13 +84,11 @@ public struct SafetyStepGateInput: Sendable {
         userRequestText: String? = nil,
         turnID: UUID? = nil,
         speaker: RequestSpeaker = .person,
-        isWebPage: Bool = false,
-        locale: String? = nil
+        isWebPage: Bool = false
     ) {
         self.speaker = speaker
         self.isWebPage = isWebPage
         self.userRequestText = userRequestText
-        self.locale = locale
         self.turnID = turnID
         self.snapshot = snapshot
         self.observationMetadata = observationMetadata
@@ -236,8 +232,7 @@ public struct SafetyStepGate: StepGate {
             userRequestText: context.userRequestText,
             turnID: context.turnID,
             speaker: context.speaker,
-            isWebPage: context.isWebPage,
-            locale: context.locale
+            isWebPage: context.isWebPage
         )
         input.frontApplicationWasOpenedByThisRequest = context.frontApplicationWasOpenedByThisRequest
         input.frontApplicationWasCopiedFromByThisRequest = context.frontApplicationWasCopiedFromByThisRequest
@@ -521,8 +516,7 @@ public struct SafetyStepGate: StepGate {
             target: target,
             clipboard: input.clipboard,
             injectionProbability: input.injectionProbability,
-            now: input.now,
-            locale: input.locale
+            now: input.now
         )
     }
 

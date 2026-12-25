@@ -353,8 +353,6 @@ public struct StepGateContext: Sendable {
     /// The person's own words for this turn (never screen text). The safety gate applies the confirmation
     /// preferences of Ajustes to a planner step only when these words ask for that kind of action.
     public var userRequestText: String?
-    /// The language those words were said in (`Transcript.locale`), for the language of a confirmation question.
-    public var locale: String?
     /// The turn those words belong to: one request releases one action of its kind (`RequestLedger`). Without it
     /// nothing is counted.
     public var turnID: UUID?
@@ -417,13 +415,11 @@ public struct StepGateContext: Sendable {
         userRequestText: String? = nil,
         turnID: UUID? = nil,
         speaker: RequestSpeaker = .person,
-        isWebPage: Bool = false,
-        locale: String? = nil
+        isWebPage: Bool = false
     ) {
         self.speaker = speaker
         self.isWebPage = isWebPage
         self.userRequestText = userRequestText
-        self.locale = locale
         self.turnID = turnID
         self.snapshot = snapshot
         self.focusedApp = focusedApp

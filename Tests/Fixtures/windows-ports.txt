@@ -37,12 +37,9 @@ AccessibilityQuery.sweep: T12
 AccessibilityQuery.unlimited: T12
 AccessibilityReader.address(of:): T13
 AccessibilityReader.isAnotherControl(at:inside:): T18
-AccessibilityReader.observationInstallMilliseconds(of:): T9
-AccessibilityReader.observesChanges(of:): T9
 AccessibilityReader.place(_:in:): T17
 AccessibilityReader.selectedRange(in:holding:): T17
 AccessibilityReader.selection(in:): T16
-AccessibilityReader.signs(of:): T10
 AccessibilityReader.surroundings(of:): T14
 AccessibilityReader.textFields(around:): T15
 AccessibilityReader.windowCover(over:): T18
@@ -50,9 +47,7 @@ AccessibilityReader.windowCover(overFrontWindowOf:): T18
 AccessibilitySnapshot.pageFingerprint: T11
 AccessibilitySnapshot.windowIdentity: T11
 ElementSelection: T16
-ListRowName: T5
-ScreenElement.label: T4
-ScreenElement.placeholder: T4
+ElementSigns.isLoaded: T10
 ScreenTree: T15
 TextPlacement: T17
 WindowCover: T18

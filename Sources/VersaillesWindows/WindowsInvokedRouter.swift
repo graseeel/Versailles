@@ -181,6 +181,7 @@ extension WindowsSessionAssembly {
         let applications = namedApplications()
         let fastPath = makeFastPath(over: applications)
         stateLock.withLock { self.fastPath = fastPath }
+        if let router = stateLock.withLock({ test.router }) { return router }
         let models = await models(in: registry)
         // Internal switch, off by default: with no text model the Jev steps
         // the request over options built from the screen.

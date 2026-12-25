@@ -222,7 +222,7 @@ struct WindowsAgentTestTests {
         let report = try #require(await app.audioReport())
         #expect(report.transcripts.map(\.text) == ["que horas são"])
         #expect(report.release == nil, "the microphone never opened, so nothing ended at a release")
-        #expect(app.listeningProblem != nil)
+        #expect(app.listeningProblem == nil, "the name can be listened for; it is off until the test turns it on")
     }
 
     @Test("holding through a pause keeps the request; the release sends it", .timeLimit(.minutes(1)))

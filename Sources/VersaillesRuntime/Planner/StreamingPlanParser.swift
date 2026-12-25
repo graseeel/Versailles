@@ -790,7 +790,7 @@ struct PlannerStreamCore {
         }
 
         do {
-            try written.validate()
+            try written.validate(on: configuration.isWindows ? .windows : .mac)
         } catch {
             recordInvalidLine(line, reason: "action validation failed", into: &batch)
             return

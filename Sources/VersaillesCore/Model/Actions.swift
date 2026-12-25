@@ -284,7 +284,7 @@ public enum Action: Hashable, Codable, Sendable {
 
         guard let parsed else { return nil }
         do {
-            try parsed.validate()
+            try parsed.validate(on: system)
             self = parsed
         } catch {
             return nil
@@ -297,6 +297,11 @@ public enum Action: Hashable, Codable, Sendable {
     /// explicit and recoverable: callers can inspect this message, call `validate()`, or use the
     /// throwing `line` getter without risking process termination on planner input.
     public var canonicalValidationIssue: String? {
+        canonicalValidationIssue(on: .current)
+    }
+
+    /// Returns why this action is outside the canonical line domain on `system`, or nil when it can serialize there.
+    public func canonicalValidationIssue(on system: HostSystem) -> String? {
         switch self {
         case let .click(target, _, count):
             if count < 1 { return "click count must be at least 1" }
@@ -310,9 +315,10 @@ public enum Action: Hashable, Codable, Sendable {
             if !dx.isFinite || !dy.isFinite { return "scroll deltas must be finite" }
             return nil
         case let .press(combo):
-            if !KeyCombo.isValidKeyName(combo.key, on: .windows) { return "key is not a documented canonical key name" }
+            if !KeyCombo.isValidKeyName(combo.key, on: system) { return "key is not a documented canonical key name" }
             if combo.key != combo.key.lowercased() { return "key must be normalized to lowercase" }
-            if KeyName(rawValue: combo.key)?.isSystemKey == true || WindowsCommand(rawValue: combo.key) != nil, !combo.modifiers.isEmpty {
+            if KeyName(rawValue: combo.key)?.isSystemKey == true
+                || system == .windows && WindowsCommand(rawValue: combo.key) != nil, !combo.modifiers.isEmpty {
                 return "a media key takes no modifiers"
             }
             return nil
@@ -332,12 +338,17 @@ public enum Action: Hashable, Codable, Sendable {
 
     /// Whether this action belongs to the domain that can round-trip as a canonical line.
     public var isCanonicallySerializable: Bool {
-        canonicalValidationIssue == nil
+        isCanonicallySerializable(on: .current)
     }
 
-    /// Validates that this action belongs to the canonical line domain.
-    public func validate() throws {
-        if let issue = canonicalValidationIssue {
+    /// Whether this action belongs to the domain that can round-trip as a canonical line on `system`.
+    public func isCanonicallySerializable(on system: HostSystem) -> Bool {
+        canonicalValidationIssue(on: system) == nil
+    }
+
+    /// Validates that this action belongs to the canonical line domain on `system`.
+    public func validate(on system: HostSystem = .current) throws {
+        if let issue = canonicalValidationIssue(on: system) {
             throw VersaillesError.invalidInput("Action is outside the canonical line domain: \(issue)")
         }
     }
@@ -357,39 +368,44 @@ public enum Action: Hashable, Codable, Sendable {
     /// planner, JSON or MCP input is recoverable instead of terminating the process.
     public var line: String {
         get throws {
-            try validate()
-            switch self {
-            case let .click(target, button, count):
-                var parts = ["click", ActionLineCodec.targetLine(target)]
-                if button != .left { parts.append(button.rawValue) }
-                if count != 1 { parts.append("x\(count)") }
-                return parts.joined(separator: " ")
-            case let .moveMouse(to):
-                return "move \(ActionLineCodec.pointLine(to))"
-            case let .drag(from, to):
-                return "drag \(ActionLineCodec.pointLine(from)) \(ActionLineCodec.pointLine(to))"
-            case let .scroll(target, dx, dy):
-                return "scroll \(ActionLineCodec.targetLine(target)) \(ActionLineCodec.pointLine(Point(x: dx, y: dy)))"
-            case let .typeText(text, target):
-                var parts = ["type", ActionLineCodec.quote(text)]
-                if let target { parts.append(ActionLineCodec.targetLine(target)) }
-                return parts.joined(separator: " ")
-            case let .press(combo):
-                return "press \(ActionLineCodec.keyComboLine(combo))"
-            case let .openApplication(name):
-                return "open \(ActionLineCodec.quote(name))"
-            case let .openURL(url):
-                return "open-url \(url.absoluteString)"
-            case let .activate(app):
-                let bundleField = app.bundleID.map(ActionLineCodec.bundleIDLine) ?? "-"
-                return "activate \(ActionLineCodec.quote(app.name)) \(bundleField) \(app.pid)"
-            case let .performElementAction(element, name):
-                return "element-action \(ActionLineCodec.elementLine(element)) \(ActionLineCodec.quote(name))"
-            case let .setValue(element, value):
-                return "set-value \(ActionLineCodec.elementLine(element)) \(ActionLineCodec.quote(value))"
-            case let .wait(milliseconds):
-                return "wait \(milliseconds)"
-            }
+            try line(on: .current)
+        }
+    }
+
+    /// The canonical one-line representation of this action on `system`.
+    public func line(on system: HostSystem) throws -> String {
+        try validate(on: system)
+        switch self {
+        case let .click(target, button, count):
+            var parts = ["click", ActionLineCodec.targetLine(target)]
+            if button != .left { parts.append(button.rawValue) }
+            if count != 1 { parts.append("x\(count)") }
+            return parts.joined(separator: " ")
+        case let .moveMouse(to):
+            return "move \(ActionLineCodec.pointLine(to))"
+        case let .drag(from, to):
+            return "drag \(ActionLineCodec.pointLine(from)) \(ActionLineCodec.pointLine(to))"
+        case let .scroll(target, dx, dy):
+            return "scroll \(ActionLineCodec.targetLine(target)) \(ActionLineCodec.pointLine(Point(x: dx, y: dy)))"
+        case let .typeText(text, target):
+            var parts = ["type", ActionLineCodec.quote(text)]
+            if let target { parts.append(ActionLineCodec.targetLine(target)) }
+            return parts.joined(separator: " ")
+        case let .press(combo):
+            return "press \(ActionLineCodec.keyComboLine(combo))"
+        case let .openApplication(name):
+            return "open \(ActionLineCodec.quote(name))"
+        case let .openURL(url):
+            return "open-url \(url.absoluteString)"
+        case let .activate(app):
+            let bundleField = app.bundleID.map(ActionLineCodec.bundleIDLine) ?? "-"
+            return "activate \(ActionLineCodec.quote(app.name)) \(bundleField) \(app.pid)"
+        case let .performElementAction(element, name):
+            return "element-action \(ActionLineCodec.elementLine(element)) \(ActionLineCodec.quote(name))"
+        case let .setValue(element, value):
+            return "set-value \(ActionLineCodec.elementLine(element)) \(ActionLineCodec.quote(value))"
+        case let .wait(milliseconds):
+            return "wait \(milliseconds)"
         }
     }
 

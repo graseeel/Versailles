@@ -83,7 +83,9 @@ private final class Hands: @unchecked Sendable {
     /// "Desce", a page, the end of the page, and the continuous scroll: each went up, or hundreds of times too far.
     @Test(arguments: [
         (-400, [Int32](repeating: -120, count: 4)), (-600, [Int32](repeating: -120, count: 6)), (400, [Int32](repeating: 120, count: 4)),
-        (-100_000, [Int32](repeating: -1_200, count: 100)), (-11, [-13]), (-150, [-120, -60]), (0, []), (.nan, []), (-.infinity, []),
+        (-100_000, [Int32](repeating: -1_200, count: 100)), (ScrollWay.top.dy, [Int32](repeating: 1_200, count: 100)),
+        // However far it is told to go, it ends.
+        (-1e300, [Int32](repeating: -1_200, count: 100)), (-11, [-13]), (-150, [-120, -60]), (0, []), (.nan, []), (-.infinity, []),
     ] as [(Double, [Int32])])
     func thePageMovesAsMuchAsWasAsked(_ points: Double, _ turns: [Int32]) {
         #expect(WindowsInputDriver.wheelTurns(points: points, linesInANotch: 3) == turns)

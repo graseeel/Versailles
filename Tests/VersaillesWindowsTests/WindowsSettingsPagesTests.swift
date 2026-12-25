@@ -103,7 +103,7 @@ extension WindowsPillTests {
             await bench.settings.provider.activeTask?.value
             await bench.take("provider.back\t", "speech.enabled\t1", "words\tExemplo, Versailles", "shortcut.record\t3,75")
         }
-        await bench.settings.show(welcome: !full)
+        await bench.settings.show(welcome: false)
         return (bench, await bench.settings.lines)
     }
 

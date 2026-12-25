@@ -1,7 +1,87 @@
 import Foundation
 import VersaillesCore
 import VersaillesPlatform
+import VersaillesProviders
 import VersaillesRuntime
+
+/// Holds one live spoken-test capture on step 6 of the setup, isolated from the normal session router and logs.
+actor SpokenTestCapture {
+    private let pipeline: VoicePipeline
+    private var readerTask: Task<Void, Never>?
+    private var lastTranscript: Transcript?
+    private var lastError: VersaillesError?
+
+    init(pipeline: VoicePipeline) {
+        self.pipeline = pipeline
+    }
+
+    func start(locale: String, onWords: @escaping @Sendable (String) -> Void) async throws {
+        await pipeline.setManualEndpointing(true)
+        let format = AudioFormat(sampleRate: 16_000, channelCount: 1, encoding: .pcmInt16)
+        readerTask = Task { [pipeline] in
+            await withTaskGroup(of: Void.self) { group in
+                group.addTask { [weak self] in
+                    for await event in pipeline.events {
+                        if case let .transcript(transcript) = event {
+                            await self?.recordTranscript(transcript)
+                            onWords(transcript.text)
+                            if transcript.isFinal { break }
+                        }
+                    }
+                }
+                group.addTask { [weak self] in
+                    for await error in pipeline.errors {
+                        await self?.recordError(error)
+                        break
+                    }
+                }
+                await group.next()
+                group.cancelAll()
+            }
+        }
+        do {
+            try await pipeline.startListening(locale: locale, format: format)
+        } catch {
+            readerTask?.cancel()
+            readerTask = nil
+            throw error
+        }
+    }
+
+    private func recordTranscript(_ transcript: Transcript) {
+        lastTranscript = transcript
+    }
+
+    private func recordError(_ error: VersaillesError) {
+        lastError = error
+    }
+
+    func finish() async -> (Transcript?, VersaillesError?) {
+        await pipeline.finishUtterance()
+        if let readerTask {
+            let waiter = Task {
+                try? await Task.sleep(for: .seconds(12))
+                readerTask.cancel()
+            }
+            await readerTask.value
+            waiter.cancel()
+        }
+        await pipeline.stopListening()
+        readerTask = nil
+        let result = (lastTranscript, lastError)
+        lastTranscript = nil
+        lastError = nil
+        return result
+    }
+
+    func cancel() async {
+        readerTask?.cancel()
+        readerTask = nil
+        await pipeline.stopListening()
+        lastTranscript = nil
+        lastError = nil
+    }
+}
 
 /// What Settings and the setup ask of the session, and what it tells them.
 extension WindowsSessionAssembly {
@@ -11,6 +91,75 @@ extension WindowsSessionAssembly {
         // A request under way is the person's: this one does not stop it.
         guard let session = currentSession(), [.idle, .interrupted, .error].contains(await session.state) else { return .actionDidNotRun }
         return await CalculatorDemoResult.running(OnboardingStrings.demoCommand(locale: .system()), using: session, journal: journal)
+    }
+
+    /// Prepares the chosen recognizer before step 6's spoken test takes the shortcut. Returns why it cannot listen, or nil.
+    func prepareSpokenTest() async -> String? {
+        await ensureSession()
+        if let trouble = await whyItCannotHear() { return trouble.why }
+        guard let engine = stateLock.withLock({ voiceState.parakeet }) else { return nil }
+        let silence = AudioChunk(format: AgentTestRoom.format, data: Data(count: 2 * AgentTestRoom.blockFrames), hostTimeNanos: 0)
+        guard (try? await engine.words(in: [silence])) != nil else {
+            return VoiceProblem.parakeetNotReady.message()
+        }
+        return nil
+    }
+
+    /// Starts listening for step 6's spoken Calculator test without sending anything to a decision model or log.
+    func beginSpokenTestListening(onWords: @escaping @Sendable (String) -> Void) async -> String? {
+        await cancelSpokenTestListening()
+        await ensureSession()
+        if let trouble = await whyItCannotHear() { return trouble.why }
+        guard let speechToText = stateLock.withLock({ voiceState.speechToText }) else {
+            return VoiceProblem.noVoiceChosen.message()
+        }
+        let pipeline = VoicePipeline(dependencies: .init(
+            audioInput: listening.requests,
+            speechToText: speechToText,
+            hostTime: { WindowsAudioInput.hostTimeNanos() },
+            releasedAt: { [tail] in tail.releasedAt }
+        ))
+        let capture = SpokenTestCapture(pipeline: pipeline)
+        stateLock.withLock { voiceState.spokenTestCapture = capture }
+        do {
+            try await capture.start(locale: Self.speechLocale(), onWords: onWords)
+            return nil
+        } catch {
+            stateLock.withLock { voiceState.spokenTestCapture = nil }
+            return VoiceProblem.describing(error).message()
+        }
+    }
+
+    /// Finishes step 6's spoken attempt, judges it with the local grammar, and opens Calculator only if that was the request.
+    func finishSpokenTestListening() async -> SpokenTestCaptureResult {
+        guard let capture = stateLock.withLock({ () -> SpokenTestCapture? in
+            defer { voiceState.spokenTestCapture = nil }
+            return voiceState.spokenTestCapture
+        }) else {
+            return .cancelled
+        }
+        let (transcript, error) = await capture.finish()
+        let text = transcript?.text.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+        if let transcript, !text.isEmpty {
+            let grammar = stateLock.withLock { fastPath } ?? FastPathEngine(applications: catalog)
+            if CalculatorDemoResult.opensCalculator(transcript, fastPath: grammar, applications: catalog, on: .windows) {
+                return .calculator(await openCalculator())
+            }
+            return .heardOther(text)
+        }
+        if let error {
+            return .problem(VoiceProblem.describing(error).message())
+        }
+        return .heardNothing(microphone: nil)
+    }
+
+    /// Aborts any live spoken-test capture and drops heard words from memory.
+    func cancelSpokenTestListening() async {
+        guard let capture = stateLock.withLock({ () -> SpokenTestCapture? in
+            defer { voiceState.spokenTestCapture = nil }
+            return voiceState.spokenTestCapture
+        }) else { return }
+        await capture.cancel()
     }
 
     /// Before the microphone: with nothing to understand it, or nothing to open, it would only end in "listening was interrupted".

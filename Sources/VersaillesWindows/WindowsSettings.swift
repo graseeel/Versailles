@@ -13,6 +13,14 @@ public actor WindowsSettings {
     struct Outside: Sendable {
         var open: @Sendable (_ description: String, SettingsSection?) -> Void = { _, _ in }
         var update: @Sendable (_ description: String) -> Void = { _ in }
+        var close: @Sendable () -> Void = {}
+        var isScreenReaderActive: @Sendable () -> Bool = { versailles_win_screen_reader_active() != 0 }
+        var setFailureLog: @Sendable (Bool) async -> Void = { _ in }
+        var prepareSpokenTest: @Sendable () async -> String? = { nil }
+        var beginSpokenTestListening: @Sendable (@Sendable @escaping (String) -> Void) async -> String? = { _ in nil }
+        var finishSpokenTestListening: @Sendable () async -> SpokenTestCaptureResult = { .heardNothing(microphone: nil) }
+        var cancelSpokenTestListening: @Sendable () async -> Void = {}
+        var autoCloseDelay: Duration = .milliseconds(2150)
         var setTheme: @Sendable (PillTheme) -> Void = { _ in }
         var microphone: @Sendable () async -> PermissionStatus = { .unknown }
         var openMicrophoneSettings: @Sendable () async -> Void = {}
@@ -65,9 +73,56 @@ public actor WindowsSettings {
     /// The control to take the keyboard to, once: what the person just did put it, or what it is about, somewhere else.
     var next = ""
 
+    /// Synchronous flag read from the keyboard thread so `WindowsHoldToTalk` knows when step 6 owns the shortcut.
+    private let spokenTestLock = NSLock()
+    private nonisolated(unsafe) var spokenTestActive = false
+    private nonisolated(unsafe) var spokenTestOwnedPress = false
+    private nonisolated(unsafe) var spokenTestPressMoment: UInt64?
+
     // What each page remembers. What is in them is said in the file of the page.
     var provider = ProviderPageState(), hearing = VoicePageState(), shortcut = ShortcutPageState()
-    var permissions = PermissionsPageState(), general = GeneralPageState()
+    var permissions = PermissionsPageState(), general = GeneralPageState(), welcomeState = WelcomePageState()
+
+    /// True while step 6's spoken Calculator test owns the global shortcut. Safe to read on the keyboard thread.
+    public nonisolated var takesTheShortcut: Bool { spokenTestLock.withLock { spokenTestActive } }
+
+    func setSpokenTestActive(_ active: Bool) {
+        spokenTestLock.withLock {
+            spokenTestActive = active
+            if !active {
+                spokenTestOwnedPress = false
+                spokenTestPressMoment = nil
+            }
+        }
+    }
+
+    /// Routes a shortcut press/release/cancel to step 6's spoken test when it owns the shortcut.
+    /// Returns true when the spoken test handled the phase so normal invocation does not run.
+    public nonisolated func takeShortcutIfSpokenTest(_ phase: ShortcutPhase, at moment: UInt64) -> Bool {
+        let decision: (taken: Bool, held: Duration?) = spokenTestLock.withLock {
+            switch phase {
+            case .pressed:
+                guard spokenTestActive else { return (false, nil) }
+                spokenTestOwnedPress = true
+                spokenTestPressMoment = moment
+                return (true, nil)
+            case .released:
+                guard spokenTestOwnedPress else { return (false, nil) }
+                spokenTestOwnedPress = false
+                defer { spokenTestPressMoment = nil }
+                guard let start = spokenTestPressMoment, moment >= start else { return (true, nil) }
+                return (true, .nanoseconds(Int64(min(moment - start, UInt64(Int64.max)))))
+            case .cancelled:
+                guard spokenTestOwnedPress else { return (false, nil) }
+                spokenTestOwnedPress = false
+                spokenTestPressMoment = nil
+                return (true, nil)
+            }
+        }
+        guard decision.taken else { return false }
+        turns.yield { await $0.handleSpokenShortcut(phase, held: decision.held) }
+        return true
+    }
 
     /// `settings`: a suite of its own instead of the app's, in tests.
     init(store: ConfigurationStore, secrets: any SecretStore, voice: WindowsVoiceModels, outside: Outside, settings: String? = nil,
@@ -89,6 +144,12 @@ public actor WindowsSettings {
         self.init(store: assembly.configurationStore, secrets: assembly.secrets, voice: assembly.voiceModels, outside: Outside(
             open: { host.openSettings($0, section: $1) },
             update: { host.updateSettings($0) },
+            close: { host.closeSettings() },
+            setFailureLog: { on in try? await assembly.failureLog.setEnabled(on) },
+            prepareSpokenTest: { await assembly.prepareSpokenTest() },
+            beginSpokenTestListening: { onWords in await assembly.beginSpokenTestListening(onWords: onWords) },
+            finishSpokenTestListening: { await assembly.finishSpokenTestListening() },
+            cancelSpokenTestListening: { await assembly.cancelSpokenTestListening() },
             setTheme: { host.setTheme($0) },
             microphone: { await permissions.status(.microphone) },
             openMicrophoneSettings: { await permissions.openSystemSettings(for: .microphone) },
@@ -159,10 +220,22 @@ public actor WindowsSettings {
     public nonisolated func heard(_ change: String) { turns.yield { await $0.take(change) } }
 
     func show(welcome: Bool = false, section: SettingsSection? = nil, at control: String? = nil) async {
-        if welcome { self.welcome = true }
+        // While onboarding is open or has not finished, opening Settings or reopening the app stays on the setup step.
+        let shouldWelcome = welcome || self.welcome || hasIncompleteOnboarding()
         await look()
+        if shouldWelcome {
+            let needsInit = !self.welcome || welcome
+            self.welcome = true
+            if needsInit { await beginWelcome(explicit: welcome) }
+            else { await refreshWelcomeState() }
+            next = control ?? ""
+            outside.open(SettingsLine.encode(lines), nil)
+            next = ""
+            return
+        }
+        self.welcome = false
         next = control ?? ""
-        outside.open(SettingsLine.encode(lines), welcome ? .providers : section ?? pageOfTheTrouble())
+        outside.open(SettingsLine.encode(lines), section ?? pageOfTheTrouble())
         next = ""
     }
 
@@ -173,9 +246,18 @@ public actor WindowsSettings {
         let parts = change.split(separator: "\t", maxSplits: 1, omittingEmptySubsequences: false).map(String.init)
         let (id, value) = (parts[0], parts.count > 1 ? parts[1] : "")
         switch id {
-        case "window.activated": await look()
+        case "window.activated":
+            await look()
+            if welcome { await refreshWelcomeState() }
         case "window.closed": return await close()
         default:
+            if welcome {
+                switch await takeWelcome(id, value) {
+                case .elsewhere: break
+                case .shown: return showChanges()
+                case .quiet: return
+                }
+            }
             for section in SettingsSection.allCases {
                 switch await take(id, value, on: section) {
                 case .elsewhere: continue
@@ -219,7 +301,8 @@ public actor WindowsSettings {
 
     /// Every page, as the window draws them.
     var lines: [SettingsLine] {
-        [.window(title: text("Configurações do Versailles", "Versailles Settings"), at: next)] + SettingsSection.allCases.flatMap(page)
+        if welcome { return welcomeLines }
+        return [.window(title: text("Configurações do Versailles", "Versailles Settings"), at: next)] + SettingsSection.allCases.flatMap(page)
     }
 
     /// Called by whoever changed something that the person did not just ask for in the window.
@@ -238,6 +321,7 @@ public actor WindowsSettings {
 
     /// What only made sense while the window was open.
     private func close() async {
+        if welcome { closeWelcome() }
         welcome = false
         closeVoice()
         closeShortcut()

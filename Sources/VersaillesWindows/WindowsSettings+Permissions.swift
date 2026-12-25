@@ -16,6 +16,7 @@ extension WindowsSettings {
         case "permission.sound": await outside.openSoundSettings()
         case "permission.check":
             await lookAtPermissions()
+            if welcome { await refreshWelcomeState() }
             return .shown
         default: return .elsewhere
         }
@@ -33,6 +34,11 @@ extension WindowsSettings {
     }
 
     var permissionsPage: [SettingsLine] {
+        [.page(.permissions, title: text("Permissões", "Permissions"))] + permissionsContentLines
+    }
+
+    /// Shared between the Permissions tab and step 2 of the welcome guide.
+    var permissionsContentLines: [SettingsLine] {
         let allowed = SettingsLine.status(.ok, text("Liberado", "Allowed"))
         let microphone: [SettingsLine] = switch permissions.microphone {
         case .granted: [.row(text("Microfone", "Microphone"), text("Para ouvir seus pedidos.", "To hear your requests.")), allowed]
@@ -46,7 +52,6 @@ extension WindowsSettings {
              .status(.plain, text("Nenhum microfone encontrado", "No microphone found"))]
         }
         return [
-            .page(.permissions, title: text("Permissões", "Permissions")),
             .group(text("O que o Windows libera", "What Windows allows")),
             .button("permission.check", text("Verificar novamente", "Check Again"), .link),
         ] + microphone + [

@@ -53,6 +53,43 @@ func shutdown() async {
     exit(0)
 }
 
+final class HoldRef: @unchecked Sendable {
+    var value: WindowsHoldToTalk?
+}
+let holdRef = HoldRef()
+let hold = host.followShortcut(for: assembly, situation: {
+    WindowsHoldToTalk.Situation(canHold: assembly.hearsSpeech, isTaken: settings.takesTheShortcut)
+}, act: { action in
+    switch action {
+    case .open:
+        host.showInvocation(focusVoice: true)
+        Task {
+            await assembly.listenForTheBar(held: true)
+            if await assembly.isListening { holdRef.value?.opened() }
+            else { holdRef.value?.closed() }
+        }
+    case .end(.talk):
+        Task { await assembly.finishHeldUtterance() }
+    case .end(.tap):
+        Task { await assembly.endListening() }
+    case .cancel:
+        Task { await assembly.endListening() }
+        host.hideInvocation()
+    case .passThrough:
+        let listens = assembly.hearsSpeech
+        host.showInvocation(focusVoice: listens)
+        if listens { Task { await assembly.listenForTheBar() } }
+    case .none, .answer, .endAnswer, .dropAnswer:
+        break
+    }
+})
+holdRef.value = hold
+let holdShortcut = host.onShortcut
+host.onShortcut = { phase, moment in
+    if settings.takeShortcutIfSpokenTest(phase, at: moment) { return }
+    holdShortcut?(phase, moment)
+}
+
 host.onAction = { action in
     // Confirmations resolve inside the overlay; stop reaches onStop there
     // (nil) so the switch below owns the session interrupt.
@@ -69,12 +106,15 @@ host.onAction = { action in
     case .invocationOpened:
         assembly.personCalled()
     case .invocationListeningStopped:
+        hold.closed()
         Task { await assembly.endListening() }
     case .invocationTextSubmitted(let text):
+        hold.closed()
         Task { await assembly.submitText(text) }
     case .invocationVoiceToggle:
         Task { await assembly.toggleListening() }
     case .stopRequested:
+        hold.closed()
         Task { await assembly.interrupt() }
     case .openSettings:
         settings.open()
@@ -86,7 +126,9 @@ host.onAction = { action in
         Task { await assembly.handlePersonLeft() }
     case .quitRequested:
         Task { await shutdown() }
-    case .invocationCancelled, .confirmationResolved, .answer:
+    case .invocationCancelled:
+        hold.closed()
+    case .confirmationResolved, .answer:
         break
     }
 }

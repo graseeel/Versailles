@@ -211,7 +211,15 @@ public final class WindowsAccessibilityReader: AccessibilityReader, @unchecked S
 
         var elements = Self.elements(of: decoded, appForPid: appForPid)
         if !query.includeOffscreen {
-            elements = zip(elements, decoded.elements).filter { !$1.offscreen }.map(\.0)
+            // What is only partly out of sight still shows its edge: a link cut by the bottom of the window is
+            // offscreen for UI Automation, and is the first result asked for.
+            let windowFrame = rootWindow?.frame
+            elements = zip(elements, decoded.elements).filter { element, raw in
+                !raw.offscreen || (windowFrame.map { window in
+                    guard let frame = element.frame else { return false }
+                    return frame.maxX > window.minX && frame.minX < window.maxX && frame.maxY > window.minY && frame.minY < window.maxY
+                } ?? false)
+            }.map(\.0)
         }
         if let roles = query.roles {
             elements = elements.filter { roles.contains($0.role) }

@@ -186,7 +186,7 @@ extension WindowsPillTests {
         defer { try? FileManager.default.removeItem(at: folder) }
         let target = try defectPage(folder, "alvo.html", title: "PaginaAlvo", body: "<p>MARCAALVO</p>")
         let index = try defectPage(folder, "index.html", title: "PaginaLinks",
-                                   body: "<div style=\"height:1400px\"></div><p><a href=\"\(target.absoluteString)\">ResultadoUm</a></p><div style=\"height:2000px\"></div>")
+                                   body: "<p style=\"position:absolute;top:calc(100vh - 8px)\"><a href=\"\(target.absoluteString)\">ResultadoUm</a></p><div style=\"height:2000px\"></div>")
         let before = Set(defectEdgeWindows().map { handleValue($0.handle) })
         defer { defectCloseNew(before, matching: "msedge") }
 
@@ -199,13 +199,29 @@ extension WindowsPillTests {
         func links(_ snapshot: AccessibilitySnapshot) -> [ScreenElement] {
             snapshot.elements.filter { $0.role == .link }
         }
-        print("DEFECTLINK visible=\(links(visible).map { "\($0.label ?? "-") frame=\(String(describing: $0.frame)) actions=\($0.actions)" })")
-        print("DEFECTLINK all=\(links(all).map { "\($0.label ?? "-") frame=\(String(describing: $0.frame)) actions=\($0.actions)" })")
+        print("DEFECTLINK visible=\(links(visible).map { "\($0.label ?? "-")/\($0.title ?? "-")/\($0.value ?? "-") frame=\(String(describing: $0.frame)) actions=\($0.actions)" })")
+        print("DEFECTLINK all=\(links(all).map { "\($0.label ?? "-")/\($0.title ?? "-")/\($0.value ?? "-") frame=\(String(describing: $0.frame)) actions=\($0.actions)" })")
         fflush(stdout)
 
-        let link = try #require(links(all).first { ($0.label ?? "").contains("ResultadoUm") })
-        let step = ActionStep(id: UUID(), action: .click(target: .element(link.id), button: .left, count: 1), origin: .fastPath)
-        let outcome = await bench.assembly.makeExecutor().execute(step, approvedTarget: link)
+        func isResult(_ link: ScreenElement) -> Bool {
+            ((link.label ?? "") + (link.title ?? "") + (link.value ?? "")).contains("ResultadoUm")
+        }
+        let visibleLink = links(visible).first { isResult($0) }
+        #expect(visibleLink != nil, "a link almost out of sight is not in the reading")
+        let link = try #require(visibleLink ?? links(all).first { isResult($0) })
+
+        var scrolled = false
+        do { try await bench.assembly.accessibility.perform("AXScrollToVisible", on: link.id); scrolled = true } catch {}
+        let afterScroll = try await defectSnapshot(bench)
+        let moved = links(afterScroll).first { isResult($0) }
+        let windowFrame = afterScroll.elements.first { $0.rawRole == "AXWindow" }?.frame
+        print("DEFECTLINK scroll: ok=\(scrolled) movedFrame=\(String(describing: moved?.frame)) window=\(String(describing: windowFrame))")
+        fflush(stdout)
+        #expect(scrolled && moved?.frame != nil && windowFrame.map { ($0.minY...$0.maxY).contains(moved!.frame!.minY) && moved!.frame!.maxY <= $0.maxY + 2 } == true,
+                "bringing the first result into view did not bring it inside the window")
+        let current = try #require(moved)
+        let step = ActionStep(id: UUID(), action: .click(target: .element(current.id), button: .left, count: 1), origin: .fastPath)
+        let outcome = await bench.assembly.makeExecutor().execute(step, approvedTarget: current)
         let arrived = await defectSettles {
             (try? await defectSnapshot(bench))?.windowTitle?.contains("PaginaAlvo") == true
         }

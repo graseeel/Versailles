@@ -781,6 +781,7 @@ std::string elementJson(const NodeInfo& node) {
         actions.emplace_back("AXDecrement");
     }
     if (node.focusable) actions.emplace_back("AXFocus");
+    if (node.scrollItemAvailable) actions.emplace_back("AXScrollToVisible");
     out += ",\"actions\":[";
     for (size_t i = 0; i < actions.size(); ++i) {
         if (i > 0) out += ",";
@@ -857,8 +858,15 @@ struct WalkState {
     bool isKept = true;
     bool includeOffscreen = true;
     bool leftOut = false;
+    // The first window read: what is out of sight but partly in it still shows.
+    RECT windowRect{};
+    bool hasWindowRect = false;
     std::chrono::steady_clock::time_point deadline = (std::chrono::steady_clock::time_point::max)();
 };
+
+bool intersectsWindow(const RECT& rect, const RECT& window) {
+    return rect.right > window.left && rect.left < window.right && rect.bottom > window.top && rect.top < window.bottom;
+}
 
 // Whether what holds it may hold thousands, most of them out of sight: a list, a page.
 bool mayHoldThousands(int controlType) {
@@ -887,10 +895,16 @@ void walkNode(WalkState& state, IUIAutomationElement* element, int depth, int pa
         state.truncated = true;
         return;
     }
-    // What is out of sight takes its content with it. One without a size may still hold something that shows.
+    if (depth == 0 && node.hasRect && !state.hasWindowRect) {
+        state.windowRect = node.rect;
+        state.hasWindowRect = true;
+    }
+    // What is out of sight takes its content with it. One without a size may still hold something that shows, and
+    // one only partly out of sight still shows its edge: the first result of a page, cut by the bottom of the window.
     if (!state.includeOffscreen && depth > 0 && node.offscreen) {
         state.leftOut = true;
-        if (node.hasRect && node.rect.right > node.rect.left && node.rect.bottom > node.rect.top) return;
+        if (node.hasRect && node.rect.right > node.rect.left && node.rect.bottom > node.rect.top
+            && !(state.hasWindowRect && intersectsWindow(node.rect, state.windowRect))) return;
     }
     int myIndex = -1;
     if (!state.interactiveOnly || depth == 0 || isInteractive(node)) {
@@ -999,10 +1013,14 @@ bool readControls(WalkState& state, IUIAutomation* uia, const WalkState::Page& p
         auto one = isEqual(uia, UIA_ControlTypePropertyId, VT_I4, kind);
         kinds = kinds ? either(uia, kinds, one) : std::move(one);
     }
-    const auto shown = both(uia, kinds, isEqual(uia, UIA_IsOffscreenPropertyId, VT_BOOL, 0));
+    // Every control is asked for, and the ones out of sight are left out below unless their edge still shows:
+    // a link cut by the bottom of the window is offscreen for UI Automation, and is the first result asked for.
+    RECT pageRect{};
+    const bool hasPageRect = SUCCEEDED(page.element->get_CurrentBoundingRectangle(&pageRect))
+        && pageRect.right > pageRect.left && pageRect.bottom > pageRect.top;
     ComPtr<IUIAutomationElementArray> found;
     int count = 0;
-    if (!shown || FAILED(page.element->FindAllBuildCache(TreeScope_Descendants, state.includeOffscreen ? kinds.get() : shown.get(), state.cache, found.out()))
+    if (!kinds || FAILED(page.element->FindAllBuildCache(TreeScope_Descendants, kinds.get(), state.cache, found.out()))
         || (found && FAILED(found->get_Length(&count)))) return false;
     // Of what it shows out of sight, and of the texts, nothing is known.
     state.leftOut = true;
@@ -1015,6 +1033,8 @@ bool readControls(WalkState& state, IUIAutomation* uia, const WalkState::Page& p
         if (FAILED(found->GetElement(place, control.out())) || !control) continue;
         NodeInfo node = readNode(control.get(), state.cache, page.depth + 1, state.focusedId, "", true, state.isKept);
         if (node.runtimeId.empty()) continue;
+        if (!state.includeOffscreen && node.offscreen
+            && !(node.hasRect && hasPageRect && intersectsWindow(node.rect, pageRect))) continue;
         node.parentIndex = page.index;
         state.nodes.push_back(std::move(node));
     }
@@ -1832,7 +1852,7 @@ int versailles_uia_perform(const char* runtime_id, const char* action) {
             if (!(SUCCEEDED(element->GetCurrentPatternAs(UIA_SelectionItemPatternId, __uuidof(IUIAutomationSelectionItemPattern), reinterpret_cast<void**>(pattern.out()))) && pattern)) return 2;
             return SUCCEEDED(pattern->Select()) ? 0 : 3;
         }
-        if (name == "scrollintoview") {
+        if (name == "scrollintoview" || name == "axscrolltovisible") {
             ComPtr<IUIAutomationScrollItemPattern> pattern;
             if (!(SUCCEEDED(element->GetCurrentPatternAs(UIA_ScrollItemPatternId, __uuidof(IUIAutomationScrollItemPattern), reinterpret_cast<void**>(pattern.out()))) && pattern)) return 2;
             return SUCCEEDED(pattern->ScrollIntoView()) ? 0 : 3;

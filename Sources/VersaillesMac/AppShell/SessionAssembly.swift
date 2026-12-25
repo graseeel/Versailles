@@ -326,12 +326,6 @@ struct InvokedRouter: TurnRouter, InvocationFastPathProviding, DirectTextWriting
     }
 }
 
-public enum CalculatorDemoResult: Sendable {
-    case succeeded
-    case actionDidNotRun
-    case actionFailed
-}
-
 /// Concrete platform ports are supplied at the executable boundary or by TestSupport.
 public struct SessionAssembly: Sendable {
     public let observer: any Observer
@@ -487,26 +481,7 @@ public struct SessionAssembly: Sendable {
 
     /// Runs the demo and distinguishes an unexecuted route from a failed calculator opening.
     public func runCalculatorResult(using session: SessionCoordinator, command: String) async -> CalculatorDemoResult {
-        guard OnboardingLocale.allCases.contains(where: { OnboardingStrings.demoCommand(locale: $0) == command }) else {
-            return .actionDidNotRun
-        }
-        let before = await journal.entries().map(\.id)
-        let now = Date()
-        let portuguese = command == OnboardingStrings.demoCommand(locale: .ptBR)
-        let transcript = Transcript(id: UUID(), text: command, isFinal: true, locale: portuguese ? "pt-BR" : "en-US",
-                                    startedAt: now, updatedAt: now, providerID: "local-demo")
-        let completed = await TurnCompletion.run(transcript, using: session)
-        let newEntries = await journal.entries().filter { !before.contains($0.id) }
-        guard newEntries.count == 1, let entry = newEntries.first, entry.origin == .fastPath else {
-            return .actionDidNotRun
-        }
-        if case .skipped = entry.outcome { return .actionDidNotRun }
-        if entry.outcome == .cancelled && !entry.effectApplied { return .actionDidNotRun }
-        guard completed, entry.outcome == .success,
-              entry.openedApplication?.bundleID == "com.apple.calculator" else {
-            return .actionFailed
-        }
-        return .succeeded
+        await CalculatorDemoResult.running(command, using: session, journal: journal)
     }
 }
 

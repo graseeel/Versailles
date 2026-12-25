@@ -783,13 +783,14 @@ extension SearchSites {
     /// Whether what comes after the verb of a search is of one of the things in front, which only the screen has: nothing to type, there or on
     /// the web. `isClear`: the words ask for a search by themselves ("pesquisa", "procura por"). `spelled`: a word as it was written.
     package static func isOfOneInFront(_ rest: [String], after verb: String, isClear: Bool, spelled: (Int) -> String?) -> Bool {
-        saysOnlyWhichOne(rest, inEnglish: ["find", "search", "look"].contains(verb), spelled: spelled)
-            || !isClear && lookingVerbs.contains(verb) && pointsAtOneInFront(rest)
+        let isClear = isClear || !lookingVerbs.contains(verb)
+        return saysOnlyWhichOne(rest, inEnglish: ["find", "search", "look"].contains(verb), mayGoOn: !isClear, spelled: spelled)
+            || !isClear && pointsAtOneInFront(rest)
     }
 
     /// Whether the words say which one and not one of what: "um mais barato", "algo igual a esse", "a red one", "one that fits". A name is a
-    /// thing, whatever it means: "um Galaxy".
-    private static func saysOnlyWhichOne(_ rest: [String], inEnglish: Bool, spelled: (Int) -> String?) -> Bool {
+    /// thing, whatever it means: "um Galaxy". `mayGoOn`: more may come after it, "um azul com desconto".
+    private static func saysOnlyWhichOne(_ rest: [String], inEnglish: Bool, mayGoOn: Bool, spelled: (Int) -> String?) -> Bool {
         func isName(_ index: Int) -> Bool { spelled(index)?.first?.isUppercase == true }
         // "One" is a number once normalized.
         func isTheOne(_ index: Int) -> Bool { rest[index] == "ones" || rest[index] == "1" && spelled(index) == "one" }
@@ -804,6 +805,8 @@ extension SearchSites {
         if !saysAny, ["o", "a", "os", "as", "the"].contains(rest[0]) { start = 1 }
         let head = start..<(rest[start...].firstIndex(where: endsTheHead.contains) ?? rest.count)
         guard !head.contains(where: isName) else { return false }
+        // "Pesquisa os melhores do ano" says of what. In "um igual a esse" what comes after only points.
+        guard mayGoOn || head.upperBound == rest.count || pointsAtOneInFront(rest) else { return false }
         if let last = head.last, isTheOne(last) { return true }
         // With no article the words have to compare: "fone azul" and "mais fones" are looked for, "mais barato" is of one in front.
         guard saysAny || head.first.map({ degrees.contains(rest[$0]) || comparing.contains(rest[$0]) }) == true else { return false }
@@ -818,6 +821,12 @@ extension SearchSites {
             } else if isAQuality(rest[index]) { index += 1 } else { return false }
         }
         return true
+    }
+
+    /// "O Pedro na natação", "a Dona Célia": with its article, a name may be of somebody who is there.
+    package static func namesSomebody(_ query: String) -> Bool {
+        let words = query.split(whereSeparator: \.isWhitespace)
+        return words.count > 1 && ["o", "a"].contains(words[0].lowercased()) && words[1].first?.isUppercase == true
     }
 
     /// "Uma capa pra esse celular", "a song like this": of something in front that the words do not name. "Os jogos desta semana" is not.

@@ -7909,7 +7909,7 @@ public actor SessionCoordinator {
     }
 
     /// Where `step`, a Command-N of the request's own, makes its item: in the application in front, when the table of the known ones
-    /// or its menu says so (`ItemApplications.says`); by a button of the page in front; else in the application for that kind
+    /// or its menu says so (`ItemApplications.says`); by the page in front, when it shows how; else in the application for that kind
     /// (`NewItemPlace`). A note, a sheet, a presentation or an e-mail goes to no application on a guess
     /// (`ItemApplications.needsSaying`), unless the person pointed at it: "abre o X e …", "… aqui". A document or a file there
     /// gets the shortcut unless its menu names another thing (`ItemApplications.isMade`); with `isCertain`, it has to say so.
@@ -7948,17 +7948,19 @@ public actor SessionCoordinator {
         diagnose("newItem menu mismatch app=\(front.bundleID ?? "?") kind=\(kind.rawValue)")
         if kind == .message, !isMail { return .model(note: NewItemPlace.messageNote(application: front.name), isPossible: true) }
         guard mayGo else { return .model(note: Self.missingItemNote(application: front.name, kind: kind), isPossible: false) }
-        if turnOpenedApplication == nil, !isOurs, let button = await pageButton(for: kind, isMail: isMail, in: front, generation: generation) {
-            return .model(note: NewItemPlace.pageNote(kind: kind, button: button), isPossible: true)
+        if turnOpenedApplication == nil, !isOurs, let made = await pageMaker(of: kind, isMail: isMail, in: front, generation: generation) {
+            return .model(note: NewItemPlace.pageNote(kind: kind, button: made.name, what: made.what), isPossible: true)
         }
         // "Aqui", and the one in front makes none: no other application is opened over it, unless the word points at nothing there.
         if saidHere, !(ItemApplications.needsSaying(kind) && ItemApplications.hereIsNowhere(front.bundleID)) {
             return .model(note: isMail ? NewItemPlace.messageNote(application: front.name) : Self.missingItemNote(application: front.name, kind: kind), isPossible: isMail)
         }
+        let mayBeThePage = saidHere ? await pageSpeaksOfItems() : false
         let (maker, titles) = await NewItemPlace(resolver: applicationResolver, listing: dependencies.openApplications, probe: probe, timeSource: timeSource)
             .choose(kind, isMail: isMail, besides: front, knowing: commandNMenuTitleCache)
         guard canContinueGeneration(generation) else { return .here }
         commandNMenuTitleCache.merge(titles) { $1 }
+        if mayBeThePage { return .model(note: NewItemPlace.pageMayNote(kind: kind, maker: maker?.displayName), isPossible: maker != nil) }
         guard let maker else {
             return .model(note: isMail ? NewItemPlace.messageNote(application: front.name) : Self.missingItemNote(application: front.name, kind: kind), isPossible: isMail)
         }
@@ -7979,17 +7981,25 @@ public actor SessionCoordinator {
         return title
     }
 
-    /// The button of the page in front that makes a new item of `kind` (`NewItemPlace.button`), on a whole reading of it. Nil for a page
-    /// with orders to the assistant in it, which chooses neither where nor what.
-    private func pageButton(for kind: NewItemKind, isMail: Bool, in front: AppRef, generation: UInt64) async -> String? {
+    /// What of the page in front makes a new item of `kind` (`NewItemPlace.maker`), on a whole reading of it. Nil for a page with orders to
+    /// the assistant in it, which chooses neither where nor what.
+    private func pageMaker(of kind: NewItemKind, isMail: Bool, in front: AppRef, generation: UInt64) async -> (what: String, name: String)? {
         guard !KnownApplications.isPasswordManager(front.bundleID) else { return nil }
         if currentObservation == nil || observationIsPartial {
             guard let whole = try? await currentObservationForLoop(), canContinueGeneration(generation) else { return nil }
             currentObservation = whole
         }
-        guard let snapshot = currentObservation?.snapshot, let button = NewItemPlace.button(for: kind, isMail: isMail, on: snapshot) else { return nil }
+        guard let snapshot = currentObservation?.snapshot, let made = NewItemPlace.maker(of: kind, isMail: isMail, on: snapshot) else { return nil }
         await readWholePageIfNeeded()
-        return suspiciousPage.markedFront == nil ? button : nil
+        return suspiciousPage.markedFront == nil ? made : nil
+    }
+
+    /// Whether the page in front, read by `pageMaker`, speaks of notes or sheets (`ItemApplications.areSpokenOf`). As there, one with orders
+    /// in it does not choose.
+    private func pageSpeaksOfItems() async -> Bool {
+        guard let snapshot = currentObservation?.snapshot, ItemApplications.areSpokenOf(by: snapshot) else { return false }
+        await readWholePageIfNeeded()
+        return suspiciousPage.markedFront == nil
     }
 
     private func handOffToPlanner(

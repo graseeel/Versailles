@@ -643,18 +643,20 @@ public struct TurnRouterEngine: TurnRouting, Sendable {
     /// "Procura um fone", "busca a Marina": a search only where a site in front takes it, or what no site has, and only from who called
     /// for it. "Busca o Pedro na natação" is said to somebody in the room, and an open microphone hears that too.
     private func siteOnlyQuery(_ transcript: Transcript, on snapshot: AccessibilitySnapshot?, opened: URL?) -> String? {
-        guard isCalled(transcript), let snapshot, let site = SearchSites.site(inFrontOf: snapshot),
-              let query = fastPath.webSearchQuery(in: transcript, onSite: true),
+        guard let snapshot, let site = SearchSites.site(inFrontOf: snapshot),
+              let query = fastPath.webSearchQuery(in: transcript, onSite: true), isCalled(transcript, for: query),
               SearchSites.takes(site, query: query, utterance: transcript.text, justOpened: opened.map(site.isAt) == true)
                 || SearchSites.isOfTheWeb(query) else { return nil }
         return query
     }
 
-    /// Said after the name, the shortcut or in the field, or in a conversation the person opened. That the words sound like a request
-    /// (`Transcript.isJudgedRequest`) calls nobody.
-    private func isCalled(_ transcript: Transcript) -> Bool {
-        transcript.origin.isDeliberate || transcript.conversation == .silence || Addressing.stripWake(
-            normalized: TextNormalizer.normalize(transcript.text), original: transcript.text, config: fastPath.config).hasWakeWord
+    /// Said after the name, the shortcut or in the field, or in a conversation the person opened: there, after its first words, "o Pedro" may
+    /// be somebody in the room. That the words sound like a request (`Transcript.isJudgedRequest`) calls nobody.
+    private func isCalled(_ transcript: Transcript, for query: String) -> Bool {
+        transcript.origin.isDeliberate
+            || transcript.conversation == .silence && !(transcript.isJudgedRequest && SearchSites.namesSomebody(query))
+            || Addressing.stripWake(
+                normalized: TextNormalizer.normalize(transcript.text), original: transcript.text, config: fastPath.config).hasWakeWord
     }
 
     /// The page the request just before this one opened, by the line of its step.

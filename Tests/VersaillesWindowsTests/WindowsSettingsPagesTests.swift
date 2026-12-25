@@ -216,6 +216,39 @@ extension WindowsPillTests {
         }
     }
 
+    /// The decision-key card and the Claude subscription editor, for the eye in both languages and themes.
+    @Test(.enabled(if: ProcessInfo.processInfo.environment["VERSAILLES_SETTINGS_PICTURES"] != nil), arguments: ["pt-BR", "en-US"])
+    func picturesOfTheDecisionCardAndClaudeEditor(_ language: String) async throws {
+        let folder = URL(fileURLWithPath: try #require(ProcessInfo.processInfo.environment["VERSAILLES_SETTINGS_PICTURES"]))
+        try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+        let card = try Bench(languages: [language])
+        defer { card.end() }
+        await card.settings.show(welcome: false)
+        let cardLines = await card.settings.lines
+        let claude = try Bench(languages: [language], saved: [.claudeCodeSubscription()]) {
+            $0.claudeState = { .notSignedIn }
+        }
+        defer { claude.end() }
+        await claude.settings.show(welcome: false)
+        await claude.take("provider.edit:claude-code\t")
+        let editorLines = await claude.settings.lines
+
+        for light in [true, false] {
+            try withWindows(light: light) {
+                let settings = HiddenSettings(cardLines, .providers)
+                defer { settings.host.stop() }
+                settings.size(860, 740, scale: 96)
+                for (name, lines) in [("decision-card", cardLines), ("claude-editor", editorLines)] {
+                    settings.open(lines, .providers)
+                    #expect(settings.misplaced(scale: 96) == [], "\(name), \(language), \(light)")
+                    let theme = light ? "light" : "dark"
+                    let file = "\(language)-\(theme)-\(name).png"
+                    try picture(of: #require(settings.window)).write(to: folder.appendingPathComponent(file))
+                }
+            }
+        }
+    }
+
     /// Windows in that theme, for this program alone: another registry of the person, which goes away.
     func withWindows(light: Bool, _ body: () throws -> Void) throws {
         let name = wideString("Software\\VersaillesTests-\(UUID().uuidString)")

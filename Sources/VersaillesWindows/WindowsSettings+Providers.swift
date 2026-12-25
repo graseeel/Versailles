@@ -1123,7 +1123,7 @@ extension WindowsSettings {
 
     /// Where the Claude subscription stands, and the notice again. `active` as on the Mac: turned on and risk accepted.
     private func claudeStateLines(active: Bool, noticeID: String) -> [SettingsLine] {
-        var lines: [SettingsLine] = []
+        var lines: [SettingsLine] = [.row("")]
         if let message = provider.claudeState.flatMap({ ClaudeCodeSubscriptionModel.message(for: $0, preferredLanguages: languages) }) {
             lines.append(.status(.bad, message))
         } else if provider.claudeState == .ready {
@@ -1207,7 +1207,7 @@ extension WindowsSettings {
             .note(entry.functionGroup.explanation(preferredLanguages: languages)),
             .row(text("Ativo", "Enabled"), state.hasUnsavedChanges ? text("Alterações ainda não salvas.", "Unsaved changes.") : ""),
         ]
-        if !state.hasUnsavedChanges {
+        if !state.hasUnsavedChanges, entry.type != .claudeCodeSubscription {
             lines.append(badge(for: entry))
         }
         lines.append(.toggle("provider.edit.enabled", entry.enabled))
@@ -1323,7 +1323,6 @@ extension WindowsSettings {
                 text("Testar conexão", "Test connection"),
                 enabled: entry.enabled && !state.testing && provider.claudeState != nil
             ))
-            lines.append(.note(text("O teste usa o limite do seu plano.", "The test counts toward your plan's usage limit.")))
         } else {
             lines.append(.button(
                 "provider.edit.test",
@@ -1332,6 +1331,9 @@ extension WindowsSettings {
             ))
         }
         lines.append(.button("provider.edit.save", text("Salvar", "Save"), .main, enabled: !state.testing))
+        if entry.type == .claudeCodeSubscription {
+            lines.append(.note(text("O teste usa o limite do seu plano.", "The test counts toward your plan's usage limit.")))
+        }
 
         if entry.needsPaidTest {
             lines += [

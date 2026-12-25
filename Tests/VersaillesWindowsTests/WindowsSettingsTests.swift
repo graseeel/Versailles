@@ -60,6 +60,8 @@ struct Bench {
         }
         outside.setSilent = { [asked] in asked.note("silent \($0)") }
         outside.openURL = { [asked] in asked.note("url \($0.absoluteString)") }
+        // The bar of the level is one for the whole program: a page with no window would move the one another test has open.
+        outside.showLevel = { _ in }
         change(&outside)
         settings = WindowsSettings(store: store, secrets: secrets, voice: voice, outside: outside, settings: suite, languages: languages, transport: web ?? transport)
     }

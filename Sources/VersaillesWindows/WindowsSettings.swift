@@ -20,6 +20,8 @@ public actor WindowsSettings {
         var beginSpokenTestListening: @Sendable (@Sendable @escaping (String) -> Void) async -> String? = { _ in nil }
         var finishSpokenTestListening: @Sendable () async -> SpokenTestCaptureResult = { .heardNothing(microphone: nil) }
         var cancelSpokenTestListening: @Sendable () async -> Void = {}
+        var beginMicrophoneTest: @Sendable (@Sendable @escaping (Int) -> Void, @Sendable @escaping (Bool) -> Void) async -> Bool = { _, _ in false }
+        var stopMicrophoneTest: @Sendable () async -> Void = {}
         var autoCloseDelay: Duration = .milliseconds(2150)
         var setTheme: @Sendable (PillTheme) -> Void = { _ in }
         var microphone: @Sendable () async -> PermissionStatus = { .unknown }
@@ -198,6 +200,10 @@ public actor WindowsSettings {
             beginSpokenTestListening: { onWords in await assembly.beginSpokenTestListening(onWords: onWords) },
             finishSpokenTestListening: { await assembly.finishSpokenTestListening() },
             cancelSpokenTestListening: { await assembly.cancelSpokenTestListening() },
+            beginMicrophoneTest: { onLevel, onEnded in
+                await assembly.beginMicrophoneTest(onLevel: onLevel, onEnded: onEnded)
+            },
+            stopMicrophoneTest: { await assembly.stopMicrophoneTest() },
             setTheme: { host.setTheme($0) },
             microphone: { await permissions.status(.microphone) },
             openMicrophoneSettings: { await permissions.openSystemSettings(for: .microphone) },
@@ -377,6 +383,7 @@ public actor WindowsSettings {
     }
 
     func showReport() async {
+        await stopVoiceTests()
         report.task?.cancel()
         report = ReportPageState(open: true, createdAt: Date())
         await lookAtPrivacy()
@@ -394,8 +401,15 @@ public actor WindowsSettings {
         switch id {
         case "window.activated":
             await look()
+            if permissions.microphone != .granted, hearing.micTesting {
+                await stopMicrophoneTest()
+            }
             outside.refreshWake()
             if welcome { await refreshWelcomeState() }
+        case "window.section":
+            guard value != SettingsSection.voice.rawValue else { return }
+            if await stopVoiceTests() { showChanges() }
+            return
         case "window.closed": return await close()
         default:
             if report.open, id.hasPrefix("report.") {

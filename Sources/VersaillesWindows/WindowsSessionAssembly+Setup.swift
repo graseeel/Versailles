@@ -4,6 +4,90 @@ import VersaillesPlatform
 import VersaillesProviders
 import VersaillesRuntime
 
+/// Holds one live microphone-level preview capture, never retaining or sending audio.
+actor MicrophoneTestCapture {
+    private let input: any AudioInput
+    private let limit: Duration
+    private var levelTask: Task<Void, Never>?
+    private var streamTask: Task<Void, Never>?
+    private var stopped = false
+
+    init(input: any AudioInput, limit: Duration = .seconds(60)) {
+        self.input = input
+        self.limit = limit
+    }
+
+    static func percent(for rms: Float) -> Int {
+        let normalized = rms.isFinite ? Double(min(1, max(0, rms))) : 0
+        let shown = min(1, sqrt(normalized * 6))
+        return Int((shown * 100).rounded())
+    }
+
+    func start(
+        onLevel: @escaping @Sendable (Int) -> Void,
+        onEnded: @escaping @Sendable (Bool) async -> Void
+    ) async throws {
+        let levels = input.level
+        let chunks = try await input.start(AudioInputConfiguration(voiceProcessing: false))
+        guard !stopped else {
+            await input.stop()
+            return
+        }
+        levelTask = Task {
+            for await rms in levels {
+                guard !Task.isCancelled else { break }
+                onLevel(Self.percent(for: rms))
+            }
+        }
+        let limit = self.limit
+        streamTask = Task { [weak self] in
+            let timeout = Task {
+                do { try await Task.sleep(for: limit) } catch { return }
+                guard !Task.isCancelled else { return }
+                await self?.finishFromInside(failed: false, onLevel: onLevel, onEnded: onEnded)
+            }
+            defer { timeout.cancel() }
+            var failed = false
+            do {
+                for try await _ in chunks { try Task.checkCancellation() }
+            } catch is CancellationError {
+                return
+            } catch {
+                failed = true
+            }
+            await self?.finishFromInside(failed: failed, onLevel: onLevel, onEnded: onEnded)
+        }
+    }
+
+    private func finishFromInside(
+        failed: Bool,
+        onLevel: @escaping @Sendable (Int) -> Void,
+        onEnded: @escaping @Sendable (Bool) async -> Void
+    ) async {
+        guard !stopped else { return }
+        stopped = true
+        levelTask?.cancel()
+        levelTask = nil
+        streamTask?.cancel()
+        streamTask = nil
+        await input.stop()
+        onLevel(0)
+        await onEnded(failed)
+    }
+
+    func stop() async {
+        let alreadyStopped = stopped
+        stopped = true
+        levelTask?.cancel()
+        levelTask = nil
+        streamTask?.cancel()
+        streamTask = nil
+        if !alreadyStopped {
+            await input.stop()
+        }
+    }
+}
+
 /// Holds one live spoken-test capture on step 6 of the setup, isolated from the normal session router and logs.
 actor SpokenTestCapture {
     private let pipeline: VoicePipeline
@@ -107,8 +191,80 @@ extension WindowsSessionAssembly {
         return nil
     }
 
+    /// Starts a live microphone-level preview without retaining or sending audio.
+    func beginMicrophoneTest(
+        limit: Duration = .seconds(60),
+        onLevel: @escaping @Sendable (Int) -> Void,
+        onEnded: @escaping @Sendable (Bool) -> Void
+    ) async -> Bool {
+        await stopMicrophoneTest()
+        let generation = stateLock.withLock { () -> UInt64 in
+            voiceState.microphoneTestGeneration &+= 1
+            return voiceState.microphoneTestGeneration
+        }
+        let capture = MicrophoneTestCapture(input: listening.requests, limit: limit)
+        let registered = stateLock.withLock { () -> Bool in
+            guard voiceState.microphoneTestGeneration == generation else { return false }
+            voiceState.microphoneTestCapture = capture
+            return true
+        }
+        guard registered else { return false }
+        await voiceTestListens(true)
+        let stillBeforeStart = stateLock.withLock {
+            voiceState.microphoneTestGeneration == generation && voiceState.microphoneTestCapture === capture
+        }
+        guard stillBeforeStart else {
+            await voiceTestListens(false)
+            return false
+        }
+        do {
+            try await capture.start(onLevel: onLevel) { [weak self] failed in
+                guard let self else { return }
+                let cleared = self.stateLock.withLock { () -> Bool in
+                    guard self.voiceState.microphoneTestCapture === capture else { return false }
+                    self.voiceState.microphoneTestCapture = nil
+                    return true
+                }
+                if cleared {
+                    await self.voiceTestListens(false)
+                }
+                onEnded(failed)
+            }
+            let stillCurrent = stateLock.withLock {
+                voiceState.microphoneTestGeneration == generation && voiceState.microphoneTestCapture === capture
+            }
+            guard stillCurrent else {
+                await capture.stop()
+                await voiceTestListens(false)
+                onLevel(0)
+                return false
+            }
+            return true
+        } catch {
+            stateLock.withLock {
+                if voiceState.microphoneTestCapture === capture { voiceState.microphoneTestCapture = nil }
+            }
+            await capture.stop()
+            await voiceTestListens(false)
+            onLevel(0)
+            return false
+        }
+    }
+
+    /// Stops any live microphone-level preview and closes the microphone.
+    func stopMicrophoneTest() async {
+        guard let capture = stateLock.withLock({ () -> MicrophoneTestCapture? in
+            voiceState.microphoneTestGeneration &+= 1
+            defer { voiceState.microphoneTestCapture = nil }
+            return voiceState.microphoneTestCapture
+        }) else { return }
+        await capture.stop()
+        await voiceTestListens(false)
+    }
+
     /// Starts listening for step 6's spoken Calculator test without sending anything to a decision model or log.
     func beginSpokenTestListening(onWords: @escaping @Sendable (String) -> Void) async -> String? {
+        await stopMicrophoneTest()
         await cancelSpokenTestListening()
         let generation = stateLock.withLock { () -> UInt64 in
             voiceState.spokenTestGeneration &+= 1

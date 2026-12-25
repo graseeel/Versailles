@@ -150,6 +150,7 @@ extension WindowsSettings {
     /// `explicit`: opened by the person from General / tray, or by launch when setup is needed.
     func beginWelcome(explicit: Bool) async {
         cancelWelcomeTasks()
+        await stopVoiceTests()
         let saved = try? onboardingStore.loadIfPresent()
         let alreadyUsing = saved?.currentStep == .completed
             || (saved == nil && (try? store.loadIfPresent())?.providers.contains(where: { $0.enabled && $0.functionGroup != .voice }) == true)
@@ -242,6 +243,7 @@ extension WindowsSettings {
 
     func closeWelcome() async {
         cancelWelcomeTasks()
+        await stopMicrophoneTest()
         await outside.cancelSpokenTestListening()
         if !welcomeState.revisiting {
             await persistWelcomeIfAllowed()
@@ -291,6 +293,7 @@ extension WindowsSettings {
             if !on { await outside.removeTraceLogs() }
             return .shown
         case "welcome.close":
+            await stopMicrophoneTest()
             await endSpokenTest()
             cancelWelcomeTasks()
             outside.close()
@@ -342,6 +345,7 @@ extension WindowsSettings {
             }
             do {
                 try await flow.selectSpeechEngine(chosen)
+                await stopMicrophoneTest()
                 _ = try await flow.advance()
             } catch {
                 welcomeState.noticeTone = .bad
@@ -401,6 +405,7 @@ extension WindowsSettings {
         }
 
         guard step.order > 0 else { return }
+        if step == .voice { await stopMicrophoneTest() }
         if step == .providers { await closeProviders() }
         let previous = OnboardingStep.allOrdered[step.order - 1]
         try? await flow.goTo(step: previous)
@@ -415,6 +420,7 @@ extension WindowsSettings {
 
         switch step {
         case .voice:
+            await stopMicrophoneTest()
             _ = try? await flow.skipCurrentStep()
         case .providers:
             await closeProviders()
@@ -761,7 +767,7 @@ extension WindowsSettings {
             return permissionsContentLines
 
         case .voice:
-            var lines: [SettingsLine] = []
+            var lines: [SettingsLine] = [.group(text("Microfone", "Microphone"))] + microphoneTestLines
             if isLocalVoiceAllowedOnThisPC {
                 if let reason = welcomeState.recommendation?.reason {
                     lines.append(.note(reason))

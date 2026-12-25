@@ -171,6 +171,7 @@ public final class WindowsSessionAssembly: @unchecked Sendable {
         await stopPresence()
         stopFollowing()
         await cancelSpokenTestListening()
+        await stopMicrophoneTest()
         await requests.leave()
         stopWake()
         if let current {
@@ -222,6 +223,7 @@ public final class WindowsSessionAssembly: @unchecked Sendable {
     /// Screen readings still ask `ScreenOutOfReach` whether the screen can be seen.
     public func handlePersonLeft() async {
         recentRequest.conversation.forget()
+        await stopMicrophoneTest()
         await voice.microphone.stop()
         await listening.closeIfUnused()
         await currentSession()?.interrupt(source: .safety)

@@ -517,6 +517,7 @@ extension WindowsPillTests {
             $0.computer = { pc16 }
             $0.openCalculator = { .succeeded }
             $0.prepareSpokenTest = { nil }
+            $0.beginMicrophoneTest = { _, _ in true }
             $0.isScreenReaderActive = { true }
         }
         defer { bench.end() }
@@ -529,6 +530,9 @@ extension WindowsPillTests {
         result.append(("2-permissions", await bench.settings.lines))
         await bench.take("welcome.next\t")
         result.append(("3-voice", await bench.settings.lines))
+        await bench.take("voice.micTest\t")
+        result.append(("3-voice-mictest", await bench.settings.lines))
+        await bench.take("voice.micTest\t")
         await bench.take("welcome.next\t")
         result.append(("4-providers", await bench.settings.lines))
         await bench.take("welcome.skip\t")
@@ -680,6 +684,10 @@ extension WindowsPillTests {
                     for (name, lines) in snapshots {
                         if tag == "narrow" && !light { continue } // normal covers both themes; narrow covers layout in both languages
                         settings.open(lines, nil)
+                        if name == "3-voice-mictest" {
+                            versailles_win_settings_level(64)
+                            settings.settle()
+                        }
                         let file = "welcome-\(language)-\(light ? "light" : "dark")-\(tag)-\(name).png"
                         try picture(of: #require(settings.window)).write(to: folder.appendingPathComponent(file))
                     }

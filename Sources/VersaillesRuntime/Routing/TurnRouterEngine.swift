@@ -226,7 +226,7 @@ public struct TurnRouterEngine: TurnRouting, Sendable {
 
         // "Apaga essa nota": the item and what deletes it are on the screen (`ItemDeletion`).
         if fast.route != .ignore, !fast.stop, fast.intent == nil, fast.actions.isEmpty,
-           let step = itemDeletionStep(transcript, on: snapshot, generation: context.snapshotGeneration) {
+           let step = itemDeletionStep(transcript, on: snapshot, calling: context.chosenName, knowsItsName: true, generation: context.snapshotGeneration) {
             metrics.totalDuration = started.duration(to: clock.now)
             return .steps([step], metrics: metrics, route: .local)
         }

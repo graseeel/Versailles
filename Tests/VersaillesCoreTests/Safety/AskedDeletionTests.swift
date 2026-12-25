@@ -187,6 +187,26 @@ struct OneThingToDeleteTests {
 
     @Test("any other place", arguments: ["Notas", "Lixo Eletrônico", "Junk", "Todas no iCloud", "Entrada", "Notas do lixo reciclável", "Mercado", "", "Recentes", "Bin packing"])
     func otherPlaces(_ name: String) { #expect(!AskedDeletion.isWhereDeletedThingsStay(name), "\(name)") }
+
+    @Test("when a message came, and nothing else", arguments: [
+        "10:32", "23:59", "Ontem", "Ontem 10:32", "agora", "agora mesmo", "há 2 min", "há 1 hora", "2 min", "3h", "seg.", "segunda-feira", "qua., 3 de dez.", "24/12/2026", "Hoje às 14:50", "24 de dezembro de 2026",
+        "Yesterday", "Yesterday at 9:41 AM", "just now", "2 minutes ago", "2d", "Tue", "Dec 3", "Dec 3, 2026", "Today",
+    ])
+    func when(_ text: String) { #expect(AskedDeletion.saysOnlyWhen(text), "\(text)") }
+
+    @Test("what a message says, even about a day", arguments: [
+        "Fatura", "Vence dia 5", "Não lida", "3 mensagens", "3", "12", "Reunião às 10:00", "Almoço amanhã", "Maria", "Dia das mães", "Pix de 10", "Mercado de sábado", "de", "", "Meeting at 10:00", "2 messages",
+    ])
+    func whatItSays(_ text: String) { #expect(!AskedDeletion.saysOnlyWhen(text), "\(text)") }
+
+    @Test("several messages are of one person; a note, a file and a reminder have a name of their own")
+    func whatTellsALine() {
+        for (bundle, telling) in [("com.apple.mail", AskedDeletion.Telling.byAllButItsDate), ("com.apple.Notes", .byItsName), ("com.apple.finder", .byItsName), ("com.apple.reminders", .byItsName),
+                                  ("com.example.mural", .byMostOfIt)] {
+            #expect(AskedDeletion.lineIsTold(in: AppRef(bundleID: bundle, name: "Um", pid: 1)) == telling, "\(bundle)")
+        }
+        #expect(AskedDeletion.lineIsTold(in: nil) == .byMostOfIt)
+    }
 }
 
 @Suite("An item's own way to be deleted, judged as the Delete key on it")
@@ -258,6 +278,29 @@ struct OwnDeletionRiskTests {
         }
     }
 
+    @Test("what is in a cell of a spreadsheet goes with no question, and comes back with ⌘Z; a line, a sheet and a suspected screen ask")
+    func cellOfASpreadsheet() throws {
+        let cell = ScreenElement(id: ElementID(rawValue: "e3"), role: .cell, rawRole: "AXCell", value: "120"), now = Date(timeIntervalSince1970: 0)
+        for (bundle, isACell, isAmongDeletedItems, taint, allows) in [
+            ("com.apple.Numbers", true, false, TaintState.clean, true), ("com.apple.iWork.Numbers", true, false, .clean, true), ("com.microsoft.Excel", true, false, .clean, true),
+            // A whole line, or a sheet.
+            ("com.microsoft.Excel", false, false, .clean, false),
+            // A list of an application that nobody knows.
+            ("com.example.mural", true, false, .clean, false),
+            ("com.apple.Numbers", true, true, .clean, false), ("com.apple.Numbers", true, false, .contaminated(since: now, reasons: [.injectionScore]), false),
+        ] {
+            for key in ["delete", "forward-delete"] {
+                var target = TargetContext(app: AppRef(bundleID: bundle, name: "Um", pid: 8), element: cell)
+                (target.surroundings.isACellOfATable, target.surroundings.isAmongDeletedItems) = (isACell, isAmongDeletedItems)
+                let judged = SafetyGate().evaluate(
+                    step: ActionStep(id: UUID(), action: .press(try KeyCombo(key: key)), origin: .user), context: SafetyContext(target: target, now: now), taint: taint,
+                    asksBefore: [.deletePermanently, .passwordManagersAndInstallers], requestText: "aperta delete")
+                #expect((judged.verdict == .allow) == allows, "\(bundle) \(key) \(isACell) \(judged.reasons)")
+                #expect(judged.reasons.contains(.permanentDelete) != allows, "\(bundle) \(key) \(isACell) \(judged.reasons)")
+            }
+        }
+    }
+
     @Test("all there is takes a yes, however it goes; what is pointed at does not", arguments: [
         ("apaga todas as notas", true), ("Apaga tudo.", true), ("deleta todas as minhas notas", true), ("joga tudo no lixo", true), ("delete all my notes", true), ("please delete every note", true),
         ("apaga essa nota", false), ("apaga a nota toda", false), ("apaga tudo isso", false), ("apaga essas notas", false), ("delete all of these", false),
@@ -302,5 +345,25 @@ struct OwnDeletionRiskTests {
         context.target.surroundings.isAmongDeletedItems = true
         #expect(ConfirmationQuestion.text(for: delete, context: context, preferredLanguages: ["pt-BR"]) == "Apagar para sempre a nota “Mercado”?")
         #expect(ConfirmationQuestion.text(for: delete, context: context, preferredLanguages: ["en-US"]) == "Delete the note “Mercado” forever?")
+    }
+
+    @Test("the question of a conversation says that all of it goes, and how much that is, by the action and by the key", arguments: [
+        (3, false, "Apagar a conversa “Fatura”, com 3 mensagens?", "Delete the conversation “Fatura”, with 3 messages?"),
+        (3, true, "Apagar para sempre a conversa “Fatura”, com 3 mensagens?", "Delete the conversation “Fatura”, with 3 messages, forever?"),
+        (0, true, "Apagar para sempre a conversa “Fatura”, com todas as mensagens dela?", "Delete the conversation “Fatura”, with all of its messages, forever?"),
+    ])
+    func conversation(_ messages: Int, _ isForGood: Bool, _ pt: String, _ en: String) throws {
+        let row = ScreenElement(id: ElementID(rawValue: "e1"), role: .row, rawRole: "AXRow", label: "Fatura"), mail = AppRef(bundleID: "com.apple.mail", name: "Mail", pid: 9)
+        for action in [Action.performElementAction(row.id, name: "Apagar"), .press(try KeyCombo(key: "delete"))] {
+            var context = SafetyContext(target: TargetContext(app: mail, element: row), now: Date(timeIntervalSince1970: 0))
+            (context.target.surroundings.messages, context.target.surroundings.isAmongDeletedItems) = (messages, isForGood)
+            if case .press = action { context.target.surroundings.selectedItems = .init(count: 1, firstName: "Fatura") }
+            #expect(ConfirmationQuestion.text(for: action, context: context, preferredLanguages: ["pt-BR"]) == pt, "\(action)")
+            #expect(ConfirmationQuestion.text(for: action, context: context, preferredLanguages: ["en-US"]) == en, "\(action)")
+            // Of several lines the question says how many lines.
+            guard case .press = action else { continue }
+            context.target.surroundings.selectedItems = .init(count: 2, firstName: "Fatura")
+            #expect(!ConfirmationQuestion.text(for: action, context: context, preferredLanguages: ["pt-BR"]).contains("conversa"))
+        }
     }
 }

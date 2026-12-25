@@ -484,6 +484,7 @@ public enum RiskClassifier {
         case "delete" where combo.modifiers.isEmpty && isListItem(context.target.element),
              "forward-delete" where combo.modifiers.isEmpty && isListItem(context.target.element):
             // On a selected note, message or reminder the key deletes the item, not a letter (G4, 21/12/2026).
+            if isInASpreadsheet(context) { return (.medium, [.possibleDataLoss]) }
             return context.target.surroundings.isAmongDeletedItems || !isKept(context) ? (.high, [.permanentDelete]) : (.medium, [.possibleDataLoss])
         case "q" where combo.modifiers == [.command]:
             return (.medium, [.possibleDataLoss])
@@ -864,6 +865,12 @@ public enum RiskClassifier {
     /// the place. Anywhere else nobody knows of a way back, and it is asked about like what has none.
     private static func isKept(_ context: SafetyContext) -> Bool {
         AskedDeletion.isKept(by: context.target.app) || context.target.surroundings.showsWhereDeletedThingsStay
+    }
+
+    /// The key only clears what is written in a cell of a spreadsheet, and ⌘Z writes it again. A whole line or a sheet of it is an item.
+    private static func isInASpreadsheet(_ context: SafetyContext) -> Bool {
+        context.target.surroundings.isACellOfATable && !context.target.surroundings.isAmongDeletedItems
+            && ItemApplications.kinds(madeBy: context.target.app?.bundleID).contains(.spreadsheet)
     }
 
     /// Whether what is around Cmd+Delete says that it deletes for good.

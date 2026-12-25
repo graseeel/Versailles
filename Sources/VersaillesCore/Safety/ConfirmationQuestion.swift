@@ -127,7 +127,7 @@ public enum ConfirmationQuestion {
             if RiskClassifier.isTextInput(target.element) { return "Apagar texto\(item.named.map { " n\($0)" } ?? "")\(inPlace)?" }
             if isAList(target.element) {
                 let noun = itemNoun(for: target.app), items = target.surroundings.selectedItems
-                let named = selectedItems(target, noun: noun ?? (items?.count == 1 ? "o item" : nil), english: false)
+                let named = conversation(target, named: items?.firstName, english: false) ?? selectedItems(target, noun: noun ?? (items?.count == 1 ? "o item" : nil), english: false)
                 let forGood = target.surroundings.isAmongDeletedItems ? " para sempre" : ""
                 return "Apagar\(forGood) \(named)\(noun != nil && items?.firstName != nil ? "" : inPlace)?"
             }
@@ -161,6 +161,9 @@ public enum ConfirmationQuestion {
             let actionName = elementActionName(name)
             if deletes(actionName) {
                 let forGood = RiskClassifier.deletesForGood(name, context) ? " para sempre" : ""
+                if let conversation = conversation(target, named: target.element.flatMap(Self.name(of:)), english: false) { return "Apagar\(forGood) \(conversation)?" }
+                // What the line is called is what stands beside the name that the reading hides.
+                if target.surroundings.selectedItems?.isNameHidden == true { return "Apagar\(forGood) \(selectedItems(target, noun: itemNoun(for: target.app) ?? "o item", english: false))\(inPlace)?" }
                 if let named = item.named { return "Apagar\(forGood) \(named)\(item.impliesApplication ? "" : inPlace)?" }
                 return "Apagar\(forGood) um item\(inPlace)?"
             }
@@ -255,6 +258,14 @@ public enum ConfirmationQuestion {
         case 2: return english ? "\(first) and 1 more item" : "\(first) e mais 1 item"
         default: return english ? "\(first) and \(items.count - 1) more items" : "\(first) e mais \(items.count - 1) itens"
         }
+    }
+
+    /// What goes with the line of an e-mail that stands for several: "a conversa “Fatura”, com 3 mensagens". Nil for one message, and for several lines.
+    private static func conversation(_ target: TargetContext, named name: String?, english: Bool) -> String? {
+        guard let count = target.surroundings.messages, target.surroundings.selectedItems.map({ $0.count == 1 }) != false else { return nil }
+        let shown = quoted(cut(name, limit: nameLimit)).map { " " + $0 } ?? ""
+        if english { return "the conversation\(shown), with \(count > 1 ? "\(count) messages" : "all of its messages")" }
+        return "a conversa\(shown), com \(count > 1 ? "\(count) mensagens" : "todas as mensagens dela")"
     }
 
     /// The question about a step that is sure to send: what goes and to whom, not the key or the button. Nil when nobody knows
@@ -461,8 +472,10 @@ public enum ConfirmationQuestion {
             if RiskClassifier.isTextInput(target.element) { return "Delete text\(named.map { " in \($0)" } ?? "")\(anyPlace)?" }
             if isAList(target.element) {
                 let noun = target.app?.bundleID.flatMap { englishItemNouns[$0.lowercased()] }, items = target.surroundings.selectedItems
-                let named = selectedItems(target, noun: noun.map { "the \($0)" } ?? (items?.count == 1 ? "the item" : nil), english: true)
-                return "Delete \(named)\(noun != nil && items?.firstName != nil ? "" : anyPlace)\(target.surroundings.isAmongDeletedItems ? " forever" : "")?"
+                let whole = conversation(target, named: items?.firstName, english: true)
+                let named = whole ?? selectedItems(target, noun: noun.map { "the \($0)" } ?? (items?.count == 1 ? "the item" : nil), english: true)
+                let forGood = target.surroundings.isAmongDeletedItems ? (whole == nil ? " forever" : ", forever") : ""
+                return "Delete \(named)\(noun != nil && items?.firstName != nil ? "" : anyPlace)\(forGood)?"
             }
             if let named { return "Delete \(named)\(anyPlace)?" }
             return "Press \(keyName(combo, english: true))\(anyPlace)?"
@@ -489,7 +502,13 @@ public enum ConfirmationQuestion {
         case let .performElementAction(_, name):
             let actionName = elementActionName(name)
             if deletes(actionName) {
-                return "Delete \(named ?? "an item")\(place)\(RiskClassifier.deletesForGood(name, context) ? " forever" : "")?"
+                let forGood = RiskClassifier.deletesForGood(name, context) ? " forever" : ""
+                if let conversation = conversation(target, named: target.element.flatMap(ConfirmationQuestion.name(of:)), english: true) { return "Delete \(conversation)\(forGood.isEmpty ? "" : "," + forGood)?" }
+                if target.surroundings.selectedItems?.isNameHidden == true {
+                    let noun = target.app?.bundleID.flatMap { englishItemNouns[$0.lowercased()] } ?? "item"
+                    return "Delete \(selectedItems(target, noun: "the \(noun)", english: true))\(anyPlace)\(forGood)?"
+                }
+                return "Delete \(named ?? "an item")\(place)\(forGood)?"
             }
             switch actionName {
             case "AXPress", "AXConfirm", "AXPick", nil:

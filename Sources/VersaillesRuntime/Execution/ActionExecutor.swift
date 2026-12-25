@@ -551,6 +551,8 @@ public struct ActionExecutor: Sendable {
         return !selection.range.isEmpty
     }
 
+    public func selection(in list: ScreenElement) async -> ElementSelection? { await accessibility.selection(in: list) }
+
     public func offersToUndoADeletion(in app: AppRef) async -> Bool {
         await menuCommand?.offersMenuItem(beginningWithAnyOf: ItemDeletion.undoTitles, in: app, timeout: ItemDeletion.menuTimeout) ?? false
     }
@@ -2792,12 +2794,11 @@ public struct ActionExecutor: Sendable {
         if let line = item.line {
             guard try await accessibility.pin(line).isSelected else { throw ApprovedElementError.changed(line.id, attribute: "selection") }
         }
-        // Its name, and half of the rest: the time of a note goes on changing.
         var changed = 0
         for (place, text) in item.texts.enumerated() {
             if let live = try? await accessibility.pin(text), ElementIdentity.isSameValue(text.value, live.value, approvedIsRedacted: true) { continue }
             changed += 1
-            guard place > 0, changed * 2 <= item.texts.count - 1 else { throw ApprovedElementError.changed(text.id, attribute: "text of the item") }
+            guard place > 0, changed <= item.mayChange else { throw ApprovedElementError.changed(text.id, attribute: "text of the item") }
         }
     }
 

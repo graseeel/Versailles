@@ -60,21 +60,29 @@ func hiddenRects() -> [Rect] {
     return hidden.rects + passwordFields(in: hidden.toAsk)
 }
 
+/// Where the password fields of one window are, asked of its program through UI Automation with the IsPassword
+/// condition and the bounding rectangle cached by Windows. The reader stops at 64 fields: a full list means the
+/// rest would go unpainted, so the whole window is covered.
+func passwordRects(of window: HWND) -> [Rect] {
+    var numbers = [Double](repeating: 0, count: 4 * 64)
+    let count = Int(versailles_uia_password_rects(UInt(bitPattern: window), &numbers, 64))
+    var rects = (0..<count).map { Rect(x: numbers[4 * $0], y: numbers[4 * $0 + 1], width: numbers[4 * $0 + 2], height: numbers[4 * $0 + 3]) }
+    if count >= 64 {
+        var frame = RECT()
+        if GetWindowRect(window, &frame) {
+            rects.append(Rect(x: Double(frame.left), y: Double(frame.top), width: Double(frame.right - frame.left), height: Double(frame.bottom - frame.top)))
+        }
+    }
+    return rects
+}
+
 /// Asked of all at the same time: each is another program, which takes from 1 to 250 ms.
-/// The reader stops at 64 fields: a full list means the rest would go unpainted, so the whole window is covered.
 func passwordFields(in windows: [HWND]) -> [Rect] {
     let asked = windows.map { UInt(bitPattern: $0) }, lock = NSLock()
     nonisolated(unsafe) var found: [Rect] = []
     DispatchQueue.concurrentPerform(iterations: asked.count) { index in
-        var numbers = [Double](repeating: 0, count: 4 * 64)
-        let count = Int(versailles_uia_password_rects(asked[index], &numbers, 64))
-        var rects = (0..<count).map { Rect(x: numbers[4 * $0], y: numbers[4 * $0 + 1], width: numbers[4 * $0 + 2], height: numbers[4 * $0 + 3]) }
-        if count >= 64, let window = HWND(bitPattern: asked[index]) {
-            var frame = RECT()
-            if GetWindowRect(window, &frame) {
-                rects.append(Rect(x: Double(frame.left), y: Double(frame.top), width: Double(frame.right - frame.left), height: Double(frame.bottom - frame.top)))
-            }
-        }
+        guard let window = HWND(bitPattern: asked[index]) else { return }
+        let rects = passwordRects(of: window)
         lock.withLock { found += rects }
     }
     return found
@@ -308,6 +316,19 @@ public final class WindowsScreenSource: ScreenSource, @unchecked Sendable {
     private let lock = NSLock()
     private var activity: CaptureActivity = .idle
     private var nextFrameID: UInt64 = 1
+
+    /// Password rects asked of Windows a moment ago, per window. A window that has not moved shows the same fields
+    /// a moment later, and asking again is a round trip to its program; within this long the answer is trusted, and
+    /// a moved window is always asked again. The bound is what a field appearing inside a still window can stay
+    /// unpainted for; windows that left are forgotten, so a reused handle inherits nothing.
+    private struct PasswordCacheEntry {
+        var frame: Rect
+        var rects: [Rect]
+        var at: ContinuousClock.Instant
+    }
+    private static let passwordCacheTTL: Duration = .seconds(2)
+    private let passwordCacheLock = NSLock()
+    private var passwordCache: [HWND: PasswordCacheEntry] = [:]
     private let away: @Sendable () -> ScreenOutOfReach?
     /// Nil: Graphics Capture when it answers, otherwise BitBlt.
     public var forcedWay: CaptureWay?
@@ -318,8 +339,6 @@ public final class WindowsScreenSource: ScreenSource, @unchecked Sendable {
 
     public convenience init() { self.init(outOfReach: ScreenOutOfReach.now) }
     init(outOfReach: @escaping @Sendable () -> ScreenOutOfReach?) { away = outOfReach }
-
-    deinit { versailles_win_capture_close() }
 
     public var outOfReach: ScreenOutOfReach? { away() }
 
@@ -363,7 +382,6 @@ public final class WindowsScreenSource: ScreenSource, @unchecked Sendable {
             }
             continuation.onTermination = { _ in
                 task.cancel()
-                versailles_win_capture_close()
             }
         }
     }
@@ -376,6 +394,44 @@ public final class WindowsScreenSource: ScreenSource, @unchecked Sendable {
         let fps = lock.withLock { activity } == .active ? config.activeFPS : config.idleFPS
         let seconds = fps > 0 ? 1.0 / fps : 0.25
         try await Task.sleep(nanoseconds: UInt64(min(seconds, 5) * 1_000_000_000))
+    }
+
+    /// The password fields of these windows: from the cache where it is still fresh, asked of their programs, all at
+    /// the same time, for the rest.
+    func cachedPasswordFields(of windows: [ShownWindow]) -> [Rect] {
+        let now = ContinuousClock.now
+        var rects: [Rect] = [], missing: [ShownWindow] = []
+        passwordCacheLock.withLock {
+            for window in windows {
+                if let entry = passwordCache[window.handle], entry.frame == window.frame,
+                   entry.at.duration(to: now) < Self.passwordCacheTTL {
+                    rects += entry.rects
+                } else {
+                    missing.append(window)
+                }
+            }
+        }
+        guard !missing.isEmpty else { return rects }
+        let asked = missing.map { UInt(bitPattern: $0.handle) }, frames = missing.map(\.frame), askedLock = NSLock()
+        nonisolated(unsafe) var fresh: [(handle: HWND, frame: Rect, rects: [Rect])] = []
+        DispatchQueue.concurrentPerform(iterations: asked.count) { index in
+            guard let window = HWND(bitPattern: asked[index]) else { return }
+            let found = passwordRects(of: window)
+            askedLock.withLock { fresh.append((window, frames[index], found)) }
+        }
+        let at = ContinuousClock.now
+        passwordCacheLock.withLock {
+            for entry in fresh {
+                passwordCache[entry.handle] = PasswordCacheEntry(frame: entry.frame, rects: entry.rects, at: at)
+                rects += entry.rects
+            }
+        }
+        return rects
+    }
+
+    /// Windows that left are forgotten: a handle reused by a new window must not inherit its fields.
+    func forgetPasswordFields(notIn handles: Set<HWND>) {
+        passwordCacheLock.withLock { passwordCache = passwordCache.filter { handles.contains($0.key) } }
     }
 
     /// The whole of one display, without what must not be seen. The windows are listed before the picture and after it, as on the
@@ -393,8 +449,11 @@ public final class WindowsScreenSource: ScreenSource, @unchecked Sendable {
         var windowsMs = 0.0, captureMs = 0.0, paintMs = 0.0
         let listed = ContinuousClock.now
         let before = shownWindows()
+        forgetPasswordFields(notIn: Set(before.map(\.handle)))
         let beforeHidden = hidden(among: before, excludeOwnWindows: config.excludeOwnWindows)
-        let beforeSecrets = passwordFields(in: beforeHidden.toAsk)
+        // Only the windows that appear in this display can appear in its picture: asking the others buys nothing.
+        let displayRect = Rect(x: Double(display.left), y: Double(display.top), width: Double(display.width), height: Double(display.height))
+        let beforeSecrets = cachedPasswordFields(of: before.filter { beforeHidden.toAsk.contains($0.handle) && $0.frame.intersection(displayRect) != nil })
         windowsMs += Self.ms(listed)
         let own = config.excludeOwnWindows ? before.filter { $0.app.pid == OwnWindows.process }.map(\.handle) : []
         let captureStarted = ContinuousClock.now
@@ -408,11 +467,13 @@ public final class WindowsScreenSource: ScreenSource, @unchecked Sendable {
         // A picture of the lock, or of nothing.
         if let reason = outOfReach { throw reason }
         let paintStarted = ContinuousClock.now
-        let after = hidden(among: shownWindows(), absent: absent, excludeOwnWindows: config.excludeOwnWindows)
+        let afterShown = shownWindows()
+        let after = hidden(among: afterShown, absent: absent, excludeOwnWindows: config.excludeOwnWindows)
         // What Windows left out is already not in the picture: painting it over would cover what is behind it.
         // A window whose exclusion Windows refused is not absent, and is painted here as before.
         let beforePaint = hidden(among: before, absent: absent, excludeOwnWindows: config.excludeOwnWindows)
-        pixels.paint(beforePaint.rects + after.rects + beforeSecrets + passwordFields(in: after.toAsk))
+        let afterSecrets = cachedPasswordFields(of: afterShown.filter { after.toAsk.contains($0.handle) && $0.frame.intersection(displayRect) != nil })
+        pixels.paint(beforePaint.rects + after.rects + beforeSecrets + afterSecrets)
         if config.showsCursor { pixels.drawCursor() }
         paintMs = Self.ms(paintStarted)
         lock.withLock {

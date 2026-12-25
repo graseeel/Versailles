@@ -146,9 +146,9 @@ struct WindowsUpdateInstall: Sendable {
         guard !folder.isSwapped(destination) else { throw UpdateRefusal.swappedFolder }
     }
 
-    /// The new version did not open: the old folder goes back, and that version is not offered again.
+    /// The new version did not open: the old folder goes back, and, `refusing`, that version is not offered again.
     @discardableResult
-    func undo(_ exchange: WindowsUpdateFolder.Exchange) -> Bool {
+    func undo(_ exchange: WindowsUpdateFolder.Exchange, refusing: Bool = true) -> Bool {
         let previous = folder.previous
         do {
             guard !folder.isSwapped(app), !folder.isSwapped(previous),
@@ -168,7 +168,7 @@ struct WindowsUpdateInstall: Sendable {
             }
             if FileManager.default.fileExists(atPath: damaged.path) { try FileManager.default.removeItem(at: damaged) }
             Self.writeDisplayVersion(exchange.from, of: app)
-            try folder.refuse(exchange.to)
+            if refusing { try folder.refuse(exchange.to) }
             try folder.write(nil)
             try folder.discardReady()
             try folder.clearConfirmed()

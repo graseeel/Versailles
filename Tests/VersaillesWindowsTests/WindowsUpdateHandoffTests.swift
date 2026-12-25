@@ -65,8 +65,9 @@ import WinSDK
             world: .init(isAlive: { _ in false }, runInstaller: { _, _ in
                 opensMeanwhile = [opens(DWORD(GENERIC_READ)), opens(DWORD(GENERIC_WRITE)), opens(DWORD(DELETE)),
                                   MoveFileExW(wideString(bench.folder.ready.path), wideString(moved.path), 0)]
+                try? Data("0.0.3".utf8).write(to: bench.app.appending(path: "version.txt"))
                 return true
-            }, pause: {}))
+            }, answer: { _ in .starts }, pause: {}))
         #expect(ending == .opened)
         #expect(opensMeanwhile == [true, false, false, false], "to read, to write, to delete, and its folder moved away")
         #expect(opens(DWORD(GENERIC_WRITE)) && opens(DWORD(DELETE)), "free again once it ended")
@@ -101,6 +102,57 @@ import WinSDK
         #expect(bench.recordedVersion == "0.0.2")
     }
 
+    // MARK: - Put in on leaving
+
+    struct Leaving: Sendable, CustomTestStringConvertible {
+        var testDescription: String
+        var answer = WindowsUpdateHandoff.Answer.starts, version = "0.0.3"
+        var isInstalled = true, isShuttingDown = false, isOpen = false
+        let stays: Bool, isRefused: Bool
+    }
+
+    @Test(arguments: [
+        Leaving(testDescription: "it starts", stays: true, isRefused: false),
+        Leaving(testDescription: "it does not start", answer: .broken, stays: false, isRefused: true),
+        Leaving(testDescription: "files of two versions", version: "0.0.2", stays: false, isRefused: true),
+        Leaving(testDescription: "nobody knows", answer: .unknown, stays: true, isRefused: false),
+        Leaving(testDescription: "Windows is leaving", answer: .broken, isShuttingDown: true, stays: true, isRefused: false),
+        Leaving(testDescription: "the person already opened it", answer: .broken, isOpen: true, stays: true, isRefused: false),
+        Leaving(testDescription: "the installer fails", isInstalled: false, stays: false, isRefused: true),
+        Leaving(testDescription: "Windows cuts the installer short", isInstalled: false, isShuttingDown: true, stays: false, isRefused: false),
+    ])
+    func onLeavingTheNewVersionStaysOnlyIfItStartsAndNothingOpens(_ scene: Leaving) throws {
+        let bench = try Bench(running: "0.0.2", kept: "0.0.2")
+        defer { bench.end() }
+        try bench.ready("0.0.3")
+        let exchange = WindowsUpdateFolder.Exchange(from: "0.0.2", to: "0.0.3", app: bench.app, folder: bench.folder.previous)
+        try bench.folder.write(exchange)
+        let mark = bench.app.appending(path: "new.txt")
+        var opened: [URL] = []
+        let ending = try WindowsUpdateHandoff.followed(
+            exchange, after: 1, reopen: false, install: bench.install(running: "0.0.2"),
+            world: .init(isAlive: { _ in false }, isRunning: { _ in scene.isOpen }, open: { opened.append($0); return true },
+                         runInstaller: { _, _ in
+                             try? Data(scene.version.utf8).write(to: bench.app.appending(path: "version.txt"))
+                             try? Data().write(to: mark)
+                             return scene.isInstalled
+                         }, answer: { _ in scene.answer }, isShuttingDown: { scene.isShuttingDown }, pause: {}))
+        #expect(ending == (scene.stays ? .opened : .putBack))
+        #expect(opened.isEmpty, "the person asked to leave")
+        #expect(FileManager.default.fileExists(atPath: mark.path) == scene.stays)
+        #expect(bench.folder.refused == (scene.isRefused ? AppVersionNumber("0.0.3") : nil))
+        #expect((bench.folder.exchange != nil) == scene.stays, "it is only sure when it opens")
+    }
+
+    @Test func onlyAFallOfTheProgramItselfIsAFault() {
+        func answer(_ code: DWORD) -> WindowsUpdateHandoff.Answer { WindowsUpdateHandoff.answer(toEndingWith: code) }
+        #expect(answer(0) == .starts)
+        // A library missing, one that is not a library, a crash, a trap of Swift.
+        for code: DWORD in [0xC000_0135, 0xC000_007B, 0xC000_0005, 0xC000_001D] { #expect(answer(code) == .broken) }
+        // Ended by another program, by Windows shutting down, with the console, and the session ending before it began.
+        for code: DWORD in [1, 0x4001_0004, 0xC000_013A, 0xC000_026B] { #expect(answer(code) == .unknown) }
+    }
+
     // MARK: - The app itself, started from the copy
 
     /// Beside the tests, in the folder of the build.
@@ -111,7 +163,8 @@ import WinSDK
     /// The one that follows is not in the folder of the app: only the installer says where that is.
     @Test(.enabled(if: hasProgram), .timeLimit(.minutes(1)))
     func theCopyThatFollowsFindsTheAppAndRunsTheSignedInstaller() async throws {
-        let bench = try Bench(running: "0.0.2", kept: "0.0.2", program: Self.program)
+        // As the installer, which here does nothing, would have left it.
+        let bench = try Bench(running: "0.0.3", kept: "0.0.2", program: Self.program)
         defer { bench.end() }
         try bench.record(bench.app)
         try bench.ready("0.0.3", signedBy: PassingKey())
@@ -120,6 +173,34 @@ import WinSDK
         #expect(await bench.follow() == 0)
         #expect(bench.folder.exchange == exchange, "it stays until the new version says that it opened")
         #expect(bench.folder.refused == nil && FileManager.default.fileExists(atPath: bench.folder.previous.path), "nothing was put back")
+    }
+
+    /// What makes a version not open, each as it is in the folder of the app.
+    enum Break: CaseIterable { case notAProgram, noProgram, libraryThatIsNotOne }
+
+    @Test(.enabled(if: hasProgram), .timeLimit(.minutes(1)), arguments: Break.allCases)
+    func aSignedVersionThatDoesNotStartGivesThePlaceBack(_ kind: Break) async throws {
+        let bench = try Bench(running: "0.0.3", kept: "0.0.2", program: Self.program)
+        defer { bench.end() }
+        try bench.breakApp(kind)
+        try bench.record(bench.app)
+        try bench.ready("0.0.3", signedBy: PassingKey())
+        try bench.folder.write(.init(from: "0.0.2", to: "0.0.3", app: bench.app, folder: bench.folder.previous))
+        #expect(await bench.follow() == 0)
+        #expect(try bench.version(in: bench.app) == "0.0.2")
+        #expect(bench.folder.refused == AppVersionNumber("0.0.3") && bench.folder.exchange == nil)
+    }
+
+    @Test(.enabled(if: hasProgram), .timeLimit(.minutes(1)))
+    func theProgramAnswersWithoutWaitingForAnybody() throws {
+        let bench = try Bench(running: "0.0.3", kept: "0.0.2", program: Self.program)
+        defer { bench.end() }
+        #expect(WindowsUpdateHandoff.answer(of: bench.app) == .starts)
+        #expect(WindowsUpdateHandoff.answer(of: bench.app, within: 0) == .broken, "no answer in time")
+        try bench.breakApp(.libraryThatIsNotOne)
+        let clock = ContinuousClock(), start = clock.now
+        #expect(WindowsUpdateHandoff.answer(of: bench.app) == .broken)
+        #expect(clock.now - start < .seconds(30), "no message of Windows waits for the person")
     }
 
     enum Forgery: CaseIterable { case app, copy, olderThanItIs, notInstalled, installedElsewhere }
@@ -183,9 +264,21 @@ import WinSDK
                 try Data(version.utf8).write(to: place.appending(path: "Versailles.exe"))
             }
             if let program {
-                let copy = folder.previous.appending(path: "Versailles.exe")
-                try FileManager.default.removeItem(at: copy)
-                try FileManager.default.copyItem(at: program, to: copy)
+                for place in [app, folder.previous] {
+                    let copy = place.appending(path: "Versailles.exe")
+                    try FileManager.default.removeItem(at: copy)
+                    try FileManager.default.copyItem(at: program, to: copy)
+                }
+            }
+        }
+
+        func breakApp(_ kind: Break) throws {
+            let program = app.appending(path: "Versailles.exe")
+            switch kind {
+            case .notAProgram: try Data("MZ".utf8).write(to: program)
+            case .noProgram: try FileManager.default.removeItem(at: program)
+            // Windows looks beside the program first.
+            case .libraryThatIsNotOne: try Data("MZ".utf8).write(to: app.appending(path: "Foundation.dll"))
             }
         }
 

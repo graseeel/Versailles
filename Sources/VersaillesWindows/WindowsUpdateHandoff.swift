@@ -23,10 +23,14 @@ public enum WindowsUpdateHandoff {
         }
         var open: (URL) -> Bool = WindowsUpdateHandoff.open
         var runInstaller: (URL, Bool) -> Bool = WindowsUpdateHandoff.runInstaller
+        var answer: (URL) -> Answer = { WindowsUpdateHandoff.answer(of: $0) }
+        var isShuttingDown: () -> Bool = { GetSystemMetrics(Int32(SM_SHUTTINGDOWN)) != 0 }
         var pause: () -> Void = { Sleep(250) }
         var patience = 240
     }
 
+    /// What a new version says when it is started only to see whether it starts. `unknown`: something else cut it short.
+    enum Answer { case starts, broken, unknown }
     enum Ending: Equatable { case opened, stillOpening, putBack, stuck, nothingToDo }
 
     /// Runs and gives the exit code when this start is part of an update; nil for an ordinary one. The one that follows is the copy
@@ -101,8 +105,9 @@ public enum WindowsUpdateHandoff {
             world.pause()
         }
         func putBack() -> Ending {
-            guard install.undo(exchange) else { return .stuck }
-            _ = world.open(install.app)
+            // Cut short by Windows on its way out, the installer says nothing about the version: it may come again.
+            guard install.undo(exchange, refusing: !world.isShuttingDown()) else { return .stuck }
+            if reopen { _ = world.open(install.app) }
             return .putBack
         }
         guard let destination = AppVersionNumber(exchange.to) else { return putBack() }
@@ -112,7 +117,14 @@ public enum WindowsUpdateHandoff {
             return world.runInstaller(installer, reopen)
         }
         guard installed == true else { return putBack() }
-        if !reopen { return .opened }
+        // Nobody opens it now, and one that does not even start never gets to count its openings. In doubt the new one stays.
+        // When it opens again, the installer has just started it, and what is seen below says more.
+        if !reopen {
+            let isBroken = world.answer(install.app) == .broken
+                || WindowsSettings.installedVersion(beside: install.app.appending(path: "Versailles.exe")) != exchange.to
+            let isInUse = world.isRunning(install.app) || install.folder.exchange == nil
+            return isBroken && !isInUse && !world.isShuttingDown() ? putBack() : .opened
+        }
         var seen = false
         for _ in 0..<world.patience {
             if install.folder.isConfirmed || install.folder.exchange == nil { return .opened }
@@ -132,6 +144,42 @@ public enum WindowsUpdateHandoff {
         guard handle != INVALID_HANDLE_VALUE else { throw UpdateRefusal.unreadable }
         defer { CloseHandle(handle) }
         return try body()
+    }
+
+    /// Starts the program only for it to leave at once. By then Windows has loaded every library of it, and it opened nothing.
+    static func answer(of app: URL, within patience: DWORD = 60_000) -> Answer {
+        guard !WindowsUpdateFolder.swappedByShortcut(app) else { return .unknown }
+        let program = wideString(app.appending(path: "Versailles.exe").path)
+        var line = wideString("Versailles.exe " + probe)
+        var startup = STARTUPINFOW(), process = PROCESS_INFORMATION()
+        startup.cb = DWORD(MemoryLayout<STARTUPINFOW>.size)
+        // The program inherits it: with a library missing, Windows would put a message on the screen and wait for the person.
+        let before = SetErrorMode(UINT(SEM_FAILCRITICALERRORS | SEM_NOGPFAULTERRORBOX))
+        defer { SetErrorMode(before) }
+        guard CreateProcessW(program, &line, nil, nil, false, DWORD(CREATE_NO_WINDOW), nil, nil, &startup, &process) else {
+            let error = Int32(bitPattern: GetLastError())
+            return [ERROR_FILE_NOT_FOUND, ERROR_PATH_NOT_FOUND, ERROR_BAD_EXE_FORMAT, ERROR_EXE_MACHINE_TYPE_MISMATCH].contains(error)
+                ? .broken : .unknown
+        }
+        CloseHandle(process.hThread)
+        defer { CloseHandle(process.hProcess) }
+        var code = DWORD(0)
+        switch WaitForSingleObject(process.hProcess, patience) {
+        case WAIT_OBJECT_0: return GetExitCodeProcess(process.hProcess, &code) ? answer(toEndingWith: code) : .unknown
+        case DWORD(WAIT_TIMEOUT):
+            TerminateProcess(process.hProcess, 1)
+            WaitForSingleObject(process.hProcess, 5_000)
+            return .broken
+        default: return .unknown
+        }
+    }
+
+    /// Only an error of Windows itself says that the program fell: a missing library, a crash. The rest is of who ended it.
+    static func answer(toEndingWith code: DWORD) -> Answer {
+        // Ended with the console, and not begun because the session was ending.
+        let cutShort: [DWORD] = [0xC000_013A, 0xC000_026B]
+        if code == 0 { return .starts }
+        return code >= 0xC000_0000 && !cutShort.contains(code) ? .broken : .unknown
     }
 
     static func startFollowing(in folder: WindowsUpdateFolder, installer: URL, reopen: Bool) throws -> Bool {

@@ -487,18 +487,13 @@ public final class WindowsUIHost: @unchecked Sendable {
     func setShortcut(_ shortcut: WindowsShortcut, name: String) -> Bool {
         guard let handle = lock.withLock({ handle }), let listener = self.shortcut else { return false }
         let context = Unmanaged.passUnretained(listener).toOpaque()
-        let accepted: versailles_win_shortcut_accepted_callback = { context in
-            guard let context else { return }
-            let listener = Unmanaged<WindowsGlobalShortcut>.fromOpaque(context).takeUnretainedValue()
-            // Only on the keys thread, after Windows accepted: a refused shortcut leaves the previous listener alone.
-            listener.use(chord: shortcut.physicalModifiers == nil ? nil : shortcut)
-        }
+        listener.offer(chord: shortcut.physicalModifiers == nil ? nil : shortcut)
         if let physical = shortcut.physicalModifiers {
             return versailles_win_ui_set_modifier_chord(handle, UInt32(physical.rawValue), name, WindowsGlobalShortcut.callback,
-                                                        context, accepted, context) != 0
+                                                        context, WindowsGlobalShortcut.accepted, context) != 0
         }
         return versailles_win_ui_set_hotkey(handle, shortcut.modifiers, shortcut.key, name, WindowsGlobalShortcut.callback,
-                                            context, accepted, context) != 0
+                                            context, WindowsGlobalShortcut.accepted, context) != 0
     }
 }
 

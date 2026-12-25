@@ -239,8 +239,11 @@ extension ShownByName {
 
     /// What the person is asked about for `play`, when the page lists more than one that fits, or none that sounds like what they pointed at.
     /// Of several things, never which.
-    func offer(for play: PlayByName) -> Offer? {
-        switch find(play) {
+    func offer(for play: PlayByName) -> Offer? { offer(for: play, having: find(play)) }
+
+    /// `found`: what `find` said of the same `play`, for who has already asked.
+    func offer(for play: PlayByName, having found: Finding) -> Offer? {
+        switch found {
         case .one: return nil
         case let .several(items): return play.asksWhich ? Offer(items: items) : nil
         case .none: return play.asksWhich && play.isPointed && !items.isEmpty ? Offer(items: items) : nil

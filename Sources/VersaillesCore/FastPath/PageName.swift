@@ -75,6 +75,9 @@ public enum PageName {
         return names.subtracting([[]])
     }
 
+    /// The words of each part of a page's title ("Cats", "Site" of "(3) Cats - Site").
+    public static func titleParts(of title: String) -> [[String]] { parts(of: title).map { withoutCount(words($0)) } }
+
     // MARK: - pieces
 
     /// "(3)", "[12+]", "24:59", "1:02:03", "45%".

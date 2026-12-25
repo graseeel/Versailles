@@ -52,11 +52,15 @@ public enum MeasuredVoice: String, Hashable, Sendable {
     case silence
     /// The words are the ones this Mac was playing at that moment: nobody asked for anything.
     case loudspeaker
-    /// Some of them are: somebody may have spoken together with what was playing.
+    /// Nobody can tell: none of them was played, but they are too few to compare, or came and went as what was playing did.
     case partly
+    /// Up to half of them are the ones this Mac was playing: somebody may have spoken together with it.
+    case mixed
 
     /// Whether they are proven not to come out of the loudspeaker, and so are read as words said in silence.
     public var isSomebodyNear: Bool { self == .room || self == .silence }
+    /// Whether it proves neither somebody near nor the loudspeaker: what they ask for may still tell (`TargetHere`).
+    public var isInDoubt: Bool { self == .partly || self == .mixed }
 }
 
 /// Words with no name, said right after something was done, asked or answered: the model is told what that was, whatever they say.
@@ -76,8 +80,8 @@ public enum RequestSpeaker: String, Hashable, Codable, Sendable {
     case caller
     /// Somebody near a microphone that was left open: the person, or somebody else in the room.
     case anyone
-    /// The same, when nobody can tell whether this Mac was playing, or whether the words were for the assistant at all. It asks
-    /// all that `anyone` does, whatever the person chose in Ajustes.
+    /// The same, when nobody can tell whether this Mac was playing, who spoke over what it played (`MeasuredVoice.isInDoubt`), or
+    /// whether the words were for the assistant at all. It asks all that `anyone` does, whatever the person chose in Ajustes.
     case overheard
     /// Possibly what this Mac was playing: a video, a call, a voice message. It asks all that `anyone` does, and before
     /// pressing any button not known to be harmless.

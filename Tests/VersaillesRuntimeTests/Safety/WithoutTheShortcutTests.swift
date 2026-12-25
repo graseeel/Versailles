@@ -12,13 +12,16 @@ struct WithoutTheShortcutTests {
         case shortcut, shortcutOverSound, typed, conversationInSilence
         case name, nameInTheRoom, openInSilence, openInTheRoom, conversationInTheRoom
         case nameOverSound, nameUnknown, openOverSound, openUnknown, openPartly, openPlayed, conversationOverSound
+        /// Nobody proved who spoke, and what they asked for was there (`TargetHere`).
+        case openWithItsTarget, conversationWithItsTarget
 
         /// The person at this Mac: a key was pressed, or they opened the conversation and nothing plays.
         static let person: [Voice] = [.shortcut, .shortcutOverSound, .typed, .conversationInSilence]
         /// Somebody near, by the silence or by the measure of the microphone.
         static let near: [Voice] = [.name, .nameInTheRoom, .openInSilence, .openInTheRoom, .conversationInTheRoom]
         /// Possibly this Mac, or nobody can tell.
-        static let doubtful: [Voice] = [.nameOverSound, .nameUnknown, .openOverSound, .openUnknown, .openPartly, .openPlayed, .conversationOverSound]
+        static let doubtful: [Voice] = [.nameOverSound, .nameUnknown, .openOverSound, .openUnknown, .openPartly, .openPlayed, .conversationOverSound,
+                                        .openWithItsTarget, .conversationWithItsTarget]
 
         var speaker: RequestSpeaker {
             var words = LoopTestFixtures.transcript("manda oi pra Ana")
@@ -37,6 +40,8 @@ struct WithoutTheShortcutTests {
             case .shortcutOverSound, .nameOverSound, .openOverSound: words.soundWhileSaid = true
             case .openPartly: (words.soundWhileSaid, words.measured) = (true, .partly)
             case .openPlayed: (words.soundWhileSaid, words.measured) = (true, .loudspeaker)
+            case .openWithItsTarget: (words.soundWhileSaid, words.measured, words.isJudgedRequest) = (true, .partly, true)
+            case .conversationWithItsTarget: (words.conversation, words.measured, words.isJudgedRequest) = (.playing, .mixed, true)
             case .shortcut, .typed, .nameUnknown, .openUnknown: break
             }
             // As the turn reads it: only a call by name asks whether this Mac plays.

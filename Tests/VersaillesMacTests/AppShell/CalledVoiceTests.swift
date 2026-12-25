@@ -40,12 +40,13 @@ struct CalledVoiceTests {
     }
 
     @Test("called only by the sound of the name: a request, from whoever is near; not when this Mac may have said it", arguments: [
-        (false, nil, true, RequestSpeaker.anyone), (true, .room, true, .anyone), (true, nil, false, .loudspeaker),
-    ] as [(Bool, MeasuredVoice?, Bool, RequestSpeaker)])
-    func calledByTheSoundOfTheName(plays: Bool, measured: MeasuredVoice?, isJudged: Bool, speaker: RequestSpeaker) async throws {
+        (false, nil, true, RequestSpeaker.anyone, false), (true, .room, true, .anyone, false), (true, nil, false, .loudspeaker, true),
+        (true, .partly, false, .loudspeaker, false), (true, .partly, true, .overheard, true), (true, .mixed, true, .overheard, true),
+    ] as [(Bool, MeasuredVoice?, Bool, RequestSpeaker, Bool)])
+    func calledByTheSoundOfTheName(plays: Bool, measured: MeasuredVoice?, isJudged: Bool, speaker: RequestSpeaker, hasItsTarget: Bool) async throws {
         let (events, feed) = AsyncStream<VoiceEvent>.makeStream()
         let voice = CalledVoice(Source(events: events), origin: .openMicrophone, soundPlaying: { plays }, soundBefore: plays, measure: { _ in measured },
-                                isJudged: true)
+                                isJudged: true, isItsTargetHere: { _, _ in hasItsTarget })
         let now = Date()
         feed.yield(.transcript(Transcript(id: UUID(), text: "manda oi pra Ana", isFinal: true, locale: "pt-BR", startedAt: now, updatedAt: now,
                                           providerID: "apple")))

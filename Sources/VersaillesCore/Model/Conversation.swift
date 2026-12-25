@@ -115,6 +115,8 @@ public struct Transcript: Hashable, Codable, Sendable {
     private func whoSpoke(soundPlaying: Bool?) -> RequestSpeaker {
         switch (conversation, measured) {
         case (.silence, _), (.playing, .silence): .person
+        // Nobody proved who spoke, and what they ask for is here (`TargetHere`): it asks all that `anyone` does, whatever was chosen in Ajustes.
+        case (_, let measured?) where measured.isInDoubt && isJudgedRequest: .overheard
         case (.playing, .room): .anyone
         case (.playing, _): .loudspeaker
         case (nil, _) where isMeasuredNear: origin.speaker(soundPlaying: false)

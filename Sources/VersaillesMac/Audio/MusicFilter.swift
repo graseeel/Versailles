@@ -238,7 +238,7 @@ final class MusicFilter: @unchecked Sendable {
         }
         let measured: MeasuredVoice = switch comparison.origin {
         case .loudspeaker: .loudspeaker
-        case .partly: .partly
+        case .partly: .mixed
         case .room where comparison.compared < player.wordsForProof && !comparison.isOneClearWord: .partly
         // Over what has no words, whatever is heard is somebody's. Too few of them may still be sung, or said too low to be read:
         // the rhythm tells.

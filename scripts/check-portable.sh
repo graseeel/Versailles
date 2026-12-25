@@ -21,6 +21,11 @@ FORBIDDEN='AppKit|CoreGraphics|ScreenCaptureKit|AVFoundation|Speech|Security|App
 PATTERN="(^|\n|;)[ \t]*(@[_A-Za-z]+[ \t\n]+)?import[ \t\n]+((struct|class|enum|protocol|typealias|func|var)[ \t\n]+)?(${FORBIDDEN})(\.|[ \t\n]|$)"
 TRAP_PATTERN='(preconditionFailure|precondition|fatalError)[ \t]*[(]'
 
+# The checks below read each file character by character. Only a file with one of these words on some line can fail
+# them, so grep picks those first: it is the difference between 800 awk processes and fewer than 200.
+IMPORT_WORDS="(^|[^A-Za-z0-9_])(${FORBIDDEN})"
+TRAP_WORDS='preconditionFailure|precondition|fatalError'
+
 status=0
 for target in $TARGETS; do
     directory="$ROOT/$target"
@@ -30,7 +35,7 @@ for target in $TARGETS; do
         continue
     fi
 
-    matches=$(find "$directory" -type f -name '*.swift' -print | while IFS= read -r file; do
+    matches=$(find "$directory" -type f -name '*.swift' -exec grep -lE "$IMPORT_WORDS" {} + | while IFS= read -r file; do
         awk -v pattern="$PATTERN" '
             {
                 raw = raw "\n" $0
@@ -89,7 +94,7 @@ for target in $TARGETS; do
         status=1
     fi
 
-    trap_matches=$(find "$directory" -type f -name '*.swift' -print | while IFS= read -r file; do
+    trap_matches=$(find "$directory" -type f -name '*.swift' -exec grep -lE "$TRAP_WORDS" {} + | while IFS= read -r file; do
         awk -v pattern="$TRAP_PATTERN" '
             function hasAllowance(line) {
                 return line ~ /\/\/[ \t]*portable-allow-trap:[ \t]*[^ \t]/

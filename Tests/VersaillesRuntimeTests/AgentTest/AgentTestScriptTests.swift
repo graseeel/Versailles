@@ -40,6 +40,8 @@ struct AgentTestScriptTests {
         """)
         #expect(parsed.decisions.count == 1)
         #expect(parsed.plans == [["open \"Calculator\"", "press cmd+q", "done"]])
+        #expect(parsed.hears.isEmpty)
+        #expect(try script(#"{"version": 1, "hears": ["que horas são", "obrigado"]}"#).hears == ["que horas são", "obrigado"])
     }
 
     @Test func rejectsUnknownVersion() {

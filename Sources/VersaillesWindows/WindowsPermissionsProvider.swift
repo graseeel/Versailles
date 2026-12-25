@@ -47,6 +47,9 @@ public struct WindowsPermissionsProvider: PermissionsProvider, Sendable {
         try? urlOpener(Self.settingsURI(for: permission))
     }
 
+    /// Where the microphones are, to choose one or to see that there is none.
+    public func openSoundSettings() { try? urlOpener("ms-settings:sound") }
+
     /// The `ms-settings:` deep link for each permission's Settings pane.
     public static func settingsURI(for permission: Permission) -> String {
         switch permission {
@@ -61,13 +64,15 @@ public struct WindowsPermissionsProvider: PermissionsProvider, Sendable {
     /// The CapabilityAccessManager consent store records "Deny" for a
     /// blocked microphone; an absent value means consent was never asked.
     private func microphoneConsentDenied() -> Bool {
-        for root in [HKEY_CURRENT_USER, HKEY_LOCAL_MACHINE] {
-            if let value = consentStoreValue(root: root, name: "microphone", valueName: "Value"),
-               value.caseInsensitiveCompare("Deny") == .orderedSame {
-                return true
-            }
+        Self.isDenied { consentStoreValue(root: $0, name: $1, valueName: "Value") }
+    }
+
+    /// One switch is for every program and, below it, one for the programs of the desktop, as this one: either blocks it, for the person
+    /// or for the whole computer.
+    static func isDenied(_ value: (_ root: HKEY, _ name: String) -> String?) -> Bool {
+        [HKEY_CURRENT_USER, HKEY_LOCAL_MACHINE].contains { root in
+            ["microphone", "microphone\\NonPackaged"].contains { value(root, $0)?.caseInsensitiveCompare("Deny") == .orderedSame }
         }
-        return false
     }
 
     private func consentStoreValue(root: HKEY, name: String, valueName: String) -> String? {

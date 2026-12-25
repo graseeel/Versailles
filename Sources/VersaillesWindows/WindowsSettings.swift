@@ -16,6 +16,8 @@ public actor WindowsSettings {
         var setTheme: @Sendable (PillTheme) -> Void = { _ in }
         var microphone: @Sendable () async -> PermissionStatus = { .unknown }
         var openMicrophoneSettings: @Sendable () async -> Void = {}
+        /// Where Windows has the microphones to choose from.
+        var openSoundSettings: @Sendable () async -> Void = {}
         /// In the person's browser.
         var openPage: @Sendable (URL) async -> Void = { _ in }
         var computer: @Sendable () async -> HardwareInfo? = { nil }
@@ -73,6 +75,7 @@ public actor WindowsSettings {
             setTheme: { host.setTheme($0) },
             microphone: { await permissions.status(.microphone) },
             openMicrophoneSettings: { await permissions.openSystemSettings(for: .microphone) },
+            openSoundSettings: { permissions.openSoundSettings() },
             openPage: { page in
                 do { try await assembly.applications.open(url: page) } catch { WindowsTrace.log("settings: the page did not open: \(error)") }
             },

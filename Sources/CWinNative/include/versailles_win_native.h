@@ -65,6 +65,22 @@ typedef struct {
     uintptr_t agent_tag;
 } versailles_win_mouse_filter;
 
+typedef struct {
+    int32_t left;
+    int32_t top;
+    int32_t right;
+    int32_t bottom;
+    uint32_t dpi;
+} versailles_win_monitor_dpi;
+
+// Returns the cached monitor DPI at (x, y) in physical screen pixels, or 96 when unknown.
+uint32_t versailles_win_hooks_dpi_at(
+    const versailles_win_monitor_dpi* monitors,
+    size_t count,
+    int32_t x,
+    int32_t y
+);
+
 // Returns 1=mouseMoved, 2=mouseClicked, or -1 when ignored.
 int versailles_win_hooks_classify_mouse(
     versailles_win_mouse_filter* filter,
@@ -73,7 +89,8 @@ int versailles_win_hooks_classify_mouse(
     int32_t y,
     uint32_t flags,
     uintptr_t extra_info,
-    int64_t now_ms
+    int64_t now_ms,
+    uint32_t dpi
 );
 
 void* versailles_win_hooks_start(uintptr_t agent_tag, versailles_win_input_callback callback, void* context);

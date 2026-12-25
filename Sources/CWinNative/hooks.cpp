@@ -18,12 +18,13 @@
 
 namespace {
 
-// Windows 96 DPI SM_CXDRAG is 4x4 (diagonal 5.66 px) and peak-to-peak +-2 px
-// optical sensor jitter also reaches sqrt(32) ~ 5.66 px; 6.0 px stays above
-// both while still firing on any intentional hand movement.
-constexpr double kMoveMinDistancePx = 6.0;
+// Base deadzone in logical DIPs (96 DPI): at 96/144/192 DPI Windows SM_CXDRAG is
+// 4/6/8 px (diagonal 5.66/8.49/11.31 px), and +-2 px optical jitter at 100% also
+// reaches 5.66 px. Scaling by monitor DPI keeps the same apparent distance (6/9/12 px).
+constexpr double kMoveMinDistanceDip = 6.0;
 constexpr int64_t kMoveMinIntervalMs = 40;
 constexpr int64_t kMoveIdleResetMs = 500;
+constexpr WPARAM kSpiSetLogicalDpiOverride = 0x009F;
 
 int64_t steadyTimeMs() {
     return std::chrono::duration_cast<std::chrono::milliseconds>(
@@ -66,10 +67,73 @@ struct HookWatcher {
     uintptr_t agentTag = 0;
     versailles_win_input_callback callback = nullptr;
     void* context = nullptr;
+    HWND displayWindow = nullptr;
+    std::vector<versailles_win_monitor_dpi> monitors;
     versailles_win_mouse_filter mouseFilter{};
 };
 
 thread_local HookWatcher* t_hookWatcher = nullptr;
+
+uint32_t dpiForMonitor(HMONITOR mon) {
+    if (!mon) return 96;
+    using GetDpiForMonitorFn = HRESULT(WINAPI*)(HMONITOR, int, UINT*, UINT*);
+    static const auto fn = []() -> GetDpiForMonitorFn {
+        HMODULE shcore = LoadLibraryW(L"shcore.dll");
+        return shcore ? reinterpret_cast<GetDpiForMonitorFn>(GetProcAddress(shcore, "GetDpiForMonitor")) : nullptr;
+    }();
+    UINT dx = 0, dy = 0;
+    return (fn && SUCCEEDED(fn(mon, 0 /*MDT_EFFECTIVE_DPI*/, &dx, &dy)) && dx >= 96) ? static_cast<uint32_t>(dx) : 96;
+}
+
+void refreshMonitorDpis(HookWatcher* watcher) {
+    std::vector<versailles_win_monitor_dpi> updated;
+    EnumDisplayMonitors(nullptr, nullptr, [](HMONITOR mon, HDC, LPRECT, LPARAM lParam) -> BOOL {
+        auto* list = reinterpret_cast<std::vector<versailles_win_monitor_dpi>*>(lParam);
+        MONITORINFO info{};
+        info.cbSize = sizeof(info);
+        if (GetMonitorInfoW(mon, &info)) {
+            list->push_back(versailles_win_monitor_dpi{
+                static_cast<int32_t>(info.rcMonitor.left),
+                static_cast<int32_t>(info.rcMonitor.top),
+                static_cast<int32_t>(info.rcMonitor.right),
+                static_cast<int32_t>(info.rcMonitor.bottom),
+                dpiForMonitor(mon)
+            });
+        }
+        return TRUE;
+    }, reinterpret_cast<LPARAM>(&updated));
+    watcher->monitors = std::move(updated);
+}
+
+LRESULT CALLBACK displayChangeProc(HWND hwnd, UINT message, WPARAM wParam, LPARAM lParam) {
+    if (message == WM_DISPLAYCHANGE
+        || message == WM_DPICHANGED
+        || (message == WM_SETTINGCHANGE && wParam == kSpiSetLogicalDpiOverride)) {
+        if (t_hookWatcher) refreshMonitorDpis(t_hookWatcher);
+    }
+    return DefWindowProcW(hwnd, message, wParam, lParam);
+}
+
+HWND createDisplayWindow() {
+    static constexpr wchar_t kClassName[] = L"VersaillesHookDisplay";
+    static const ATOM registered = []() -> ATOM {
+        WNDCLASSEXW wc{};
+        wc.cbSize = sizeof(wc);
+        wc.lpfnWndProc = displayChangeProc;
+        wc.hInstance = GetModuleHandleW(nullptr);
+        wc.lpszClassName = kClassName;
+        return RegisterClassExW(&wc);
+    }();
+    if (!registered) return nullptr;
+    return CreateWindowExW(
+        WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE,
+        kClassName,
+        L"",
+        WS_POPUP,
+        0, 0, 0, 0,
+        nullptr, nullptr, GetModuleHandleW(nullptr), nullptr
+    );
+}
 
 bool keyboardIsInjectedOrOurs(const KBDLLHOOKSTRUCT* kb, uintptr_t agentTag) {
     // LLKHF_INJECTED is 0x10; 0x01 is LLKHF_EXTENDED and must not be tested.
@@ -112,6 +176,12 @@ LRESULT CALLBACK mouseProc(int nCode, WPARAM wParam, LPARAM lParam) {
     HookWatcher* watcher = t_hookWatcher;
     if (nCode == HC_ACTION && watcher && watcher->callback) {
         const auto* ms = reinterpret_cast<const MSLLHOOKSTRUCT*>(lParam);
+        const uint32_t dpi = versailles_win_hooks_dpi_at(
+            watcher->monitors.data(),
+            watcher->monitors.size(),
+            static_cast<int32_t>(ms->pt.x),
+            static_cast<int32_t>(ms->pt.y)
+        );
         const int kind = versailles_win_hooks_classify_mouse(
             &watcher->mouseFilter,
             static_cast<uint32_t>(wParam),
@@ -119,7 +189,8 @@ LRESULT CALLBACK mouseProc(int nCode, WPARAM wParam, LPARAM lParam) {
             static_cast<int32_t>(ms->pt.y),
             static_cast<uint32_t>(ms->flags),
             static_cast<uintptr_t>(ms->dwExtraInfo),
-            steadyTimeMs()
+            steadyTimeMs(),
+            dpi
         );
         if (kind >= 0) {
             watcher->callback(kind, static_cast<double>(ms->pt.x), static_cast<double>(ms->pt.y),
@@ -132,6 +203,12 @@ LRESULT CALLBACK mouseProc(int nCode, WPARAM wParam, LPARAM lParam) {
 DWORD WINAPI hookThreadProc(LPVOID param) {
     HookWatcher* watcher = static_cast<HookWatcher*>(param);
     t_hookWatcher = watcher;
+
+    if (watcher->includeMouse) {
+        SetThreadDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2);
+        watcher->displayWindow = createDisplayWindow();
+        refreshMonitorDpis(watcher);
+    }
 
     POINT cursor{};
     watcher->mouseFilter.agent_tag = watcher->agentTag;
@@ -165,6 +242,10 @@ DWORD WINAPI hookThreadProc(LPVOID param) {
         UnhookWindowsHookEx(watcher->keyboardHook);
     }
     if (watcher->mouseHook) UnhookWindowsHookEx(watcher->mouseHook);
+    if (watcher->displayWindow) {
+        DestroyWindow(watcher->displayWindow);
+        watcher->displayWindow = nullptr;
+    }
     watcher->keyboardHook = nullptr;
     watcher->mouseHook = nullptr;
     t_hookWatcher = nullptr;
@@ -321,6 +402,36 @@ void* startHooks(uintptr_t agent_tag, versailles_win_input_callback callback, vo
 
 extern "C" {
 
+uint32_t versailles_win_hooks_dpi_at(
+    const versailles_win_monitor_dpi* monitors,
+    size_t count,
+    int32_t x,
+    int32_t y
+) {
+    if (!monitors || count == 0) return 96;
+    uint32_t nearestDpi = 96;
+    double nearestDistSq = -1.0;
+    for (size_t i = 0; i < count; ++i) {
+        const auto& m = monitors[i];
+        const uint32_t dpi = m.dpi >= 96 ? m.dpi : 96;
+        if (x >= m.left && x < m.right && y >= m.top && y < m.bottom) return dpi;
+        const int32_t maxX = m.right > m.left ? m.right - 1 : m.left;
+        const int32_t maxY = m.bottom > m.top ? m.bottom - 1 : m.top;
+        const double clampedX = x < m.left ? static_cast<double>(m.left)
+            : (x > maxX ? static_cast<double>(maxX) : static_cast<double>(x));
+        const double clampedY = y < m.top ? static_cast<double>(m.top)
+            : (y > maxY ? static_cast<double>(maxY) : static_cast<double>(y));
+        const double dx = static_cast<double>(x) - clampedX;
+        const double dy = static_cast<double>(y) - clampedY;
+        const double distSq = dx * dx + dy * dy;
+        if (nearestDistSq < 0.0 || distSq < nearestDistSq) {
+            nearestDistSq = distSq;
+            nearestDpi = dpi;
+        }
+    }
+    return nearestDpi;
+}
+
 int versailles_win_hooks_classify_mouse(
     versailles_win_mouse_filter* filter,
     uint32_t message,
@@ -328,7 +439,8 @@ int versailles_win_hooks_classify_mouse(
     int32_t y,
     uint32_t flags,
     uintptr_t extra_info,
-    int64_t now_ms
+    int64_t now_ms,
+    uint32_t dpi
 ) {
     if (!filter) return -1;
     if (mouseIsInjectedOrOurs(flags, extra_info, filter->agent_tag)) {
@@ -380,7 +492,9 @@ int versailles_win_hooks_classify_mouse(
         filter->has_last_event = 1;
         const double dx = static_cast<double>(x) - static_cast<double>(filter->anchor_x);
         const double dy = static_cast<double>(y) - static_cast<double>(filter->anchor_y);
-        if ((dx * dx + dy * dy) < kMoveMinDistancePx * kMoveMinDistancePx) return -1;
+        const uint32_t effectiveDpi = dpi >= 96 ? dpi : 96;
+        const double minDistancePx = kMoveMinDistanceDip * (static_cast<double>(effectiveDpi) / 96.0);
+        if ((dx * dx + dy * dy) < minDistancePx * minDistancePx) return -1;
         if (filter->has_emitted && now_ms - filter->last_emit_ms < kMoveMinIntervalMs) return -1;
         filter->anchor_x = x;
         filter->anchor_y = y;

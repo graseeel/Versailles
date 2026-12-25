@@ -82,6 +82,7 @@ public final class WindowsSessionAssembly: @unchecked Sendable {
     ///   - secrets: defaults to Credential Manager chained over env vars.
     ///   - transport: what asks the providers; injectable for tests.
     ///   - microphone: the device, or what a test plays in its place.
+    ///   - voicesFolder: where the voice models are; injectable for tests, which must not depend on what is installed.
     ///   - presence: factory for session presence observation; injectable for tests.
     public init(
         uiHost: WindowsUIHost? = nil,
@@ -92,6 +93,7 @@ public final class WindowsSessionAssembly: @unchecked Sendable {
         transport: any HTTPTransport = URLSessionTransport(),
         configurationStore: ConfigurationStore = ConfigurationStore(),
         microphone: any AudioInput = WindowsAudioInput(),
+        voicesFolder: URL? = nil,
         failureLog: FailureLogStore? = nil,
         presence: (@MainActor @Sendable () -> SessionPresence)? = nil
     ) {
@@ -106,7 +108,7 @@ public final class WindowsSessionAssembly: @unchecked Sendable {
         )
         self.makePresence = presence ?? { [uiHost] in SessionPresence(host: uiHost) }
 
-        let voice = VoicePorts(microphone: microphone)
+        let voice = VoicePorts(microphone: microphone, models: voicesFolder.map { WindowsVoiceModels(root: $0) } ?? WindowsVoiceModels())
         self.voice = voice
         voiceState = VoiceState(models: voice.models, configurationStore: configurationStore)
         screen = WindowsScreenSource()

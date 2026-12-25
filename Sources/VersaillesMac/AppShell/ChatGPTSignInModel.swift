@@ -271,7 +271,7 @@ enum CallbackHTTP {
     static func response(_ status: Int, _ text: String) -> Data {
         let page = """
         <!doctype html><html lang="\(appText("pt-BR", "en"))"><meta charset="utf-8"><title>Versailles</title>\
-        <body style="font:17px -apple-system,'Segoe UI',sans-serif;margin:20vh auto;max-width:28em;text-align:center">\
+        <body style="font:17px \(SignInSystem.pageFont);margin:20vh auto;max-width:28em;text-align:center">\
         <p>\(text)</p></body></html>
         """
         let reason = [200: "OK", 400: "Bad Request"][status] ?? "Not Found"

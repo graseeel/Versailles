@@ -14,6 +14,8 @@ enum SignInSystem {
         return Data(bytes)
     }
 
+    static let pageFont = "'Segoe UI',sans-serif"
+
     static func sha256(_ data: Data) -> Data {
         let digest: Data? = withAlgorithm("SHA256") { algorithm in
             var input = [UInt8](data), digest = [UInt8](repeating: 0, count: 32)

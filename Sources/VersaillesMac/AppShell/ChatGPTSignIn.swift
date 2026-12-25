@@ -122,6 +122,8 @@ enum SignInSystem {
 
     static func sha256(_ data: Data) -> Data { Data(SHA256.hash(data: data)) }
 
+    static let pageFont = "-apple-system,sans-serif"
+
     /// Through Security.framework; CryptoKit has no RSA.
     static func isRS256Signature(_ signature: Data, of message: Data, modulus: Data, exponent: Data) -> Bool {
         let attributes = [kSecAttrKeyType: kSecAttrKeyTypeRSA, kSecAttrKeyClass: kSecAttrKeyClassPublic]

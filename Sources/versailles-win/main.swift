@@ -68,7 +68,8 @@ func printUsage() {
     Usage:
       versailles-win probe
       versailles-win screenshot --output frame.png [--display N] [--max-dimension N]
-                                [--format png|jpeg] [--quality FLOAT]
+                                [--format png|jpeg] [--quality FLOAT] [--way graphics|gdi|auto]
+                                [--repeat N]
       versailles-win run "<task>" [options]
       versailles-win hardware
       versailles-win permissions
@@ -189,7 +190,24 @@ func screenshot(_ arguments: [String]) async throws -> Int {
     var config = makeCaptureConfiguration(arguments)
     config.format = format == "jpeg" ? .jpeg(quality: quality) : .png
     let screen = WindowsScreenSource()
-    let frame = try await screen.capture(config)
+    // --way graphics|gdi forces one capture path; omitted tries Graphics first, as the app does.
+    switch flagValue("--way", in: arguments)?.lowercased() {
+    case "graphics": screen.forcedWay = .graphics
+    case "gdi": screen.forcedWay = .gdi
+    case nil, "auto": break
+    default: break
+    }
+    // --repeat N takes N pictures in this same process, so the second one does not pay to open UI Automation.
+    let repeatCount = max(1, Int(flagValue("--repeat", in: arguments) ?? "") ?? 1)
+    var frame: ScreenFrame!
+    for index in 1...repeatCount {
+        frame = try await screen.capture(config)
+        let timing = screen.lastTiming
+        print("photo \(index): \(screen.lastWay.rawValue) \(String(format: "%.0f", timing.total)) ms "
+            + "(windows \(String(format: "%.0f", timing.windows)) capture \(String(format: "%.0f", timing.capture)) "
+            + "paint \(String(format: "%.0f", timing.paint)) reduce \(String(format: "%.0f", timing.reduce)) "
+            + "encode \(String(format: "%.0f", timing.encode)))")
+    }
     try frame.image.data.write(to: URL(fileURLWithPath: output))
     print("wrote \(output) (\(frame.image.pixelWidth)x\(frame.image.pixelHeight), \(frame.image.data.count) bytes, \(format))")
     return 0

@@ -793,7 +793,7 @@ struct LoopTestHarness {
         voice: FakeVoiceIO = FakeVoiceIO(),
         overlay: LoopFakeOverlay = LoopFakeOverlay(),
         configuration: SessionCoordinatorConfiguration = SessionCoordinatorConfiguration(
-            interruptedDisplayDuration: .milliseconds(120), system: .mac
+            interruptedDisplayDuration: .milliseconds(120)
         ),
         diagnostics: (@Sendable (String) -> Void)? = nil,
         mediaPlayback: (any MediaPlaybackProbing)? = nil,

@@ -26,6 +26,7 @@
 #include "versailles_win_loopback.h"
 #include "versailles_win_settings.h"
 #include "versailles_win_speech.h"
+#include "versailles_win_time.h"
 #include "versailles_win_tray.h"
 #include "versailles_win_update.h"
 
@@ -220,6 +221,7 @@ int versailles_win_set_output_volume(const char* device_id_utf8, float level);
 //  19 = retry requested from the error pill ("Tentar de novo" / "Try Again")
 //  20 = the session was unlocked
 //  21 = a second launch: show the app
+//  22 = the Windows clock, zone or regional format changed
 typedef void (*versailles_win_ui_action_callback)(
     int action_id,
     const char* payload_utf8,

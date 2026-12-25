@@ -1,3 +1,4 @@
+import CWinNative
 import Foundation
 import VersaillesCore
 import VersaillesPlatform
@@ -35,6 +36,7 @@ extension WindowsSessionAssembly {
             jevOnly: jevOnly
         )
         engine.missingDecision = models.missingDecision
+        engine.shortTimeFormat = { nativeString(versailles_win_short_time_format()) }
         connectScreen(to: &engine, over: applications)
         engine.onPlannerCall = { report in WindowsTrace.log(report.logLine) }
         engine.onDecisionCall = { report in WindowsTrace.log(report.logLine) }

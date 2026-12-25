@@ -9,6 +9,7 @@ import VersaillesWindows
 // Per-monitor DPI awareness must be set before any DC/window exists, or
 // capture and input coordinates disagree on scaled displays.
 adoptWindowsLanguages()
+adoptWindowsTimeZone()
 enablePerMonitorV2DPIAwareness()
 
 let arguments = Array(CommandLine.arguments.dropFirst())

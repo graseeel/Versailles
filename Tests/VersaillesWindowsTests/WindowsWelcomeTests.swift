@@ -390,6 +390,26 @@ import WinSDK
         #expect(await bench2.settings.welcomeState.autoCloseTask == nil)
         #expect(closed.take() == [])
     }
+
+    @Test func spokenCalculatorGrammarMatchesOnlyCalculatorOnWindows() {
+        let catalog = InstalledAppsCatalog(initialApps: [
+            InstalledApp(displayName: "Calculator", bundleID: #"c:\windows\system32\calc.exe"#, path: #"c:\windows\system32\calc.exe"#,
+                         alternateNames: ["Calculadora", "calc.exe"]),
+            InstalledApp(displayName: "Notepad", bundleID: #"c:\windows\system32\notepad.exe"#, path: #"c:\windows\system32\notepad.exe"#,
+                         alternateNames: ["Bloco de Notas", "notepad.exe"]),
+        ], aliases: WindowsApplicationController.aliases)
+        let fastPath = FastPathEngine(appResolver: catalog)
+        func transcript(_ text: String) -> Transcript {
+            let now = Date()
+            return Transcript(id: UUID(), text: text, isFinal: true, locale: "pt-BR", startedAt: now, updatedAt: now,
+                              providerID: "fake", origin: .shortcut)
+        }
+
+        #expect(CalculatorDemoResult.opensCalculator(transcript("abre a Calculadora"), fastPath: fastPath, applications: catalog, on: .windows))
+        #expect(CalculatorDemoResult.opensCalculator(transcript("open Calculator"), fastPath: fastPath, applications: catalog, on: .windows))
+        #expect(!CalculatorDemoResult.opensCalculator(transcript("abre o Bloco de Notas"), fastPath: fastPath, applications: catalog, on: .windows))
+        #expect(!CalculatorDemoResult.opensCalculator(transcript("abre a Calculadora e calcula dois mais dois"), fastPath: fastPath, applications: catalog, on: .windows))
+    }
 }
 
 /// Real-window tests for the seven-step welcome guide (must live in `WindowsPillTests` so only one `WindowsUIHost` runs at a time).

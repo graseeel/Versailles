@@ -473,9 +473,12 @@ extension WindowsSettings {
     }
 
     private func completeDemoResult(_ result: CalculatorDemoResult, spoken: Bool) async {
-        welcomeState.demoRunning = false
-        welcomeState.demoTask = nil
+        defer {
+            welcomeState.demoRunning = false
+            welcomeState.demoTask = nil
+        }
         if let message = DemoFailurePresentation.message(for: result, inSetup: true, preferredLanguages: languages, on: .windows) {
+            welcomeState.demoRunning = false
             if spoken {
                 welcomeState.spokenPhase = .problem(message)
             } else {
@@ -490,6 +493,7 @@ extension WindowsSettings {
             await persistWelcomeIfAllowed()
             await refreshWelcomeState()
         }
+        welcomeState.demoRunning = false
         if spoken {
             welcomeState.spokenPhase = .opened
             setSpokenTestActive(false)

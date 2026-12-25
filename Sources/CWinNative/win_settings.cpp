@@ -786,8 +786,9 @@ int placeFlow(std::vector<Item>& items, int left, int right, int startY) {
         case Kind::Subtitle: y += s(12); words(item, Body, left + s(2), wide - s(4)); break;
         case Kind::Note: {
             endPanel();
-            const bool underGroup = i > 0 && (items[i - 1].kind == Kind::Group || (i > 1 && items[i - 1].kind == Kind::Button && items[i - 2].kind == Kind::Group));
-            y += underGroup ? -s(6) : s(hasAny ? 8 : 12);
+            const bool underGroupOnly = i > 0 && items[i - 1].kind == Kind::Group;
+            const bool underGroupButton = i > 1 && items[i - 1].kind == Kind::Button && items[i - 2].kind == Kind::Group;
+            y += underGroupOnly ? -s(6) : underGroupButton ? -s(2) : s(hasAny ? 8 : 12);
             words(item, Small, left + s(2), wide - s(4));
             if (i + 1 < items.size() && (items[i + 1].kind == Kind::Title || items[i + 1].kind == Kind::Option || items[i + 1].kind == Kind::Keys)) y += s(10);
             break;

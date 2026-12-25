@@ -575,7 +575,7 @@ extension SettingsLine {
     @Test(arguments: ["pt-BR", "en-US"]) func firstOpenShowsThreeGroupsWithJevAndHaikuReadyAndDecisionWarning(_ language: String) async throws {
         let bench = try Bench(languages: [language])
         defer { bench.end() }
-        await bench.settings.show(welcome: true)
+        await bench.settings.show(welcome: false)
         let page = await Self.providerLines(bench)
         let groups = page.compactMap { if case let .group(title) = $0 { title } else { nil } }
         let pt = language == "pt-BR"

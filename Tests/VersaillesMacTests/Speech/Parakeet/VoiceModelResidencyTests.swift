@@ -72,10 +72,11 @@ struct VoiceModelResidencyTests {
         let inference = ParakeetCoreMLInference(idleTimeout: .seconds(60), sleep: clock.sleep,
                                                 keepLoaded: { false }) { ResidentRuntime() }
         _ = try await inference.transcribe([0])
+        // At times the reading returns before the model is kept: what comes is its idle timer, waited for.
+        await waitWhile { clock.armed < 1 }
         #expect(await inference.unloadScheduled)
-        while clock.armed < 1 { await Task.yield() }
         clock.advance(.seconds(60))
-        await settle()
+        await waitWhile { await inference.isLoaded }
         #expect(await !inference.isLoaded)
     }
 
@@ -84,6 +85,7 @@ struct VoiceModelResidencyTests {
         let inference = ParakeetCoreMLInference(idleTimeout: .seconds(60), sleep: clock.sleep,
                                                 keepLoaded: { true }) { ResidentRuntime() }
         _ = try await inference.transcribe([0])
+        await waitWhile { await !inference.isLoaded }
         try await inference.prepareForListening()
         await settle()
         #expect(await inference.unloadScheduled == false)
@@ -99,13 +101,15 @@ struct VoiceModelResidencyTests {
         let inference = ParakeetCoreMLInference(idleTimeout: .seconds(60), sleep: clock.sleep,
                                                 keepLoaded: { keep.current }) { ResidentRuntime() }
         _ = try await inference.transcribe([0])
+        // At times the reading returns before the model is kept, and a change before that finds nothing to time.
+        await waitWhile { await !inference.isLoaded }
         #expect(await inference.unloadScheduled == false)
         keep.set(false)
         await inference.residencyChanged()
         #expect(await inference.unloadScheduled)
-        while clock.armed < 1 { await Task.yield() }
+        await waitWhile { clock.armed < 1 }
         clock.advance(.seconds(60))
-        await settle()
+        await waitWhile { await inference.isLoaded }
         #expect(await !inference.isLoaded)
     }
 

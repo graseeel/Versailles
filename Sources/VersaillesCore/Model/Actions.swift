@@ -563,6 +563,9 @@ public struct ActionStep: Hashable, Codable, Sendable {
     /// All that this step takes out of the field is text the assistant wrote there itself, and the field was seen to hold it still. Set by
     /// the loop, never decoded, as above: without it the gate takes what goes for the person's.
     public var takesOnlyItsOwnText: Bool = false
+    /// The words name another text than the one the assistant wrote there: "traduz a lista", of a poem. Set by the loop, never decoded, as
+    /// above. It only adds a question.
+    public var isOfAnotherText: Bool = false
 
     /// What this step takes out of a field, and what it puts in its place: a whole text of the assistant's, or the one stretch that changes
     /// in a text of the person's (`TextChange.difference`). Nil when it takes nothing away, as when a correction found nothing wrong.

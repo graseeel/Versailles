@@ -253,13 +253,13 @@ struct TheirTextTests {
         #expect(heard.text == Self.mine && second.model.requests.allSatisfy { !WritingByVoiceTests.Model.says($0).contains("guarda-chuva") })
     }
 
-    /// Somebody else in the room may have said it: the person is asked first, and without a yes the text stays.
-    @Test func theOpenMicrophoneAsksBeforeTheirTextChanges() async {
+    /// Said near the Mac, it is still the person asking for it, and Undo brings the old one back. Words that may be for somebody else change nothing.
+    @Test func theOpenMicrophoneChangesTheirTextUnlessInDoubt() async {
         let new = Self.changes[3].new
-        for approves in [false, true] {
+        for inDoubt in [false, true] {
             let editor = EditorOnScreen(Self.mine), desk = Desk(editor, texts: [new])
-            await desk.say("Versailles, deixa o texto mais curto.", origin: .openMicrophone, approves: approves)
-            #expect(desk.asked.count == 1 && editor.text == (approves ? new : Self.mine))
+            await desk.say("Versailles, deixa o texto mais curto.", origin: .openMicrophone, inDoubt: inDoubt)
+            #expect(desk.asked.isEmpty && editor.text == (inDoubt ? Self.mine : new), "\(desk.asked) \(desk.steps) \(editor.text)")
         }
     }
 

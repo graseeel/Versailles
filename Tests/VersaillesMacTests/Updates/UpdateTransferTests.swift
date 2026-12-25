@@ -36,8 +36,9 @@ private final class FakeNetwork: URLProtocol, @unchecked Sendable {
             client?.urlProtocolDidFinishLoading(self)
         case let .redirect(target):
             let response = HTTPURLResponse(url: url, statusCode: 302, httpVersion: nil, headerFields: ["Location": target])!
+            // The session goes on by itself: it loads the new address, or ends the task when the redirect is refused. Saying the end here
+            // too may come before the refusal, and the task would end well with nothing in it.
             client?.urlProtocol(self, wasRedirectedTo: URLRequest(url: URL(string: target)!), redirectResponse: response)
-            client?.urlProtocolDidFinishLoading(self)
         }
     }
 }

@@ -399,10 +399,10 @@ struct PlayerValueTests {
     func littleByLittle(action: String) {
         let volume = Near.element("Volume", .slider, in: Near.safari)
         for speaker in Near.speakers {
-            #expect(Near.verdict(Self.change(action), on: volume, in: Near.safari, by: speaker) { $0.surroundings.movesAPlayer = true } == .allow, "\(speaker)")
+            #expect(Near.verdict(Self.change(action), on: volume, in: Near.safari, by: speaker) { $0.surroundings.isOrdinarySlider = true } == .allow, "\(speaker)")
             #expect(Near.verdict(Self.change(action), on: volume, in: Near.safari, by: speaker) == .confirm, "\(speaker): another control")
         }
-        Near.expectAsIfNothingChanged(Self.change(action), on: volume, in: Near.safari) { $0.surroundings.movesAPlayer = true }
+        Near.expectAsIfNothingChanged(Self.change(action), on: volume, in: Near.safari) { $0.surroundings.isOrdinarySlider = true }
     }
 
     /// The value written at once runs without this fact, for a control of a page as for one of an application.
@@ -418,7 +418,7 @@ struct PlayerValueTests {
     func anotherAction() {
         let volume = Near.element("Volume", .slider, in: Near.safari)
         for action in ["AXShowMenu", "AXConfirm", "AXCancel", "Name:Apagar Target:0x0 Selector:(null)"] {
-            #expect(Near.verdict(Self.change(action), on: volume, in: Near.safari, by: .person) { $0.surroundings.movesAPlayer = true } == .confirm, "\(action)")
+            #expect(Near.verdict(Self.change(action), on: volume, in: Near.safari, by: .person) { $0.surroundings.isOrdinarySlider = true } == .confirm, "\(action)")
         }
     }
 }

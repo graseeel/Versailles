@@ -40,8 +40,9 @@ struct ItsOwnTextTests {
             for speaker in [RequestSpeaker.person, .caller, .anyone] {
                 #expect(Self.verdict(Self.step(way, itsOwn: true), said, by: speaker, asks: asks) == .allow, "\(speaker)")
             }
-            // What is not known to be its own is the person's.
-            #expect(Self.verdict(Self.step(way, itsOwn: false), said, by: .anyone, asks: asks) == .confirm)
+            // What is not known to be its own is the person's: only a change of that very text goes with no question.
+            let isTheChangeTheyAskFor = way != .whole && said == "make the poem longer"
+            #expect(Self.verdict(Self.step(way, itsOwn: false), said, by: .anyone, asks: asks) == (isTheChangeTheyAskFor ? .allow : .confirm))
         }
     }
 

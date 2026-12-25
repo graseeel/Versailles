@@ -111,7 +111,7 @@ struct WindowRequestTests {
         #expect(SpokenMessages.windowNotPlaced(.left, preferredLanguages: ["en-US"]).contains("on the left"))
     }
 
-    @Test("The gate judges the keys as it always did: with nobody knowing what has the focus, it asks", arguments: [left, right])
+    @Test("The gate lets the keys run, also with nobody knowing what has the focus: macOS takes them before any application", arguments: [left, right])
     func gate(_ line: String) throws {
         let action = try #require(Action(line: line))
         func verdict(_ origin: ActionOrigin, focused: Bool) -> SafetyVerdictKind {
@@ -121,8 +121,7 @@ struct WindowRequestTests {
             return SafetyGate().evaluate(step: step, context: context, taint: .clean, asksBefore: Set(ConfirmationCategory.allCases),
                                          requestText: "põe o Lumora na esquerda").verdict
         }
-        #expect(verdict(.fastPath, focused: true) == .allow)
-        #expect(verdict(.fastPath, focused: false) == .confirm && verdict(.planner, focused: false) == .confirm)
+        for focused in [true, false] { #expect(verdict(.fastPath, focused: focused) == .allow && verdict(.planner, focused: focused) == .allow) }
     }
 
     // MARK: The menu

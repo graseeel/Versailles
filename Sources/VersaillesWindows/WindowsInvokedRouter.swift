@@ -205,6 +205,7 @@ extension WindowsSessionAssembly {
             planParser: StreamingPlanParser(configuration: StreamingPlanParserConfiguration(isWindows: true)),
             jevOnly: jevOnly
         )
+        engine.missingDecision = models.missingDecision
         connectScreen(to: &engine, over: applications)
         engine.onPlannerCall = { report in WindowsTrace.log(report.logLine) }
         engine.onDecisionCall = { report in WindowsTrace.log(report.logLine) }

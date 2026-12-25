@@ -37,6 +37,8 @@ public final class WindowsSessionAssembly: @unchecked Sendable {
 
     let voice: VoicePorts
     let secrets: any SecretStore
+    /// One for every session: a connection already open is used again.
+    let transport: any HTTPTransport
     let configurationStore: ConfigurationStore
     let includeConsoleHostsAsOwn: Bool
 
@@ -65,16 +67,19 @@ public final class WindowsSessionAssembly: @unchecked Sendable {
     ///   - pointerGuide: injectable for tests; default builds it around
     ///     `uiHost`.
     ///   - secrets: defaults to Credential Manager chained over env vars.
+    ///   - transport: what asks the providers; injectable for tests.
     public init(
         uiHost: WindowsUIHost? = nil,
         includeConsoleHostsAsOwn: Bool = true,
         overlay: (any Overlay)? = nil,
         pointerGuide: WindowsPointerGuide? = nil,
         secrets: (any SecretStore)? = nil,
+        transport: any HTTPTransport = URLSessionTransport(),
         configurationStore: ConfigurationStore = ConfigurationStore()
     ) {
         self.uiHost = uiHost
         self.includeConsoleHostsAsOwn = includeConsoleHostsAsOwn
+        self.transport = transport
         self.configurationStore = configurationStore
 
         let voice = VoicePorts()

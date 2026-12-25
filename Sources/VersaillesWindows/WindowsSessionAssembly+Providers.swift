@@ -35,7 +35,7 @@ public struct ChainedSecretStore: SecretStore {
     }
 }
 
-// The models the person chose.
+// The models the person chose, and what to say when there is none.
 extension WindowsSessionAssembly {
     /// True when the saved configuration has at least one enabled provider.
     public func hasEnabledProviders() async -> Bool {
@@ -44,7 +44,7 @@ extension WindowsSessionAssembly {
     }
 
     func buildRegistry() async -> ProviderRegistry {
-        let factory = ProviderFactory(secretStore: secrets, transport: URLSessionTransport())
+        let factory = ProviderFactory(secretStore: secrets, transport: transport, platformFactories: .decisions)
         var configuration = (try? configurationStore.load()) ?? ProvidersConfiguration()
         // Pass the user's personal words to OpenAI-compatible STT via `prompt` without mutating saved config or logging them.
         let words = PersonalWords.load().words
@@ -69,10 +69,27 @@ extension WindowsSessionAssembly {
         var decision: (any DecisionProvider)?
         /// In the order they are tried.
         var generators: [any GeneratorProvider] = []
+        /// Why nobody decides, for what the person reads.
+        var missingDecision = SpokenMessages.DecisionProblem.notConfigured
     }
 
     func models(in registry: ProviderRegistry) async -> Models {
-        Models(decision: await registry.decisionProvider(requiring: [.decisionChoice, .decisionNoul]),
-               generators: await registry.generatorProviders(requiring: [.textGeneration, .streamingOutput]))
+        let decision = await registry.decisionProvider(requiring: [.decisionChoice, .decisionNoul])
+        // Who chose local mode is not missing a key, and no request leaves this computer.
+        guard !isLocalMode else { return Models(missingDecision: decision == nil ? .notConfigured : .localMode) }
+        return Models(decision: decision, generators: await registry.generatorProviders(requiring: [.textGeneration, .streamingOutput]))
+    }
+
+    /// The person's own choice, kept beside `providers.json` with the rest of the welcome. One that cannot be read may have
+    /// been a yes: then nothing leaves this computer either.
+    private var isLocalMode: Bool {
+        let folder = configurationStore.fileURL.deletingLastPathComponent()
+        let welcome = OnboardingStateStore(fileURL: folder.appendingPathComponent(OnboardingStateStore.defaultURL.lastPathComponent))
+        do {
+            return try welcome.loadIfPresent()?.fastPathOnlyUserChoice == true
+        } catch {
+            WindowsTrace.log("router: local mode, the welcome cannot be read")
+            return true
+        }
     }
 }

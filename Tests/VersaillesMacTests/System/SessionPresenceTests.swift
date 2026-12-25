@@ -1,3 +1,6 @@
+#if canImport(AppKit)
+import AppKit
+#endif
 import Foundation
 import Testing
 #if canImport(VersaillesMac)
@@ -115,4 +118,73 @@ struct SharedSessionPresenceTests {
         #expect(changes == [false])
         harness.presence.stop()
     }
+
+    #if canImport(AppKit)
+    @Test func macNotificationsDrivePresenceAndStopUnregisters() async {
+        let workspace = NotificationCenter()
+        let distributed = NotificationCenter()
+        let harness = Harness()
+        let sleep = harness.sleep
+        let presence = SessionPresence(
+            workspace: workspace,
+            distributed: distributed,
+            read: { harness.facts },
+            settle: .seconds(1),
+            sleep: { [sleep] in try await sleep.sleep(for: $0) }
+        )
+        var changes: [Bool] = []
+        presence.start { changes.append($0) }
+        #expect(presence.isPresent)
+
+        for (gone, back) in [
+            (NSWorkspace.willSleepNotification, NSWorkspace.didWakeNotification),
+            (NSWorkspace.screensDidSleepNotification, NSWorkspace.screensDidWakeNotification),
+            (NSWorkspace.sessionDidResignActiveNotification, NSWorkspace.sessionDidBecomeActiveNotification),
+        ] {
+            changes = []
+            workspace.post(name: gone, object: nil)
+            #expect(changes == [false], "before the notification returns: the Mac may be going to sleep")
+            workspace.post(name: back, object: nil)
+            #expect(!presence.isPresent, "not yet: the lock may be announced right after")
+            while sleep.pending == 0 { await Task.yield() }
+            sleep.fireAll()
+            while !presence.isPresent { await Task.yield() }
+            #expect(changes == [false, true])
+        }
+
+        changes = []
+        workspace.post(name: NSWorkspace.willSleepNotification, object: nil)
+        harness.facts.locked = true
+        workspace.post(name: NSWorkspace.didWakeNotification, object: nil)
+        while sleep.pending == 0 { await Task.yield() }
+        sleep.fireAll()
+        while presence.absences != [.locked] { await Task.yield() }
+        #expect(presence.absences == [.locked])
+        distributed.post(name: SessionPresence.screenUnlocked, object: nil)
+        #expect(presence.isPresent)
+
+        changes = []
+        distributed.post(name: SessionPresence.screenLocked, object: nil)
+        #expect(changes == [false] && presence.absences == [.locked])
+        distributed.post(name: SessionPresence.screenUnlocked, object: nil)
+        #expect(changes == [false, true] && presence.isPresent)
+        presence.stop()
+
+        changes = []
+        harness.facts = .init(locked: true, onScreen: false)
+        presence.start { changes.append($0) }
+        #expect(presence.absences == [.locked, .otherUser])
+        presence.stop()
+        #expect(!presence.isObserving)
+        for name in [
+            NSWorkspace.willSleepNotification,
+            NSWorkspace.screensDidSleepNotification,
+            NSWorkspace.sessionDidResignActiveNotification,
+        ] {
+            workspace.post(name: name, object: nil)
+        }
+        distributed.post(name: SessionPresence.screenLocked, object: nil)
+        #expect(presence.absences.isEmpty && changes.isEmpty)
+    }
+    #endif
 }

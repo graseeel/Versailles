@@ -183,4 +183,25 @@ struct FailureReportTests {
         #expect(FailureReportStrings.consentBody(preferredLanguages: english, on: .mac) == "Technical details only. Nothing leaves this Mac on its own.")
         #expect(FailureReportStrings.reportAction(preferredLanguages: english) == "Report a problem")
     }
+
+    @Test func redactsHomeDirectoriesWithSpacesBeforeGenericPatterns() {
+        let homes = [#"C:\Users\Ana Maria"#, "/Users/João Silva"]
+        let cases: [(String, [String], [String])] = [
+            (#"Falhou em C:\Users\Ana Maria\Documents\nota.txt agora"#, ["Ana", "Maria", "nota.txt"], ["Falhou em", "agora"]),
+            (#"Pasta C:\Users\Ana Maria"#, ["Ana", "Maria"], ["Pasta"]),
+            ("Erro em C:/Users/Ana Maria/AppData/Local/Versailles/errors.log fim", ["Ana", "Maria", "errors.log"], ["Erro em", "fim"]),
+            ("file:///C:/Users/Ana%20Maria/Documents/segredo.txt ok", ["Ana", "Maria", "segredo.txt"], ["ok"]),
+            (#"c:\users\ana maria\desktop\planilha.xlsx"#, ["ana", "maria", "planilha.xlsx"], []),
+            ("Erro em /Users/João Silva/Desktop/conta.pdf fim", ["João", "Silva", "conta.pdf"], ["Erro em", "fim"]),
+        ]
+        for (input, forbidden, kept) in cases {
+            for redacted in [
+                FailureReportRedaction.message(input, homeDirectories: homes),
+                FailureReportRedaction.comment(input, homeDirectories: homes),
+            ] {
+                for word in forbidden { #expect(!redacted.localizedCaseInsensitiveContains(word), "\(input) -> \(redacted)") }
+                for word in kept { #expect(redacted.contains(word), "\(input) -> \(redacted)") }
+            }
+        }
+    }
 }

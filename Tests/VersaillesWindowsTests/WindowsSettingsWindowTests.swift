@@ -264,26 +264,25 @@ extension WindowsPillTests {
         let settings = HiddenSettings([.page(.shortcut, title: "Atalho"), .row("Trocar"), .recorder("record", "Gravar", recording: "Pressione")])
         defer { settings.host.stop() }
         let button = try settings.button("Gravar")
-        func key(_ vk: Int32, scan: Int32, up: Bool) {
-            let how = scan << 16 | (up ? 0xC000_0001 : 1)
-            PostMessageW(settings.focused, UINT(up ? WM_KEYUP : WM_KEYDOWN), WPARAM(vk), LPARAM(how))
+        func key(_ vk: Int32, scan: LPARAM, up: Bool) {
+            PostMessageW(settings.focused, UINT(up ? WM_KEYUP : WM_KEYDOWN), WPARAM(vk), scan << 16 | (up ? 0xC000_0001 : 1))
             settings.settle()
         }
         settings.enter(button)
         // A real chord keeps its physical mask.
-        key(VK_CONTROL, 0x1D, up: false)
-        key(VK_SHIFT, 0x2A, up: false)
-        key(VK_SHIFT, 0x2A, up: true)
-        key(VK_CONTROL, 0x1D, up: true)
+        key(VK_CONTROL, scan: 0x1D, up: false)
+        key(VK_SHIFT, scan: 0x2A, up: false)
+        key(VK_SHIFT, scan: 0x2A, up: true)
+        key(VK_CONTROL, scan: 0x1D, up: true)
         #expect(settings.heard() == ["record=", "record=6,0,17"], "Ctrl+Shift is a physical chord")
 
         // Another program consumed Space: only its release reaches the recorder. It must not become Ctrl+Shift alone.
         settings.enter(button)
-        key(VK_CONTROL, 0x1D, up: false)
-        key(VK_SHIFT, 0x2A, up: false)
-        key(VK_SPACE, 0x39, up: true)
-        key(VK_SHIFT, 0x2A, up: true)
-        key(VK_CONTROL, 0x1D, up: true)
+        key(VK_CONTROL, scan: 0x1D, up: false)
+        key(VK_SHIFT, scan: 0x2A, up: false)
+        key(VK_SPACE, scan: 0x39, up: true)
+        key(VK_SHIFT, scan: 0x2A, up: true)
+        key(VK_CONTROL, scan: 0x1D, up: true)
         #expect(settings.heard().last == "record=6,0", "a combination with an owner says it has one, not a modifier chord")
     }
 

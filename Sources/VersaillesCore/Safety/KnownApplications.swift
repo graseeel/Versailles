@@ -48,6 +48,8 @@ public enum KnownApplications {
     /// Executable base names (Windows) that run scripts or automations.
     public static let scriptRunnerExecutableNames: Set<String> = [
         "wscript", "cscript", "mshta", "rundll32",
+        // Opening one of these ends the session.
+        "shutdown", "logoff", "tsdiscon", "slidetoshutdown",
     ]
 
     public static func isTerminal(_ bundleIdentifier: String?) -> Bool {

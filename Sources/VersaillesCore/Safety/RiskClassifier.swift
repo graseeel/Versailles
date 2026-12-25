@@ -469,6 +469,7 @@ public enum RiskClassifier {
         if context.target.isShellSurface {
             return classifyShellInput(step: step, context: context, policy: policy)
         }
+        if ComputerPower.ended(by: step.action, context.target) != nil { return (.medium, [.possibleDataLoss]) }
         if SafetyTextAnalysis.isPaste(combo) {
             return classifyPaste(context: context)
         }
@@ -657,6 +658,12 @@ public enum RiskClassifier {
         }
 
         if isTab(context.target) { return (.low, []) }
+
+        // What is open closes with the computer, whatever the button is called.
+        if ComputerPower.ended(by: .performElementAction(context.target.element?.id ?? ElementID(rawValue: ""), name: "AXPress"), context.target) != nil {
+            return (.medium, [.possibleDataLoss])
+        }
+        if ComputerPower.onlyOpensItsMenu(context.target) { return (.low, []) }
 
         // On Windows the Explorer is a terminal only where the step runs what is written, and the button there does what Return would.
         if context.target.system == .windows, context.target.isShellSurface, KnownApplications.isFileManager(context.target.app?.bundleID) {

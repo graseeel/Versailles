@@ -33,7 +33,7 @@ public enum VoiceApproval: Int, Comparable, Hashable, Codable, Sendable {
         if actsInFront, target.isShellSurface || target.isSystemSettingsSurface || target.isPasswordManagerSurface || target.isSystemSecurityDialog
             || !target.sensitiveFlows.isDisjoint(with: [.deletion, .installation, .securitySettings])
             || RiskClassifier.changesTheSystem(target.app?.bundleID) { return .withTheShortcut }
-        if ConfirmationCategoryPolicy.deletes(step.action, target: target) { return .withTheShortcut }
+        if ConfirmationCategoryPolicy.deletes(step.action, target: target) || ComputerPower.ended(by: step.action, target) != nil { return .withTheShortcut }
         let closes = own.contains(.possibleDataLoss) && ConfirmationCategoryPolicy.onlyCloses(step.action, element: target.element)
         var least = needed(for: closes ? reasons.filter { $0 != .possibleDataLoss } : reasons)
         if case let .openURL(url) = step.action, systemSchemes.contains(url.scheme?.lowercased() ?? "") { return .withTheShortcut }

@@ -45,6 +45,8 @@ public enum ConfirmationCategoryPolicy {
         bundleIdentifier: String?
     ) -> ConfirmationCategory? {
         let action = step.action
+        // No words asked for it well enough, and no preference turns the question off.
+        if ComputerPower.ended(by: action, context.target) != nil { return nil }
         var own = Set(reasons).subtracting(contextReasons)
         if closesFrontApplication(action), context.target.app != nil, !context.target.isShellSurface {
             // Cmd+W and Cmd+Q go to the application in front, wherever its focus is.

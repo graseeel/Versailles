@@ -1,4 +1,3 @@
-import CWinNative
 import Foundation
 import VersaillesCore
 import VersaillesPlatform
@@ -329,7 +328,7 @@ extension WindowsSessionAssembly {
     func isItsTargetHere(_ request: String, measured: MeasuredVoice?) async -> Bool {
         guard let fastPath = stateLock.withLock({ self.fastPath }) else { return false }
         let target = TargetHere(applications: namedApplications(), reader: accessibility, tabs: nil,
-                                secondsSinceLastKey: { versailles_win_seconds_since_input() })
+                                secondsSinceLastKey: { [weak input] in input?.secondsSinceLastKey })
         return await HeardVoice.hasItsTarget(request, measured: measured, on: target,
                                              fastPath: fastPath, locale: WakeSettings.recognizerLocale())
     }

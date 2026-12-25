@@ -15,6 +15,8 @@ struct VoicePageState {
     /// The voice over the internet as it is saved, and what was refused about it.
     var online: ConfiguredProvider?, refused: (model: String?, why: String)?
     var leftWordsOut = false
+    /// The last reason why the voice did not work that Settings opened at.
+    var told: VoiceTrouble?
 }
 
 /// Voice: how it hears, and if it speaks.
@@ -103,8 +105,9 @@ extension WindowsSettings {
 
     var voicePage: [SettingsLine] {
         let wake = WakeSettings.load(from: defaults)
-        var lines: [SettingsLine] = [.page(.voice, title: text("Voz", "Voice")), .group(text("Voz neste computador", "Voice on this computer"))]
-        lines += modelLines(hearing.phase, damaged: hearing.damaged) + [
+        var lines: [SettingsLine] = [.page(.voice, title: text("Voz", "Voice"))]
+        lines += troubleLines + [.group(text("Voz neste computador", "Voice on this computer"))] + modelLines(hearing.phase, damaged: hearing.damaged)
+        lines += [
             .row(text("Quem fez estas vozes", "Who made these voices"),
                  text("Parakeet v3: NVIDIA, convertida pelo projeto sherpa-onnx. Fluid Speech Pro: FluidVoice, feita sobre ela.",
                       "Parakeet v3: NVIDIA, converted by the sherpa-onnx project. Fluid Speech Pro: FluidVoice, built on it.")),
@@ -150,6 +153,20 @@ extension WindowsSettings {
     }
 
     static let voiceLicense = URL(string: "https://creativecommons.org/licenses/by/4.0/")!
+
+    /// Whoever opens Settings after the voice did not work comes to see why: at this page, the first time.
+    func pageOfTheTrouble() -> SettingsSection? {
+        let trouble = outside.voiceTrouble()
+        defer { hearing.told = trouble }
+        return trouble == nil || trouble == hearing.told ? nil : .voice
+    }
+
+    /// What the pill said when the voice did not work, and the way to the page of Windows when it is fixed there.
+    private var troubleLines: [SettingsLine] {
+        guard let trouble = outside.voiceTrouble() else { return [] }
+        return [.group(text("Da última vez, a voz não funcionou", "Last time, the voice did not work")), .row(""), .status(.bad, trouble.why)]
+            + (trouble.isTheMicrophone ? [microphoneButton] : [])
+    }
 
     /// One download or removal at a time: until it ends, the other models only go in and out of use.
     func modelLines(_ phase: WindowsVoiceModels.Phase, damaged: Set<String> = []) -> [SettingsLine] {

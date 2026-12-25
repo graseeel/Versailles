@@ -14,9 +14,11 @@ public struct WindowsPermissionsProvider: PermissionsProvider, Sendable {
     public typealias SettingsURLOpener = @Sendable (String) throws -> Void
 
     private let urlOpener: SettingsURLOpener
+    private let hasMicrophone: @Sendable () -> Bool
 
-    public init(urlOpener: SettingsURLOpener? = nil) {
+    public init(urlOpener: SettingsURLOpener? = nil, hasMicrophone: @escaping @Sendable () -> Bool = { versailles_win_has_microphone() != 0 }) {
         self.urlOpener = urlOpener ?? Self.shellExecuteSettings
+        self.hasMicrophone = hasMicrophone
     }
 
     private static func shellExecuteSettings(_ uri: String) throws {
@@ -35,7 +37,7 @@ public struct WindowsPermissionsProvider: PermissionsProvider, Sendable {
             return .granted
         case .microphone:
             if microphoneConsentDenied() { return .denied }
-            return versailles_win_has_microphone() != 0 ? .granted : .unknown
+            return hasMicrophone() ? .granted : .unknown
         }
     }
 

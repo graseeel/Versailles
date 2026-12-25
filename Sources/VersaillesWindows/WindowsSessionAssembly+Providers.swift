@@ -86,7 +86,7 @@ extension WindowsSessionAssembly {
         let folder = configurationStore.fileURL.deletingLastPathComponent()
         let welcome = OnboardingStateStore(fileURL: folder.appendingPathComponent(OnboardingStateStore.defaultURL.lastPathComponent))
         do {
-            return try welcome.loadIfPresent()?.fastPathOnlyUserChoice == true
+            return try LocalOnlyChoice.isOn(in: welcome)
         } catch {
             WindowsTrace.log("router: local mode, the welcome cannot be read")
             return true

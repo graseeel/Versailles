@@ -95,6 +95,8 @@ public struct WindowsLaunch: Sendable {
         }
         // The page says that they cannot be read, and which file it is.
         guard let configuration = try? store.loadIfPresent() ?? ProvidersConfiguration() else { return .page(.providers) }
+        // Who chose local-only is not insisted with setup on opening: simple commands work there.
+        if isLocalOnly(store) { return .bar }
         let answering = configuration.providers.filter { $0.enabled && $0.functionGroup != .voice }
         if answering.isEmpty { return savedOnboarding?.currentStep == .completed ? .page(.providers) : .welcome }
         return await answering.contains(anyWithKeyIn: secrets) ? .bar : .page(.providers)
@@ -107,6 +109,13 @@ public struct WindowsLaunch: Sendable {
     /// Asked for with the mouse: here the shortcut does not matter.
     public static func type(_ host: WindowsUIHost, _ settings: WindowsSettings, _ assembly: WindowsSessionAssembly) async {
         show(await typing(assembly.configurationStore, assembly.secrets), host, settings)
+    }
+
+    /// The choice beside the configuration, read the same way settings and the session read it.
+    private static func isLocalOnly(_ store: ConfigurationStore) -> Bool {
+        let folder = store.fileURL.deletingLastPathComponent()
+        let welcome = OnboardingStateStore(fileURL: folder.appendingPathComponent(OnboardingStateStore.defaultURL.lastPathComponent))
+        return (try? LocalOnlyChoice.isOn(in: welcome)) == true
     }
 
     private static func show(_ opening: Opening, _ host: WindowsUIHost, _ settings: WindowsSettings) {

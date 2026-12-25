@@ -617,7 +617,7 @@ public final class WindowsInputDriver: InputDriver, @unchecked Sendable {
     static func punctuation(_ character: Character, fallback: UInt32) -> (UInt32, Bool, Bool) {
         let thread = GetWindowThreadProcessId(GetForegroundWindow(), nil)
         let scan = VkKeyScanExW(WCHAR(character.unicodeScalars.first?.value ?? 0), GetKeyboardLayout(thread))
-        let decoded = Self.decodePunctuation(scan, fallback: fallback)
+        let decoded = Self.decodePunctuation(Int32(scan), fallback: fallback)
         return (decoded.key, false, decoded.shift)
     }
 

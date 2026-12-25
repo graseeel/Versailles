@@ -698,6 +698,29 @@ struct MultiStepLocalWritingTests {
         #expect(await h.executor.executedSteps.map(\.action) == [.press(cmdN), .press(cmdN)])
     }
 
+    /// The probe reads the menu off the main thread, and macOS answers a process about itself on the thread
+    /// that asks, which runs AppKit there.
+    @Test(arguments: ["nova janela", "cria uma nota"])
+    func theAssistantsOwnMenuIsNeverRead(_ request: String) async throws {
+        actor RecordingProbe: NewItemMenuProbing {
+            var asked: [AppRef] = []
+            func commandNMenuItemTitle(in app: AppRef, timeout: Duration) async -> String? {
+                asked.append(app)
+                return nil
+            }
+        }
+        let probe = RecordingProbe()
+        let (router, _) = engineRouter()
+        let h = await harness(
+            router: router,
+            initial: observation(app: versailles, front: .ownProcess(versailles), elements: [], generation: 1),
+            afterAction: { _, current in current },
+            menuProbe: probe
+        )
+        await h.coordinator.runTurn(transcript: typed(request))
+        #expect(await !probe.asked.contains(versailles))
+    }
+
     @Test func notesOpensThenCmdNGoesToNotesOnlyAfterItComesForwardAndTheListIsWrittenDirectly() async throws {
         let (h, generator) = await fullFlow(bodyLabel: "Corpo da nota")
         let executed = await h.executor.executedSteps

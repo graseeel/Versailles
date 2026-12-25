@@ -8612,6 +8612,9 @@ public actor SessionCoordinator {
     /// How the menu of `application` calls the item its Command-N makes; nil when it does not say in time. The answer is kept by PID: an
     /// app's first read is cold and gets 150 ms (at 50 ms, every read in the logs of 21/12/2026 gave up).
     private func commandNMenuTitle(of application: AppRef, from probe: any NewItemMenuProbing) async -> String? {
+        // Never its own: the probe reads off the main thread, and macOS answers a process about itself on the
+        // thread that asks, running its interface there.
+        guard !AgentProcessIdentity().matches(application) else { return nil }
         if application.pid > 0, let known = commandNMenuTitleCache[application.pid] { return known }
         let title = await probe.commandNMenuItemTitle(in: application, timeout: Self.commandNMenuProbeTimeout)
         if application.pid > 0, let title { commandNMenuTitleCache[application.pid] = title }

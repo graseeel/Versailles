@@ -50,7 +50,7 @@ struct WindowsSessionWakeTests {
             // is told by their stamps, so a busy machine cannot stretch the silence between them.
             hostTime: {
                 let parts = clock.now.components
-                return UInt64(parts.seconds) * 1_000_000_000 + UInt64(parts.attoseconds / 1_000)
+                return UInt64(parts.seconds) * 1_000_000_000 + UInt64(parts.attoseconds / 1_000_000_000)
             }))
         let assembly = WindowsSessionAssembly(
             secrets: InMemorySecretStore(),
@@ -82,9 +82,7 @@ struct WindowsSessionWakeTests {
         }
         defer { driving.cancel() }
 
-        await waitWhile {
-            return router.heard == nil
-        }
+        await waitWhile { router.heard == nil }
         #expect(router.heard?.text == "abre a Calculadora")
         #expect(router.heard?.origin == .wakePhrase)
         await assembly.stop()

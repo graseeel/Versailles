@@ -292,10 +292,13 @@ private enum ConfirmationWords {
 
 /// The application's own router with no model, which counts how often one was needed. With `steps`, a model's plan in its place.
 private actor Router: TurnRouter, ScreenlessRouting {
-    private let engine = TurnRouterEngine()
+    private let engine: TurnRouterEngine
     private let steps: [ActionStep]?
     private(set) var askedModel = 0
-    init(_ steps: [ActionStep]? = nil) { self.steps = steps }
+    init(_ steps: [ActionStep]? = nil, on system: HostSystem) {
+        self.steps = steps
+        engine = TurnRouterEngine(plannerPromptBuilder: PlannerPromptBuilder(configuration: PlannerPromptConfiguration(isWindows: system == .windows)))
+    }
 
     nonisolated func screenNeed(_ transcript: Transcript, context: RoutingContext) -> ScreenNeed { engine.screenNeed(transcript, context: context) }
     nonisolated func hasLocalPath(_ transcript: Transcript) -> Bool { engine.hasLocalPath(transcript) }
@@ -366,9 +369,10 @@ private final class GateAndMeanwhile: StepGate, @unchecked Sendable {
 /// What the lists of the window say is chosen in them, as the application gives it to the gate.
 private struct WhatTheListsSay: StepGateContextEnrichmentProvider {
     let reader: LiveTreeAccessibilityReader
+    let system: HostSystem
     func enrichment(for step: ActionStep, snapshot: AccessibilitySnapshot?) async -> StepGateContextEnrichment {
         var known = StepGateContextEnrichment()
-        if let snapshot { known.again = await StepReread.of(step.action, on: snapshot, with: reader) }
+        if let snapshot { known.again = await StepReread.of(step.action, on: snapshot, with: reader, of: system) }
         return known
     }
 }
@@ -388,11 +392,13 @@ struct ItemDeletionTests {
         let voice = FakeVoiceIO()
         let coordinator: SessionCoordinator
 
-        /// `meanwhile`: what happens in the window right after the step of that place was judged. `system`: whose gate judges it.
+        /// `meanwhile`: what happens in the window right after the step of that place was judged. The system is the one
+        /// of the application, unless it is told.
         init(_ window: ListWindow, answers: LoopFakeOverlay.ConfirmationBehavior = .approve(), sound: Bool = false, steps: [ActionStep]? = nil,
-             meanwhile: [Int: @Sendable (ListWindow) -> Void] = [:], on system: HostSystem = .current) {
+             meanwhile: [Int: @Sendable (ListWindow) -> Void] = [:], on given: HostSystem? = nil) {
+            let system: HostSystem = given ?? (window.reader.app.bundleID.map { KnownApplications.isOfWindows($0) } == true ? .windows : .mac)
             self.window = window
-            router = Router(steps)
+            router = Router(steps, on: system)
             overlay = LoopFakeOverlay(confirmationBehavior: answers)
             coordinator = SessionCoordinator(
                 dependencies: SessionCoordinator.Dependencies(
@@ -400,8 +406,8 @@ struct ItemDeletionTests {
                     executor: ActionExecutor(input: window.input, applications: FakeApplicationController(runningApplications: [window.reader.app]),
                                              accessibility: window.reader, menuCommand: window),
                     observer: window, voice: voice, overlay: overlay, journal: ActionJournal(), eventBus: EventBus(),
-                    gateContextEnrichmentProvider: WhatTheListsSay(reader: window.reader), mediaPlayback: Sound(isPlaying: sound), recentRequest: RecentRequest()),
-                configuration: SessionCoordinatorConfiguration(interruptedDisplayDuration: .milliseconds(80)),
+                    gateContextEnrichmentProvider: WhatTheListsSay(reader: window.reader, system: system), mediaPlayback: Sound(isPlaying: sound), recentRequest: RecentRequest()),
+                configuration: SessionCoordinatorConfiguration(interruptedDisplayDuration: .milliseconds(80)), system: system,
                 timeSource: ShortWaits().source)
         }
 
@@ -1375,7 +1381,7 @@ struct ItemDeletionTests {
         ("apaga o arquivo convite", "Convite.png"),
     ])
     func inTheExplorer(_ said: String, _ file: String) async {
-        let window = explorer(), session = Session(window, on: .windows)
+        let window = explorer(), session = Session(window)
         await session.say(said)
         _ = window.snapshot()
         #expect(window.deleted == [file] && window.ways.last == "tecla", "\(said) \(window.ways)")
@@ -1388,7 +1394,7 @@ struct ItemDeletionTests {
 
     @Test("in the Explorer what is not settled is the model's, as in the Finder", arguments: ["apaga tudo", "apaga essa nota", "apaga o arquivo recibo", "apaga essa planilha e abre a outra"])
     func notInTheExplorer(_ said: String) async {
-        let window = explorer(), session = Session(window, on: .windows)
+        let window = explorer(), session = Session(window)
         await session.say(said)
         _ = window.snapshot()
         #expect(window.deleted == [] && window.input.recordedPrimitives().isEmpty, "\(said)")
@@ -1397,7 +1403,7 @@ struct ItemDeletionTests {
 
     @Test("from a USB stick it goes only after a question that says it is for good", arguments: [true, false])
     func withNoBin(_ isApproved: Bool) async {
-        let window = explorer(), session = Session(window, answers: isApproved ? .approve() : .deny(), on: .windows)
+        let window = explorer(), session = Session(window, answers: isApproved ? .approve() : .deny())
         window.reader.withState { $0.hasNoBin = true }
         await session.say("apaga esse arquivo")
         _ = window.snapshot()
@@ -1407,7 +1413,7 @@ struct ItemDeletionTests {
 
     @Test("when the Explorer asks something of its own, the answer is the person's")
     func theExplorerAsks() async {
-        let window = explorer(), session = Session(window, on: .windows)
+        let window = explorer(), session = Session(window)
         window.change { $0.asks = true }
         await session.say("apaga esse arquivo")
         #expect(window.deleted == [] && window.input.recordedPrimitives() == [.press(KeyCombo(.forwardDelete))])

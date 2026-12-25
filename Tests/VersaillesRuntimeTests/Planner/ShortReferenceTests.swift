@@ -16,8 +16,8 @@ import VersaillesProviders
         ])
     }
 
-    private func actions(_ text: String, on snapshot: AccessibilitySnapshot) async throws -> [Action?] {
-        let steps = try await Fixtures.collect(StreamingPlanParser().parse(
+    private func actions(_ text: String, on snapshot: AccessibilitySnapshot, isWindows: Bool = false) async throws -> [Action?] {
+        let steps = try await Fixtures.collect(StreamingPlanParser(configuration: StreamingPlanParserConfiguration(isWindows: isWindows)).parse(
             Fixtures.throwingGenerationStream([.textDelta(text)]), snapshot: snapshot
         ))
         #expect(Fixtures.lineErrors(from: steps).isEmpty)
@@ -59,6 +59,8 @@ import VersaillesProviders
     ])
     func keysByTheirPCNames(_ written: String, _ canonical: String) async throws {
         #expect(try await actions(written + "\ndone", on: windows) == [Action(line: canonical)])
+        // There Ctrl is the Mac's Command.
+        #expect(try await actions(written + "\ndone", on: windows, isWindows: true) == [Action(line: canonical.replacingOccurrences(of: "ctrl+", with: "cmd+"))])
     }
 
     @Test(arguments: ["press win+enter", "press +enter", "press enter now", "press"])

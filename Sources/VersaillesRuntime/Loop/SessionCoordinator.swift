@@ -4474,7 +4474,7 @@ public actor SessionCoordinator {
         _ request: String, opening: ActionStep, turnDeadline: ContinuousClock.Instant,
         executedSteps: inout Int, mayRedecide: Bool, generation: UInt64
     ) async -> String? {
-        guard var screen = currentObservation?.snapshot, var item = ItemDeletion(request, on: screen, calling: turnChosenName), !item.needsItsName else {
+        guard var screen = currentObservation?.snapshot, var item = ItemDeletion(request, on: screen, calling: turnChosenName, of: system), !item.needsItsName else {
             turnUntoldFailure = SpokenMessages.targetChanged()
             await endWithUntoldFailure(generation: generation)
             return nil
@@ -4576,7 +4576,7 @@ public actor SessionCoordinator {
     private func ownDeletion(insteadOf step: ActionStep) -> ActionStep? {
         guard case let .press(combo) = step.action, combo.modifiers.isSubset(of: [.command]), turnSelectedField == nil,
               let screen = currentObservation?.snapshot else { return nil }
-        let asked = ItemDeletion(currentRequestText, on: screen), action: Action?
+        let asked = ItemDeletion(currentRequestText, on: screen, of: system), action: Action?
         if let turnSubject {
             let isAsked = DeletingKeyGuard.asksForAnItem(currentRequestText, on: screen) && ItemDeletion.mayBeOf(currentRequestText, theLineWith: turnSubject, on: screen)
             action = isAsked ? ItemDeletion.ownAction(ofTheLineWith: turnSubject, on: screen) : nil

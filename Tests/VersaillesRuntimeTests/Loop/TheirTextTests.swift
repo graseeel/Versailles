@@ -421,6 +421,6 @@ struct TheirTextTests {
         await desk.say("Escreva um poema.")
         await desk.say("Desfaz.")
         await desk.say(said)
-        #expect(desk.model.requests.count == 1 && desk.steps.contains { $0.line.contains("cmd+shift+z") || $0.line.contains("shift+cmd+z") }, "\(desk.steps)")
+        #expect(desk.model.requests.count == 1 && desk.steps.contains { HostSystem.current == .windows ? $0.line == "press cmd+y" : $0.line.contains("cmd+shift+z") || $0.line.contains("shift+cmd+z") }, "\(desk.steps)")
     }
 }

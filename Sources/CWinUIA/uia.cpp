@@ -767,7 +767,9 @@ std::string elementJson(const NodeInfo& node) {
         out += ",\"range\":[" + std::to_string(node.rangeValue) + "," + std::to_string(node.rangeMin) + "," + std::to_string(node.rangeMax) + "]";
     }
     std::vector<std::string> actions;
-    if (node.invokeAvailable || node.toggleAvailable || node.selectionItemAvailable) {
+    // A list item is pressed by selecting it: its Invoke opens it, which a click on the row must not do.
+    if (node.controlType != UIA_ListItemControlTypeId
+        && (node.invokeAvailable || node.toggleAvailable || node.selectionItemAvailable)) {
         actions.emplace_back("AXPress");
     }
     if (node.toggleAvailable) actions.emplace_back("AXToggle");

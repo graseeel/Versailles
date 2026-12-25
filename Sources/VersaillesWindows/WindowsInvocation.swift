@@ -41,7 +41,7 @@ public final class WindowsInvocation: @unchecked Sendable {
          sleep: @escaping @Sendable (Duration) async throws -> Void = { try await Task.sleep(for: $0) }) {
         let (waiting, turns) = AsyncStream<@MainActor @Sendable (WindowsInvocation) -> Void>.makeStream()
         (self.host, self.assembly, self.turns) = (host, assembly, turns)
-        let unused = UnusedInvocation(clock: clock, sleep: sleep) { [weak self] in self?.nobodyUsedIt() }
+        let unused = UnusedInvocation(clock: clock, sleep: sleep) { [weak self] in self?.nobodyUsedIt($0) }
         self.unused.withLock { $0 = unused }
         assembly.hearsForTheBar { [unused] in unused.hears($0) }
         assembly.settlesTheAnswer { [weak self] in await self?.settleAnswer() }
@@ -98,6 +98,7 @@ public final class WindowsInvocation: @unchecked Sendable {
             // Before the next press, which may come at once.
             assembly.waitForWords()
             assembly.soundMayComeBack()
+            limits?.released()
             Task { await assembly.finishHeldUtterance() }
         case .end(.tap):
             // The field stays, to type in.
@@ -159,9 +160,20 @@ public final class WindowsInvocation: @unchecked Sendable {
         Task { await assembly.endListening() }
     }
 
-    private func nobodyUsedIt() {
-        WindowsTrace.log("bar: nobody used it, closed")
-        close()
+    private func nobodyUsedIt(_ ending: UnusedInvocation.Ending) {
+        WindowsTrace.log("bar: closed by itself, \(ending)")
+        // A question on the pill is not written over, and "Ativar escuta" ends quietly.
+        let wasForARequest = if case .request = assembly.listensFor { !assembly.isConversing } else { false }
+        let why: String? = switch ending {
+        case .untyped: nil
+        case .unheard: wasForARequest ? SpokenMessages.heardNoRequest() : nil
+        case .notUnderstood: SpokenMessages.requestNotUnderstood()
+        case .neverEnded: SpokenMessages.transcriptionSilent()
+        }
+        keys?.closed()
+        limits?.ends()
+        host.hideInvocation()
+        Task { await assembly.closeUnused(why) }
     }
 
     // MARK: - What goes on
@@ -197,7 +209,10 @@ public final class WindowsInvocation: @unchecked Sendable {
             switch assembly.listensFor {
             // "Ativar escuta" was asked for by hand, and waits as long for the first request as for the others.
             case let .request(held):
-                limits?.listens(held: held, limit: assembly.isConversing ? WakeSettings.load().listeningDuration : InvocationConfiguration.defaultIdleTimeout)
+                let goesOn = assembly.isConversing
+                // The shortcut may be up already: it opens in a moment, and this is told after it.
+                limits?.listens(held: held, isDown: held && keys?.isHolding == true, goesOn: goesOn,
+                                limit: goesOn ? WakeSettings.load().listeningDuration : InvocationConfiguration.defaultIdleTimeout)
             case .answer: limits?.listens(held: false, limit: Self.timeToAnswer)
             // The open conversation closes by itself.
             case .conversation: limits?.ends()

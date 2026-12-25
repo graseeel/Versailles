@@ -278,6 +278,22 @@ public enum SpokenMessages: Sendable {
             : "The question timed out and nothing was done. Ask again."
     }
 
+    /// The microphone opened for a request, and nobody spoke.
+    public static func heardNoRequest(preferredLanguages: [String] = Locale.preferredLanguages) -> String {
+        isPortuguese(preferredLanguages) ? "Não ouvi nenhum pedido. Segure o atalho e fale de novo."
+            : "I didn't hear a request. Hold the shortcut and speak again."
+    }
+
+    /// Somebody spoke, and no words came of it.
+    public static func requestNotUnderstood(preferredLanguages: [String] = Locale.preferredLanguages) -> String {
+        isPortuguese(preferredLanguages) ? "Não entendi o pedido. Tente de novo." : "I didn't understand the request. Try again."
+    }
+
+    /// Neither the end of the speech nor its words came in ``InvocationConfiguration/speechLimit``.
+    public static func transcriptionSilent(preferredLanguages: [String] = Locale.preferredLanguages) -> String {
+        isPortuguese(preferredLanguages) ? "A transcrição não respondeu. Tente de novo." : "Transcription didn't respond. Try again."
+    }
+
     /// The shortcut was held to answer and the microphone did not open.
     public static func answerUnheard(preferredLanguages: [String] = Locale.preferredLanguages) -> String {
         isPortuguese(preferredLanguages) ? "O microfone não abriu; clique no botão" : "The microphone did not open; click the button"

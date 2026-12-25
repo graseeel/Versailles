@@ -112,6 +112,8 @@ public struct InvocationConfiguration: Hashable, Sendable {
     /// How long an empty typing field that has the keyboard waits. Whoever dictates with another app talks for longer
     /// than ``defaultIdleTimeout`` before the words are pasted.
     public static let defaultTypingTimeout: Duration = .seconds(120)
+    /// How long a speech that began may take to end and become words. Loading a voice model takes up to 18 s of it.
+    public static let speechLimit: Duration = .seconds(45)
 
     /// Screen-reader announcement strings for opening states.
     public enum Announcements {

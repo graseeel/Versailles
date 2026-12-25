@@ -192,7 +192,7 @@ public final class InvocationPanelController {
         typingTimeout: Duration = InvocationConfiguration.defaultTypingTimeout,
         failureHold: Duration = .seconds(3),
         failureSleep: @escaping @Sendable (Duration) async throws -> Void = { try await Task.sleep(for: $0) },
-        voiceLimit: Duration = .seconds(45),
+        voiceLimit: Duration = InvocationConfiguration.speechLimit,
         microphoneLimit: Duration = .seconds(6),
         audioLimit: Duration = .seconds(3),
         watchdogSleep: @escaping @Sendable (Duration) async throws -> Void = { try await Task.sleep(for: $0) },
@@ -849,7 +849,7 @@ public final class InvocationPanelController {
         startNextUtterance()
     }
 
-    nonisolated static let notUnderstood = appText("Não entendi o pedido. Tente de novo.", "I didn't understand the request. Try again.")
+    nonisolated static let notUnderstood = SpokenMessages.requestNotUnderstood()
 
     // MARK: Open conversation
 
@@ -1348,7 +1348,7 @@ public final class InvocationPanelController {
         voiceWatchdog = Task { [weak self, voiceLimit] in
             do { try await Task.sleep(for: voiceLimit) } catch { return }
             ShortcutTrace.log("voice watchdog: no end of speech or transcript in time", level: .error)
-            self?.fail(appText("A transcrição não respondeu. Tente de novo.", "Transcription didn't respond. Try again."))
+            self?.fail(SpokenMessages.transcriptionSilent())
         }
     }
 
@@ -1374,7 +1374,7 @@ public final class InvocationPanelController {
             ShortcutTrace.log("panel timed out without speech")
             // `fail` stops the microphone and closes after showing the message.
             execute(effects.filter { $0 != .closePanel && $0 != .closeMicrophone }, synchronizeState: false)
-            fail(appText("Não ouvi nenhum pedido. Segure o atalho e fale de novo.", "I didn't hear a request. Hold the shortcut and speak again."))
+            fail(SpokenMessages.heardNoRequest())
         }
     }
 

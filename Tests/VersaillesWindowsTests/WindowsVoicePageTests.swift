@@ -96,6 +96,41 @@ import VersaillesTestSupport
     }
 }
 
+/// It begins silent, as on the Mac. The first versions here began speaking.
+@Suite struct WindowsSilentRepliesTests {
+    /// What each name had saved, if there was a provider, and how it is from then on.
+    private static let beginnings: [(Bool?, Bool?, Bool, Bool)] = [
+        (nil, nil, false, true), (nil, nil, true, false), // someone new, and someone who heard it speak until now
+        (nil, true, true, true), (nil, false, false, false),
+        (true, false, true, true), (false, true, false, false),
+    ]
+
+    @Test(arguments: beginnings) func whoAlreadyUsesItGoesOnAsBefore(_ now: Bool?, _ older: Bool?, _ uses: Bool, _ isSilent: Bool) async throws {
+        let bench = try Bench(saved: uses ? [.quebraGalho()] : nil)
+        defer { bench.end() }
+        if let now { bench.defaults.set(now, forKey: SilentReplies.key) }
+        if let older { bench.defaults.set(older, forKey: SilentReplies.olderKey) }
+        let before = SilentReplies.isOn(in: bench.defaults)
+        await bench.settings.start()
+        #expect(SilentReplies.isOn(in: bench.defaults) == isSilent)
+        #expect(await bench.settings.voicePage.contains(.toggle("replies.silent", isSilent)))
+        #expect(bench.asked.take().filter { $0.hasPrefix("silent") } == (before == isSilent ? [] : ["silent \(isSilent)"]), "the session was already put together")
+    }
+
+    /// With a provider saved later, someone who began silent looks like someone from before.
+    @Test func theBeginningIsDecidedOnce() async throws {
+        let bench = try Bench()
+        defer { bench.end() }
+        await bench.settings.start()
+        try bench.store.save(ProvidersConfiguration(providers: [.quebraGalho()]))
+        await bench.settings.start()
+        #expect(SilentReplies.isOn(in: bench.defaults))
+        #expect(try UserDefaults.written(bench.suite)[SilentReplies.key] as? Bool == true)
+    }
+
+    @Test func theNameIsTheOneOfTheMac() { #expect(SilentReplies.key == "Versailles.silent") }
+}
+
 @Suite struct WindowsVoiceTroubleTests {
     private static let online = ConfiguredProvider(
         id: ProviderID(rawValue: "primary-stt"), type: .openAISpeech, displayName: "Um provedor", capabilities: [.speechToText, .audioInput], priority: 1,

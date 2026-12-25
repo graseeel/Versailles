@@ -113,9 +113,10 @@ public actor WindowsSettings {
     }
 
     /// What is in force from the moment the app opens.
-    public func start() {
+    public func start() async {
         outside.setTheme(PillThemeSettings.load(from: defaults).theme)
         startShortcut()
+        await startVoice()
     }
 
     /// `welcome`: the first time, or asked for again.

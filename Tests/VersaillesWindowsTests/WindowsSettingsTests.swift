@@ -116,7 +116,7 @@ extension SettingsLine {
             "followUp.seconds": { String(WakeSettings.load(from: $0.defaults).followUpSeconds) },
             "sound.lowers": { ListeningVolume.rule(defaults: $0.defaults)() ? "1" : "0" },
             "words": { PersonalWords.load(from: $0.defaults).words.joined(separator: ", ") },
-            "replies.silent": { $0.defaults.bool(forKey: WindowsSessionAssembly.silentModeDefaultsKey) ? "1" : "0" },
+            "replies.silent": { SilentReplies.isOn(in: $0.defaults) ? "1" : "0" },
             "typing": { TypingSettings.load(from: $0.defaults).mode.rawValue },
             "visibility": { ActionVisibilitySettings.load(from: $0.defaults).visibility.rawValue },
             "theme": { PillThemeSettings.load(from: $0.defaults).theme.rawValue },
@@ -440,8 +440,8 @@ extension SettingsLine {
     @Test func onlyWhatTheSessionIsBuiltWithBuildsItAgain() async throws {
         let bench = try Bench()
         defer { bench.end() }
-        await bench.take("followUp.enabled\t0", "followUp.seconds\t120", "sound.lowers\t0", "replies.silent\t1")
-        #expect(bench.asked.take() == ["silent true"])
+        await bench.take("followUp.enabled\t0", "followUp.seconds\t120", "sound.lowers\t0", "replies.silent\t0")
+        #expect(bench.asked.take() == ["silent false"])
         await bench.take("speech.language\tenglish", "words\tFulana")
         #expect(bench.asked.take() == ["session", "session"])
     }

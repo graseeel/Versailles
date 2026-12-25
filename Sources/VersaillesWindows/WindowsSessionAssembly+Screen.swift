@@ -81,6 +81,9 @@ extension WindowsSessionAssembly {
             let task = Task { [weak self] in
                 for await (event, point) in withPoint {
                     if let point, overlay?.isOwnPoint(point) == true { continue }
+                    if event == .mouseClicked, let point, let self, !isOurWindow(at: point) {
+                        stateLock.withLock { voiceState.clickedElsewhere }?()
+                    }
                     // As on the Mac: the pill of "Ativar escuta" has no keyboard, and the key still goes to the app in front.
                     if case .escapePressed = event, let self, isConversing {
                         await endConversation(by: .escapeKey)
@@ -136,4 +139,12 @@ extension WindowsSessionAssembly {
         configuration.systemFolders = WindowsApplicationController.systemFolders
         return FastPathEngine(config: configuration, appResolver: applications)
     }
+}
+
+/// Any window of this program, the bar and Settings too: a click there is in no other app.
+private func isOurWindow(at point: Point) -> Bool {
+    guard let window = WindowFromPoint(POINT(x: LONG(point.x), y: LONG(point.y))) else { return false }
+    var owner: DWORD = 0
+    GetWindowThreadProcessId(window, &owner)
+    return owner == GetCurrentProcessId()
 }

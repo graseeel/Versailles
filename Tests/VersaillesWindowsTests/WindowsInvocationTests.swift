@@ -138,6 +138,31 @@ private func textOf(_ window: HWND?) -> String {
 }
 
 extension WindowsPillTests {
+    /// As on the Mac: the bar goes at once, with what was typed.
+    @Test(.timeLimit(.minutes(1))) @MainActor func aClickInAnotherAppClosesTheBar() async throws {
+        let bench = try AnswerBench(), bar = try #require(ownWindow("VersaillesInvocationBar"))
+        let field = try #require("EDIT".withCString(encodedAs: UTF16.self) { FindWindowExW(bar, nil, $0, nil) })
+        await bench.assembly.start()
+        let heard = bench.assembly.filteredActivity()
+        func click(_ x: Int32, _ y: Int32) async {
+            bench.assembly.input.hub.deliver(kind: 2, x: Double(x), y: Double(y), timestampMs: 1_000)
+            for await event in heard where event == .mouseClicked { break }
+        }
+        bench.host.showInvocation(focusVoice: false)
+        await bench.until { IsWindowVisible(bar) && bench.invocation.situation().tapCloses }
+        _ = "rascunho".withCString(encodedAs: UTF16.self) { SendMessageW(field, UINT(EM_REPLACESEL), 0, LPARAM(Int(bitPattern: $0))) }
+        var place = RECT()
+        GetWindowRect(bar, &place)
+        await click((place.left + place.right) / 2, (place.top + place.bottom) / 2)
+        #expect(!bench.host.invocationGivesWay() && IsWindowVisible(bar), "a click on it leaves it there")
+        await click(place.left - 40, place.top - 40)
+        await bench.until { !IsWindowVisible(bar) }
+        bench.host.showInvocation(focusVoice: false)
+        await bench.until { IsWindowVisible(bar) }
+        #expect(GetWindowTextLengthW(field) == 0)
+        await bench.end()
+    }
+
     /// The question came from a typed request, so no microphone was open. Holding the shortcut opens one for the answer alone.
     @Test(.timeLimit(.minutes(1))) @MainActor func confirmingWithTheShortcutHeldApprovesTheQuestion() async throws {
         let bench = try AnswerBench(answer: "confirmar", playing: true)

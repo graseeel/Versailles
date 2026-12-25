@@ -282,8 +282,12 @@ public struct ScreenIntentResolver: Sendable {
         let muted = !Self.buttons(in: elements, named: ScreenControlVocabulary.unmute).isEmpty
         switch command {
         case .pause:
-            // The one on screen is not what is heard: a tab behind, a muted video, or two that offer Pause.
-            if tabBehind || (audioPlaying == true && (muted || pause.count > 1)) { return .actions([Self.mediaKey]) }
+            // The one on screen is not what is heard: a tab behind, a muted video, two that offer Pause, or one that is not of the player,
+            // which hides its own.
+            let player = PlayerControls.player(among: elements)?.frame
+            if tabBehind || (audioPlaying == true && (muted || pause.count > 1 || pause.contains { !PlayerControls.isOnThePlayer($0, player) })) {
+                return .actions([Self.mediaKey])
+            }
             if let resolved = pressOne(pause) { return resolved }
             if !play.isEmpty || audioPlaying == false { return .alreadyDone }
         case .play:

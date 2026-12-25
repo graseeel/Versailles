@@ -342,6 +342,9 @@ extension TurnRouterEngine: ScreenlessRouting {
         if intent == said, let need = PlayerControls.need(of: transcript), PlayerControls.isMissing(need, in: snapshot) { return false }
         // The controls alone do not tell the video of the page from what floats over it.
         if intent == .media(.pause), fastPath.namesWhatIsSeen(transcript), ScreenIntentResolver.anotherMayTakeTheKey(on: snapshot) { return false }
+        // Nor the one that is heard, its buttons away, from a picture that moves in silence and always offers to stop.
+        if intent == .media(.pause), fastPath.namesWhatIsSeen(transcript), context.audioPlaying == true,
+           !snapshot.elements.contains(where: { VideosOnScreen.does($0, .mute) }) { return false }
         // As `screenIntentDecision` asks it.
         switch ScreenIntentResolver().resolve(
             intent, on: snapshot, audioPlaying: context.audioPlaying,

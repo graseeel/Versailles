@@ -9,8 +9,6 @@
 
 [0 base]
 ActionExecutor.menuCommand: T53
-SafetyStepGate.diagnostics: T60
-SafetyStepGate.readAround: T60
 SessionCoordinator.Dependencies.newItemMenuProbe: T54
 SessionGateEnrichment.readAddress: T61
 TabSearch: T55

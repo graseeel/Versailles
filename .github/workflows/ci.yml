@@ -37,17 +37,13 @@ jobs:
       - name: Test
         run: ./scripts/test.sh
 
-  linux-portable:
-    name: Linux portable build and tests
-    # Same idea as `MACOS_RUNNER`: the repository variable `LINUX_RUNNER` sends this job to another runner, today a
-    # throwaway BoxLite box (`boxlite-4vcpu-16gbmem-40gbdisk`; one compiler process alone takes more than 8 GB).
-    # Without it, and always for a fork, the job runs on GitHub. Deleting the variable is the way back.
+  linux-imports:
+    name: Linux portable imports
+    # Always compiled from nothing, one target at a time: a target that imports another without declaring it only fails
+    # while the other is not built yet. So this never starts from a kept build, and it runs beside the tests.
     runs-on: ${{ (github.event_name == 'push' || github.event.pull_request.head.repo.full_name == github.repository) && vars.LINUX_RUNNER || 'ubuntu-latest' }}
     timeout-minutes: 25
     container: swift:6.4
-    env:
-      # Same limit as scripts/test.sh, and for the same reason.
-      SWT_EXPERIMENTAL_MAXIMUM_PARALLELIZATION_WIDTH: 64
     steps:
       - uses: actions/checkout@v4
       - name: Check portable imports
@@ -60,5 +56,56 @@ jobs:
           swift build --target VersaillesRuntime
           swift build --target VersaillesTestSupport
           swift build --target versailles-mcp
+
+  linux-portable:
+    name: Linux portable build and tests
+    # Same idea as `MACOS_RUNNER`: the repository variable `LINUX_RUNNER` sends this job to another runner, today a
+    # throwaway BoxLite box (`boxlite-4vcpu-16gbmem-40gbdisk`; one compiler process alone takes more than 8 GB).
+    # Without it, and always for a fork, the job runs on GitHub. Deleting the variable is the way back.
+    runs-on: ${{ (github.event_name == 'push' || github.event.pull_request.head.repo.full_name == github.repository) && vars.LINUX_RUNNER || 'ubuntu-latest' }}
+    timeout-minutes: 25
+    container: swift:6.4
+    env:
+      # Same limit as scripts/test.sh, and for the same reason.
+      SWT_EXPERIMENTAL_MAXIMUM_PARALLELIZATION_WIDTH: 64
+      # A pull request starts from the build main left, and compiles only what is different. These two make the build
+      # compare the content of the files: after a checkout every file has a new date, and all of them would look changed.
+      # The second one is read by Package.swift.
+      FileSystemMode: checksum-only
+      VERSAILLES_KEPT_BUILD: 1
+    steps:
+      - uses: actions/checkout@v4
+      # Another compiler, system, folder or Package.swift means another key, so the build starts from nothing.
+      - name: Name the build to keep
+        id: kept
+        shell: bash
+        run: |
+          set -o pipefail
+          what=$({ swift --version 2>&1; dpkg-query -W; uname -m; pwd; env | grep -E '^(VERSAILLES_|FileSystemMode)' | sort; cat Package.swift; } | sha256sum | cut -c1-16)
+          echo "name=build-1-linux-$what-" >> "$GITHUB_OUTPUT"
+      # The image has no zstd, and without it the cache is packed with gzip, which is several times slower.
+      - name: Install zstd
+        run: apt-get -qq update && apt-get -qq install -y zstd > /dev/null
+      - name: Bring the build of main
+        if: github.event_name == 'pull_request'
+        uses: actions/cache/restore@v4
+        with:
+          path: .build
+          key: ${{ steps.kept.outputs.name }}${{ github.event.pull_request.base.sha }}
+          restore-keys: ${{ steps.kept.outputs.name }}
+      # On main everything is always compiled from nothing: what main keeps never comes from an older build.
+      # Once in about a thousand calls SwiftPM itself crashes on Linux while planning (signal 11 in libdispatch), and the
+      # shell sees 139. Only that is tried again: a compile error exits with 1.
+      - name: Build the tests
+        run: |
+          code=0; swift build --build-tests || code=$?
+          if [ "$code" -eq 139 ]; then code=0; swift build --build-tests || code=$?; fi
+          exit "$code"
+      - name: Keep the build for the pull requests
+        if: github.event_name == 'push' && github.ref == 'refs/heads/main'
+        uses: actions/cache/save@v4
+        with:
+          path: .build
+          key: ${{ steps.kept.outputs.name }}${{ github.sha }}
       - name: Test portable targets
         run: swift test

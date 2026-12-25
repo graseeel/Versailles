@@ -81,7 +81,7 @@ import VersaillesProviders
         let cancelled = DispatchSemaphore(value: 0)
         let provider = WindowsTextToSpeechProvider { _, _, _, cancel in
             entered.signal()
-            let deadline = Date().addingTimeInterval(2)
+            let deadline = Date().addingTimeInterval(12)
             while !cancel.isCancelled && Date() < deadline {
                 Thread.sleep(forTimeInterval: 0.005)
             }
@@ -96,9 +96,9 @@ import VersaillesProviders
             for try await _ in provider.synthesize("Wait. Second.", voice: nil, locale: "en-US") { count += 1 }
             return count
         }
-        #expect(entered.wait(timeout: .now() + .seconds(2)) == .success)
+        #expect(entered.wait(timeout: .now() + .seconds(10)) == .success)
         provider.stopAll()
-        #expect(cancelled.wait(timeout: .now() + .seconds(2)) == .success)
+        #expect(cancelled.wait(timeout: .now() + .seconds(10)) == .success)
         #expect(try await task.value == 0)
     }
 

@@ -491,7 +491,7 @@ struct WindowsOnDeviceParakeetProvider: OnDeviceSpeechRecognizing {
     func supportedLocales() async -> [String] { WindowsParakeetProvider.languages.sorted() }
 
     func makeSession(locale: String, format: AudioFormat) async throws -> any SpeechToTextSession {
-        guard WindowsParakeetProvider.languages.contains(String(locale.prefix(2)).lowercased()) else {
+        guard WindowsParakeetProvider.knows(locale) else {
             throw VersaillesError.unsupported(appText(
                 "Este modelo de voz não conhece o idioma \(locale)",
                 "This voice model does not know the language \(locale)"
@@ -529,6 +529,8 @@ struct WindowsParakeetProvider: SpeechToTextProvider, SpeechPrewarming {
         "sk", "sl", "es", "sv", "ru", "uk",
     ]
 
+    static func knows(_ locale: String) -> Bool { languages.contains(String(locale.prefix(2)).lowercased()) }
+
     private let inference: any ParakeetTranscribing
     let reserve: (any SpeechToTextProvider)?
     private let partials: ParakeetPartialPolicy?
@@ -543,6 +545,9 @@ struct WindowsParakeetProvider: SpeechToTextProvider, SpeechPrewarming {
         self.init(inference: ClosureTranscriber(hear: hear), reserve: reserve, livePartials: livePartials)
     }
 
+    /// The same model, with nobody to take its place.
+    var onlyHere: WindowsOnDeviceParakeetProvider { .init(inference: inference, livePartials: partials != nil) }
+
     func supportedLocales() async -> [String] { await reserve?.supportedLocales() ?? Self.languages.sorted() }
 
     func prepareForListening(locale _: String) async {
@@ -550,7 +555,7 @@ struct WindowsParakeetProvider: SpeechToTextProvider, SpeechPrewarming {
     }
 
     func makeSession(locale: String, format: AudioFormat) async throws -> any SpeechToTextSession {
-        guard Self.languages.contains(String(locale.prefix(2)).lowercased()) else {
+        guard Self.knows(locale) else {
             guard let reserve else {
                 throw VersaillesError.unsupported(appText(
                     "Este modelo de voz não conhece o idioma \(locale)",

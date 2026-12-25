@@ -62,12 +62,19 @@ final class CalledVoiceIO: VoiceIO, @unchecked Sendable {
     func finishUtterance() async { await base.finishUtterance() }
     /// The next microphone to open goes on with the conversation.
     func goOn() { lock.withLock { opening = .anybody } }
-    func endConversation() { lock.withLock { conversing = false } }
+    func endConversation() {
+        lock.withLock {
+            conversing = false
+            if opening == .anybody { opening = .answer }
+        }
+    }
     /// A confirmation waits for its yes or no.
     func setAsking(_ value: Bool) { lock.withLock { asking = value } }
 
     var isConversing: Bool { lock.withLock { conversing } }
     var isOpen: Bool { lock.withLock { open } }
+    /// What is heard now, or was when the microphone failed, nobody asked to be heard.
+    var hearsAnybody: Bool { lock.withLock { next == .anybody } }
     /// Somebody is in the middle of a sentence.
     var isHearing: Bool { lock.withLock { open && talking } }
 
@@ -156,17 +163,17 @@ final class CalledVoiceIO: VoiceIO, @unchecked Sendable {
     private func failed() { lock.withLock { (open, talking, conversing) = (false, false, false) } }
 
     func startListening(locale: String, format: AudioFormat) async throws {
-        let manual = lock.withLock {
+        let (manual, isAsked) = lock.withLock {
             defer { held = false }
             next = opening
             // Opened by nobody else: the session itself, for the answer to what it just asked.
             opening = .answer
             open = true
-            return next == .request && held
+            return (next == .request && held, next == .request)
         }
         do {
             await base.setManualEndpointing(manual)
-            try await base.startListening(locale: locale, format: format)
+            try await OnlyTheRequestLeaves.$isAsked.withValue(isAsked) { try await base.startListening(locale: locale, format: format) }
         } catch {
             failed()
             throw error

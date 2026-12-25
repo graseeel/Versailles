@@ -10,6 +10,10 @@ actor OpenConversation {
         var listen: @Sendable () async -> Bool
         /// Closes both, unless a request started meanwhile.
         var close: @Sendable () async -> Void
+        /// There is a recognizer on this computer: nothing said without the shortcut goes to another one.
+        var hearsHere: @Sendable () -> Bool = { true }
+        /// Says that the shortcut is how to speak again.
+        var tellHow: @Sendable () async -> Void = {}
     }
 
     private let voice: CalledVoiceIO
@@ -64,22 +68,29 @@ actor OpenConversation {
         case .error:
             toRead = true
         case .idle:
-            let wait = toRead ? reading : pause
+            let isRead = toRead
             (stopped, toRead) = (false, false)
-            waiting = Task { await goOn(after: wait) }
+            waiting = Task { await goOn(after: isRead ? reading : pause, inItsPlace: isRead) }
         default:
             // Interrupted by a new request: that one goes on.
             (stopped, toRead) = (false, false)
         }
     }
 
-    private func goOn(after wait: Duration) async {
+    /// `inItsPlace`: something is on the pill to be read.
+    private func goOn(after wait: Duration, inItsPlace isRead: Bool) async {
         guard voice.isConversing, let window = window() else {
             voice.endConversation()
             if voice.isOpen { await voice.stopListening() }
             return
         }
         guard (try? await Task.sleep(for: wait)) != nil, !Task.isCancelled else { return }
+        guard session.hearsHere() else {
+            voice.endConversation()
+            // A question or an error says by itself what to do now.
+            if !isRead { await session.tellHow() }
+            return
+        }
         goesOn = true
         voice.goOn()
         guard await session.listen() else { return }

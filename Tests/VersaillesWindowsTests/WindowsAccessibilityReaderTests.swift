@@ -71,6 +71,9 @@ struct WindowsAccessibilityStreamTests {
         let browser = SlowPage()
         defer { browser.close() }
         let window = try #require(browser.window)
+        // A look at the window alone waits for nothing: it is made many times while a change is awaited.
+        versailles_uia_free(versailles_uia_snapshot_for_window(UInt(bitPattern: window), 2, 0, 0, 0, 0))
+        #expect(FindWindowExW(window, nil, wideString("RICHEDIT50W"), nil) == nil)
         let text = try #require(versailles_uia_snapshot_for_window(UInt(bitPattern: window), 50, 0, 8, 0, 1))
         defer { versailles_uia_free(text) }
         #expect(String(cString: text).contains("Document"))

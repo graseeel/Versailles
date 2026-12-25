@@ -1750,6 +1750,30 @@ char* versailles_uia_element_by_runtime_id(const char* runtime_id) {
     }
 }
 
+// An item of a list of Windows itself: a file in the Explorer or in the window that asks for one, a line of a classic program.
+// Its Invoke is the double click, which opens it; one click only chooses it.
+static bool isItemOpenedByTwoClicks(IUIAutomationElement* element) {
+    CONTROLTYPEID kind = 0;
+    if (FAILED(element->get_CurrentControlType(&kind))
+        || (kind != UIA_ListItemControlTypeId && kind != UIA_DataItemControlTypeId && kind != UIA_TreeItemControlTypeId)) return false;
+    BSTR read = nullptr;
+    if (FAILED(element->get_CurrentFrameworkId(&read)) || !read) return false;
+    const std::wstring framework(read, SysStringLen(read));
+    SysFreeString(read);
+    return framework == L"DirectUI" || framework == L"Win32";
+}
+
+// What is typed next goes to the item too, as after a click by hand; a window that is behind stays there.
+static int chooseItem(IUIAutomationElement* element) {
+    ComPtr<IUIAutomationSelectionItemPattern> item;
+    if (!(SUCCEEDED(element->GetCurrentPatternAs(UIA_SelectionItemPatternId, __uuidof(IUIAutomationSelectionItemPattern), reinterpret_cast<void**>(item.out()))) && item)) return 2;
+    int owner = 0;
+    DWORD front = 0;
+    GetWindowThreadProcessId(GetForegroundWindow(), &front);
+    if (SUCCEEDED(element->get_CurrentProcessId(&owner)) && front == static_cast<DWORD>(owner)) element->SetFocus();
+    return SUCCEEDED(item->Select()) ? 0 : 3;
+}
+
 int versailles_uia_perform(const char* runtime_id, const char* action) {
     try {
         ComPtr<IUIAutomationElement> element;
@@ -1759,6 +1783,7 @@ int versailles_uia_perform(const char* runtime_id, const char* action) {
             return SUCCEEDED(element->SetFocus()) ? 0 : 3;
         }
         if (name == "invoke" || name == "axpress" || name == "press" || name == "click" || name == "axconfirm" || name == "confirm") {
+            if (isItemOpenedByTwoClicks(element.get())) return chooseItem(element.get());
             ComPtr<IUIAutomationInvokePattern> invoke;
             if (SUCCEEDED(element->GetCurrentPatternAs(UIA_InvokePatternId, __uuidof(IUIAutomationInvokePattern), reinterpret_cast<void**>(invoke.out()))) && invoke) {
                 return SUCCEEDED(invoke->Invoke()) ? 0 : 3;

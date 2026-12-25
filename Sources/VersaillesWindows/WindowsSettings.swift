@@ -82,6 +82,8 @@ public actor WindowsSettings {
         var copyToClipboard: @Sendable (String) -> Bool = { WindowsSettings.copyText($0) }
         /// Returns `true` when saved, `false` on write failure, and `nil` when cancelled.
         var saveReportFile: @Sendable (Data) -> Bool? = { WindowsSettings.saveJSON($0) }
+        /// The welcome is over: the person has passed the switch of the browsers' history.
+        var setupFinished: @Sendable () -> Void = {}
         var test: @Sendable (ConfiguredProvider) async -> ProviderConnectionReport
         var testPaid: @Sendable (ConfiguredProvider) async -> ProviderConnectionReport = {
             ProviderConnectionReport(providerID: $0.id, isSuccess: false, failure: .invalidConfiguration,
@@ -236,6 +238,7 @@ public actor WindowsSettings {
             },
             reportVoice: { await assembly.voiceForFailureReport() },
             reportSender: sender,
+            setupFinished: { assembly.historySites.setupFinished() },
             test: { await ProviderConnectionTester(secretStore: assembly.secrets, transport: transport).test($0) },
             testPaid: { await ProviderConnectionTester(secretStore: assembly.secrets, transport: transport).testJevWithRealCall($0) }),
                   transport: transport)

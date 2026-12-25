@@ -88,7 +88,7 @@ extension WindowsSessionAssembly {
     public func personCalled() {
         DispatchQueue.global(qos: .utility).async { _ = hiddenRects() }
         readApplications()
-        BrowserHistorySites.shared.refreshIfStale()
+        historySites.refreshIfStale()
     }
 
     // MARK: - Applications
@@ -100,11 +100,18 @@ extension WindowsSessionAssembly {
         screenState.readingApplications = installedApplicationsMonitor.currentReading
     }
 
+    private var welcomeIsOver: Bool {
+        let folder = configurationStore.fileURL.deletingLastPathComponent()
+        let welcome = OnboardingStateStore(fileURL: folder.appendingPathComponent(OnboardingStateStore.defaultURL.lastPathComponent))
+        return (try? welcome.loadIfPresent())?.currentStep == .completed
+    }
+
     /// The installed applications, with what only the system knows of them.
     func namedApplications() -> any FastPathApplicationResolving {
         // "abre o X": a short name that is no installed app opens the site the browsers' history knows by it.
-        let sites = BrowserHistorySites.shared
-        sites.setupFinished()
+        let sites = historySites
+        // As on the Mac, nothing of the histories is read before the welcome, which has their switch, is over.
+        if welcomeIsOver { sites.setupFinished() }
         return DefaultBrowserApplicationResolver(
             base: catalog, defaultBrowser: applications.defaultBrowser,
             knownSite: { sites.site(named: $0) }, firstKnownSitesArrived: { await sites.firstIndexArrived() },

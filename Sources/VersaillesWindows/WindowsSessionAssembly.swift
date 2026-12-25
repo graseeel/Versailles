@@ -33,6 +33,7 @@ public final class WindowsSessionAssembly: @unchecked Sendable {
     public let recentRequest = RecentRequest()
     public let eventBus = EventBus()
     public let catalog: InstalledAppsCatalog
+    public let installedApplicationsMonitor: WindowsInstalledApplicationsMonitor
     public let screenObserver: ScreenObserver
     /// The detailed observer, as the Mac assembly exposes it: who has the generations and the raw facts.
     public var detailedObserver: any DetailedObserver { screenObserver }
@@ -123,6 +124,7 @@ public final class WindowsSessionAssembly: @unchecked Sendable {
         }
         self.pointerGuide = pointerGuide ?? WindowsPointerGuide(host: uiHost)
         catalog = InstalledAppsCatalog(initialApps: applications.installedApplications(), aliases: WindowsApplicationController.aliases)
+        installedApplicationsMonitor = WindowsInstalledApplicationsMonitor(catalog: catalog, read: applications.readAgain)
         self.secrets = secrets ?? ChainedSecretStore(
             primary: WindowsCredentialStore(),
             fallback: EnvironmentSecretStore()

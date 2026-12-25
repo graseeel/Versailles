@@ -9,7 +9,6 @@ extension WindowsSessionAssembly {
     /// What the screen keeps from one session to the next. Under `stateLock`.
     struct ScreenState {
         var readingApplications: Task<Void, Never>?
-        var lastReading: ContinuousClock.Instant?
     }
 
     func connectScreen(to dependencies: inout SessionCoordinator.Dependencies) {
@@ -97,13 +96,8 @@ extension WindowsSessionAssembly {
     /// Which programs there are, with the apps of the Store: over half a second, so it is done on the side. At the start, and
     /// again when a name is not found, for what was installed meanwhile: at most every 5 s, as on the Mac.
     func readApplications() {
-        stateLock.withLock {
-            if let last = screenState.lastReading, .now - last < .seconds(5) { return }
-            screenState.lastReading = .now
-            screenState.readingApplications = Task.detached(priority: .utility) { [catalog, applications] in
-                catalog.replaceApps(applications.readAgain())
-            }
-        }
+        installedApplicationsMonitor.refresh()
+        screenState.readingApplications = installedApplicationsMonitor.currentReading
     }
 
     /// The installed applications, with what only the system knows of them.

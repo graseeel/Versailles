@@ -124,12 +124,23 @@ private extension Transcript {
 
 /// How far two words are by ear, in Portuguese and English, roughly.
 enum Sound {
+    /// Letters written together that make one sound, in the order they are read.
+    private static let writtenTogether: [(written: String, sound: String, first: UInt8, second: UInt8)] = [
+        ("lh", "L"), ("nh", "N"), ("ch", "X"), ("sh", "X"), ("ph", "f"), ("ck", "k"), ("qu", "k"), ("gu", "g"),
+        ("ce", "se"), ("ci", "si"), ("oo", "u"), ("ee", "i"), ("ea", "i"), ("ow", "ou"),
+    ].map { written, sound in
+        let letters = Array(written.utf8)
+        return (written, sound, letters[0], letters[1])
+    }
+
     /// The sounds of a normalized word, one character each: "olhe" is o-L-i, "role" is r-o-l-i.
     static func key(_ word: String) -> [Character] {
         var text = word
-        for (written, sound) in [("lh", "L"), ("nh", "N"), ("ch", "X"), ("sh", "X"), ("ph", "f"), ("ck", "k"), ("qu", "k"), ("gu", "g"),
-                                 ("ce", "se"), ("ci", "si"), ("oo", "u"), ("ee", "i"), ("ea", "i"), ("ow", "ou")] {
-            text = text.replacingOccurrences(of: written, with: sound)
+        // Most words have none of the pairs, and looking for one is what takes the time: a list of videos on screen asks for
+        // the sounds of a thousand words. Only plain letters are looked at here; the rest is left to Foundation, as it was.
+        let isPlain = word.utf8.allSatisfy { $0 < 0x80 }
+        for pair in writtenTogether where !isPlain || text.utf8.has(pair.first, before: pair.second) {
+            text = text.replacingOccurrences(of: pair.written, with: pair.sound)
         }
         var key: [Character] = []
         for letter in text {
@@ -162,8 +173,18 @@ enum Sound {
         (["a", "e", "i", "o", "u"], 0.7),
     ]
 
+    /// The families each plain letter is in, one bit for each, in their order.
+    private static let familiesByLetter: [UInt16] = (0..<128).map { code in
+        let letter = Character(UnicodeScalar(UInt8(code)))
+        return families.indices.reduce(0) { families[$1].sounds.contains(letter) ? $0 | 1 << $1 : $0 }
+    }
+
+    /// Asked for each pair of sounds of each two words compared: a set of letters is too slow to ask that often.
     private static func substitution(_ one: Character, _ other: Character) -> Double {
-        one == other ? 0 : families.first { $0.sounds.contains(one) && $0.sounds.contains(other) }?.cost ?? 1
+        guard one != other else { return 0 }
+        guard let one = one.asciiValue, let other = other.asciiValue else { return 1 }
+        let both = familiesByLetter[Int(one)] & familiesByLetter[Int(other)]
+        return both == 0 ? 1 : families[both.trailingZeroBitCount].cost
     }
 
     /// The same kind of sound first, or the verb without its first sound ("uma" for "pula", "kip" for "skip").
@@ -176,16 +197,30 @@ enum Sound {
     static func distance(_ heard: [Character], _ verb: [Character]) -> Double {
         guard !heard.isEmpty, !verb.isEmpty else { return 1 }
         func gap(_ sound: Character) -> Double { vowels.contains(sound) ? 0.6 : 1 }
+        let gaps = verb.map(gap)
         var row = [0.0]
-        for (index, sound) in verb.enumerated() { row.append(row[index] + (index == 0 ? 0.5 : gap(sound))) }
+        for index in verb.indices { row.append(row[index] + (index == 0 ? 0.5 : gaps[index])) }
         for one in heard {
-            var next = [row[0] + gap(one)]
+            let lost = gap(one)
+            var next = [row[0] + lost]
+            next.reserveCapacity(row.count)
             for (index, other) in verb.enumerated() {
-                next.append(min(row[index] + substitution(one, other), row[index + 1] + gap(one), next[index] + gap(other)))
+                next.append(min(row[index] + substitution(one, other), row[index + 1] + lost, next[index] + gaps[index]))
             }
             row = next
         }
         return row[verb.count] / Double(max(heard.count, verb.count))
+    }
+}
+
+private extension String.UTF8View {
+    func has(_ first: UInt8, before second: UInt8) -> Bool {
+        var last: UInt8?
+        for byte in self {
+            if last == first, byte == second { return true }
+            last = byte
+        }
+        return false
     }
 }
 

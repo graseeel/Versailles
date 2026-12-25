@@ -722,7 +722,7 @@ public struct TurnRouterEngine: TurnRouting, Sendable {
         guard play.mayBeListed(on: snapshot) else { return nil }
         let shown = ShownByName(snapshot)
         var metrics = metrics, pressed: (item: ShownByName.Item, route: RouterRouteKind)?
-        let found = shown.find(play), offer = shown.offer(for: play)
+        let found = shown.find(play), offer = shown.offer(for: play, having: found)
         if case let .one(item) = found {
             pressed = (item, .local)
         } else if offer == nil {

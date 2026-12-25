@@ -121,6 +121,32 @@ struct NewItemRequest: Equatable, Sendable {
     /// The shortcut that creates the item.
     var shortcut: KeyCombo? { try? KeyCombo(key: key, modifiers: [.command]) }
 
+    /// What points at the application in front as the place of the item, the longest first: "aqui", "neste aplicativo",
+    /// "in this window". Not "aí", which is often said of no place ("cria uma nota aí").
+    static let herePhrases: [[String]] = [["no", "app", "da", "frente"], ["no", "aplicativo", "da", "frente"]]
+        + ["nesse", "neste", "nessa", "nesta"].flatMap { this in ["app", "aplicativo", "programa", "janela", "tela"].map { [this, $0] } }
+        + ["app", "application", "window", "program"].map { ["in", "this", $0] }
+        + [["aqui", "mesmo"], ["right", "here"], ["in", "here"], ["aqui"], ["here"]]
+
+    /// How many words at `index` point at the application in front; zero for none.
+    static func here(_ words: [String], at index: Int) -> Int {
+        herePhrases.first { Self.words(words, at: index, are: $0) }?.count ?? 0
+    }
+
+    /// Whether `words` say the item goes in the application in front: next to the item, with only its verb, article and "new"
+    /// between. In "anota: a reunião é aqui" the word is part of what is noted.
+    static func saysHere(_ words: [String]) -> Bool {
+        let ofTheItem = creatingVerbs.union(openingVerbs).union(articles).union(newWords).union(["em", "branco", "vazia", "vazio", "blank", "empty"])
+        guard let item = words.indices.first(where: { index in items.contains { Self.words(words, at: index, are: $0.words) } }),
+              let count = items.first(where: { Self.words(words, at: item, are: $0.words) })?.words.count else { return false }
+        return words.indices.contains { start in
+            let length = here(words, at: start)
+            guard length > 0 else { return false }
+            if start >= item + count { return words[(item + count)..<start].allSatisfy(ofTheItem.contains) }
+            return start + length <= item && words[(start + length)..<item].allSatisfy(ofTheItem.contains)
+        }
+    }
+
     static let creatingVerbs: Set<String> = [
         "cria", "crie", "criar", "faz", "faca", "fazer", "adiciona", "adicione", "adicionar",
         "create", "make", "add",
@@ -182,6 +208,8 @@ struct NewItemRequest: Equatable, Sendable {
         var seenBlank = false
         var sawFeminineDeterminer = false
 
+        // "Aqui, cria uma nota", "cria aqui uma nota": where it goes is no part of what is asked for.
+        index += Self.here(words, at: index)
         if index < words.count, creatingVerbs.contains(words[index]) {
             creates = true
             index += 1
@@ -189,6 +217,7 @@ struct NewItemRequest: Equatable, Sendable {
             opens = true
             index += 1
         }
+        index += Self.here(words, at: index)
         if index < words.count, articles.contains(words[index]) {
             if words[index] == "uma" { sawFeminineDeterminer = true }
             index += 1
@@ -208,6 +237,8 @@ struct NewItemRequest: Equatable, Sendable {
                     guard !seenBlank else { return false }
                     seenBlank = true
                     index += blank.count
+                } else if Self.here(words, at: index) > 0 {
+                    index += Self.here(words, at: index)
                 } else {
                     return true
                 }
@@ -329,7 +360,8 @@ struct NewItemRequest: Equatable, Sendable {
         var rest = words
         guard !rest.isEmpty else { return false }
         while !rest.isEmpty {
-            guard let tail = politeTails.first(where: { rest.count >= $0.count && Array(rest.suffix($0.count)) == $0 }) else {
+            // "… por favor aqui": where it goes may close it too.
+            guard let tail = (politeTails + herePhrases).first(where: { rest.count >= $0.count && Array(rest.suffix($0.count)) == $0 }) else {
                 return false
             }
             rest.removeLast(tail.count)

@@ -283,6 +283,121 @@ struct NewItemPlaceTests {
     }
 }
 
+/// In an editor of code or a chat that nobody knows, the new-item shortcut opens a new thread. A note, a sheet, a presentation or
+/// an e-mail is not tried there blind.
+@Suite("A new item where nothing says the one in front makes it")
+struct NewItemNotTriedBlindTests {
+    /// Known by nobody. Its menu has no Command-N, or says nothing of what it makes.
+    private static func workshop(menu: String? = nil) -> ItemMac.App { ItemMac.editor("Oficina", "com.example.workshop", pid: 611, menu: menu) }
+
+    private func room(front: ItemMac.App, mail: String? = nil, menuTakes: Duration = .zero, others: [ItemMac.App] = []) -> ItemRoom {
+        let apps = [front, ItemMac.closed(ItemMac.notes), ItemMac.closed(ItemMac.numbers), ItemMac.closed(ItemMac.keynote)] + others
+        let mac = ItemMac(front: front.ref.name, apps)
+        mac.menuTakes = menuTakes
+        return ItemRoom(mac, installed: apps, plans: ["done"], mail: mail)
+    }
+
+    @Test("A note is made in the application for notes, however it is asked", arguments: [
+        ("Cria uma nota", "pt-BR"), ("Nota nova, por favor", "pt-BR"), ("Cria uma nova nota pra mim", "pt-BR"), ("Faz uma nota", "pt-BR"),
+        ("Abre uma nota nova", "pt-BR"), ("Create a new note", "en-US"), ("Make a note, please", "en-US"), ("New note", "en-US"),
+    ])
+    func aNoteGoesToNotes(words: String, locale: String) async {
+        for menu in [nil, "Nova conversa", "Novo…", "New"] {
+            let room = room(front: Self.workshop(menu: menu))
+            await room.say(words, locale: locale)
+            #expect(room.mac.done == ["abre Notas", "cmd+n Notas"], "\(menu ?? "-"): \(room.mac.done) \(room.lines)")
+            #expect(room.plansAsked == 0)
+        }
+    }
+
+    @Test("With a title, the title goes in the note made there")
+    func titled() async {
+        let room = room(front: Self.workshop())
+        await room.say("Cria uma nota com o título Teste")
+        #expect(room.mac.done == ["abre Notas", "cmd+n Notas", "digita Notas"], "\(room.mac.done) \(room.lines)")
+        #expect(room.mac.pages("Oficina").isEmpty && room.mac.pages("Notas") == [ItemMac.oldNote, "Teste"])
+    }
+
+    /// Its menu would name the note, but only after the time given to it.
+    @Test("A menu that does not answer in time says nothing: the shortcut is not pressed blind", arguments: [
+        ("Cria uma nota", "Notas"), ("Cria uma planilha", "Numbers"), ("Cria uma apresentação", "Keynote"),
+    ])
+    func noAnswer(words: String, app: String) async {
+        let room = room(front: Self.workshop(menu: "Nova Nota"), menuTakes: .milliseconds(400))
+        await room.say(words)
+        #expect(room.mac.done == ["abre \(app)", "cmd+n \(app)"], "\(room.mac.done) \(room.lines)")
+    }
+
+    @Test("A sheet and a presentation go to theirs too")
+    func sheetsAndSlides() async {
+        for (words, app) in [("Cria uma planilha nova", "Numbers"), ("Create a new presentation", "Keynote")] {
+            let room = room(front: Self.workshop())
+            await room.say(words)
+            #expect(room.mac.done == ["abre \(app)", "cmd+n \(app)"], "\(words): \(room.mac.done) \(room.lines)")
+        }
+    }
+
+    @Test("A menu that names the thing is enough", arguments: ["Nova Nota", "New Note", "New Page"])
+    func saidByTheMenu(menu: String) async {
+        let room = room(front: Self.workshop(menu: menu))
+        await room.say("Cria uma nota")
+        #expect(room.mac.done == ["cmd+n Oficina"], "\(room.mac.done) \(room.lines)")
+    }
+
+    @Test("A document, a file, a window or a tab is asked of the one in front, as before", arguments: [
+        "Cria um documento", "Novo arquivo", "Abre uma janela nova",
+    ])
+    func asBefore(words: String) async {
+        let room = room(front: Self.workshop())
+        await room.say(words)
+        #expect(room.mac.done == ["cmd+n Oficina"], "\(room.mac.done) \(room.lines)")
+    }
+
+    @Test("\"Aqui\" is the application in front, whatever its menu says of nothing", arguments: [
+        "Cria uma nota aqui", "Aqui, cria uma nota", "Cria aqui uma nota", "Cria uma nota nesse app", "Nova nota aqui, por favor",
+        "Cria uma nota aqui nesta janela",
+    ])
+    func here(words: String) async {
+        let room = room(front: Self.workshop())
+        await room.say(words)
+        #expect(room.mac.done == ["cmd+n Oficina"], "\(room.mac.done) \(room.lines)")
+        #expect(room.plansAsked == 0)
+    }
+
+    @Test("\"Here\" in a browser opens nothing else, and no window of it", arguments: ["Cria uma nota aqui", "Create a note here"])
+    func hereInABrowser(words: String) async {
+        let room = room(front: ItemMac.browser)
+        await room.say(words)
+        #expect(room.mac.done.isEmpty, "\(room.mac.done) \(room.lines)")
+        let told = room.model.requests.first.map(WritingByVoiceTests.Model.says) ?? ""
+        #expect(told.contains(#"has no "note" item"#) && !told.contains("is installed and makes it"), "\(room.lines) \(told.suffix(700))")
+    }
+
+    @Test("An application opened by the request is the one they pointed at")
+    func opened() async {
+        let room = room(front: ItemMac.browser, others: [ItemMac.closed(Self.workshop())])
+        await room.say("Abre a Oficina e cria uma nota")
+        #expect(room.mac.done == ["abre Oficina", "cmd+n Oficina"], "\(room.mac.done) \(room.lines)")
+    }
+
+    @Test("An e-mail goes to the person's mail application, and stays in one that is in front")
+    func mail() async {
+        let post = ItemMac.editor("Correio Novo", "com.example.post", pid: 612, menu: "Nova Mensagem")
+        let other = room(front: Self.workshop(), mail: "Mail", others: [ItemMac.closed(ItemMac.editor("Mail", "com.apple.mail", pid: 613, menu: "Nova Mensagem"))])
+        await other.say("Cria um e-mail")
+        #expect(other.mac.done == ["abre Mail", "cmd+n Mail"], "\(other.mac.done) \(other.lines)")
+        // Theirs, a known one that is not theirs, and one whose menu says it: each when its menu does not answer in time.
+        for (front, mail, menuTakes) in [
+            (post, "Correio Novo", Duration.milliseconds(400)), (ItemMac.editor("Outlook", "com.microsoft.Outlook", pid: 614), nil, .milliseconds(400)),
+            (post, nil, .zero),
+        ] {
+            let room = room(front: front, mail: mail, menuTakes: menuTakes)
+            await room.say("Novo e-mail")
+            #expect(room.mac.done == ["cmd+n \(front.ref.name)"], "\(front.ref.name): \(room.mac.done) \(room.lines)")
+        }
+    }
+}
+
 /// The text of a request goes in the kind of item it asks for, or the model sees to it.
 @Suite("A text for another kind of item")
 struct NewItemOfAnotherKindTests {

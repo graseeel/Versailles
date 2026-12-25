@@ -84,11 +84,14 @@ private final class TouchedWindow: @unchecked Sendable {
     var middle: Point { Point(x: 400, y: 350) }
     /// Which window is under the cursor: another suite opening one on top takes the wheel and the drag.
     var underTheCursor: String {
-        guard let under = WindowFromPoint(POINT(x: LONG(middle.x), y: LONG(middle.y))) else { return "none" }
-        if under == window { return "ours" }
+        var cursor = POINT()
+        GetCursorPos(&cursor)
+        let at = " at \(cursor.x),\(cursor.y)"
+        guard let under = WindowFromPoint(cursor) else { return "none" + at }
+        if under == window { return "ours" + at }
         var pid: DWORD = 0
         _ = GetWindowThreadProcessId(under, &pid)
-        return windowClass(under) + " " + (processAppRef(pid: Int32(bitPattern: pid)).name)
+        return windowClass(under) + " " + (processAppRef(pid: Int32(bitPattern: pid)).name) + at
     }
     var heard: [Heard] { lock.withLock { recorded } }
     /// Notches of the wheel, 120 each.

@@ -59,6 +59,17 @@ int versailles_win_tts_synthesize(
 // Returns malloc'd UTF-8 (release with versailles_win_free), or NULL on error.
 char* versailles_win_tts_list_voices(void);
 
+// Live completion events shared by synthesis waits and their WinRT callbacks.
+// Used by tests to prove that cancelled operations release every resource.
+uint32_t versailles_win_tts_live_async_events(void);
+
+// Test gates, inert unless explicitly armed. They let a test hold a completion
+// callback or an audio read while the waiting synthesis is cancelled.
+// phase: 1 = completion callback, 2 = audio read. 0 disarms and releases both.
+// hold returns after the selected phase was entered, or 0 on timeout.
+int versailles_win_tts_test_hold(int phase, uint32_t timeout_ms);
+void versailles_win_tts_test_release(void);
+
 #ifdef __cplusplus
 }
 #endif

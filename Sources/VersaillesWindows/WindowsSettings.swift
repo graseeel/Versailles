@@ -36,7 +36,13 @@ public actor WindowsSettings {
         var setShortcut: @Sendable (WindowsShortcut, _ name: String) -> Bool = { _, _ in true }
         /// How loud it is now, from 0 to 100, for the `.level` of the page. Any thread, many times a second.
         var showLevel: @Sendable (Int) -> Void = { versailles_win_settings_level(Int32($0)) }
+        /// Opens a known `https://` page (such as where to create an API key) in the default browser.
+        var openURL: @Sendable (URL) -> Void = { _ in }
         var test: @Sendable (ConfiguredProvider) async -> ProviderConnectionReport
+        var testPaid: @Sendable (ConfiguredProvider) async -> ProviderConnectionReport = {
+            ProviderConnectionReport(providerID: $0.id, isSuccess: false, failure: .invalidConfiguration,
+                                     messagePtBR: "Teste pago não configurado.")
+        }
     }
 
     /// What became of one thing done in the window: `elsewhere` is for another page to answer, after `shown` the window hears how things are
@@ -48,7 +54,9 @@ public actor WindowsSettings {
     let outside: Outside
     let voice: WindowsVoiceModels
     let store: ConfigurationStore
+    let onboardingStore: OnboardingStateStore
     let secrets: any SecretStore
+    let transport: any HTTPTransport
     /// What is done one after the other, in the order of the clicks: a button must not run ahead of the field changed before it.
     let turns: AsyncStream<@Sendable (WindowsSettings) async -> Void>.Continuation
     var welcome = false
@@ -61,8 +69,10 @@ public actor WindowsSettings {
 
     /// `settings`: a suite of its own instead of the app's, in tests.
     init(store: ConfigurationStore, secrets: any SecretStore, voice: WindowsVoiceModels, outside: Outside, settings: String? = nil,
-         languages: [String] = Locale.preferredLanguages) {
-        (self.store, self.secrets, self.voice, self.outside, self.languages) = (store, secrets, voice, outside, languages)
+         languages: [String] = Locale.preferredLanguages, transport: any HTTPTransport = URLSessionTransport()) {
+        (self.store, self.secrets, self.voice, self.outside, self.languages, self.transport) = (store, secrets, voice, outside, languages, transport)
+        let folder = store.fileURL.deletingLastPathComponent()
+        self.onboardingStore = OnboardingStateStore(fileURL: folder.appendingPathComponent(OnboardingStateStore.defaultURL.lastPathComponent))
         defaults = settings.flatMap { UserDefaults(suiteName: $0) } ?? .standard
         let (waiting, turns) = AsyncStream<@Sendable (WindowsSettings) async -> Void>.makeStream()
         self.turns = turns
@@ -73,6 +83,7 @@ public actor WindowsSettings {
 
     public init(assembly: WindowsSessionAssembly, host: WindowsUIHost) {
         let permissions = WindowsPermissionsProvider()
+        let transport = URLSessionTransport()
         self.init(store: assembly.configurationStore, secrets: assembly.secrets, voice: assembly.voiceModels, outside: Outside(
             open: { host.openSettings($0, section: $1) },
             update: { host.updateSettings($0) },
@@ -91,7 +102,18 @@ public actor WindowsSettings {
             acceptsClaudeRisk: { Self.askAboutClaudeRisk() },
             setSilent: { await assembly.setSilentMode($0) },
             setShortcut: { host.setShortcut($0, name: $1) },
-            test: { await ProviderConnectionTester(secretStore: assembly.secrets, transport: URLSessionTransport()).test($0) }))
+            openURL: { Self.openInBrowser($0) },
+            test: { await ProviderConnectionTester(secretStore: assembly.secrets, transport: transport).test($0) },
+            testPaid: { await ProviderConnectionTester(secretStore: assembly.secrets, transport: transport).testJevWithRealCall($0) }),
+                  transport: transport)
+    }
+
+    private static func openInBrowser(_ url: URL) {
+        guard url.scheme?.lowercased() == "https" else { return }
+        let target = wideString(url.absoluteString)
+        target.withUnsafeBufferPointer { buffer in
+            _ = ShellExecuteW(nil, nil, buffer.baseAddress, nil, nil, Int32(SW_SHOWNORMAL))
+        }
     }
 
     deinit { turns.finish() }

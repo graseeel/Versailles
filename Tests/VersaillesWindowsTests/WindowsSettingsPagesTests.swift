@@ -2,7 +2,9 @@ import CWinNative
 import Foundation
 import Testing
 import VersaillesPlatform
+import VersaillesProviders
 import VersaillesRuntime
+import VersaillesTestSupport
 import WinSDK
 @testable import VersaillesWindows
 
@@ -78,7 +80,12 @@ extension HiddenSettings {
 extension WindowsPillTests {
     /// Someone new, or someone who has everything and whom Windows denies the microphone.
     private func bench(_ language: String, full: Bool) async throws -> (Bench, [SettingsLine]) {
-        let bench = try Bench(languages: [language]) { outside in
+        let transport = MockHTTPTransport()
+        let modelsURL = URL(string: "https://api.anthropic.com/v1/models?limit=1000")!
+        let payload = Data(#"{"data":[{"id":"claude-haiku-5-5"},{"id":"claude-sonnet-5"},{"id":"claude-opus-5"},{"id":"claude-haiku-4-5"}]}"#.utf8)
+        transport.addResponse(HTTPResponse(statusCode: 200, headers: [:], body: payload), for: modelsURL)
+
+        let bench = try Bench(languages: [language], transport: transport) { outside in
             outside.version = full ? "0.0.0" : nil
             outside.microphone = { full ? .denied : .granted }
             outside.computer = {
@@ -88,9 +95,13 @@ extension WindowsPillTests {
         }
         if full {
             for model in WindowsVoiceModel.all { try bench.voice.pretendToHave(model) }
-            await bench.take("provider.type\tOpenCode", "provider.model\texemplo/modelo-de-nome-bem-comprido", "provider.key\tchave-inventada", "provider.decides\t1",
-                             "provider.save\t", "speech.enabled\t1", "words\tExemplo, Versailles", "shortcut.record\t3,75")
-            await bench.settings.provider.test?.value
+            await bench.settings.show(welcome: false)
+            await bench.take(
+                "provider.edit:jev\t", "provider.edit.key\tjev-exemplo-1234", "provider.edit.save\t",
+                "provider.edit:anthropic\t", "provider.edit.key\tant-exemplo-5678", "provider.edit.test\t"
+            )
+            await bench.settings.provider.activeTask?.value
+            await bench.take("provider.back\t", "speech.enabled\t1", "words\tExemplo, Versailles", "shortcut.record\t3,75")
         }
         await bench.settings.show(welcome: !full)
         return (bench, await bench.settings.lines)
@@ -134,25 +145,72 @@ extension WindowsPillTests {
         }
     }
 
+    @Test(arguments: ["pt-BR", "en-US"]) func providerEditorsAndModelSearchFitAndAreAccessible(_ language: String) async throws {
+        let (bench, _) = try await bench(language, full: true)
+        defer { bench.end() }
+
+        // Jev editor (paid test + key page link).
+        await bench.take("provider.edit:jev\t")
+        let jevLines = await bench.settings.lines
+        // Anthropic editor with model search open.
+        await bench.take("provider.back\t", "provider.edit:anthropic\t", "provider.edit.models\t")
+        await bench.settings.provider.activeTask?.value
+        let searchLines = await bench.settings.lines
+        #expect(searchLines.contains { if case .search("provider.edit.modelSearch", _, _, _, _, _, _) = $0 { true } else { false } })
+        // Add provider chooser.
+        await bench.take("provider.back\t", "provider.add\t")
+        let addLines = await bench.settings.lines
+
+        let settings = HiddenSettings(jevLines, .providers)
+        defer { settings.host.stop() }
+        for (name, lines) in [("jev", jevLines), ("search", searchLines), ("add", addLines)] {
+            settings.open(lines, .providers)
+            for scale in [96, 120, 144] {
+                settings.size(760, 520, scale: scale)
+                #expect(settings.misplaced(scale: scale) == [], "\(name) at \(scale)")
+            }
+            let read = try settings.read().filter { line in ["RadioButton", "ComboBox", "Edit", "CheckBox", "Button", "List"].contains { line.hasPrefix("\($0) | ") } }
+            let alike = read.count - Set(read).count, arrows = max(0, settings.controls("COMBOBOX").count - 1)
+            #expect(!read.contains { $0.contains(" | ?") } && alike == arrows, "\(name): \(read)")
+        }
+    }
+
     /// The pages as they look, for the eye and for a pull request. `VERSAILLES_SETTINGS_PICTURES=<folder>`, and only this test: the theme is
     /// of the whole program.
     @Test(.enabled(if: ProcessInfo.processInfo.environment["VERSAILLES_SETTINGS_PICTURES"] != nil), arguments: ["pt-BR", "en-US"])
     func pictures(_ language: String) async throws {
         let folder = URL(fileURLWithPath: try #require(ProcessInfo.processInfo.environment["VERSAILLES_SETTINGS_PICTURES"]))
         try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
-        for (light, full, scales) in [(true, true, [96, 144]), (false, true, [96, 144]), (false, false, [96])] {
+        for (light, full, scales) in [(true, true, [96]), (false, true, [96]), (true, false, [96]), (false, false, [96])] {
             let (bench, lines) = try await bench(language, full: full)
             defer { bench.end() }
             try withWindows(light: light) {
                 let settings = HiddenSettings(lines)
                 defer { settings.host.stop() }
                 for scale in scales {
-                    settings.size(860, 680, scale: scale)
-                    for section in SettingsSection.allCases {
-                        settings.open(lines, section)
-                        let name = [language, light ? "light" : "dark", full ? "full" : "new", "\(scale * 100 / 96)", section.rawValue].joined(separator: "-")
-                        try picture(of: #require(settings.window)).write(to: folder.appendingPathComponent(name + ".png"))
-                    }
+                    settings.size(860, 740, scale: scale)
+                    settings.open(lines, .providers)
+                    let theme = light ? "light" : "dark"
+                    let state = full ? "full" : "new"
+                    let name = [language, theme, state, "\(scale * 100 / 96)", "providers"].joined(separator: "-")
+                    try picture(of: #require(settings.window)).write(to: folder.appendingPathComponent(name + ".png"))
+                }
+            }
+            if full {
+                await bench.take("provider.edit:jev\t")
+                let jevLines = await bench.settings.lines
+                await bench.take("provider.back\t", "provider.edit:anthropic\t", "provider.edit.models\t")
+                await bench.settings.provider.activeTask?.value
+                let searchLines = await bench.settings.lines
+                try withWindows(light: light) {
+                    let settings = HiddenSettings(jevLines, .providers)
+                    defer { settings.host.stop() }
+                    let theme = light ? "light" : "dark"
+                    settings.size(860, 740, scale: 96)
+                    settings.open(jevLines, .providers)
+                    try picture(of: #require(settings.window)).write(to: folder.appendingPathComponent("\(language)-\(theme)-100-providers-jev.png"))
+                    settings.open(searchLines, .providers)
+                    try picture(of: #require(settings.window)).write(to: folder.appendingPathComponent("\(language)-\(theme)-100-providers-search.png"))
                 }
             }
         }

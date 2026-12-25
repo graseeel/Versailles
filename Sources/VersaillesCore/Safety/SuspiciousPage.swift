@@ -57,7 +57,7 @@ public enum SuspiciousPagePolicy {
 
     /// The system's own volume and media keys: they go to the system, not to the page.
     public static func isSystemKey(_ combo: KeyCombo) -> Bool {
-        combo.modifiers.isEmpty && KeyName(rawValue: combo.key)?.isSystemKey == true
+        combo.isSystemKey
     }
 
     /// Whether the step is refused: the page in front is marked and the step acts on it. A step whose target

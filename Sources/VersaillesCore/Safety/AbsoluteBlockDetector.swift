@@ -104,7 +104,8 @@ public enum AbsoluteBlockDetector {
     }
 
     private static func isSystemKey(_ action: Action) -> Bool {
-        if case let .press(combo) = action { SuspiciousPagePolicy.isSystemKey(combo) } else { false }
+        // What is done to the window itself would be done to that dialog.
+        if case let .press(combo) = action { combo.isSystemKey && combo.windowsCommand?.isDoneWithoutKeys != true } else { false }
     }
 
     private static func isPaymentOrIdentityDataEntry(

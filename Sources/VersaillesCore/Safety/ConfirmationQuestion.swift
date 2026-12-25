@@ -105,18 +105,17 @@ public enum ConfirmationQuestion {
             // The field that would take the keys is not known: say so, it is why this is asked.
             item.named = "um campo de destino desconhecido"
         }
-        let place = placeName(target)
-        let inPlace = place.map { " em \($0)" } ?? ""
+        let place = inPlace(target, english: false), inPlace = place ?? ""
         let showsValue = !SafetyTextAnalysis.isSecureTextField(target) && !target.isFocusedElementSecure
 
         if let effect = KeyEffect(action, context: context) {
-            let app = target.app.flatMap { cut($0.name, limit: nameLimit) }
-            let here = item.impliesApplication ? "" : place.map { " em \($0)" } ?? (item.named == nil ? " no app da frente" : "")
+            let app = target.app.flatMap { cut($0.shownName(english: false), limit: nameLimit) }
+            let here = item.impliesApplication ? "" : place ?? (item.named == nil ? " no app da frente" : "")
             let from = target.element == nil ? " de um campo desconhecido" : item.named.map { " \(origin(for: item))\($0)" } ?? ""
             switch effect {
             case .quit: return "Encerrar o app \(app ?? "da frente")?"
-            case .closeTab: return "Fechar a aba\(place.map { " em \($0)" } ?? " da frente")?"
-            case .closeWindow: return "Fechar a janela\(place.map { " em \($0)" } ?? " da frente")?"
+            case .closeTab: return "Fechar a aba\(place ?? " da frente")?"
+            case .closeWindow: return "Fechar a janela\(place ?? " da frente")?"
             case .moveToTrash: return "Mover \(selectedItems(target, english: false)) \(names.toTheBin)?"
             case .deleteForGood: return "Apagar para sempre \(selectedItems(target, english: false))?"
             case .emptyTrash: return "Esvaziar \(names.theBin)?"
@@ -136,6 +135,8 @@ public enum ConfirmationQuestion {
             }
             if let named = item.named { return "Apagar \(named)\(inPlace)?" }
             return "Apertar \((target.pressed ?? combo).written(on: system, english: false))\(inPlace)?"
+        case let .press(combo) where combo.windowsCommand?.isDoneWithoutKeys == true:
+            return done(combo, inPlace, english: false)
         case let .press(combo):
             let on = item.named.map { " \(preposition(for: item))\($0)" } ?? ""
             return "Apertar \((target.pressed ?? combo).written(on: system, english: false))\(on)\(item.impliesApplication ? "" : inPlace)\(answered(action, target))?"
@@ -201,6 +202,12 @@ public enum ConfirmationQuestion {
         case .wait:
             return "Aguardar?"
         }
+    }
+
+    /// "Minimizar a janela em Edge?": no key is pressed for it. The whole computer is locked, wherever one is.
+    private static func done(_ combo: KeyCombo, _ place: String, english: Bool) -> String {
+        let told = combo.written(on: .windows, english: english)
+        return "\(told.prefix(1).uppercased())\(told.dropFirst())\(combo.windowsCommand == .lockScreen ? "" : place)?"
     }
 
     /// What a key everybody knows does: the question says it instead of the key. Only the words change. What a spoken yes
@@ -284,14 +291,14 @@ public enum ConfirmationQuestion {
         let verb = message.publishes ? (english ? "Publish" : "Publicar") : (english ? "Send" : "Enviar")
         guard quotesTheScreen else {
             guard excerpt(message.text, limit: valueLimit) != nil else { return nil }
-            let place = placeName(target).map { english ? " in \($0)" : " em \($0)" } ?? ""
+            let place = inPlace(target, english: english) ?? ""
             // What the step types was said by the person or written by the model, and is read aloud already.
             let typed = message.isTypedByTheStep ? quoted(excerpt(message.text, limit: valueLimit)) : nil
             return "\(verb) \(typed ?? (english ? "the text written" : "o texto escrito"))\(more)\(place)?"
         }
         // A conversation or a letter in an application of its own is told by whom it is for. A page is told by its site too.
         let site = target.isWebPage || target.url != nil || message.publishes
-        let place = site ? placeName(target).map { english ? " in \($0)" : " em \($0)" } ?? "" : ""
+        let place = site ? inPlace(target, english: english) ?? "" : ""
         // Anybody reads what is published, whoever it speaks to.
         let to = message.publishes ? nil : legible(message.recipient, limit: nameLimit).map { english ? " to \($0)" : " para \($0)" }
         // A letter is known by its subject, and what else it has is its text.
@@ -359,7 +366,7 @@ public enum ConfirmationQuestion {
         let new = (showsValue ? quoted(excerpt(replaced.new, limit: limit)) : nil) ?? (english ? "some text" : "um texto")
         // The keys of a new line say nothing where they do nothing else.
         let returns = RiskClassifier.returnOnlyBreaksTheLine(in: context) ? 0 : SafetyTextAnalysis.returnKeyCount(in: replaced.new)
-        let place = placeName(target).map { english ? " in \($0)" : " em \($0)" } ?? ""
+        let place = inPlace(target, english: english) ?? ""
         if english {
             let then = returns == 0 ? "" : " and press \(names.returnKey)" + (returns == 1 ? "" : " \(returns) times")
             return "Replace \(gone) with \(new)\(EnglishItem(action: action, target: target).named.map { " in \($0)" } ?? "")\(place)\(then)?"
@@ -377,7 +384,7 @@ public enum ConfirmationQuestion {
     ) -> String? {
         guard case let .something(selected) = target.surroundings.selectedText, RiskClassifier.isTextInput(target.element) else { return nil }
         let showsValue = !SafetyTextAnalysis.isSecureTextField(target) && !target.isFocusedElementSecure
-        let place = placeName(target).map { english ? " in \($0)" : " em \($0)" } ?? ""
+        let place = inPlace(target, english: english) ?? ""
         switch action {
         case let .press(combo) where deletesInPlace(combo):
             let erase = english ? "Delete the selected text" : "Apagar o texto selecionado"
@@ -455,12 +462,12 @@ public enum ConfirmationQuestion {
         let target = context.target, names = SystemNames.on(system)
         let item = EnglishItem(action: action, target: target)
         let named = item.named
-        let anyPlace = placeName(target).map { " in \($0)" } ?? ""
+        let anyPlace = inPlace(target, english: true) ?? ""
         let place = item.impliesApplication ? "" : anyPlace
         let showsValue = !SafetyTextAnalysis.isSecureTextField(target) && !target.isFocusedElementSecure
 
         if let effect = KeyEffect(action, context: context) {
-            let app = target.app.flatMap { cut($0.name, limit: nameLimit) }
+            let app = target.app.flatMap { cut($0.shownName(english: true), limit: nameLimit) }
             let here = place.isEmpty && named == nil ? " in the app in front" : place
             let from = target.element == nil ? " from an unknown field" : named.map { " from \($0)" } ?? ""
             switch effect {
@@ -480,7 +487,7 @@ public enum ConfirmationQuestion {
         case let .press(combo) where deletesInPlace(combo):
             if RiskClassifier.isTextInput(target.element) { return "Delete text\(named.map { " in \($0)" } ?? "")\(anyPlace)?" }
             if isAList(target.element) {
-                let noun = target.app?.bundleID.flatMap { englishItemNouns[$0.lowercased()] }, items = target.surroundings.selectedItems
+                let noun = itemKind(of: target.app)?.english, items = target.surroundings.selectedItems
                 let whole = conversation(target, named: items?.firstName, english: true)
                 let named = whole ?? selectedItems(target, noun: noun.map { "the \($0)" } ?? (items?.count == 1 ? "the item" : nil), english: true)
                 let forGood = target.surroundings.isAmongDeletedItems ? (whole == nil ? " forever" : ", forever") : ""
@@ -488,6 +495,8 @@ public enum ConfirmationQuestion {
             }
             if let named { return "Delete \(named)\(anyPlace)?" }
             return "Press \((target.pressed ?? combo).written(on: system, english: true))\(anyPlace)?"
+        case let .press(combo) where combo.windowsCommand?.isDoneWithoutKeys == true:
+            return done(combo, anyPlace, english: true)
         case let .press(combo):
             return "Press \((target.pressed ?? combo).written(on: system, english: true))\(named.map { " in \($0)" } ?? "")\(place)\(answered(action, target, english: true))?"
         case let .click(_, button, count):
@@ -514,7 +523,7 @@ public enum ConfirmationQuestion {
                 let forGood = RiskClassifier.deletesForGood(name, context) ? " forever" : ""
                 if let conversation = conversation(target, named: target.element.flatMap(ConfirmationQuestion.name(of:)), english: true) { return "Delete \(conversation)\(forGood.isEmpty ? "" : "," + forGood)?" }
                 if target.surroundings.selectedItems?.isNameHidden == true {
-                    let noun = target.app?.bundleID.flatMap { englishItemNouns[$0.lowercased()] } ?? "item"
+                    let noun = itemKind(of: target.app)?.english ?? "item"
                     return "Delete \(selectedItems(target, noun: "the \(noun)", english: true))\(anyPlace)\(forGood)?"
                 }
                 return "Delete \(named ?? "an item")\(place)\(forGood)?"
@@ -565,7 +574,7 @@ public enum ConfirmationQuestion {
             let quotedName = "“\(name)”"
             switch element.role {
             case .row, .cell:
-                let noun = target.app?.bundleID.flatMap { ConfirmationQuestion.englishItemNouns[$0.lowercased()] }
+                let noun = ConfirmationQuestion.itemKind(of: target.app)?.english
                 named = "the \(noun ?? "item") \(quotedName)"
                 impliesApplication = noun != nil
             case .textField, .textArea, .comboBox: named = "the \(quotedName) field"
@@ -579,11 +588,6 @@ public enum ConfirmationQuestion {
         }
     }
 
-    private static let englishItemNouns: [String: String] = [
-        "com.apple.notes": "note",
-        "com.apple.reminders": "reminder",
-        "com.apple.mail": "message",
-    ]
 
     private static let dialogLimit = 90
 
@@ -652,20 +656,22 @@ public enum ConfirmationQuestion {
         return [cut(name, limit: nameLimit - price.count - 3), price].compactMap { $0 }.joined(separator: " · ")
     }
 
-    /// Apps whose list items have a name of their own, keyed by lowercased bundle identifier.
-    private static let itemNouns: [String: String] = [
-        "com.apple.notes": "a nota",
-        "com.apple.reminders": "o lembrete",
-        "com.apple.mail": "a mensagem",
-    ]
+    /// What an application calls its list items, for one that lists a single kind of them.
+    static func itemNoun(for app: AppRef?) -> String? { itemKind(of: app)?.portuguese }
+    private static func itemKind(of app: AppRef?) -> AskedDeletion.Kind? {
+        AskedDeletion.Kind.listed(by: app).flatMap { [.note, .reminder, .message].contains($0) ? $0 : nil }
+    }
 
-    static func itemNoun(for app: AppRef?) -> String? {
-        app?.bundleID.flatMap { itemNouns[$0.lowercased()] }
+    /// " em Mail", " no Explorador de Arquivos", " in Mail".
+    private static func inPlace(_ target: TargetContext, english: Bool) -> String? {
+        placeName(target, english: english).map { place in
+            english ? " in \(place)" : KnownApplications.isExplorer(target.app?.bundleID) ? " no \(place)" : " em \(place)"
+        }
     }
 
     /// Where it happens: the app, and the site for a web page. Never the window title, which can be anything.
-    private static func placeName(_ target: TargetContext) -> String? {
-        let app = target.app.flatMap { cut($0.name, limit: nameLimit) }
+    private static func placeName(_ target: TargetContext, english: Bool) -> String? {
+        let app = target.app.flatMap { cut($0.shownName(english: english), limit: nameLimit) }
         let host = target.url?.host.flatMap { $0.isEmpty ? nil : $0 }
         switch (app, host) {
         case let (app?, host?): return "\(app) (\(host))"

@@ -4,7 +4,7 @@ import Foundation
 ///
 /// The rules of the gate know a key by what it does on the Mac: ⌘W closes, ⌘Return sends, ⌘Delete puts an item in the Trash. On
 /// Windows the same letters may do something else: Ctrl+D deletes a file in the Explorer, Alt+← leaves the page, Enter opens the
-/// file it would rename. So the gate finds out first what the key does where it lands, once (`TargetContext.naming`), and there is
+/// file that F2 renames. So the gate finds out first what the key does where it lands, once (`TargetContext.naming`), and there is
 /// one copy of each rule. The step itself runs, and is shown, as it came.
 extension KeyCombo {
     /// A Windows shortcut somebody wrote or said, by the Mac's name for the same command, which is how a step keeps it: the rest of the app
@@ -60,11 +60,14 @@ extension KeyCombo {
         // The lines chosen in a spreadsheet, where it is not the size of the picture.
         case ("minus", [.control]) where !isInText && KnownApplications.isSpreadsheetOfWindows(app): return with("delete", [.command])
 
-        // In the Explorer Backspace goes back, Alt+↑ goes to the folder around, Enter opens, and Alt+Enter tells about the item.
+        // In the Explorer Backspace goes back, Alt+↑ goes to the folder around, Enter opens, Alt+Enter tells about the item, F2 lets its name be
+        // written and Alt+P shows what is in it.
         case ("delete", []) where isInFiles && !isInText && target.element != nil: return with("left-bracket", [.command])
         case ("up", [.option]) where isInFiles: return with("up", [.command])
         case ("return", []) where isInFiles && target.isAnItemAlone: return with("o", [.command])
         case ("return", [.option]) where isInFiles && target.isAnItemAlone: return with("i", [.command])
+        case ("f2", []) where isInFiles && target.isAnItemAlone: return with("return", [])
+        case ("p", [.option]) where isInFiles && target.isAnItemAlone: return with("y", [.command])
 
         // Alt+← and Alt+→ go through the pages, from inside a field too.
         case ("left", [.option]): return with("left-bracket", [.command])

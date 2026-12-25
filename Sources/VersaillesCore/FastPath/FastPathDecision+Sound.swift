@@ -34,6 +34,7 @@ extension FastPathDecision {
     }
 
     private static func movesTheScreen(_ combo: KeyCombo, _ request: String) -> Bool {
+        if combo.windowsCommand == .minimizeWindow { return true }
         if ["up", "down", "page-up", "page-down", "home", "end"].contains(combo.key) {
             return combo.modifiers.isEmpty || combo.modifiers == [.command]
         }

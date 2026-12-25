@@ -37,6 +37,8 @@ public final class FakeApplicationController: ApplicationController, @unchecked 
         var openedURLs: [URL] = []
         var openedURLsWithApplication: [(url: URL, application: AppRef)] = []
         var activatedApplications: [AppRef] = []
+        var performed: [(command: WindowsCommand, application: AppRef)] = []
+        var refusesCommands = false
     }
 
     private let state: LockedState<State>
@@ -90,6 +92,21 @@ public final class FakeApplicationController: ApplicationController, @unchecked 
 
     public func open(url: URL, with application: AppRef) async throws {
         state.withValue { $0.openedURLsWithApplication.append((url, application)) }
+    }
+
+    /// Returns what was passed to `perform(_:in:)`.
+    public func recordedCommands() -> [(command: WindowsCommand, application: AppRef)] {
+        state.withValue { $0.performed }
+    }
+
+    /// No command is done from now on.
+    public func refuseCommands() { state.withValue { $0.refusesCommands = true } }
+
+    public func perform(_ command: WindowsCommand, in application: AppRef) async throws {
+        try state.withValue { value in
+            if value.refusesCommands { throw VersaillesError.providerUnavailable("No window of \(application.name)") }
+            value.performed.append((command, application))
+        }
     }
 
     public func activate(_ app: AppRef) async throws {

@@ -111,7 +111,9 @@ struct WindowsKeysTests {
 
     @Test("on a file of the Explorer", arguments: [
         ("ctrl+d", "cmd+delete"), ("cmd+d", "cmd+delete"), ("forward-delete", "cmd+delete"), ("cmd+delete", "cmd+delete"), ("shift+forward-delete", "cmd+option+delete"),
-        ("delete", "cmd+left-bracket"), ("option+up", "cmd+up"), ("option+left", "cmd+left-bracket"), ("return", "cmd+o"), ("option+return", "cmd+i"), ("f2", "f2"),
+        ("delete", "cmd+left-bracket"), ("option+up", "cmd+up"), ("option+left", "cmd+left-bracket"), ("return", "cmd+o"), ("option+return", "cmd+i"),
+        // Enter opens the file that F2 lets be written over, as Return does in the Finder.
+        ("f2", "return"), ("option+p", "cmd+y"),
     ])
     func inTheExplorer(typed: String, does: String) throws {
         #expect(try Desk.key(typed).meaning(at: Desk.file()) == Desk.key(does), "\(typed)")
@@ -119,7 +121,9 @@ struct WindowsKeysTests {
         // Nobody knows where the key goes there, and a dialog takes Enter for its button.
         #expect(try Desk.key("delete").meaning(at: Desk.target(Desk.files, nil)) == Desk.key("delete"))
         for change in [{ (target: inout TargetContext) in target.dialogText = "Substituir os arquivos?" }, { $0.isInsideNotice = true }] {
-            #expect(try Desk.key("return").meaning(at: Desk.target(Desk.files, Desk.element("convite.png", .row, in: Desk.files), change)) == Desk.key("return"))
+            for key in ["return", "f2", "option+p"] {
+                #expect(try Desk.key(key).meaning(at: Desk.target(Desk.files, Desk.element("convite.png", .row, in: Desk.files), change)) == Desk.key(key))
+            }
         }
     }
 
@@ -166,7 +170,11 @@ struct WindowsKeysTests {
         for (key, target, reason) in [
             ("ctrl+d", Desk.file(), SafetyReason.possibleDataLoss), ("forward-delete", Desk.file(), .possibleDataLoss), ("shift+forward-delete", Desk.file(), .permanentDelete),
             ("ctrl+d", Desk.file(window: "Lixeira - Explorador de Arquivos"), .permanentDelete), ("forward-delete", Desk.file(window: "Recycle Bin"), .permanentDelete),
-            ("ctrl+d", Desk.target(Desk.mail, line), .permanentDelete), ("forward-delete", Desk.target(Desk.mail, line), .permanentDelete),
+            // The mail keeps it in "Itens Excluídos", as on a Mac, until it is deleted from there too.
+            ("ctrl+d", Desk.target(Desk.mail, line), .possibleDataLoss), ("forward-delete", Desk.target(Desk.mail, line), .possibleDataLoss),
+            ("ctrl+d", Desk.target(Desk.mail, line) { $0.windowTitle = "Itens Excluídos - Outlook" }, .permanentDelete),
+            ("forward-delete", Desk.target(Desk.mail, line) { $0.surroundings.isAmongDeletedItems = true }, .permanentDelete),
+            ("forward-delete", Desk.target(Desk.shop, Desk.element("Fatura", .row, in: Desk.shop)), .permanentDelete),
             ("shift+forward-delete", Desk.target(Desk.mail, line), .permanentDelete), ("ctrl+d", Desk.target(Desk.mail, nil), .possibleDataLoss),
             ("ctrl+shift+forward-delete", Desk.target(Desk.browser, nil, page: true), .permanentDelete),
             ("option+s", Desk.target(Desk.mail, nil), .send), ("ctrl+return", Desk.target(Desk.mail, nil), .send), ("cmd+return", Desk.target(Desk.mail, nil), .send),
@@ -344,6 +352,151 @@ struct WindowsKeysTests {
         #expect(try SuspiciousPagePolicy.leavesThePage(Desk.key("cmd+left"), on: .mac))
         #expect(try !SuspiciousPagePolicy.leavesThePage(Desk.key("option+left"), on: .mac))
     }
+
+    // MARK: What a request asks for (`CommonCommand`)
+
+    /// The hardest verdict of the keys that do `command` there, each judged where it lands.
+    private func verdict(_ command: CommonCommand, on system: HostSystem, at target: TargetContext, said: String?, by speaker: RequestSpeaker, _ origin: ActionOrigin) -> SafetyVerdictKind {
+        let order = [SafetyVerdictKind.allow, .confirm, .block], clean = ClipboardAssessment(isEmpty: false, textLength: 0, hasLineBreak: false)
+        return command.keys(on: system).enumerated().map { index, keys in
+            var target = target
+            // The copy came first, by this same request.
+            target.wasCopiedFromByThisRequest = index > 0
+            return Desk.evaluation(.press(keys), at: target, said: said, by: speaker, origin: origin, clipboard: clean).verdict
+        }.max { order.firstIndex(of: $0)! < order.firstIndex(of: $1)! } ?? .block
+    }
+
+    /// The rule of the port: whatever a request asks for, its key on Windows asks at least what the Mac's own key asks, whoever speaks and wherever
+    /// what it does is the same. The only one of its own is a picture of the screen, which goes to a file and never asked there (`WindowsCommand.printScreen`).
+    @Test("no key of Windows goes where the Mac's own key would ask", arguments: CommonCommand.allCases)
+    func neverLooser(_ command: CommonCommand) {
+        let order = [SafetyVerdictKind.allow, .confirm, .block]
+        func places(_ system: HostSystem) -> [(String, TargetContext)] {
+            let isMac = system == .mac, files = isMac ? Desk.finder : Desk.files, browser = isMac ? Desk.safari : Desk.browser
+            let notes = isMac ? Desk.notes : Desk.app(#"c:\program files\windowsapps\microsoft.microsoftstickynotes_6\microsoft.notes.exe"#, "Microsoft.Notes")
+            return [
+                ("file", Desk.file(on: system)), ("files, nobody knows where", Desk.target(files, nil, on: system)),
+                ("a dialog over the files", Desk.target(files, Desk.element("OK", .button, in: files), on: system) { $0.dialogText = "Substituir os arquivos?" }),
+                ("page", Desk.target(browser, Desk.element("Página", .group, in: browser), on: system, page: true)),
+                ("payment", Desk.target(browser, Desk.element("Número do cartão", .textField, in: browser), on: system, page: true) { $0.sensitiveFlows = [.checkout] }),
+                ("text", Desk.target(notes, Desk.element("Nota", .textArea, in: notes, value: "Comprar pão"), on: system)),
+                ("nowhere", Desk.target(notes, nil, on: system)),
+            ]
+        }
+        let ofFiles: Set<CommonCommand> = [.renameFile, .openItem, .folderAround, .duplicateFile, .properties, .previewFile, .deleteItem, .eraseItem]
+        let ofTexts: Set<CommonCommand> = [.redo, .lineStart, .lineEnd, .previousWord, .nextWord, .deleteWord]
+        guard command != .captureScreen else { return }
+        for ((name, mac), (_, windows)) in zip(places(.mac), places(.windows)) where (!ofFiles.contains(command) || name == "file") && (!ofTexts.contains(command) || name == "text") {
+            for speaker in [RequestSpeaker.person, .caller, .anyone, .overheard, .loudspeaker] {
+                for origin in [ActionOrigin.fastPath, .planner, .untrusted] {
+                    for said in [nil, "renomeia esse arquivo", "duplica esse arquivo", "apaga esse arquivo", "bloqueia o computador"] {
+                        let there = verdict(command, on: .windows, at: windows, said: said, by: speaker, origin), here = verdict(command, on: .mac, at: mac, said: said, by: speaker, origin)
+                        #expect(order.firstIndex(of: there)! >= order.firstIndex(of: here)!, "\(name), \(speaker), \(origin), \(said ?? "-"): \(there) and on the Mac \(here)")
+                    }
+                }
+            }
+        }
+    }
+
+    @Test("what was asked for in the Explorer goes with no question, as in the Finder", arguments: [
+        (CommonCommand.renameFile, "renomeia esse arquivo para contas"), (.duplicateFile, "duplica esse arquivo"), (.duplicateFile, "faz uma cópia desse arquivo"),
+        (.openItem, "abre esse arquivo"), (.folderAround, "sobe uma pasta"), (.previewFile, "me mostra esse arquivo"), (.deleteItem, "apaga esse arquivo"),
+    ])
+    func askedForInTheExplorer(_ command: CommonCommand, _ said: String) {
+        for system in HostSystem.allCases { #expect(verdict(command, on: system, at: Desk.file(on: system), said: said, by: .person, .planner) == .allow, "\(system) \(said)") }
+        // Over a dialog Enter and a letter with Alt are for one of its buttons.
+        guard [.openItem, .previewFile].contains(command) else { return }
+        let asking = Desk.target(Desk.files, Desk.element("Não", .button, in: Desk.files)) { $0.dialogText = "Excluir permanentemente este arquivo?" }
+        #expect(verdict(command, on: .windows, at: asking, said: said, by: .person, .planner) == .confirm, "\(command)")
+    }
+
+    @Test("the computer is locked only with a yes, whoever asks and wherever they are", arguments: [RequestSpeaker.person, .caller, .anyone, .overheard, .loudspeaker])
+    func locking(_ speaker: RequestSpeaker) {
+        for target in [Desk.file(), Desk.target(Desk.shop, nil), Desk.target(Desk.browser, nil, page: true)] {
+            for said in ["bloqueia o computador", "lock the computer", "abre a calculadora"] {
+                for origin in [ActionOrigin.fastPath, .planner] { #expect(verdict(.lockScreen, on: .windows, at: target, said: said, by: speaker, origin) != .allow, "\(said)") }
+            }
+        }
+        let context = SafetyContext(target: Desk.file(), now: Desk.now)
+        #expect(ConfirmationQuestion.text(for: .press(KeyCombo(.lockScreen)), context: context, preferredLanguages: ["pt-BR"]) == "Bloquear o computador?")
+        #expect(ConfirmationQuestion.text(for: .press(KeyCombo(.lockScreen)), context: context, preferredLanguages: ["en-US"]) == "Lock the computer?")
+    }
+
+    @Test("over a window that asks for a password or a permission nothing is done to it", arguments: WindowsCommand.allCases.filter(\.isDoneWithoutKeys))
+    func overASecurityWindow(_ command: WindowsCommand) {
+        let consent = Desk.app(#"c:\windows\system32\consent.exe"#, "consent")
+        let target = Desk.target(consent, Desk.element("Sim", .button, in: consent)) { $0.isSystemSecurityDialog = true }
+        #expect(Desk.evaluation(.press(KeyCombo(command)), at: target, said: "minimiza", origin: .fastPath).verdict == .block)
+    }
+
+    // MARK: Files, by their names and by where they are
+
+    @Test("a file whose name is an order is only a file", arguments: ["Enviar contrato", "Comprar passagem", "Pagar aluguel.pdf", "Excluir depois", "Finalizar compra"])
+    func aNameThatIsAnOrder(_ name: String) {
+        for (app, system) in [(Desk.files, HostSystem.windows), (Desk.finder, .mac)] {
+            let row = Desk.element(name, .row, in: app)
+            for speaker in [RequestSpeaker.person, .caller, .anyone] {
+                #expect(Desk.evaluation(.click(target: .element(Desk.id), button: .left, count: 1), at: Desk.target(app, row, on: system), said: "abre esse arquivo", by: speaker).verdict == .allow, "\(system) \(name)")
+            }
+        }
+        // Another program may do what its line says.
+        #expect(ItemName.isTheirs(Desk.element(name, .row, in: Desk.files)) && !ItemName.isTheirs(Desk.element(name, .row, in: Desk.shop)))
+        #expect(!ItemName.isTheirs(Desk.element("\(name), 15h", .button, in: Desk.files)))
+    }
+
+    @Test("on a USB stick or in a folder of the network the question says that it is for good")
+    func withNoBin() throws {
+        func file(hasNoBin: Bool) -> TargetContext {
+            var target = Desk.file()
+            target.surroundings.isAmongDeletedItems = hasNoBin
+            return target
+        }
+        for key in ["forward-delete", "ctrl+d"] {
+            #expect(try Desk.question(key, at: file(hasNoBin: false), "pt-BR") == "Mover “convite.png” para a Lixeira?")
+            #expect(try Desk.question(key, at: file(hasNoBin: true), "pt-BR") == "Apagar para sempre o item “convite.png” no Explorador de Arquivos?")
+            #expect(try Desk.question(key, at: file(hasNoBin: true), "en-US") == "Delete the item “convite.png” in File Explorer forever?")
+            // Asked for by its words or not, it always asks.
+            let evaluation = try Desk.press(key, at: file(hasNoBin: true), said: "apaga esse arquivo")
+            #expect(evaluation.verdict == .confirm && evaluation.reasons.contains(.permanentDelete) && evaluation.voiceApproval == .withTheShortcut)
+        }
+    }
+
+    @Test("the Explorer is called by its name, and no other application changes")
+    func theNameOfTheExplorer() throws {
+        #expect(try Desk.question("ctrl+w", at: Desk.file(), "pt-BR") == "Fechar a janela no Explorador de Arquivos?")
+        #expect(try Desk.question("ctrl+w", at: Desk.file(), "en-US") == "Close the window in File Explorer?")
+        #expect(try Desk.question("alt+f4", at: Desk.file(), "pt-BR") == "Encerrar o app Explorador de Arquivos?")
+        #expect(try Desk.question("ctrl+w", at: Desk.target(Desk.shop, nil), "pt-BR") == "Fechar a janela em loja?")
+        #expect(try Desk.question("cmd+w", at: Desk.file(on: .mac), "pt-BR") == "Fechar a janela em Finder?")
+    }
+
+    @Test("what each application of Windows lists, and whether it keeps what is deleted", arguments: [
+        (#"c:\windows\explorer.exe"#, true, "apaga esse arquivo"), (#"c:\program files\microsoft office\root\office16\outlook.exe"#, true, "apaga essa mensagem"),
+        (#"c:\program files\windowsapps\microsoft.outlookforwindows_1\olk.exe"#, true, "apaga essa mensagem"), (#"c:\program files\windowsapps\microsoft.todos_2\todo.exe"#, true, "apaga esse lembrete"),
+        (#"c:\program files\windowsapps\microsoft.microsoftstickynotes_6\microsoft.notes.exe"#, true, "apaga essa nota"),
+        (#"c:\program files\microsoft office\root\office16\onenote.exe"#, true, "apaga essa nota"), (#"c:\program files\windowsapps\microsoft.windows.photos_2\photos.exe"#, true, "apaga essa foto"),
+        (#"c:\program files\windowsapps\5319275a.whatsappdesktop_2\whatsapp.root.exe"#, false, "apaga essa conversa"), (#"%userprofile%\appdata\roaming\telegram desktop\telegram.exe"#, false, "apaga essa conversa"),
+        (#"c:\program files\windowsapps\microsoft.yourphone_1\phoneexperiencehost.exe"#, false, "apaga essa conversa"),
+    ])
+    func places(_ path: String, _ keeps: Bool, _ said: String) throws {
+        let app = Desk.app(path, "app"), thing = try #require(AskedDeletion.thing(in: said))
+        #expect(AskedDeletion.isKept(by: app) == keeps && AskedDeletion.isListed(thing, by: app, where: []))
+        #expect(!AskedDeletion.isListed(try #require(AskedDeletion.thing(in: "apaga esse evento")), by: app, where: ["Eventos"]))
+        // The key of an item asks for good where nothing is kept.
+        let evaluation = try Desk.press("forward-delete", at: Desk.target(app, Desk.element("Aluguel", .row, in: app)), said: "abre a calculadora")
+        #expect(evaluation.verdict == .confirm && evaluation.reasons.contains(keeps ? .possibleDataLoss : .permanentDelete), "\(evaluation.reasons)")
+        // The same name anywhere but at the end of a path is no program of Windows.
+        #expect(!AskedDeletion.isKept(by: Desk.app("com.example.outlook", "Outlook")))
+    }
+
+    @Test("the Recycle Bin in the languages of Windows", arguments: [
+        "Lixeira", "Lixeira - Explorador de Arquivos", "Lixeira e mais 1 guia - Explorador de Arquivos", "Reciclagem", "Reciclagem - Explorador de Ficheiros", "Recycle Bin",
+        "Recycle Bin - File Explorer", "Recycle Bin and 2 more tabs - File Explorer", "Itens Excluídos", "Deleted Items", "Notas Excluídas",
+    ])
+    func theBin(_ title: String) { #expect(AskedDeletion.isWhereDeletedThingsStay(title)) }
+
+    @Test("a folder that only speaks of it is another place", arguments: ["Reciclagem de papel", "Recycle", "Lixeira da cozinha", "Contratos excluídos do projeto"])
+    func notTheBin(_ title: String) { #expect(!AskedDeletion.isWhereDeletedThingsStay(title)) }
 }
 
 @Suite("The place where Windows keeps what is deleted")

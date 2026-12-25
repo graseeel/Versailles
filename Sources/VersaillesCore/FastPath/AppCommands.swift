@@ -147,14 +147,14 @@ extension CommandGrammar {
 
     private static let hideVerbs: Set<String> = ["esconde", "esconda", "esconder", "oculta", "oculte", "ocultar", "hide"]
 
-    /// "Esconde o Safari", "hide Safari": that app comes to the front and gets Cmd+H. Only a running app by its whole
+    /// "Esconde o Safari", "hide Safari": that app comes to the front and is hidden (Cmd+H on a Mac). Only a running app by its whole
     /// name; the rest ("esconde as fotos", "hide the comments") is the model's, which sees the screen. So is a name that
     /// the window of another app shows too: in an editor "esconde o terminal" is its panel. Nil then.
     func hideCommand(words: [String], snapshot: AccessibilitySnapshot? = nil) -> CommandMatch? {
         guard let asked = Self.askedToHide(words),
               let app = appResolver?.application(wholeNamed: asked.name.joined(separator: " ")),
               appResolver?.isApplicationRunning(bundleID: app.bundleID) == true,
-              let combo = try? KeyCombo(key: "h", modifiers: [.command]) else { return nil }
+              let combo = CommonCommand.hideApp.keys(on: system).first else { return nil }
         if !asked.isSaidToBeAnApp, let snapshot, snapshot.app.bundleID != app.bundleID,
            Self.showsAPart(named: asked.name, of: snapshot) { return nil }
         return .local([.openApplication(name: app.displayName), .press(combo)])
@@ -388,7 +388,7 @@ extension FastPathEngine {
     /// and only the screen tells. "Esconde o app Terminal" is settled by the words.
     public func mayHideAPartOfTheWindow(_ decision: FastPathDecision, _ transcript: Transcript) -> Bool {
         guard decision.actions.count == 2, case .openApplication = decision.actions[0], case let .press(combo) = decision.actions[1],
-              combo.key == "h", combo.modifiers == [.command] else { return false }
+              [combo] == CommonCommand.hideApp.keys(on: system) else { return false }
         return CommandGrammar.askedToHide(body(of: transcript).words)?.isSaidToBeAnApp != true
     }
 }

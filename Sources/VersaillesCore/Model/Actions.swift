@@ -107,22 +107,12 @@ public enum KeyName: String, CaseIterable, Hashable, Codable, Sendable {
     case volumeUp = "volume-up"
     case volumeDown = "volume-down"
     case volumeMute = "volume-mute"
-    #if os(Windows)
-    /// What only the Windows key does, by what it does: the whole screen saved to a file, the desktop, the Start menu.
-    /// Nothing else of that key can be written (Win+R runs a command, Win+L locks the person out).
-    case printScreen = "print-screen"
-    case showDesktop = "show-desktop"
-    case startMenu = "start-menu"
-    #endif
 
     /// A key of the system's own, not of the keyboard's layout: no virtual key code, no modifiers, and it types
     /// nothing anywhere.
     public var isSystemKey: Bool {
         switch self {
         case .mediaPlayPause, .mediaNext, .mediaPrevious, .volumeUp, .volumeDown, .volumeMute: true
-        #if os(Windows)
-        case .printScreen, .showDesktop, .startMenu: true
-        #endif
         default: false
         }
     }
@@ -169,10 +159,24 @@ public struct KeyCombo: Hashable, Codable, Sendable {
         try container.encode(modifiers, forKey: .modifiers)
     }
 
-    /// Returns whether a string is one of the documented canonical key names.
-    public static func isValidKeyName(_ key: String) -> Bool {
-        KeyName(rawValue: key.lowercased()) != nil
+    /// Returns whether a string is one of the documented canonical key names. The ones of `WindowsCommand` are only there.
+    public static func isValidKeyName(_ key: String) -> Bool { isValidKeyName(key, on: .current) }
+
+    static func isValidKeyName(_ key: String, on system: HostSystem) -> Bool {
+        KeyName(rawValue: key.lowercased()) != nil || system == .windows && WindowsCommand(rawValue: key.lowercased()) != nil
     }
+
+    /// A key named in the code.
+    public init(_ key: KeyName, _ modifiers: Set<Modifier> = []) { (self.key, self.modifiers) = (key.rawValue, modifiers) }
+
+    /// What Windows does by itself, by its name.
+    public init(_ command: WindowsCommand) { (key, modifiers) = (command.rawValue, []) }
+
+    /// The command of Windows that this names; nil for a key of the keyboard.
+    public var windowsCommand: WindowsCommand? { modifiers.isEmpty ? WindowsCommand(rawValue: key) : nil }
+
+    /// Whether it is a key of the system's own (`KeyName.isSystemKey`, `WindowsCommand`): it goes to the system, and types nothing anywhere.
+    public var isSystemKey: Bool { modifiers.isEmpty && KeyName(rawValue: key)?.isSystemKey == true || windowsCommand != nil }
 }
 
 /// The target of a high-level action.
@@ -219,8 +223,8 @@ public enum Action: Hashable, Codable, Sendable {
     case setValue(ElementID, value: String)
     case wait(milliseconds: Int)
 
-    /// Parses one canonical action line, returning nil for invalid input.
-    public init?(line: String) {
+    /// Parses one canonical action line, returning nil for invalid input. `system`: the one whose keys it may name (`WindowsCommand`).
+    public init?(line: String, on system: HostSystem = .current) {
         guard let tokens = ActionLineCodec.tokenize(line), let command = tokens.first?.text else { return nil }
 
         let parsed: Action?
@@ -250,7 +254,7 @@ public enum Action: Hashable, Codable, Sendable {
             }
             parsed = .typeText(text: tokens[1].text, into: target)
         case "press":
-            guard tokens.count == 2, let combo = ActionLineCodec.parseKeyCombo(tokens[1]) else { return nil }
+            guard tokens.count == 2, let combo = ActionLineCodec.parseKeyCombo(tokens[1], on: system) else { return nil }
             parsed = .press(combo)
         case "open":
             guard tokens.count == 2 else { return nil }
@@ -306,9 +310,9 @@ public enum Action: Hashable, Codable, Sendable {
             if !dx.isFinite || !dy.isFinite { return "scroll deltas must be finite" }
             return nil
         case let .press(combo):
-            if !KeyCombo.isValidKeyName(combo.key) { return "key is not a documented canonical key name" }
+            if !KeyCombo.isValidKeyName(combo.key, on: .windows) { return "key is not a documented canonical key name" }
             if combo.key != combo.key.lowercased() { return "key must be normalized to lowercase" }
-            if KeyName(rawValue: combo.key)?.isSystemKey == true, !combo.modifiers.isEmpty {
+            if KeyName(rawValue: combo.key)?.isSystemKey == true || WindowsCommand(rawValue: combo.key) != nil, !combo.modifiers.isEmpty {
                 return "a media key takes no modifiers"
             }
             return nil
@@ -774,9 +778,9 @@ private enum ActionLineCodec {
         return Point(x: x, y: y)
     }
 
-    static func parseKeyCombo(_ token: ActionLineToken) -> KeyCombo? {
+    static func parseKeyCombo(_ token: ActionLineToken, on system: HostSystem) -> KeyCombo? {
         let parts = token.text.split(separator: "+", omittingEmptySubsequences: false).map { String($0).lowercased() }
-        guard let key = parts.last, !key.isEmpty, KeyCombo.isValidKeyName(key) else { return nil }
+        guard let key = parts.last, !key.isEmpty, KeyCombo.isValidKeyName(key, on: system) else { return nil }
         var modifiers: Set<Modifier> = []
 
         for part in parts.dropLast() {
@@ -792,6 +796,7 @@ private enum ActionLineCodec {
             guard let modifier, !modifiers.contains(modifier) else { return nil }
             modifiers.insert(modifier)
         }
+        if let command = WindowsCommand(rawValue: key) { return modifiers.isEmpty ? KeyCombo(command) : nil }
         return try? KeyCombo(key: key, modifiers: modifiers)
     }
 

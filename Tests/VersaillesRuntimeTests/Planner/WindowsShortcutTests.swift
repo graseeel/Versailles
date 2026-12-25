@@ -1,5 +1,5 @@
 import Testing
-import VersaillesCore
+@testable import VersaillesCore
 import VersaillesProviders
 @testable import VersaillesRuntime
 
@@ -7,10 +7,10 @@ import VersaillesProviders
 @Suite struct WindowsShortcutTests {
     private typealias Fixtures = PlannerTestFixtures
 
-    private func pressed(_ line: String, isWindows: Bool) async throws -> [Action?] {
+    private func pressed(_ line: String, isWindows: Bool, on screen: AccessibilitySnapshot = Fixtures.snapshot()) async throws -> [Action?] {
         let parser = StreamingPlanParser(configuration: StreamingPlanParserConfiguration(isWindows: isWindows))
         let steps = try await Fixtures.collect(parser.parse(
-            Fixtures.throwingGenerationStream([.textDelta(line + "\ndone")]), snapshot: Fixtures.snapshot()
+            Fixtures.throwingGenerationStream([.textDelta(line + "\ndone")]), snapshot: screen
         ))
         return Fixtures.actions(from: steps).map(\.action)
     }
@@ -25,13 +25,37 @@ import VersaillesProviders
         #expect(try await pressed(written, isWindows: true) == [Action(line: read)])
     }
 
-    #if os(Windows)
-    /// Keys only here (`KeyName`): on another system the line is no action at all.
-    @Test(arguments: ["press print-screen", "press show-desktop", "press start-menu"])
-    func whatTheWindowsKeyDoesIsReadAsWritten(_ line: String) async throws {
-        #expect(try await pressed(line, isWindows: true) == [try #require(Action(line: line))])
+    /// Names only there: on another system the line is no action at all.
+    @Test(arguments: WindowsCommand.allCases)
+    func whatTheWindowsKeyDoesIsReadAsWritten(_ command: WindowsCommand) async throws {
+        for name in [command.rawValue, command.rawValue.replacingOccurrences(of: "-", with: "_"), command.rawValue.replacingOccurrences(of: "-", with: " ")] {
+            #expect(try await pressed("press \(name)", isWindows: true) == [.press(KeyCombo(command))], "\(name)")
+        }
+        #expect(try await pressed("press \(command.rawValue)", isWindows: false).isEmpty)
+        #expect(Action(line: "press \(command.rawValue)", on: .mac) == nil)
     }
-    #endif
+
+    /// ⌘ and fn are on no keyboard of a PC: a model that writes them still thinks of a Mac, and means what they do there.
+    @Test(arguments: [
+        ("press cmd+h", ["press hide-app"]), ("press cmd+m", ["press minimize-window"]), ("press ctrl+cmd+q", ["press lock-screen"]), ("press cmd+space", ["press search-windows"]),
+        ("press cmd+shift+4", ["press capture-area"]), ("press ctrl+fn+left", ["press window-left"]), ("press cmd+tab", ["press opt+tab"]),
+        ("press cmd+left", ["press home"]), ("press cmd+shift+z", ["press cmd+y"]), ("press cmd+f", ["press cmd+f"]),
+        // Written with the keys of a PC, each is that key.
+        ("press ctrl+h", ["press cmd+h"]), ("press ctrl+m", ["press cmd+m"]), ("press ctrl+left", ["press cmd+left"]), ("press ctrl+d", ["press cmd+d"]),
+    ] as [(String, [String])])
+    func aChordOfAMacBecomesWhatItMeans(_ written: String, _ read: [String]) async throws {
+        #expect(try await pressed(written, isWindows: true) == read.map { Action(line: $0, on: .windows) })
+        #expect(try await pressed(written, isWindows: false) == [Action(line: written, on: .mac)])
+    }
+
+    /// Return opens the file there, and Ctrl+D throws it away.
+    @Test(arguments: [("press cmd+d", ["press cmd+c", "press cmd+v"]), ("press cmd+down", ["press return"]), ("press cmd+up", ["press opt+up"]), ("press cmd+i", ["press opt+return"]),
+                      ("press cmd+y", ["press opt+p"]), ("press cmd+delete", ["press cmd+delete"]), ("press cmd+o", ["press cmd+o"])] as [(String, [String])])
+    func inTheExplorerTheyAreOnesOfTheFinder(_ written: String, _ read: [String]) async throws {
+        var screen = Fixtures.snapshot()
+        screen.app = AppRef(bundleID: #"c:\windows\explorer.exe"#, name: "explorer", pid: 9)
+        #expect(try await pressed(written, isWindows: true, on: screen) == read.map { Action(line: $0, on: .windows) })
+    }
 
     /// Win+R runs a command and Win+L locks the person out: no way of writing them is a step.
     @Test(arguments: ["press win+r", "press win+l", "press win", "press ctrl+start-menu", "press shift+print-screen"])
@@ -57,8 +81,8 @@ import VersaillesProviders
         #expect(!prompt(request, isWindows: true).contains("cmd+"))
     }
 
-    /// There Return opens a file, and there is no Reminders app.
-    @Test(arguments: [("renomeia esse arquivo para contas", "press return, type only the new name"), ("me lembra de ligar pra Ana amanhã às 9", "Reminders app")])
+    /// There is no Reminders app there.
+    @Test(arguments: [("me lembra de ligar pra Ana amanhã às 9", "Reminders app")])
     func whatIsSoOnlyOnAMacIsNotTold(_ request: String, _ told: String) {
         #expect(prompt(request, isWindows: false).contains(told))
         #expect(!prompt(request, isWindows: true).contains(told))
@@ -72,6 +96,8 @@ import VersaillesProviders
 
     @Test func theModelIsToldWhichComputerItIs() {
         #expect(prompt(isWindows: true).contains("runs Windows"))
+        // Every name that only Windows has is told, and no other: one that does not exist would be no step.
+        for command in WindowsCommand.allCases { #expect(prompt(isWindows: true).contains(command.rawValue), "\(command)") }
         #expect(!prompt(isWindows: true).contains("cmd+"))
         #expect(!prompt(isWindows: false).contains("Windows"))
         #expect(prompt(isWindows: false).contains("press cmd+l"))

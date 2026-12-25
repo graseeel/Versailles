@@ -64,6 +64,9 @@ public protocol ApplicationController: Sendable {
     /// Opens a URL with one application (the browser the request just opened), or in the URL's default
     /// handler when that application does not open such URLs.
     func open(url: URL, with application: AppRef) async throws
+    /// Does to the windows of `application` what Windows has no key for (`WindowsCommand.isDoneWithoutKeys`): hide, minimize, fill the
+    /// screen, one half of it. Locking the computer needs none. Throws when it was not done.
+    func perform(_ command: WindowsCommand, in application: AppRef) async throws
 }
 
 public extension ApplicationController {
@@ -71,6 +74,11 @@ public extension ApplicationController {
     func open(url: URL, with application: AppRef) async throws {
         _ = application
         try await open(url: url)
+    }
+
+    /// On a Mac each of these is a key, and no step asks for them.
+    func perform(_ command: WindowsCommand, in application: AppRef) async throws {
+        throw VersaillesError.providerUnavailable("No way to \(command.rawValue) here")
     }
 }
 

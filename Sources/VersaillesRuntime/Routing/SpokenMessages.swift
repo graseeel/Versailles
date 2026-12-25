@@ -744,9 +744,9 @@ public enum SpokenMessages: Sendable {
     }
 
     /// The application asks something of its own before it deletes.
-    static func itemAskedAboutByItsApplication(_ app: String, preferredLanguages: [String] = Locale.preferredLanguages) -> String {
-        isPortuguese(preferredLanguages) ? "O app \(app) pediu uma confirmação: responda na janela dele."
-            : "\(app) is asking you to confirm: answer in its window."
+    static func itemAskedAboutByItsApplication(_ app: AppRef, preferredLanguages: [String] = Locale.preferredLanguages) -> String {
+        isPortuguese(preferredLanguages) ? "O app \(app.shownName(english: false)) pediu uma confirmação: responda na janela dele."
+            : "\(app.shownName(english: true)) is asking you to confirm: answer in its window."
     }
 
     /// Not called by a name that holds something private.

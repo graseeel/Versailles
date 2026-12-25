@@ -61,7 +61,8 @@ public enum CommonActionPolicy {
         case .wait, .activate, .openApplication: return !target.isSystemSecurityDialog
         case let .openURL(url): return !target.isSystemSecurityDialog && !urlCarriesPersonalData(url)
         // On Windows the system's own keys do not reach that window either.
-        case let .press(combo) where target.system == .windows && SuspiciousPagePolicy.isSystemKey(combo): return !target.isSystemSecurityDialog
+        case let .press(combo) where target.system == .windows && combo.isSystemKey
+            && combo.windowsCommand.map([.printScreen, .showDesktop, .startMenu].contains) != false: return !target.isSystemSecurityDialog
         default: break
         }
         // In a chat (the only flow is `.messaging`), typing the message is not the risky part; the
@@ -111,6 +112,8 @@ public enum CommonActionPolicy {
     public static func isCommonShortcut(_ combo: KeyCombo, in app: AppRef? = nil, webPage: Bool = false) -> Bool {
         let key = combo.key
         let modifiers = combo.modifiers
+        // Cmd+H and Cmd+M, by what they do on Windows.
+        if let command = combo.windowsCommand { return [.hideApp, .minimizeWindow].contains(command) }
         if modifiers == [.command] {
             if KnownApplications.isFileManager(app?.bundleID), ["o", "up", "down"].contains(key) { return false }
             return commandShortcuts.contains(key)

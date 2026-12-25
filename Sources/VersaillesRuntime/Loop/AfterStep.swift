@@ -39,7 +39,7 @@ enum AfterStep {
             return
         }
         if case let .press(key) = step.action, case let .press(following) = next.action, next.origin == .fastPath,
-           SuspiciousPagePolicy.isSystemKey(key), SuspiciousPagePolicy.isSystemKey(following) {
+           [key, following].allSatisfy({ $0.isSystemKey && $0.windowsCommand == nil }) {
             self = .goOn
             return
         }

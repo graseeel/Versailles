@@ -265,7 +265,6 @@ public final class WindowsInputDriver: InputDriver, @unchecked Sendable {
         case .press(var combo):
             if combo.key.hasPrefix("volume-") { await beforeVolumeKey() }
             try Self.refuseIfOutOfReach()
-            if try WindowsWindowPlacement.take(combo) { return }
             if combo.key == "return", combo.modifiers.isEmpty, try Self.insert("\r", into: Self.focusedWindow()) { return }
             if combo.key == "w", combo.modifiers == [.command], let front = foregroundWindow() {
                 let program = executableStem(ofPath: processExecutablePath(pid: front.pid) ?? "")
@@ -522,6 +521,9 @@ public final class WindowsInputDriver: InputDriver, @unchecked Sendable {
     ]
 
     static func pressInputs(_ combo: KeyCombo, agentTag: UInt) throws -> [INPUT] {
+        if let command = combo.windowsCommand, command.isDoneWithoutKeys {
+            throw VersaillesError.unsupported("No key does this on Windows: \(command.rawValue)")
+        }
         let chord = windowsChord(for: combo)
         // With the desktop or the taskbar in front, Alt+F4 asks to shut the computer down.
         if chord.key == "f4", chord.modifiers.contains(.option),
@@ -546,13 +548,14 @@ public final class WindowsInputDriver: InputDriver, @unchecked Sendable {
                 heldVirtualKeys.append(virtualKey)
             }
         }
-        if ["print-screen", "show-desktop"].contains(combo.key) { heldVirtualKeys.append(WORD(VK_LWIN)) }
         // .function has no Windows modifier key; it is dropped rather than
         // mapped to something unrelated.
         let stroke = try keyStroke(for: chord.key)
         // The key of this keyboard for a punctuation sign may only type it shifted (on the Brazilian keyboard, for
         // instance, a sign sits shifted on its key): pressing it plain would type the sign under it.
         if stroke.shift, !heldVirtualKeys.contains(WORD(VK_SHIFT)) { heldVirtualKeys.append(WORD(VK_SHIFT)) }
+        // The Windows key goes down only for what `WindowsCommand` names, and first of all: Shift with S alone would write a letter.
+        if let command = combo.windowsCommand, command != .startMenu { heldVirtualKeys.insert(WORD(VK_LWIN), at: 0) }
         for virtualKey in heldVirtualKeys {
             inputs.append(keyInput(virtualKey: virtualKey, agentTag: agentTag))
         }
@@ -589,7 +592,7 @@ public final class WindowsInputDriver: InputDriver, @unchecked Sendable {
             "grave": Self.punctuation("`", fallback: 0xC0),
             "media-play-pause": (0xB3, true, false), "media-next": (0xB0, true, false), "media-previous": (0xB1, true, false),
             "volume-up": (0xAF, true, false), "volume-down": (0xAE, true, false), "volume-mute": (0xAD, true, false),
-            "print-screen": (0x2C, true, false), "show-desktop": (0x44, false, false), "start-menu": (0x5B, true, false),
+            "print-screen": (0x2C, true, false), "start-menu": (0x5B, true, false),
         ]
         if let entry = named[canonicalKey] {
             return (WORD(entry.0), entry.1, entry.2)

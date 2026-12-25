@@ -123,6 +123,6 @@ extension KeyCombo {
     /// never on a field, so it needs no focused element either.
     var targetsFrontApplication: Bool {
         !isPaste && !DeletingKeyGuard.deletes(self)
-            && (!modifiers.isDisjoint(with: [.command, .control]) || KeyName(rawValue: key)?.isSystemKey == true)
+            && (!modifiers.isDisjoint(with: [.command, .control]) || isSystemKey)
     }
 }

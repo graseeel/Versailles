@@ -422,6 +422,11 @@ public final class WindowsAccessibilityReader: AccessibilityReader, @unchecked S
         return window.frame
     }
 
+    public func deletesForGood(in app: AppRef) async -> Bool {
+        guard KnownApplications.isExplorer(app.bundleID), let window = foregroundWindow(), window.pid == app.pid else { return false }
+        return versailles_win_explorer_has_no_bin(UnsafeMutableRawPointer(window.handle)) != 0
+    }
+
     /// The address and the title of the page a browser shows, for the safety gate. Never part of a snapshot. Under a dialog, the
     /// one of the window it belongs to.
     static func page(of app: AppRef) -> (url: URL, title: String)? {

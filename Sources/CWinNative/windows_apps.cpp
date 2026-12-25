@@ -15,6 +15,9 @@
 #include <shellapi.h>
 #include <shlobj.h>
 #include <shobjidl.h>
+#include <exdisp.h>
+#include <shlguid.h>
+#include <shlwapi.h>
 
 #include <cstdlib>
 #include <cstring>
@@ -44,9 +47,97 @@ std::wstring appID(IPropertyStore* store) {
     return out;
 }
 
+bool saysYes(const wchar_t* key, const wchar_t* name) {
+    DWORD value = 0, size = sizeof(value);
+    return RegGetValueW(HKEY_CURRENT_USER, key, name, RRF_RT_REG_DWORD, nullptr, &value, &size) == ERROR_SUCCESS && value != 0;
+}
+
+bool hasNoBin(const std::wstring& path) {
+    if (path.empty()) return false;
+    if (PathIsUNCW(path.c_str())) return true;
+    const int drive = PathGetDriveNumberW(path.c_str());
+    if (drive < 0) return false;
+    const wchar_t root[] = {static_cast<wchar_t>(L'A' + drive), L':', L'\\', 0};
+    const UINT kind = GetDriveTypeW(root);
+    if (kind == DRIVE_REMOVABLE || kind == DRIVE_REMOTE) return true;
+    // "Don't move files to the Recycle Bin", said for all of them or for this disk.
+    if (saysYes(L"Software\\Microsoft\\Windows\\CurrentVersion\\Policies\\Explorer", L"NoRecycleFiles")) return true;
+    wchar_t volume[64] = {};
+    if (!GetVolumeNameForVolumeMountPointW(root, volume, ARRAYSIZE(volume))) return false;
+    const std::wstring name = volume;
+    const size_t from = name.find(L'{'), to = name.find(L'}');
+    if (from == std::wstring::npos || to == std::wstring::npos || to < from) return false;
+    return saysYes((L"Software\\Microsoft\\Windows\\CurrentVersion\\Explorer\\BitBucket\\Volume\\" + name.substr(from, to - from + 1)).c_str(), L"NukeOnDelete");
+}
+
+std::wstring pathOf(IShellItem* item) {
+    PWSTR text = nullptr;
+    std::wstring out;
+    if (item && SUCCEEDED(item->GetDisplayName(SIGDN_FILESYSPATH, &text)) && text) out = text;
+    if (text) CoTaskMemFree(text);
+    return out;
+}
+
+// The list of files on show in a window of the Explorer, which may have others in tabs behind it.
+ComPtr<IFolderView2> filesOnShow(HWND window) {
+    ComPtr<IFolderView2> none;
+    HWND root = GetAncestor(window, GA_ROOT);
+    HWND tab = FindWindowExW(root, nullptr, L"ShellTabWindowClass", nullptr);
+    ComPtr<IShellWindows> windows;
+    long count = 0;
+    if (FAILED(CoCreateInstance(CLSID_ShellWindows, nullptr, CLSCTX_ALL, __uuidof(IShellWindows), ppv(windows))) || FAILED(windows->get_Count(&count))) return none;
+    for (long index = 0; index < count; ++index) {
+        VARIANT at;
+        VariantInit(&at);
+        at.vt = VT_I4;
+        at.lVal = index;
+        ComPtr<IDispatch> one;
+        ComPtr<IServiceProvider> services;
+        ComPtr<IShellBrowser> browser;
+        ComPtr<IShellView> view;
+        ComPtr<IFolderView2> files;
+        HWND own = nullptr;
+        if (windows->Item(at, one.out()) != S_OK || !one || FAILED(one->QueryInterface(__uuidof(IServiceProvider), ppv(services)))
+            || FAILED(services->QueryService(SID_STopLevelBrowser, __uuidof(IShellBrowser), ppv(browser))) || FAILED(browser->GetWindow(&own))
+            || (own != root && (!tab || own != tab))) continue;
+        if (SUCCEEDED(browser->QueryActiveShellView(view.out())) && view && SUCCEEDED(view->QueryInterface(__uuidof(IFolderView2), ppv(files)))) return files;
+    }
+    return none;
+}
+
 } // namespace
 
 extern "C" {
+
+int versailles_win_path_has_no_bin(const char* path_utf8) {
+    try {
+        return path_utf8 && hasNoBin(wideFromUtf8(path_utf8)) ? 1 : 0;
+    } catch (...) {
+        return 0;
+    }
+}
+
+int versailles_win_explorer_has_no_bin(void* window) {
+    try {
+        useCOM();
+        ComPtr<IFolderView2> files = filesOnShow(static_cast<HWND>(window));
+        if (!files) return 0;
+        ComPtr<IShellItemArray> chosen;
+        DWORD count = 0;
+        // Of many, one that would be gone is enough: they are nearly always of one folder.
+        if (files->GetSelection(FALSE, chosen.out()) == S_OK && chosen && SUCCEEDED(chosen->GetCount(&count)) && count > 0) {
+            for (DWORD index = 0; index < count && index < 20; ++index) {
+                ComPtr<IShellItem> item;
+                if (SUCCEEDED(chosen->GetItemAt(index, item.out())) && hasNoBin(pathOf(item.get()))) return 1;
+            }
+            return 0;
+        }
+        ComPtr<IShellItem> folder;
+        return SUCCEEDED(files->GetFolder(__uuidof(IShellItem), ppv(folder))) && hasNoBin(pathOf(folder.get())) ? 1 : 0;
+    } catch (...) {
+        return 0;
+    }
+}
 
 char* versailles_win_window_app_id(void* window) {
     try {

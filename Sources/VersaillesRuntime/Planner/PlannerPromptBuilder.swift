@@ -46,7 +46,7 @@ public struct PlannerPromptConfiguration: Hashable, Sendable {
         reasoningEffort: String? = nil,
         stopSequences: [String] = [],
         searchSites: [SearchSite] = SearchSites.standard,
-        isWindows: Bool = false
+        isWindows: Bool = HostSystem.current == .windows
     ) {
         self.snapshotTokenBudget = snapshotTokenBudget
         self.promptTokenBudget = promptTokenBudget
@@ -409,8 +409,8 @@ public struct PlannerPromptBuilder: Sendable {
 
     private static let windowsRule = """
 
-        - This computer runs Windows, not macOS: use Windows shortcuts. home and end go to the ends of a line, ctrl+home and ctrl+end to those of a text; f2 renames, f11 is full screen, alt+f4 closes the app. The key delete is Backspace and forward-delete is Del.
-        - There is no Windows key here, and ctrl does not replace it. Three keys do its work: press print-screen saves a picture of the whole screen in Pictures, press show-desktop shows the desktop, press start-menu opens the Start menu. To start an app write open "NAME" (files: open "explorer"; Windows settings: open "Settings"). To lock the computer or open the Run window, write only this one line, with the reason in the user's language: cannot "REASON"
+        - This computer runs Windows, not macOS: use Windows shortcuts. home and end go to the ends of a line, ctrl+home and ctrl+end to those of a text; ctrl+y does again what was undone, f11 is full screen, alt+f4 closes the app. The key delete is Backspace and forward-delete is Del. With a file selected in File Explorer: return opens it, f2 lets its name be typed, ctrl+c and then ctrl+v make a copy beside it (ctrl+d deletes it), forward-delete sends it to the Recycle Bin, alt+return shows its properties, alt+up opens the folder it is in.
+        - There is no Windows key here, and ctrl does not replace it. What it does has names of its own, each written alone after press: print-screen saves a picture of the whole screen in Pictures, capture-area takes one of a part of it, show-desktop shows the desktop, start-menu opens the Start menu, search-windows its search, all-windows shows every window, desktop-left and desktop-right change desktop, emoji-panel shows the emoji. The window in front: hide-app, minimize-window, maximize-window, window-left and window-right (half of the screen). lock-screen locks the computer. To start an app write open "NAME" (files: open "explorer"; Windows settings: open "Settings"). To open the Run window, write only this one line, with the reason in the user's language: cannot "REASON"
         """
 
     private static let closingLine = "Write the streaming plan lines now."

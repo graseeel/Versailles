@@ -2,6 +2,7 @@ import Foundation
 import Testing
 import VersaillesCore
 import VersaillesPlatform
+import CWinNative
 import WinSDK
 @testable import VersaillesWindows
 
@@ -26,7 +27,8 @@ private final class TouchedWindow: @unchecked Sendable {
         return CloseDesktop(desktop)
     }()
 
-    init(withField: Bool = false) {
+    /// `isSizable`: with the frame of an ordinary window, which can be made larger and smaller.
+    init(withField: Bool = false, isSizable: Bool = false) {
         className = "VersaillesTouchedWindow-\(UUID().uuidString)"
         let ready = DispatchSemaphore(value: 0)
         Thread.detachNewThread { [self] in
@@ -43,7 +45,7 @@ private final class TouchedWindow: @unchecked Sendable {
                     return DefWindowProcW(window, message, wide, long)
                 }
                 RegisterClassW(&kind)
-                window = CreateWindowExW(DWORD(WS_EX_TOPMOST), name.baseAddress, wideString("Versailles test"), DWORD(WS_POPUP) | DWORD(WS_VISIBLE) | DWORD(WS_MINIMIZEBOX),
+                window = CreateWindowExW(DWORD(WS_EX_TOPMOST), name.baseAddress, wideString("Versailles test"), (isSizable ? DWORD(WS_OVERLAPPEDWINDOW) : DWORD(WS_POPUP) | DWORD(WS_MINIMIZEBOX)) | DWORD(WS_VISIBLE),
                                          200, 200, 400, 300, nil, nil, GetModuleHandleW(nil), nil)
                 if let window { TouchedWindow.table.withLock { TouchedWindow.byHandle[handleValue(window)] = self } }
                 if withField {
@@ -256,6 +258,98 @@ extension WindowsPillTests {
             guard let front = foregroundWindow() else { return false }
             return pads().contains { handleValue($0.handle) == handleValue(front.handle) && !IsIconic($0.handle) }
         })
+    }
+
+    /// What no key of Windows does: from the middle of the screen, from the whole of it and from the taskbar.
+    @Test func aWindowIsPlacedOnEachHalfAndFillsTheScreen() async throws {
+        typealias Apps = WindowsWindowPlacement
+        let window = TouchedWindow(isSizable: true), handle: HWND = try #require(window.window)
+        defer { window.close() }
+        var monitor = MONITORINFO()
+        monitor.cbSize = DWORD(MemoryLayout<MONITORINFO>.size)
+        #expect(GetMonitorInfoW(MonitorFromWindow(handle, DWORD(MONITOR_DEFAULTTONEAREST)), &monitor))
+        let area = monitor.rcWork, middle = area.left + (area.right - area.left) / 2
+        func seen() -> RECT {
+            var frame = RECT()
+            _ = DwmGetWindowAttribute(handle, DWORD(DWMWA_EXTENDED_FRAME_BOUNDS.rawValue), &frame, DWORD(MemoryLayout<RECT>.size))
+            return frame
+        }
+        func covers(_ left: LONG, _ right: LONG) -> Bool {
+            let frame = seen()
+            return abs(frame.left - left) <= 2 && abs(frame.right - right) <= 2 && abs(frame.top - area.top) <= 2 && abs(frame.bottom - area.bottom) <= 2
+        }
+        #expect(await Apps.place(handle, onTheRight: false))
+        #expect(await window.settles { covers(area.left, middle) }, "\(seen()) in \(area)")
+        #expect(await Apps.maximize(handle) && IsZoomed(handle))
+        #expect(await Apps.place(handle, onTheRight: true) && !IsZoomed(handle))
+        #expect(await window.settles { covers(middle, area.right) }, "\(seen()) in \(area)")
+        #expect(await Apps.minimize([handle]) && IsIconic(handle))
+        #expect(await Apps.place(handle, onTheRight: false) && !IsIconic(handle))
+        #expect(await window.settles { covers(area.left, middle) }, "\(seen()) in \(area)")
+
+        // One of a single size stays as it is, and whoever asked is told.
+        let fixed = TouchedWindow()
+        defer { fixed.close() }
+        #expect(await !Apps.maximize(fixed.window) && !IsZoomed(fixed.window))
+        #expect(await !Apps.place(fixed.window, onTheRight: true))
+    }
+
+    /// The whole of it over another program, as a step does it.
+    @Test func anotherProgramIsMinimizedFilledAndHidden() async throws {
+        _ = apps.readAgain()
+        func pads() -> [WindowInfo] {
+            applicationWindows().filter { executableStem(ofPath: processExecutablePath(pid: $0.pid) ?? "").lowercased() == "notepad" }
+        }
+        let already = Set(pads().map { handleValue($0.handle) })
+        let pad = try await apps.open(application: "Notepad")
+        defer {
+            for window in pads() where !already.contains(handleValue(window.handle)) { PostMessageW(window.handle, UINT(WM_CLOSE), 0, 0) }
+        }
+        #expect(await settles { !WindowsApplicationController.windows(of: pad).isEmpty })
+        try await apps.perform(.maximizeWindow, in: pad)
+        #expect(WindowsApplicationController.windows(of: pad).contains { IsZoomed($0.handle) })
+        try await apps.perform(.minimizeWindow, in: pad)
+        #expect(WindowsApplicationController.windows(of: pad).contains { IsIconic($0.handle) })
+        try await apps.activate(pad)
+        try await apps.perform(.hideApp, in: pad)
+        #expect(WindowsApplicationController.windows(of: pad).allSatisfy { IsIconic($0.handle) })
+        // What is typed is not done to a window, and an application that shows none has nothing to do it to.
+        await #expect(throws: VersaillesError.self) { try await apps.perform(.allWindows, in: pad) }
+        await #expect(throws: VersaillesError.self) { try await apps.perform(.minimizeWindow, in: AppRef(bundleID: #"c:\nada\nada.exe"#, name: "nada", pid: 0)) }
+    }
+
+    /// A disk of this computer has a bin, and a folder of the network has none. Nothing is deleted.
+    @Test func theExplorerSaysWhereAFileWouldGo() async throws {
+        #expect(versailles_win_path_has_no_bin(#"C:\Windows\notepad.exe"#) == 0)
+        #expect(versailles_win_path_has_no_bin(#"\\servidor\contas\Aluguel.pdf"#) == 1)
+        #expect(versailles_win_path_has_no_bin("") == 0 && versailles_win_path_has_no_bin(nil) == 0)
+
+        func explorers() -> [WindowInfo] { applicationWindows().filter { windowClass($0.handle) == "CabinetWClass" } }
+        let already = Set(explorers().map { handleValue($0.handle) })
+        func opened() -> WindowInfo? { explorers().first { !already.contains(handleValue($0.handle)) } }
+        defer { if let window = opened() { PostMessageW(window.handle, UINT(WM_CLOSE), 0, 0) } }
+        for (folder, hasNoBin) in [(FileManager.default.temporaryDirectory.path.replacingOccurrences(of: "/", with: "\\"), false), (#"\\localhost\C$\Windows"#, true)] {
+            var isDirectory: ObjCBool = false
+            // The second one needs the share of the disk, which not every account opens.
+            guard FileManager.default.fileExists(atPath: folder, isDirectory: &isDirectory), isDirectory.boolValue else {
+                #expect(hasNoBin, "\(folder) is not there")
+                continue
+            }
+            try await openFolder(folder)
+            #expect(await settles { opened() != nil })
+            let window = try #require(opened())
+            #expect(await settles { (versailles_win_explorer_has_no_bin(UnsafeMutableRawPointer(window.handle)) != 0) == hasNoBin }, "\(folder)")
+            PostMessageW(window.handle, UINT(WM_CLOSE), 0, 0)
+            #expect(await settles { opened() == nil })
+        }
+        #expect(versailles_win_explorer_has_no_bin(nil) == 0)
+    }
+
+    private func openFolder(_ path: String) async throws {
+        let process = Process()
+        process.executableURL = URL(fileURLWithPath: #"C:\Windows\explorer.exe"#)
+        process.arguments = [path]
+        try process.run()
     }
 
     private func settles(_ isDone: () -> Bool) async -> Bool {

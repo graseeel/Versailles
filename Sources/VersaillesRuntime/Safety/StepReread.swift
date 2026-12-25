@@ -11,20 +11,39 @@ public struct StepReread: Sendable, Hashable {
     public var selectedText = StepSurroundings.SelectedText.unknown
     /// In the list that takes the key, the items out of sight too.
     public var selectedItems: StepSurroundings.SelectedItems?
+    /// What the step deletes goes to no bin (`AccessibilityReader.deletesForGood`).
+    public var hasNoBin = false
 
     public init(
         isSomethingWritten: Bool? = nil, selectedText: StepSurroundings.SelectedText = .unknown,
-        selectedItems: StepSurroundings.SelectedItems? = nil
+        selectedItems: StepSurroundings.SelectedItems? = nil, hasNoBin: Bool = false
     ) {
         self.isSomethingWritten = isSomethingWritten
         self.selectedText = selectedText
         self.selectedItems = selectedItems
+        self.hasNoBin = hasNoBin
     }
 
     /// Asks what `action` needs, which for most is nothing: a text or a list about to change, and the fields around a button that
     /// answers when the reading left something out.
     public static func of(
         _ action: Action, on snapshot: AccessibilitySnapshot, with reader: any AccessibilityReader, of system: HostSystem = .current
+    ) async -> StepReread? {
+        var again = await told(action, on: snapshot, by: reader, of: system)
+        let deletes = switch action {
+        case let .press(combo): DeletingKeyGuard.deletes(combo, on: snapshot, of: system)
+        case let .performElementAction(_, name): AskedDeletion.deletes(name)
+        default: false
+        }
+        if deletes, await reader.deletesForGood(in: snapshot.app) {
+            again = again ?? StepReread()
+            again?.hasNoBin = true
+        }
+        return again
+    }
+
+    private static func told(
+        _ action: Action, on snapshot: AccessibilitySnapshot, by reader: any AccessibilityReader, of system: HostSystem
     ) async -> StepReread? {
         switch action {
         case let .click(.element(id), .left, 1), let .performElementAction(id, "AXPress"):

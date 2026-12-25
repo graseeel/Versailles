@@ -3,8 +3,11 @@ import Foundation
 extension KeyCombo {
     /// What is typed on Windows for a command named in the Mac's words, as the rest of the app and the safety gate name it:
     /// `cmd+q` is Alt+F4 there. One table for the keyboard and for what a question says will be pressed.
+    ///
+    /// What only the Windows key does is told by the key that goes with it (`WindowsCommand.pressedWithTheWindowsKey`).
     package var typedOnWindows: (key: String, modifiers: Set<Modifier>) {
-        switch (key, modifiers) {
+        if let pressed = windowsCommand?.pressedWithTheWindowsKey { return pressed }
+        return switch (key, modifiers) {
         case ("f", [.command, .control]): ("f11", [])
         case ("q", [.command]): ("f4", [.option])
         // The key that throws a file away: "delete" is Backspace there, which goes back a folder, or takes a word with Ctrl.
@@ -14,7 +17,6 @@ extension KeyCombo {
         case ("down", [.command]): ("end", [.control])
         case ("left-bracket", [.command]): ("left", [.option])
         case ("right-bracket", [.command]): ("right", [.option])
-        case ("show-desktop", []): ("d", [])
         default: (key, modifiers)
         }
     }
@@ -43,9 +45,9 @@ extension KeyCombo {
     }
 
     private func writtenOnWindows(english: Bool) -> String {
+        if let command = windowsCommand, command.isDoneWithoutKeys { return command.told(english: english) }
         let typed = typedOnWindows
-        // The Windows key goes down only with these two, which have no other way.
-        var parts: [String] = ["print-screen", "show-desktop"].contains(key) ? ["Windows"] : []
+        var parts: [String] = windowsCommand.map { $0 != .startMenu } == true ? ["Windows"] : []
         // Cmd is Ctrl there, and there is no fn.
         if typed.modifiers.contains(.control) || typed.modifiers.contains(.command) { parts.append("Ctrl") }
         if typed.modifiers.contains(.option) { parts.append("Alt") }

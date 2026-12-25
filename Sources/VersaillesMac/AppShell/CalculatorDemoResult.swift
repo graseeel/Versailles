@@ -33,14 +33,15 @@ public enum CalculatorDemoResult: Sendable {
         return .succeeded
     }
 
-    /// By what the system says it is, never by its name on the screen. Windows says the program: the one of the Store, or the older one
-    /// that opens it. When the package does not tell its program, it says the package, with the mark of who made it.
+    /// By what the system says it is, never by its name on the screen. Windows says the program: the one of the Store, the older one
+    /// that opens it, or the one of the editions without the Store. When the package does not tell its program, it says the package,
+    /// with the mark of who made it.
     static func isCalculator(_ bundleID: String?, on system: HostSystem = .current) -> Bool {
         switch system {
         case .mac: return bundleID == "com.apple.calculator"
         case .windows:
             let last = bundleID?.lowercased().split(separator: "\\").last.map(String.init)
-            return ["calculatorapp.exe", "calculator.exe", "calc.exe", "microsoft.windowscalculator_8wekyb3d8bbwe!app"].contains(last)
+            return ["calculatorapp.exe", "calculator.exe", "calc.exe", "win32calc.exe", "microsoft.windowscalculator_8wekyb3d8bbwe!app"].contains(last)
         }
     }
 

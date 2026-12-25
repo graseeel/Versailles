@@ -12,6 +12,8 @@ import VersaillesTestSupport
         let windows = [
             #"c:\program files\windowsapps\microsoft.windowscalculator_11.2_x64__8wekyb3d8bbwe\calculatorapp.exe"#, #"C:\Windows\System32\calc.exe"#,
             #"shell:appsfolder\microsoft.windowscalculator_8wekyb3d8bbwe!app"#,
+            // Where Windows has no Store, the Start menu opens this one.
+            #"{1AC14E77-02E7-4E5D-B744-2EB1AE5198B7}\win32calc.exe"#,
         ]
         for program in windows {
             #expect(CalculatorDemoResult.isCalculator(program, on: .windows) && !CalculatorDemoResult.isCalculator(program, on: .mac), "\(program)")

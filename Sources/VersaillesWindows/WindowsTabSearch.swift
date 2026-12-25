@@ -3,6 +3,7 @@ import Foundation
 import VersaillesCore
 import VersaillesPlatform
 import VersaillesRuntime
+import WinSDK
 
 /// The titles of the tabs open in a browser window: read from its UI Automation tab strip without opening anything,
 /// falling back to a classic menu when the app exposes tabs there.
@@ -87,10 +88,14 @@ public struct WindowsTabSearchMenu: MenuCommandPressing, Sendable {
 
     private let menu: any MenuCommandPressing
     private let input: any InputDriver
+    private let lastOneLeaves: @Sendable (AppRef) async -> Void
 
     public init(menu: any MenuCommandPressing = WindowsMenuCommand(), input: any InputDriver = WindowsInputDriver()) {
-        self.menu = menu
-        self.input = input
+        self.init(menu: menu, input: input, lastOneLeaves: WindowsTabSearchSurface.panelLeaves)
+    }
+
+    init(menu: any MenuCommandPressing, input: any InputDriver, lastOneLeaves: @escaping @Sendable (AppRef) async -> Void) {
+        (self.menu, self.input, self.lastOneLeaves) = (menu, input, lastOneLeaves)
     }
 
     public func pressMenuItem(titledAnyOf titles: [String], in app: AppRef, timeout: Duration) async -> MenuCommandOutcome {
@@ -98,6 +103,7 @@ public struct WindowsTabSearchMenu: MenuCommandPressing, Sendable {
         if classic != .notPressed { return classic }
         guard Self.isTabSearchCommand(titles), Self.supportsTabSearchShortcut(app),
               let combo = try? KeyCombo(key: "a", modifiers: [.command, .shift]) else { return .notPressed }
+        await lastOneLeaves(app)
         do {
             try await input.execute(.press(combo))
             return .pressed
@@ -271,13 +277,14 @@ public struct WindowsTabSearchSurface: TabSearchSurface, Sendable {
     /// nothing is touched while it is not seen open.
     public func putBack(in app: AppRef) async {
         guard let section = reading.openedSection else { return }
-        if !reading.mayMoveKeys { _ = await settles { await openList(in: app) == nil } }
+        if !reading.mayMoveKeys { _ = await Self.settles { await openList(in: app) == nil } }
         var list = await openList(in: app)
         let isReopened = list == nil
         if isReopened {
+            await leaves(app)
             guard await isInFront(app), let open = try? KeyCombo(key: "a", modifiers: [.command, .shift]),
                   (try? await input.execute(.press(open))) != nil else { return }
-            _ = await settles {
+            _ = await Self.settles {
                 list = await openList(in: app)
                 return list != nil
             }
@@ -290,7 +297,18 @@ public struct WindowsTabSearchSurface: TabSearchSurface, Sendable {
         for _ in 0..<2 {
             guard await isInFront(app), await openList(in: app) != nil else { return }
             try? await input.execute(.press(escape))
-            if await settles({ await openList(in: app) == nil }) { return }
+            if await Self.settles({ await openList(in: app) == nil }) { return }
+        }
+    }
+
+    public func leaves(_ app: AppRef) async { await Self.panelLeaves(app) }
+
+    /// With the animations of Windows on, the panel stays in front while it fades, a fifth of a second or more, and the keys sent
+    /// meanwhile are lost. It is a window of its own, that belongs to the one of the browser.
+    static func panelLeaves(_ app: AppRef) async {
+        _ = await settles {
+            guard let front = foregroundWindow(), front.pid == app.pid else { return true }
+            return GetWindow(front.handle, UINT(GW_OWNER)) == nil
         }
     }
 
@@ -299,7 +317,7 @@ public struct WindowsTabSearchSurface: TabSearchSurface, Sendable {
         guard await returnTheKeys(in: list), let all = try? KeyCombo(key: "a", modifiers: [.command]), let delete = try? KeyCombo(key: "delete", modifiers: []),
               (try? await input.execute(.press(all))) != nil, (try? await input.execute(.press(delete))) != nil else { return false }
         var elements: [Holder] = [], header: Holder?
-        _ = await settles {
+        _ = await Self.settles {
             elements = Self.elements(of: list)
             header = elements.first { $0.role == "Button" && $0.name == section }
             return header != nil
@@ -307,10 +325,10 @@ public struct WindowsTabSearchSurface: TabSearchSurface, Sendable {
         guard let header else { return false }
         if !Self.isListed(section, in: elements) { return true }
         guard versailles_uia_perform(header.id, "AXCollapse") == 0 else { return false }
-        return await settles { !Self.isListed(section, in: Self.elements(of: list)) }
+        return await Self.settles { !Self.isListed(section, in: Self.elements(of: list)) }
     }
 
-    private func settles(_ isDone: () async -> Bool) async -> Bool {
+    private static func settles(_ isDone: () async -> Bool) async -> Bool {
         for _ in 0..<40 {
             if await isDone() { return true }
             try? await Task.sleep(for: .milliseconds(20))

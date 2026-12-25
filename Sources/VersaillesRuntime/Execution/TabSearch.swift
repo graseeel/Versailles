@@ -31,10 +31,13 @@ public protocol TabSearchSurface: Sendable {
     func send(_ primitive: InputPrimitive) async throws
     /// The search is over, however it ended: what it changed in the app's own list goes back to how it was.
     func putBack(in app: AppRef) async
+    /// Returns once what the search showed has left the screen and the keys go to the window again.
+    func leaves(_ app: AppRef) async
 }
 
 public extension TabSearchSurface {
     func putBack(in app: AppRef) async {}
+    func leaves(_ app: AppRef) async {}
 }
 
 /// How one search of the open tabs ended, for the log: counts, time and a tag, never a title or a name.
@@ -123,11 +126,13 @@ public struct TabSearch: Sendable {
         } catch {
             await putBack(in: app)
             if let field { await dismiss(field, in: app) }
+            await leaves(app)
             throw error
         }
         await putBack(in: app)
         // Left open: nothing was chosen, the search could not be used, or Return did not take.
         if let field, report.end != .switched { await dismiss(field, in: app) }
+        await leaves(app)
         let spent = (clock.now() - started).components
         report.milliseconds = Int(spent.seconds * 1000 + spent.attoseconds / 1_000_000_000_000_000)
         onReport?(report)
@@ -271,6 +276,10 @@ public struct TabSearch: Sendable {
     /// Runs apart from the request, which may be cancelled by now.
     private func putBack(in app: AppRef) async {
         await Task.detached { [surface] in await surface.putBack(in: app) }.value
+    }
+
+    private func leaves(_ app: AppRef) async {
+        await Task.detached { [surface] in await surface.leaves(app) }.value
     }
 
     /// Escape, and once more for a field whose first one only empties it. Runs apart from the request, which may

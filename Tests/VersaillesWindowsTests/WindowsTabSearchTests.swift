@@ -72,6 +72,15 @@ struct WindowsTabSearchTests {
         #expect(input.pressed.allSatisfy { $0.key == "a" && $0.modifiers == [.command, .shift] })
     }
 
+    @Test func theShortcutWaitsForTheLastSearchToLeave() async {
+        let input = RecordingInput(), pressedBefore = Locked<[Int]>([])
+        let menu = WindowsTabSearchMenu(menu: WindowsMenuCommand(read: { _ in nil }, press: { _, _ in .refused }), input: input,
+                                        lastOneLeaves: { _ in pressedBefore.update { $0.append(input.pressed.count) } })
+        let edge = AppRef(bundleID: #"c:\program files (x86)\microsoft\edge\application\msedge.exe"#, name: "Microsoft Edge", pid: 10)
+        #expect(await menu.pressMenuItem(titledAnyOf: TabSearch.titles, in: edge, timeout: .milliseconds(100)) == .pressed)
+        #expect(pressedBefore.value == [0] && input.pressed.count == 1)
+    }
+
     @Test func isInPageDistinguishesRealPagesFromChromiumInternalSearch() {
         let field = WindowsTabSearchSurface.Holder(id: "f", name: "Search tabs", role: "Edit", label: nil, value: nil, web: false)
         let realPage = WindowsTabSearchSurface.Holder(id: "w1", name: "Example", role: "Document", label: nil, value: "https://example.com/", web: true)

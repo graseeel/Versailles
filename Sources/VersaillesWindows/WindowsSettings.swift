@@ -321,7 +321,7 @@ public actor WindowsSettings {
 
     /// What only made sense while the window was open.
     private func close() async {
-        if welcome { closeWelcome() }
+        if welcome { await closeWelcome() }
         welcome = false
         closeVoice()
         closeShortcut()

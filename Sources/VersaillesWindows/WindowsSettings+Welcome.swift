@@ -228,7 +228,7 @@ extension WindowsSettings {
         _ = await flow.refreshDecisionKeyStatus()
         welcomeState.state = await flow.currentState()
         welcomeState.descriptor = await flow.currentDescriptor()
-        if !welcomeState.revisiting { try? await flow.persist() }
+        await persistWelcomeIfAllowed()
     }
 
     /// Called after a voice model or online speech changes in step 3.
@@ -239,10 +239,10 @@ extension WindowsSettings {
         welcomeState.descriptor = await flow.currentDescriptor()
     }
 
-    func closeWelcome() {
+    func closeWelcome() async {
         cancelWelcomeTasks()
-        if !welcomeState.revisiting, let flow = welcomeState.flow {
-            Task { try? await flow.persist() }
+        if !welcomeState.revisiting {
+            await persistWelcomeIfAllowed()
         }
         welcomeState.spokenPhase = .idle
         setSpokenTestActive(false)
@@ -297,12 +297,15 @@ extension WindowsSettings {
 
     private func persistWelcomeIfAllowed() async {
         guard let flow = welcomeState.flow else { return }
+        var stateToSave = await flow.currentState()
+        if let diskRecords = (try? onboardingStore.loadIfPresent())?.providerConnectionRecords, !diskRecords.isEmpty {
+            stateToSave.providerConnectionRecords = diskRecords
+        }
         if !welcomeState.revisiting {
-            try? await flow.persist()
-        } else if (await flow.currentState()).currentStep == .completed {
+            try? onboardingStore.save(stateToSave)
+        } else if stateToSave.currentStep == .completed {
             // Revisiting: only write onboarding.json once the person reaches completion.
-            let finalState = await flow.currentState()
-            try? onboardingStore.save(finalState)
+            try? onboardingStore.save(stateToSave)
         }
     }
 
@@ -348,6 +351,7 @@ extension WindowsSettings {
                                            "Save a decision key or choose Use Local-Only Mode.")
                 return
             }
+            await closeProviders()
             try? await flow.advance()
             if shortcut.inForce == nil { startShortcut() }
         case .shortcutAndDemo where !welcomeState.showingDemo:
@@ -391,6 +395,7 @@ extension WindowsSettings {
         }
 
         guard step.order > 0 else { return }
+        if step == .providers { await closeProviders() }
         let previous = OnboardingStep.allOrdered[step.order - 1]
         try? await flow.goTo(step: previous)
         await persistWelcomeIfAllowed()
@@ -406,6 +411,7 @@ extension WindowsSettings {
         case .voice:
             try? await flow.skipCurrentStep()
         case .providers:
+            await closeProviders()
             try? await flow.skipCurrentStep()
             _ = outside.sessionPartsChanged()
         case .shortcutAndDemo where welcomeState.showingDemo:

@@ -19,26 +19,7 @@ TurnRouterEngine.menuCommand: T53
 TurnRouterEngine.tabSearch: T55
 
 [3 eyes]
-AccessibilityQuery.controlsOnly: T12
-AccessibilityQuery.record: T12
-AccessibilityQuery.sweep: T12
-AccessibilityQuery.unlimited: T12
-AccessibilityReader.address(of:): T13
-AccessibilityReader.isAnotherControl(at:inside:): T18
-AccessibilityReader.place(_:in:): T17
-AccessibilityReader.selectedRange(in:holding:): T17
-AccessibilityReader.selection(in:): T16
-AccessibilityReader.surroundings(of:): T14
-AccessibilityReader.textFields(around:): T15
-AccessibilityReader.windowCover(over:): T18
-AccessibilityReader.windowCover(overFrontWindowOf:): T18
-AccessibilitySnapshot.pageFingerprint: T11
-AccessibilitySnapshot.windowIdentity: T11
-ElementSelection: T16
 ElementSigns.isLoaded: T10
-ScreenTree: T15
-TextPlacement: T17
-WindowCover: T18
 
 [3b picture]
 
@@ -170,6 +151,7 @@ FailureReportSending: A85
 TextModelWait: A86
 
 [does not apply]
+AccessibilityQuery.unlimited: UI Automation goes on from where it stopped, so no part of a page starts from its first element again.
 AgentTestRecorder.finish(paidCallLimitExceeded:): The Mac writes the default in full.
 AgentTestRecorder.finish(paidCalls:): The Mac writes the default in full.
 HardwareInfo.efficiencyCores: Only a line of the command tool reads it.
@@ -192,6 +174,7 @@ ParakeetTranscribing.read(_:words:): This recognizer takes no list of words: the
 PlatformProviderFactories: What the Mac adds to the common ones is Apple's voice.
 ProviderRegistry.register(): The voice of this computer goes in front of the ones over the internet in `makeVoice`, and not in the registry.
 SafetyStepGate.taintTracker: Each gate makes its own, and each session has its own gate, as on the Mac.
+ScreenTree: UI Automation is asked for the page and what is inside it by itself, and keeps no list to look them up in.
 ScreenSource.isCaptureAllowed: There is no permission to take a picture. A screen out of reach says so in `ScreenSource.outOfReach`.
 ScreenSource.prepareCapture(_:): There is no permission to ask for, and nothing that is slow to start.
 SessionCoordinator.endUtterance(): The session has the microphone, and not the panel, so it knows where the words ended.

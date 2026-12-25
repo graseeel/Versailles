@@ -1,4 +1,5 @@
 import VersaillesCore
+import VersaillesPlatform
 import WinSDK
 
 /// A top-level window, with what tells the one a person works in from what only goes with it.
@@ -40,6 +41,28 @@ enum WindowChoice {
     static func popups(over window: TopLevelWindow, in windows: [TopLevelWindow]) -> [TopLevelWindow] {
         windows.prefix { $0.handle != window.handle }.filter { $0.pid == window.pid && $0.isShown && isPopup($0) }
     }
+
+    /// The windows over `home` that take the mouse, the front one first. `mouseTarget`: the window a click at a point would reach; what
+    /// lets it through covers nothing. `app`: who a window belongs to, nil for one of our own.
+    static func cover(
+        over home: TopLevelWindow, in windows: [TopLevelWindow], mouseTarget: (Point) -> UInt?, app: (TopLevelWindow) -> AppRef?
+    ) -> WindowCover {
+        let front = windows.prefix { $0.handle != home.handle }.filter(\.isShown), behind = windows.drop { $0.handle != home.handle }
+        let over = front.enumerated().filter { index, window in
+            guard let part = window.frame.intersection(home.frame), part.size.width > 0, part.size.height > 0 else { return false }
+            guard let hit = mouseTarget(part.center), hit != window.handle else { return true }
+            // Something behind it gets the click there.
+            return !(front[(index + 1)...] + behind).contains { $0.handle == hit }
+        }
+        return WindowCover(home: home.frame, windows: over.map(\.element).map { window in
+            // Over its own page a program shows palettes and also dialogs, which leave the window they belong to out of reach.
+            let asks = window.pid == home.pid && (window.className == "#32770" || window.owner == home.handle && !home.isEnabled)
+            return WindowCover.Window(frame: window.frame, app: app(window), asksForAnAnswer: asks || Self.asking.contains(window.className))
+        })
+    }
+
+    /// The questions of Windows itself: a permission, a password.
+    private static let asking: Set<String> = ["$$$Secure UAP Background Window", "Credential Dialog Xaml Host"]
 
     private static func isPopup(_ window: TopLevelWindow) -> Bool {
         if menus.contains(window.className) { return true }

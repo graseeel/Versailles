@@ -23,6 +23,8 @@ final class CalledVoiceIO: VoiceIO, @unchecked Sendable {
     private let isRequest: @Sendable (_ words: String, _ soundPlaying: Bool) async -> Bool
     /// Before the session gets words. False: the person types instead.
     private let wordsCount: @Sendable () -> Bool
+    /// A test run writes down all that the microphone brings, also what goes no further than here.
+    private let heard: (@Sendable (VoiceEvent) async -> Void)?
     private let lock = NSLock()
     private var opening = Next.answer
     private var held = false
@@ -35,11 +37,12 @@ final class CalledVoiceIO: VoiceIO, @unchecked Sendable {
 
     init(_ base: any WindowsRequestVoice, soundPlaying: @escaping @Sendable () async -> Bool = { false },
          isRequest: @escaping @Sendable (_ words: String, _ soundPlaying: Bool) async -> Bool = { _, _ in true },
-         wordsCount: @escaping @Sendable () -> Bool = { true }) {
+         wordsCount: @escaping @Sendable () -> Bool = { true }, heard: (@Sendable (VoiceEvent) async -> Void)? = nil) {
         self.base = base
         self.soundPlaying = soundPlaying
         self.isRequest = isRequest
         self.wordsCount = wordsCount
+        self.heard = heard
     }
 
     /// The person pressed the button: a conversation starts, and the next microphone to open is for their request.
@@ -70,6 +73,7 @@ final class CalledVoiceIO: VoiceIO, @unchecked Sendable {
     }
 
     private func pass(_ event: VoiceEvent) async -> VoiceEvent? {
+        await heard?(event)
         switch event {
         case .userSpeechStarted:
             let playing = await soundPlaying()

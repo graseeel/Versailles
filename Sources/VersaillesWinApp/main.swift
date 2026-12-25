@@ -14,6 +14,9 @@ import VersaillesProviders
 import VersaillesRuntime
 import VersaillesWindows
 
+// A test run (`VERSAILLES_AGENT_TEST=1`, see `AgentTestOptions`): its log goes to the report, so it comes before anything logs.
+let agentTest = WindowsAgentTest.asked()
+
 adoptWindowsLanguages()
 enablePerMonitorV2DPIAwareness()
 
@@ -26,12 +29,13 @@ let singleInstanceMutex = mutexName.withUnsafeBufferPointer { buffer in
 }
 _ = singleInstanceMutex
 if GetLastError() == ERROR_ALREADY_EXISTS {
+    agentTest?.endAsItIsOpenAlready()
     versailles_win_ui_open_running()
     exit(0)
 }
 
 let host = WindowsUIHost(enableShell: true)
-let assembly = WindowsSessionAssembly(uiHost: host, includeConsoleHostsAsOwn: false)
+let assembly = agentTest?.assembly(host) ?? WindowsSessionAssembly(uiHost: host, includeConsoleHostsAsOwn: false)
 let settings = WindowsSettings(assembly: assembly, host: host)
 
 // Microphone level drives the pill's listening animation.
@@ -85,6 +89,7 @@ host.onAction = { action in
 
 Task {
     await settings.start()
+    if let agentTest { return await agentTest.run(assembly, on: host) }
     await assembly.start()
     if await !assembly.hasEnabledProviders() { settings.open(welcome: true) }
 }

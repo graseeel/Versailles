@@ -53,6 +53,7 @@ public final class WindowsSessionAssembly: @unchecked Sendable {
     var screenState = ScreenState()
     /// The grammar of the session there is.
     var fastPath: FastPathEngine?
+    var test = TestHooks()
     private var rebuilding: Task<Void, Never>?
     private var needsRebuild = false
 
@@ -68,7 +69,7 @@ public final class WindowsSessionAssembly: @unchecked Sendable {
     ///     `uiHost`.
     ///   - secrets: defaults to Credential Manager chained over env vars.
     ///   - transport: what asks the providers; injectable for tests.
-    ///   - microphone: injectable for tests.
+    ///   - microphone: the device, or what a test plays in its place.
     public init(
         uiHost: WindowsUIHost? = nil,
         includeConsoleHostsAsOwn: Bool = true,
@@ -77,7 +78,7 @@ public final class WindowsSessionAssembly: @unchecked Sendable {
         secrets: (any SecretStore)? = nil,
         transport: any HTTPTransport = URLSessionTransport(),
         configurationStore: ConfigurationStore = ConfigurationStore(),
-        microphone: WindowsAudioInput = WindowsAudioInput()
+        microphone: any AudioInput = WindowsAudioInput()
     ) {
         self.uiHost = uiHost
         self.includeConsoleHostsAsOwn = includeConsoleHostsAsOwn
@@ -162,6 +163,7 @@ public final class WindowsSessionAssembly: @unchecked Sendable {
     private func buildSession() async {
         let coordinator = await makeSession()
         await follow(coordinator)
+        await watchForTest(coordinator)
         await coordinator.start(monitorVoice: true)
         sessionLock.withLock { (session, building) = (coordinator, nil) }
     }
@@ -175,7 +177,7 @@ public final class WindowsSessionAssembly: @unchecked Sendable {
         await stateLock.withLock { screenState.readingApplications }?.value
         let registry = await buildRegistry()
         var dependencies = SessionCoordinator.Dependencies(
-            router: await makeRouter(registry: registry),
+            router: await makeRouter(registry: stateLock.withLock { test.registry } ?? registry),
             gate: makeGate(),
             executor: makeExecutor(),
             observer: screenObserver,
@@ -229,10 +231,15 @@ public final class WindowsSessionAssembly: @unchecked Sendable {
     /// bar path uses `FastPathEngine.typedProviderID` so it is always
     /// addressed to the assistant).
     public func submitText(_ text: String) async {
+        guard let (transcript, session) = await typed(text) else { return }
+        await session.runTurn(transcript: transcript)
+    }
+
+    func typed(_ text: String) async -> (Transcript, SessionCoordinator)? {
         let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !trimmed.isEmpty else { return }
+        guard !trimmed.isEmpty else { return nil }
         await ensureSession()
-        guard let session = currentSession() else { return }
+        guard let session = currentSession() else { return nil }
         let now = Date()
         let transcript = Transcript(
             id: UUID(),
@@ -243,7 +250,7 @@ public final class WindowsSessionAssembly: @unchecked Sendable {
             updatedAt: now,
             providerID: FastPathEngine.typedProviderID
         )
-        await session.runTurn(transcript: transcript)
+        return (transcript, session)
     }
 
     /// Immediately interrupts the active turn or listening state.

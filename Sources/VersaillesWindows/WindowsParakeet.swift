@@ -147,13 +147,20 @@ typealias ParakeetHearing = @Sendable ([Float]) async throws -> ParakeetReading
 
 /// What is read while the person speaks comes from this computer or from nobody; a whole sentence may also come from the
 /// other recognizer.
-private struct ParakeetReader: ParakeetTranscribing {
+struct ParakeetReader: ParakeetTranscribing {
     let hear: ParakeetHearing
     let reserve: (any SpeechToTextProvider)?
     let locale: String
 
     func transcribe(_ samples: [Float]) async throws -> (text: String, confidence: Double?) {
         (WindowsParakeet.inLetters(of: locale, try await ParakeetOpening.read(samples, after: ParakeetOpening.words(in: locale), by: hear).text), nil)
+    }
+
+    /// What this computer plays, to compare it with the words of the microphone. After words in the language of the person it may
+    /// write nothing of a video in another one, and no words there would be proof that a person said these.
+    func readWhatPlayed(_ samples: [Float]) async throws -> ParakeetReading {
+        let said = try await read(samples)
+        return said.text.isEmpty ? try await hear(samples) : said
     }
 
     func read(_ samples: [Float]) async throws -> ParakeetReading {
@@ -212,7 +219,26 @@ enum ParakeetOpening {
         #endif
     }
 
+    /// In an open conversation what comes before the voice may be seconds of the room, or of what the canceller leaves of a film:
+    /// slower to read, and the film's words were read with the person's, or nothing at all. Where the voice starts, less half a
+    /// second; `quiet`: 30 dB below the loudest there is.
+    static func beforeTheVoice(in samples: [Float]) -> Int {
+        let window = 320, quiet: Float = 0.03
+        let levels = stride(from: 0, to: samples.count, by: window).map { start in
+            samples[start..<min(start + window, samples.count)].reduce(0) { $0 + $1 * $1 }
+        }
+        guard let loudest = levels.max(), let voice = levels.firstIndex(where: { $0 >= loudest * quiet * quiet }) else { return 0 }
+        return max(0, voice * window - 8_000)
+    }
+
     static func read(_ samples: [Float], after opening: [Float], by hear: ParakeetHearing) async throws -> ParakeetReading {
+        let before = beforeTheVoice(in: samples)
+        var reading = try await readAll(Array(samples[before...]), after: opening, by: hear)
+        reading.wordMarks = reading.wordMarks.map { $0 + before }
+        return reading
+    }
+
+    private static func readAll(_ samples: [Float], after opening: [Float], by hear: ParakeetHearing) async throws -> ParakeetReading {
         guard !opening.isEmpty, !samples.isEmpty, samples.count < longest else { return try await hear(samples) }
         let start = opening.count + silence
         let whole = try await hear(opening + [Float](repeating: 0, count: silence) + samples)

@@ -1,5 +1,9 @@
 import Testing
+#if os(Linux)
+@testable import VersaillesLinux
+#else
 @testable import VersaillesMac
+#endif
 
 @Suite("Audio: somebody near the Mac, or what was left of a song")
 struct NearbyVoiceTests {

@@ -130,10 +130,15 @@ let sharedWithWindows = [
     "CalledVoiceIO", "NameListening", "OpenConversation", "SettingsPage", "SoundOfTheName", "WindowsAudio", "WindowsOverlay", "WindowsParakeet", "WindowsProviderForm",
     "WindowsSessionAssembly", "WindowsSettings", "WindowsSharedSupport", "WindowsTextInserter", "WindowsVoiceModels",
 ].map { "VersaillesWindows/\($0).swift" }
+// And of the Mac layer, with the calls of Apple's Accelerate they make done by a small one of our own.
+let sharedHere = sharedWithWindows + ["CleanSpeech", "EchoCanceller", "NearbyVoice", "PlayedSilence", "VoiceEvidence"].map { "VersaillesMac/Audio/\($0).swift" }
 let sharedTests = ["CalledVoiceIO", "NameListening", "SoundOfTheName", "WindowsAudio", "WindowsParakeet", "WindowsSettings", "WindowsVoiceModels"].map { "VersaillesWindowsTests/\($0)Tests.swift" }
+    + ["CleanSpeech", "EchoCanceller", "NearbyVoice", "VoiceEvidence"].map { "VersaillesMacTests/Audio/\($0)Tests.swift" }
 if hasDesktopLibraries {
     targets += [
         .systemLibrary(name: "CLinux", path: "Sources/CLinux", pkgConfig: "libsecret-1"),
+        .target(name: "CLinuxAccelerate", path: "Sources/CLinuxAccelerate"),
+        .target(name: "Accelerate", dependencies: ["CLinuxAccelerate"], path: "Sources/LinuxAccelerate"),
         // The same calls the Windows layer makes, for the Swift files the two share, with what they do here behind them.
         .target(
             name: "CWinNative",
@@ -142,15 +147,16 @@ if hasDesktopLibraries {
             sources: ["linux", "name_sound.c", "parakeet.cpp"],
             linkerSettings: [.linkedLibrary("pulse"), .linkedLibrary("pulse-simple"), .linkedLibrary("sqlite3")]
         ),
-        .target(name: "VersaillesLinux", dependencies: ["VersaillesCore", "VersaillesPlatform", "VersaillesProviders", "VersaillesRuntime", "CLinux", "CWinNative"], path: "Sources", exclude: notShared(with: "VersaillesLinux", also: sharedWithWindows), sources: ["VersaillesLinux"] + shared + sharedWithWindows),
+        .target(name: "VersaillesLinux", dependencies: ["VersaillesCore", "VersaillesPlatform", "VersaillesProviders", "VersaillesRuntime", "Accelerate", "CLinux", "CWinNative"], path: "Sources", exclude: notShared(with: "VersaillesLinux", also: sharedHere), sources: ["VersaillesLinux"] + shared + sharedHere),
         .executableTarget(name: "versailles-linux", dependencies: ["VersaillesCore", "VersaillesPlatform", "VersaillesProviders", "VersaillesRuntime", "VersaillesLinux"], path: "Sources/versailles-linux"),
         .executableTarget(name: "VersaillesLinuxApp", dependencies: ["VersaillesCore", "VersaillesPlatform", "VersaillesRuntime", "VersaillesLinux"], path: "Sources/VersaillesLinuxApp"),
         .testTarget(
             name: "VersaillesLinuxTests",
             dependencies: ["VersaillesLinux", "VersaillesCore", "VersaillesPlatform", "VersaillesProviders", "VersaillesRuntime", "VersaillesTestSupport"],
             path: "Tests",
-            exclude: inside("", of: "Tests").filter { !["VersaillesLinuxTests", "VersaillesWindowsTests"].contains($0) }
-                + inside("VersaillesWindowsTests", of: "Tests").filter { !sharedTests.contains($0) },
+            exclude: ["", "VersaillesWindowsTests", "VersaillesMacTests", "VersaillesMacTests/Audio"].flatMap { inside($0, of: "Tests") }.filter { path in
+                path != "VersaillesLinuxTests" && !sharedTests.contains { $0.hasPrefix(path) }
+            },
             // And the tests of what the two systems share.
             sources: ["VersaillesLinuxTests"] + sharedTests
         ),

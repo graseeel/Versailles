@@ -49,10 +49,30 @@ struct NativeMicrophone: Sendable {
     typealias Handle = UnsafeMutableRawPointer
     var start: @Sendable (_ rate: Int32, _ channels: Int32, _ onChunk: versailles_win_audio_chunk_callback,
                           _ onError: versailles_win_audio_error_callback, _ context: UnsafeMutableRawPointer) -> Handle? = {
+        #if os(Linux)
+        RoomMicrophone.shared.start(rate: $0, channels: $1, onChunk: $2, onError: $3, context: $4)
+        #else
         versailles_win_audio_input_start($0, $1, $2, $3, $4)
+        #endif
     }
     /// Waits for the thread that listens.
-    var stop: @Sendable (Handle) -> Void = { versailles_win_audio_input_stop($0) }
+    var stop: @Sendable (Handle) -> Void = {
+        #if os(Linux)
+        RoomMicrophone.shared.stop($0)
+        #else
+        versailles_win_audio_input_stop($0)
+        #endif
+    }
+
+    /// Who said words heard over what this computer plays (`SessionCoordinator.Dependencies.measureVoice`), which `read` may have to
+    /// write down too. Nil: nobody can tell.
+    static func whoSaid(_ words: String, at times: [UInt64]?, read: ParakeetHearing?) async -> MeasuredVoice? {
+        #if os(Linux)
+        await RoomMicrophone.shared.played?.whoSaid(words, at: times, read: read)
+        #else
+        nil
+        #endif
+    }
 }
 
 struct NativeSpeakers: Sendable {

@@ -394,6 +394,7 @@ public final class WindowsSessionAssembly: @unchecked Sendable {
             },
             microphone: { NameMicrophone(tail: tail) },
             soundPlaying: { CoreAudioPlaybackProbe.anotherProcessIsAudible() },
+            whoSaid: { [weak self] in await self?.whoSaid([$0.phrase, $0.request].compactMap { $0 }.joined(separator: " "), at: $0.wordTimes) },
             isOrder: { [weak self, recentRequest] in
                 recentRequest.isAnswered(byName: $0) || self?.stateLock.withLock { self?.fastPath }?.isAnOrderHeardWrong($0) == true
             },
@@ -569,6 +570,7 @@ public final class WindowsSessionAssembly: @unchecked Sendable {
                     await NamedInFront.isNamed(words, by: accessibility)
                 }
             },
+            measure: { [weak self] in await self?.whoSaid($0.text, at: $0.wordTimes) },
             wordsCount: { [uiHost] in uiHost?.invocationGivesWay() ?? true })
         // While a request runs, the same microphone hears only what stops it, and over a question its answer. Only with a
         // recognizer on this computer: nobody asked for that sound to go anywhere.
@@ -607,6 +609,7 @@ public final class WindowsSessionAssembly: @unchecked Sendable {
             mediaPlayback: CoreAudioPlaybackProbe(),
             recentRequest: recentRequest
         )
+        dependencies.measureVoice = { [weak self] in await self?.whoSaid($0, at: $1) }
         #if os(Linux)
         dependencies.newItemMenuProbe = LinuxNewItemProbe()
         dependencies.openApplications = LinuxOpenApplications()
@@ -664,6 +667,14 @@ public final class WindowsSessionAssembly: @unchecked Sendable {
             if parakeet?.folder != folder { parakeet = folder.map { WindowsParakeet(folder: $0) } }
             return parakeet
         }
+    }
+
+    /// What played is read by the reader of the microphone: a video in another language becomes the same wrong words only when the
+    /// same one hears both.
+    private func whoSaid(_ words: String, at times: [UInt64]?) async -> MeasuredVoice? {
+        await NativeMicrophone.whoSaid(words, at: times, read: parakeetInUse().map {
+            ParakeetReader(hear: $0.read, reserve: nil, locale: Self.speechLocale()).readWhatPlayed
+        })
     }
 
     /// Says the answers when no provider does.
@@ -930,6 +941,7 @@ public final class WindowsSessionAssembly: @unchecked Sendable {
                                     providerID: "windows-parakeet", origin: call.origin, soundWhileSaid: call.soundWhileSaid,
                                     isJudgedRequest: call.isByTheSound)
         transcript.wordTimes = call.wordTimes
+        transcript.measured = call.measured
         await session.runTurn(transcript: transcript)
         return true
     }

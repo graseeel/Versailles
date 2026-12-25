@@ -131,6 +131,16 @@ void* versailles_linux_voice_load(const char* folder, const char* model);
 int versailles_linux_voice_say(void* handle, const int64_t* sounds, size_t count, float noise, float length, float noise_width,
                                int16_t** out_samples, size_t* out_count);
 void versailles_linux_voice_unload(void* handle);
+// 256 samples of the microphone, in one channel of 16 kHz, and what the computer played some moments before their echo, before
+// the volume of the loudspeaker: NULL when it did not come. `loudspeaker`: another number each time it is listened to again, 0
+// while nothing plays through any.
+typedef void (*versailles_linux_audio_compared_callback)(const int16_t* heard, const float* left, const float* right, float volume,
+                                                         int loudspeaker, void* context);
+// In the place of versailles_win_audio_input_start here; it is stopped in the same way.
+void* versailles_linux_audio_input_start(versailles_linux_audio_compared_callback on_block, versailles_win_audio_error_callback on_error,
+                                         void* context);
+// 0 once the person chose another microphone, or unplugged this one.
+int versailles_linux_audio_input_is_current(void* handle);
 #endif
 
 // --- Downloads --------------------------------------------------------------

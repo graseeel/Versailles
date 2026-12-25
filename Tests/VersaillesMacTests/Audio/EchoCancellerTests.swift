@@ -1,6 +1,10 @@
 import Foundation
 import Testing
+#if os(Linux)
+@testable import VersaillesLinux
+#else
 @testable import VersaillesMac
+#endif
 
 /// Short synthetic signals: "music" is colored noise with its own part in each speaker, the room is a delay, a few
 /// reflections and a tail, and the "voice" is a buzz with syllables.

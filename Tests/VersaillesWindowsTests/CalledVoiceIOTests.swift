@@ -76,6 +76,24 @@ struct CalledVoiceIOTests {
         #expect(await next()?.text == "para a minha irmã Joana")
     }
 
+    @Test("over what the computer plays, words count as in silence only when somebody in the room said them",
+          arguments: [MeasuredVoice.room, .silence, .partly, .loudspeaker, nil])
+    func whoSaidIt(who: MeasuredVoice?) async throws {
+        let source = Source()
+        let voice = CalledVoiceIO(source, soundPlaying: { true }, isRequest: { words, playing in words == "para" || !playing }, measure: { _ in who })
+        var events = voice.events.makeAsyncIterator()
+        voice.goOn()
+        try await voice.startListening(locale: "pt-BR", format: format)
+        source.say("abre o navegador")
+        source.say("para")
+        source.input.finish()
+        guard case let .transcript(heard)? = await events.next() else { Issue.record("no transcript"); return }
+        let isNear = who == .room || who == .silence
+        #expect(heard.text == (isNear ? "abre o navegador" : "para"))
+        guard isNear else { return }
+        #expect(heard.measured == who && heard.conversation == (who == .room ? .playing : .silence) && heard.isJudgedRequest == (who == .room))
+    }
+
     @Test("words heard while the person types do not reach the session")
     func typingWins() async throws {
         let source = Source(), typing = Flag(true)

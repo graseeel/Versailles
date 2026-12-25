@@ -15,6 +15,8 @@ actor NameListening {
         var recognizer: @Sendable () -> (any WakeRecognizer)?
         var microphone: @Sendable () -> any WakeAudioSource
         var soundPlaying: @Sendable () async -> Bool?
+        /// Of a call said over that.
+        var whoSaid: @Sendable (WakeActivation) async -> MeasuredVoice? = { _ in nil }
         /// "Versailles abriu notas", with an application called so.
         var isOrder: @Sendable (String) -> Bool = { _ in false }
         /// What knows the name by its sound, for when it is written as something else, and whether the grammar does words now.
@@ -193,8 +195,10 @@ actor NameListening {
         ending?.cancel()
         // The listener goes on without waiting for the request.
         Task { [app] in
-            // Over what this computer plays nobody knows whether a person said it, and a name nobody wrote is no proof.
-            let isProven = !call.isByTheSound || call.soundWhileSaid == false, opened = isProven ? await app.open(call) : false
+            var call = call
+            if call.soundWhileSaid != false { call.measured = await app.whoSaid(call) }
+            // Over what this computer plays a name nobody wrote is no proof that a person said it.
+            let isProven = !call.isByTheSound || call.soundWhileSaid == false || call.measured?.isSomebodyNear == true, opened = isProven ? await app.open(call) : false
             if !opened { app.hide() }
             rests()
         }

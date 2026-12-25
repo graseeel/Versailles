@@ -89,21 +89,22 @@ static void on_source(pa_context *context, const pa_source_info *info, int end, 
 }
 
 // The one the person chose, or any other real one.
-static int find_microphone(char name[256]) {
-    Server server = {0};
-    if (!enter(&server)) return 0;
+static int find_microphone(Server *server, char name[256]) {
     Defaults defaults = {0};
-    finish(&server, pa_context_get_server_info(server.context, on_server, &defaults));
+    finish(server, pa_context_get_server_info(server->context, on_server, &defaults));
     Microphone microphone = {.wanted = defaults.source};
-    finish(&server, pa_context_get_source_info_list(server.context, on_source, &microphone));
-    leave(&server);
+    finish(server, pa_context_get_source_info_list(server->context, on_source, &microphone));
     memcpy(name, microphone.name, 256);
     return name[0] != 0;
 }
 
 int versailles_win_has_microphone(void) {
     char name[256];
-    return find_microphone(name);
+    Server server = {0};
+    if (!enter(&server)) return 0;
+    const int found = find_microphone(&server, name);
+    leave(&server);
+    return found;
 }
 
 typedef struct { uint32_t *pids; int capacity, count, audible_only; } Processes;
@@ -115,11 +116,15 @@ static void add_process(Processes *found, pa_proplist *properties) {
 }
 
 // ponytail: a stream that is open and sends silence counts as heard; telling it apart takes listening to it.
+static int is_audible(const pa_sink_input_info *info) {
+    return !info->corked && !info->mute && !(info->has_volume && pa_cvolume_is_muted(&info->volume));
+}
+
 static void on_player(pa_context *context, const pa_sink_input_info *info, int end, void *data) {
     (void)context;
     Processes *found = data;
     if (end || !info || info->corked) return;
-    if (found->audible_only && (info->mute || (info->has_volume && pa_cvolume_is_muted(&info->volume)))) return;
+    if (found->audible_only && !is_audible(info)) return;
     // The sounds of clicks and warnings are nobody's music.
     const char *role = pa_proplist_gets(info->proplist, PA_PROP_MEDIA_ROLE);
     if (!role || strcmp(role, "event") != 0) add_process(found, info->proplist);
@@ -202,43 +207,176 @@ int versailles_win_set_output_volume(const char *name, float level) {
 
 typedef struct {
     atomic_int stop;
+    // The person has another one now.
+    atomic_int is_old;
     pthread_t thread;
-    int rate, channels;
-    versailles_win_audio_chunk_callback on_chunk;
+    versailles_linux_audio_compared_callback on_block;
     versailles_win_audio_error_callback on_error;
     void *context;
 } Input;
 
-static void hand_on(Input *input, const int16_t *samples, size_t count) {
-    double sum = 0;
-    for (size_t i = 0; i < count; ++i) sum += (double)samples[i] * samples[i];
-    input->on_chunk(samples, count, (float)(sqrt(sum / (double)count) / 32768.0), input->rate, input->channels, input->context);
+// What the computer plays, next to what the microphone hears. It is listened to only while something plays through a
+// loudspeaker; the sound server says when that begins, and nothing asks for it.
+enum { RATE = 16000, BLOCK = 256, AHEAD = 2 * BLOCK, PATIENCE = 8 * BLOCK, KEPT = 32 * BLOCK };
+
+typedef struct {
+    pa_stream *stream;
+    char sink[256];
+    // Something began, ended or changed, and maybe the microphone the person chose.
+    int look, chosen;
+    int64_t quiet_since;
+    float volume;
+    int loudspeaker;
+    // What played and waits for its echo, and what was heard and waits for what played.
+    float left[KEPT], right[KEPT];
+    int16_t heard[PATIENCE + BLOCK];
+    size_t played, waiting;
+    // To be thrown away as it comes: what it belongs with was handed on already.
+    size_t late;
+    int began;
+} Played;
+
+static void on_change(pa_context *context, pa_subscription_event_type_t type, uint32_t index, void *data) {
+    (void)context; (void)index;
+    Played *played = data;
+    played->look = 1;
+    if ((type & PA_SUBSCRIPTION_EVENT_FACILITY_MASK) == PA_SUBSCRIPTION_EVENT_SERVER) played->chosen = 1;
+}
+
+static void on_sound(pa_context *context, const pa_sink_input_info *info, int end, void *data) {
+    (void)context;
+    if (!end && info && is_audible(info)) *(int *)data = 1;
+}
+
+// The oldest that waits goes on.
+static void go_on(Input *input, Played *played, int is_compared) {
+    input->on_block(played->heard, is_compared ? played->left : NULL, is_compared ? played->right : NULL, played->volume,
+                    played->stream ? played->loudspeaker : 0, input->context);
+    if (is_compared) {
+        played->played -= BLOCK;
+        memmove(played->left, played->left + BLOCK, played->played * sizeof(float));
+        memmove(played->right, played->right + BLOCK, played->played * sizeof(float));
+    }
+    played->waiting -= BLOCK;
+    memmove(played->heard, played->heard + BLOCK, played->waiting * sizeof(int16_t));
+}
+
+static void stop_comparing(Played *played) {
+    if (played->stream) {
+        pa_stream_disconnect(played->stream);
+        pa_stream_unref(played->stream);
+    }
+    played->stream = NULL;
+    played->played = played->late = 0;
+    played->began = 0;
+    played->quiet_since = 0;
+}
+
+static void look_at_what_plays(Server *server, Played *played) {
+    Defaults defaults = {0};
+    Output output = {0};
+    int sounds = 0;
+    finish(server, pa_context_get_sink_input_info_list(server->context, on_sound, &sounds));
+    if (sounds) finish(server, pa_context_get_server_info(server->context, on_server, &defaults));
+    if (defaults.sink[0]) finish(server, pa_context_get_sink_info_by_name(server->context, defaults.sink, on_sink, &output));
+    const float volume = output.found && !output.muted ? (float)pa_sw_volume_to_linear(pa_cvolume_max(&output.volume)) : 0;
+    if (!(volume > 0) || output.headphones) {
+        if (played->stream && !played->quiet_since) played->quiet_since = now_ms();
+        return;
+    }
+    played->quiet_since = 0;
+    if (strcmp(played->sink, defaults.sink) != 0) {
+        stop_comparing(played);
+        memcpy(played->sink, defaults.sink, sizeof played->sink);
+    }
+    played->volume = volume;
+    if (played->stream) return;
+    // The two sounds do not begin together, each time by a little more or less.
+    ++played->loudspeaker;
+    char monitor[sizeof defaults.sink + 8];
+    strcat(strcpy(monitor, defaults.sink), ".monitor");
+    const pa_sample_spec format = {.format = PA_SAMPLE_FLOAT32NE, .rate = RATE, .channels = 2};
+    const pa_buffer_attr sizes = {.maxlength = (uint32_t)-1, .tlength = (uint32_t)-1, .prebuf = (uint32_t)-1, .minreq = (uint32_t)-1,
+                                  .fragsize = BLOCK * 2 * sizeof(float)};
+    played->stream = pa_stream_new(server->context, "Own sound", &format, NULL);
+    if (played->stream && pa_stream_connect_record(played->stream, monitor, &sizes, PA_STREAM_DONT_MOVE | PA_STREAM_ADJUST_LATENCY) < 0)
+        stop_comparing(played);
+}
+
+static void take_what_played(Played *played) {
+    while (played->stream && pa_stream_get_state(played->stream) == PA_STREAM_READY && pa_stream_readable_size(played->stream) > 0) {
+        const float *piece = NULL;
+        size_t size = 0;
+        if (pa_stream_peek(played->stream, (const void **)&piece, &size) < 0 || !size) break;
+        // What is heard now is compared with what plays a little later: an echo never comes before its sound, however the two
+        // are delivered.
+        if (!played->began) played->late = played->waiting < AHEAD ? AHEAD - played->waiting : 0;
+        played->began = 1;
+        for (size_t i = 0; i < size / (2 * sizeof(float)); ++i) {
+            if (played->late) { --played->late; continue; }
+            // Nobody took it for half a second.
+            if (played->played == KEPT) played->played = 0;
+            played->left[played->played] = piece ? piece[2 * i] : 0;
+            played->right[played->played++] = piece ? piece[2 * i + 1] : 0;
+        }
+        pa_stream_drop(played->stream);
+    }
+    if (played->stream && !PA_STREAM_IS_GOOD(pa_stream_get_state(played->stream))) stop_comparing(played);
+}
+
+static void compare(Input *input, Played *played, const int16_t *samples) {
+    if (played->quiet_since && now_ms() - played->quiet_since > 3000) stop_comparing(played);
+    memcpy(played->heard + played->waiting, samples, BLOCK * sizeof *samples);
+    played->waiting += BLOCK;
+    while (played->waiting >= BLOCK) {
+        const int is_compared = played->played >= BLOCK;
+        // The microphone never waits long for the other sound.
+        if (!is_compared && played->began && played->waiting < PATIENCE) return;
+        if (!is_compared && played->began) played->late += BLOCK;
+        go_on(input, played, is_compared);
+    }
 }
 
 static void *listen_to_microphone(void *data) {
     Input *input = data;
-    char name[256];
+    Played *played = calloc(1, sizeof *played);
+    char name[256], chosen[256];
     Server server = {0};
     pa_stream *stream = NULL;
-    int entered = 0, heard = 0;
-    const size_t count = (size_t)input->rate / 50 * (size_t)input->channels, whole = count * sizeof(int16_t); // 20 ms
     size_t filled = 0;
-    int16_t *samples = malloc(whole);
-    if (samples && find_microphone(name)) entered = enter(&server);
-    if (entered) {
-        const pa_sample_spec format = {.format = PA_SAMPLE_S16NE, .rate = (uint32_t)input->rate, .channels = (uint8_t)input->channels};
+    int16_t samples[BLOCK];
+    const int entered = played && enter(&server);
+    int heard = 0;
+    if (entered && find_microphone(&server, name)) {
+        const pa_sample_spec format = {.format = PA_SAMPLE_S16NE, .rate = RATE, .channels = 1};
         const pa_buffer_attr sizes = {.maxlength = (uint32_t)-1, .tlength = (uint32_t)-1, .prebuf = (uint32_t)-1, .minreq = (uint32_t)-1,
-                                      .fragsize = (uint32_t)whole};
+                                      .fragsize = sizeof samples};
         stream = pa_stream_new(server.context, "Voice", &format, NULL);
         // Not moved: when a microphone is unplugged, the sound server would go on with what the computer itself plays, and a
         // video would be taken for the person. The library's simple way to record cannot say so.
         heard = stream && pa_stream_connect_record(stream, name, &sizes, PA_STREAM_DONT_MOVE | PA_STREAM_ADJUST_LATENCY) >= 0;
+    }
+    if (heard) {
+        played->look = 1;
+        pa_context_set_subscribe_callback(server.context, on_change, played);
+        pa_operation *asked = pa_context_subscribe(server.context, PA_SUBSCRIPTION_MASK_SINK_INPUT | PA_SUBSCRIPTION_MASK_SINK
+                                                   | PA_SUBSCRIPTION_MASK_SERVER, NULL, NULL);
+        if (asked) pa_operation_unref(asked);
     }
     // A microphone sends sound all the time, silence too. One that is gone just stops, and nobody says so; a wireless one takes
     // a while to begin.
     int64_t deadline = now_ms() + 5000;
     while (heard && !atomic_load(&input->stop)) {
         heard = turn(&server, deadline) && PA_STREAM_IS_GOOD(pa_stream_get_state(stream));
+        if (heard && played->chosen) {
+            played->chosen = 0;
+            if (find_microphone(&server, chosen) && strcmp(chosen, name) != 0) atomic_store(&input->is_old, 1);
+        }
+        if (heard && played->look) {
+            played->look = 0;
+            look_at_what_plays(&server, played);
+        }
+        if (heard) take_what_played(played);
         while (heard && pa_stream_get_state(stream) == PA_STREAM_READY && pa_stream_readable_size(stream) > 0) {
             const char *piece = NULL;
             size_t size = 0;
@@ -246,13 +384,13 @@ static void *listen_to_microphone(void *data) {
             if (!heard || !size) break;
             deadline = now_ms() + 1000;
             for (size_t read = 0; read < size && !atomic_load(&input->stop);) {
-                const size_t part = size - read < whole - filled ? size - read : whole - filled;
+                const size_t part = size - read < sizeof samples - filled ? size - read : sizeof samples - filled;
                 // A hole in the recording has a length and no sound.
                 if (piece) memcpy((char *)samples + filled, piece + read, part);
                 else memset((char *)samples + filled, 0, part);
                 read += part;
-                filled = (filled + part) % whole;
-                if (!filled) hand_on(input, samples, count);
+                filled = (filled + part) % sizeof samples;
+                if (!filled) compare(input, played, samples);
             }
             pa_stream_drop(stream);
         }
@@ -260,29 +398,29 @@ static void *listen_to_microphone(void *data) {
     // After a stop nobody is there to hear of it.
     if (!heard && input->on_error && !atomic_load(&input->stop))
         input->on_error(1, "audio input", input->context);
+    if (played) stop_comparing(played);
     if (stream) {
         pa_stream_disconnect(stream);
         pa_stream_unref(stream);
     }
     if (entered) leave(&server);
-    free(samples);
+    free(played);
     return NULL;
 }
 
-void *versailles_win_audio_input_start(int rate, int channels, versailles_win_audio_chunk_callback on_chunk,
-                                    versailles_win_audio_error_callback on_error, void *context) {
-    if (rate <= 0 || !on_chunk) return NULL;
-    Input *input = calloc(1, sizeof *input);
+void *versailles_linux_audio_input_start(versailles_linux_audio_compared_callback on_block, versailles_win_audio_error_callback on_error,
+                                         void *context) {
+    Input *input = on_block ? calloc(1, sizeof *input) : NULL;
     if (!input) return NULL;
-    input->rate = rate;
-    input->channels = channels > 0 ? channels : 1;
-    input->on_chunk = on_chunk;
+    input->on_block = on_block;
     input->on_error = on_error;
     input->context = context;
     if (pthread_create(&input->thread, NULL, listen_to_microphone, input) == 0) return input;
     free(input);
     return NULL;
 }
+
+int versailles_linux_audio_input_is_current(void *handle) { return !atomic_load(&((Input *)handle)->is_old); }
 
 void versailles_win_audio_input_stop(void *handle) {
     Input *input = handle;

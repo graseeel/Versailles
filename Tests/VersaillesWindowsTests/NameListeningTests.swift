@@ -43,20 +43,21 @@ struct NameListeningTests {
     }
 
     /// "Versailles, abre a calculadora", written as something else: the sound has the name, and what follows is asked. It is worth
-    /// less than the name written, and nothing over what this computer plays.
-    @Test(arguments: [false, true]) func theNameMayBeOnlyInTheSound(isPlaying: Bool) async throws {
-        let room = Room(hears: "Nessa abre a calculadora", nameScore: 0.95, isPlaying: isPlaying)
+    /// less than the name written, and nothing over what this computer plays, unless somebody in the room said it.
+    @Test(arguments: [(false, nil), (true, nil), (true, .partly), (true, .room)] as [(Bool, MeasuredVoice?)])
+    func theNameMayBeOnlyInTheSound(isPlaying: Bool, who: MeasuredVoice?) async throws {
+        let room = Room(hears: "Nessa abre a calculadora", nameScore: 0.95, isPlaying: isPlaying, who: who)
         await room.names.personReturned()
         await room.until { $0.isOpen }
         await room.readWhatPlays()
         room.speak()
-        if isPlaying {
+        if isPlaying, who != .room {
             await room.until { $0.opened == 2 }
             #expect(room.state.calls.isEmpty)
         } else {
             await room.until { !$0.calls.isEmpty }
             let call = try #require(room.state.calls.first)
-            #expect(call.request == "abre a calculadora" && call.isByTheSound && call.origin == .openMicrophone)
+            #expect(call.request == "abre a calculadora" && call.isByTheSound && call.origin == .openMicrophone && call.measured == who)
         }
         await room.names.stop()
     }
@@ -136,7 +137,7 @@ private final class Room: @unchecked Sendable {
     var state: State { lock.withLock { current } }
     func change(_ change: (inout State) -> Void) { lock.withLock { change(&current) } }
 
-    init(hears words: String, hasMicrophone: Bool = true, nameScore: Float? = nil, isPlaying: Bool = false) {
+    init(hears words: String, hasMicrophone: Bool = true, nameScore: Float? = nil, isPlaying: Bool = false, who: MeasuredVoice? = nil) {
         current.hasMicrophone = hasMicrophone
         tail = MicrophoneTail(now: { 0 }, soundPlaying: { isPlaying })
         var app = NameListening.App(
@@ -149,6 +150,7 @@ private final class Room: @unchecked Sendable {
             isResting: { [self] in !state.isBusy })
         app.settings = { [self] in WakeSettings(isEnabled: state.isOn, phrases: ["Versailles"]) }
         app.locale = { "pt-BR" }
+        app.whoSaid = { _ in who }
         app.nameSound = nameScore.map(SameScore.init)
         app.actsAtOnce = { $0.hasPrefix("abre ") }
         app.sleep = { [self] time in

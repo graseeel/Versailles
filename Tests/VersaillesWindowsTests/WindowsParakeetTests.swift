@@ -92,6 +92,19 @@ import VersaillesProviders
         }
     }
 
+    /// In an open conversation: ten seconds of what is left of a film, and then somebody.
+    @Test func whatComesLongBeforeTheVoiceIsNotRead() async throws {
+        let room = [Float](repeating: 0.002, count: 160_000), voice = [Float](repeating: 0.2, count: 16_000)
+        let read = try await ParakeetOpening.read(room + voice, after: []) { sound in
+            #expect(sound.count == 24_000)
+            return ParakeetReading(text: "Abre a janela.", wordMarks: [8_000, 12_000, 14_000, 24_000])
+        }
+        #expect(read.wordMarks == [160_000, 164_000, 166_000, 176_000])
+        // Somebody who speaks low at first is heard from the start.
+        #expect(ParakeetOpening.beforeTheVoice(in: voice.map { $0 / 10 } + voice) == 0)
+        #expect(ParakeetOpening.beforeTheVoice(in: []) == 0)
+    }
+
     @Test func eachWordHasTheMomentItWasSaid() {
         let reading = WindowsParakeet.reading(" abre o YouTube\n0.08 0.4 1.2 ", of: 24_000)
         #expect(reading.text == "abre o YouTube")

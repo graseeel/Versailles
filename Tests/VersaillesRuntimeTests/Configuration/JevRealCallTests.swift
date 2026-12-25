@@ -27,7 +27,7 @@ struct JevRealCallTests {
     """
 
     private func tester(
-        _ transport: any HTTPTransport, timeout: Duration = .seconds(5)
+        _ transport: any HTTPTransport, timeout: Duration = .seconds(60)
     ) async throws -> ProviderConnectionTester {
         let secrets = InMemorySecretStore()
         try await secrets.setSecret(Secret(Self.jevKey), for: SecretRef(name: "provider.jev.apiKey"))

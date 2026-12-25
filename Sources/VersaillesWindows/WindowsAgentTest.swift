@@ -162,6 +162,8 @@ extension WindowsSessionAssembly {
     struct TestHooks: Sendable {
         /// Decides and plans in the place of the providers of Settings. Who hears is still theirs.
         var registry: ProviderRegistry?
+        /// The whole router, for a test that proves the session connection without a model.
+        var router: (any TurnRouter)?
         /// In the place of the saved one, which stays as it is.
         var configuration: ProvidersConfiguration?
         /// The voice on this computer, even turned off in Settings, and nobody in its place when it fails.
@@ -364,11 +366,17 @@ final class WindowsAgentTestHost: AgentTestHost, AgentTestVoiceSurface {
     /// "Falar agora", in the tray, is the shortcut.
     func activateListening() { pressShortcut() }
 
-    // PORT: the listening for the name, in the same room (`AgentTestRoom`) as the request.
-    var listeningProblem: String? { "the listening for the name is not on Windows yet" }
+    /// The listening for the name, in the same room (`AgentTestRoom`) as the request.
+    func listenForTheName() { assembly.listenForTheNameForTest() }
+    var listeningProblem: String? { MainActor.assumeIsolated { assembly.wakeListeningProblem() } }
 
     private var isResting: Bool { [.idle, .interrupted, .error].contains(state) }
     var isIdle: Bool { !isOpening && isResting && !assembly.isConversing }
+
+    func isAtRest() async -> Bool {
+        guard isIdle else { return false }
+        return await assembly.wakeIsAtRest()
+    }
 
     func isQuiet() async -> Bool { !isOpening && !isBeingSaid && (isResting || state == .listening) }
 

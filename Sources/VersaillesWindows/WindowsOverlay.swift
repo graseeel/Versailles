@@ -54,6 +54,8 @@ public enum WindowsUIAction: Sendable, Equatable {
     case retryRequested
     /// The Windows clock, time zone or regional format changed.
     case systemTimeChanged
+    /// The person closed the microphone left open after a request.
+    case openWindowClosed
 
     public enum AnswerPointer: String, Sendable {
         case over, away, scrolled
@@ -190,6 +192,7 @@ public final class WindowsUIHost: @unchecked Sendable {
         case 20: action = .personReturned
         case 21: action = .showRequested
         case 22: action = .systemTimeChanged
+        case 23: action = .openWindowClosed
         default: return
         }
         let heard = lock.withLock { () -> (@Sendable (WindowsUIAction) -> Void)? in

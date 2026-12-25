@@ -1649,6 +1649,8 @@ void showState(UiEngine* e, int state, const std::string& title, const std::stri
         }
         hideInvocationBar(e);
     }
+    // The open microphone already says that it listens, with the time left (OpenMicrophonePill).
+    if (state == 1 && e->microphoneShown && e->micTotal > 0) return;
     if (state != 1) {
         hideMicrophone(e);
         e->liveWords.clear();
@@ -2645,10 +2647,13 @@ LRESULT CALLBACK microphoneProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lPara
         SetCursor(LoadCursorW(nullptr, reinterpret_cast<LPCWSTR>(IDC_HAND)));
         return TRUE;
     case WM_LBUTTONDOWN:
-        // A click anywhere on it closes the microphone.
+        // A click anywhere on it closes the microphone. In the open window nothing is under way to be stopped.
         if (!e) return 0;
-        hideMicrophone(e);
-        fireAction(e, 1, "");
+        {
+            const int action = e->micTotal > 0 ? 23 : 1;
+            hideMicrophone(e);
+            fireAction(e, action, "");
+        }
         return 0;
     case WM_DISPLAYCHANGE:
     case WM_SETTINGCHANGE:
@@ -3013,6 +3018,18 @@ void versailles_win_ui_overlay_live_words(void* handle, const char* words_utf8) 
         const std::wstring wide = wideFromUtf8(words);
         const bool inBar = e->invocationShown && e->invocationListening;
         const bool inPill = e->pillVisible.load() && e->pillState == 1 && !e->answerVisible;
+        if (!inBar && e->microphoneShown && e->micTotal > 0) {
+            e->micFace = wide.empty() ? 0 : 1;
+            e->micText = wide;
+            if (wide.empty()) {
+                e->micWords.clear();
+            } else {
+                updateLiveWords(e->micWords, wide, 283.0, dpiForWindow(e->microphoneHwnd) / 96.0f, now);
+                e->micWords.newest = true;
+            }
+            renderMicrophone(e);
+            return;
+        }
         if (wide.empty()) {
             e->liveWords.clear();
             if (inBar) {

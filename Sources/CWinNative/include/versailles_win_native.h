@@ -222,6 +222,7 @@ int versailles_win_set_output_volume(const char* device_id_utf8, float level);
 //  20 = the session was unlocked
 //  21 = a second launch: show the app
 //  22 = the Windows clock, zone or regional format changed
+//  23 = the open microphone was closed by its pill: the window ends, nothing is stopped
 typedef void (*versailles_win_ui_action_callback)(
     int action_id,
     const char* payload_utf8,

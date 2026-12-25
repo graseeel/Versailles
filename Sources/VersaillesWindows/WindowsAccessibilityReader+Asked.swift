@@ -7,8 +7,7 @@ import WinSDK
 
 // What is asked of the application itself for one element of the last reading, right before a step. Each answer is whole or it is none.
 extension WindowsAccessibilityReader {
-    /// The longest a look around a control may take, and the most fields a page or a window may have.
-    private static let around = Duration.milliseconds(400)
+    /// The most fields a page or a window may have.
     private static let mostFields = 100
 
     /// Whether `approved` still is what was approved: a page draws itself again all the time.
@@ -60,7 +59,7 @@ extension WindowsAccessibilityReader {
 
     public func surroundings(of approved: ScreenElement) async -> AccessibilitySnapshot? {
         guard let app = approved.app, isStillThere(approved),
-              let tree = WindowsNeighborhoodTree(around: approved.id, app: app, for: Self.around) else { return nil }
+              let tree = WindowsNeighborhoodTree(around: approved.id, app: app, for: longestLookAround) else { return nil }
         var walk = AccessibilityNeighborhoodWalk(control: approved.id.rawValue, in: tree)
         return walk.read(as: approved.id).map { AccessibilitySnapshot(app: app, windowTitle: nil, elements: $0, capturedAt: Date()) }
     }
@@ -69,8 +68,15 @@ extension WindowsAccessibilityReader {
 
     /// By the number `pin` gave the field, like `readWrittenField`.
     public func place(_ placement: TextPlacement, in element: ScreenElement) async throws -> TextSelection? {
-        guard !WrittenFieldReading.isSecure(rawRole: element.rawRole, subrole: element.subrole), let text = writing(in: element.id)?.lines.plain,
-              !WrittenFieldReading.isMasked(text) else { return nil }
+        guard !WrittenFieldReading.isSecure(rawRole: element.rawRole, subrole: element.subrole) else { return nil }
+        // A page tells where the cursor is only a moment after the field got the focus.
+        let until = ContinuousClock.now + .milliseconds(300)
+        var written = writing(in: element.id)
+        while written == nil, ContinuousClock.now < until {
+            try await Task.sleep(for: .milliseconds(20))
+            written = writing(in: element.id)
+        }
+        guard let text = written?.lines.plain, !WrittenFieldReading.isMasked(text) else { return nil }
         return TextPlacing(
             value: text, selected: { self.writing(in: element.id)?.selected }, selectedText: { self.writing(in: element.id)?.words },
             select: { self.select($0, in: element.id) }).put(placement)

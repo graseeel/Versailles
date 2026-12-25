@@ -43,6 +43,7 @@ public final class WindowsAccessibilityReader: AccessibilityReader, @unchecked S
         var scrolls: Bool
         var multiline: Bool
         var readOnly: Bool?
+        var takesText: Bool?
         var toggle: Int?
         /// Value, minimum and maximum.
         var range: [Double]?
@@ -52,6 +53,7 @@ public final class WindowsAccessibilityReader: AccessibilityReader, @unchecked S
             case help, label, description, selected, actions, framework, web, dialog, scrolls, multiline, toggle, range
             case automationID = "automation_id"
             case readOnly = "read_only"
+            case takesText = "takes_text"
             case className = "class_name"
         }
     }
@@ -91,10 +93,15 @@ public final class WindowsAccessibilityReader: AccessibilityReader, @unchecked S
             : [ProcessInfo.processInfo.processIdentifier])
     }
 
-    /// `ownProcessIDs` none: a test reads windows of its own.
-    init(includeConsoleHostsAsOwn: Bool, ownProcessIDs: Set<Int32>) {
+    /// The longest a look around a control may take. A page in Edge takes 0.1 s, and up to 0.7 s on a computer that is busy with
+    /// something else; with no answer the person is asked, which takes longer.
+    let longestLookAround: Duration
+
+    /// `ownProcessIDs` none: a test reads windows of its own. It gives a longer `longestLookAround` too, not to depend on the computer.
+    init(includeConsoleHostsAsOwn: Bool, ownProcessIDs: Set<Int32>, longestLookAround: Duration = .seconds(1)) {
         self.includeConsoleHostsAsOwn = includeConsoleHostsAsOwn
         self.ownProcessIDs = ownProcessIDs
+        self.longestLookAround = longestLookAround
     }
 
     private static func computeOwnProcessIDs() -> Set<Int32> {
@@ -554,6 +561,8 @@ public final class WindowsAccessibilityReader: AccessibilityReader, @unchecked S
         // wait after it is the full one, as on the Mac.
         if (element.role == "Button" || element.role == "SplitButton"),
            element.className.lowercased().contains("taskbar") { return "AXDockItem" }
+        // A part of a page that takes text and says nothing of what it is.
+        if element.role == "Group", element.takesText == true { return "AXTextArea" }
         return rawRole(controlType: element.role, isPage: element.web, isMultiline: element.multiline, scrolls: element.scrolls)
     }
 

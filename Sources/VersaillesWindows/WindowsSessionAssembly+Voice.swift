@@ -79,10 +79,18 @@ extension WindowsSessionAssembly {
     func connectVoice(to dependencies: inout SessionCoordinator.Dependencies) {
         dependencies.mediaPlayback = CoreAudioPlaybackProbe()
         dependencies.voiceFailureMessage = { [weak self] error in
-            self?.describeVoiceFailure(error)
+            guard let self, let trouble = self.voiceTrouble(for: error) else { return nil }
+            self.lastVoiceTrouble.keep(trouble)
+            return trouble.why
         }
         // PORT: `mayTakeWordsInDoubt`, together with the words in doubt of `CalledVoiceIO`.
         // PORT: `stopListener` and `measureVoice`, the microphone that hears "para" in a long action, and whether a voice was in the room.
+    }
+
+    /// The same `VoiceTrouble` Settings already keeps: why the voice failed, in the words of the pill.
+    public func voiceTrouble(for error: any Error, preferredLanguages: [String] = Locale.preferredLanguages) -> VoiceTrouble? {
+        guard let why = describeVoiceFailure(error, preferredLanguages: preferredLanguages) else { return nil }
+        return VoiceTrouble(why, isTheMicrophone: Self.isMicrophoneFailure(error))
     }
 
     /// Plain-language failure message for voice and microphone errors (replaces generic "Listening was interrupted.").
@@ -111,6 +119,20 @@ extension WindowsSessionAssembly {
             }
         }
         return nil
+    }
+
+    private static func isMicrophoneFailure(_ error: any Error) -> Bool {
+        if error is WindowsMicrophoneError { return true }
+        if let problem = error as? VoiceProblem, case .permissionMissing(.microphone) = problem { return true }
+        if let versailles = error as? VersaillesError {
+            switch versailles {
+            case .permissionDenied(.microphone): return true
+            case let .system(operation, _) where operation == "audio.input" || operation == "audio.input.start":
+                return true
+            default: return false
+            }
+        }
+        return false
     }
 
     func connectVoice(to configuration: inout SessionCoordinatorConfiguration) {

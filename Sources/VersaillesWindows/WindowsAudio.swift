@@ -47,11 +47,16 @@ final class LevelBroadcast: @unchecked Sendable {
 /// The calls that open the microphone and the speakers. A test puts its own in their place.
 struct NativeMicrophone: Sendable {
     typealias Handle = UnsafeMutableRawPointer
-    var start: @Sendable (_ rate: Int32, _ channels: Int32, _ onChunk: versailles_win_audio_chunk_callback,
+    /// There is one to open.
+    var isThere: @Sendable () -> Bool = { versailles_win_has_microphone() != 0 }
+    /// `piece`: ``WindowsAudioInput/init(piece:)``, in milliseconds.
+    var start: @Sendable (_ rate: Int32, _ channels: Int32, _ piece: Int32, _ onChunk: versailles_win_audio_chunk_callback,
                           _ onError: versailles_win_audio_error_callback, _ context: UnsafeMutableRawPointer) -> Handle? = {
-        versailles_win_audio_input_start($0, $1, $2, $3, $4)
+        versailles_win_audio_input_start($0, $1, $2, nil, nil, $3, $4, $5)
     }
-    /// Waits for the thread that listens.
+    /// In nanoseconds; 0 until it opened.
+    var latency: @Sendable (Handle) -> Int64 = { versailles_win_audio_input_latency($0) }
+    /// Waits for the thread that listens, which hands on first what was heard until then.
     var stop: @Sendable (Handle) -> Void = { versailles_win_audio_input_stop($0) }
 }
 
@@ -66,6 +71,8 @@ struct NativeSpeakers: Sendable {
 
 /// WASAPI microphone capture. `level` is a broadcast stream: every access
 /// returns an independent subscriber fed the same RMS values.
+///
+/// Each piece is stamped with the moment its last sample was heard, as the device tells it, on the clock of ``hostTimeNanos()``.
 public final class WindowsAudioInput: AudioInput, @unchecked Sendable {
     /// What the thread that listens hands on to.
     private final class Capture: Sendable {
@@ -79,13 +86,36 @@ public final class WindowsAudioInput: AudioInput, @unchecked Sendable {
     }
 
     private let device: NativeMicrophone
+    private let piece: Duration
     private let lock = NSLock()
     private var current: (handle: NativeMicrophone.Handle, capture: Capture)?
+    private var lastLatency: Int64 = 0
     private let levels = LevelBroadcast()
 
-    public convenience init() { self.init(device: NativeMicrophone()) }
+    /// `piece`: how much sound comes together, up to 100 ms. Zero is for a request: each piece as soon as the device has it. More is
+    /// for a microphone that stays open, so the recognizer receives fewer callbacks.
+    public convenience init(piece: Duration = .zero) { self.init(device: NativeMicrophone(), piece: piece) }
 
-    init(device: NativeMicrophone) { self.device = device }
+    init(device: NativeMicrophone, piece: Duration = .zero) { (self.device, self.piece) = (device, piece) }
+
+    // The capture thread borrows the callback context until stop returns.
+    deinit { stopCapture() }
+
+    /// This computer has one.
+    var isThere: Bool { device.isThere() }
+
+    /// Now, on the clock of the `AudioChunk.hostTimeNanos` that come from here. The one of the keys and of ``MicrophoneTail`` too: it
+    /// never jumps, as the time of day does when Windows sets it right.
+    public static func hostTimeNanos() -> UInt64 { versailles_win_host_time() }
+
+    /// Of the open microphone, or of the last one: whoever let go of the shortcut asks as it closes.
+    public var latency: Duration { .nanoseconds(lock.withLock { readLatency() }) }
+
+    /// With the lock held.
+    private func readLatency() -> Int64 {
+        if let current { lastLatency = max(0, device.latency(current.handle)) }
+        return lastLatency
+    }
 
     public var level: AsyncStream<Float> {
         levels.subscribe()
@@ -100,9 +130,11 @@ public final class WindowsAudioInput: AudioInput, @unchecked Sendable {
         }
         // Under the lock: a microphone that fails at once is told to a stop that finds what it has to end.
         let started = lock.withLock { () -> Bool in
-            guard let handle = device.start(
+            // A concurrent start may have claimed it while the old driver was closing. Never overwrite a live context.
+            guard current == nil, let handle = device.start(
                 Int32(config.format?.sampleRate ?? 16_000),
                 Int32(config.format?.channelCount ?? 1),
+                Int32(piece / .milliseconds(1)),
                 Self.chunkCallback,
                 Self.errorCallback,
                 Unmanaged.passUnretained(capture).toOpaque()
@@ -122,6 +154,7 @@ public final class WindowsAudioInput: AudioInput, @unchecked Sendable {
     private func stopCapture(_ only: Capture? = nil) {
         let ended = lock.withLock { () -> (handle: NativeMicrophone.Handle, capture: Capture)? in
             guard let current, only == nil || only === current.capture else { return nil }
+            _ = readLatency()
             self.current = nil
             return current
         }
@@ -131,7 +164,7 @@ public final class WindowsAudioInput: AudioInput, @unchecked Sendable {
         ended.capture.chunks.finish()
     }
 
-    private static let chunkCallback: versailles_win_audio_chunk_callback = { samples, sampleCount, rms, sampleRate, channels, context in
+    private static let chunkCallback: versailles_win_audio_chunk_callback = { samples, sampleCount, rms, sampleRate, channels, endedAt, context in
         guard let samples, let context else { return }
         let capture = Unmanaged<Capture>.fromOpaque(context).takeUnretainedValue()
         let format = AudioFormat(
@@ -140,7 +173,7 @@ public final class WindowsAudioInput: AudioInput, @unchecked Sendable {
             encoding: .pcmInt16
         )
         let data = Data(bytes: UnsafeRawPointer(samples), count: Int(sampleCount) * MemoryLayout<Int16>.size)
-        capture.chunks.yield(AudioChunk(format: format, data: data, hostTimeNanos: WindowsAudioInput.nowNanos()))
+        capture.chunks.yield(AudioChunk(format: format, data: data, hostTimeNanos: endedAt))
         capture.levels.broadcast(rms)
     }
 
@@ -151,10 +184,6 @@ public final class WindowsAudioInput: AudioInput, @unchecked Sendable {
         DispatchQueue.global().async {
             capture.chunks.finish(throwing: VersaillesError.system(operation: "audio.input", code: code))
         }
-    }
-
-    private static func nowNanos() -> UInt64 {
-        UInt64(Date().timeIntervalSince1970 * 1_000_000_000)
     }
 }
 
@@ -283,7 +312,7 @@ public final class WindowsSapiTextToSpeechProvider: TextToSpeechProvider, @unche
                     continuation.yield(AudioChunk(
                         format: format,
                         data: data,
-                        hostTimeNanos: UInt64(Date().timeIntervalSince1970 * 1_000_000_000)
+                        hostTimeNanos: WindowsAudioInput.hostTimeNanos()
                     ))
                     offset += count
                 }

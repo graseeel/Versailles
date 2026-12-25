@@ -39,7 +39,7 @@ struct WindowsAudioTests {
         let threadIsOver = DispatchSemaphore(value: 0)
         let (stops, stopped) = AsyncStream<Bool>.makeStream()
         let input = WindowsAudioInput(device: NativeMicrophone(
-            start: { _, _, _, onError, context in
+            start: { _, _, _, _, onError, context in
                 nonisolated(unsafe) let context = context
                 Thread.detachNewThread {
                     onError(8, nil, context)
@@ -47,6 +47,7 @@ struct WindowsAudioTests {
                 }
                 return UnsafeMutableRawPointer(bitPattern: 1)
             },
+            latency: { _ in 0 },
             stop: { _ in stopped.yield(threadIsOver.wait(timeout: .now() + 1) == .success) }))
         let heard = try await input.start(AudioInputConfiguration(voiceProcessing: false))
         await #expect(throws: VersaillesError.self) { for try await _ in heard {} }
@@ -54,7 +55,7 @@ struct WindowsAudioTests {
     }
 
     @Test(.timeLimit(.minutes(1))) func whatIsHeardEndsWhenTheMicrophoneIsStopped() async throws {
-        let input = WindowsAudioInput(device: NativeMicrophone(start: { _, _, _, _, _ in UnsafeMutableRawPointer(bitPattern: 1) }, stop: { _ in }))
+        let input = WindowsAudioInput(device: NativeMicrophone(start: { _, _, _, _, _, _ in UnsafeMutableRawPointer(bitPattern: 1) }, latency: { _ in 0 }, stop: { _ in }))
         let heard = try await input.start(AudioInputConfiguration(voiceProcessing: false))
         await input.stop()
         for try await _ in heard {}

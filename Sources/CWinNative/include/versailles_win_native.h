@@ -20,6 +20,7 @@
 // The SQLite that comes with Windows.
 #include <winsqlite/winsqlite3.h>
 
+#include "versailles_win_keys.h"
 #include "versailles_win_settings.h"
 
 #ifdef __cplusplus
@@ -61,23 +62,38 @@ int versailles_win_encode_image(
 void versailles_win_free(void* ptr);
 
 // --- WASAPI audio input ----------------------------------------------------
+// The performance counter in nanoseconds. Every moment told by this file is on it; it never jumps, as the time of day does.
+uint64_t versailles_win_host_time(void);
+
+// ended_at: when the last sample was heard, as the device tells it.
 typedef void (*versailles_win_audio_chunk_callback)(
     const int16_t* samples,
     size_t sample_count,
     float rms_level,
     int sample_rate,
     int channels,
+    uint64_t ended_at,
     void* context
 );
 typedef void (*versailles_win_audio_error_callback)(int32_t error_code, const char* message, void* context);
+// The microphone to open: an IMMDevice, with a reference for whoever opens it, or NULL when there is none.
+typedef void* (*versailles_win_microphone_finder)(void* context);
 
+// piece_ms: 0 tells each piece as it comes, 10 ms from most devices. More, up to 100, tells so much together: a microphone
+// that stays open crosses into Swift less often. find: NULL opens the microphone that Windows has for calls.
 void* versailles_win_audio_input_start(
     int target_sample_rate,
     int target_channels,
+    int piece_ms,
+    versailles_win_microphone_finder find,
+    void* find_context,
     versailles_win_audio_chunk_callback on_chunk,
     versailles_win_audio_error_callback on_error,
     void* context
 );
+// How late the open microphone is, in nanoseconds, as Windows tells it. 0 until it opened.
+int64_t versailles_win_audio_input_latency(void* handle);
+// Tells what was heard until now, and nothing after it returns.
 void versailles_win_audio_input_stop(void* handle);
 int versailles_win_has_microphone(void);
 

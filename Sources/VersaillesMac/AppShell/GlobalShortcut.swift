@@ -5,16 +5,6 @@ import Observation
 import VersaillesCore
 import VersaillesRuntime
 
-/// Where a press of the shortcut is. Hold to talk follows all three; a plain action only `released`.
-public enum ShortcutPhase: Equatable, Sendable {
-    /// Every key of the shortcut is down.
-    case pressed
-    /// They are all up again after a press (or the system says so after a release was lost).
-    case released
-    /// Another key, click or modifier joined in: the keys belonged to something else.
-    case cancelled
-}
-
 /// A single global shortcut: a Carbon hot key, or a modifier monitor when there is no ordinary key.
 /// Release triggers once even with keyboard repeat.
 @MainActor

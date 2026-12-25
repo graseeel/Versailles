@@ -38,6 +38,10 @@ enum WritingPlan: Hashable {
         let isThatOne = WritingRequest.isSame(asked.noun, as: text.noun) ?? true
         switch asked.kind {
         case .put: self = .type(text.whole, isThere ? .unlessThere(text.whole) : .ownLine)
+        // The words that are there are enough: no model.
+        case .remake where isThere && isThatOne && asked.layout?.of(text.whole) != nil:
+            let isTheirs = text.isOfThePerson || text.isDictated
+            self = .type(asked.layout?.of(text.whole) ?? text.whole, isTheirs ? .instead(of: text.whole) : .replacing(text.whole, from: text.start))
         case .remake where isThere && isThatOne && (text.isOfThePerson || text.isDictated || asked.isOfAPart):
             self = text.whole.utf16.count > Self.mostRevised ? .tooLong : .revise(text.whole)
         case .remake where isThere && isThatOne: self = .rewrite(text.whole, goingOn: false, .replacing(text.whole, from: text.start))
@@ -72,11 +76,18 @@ enum WritingPlan: Hashable {
     /// Nil when it is not surely about their text, and when the text has a secret in it, which no model reads. The model that sees the
     /// screen does what takes more than the words of the request, told of the text.
     private static func overTheirs(_ asked: WritingRequest, _ theirs: FieldText, in field: ScreenElement, on snapshot: AccessibilitySnapshot) -> WritingPlan? {
+        if let added = asked.added {
+            // Of the one they selected, when it is a list, else of all that is there. With none, the words are as any others.
+            let list = theirs.selection.flatMap { ListInText($0) == nil ? nil : $0 } ?? theirs.whole
+            guard isFreeToLeave(list), let new = ListInText(list)?.adding(added.items, atTheTop: added.isAtTheTop) else { return nil }
+            return .type(new, .instead(of: list))
+        }
         let named = asked.pointed ?? asked.noun, isATitle = WritingRequest.isTitle(asked.part)
         guard asked.isOfAText || asked.swapped != nil, asked.fits(theirs.whole, askedAs: ""),
               !WritingRequest.isTitle(named) || isATitle && !hasATitle(snapshot, besides: field) else { return nil }
         let text = asked.kind == .goOn ? before(theirs) : isATitle ? top(of: theirs.whole) : asked.isOfAPart ? around(asked, theirs) : theirs.selection ?? theirs.whole
-        guard isFreeToLeave(text) else { return nil }
+        // Windows and files are put in order too: only a text with something in it to be laid out is meant.
+        guard asked.layout?.fits(text) != false, isFreeToLeave(text) else { return nil }
         let isAll = TextPlacement.isAll(text, of: theirs.whole), toChange = asked.kind == .remake && isFreeToLeave(theirs.whole) ? WritingPlan.model(hint: hint(toChange: theirs.whole, in: field)) : nil
         // "Traduz isso", "esse e-mail", beside something else to read: only what is selected is surely meant.
         if theirs.selection == nil, asked.mayBeOf == .page || WritingRequest.sort(of: named) != nil, hasMoreToRead(snapshot, besides: field) { return nil }
@@ -85,6 +96,7 @@ enum WritingPlan: Hashable {
         // Nobody knows whether some of it is selected, which says nothing of a part they name; and a picture in the middle of the text
         // would be lost with it.
         guard theirs.selected != nil || asked.isOfAPart && isAll, !text.contains("\u{FFFC}") else { return toChange }
+        if let new = asked.layout?.of(text) { return .type(new, .instead(of: text)) }
         return text.utf16.count > mostRevised ? .tooLong : .revise(text)
     }
 

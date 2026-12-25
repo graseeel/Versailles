@@ -63,11 +63,15 @@ struct TextAsItWasTests {
         await desk.say("Volta como estava.")
         #expect(editor.text.trimmingCharacters(in: .newlines) == poem)
 
-        let list = "Compras: arroz, feijão e leite.", other = EditorOnScreen(list, corrections: .none), added = Desk(other, plans: ["press cmd+end\ntype \"macarrão\" focused\ndone"])
-        await added.say("bota macarrão no final")
-        #expect(other.text != list && other.text.hasPrefix(list) && other.text.hasSuffix("macarrão"))
-        await added.say("volta como estava")
-        #expect(other.text == list && added.model.requests.count == 1)
+        // By the planner in a text, and with no model in a list.
+        for (was, now, plans) in [("Fui à feira e esqueci a lista.", "Fui à feira e esqueci a lista. macarrão", ["press cmd+end\ntype \"macarrão\" focused\ndone"]),
+                                  ("Compras: arroz, feijão e leite.", "Compras: arroz, feijão, leite e macarrão.", [])] {
+            let other = EditorOnScreen(was, corrections: .none), added = Desk(other, plans: plans)
+            await added.say("bota macarrão no final")
+            #expect(other.text == now)
+            await added.say("volta como estava")
+            #expect(other.text == was && added.model.requests.count == plans.count)
+        }
     }
 
     /// The first version of a poem is a poem, and not the note as it was with none.
@@ -89,9 +93,9 @@ struct TextAsItWasTests {
     /// A value set by the system has no Command-Z, and goes back too.
     @Test func whatWasSetAtOnce() async {
         let list = "arroz, feijão, leite, café"
-        let editor = EditorOnScreen(list, corrections: .none), desk = Desk(editor, plans: ["set-value @e1 \"arroz\\nfeijão\\nleite\\ncafé\"\ndone"])
-        await desk.say("põe um embaixo do outro")
-        #expect(editor.text == "arroz\nfeijão\nleite\ncafé", "\(desk.notices) \(desk.steps)")
+        let editor = EditorOnScreen(list, corrections: .none), desk = Desk(editor, plans: ["set-value @e1 \"café, leite, feijão, arroz\"\ndone"])
+        await desk.say("bota essa lista ao contrário")
+        #expect(editor.text == "café, leite, feijão, arroz", "\(desk.notices) \(desk.steps)")
         await desk.say("volta como estava")
         #expect(editor.text == list && desk.asked.isEmpty)
     }

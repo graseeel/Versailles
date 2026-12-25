@@ -20,10 +20,10 @@ struct EndOfTextKeysTests {
 
     /// The model asks for the end of the text with the keys of another system, in a document that was just opened.
     @Test(arguments: ["cmd+end", "ctrl+end"]) func whatIsTypedNextGoesToTheEnd(_ keys: String) async {
-        let editor = EditorOnScreen(Self.list, corrections: .none), desk = Desk(editor, plans: ["press \(keys)\ntype \"macarrão\" focused\ndone"])
+        let note = "Fui à feira e esqueci a lista.", editor = EditorOnScreen(note, corrections: .none), desk = Desk(editor, plans: ["press \(keys)\ntype \"macarrão\" focused\ndone"])
         editor.goToTheTop()
         await desk.say("bota macarrão no final")
-        #expect(editor.text.hasPrefix(Self.list) && editor.text.hasSuffix("macarrão"), "\(editor.text)")
+        #expect(editor.text.hasPrefix(note) && editor.text.hasSuffix("macarrão"), "\(editor.text)")
     }
 
     @Test func whatIsTypedNextGoesToTheTop() async {

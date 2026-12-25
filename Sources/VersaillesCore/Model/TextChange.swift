@@ -106,7 +106,9 @@ public enum TextIntent: Hashable, Sendable {
         // "Bota sexta no lugar de amanhã", "coloca sexta onde tá amanhã".
         if says("no", "lugar") || says("em", "vez") || says("in", "place") || says("instead", "of")
             || ["ta", "esta", "tem", "diz", "it"].contains(where: { says("onde", $0) || says("where", $0) }) { return .correct }
-        let at = words.firstIndex(where: verbs.contains), verb = at.map { words[$0] }
+        // "Você pode pôr": with no accents it is written as the "por" of "um por linha".
+        let at = words.firstIndex(where: verbs.contains) ?? (["voce", "vc", "pode", "poderia", "consegue"].contains(words.first) ? words.firstIndex(of: "por") : nil)
+        let verb = at.map { words[$0] == "por" ? "poe" : words[$0] }
         let namesAPart = words.contains { WritingRequest.size(of: $0) != nil || WritingRequest.isTitle($0) }, less: TextIntent = namesOnePart(words) ? .shortenAPart : .shorten
         let trades = tradesWords(words, from: at), how: TextIntent? = trades ? nil : asksForLess(words, after: verb) ? less : namesALanguage(words) ? .translate : nil
         if says("leave", "out") || says("take", "out") || says("take", "off") || says("get", "rid")
@@ -125,27 +127,37 @@ public enum TextIntent: Hashable, Sendable {
         // "Põe em inglês", "coloca mais curto", "põe um título".
         case let verb? where putting.contains(verb): return how ?? (words.contains { WritingRequest.isTitle($0) } ? .entitle : laysOut(words, after: at) ? .revise : .add)
         case _?: return how ?? .revise
+        // "Sem emoji", "sem o título".
+        case nil where words.prefix(2).contains(where: ["sem", "without"].contains) && namesAPart: return .erase
         case nil: return how ?? (WritingRequest.sayHow(words) || !revised.isDisjoint(with: words) || laysOut(words, after: nil) ? .revise : nil)
         }
     }
 
     /// "Põe um embaixo do outro", "coloca em ordem alfabética", "one per line": the same words in another order or in lines of their own. Nothing
     /// is named to go in, and what is ("põe o leite embaixo do arroz") is one thing more.
-    private static func laysOut(_ words: [String], after verb: Int?) -> Bool {
-        let how = words[(verb.map { $0 + 1 } ?? 0)...]
-        return !laying.isDisjoint(with: how) && how.contains(where: relating.contains)
-            && how.allSatisfy { laying.contains($0) || relating.contains($0) || placing.contains($0) }
+    private static func laysOut(_ words: [String], after verb: Int?) -> Bool { laysOut(words[(verb.map { $0 + 1 } ?? 0)...]) }
+    /// `how`: what comes after the verb, when there is one.
+    static func laysOut(_ how: ArraySlice<String>) -> Bool {
+        !laying.isDisjoint(with: how) && (how.contains(where: relating.contains) || zip(how, how.dropFirst()).contains { $0 == ("da", "outra") } || cases(how)) && how.allSatisfy { laying.contains($0) || relating.contains($0) || placing.contains($0) }
     }
+    /// "Tudo maiúsculo", "all caps": said of all of it, with no "em".
+    static func cases(_ how: ArraySlice<String>) -> Bool {
+        !cased.isDisjoint(with: how) && how.contains(where: ["tudo", "todo", "toda", "todos", "todas", "all", "everything"].contains)
+    }
+    private static let cased: Set<String> = ["maiuscula", "maiusculas", "maiusculo", "maiusculos", "minuscula", "minusculas", "minusculo", "minusculos", "uppercase", "lowercase", "caps"]
+    /// Whether that is all that `request` asks for.
+    static func onlyLaysOut(_ request: String) -> Bool { !request.isEmpty && FastPathEngine().writing(in: request, afterText: true)?.layout != nil }
     private static let laying: Set<String> = [
-        "embaixo", "abaixo", "baixo", "lado", "linha", "linhas", "ordem", "alfabetica", "alfabetico", "coluna", "colunas", "topico", "topicos", "lista", "itens", "item", "virgula", "virgulas",
-        "maiuscula", "maiusculas", "minuscula", "minusculas", "under", "below", "underneath", "line", "lines", "order", "alphabetical", "alphabetically", "column", "columns", "bullet",
-        "bullets", "points", "list", "items", "comma", "commas", "uppercase", "lowercase", "caps",
+        "embaixo", "debaixo", "abaixo", "baixo", "lado", "linha", "linhas", "ordem", "alfabetica", "alfabetico", "coluna", "colunas", "topico", "topicos", "lista", "itens", "item", "virgula", "virgulas",
+        "maiuscula", "maiusculas", "maiusculo", "maiusculos", "minuscula", "minusculas", "minusculo", "minusculos", "caixa", "alta", "baixa", "letra", "letras", "alfabeticamente", "numeros", "numerado", "numerada", "numerados",
+        "numeradas", "marcador", "marcadores", "under", "below", "underneath", "line", "lines", "order", "alphabetical", "alphabetically", "column", "columns", "bullet",
+        "bullets", "points", "list", "items", "comma", "commas", "uppercase", "lowercase", "caps", "capitals", "capital", "letters", "numbers", "numbered",
     ]
-    private static let relating: Set<String> = ["em", "num", "numa", "por", "do", "ao", "in", "into", "on", "per", "under", "below", "underneath", "by", "with", "as", "alphabetically"]
+    private static let relating: Set<String> = ["em", "num", "numa", "por", "do", "ao", "in", "into", "on", "per", "under", "below", "underneath", "by", "with", "as", "alphabetically", "alfabeticamente", "com", "mesma", "same"]
     private static let placing: Set<String> = [
-        "um", "uma", "1", "o", "a", "os", "as", "da", "dos", "das", "no", "na", "de", "com", "outro", "outra", "outros", "outras", "cada", "tudo", "todos", "todas", "isso", "ele", "ela", "eles", "elas", "so",
-        "separado", "separada", "separados", "separadas", "junto", "juntos", "agora", "favor", "ai", "aqui", "the", "an", "other", "another", "each", "every", "all", "it", "them", "its", "own", "their",
-        "separate", "separated", "of", "please", "now", "just", "single", "unica", "unico",
+        "um", "uma", "1", "one", "o", "a", "os", "as", "da", "dos", "das", "no", "na", "de", "outro", "outra", "outros", "outras", "cada", "tudo", "todo", "toda", "todos", "todas", "coisa", "coisas", "isso", "ele", "ela", "eles", "elas", "so",
+        "separado", "separada", "separados", "separadas", "junto", "juntos", "agora", "favor", "ai", "aqui", "the", "an", "other", "another", "each", "every", "all", "everything", "thing", "things", "it", "them", "its", "own", "their",
+        "separate", "separated", "of", "please", "now", "just", "single", "unica", "unico", "propria", "formato", "forma", "format",
     ]
 
     /// Fewer words are asked for: "mais curto", "shorter", "em poucas palavras", "num resumo", "deixa o texto curto". "Melhora o resumo" and
@@ -202,7 +214,7 @@ public enum TextIntent: Hashable, Sendable {
         "extend", "lengthen", "write", "convert",
     ])
     /// The same words, in another order or in other lines.
-    private static let arranging = ActionVerbs.forms(["separar", "quebrar", "dividir", "ordenar", "numerar", "juntar", "alinhar"]).union(["sort", "split", "arrange", "number"])
+    static let arranging = ActionVerbs.forms(["separar", "quebrar", "dividir", "ordenar", "numerar", "enumerar", "juntar", "alinhar"]).union(["sort", "split", "arrange", "number"])
     private static let verbs = shortening.union(cutting).union(erasing).union(translating).union(correcting).union(swapping).union(adding).union(revising).union(arranging)
         .union(["take", "get"])
     private static let revised: Set<String> = ["longer", "maior", "maiores", "melhor", "better"]
@@ -266,7 +278,12 @@ public enum TextChange {
 
     /// The same, or more than what they named: `said`, the person's own words ("tira o leite").
     public static func loses(_ old: String, in new: String, for intent: TextIntent?, said: String) -> Bool {
-        loses(old, in: new, for: intent) || (intent == nil || intent == .erase) && takesAnotherItem(new, from: old, said: said)
+        loses(old, in: new, for: intent) || (intent == nil || intent == .erase) && takesAnotherItem(new, from: old, said: said) || changesAnItem(new, from: old, said: said)
+    }
+
+    /// Whether they asked only for a list to be laid out another way ("em ordem alfabética"), and `new` says something more, less or else than it did.
+    private static func changesAnItem(_ new: String, from old: String, said: String) -> Bool {
+        ListInText(old) != nil && !ListInText.isSame(old, new) && TextIntent.onlyLaysOut(said)
     }
 
     /// What becomes of the text there is when a model writes another one over it.
@@ -284,6 +301,7 @@ public enum TextChange {
         // All of it is still there, with something more. In a long list one line is few of the words.
         let left = kept(old, in: new), mayLose = intent == .shorten || intent == .erase
         let takesAnother = (intent == nil || intent == .erase) && takesAnotherItem(new, from: old, said: said)
+        if intent == .revise, changesAnItem(new, from: old, said: said) { return .losesSome }
         if left >= 0.95, !takesAnother, mayLose || !loses(old, in: new, for: intent) { return .inItsPlace }
         if takesOnlyWhatWasSaid(new, from: old, said: said, isToGo: intent == .erase) { return takesAnother ? .losesSome : .inItsPlace }
         func holds(_ text: String) -> Bool { !words(new).isEmpty && " \(words(text).joined(separator: " ")) ".contains(" \(words(new).joined(separator: " ")) ") }

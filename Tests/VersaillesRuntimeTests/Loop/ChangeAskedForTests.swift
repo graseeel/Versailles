@@ -8,7 +8,7 @@ import VersaillesTestSupport
 /// A model that selects all of the text and types another one means to change it. What the person asked decides whether both stay.
 @Suite("A change the person asked for, over all of the text")
 struct ChangeAskedForTests {
-    private static let glued = "macarrãoLista de compras: arroz, feijão e leite.", dry = "Preciso do relatório hoje."
+    private static let glued = "macarrãoLista de compras arroz feijão leite", dry = "Preciso do relatório hoje."
     private static func overAll(_ new: String) -> String { "press cmd+a\ntype \"\(new)\" focused\ndone" }
 
     /// One in the place of the other, and no question about it.

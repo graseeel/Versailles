@@ -1116,6 +1116,21 @@ public struct ActionExecutor: Sendable {
                     try await confirmWritten(asked, into: written, before: field.value, typed: true))
             }
 
+        // No key does it on Windows: the application is told apart by its windows, and none has to come to the front first.
+        case let .press(combo) where combo.windowsCommand?.isDoneWithoutKeys == true:
+            guard let command = combo.windowsCommand, let app = approvedApplication ?? approvedTarget?.app else {
+                throw TargetResolutionError.noApprovedApplication
+            }
+            try Task.checkCancellation()
+            await tracker.use(.accessibility)
+            do {
+                try await applications.perform(command, in: app)
+            } catch let error where !(error is CancellationError) {
+                guard let half = WindowHalf(combo) else { throw error }
+                throw TargetResolutionError.noWindowCommand(half)
+            }
+            await tracker.markEffectApplied()
+
         // One that deletes an item goes only to that item, whatever the key: on Windows it may be Ctrl+D.
         case let .press(combo) where combo.targetsFrontApplication && deletedItem == nil:
             guard let app = approvedApplication ?? approvedTarget?.app else {

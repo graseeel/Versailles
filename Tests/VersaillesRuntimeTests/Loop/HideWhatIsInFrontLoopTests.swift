@@ -1,5 +1,3 @@
-// Windows has no key that hides an app, and there the request is the model's (`CommandGrammar.hideCommand`).
-#if !os(Windows)
 import Foundation
 import Testing
 import VersaillesCore
@@ -70,8 +68,8 @@ struct HideWhatIsInFrontLoopTests {
         return result
     }
 
-    private static func hiding(_ app: String) throws -> [Action] {
-        [.openApplication(name: app), .press(try KeyCombo(key: "h", modifiers: [.command]))]
+    private static func hiding(_ app: String) -> [Action] {
+        [.openApplication(name: app)] + CommonCommand.hideApp.keys().map(Action.press)
     }
 
     @Test func thePanelInFrontIsTheModels() async {
@@ -81,10 +79,9 @@ struct HideWhatIsInFrontLoopTests {
     }
 
     @Test(arguments: [("Esconde o terminal", nil), ("Esconde a calculadora", "Terminal"), ("Esconde o app Terminal", "Terminal")] as [(String, String?)])
-    func otherwiseTheAppIsHiddenAtOnce(text: String, panel: String?) async throws {
+    func otherwiseTheAppIsHiddenAtOnce(text: String, panel: String?) async {
         let outcome = await Self.run(text, panel: panel)
-        #expect(outcome.steps == (try Self.hiding(text.contains("calculadora") ? "Calculadora" : "Terminal")))
+        #expect(outcome.steps == Self.hiding(text.contains("calculadora") ? "Calculadora" : "Terminal"))
         #expect(outcome.readsWithPicture == 0)
     }
 }
-#endif

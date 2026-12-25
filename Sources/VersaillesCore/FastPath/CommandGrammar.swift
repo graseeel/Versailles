@@ -519,10 +519,10 @@ public struct CommandGrammar: Sendable {
     private func windowAction(normalized: String) -> Action? {
         switch normalized {
         case "minimiza esta janela", "minimize this window", "minimiza a janela":
-            return combo("m", [.command])
+            return keyAction(.minimizeWindow)
         case "maximiza esta janela", "maximize this window", "maximiza a janela":
             // Full-screen toggle: cmd+ctrl+f (fastpath.md corpus).
-            return combo("f", [.command, .control])
+            return keyAction(.maximizeWindow)
         case "seleciona tudo", "select all":
             return combo("a", [.command])
         case "salva o arquivo", "save the file":
@@ -541,11 +541,14 @@ public struct CommandGrammar: Sendable {
         case "desfaz", "desfazer", "desfaiz", "undo", "desfaz isso":
             return combo("z", [.command])
         case "refaz", "refazer", "redo":
-            return combo("z", [.command, .shift])
+            return keyAction(.redo)
         default:
             return nil
         }
     }
+
+    /// The key that does it on this system.
+    private func keyAction(_ command: CommonCommand) -> Action? { command.keys(on: system).first.map(Action.press) }
 
     // MARK: - tab close helper
 

@@ -1,54 +1,66 @@
 import Foundation
 import WinSDK
 import VersaillesCore
-import VersaillesPlatform
 
-/// Minimize, maximize, hide and half the screen: asked of the window, never typed. Ctrl+H opens a browser's history,
-/// Ctrl+M is not minimize, and F11 is full screen, which is not the same as a maximized window.
+/// Minimize, maximize, hide and half the screen: asked of the window, never typed, and only by the name of the command (`WindowsCommand`). Ctrl+H
+/// opens a browser's history, Ctrl+M is not minimize, and F11 is full screen, which is not the same as a maximized window: a key that is
+/// asked for stays that key.
 enum WindowsWindowPlacement {
-    /// True when `combo` was a window request and the window took it.
-    static func take(_ combo: KeyCombo) throws -> Bool {
-        guard let front = foregroundWindow() else { return false }
-        if combo.key == "h", combo.modifiers == [.command] {
-            hide(front)
-            return true
-        }
-        if combo.key == "m", combo.modifiers == [.command] {
-            _ = ShowWindow(front.handle, SW_MINIMIZE)
-            return true
-        }
-        if combo.key == "f", combo.modifiers == [.command, .control] {
-            _ = ShowWindow(front.handle, SW_MAXIMIZE)
-            return true
-        }
-        if combo.modifiers == [.control, .function], combo.key == "left" || combo.key == "right" {
-            try place(front.handle, onTheLeft: combo.key == "left")
-            return true
-        }
-        return false
+    /// Hide is minimize every window of that app: Windows has no other way to put an app aside. False when one of them stays.
+    static func minimize(_ windows: [HWND]) async -> Bool {
+        let open = windows.filter { !IsIconic($0) }
+        for window in open { _ = ShowWindowAsync(window, SW_MINIMIZE) }
+        return await settles { open.allSatisfy { IsIconic($0) } }
     }
 
-    /// Hide is minimize every window of that app: Windows has no other way to put an app aside.
-    private static func hide(_ front: WindowInfo) {
-        let wanted = front.appRef.bundleID
-        for window in applicationWindows() where window.pid == front.pid
-            || (wanted != nil && window.appRef.bundleID?.caseInsensitiveCompare(wanted!) == .orderedSame) {
-            _ = ShowWindow(window.handle, SW_MINIMIZE)
+    /// A window of one size has no such button, and it would only move to a corner.
+    static func maximize(_ window: HWND) async -> Bool {
+        guard GetWindowLongPtrW(window, GWL_STYLE) & LONG_PTR(WS_MAXIMIZEBOX) != 0 else { return false }
+        _ = ShowWindowAsync(window, SW_MAXIMIZE)
+        return await settles { IsZoomed(window) }
+    }
+
+    /// On one half of the screen it is in, without the taskbar.
+    static func place(_ window: HWND, onTheRight: Bool) async -> Bool {
+        guard GetWindowLongPtrW(window, GWL_STYLE) & LONG_PTR(WS_THICKFRAME) != 0 else { return false }
+        if IsIconic(window) || IsZoomed(window) {
+            _ = ShowWindowAsync(window, SW_RESTORE)
+            guard await settles({ !IsIconic(window) && !IsZoomed(window) }) else { return false }
+        }
+        var monitor = MONITORINFO()
+        monitor.cbSize = DWORD(MemoryLayout<MONITORINFO>.size)
+        guard GetMonitorInfoW(MonitorFromWindow(window, DWORD(MONITOR_DEFAULTTONEAREST)), &monitor) else { return false }
+        let frame = frames(of: window)
+        let target = half(of: monitor.rcWork, onTheRight: onTheRight, frame: frame.whole, seen: frame.seen)
+        guard SetWindowPos(window, nil, target.left, target.top, target.right - target.left, target.bottom - target.top,
+                           UINT(SWP_NOZORDER | SWP_NOACTIVATE | SWP_ASYNCWINDOWPOS)) else { return false }
+        // One that does not get as narrow as that stays wider: it is on that side all the same.
+        return await settles {
+            let now = frames(of: window).whole
+            return abs(now.left - target.left) <= 2 && abs(now.top - target.top) <= 2
         }
     }
 
-    private static func place(_ window: HWND, onTheLeft: Bool) throws {
-        var info = MONITORINFO()
-        info.cbSize = DWORD(MemoryLayout<MONITORINFO>.size)
-        guard let monitor = MonitorFromWindow(window, DWORD(MONITOR_DEFAULTTONEAREST)), GetMonitorInfoW(monitor, &info) else {
-            throw VersaillesError.system(operation: "window.place", code: lastWin32Error())
+    /// Where the frame goes for what is seen of it to fill the half: there is a border around it that nobody sees.
+    static func half(of area: RECT, onTheRight: Bool, frame: RECT, seen: RECT) -> RECT {
+        let middle = area.left + (area.right - area.left) / 2
+        return RECT(left: (onTheRight ? middle : area.left) - (seen.left - frame.left), top: area.top - (seen.top - frame.top),
+                    right: (onTheRight ? area.right : middle) + (frame.right - seen.right), bottom: area.bottom + (frame.bottom - seen.bottom))
+    }
+
+    private static func frames(of window: HWND) -> (whole: RECT, seen: RECT) {
+        var whole = RECT(), seen = RECT()
+        _ = GetWindowRect(window, &whole)
+        let known = DwmGetWindowAttribute(window, DWORD(DWMWA_EXTENDED_FRAME_BOUNDS.rawValue), &seen, DWORD(MemoryLayout<RECT>.size)) >= 0
+        return (whole, known && seen.right > seen.left ? seen : whole)
+    }
+
+    /// The program gets to it when it can: up to a second.
+    private static func settles(_ isDone: () -> Bool) async -> Bool {
+        for _ in 0..<50 {
+            if isDone() { return true }
+            guard (try? await Task.sleep(for: .milliseconds(20))) != nil else { return false }
         }
-        let work = info.rcWork
-        let width = (work.right - work.left) / 2
-        let x = onTheLeft ? work.left : work.left + width
-        _ = ShowWindow(window, SW_RESTORE)
-        guard SetWindowPos(window, nil, x, work.top, width, work.bottom - work.top, UINT(SWP_NOZORDER | SWP_NOACTIVATE)) else {
-            throw VersaillesError.system(operation: "window.place", code: lastWin32Error())
-        }
+        return isDone()
     }
 }

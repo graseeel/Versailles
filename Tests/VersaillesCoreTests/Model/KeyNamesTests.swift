@@ -36,14 +36,16 @@ struct KeyNamesTests {
         #expect(combo.written(on: .windows, english: false) == chord.windows)
     }
 
-    #if os(Windows)
-    /// These only exist as keys on Windows, and are the ones typed with the Windows key.
-    @Test func theWindowsKey() throws {
-        for (key, written) in [("print-screen", "Windows+Print Screen"), ("show-desktop", "Windows+D"), ("start-menu", "Windows")] {
-            #expect(try KeyCombo(key: key).written(on: .windows, english: false) == written)
-        }
+    /// The ones typed with the Windows key, and what no key does, told by what it is.
+    @Test("What only Windows has is written by what goes down, or by what it does", arguments: [
+        (.printScreen, "Windows+Print Screen"), (.showDesktop, "Windows+D"), (.startMenu, "Windows"), (.allWindows, "Windows+Tab"),
+        (.desktopLeft, "Windows+Ctrl+←"), (.desktopRight, "Windows+Ctrl+→"), (.searchWindows, "Windows+S"), (.captureArea, "Windows+Shift+S"),
+        (.emojiPanel, "Windows+."), (.hideApp, "esconder o app"), (.minimizeWindow, "minimizar a janela"), (.maximizeWindow, "maximizar a janela"),
+        (.windowLeft, "pôr a janela na metade esquerda da tela"), (.windowRight, "pôr a janela na metade direita da tela"), (.lockScreen, "bloquear o computador"),
+    ] as [(WindowsCommand, String)])
+    func whatOnlyWindowsHas(_ command: WindowsCommand, _ written: String) {
+        #expect(KeyCombo(command).written(on: .windows, english: false) == written)
     }
-    #endif
 
     @Test func theSpaceBarInEnglish() throws {
         let combo = try KeyCombo(key: "space", modifiers: [.control])

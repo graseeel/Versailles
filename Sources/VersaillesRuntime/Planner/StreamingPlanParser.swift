@@ -79,7 +79,7 @@ public struct StreamingPlanParserConfiguration: Hashable, Sendable {
     public var maxOutputLines: Int
     /// Maximum UTF-8 bytes accepted in one planner generation, including line delimiters.
     public var maxOutputBytes: Int
-    /// The model writes Windows shortcuts (`KeyCombo.fromWindows`).
+    /// The model writes Windows shortcuts (`KeyCombo.fromWindows`). By default, as on the system this runs on.
     public var isWindows: Bool
 
     public init(
@@ -87,7 +87,7 @@ public struct StreamingPlanParserConfiguration: Hashable, Sendable {
         maxLineBytes: Int = 65_536,
         maxOutputLines: Int = 256,
         maxOutputBytes: Int = 262_144,
-        isWindows: Bool = false
+        isWindows: Bool = HostSystem.current == .windows
     ) {
         self.maxConsecutiveInvalidLines = maxConsecutiveInvalidLines
         self.maxLineBytes = maxLineBytes
@@ -774,14 +774,20 @@ struct PlannerStreamCore {
         }
 
         guard !CopiedMarker.stands(in: line),
-              var written = (Action(line: line) ?? Self.scrollWithoutPoint(line) ?? Self.openWithActivateFields(line)
-                ?? Self.typeWithTargetFirst(line) ?? actionOnNamedElement(line) ?? KeyByAnotherName.press(in: line))?
+              let written = (Action(line: line, on: configuration.isWindows ? .windows : .mac) ?? Self.scrollWithoutPoint(line) ?? Self.openWithActivateFields(line)
+                ?? Self.typeWithTargetFirst(line) ?? actionOnNamedElement(line) ?? KeyByAnotherName.press(in: line, on: configuration.isWindows ? .windows : .mac))?
                 .renamingElement(realReferences) else {
             recordInvalidLine(line, reason: Self.whatIsWrong(with: line), into: &batch)
             return
         }
 
-        if configuration.isWindows, case let .press(combo) = written { written = .press(combo.fromWindows) }
+        // One that still thinks of a Mac ("cmd+shift+z") gets the key that does the same here; a copy of a file is two of them.
+        if configuration.isWindows, case let .press(combo) = written {
+            for key in CommonCommand(macKeys: combo, in: snapshot.app)?.keys(on: .windows) ?? [combo.fromWindows] {
+                append(.press(key), citing: [], into: &batch)
+            }
+            return
+        }
 
         do {
             try written.validate()

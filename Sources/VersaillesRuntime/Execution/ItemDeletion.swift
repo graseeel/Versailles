@@ -17,6 +17,8 @@ struct ItemDeletion {
     enum Way: Int, CaseIterable { case own, menu, key }
 
     let app: AppRef
+    /// Whose keys it takes: an application known by its program is one of Windows, on any machine.
+    private var isOfWindows: Bool { HostSystem.current == .windows || app.bundleID.map { KnownApplications.isOfWindows($0) } == true }
     private let thing: AskedDeletion.Thing
     /// What the application lists, or what the person called it.
     let kind: AskedDeletion.Kind?
@@ -122,12 +124,12 @@ struct ItemDeletion {
     func action(_ way: Way, on screen: AccessibilitySnapshot) -> Action? {
         switch way {
         case .own: return Self.ownAction(of: row, on: screen)
-        // The menu takes whatever is chosen, where the focus is.
-        case .menu: return isAlone && isWhereTheMenuActs ? .performElementAction(row.id, name: menuAction) : nil
-        // The guard of the key says where it would land (`DeletingKeyGuard`).
+        // The menu takes whatever is chosen, where the focus is. In Windows nobody presses the ones of other applications.
+        case .menu: return !isOfWindows && isAlone && isWhereTheMenuActs ? .performElementAction(row.id, name: menuAction) : nil
+        // The guard of the key says where it would land (`DeletingKeyGuard`). In Windows it is Del: Backspace goes back a folder.
         case .key:
-            guard isAlone, DeletingKeyGuard.landing(for: row, in: screen) != nil, let combo = try? KeyCombo(key: "delete", modifiers: []) else { return nil }
-            return .press(combo)
+            guard isAlone, DeletingKeyGuard.landing(for: row, in: screen) != nil else { return nil }
+            return .press(KeyCombo(isOfWindows ? .forwardDelete : .delete))
         }
     }
 
@@ -213,7 +215,7 @@ struct ItemDeletion {
     }
 
     func askingMessage(preferredLanguages: [String] = Locale.preferredLanguages) -> String {
-        SpokenMessages.itemAskedAboutByItsApplication(app.name, preferredLanguages: preferredLanguages)
+        SpokenMessages.itemAskedAboutByItsApplication(app, preferredLanguages: preferredLanguages)
     }
 }
 
@@ -619,9 +621,6 @@ extension TurnRouterEngine {
     func itemDeletionStep(
         _ transcript: Transcript, on snapshot: AccessibilitySnapshot?, calling chosenName: String? = nil, knowsItsName: Bool = false, generation: UInt64?
     ) -> ActionStep? {
-        // PORT: in Windows Del (`forward-delete`) deletes an item, and Delete is Backspace, which goes back a folder in the Explorer. What its
-        // applications list, and whether they keep what is deleted, is not in `AskedDeletion` either. Until then it is the model's, as before.
-        guard !plannerPromptBuilder.configuration.isWindows else { return nil }
         guard let snapshot, let deletion = ItemDeletion(transcript.text, on: snapshot, calling: chosenName), !knowsItsName || !deletion.needsItsName,
               let action = deletion.next(on: snapshot)?.action ?? deletion.choosing else { return nil }
         var step = ActionStep(

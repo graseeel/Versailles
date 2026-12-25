@@ -62,10 +62,12 @@ public enum RiskClassifier {
                     || isOwnShortcutInOpenedApplication(combo, step: step, target: context.target) else { return false }
             return context.target.app != nil && !context.target.isShellSurface
         }()
-        // A media or volume key goes to no element: with nothing known to have the focus it is no riskier.
+        // A media or volume key goes to no element: with nothing known to have the focus it is no riskier. What arranges windows on Windows, or opens
+        // something of its own, waits for the same as the Mac's key that does it: `EverydayActionPolicy` lets it go for whoever is near.
         let systemKey: Bool = {
             guard step.origin != .untrusted, case let .press(combo) = step.action else { return false }
-            return combo.modifiers.isEmpty && KeyName(rawValue: combo.key)?.isSystemKey == true
+            guard let command = combo.windowsCommand else { return combo.isSystemKey }
+            return [.printScreen, .showDesktop, .startMenu, .hideApp, .minimizeWindow, .maximizeWindow].contains(command)
         }()
         if SafetyTextAnalysis.requiresResolvedTarget(step.action), targetUnavailable, !frontApplicationShortcut,
            !systemKey {
@@ -458,8 +460,10 @@ public enum RiskClassifier {
         context: SafetyContext,
         policy: SafetyPolicy
     ) -> (RiskLevel, [SafetyReason]) {
+        // Nobody opens it again but the person, with their password: what was being done here stops.
+        if combo.windowsCommand == .lockScreen { return (.medium, []) }
         // A media or volume key types nothing, in a terminal too.
-        if combo.modifiers.isEmpty, KeyName(rawValue: combo.key)?.isSystemKey == true { return (.low, []) }
+        if combo.isSystemKey { return (.low, []) }
         // Individual keypresses can compose a shell command just like typeText fragments.
         // Evaluate the reconstructed final line before falling back to key-specific rules.
         if context.target.isShellSurface {

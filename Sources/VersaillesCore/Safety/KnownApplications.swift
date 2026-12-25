@@ -83,6 +83,9 @@ public enum KnownApplications {
         return String(last.hasSuffix(".exe") ? last.dropLast(4) : last)
     }
 
+    /// Whether `identifier` is a program of Windows, on any machine.
+    package static func isOfWindows(_ identifier: String) -> Bool { executableName(identifier.lowercased(), on: .mac) != nil }
+
     /// The same for an application whose identifier could not be read: on Windows it is called by the name of its executable.
     package static func isExecutable(_ app: AppRef, in names: Set<String>, on system: HostSystem = .current) -> Bool {
         app.bundleID.map { isExecutable($0.lowercased(), in: names, on: system) } == true || system == .windows && names.contains(app.name.lowercased())
@@ -152,6 +155,11 @@ public enum KnownApplications {
     ]
 
     /// The system's file manager: the Finder, or the Explorer of Windows. It never quits.
+    /// The one of Windows, which its program calls "explorer" in any language.
+    package static func isExplorer(_ bundleIdentifier: String?) -> Bool {
+        bundleIdentifier.map { $0.lowercased() != "com.apple.finder" && isFileManager($0) } == true
+    }
+
     public static func isFileManager(_ bundleIdentifier: String?) -> Bool {
         guard let id = bundleIdentifier?.lowercased() else { return false }
         return id == "com.apple.finder" || id.hasSuffix(".exe") && isExecutable(id, in: ["explorer"])
@@ -181,5 +189,12 @@ public enum KnownApplications {
         if browserBundlePrefixes.contains(where: { id.hasPrefix($0) }) { return true }
         if id.hasSuffix(".exe"), isExecutable(id, in: browserExecutableNames) { return true }
         return id.split(separator: ".").contains { $0.hasSuffix("browser") }
+    }
+}
+
+extension AppRef {
+    /// What a person calls it. Applications of Windows go by the name of their program.
+    package func shownName(english: Bool) -> String {
+        KnownApplications.isExplorer(bundleID) ? english ? "File Explorer" : "Explorador de Arquivos" : name
     }
 }

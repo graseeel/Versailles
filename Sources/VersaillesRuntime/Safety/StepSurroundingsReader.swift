@@ -55,7 +55,7 @@ struct StepSurroundingsReader {
         switch part {
         case .deletes:
             let lists = ItemLists(snapshot)
-            around.isAmongDeletedItems = Self.isAmongDeletedItems(target, in: snapshot, tree: tree)
+            around.isAmongDeletedItems = Self.isAmongDeletedItems(target, in: snapshot, tree: tree) || again?.hasNoBin == true
             around.showsWhereDeletedThingsStay = lists.whereDeletedThingsStay(besides: target ?? focus) != nil
             around.messages = target.flatMap { lists.line(for: $0) }.flatMap(lists.messages)
             // An action of its own is for that item alone, whatever is selected. How its list calls it, when the reading hides that, is for the question.

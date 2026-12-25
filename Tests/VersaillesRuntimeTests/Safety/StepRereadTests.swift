@@ -55,6 +55,25 @@ struct StepRereadTests {
         }
     }
 
+    // MARK: Whether it has a bin to go to
+
+    @Test("only a step that deletes asks whether there is a bin, and only a place with none is told")
+    func noBin() async {
+        let files = AppRef(bundleID: #"c:\windows\explorer.exe"#, name: "explorer", pid: 9)
+        let row = ScreenElement(id: Self.id("row"), role: .row, rawRole: "AXRow", label: "Contas.xlsx", isFocused: true, isSelected: true, app: files)
+        let screen = AccessibilitySnapshot(app: files, windowTitle: "Documentos", elements: [row], capturedAt: Date(timeIntervalSince1970: 0), focusedElement: row.id)
+        for (action, deletes) in [
+            (Action.pressing("forward-delete"), true), (.pressing("cmd+d"), true), (.pressing("cmd+delete"), true), (.on("row", "Excluir"), true),
+            (.pressing("f2"), false), (.pressing("cmd+c"), false), (.on("row"), false), (.typeText(text: "a", into: .focused), false),
+        ] {
+            for hasNoBin in [true, false] {
+                let reader = LiveTreeAccessibilityReader(app: files, nodes: [])
+                reader.withState { $0.hasNoBin = hasNoBin }
+                #expect(await StepReread.of(action, on: screen, with: reader, of: .windows) == (deletes && hasNoBin ? StepReread(hasNoBin: true) : nil), "\(action)")
+            }
+        }
+    }
+
     // MARK: What is selected
 
     private static func note(_ value: String? = "Era uma vez") -> StepScreen {

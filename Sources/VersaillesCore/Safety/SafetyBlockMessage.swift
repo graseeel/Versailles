@@ -72,6 +72,7 @@ public enum SafetyBlockMessage {
             switch action {
             case let .press(combo):
                 let keys = combo.written(on: system, english: localizedText("pt", "en", languages) == "en")
+                if combo.windowsCommand?.isDoneWithoutKeys == true { return keys }
                 return localizedText("pressionar \(keys)", "press \(keys)", languages)
             case let .typeText(text, _):
                 let count = SafetyTextAnalysis.returnKeyCount(in: text), key = SystemNames.on(system).returnKey

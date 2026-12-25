@@ -44,7 +44,7 @@ import VersaillesPlatform
         func typed(_ key: String, _ modifiers: Set<Modifier>) -> String {
             "\(key) \(Set(modifiers.map { $0 == .command ? Modifier.control : $0 }).map(\.rawValue).sorted())"
         }
-        for key in KeyName.allCases where !key.isSystemKey {
+        for key in KeyName.allCases where !(try KeyCombo(key: key.rawValue).isSystemKey) {
             for modifiers in [[], [.control], [.control, .shift], [.shift], [.option], [.control, .option]] as [Set<Modifier>] {
                 if modifiers == [.control], ["q", "f4"].contains(key.rawValue) { continue }
                 let chord = WindowsInputDriver.windowsChord(for: try KeyCombo(key: key.rawValue, modifiers: modifiers).fromWindows)
@@ -54,14 +54,27 @@ import VersaillesPlatform
     }
 
     @Test func everyCanonicalKeyHasAVirtualKey() {
-        for key in KeyName.allCases.map(\.rawValue) { #expect(throws: Never.self) { try WindowsInputDriver.virtualKey(for: key) } }
+        for key in KeyName.allCases.map(\.rawValue) + WindowsCommand.allCases.compactMap(\.pressedWithTheWindowsKey?.key) {
+            #expect(throws: Never.self) { try WindowsInputDriver.virtualKey(for: key) }
+        }
+    }
+
+    /// They are done to the window: nothing may go to the keyboard by mistake.
+    @Test func whatHasNoKeyIsNeverTyped() {
+        for command in WindowsCommand.allCases where command.isDoneWithoutKeys {
+            #expect(throws: VersaillesError.self) { try WindowsInputDriver.pressInputs(KeyCombo(command), agentTag: 0) }
+        }
     }
 
     /// Windows, D: down in that order and up in the other, so that the Start menu does not open.
-    @Test(arguments: [("show-desktop", [0x5B, 0x44, 0x44, 0x5B]), ("print-screen", [0x5B, 0x2C, 0x2C, 0x5B]), ("start-menu", [0x5B, 0x5B])]
-          as [(String, [WORD])])
-    func theWindowsKeyIsHeldAndLetGo(_ key: String, _ expected: [WORD]) throws {
-        let inputs = try WindowsInputDriver.pressInputs(try KeyCombo(key: key), agentTag: 0)
+    @Test(arguments: [
+        (.showDesktop, [0x5B, 0x44, 0x44, 0x5B]), (.printScreen, [0x5B, 0x2C, 0x2C, 0x5B]), (.startMenu, [0x5B, 0x5B]),
+        (.allWindows, [0x5B, 0x09, 0x09, 0x5B]), (.searchWindows, [0x5B, 0x53, 0x53, 0x5B]), (.emojiPanel, [0x5B, 0xBE, 0xBE, 0x5B]),
+        (.captureArea, [0x5B, 0x10, 0x53, 0x53, 0x10, 0x5B]), (.desktopLeft, [0x5B, 0x11, 0x25, 0x25, 0x11, 0x5B]),
+        (.desktopRight, [0x5B, 0x11, 0x27, 0x27, 0x11, 0x5B]),
+    ] as [(WindowsCommand, [WORD])])
+    func theWindowsKeyIsHeldAndLetGo(_ command: WindowsCommand, _ expected: [WORD]) throws {
+        let inputs = try WindowsInputDriver.pressInputs(KeyCombo(command), agentTag: 0)
         #expect(inputs.map(\.ki.wVk) == expected)
         #expect(inputs.map { $0.ki.dwFlags & DWORD(KEYEVENTF_KEYUP) == 0 } == expected.indices.map { $0 < expected.count / 2 })
     }

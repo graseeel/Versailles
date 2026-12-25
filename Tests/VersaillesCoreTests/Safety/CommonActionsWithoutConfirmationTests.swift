@@ -281,19 +281,22 @@ struct CommonActionsWithoutConfirmationTests {
             .verdict == .confirm)
     }
 
-    #if os(Windows)
     @Test(arguments: ["press show-desktop", "press print-screen", "press start-menu", "press volume-up"])
     func theSystemsOwnKeysDoNotAsk(_ line: String) throws {
-        let press = try step(line)
+        let press = ActionStep(id: UUID(), action: try #require(Action(line: line, on: .windows)), origin: .planner)
+        func onWindows(_ score: Double?) -> SafetyContext {
+            var context = context(app: safari, injection: score)
+            context.target.system = .windows
+            return context
+        }
         for taint in [TaintState.clean, screenTaint, injectionTaint] {
             for score in [nil, 0.8] {
-                let result = gate.evaluate(step: press, context: context(app: safari, injection: score), taint: taint)
+                let result = gate.evaluate(step: press, context: onWindows(score), taint: taint)
                 #expect(result.verdict == .allow, "\(line) \(taint) \(score ?? 0): \(result.risk) \(result.reasons)")
             }
         }
-        #expect(gate.evaluate(step: try step(line, origin: .untrusted), context: context(app: safari), taint: injectionTaint).verdict != .allow)
+        #expect(gate.evaluate(step: ActionStep(id: UUID(), action: press.action, origin: .untrusted), context: onWindows(nil), taint: injectionTaint).verdict != .allow)
     }
-    #endif
 
     @Test func untrustedOriginStillAsksOrIsBlocked() throws {
         let type = ActionStep(id: UUID(), action: .typeText(text: "Leite", into: nil), origin: .untrusted)

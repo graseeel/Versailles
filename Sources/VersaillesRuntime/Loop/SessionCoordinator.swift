@@ -6631,8 +6631,10 @@ public actor SessionCoordinator {
             pointHits: pointHits
         )
         let isAnItem = step.rationale == ItemDeletion.rationale
-        if isAnItem, let turnChosenName, gateContext.again == nil {
-            gateContext.again = StepReread(selectedItems: .init(count: 1, firstName: turnChosenName, isNameHidden: true))
+        if isAnItem, let turnChosenName, gateContext.again?.selectedItems == nil {
+            var again = gateContext.again ?? StepReread()
+            again.selectedItems = .init(count: 1, firstName: turnChosenName, isNameHidden: true)
+            gateContext.again = again
         }
         // What the list calls the one chosen in it is no "essa foto", which the reading did not tell the model.
         if deletingKeyLanding != nil, let told = gateContext.again?.selectedItems, told.count == 1, let name = told.firstName,

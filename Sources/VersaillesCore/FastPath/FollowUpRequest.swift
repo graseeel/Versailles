@@ -58,8 +58,9 @@ public enum FollowUpRequest {
             (line("equal", [.command]), true, "aumenta o zoom", "zoom in"),
             (line("minus", [.command]), true, "diminui o zoom", "zoom out"),
             (line("z", [.command]), false, "desfaz", "undo"),
-            (line("z", [.command, .shift]), false, "refaz", "redo"),
-        ]
+        ] + HostSystem.allCases.compactMap { system in
+            CommonCommand.redo.keys(on: system).first.flatMap { try? Action.press($0).line }.map { ($0, false, "refaz", "redo") }
+        }
     }()
 
     // MARK: - The words

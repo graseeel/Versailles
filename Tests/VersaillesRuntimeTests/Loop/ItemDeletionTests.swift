@@ -684,7 +684,7 @@ struct ItemDeletionTests {
         await session.say("apaga essa nota")
         #expect(window.ways == ["Mercado: lixo"])
         #expect(window.deleted == [])
-        #expect(await session.shown.last { !$0.isEmpty } == SpokenMessages.itemAskedAboutByItsApplication("Notas"))
+        #expect(await session.shown.last { !$0.isEmpty } == SpokenMessages.itemAskedAboutByItsApplication(ListWindow.notes))
     }
 
     // MARK: - When it asks
@@ -1359,6 +1359,59 @@ struct ItemDeletionTests {
         #expect(await session.questions == [question(on: .windows)])
         #expect(window.deleted == (isTheSame ? ["IMG_0412.jpg"] : []) && window.ways == (isTheSame ? ["tecla"] : []), "\(window.ways)")
         #expect(await (session.said == SpokenMessages.targetChanged()) == !isTheSame)
+    }
+
+    /// The Explorer as it is read there: a line has its name, no action of its own deletes it, and nobody presses its menu.
+    private func explorer(_ names: [String] = ["Contas.xlsx", "Convite.png"], chosen: String = "Contas.xlsx") -> ListWindow {
+        let window = ListWindow(ListWindow.explorer, names.map { .init(title: $0, actions: ["AXPress"]) }, chosen: [chosen])
+        (window.title, window.places, window.place, window.isInTheText) = ("Documentos – Explorador de Arquivos", ["Início", "Documentos"], "Documentos", false)
+        window.menu = ["Excluir"]
+        window.change { _ in }
+        return window
+    }
+
+    @Test("in the Explorer a file goes by Del with no model, the one chosen and the one that is named", arguments: [
+        ("apaga esse arquivo", "Contas.xlsx"), ("joga esse arquivo na lixeira", "Contas.xlsx"), ("delete this file", "Contas.xlsx"), ("apaga o arquivo contas", "Contas.xlsx"),
+        ("apaga o arquivo convite", "Convite.png"),
+    ])
+    func inTheExplorer(_ said: String, _ file: String) async {
+        let window = explorer(), session = Session(window, on: .windows)
+        await session.say(said)
+        _ = window.snapshot()
+        #expect(window.deleted == [file] && window.ways.last == "tecla", "\(said) \(window.ways)")
+        // Backspace would go back a folder.
+        #expect(window.input.recordedPrimitives() == [.press(KeyCombo(.forwardDelete))])
+        #expect(await session.router.askedModel == 0)
+        #expect(await session.questions == [])
+        #expect(await session.said == SpokenMessages.itemDeleted(.called("arquivo"), name: file, place: nil))
+    }
+
+    @Test("in the Explorer what is not settled is the model's, as in the Finder", arguments: ["apaga tudo", "apaga essa nota", "apaga o arquivo recibo", "apaga essa planilha e abre a outra"])
+    func notInTheExplorer(_ said: String) async {
+        let window = explorer(), session = Session(window, on: .windows)
+        await session.say(said)
+        _ = window.snapshot()
+        #expect(window.deleted == [] && window.input.recordedPrimitives().isEmpty, "\(said)")
+        #expect(await session.router.askedModel == 1, "\(said)")
+    }
+
+    @Test("from a USB stick it goes only after a question that says it is for good", arguments: [true, false])
+    func withNoBin(_ isApproved: Bool) async {
+        let window = explorer(), session = Session(window, answers: isApproved ? .approve() : .deny(), on: .windows)
+        window.reader.withState { $0.hasNoBin = true }
+        await session.say("apaga esse arquivo")
+        _ = window.snapshot()
+        #expect(await session.questions == [localizedText("Apagar para sempre o item “Contas.xlsx” no Explorador de Arquivos?", "Delete the item “Contas.xlsx” in File Explorer forever?")])
+        #expect(window.deleted == (isApproved ? ["Contas.xlsx"] : []))
+    }
+
+    @Test("when the Explorer asks something of its own, the answer is the person's")
+    func theExplorerAsks() async {
+        let window = explorer(), session = Session(window, on: .windows)
+        window.change { $0.asks = true }
+        await session.say("apaga esse arquivo")
+        #expect(window.deleted == [] && window.input.recordedPrimitives() == [.press(KeyCombo(.forwardDelete))])
+        #expect(await session.said == localizedText("O app Explorador de Arquivos pediu uma confirmação: responda na janela dele.", "File Explorer is asking you to confirm: answer in its window."))
     }
 
     /// On Windows Ctrl+D deletes a file, and any other shortcut goes to whatever the application has chosen by then.

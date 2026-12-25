@@ -90,7 +90,8 @@ enum ScreenlessRequest {
     static func allows(_ action: Action) -> Bool {
         switch action {
         case .openApplication, .openURL: true
-        case let .press(combo): SuspiciousPagePolicy.isSystemKey(combo)
+        // One that acts on a window (`WindowsCommand`) is decided as the shortcut it is on a Mac.
+        case let .press(combo): combo.isSystemKey && combo.windowsCommand == nil
         default: false
         }
     }

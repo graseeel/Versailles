@@ -23,6 +23,12 @@ char* versailles_win_shortcut_app_id(const char* path_utf8);
 // 1 when the window is in another virtual desktop, where it is as hidden as one of an app that sleeps.
 int versailles_win_window_is_in_another_desktop(void* window);
 
+// 1 when what is chosen in this window of the Explorer, or the folder it shows when nothing is, has no Recycle Bin to go to. 0 when it has, and
+// when that is not known: a window that is none of the Explorer, or a list of things of several places with none chosen.
+int versailles_win_explorer_has_no_bin(void* window);
+// The same of one file or folder: a USB stick, a folder of the network, and a disk told to keep nothing.
+int versailles_win_path_has_no_bin(const char* path_utf8);
+
 #ifdef __cplusplus
 }
 #endif

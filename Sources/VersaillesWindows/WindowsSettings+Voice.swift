@@ -275,7 +275,7 @@ extension WindowsSettings {
                  WakeSettingsText.phrasesHint(preferredLanguages: languages)),
             .text("wake.phrases", value: wake.phrases.joined(separator: ", "), width: 260, hint: ""),
             .row(WakeSettingsText.sensitivityTitle(preferredLanguages: languages)),
-            .list("wake.sensitivity", value: wake.sensitivity.rawValue, width: 200,
+            .list("wake.sensitivity", value: wake.sensitivity.rawValue, width: 320,
                   WakeSensitivity.allCases.map { .init(value: $0.rawValue, title: WakeSettingsText.sensitivity($0, preferredLanguages: languages)) }),
         ] + wakeTestLines(wake) + [
             .group(text("Enquanto você fala", "While you speak")),

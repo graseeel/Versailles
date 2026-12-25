@@ -115,6 +115,9 @@ final class WindowsGlobalShortcut: @unchecked Sendable {
         chord = shortcut?.physicalModifiers.flatMap { WindowsModifierChord(flags: $0) }
     }
 
+    /// The chord currently followed, for the test that a refused replacement changes nothing.
+    var activeShortcut: WindowsShortcut? { chordShortcut }
+
     static let callback: versailles_win_keys_callback = { event, key, detail, at, context in
         guard let context else { return 0 }
         return Unmanaged<WindowsGlobalShortcut>.fromOpaque(context).takeUnretainedValue().hear(event, UInt32(key), detail: UInt(detail), at: at)

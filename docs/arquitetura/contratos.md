@@ -14,7 +14,7 @@ Cada módulo implementa um protocolo daqui, no seu próprio diretório. Os contr
   - Assíncronas: `async throws`.
   - Contínuas: `AsyncStream` ou `AsyncThrowingStream`.
   - Nada de callback, de `@MainActor` ou de singleton nos alvos portáteis.
-- **Alvos portáteis** (`VersaillesCore`, `VersaillesProviders`, `VersaillesPlatform`, `VersaillesRuntime`, `VersaillesTestSupport` e `versailles-mcp`):
+- **Alvos portáteis** (`VersaillesCore`, `VersaillesProviders`, `VersaillesPlatform`, `PortableAccelerate`, `VersaillesRuntime`, `VersaillesTestSupport` e `versailles-mcp`):
   - Importam só `Foundation`, mais `FoundationNetworking` com `#if canImport`.
   - Proibido: AppKit, CoreGraphics, ScreenCaptureKit, AVFoundation, Speech, Security, ApplicationServices, Cocoa, os e Combine.
   - O `scripts/check-portable.sh` falha o CI se aparecer um desses imports.
@@ -49,6 +49,7 @@ Cada módulo implementa um protocolo daqui, no seu próprio diretório. Os contr
 | `Sources/VersaillesProviders/Generators/` | geradores de texto |
 | `Sources/VersaillesProviders/Speech/` | STT e TTS em nuvem |
 | `Sources/VersaillesPlatform/` | protocolos e `EnvironmentSecretStore` |
+| `Sources/PortableAccelerate/` | as funções do Accelerate que a escuta usa, para os sistemas sem ele |
 | `Sources/VersaillesTestSupport/` | fakes dos protocolos, em `Fakes/<Area>/` |
 | `Sources/VersaillesMac/Screen/` e `Sources/VersaillesMac/Accessibility/` | tela e acessibilidade |
 | `Sources/VersaillesMac/Input/` e `Sources/VersaillesMac/Apps/` | entrada e apps |

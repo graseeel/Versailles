@@ -777,7 +777,7 @@ private final class ChangeWatches: @unchecked Sendable {
 /// `changes(for:)` stream. Owns the stream continuation, resolves change
 /// kinds, filters the agent's own windows, and stops the hook exactly once
 /// when the stream terminates.
-private final class ChangeEventBox: @unchecked Sendable {
+final class ChangeEventBox: @unchecked Sendable {
     private let lock = NSLock()
     private var terminated = false
     private var handle: UnsafeMutableRawPointer?
@@ -857,16 +857,16 @@ private final class ChangeEventBox: @unchecked Sendable {
     /// from `continuation.onTermination`; safe against double invocation.
     func terminate() {
         var shouldRelease = false
-        let handle = lock.withLock { () -> UnsafeMutableRawPointer? in
+        nonisolated(unsafe) let handle = lock.withLock { () -> UnsafeMutableRawPointer? in
             if terminated { return nil }
             terminated = true
             shouldRelease = true
             return self.handle
         }
-        if let handle {
-            versailles_uia_events_stop(handle)
-        }
-        if shouldRelease {
+        guard shouldRelease else { return }
+        // The stop waits for a change being told, which may be waking the very task being cancelled here: each would wait for the other.
+        DispatchQueue.global().async { [self] in
+            if let handle { versailles_uia_events_stop(handle) }
             Unmanaged<ChangeEventBox>.fromOpaque(context).release()
         }
     }

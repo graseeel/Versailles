@@ -6,6 +6,17 @@ import VersaillesPlatform
 import WinSDK
 @testable import VersaillesWindows
 
+/// Closed until it is opened, and open from then on.
+private final class Gate: Sendable {
+    private let semaphore = DispatchSemaphore(value: 0)
+    func open() { semaphore.signal() }
+    @discardableResult func wait(seconds: Double = .infinity) -> Bool {
+        guard semaphore.wait(timeout: seconds.isFinite ? .now() + seconds : .distantFuture) == .success else { return false }
+        semaphore.signal()
+        return true
+    }
+}
+
 /// A window that, like a browser's, has its page only after it was asked for a while. Out of the screen.
 private final class SlowPage: @unchecked Sendable {
     /// One look at an empty window takes three.
@@ -127,6 +138,37 @@ struct WindowsAccessibilityStreamTests {
             received += 1
         }
         #expect(received == 0)
+    }
+
+    /// A change on its way wakes the very task being cancelled, so each would wait for the other, and with them whoever reads
+    /// the screen: the shortcut never listened again.
+    @Test(.timeLimit(.minutes(1))) func whoStopsListeningDoesNotWaitForTheChangeOnItsWay() async throws {
+        let window = try #require("STATIC".withCString(encodedAs: UTF16.self) {
+            CreateWindowExW(0, $0, nil, 0, 0, 0, 1, 1, nil, nil, GetModuleHandleW(nil), nil)
+        })
+        defer { DestroyWindow(window) }
+        let app = AppRef(bundleID: nil, name: "teste", pid: ProcessInfo.processInfo.processIdentifier)
+        let change = Gate(), stopped = Gate(), told = Gate()
+        let changes = AsyncStream<AccessibilityChange> { continuation in
+            let box = ChangeEventBox(continuation: continuation, isOwnWindow: { _ in
+                told.open()
+                change.wait()
+                return false
+            }, scopedApp: app)
+            continuation.onTermination = { _ in box.terminate() }
+            box.start(targetPid: app.pid)
+        }
+        let listening = Task { for await _ in changes {} }
+        NotifyWinEvent(DWORD(EVENT_OBJECT_VALUECHANGE), window, -4 /* OBJID_CLIENT */, 0)
+        #expect(told.wait(seconds: 10), "Windows tells the change")
+        Thread.detachNewThread {
+            listening.cancel()
+            stopped.open()
+        }
+        #expect(stopped.wait(seconds: 5), "the change is still on its way")
+        change.open()
+        #expect(stopped.wait(seconds: 5), "and it arrived")
+        await listening.value
     }
 
     @Test("pin on a vanished runtime id throws ApprovedElementError.vanished")

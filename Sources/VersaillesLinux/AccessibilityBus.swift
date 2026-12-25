@@ -167,8 +167,7 @@ final class AccessibilityBus: Sendable {
         var node = AccessibleNode(object: object, role: role, states: states)
         node.interfaces = Set((await interfaces?.list ?? []).compactMap(\.text))
         node.extents = await extents
-        // Firefox only works out where the things of a page are once somebody asks, and until then says a size of -1.
-        for _ in 0..<10 where node.extents.map({ $0.size.width < 0 }) == true && node.offers(Interface.component) && states.contains(.showing) {
+        for _ in 0..<10 where Self.isYetToBePlaced(node.extents) && node.offers(Interface.component) && states.contains(.showing) {
             try? await Task.sleep(for: .milliseconds(30))
             node.extents = await self.extents(of: object)
         }
@@ -176,6 +175,11 @@ final class AccessibilityBus: Sendable {
         (node.parent, node.depth) = (parent, depth)
         return node
     }
+
+    /// Firefox only works out where the things of a page are once somebody asks, and until then says a size of -1. Not any
+    /// size below zero: GTK 4 says whatever is in memory for a part of a window it never drew, and waiting for that took
+    /// more than half a second of each reading.
+    static func isYetToBePlaced(_ extents: Rect?) -> Bool { extents?.size.width == -1 }
 
     /// - Parameter wholeText: of a field just written into; a long document is otherwise read up to a point.
     private func filled(_ outline: AccessibleNode, wholeText: Bool = false) async -> AccessibleNode {
@@ -604,7 +608,17 @@ final class AccessibilityBus: Sendable {
               let place = try? await ask(object, Interface.accessible, "GetIndexInParent")[0]?.number, place >= 0,
               let offered = try? await ask(list, Interface.accessible, "GetInterfaces")[0],
               offered.list.contains(.text(Interface.selection)) else { return nil }
-        return await act(list, Interface.selection, "SelectChild", [.int(Int32(place))])
+        func choose() async -> Outcome { await act(list, Interface.selection, "SelectChild", [.int(Int32(place))]) }
+        var outcome = await choose()
+        // GTK 4 adds it to what was selected, and what comes next would be done to all of them. A list that lets only one be
+        // selected is not cleared: its window would show nothing for a moment.
+        if case .done = outcome, let count = await property(list, Interface.selection, "NSelectedChildren")?.number, count > 1 {
+            _ = await act(list, Interface.selection, "ClearSelection", [])
+            outcome = await choose()
+        }
+        // As with a click: the next arrow, or Del, starts from there.
+        if case .done = outcome { _ = await takeKeyboard(object) }
+        return outcome
     }
 
     // MARK: What changes

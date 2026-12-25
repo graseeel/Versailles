@@ -42,6 +42,29 @@ struct LinuxTreeTests {
         #expect(AccessibilityBus.cover(1, in: page)?.size.height == 82, "an empty page is not all padding")
     }
 
+    @Test("Only what Firefox has yet to place is waited for")
+    func places() {
+        #expect(AccessibilityBus.isYetToBePlaced(Rect(x: -1, y: -1, width: -1, height: -1)))
+        for width in [-1_774_311_472.0, 0, 40] { #expect(!AccessibilityBus.isYetToBePlaced(Rect(x: 0, y: 0, width: width, height: 31_907))) }
+        #expect(!AccessibilityBus.isYetToBePlaced(nil))
+    }
+
+    @Test("A file is called by its name, and what it is comes apart", arguments: [
+        ("list.txt. File", "list.txt", "File"), ("Fotos. Pasta. Favoritado", "Fotos", "Pasta. Favoritado"), ("v1. File. old. File", "v1. File. old", "File"),
+        ("Dr. Folder", "Dr", "Folder"), ("list.txt", "list.txt", nil), ("Sr. Silva", "Sr. Silva", nil),
+    ] as [(String, String, String?)])
+    func files(_ said: String, _ name: String, _ kind: String?) {
+        func file(in bundle: String, _ role: Int) -> ScreenElement {
+            node(role, name: said).element(kind: .of(role: role, states: AccessibleStates(.enabled)), frame: nil, parent: nil, app: AppRef(bundleID: bundle, name: "Files", pid: 7))
+        }
+        for role in [56, 90] {
+            let shown = file(in: "org.gnome.Nautilus", role)
+            #expect((shown.title, shown.value) == (name, kind))
+            #expect(file(in: "org.example.Other", role).title == said, "only that one says it so")
+        }
+        #expect(file(in: "org.gnome.Nautilus", 29).title == said, "a text is what it is")
+    }
+
     @Test("A field says what is in it; a label has it as its name")
     func fields() {
         let field = element(node(79, AccessibleStates(.enabled, .editable), text: "hello"))

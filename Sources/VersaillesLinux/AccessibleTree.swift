@@ -187,14 +187,19 @@ struct AccessibleNode: Sendable {
         let isToggle = [.checkbox, .radio].contains(kind.role)
         let isField = [.textField, .textArea, .comboBox].contains(kind.role)
         let words = text.map { $0.replacingOccurrences(of: "\u{FFFC}", with: "").trimmingCharacters(in: .whitespacesAndNewlines) }
-        let title = !name.isEmpty ? name : isField ? nil : words.flatMap { $0.isEmpty ? nil : $0 }
+        var title = !name.isEmpty ? name : isField ? nil : words.flatMap { $0.isEmpty ? nil : $0 }
         var names = [String]()
         if AccessibleAction.index(of: "AXPress", among: actions) != nil { names.append("AXPress") }
         if AccessibleAction.index(of: "AXShowMenu", among: actions) != nil { names.append("AXShowMenu") }
         if range != nil, [.slider, .textField].contains(kind.role) || kind.rawRole == "AXIncrementor" { names += ["AXIncrement", "AXDecrement"] }
         if states.contains(.focusable) { names.append("AXFocus") }
-        let value: String? = isSecret ? nil : isToggle ? (states.contains(.checked) ? "1" : "0")
+        var value: String? = isSecret ? nil : isToggle ? (states.contains(.checked) ? "1" : "0")
             : isField ? text : role == AccessibleKind.cell && title != words ? words : range.map { String($0[0]) }
+        // The file manager of GNOME says what a file is after its name: "list.txt. File", "Photos. Folder. Starred".
+        if app?.bundleID?.lowercased() == "org.gnome.nautilus", [.row, .cell].contains(kind.role),
+           let said = title?.wholeMatch(of: /(.+)\. ((?:File|Folder|Arquivo|Pasta|Ficheiro)(?:\. .+)?)/) {
+            (title, value) = (String(said.1), String(said.2))
+        }
         // What is in a field nobody named is not shown to the model.
         let label = title != nil || kind.role != .textArea ? nil : role == AccessibleKind.document ? appText("Documento", "Document")
             : [73, 81, 83].contains(role) ? appText("Parágrafo", "Paragraph") : nil

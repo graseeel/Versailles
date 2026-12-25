@@ -56,7 +56,7 @@ enum DeletingKeyGuard {
     ///
     /// The key goes to the focused element. That is right when the focused element is the subject itself (the field
     /// the request typed into), or when it holds the subject and the subject, or the row it sits in, is selected (a
-    /// list with the chosen note selected). A selection alone is not enough: in Notes the row of a note stays selected
+    /// list with the chosen note selected; a line of that list with the focus stands for it). A selection alone is not enough: in Notes the row of a note stays selected
     /// while the focus is in its editor, where Delete removes a letter.
     static func landing(for subject: ScreenElement, in snapshot: AccessibilitySnapshot) -> Landing? {
         guard let live = same(subject, in: snapshot),
@@ -64,16 +64,25 @@ enum DeletingKeyGuard {
         let item = live
         if focused.id == live.id { return Landing(holder: focused, item: item) }
         let byID = Dictionary(snapshot.elements.map { ($0.id, $0) }, uniquingKeysWith: { first, _ in first })
+        let list = Self.list(around: focused, byID)
         var selected = false
         var current: ScreenElement? = live
         var steps = 0
         while let element = current, steps <= snapshot.elements.count {
-            if element.id == focused.id { return selected ? Landing(holder: focused, item: item) : nil }
+            if element.id == focused.id || element.id == list?.id { return selected ? Landing(holder: focused, item: item) : nil }
             selected = selected || element.isSelected
             current = element.parent.flatMap { byID[$0] }
             steps += 1
         }
         return nil
+    }
+
+    /// The list whose selection takes the key while `focused` has the focus. The Finder gives it to the list; GNOME, to a line of it, which
+    /// stays with it when another line is selected by accessibility.
+    private static func list(around focused: ScreenElement, _ byID: [ElementID: ScreenElement]) -> ScreenElement? {
+        var holder: ScreenElement? = focused
+        for _ in byID where holder.map({ [.row, .cell].contains($0.role) }) == true { holder = holder?.parent.flatMap { byID[$0] } }
+        return holder?.role == .list ? holder : nil
     }
 
     /// What the application says has the focus. In the Finder every cell claims it too, those of the places on the side first.
@@ -116,9 +125,9 @@ enum DeletingKeyGuard {
             return Landing(holder: live, item: live)
         }
         guard isFirst, !snapshot.truncated, snapshot.offscreenLeftOut != true,
-              let list = focus(in: snapshot), list.role == .list, !isInAText(insteadOf: list, in: snapshot),
-              observation.metadata?.ownVersaillesElementIDs.contains(list.id) != true else { return nil }
+              let focused = focus(in: snapshot), !isInAText(insteadOf: focused, in: snapshot) else { return nil }
         let byID = Dictionary(snapshot.elements.map { ($0.id, $0) }, uniquingKeysWith: { first, _ in first })
+        guard let list = Self.list(around: focused, byID), observation.metadata?.ownVersaillesElementIDs.contains(list.id) != true else { return nil }
         // Of a selected row, not also the cells in it.
         let selected = snapshot.elements.filter { element in
             guard element.isSelected else { return false }
@@ -134,7 +143,7 @@ enum DeletingKeyGuard {
         let names = names(ofRowsIn: snapshot)
         let name = names[item.id] ?? ConfirmationQuestion.name(of: item)
         guard AskedDeletion.isOfSelectedItem(request, named: name, among: names.filter { $0.key != item.id }.map(\.value)) else { return nil }
-        return Landing(holder: list, item: item)
+        return Landing(holder: focused, item: item)
     }
 
     /// Whether the key would take all the text this request selected in `field` for the item it asks to delete: the model clicked in the

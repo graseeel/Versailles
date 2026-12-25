@@ -597,7 +597,7 @@ public final class WindowsSessionAssembly: @unchecked Sendable {
             executor: executor,
             observer: screenObserver,
             voice: voice,
-            overlay: overlay,
+            overlay: HumanOverlay(base: overlay),
             journal: journal,
             eventBus: eventBus,
             userActivity: filteredActivity(),

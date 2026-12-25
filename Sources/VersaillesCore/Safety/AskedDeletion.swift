@@ -183,7 +183,13 @@ public enum AskedDeletion {
             "org.telegram.desktop": Place(lists: [.conversation], keeps: false),
         ]
 
-        static func known(_ app: AppRef?) -> Place? { app?.bundleID.flatMap { all[$0.lowercased()] } }
+        /// The file managers of Linux. Some may be set to delete with no Trash.
+        private static let files = Place(lists: [.file, .folder, .photo, .video, .recording, .song], keeps: false)
+
+        static func known(_ app: AppRef?) -> Place? {
+            guard let id = app?.bundleID?.lowercased() else { return nil }
+            return all[id] ?? (KnownApplications.fileManagerDesktopNames.contains(id) ? files : nil)
+        }
     }
 
     /// What tells a line of a list from another one, on a later reading of it.

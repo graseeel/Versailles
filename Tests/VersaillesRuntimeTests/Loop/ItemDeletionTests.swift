@@ -205,7 +205,7 @@ private final class ListWindow: Observer, MenuCommandPressing, @unchecked Sendab
         }
         for key in keys[seenKeys...] {
             switch key {
-            case let .press(combo) where combo.key == "delete":
+            case let .press(combo) where DeletingKeyGuard.deletes(combo):
                 ways.append(isInTheText ? "letra" : "tecla")
                 if !isInTheText { delete(chosen) }
             default: ways.append("\(key)")
@@ -1250,6 +1250,20 @@ struct ItemDeletionTests {
         window.chosenOutOfSight = isSaid ? 0 : nil
         window.change { _ in }
         return window
+    }
+
+    /// It has no menu to press and gives the focus to the file itself. Whether it has a Trash nobody knows, so it asks.
+    @Test("a file manager of Linux", arguments: ["org.gnome.Nautilus", "org.kde.dolphin"])
+    func aFileManagerOfLinux(_ bundle: String) async {
+        let window = ListWindow(AppRef(bundleID: bundle, name: "Arquivos", pid: 507), [.init(title: "ata.txt"), .init(title: "lista.txt")], chosen: ["lista.txt"])
+        (window.title, window.places, window.place) = ("pasta-teste", ["Recentes"], "Recentes")
+        (window.isInTheText, window.focusedOn) = (false, "line.lista.txt")
+        window.change { _ in }
+        let session = Session(window)
+        await session.say("apaga esse arquivo")
+        #expect(window.deleted == ["lista.txt"] && window.ways == ["tecla"])
+        #expect(await session.router.askedModel == 0)
+        #expect(await session.questions == [localizedText("Apagar o item “lista.txt” em Arquivos?", "Delete the item “lista.txt” in Arquivos?")])
     }
 
     @Test("a file in a list is called by its name, and never by its date or by what hides it", arguments: [false, true])

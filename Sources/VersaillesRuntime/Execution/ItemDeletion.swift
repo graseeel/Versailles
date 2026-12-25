@@ -16,6 +16,13 @@ struct ItemDeletion {
 
     enum Way: Int, CaseIterable { case own, menu, key }
 
+    /// What deletes an item outside the Mac is Del: Backspace does nothing in a list, or goes back a page.
+    #if os(Windows) || os(Linux)
+    static let key = "forward-delete"
+    #else
+    static let key = "delete"
+    #endif
+
     let app: AppRef
     private let thing: AskedDeletion.Thing
     /// What the application lists, or what the person called it.
@@ -126,7 +133,7 @@ struct ItemDeletion {
         case .menu: return isAlone && isWhereTheMenuActs ? .performElementAction(row.id, name: menuAction) : nil
         // The guard of the key says where it would land (`DeletingKeyGuard`).
         case .key:
-            guard isAlone, DeletingKeyGuard.landing(for: row, in: screen) != nil, let combo = try? KeyCombo(key: "delete", modifiers: []) else { return nil }
+            guard isAlone, DeletingKeyGuard.landing(for: row, in: screen) != nil, let combo = try? KeyCombo(key: Self.key, modifiers: []) else { return nil }
             return .press(combo)
         }
     }

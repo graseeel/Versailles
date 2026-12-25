@@ -323,20 +323,9 @@ public final class WindowsInputDriver: InputDriver, @unchecked Sendable {
     }
 
     /// Commands whose Mac chord is another one on Windows, not the same key with Ctrl. The rest of the app, the safety
-    /// gate included, speaks the Mac's; only what is typed changes.
-    static func windowsChord(for combo: KeyCombo) -> (key: String, modifiers: Set<Modifier>) {
-        switch (combo.key, combo.modifiers) {
-        case ("f", [.command, .control]): ("f11", [])
-        case ("q", [.command]): ("f4", [.option])
-        case ("delete", [.command, .option]): ("forward-delete", [.shift])
-        case ("up", [.command]): ("home", [.control])
-        case ("down", [.command]): ("end", [.control])
-        case ("left-bracket", [.command]): ("left", [.option])
-        case ("right-bracket", [.command]): ("right", [.option])
-        case ("show-desktop", []): ("d", [])
-        default: (combo.key, combo.modifiers)
-        }
-    }
+    /// gate included, speaks the Mac's; only what is typed changes. The table is in the common code, so that what a question
+    /// says will be pressed and what is typed never differ.
+    static func windowsChord(for combo: KeyCombo) -> (key: String, modifiers: Set<Modifier>) { combo.typedOnWindows }
 
     static func pressInputs(_ combo: KeyCombo, agentTag: UInt) throws -> [INPUT] {
         let chord = windowsChord(for: combo)

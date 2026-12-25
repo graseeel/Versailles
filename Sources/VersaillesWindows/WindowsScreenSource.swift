@@ -473,7 +473,7 @@ public final class WindowsScreenSource: ScreenSource, @unchecked Sendable {
         func key(_ rects: [Rect]) -> [(Double, Double, Double, Double)] {
             rects.map { ($0.minX, $0.minY, $0.size.width, $0.size.height) }.sorted { $0 < $1 }
         }
-        return key(first) == key(second)
+        return key(first).elementsEqual(key(second), by: ==)
     }
 
     /// What to paint for the password fields of one picture. A window whose before and after lists are not in the

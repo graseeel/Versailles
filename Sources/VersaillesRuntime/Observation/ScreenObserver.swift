@@ -624,6 +624,8 @@ public actor ScreenObserver: EarlyReadingObserver, PageInstructionScanning {
     /// Returns a current detailed observation, reusing a very recent prefetch when it is still valid.
     public func currentDetailedObservation() async throws -> ScreenObservation {
         try throwIfStopped()
+        // A reading kept from before is of a screen the person can no longer see.
+        if let reason = screenSource.outOfReach { throw reason }
         if let cached = reusableCachedObservation() {
             return cached
         }
@@ -943,6 +945,7 @@ public actor ScreenObserver: EarlyReadingObserver, PageInstructionScanning {
         after action: Action, early: (@Sendable (EarlyReading) -> Void)?, picture: Bool = true, bringing app: AppRef? = nil
     ) async throws -> ScreenObservation {
         try throwIfStopped()
+        if let reason = screenSource.outOfReach { throw reason }
         invalidateLatestGeneration()
 
         if let existing = inflightObservation {

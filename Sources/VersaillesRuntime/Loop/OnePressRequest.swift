@@ -12,10 +12,18 @@ import VersaillesCore
 enum OnePressRequest {
     /// Whether the last step of the turn, taken on `before`, did what `request` asks, with `now` the screen it left.
     static func isDone(
-        _ request: String, by last: RepeatedStepGuard.Worked?, on before: AccessibilitySnapshot?, leaving now: AccessibilitySnapshot?
+        _ request: String, by last: RepeatedStepGuard.Worked?, on before: AccessibilitySnapshot?, leaving now: AccessibilitySnapshot?,
+        system: HostSystem = .current
     ) -> Bool {
         guard let last, last.byModel else { return false }
-        if case let .scroll(_, dx, dy) = last.action { return end(of: request).map { $0 == ScrollWay(dx: dx, dy: dy) } == true }
+        if case let .scroll(_, dx, dy) = last.action {
+            guard end(of: request).map({ $0 == ScrollWay(dx: dx, dy: dy) }) == true else { return false }
+            guard system == .windows else { return true }
+            // On Windows a wheel sent is not a page moved: only the screen it left proves the request is done.
+            if last.changedScreen { return true }
+            guard let before, let now else { return false }
+            return now.isAnotherPage(than: before) || ContinuousScreenChange.fingerprint(before) != ContinuousScreenChange.fingerprint(now)
+        }
         if selectsText(last.action), asksOnlyToSelect(request) { return true }
         guard !last.scene.isInDialog, let before, let now, let way = way(of: request) else { return false }
         switch last.action {

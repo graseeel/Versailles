@@ -5437,7 +5437,7 @@ public actor SessionCoordinator {
                             }
                             // Also after a wait: the page asked for may have been still loading.
                             if isTheEnd || OnePressRequest.isDone(transcript.text, by: worked.last, on: screenBeforeLastActed,
-                                                                  leaving: currentObservation?.snapshot) {
+                                                                  leaving: currentObservation?.snapshot, system: system) {
                                 diagnose("planner round=\(iteration) the one press asked for is done; turn finished")
                                 launchDetachedTeardownIfActive(generation: generation)
                                 await emitTiming(stage: .turnFinished, detail: "done")

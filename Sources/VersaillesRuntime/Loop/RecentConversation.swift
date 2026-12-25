@@ -19,7 +19,9 @@ public final class RecentConversation: Sendable {
     static let courtesyWindow: Duration = .seconds(15)
     /// With no name, how long after an exchange any words may still be about it.
     static let goingOnWindow: Duration = .seconds(25)
+    /// Up to this many words need nothing else; up to `longestGoingOn`, an order or a question in one of the clauses.
     static let goingOnWords = 10
+    static let longestGoingOn = 25
     /// This many in a row were for somebody else: people are talking there.
     static let notForItLimit = 2
     static let kept = 3
@@ -424,17 +426,43 @@ public final class RecentConversation: Sendable {
     /// (`GoingOn.perhaps`).
     ///
     /// What is clearly for somebody in the room does not leave this Mac, and neither do secrets, a stop said alone, nor a sound, a yes
-    /// or a no that answers nothing.
+    /// or a no that answers nothing. People who go on also say why first ("it's getting late, so move the alarm to seven"): a longer
+    /// sentence goes when it asks for something, and it is whom that part is for that counts (`LongerSentence`).
     public func mayGoOn(_ request: String, locale: String, now: ContinuousClock.Instant = .now) -> Bool {
         let exchanges = exchanges(now: now)
         guard let last = exchanges.last, isRightAfter(now: now), box.with({ $0.notForIt < Self.notForItLimit }) else { return false }
-        let words = TextNormalizer.words(TextNormalizer.normalize(request))
-        guard !words.isEmpty, !StopPhrases.onlyStops(request), request.split(whereSeparator: \.isWhitespace).count <= Self.goingOnWords,
+        let words = TextNormalizer.words(TextNormalizer.normalize(request)), length = request.split(whereSeparator: \.isWhitespace).count
+        guard !words.isEmpty, !StopPhrases.onlyStops(request), length <= Self.longestGoingOn,
               last.asks || !(words.allSatisfy(Self.saysNothingAlone.contains) || words == ["isso"]) else { return false }
         // "Valeu, muito bom", "ah, oi!". After a question, "ok, valeu" may be its answer.
         let isOnlyTalk = request.split(separator: ",").allSatisfy { SmallTalk.read(String($0)) != nil } || !last.asks && SmallTalk.read(request) != nil
-        return !isOnlyTalk && !Self.readsACode(request, afterAQuestion: last.asks) && goesOn(request, locale: locale, now: now) != false && !Self.isSensitive([request]) && !Self.mayNameAPaper(words)
-            && !OpenMicrophoneFilter.isForTheRoom(request, after: .init(of: exchanges.flatMap { [$0.said] + $0.told }))
+        guard !isOnlyTalk, !Self.readsACode(request, afterAQuestion: last.asks), goesOn(request, locale: locale, now: now) != false, !Self.isSensitive([request]),
+              !Self.mayNameAPaper(words) else { return false }
+        // "Pão, leite e café": of the house, and what was just asked to be written down.
+        if Self.asksForAList(last.said), LongerSentence.listsThings(request) { return true }
+        let subject = OpenMicrophoneFilter.Subject(of: exchanges.flatMap { [$0.said] + $0.told })
+        if length > Self.goingOnWords { return !Self.hasACode(request) && LongerSentence.asks(request, after: subject) }
+        return !OpenMicrophoneFilter.isForTheRoom(request, after: subject) || LongerSentence.asksPastARemark(request, after: subject)
+    }
+
+    /// "Cria uma lista de compras", "anota aí": what comes next may be only the things to put in it.
+    private static func asksForAList(_ request: String) -> Bool {
+        !Set(TextNormalizer.words(TextNormalizer.normalize(request)))
+            .isDisjoint(with: ["lista", "list", "checklist", "itens", "items", "anota", "anote", "anotar", "nota", "note", "jot"])
+    }
+
+    /// A code read aloud in the middle of a longer sentence: many digits, written or said one by one, or a few beside the word for it.
+    private static func hasACode(_ request: String) -> Bool {
+        let words = request.split { !$0.isLetter && !$0.isNumber }.map(String.init)
+        var inARow = 0, most = 0
+        for word in words {
+            let isOne = word.count == 1 ? word.first?.isNumber == true : TextNormalizer.normalizeNumberWords(TextNormalizer.normalize(word)).allSatisfy(\.isNumber)
+            inARow = isOne ? inARow + 1 : 0
+            most = max(most, inARow)
+        }
+        let longest = words.filter { $0.allSatisfy(\.isNumber) }.map(\.count).max() ?? 0
+        let isNamed = !Set(TextNormalizer.words(TextNormalizer.normalize(request))).isDisjoint(with: ["codigo", "code", "pin", "protocolo"])
+        return longest >= 6 || most >= 4 || isNamed && (longest >= 3 || most >= 3)
     }
 
     /// A code read aloud to somebody: nothing but digits, written or said one by one, or three and more that end what "é" says; and the words

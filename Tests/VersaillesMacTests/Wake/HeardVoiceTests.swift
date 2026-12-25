@@ -73,6 +73,19 @@ struct HeardVoiceTests {
         }
     }
 
+    /// A video may say the name, a remark and an order: over sound, only an order right after the name is a call.
+    @Test(arguments: [true, false, nil] as [Bool?])
+    func anOrderPastARemarkIsNoCallOverSound(playing: Bool?) {
+        let fast = FastPathEngine(), names = WakePhraseDetector(phrases: ["Versailles"])
+        func isForTheConversation(_ text: String) -> Bool {
+            HeardVoice.isForTheConversation(text, fastPath: fast, locale: "pt-BR", soundPlaying: playing, names: names)
+        }
+        for text in ["Versailles, acabou o café aqui em casa, abre o site do mercado.", "Versailles, my battery is almost dead, turn on low power mode."] {
+            #expect(isForTheConversation(text) == (playing == false), "\(text)")
+        }
+        #expect(isForTheConversation("Versailles, abre o site do mercado."))
+    }
+
     /// With nothing running, whoever is there is asked to cancel, however it is asked. What names a thing is a request, and the
     /// name calls.
     @Test(arguments: [true, false, nil] as [Bool?])

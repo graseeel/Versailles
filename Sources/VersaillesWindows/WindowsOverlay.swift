@@ -426,8 +426,13 @@ public final class WindowsUIHost: @unchecked Sendable {
     /// The keys that open the bar. False when another program has them: the ones before stay. `name`: what the bar shows.
     func setShortcut(_ shortcut: WindowsShortcut, name: String) -> Bool {
         guard let handle = lock.withLock({ handle }), let listener = self.shortcut else { return false }
-        return versailles_win_ui_set_hotkey(handle, shortcut.modifiers, shortcut.key, name, WindowsGlobalShortcut.callback,
-                                            Unmanaged.passUnretained(listener).toOpaque()) != 0
+        let context = Unmanaged.passUnretained(listener).toOpaque()
+        if let physical = shortcut.physicalModifiers {
+            listener.use(chord: shortcut)
+            return versailles_win_ui_set_modifier_chord(handle, UInt32(physical.rawValue), name, WindowsGlobalShortcut.callback, context) != 0
+        }
+        listener.use(chord: nil)
+        return versailles_win_ui_set_hotkey(handle, shortcut.modifiers, shortcut.key, name, WindowsGlobalShortcut.callback, context) != 0
     }
 }
 

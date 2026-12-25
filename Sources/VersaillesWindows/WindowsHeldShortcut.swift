@@ -1,5 +1,6 @@
 import CWinNative
 import Foundation
+import VersaillesRuntime
 import WinSDK
 
 /// The shortcut from the moment it goes down until its key comes up. Pure, so that tests drive it: it is told of each key.
@@ -99,10 +100,19 @@ final class WindowsGlobalShortcut: @unchecked Sendable {
     private let told: Told
     /// Of the thread of the keys only.
     private var held: HeldShortcut?
+    private var chord: WindowsModifierChord?
+    private var chordShortcut: WindowsShortcut?
 
     init(agentTag: UInt = WindowsInputDriver.defaultAgentTag, isDown: @escaping IsDown = { GetAsyncKeyState(Int32($0)) < 0 },
          told: @escaping Told) {
         (self.agentTag, self.isDown, self.told) = (agentTag, isDown, told)
+    }
+
+    /// Selects a modifier-only chord. Nil returns to an ordinary hot key.
+    func use(chord shortcut: WindowsShortcut?) {
+        held = nil
+        chordShortcut = shortcut
+        chord = shortcut?.physicalModifiers.flatMap { WindowsModifierChord(flags: $0) }
     }
 
     static let callback: versailles_win_keys_callback = { event, key, detail, at, context in
@@ -112,6 +122,7 @@ final class WindowsGlobalShortcut: @unchecked Sendable {
 
     /// `versailles_win_keys_callback`.
     func hear(_ event: Int32, _ key: UInt32, detail: UInt, at moment: UInt64) -> Int32 {
+        if chordShortcut != nil { return hearChord(event, key, detail: detail, at: moment) }
         switch Int(event) {
         case VERSAILLES_WIN_KEYS_SHORTCUT:
             tell(held?.end(), moment)
@@ -129,6 +140,39 @@ final class WindowsGlobalShortcut: @unchecked Sendable {
         }
         if held?.isOver == true { held = nil }
         return held == nil ? 0 : 1
+    }
+
+    private func hearChord(_ event: Int32, _ key: UInt32, detail: UInt, at moment: UInt64) -> Int32 {
+        guard var chord, let shortcut = chordShortcut else { return 0 }
+        defer { self.chord = chord }
+        switch Int(event) {
+        case VERSAILLES_WIN_KEYS_MODIFIER:
+            let signal = chord.update(key: key, flags: WindowsModifierFlags(rawValue: UInt16(truncatingIfNeeded: detail)))
+            report(signal, shortcut: shortcut, at: moment)
+            return chord.isPressed ? 1 : 0
+        case VERSAILLES_WIN_KEYS_DOWN:
+            guard detail != agentTag, WindowsModifierFlags(key: key).isEmpty else { return chord.isPressed ? 1 : 0 }
+            report(chord.interrupt(), shortcut: shortcut, at: moment)
+            return chord.isPressed ? 1 : 0
+        case VERSAILLES_WIN_KEYS_LOOK:
+            let current = WindowsModifierFlags(rawValue: UInt16(truncatingIfNeeded: detail))
+            report(chord.releaseLost(current: current), shortcut: shortcut, at: moment)
+            return chord.isPressed ? 1 : 0
+        default:
+            return chord.isPressed ? 1 : 0
+        }
+    }
+
+    private func report(_ signal: ModifierChordSignal, shortcut: WindowsShortcut, at moment: UInt64) {
+        let phase: ShortcutPhase?
+        switch signal {
+        case .none: phase = nil
+        case .pressed: phase = .pressed
+        case .cancelled: phase = .cancelled
+        case .fired: phase = .released
+        }
+        guard let phase else { return }
+        _ = told(shortcut, phase, moment)
     }
 
     private func tell(_ phase: ShortcutPhase?, _ moment: UInt64) {

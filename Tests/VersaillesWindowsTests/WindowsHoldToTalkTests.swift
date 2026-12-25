@@ -150,7 +150,7 @@ import VersaillesTestSupport
         let bar = Task { await assembly.listenForTheBar() }
         await device.isListenedTo()
         bar.cancel()
-        await bar.value
+        _ = await bar.value
         await assembly.stop()
         await device.isClosed()
     }

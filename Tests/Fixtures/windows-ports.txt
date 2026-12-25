@@ -82,13 +82,11 @@ InvocationSession: V18a
 ItemRequest: V45
 ListeningVolume.listeningBegan(after:): V2
 LiveSpeechCoordinator: V45
-MicrophoneTail.begin(): V36
 PaidCallLimitedTransport.onLimitExceeded: V59
 SessionCoordinator.answer(): V5
 SessionCoordinator.beginHeldAnswer(): V5
 SessionCoordinator.beginPanelSpeech(): V45
 SessionCoordinator.cancelPanelSpeech(): V45
-SessionCoordinator.Dependencies.stopListener: V36
 SessionCoordinator.dropWhichOne(): V37
 SessionCoordinator.endHeldAnswer(): V5
 SessionCoordinator.handleAnswer(): V37
@@ -100,7 +98,6 @@ SessionCoordinator.runTurn(createdItemApplication:): V45
 SessionCoordinator.speculate(): V45
 SessionCoordinatorConfiguration.answerShortcut: V5
 SessionCoordinatorConfiguration.reopenListeningOnAsk: V18b
-StopOnlyListener: V36
 
 [8b the name]
 Addressing: V26
@@ -111,7 +108,6 @@ MicrophoneTail.opening(): V22a
 MicrophoneTail.take(): V22a
 NameInTheSound: V24
 NotListeningNotice: V32
-OnDeviceSpeechRecognizing: V22b
 RecentConversation.mayGoOn(): V29
 RecentRequest.forget(): V28
 RecentRequest.forgetLine(): V28
@@ -199,7 +195,6 @@ SafetyStepGate.taintTracker: Each gate makes its own, and each session has its o
 ScreenSource.isCaptureAllowed: There is no permission to take a picture. A screen out of reach says so in `ScreenSource.outOfReach`.
 ScreenSource.prepareCapture(_:): There is no permission to ask for, and nothing that is slow to start.
 SessionCoordinator.endUtterance(): The session has the microphone, and not the panel, so it knows where the words ended.
-SessionCoordinator.handleVoiceEvent(): The session has the microphone, and not the panel, so it hears by itself.
 TaintTracker: Each gate makes its own, and each session has its own gate, as on the Mac.
 VoicePipeline.start(): The session opens the microphone, and not the panel.
 VoicePipeline.stop(): The session closes the microphone, and not the panel.

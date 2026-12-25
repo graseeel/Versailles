@@ -31,6 +31,10 @@ let host = WindowsUIHost(enableShell: true)
 let assembly = agentTest?.assembly(host) ?? WindowsSessionAssembly(uiHost: host, includeConsoleHostsAsOwn: false)
 let settings = WindowsSettings(assembly: assembly, host: host)
 let tray = WindowsTray(host: host)
+/// What the session does, read on the thread of the keys: nothing there may wait.
+let sessionState = Locked<AgentState>(.idle)
+/// Filled as soon as the keys are followed: `act` runs later, on a press.
+let hold = Locked<WindowsHoldToTalk?>(nil)
 
 // Microphone level drives the pill's listening animation.
 Task {
@@ -41,7 +45,10 @@ Task {
 
 Task {
     for await event in await assembly.eventBus.subscribe() {
-        if case let .stateChanged(state) = event { tray.show(state) }
+        if case let .stateChanged(state) = event {
+            sessionState.withLock { $0 = state }
+            tray.show(state)
+        }
     }
 }
 
@@ -53,25 +60,24 @@ func shutdown() async {
     exit(0)
 }
 
-final class HoldRef: @unchecked Sendable {
-    var value: WindowsHoldToTalk?
-}
-let holdRef = HoldRef()
-let hold = host.followShortcut(for: assembly, situation: {
-    WindowsHoldToTalk.Situation(canHold: assembly.hearsSpeech, isTaken: settings.takesTheShortcut)
+// Hold to talk, tap to type: the same rule as the Mac.
+let followed = host.followShortcut(for: assembly, situation: {
+    let isResting = [.idle, .interrupted, .error].contains(sessionState.withLock { $0 })
+    return .init(canHold: assembly.hearsSpeech && isResting, isTaken: settings.takesTheShortcut)
 }, act: { action in
     switch action {
     case .open:
         host.showInvocation(focusVoice: true)
         Task {
-            await assembly.listenForTheBar(held: true)
-            if await assembly.isListening { holdRef.value?.opened() }
-            else { holdRef.value?.closed() }
+            let listens = await assembly.listenForTheBar(held: true)
+            let hold = hold.withLock { $0 }
+            if listens { hold?.opened() } else { hold?.closed() }
         }
     case .end(.talk):
         Task { await assembly.finishHeldUtterance() }
     case .end(.tap):
         Task { await assembly.endListening() }
+        host.showInvocation(focusVoice: false)
     case .cancel:
         Task { await assembly.endListening() }
         host.hideInvocation()
@@ -83,7 +89,7 @@ let hold = host.followShortcut(for: assembly, situation: {
         break
     }
 })
-holdRef.value = hold
+hold.withLock { $0 = followed }
 let holdShortcut = host.onShortcut
 host.onShortcut = { phase, moment in
     if settings.takeShortcutIfSpokenTest(phase, at: moment) { return }
@@ -106,15 +112,15 @@ host.onAction = { action in
     case .invocationOpened:
         assembly.personCalled()
     case .invocationListeningStopped:
-        hold.closed()
+        followed.closed()
         Task { await assembly.endListening() }
     case .invocationTextSubmitted(let text):
-        hold.closed()
+        followed.closed()
         Task { await assembly.submitText(text) }
     case .invocationVoiceToggle:
         Task { await assembly.toggleListening() }
     case .stopRequested:
-        hold.closed()
+        followed.closed()
         Task { await assembly.interrupt() }
     case .openSettings:
         settings.open()
@@ -127,7 +133,7 @@ host.onAction = { action in
     case .quitRequested:
         Task { await shutdown() }
     case .invocationCancelled:
-        hold.closed()
+        followed.closed()
     case .confirmationResolved, .answer:
         break
     }
@@ -144,3 +150,17 @@ Task {
 // The native UI thread owns its own message loop; park the main thread so
 // the process (and the cooperative pool running the Tasks above) stays up.
 dispatchMain()
+
+/// A value one thread writes and the thread of the keys reads, under a lock that never waits on work.
+final class Locked<Value>: @unchecked Sendable {
+    private let lock = NSLock()
+    private var value: Value
+
+    init(_ value: Value) { self.value = value }
+
+    func withLock<Result>(_ body: (inout Value) -> Result) -> Result {
+        lock.lock()
+        defer { lock.unlock() }
+        return body(&value)
+    }
+}

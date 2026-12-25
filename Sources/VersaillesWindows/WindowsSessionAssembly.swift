@@ -228,8 +228,10 @@ public final class WindowsSessionAssembly: @unchecked Sendable {
         await MainActor.run { _ = ensurePresenceStarted() }
         let coordinator = await makeSession()
         await follow(coordinator)
+        hear(coordinator)
         await watchForTest(coordinator)
-        await coordinator.start(monitorVoice: true)
+        // As on the Mac: the panel (here, `hear`) reads the request microphone, so a question can open its own.
+        await coordinator.start(monitorVoice: false)
         sessionLock.withLock { (session, building) = (coordinator, nil) }
     }
 
@@ -241,11 +243,15 @@ public final class WindowsSessionAssembly: @unchecked Sendable {
         // The first request may be for an app of the Store.
         await stateLock.withLock { screenState.readingApplications }?.value
         let registry = await buildRegistry()
+        let hooks = stateLock.withLock { test }
+        let router: any TurnRouter
+        if let hooked = hooks.router { router = hooked } else { router = await makeRouter(registry: hooks.registry ?? registry) }
+        let executor: any StepExecutor = hooks.executor ?? makeExecutor()
         var dependencies = SessionCoordinator.Dependencies(
-            router: await makeRouter(registry: stateLock.withLock { test.registry } ?? registry),
+            router: router,
             gate: makeGate(),
-            executor: makeExecutor(),
-            observer: screenObserver,
+            executor: executor,
+            observer: hooks.observer ?? screenObserver,
             voice: await makeVoice(registry: registry),
             overlay: overlay,
             journal: journal,

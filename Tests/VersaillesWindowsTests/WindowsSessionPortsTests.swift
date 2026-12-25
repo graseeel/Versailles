@@ -41,6 +41,16 @@ struct WindowsSessionPortsTests {
         }
     }
 
+    /// The gate reads around the element it judges, and says why in the log: over the reader that is here.
+    @Test func theGateReadsAround() async throws {
+        let bench = try await SessionBench([.jev(), .anthropic()]), session = await bench.assembly.makeSession()
+        let dependencies = try #require(find(SessionCoordinator.Dependencies.self, in: session))
+        for label in ["diagnostics", "readAround"] {
+            let port = try #require(Mirror(reflecting: dependencies.gate).children.first { $0.label == label }, "\(label)")
+            #expect(!Mirror(reflecting: port.value).children.isEmpty, "the gate has \(label)")
+        }
+    }
+
     /// The default browser and mail of the person, and the app in front: what the resolver of a session knows.
     @Test func theDefaultBrowserMailAndFrontApp() async throws {
         let bench = try await SessionBench([.jev(), .anthropic()])

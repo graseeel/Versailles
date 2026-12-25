@@ -46,10 +46,11 @@ extension WindowsSessionAssembly {
     }
 
     func makeGate() -> SafetyStepGate {
-        // PORT: `readAround`, over the reader's `surroundings(of:)`.
         SafetyStepGate(
             ownProcessIdentity: agentIdentity(),
-            preferencesStore: UserDefaultsConfirmationPreferencesStore()
+            preferencesStore: UserDefaultsConfirmationPreferencesStore(),
+            diagnostics: { WindowsTrace.log($0) },
+            readAround: { [accessibility] in await accessibility.surroundings(of: $0) }
         )
     }
 

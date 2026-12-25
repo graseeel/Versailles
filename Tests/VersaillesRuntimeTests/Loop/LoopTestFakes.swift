@@ -425,7 +425,14 @@ actor FakeStepGate: StepGate {
 
 // MARK: - Fake StepExecutor
 
+extension FakeStepExecutor: ChangingText {
+    nonisolated var isChangingText: Bool { changing.value }
+    nonisolated func resultWasRead() {}
+}
+
 actor FakeStepExecutor: StepExecutor {
+    /// A text being typed over another: a turn that is cancelled then is waited for to its end.
+    nonisolated let changing = Box(false)
     private(set) var executedSteps: [ActionStep] = []
     private(set) var maxConcurrentExecutions = 0
     private(set) var currentConcurrentExecutions = 0
@@ -617,8 +624,13 @@ actor LoopFakeOverlay: Overlay {
         confirmationBehavior = behavior
     }
 
+    private var whileShowing: (@Sendable (AgentState) async -> Void)?
+    /// Runs while a state is being drawn, on the task that draws it.
+    func onShow(_ hook: @escaping @Sendable (AgentState) async -> Void) { whileShowing = hook }
+
     func show(state: AgentState, detail: String?) async {
         states.append((state, detail))
+        await whileShowing?(state)
     }
 
     func showAnswer(_ text: String, isComplete: Bool) async {

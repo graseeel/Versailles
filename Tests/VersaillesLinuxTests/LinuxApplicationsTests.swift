@@ -1,6 +1,7 @@
 import Foundation
 import Testing
 import VersaillesCore
+import VersaillesRuntime
 @testable import VersaillesLinux
 
 @Suite("Programs installed on Linux")
@@ -116,6 +117,21 @@ struct LinuxApplicationsTests {
         #expect(LinuxApplicationController.folder("MUSIC", dirs: dirs, home: "/home/ana") == "/data/music")
         #expect(LinuxApplicationController.folder("VIDEOS", dirs: dirs, home: "/home/ana") == "/home/ana/Videos")
         #expect(LinuxApplicationController.folder("DOWNLOAD", dirs: nil, home: "/home/ana") == "/home/ana/Downloads")
+    }
+
+    @Test("A folder said by name is a step that may be opened; the applications, which are no folder here, are not",
+          arguments: [("abre a pasta downloads", "DOWNLOAD"), ("open the documents folder", "DOCUMENTS"), ("abre a pasta de fotos", "PICTURES"),
+                      ("abre a pasta aplicativos", nil)] as [(String, String?)])
+    func opensFolders(_ text: String, _ directory: String?) throws {
+        var config = FastPathConfig.default
+        config.systemFolders = LinuxApplicationController.systemFolders
+        let said = Transcript(id: UUID(), text: text, isFinal: true, locale: text.hasPrefix("open") ? "en-US" : "pt-BR", startedAt: .now,
+                              updatedAt: .now, providerID: FastPathEngine.typedProviderID)
+        let actions = FastPathEngine(config: config).evaluate(transcript: said, sessionOpen: true, snapshot: nil, lastActionLine: nil).actions
+        guard let directory else { return #expect(actions.isEmpty) }
+        let name = try #require(LinuxApplicationController.folders.first { $0.directory == directory }).name
+        #expect(actions == [.openApplication(name: name)])
+        #expect(CatalogAndFolders(catalog: InstalledAppsCatalog(initialApps: [])).resolveExactApplication(named: name)?.bundleID == name)
     }
 
     @Test("A terminal nobody heard of is still a terminal for the gate")

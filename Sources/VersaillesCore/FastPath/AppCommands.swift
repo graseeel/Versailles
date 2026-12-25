@@ -249,8 +249,10 @@ extension CommandGrammar {
             return nil
         }
         let spoken = name.joined(separator: " ")
-        // Where the file manager has no such shortcuts (Windows), the folder itself is what opens.
-        if let opened = config.systemFolders[spoken] { return .local([.openApplication(name: opened)]) }
+        // Where the file manager has no such shortcuts (Windows, Linux), the folder itself is what opens.
+        if !config.systemFolders.isEmpty {
+            return config.systemFolders[spoken].map { .local([.openApplication(name: $0)]) } ?? .noMatch(.openEndedTask)
+        }
         guard let folder = Self.folderShortcuts.first(where: { $0.names.contains(spoken) }),
               let combo = try? KeyCombo(key: folder.key, modifiers: folder.modifiers) else {
             return .noMatch(.openEndedTask)

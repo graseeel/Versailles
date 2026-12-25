@@ -84,6 +84,17 @@ enum WindowsTrace {
     }
 }
 
+/// The names a step may open: the installed programs, and the person's folders, which the grammar gives names of ours.
+struct CatalogAndFolders: FastPathApplicationResolving {
+    let catalog: any FastPathApplicationResolving
+
+    func resolveApplication(named name: String) -> FastPathApplication? { catalog.resolveApplication(named: name) }
+    func resolveExactApplication(named name: String) -> FastPathApplication? {
+        WindowsApplicationController.systemFolders.values.contains(name)
+            ? FastPathApplication(displayName: name, bundleID: name) : catalog.resolveExactApplication(named: name)
+    }
+}
+
 /// The `TurnRouter` port over `TurnRouterEngine`, mirroring the macOS
 /// `InvokedRouter`: the outbound snapshot is pruned of our own UI and stripped
 /// of secure/hidden values before it can reach a provider, and a FastPath
@@ -545,7 +556,7 @@ public final class WindowsSessionAssembly: @unchecked Sendable {
             accessibility: accessibility,
             eventBus: eventBus,
             configuration: ActionExecutorConfiguration(interruptOnMouseMove: false),
-            applicationResolver: catalog,
+            applicationResolver: CatalogAndFolders(catalog: catalog),
             textInserter: textInserter,
             pointerGuide: pointerGuide,
             style: { ActionStyle.load() },

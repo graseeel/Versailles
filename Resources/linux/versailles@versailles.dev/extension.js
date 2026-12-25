@@ -260,6 +260,9 @@ export default class Versailles extends Extension {
 }
 
 const APPS = () => Shell.AppSystem.get_default();
+/** When a window is asked to come to the front. The shell's own idea of now may be older than the last key of the person, who has
+ *  just typed the request, and then the window stays where it is and a notice says that it is ready. */
+const NOW = () => Math.floor(GLib.get_monotonic_time() / 1000) >>> 0;
 
 const METHODS = {
     /** Every window, the one in front first, with the screens and the mouse, all at the same instant. */
@@ -335,7 +338,7 @@ const METHODS = {
 
     async Activate({id}) {
         await this._leaveOverview();
-        Main.activateWindow(this._window(id));
+        Main.activateWindow(this._window(id), NOW());
     },
 
     /** Puts a window in full screen or takes it out. False when there was nothing to take out: a page or a program may still
@@ -356,13 +359,13 @@ const METHODS = {
         const found = APPS().lookup_app(app);
         if (!found) throw new Error('No such application');
         await this._leaveOverview();
-        found.activate();
+        found.activate_full(-1, NOW());
     },
 
     async OpenAddress({address, app}) {
         if (!/^(https?|mailto):/i.test(address)) throw new Error('Only pages and mail addresses are opened');
         await this._leaveOverview();
-        const context = global.create_app_launch_context(0, -1);
+        const context = global.create_app_launch_context(NOW(), -1);
         const program = app ? APPS().lookup_app(app)?.get_app_info() : null;
         if (program) program.launch_uris([address], context);
         else Gio.AppInfo.launch_default_for_uri(address, context);
@@ -371,7 +374,7 @@ const METHODS = {
     OpenFolder({folder}) {
         const file = Gio.File.new_for_path(folder);
         if (file.query_file_type(Gio.FileQueryInfoFlags.NONE, null) !== Gio.FileType.DIRECTORY) throw new Error('Not a folder');
-        Gio.AppInfo.launch_default_for_uri(file.get_uri(), global.create_app_launch_context(0, -1));
+        Gio.AppInfo.launch_default_for_uri(file.get_uri(), global.create_app_launch_context(NOW(), -1));
     },
 
     // MARK: What it shows

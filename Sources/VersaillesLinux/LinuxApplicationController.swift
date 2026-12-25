@@ -59,15 +59,16 @@ public final class LinuxApplicationController: ApplicationController, @unchecked
         return found.flatMap { entries.entry($0.bundleID) }
     }
 
-    /// The person's folders the grammar opens by name.
-    static let systemFolders: [String: String] = {
-        let spoken: [String: [String]] = [
-            "folder:DOWNLOAD": ["downloads", "download"], "folder:DOCUMENTS": ["documentos", "documents"],
-            "folder:DESKTOP": ["mesa", "area de trabalho", "desktop"], "folder:PICTURES": ["imagens", "fotos", "pictures"],
-            "folder:MUSIC": ["musicas", "musica", "music"], "folder:VIDEOS": ["videos"],
-        ]
-        return Dictionary(uniqueKeysWithValues: spoken.flatMap { folder, names in names.map { ($0, folder) } })
-    }()
+    /// The person's folders the grammar opens by name. A step carries the name they are shown by, for the pill reads it.
+    static let folders: [(directory: String, name: String, spoken: [String])] = [
+        ("DOWNLOAD", appText("pasta Downloads", "Downloads folder"), ["downloads", "download"]),
+        ("DOCUMENTS", appText("pasta Documentos", "Documents folder"), ["documentos", "documents"]),
+        ("DESKTOP", appText("Área de Trabalho", "Desktop folder"), ["mesa", "area de trabalho", "desktop"]),
+        ("PICTURES", appText("pasta Imagens", "Pictures folder"), ["imagens", "fotos", "pictures"]),
+        ("MUSIC", appText("pasta Músicas", "Music folder"), ["musicas", "musica", "music"]),
+        ("VIDEOS", appText("pasta Vídeos", "Videos folder"), ["videos"]),
+    ]
+    static let systemFolders = Dictionary(uniqueKeysWithValues: folders.flatMap { folder in folder.spoken.map { ($0, folder.name) } })
 
     /// Where a folder of the person is: they may be in any language and anywhere (`user-dirs.dirs`).
     static func folder(_ name: String, dirs: String?, home: String) -> String {
@@ -84,11 +85,11 @@ public final class LinuxApplicationController: ApplicationController, @unchecked
     private struct Number: Encodable, Sendable { var id: UInt64 }
 
     public func open(application: String) async throws -> AppRef {
-        if Self.systemFolders.values.contains(application) {
+        if let folder = Self.folders.first(where: { $0.name == application }) {
             let home = NSHomeDirectory()
             let dirs = try? String(contentsOfFile: (ProcessInfo.processInfo.environment["XDG_CONFIG_HOME"] ?? home + "/.config") + "/user-dirs.dirs", encoding: .utf8)
             let before = try await shell.state()
-            try await shell.call("OpenFolder", Folder(folder: Self.folder(String(application.dropFirst(7)), dirs: dirs, home: home)))
+            try await shell.call("OpenFolder", Folder(folder: Self.folder(folder.directory, dirs: dirs, home: home)))
             return try await window(besides: before) { KnownApplications.isFileManager($0.appRef.bundleID) }?.appRef
                 ?? AppRef(bundleID: nil, name: appText("Arquivos", "Files"), pid: 0)
         }

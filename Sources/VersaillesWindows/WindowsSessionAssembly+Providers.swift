@@ -75,8 +75,10 @@ extension WindowsSessionAssembly {
 
     func models(in registry: ProviderRegistry) async -> Models {
         let decision = await registry.decisionProvider(requiring: [.decisionChoice, .decisionNoul])
+        // As on the Mac, a text model is offered only when somebody can decide. Without one, no request goes out.
+        guard let decision else { return Models() }
         // Who chose local mode is not missing a key, and no request leaves this computer.
-        guard !isLocalMode else { return Models(missingDecision: decision == nil ? .notConfigured : .localMode) }
+        guard !isLocalMode else { return Models(missingDecision: .localMode) }
         return Models(decision: decision, generators: await registry.generatorProviders(requiring: [.textGeneration, .streamingOutput]))
     }
 

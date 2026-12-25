@@ -155,7 +155,6 @@ ChatGPTSession: A58
 ChatGPTSignIn: A58
 ChatGPTSubscriptionError: A58
 ChatGPTSubscriptionGenerator: A58
-With nobody to decide, no model is used and the app says what is missing (after saving one provider stops erasing another): A47
 
 [10b voice, permissions and the welcome]
 FailureLogStore.removeAllFiles(): A86

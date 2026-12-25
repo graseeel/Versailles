@@ -23,8 +23,23 @@ final class SessionBench {
             for ref in providers.compactMap(\.secretRef) { try await secrets.setSecret(Secret("chave-inventada"), for: ref) }
         }
         try welcome?.write(to: folder.appendingPathComponent("onboarding.json"))
-        assembly = WindowsSessionAssembly(secrets: secrets, transport: transport, configurationStore: store)
-        router = try #require(await assembly.makeRouter(registry: assembly.buildRegistry()) as? InvokedRouter)
+        let opened = try await Self.open(store: store, secrets: secrets, transport: transport)
+        assembly = opened.assembly
+        router = opened.router
+    }
+
+    /// A session over the same saved configuration and keys as a settings bench.
+    init(store: ConfigurationStore, secrets: any SecretStore) async throws {
+        let opened = try await Self.open(store: store, secrets: secrets, transport: transport)
+        assembly = opened.assembly
+        router = opened.router
+    }
+
+    private static func open(store: ConfigurationStore, secrets: any SecretStore,
+                             transport: any HTTPTransport) async throws -> (assembly: WindowsSessionAssembly, router: InvokedRouter) {
+        let assembly = WindowsSessionAssembly(secrets: secrets, transport: transport, configurationStore: store)
+        let router = try #require(await assembly.makeRouter(registry: assembly.buildRegistry()) as? InvokedRouter)
+        return (assembly, router)
     }
 
     deinit { try? FileManager.default.removeItem(at: folder) }

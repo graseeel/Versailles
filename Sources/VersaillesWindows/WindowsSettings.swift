@@ -58,6 +58,10 @@ public actor WindowsSettings {
         var voiceResidencyChanged: @Sendable () -> Void = {}
         /// The wake switch, phrases or tolerance changed; the new values are already saved.
         var wakeChanged: @Sendable (WakeSettings) -> Void = { _ in }
+        /// The voice test of the name, and what its button and accepted form do.
+        var wakeTest: @Sendable () async -> WindowsWakeTestSnapshot = { .init() }
+        var setWakeTesting: @Sendable (Bool) async -> Void = { _ in }
+        var acceptWakeTestForm: @Sendable (String) async -> Void = { _ in }
         /// False when another program has it: the one before stays.
         var setShortcut: @Sendable (WindowsShortcut, _ name: String) -> Bool = { _, _ in true }
         /// How loud it is now, from 0 to 100, for the `.level` of the page. Any thread, many times a second.
@@ -187,6 +191,9 @@ public actor WindowsSettings {
             setSilent: { await assembly.setSilentMode($0) },
             voiceResidencyChanged: { assembly.voiceResidencyChanged() },
             wakeChanged: { assembly.applyWake($0) },
+            wakeTest: { await MainActor.run { assembly.wakeTestSnapshot() } },
+            setWakeTesting: { testing in await MainActor.run { assembly.setWakeTesting(testing) } },
+            acceptWakeTestForm: { form in await MainActor.run { assembly.acceptWakeTestForm(form) } },
             setShortcut: {
                 guard host.setShortcut($0, name: $1) else { return false }
                 assembly.shortcutIs($1)

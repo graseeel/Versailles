@@ -4,6 +4,23 @@ import VersaillesPlatform
 import VersaillesProviders
 import VersaillesRuntime
 
+/// What the Voice page shows while testing whether the app hears its name.
+struct WindowsWakeTestSnapshot: Equatable, Sendable {
+    var isTesting = false
+    var canTest = false
+    var test = WakeVoiceTest()
+    var unavailability: WakeUnavailability?
+
+    /// The Mac asks its spelling dictionary whether a word is ordinary. Windows has no
+    /// equivalent shared dictionary, so only the app's own spoken vocabulary counts here.
+    /// A proper name outside it may still be offered as another way to call the app.
+    static func isCommonWord(_ word: String) -> Bool {
+        let normalized = TextNormalizer.normalize(word)
+        return WakeLexicon.standard.leadIns.contains(normalized)
+            || WakeLexicon.standard.greetings.contains(normalized)
+    }
+}
+
 /// The listening for the name, connected to the same session, microphone tail and pill as a request.
 /// Off by default: nothing is made until `applyWake(_:)` turns it on.
 extension WindowsSessionAssembly {
@@ -72,6 +89,58 @@ extension WindowsSessionAssembly {
             sampleRate: microphone?.sampleRate, channels: microphone?.channels)
         #endif
         return report
+    }
+
+    @MainActor
+    func setWakeTesting(_ testing: Bool) {
+        let wake = wakeOnMain
+        if wake.controller == nil { connectWake(wake) }
+        wake.status.isTesting = testing
+        if testing {
+            wake.voiceTest = WakeVoiceTest()
+            wake.testStarted = ContinuousClock.now
+        } else {
+            wake.testStarted = nil
+        }
+        updateWakeTest(wake)
+    }
+
+    @MainActor
+    func wakeTestSnapshot() -> WindowsWakeTestSnapshot {
+        let wake = wakeOnMain
+        updateWakeTest(wake)
+        let settings = WakeSettings.load()
+        return WindowsWakeTestSnapshot(
+            isTesting: wake.status.isTesting,
+            canTest: settings.isActive && wake.status.unavailability == nil && wake.status.downloadProgress == nil,
+            test: wake.voiceTest,
+            unavailability: wake.status.unavailability
+        )
+    }
+
+    @MainActor
+    func acceptWakeTestForm(_ form: String) {
+        var settings = WakeSettings.load()
+        settings.setPhrases(settings.phrases + [form])
+        settings.save()
+        applyWakeNow(settings)
+        wakeOnMain.voiceTest.settingsChanged(settings, isCommonWord: WindowsWakeTestSnapshot.isCommonWord)
+    }
+
+    @MainActor
+    private func updateWakeTest(_ wake: WindowsWakeState) {
+        let settings = WakeSettings.load()
+        wake.voiceTest.hear(wake.status.hearing, minimum: wake.status.minimumLevel, settings: settings,
+                            isCommonWord: WindowsWakeTestSnapshot.isCommonWord)
+        if wake.status.shortcutPresses > 0 { wake.voiceTest.shortcutPressed() }
+        if let started = wake.testStarted {
+            let elapsed = started.duration(to: ContinuousClock.now)
+            if elapsed >= WakeVoiceTest.patience { wake.voiceTest.patienceEnded() }
+            if elapsed >= WakeVoiceTest.limit {
+                wake.status.isTesting = false
+                wake.testStarted = nil
+            }
+        }
     }
 
     @MainActor

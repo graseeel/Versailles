@@ -13,6 +13,9 @@ final class WindowsWakeState {
     var hearsHere: @MainActor () -> Bool = { false }
     /// Nothing waits for the next sentence: says that the shortcut is how to speak again.
     var tellHow: @MainActor () async -> Void = {}
+    /// "Testar se ele me ouve", in the Voice page.
+    var voiceTest = WakeVoiceTest()
+    var testStarted: ContinuousClock.Instant?
 
     private(set) var controller: WakeController?
     /// What the person chose.

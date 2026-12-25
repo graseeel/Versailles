@@ -19,6 +19,10 @@ struct VoicePageState {
     var leftWordsOut = false
     /// The last reason why the voice did not work that Settings opened at.
     var told: VoiceTrouble?
+    /// The test of whether the app hears its name, as last read from the wake controller.
+    var wakeTest = WindowsWakeTestSnapshot()
+    /// Refreshes the test only while it is on screen and running.
+    var wakeTestTask: Task<Void, Never>?
 }
 
 /// If the replies are only written, never spoken. The Mac's name and the Mac's beginning.
@@ -62,6 +66,16 @@ extension WindowsSettings {
             _ = outside.sessionPartsChanged()
         case "wake.enabled", "wake.phrases", "wake.sensitivity", "followUp.enabled", "followUp.seconds":
             takeWake(id, value)
+        case "wake.test":
+            await outside.setWakeTesting(!hearing.wakeTest.isTesting)
+            hearing.wakeTest = await outside.wakeTest()
+            restartWakeTestTask()
+        case let id where id.hasPrefix("wake.test.accept:"):
+            await outside.acceptWakeTestForm(String(id.dropFirst("wake.test.accept:".count)))
+            hearing.wakeTest = await outside.wakeTest()
+        case "wake.test.sound":
+            await outside.openSoundSettings()
+            return .quiet
         case "sound.lowers": defaults.set(on, forKey: ListeningVolume.enabledKey)
         case "words": keep(words: value)
         case "replies.silent":
@@ -98,9 +112,36 @@ extension WindowsSettings {
         }
         wake.save(to: defaults)
         outside.wakeChanged(wake)
+        if !wake.isActive, hearing.wakeTest.isTesting {
+            hearing.wakeTestTask?.cancel()
+            hearing.wakeTestTask = nil
+            Task { await outside.setWakeTesting(false) }
+        }
     }
 
-    func closeVoice() { (hearing.asked, hearing.refused, hearing.refusedReply, hearing.leftWordsOut) = (nil, nil, nil, false) }
+    func closeVoice() {
+        (hearing.asked, hearing.refused, hearing.refusedReply, hearing.leftWordsOut) = (nil, nil, nil, false)
+        hearing.wakeTestTask?.cancel()
+        hearing.wakeTestTask = nil
+        if hearing.wakeTest.isTesting { Task { await outside.setWakeTesting(false) } }
+    }
+
+    /// While the test runs, the page follows the microphone and stops it at the common limit.
+    private func restartWakeTestTask() {
+        hearing.wakeTestTask?.cancel()
+        guard hearing.wakeTest.isTesting else {
+            hearing.wakeTestTask = nil
+            return
+        }
+        hearing.wakeTestTask = Task { [self] in
+            while hearing.wakeTest.isTesting {
+                do { try await Task.sleep(for: .milliseconds(100)) } catch { return }
+                hearing.wakeTest = await outside.wakeTest()
+                showChanges()
+            }
+            hearing.wakeTestTask = nil
+        }
+    }
 
     /// `ask` only asks. `remove` is the answer, and counts only for the voice that was asked about.
     private func takeVoiceModel(_ id: String) async -> Taken {
@@ -127,6 +168,8 @@ extension WindowsSettings {
         await voice.connect(changed: outside.sessionPartsChanged, moved: { [turns] in turns.yield { await $0.lookAtVoice() } })
         hearing.phase = await voice.phase
         hearing.damaged = await voice.damaged
+        hearing.wakeTest = await outside.wakeTest()
+        if hearing.wakeTest.isTesting { restartWakeTestTask() }
     }
 
     private func lookAtVoice() async {
@@ -217,6 +260,7 @@ extension WindowsSettings {
             .row(WakeSettingsText.sensitivityTitle(preferredLanguages: languages)),
             .list("wake.sensitivity", value: wake.sensitivity.rawValue, width: 200,
                   WakeSensitivity.allCases.map { .init(value: $0.rawValue, title: WakeSettingsText.sensitivity($0, preferredLanguages: languages)) }),
+        ] + wakeTestLines(wake) + [
             .group(text("Enquanto você fala", "While you speak")),
             .row(SpeechLanguage.settingTitle(preferredLanguages: languages)),
             .list("speech.language", value: SpeechLanguage.current(in: defaults).rawValue, width: 200,
@@ -312,6 +356,38 @@ extension WindowsSettings {
                 .button("voice.remove:\(model.id)", text("Remover modelo", "Remove Model")), .button("voice.keep", text("Cancelar", "Cancel")),
             ]
         }
+    }
+
+    private func wakeTestLines(_ settings: WakeSettings) -> [SettingsLine] {
+        let snapshot = hearing.wakeTest, test = snapshot.test
+        let name = settings.phrases.first ?? "Versailles"
+        var lines: [SettingsLine] = [
+            .row(WakeSettingsText.testTitle(preferredLanguages: languages),
+                 WakeSettingsText.testHint(isTesting: snapshot.isTesting, name: name, preferredLanguages: languages)),
+            .button("wake.test", WakeSettingsText.testButton(isTesting: snapshot.isTesting, preferredLanguages: languages),
+                    enabled: snapshot.isTesting || snapshot.canTest),
+        ]
+        guard snapshot.isTesting else { return lines }
+        lines.append(.row(WakeSettingsText.testMicrophone(preferredLanguages: languages),
+                          WakeSettingsText.testMicrophoneState(isHeard: test.isHeard, preferredLanguages: languages)))
+        lines.append(.level)
+        if test.isTooLow {
+            lines.append(.status(.bad, WakeSettingsText.voiceTooLow(preferredLanguages: languages, on: .windows)))
+            lines.append(.button("wake.test.sound", WakeSettingsText.openSound(preferredLanguages: languages), .link))
+        } else if test.isStillWaiting {
+            lines.append(.note(WakeSettingsText.noVoiceYet(preferredLanguages: languages)))
+        }
+        lines.append(.row(WakeSettingsText.testWords(preferredLanguages: languages),
+                          test.words.isEmpty ? WakeSettingsText.testNoWords(preferredLanguages: languages) : test.words))
+        lines.append(.row(WakeSettingsText.testName(preferredLanguages: languages),
+                          WakeSettingsText.testNameState(test.name, preferredLanguages: languages)))
+        if test.saysNoShortcut {
+            lines.append(.note(WakeSettingsText.noShortcutInTheTest(preferredLanguages: languages)))
+        }
+        if let form = test.formToAccept {
+            lines.append(.button("wake.test.accept:\(form)", WakeSettingsText.countAs(form, preferredLanguages: languages)))
+        }
+        return lines
     }
 
     var speechLines: [SettingsLine] {

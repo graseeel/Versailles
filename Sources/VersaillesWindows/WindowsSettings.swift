@@ -58,6 +58,8 @@ public actor WindowsSettings {
         var voiceResidencyChanged: @Sendable () -> Void = {}
         /// The wake switch, phrases or tolerance changed; the new values are already saved.
         var wakeChanged: @Sendable (WakeSettings) -> Void = { _ in }
+        /// Settings came to the front: permission or model may have changed outside the app.
+        var refreshWake: @Sendable () -> Void = {}
         /// The voice test of the name, and what its button and accepted form do.
         var wakeTest: @Sendable () async -> WindowsWakeTestSnapshot = { .init() }
         var setWakeTesting: @Sendable (Bool) async -> Void = { _ in }
@@ -209,6 +211,7 @@ public actor WindowsSettings {
             setSilent: { await assembly.setSilentMode($0) },
             voiceResidencyChanged: { assembly.voiceResidencyChanged() },
             wakeChanged: { assembly.applyWake($0) },
+            refreshWake: { Task { @MainActor in assembly.refreshWake() } },
             wakeTest: { await MainActor.run { assembly.wakeTestSnapshot() } },
             setWakeTesting: { testing in await MainActor.run { assembly.setWakeTesting(testing) } },
             acceptWakeTestForm: { form in await MainActor.run { assembly.acceptWakeTestForm(form) } },
@@ -385,6 +388,7 @@ public actor WindowsSettings {
         switch id {
         case "window.activated":
             await look()
+            outside.refreshWake()
             if welcome { await refreshWelcomeState() }
         case "window.closed": return await close()
         default:

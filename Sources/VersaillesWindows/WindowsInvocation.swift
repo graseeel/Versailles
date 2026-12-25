@@ -149,6 +149,7 @@ public final class WindowsInvocation: @unchecked Sendable {
     }
 
     private func type() {
+        Task { @MainActor in assembly.wakeRequestIsTyped() }
         Task { await assembly.endListening() }
         host.showInvocation(focusVoice: false)
     }

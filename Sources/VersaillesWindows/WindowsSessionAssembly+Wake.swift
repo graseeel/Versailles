@@ -178,6 +178,7 @@ extension WindowsSessionAssembly {
 
     @MainActor
     private func connectWake(_ wake: WindowsWakeState) {
+        let clock = stateLock.withLock { test.wakeClock } ?? ContinuousWakeClock()
         let controller = WakeController(status: wake.status, environment: .init(
             makeAudio: { [weak self] in
                 if let room = self?.voice.microphone as? AgentTestAudioInput {
@@ -189,7 +190,9 @@ extension WindowsSessionAssembly {
                 // A scripted one too: what it asks of the internet for a request, it never asks here.
                 let test = self.flatMap { assembly in assembly.stateLock.withLock { assembly.test.recognizer } }
                 let local: (any OnDeviceSpeechRecognizing)? = if let test { (test as? WindowsParakeetProvider)?.onlyHere } else { self?.onDeviceSpeechToText() }
-                return WindowsWakeRecognizer(provider: local ?? MissingOnDeviceSpeech())
+                let chosen: any OnDeviceSpeechRecognizing = local ?? MissingOnDeviceSpeech()
+                VoiceInTheRoom.compareWords(with: chosen, from: .wake)
+                return WindowsWakeRecognizer(provider: chosen)
             },
             unavailability: { [weak self] locale in
                 // The words come from the test, and need no model.
@@ -210,12 +213,19 @@ extension WindowsSessionAssembly {
             },
             isOrder: { [weak self] (words: String) in
                 guard let self else { return false }
+                if self.recentRequest.isAnswered(byName: words) { return true }
                 let fastPath = self.stateLock.withLock({ self.fastPath })
                 guard let fastPath else { return false }
                 return fastPath.isAnOrderHeardWrong(words)
             },
+            actsAtOnce: { [weak self] (words: String) in
+                guard let self, let fastPath = self.stateLock.withLock({ self.fastPath }) else { return false }
+                return HeardVoice.actsAtOnce(words, calledByName: true, fastPath: fastPath,
+                                             locale: WakeSettings.recognizerLocale())
+            },
             nameSound: SoundOfTheName.inTheApp(),
-            clock: stateLock.withLock { test.wakeClock } ?? ContinuousWakeClock(),
+            clock: clock,
+            closesMicrophoneFirst: UserDefaults.standard.bool(forKey: WakeController.closesMicrophoneFirstKey),
             tail: tail,
             knownVoiceLevel: { MicrophoneVoiceMemory().level }),
             presence: presenceForWake)
@@ -226,7 +236,8 @@ extension WindowsSessionAssembly {
             Task { @MainActor in await self?.openWakeCall(call) }
             return true
         }
-        controller.callHeard = { [weak self, weak wake] request in
+        controller.callBegan = { [weak self] in self?.personCalled() }
+        controller.callHeard = { [weak self, weak wake] (request: String?) in
             if wake?.earlyCall.shows() == true { self?.showEarlyCall(request) }
         }
         controller.callLevel = { [weak self] level in self?.uiHost?.setAudioLevel(level) }
@@ -247,9 +258,25 @@ extension WindowsSessionAssembly {
             guard let shown else { self?.uiOverlay?.hideOpenMicrophone(); return }
             self?.uiOverlay?.showOpenMicrophone(remaining: shown.remaining, total: shown.total, face: shown.face)
         }
-        wake.connect(controller) { pill.windowChanged(until: $0, total: WakeSettings.load().followUpSeconds) }
+        wake.connect(controller) { [weak self, weak wake] until in
+            pill.windowChanged(until: until, total: WakeSettings.load().followUpSeconds)
+            if until == nil, let ends = wake?.windowEnds, ends <= clock.now { self?.recentRequest.forgetLine() }
+            wake?.windowEnds = until
+        }
         controller.isForTheAssistant = { [weak self] (request: String, playing: Bool?) in
-            self?.isForTheConversation(request, soundPlaying: playing ?? true) ?? false
+            guard let self, let fastPath = self.stateLock.withLock({ self.fastPath }) else { return false }
+            return self.recentRequest.accepts { line in
+                HeardVoice.isForTheAssistant(request, fastPath: fastPath, locale: WakeSettings.recognizerLocale(),
+                                             soundPlaying: playing, lastActionLine: line,
+                                             conversation: self.recentRequest.conversation,
+                                             question: self.recentRequest.question())
+            }
+        }
+        controller.measure = { call in await VoiceInTheRoom.measure(inTheWindow: call) }
+        controller.measureBySound = { call in VoiceInTheRoom.measureBySound(inTheWindow: call) }
+        controller.personLeft = { [weak self] in
+            self?.recentRequest.conversation.forget()
+            Task { await self?.leaveConversation() }
         }
         controller.passesWhenNobodyCanTell = { [weak self] (request: String) in
             guard let self else { return false }
@@ -262,6 +289,21 @@ extension WindowsSessionAssembly {
             return await NamedInFront.isNamed(request, by: reader)
         }
         controller.hearsCallsAgain = { [weak self] in self?.onDeviceSpeechToText() != nil }
+    }
+
+    @MainActor
+    public func refreshWake() {
+        wakeOnMain.controller?.refresh()
+    }
+
+    @MainActor
+    func wakeRequestIsTyped() {
+        wakeOnMain.controller?.requestIsTyped()
+    }
+
+    @MainActor
+    func wakeRequestMicrophoneNotNeeded() {
+        wakeOnMain.controller?.requestMicrophoneNotNeeded()
     }
 
     @MainActor
@@ -293,6 +335,7 @@ extension WindowsSessionAssembly {
         }
         await requests.begins(opensMicrophone: true)
         uiHost?.showInvocation(focusVoice: true)
+        if let called = stateLock.withLock({ voiceState.called }) { await called.expectVoice(like: call.voiceLevel) }
         await stateLock.withLock { voiceState.called }?.press(origin: .wakePhrase) {
             await session.beginListening(locale: Self.speechLocale())
         }

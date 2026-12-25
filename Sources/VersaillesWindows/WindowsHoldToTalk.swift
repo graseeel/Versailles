@@ -7,6 +7,11 @@ import VersaillesRuntime
 protocol WindowsRequestVoice: VoiceIO {
     func setManualEndpointing(_ manual: Bool) async
     func finishUtterance() async
+    func expectVoice(like level: Float?) async
+}
+
+extension WindowsRequestVoice {
+    func expectVoice(like level: Float?) async {}
 }
 
 extension VoicePipeline: WindowsRequestVoice {}
@@ -179,6 +184,9 @@ extension WindowsUIHost {
             if action == .end(.talk) {
                 TalkHint.learned(defaults: talk)
                 self?.invocationSetTalkHint(nil)
+            }
+            if action == .end(.tap) || action == .cancel {
+                Task { @MainActor in assembly.wakeRequestMicrophoneNotNeeded() }
             }
             act(action)
         }, pressedWhileWaiting: { assembly.uiOverlay?.showTranscribing() })

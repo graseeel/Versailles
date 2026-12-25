@@ -341,7 +341,7 @@ struct AskedHere {
     private static let leadIns: Set<String> = [
         "versailles", "por", "favor", "please", "e", "ai", "entao", "agora", "so", "ei", "oi", "ola", "olha", "ok", "okay", "hey", "hi", "and", "then", "now", "just",
         "pode", "podia", "poderia", "consegue", "voce", "ce", "tu", "o", "um", "can", "could", "would", "you", "me", "for", "quero", "queria", "gostaria", "de", "que", "vamos", "bora",
-        "vai", "la", "i", "want", "to", "wanna", "like", "id", "let", "lets", "us", "go", "ahead", "da", "pra", "para", "mim",
+        "vai", "la", "deixa", "deixe", "eu", "i", "want", "to", "wanna", "like", "id", "let", "lets", "us", "go", "ahead", "da", "pra", "para", "mim",
     ]
     private static let joining: Set<String> = ["e", "and", "depois", "then", "entao", "mas", "but", "ou", "or"]
     private static let courtesy: Set<String> = ["por", "favor", "gentileza", "please", "agora", "now", "mim", "me", "pra", "para", "for", "ta", "obrigado", "obrigada", "thanks", "vai", "ai"]

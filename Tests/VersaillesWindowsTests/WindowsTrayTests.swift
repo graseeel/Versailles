@@ -16,8 +16,9 @@ import VersaillesCore
 
     @Test func theMenuIsTheOneOfTheMac() {
         #expect(Self.titles(.idle, version: "1.2.3") == ["Ativar escuta", "Digitar comando…", "—", "Configurações…", "Assistente inicial…", "—",
-                                                         "Versailles 1.2.3", "—", "Sair do Versailles"])
-        #expect(Self.titles(.idle, "en-US") == ["Start Listening", "Type a Command…", "—", "Settings…", "Welcome Guide…", "—", "Quit Versailles"])
+                                                         "Versailles 1.2.3", "Procurar atualização…", "—", "Sair do Versailles"])
+        #expect(Self.titles(.idle, "en-US") == ["Start Listening", "Type a Command…", "—", "Settings…", "Welcome Guide…", "—",
+                                               "Check for Updates…", "—", "Quit Versailles"])
     }
 
     /// "Parar" was always there, even with nothing to stop.

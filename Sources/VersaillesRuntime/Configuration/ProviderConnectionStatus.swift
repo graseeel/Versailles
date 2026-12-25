@@ -108,14 +108,18 @@ public extension ProviderConnectionStatus {
     /// `account` comes from `ChatGPTSession.account()`. When signed out (including after a 401
     /// or `invalid_grant`), it asks the person to sign in again instead of claiming "Connected".
     /// Other providers keep `labelPtBR`.
-    func labelPtBR(for entry: ConfiguredProvider, account: ChatGPTAccountState) -> String {
-        guard entry.type == .chatGPTSubscription else { return labelPtBR }
-        if case .signedOut = account { return appText("Entre com o ChatGPT", "Sign In with ChatGPT") }
-        guard state != .failed else { return labelPtBR }
+    func labelPtBR(
+        for entry: ConfiguredProvider, account: ChatGPTAccountState, preferredLanguages: [String] = Locale.preferredLanguages
+    ) -> String {
+        func say(_ portuguese: String, _ english: String) -> String { appText(portuguese, english, preferredLanguages: preferredLanguages) }
+        let plain = label(preferredLanguages: preferredLanguages)
+        guard entry.type == .chatGPTSubscription else { return plain }
+        if case .signedOut = account { return say("Entre com o ChatGPT", "Sign In with ChatGPT") }
+        guard state != .failed else { return plain }
         if case let .connected(email) = account {
-            return email.map { appText("Conectado como \($0)", "Connected as \($0)") } ?? appText("Conectado ao ChatGPT", "Connected to ChatGPT")
+            return email.map { say("Conectado como \($0)", "Connected as \($0)") } ?? say("Conectado ao ChatGPT", "Connected to ChatGPT")
         }
-        return labelPtBR
+        return plain
     }
 
     /// Tooltip text for `entry`, with the same substitution.

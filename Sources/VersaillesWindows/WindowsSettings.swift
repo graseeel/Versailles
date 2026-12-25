@@ -64,6 +64,8 @@ public actor WindowsSettings {
         var showLevel: @Sendable (Int) -> Void = { versailles_win_settings_level(Int32($0)) }
         /// Opens a known `https://` page (such as where to create an API key) in the default browser.
         var openURL: @Sendable (URL) -> Void = { _ in }
+        /// The ChatGPT sign-in page, in the person's browser. False when it did not open.
+        var openSignIn: @MainActor @Sendable (URL) -> Bool = { _ in false }
         var test: @Sendable (ConfiguredProvider) async -> ProviderConnectionReport
         var testPaid: @Sendable (ConfiguredProvider) async -> ProviderConnectionReport = {
             ProviderConnectionReport(providerID: $0.id, isSuccess: false, failure: .invalidConfiguration,
@@ -98,6 +100,8 @@ public actor WindowsSettings {
     // What each page remembers. What is in them is said in the file of the page.
     var provider = ProviderPageState(), hearing = VoicePageState(), shortcut = ShortcutPageState()
     var permissions = PermissionsPageState(), general = GeneralPageState(), welcomeState = WelcomePageState()
+    var chatGPT = ChatGPTPageState()
+    var chatGPTModel: ChatGPTSignInModel?
 
     /// True while step 6's spoken Calculator test owns the global shortcut. Safe to read on the keyboard thread.
     public nonisolated var takesTheShortcut: Bool { spokenTestLock.withLock { spokenTestActive } }
@@ -189,6 +193,7 @@ public actor WindowsSettings {
                 return true
             },
             openURL: { Self.openInBrowser($0) },
+            openSignIn: { SignInSystem.openBrowser($0) },
             test: { await ProviderConnectionTester(secretStore: assembly.secrets, transport: transport).test($0) },
             testPaid: { await ProviderConnectionTester(secretStore: assembly.secrets, transport: transport).testJevWithRealCall($0) }),
                   transport: transport)

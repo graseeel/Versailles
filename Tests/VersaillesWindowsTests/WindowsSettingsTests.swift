@@ -36,7 +36,7 @@ struct Bench {
     var defaults: UserDefaults { UserDefaults(suiteName: suite)! }
 
     init(languages: [String] = ["pt-BR"], saved: [ConfiguredProvider]? = nil, secrets: any SecretStore = InMemorySecretStore(),
-         transport: MockHTTPTransport = MockHTTPTransport(),
+         transport: MockHTTPTransport = MockHTTPTransport(), web: (any HTTPTransport)? = nil,
          voices: [WindowsVoiceModel] = WindowsVoiceModel.all, _ change: (inout WindowsSettings.Outside) -> Void = { _ in }) throws {
         let folder = FileManager.default.temporaryDirectory.appendingPathComponent(suite, isDirectory: true)
         try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
@@ -61,7 +61,7 @@ struct Bench {
         outside.setSilent = { [asked] in asked.note("silent \($0)") }
         outside.openURL = { [asked] in asked.note("url \($0.absoluteString)") }
         change(&outside)
-        settings = WindowsSettings(store: store, secrets: secrets, voice: voice, outside: outside, settings: suite, languages: languages, transport: transport)
+        settings = WindowsSettings(store: store, secrets: secrets, voice: voice, outside: outside, settings: suite, languages: languages, transport: web ?? transport)
     }
 
     func end() {

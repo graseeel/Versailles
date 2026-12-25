@@ -16,7 +16,8 @@ enum WindowsProviderForm {
 
     /// The text provider the app uses first, or the one for decisions when there is only that.
     static func current(in configuration: ProvidersConfiguration) -> ConfiguredProvider? {
-        let on = configuration.providers.filter(\.enabled)
+        // The ChatGPT plan has no key to lend: its reference names the signed-in session, tokens and all.
+        let on = configuration.providers.filter { $0.enabled && $0.type != .chatGPTSubscription }
         let texts = on.filter { $0.functionGroup == .text }
         return texts.first { entry in texts.allSatisfy { $0.priority <= entry.priority } }
             ?? on.first { $0.functionGroup == .decision && $0.sharedKeyService == nil }

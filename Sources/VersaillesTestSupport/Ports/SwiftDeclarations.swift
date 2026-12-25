@@ -372,13 +372,18 @@ extension SwiftCode {
         return found
     }
 
-    /// The types that a name of this file is said to be of: `x: T`, `x: inout T`, `var x = T(…)`, `var x = T.default`.
+    /// The types that a name of this file is said to be of: `x: T`, `x: inout T`, `x: () -> T`, `var x = T(…)`, `var x = T.default`.
     func kindsOfVariables() -> [String: Set<String>] {
         var kinds: [String: Set<String>] = [:]
         for index in tokens.indices where text(index) == ":" || text(index) == "=" {
             guard Self.isName(text(index - 1)), !tokens[index].isFirst else { continue }
             var start = index + 1
-            while ["inout", "any", "some", "try", "await", "?", "@", "escaping", "sending"].contains(text(start)) { start += 1 }
+            func skip() { while ["inout", "any", "some", "try", "await", "?", "sending", "->"].contains(text(start)) || text(start) == "@" {
+                start += text(start) == "@" ? 2 : 1
+            } }
+            skip()
+            // What a closure answers with.
+            if text(index) == ":", text(start) == "(", text(tokens[start].close + 1) == "->" { start = tokens[start].close + 1; skip() }
             guard Self.isTypeName(text(start)) else { continue }
             var name = text(start)
             while text(start + 1) == ".", Self.isTypeName(text(start + 2)) { (start, name) = (start + 2, name + "." + text(start + 2)) }
@@ -393,9 +398,10 @@ extension SwiftCode {
             while ["async", "throws", "rethrows", "->", "any", "some"].contains(text(after)) { after += 1 }
             if text(after - 1) != ")", Self.isTypeName(text(after)) { kinds[text(index + 1), default: []].insert(text(after)) }
         }
-        // `var said = heard`.
+        // `var said = heard`, `if let said = heard {`, `let said = hear()`.
         for index in tokens.indices where text(index) == "=" && ["var", "let"].contains(text(index - 2)) && Self.isName(text(index + 1)) {
-            guard index + 2 >= tokens.count || tokens[index + 2].isFirst || text(index + 2) == "," else { continue }
+            let after = text(index + 2) == "(" && !tokens[index + 2].isFirst ? tokens[index + 2].close + 1 : index + 2
+            guard after >= tokens.count || tokens[after].isFirst || [",", "{", "else"].contains(text(after)) else { continue }
             if let same = kinds[text(index + 1)] { kinds[text(index - 1), default: []].formUnion(same) }
         }
         return kinds

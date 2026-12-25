@@ -266,8 +266,9 @@ struct ShortcutSpeculationTests {
         await draft(session, "acha o botão de enviar")
         await session.coordinator.runTurn(transcript: spoken("acha o botão de enviar", final: true))
 
-        #expect(await waitUntil { session.generator.ends == 1 }, "its call ended")
-        #expect(session.log.events.last == .discarded(.route))
+        // Waits for the thing itself, not for its call ending: the two are told one after the other, in no promised
+        // order a slow machine can be counted on to keep.
+        #expect(await waitUntil { session.generator.ends == 1 && session.log.events.last == .discarded(.route) }, "its call ended and the draft was discarded")
         #expect(session.generator.starts == 1, "and no other one was made")
         let verbs = await session.executor.executedSteps.map { LoopDiagnostics.verb(of: $0.action) }
         #expect(verbs == ["click"], "the decision model's own step")

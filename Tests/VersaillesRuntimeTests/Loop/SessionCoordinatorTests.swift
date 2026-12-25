@@ -770,14 +770,13 @@ struct SessionCoordinatorTests {
     @Test("A request made while the last failure is read aloud takes its words off the pill")
     func requestOverASpokenFailure() async {
         let voice = FakeVoiceIO(speakDelay: .seconds(60))
-        let step = LoopTestFixtures.step(.click(target: .element(ElementID(rawValue: "e1")), button: .left, count: 1))
-        let executor = FakeStepExecutor(customHandler: {
-            ActionExecutionResult(step: $0, outcome: .failed(reason: "gone"), duration: .zero, effectApplied: false)
-        })
-        let harness = LoopTestHarness(router: FakeTurnRouter { _, _ in .local(steps: [step]) }, executor: executor, voice: voice)
+        // Nothing ran: it still thinks while it says so. After a step it would be acting, and any request is drawn.
+        let router = FakeTurnRouter { _, _ in .planner(stream: makePlannedStream([.control(.cannot("Não alcancei a barra."))])) }
+        let harness = LoopTestHarness(router: router, voice: voice)
 
         await harness.coordinator.handleTranscript(LoopTestFixtures.transcript("clica no botão"))
         #expect(await waitUntil { await harness.coordinator.isReadingAloud })
+        #expect(await harness.coordinator.state == .thinking)
         let before = await harness.overlay.states
         #expect(before.last?.0 == .error)
 

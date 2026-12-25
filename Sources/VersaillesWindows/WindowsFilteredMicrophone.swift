@@ -13,21 +13,40 @@ final class WindowsFilteredMicrophone: AudioInput, @unchecked Sendable {
     private let lock = NSLock()
     private var lane: MicrophoneLane?
     private var pump: Task<Void, Never>?
+    private var levels: [UUID: AsyncStream<Float>.Continuation] = [:]
+    private let readsAReply: @Sendable () -> Bool
+    /// What waits to be a whole piece, while a reply is read.
+    private var waiting: AudioChunk?
 
-    init(_ base: any AudioInput, filter: MusicFilter = .shared) {
+    /// `readsAReply`: the assistant speaks, and this microphone hears it. The person is told from it by how loud each piece is, measured over
+    /// the 85 ms that the Mac's microphone brings at a time. Windows brings 10 ms: less than a syllable takes to get loud, so the start of
+    /// what the person said counted as more of the reply, and nobody could speak over it. A request goes on as it came, at once.
+    init(_ base: any AudioInput, filter: MusicFilter = .shared, readsAReply: @escaping @Sendable () -> Bool = { false }) {
         self.base = base
         self.filter = filter
+        self.readsAReply = readsAReply
     }
 
-    var level: AsyncStream<Float> { base.level }
+    /// Of what goes on, as on the Mac: by it a voice is told from the reply it speaks over, and the music is no voice.
+    var level: AsyncStream<Float> {
+        let id = UUID()
+        return AsyncStream(bufferingPolicy: .bufferingNewest(16)) { listener in
+            lock.withLock { levels[id] = listener }
+            listener.onTermination = { [weak self] _ in
+                guard let self else { return }
+                lock.withLock { _ = levels.removeValue(forKey: id) }
+            }
+        }
+    }
     var latency: Duration { base.latency }
 
     func start(_ config: AudioInputConfiguration) async throws -> AsyncThrowingStream<AudioChunk, Error> {
         await stop()
         let incoming = try await base.start(config)
         let (stream, continuation) = AsyncThrowingStream<AudioChunk, Error>.makeStream()
-        let lane = filter.lane(for: .request, voiceProcessing: config.voiceProcessing) { chunk, _ in
-            continuation.yield(chunk)
+        let lane = filter.lane(for: .request, voiceProcessing: config.voiceProcessing) { [weak self] chunk, level in
+            guard let self else { return }
+            pass(gathered(chunk, level), to: continuation)
         }
         lock.withLock { self.lane = lane }
         let pump = Task {
@@ -39,6 +58,7 @@ final class WindowsFilteredMicrophone: AudioInput, @unchecked Sendable {
                     lane.take(chunk, level: ChunkRMSLevel.level(of: chunk), at: first)
                 }
                 lane.close()
+                pass(lock.withLock { takeWaiting() }, to: continuation)
                 continuation.finish()
             } catch {
                 lane.close()
@@ -52,6 +72,32 @@ final class WindowsFilteredMicrophone: AudioInput, @unchecked Sendable {
         return stream
     }
 
+    /// Nil: it waits for the rest of its piece.
+    private func gathered(_ chunk: AudioChunk, _ level: Float) -> (AudioChunk, Float)? {
+        let isReading = readsAReply()
+        return lock.withLock {
+            guard isReading || waiting != nil else { return (chunk, level) }
+            var piece = waiting ?? AudioChunk(format: chunk.format, data: Data(), hostTimeNanos: 0)
+            piece.data += chunk.data
+            piece.hostTimeNanos = chunk.hostTimeNanos
+            waiting = piece
+            let isWhole = Double(piece.data.count / MemoryLayout<Int16>.size) >= piece.format.sampleRate * 0.085
+            return isReading && !isWhole ? nil : takeWaiting()
+        }
+    }
+
+    /// With the lock held.
+    private func takeWaiting() -> (AudioChunk, Float)? {
+        defer { waiting = nil }
+        return waiting.map { ($0, ChunkRMSLevel.level(of: $0)) }
+    }
+
+    private func pass(_ piece: (chunk: AudioChunk, level: Float)?, to microphone: AsyncThrowingStream<AudioChunk, Error>.Continuation) {
+        guard let piece else { return }
+        for listener in lock.withLock({ Array(levels.values) }) { listener.yield(piece.level) }
+        microphone.yield(piece.chunk)
+    }
+
     func stop() async {
         let (lane, pump) = lock.withLock { () -> (MicrophoneLane?, Task<Void, Never>?) in
             defer { self.lane = nil; self.pump = nil }
@@ -59,6 +105,7 @@ final class WindowsFilteredMicrophone: AudioInput, @unchecked Sendable {
         }
         pump?.cancel()
         lane?.close()
+        lock.withLock { waiting = nil }
         await base.stop()
     }
 }

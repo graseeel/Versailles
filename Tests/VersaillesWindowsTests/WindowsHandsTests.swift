@@ -40,6 +40,7 @@ private final class Hands: @unchecked Sendable {
                         return self.held.map { Set($0.map { WORD($0) }) }
                     }
                 }),
+            focusedWindow: { nil },
             pause: { pause in self.lock.withLock { self.recorded.append(.pause(pause)) } })
     }
 
@@ -222,7 +223,8 @@ private final class Hands: @unchecked Sendable {
     /// A long text can be stopped, and a figure of two halves goes out whole.
     @Test func aLongTextGoesInPiecesWithEachFigureWhole() async throws {
         let sizes = OSSizes(), text = String(repeating: "ação ", count: 30) + String(repeating: "🥛", count: 15)
-        let driver = WindowsInputDriver(sink: { sizes.add($0) }, modifiers: .init(down: { [] }, held: { [] }))
+        let driver = WindowsInputDriver(sink: { sizes.add($0) }, modifiers: .init(down: { [] }, held: { [] }),
+                                        focusedWindow: { nil })
         try await driver.execute(.typeText(text))
         #expect(sizes.text == text)
         #expect(sizes.pieces.allSatisfy { $0.count <= UnicodeTypingChunker.defaultMaxUTF16Units && String(validating: $0, as: UTF16.self) != nil })

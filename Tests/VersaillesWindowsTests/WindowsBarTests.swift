@@ -34,16 +34,71 @@ private final class HiddenBar: @unchecked Sendable {
 
 extension WindowsPillTests {
     /// Over 2,047 characters it went out cut in the middle of a word, and nobody was told.
-    @Test func aLongRequestGoesWhole() throws {
+    @Test func aLongRequestGoesWhole() async throws {
         let bar = HiddenBar()
         defer { bar.host.stop() }
+        let window = try #require(ownWindow("VersaillesInvocationBar"))
         let field = try #require(bar.controls("EDIT").first), request = String(repeating: "um relatório ", count: 400) + "fim"
-        for send in [{ SendMessageW(field, UINT(WM_KEYDOWN), WPARAM(VK_RETURN), 0) },
-                     { SendMessageW(bar.controls("BUTTON")[0], UINT(BM_CLICK), 0, 0) }] {
-            _ = request.withCString(encodedAs: UTF16.self) { SetWindowTextW(field, $0) }
-            _ = send()
-            #expect(bar.heard() == [.invocationTextSubmitted(request)])
+        bar.host.showInvocation(focusVoice: false)
+        for _ in 0..<100 where !IsWindowVisible(window) { try? await Task.sleep(for: .milliseconds(20)) }
+        #expect(IsWindowVisible(window))
+        _ = bar.heard()
+        _ = request.withCString(encodedAs: UTF16.self) { SetWindowTextW(field, $0) }
+        SendMessageW(field, UINT(WM_KEYDOWN), WPARAM(VK_RETURN), 0)
+        #expect(bar.heard() == [.invocationTextSubmitted(request)])
+    }
+
+    /// W2-3: another program cannot submit a request via WM_COMMAND 2003, BM_CLICK or synthetic clicks, hidden or visible.
+    @Test func noProgramSubmitsARequestFromTheBar() async throws {
+        let bar = HiddenBar()
+        var before = POINT()
+        GetCursorPos(&before)
+        defer {
+            SetCursorPos(before.x, before.y)
+            bar.host.hideInvocation()
+            bar.host.stop()
         }
+        let window = try #require(ownWindow("VersaillesInvocationBar"))
+        let field = try #require(bar.controls("EDIT").first)
+        let sendButton = try #require(bar.controls("BUTTON").first)
+        func write(_ text: String) { _ = text.withCString(encodedAs: UTF16.self) { SetWindowTextW(field, $0) } }
+        func submitted(_ actions: [WindowsUIAction]) -> Bool {
+            actions.contains { if case .invocationTextSubmitted = $0 { return true }; return false }
+        }
+
+        // Hidden bar: WM_COMMAND 2003, BM_CLICK and Enter do nothing.
+        write("que horas são")
+        SendMessageW(window, UINT(WM_COMMAND), WPARAM(2003), 0)
+        PostMessageW(window, UINT(WM_COMMAND), WPARAM(2003), 0)
+        SendMessageW(sendButton, UINT(BM_CLICK), 0, 0)
+        SendMessageW(field, UINT(WM_KEYDOWN), WPARAM(VK_RETURN), 0)
+        try? await Task.sleep(for: .milliseconds(150))
+        #expect(!submitted(bar.heard()), "a hidden bar must never submit")
+
+        // Visible bar: forged WM_COMMAND 2003, BM_CLICK, window mouse messages and injected SendInput clicks do nothing.
+        bar.host.showInvocation(focusVoice: false)
+        for _ in 0..<100 where !IsWindowVisible(window) { try? await Task.sleep(for: .milliseconds(20)) }
+        #expect(IsWindowVisible(window))
+        _ = bar.heard()
+        write("que horas são")
+        SendMessageW(window, UINT(WM_COMMAND), WPARAM(2003), 0)
+        PostMessageW(window, UINT(WM_COMMAND), WPARAM(2003), 0)
+        SendMessageW(sendButton, UINT(BM_CLICK), 0, 0)
+        let mid = LPARAM(10 << 16 | 10)
+        SendMessageW(sendButton, UINT(WM_LBUTTONDOWN), 1, mid)
+        SendMessageW(sendButton, UINT(WM_LBUTTONUP), 0, mid)
+        var r = RECT()
+        GetWindowRect(sendButton, &r)
+        SetCursorPos((r.left + r.right) / 2, (r.top + r.bottom) / 2)
+        for flags in [MOUSEEVENTF_LEFTDOWN, MOUSEEVENTF_LEFTUP] {
+            var click = INPUT()
+            click.type = DWORD(INPUT_MOUSE)
+            click.mi.dwFlags = DWORD(flags)
+            #expect(SendInput(1, &click, Int32(MemoryLayout<INPUT>.size)) == 1)
+        }
+        try? await Task.sleep(for: .milliseconds(200))
+        #expect(!submitted(bar.heard()), "forged commands and synthetic clicks on Send must not submit")
+        #expect(IsWindowVisible(window))
     }
 
     /// Whoever cannot see the bar hears them.

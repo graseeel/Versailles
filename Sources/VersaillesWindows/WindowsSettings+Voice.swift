@@ -186,12 +186,20 @@ extension WindowsSettings {
     private var canSpeakOnline: Bool { hearing.onlineReply?.baseURL != nil || lender.map(WindowsProviderForm.lends) ?? false }
 
     private func changeSpeech(on: Bool? = nil, model: String? = nil) async {
-        guard canHearOnline, let before = try? store.load() else { return }
+        guard canHearOnline else { return }
+        let before: ProvidersConfiguration
+        do {
+            before = try store.load()
+        } catch {
+            await recordSettingsFailure(code: "settings.load")
+            return
+        }
         do {
             try store.save(WindowsProviderForm.speech(on: on, model: model, in: before))
             hearing.refused = nil
             _ = outside.sessionPartsChanged()
         } catch {
+            if !(error is WindowsProviderForm.Problem) { await recordSettingsFailure(code: "settings.save") }
             hearing.refused = (model, error is WindowsProviderForm.Problem ? badModel : notSaved)
         }
         await readProvider()
@@ -199,7 +207,14 @@ extension WindowsSettings {
     }
 
     private func changeSpeechReply(on: Bool? = nil, model: String? = nil, voice: String? = nil) async {
-        guard canSpeakOnline, let before = try? store.load() else { return }
+        guard canSpeakOnline else { return }
+        let before: ProvidersConfiguration
+        do {
+            before = try store.load()
+        } catch {
+            await recordSettingsFailure(code: "settings.load")
+            return
+        }
         do {
             try store.save(WindowsProviderForm.speechReply(on: on, model: model, voice: voice, in: before))
             hearing.refusedReply = nil
@@ -211,6 +226,7 @@ extension WindowsSettings {
                 : badModel
             hearing.refusedReply = (model, voice, why)
         } catch {
+            await recordSettingsFailure(code: "settings.save")
             hearing.refusedReply = (model, voice, notSaved)
         }
         await readProvider()

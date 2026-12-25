@@ -70,6 +70,16 @@ public actor WindowsSettings {
         var openURL: @Sendable (URL) -> Void = { _ in }
         /// The ChatGPT sign-in page, in the person's browser. False when it did not open.
         var openSignIn: @MainActor @Sendable (URL) -> Bool = { _ in false }
+        var failureLog: FailureLogStore?
+        var removeTraceLogs: @Sendable () async -> Void = {}
+        var reportEnvironment: @Sendable () async -> FailureReportEnvironment = {
+            .current(appVersion: "dev", macModel: nil)
+        }
+        var reportVoice: @Sendable () async -> FailureReportVoice? = { nil }
+        var reportSender: (any FailureReportSending)?
+        var copyToClipboard: @Sendable (String) -> Bool = { WindowsSettings.copyText($0) }
+        /// Returns `true` when saved, `false` on write failure, and `nil` when cancelled.
+        var saveReportFile: @Sendable (Data) -> Bool? = { WindowsSettings.saveJSON($0) }
         var test: @Sendable (ConfiguredProvider) async -> ProviderConnectionReport
         var testPaid: @Sendable (ConfiguredProvider) async -> ProviderConnectionReport = {
             ProviderConnectionReport(providerID: $0.id, isSuccess: false, failure: .invalidConfiguration,
@@ -106,6 +116,7 @@ public actor WindowsSettings {
     var permissions = PermissionsPageState(), general = GeneralPageState(), welcomeState = WelcomePageState()
     var chatGPT = ChatGPTPageState()
     var chatGPTModel: ChatGPTSignInModel?
+    var privacy = PrivacyPageState(), report = ReportPageState()
 
     /// True while step 6's spoken Calculator test owns the global shortcut. Safe to read on the keyboard thread.
     public nonisolated var takesTheShortcut: Bool { spokenTestLock.withLock { spokenTestActive } }
@@ -165,11 +176,18 @@ public actor WindowsSettings {
     public init(assembly: WindowsSessionAssembly, host: WindowsUIHost) {
         let permissions = WindowsPermissionsProvider()
         let transport = URLSessionTransport()
+        let version = Self.installedVersion() ?? "dev"
+        let endpoint = Self.configuredReportEndpoint()
+        let sender: (any FailureReportSending)? = endpoint.flatMap { try? HTTPFailureReportSender(endpoint: $0) }
+        let languages = Locale.preferredLanguages
         self.init(store: assembly.configurationStore, secrets: assembly.secrets, voice: assembly.voiceModels, outside: Outside(
             open: { host.openSettings($0, section: $1) },
             update: { host.updateSettings($0) },
             close: { host.closeSettings() },
-            setFailureLog: { on in try? await assembly.failureLog.setEnabled(on) },
+            setFailureLog: { on in
+                try? await assembly.failureLog.setEnabled(on)
+                if !on { WindowsTrace.removeAllFiles() }
+            },
             prepareSpokenTest: { await assembly.prepareSpokenTest() },
             beginSpokenTestListening: { onWords in await assembly.beginSpokenTestListening(onWords: onWords) },
             finishSpokenTestListening: { await assembly.finishSpokenTestListening() },
@@ -201,6 +219,19 @@ public actor WindowsSettings {
             },
             openURL: { Self.openInBrowser($0) },
             openSignIn: { SignInSystem.openBrowser($0) },
+            failureLog: assembly.failureLog,
+            removeTraceLogs: { WindowsTrace.removeAllFiles() },
+            reportEnvironment: {
+                let v = ProcessInfo.processInfo.operatingSystemVersion
+                return FailureReportEnvironment(
+                    appVersion: version,
+                    systemName: "Windows",
+                    systemVersion: "\(v.majorVersion).\(v.minorVersion).\(v.patchVersion)",
+                    localeIdentifier: languages.first ?? Locale.current.identifier,
+                    macModel: nil
+                )
+            },
+            reportSender: sender,
             test: { await ProviderConnectionTester(secretStore: assembly.secrets, transport: transport).test($0) },
             testPaid: { await ProviderConnectionTester(secretStore: assembly.secrets, transport: transport).testJevWithRealCall($0) }),
                   transport: transport)
@@ -242,6 +273,56 @@ public actor WindowsSettings {
         return text.trimmingCharacters(in: .whitespacesAndNewlines)
     }
 
+    /// Reads `report_url.txt` beside `version.txt`. Only clean `https://` URLs without credentials, query or fragment are accepted.
+    static func configuredReportEndpoint(beside program: URL? = Bundle.main.executableURL) -> URL? {
+        guard let file = program?.deletingLastPathComponent().appendingPathComponent("report_url.txt"),
+              let raw = try? String(contentsOf: file, encoding: .utf8) else { return nil }
+        let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty,
+              let url = URL(string: trimmed, encodingInvalidCharacters: false),
+              url.scheme?.lowercased() == "https" else { return nil }
+        return (try? HTTPFailureReportSender(endpoint: url))?.endpoint
+    }
+
+    static func copyText(_ text: String) -> Bool {
+        let units = Array(text.utf16) + [0]
+        let byteCount = units.count * MemoryLayout<WCHAR>.stride
+        guard OpenClipboard(nil) else { return false }
+        defer { _ = CloseClipboard() }
+        guard EmptyClipboard(),
+              let memory = GlobalAlloc(UINT(GMEM_MOVEABLE), SIZE_T(byteCount)) else { return false }
+        guard let dest = GlobalLock(memory) else {
+            GlobalFree(memory)
+            return false
+        }
+        units.withUnsafeBytes { dest.copyMemory(from: $0.baseAddress!, byteCount: byteCount) }
+        _ = GlobalUnlock(memory)
+        guard SetClipboardData(UINT(CF_UNICODETEXT), memory) != nil else {
+            GlobalFree(memory)
+            return false
+        }
+        return true
+    }
+
+    static func saveJSON(_ data: Data) -> Bool? {
+        guard let raw = versailles_win_save_file("Versailles.json", "JSON", "*.json", "json") else { return nil }
+        defer { versailles_win_free(raw) }
+        let url = URL(fileURLWithPath: String(cString: raw))
+        do {
+            try data.write(to: url, options: .atomic)
+            return true
+        } catch {
+            return false
+        }
+    }
+
+    /// Records the same technical settings failures as the Mac (`FailureReportingModel.recordSettingsFailure`).
+    func recordSettingsFailure(code: String) async {
+        guard let log: FailureLogStore = outside.failureLog, privacy.logEnabled || defaults.bool(forKey: FailureLogStore.defaultsKey) else { return }
+        try? await log.record(area: .configuration, code: code, message: "Settings operation failed")
+        privacy.revision += 1
+    }
+
     /// What is in force from the moment the app opens.
     public func start() async {
         outside.setTheme(PillThemeSettings.load(from: defaults).theme)
@@ -251,6 +332,9 @@ public actor WindowsSettings {
 
     /// `welcome`: the first time, or asked for again.
     public nonisolated func open(welcome: Bool = false) { turns.yield { await $0.show(welcome: welcome) } }
+
+    /// Opens the "Report a problem" view directly (for the tray menu item).
+    public nonisolated func openReport() { turns.yield { await $0.showReport() } }
 
     /// For a notice that says what to change: at the page where it is, and with `control`, the id of a line of that page, right there.
     public nonisolated func open(section: SettingsSection, at control: String? = nil) {
@@ -263,6 +347,8 @@ public actor WindowsSettings {
     func show(welcome: Bool = false, section: SettingsSection? = nil, at control: String? = nil) async {
         // While onboarding is open or has not finished, opening Settings or reopening the app stays on the setup step.
         let shouldWelcome = welcome || self.welcome || hasIncompleteOnboarding()
+        report.task?.cancel()
+        report.open = false
         await look()
         if shouldWelcome {
             let needsInit = !self.welcome || welcome
@@ -280,6 +366,15 @@ public actor WindowsSettings {
         next = ""
     }
 
+    func showReport() async {
+        report.task?.cancel()
+        report = ReportPageState(open: true, createdAt: Date())
+        await lookAtPrivacy()
+        await loadReport()
+        next = ""
+        outside.open(SettingsLine.encode(lines), .privacy)
+    }
+
     /// One thing done in the window: `"id\tvalue"`.
     func take(_ change: String) async {
         // Foundation keeps what is set in memory here until it is told to write it.
@@ -292,6 +387,16 @@ public actor WindowsSettings {
             if welcome { await refreshWelcomeState() }
         case "window.closed": return await close()
         default:
+            if report.open, id.hasPrefix("report.") {
+                if id == "report.back" {
+                    report.task?.cancel()
+                    report.open = false
+                    await show()
+                    return
+                }
+                _ = await takeReport(id, value)
+                return showChanges()
+            }
             if welcome {
                 switch await takeWelcome(id, value) {
                 case .elsewhere: break
@@ -321,7 +426,7 @@ public actor WindowsSettings {
         case .confirmations: takeConfirmations(id, value)
         case .appearance: takeAppearance(id, value)
         case .permissions: await takePermissions(id, value)
-        case .privacy: takePrivacy(id, value)
+        case .privacy: await takePrivacy(id, value)
         case .general: await takeGeneral(id, value)
         }
     }
@@ -340,8 +445,11 @@ public actor WindowsSettings {
         }
     }
 
-    /// Every page, as the window draws them.
+    /// Every page, as the window draws them. When "Report a problem" is open, it takes the window alone, as on the Mac.
     var lines: [SettingsLine] {
+        if report.open {
+            return [.window(title: FailureReportStrings.reportAction(preferredLanguages: languages), at: next)] + reportPage
+        }
         if welcome { return welcomeLines }
         return [.window(title: text("Configurações do Versailles", "Versailles Settings"), at: next)] + SettingsSection.allCases.flatMap(page)
     }
@@ -358,12 +466,16 @@ public actor WindowsSettings {
         await lookAtComputer()
         await readVoice()
         await readProvider()
+        await lookAtPrivacy()
+        if report.open { await loadReport() }
     }
 
     /// What only made sense while the window was open.
     private func close() async {
         if welcome { await closeWelcome() }
         welcome = false
+        report.task?.cancel()
+        report.open = false
         closeVoice()
         closeShortcut()
         await closeProviders()

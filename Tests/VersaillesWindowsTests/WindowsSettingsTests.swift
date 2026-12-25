@@ -133,6 +133,7 @@ extension SettingsLine {
             "visibility": { ActionVisibilitySettings.load(from: $0.defaults).visibility.rawValue },
             "theme": { PillThemeSettings.load(from: $0.defaults).theme.rawValue },
             "privacy.history": { PrivacySettings.isUsingBrowserHistory(in: $0.defaults) ? "1" : "0" },
+            "privacy.log": { $0.defaults.bool(forKey: FailureLogStore.defaultsKey) ? "1" : "0" },
         ]
         read["confirm.withoutShortcut"] = { UserDefaultsConfirmationPreferencesStore(defaults: $0.defaults).load().asksWithoutShortcut ? "1" : "0" }
         for category in ConfirmationCategory.allCases {
@@ -165,7 +166,7 @@ extension SettingsLine {
             let lhs = editsVoiceProvider ? linesOutsideProviders(before) : before
             let rhs = editsVoiceProvider ? linesOutsideProviders(after) : after
             // There is something to restore now, and "Enviar ou publicar" holds the line below it: `WindowsConfirmationsPageTests`.
-            let isAlone = zip(lhs, rhs).allSatisfy { $0 == $1 || [id, "confirm.restore"].contains($0.id) }
+            let isAlone = zip(lhs, rhs).allSatisfy { $0 == $1 || [id, "confirm.restore", "privacy.report", "privacy.log.delete"].contains($0.id) }
             #expect(lhs.count == rhs.count && (isAlone || id == "confirm.sendOrPublish"), "\(id)")
             if case let .toggle(_, on, _) = line { await bench.settings.take("\(id)\t\(on ? "1" : "0")") }
         }

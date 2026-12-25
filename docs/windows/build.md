@@ -40,6 +40,13 @@ To package the installer:
 pwsh -File scripts\package-windows.ps1
 ```
 
+With `-ReportUrl <address>` (or the `VERSAILLES_REPORT_URL` environment
+variable, as in `scripts/package-app.sh`), the package carries that
+`https://` address in `report_url.txt` beside the program, and "Report a
+problem" can send to it. An address with credentials, a query or a fragment
+stops the packaging. Without one, no file is written and the report can only
+be copied or saved.
+
 ## CLI — `versailles-win`
 
 ```bat

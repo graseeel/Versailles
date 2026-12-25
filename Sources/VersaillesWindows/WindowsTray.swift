@@ -8,7 +8,7 @@ import VersaillesRuntime
 public final class WindowsTray: @unchecked Sendable {
     /// The number is what Windows gives back. The one of the settings is also what a second launch of the app says to the first.
     enum Choice: Int32, CaseIterable, Sendable {
-        case type = 1001, listen, settings, welcome, stop, quit, update, updated
+        case type = 1001, listen, settings, welcome, stop, quit, update, updated, report
 
         var action: WindowsUIAction {
             switch self {
@@ -16,6 +16,7 @@ public final class WindowsTray: @unchecked Sendable {
             case .listen: .listenRequested
             case .settings: .openSettings
             case .welcome: .openOnboarding
+            case .report: .openReport
             case .stop: .stopRequested
             case .quit: .quitRequested
             case .update: .updateRequested
@@ -76,6 +77,7 @@ public final class WindowsTray: @unchecked Sendable {
             .choice(.type, say("Digitar comando…", "Type a Command…")),
             .divider,
             .choice(.settings, say("Configurações…", "Settings…")),
+            .choice(.report, FailureReportStrings.reportAction(preferredLanguages: languages) + "…"),
             .choice(.welcome, say("Assistente inicial…", "Welcome Guide…")),
             .divider,
         ] + (version.map { [.text("Versailles \($0)")] } ?? [])

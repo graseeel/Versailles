@@ -8,9 +8,13 @@
 #
 # To try the installer itself, the build already made for the tests is enough, and packing it takes seconds:
 #   pwsh -File scripts\package-windows.ps1 -SkipBuild -Configuration debug -Compression none -Version 0.0.1
+#
+# -ReportUrl, or VERSAILLES_REPORT_URL when set, is the HTTPS address that receives "Report a
+# problem", as in scripts\package-app.sh. Without it the app only offers to copy or save the report.
 [CmdletBinding()]
 param(
     [string]$Version = "",
+    [string]$ReportUrl = "",
     [switch]$SkipBuild,
     [string]$StageDir = "",
     [string]$OutDir = "",
@@ -38,6 +42,24 @@ if ([string]::IsNullOrWhiteSpace($StageDir)) {
 }
 if ([string]::IsNullOrWhiteSpace($OutDir)) {
     $OutDir = Join-Path $ScratchPath "dist"
+}
+if ([string]::IsNullOrWhiteSpace($ReportUrl) -and $env:VERSAILLES_REPORT_URL) {
+    $ReportUrl = $env:VERSAILLES_REPORT_URL
+}
+$ReportUrl = $ReportUrl.Trim()
+if ($ReportUrl -ne "") {
+    $valid = $false
+    if ($ReportUrl -notmatch '\s') {
+        try {
+            $uri = [System.Uri]$ReportUrl
+            $valid = $uri.IsAbsoluteUri -and $uri.Scheme -eq "https" -and $uri.Host -ne "" `
+                -and [string]::IsNullOrEmpty($uri.UserInfo) -and $ReportUrl -notmatch '[?#]'
+        } catch { $valid = $false }
+    }
+    if (-not $valid) {
+        throw "[package-windows] ERROR: the report address must be a clean https:// URL without credentials, query or fragment. Fix -ReportUrl or VERSAILLES_REPORT_URL and pack again; nothing was built."
+    }
+    Write-Host "[package-windows] Report address: $ReportUrl"
 }
 
 function Find-VCVars64 {
@@ -163,6 +185,9 @@ Copy-Item (Join-Path $RepoRoot "NOTICE") (Join-Path $StageDir "NOTICE") -Force
 Copy-Item (Join-Path $RepoRoot "Resources\NameSound\versailles.f16") (Join-Path $StageDir "versailles.f16") -Force
 # Settings > General reads it.
 Set-Content (Join-Path $StageDir "version.txt") $Version -Encoding ascii
+if ($ReportUrl -ne "") {
+    Set-Content (Join-Path $StageDir "report_url.txt") $ReportUrl -Encoding ascii
+}
 
 # Compute transitive runtime DLL closure from Swift runtime and VC++ redist dirs.
 # Anything not present in those directories is treated as a Windows OS system DLL.

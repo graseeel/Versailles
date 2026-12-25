@@ -27,6 +27,8 @@ public enum WindowsUIAction: Sendable, Equatable {
     case openSettings
     /// Tray "Assistente inicial…".
     case openOnboarding
+    /// Tray "Relatar falha…".
+    case openReport
     /// Tray "Sair".
     case quitRequested
     /// Tray: look, restart, or open the page of a new version.

@@ -15,10 +15,15 @@ import VersaillesCore
     }
 
     @Test func theMenuIsTheOneOfTheMac() {
-        #expect(Self.titles(.idle, version: "1.2.3") == ["Ativar escuta", "Digitar comando…", "—", "Configurações…", "Assistente inicial…", "—",
+        #expect(Self.titles(.idle, version: "1.2.3") == ["Ativar escuta", "Digitar comando…", "—", "Configurações…", "Relatar falha…", "Assistente inicial…", "—",
                                                          "Versailles 1.2.3", "Procurar atualização…", "—", "Sair do Versailles"])
-        #expect(Self.titles(.idle, "en-US") == ["Start Listening", "Type a Command…", "—", "Settings…", "Welcome Guide…", "—",
+        #expect(Self.titles(.idle, "en-US") == ["Start Listening", "Type a Command…", "—", "Settings…", "Report a problem…", "Welcome Guide…", "—",
                                                "Check for Updates…", "—", "Quit Versailles"])
+    }
+
+    @Test func reportOpensTheReportScreen() {
+        #expect(WindowsTray.Choice.report.action == .openReport)
+        #expect(WindowsTray.Choice.report.rawValue == 1009)
     }
 
     /// "Parar" was always there, even with nothing to stop.

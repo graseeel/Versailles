@@ -250,6 +250,20 @@ struct WindowsReportSettingsTests {
         #expect(WindowsSettings.configuredReportEndpoint(beside: program)?.absoluteString == "https://reports.example.com/failures")
     }
 
+    @Test func thePackageCarriesAValidatedReportAddressBesideTheProgram() throws {
+        let project = URL(fileURLWithPath: #filePath).deletingLastPathComponent().deletingLastPathComponent().deletingLastPathComponent()
+        let package = try String(contentsOf: project.appendingPathComponent("scripts/package-windows.ps1"), encoding: .utf8)
+        #expect(package.contains("[string]$ReportUrl"))
+        #expect(package.contains("$env:VERSAILLES_REPORT_URL"))
+        #expect(package.contains("report_url.txt"))
+        #expect(package.contains("UserInfo"))
+        let rejected = try #require(package.range(of: "without credentials, query or fragment"))
+        let builds = try #require(package.range(of: "Building VersaillesWinApp"))
+        #expect(rejected.lowerBound < builds.lowerBound)
+        let installer = try String(contentsOf: project.appendingPathComponent("scripts/installer.iss"), encoding: .utf8)
+        #expect(installer.contains("DeleteFile(ExpandConstant('{app}\\report_url.txt'))"))
+    }
+
     @Test func reportPreviewIncludesVoiceDataWithoutAppleModel() async throws {
         let directory = try makeDirectory()
         defer { try? FileManager.default.removeItem(at: directory) }

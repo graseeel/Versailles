@@ -183,6 +183,8 @@ host.onAction = { action in
         settings.open()
     case .openOnboarding:
         settings.open(welcome: true)
+    case .openReport:
+        settings.openReport()
     case .settingsChanged(let change):
         settings.heard(change)
     case .personLeft:

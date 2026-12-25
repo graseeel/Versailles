@@ -93,6 +93,12 @@ struct VideoRequestTests {
         ("Make that video full screen", VideoRequest(.fullScreen)), ("Put the video by Davi in full screen", VideoRequest(.fullScreen, .of(["davi"]))),
         ("Mute the top video", VideoRequest(.mute, .place(.top))), ("Unmute the other video", VideoRequest(.unmute, .place(.other))), ("Click the video below", VideoRequest(.click, .place(.bottom))),
         ("Você pode colocar o vídeo do Davi em tela cheia?", VideoRequest(.fullScreen, .of(["davi"]))),
+        ("Coloca o vídeo da Joana Reis", VideoRequest(.play, .of(["joana", "reis"]))), ("Bota o clipe da Joana aí", VideoRequest(.play, .of(["joana"]))),
+        ("Põe o vídeo de baixo, por favor", VideoRequest(.play, .place(.bottom))), ("Você pode colocar o vídeo que fala de foguete?", VideoRequest(.play, .about(["foguete"]))),
+        ("Coloque o segundo vídeo", VideoRequest(.play, .position(2))), ("Ponha o vídeo desse post", VideoRequest(.play, .this, isOfThePost: true)),
+        ("Bota esse vídeo", VideoRequest(.play)), ("Coloca o vídeo", VideoRequest(.play, isUnpointed: true)), ("Coloca o vídeo do Davi sem som", VideoRequest(.mute, .of(["davi"]))),
+        ("Put on Davi's video", VideoRequest(.play, .of(["davi"]))), ("Put on the video by Davi", VideoRequest(.play, .of(["davi"]))),
+        ("Can you put the top video on?", VideoRequest(.play, .place(.top))), ("Please put on that clip", VideoRequest(.play)),
     ])
     func asked(_ said: String, _ wanted: VideoRequest) { #expect(VideoRequest.read(said) == wanted, "\(said): \(String(describing: VideoRequest.read(said)))") }
 
@@ -102,6 +108,12 @@ struct VideoRequestTests {
         "Toca o vídeo mais alto", "Deixa o vídeo mais baixo", "O vídeo de baixo é melhor", "Fecha o vídeo de baixo", "Eu coloquei o vídeo em tela cheia", "Limpa a tela toda",
         "Tira o vídeo da tela cheia", "Tira o som", "Play", "Pausa", "Dá play", "Para", "Toca Davi", "Coloca a janela de baixo em tela cheia", "Dá play no vídeo do Davi e curte",
         "Pausa o vídeo. Curte o post.", "Manda o vídeo do Davi pra Joana", "Para de falar", "Para de seguir a Ana luz", "Para do lado da casa", "Toca do Davi",
+        // Where it goes, how it is shown, from where it starts: not which one.
+        "Coloca o vídeo no meio", "Põe o vídeo lá em cima", "Bota o vídeo mais pra baixo", "Coloca o vídeo na pasta Viagem", "Bota o vídeo na lixeira", "Coloca o vídeo com legenda",
+        "Coloca o vídeo do começo", "Bota o vídeo de novo", "Toca o vídeo do início", "Put the video on the left", "Put on the video from the start", "Put this video in the folder",
+        // Only a video is put on like this.
+        "Coloca o post do Davi", "Bota o do Davi", "Põe o de baixo", "Coloca a música da Joana", "Deixa o vídeo do Davi", "Coloca o perfil do Davi", "Put on the red shirt",
+        "Coloca o vídeo do Davi e curte", "Coloca o vídeo do Davi pra baixar",
     ])
     func isNoneOfThose(_ said: String) { #expect(VideoRequest.read(said) == nil, "\(said): \(String(describing: VideoRequest.read(said)))") }
 

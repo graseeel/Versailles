@@ -907,12 +907,22 @@ public struct ActionExecutor: Sendable {
         guard let bar, let seconds = ScreenIntentResolver.secondsFromHere(step.rationale),
               case let .click(.point(point), button, count) = step.action, let frame = bar.frame,
               let (before, total) = ScreenIntentResolver.timeShown(by: bar, in: [bar]), total > 0,
-              let live = try? await accessibility.pin(bar), let old = ScreenIntentResolver.position(of: live),
+              // With something over it, the other ways to the bar are tried, or none.
+              let live = try? await accessibility.pin(bar, at: point), let old = ScreenIntentResolver.position(of: live),
+              // At its end there is no step forward to take back: the one back would leave what is live behind.
+              old < total - Self.seekTolerance,
               live.actions.contains("AXIncrement"), live.actions.contains("AXDecrement") else { return step }
+        try Task.checkCancellation()
         await tracker.use(.accessibility)
         try? await accessibility.perform("AXIncrement", on: live.id)
-        let there = try await position(of: bar, reads: Self.valueReads) { $0 != old }
-        try? await accessibility.perform("AXDecrement", on: live.id)
+        let there: Int?
+        do {
+            there = try await position(of: bar, reads: Self.valueReads) { $0 != old }
+        } catch {
+            await takeBack(on: live)
+            throw error
+        }
+        await takeBack(on: live)
         guard let there, let now = try await position(of: bar, reads: Self.valueReads, when: { $0 != there }),
               abs(now - before) > Self.seekTolerance else { return step }
         let second = min(max(now + seconds, 0), total)
@@ -924,12 +934,18 @@ public struct ActionExecutor: Sendable {
         return upToDate
     }
 
+    /// The step back goes out whatever became of the request meanwhile: a "pare" leaves the media where it was.
+    private func takeBack(on bar: ScreenElement) async {
+        await Task { [accessibility] in try? await accessibility.perform("AXDecrement", on: bar.id) }.value
+    }
+
     /// After a click that moves the media, the bar is read back, and for an exact time clicked once more when it did not
-    /// move. A bar that cannot be read is taken at its word: there is nothing to check against.
+    /// move. A bar that cannot be read is taken at its word: there is nothing to check against. Where a player answers for its
+    /// bar, what is drawn over them both is not known, and may have taken the first click: no second one goes there.
     private func confirmSeek(_ step: ActionStep, on bar: ScreenElement?, again: () async throws -> Void) async throws {
         guard let goal = BarGoal(of: step, on: bar) else { return }
         var answer = try await barAnswer(to: goal, at: goal.point, of: bar)
-        if answer == .still, goal.isExact {
+        if answer == .still, goal.isExact, (try? await accessibility.element(at: goal.point))?.role == .slider {
             try await again()
             answer = try await barAnswer(to: goal, at: goal.point, of: bar)
         }

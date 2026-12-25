@@ -34,7 +34,7 @@ final class ItemRoom: @unchecked Sendable {
                 eventBus: EventBus(), diagnostics: { kept.append($0) }, frontWaiter: mac, newItemMenuProbe: probes ? mac : nil,
                 openApplications: lists ? mac : nil),
             configuration: SessionCoordinatorConfiguration(interruptedDisplayDuration: .milliseconds(1), speakReplies: false),
-            applicationResolver: catalog, timeSource: mac.clock)
+            applicationResolver: catalog, system: .mac, timeSource: mac.clock)
     }
 
     static func heard(_ text: String, locale: String = "pt-BR", at moment: Date = Date(), provider: String = "apple-speech",

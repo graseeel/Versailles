@@ -122,7 +122,7 @@ struct AnsweredForThePersonTests {
     }
 
     /// The model is not told that to change is to delete and to make again.
-    @Test func theNoteSuggestsNoLoss() { #expect(!EndCheck.Doubt.offered("Quer que eu mude?").note.contains("cancel")) }
+    @Test func theNoteSuggestsNoLoss() { #expect(!EndCheck.Doubt.offered("Quer que eu mude?").note(on: .mac).contains("cancel")) }
 
     // MARK: - To the end, with the real gate
 

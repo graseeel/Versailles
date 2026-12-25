@@ -295,6 +295,7 @@ final class WindowsParakeet: @unchecked Sendable {
     private func read(_ samples: [Float], sampleRate: Int32) async throws -> ParakeetReading {
         guard !samples.isEmpty else { return ParakeetReading(text: "") }
         let words = personalWords()
+        let filled = ParakeetReading.filledToOneSecond(samples, sampleRate: Int(sampleRate))
         lock.withLock {
             pendingReads += 1
             idleTask?.cancel()
@@ -312,7 +313,7 @@ final class WindowsParakeet: @unchecked Sendable {
                                 "Could not load this voice. Open Settings › Voice and click Download again.")
                     ))
                 }
-                guard let result = hooks.read(current, samples, sampleRate) else {
+                guard let result = hooks.read(current, filled, sampleRate) else {
                     return continuation.resume(throwing: VersaillesError.providerUnavailable(
                         appText("A voz não conseguiu ler o áudio. Tente baixar de novo em Configurações › Voz.",
                                 "The voice could not read the audio. Try downloading it again in Settings › Voice.")
@@ -324,7 +325,7 @@ final class WindowsParakeet: @unchecked Sendable {
                 continuation.resume(returning: ParakeetReading(
                     text: text,
                     confidence: result.confidence,
-                    wordMarks: result.wordMarks
+                    wordMarks: result.wordMarks.map { min($0, samples.count) }
                 ))
             }
         }

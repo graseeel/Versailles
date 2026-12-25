@@ -69,7 +69,6 @@ HeardVoice: V22d
 NameInTheSound: V24
 NotListeningNotice: V32
 RecentConversation.mayGoOn(): V29
-RecentRequest.forget(): V28
 RecentRequest.forgetLine(): V28
 RecentRequest.isAnswered(): V26
 SessionCoordinator.Dependencies.mayTakeWordsInDoubt: V29
@@ -126,8 +125,6 @@ AppMentionFilter: A28
 ConfirmationRequest.step: A16
 ConfirmationRequest.summary: A16
 InstalledAppsCatalog.snapshot(): A28
-OpenWindowHearing: A12
-TalkHint: A29
 Transcript.mentionedApplications: A28
 
 [10a providers and accounts]

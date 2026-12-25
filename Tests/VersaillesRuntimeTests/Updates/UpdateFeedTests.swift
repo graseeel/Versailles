@@ -1,5 +1,6 @@
 import Foundation
 import Testing
+import VersaillesCore
 @testable import VersaillesRuntime
 
 struct UpdateFeedTests {
@@ -77,6 +78,24 @@ struct UpdateFeedTests {
                     "https://example.com/github.com"] {
             #expect(!UpdateSource.gitHub.allows(try #require(URL(string: bad))), "\(bad)")
         }
+    }
+
+    @Test func windowsLooksForItsOwnInstallerAndItsSignature() throws {
+        let files = Self.files
+        let name = "Versailles-Setup-0.2.2.exe"
+        let setup = "\(files)/v0.2.2/\(name)"
+        let list = setup + ".sha256", signature = list + ".sig"
+        let data = Data("""
+        {"tag_name": "v0.2.2", "assets": [
+          {"name": "\(name)", "size": 12, "digest": null, "browser_download_url": "\(setup)"},
+          {"name": "\(name).sha256", "size": 90, "browser_download_url": "\(list)"},
+          {"name": "\(name).sha256.sig", "size": 70, "browser_download_url": "\(signature)"}]}
+        """.utf8)
+        let offer = try #require(try UpdateFeed.offer(from: data, source: .gitHub, on: .windows))
+        #expect(offer.image?.name == name)
+        #expect(offer.image?.digest == .signed(at: try #require(URL(string: list)), signature: try #require(URL(string: signature))))
+        #expect(try UpdateFeed.offer(from: feed(), source: .gitHub, on: .windows)?.image == nil, "a Mac image is not a Windows installer")
+        #expect(UpdateFeed.fileName(of: try #require(AppVersionNumber("0.2.2")), on: .mac) == "Versailles-0.2.2.dmg")
     }
 
     @Test func aTestFeedIsOnlyOfThisMac() throws {

@@ -120,7 +120,7 @@ function Get-App { Get-Process Versailles -ErrorAction SilentlyContinue | Where-
 function Test-IsOpen { [Win]::Exists("VersaillesTray") }
 function Get-Version { (Get-Content "$App\version.txt").Trim() }
 function Get-OnTheScreen { (@("VersaillesInvocationBar", "VersaillesSettingsWindow") | Where-Object { [Win]::Shown($_).Count }) -join " " }
-function Test-IsInFront([string]$kind) { [Win]::IsFront([Win]::Shown($kind) | Select-Object -First 1) }
+function Test-IsInFront([string]$kind) { [Win]::IsFront(([Win]::Shown($kind) | Select-Object -First 1)) }
 function Wait-ForTheApp { [bool](Wait-For { Test-IsOpen }) }
 # It decides what to show right after it opens.
 function Test-ShowsNothing { Start-Sleep -Milliseconds 1500; (Test-IsOpen) -and -not (Get-OnTheScreen) }

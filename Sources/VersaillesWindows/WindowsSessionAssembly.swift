@@ -34,6 +34,8 @@ public final class WindowsSessionAssembly: @unchecked Sendable {
     public let eventBus = EventBus()
     public let catalog: InstalledAppsCatalog
     public let screenObserver: ScreenObserver
+    /// The detailed observer, as the Mac assembly exposes it: who has the generations and the raw facts.
+    public var detailedObserver: any DetailedObserver { screenObserver }
     public let failureLog: FailureLogStore
 
     /// Why the voice did not work the last time, for Settings to say it again.
@@ -260,7 +262,7 @@ public final class WindowsSessionAssembly: @unchecked Sendable {
             router: router,
             gate: makeGate(),
             executor: executor,
-            observer: hooks.observer ?? screenObserver,
+            observer: hooks.observer ?? detailedObserver,
             voice: await makeVoice(registry: registry),
             overlay: overlay,
             journal: journal,

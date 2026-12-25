@@ -17,7 +17,8 @@ enum WebSearchRouting {
     static func place(
         for query: String, utterance: String, asksForTheWeb: Bool, opened: URL? = nil, on snapshot: AccessibilitySnapshot?
     ) -> Place? {
-        let web = SearchSites.webSearchPage(for: query).map(Place.page)
+        let asked = TextNormalizer.words(TextNormalizer.normalize(utterance)), subject = SearchSites.withoutTheArticle(query, asked: asked)
+        let web = SearchSites.webSearchPage(for: subject).map(Place.page)
         guard let snapshot else { return web }
         let targeting = SearchFieldTargeting()
         // A site of the table in front is searched, even with its tree unread: the title says where.
@@ -26,9 +27,9 @@ enum WebSearchRouting {
             let isOfThePage = !asksForTheWeb && SearchSites.isOfThePage(query, on: site)
             if isOfThePage || site.playsVideo && SearchSites.isAWayInsideSomething(query), !SearchSites.saysTheWeb(utterance) { return .screenDecides }
             guard SearchSites.takes(site, query: query, utterance: utterance, justOpened: opened.map(site.isAt) == true) else { return web }
-            let typed = SearchSites.siteQuery(query, on: site)
+            let typed = SearchSites.withoutTheArticle(SearchSites.siteQuery(query, on: site), asked: asked, on: site)
             // Its field when it is there and empty; else its search page, which needs no field.
-            if typed == query, targeting.actions(for: utterance, on: snapshot) != nil { return .inFront }
+            if typed == subject, targeting.actions(for: utterance, on: snapshot) != nil { return .inFront }
             return SearchSites.searchPage(of: site, for: typed, on: snapshot).map(Place.page)
         }
         // The maps on the host of a search engine: what is searched there is what they show.

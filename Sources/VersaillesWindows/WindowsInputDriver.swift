@@ -162,15 +162,47 @@ public final class WindowsInputDriver: InputDriver, @unchecked Sendable {
     /// Marker written into `dwExtraInfo` of every INPUT this driver sends.
     public let agentTag: UInt
 
+    /// The person's Shift, Ctrl, Alt and Windows keys, by their `VK_*`, left and right apart.
+    struct Modifiers: Sendable {
+        /// The ones Windows has as down, whoever pressed them.
+        var down: @Sendable () -> Set<WORD>
+        /// The ones under the person's fingers. Nil when nobody is watching the keyboard.
+        var held: @Sendable () -> Set<WORD>?
+    }
+
+    /// What the agent has in its hands between one event and the next.
+    private struct Hands {
+        /// The buttons that went down and did not come up yet.
+        var buttons: Set<MouseButton> = []
+        /// The person's modifiers that were let go for the agent to act.
+        var lifted: Set<WORD> = []
+    }
+
     private let hub: WindowsUserActivityHub
+    private let hands = OSAllocatedUnfairLock(initialState: Hands())
+    /// Where the events go: `SendInput` in the app; a test collects them instead.
+    private let sink: @Sendable ([INPUT]) throws -> Void
+    private let modifiers: Modifiers
+    /// Waits between the halves of a click (`ClickPacing`). Never throws: a cancelled wait ends early, so a
+    /// button that went down is always released.
+    private let pause: @Sendable (Duration) async -> Void
     /// Runs before a volume key: the volume may be lowered while the person speaks.
     private let beforeVolumeKey: @Sendable () async -> Void
 
-    public init(agentTag: UInt = defaultAgentTag,
-                beforeVolumeKey: @escaping @Sendable () async -> Void = {}) {
-        self.beforeVolumeKey = beforeVolumeKey
+    public convenience init(agentTag: UInt = WindowsInputDriver.defaultAgentTag,
+                            beforeVolumeKey: @escaping @Sendable () async -> Void = {}) {
+        self.init(agentTag: agentTag, sink: Self.inject, modifiers: .ofThisComputer, beforeVolumeKey: beforeVolumeKey)
+    }
+
+    init(agentTag: UInt = WindowsInputDriver.defaultAgentTag, sink: @escaping @Sendable ([INPUT]) throws -> Void, modifiers: Modifiers,
+         pause: @escaping @Sendable (Duration) async -> Void = { try? await ContinuousClock().sleep(for: $0, tolerance: ClickPacing.tolerance) },
+         beforeVolumeKey: @escaping @Sendable () async -> Void = {}) {
         self.agentTag = agentTag
         self.hub = WindowsUserActivityHub(agentTag: agentTag)
+        self.sink = sink
+        self.modifiers = modifiers
+        self.pause = pause
+        self.beforeVolumeKey = beforeVolumeKey
     }
 
     public var userActivity: AsyncStream<UserInputEvent> {
@@ -191,54 +223,156 @@ public final class WindowsInputDriver: InputDriver, @unchecked Sendable {
     }
 
     public func execute(_ primitive: InputPrimitive) async throws {
-        if case let .press(combo) = primitive, combo.key.hasPrefix("volume-") { await beforeVolumeKey() }
-        try Self.executeSync(primitive, agentTag: agentTag)
-    }
-
-    static func executeSync(_ primitive: InputPrimitive, agentTag: UInt = 0) throws {
+        // A button that went down always comes up, also for a drag that was stopped.
+        if case .mouseUp = primitive {} else { try Task.checkCancellation() }
+        defer { giveBackModifiers() }
         switch primitive {
         case let .moveMouse(to: point):
-            move(to: point)
+            try move(to: point)
         case let .mouseDown(button, at: point):
-            move(to: point)
-            try send([mouseInput(flags: buttonFlags(button, isDown: true), agentTag: agentTag)])
+            try move(to: point)
+            hands.withLock { _ = $0.buttons.insert(button) }
+            try send([mouseInput(button, isDown: true)])
         case let .mouseUp(button, at: point):
-            move(to: point)
-            try send([mouseInput(flags: buttonFlags(button, isDown: false), agentTag: agentTag)])
+            defer { hands.withLock { _ = $0.buttons.remove(button) } }
+            try? move(to: point)
+            try send([mouseInput(button, isDown: false)])
         case let .click(button, at: point, count):
-            move(to: point)
-            for _ in 0..<max(1, count) {
-                try send([
-                    mouseInput(flags: buttonFlags(button, isDown: true), agentTag: agentTag),
-                    mouseInput(flags: buttonFlags(button, isDown: false), agentTag: agentTag),
-                ])
+            guard count >= 1 else { throw VersaillesError.invalidInput("click count must be at least 1") }
+            try move(to: point)
+            for index in 1...count {
+                try Task.checkCancellation()
+                if index > 1 { await pause(ClickPacing.betweenClicks) }
+                try send([mouseInput(button, isDown: true)])
+                // Held for a moment, as a finger would: some controls miss a press whose release arrives in the same instant.
+                await pause(ClickPacing.pressHold)
+                try send([mouseInput(button, isDown: false)])
             }
         case let .scroll(at: point, dx, dy):
-            move(to: point)
-            var inputs: [INPUT] = []
-            let clampedDy = min(max(dy, -10_000), 10_000)
-            let clampedDx = min(max(dx, -10_000), 10_000)
-            if clampedDy != 0 {
-                // Positive dy scrolls down (Windows wheel delta is negative for that).
-                inputs.append(mouseInput(flags: DWORD(MOUSEEVENTF_WHEEL), data: Int32(-clampedDy * 120), agentTag: agentTag))
+            try move(to: point)
+            // Up and left are positive for the rest of the app; for the wheel of Windows, up and right are.
+            try send(Self.wheelTurns(points: dy, linesInANotch: Self.wheelSetting(SPI_GETWHEELSCROLLLINES)).map {
+                Self.mouseInput(flags: DWORD(MOUSEEVENTF_WHEEL), data: $0, agentTag: agentTag)
+            } + Self.wheelTurns(points: -dx, linesInANotch: Self.wheelSetting(SPI_GETWHEELSCROLLCHARS)).map {
+                Self.mouseInput(flags: DWORD(MOUSEEVENTF_HWHEEL), data: $0, agentTag: agentTag)
+            })
+        case .press(var combo):
+            if combo.key.hasPrefix("volume-") { await beforeVolumeKey() }
+            if combo.key == "return", combo.modifiers.isEmpty, try Self.insert("\r", into: Self.focusedWindow()) { return }
+            if combo.key == "w", combo.modifiers == [.command], let front = foregroundWindow() {
+                let program = executableStem(ofPath: processExecutablePath(pid: front.pid) ?? "")
+                guard let keys = Self.closingKeys(of: program, windowClass: windowClass(front.handle)) else {
+                    guard PostMessageW(front.handle, UINT(WM_SYSCOMMAND), WPARAM(SC_CLOSE), 0) else {
+                        throw VersaillesError.system(operation: "input.closeWindow", code: lastWin32Error())
+                    }
+                    return
+                }
+                combo = try KeyCombo(key: "w", modifiers: keys)
             }
-            if clampedDx != 0 {
-                inputs.append(mouseInput(flags: DWORD(MOUSEEVENTF_HWHEEL), data: Int32(clampedDx * 120), agentTag: agentTag))
-            }
-            if !inputs.isEmpty { try send(inputs) }
-        case let .press(combo):
-            if combo.key == "return", combo.modifiers.isEmpty, try insert("\r", into: focusedWindow()) { return }
-            try send(pressInputs(combo, agentTag: agentTag))
+            let inputs = try Self.pressInputs(combo, agentTag: agentTag)
+            // The combination lets go of its own keys at the end, and they are the person's too.
+            let own = Set(inputs.compactMap { Self.sides[$0.ki.wVk]?.first })
+            hands.withLock { $0.lifted.formUnion(own.intersection(modifiers.down())) }
+            try send(inputs, with: Set(inputs.flatMap { Self.sides[$0.ki.wVk] ?? [] }))
         case let .typeText(text):
-            if try insert(text, into: focusedWindow()) { return }
-            var inputs: [INPUT] = []
-            inputs.reserveCapacity(text.utf16.count * 2)
-            for unit in text.utf16 {
-                inputs.append(unicodeInput(unit, keyUp: false, agentTag: agentTag))
-                inputs.append(unicodeInput(unit, keyUp: true, agentTag: agentTag))
+            if try Self.insert(text, into: Self.focusedWindow()) { return }
+            for block in UnicodeTypingChunker.chunk(text) {
+                try Task.checkCancellation()
+                try send(block.flatMap { [Self.unicodeInput($0, keyUp: false, agentTag: agentTag), Self.unicodeInput($0, keyUp: true, agentTag: agentTag)] })
             }
-            if !inputs.isEmpty { try send(inputs) }
         }
+    }
+
+    // MARK: The person's own keys
+
+    /// Each modifier as a combination presses it, and the keys of the two sides that are it.
+    private static let sides: [WORD: [WORD]] = [
+        WORD(VK_SHIFT): [WORD(VK_LSHIFT), WORD(VK_RSHIFT)], WORD(VK_CONTROL): [WORD(VK_LCONTROL), WORD(VK_RCONTROL)],
+        WORD(VK_MENU): [WORD(VK_LMENU), WORD(VK_RMENU)], WORD(VK_LWIN): [WORD(VK_LWIN), WORD(VK_RWIN)],
+    ]
+
+    /// Sends `inputs` in one piece. The person may still hold the keys that called the assistant, and with Ctrl or Alt down a
+    /// letter is a command and a click another one: every modifier that is not in `wanted` goes up first.
+    private func send(_ inputs: [INPUT], with wanted: Set<WORD> = []) throws {
+        guard !inputs.isEmpty else { return }
+        let theirs = modifiers.down().subtracting(wanted)
+        hands.withLock { $0.lifted.formUnion(theirs) }
+        try sink(Self.modifierInputs(theirs, areUp: true, agentTag: agentTag) + inputs)
+    }
+
+    /// Presses again what `send` let go, if the finger is still there. While a button is down they stay up: Ctrl at the end of
+    /// a drag makes a copy.
+    private func giveBackModifiers() {
+        let lifted = hands.withLock { hands -> Set<WORD> in
+            guard hands.buttons.isEmpty else { return [] }
+            defer { hands.lifted = [] }
+            return hands.lifted
+        }
+        guard !lifted.isEmpty, let held = modifiers.held()?.intersection(lifted), !held.isEmpty else { return }
+        try? sink(Self.modifierInputs(held, areUp: false, agentTag: agentTag))
+        // One let go in this very instant came up before it was pressed here, and nothing else would bring it up.
+        let late = held.subtracting(modifiers.held() ?? [])
+        if !late.isEmpty { try? sink(Self.modifierInputs(late, areUp: true, agentTag: agentTag)) }
+    }
+
+    /// Alt alone opens the menu of a window, and the Windows key alone the Start menu: a key that means nothing goes between.
+    static func modifierInputs(_ keys: Set<WORD>, areUp: Bool, agentTag: UInt) -> [INPUT] {
+        guard !keys.isEmpty else { return [] }
+        let changes = keys.sorted().map { key in
+            let isExtended = [VK_RCONTROL, VK_RMENU, VK_LWIN, VK_RWIN].contains(Int32(key))
+            return keyInput(virtualKey: key, flags: (isExtended ? DWORD(KEYEVENTF_EXTENDEDKEY) : 0) | (areUp ? DWORD(KEYEVENTF_KEYUP) : 0), agentTag: agentTag)
+        }
+        guard !keys.isDisjoint(with: [VK_LMENU, VK_RMENU, VK_LWIN, VK_RWIN].map { WORD($0) }) else { return changes }
+        let nothing = [keyInput(virtualKey: 0xE8, agentTag: agentTag), keyInput(virtualKey: 0xE8, flags: DWORD(KEYEVENTF_KEYUP), agentTag: agentTag)]
+        return areUp ? nothing + changes : changes + nothing
+    }
+
+    // MARK: The mouse
+
+    /// The person sees the page move by `points`. One notch of the wheel (120) is three lines, which programs show as 100
+    /// points, unless the person asked for another number of lines, or for a page at a time.
+    ///
+    /// A message carries the turn in 16 bits, and some programs take each for a notch whatever its size: a short way goes
+    /// notch by notch, and the way to the end of a page in larger pieces.
+    static func wheelTurns(points: Double, linesInANotch: UInt32) -> [Int32] {
+        guard points.isFinite, points != 0 else { return [] }
+        let notch = linesInANotch == UInt32.max ? 800 : Double(max(1, linesInANotch)) * 100 / 3
+        var left = Int32((min(max(points, -100_000), 100_000) * 120 / notch).rounded())
+        let most: Int32 = abs(left) > 1_200 ? 1_200 : 120
+        var turns: [Int32] = []
+        while left != 0 {
+            let turn = min(max(left, -most), most)
+            turns.append(turn)
+            left -= turn
+        }
+        return turns
+    }
+
+    private static func wheelSetting(_ setting: Int32) -> UInt32 {
+        var value: UINT = 3
+        return SystemParametersInfoW(UINT(setting), 0, &value, 0) ? value : 3
+    }
+
+    /// As the hand on the mouse, and not by putting the cursor there: programs follow a drag by the events of the mouse.
+    private func move(to point: Point) throws {
+        versailles_win_ui_let_input_through()
+        let screen = (x: GetSystemMetrics(SM_XVIRTUALSCREEN), y: GetSystemMetrics(SM_YVIRTUALSCREEN),
+                      width: GetSystemMetrics(SM_CXVIRTUALSCREEN), height: GetSystemMetrics(SM_CYVIRTUALSCREEN))
+        var input = Self.mouseInput(flags: DWORD(MOUSEEVENTF_MOVE | MOUSEEVENTF_ABSOLUTE | MOUSEEVENTF_VIRTUALDESK), agentTag: agentTag)
+        input.mi.dx = Self.place(point.x, from: screen.x, count: screen.width)
+        input.mi.dy = Self.place(point.y, from: screen.y, count: screen.height)
+        try sink([input])
+    }
+
+    /// A pixel as `SendInput` wants it, in 65536ths of all the screens: the middle of the pixel, so that no rounding leaves it.
+    static func place(_ pixel: Double, from first: Int32, count: Int32) -> LONG {
+        guard count > 0, pixel.isFinite else { return 0 }
+        let index = min(max(pixel.rounded(.down) - Double(first), 0), Double(count - 1))
+        return LONG((index * 65_536 + 32_768) / Double(count))
+    }
+
+    private func mouseInput(_ button: MouseButton, isDown: Bool) -> INPUT {
+        Self.mouseInput(flags: Self.buttonFlags(button, isDown: isDown, areSwapped: GetSystemMetrics(SM_SWAPBUTTON) != 0), agentTag: agentTag)
     }
 
     private static func focusedWindow() -> HWND? {
@@ -262,18 +396,7 @@ public final class WindowsInputDriver: InputDriver, @unchecked Sendable {
         return true
     }
 
-    private static func move(to point: Point) {
-        versailles_win_ui_let_input_through()
-        _ = SetCursorPos(clampedInt32(point.x), clampedInt32(point.y))
-    }
-
-    /// Double-to-Int32 conversion that cannot trap on model-supplied values.
-    private static func clampedInt32(_ value: Double) -> Int32 {
-        guard value.isFinite else { return 0 }
-        return Int32(min(max(value, -2_000_000_000), 2_000_000_000))
-    }
-
-    private static func send(_ inputs: [INPUT]) throws {
+    @Sendable private static func inject(_ inputs: [INPUT]) throws {
         guard !inputs.isEmpty else { return }
         var inputs = inputs
         let count = inputs.count
@@ -312,14 +435,20 @@ public final class WindowsInputDriver: InputDriver, @unchecked Sendable {
         return input
     }
 
-    private static func buttonFlags(_ button: MouseButton, isDown: Bool) -> DWORD {
-        switch (button, isDown) {
-        case (.left, true): return DWORD(MOUSEEVENTF_LEFTDOWN)
-        case (.left, false): return DWORD(MOUSEEVENTF_LEFTUP)
-        case (.right, true): return DWORD(MOUSEEVENTF_RIGHTDOWN)
-        case (.right, false): return DWORD(MOUSEEVENTF_RIGHTUP)
-        case (.middle, true): return DWORD(MOUSEEVENTF_MIDDLEDOWN)
-        case (.middle, false): return DWORD(MOUSEEVENTF_MIDDLEUP)
+    /// `areSwapped`: a left-handed person made the button on the right the main one, and `SendInput` counts them by their place.
+    static func buttonFlags(_ button: MouseButton, isDown: Bool, areSwapped: Bool) -> DWORD {
+        let button: MouseButton = switch button {
+        case .left where areSwapped: .right
+        case .right where areSwapped: .left
+        default: button
+        }
+        return switch (button, isDown) {
+        case (.left, true): DWORD(MOUSEEVENTF_LEFTDOWN)
+        case (.left, false): DWORD(MOUSEEVENTF_LEFTUP)
+        case (.right, true): DWORD(MOUSEEVENTF_RIGHTDOWN)
+        case (.right, false): DWORD(MOUSEEVENTF_RIGHTUP)
+        case (.middle, true): DWORD(MOUSEEVENTF_MIDDLEDOWN)
+        case (.middle, false): DWORD(MOUSEEVENTF_MIDDLEUP)
         }
     }
 
@@ -327,6 +456,19 @@ public final class WindowsInputDriver: InputDriver, @unchecked Sendable {
     /// gate included, speaks the Mac's; only what is typed changes. The table is in the common code, so that what a question
     /// says will be pressed and what is typed never differ.
     static func windowsChord(for combo: KeyCombo) -> (key: String, modifiers: Set<Modifier>) { combo.typedOnWindows }
+
+    /// What goes with W to close the tab or the window in front: Ctrl in browsers, editors and the Explorer. Nil for the programs of
+    /// Windows that do nothing with it, or another thing (Paint asks for the size of the drawing): those close as by the X of the
+    /// window, and ask about what is not saved. In a terminal Ctrl+W erases a word.
+    static func closingKeys(of program: String, windowClass: String) -> Set<Modifier>? {
+        if windowClass == "ConsoleWindowClass" || closedByTheirFrame.contains(program.lowercased()) { return nil }
+        return program.lowercased() == "windowsterminal" ? [.control, .shift] : [.command]
+    }
+
+    private static let closedByTheirFrame: Set<String> = [
+        "calculatorapp", "win32calc", "systemsettings", "mspaint", "taskmgr", "regedit", "mmc", "control", "charmap", "msinfo32", "perfmon", "resmon",
+        "snippingtool", "time", "windowscamera", "photos", "winstore.app", "microsoft.media.player", "wmplayer", "magnify", "osk",
+    ]
 
     static func pressInputs(_ combo: KeyCombo, agentTag: UInt) throws -> [INPUT] {
         let chord = windowsChord(for: combo)
@@ -405,4 +547,16 @@ public final class WindowsInputDriver: InputDriver, @unchecked Sendable {
         // instead of silently injecting some other character.
         throw VersaillesError.invalidInput("No Windows virtual key for canonical key: \(canonicalKey)")
     }
+}
+
+extension WindowsInputDriver.Modifiers {
+    /// In the order of the bits of `versailles_win_hooks_held_modifiers`.
+    private static let keys = [VK_LSHIFT, VK_RSHIFT, VK_LCONTROL, VK_RCONTROL, VK_LMENU, VK_RMENU, VK_LWIN, VK_RWIN].map { WORD($0) }
+
+    static let ofThisComputer = WindowsInputDriver.Modifiers(
+        down: { Set(keys.filter { GetAsyncKeyState(Int32($0)) < 0 }) },
+        held: {
+            let held = versailles_win_hooks_held_modifiers()
+            return held < 0 ? nil : Set(keys.indices.filter { held & (1 << $0) != 0 }.map { keys[$0] })
+        })
 }

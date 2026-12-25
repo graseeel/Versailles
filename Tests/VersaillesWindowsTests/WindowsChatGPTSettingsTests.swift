@@ -35,6 +35,8 @@ private func signingIn(
 /// The operation under way is over and the page has heard of it.
 private func settled(_ bench: Bench) async {
     await bench.settings.chatGPTModel?.settle()
+    // A sign-in that failed reaches the page in a turn yielded after this wait, maybe not yet there.
+    await pollWhile { await bench.settings.chatGPT.phase == .waiting }
     let turns = await bench.settings.turns
     await withCheckedContinuation { done in _ = turns.yield { _ in done.resume() } }
 }
@@ -121,12 +123,11 @@ struct WindowsChatGPTSettingsTests {
         let lines = await bench.settings.lines
         #expect(lines.button("provider.chatgpt.signOut") == nil)
         #expect(lines.button("provider.chatgpt.otherAccount")?.title == say("Usar outra conta", "Use Another Account"))
-        let shown = lines.compactMap { line -> String? in
-            if case let .status(.bad, text) = line { return text }
-            return nil
-        }.joined(separator: "\n")
-        #expect(shown.contains(say("Usar outra conta", "Use Another Account")))
-        #expect(!shown.lowercased().contains("saia") && !shown.lowercased().contains("sign out"))
+        // The sentence is in the language of the program, which no test changes: each language's is read from the error.
+        #expect(lines.contains(.status(.bad, ChatGPTSignInError.wrongAccount.messagePtBR)))
+        let said = ChatGPTSignInError.wrongAccount.message(preferredLanguages: [language])
+        #expect(said.contains(say("Usar outra conta", "Use Another Account")))
+        #expect(!said.lowercased().contains("saia") && !said.lowercased().contains("sign out"))
 
         await bench.take("provider.chatgpt.otherAccount\t")
         await settled(bench)

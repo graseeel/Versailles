@@ -3,7 +3,7 @@ import Testing
 import VersaillesCore
 import VersaillesPlatform
 import VersaillesProviders
-import VersaillesRuntime
+@testable import VersaillesRuntime
 import VersaillesTestSupport
 @testable import VersaillesWindows
 
@@ -174,10 +174,72 @@ struct WindowsSessionWakeTests {
             configurationStore: ConfigurationStore(fileURL: FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)),
             microphone: AgentTestAudioInput(recording: AgentTestWAV(samples: [])), voicesFolder: folderWithNoVoices(),
             presence: { SessionPresence(observe: { _ in {} }, read: { .init(locked: false, onScreen: true) }) })
+        assembly.refreshWake()
+        assembly.wakeRequestIsTyped()
+        assembly.wakeRequestMicrophoneNotNeeded()
         #expect(assembly.wakeListeningProblem() == nil)
         #expect(await assembly.wakeIsAtRest())
         #expect(!assembly.hasWakeController)
+        #expect(assembly.wakeStateForTest().idle)
         assembly.stopWake()
+    }
+
+    @Test @MainActor func theListeningForTheNameHasItsOwnPresenceAndForgetsTheConversationOnLock() async throws {
+        let scripted = ScriptedPresence()
+        let assembly = WindowsSessionAssembly(
+            secrets: InMemorySecretStore(),
+            configurationStore: ConfigurationStore(fileURL: FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)),
+            microphone: AgentTestAudioInput(recording: AgentTestWAV(samples: [])), voicesFolder: folderWithNoVoices(),
+            presence: { scripted.presence })
+        defer { assembly.stopWake() }
+        var hooks = WindowsSessionAssembly.TestHooks()
+        hooks.recognizer = WindowsParakeetProvider(hear: { _ in "" }, reserve: nil)
+        assembly.use(hooks)
+        assembly.applyWakeNow(WakeSettings(isEnabled: true, phrases: ["Versailles"], preferredLanguages: ["pt-BR"]))
+        await waitWhile { assembly.wakeOnMainForTest.controller?.listenerForTesting == nil }
+        let endedBefore = assembly.recentRequest.conversation.timesEnded
+
+        scripted.facts = .init(locked: true, onScreen: false)
+        scripted.send(.screenLocked)
+        scripted.clock.advance(by: .seconds(2))
+        await waitWhile {
+            assembly.recentRequest.conversation.timesEnded == endedBefore
+                || assembly.wakeOnMainForTest.controller?.listenerForTesting != nil
+        }
+        #expect(assembly.recentRequest.conversation.timesEnded > endedBefore)
+        #expect(assembly.wakeOnMainForTest.controller?.listenerForTesting == nil)
+    }
+
+    @Test @MainActor func theWindowExpiryForgetsTheLineWhileAnEarlyCloseKeepsIt() async throws {
+        let clock = SteppedClock()
+        let assembly = makeAssembly(AgentTestAudioInput(recording: AgentTestWAV(samples: [Int16](repeating: 0, count: 1_600))))
+        defer { assembly.stopWake() }
+        var hooks = WindowsSessionAssembly.TestHooks()
+        hooks.recognizer = WindowsParakeetProvider(hear: { _ in "" }, reserve: nil)
+        hooks.wakeClock = clock
+        assembly.use(hooks)
+        assembly.applyWakeNow(WakeSettings(isEnabled: true, phrases: ["Versailles"], followUpEnabled: true, followUpSeconds: 60,
+                                           preferredLanguages: ["pt-BR"]))
+        await waitWhile { assembly.wakeOnMainForTest.controller?.listenerForTesting == nil }
+
+        func openWindow() async {
+            assembly.wakeOnMainForTest.requestStarted(opensMicrophone: false)
+            await assembly.wakeOnMainForTest.controller?.settleForTesting()
+            await assembly.wakeOnMainForTest.requestEnded(goesOn: true)
+            await waitWhile { !assembly.wakeOnMainForTest.windowIsOpen }
+        }
+
+        assembly.recentRequest.note("scroll down", at: .now)
+        await openWindow()
+        assembly.endTheWindow()
+        await waitWhile { assembly.wakeOnMainForTest.windowIsOpen }
+        #expect(assembly.recentRequest.line() == "scroll down")
+
+        await openWindow()
+        await waitWhile { clock.pending() == 0 }
+        clock.advance(by: .seconds(61))
+        await waitWhile { assembly.wakeOnMainForTest.windowIsOpen }
+        #expect(assembly.recentRequest.line() == nil)
     }
 }
 

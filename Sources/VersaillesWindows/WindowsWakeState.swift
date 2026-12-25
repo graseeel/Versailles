@@ -28,6 +28,7 @@ final class WindowsWakeState {
     /// On for one window, with the name off.
     private(set) var isLent = false
     private(set) var windowIsOpen = false
+    var windowEnds: ContinuousClock.Instant?
     private var isSpoken = false
     private var isWatching = false
 

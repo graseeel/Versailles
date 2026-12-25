@@ -41,7 +41,11 @@ public enum WindowsUpdateHandoff {
               let destination = AppVersionNumber(exchange.to) else { return 1 }
         let installer = folder.ready.appending(path: UpdateFeed.fileName(of: destination, on: .windows))
         let reopen = arguments.contains("--reopen") || FileManager.default.fileExists(atPath: folder.reopen.path)
+        #if DEBUG
         let key = folder.publicKey() ?? UpdateReleaseSignature.publicKey
+        #else
+        let key = UpdateReleaseSignature.publicKey
+        #endif
         let install = WindowsUpdateInstall(folder: folder, current: current, publicKey: key,
                                            app: exchange.app)
         return followed(exchange, after: parent, installer: installer, reopen: reopen, install: install) == .stuck ? 1 : 0
@@ -92,6 +96,10 @@ public enum WindowsUpdateHandoff {
             _ = world.open(exchange.app)
             return .putBack
         }
+        do {
+            guard let destination = AppVersionNumber(exchange.to) else { return putBack() }
+            try install.checkReady(destination)
+        } catch { return putBack() }
         guard world.runInstaller(installer, reopen) else { return putBack() }
         if !reopen { return .opened }
         var seen = false

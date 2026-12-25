@@ -49,6 +49,25 @@ struct CalledVoiceIOTests {
         await voice.stopListening()
     }
 
+    /// The session says it listens before the microphone is open, and the time to talk is counted from then: a held shortcut taken for
+    /// anything else, or anything else for one, waited a minute for nobody.
+    @Test func whatItListensForIsKnownBeforeTheMicrophoneOpens() async throws {
+        let voice = CalledVoiceIO(Source())
+        voice.press(held: true)
+        #expect(voice.listensFor == .request(held: true), "the first press since the app opened")
+        #expect(voice.lowersTheSound == ShortcutHold.tapLimit)
+        try await voice.startListening(locale: "pt-BR", format: format)
+        #expect(voice.listensFor == .request(held: true))
+        await voice.stopListening()
+        #expect(voice.listensFor == .answer, "the session opens the next one by itself, for what it asked")
+        voice.press()
+        #expect(voice.listensFor == .request(held: false))
+        try await voice.startListening(locale: "pt-BR", format: format)
+        await voice.stopListening()
+        voice.goOn()
+        #expect(voice.listensFor == .conversation)
+    }
+
     /// As on the Mac: music goes on over a microphone that may wait for long.
     @Test func onlyWhoIsSpeakingHasTheSoundLowered() async throws {
         let voice = CalledVoiceIO(Source())

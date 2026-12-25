@@ -93,6 +93,8 @@ public struct TabSearch: Sendable {
     static let listQuiet = Duration.milliseconds(60)
     /// A list that keeps what it had may not have been narrowed yet.
     static let unchangedQuiet = Duration.milliseconds(250)
+    /// On Windows, rows that do not answer to the name say that it was not: a browser that just opened takes this long at most.
+    static let wholeListLimit = Duration.milliseconds(1_500)
     static let confirmLimit = Duration.milliseconds(700)
     /// A change of tab waits this long for the title: a sleeping tab loads before it names itself.
     static let lateTitleLimit = Duration.milliseconds(2_500)
@@ -186,7 +188,7 @@ public struct TabSearch: Sendable {
             if wasOpen { try await send(.press(Self.key("a", [.command]))) }
             try await send(.typeText(query))
 
-            guard let narrowed = try await settled(from: list, field: opened, in: app) else { return .focusLost }
+            guard let narrowed = try await settled(from: list, name: name, field: opened, in: app) else { return .focusLost }
             report.rows = narrowed.count
             let scored = narrowed.map { only?($0) == false ? 0 : TabStrip.score(title: $0, name: name) }
             let best = scored.max() ?? 0
@@ -225,7 +227,7 @@ public struct TabSearch: Sendable {
 
     /// The list after the name was typed: changed and quiet, or the same for long enough. Nil when the field lost
     /// the focus.
-    private func settled(from old: [String], field: TabSearchFocus, in app: AppRef) async throws -> [String]? {
+    private func settled(from old: [String], name: [String], field: TabSearchFocus, in app: AppRef) async throws -> [String]? {
         let typed = clock.now()
         var last = old
         var changed = typed
@@ -237,6 +239,8 @@ public struct TabSearch: Sendable {
                 last = rows
                 changed = now
             }
+            if system == .windows, last == old, now - typed < Self.wholeListLimit,
+               !last.allSatisfy({ TabStrip.score(title: $0, name: name) > 0 }) { continue }
             if now - changed >= (last == old ? Self.unchangedQuiet : Self.listQuiet) { return last }
             if now - typed >= Self.listLimit { return last }
         }

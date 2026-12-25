@@ -119,8 +119,9 @@ public struct WritingRequest: Hashable, Sendable {
             (request.pointed, request.told) = named
         } else if request.isAboutText || !request.namesText {
             let goesOn = continuing.contains(first) || first == "keep" || first == "resume" && (rest.isEmpty || rest == ["it"])
-            let isOfAPage = request.isAboutText || request.isLoose || changing.contains(first) && !redoing.contains(first)
-            request.mayBeOf = goesOn ? .video : isOfAPage ? .page : nil
+            let isOfAPage = request.isAboutText || request.isLoose || changing.contains(first) && !redoing.contains(first) || turning.contains(first)
+            // "Põe em francês" may be of what a player says.
+            request.mayBeOf = goesOn || request.kind == .remake && putting.contains(first) ? .video : isOfAPage ? .page : nil
         }
         return request
     }
@@ -337,6 +338,11 @@ public struct WritingRequest: Hashable, Sendable {
             let says = ["com", "sem", "with", "without"].contains(tail[0]) && (2...5).contains(tail.count) && !isOfTheHouse(tail)
             return redoing.contains(first) && says ? request(false) : nil
         }
+        // "Passa isso pro espanhol", "põe em francês", "turn it into English": the same text, in another language.
+        if turning.contains(first) || putting.contains(first) {
+            let noun = noun(in: rest)
+            return isInALanguage(Array(rest[(noun.map { $0 + 1 } ?? pointed(rest))...])) ? request(noun != nil) : nil
+        }
         // "Arruma o texto". "Arruma isso", and "arruma a mesa", are of the room.
         if tidying.contains(first) { return noun(in: rest) != nil ? request(true) : nil }
         if replacing.contains(first) { return afterText ? replaced(first, rest) : nil }
@@ -391,12 +397,16 @@ public struct WritingRequest: Hashable, Sendable {
     private static func isManner(_ words: [String]) -> Bool {
         let rest = Array(words.drop { degrees.contains($0) })
         guard let first = rest.first else { return false }
-        if ["em", "para", "pra", "pro", "no", "in", "into", "to"].contains(first) {
-            let language = rest.dropFirst().drop { articles.contains($0) }
-            return language.count == 1 && language.allSatisfy(languages.contains)
-        }
+        if isInALanguage(rest) { return true }
         if comparatives.contains(first) { return rest.count == 1 }
         return ["mais", "menos", "more", "less"].contains(first) && rest.count == 2 && manners.contains(rest[1])
+    }
+
+    /// "Em inglês", "pro espanhol", "into French".
+    private static func isInALanguage(_ words: [String]) -> Bool {
+        guard let first = words.first, ["em", "para", "pra", "pro", "no", "in", "into", "to"].contains(first) else { return false }
+        let language = words.dropFirst().drop { articles.contains($0) }
+        return language.count == 1 && language.allSatisfy(languages.contains)
     }
 
     static func isLanguage(_ word: String) -> Bool { languages.contains(word) }
@@ -512,8 +522,12 @@ public struct WritingRequest: Hashable, Sendable {
         return (ofTheText.contains(next) || ["de", "of", "from", "in"].contains(next)) && isOfText(tail.last) ? part : nil
     }
 
+    static func isAtTheTop(_ words: [String]) -> Bool { !tops.isDisjoint(with: words) }
+    /// "No final", "at the beginning", which a story has too.
+    static func isOfATextEnd(_ words: ArraySlice<String>) -> Bool { !ends.isDisjoint(with: words) }
+
     /// Where "no começo", "lá no fim da nota", "at the top" begin, when that is how `words` end.
-    private static func atAnEnd(_ words: [String]) -> Int? {
+    static func atAnEnd(_ words: [String]) -> Int? {
         words.indices.first { start in
             if under.contains(words[start]) { return start + 1 == words.count || isOfText(words.last) }
             guard ["no", "ao", "at", "on", "em", "la"].contains(words[start]) else { return false }
@@ -718,6 +732,8 @@ public struct WritingRequest: Hashable, Sendable {
         .union(["diz", "diga", "dizer", "note", "jot", "say", "tell"])
     static let making = ActionVerbs.forms(["criar", "gerar"]).union(["faz", "faca", "fazer", "make", "create", "generate"])
     private static let putting = ActionVerbs.forms(["colocar", "botar", "inserir"]).union(["poe", "ponha", "por", "put", "insert"])
+    /// Said of a text only with a language after them: "vira pro inglês".
+    private static let turning = ActionVerbs.forms(["passar", "virar", "converter", "transformar", "verter"]).union(["turn", "convert", "switch", "render"])
     private static let continuing = ActionVerbs.forms(["continuar"]).union(["continue"])
     private static let adding = ActionVerbs.forms(["acrescentar", "adicionar"]).union(["inclui", "inclua", "incluir", "add", "append", "include"])
     /// Said of what was just undone too.

@@ -96,7 +96,7 @@ struct StepSurroundingsReader {
     /// The text has a place of its own (`TextPlacement`), and what is selected stays.
     private var keepsTheSelection: Bool {
         switch step.textPlacement {
-        case .ownLine, .after, .unlessThere, .atTop, .afterSelected, .apart, .cursor: true
+        case .ownLine, .after, .unlessThere, .atTop, .atEnd, .afterSelected, .apart, .cursor: true
         case nil, .instead, .beside, .replacing: false
         }
     }

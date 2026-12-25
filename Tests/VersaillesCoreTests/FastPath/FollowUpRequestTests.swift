@@ -33,7 +33,7 @@ struct FollowUpRequestTests {
     @Test(arguments: [
         "mais", "mais um pouco", "só mais um pouquinho", "de novo", "mais uma vez", "outra vez", "again", "a bit more", "one more time", "mais 10",
         "mais um segundo", "só mais 10 segundos", "just 10 more seconds", "mais cinco minutos", "five more minutes", "another minute",
-        "10 minutos atrás", "10 segundos",
+        "10 minutos atrás", "10 segundos", "mais uns 10 segundos", "about 10 more seconds",
     ])
     func withNothingBeforeItIsNoRequest(_ said: String) {
         let decision = evaluate(said)
@@ -47,7 +47,7 @@ struct FollowUpRequestTests {
         ("mais 10", 10), ("mais 5 segundos", 5), ("mais um minuto", 60), ("mais um minuto e meio", 90), ("another 5 seconds", 5),
         ("another minute", 60), ("5 more", 5), ("mais", 30), ("mais um pouco", 30), ("Só mais um pouquinho.", 30), ("de novo", 30),
         ("De novo, por favor.", 30), ("mais uma vez", 30), ("outra vez", 30), ("again", 30), ("a bit more", 30), ("one more time", 30),
-        ("e mais um pouco", 30), ("Versailles, mais 10", 10), ("só mais 10 segundos", 10),
+        ("e mais um pouco", 30), ("Versailles, mais 10", 10), ("só mais 10 segundos", 10), ("mais uns 10 segundos", 10), ("about 10 more seconds", 10),
     ])
     func theSameWay(_ said: String, _ seconds: Int) {
         #expect(evaluate(said, after: "skip 30").intent == .skip(seconds: seconds))
@@ -56,7 +56,7 @@ struct FollowUpRequestTests {
 
     @Test(arguments: [
         ("volta 5", -5), ("volta um pouco", -30), ("volta mais um pouco", -30), ("volta 5 segundos", -5), ("menos 10 segundos", -10),
-        ("go back 5", -5), ("go back a bit", -30), ("avança 5", 5), ("pula mais 5", 5), ("avança um pouco", 30), ("mais 10 segundos pra frente", 10),
+        ("volta uns dois minutos", -120), ("go back 5", -5), ("go back a bit", -30), ("avança 5", 5), ("pula mais 5", 5), ("avança um pouco", 30), ("mais 10 segundos pra frente", 10),
         ("10 segundos pra trás", -10),
     ])
     func aWayOfTheirOwn(_ said: String, _ seconds: Int) {
@@ -186,6 +186,16 @@ struct FollowUpRequestTests {
         }
         #expect(evaluate("mais 10 segundos").onlyMovesTheScreen(saying: "mais 10 segundos"))
         #expect(!evaluate("desfaz").onlyMovesTheScreen(saying: "desfaz", after: Self.undo), "said whole, it is judged as before")
+    }
+
+    /// A video says such amounts of anything: with nobody called, they are obeyed in silence only.
+    @Test func aLooseAmountDoesNotPassOverSound() {
+        for said in ["volta uns vinte segundos", "avança uns dois minutos", "go back about ten seconds", "aumenta o volume cem por cento", "turn the volume up 50 percent"] {
+            let decision = evaluate(said)
+            #expect(decision.intent != nil && !decision.onlyMovesTheScreen(saying: said), "\(said)")
+        }
+        #expect(!evaluate("mais uns 10 segundos", after: "skip 10").onlyMovesTheScreen(saying: "mais uns 10 segundos", after: "skip 10"))
+        for said in ["volta vinte segundos", "aumenta o volume", "aumenta um pouco o som"] { #expect(evaluate(said).onlyMovesTheScreen(saying: said), "\(said)") }
     }
 
     /// "Chega mais" calls somebody closer: after a scroll it is no "mais".

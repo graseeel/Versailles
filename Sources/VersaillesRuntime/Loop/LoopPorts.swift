@@ -193,6 +193,8 @@ public struct RoutingContext: Sendable {
     var earlier: [RecentConversation.Exchange] = []
     /// The item the person chose when asked which (`ItemQuestion`), as it was when it was asked. Nil in every other request.
     var chosenItem: ItemButtonFinder.Item? = nil
+    /// This request made an item, and what is dictated goes in it: whether it is there is for the loop to say.
+    var writesInAnItem = false
     /// Asked before `screenImage` is sent anywhere; nil when there is nothing to ask.
     public var pictureCheck: ScreenPictureCheck? = nil
     /// The answer already asked for on the screen right after the last action (`EarlyRoundPlanning`).

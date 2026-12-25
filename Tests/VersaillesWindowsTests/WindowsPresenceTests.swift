@@ -208,6 +208,25 @@ struct WindowsPresenceTests {
         #expect(await assembly.confirmSessionPresent() == false)
         await assembly.stop()
     }
+
+    /// Off, and only then: another name, or the same settings again, take nothing from the conversation.
+    @Test @MainActor func turningTheNameOffForgetsWhatWasSaid() async {
+        let harness = PresenceHarness()
+        let assembly = WindowsSessionAssembly(
+            secrets: InMemorySecretStore(),
+            microphone: WindowsAudioInput(device: FakeWindowsMicrophone().opened), voicesFolder: folderWithNoVoices(),
+            presence: { harness.makePresence() }
+        )
+        func apply(_ isOn: Bool, _ name: String) { assembly.applyWakeNow(WakeSettings(isEnabled: isOn, phrases: [name], preferredLanguages: ["pt-BR"])) }
+        apply(true, "Versailles")
+        assembly.recentRequest.conversation.note(
+            .init(said: "quanto é 20 vezes 30", outcome: .answered("20 × 30 = 600"), thread: .sum(.init(value: 600))), at: .now)
+        apply(true, "Computador")
+        #expect(!assembly.recentRequest.conversation.exchanges().isEmpty)
+        apply(false, "Computador")
+        #expect(assembly.recentRequest.conversation.exchanges().isEmpty)
+        assembly.stopWake()
+    }
 }
 
 extension WindowsPillTests {

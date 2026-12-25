@@ -33,6 +33,8 @@ extension WindowsSessionAssembly {
     func applyWakeNow(_ settings: WakeSettings) {
         let wake = wakeOnMain
         if wake.controller == nil { connectWake(wake) }
+        // Whoever turns the listening for the name off is done talking: the next request does not go on with the last one.
+        if wake.chosen.isActive, !settings.isActive { recentRequest.conversation.forget() }
         wake.apply(settings)
     }
 

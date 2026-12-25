@@ -50,20 +50,20 @@ enum SpokenArithmetic {
             mayBeThousands(words, commaIsDecimal: commaIsDecimal) ? nil : SpokenAmount.read(words) { number($0, commaIsDecimal: commaIsDecimal) }
         }
         if let said = groups(of: "\(instalments), (.+)", in: text), let count = said.dropLast().first(where: { !$0.isEmpty }).flatMap(read) {
-            var amount = said[said.count - 1].replacingOccurrences(of: pause, with: "", options: .regularExpression)
+            var amount = said[said.count - 1].replacing(pattern: pause, with: "")
             guard !trimEndings(of: &amount), let whole = read(amount), isACount(count), let value = evaluate([whole, count], ["÷"]) else { return nil }
             return result("", [whole, count], ["÷"], value: value, isQuestion: true, commaIsDecimal: commaIsDecimal, last: Step(kinds: [.instalment], from: whole))
         }
         // With no pause there, "em 3 vezes 900" are three payments of it, or "e 3 vezes 900". Neither is a sum with a pause after its "vezes".
-        guard text.range(of: #"(?<![^ ])(?:em|in) .*?(?:vezes|times|\d ?x)\b|(?:\bvezes|\btimes|\d ?x), "#, options: .regularExpression) == nil else { return nil }
-        text = text.replacingOccurrences(of: pause, with: "", options: .regularExpression)
+        guard !text.has(pattern: #"(?<![^ ])(?:em|in) .*?(?:vezes|times|\d ?x)\b|(?:\bvezes|\btimes|\d ?x), "#) else { return nil }
+        text = text.replacing(pattern: pause, with: "")
         let (isAsked, isClipped) = stripAsking(from: &text)
         let isQuestion = isAsked || isClipped
         // Words taken off the start that ask for nothing say nothing of how the sum was written: "é 10-12" is a range too.
         let written = isAsked ? request : text
         let isForEach = trimEndings(of: &text)
-        guard text.contains(where: \.isNumber) || text.contains(" "), text.range(of: ofAClock, options: .regularExpression) == nil,
-              isAsked || text.range(of: ofACalendar, options: .regularExpression) == nil else { return nil }
+        guard text.contains(where: \.isNumber) || text.contains(" "), !text.has(pattern: ofAClock),
+              isAsked || !text.has(pattern: ofACalendar) else { return nil }
         if let part = part(of: text, isQuestion: isAsked, read: read) {
             return part.amount.flatMap { whole in
                 let value = SpokenAmount(value: whole.value * part.top / part.bottom, unit: whole.unit)
@@ -80,7 +80,7 @@ enum SpokenArithmetic {
                               last: Step(kinds: [kind(of: sign, in: text)], from: base, isNamed: isNamed(text)))
         }
         // "por cento de" and the like become one sign each; the rest must be amounts and signs, nothing else.
-        for (words, sign) in signs { text = text.replacingOccurrences(of: words, with: sign, options: .regularExpression) }
+        for (words, sign) in signs { text = text.replacing(pattern: words, with: sign) }
         var amounts: [SpokenAmount] = [], operators: [Character] = [], words: [Substring] = []
         for token in text.split(separator: " ") {
             if token.count == 1, let sign = token.first, "+−×÷%".contains(sign) {
@@ -181,17 +181,17 @@ enum SpokenArithmetic {
     /// What a percentage with `sign`, said in `text`, does.
     private static func kind(of sign: Character, in text: String) -> Step.Kind {
         if sign != "+" { return sign == "%" ? .percentage : .discount }
-        return text.range(of: interest, options: .regularExpression) != nil ? .interest : .increase
+        return text.has(pattern: interest) ? .interest : .increase
     }
 
-    private static func isNamed(_ text: String) -> Bool { text.range(of: "\\b(?:\(names))\\b", options: .regularExpression) != nil }
+    private static func isNamed(_ text: String) -> Bool { text.has(pattern: "\\b(?:\(names))\\b") }
 
     private static let interest = #"\b(?:juros|interest)\b"#
     private static let names = "desconto|abatimento|acrescimo|aumento|juros|gorjeta|imposto|discount|off|tip|tax|increase|interest"
 
     /// What the groups of `pattern` caught, when it is all of `text`.
     private static func groups(of pattern: String, in text: String) -> [String]? {
-        guard let regex = try? NSRegularExpression(pattern: "^(?:\(pattern))$"),
+        guard let regex = CompiledPatterns.expression("^(?:\(pattern))$"),
               let match = regex.firstMatch(in: text, range: NSRange(text.startIndex..., in: text)) else { return nil }
         return (1..<match.numberOfRanges).map { Range(match.range(at: $0), in: text).map { String(text[$0]) } ?? "" }
     }
@@ -267,11 +267,11 @@ enum SpokenArithmetic {
             SpokenAmount.read(words) { number($0, commaIsDecimal: commaIsDecimal) }
         }
         func matches(_ pattern: String) -> [String]? { groups(of: pattern, in: text) }
-        func has(_ pattern: String) -> Bool { text.range(of: pattern, options: .regularExpression) != nil }
+        func has(_ pattern: String) -> Bool { text.has(pattern: pattern) }
         // Looked for before the "em" is taken for the "e" that a recognizer writes so.
-        var whole = folded(request).replacingOccurrences(of: pause, with: "", options: .regularExpression)
-        let isJoined = whole.range(of: joined, options: .regularExpression) != nil
-        let isAnother = whole.range(of: #"\banother\b"#, options: .regularExpression) != nil, pointsBack = isAnother || has(pointing)
+        var whole = folded(request).replacing(pattern: pause, with: "")
+        let isJoined = whole.has(pattern: joined)
+        let isAnother = whole.has(pattern: #"\banother\b"#), pointsBack = isAnother || has(pointing)
         trimEndings(of: &whole)
 
         // The value it goes on from is shown rounded and counted exact.
@@ -363,9 +363,9 @@ enum SpokenArithmetic {
         }
 
         if let late = matches(#"(.+) a (mais|menos)"#) { text = "\(late[1]) \(late[0])" }
-        text = text.replacingOccurrences(of: reference, with: "", options: .regularExpression)
-        for (words, sign) in operations { text = text.replacingOccurrences(of: words, with: sign, options: .regularExpression) }
-        text = text.replacingOccurrences(of: #"(÷ +\S+) (?:pessoas|people)$"#, with: "$1", options: .regularExpression)
+        text = text.replacing(pattern: reference, with: "")
+        for (words, sign) in operations { text = text.replacing(pattern: words, with: sign) }
+        text = text.replacing(pattern: #"(÷ +\S+) (?:pessoas|people)$"#, with: "$1")
         var operators: [Character] = [], words: [[String]] = []
         for token in text.split(separator: " ") {
             if token.count == 1, let sign = token.first, "+−×÷".contains(sign) {
@@ -408,7 +408,7 @@ enum SpokenArithmetic {
         if let added = operators.firstIndex(where: { "+−".contains($0) }), operators[added...].contains(where: { "×÷".contains($0) }) { return nil }
         guard let value = evaluate([base] + amounts, operators),
               // "Deu menos de 100" takes nothing away.
-              value.value >= 0 || whole.range(of: #"\bmenos de "#, options: .regularExpression) == nil,
+              value.value >= 0 || !whole.has(pattern: #"\bmenos de "#),
               let sum = result("", [shown(base)] + amounts, operators, value: value, isQuestion: true, commaIsDecimal: commaIsDecimal,
                                last: step(of: [base] + amounts, operators, after: last)) else { return nil }
         return isInDoubt || leavesAnotherUnit([base] + amounts, operators) ? .inDoubt : .sum(sum)
@@ -420,12 +420,12 @@ enum SpokenArithmetic {
     /// not known. A number next to a ×, a + or a − divided nothing, and neither did one that only names something ("iPhone 17").
     static func step(asked question: String, locale: String) -> Step {
         let commaIsDecimal = !locale.lowercased().hasPrefix("en")
-        let said = folded(question).replacingOccurrences(of: ",(?= |$)|(?<=[0-9])(?=[a-z%])|(?<=[$€£])(?=[0-9])", with: " ", options: .regularExpression)
+        let said = folded(question).replacing(pattern: ",(?= |$)|(?<=[0-9])(?=[a-z%])|(?<=[$€£])(?=[0-9])", with: " ")
         var kinds: Set<Step.Kind> = []
-        if said.range(of: ofAHundred, options: .regularExpression) != nil { kinds.formUnion(Step.percentages.subtracting([.interest])) }
-        if said.range(of: interest, options: .regularExpression) != nil { kinds.insert(.interest) }
+        if said.has(pattern: ofAHundred) { kinds.formUnion(Step.percentages.subtracting([.interest])) }
+        if said.has(pattern: interest) { kinds.insert(.interest) }
         let words = said.split(separator: " ").map(String.init), numbers = words.indices.filter { isANumber(words[$0], commaIsDecimal: commaIsDecimal) }
-        var isDivided = said.range(of: sharing, options: .regularExpression) != nil, isAPrice = said.range(of: priced, options: .regularExpression) != nil
+        var isDivided = said.has(pattern: sharing), isAPrice = said.has(pattern: priced)
         if let first = numbers.first, let end = numbers.last {
             let span = words[first...end]
             if span.allSatisfy({ isANumber($0, commaIsDecimal: commaIsDecimal) || ["e", "and"].contains($0) }) {
@@ -445,8 +445,8 @@ enum SpokenArithmetic {
     /// "Quanto tempo leva" is neither, and "mais 10 minutos", after its answer, is said to somebody there.
     static func isASumOrAPrice(_ question: String, answered value: SpokenAmount, locale: String) -> Bool {
         if value.unit?.money != nil { return true }
-        let said = folded(question).replacingOccurrences(of: #"\b(?:mais ou menos|more or less)\b"#, with: "", options: .regularExpression)
-        func has(_ pattern: String) -> Bool { said.range(of: pattern, options: .regularExpression) != nil }
+        let said = folded(question).replacing(pattern: #"\b(?:mais ou menos|more or less)\b"#, with: "")
+        func has(_ pattern: String) -> Bool { said.has(pattern: pattern) }
         let hasANumber = said.contains(where: \.isNumber) || said.split(separator: " ").contains { isANumber(String($0), commaIsDecimal: !locale.lowercased().hasPrefix("en")) }
         return hasANumber && has(signed) || value.unit == nil && has(priced)
     }
@@ -469,7 +469,7 @@ enum SpokenArithmetic {
     /// "Mais dois?": offered to somebody rather than asked for, when nothing else says that it is a sum.
     static func isOffered(_ request: String) -> Bool {
         // "Mais uns dois?" is offered as much as "mais dois?".
-        let words = folded(request).replacingOccurrences(of: #"(?<![^ ])(?:uns|umas) "#, with: "", options: .regularExpression).split(separator: " ")
+        let words = folded(request).replacing(pattern: #"(?<![^ ])(?:uns|umas) "#, with: "").split(separator: " ")
         // "Mais uma" counts things, never numbers.
         if words == ["mais", "uma"] { return true }
         return request.trimmingCharacters(in: .whitespacesAndNewlines).hasSuffix("?")
@@ -481,9 +481,9 @@ enum SpokenArithmetic {
     private static func continuation(of request: String) -> (text: String, isForEach: Bool) {
         var text = folded(request).replacingOccurrences(of: "%", with: " % ")
             // A short "e" also comes glued to what follows it: "Emais 200", "E+200".
-            .replacingOccurrences(of: #"^(e|em)(?=mais\b|menos\b|vezes\b|dividid|[-+−–×÷*/]|x ?\d)"#, with: "$1 ", options: .regularExpression)
-            .replacingOccurrences(of: pause, with: "", options: .regularExpression)
-            .replacingOccurrences(of: fillers, with: "", options: .regularExpression)
+            .replacing(pattern: #"^(e|em)(?=mais\b|menos\b|vezes\b|dividid|[-+−–×÷*/]|x ?\d)"#, with: "$1 ")
+            .replacing(pattern: pause, with: "")
+            .replacing(pattern: fillers, with: "")
             .split(separator: " ").joined(separator: " ")
         var isShorter = true, isForEach = false
         while isShorter {
@@ -498,7 +498,7 @@ enum SpokenArithmetic {
         // "É menos de 200?" asks whether it is less, and takes nothing away.
         if request.trimmingCharacters(in: .whitespacesAndNewlines).lowercased().hasPrefix("é menos de") { return (text, isForEach) }
         // "E menos 200" is also written "Em menos de 200". A percentage of something is another sum.
-        return (text.replacingOccurrences(of: "^menos de (?!.*(?:%|por cento))", with: "menos ", options: .regularExpression), isForEach)
+        return (text.replacing(pattern: "^menos de (?!.*(?:%|por cento))", with: "menos "), isForEach)
     }
 
     /// "Em": how a recognizer writes a short "e" before a number ("Em -200."). Only a sum may follow, so "em Londres" is none.
@@ -586,12 +586,12 @@ enum SpokenArithmetic {
         let commaIsDecimal = !locale.lowercased().hasPrefix("en")
         let said = answer.replacingOccurrences(of: "*", with: "").trimmingCharacters(in: .whitespacesAndNewlines)
         // One short sentence: in a longer text a number is a detail of something else.
-        guard said.count <= 80, !said.contains(where: \.isNewline), said.range(of: #"[.!?:] "#, options: .regularExpression) == nil else { return nil }
+        guard said.count <= 80, !said.contains(where: \.isNewline), !said.has(pattern: #"[.!?:] "#) else { return nil }
         let words = said.lowercased().replacingOccurrences(of: "=", with: " = ").replacingOccurrences(of: "≈", with: " ≈ ").split(separator: " ").map(String.init)
         // All of it, or what follows the word that gives the result: the longest that reads as an amount.
         for start in [0] + words.indices.filter({ givesTheResult.contains(words[$0]) }).map({ $0 + 1 }) {
             let rest = folded(words[start...].drop(while: hedges.contains).joined(separator: " "))
-                .replacingOccurrences(of: #" (?:no total|ao todo|in total|in all)$"#, with: "", options: .regularExpression)
+                .replacing(pattern: #" (?:no total|ao todo|in total|in all)$"#, with: "")
             // Six digits with nothing between them are read out as a code, not as an amount.
             guard !rest.split(separator: " ").contains(where: { $0.count >= 6 && $0.allSatisfy(\.isNumber) }) else { return nil }
             if let amount = SpokenAmount.read(rest, number: { number($0, commaIsDecimal: commaIsDecimal) }) { return amount }
@@ -704,7 +704,7 @@ enum SpokenArithmetic {
     /// "1,200" where the comma marks the fraction: how a recognizer also writes one thousand two hundred. Nil for any other number, and for
     /// "1,000", which is only that.
     private static func thousands(_ token: String, commaIsDecimal: Bool) -> Decimal? {
-        guard token.range(of: commaIsDecimal ? #"^[1-9]\d{0,2},\d{3}$"# : #"^[1-9]\d{0,2}\.\d{3}$"#, options: .regularExpression) != nil, !token.hasSuffix("000") else { return nil }
+        guard token.has(pattern: commaIsDecimal ? #"^[1-9]\d{0,2},\d{3}$"# : #"^[1-9]\d{0,2}\.\d{3}$"#), !token.hasSuffix("000") else { return nil }
         return Decimal(string: token.filter(\.isNumber), locale: Locale(identifier: "en_US_POSIX"))
     }
 

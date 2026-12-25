@@ -128,6 +128,31 @@ import WinSDK
         #expect(bench.isWhole(other))
     }
 
+    /// With the folder of the app held, a broken version could not be taken away.
+    @Test(.enabled(if: hasProgram), .timeLimit(.minutes(1)))
+    func theCopyThatFollowsLetsGoOfTheFolderOfTheApp() async throws {
+        let bench = try Bench(running: "0.0.2", kept: "0.0.2", program: Self.program)
+        defer { bench.end() }
+        try bench.record(bench.app)
+        try bench.folder.write(.init(from: "0.0.2", to: "0.0.3", app: bench.app, folder: bench.folder.previous))
+        // This process is the old version, still open: the copy waits.
+        let running = try #require(bench.start(after: GetCurrentProcessId(), in: bench.app))
+        defer {
+            TerminateProcess(running, 1)
+            WaitForSingleObject(running, 10_000)
+            CloseHandle(running)
+        }
+        // Before it starts it holds nothing, and the move would prove nothing.
+        try await Task.sleep(for: .seconds(1))
+        var isFree = false
+        for _ in 0..<150 where !isFree {
+            isFree = MoveFileExW(wideString(bench.app.path), wideString(bench.root.appending(path: "moved").path), 0)
+            if !isFree { try await Task.sleep(for: .milliseconds(100)) }
+        }
+        #expect(isFree)
+        #expect(WaitForSingleObject(running, 0) == DWORD(WAIT_TIMEOUT), "it is still there, waiting")
+    }
+
     /// An app, its copy and the folder of the updates, all in a folder of their own.
     private struct Bench {
         let root = FileManager.default.temporaryDirectory.appending(path: "handoff-" + UUID().uuidString)
@@ -195,10 +220,15 @@ import WinSDK
                                          DWORD(path.count * MemoryLayout<WCHAR>.size)) == ERROR_SUCCESS)
         }
 
-        /// Starts the copy as the old version does when it leaves, and gives its exit code. No process has the number 1: it already left.
-        func follow() async -> DWORD? {
-            await exitCode(of: folder.previous.appending(path: "Versailles.exe"), [WindowsUpdateHandoff.follow, "1"],
-                           ["LOCALAPPDATA": root.path, "VERSAILLES_INSTALL_RECORD": record])
+        private var copy: URL { folder.previous.appending(path: "Versailles.exe") }
+        private var place: [String: String] { ["LOCALAPPDATA": root.path, "VERSAILLES_INSTALL_RECORD": record] }
+
+        /// Starts the copy as the old version does when it leaves.
+        func start(after parent: DWORD, in current: URL) -> HANDLE? {
+            launch(copy, [WindowsUpdateHandoff.follow, String(parent)], place, in: current)
         }
+
+        /// The same, to its end. No process has the number 1: the old version already left.
+        func follow() async -> DWORD? { await exitCode(of: copy, [WindowsUpdateHandoff.follow, "1"], place) }
     }
 }

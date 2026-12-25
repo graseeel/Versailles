@@ -183,7 +183,11 @@ public actor WindowsSettings {
             setSilent: { await assembly.setSilentMode($0) },
             voiceResidencyChanged: { assembly.voiceResidencyChanged() },
             wakeChanged: { assembly.applyWake($0) },
-            setShortcut: { host.setShortcut($0, name: $1) },
+            setShortcut: {
+                guard host.setShortcut($0, name: $1) else { return false }
+                assembly.shortcutIs($1)
+                return true
+            },
             openURL: { Self.openInBrowser($0) },
             test: { await ProviderConnectionTester(secretStore: assembly.secrets, transport: transport).test($0) },
             testPaid: { await ProviderConnectionTester(secretStore: assembly.secrets, transport: transport).testJevWithRealCall($0) }),

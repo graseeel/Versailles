@@ -345,7 +345,7 @@ extension WindowsPillTests {
         (hooks.observer, hooks.executor, hooks.silent) = (NotepadInFront(), hands, true)
         assembly.use(hooks)
         await assembly.start()
-        let hold = Self.follow(host, assembly), pressed = WindowsAudioInput.hostTimeNanos()
+        let hold = WindowsInvocation(host, assembly), pressed = WindowsAudioInput.hostTimeNanos()
         host.onShortcut?(.pressed, pressed)
         await Self.until { await assembly.currentSession()?.state == .listening }
         clock.goOn(until: .milliseconds(2_750))
@@ -378,27 +378,6 @@ extension WindowsPillTests {
         try await Self.answerTheQuestion(saying: "confirmar", playing: true, staysAsking: true)
     }
 
-    @MainActor private static func follow(_ host: WindowsUIHost, _ assembly: WindowsSessionAssembly) -> WindowsHoldToTalk {
-        let box = OSAllocatedUnfairLock<WindowsHoldToTalk?>(initialState: nil)
-        box.withLock {
-            $0 = host.followShortcut(for: assembly, situation: { .init(canHold: assembly.hearsSpeech) }, act: { action in
-                switch action {
-                case .open:
-                    Task {
-                        if await assembly.listenForTheBar(held: true) { box.withLock { $0 }?.opened() }
-                        else { box.withLock { $0 }?.closed() }
-                    }
-                case .end(.talk):
-                    Task { await assembly.finishHeldUtterance() }
-                case .end(.tap), .cancel:
-                    Task { await assembly.endListening() }
-                default: break
-                }
-            })
-        }
-        return box.withLock { $0 }!
-    }
-
     @MainActor private static func answerTheQuestion(saying answer: String, playing: Bool, staysAsking: Bool, approves: Bool = false) async throws {
         let bench = try Bench(), clock = JumpingClock(until: .milliseconds(900)), hands = HandsThatOnlyCount()
         defer { bench.end(); clock.letGo() }
@@ -419,7 +398,7 @@ extension WindowsPillTests {
         hooks.silent = true
         assembly.use(hooks)
         await assembly.start()
-        let session = try #require(assembly.currentSession()), hold = follow(host, assembly)
+        let session = try #require(assembly.currentSession()), hold = WindowsInvocation(host, assembly)
         let events = await assembly.eventBus.subscribe()
         let pressed = WindowsAudioInput.hostTimeNanos()
         host.onShortcut?(.pressed, pressed)
@@ -465,7 +444,7 @@ extension WindowsPillTests {
 }
 
 /// Nobody asked to quit anything, so the real gate asks, whatever the settings of this computer.
-private struct AsksBeforeQuitting: TurnRouter {
+struct AsksBeforeQuitting: TurnRouter {
     func route(transcript: Transcript, context: RoutingContext) async throws -> TurnRoute {
         .local(steps: [ActionStep(id: UUID(), action: .press(try KeyCombo(key: "q", modifiers: [.command])), origin: .planner)])
     }
@@ -498,7 +477,7 @@ struct HearsOnly: ParakeetTranscribing {
     }
 }
 
-private struct SoundPlaying: MediaPlaybackProbing {
+struct SoundPlaying: MediaPlaybackProbing {
     let playing: Bool
     init(_ playing: Bool) { self.playing = playing }
     func isAudioPlaying() async -> Bool? { playing }

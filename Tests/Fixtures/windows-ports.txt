@@ -41,25 +41,15 @@ AgentTestCallTimeline: V59
 AgentTestHost.declineConfirmation(): V59
 AgentTestRoom.positionMs(): V59
 InvocationFastPathProviding: V45
-InvocationSession: V18a
 ItemRequest: V45
-ListeningVolume.listeningBegan(after:): V2
 LiveSpeechCoordinator: V45
 PaidCallLimitedTransport.onLimitExceeded: V59
-SessionCoordinator.answer(): V5
-SessionCoordinator.beginHeldAnswer(): V5
 SessionCoordinator.beginPanelSpeech(): V45
 SessionCoordinator.cancelPanelSpeech(): V45
-SessionCoordinator.dropWhichOne(): V37
-SessionCoordinator.endHeldAnswer(): V5
-SessionCoordinator.handleAnswer(): V37
 SessionCoordinator.interrupt(keepsMicrophone:): V45
-SessionCoordinator.isAnswer(): V37
-SessionCoordinator.questionExpired(): V5
 SessionCoordinator.runClauseTurn(): V45
 SessionCoordinator.runTurn(createdItemApplication:): V45
 SessionCoordinator.speculate(): V45
-SessionCoordinatorConfiguration.answerShortcut: V5
 
 [8b the name]
 Addressing: V26
@@ -151,6 +141,8 @@ AgentTestRecorder.finish(paidCalls:): The Mac writes the default in full.
 HardwareInfo.efficiencyCores: Only a line of the command tool reads it.
 InstalledAppEligibility: It tells apps from the helpers of macOS. The Start menu has only what a person opens.
 PaidCallLimitedTransport.limit: The Mac writes the default in full.
+InvocationConfiguration.typingTimeout: The Mac writes the default in full.
+InvocationConfiguration.voiceSkippedInOnboarding: A bar with no voice opens in the text mode of the same rule.
 OnboardingFlow.connectionStatuses(): The Providers page reads them from `onboarding.json` by itself.
 OnboardingFlow.decisionKeyReadProblem(): The Providers page reads the key, and what stopped it, by itself.
 OnboardingFlow.demoCommand(): The app asks `OnboardingStrings` for the same sentence.
@@ -173,5 +165,3 @@ ScreenSource.isCaptureAllowed: There is no permission to take a picture. A scree
 ScreenSource.prepareCapture(_:): There is no permission to ask for, and nothing that is slow to start.
 SessionCoordinator.endUtterance(): The session has the microphone, and not the panel, so it knows where the words ended.
 TaintTracker: Each gate makes its own, and each session has its own gate, as on the Mac.
-VoicePipeline.start(): The session opens the microphone, and not the panel.
-VoicePipeline.stop(): The session closes the microphone, and not the panel.

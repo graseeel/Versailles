@@ -79,6 +79,14 @@ extension WindowsSessionAssembly {
         var hearsHere = false
         /// The microphone left open after a request, while there is a session.
         var conversation: OpenConversation?
+        /// "Sim", "não" and "para" are understood on this computer.
+        var hearsAnswers = false
+        /// The keys that open the bar, as they are written.
+        var shortcut: String?
+        /// Whoever counts how long the microphone waits.
+        var hearsForTheBar: (@Sendable (VoiceEvent) -> Void)?
+        /// Ends the answer being said, before the session that asked goes.
+        var settlesTheAnswer: (@Sendable () async -> Void)?
 
         /// The person may call before the first session is ready, which tells it for sure.
         init(models: WindowsVoiceModels, configurationStore: ConfigurationStore) {
@@ -113,7 +121,9 @@ extension WindowsSessionAssembly {
         // Recognition stays on this computer: a cloud recognizer cannot serve `StopOnlyListener`. As on the Mac,
         // it opens only when the person already allowed the real microphone; a recording is always there.
         let realMicrophone = microphone is WindowsAudioInput
-        if let recognizer = test.stopRecognizer ?? onDeviceSpeechToText() {
+        let recognizer = answersRecognizer()
+        stateLock.withLock { voiceState.hearsAnswers = recognizer != nil }
+        if let recognizer {
             dependencies.stopListener = StopOnlyListener(
                 audioInput: listening.commands, recognizer: recognizer,
                 mayOpenMicrophone: { !realMicrophone || !WindowsPermissionsProvider.isMicrophoneConsentDenied() },
@@ -177,6 +187,7 @@ extension WindowsSessionAssembly {
             configuration.silentMode = voiceState.silentMode || test.silent
             // The microphone of a question opens by itself. With nobody on this computer to hear it, the question stays written.
             configuration.reopenListeningOnAsk = voiceState.hearsHere
+            configuration.answerShortcut = voiceState.hearsAnswers ? voiceState.shortcut : nil
         }
     }
 
@@ -206,7 +217,10 @@ extension WindowsSessionAssembly {
                     await NamedInFront.isNamed(words, by: accessibility)
                 }
             },
-            isForeign: { HeardLanguage.isForeign($0) },
+            isForeign: { HeardLanguage.isForeign($0) }, measure: { heard in
+                guard let times = heard.wordTimes, !times.isEmpty else { return nil }
+                return await VoiceInTheRoom.measure(heard.text, at: times)
+            },
             wordsCount: { [uiHost] in uiHost?.invocationGivesWay() ?? true }, heard: test.heard,
             soundHint: { [weak self] words in
                 guard let self, let fastPath = self.stateLock.withLock({ self.fastPath }) else { return nil }
@@ -255,6 +269,11 @@ extension WindowsSessionAssembly {
     /// Local-only recognizer for wake listening, "pare" and open conversation (V22b): never sends audio to the internet.
     func onDeviceSpeechToText() -> (any OnDeviceSpeechRecognizing)? {
         localEngine().map { WindowsOnDeviceParakeetProvider(inference: $0) }
+    }
+
+    /// Who understands "sim", "não" and "para", whoever hears the requests. Nobody rather than somebody on the internet.
+    private func answersRecognizer() -> (any OnDeviceSpeechRecognizing)? {
+        stateLock.withLock { test.stopRecognizer } ?? onDeviceSpeechToText()
     }
 
     /// Applies a change to "Keep voice always ready" to the loaded engine immediately.
@@ -316,8 +335,19 @@ extension WindowsSessionAssembly {
         let (before, called) = stateLock.withLock { (voiceState.hearing, voiceState.called) }
         before?.cancel()
         guard let called else { return }
-        let hearing = Task {
-            for await event in called.events { await coordinator.handleVoiceEvent(event) }
+        called.answers(.init(pending: { await coordinator.pendingQuestion }, isAnswer: { await coordinator.isAnswer($0) }))
+        let hearing = Task { [weak self] in
+            for await event in called.events {
+                if case let .transcript(words) = event, words.isFinal, let question = called.question(of: words) {
+                    // The question may be gone when they get here: an answer is then nobody's, and no request.
+                    await coordinator.handleAnswer(words, to: question)
+                } else {
+                    await coordinator.handleVoiceEvent(event)
+                }
+                // "Para" ends "Which one?" too, with nothing running to stop.
+                if case let .transcript(words) = event, words.isFinal, StopPhrases.stopsTheAssistant(words.text) { await coordinator.dropWhichOne() }
+                self?.stateLock.withLock { self?.voiceState.hearsForTheBar }?(event)
+            }
         }
         stateLock.withLock { voiceState.hearing = hearing }
     }
@@ -344,7 +374,11 @@ extension WindowsSessionAssembly {
                 await overlay.show(state: .interrupted, detail: Self.howToSpeakAgain())
             }),
             window: { OpenConversation.window(of: .load()) },
-            volume: { [volume = voice.volume] in $0 ? volume.listeningBegan() : volume.listeningEnded() })
+            // A tap of the shortcut is no speech: the sound stays as it is until it is known to be held.
+            volume: { [volume = voice.volume] in
+                guard $0 else { return volume.listeningEnded() }
+                volume.listeningBegan(after: called.listensFor == .request(held: true) ? ShortcutHold.tapLimit : .zero)
+            })
     }
 
     /// The open microphone has its own pill with the time left, as on the Mac. It is up before the session listens, so
@@ -437,11 +471,51 @@ extension WindowsSessionAssembly {
         return await currentSession()?.state == .listening
     }
 
+    /// What the microphone of the request was last opened for.
+    var listensFor: CalledVoiceIO.Reason { stateLock.withLock { voiceState.called }?.listensFor ?? .conversation }
+    func hearsForTheBar(_ heard: @escaping @Sendable (VoiceEvent) -> Void) { stateLock.withLock { voiceState.hearsForTheBar = heard } }
+
+    // MARK: - An answer with the shortcut held
+
+    /// A question may be answered by voice with the shortcut held.
+    var hearsAnswers: Bool { stateLock.withLock { voiceState.hearsAnswers } }
+
+    /// Another shortcut is in force: a question asked from now on teaches that one.
+    func shortcutIs(_ name: String) {
+        let changed = stateLock.withLock { () -> Bool in
+            defer { voiceState.shortcut = name }
+            return voiceState.shortcut != name
+        }
+        if changed, currentSession() != nil { sessionPartsChanged() }
+    }
+
+    /// The microphone of an answer, beside a session whose own may be closed. A yes never leaves this computer to be understood.
+    @MainActor func makeAnswerVoice() async throws -> any InvocationVoiceControlling {
+        guard let recognizer = answersRecognizer() else { throw VersaillesError.unsupported("no recognizer on this computer") }
+        return await InvocationVoiceAdapter(pipeline: VoicePipeline(dependencies: .init(
+            audioInput: listening.requests, speechToText: recognizer, hostTime: { WindowsAudioInput.hostTimeNanos() },
+            releasedAt: { [tail] in tail.releasedAt })))
+    }
+
+    func settlesTheAnswer(_ settle: @escaping @Sendable () async -> Void) { stateLock.withLock { voiceState.settlesTheAnswer = settle } }
+    /// The words of an answer that came too late are still handed over; any other goes with the session.
+    func answerSettles() async { await stateLock.withLock { voiceState.settlesTheAnswer }?() }
+
+    /// The person speaks now, or in `delay` if they still hold the shortcut then. With a recording for a microphone nobody does.
+    func lowerTheSound(after delay: Duration) {
+        guard microphone is WindowsAudioInput else { return }
+        voice.volume.listeningBegan(after: delay)
+    }
+    func soundMayComeBack() { voice.volume.listeningEnded() }
+
     /// The release ends a held request through the same recognizer as the press.
     public func finishHeldUtterance() async {
-        stateLock.withLock { voiceState.waitsForWords = voiceState.session == .listening }
+        waitForWords()
         await stateLock.withLock { voiceState.called }?.finishUtterance()
     }
+
+    /// The shortcut came up: what was said with it is still to become words, if anything listened.
+    func waitForWords() { stateLock.withLock { voiceState.waitsForWords = voiceState.session == .listening } }
 
     /// The request held is still becoming words: another press must not take its microphone.
     var isWaitingForWords: Bool { stateLock.withLock { voiceState.waitsForWords } }

@@ -48,6 +48,8 @@ var targets: [Target] = [
 // One file a line, in alphabetical order.
 let sharedVoice: [String] = [
     "VersaillesMac/AppShell/HeardVoice.swift",
+    "VersaillesMac/AppShell/HeldAnswer.swift",
+    "VersaillesMac/AppShell/InvocationVoice.swift",
     "VersaillesMac/AppShell/SecondReader.swift",
     "VersaillesMac/AppShell/ShortcutHold.swift",
     "VersaillesMac/AppShell/TurnCompletion.swift",

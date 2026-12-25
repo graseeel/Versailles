@@ -3,9 +3,6 @@ import VersaillesCore
 import VersaillesPlatform
 import VersaillesRuntime
 
-/// What the Mac's `HeardVoice` is to its panel. Here that file is compiled only for its rule of the open conversation.
-public protocol InvocationVoiceControlling: Sendable {}
-
 /// The session's voice, as the Mac's `CalledVoice` and its open conversation do it. The sentence said after pressing
 /// Falar is marked as a request (`RequestOrigin.shortcut`). What the same microphone hears next goes on to the session
 /// only when it is for the assistant (`isRequest`), answers its question or stops it: talk with somebody else in the
@@ -17,12 +14,22 @@ public protocol InvocationVoiceControlling: Sendable {}
 final class CalledVoiceIO: VoiceIO, @unchecked Sendable {
     /// Who the next sentence is for.
     private enum Next { case request, answer, anybody }
+    /// What the microphone was last opened for.
+    enum Reason: Equatable, Sendable {
+        /// `held`: the shortcut ends it, and not a pause.
+        case request(held: Bool)
+        /// To a question that ended the turn before.
+        case answer
+        case conversation
+    }
 
     private let base: any WindowsRequestVoice
     private let soundPlaying: @Sendable () async -> Bool
     private let isRequest: @Sendable (_ words: String, _ soundPlaying: Bool) async -> Bool
     /// True when the final text is plainly in a language the person does not use (V48).
     private let isForeign: @Sendable (_ words: String) -> Bool
+    /// What the microphone says of an answer heard over sound: whether somebody in the room said it.
+    private let measure: @Sendable (Transcript) async -> MeasuredVoice?
     /// Before the session gets words. False: the person types instead.
     private let wordsCount: @Sendable () -> Bool
     /// A test run writes down all that the microphone brings, also what goes no further than here.
@@ -40,14 +47,24 @@ final class CalledVoiceIO: VoiceIO, @unchecked Sendable {
     private var conversing = false
     private var asking = false
     private var gaveSoundHint = false
-    /// The microphone there is opened by itself, to go on with the conversation.
-    private var wentOn = false
     /// How many conversations ended: words said in one of them are no request in the next.
     private var ended = 0
+    private var reason = Reason.answer
+    private var question: Question?
+    /// The question on the screen as each final came, by the final: judging the words takes a moment, and it may be gone after it.
+    private var saidTo: [UUID: UUID] = [:]
+
+    /// The question on the screen, for who hears words said to it.
+    struct Question: Sendable {
+        var pending: @Sendable () async -> UUID?
+        /// Whether these words can only be an answer to it.
+        var isAnswer: @Sendable (String) async -> Bool
+    }
 
     init(_ base: any WindowsRequestVoice, soundPlaying: @escaping @Sendable () async -> Bool = { false },
          isRequest: @escaping @Sendable (_ words: String, _ soundPlaying: Bool) async -> Bool = { _, _ in true },
          isForeign: @escaping @Sendable (_ words: String) -> Bool = { _ in false },
+         measure: @escaping @Sendable (Transcript) async -> MeasuredVoice? = { _ in nil },
          wordsCount: @escaping @Sendable () -> Bool = { true }, heard: (@Sendable (VoiceEvent) async -> Void)? = nil,
          soundHint: (@Sendable (_ words: String) -> String?)? = nil,
          showSoundHint: (@Sendable (_ hint: String) -> Void)? = nil) {
@@ -55,6 +72,7 @@ final class CalledVoiceIO: VoiceIO, @unchecked Sendable {
         self.soundPlaying = soundPlaying
         self.isRequest = isRequest
         self.isForeign = isForeign
+        self.measure = measure
         self.wordsCount = wordsCount
         self.heard = heard
         self.soundHint = soundHint
@@ -75,10 +93,16 @@ final class CalledVoiceIO: VoiceIO, @unchecked Sendable {
     /// A confirmation waits for its yes or no.
     func setAsking(_ value: Bool) { lock.withLock { asking = value } }
 
+    /// The session that asks. Without one, only the words that answer any question do.
+    func answers(_ question: Question) { lock.withLock { self.question = question } }
+    /// The question that was on the screen when `heard` came. Asked once.
+    func question(of heard: Transcript) -> UUID? { lock.withLock { saidTo.removeValue(forKey: heard.id) } }
+    var listensFor: Reason { lock.withLock { reason } }
+
     var isConversing: Bool { lock.withLock { conversing } }
     var isOpen: Bool { lock.withLock { open } }
     /// Open with nobody having asked for it: a request started by the person is not this one.
-    var isWaiting: Bool { lock.withLock { open && wentOn } }
+    var isWaiting: Bool { lock.withLock { open && reason == .conversation } }
     /// What is heard now, or was when the microphone failed, nobody asked to be heard.
     var hearsAnybody: Bool { lock.withLock { next == .anybody } }
     /// Somebody is in the middle of a sentence.
@@ -108,8 +132,10 @@ final class CalledVoiceIO: VoiceIO, @unchecked Sendable {
             lock.withLock { talking = false }
             return event
         case let .transcript(transcript):
+            let asked = transcript.isFinal ? await lock.withLock({ question })?.pending() : nil
             guard let heard = await judged(transcript) else { return nil }
             guard TextNormalizer.normalize(heard.text).isEmpty || wordsCount() else { return nil }
+            if let asked { lock.withLock { saidTo[heard.id] = asked } }
             return .transcript(heard)
         default:
             return event
@@ -123,19 +149,24 @@ final class CalledVoiceIO: VoiceIO, @unchecked Sendable {
             return (next, asking, ended)
         }
         if saidFor == .request { transcript.origin = .shortcut }
+        let isAnswer = heard.isFinal && answers ? await self.isAnswer(heard.text) : false
         if heard.isFinal,
            !StopPhrases.isStop(normalized: TextNormalizer.normalize(heard.text), config: .default),
-           !(answers && ConfirmationMatcher.isAnswer(heard.text)),
+           !isAnswer,
            isForeign(heard.text) {
             WindowsTrace.log("speech in another language, set aside chars=\(heard.text.count)")
             return nil
         }
         guard saidFor == .anybody, heard.isFinal else { return transcript }
         if StopPhrases.isStop(normalized: TextNormalizer.normalize(heard.text), config: .default) { return transcript }
-        // An answer keeps its own proof of who said it.
-        if answers, ConfirmationMatcher.isAnswer(heard.text) { return transcript }
         let playsNow = await soundPlaying()
         let playing = lock.withLock { heardSound } || playsNow
+        if isAnswer {
+            // An answer keeps its own proof of who said it: over sound, what the microphone says of these very words. In silence it is
+            // the question that knows, which listened the whole time it was there.
+            if playing { (transcript.soundWhileSaid, transcript.measured) = (true, await measure(heard)) }
+            return transcript
+        }
         let isForIt = await isRequest(heard.text, playing)
         // The conversation ended meanwhile: what was said in it is let go.
         guard lock.withLock({ ended == conversation }) else { return nil }
@@ -153,6 +184,11 @@ final class CalledVoiceIO: VoiceIO, @unchecked Sendable {
         guard lock.withLock({ !gaveSoundHint }), let hint = soundHint?(words) else { return }
         lock.withLock { gaveSoundHint = true }
         showSoundHint?(hint)
+    }
+
+    private func isAnswer(_ words: String) async -> Bool {
+        guard let question = lock.withLock({ question }) else { return ConfirmationMatcher.isAnswer(words) }
+        return await question.isAnswer(words)
     }
 
     var errors: AsyncStream<VersaillesError> {
@@ -175,11 +211,12 @@ final class CalledVoiceIO: VoiceIO, @unchecked Sendable {
         let (manual, isAsked) = lock.withLock {
             defer { held = false }
             next = opening
-            wentOn = opening == .anybody
             // Opened by nobody else: the session itself, for the answer to what it just asked.
             opening = .answer
             open = true
-            return (next == .request && held, next == .request)
+            let manual = next == .request && held
+            reason = switch next { case .request: .request(held: manual); case .answer: .answer; case .anybody: .conversation }
+            return (manual, next == .request)
         }
         do {
             await base.setManualEndpointing(manual)

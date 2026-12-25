@@ -20,6 +20,8 @@ public actor WindowsSettings {
         var openSoundSettings: @Sendable () async -> Void = {}
         /// In the person's browser.
         var openPage: @Sendable (URL) async -> Void = { _ in }
+        /// Why the voice did not work the last time it was tried.
+        var voiceTrouble: @Sendable () -> VoiceTrouble? = { nil }
         var computer: @Sendable () async -> HardwareInfo? = { nil }
         /// Of an installed app; a build made by hand has none.
         var version: String?
@@ -79,6 +81,7 @@ public actor WindowsSettings {
             openPage: { page in
                 do { try await assembly.applications.open(url: page) } catch { WindowsTrace.log("settings: the page did not open: \(error)") }
             },
+            voiceTrouble: { assembly.lastVoiceTrouble.trouble },
             computer: { await WindowsHardwareProfileProvider().current() },
             version: Self.installedVersion(),
             sessionPartsChanged: { assembly.sessionPartsChanged() },
@@ -130,7 +133,7 @@ public actor WindowsSettings {
         if welcome { self.welcome = true }
         await look()
         next = control ?? ""
-        outside.open(SettingsLine.encode(lines), welcome ? .providers : section)
+        outside.open(SettingsLine.encode(lines), welcome ? .providers : section ?? pageOfTheTrouble())
         next = ""
     }
 

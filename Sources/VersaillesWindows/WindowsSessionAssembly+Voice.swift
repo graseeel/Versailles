@@ -220,17 +220,14 @@ extension WindowsSessionAssembly {
     /// Starts a voice listening turn.
     public func startListening(held: Bool = false) async {
         await ensureSession()
-        guard hearsSpeech else { return await sayThereIsNoVoice() }
+        if let trouble = await whyItCannotHear() {
+            // The shortcut and the bar may have opened it ahead.
+            await listening.closeIfUnused()
+            return say(trouble)
+        }
+        lastVoiceTrouble.forget()
         stateLock.withLock { voiceState.called }?.press(held: held)
         await currentSession()?.beginListening(locale: nil)
-    }
-
-    /// Before the microphone: with nothing to understand it, opening it would only end in "couldn't start listening".
-    private func sayThereIsNoVoice() async {
-        uiHost?.overlayShow(stateCode: WindowsOverlay.stateCode(for: .error),
-                            detail: appText("Baixe uma voz em Configurações › Voz", "Download a voice in Settings › Voice"))
-        try? await Task.sleep(for: .seconds(6))
-        if await currentSession()?.state == .idle { uiHost?.overlayHide() }
     }
 
     /// There is a recognizer for what the person says.

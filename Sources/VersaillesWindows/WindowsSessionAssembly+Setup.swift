@@ -1,0 +1,31 @@
+import Foundation
+import VersaillesCore
+import VersaillesPlatform
+import VersaillesRuntime
+
+/// What Settings and the setup ask of the session, and what it tells them.
+extension WindowsSessionAssembly {
+    /// Before the microphone: with nothing to understand it, or nothing to open, it would only end in "listening was interrupted".
+    func whyItCannotHear() async -> VoiceTrouble? {
+        let hasVoice = hearsSpeech
+        // What only matters without a voice is not read at every press of the shortcut.
+        let online = hasVoice ? nil : (try? configurationStore.load()).flatMap(WindowsProviderForm.speech)
+        var hasItsKey = false
+        if let ref = online?.secretRef { hasItsKey = (try? await secrets.secret(for: ref)) != nil }
+        let permissions = WindowsPermissionsProvider(hasMicrophone: { [microphone] in microphone.isThere })
+        return VoiceTrouble.known(hasVoice: hasVoice, online: online, hasItsKey: hasItsKey, microphone: await permissions.status(.microphone))
+    }
+
+    /// On the pill for as long as it takes to read, and kept for Settings.
+    func say(_ trouble: VoiceTrouble) {
+        let number = lastVoiceTrouble.keep(trouble)
+        guard let uiHost else { return }
+        uiHost.overlayShow(stateCode: WindowsOverlay.stateCode(for: .error), detail: trouble.why)
+        Task {
+            try? await Task.sleep(for: .seconds(6))
+            // What came since on the pill is not this.
+            guard lastVoiceTrouble.isStill(number), await currentSession()?.state == .idle else { return }
+            uiHost.overlayHide()
+        }
+    }
+}

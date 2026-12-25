@@ -36,6 +36,9 @@ public final class WindowsSessionAssembly: @unchecked Sendable {
     public let screenObserver: ScreenObserver
     public let failureLog: FailureLogStore
 
+    /// Why the voice did not work the last time, for Settings to say it again.
+    public let lastVoiceTrouble = LastVoiceTrouble()
+
     let voice: VoicePorts
     let secrets: any SecretStore
     /// One for every session: a connection already open is used again.
@@ -212,7 +215,8 @@ public final class WindowsSessionAssembly: @unchecked Sendable {
     /// come while it waits are in the same building.
     @discardableResult
     func sessionPartsChanged() -> Task<Void, Never> {
-        stateLock.withLock {
+        lastVoiceTrouble.forget()
+        return stateLock.withLock {
             needsRebuild = true
             if let rebuilding { return rebuilding }
             let task = Task {

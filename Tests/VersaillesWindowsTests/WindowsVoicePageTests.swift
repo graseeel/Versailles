@@ -1,5 +1,11 @@
+import CWinNative
 import Foundation
 import Testing
+import VersaillesCore
+import VersaillesPlatform
+import VersaillesProviders
+import VersaillesRuntime
+import VersaillesTestSupport
 @testable import VersaillesWindows
 
 /// Removing a voice: what it takes away are hundreds of MB.
@@ -87,5 +93,86 @@ import Testing
         for name in ["NVIDIA", "sherpa-onnx", "FluidVoice"] { #expect(who.contains(name)) }
         await bench.take("voice.credit")
         #expect(opened.take() == ["https://creativecommons.org/licenses/by/4.0/"])
+    }
+}
+
+@Suite struct WindowsVoiceTroubleTests {
+    private static let online = ConfiguredProvider(
+        id: ProviderID(rawValue: "primary-stt"), type: .openAISpeech, displayName: "Um provedor", capabilities: [.speechToText, .audioInput], priority: 1,
+        model: "voz-exemplo", secretRef: SecretRef(name: "minha-chave"))
+
+    private static func known(hasVoice: Bool = true, online: ConfiguredProvider? = nil, hasItsKey: Bool = false, _ microphone: PermissionStatus = .granted,
+                              _ language: String = "pt-BR") -> VoiceTrouble? {
+        VoiceTrouble.known(hasVoice: hasVoice, online: online, hasItsKey: hasItsKey, microphone: microphone, languages: [language])
+    }
+
+    @Test func theFirstThingToFixIsSaid() {
+        #expect(Self.known() == nil && Self.known(.notDetermined) == nil)
+        #expect(Self.known(.denied) == VoiceTrouble("Falta a permissão de Microfone. Ative em Configurações do Windows › Privacidade e segurança.", isTheMicrophone: true))
+        #expect(Self.known(.unknown) == VoiceTrouble("Nenhum microfone encontrado. Conecte um e tente de novo.", isTheMicrophone: true))
+        // Without a voice, the microphone comes later.
+        #expect(Self.known(hasVoice: false, .denied) == VoiceTrouble("Nenhuma voz escolhida. Escolha uma em Configurações."))
+        #expect(Self.known(hasVoice: false, online: Self.online) == VoiceTrouble("Falta a chave do provedor Um provedor. Adicione em Configurações › Provedores."))
+        #expect(Self.known(hasVoice: false, online: Self.online, hasItsKey: true) == VoiceTrouble("Não foi possível preparar a escuta. Tente de novo."))
+        var off = Self.online
+        off.enabled = false
+        #expect(Self.known(hasVoice: false, online: off) == Self.known(hasVoice: false))
+    }
+
+    @Test(arguments: ["pt-BR", "en-US"]) func itSpeaksOfWindows(_ language: String) {
+        let all = [Self.known(.denied, language), Self.known(.restricted, language), Self.known(.unknown, language), Self.known(hasVoice: false, .granted, language),
+                   Self.known(hasVoice: false, online: Self.online, .granted, language), Self.known(hasVoice: false, online: Self.online, hasItsKey: true, .granted, language)]
+        for trouble in all {
+            let why = trouble?.why ?? ""
+            #expect(!why.isEmpty && MacWords.found(in: why).isEmpty, "\(why)")
+        }
+    }
+
+    /// The pill is gone in seconds.
+    @Test func settingsSaysItAgainAtTheTopOfThePageAndOpensThere() async throws {
+        let last = LastVoiceTrouble(), bench = try Bench { $0.voiceTrouble = { last.trouble }; $0.microphone = { .denied } }
+        defer { bench.end() }
+        let before = await bench.settings.voicePage
+        last.keep(VoiceTrouble("Um motivo", isTheMicrophone: true))
+        await bench.settings.show()
+        let says: [SettingsLine] = [.group("Da última vez, a voz não funcionou"), .row(""), .status(.bad, "Um motivo"), .button("permission.microphone", "Abrir no Windows")]
+        #expect(await bench.settings.voicePage == [before[0]] + says + before.dropFirst())
+        await bench.settings.show()
+        last.keep(VoiceTrouble("Outro motivo"))
+        await bench.settings.show(section: .providers)
+        await bench.settings.show()
+        last.forget()
+        await bench.settings.show()
+        #expect(await bench.settings.voicePage == before)
+        #expect(bench.asked.take() == ["open voice false", "open - false", "open providers false", "open voice false", "open - false"], "once for each, and never instead of what was asked for")
+    }
+
+    @Test func whatCameLaterIsNotTakenForTheOneBefore() {
+        let last = LastVoiceTrouble(), first = last.keep(VoiceTrouble("Um motivo"))
+        #expect(last.isStill(first))
+        let second = last.keep(VoiceTrouble("Um motivo"))
+        #expect(!last.isStill(first) && last.isStill(second))
+        last.forget()
+        #expect(!last.isStill(second) && last.trouble == nil)
+    }
+}
+
+/// Among the tests of the windows: the real Settings needs the window host, and two of them at once take the whole program down.
+extension WindowsPillTests {
+    /// The real parts, on a computer without a microphone, where nothing is opened.
+    @Test(.enabled(if: versailles_win_has_microphone() == 0), .timeLimit(.minutes(2))) func whatTheSessionFoundIsInSettingsUntilSomethingChanges() async throws {
+        let folder = FileManager.default.temporaryDirectory.appendingPathComponent("motivo-\(UUID().uuidString)", isDirectory: true)
+        try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: folder) }
+        let assembly = WindowsSessionAssembly(secrets: InMemorySecretStore(), configurationStore: ConfigurationStore(fileURL: folder.appendingPathComponent("providers.json")))
+        let host = WindowsUIHost()
+        defer { host.stop() }
+        let settings = WindowsSettings(assembly: assembly, host: host), before = await settings.voicePage
+        await assembly.startListening()
+        let trouble = try #require(assembly.lastVoiceTrouble.trouble)
+        #expect(await settings.voicePage.contains(.status(.bad, trouble.why)))
+        await assembly.sessionPartsChanged().value
+        #expect(await settings.voicePage == before)
+        await assembly.stop()
     }
 }

@@ -56,9 +56,27 @@ o relatório diz erro/bloqueio/tempo esgotado, ou não há relatório.
 - Um pedido com `script` (ex.: `roteiros/abre-fecha-calc.json`) roda com o
   provedor roteirizado do modo de teste: sem rede e sem chave. Serve para
   provar o caminho antes da máquina com chave.
+- Tetos: o app limita cada execução do modo de teste a 3 chamadas pagas
+  (`PaidCallLimitedTransport.defaultLimit`); o roteiro soma `paidCalls` de
+  todos os relatórios e, com `-MaxPaidCalls N`, para de lançar pedido novo
+  ao atingir o total. O resumo final imprime o total, sem nenhum texto de
+  chave (o relatório nunca traz chave).
 - Nada de conta de ninguém, nada que envie, pague ou apague coisa de
   verdade: páginas são os arquivos locais de `paginas/`, arquivos ficam na
   pasta do pedido e somem com a limpeza.
+
+Um comando só, na máquina das chaves (`versailles-windows`), por volta das
+6h30 — a máquina é ligada pelo orquestrador e desligada em seguida:
+
+```sh
+MAQUINA=versailles-windows bash ~/versailles-briefs/ferramentas/win.sh labrouste compilar
+MAQUINA=versailles-windows bash ~/versailles-briefs/ferramentas/win.sh labrouste rodar 'bash scripts/windows/bateria/rodar-tela.sh labrouste -WithModel -LoadKeys -MaxPaidCalls 150'
+```
+
+Roda primeiro os sem modelo e depois os com modelo (`needsModel`), com Jev
+1.16 decidindo e Haiku 5.5 escrevendo conforme o `keys.env` da máquina
+(Gemini e QuebraGalho fora). Para só os com modelo, acrescente
+`-Only <id1,id2>`.
 
 ## Problemas já vistos
 

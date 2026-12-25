@@ -15,7 +15,9 @@ param(
     [string]$Only = "",
     [switch]$WithModel,
     [string]$AppExe = "",
-    [string]$OutRoot = "C:\a\labrouste\bateria-out"
+    [string]$OutRoot = "C:\a\labrouste\bateria-out",
+    [switch]$LoadKeys,
+    [int]$MaxPaidCalls = 0
 )
 $ErrorActionPreference = "Continue"
 $here = $PSScriptRoot
@@ -137,6 +139,15 @@ function Get-UiaTextOfWindow([IntPtr]$Hwnd) {
     return $null
 }
 
+function Get-AllEdgeTabCount {
+    # Abas de todas as janelas do Edge (a janela atuada pode nao ser a ultima da lista).
+    $total = 0
+    foreach ($w in @(Get-WindowSnapshot | Where-Object { $_.Process -eq "msedge" })) {
+        $total += @(Get-EdgeTabs $w.Hwnd).Count
+    }
+    return $total
+}
+
 function Get-EdgeTabs([IntPtr]$Hwnd) {
     $tabs = @()
     try {
@@ -169,6 +180,82 @@ function Get-ScrollPercent([IntPtr]$Hwnd) {
     return $null
 }
 
+function Get-VisibleLandmarks([IntPtr]$Hwnd) {
+    # Numeros dos paragrafos visiveis da pagina longa (marcos "Paragrafo N" dentro da janela).
+    $nums = New-Object System.Collections.Generic.List[int]
+    try {
+        $root = [System.Windows.Automation.AutomationElement]::FromHandle($Hwnd)
+        $wr = New-Object Bat.Win32+RECT
+        if (-not [Bat.Win32]::GetWindowRect($Hwnd, [ref]$wr)) { return @() }
+        $items = $root.FindAll([System.Windows.Automation.TreeScope]::Descendants,
+            (New-Object System.Windows.Automation.PropertyCondition([System.Windows.Automation.AutomationElement]::ControlTypeProperty, [System.Windows.Automation.ControlType]::Text)))
+        foreach ($it in $items) {
+            $name = $it.Current.Name
+            if ($name -match 'Par\u00e1grafo (\d+)') {
+                $r = $it.Current.BoundingRectangle
+                $cx = ($r.X + $r.Width / 2); $cy = ($r.Y + $r.Height / 2)
+                if ($cx -ge $wr.Left -and $cx -le $wr.Right -and $cy -ge $wr.Top -and $cy -le $wr.Bottom) {
+                    $nums.Add([int]$Matches[1])
+                }
+            }
+        }
+    } catch { }
+    return @($nums | Sort-Object -Unique)
+}
+
+function Get-UiaTextsInWindow([IntPtr]$Hwnd, [int]$Max = 300) {
+    $texts = New-Object System.Collections.Generic.List[string]
+    try {
+        $root = [System.Windows.Automation.AutomationElement]::FromHandle($Hwnd)
+        $all = $root.FindAll([System.Windows.Automation.TreeScope]::Descendants, [System.Windows.Automation.Condition]::TrueCondition)
+        $n = [math]::Min($Max, $all.Count)
+        for ($i = 0; $i -lt $n; $i++) {
+            $name = $all[$i].Current.Name
+            if ($name) { $texts.Add($name) }
+        }
+    } catch { }
+    return $texts
+}
+
+$script:volumeType = $null
+function Get-SystemVolume {
+    try {
+        if (-not $script:volumeType) {
+            $src = @'
+using System;
+using System.Runtime.InteropServices;
+[ComImport, Guid("BCDE0395-E52F-467C-8BCE-4C7B09982B0C"), InterfaceType(ComInterfaceType.InterfaceIsIUnknown)]
+interface IMMDeviceEnumerator { int EnumAudioEndpoints(int a, int b, out IntPtr c); int GetDefaultAudioEndpoint(int d, int r, out IMMDevice d2); }
+[ComImport, Guid("D666063F-1587-4E43-81F1-B948E807363F"), InterfaceType(ComInterfaceType.InterfaceIsIUnknown)]
+interface IMMDevice { int Activate(ref Guid i, int c, IntPtr a, [MarshalAs(UnmanagedType.IUnknown)] out object o); }
+[ComImport, Guid("5CDF2C82-841E-4546-9722-0CF74078229A"), InterfaceType(ComInterfaceType.InterfaceIsIUnknown)]
+interface IAudioEndpointVolume {
+    int RegisterControlChangeNotify(IntPtr n); int UnregisterControlChangeNotify(IntPtr n);
+    int GetChannelCount(out uint c); int SetMasterVolumeLevel(float l, Guid e); int SetMasterVolumeLevelScalar(float l, Guid e);
+    int GetMasterVolumeLevel(out float l); int GetMasterVolumeLevelScalar(out float l);
+    int SetChannelVolumeLevel(uint c, float l, Guid e); int SetChannelVolumeLevelScalar(uint c, float l, Guid e);
+    int GetChannelVolumeLevel(uint c, out float l); int GetChannelVolumeLevelScalar(uint c, out float l);
+    int SetMute([MarshalAs(UnmanagedType.Bool)] bool m, Guid e); int GetMute(out bool m);
+    int GetVolumeStepInfo(out uint a, out uint b); int VolumeStepUp(Guid e); int VolumeStepDown(Guid e);
+    int QueryHardwareSupport(out uint x); int ReleaseContextData(Guid e);
+}
+public static class Vol {
+    public static double? Read() {
+        var en = (IMMDeviceEnumerator)Activator.CreateInstance(Type.GetTypeFromCLSID(new Guid("BCDE0395-E52F-467C-8BCE-4C7B09982B0C")));
+        IMMDevice dev; if (en.GetDefaultAudioEndpoint(0, 1, out dev) != 0) return null;
+        var iid = new Guid("5CDF2C82-841E-4546-9722-0CF74078229A");
+        object o; if (dev.Activate(ref iid, 23, IntPtr.Zero, out o) != 0) return null;
+        float v; if (((IAudioEndpointVolume)o).GetMasterVolumeLevelScalar(out v) != 0) return null;
+        return v;
+    }
+}
+'@
+            $script:volumeType = Add-Type -TypeDefinition $src -PassThru -ErrorAction Stop
+        }
+        return $script:volumeType[0]::Read()
+    } catch { return $null }
+}
+
 function Foreground-Window {
     $h = [Bat.Win32]::GetForegroundWindow()
     $pid32 = [uint32]0
@@ -186,11 +273,18 @@ Write-Host "bateria: $exe"
 Write-Host "saida: $runRoot"
 
 $results = New-Object System.Collections.Generic.List[object]
+$totalPaid = 0
+$paidCapHit = $false
 
 foreach ($entry in $data.pedidos) {
     $id = $entry.id
     $onlyList = @($Only -split '[,\s]+' | Where-Object { $_ })
     if ($onlyList.Count -gt 0 -and $onlyList -notcontains $id) { continue }
+    if ($MaxPaidCalls -gt 0 -and $totalPaid -ge $MaxPaidCalls) {
+        Write-Host "[$id] pulado (teto total de chamadas pagas $MaxPaidCalls ja atingido: $totalPaid)"
+        $paidCapHit = $true
+        continue
+    }
     $scriptFile = $entry.script
     if ($entry.needsModel -and -not $WithModel -and -not $scriptFile) {
         Write-Host "[$id] pulado (precisa de modelo)"
@@ -267,6 +361,7 @@ foreach ($entry in $data.pedidos) {
                         $w = @(Get-WindowSnapshot | Where-Object { $_.Process -eq "msedge" }) | Select-Object -Last 1
                         if ($w) { Focus-Window $w.Hwnd; Click-WindowCenter $w.Hwnd; [System.Windows.Forms.SendKeys]::SendWait("^{END}"); Start-Sleep -Seconds 1 }
                     }
+                    "setClipboard" { try { Set-Clipboard -Value ([string]$step.texto) } catch { $detail += "clipboard: $_" } }
                     "wait" { Start-Sleep -Seconds ([double]$step.sec) }
                     default { $detail += "cena desconhecida: $($step.do)" }
                 }
@@ -277,12 +372,21 @@ foreach ($entry in $data.pedidos) {
         $setupWins = @(Get-WindowSnapshot)
         $fgBefore = Foreground-Window
         $edgeWinBefore = @(Get-WindowSnapshot | Where-Object { $_.Process -eq "msedge" }) | Select-Object -Last 1
-        $tabsBefore = $null; $scrollBefore = $null; $titleScrollBefore = $null
+        $tabsBefore = $null; $scrollBefore = $null; $titleScrollBefore = $null; $landmarksBefore = $null
+        $allTabsBefore = Get-AllEdgeTabCount
         if ($edgeWinBefore) {
             $tabsBefore = @(Get-EdgeTabs $edgeWinBefore.Hwnd)
             if ($tabsBefore.Count -eq 0) { $tabsBefore = $null }
             $scrollBefore = Get-ScrollPercent $edgeWinBefore.Hwnd
             if ($edgeWinBefore.Title -match 'scrollY=(\d+)') { $titleScrollBefore = [int]$Matches[1] }
+            $lb = @(Get-VisibleLandmarks $edgeWinBefore.Hwnd)
+            if ($lb.Count -gt 0) { $landmarksBefore = $lb }
+        }
+        $volumeBefore = Get-SystemVolume
+        $shotsDir = Join-Path ([Environment]::GetFolderPath("MyPictures")) "Screenshots"
+        $shotsBefore = @()
+        foreach ($d in @($shotsDir, [Environment]::GetFolderPath("MyPictures"))) {
+            if (Test-Path $d) { $shotsBefore += @(Get-ChildItem $d -Filter *.png -ErrorAction SilentlyContinue | ForEach-Object { $_.FullName }) }
         }
 
         # ---- o pedido, pelo modo de teste do app ----
@@ -295,7 +399,10 @@ foreach ($entry in $data.pedidos) {
         }
         New-Item -ItemType Directory -Force -Path $reportDir | Out-Null
         $safePedido = ([string]$entry.pedido) -replace '"', '\"'
-        $appProc = Start-Process $exe -ArgumentList "--agent-test-command `"$safePedido`" --agent-test-report `"$reportDir`"" -PassThru
+        $keysArg = if ($LoadKeys) { " --agent-test-keys" } else { "" }
+        # Sem janela de console: o app nasce pelo conhost headless, como a suite de tela (passo2.sh), para o
+        # console/terminal nao roubar a frente nem virar o alvo do pedido.
+        $appProc = Start-Process "conhost.exe" -ArgumentList "--headless `"$exe`" --agent-test-command `"$safePedido`" --agent-test-report `"$reportDir`"$keysArg" -PassThru
         $startedPids.Add([int]$appProc.Id)
         # Como a pessoa: o app da cena fica na frente enquanto o pedido roda. So recupera a frente quando ela
         # cai no console ou no proprio Versailles; nunca briga com a janela que o pedido trouxe.
@@ -317,6 +424,7 @@ foreach ($entry in $data.pedidos) {
             Start-Sleep -Milliseconds 700
         }
         if (-not $exited) {
+            Get-CimInstance Win32_Process -Filter "ParentProcessId=$($appProc.Id)" -ErrorAction SilentlyContinue | ForEach-Object { Stop-Process -Id $_.ProcessId -Force -ErrorAction SilentlyContinue }
             Stop-Process -Id $appProc.Id -Force -ErrorAction SilentlyContinue
             $detail += "app nao terminou no tempo; encerrado pelo pid $($appProc.Id)"
         }
@@ -328,6 +436,7 @@ foreach ($entry in $data.pedidos) {
         } else { $detail += "sem result.json" }
 
         $outcome = if ($report) { [string]$report.outcome } else { "none" }
+        if ($report) { $totalPaid += [int]$report.paidCalls }
         $durationMs = if ($report) { [int]$report.durationMs } else { 0 }
         $firstMs = $null
         if ($report -and $report.stages) {
@@ -343,10 +452,22 @@ foreach ($entry in $data.pedidos) {
         $fgAfter = Foreground-Window
         $edgeWinAfter = @(Get-WindowSnapshot | Where-Object { $_.Process -eq "msedge" }) | Select-Object -Last 1
         $tabsAfter = $null
-        if ($edgeWinAfter) { $tabsAfter = @(Get-EdgeTabs $edgeWinAfter.Hwnd); if ($tabsAfter.Count -eq 0) { $tabsAfter = $null } }
+        if ($edgeWinAfter) {
+            for ($tryN = 0; $tryN -lt 3; $tryN++) {
+                $tabsAfter = @(Get-EdgeTabs $edgeWinAfter.Hwnd)
+                if ($tabsAfter.Count -gt 0 -and $tabsBefore -ne $null -and $tabsAfter.Count -ne $tabsBefore.Count) { break }
+                Start-Sleep -Seconds 1
+                $edgeWinAfter = @(Get-WindowSnapshot | Where-Object { $_.Process -eq "msedge" }) | Select-Object -Last 1
+                if (-not $edgeWinAfter) { break }
+            }
+            if ($tabsAfter.Count -eq 0) { $tabsAfter = $null }
+        }
         $scrollAfter = if ($edgeWinAfter) { Get-ScrollPercent $edgeWinAfter.Hwnd } else { $null }
         $titleScrollAfter = $null
         if ($edgeWinAfter -and $edgeWinAfter.Title -match 'scrollY=(\d+)') { $titleScrollAfter = [int]$Matches[1] }
+        $landmarksAfter = $null
+        if ($edgeWinAfter) { $la = @(Get-VisibleLandmarks $edgeWinAfter.Hwnd); if ($la.Count -gt 0) { $landmarksAfter = $la } }
+        $volumeAfter = Get-SystemVolume
 
         function Add-Expect([string]$Name, $Ok, [string]$Note) {
             $expectResults.Add([pscustomobject]@{ Name = $Name; Ok = $Ok; Note = $Note })
@@ -395,11 +516,9 @@ foreach ($entry in $data.pedidos) {
                         Add-Expect "minimizada ($proc)" $ok $note
                     }
                     "tabCountDelta" {
-                        if ($tabsBefore -eq $null -or $tabsAfter -eq $null) { Add-Expect "abas" $null "UIA nao leu as abas" }
-                        else {
-                            $d = $tabsAfter.Count - $tabsBefore.Count
-                            Add-Expect "abas ($d)" ($d -eq [int]$ex.value) "antes $($tabsBefore.Count), depois $($tabsAfter.Count)"
-                        }
+                        $allAfter = Get-AllEdgeTabCount
+                        $d = $allAfter - $allTabsBefore
+                        Add-Expect "abas ($d)" ($d -eq [int]$ex.value) "todas as janelas: antes $allTabsBefore, depois $allAfter"
                     }
                     "edgeFrontTabTitleContains" {
                         if ($tabsAfter -eq $null) { Add-Expect "aba da frente" $null "UIA nao leu as abas" }
@@ -410,7 +529,12 @@ foreach ($entry in $data.pedidos) {
                         }
                     }
                     "scrollMoved" {
-                        if ($titleScrollBefore -ne $null -and $titleScrollAfter -ne $null) {
+                        if ($landmarksBefore -ne $null -and $landmarksAfter -ne $null) {
+                            $minB = ($landmarksBefore | Measure-Object -Minimum).Minimum; $maxB = ($landmarksBefore | Measure-Object -Maximum).Maximum
+                            $minA = ($landmarksAfter | Measure-Object -Minimum).Minimum; $maxA = ($landmarksAfter | Measure-Object -Maximum).Maximum
+                            if ([string]$ex.value -eq "down") { Add-Expect "rolou para baixo (marcos $minB-$maxB para $minA-$maxA)" ($maxA -gt $maxB -or $minA -gt $minB) "" }
+                            else { Add-Expect "rolou para cima (marcos $minB-$maxB para $minA-$maxA)" ($maxA -lt $maxB -or $minA -lt $minB) "" }
+                        } elseif ($titleScrollBefore -ne $null -and $titleScrollAfter -ne $null) {
                             if ([string]$ex.value -eq "down") { Add-Expect "rolou para baixo" ($titleScrollAfter -gt $titleScrollBefore) "scrollY antes $titleScrollBefore, depois $titleScrollAfter" }
                             else { Add-Expect "rolou para cima" ($titleScrollAfter -lt $titleScrollBefore) "scrollY antes $titleScrollBefore, depois $titleScrollAfter" }
                         } elseif ($scrollBefore -ne $null -and $scrollAfter -ne $null) {
@@ -419,7 +543,8 @@ foreach ($entry in $data.pedidos) {
                         } else { Add-Expect "rolagem" $null "sem leitura (titulo antes=$titleScrollBefore depois=$titleScrollAfter; UIA antes=$scrollBefore depois=$scrollAfter)" }
                     }
                     "scrollPercentMin" {
-                        if ($titleScrollAfter -ne $null -and $titleScrollAfter -ge 500) { Add-Expect "fim da pagina (scrollY $titleScrollAfter)" $true "titulo: $($edgeWinAfter.Title)" }
+                        if ($landmarksAfter -ne $null) { Add-Expect "fim da pagina (marco $($landmarksAfter[-1]) visivel)" ($landmarksAfter -contains 60) "marcos: $($landmarksAfter -join ',')" }
+                        elseif ($titleScrollAfter -ne $null -and $titleScrollAfter -ge 500) { Add-Expect "fim da pagina (scrollY $titleScrollAfter)" $true "titulo: $($edgeWinAfter.Title)" }
                         elseif ($scrollAfter -ne $null) { Add-Expect "fim da pagina ($([math]::Round($scrollAfter))%)" ($scrollAfter -ge [double]$ex.value) "depois $scrollAfter%" }
                         else { Add-Expect "fim da pagina" $null "sem leitura de rolagem" }
                     }
@@ -473,6 +598,73 @@ foreach ($entry in $data.pedidos) {
                         $ok = (Test-Path $f) -and ((Get-Content $f -Raw -Encoding UTF8) -like "*$($ex.value)*")
                         Add-Expect "arquivo contem '$($ex.value)'" $ok $f
                     }
+                    "calcDisplayContains" {
+                        $w = $afterWins | Where-Object { $_.Process -in @("CalculatorApp", "win32calc") } | Select-Object -Last 1
+                        $txt = if ($w) { (Get-UiaTextsInWindow $w.Hwnd 400) -join " " } else { "" }
+                        $flat = ($txt -replace '[\s,]', '')
+                        Add-Expect "calculadora mostra $($ex.value)" ($flat -like "*$($ex.value)*") "textos: $($txt.Substring(0, [math]::Min(160, $txt.Length)))"
+                    }
+                    "newScreenshotFile" {
+                        $now = @()
+                        foreach ($d in @($shotsDir, [Environment]::GetFolderPath("MyPictures"))) {
+                            if (Test-Path $d) { $now += @(Get-ChildItem $d -Filter *.png -ErrorAction SilentlyContinue | ForEach-Object { $_.FullName }) }
+                        }
+                        $new = @($now | Where-Object { $shotsBefore -notcontains $_ })
+                        Add-Expect "print virou arquivo" ($new.Count -ge 1) "novos: $($new -join ', ')"
+                    }
+                    "volumeDirection" {
+                        $dir = [string]$ex.value
+                        $ok = $null; $note = "antes=$volumeBefore depois=$volumeAfter (WASAPI)"
+                        if ($volumeBefore -ne $null -and $volumeAfter -ne $null) {
+                            $ok = if ($dir -eq "up") { $volumeAfter -gt $volumeBefore } else { $volumeAfter -lt $volumeBefore }
+                        } else {
+                            $lines = if ($report -and $report.actions) { (@($report.actions) | ForEach-Object { $_.line }) -join " " } else { "" }
+                            $needle = if ($dir -eq "up") { "volume-up" } else { "volume-down" }
+                            $ok = $lines -like "*$needle*"; $note = "WASAPI sem leitura; acoes: $lines"
+                        }
+                        Add-Expect "volume $($dir)" $ok $note
+                    }
+                    "clipboardEquals" {
+                        $clip = ""; try { $clip = [string](Get-Clipboard -Raw) } catch { }
+                        Add-Expect "clipboard tem o texto" ($clip -like "*$($ex.value)*") "clipboard: $($clip.Substring(0, [math]::Min(120, $clip.Length)))"
+                    }
+                    "selectionCopiedEquals" {
+                        $w = $afterWins | Where-Object { $_.Process -eq "notepad" } | Select-Object -Last 1
+                        $clip = ""
+                        if ($w) {
+                            Focus-Window $w.Hwnd; Click-WindowCenter $w.Hwnd
+                            [System.Windows.Forms.SendKeys]::SendWait("^{c}"); Start-Sleep -Milliseconds 400
+                            try { $clip = [string](Get-Clipboard -Raw) } catch { }
+                        }
+                        Add-Expect "selecao copiada confere" ($clip.Trim() -eq ([string]$ex.value).Trim()) "copiado: $($clip.Substring(0, [math]::Min(80, $clip.Length)))"
+                    }
+                    "frontUiaContains" {
+                        $fgW = $afterWins | Where-Object { [int64]$_.Hwnd -eq [int64]$fgAfter.Hwnd } | Select-Object -First 1
+                        $txt = if ($fgW) { (Get-UiaTextsInWindow $fgW.Hwnd 300) -join " " } else { "" }
+                        if ($fgDuringProcess) {
+                            $cand = $afterWins | Where-Object { $_.Process -eq $fgDuringProcess } | Select-Object -Last 1
+                            if ($cand) { $txt = (Get-UiaTextsInWindow $cand.Hwnd 300) -join " " }
+                        }
+                        Add-Expect "janela da frente tem '$($ex.value)'" ($txt -like "*$($ex.value)*") "textos: $($txt.Substring(0, [math]::Min(200, $txt.Length)))"
+                    }
+                    "windowHalfLeft" {
+                        $w = $afterWins | Where-Object { $_.Process -eq [string]$ex.process } | Select-Object -Last 1
+                        $ok = $false; $note = "sem janela"
+                        if ($w) {
+                            $r = New-Object Bat.Win32+RECT
+                            if ([Bat.Win32]::GetWindowRect($w.Hwnd, [ref]$r)) {
+                                $sw = [System.Windows.Forms.Screen]::PrimaryScreen.WorkingArea.Width
+                                $width = $r.Right - $r.Left
+                                $ok = ($r.Left -le 8) -and ($width -ge $sw * 0.35) -and ($width -le $sw * 0.65)
+                                $note = "rect L=$($r.Left) T=$($r.Top) W=$width (tela $sw)"
+                            }
+                        }
+                        Add-Expect "janela na metade esquerda" $ok $note
+                    }
+                    "actionLineContains" {
+                        $lines = if ($report -and $report.actions) { (@($report.actions) | ForEach-Object { $_.line }) -join " " } else { "" }
+                        Add-Expect "acao contem '$($ex.value)'" ($lines -like "*$($ex.value)*") "acoes: $lines"
+                    }
                     default { Add-Expect "expect $($ex.type)" $null "tipo desconhecido" }
                 }
             }
@@ -518,6 +710,9 @@ foreach ($entry in $data.pedidos) {
             foreach ($onePid in $startedPids) {
                 $p = Get-Process -Id $onePid -ErrorAction SilentlyContinue
                 if ($p -and -not ($pidsToStop -contains $onePid)) { $pidsToStop.Add($onePid) }
+                Get-CimInstance Win32_Process -Filter "ParentProcessId=$onePid" -ErrorAction SilentlyContinue | ForEach-Object {
+                    if (-not ($pidsToStop -contains [int]$_.ProcessId)) { $pidsToStop.Add([int]$_.ProcessId) }
+                }
             }
             foreach ($onePid in $pidsToStop) { if ($onePid -gt 0) { Stop-Process -Id $onePid -Force -ErrorAction SilentlyContinue } }
             if ($pidsToStop.Count -gt 0) { $detail += "encerrados os pids da bateria: $($pidsToStop -join ',')" }
@@ -552,4 +747,5 @@ foreach ($r in $results) {
 Write-Host ""
 Write-Host "== tabela =="
 foreach ($l in $lines) { Write-Host $l }
+Write-Host "chamadas pagas no total: $totalPaid$(if ($paidCapHit) { ' (teto atingido; resto pulado)' })"
 Write-Host "tabela em $mdPath"

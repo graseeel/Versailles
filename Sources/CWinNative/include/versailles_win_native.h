@@ -19,6 +19,7 @@
 #include <stdint.h>
 // The SQLite that comes with Windows.
 #include <winsqlite/winsqlite3.h>
+#include "versailles_win_screen.h"
 
 #include "versailles_win_hands.h"
 #include "versailles_win_keys.h"

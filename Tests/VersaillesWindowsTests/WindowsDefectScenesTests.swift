@@ -1,0 +1,271 @@
+import Foundation
+import Testing
+import VersaillesCore
+import VersaillesPlatform
+import VersaillesRuntime
+import VersaillesTestSupport
+import WinSDK
+@testable import VersaillesWindows
+
+/// Whether there is a desktop to touch: a service has none, and neither has a computer that is locked.
+private enum DefectScreen {
+    static let hasScreen: Bool = {
+        var session: DWORD = 0
+        guard ProcessIdToSessionId(GetCurrentProcessId(), &session), session != 0,
+              let desktop = OpenInputDesktop(0, false, DWORD(DESKTOP_READOBJECTS)) else { return false }
+        return CloseDesktop(desktop)
+    }()
+}
+
+/// Scenes for the defects a person feels (D5, D6, D7): a real Edge or Explorer, local pages and invented files, driven as the app drives them.
+extension WindowsPillTests {
+    private var defectDriver: WindowsInputDriver { WindowsInputDriver() }
+    private var defectApps: WindowsApplicationController { WindowsApplicationController() }
+
+    private func defectPage(_ folder: URL, _ name: String, title: String, body: String) throws -> URL {
+        let url = folder.appendingPathComponent(name)
+        try "<!doctype html><html><head><title>\(title)</title></head><body>\(body)</body></html>"
+            .write(to: url, atomically: true, encoding: .utf8)
+        return url
+    }
+
+    private func defectSnapshot(_ bench: SessionBench, offscreen: Bool = false) async throws -> AccessibilitySnapshot {
+        try await bench.assembly.accessibility.snapshot(AccessibilityQuery(
+            maxElements: 3_000, maxDepth: 32, interactiveOnly: false, includeOffscreen: offscreen, maxShownInPage: 2_000))
+    }
+
+    /// It is there in a few milliseconds, and in seconds on a computer that builds something else meanwhile.
+    private func defectSettles(_ isDone: () async -> Bool) async -> Bool {
+        for _ in 0..<120 {
+            if await isDone() { return true }
+            try? await Task.sleep(for: .milliseconds(50))
+        }
+        return false
+    }
+
+    private func defectNavigate(_ bench: SessionBench, to url: URL, title: String) async throws {
+        try await defectDriver.execute(.press(KeyCombo(key: "l", modifiers: [.command])))
+        try await defectDriver.execute(.typeText(url.absoluteString))
+        try await defectDriver.execute(.press(KeyCombo(key: "return", modifiers: [])))
+        let arrived = await defectSettles {
+            (try? await defectSnapshot(bench))?.windowTitle?.contains(title) == true
+        }
+        print("DEFECTNAV \(title): arrived=\(arrived)")
+        fflush(stdout)
+        #expect(arrived, "the page \(title) did not come up")
+    }
+
+    private func defectTabs(_ snapshot: AccessibilitySnapshot) -> [ScreenElement] {
+        snapshot.elements.filter { $0.role == .tab }
+    }
+
+    private func defectDescribeTabs(_ snapshot: AccessibilitySnapshot) -> String {
+        defectTabs(snapshot).map { tab in
+            "title=\(tab.title ?? "-") label=\(tab.label ?? "-") selected=\(tab.isSelected) value=\(tab.value ?? "-") frame=\(String(describing: tab.frame)) actions=\(tab.actions)"
+        }.joined(separator: " | ")
+    }
+
+    private func defectEdgeWindows() -> [WindowInfo] {
+        applicationWindows().filter { executableStem(ofPath: processExecutablePath(pid: $0.pid) ?? "").lowercased() == "msedge" }
+    }
+
+    private func defectCloseNew(_ before: Set<Int>, matching stem: String) {
+        for window in applicationWindows()
+        where !before.contains(handleValue(window.handle))
+            && executableStem(ofPath: processExecutablePath(pid: window.pid) ?? "").lowercased() == stem {
+            PostMessageW(window.handle, UINT(WM_CLOSE), 0, 0)
+        }
+    }
+
+    /// A session with the real router, gate, executor and observer of the app, and nobody really asked a model.
+    private func defectSession(_ bench: SessionBench) async -> SessionCoordinator {
+        let session = SessionCoordinator(dependencies: .init(
+            router: bench.router,
+            gate: SafetyStepGate(preferencesStore: InMemoryConfirmationPreferencesStore()),
+            executor: bench.assembly.makeExecutor(),
+            observer: bench.assembly.screenObserver,
+            voice: VoicePipeline(dependencies: .init(audioInput: FakeAudioInput(), speechToText: FakeSpeechToText(), textToSpeech: FakeTextToSpeech(), audioOutput: FakeAudioOutput())),
+            overlay: FakeOverlay(), journal: ActionJournal(), eventBus: EventBus()),
+            configuration: .init(silentMode: true), applicationResolver: bench.assembly.namedApplications())
+        await session.start(monitorVoice: false)
+        return session
+    }
+
+    private func defectSay(_ session: SessionCoordinator, _ text: String) async {
+        let now = Date()
+        await session.runTurn(transcript: Transcript(
+            id: UUID(), text: text, isFinal: true, locale: "pt-BR", startedAt: now, updatedAt: now,
+            providerID: FastPathEngine.typedProviderID))
+    }
+
+    /// D5: "vai pra aba do X" with two tabs of the same name, none of them in front.
+    @Test(.enabled(if: DefectScreen.hasScreen, "there is no desktop to touch"))
+    func goingToADuplicatedTabName() async throws {
+        _ = defectApps.readAgain()
+        let folder = FileManager.default.temporaryDirectory.appendingPathComponent("versailles-defect-\(UUID().uuidString)", isDirectory: true)
+        try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: folder) }
+        let pageA = try defectPage(folder, "a.html", title: "TesteDup", body: "<p>MARCAA</p>")
+        let pageB = try defectPage(folder, "b.html", title: "TesteDup", body: "<p>MARCAB</p>")
+        let pageC = try defectPage(folder, "c.html", title: "OutraPagina", body: "<p>MARCAC</p>")
+        let before = Set(defectEdgeWindows().map { handleValue($0.handle) })
+        defer { defectCloseNew(before, matching: "msedge") }
+
+        let bench = try await SessionBench([.jev(), .anthropic()])
+        _ = try await defectApps.open(application: "Microsoft Edge")
+        try await defectNavigate(bench, to: pageA, title: "TesteDup")
+        try await defectDriver.execute(.press(KeyCombo(key: "t", modifiers: [.command])))
+        try await defectNavigate(bench, to: pageB, title: "TesteDup")
+        try await defectDriver.execute(.press(KeyCombo(key: "t", modifiers: [.command])))
+        try await defectNavigate(bench, to: pageC, title: "OutraPagina")
+
+        let beforeTabs = try await defectSnapshot(bench)
+        print("DEFECTTAB before: \(defectDescribeTabs(beforeTabs))")
+        fflush(stdout)
+
+        let session = await defectSession(bench)
+        defer { Task { await session.stop() } }
+        await defectSay(session, "vai pra aba do TesteDup")
+
+        let arrived = await defectSettles {
+            let now = (try? await defectSnapshot(bench))
+            return now?.windowTitle?.contains("TesteDup") == true
+                && defectTabs(now ?? beforeTabs).contains { $0.isSelected && (($0.title ?? $0.label ?? "").contains("TesteDup")) }
+        }
+        let afterTabs = (try? await defectSnapshot(bench)) ?? beforeTabs
+        print("DEFECTTAB after: arrived=\(arrived) window=\(afterTabs.windowTitle ?? "-") tabs: \(defectDescribeTabs(afterTabs))")
+        fflush(stdout)
+        #expect(arrived, "a duplicated-name tab did not come to the front")
+    }
+
+    /// D5: "vai pro fim da página" with the keyboard focus on a browser button, not on the page.
+    @Test(.enabled(if: DefectScreen.hasScreen, "there is no desktop to touch"))
+    func endOfPageWithFocusOnTheBrowserButton() async throws {
+        _ = defectApps.readAgain()
+        let folder = FileManager.default.temporaryDirectory.appendingPathComponent("versailles-defect-\(UUID().uuidString)", isDirectory: true)
+        try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: folder) }
+        let page = try defectPage(folder, "longa.html", title: "PaginaLonga",
+                                  body: "<p>MARCAINICIO</p><div style=\"height:6000px\"></div><p>MARCADOFIMDAPAGINA</p>")
+        let before = Set(defectEdgeWindows().map { handleValue($0.handle) })
+        defer { defectCloseNew(before, matching: "msedge") }
+
+        let bench = try await SessionBench([.jev(), .anthropic()])
+        _ = try await defectApps.open(application: "Microsoft Edge")
+        try await defectNavigate(bench, to: page, title: "PaginaLonga")
+
+        let start = try await defectSnapshot(bench)
+        let button = start.elements.first { $0.role == .button && (($0.label ?? "") + ($0.title ?? "")).localizedCaseInsensitiveContains("refresh") || ($0.label ?? "").contains("Atualizar") }
+        print("DEFECTEND button=\(String(describing: button.map { "\($0.label ?? "-")/\($0.title ?? "-") actions=\($0.actions)" })) focused=\(String(describing: start.focusedElement))")
+        fflush(stdout)
+        if let button { try? await bench.assembly.accessibility.perform("AXFocus", on: button.id) }
+        let focused = try await defectSnapshot(bench)
+        let focusedName = focused.focusedElement.flatMap { id in focused.elements.first { $0.id == id } }.map { "\($0.role) \($0.label ?? $0.title ?? "-")" } ?? "none"
+        print("DEFECTEND focused after AXFocus: \(focusedName)")
+        fflush(stdout)
+
+        let session = await defectSession(bench)
+        defer { Task { await session.stop() } }
+        await defectSay(session, "vai pro fim da página")
+
+        let arrived = await defectSettles {
+            let now = (try? await defectSnapshot(bench))
+            return now?.elements.contains { (($0.value ?? "") + ($0.label ?? "") + ($0.title ?? "")).contains("MARCADOFIMDAPAGINA") } == true
+        }
+        print("DEFECTEND arrived=\(arrived)")
+        fflush(stdout)
+        #expect(arrived, "the end of the page did not come into view")
+    }
+
+    /// D6: a result link almost out of sight is clicked as an element, after being brought into view.
+    @Test(.enabled(if: DefectScreen.hasScreen, "there is no desktop to touch"))
+    func firstResultLinkAlmostOffScreen() async throws {
+        _ = defectApps.readAgain()
+        let folder = FileManager.default.temporaryDirectory.appendingPathComponent("versailles-defect-\(UUID().uuidString)", isDirectory: true)
+        try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: folder) }
+        let target = try defectPage(folder, "alvo.html", title: "PaginaAlvo", body: "<p>MARCAALVO</p>")
+        let index = try defectPage(folder, "index.html", title: "PaginaLinks",
+                                   body: "<div style=\"height:1400px\"></div><p><a href=\"\(target.absoluteString)\">ResultadoUm</a></p><div style=\"height:2000px\"></div>")
+        let before = Set(defectEdgeWindows().map { handleValue($0.handle) })
+        defer { defectCloseNew(before, matching: "msedge") }
+
+        let bench = try await SessionBench([.jev(), .anthropic()])
+        _ = try await defectApps.open(application: "Microsoft Edge")
+        try await defectNavigate(bench, to: index, title: "PaginaLinks")
+
+        let visible = try await defectSnapshot(bench)
+        let all = try await defectSnapshot(bench, offscreen: true)
+        func links(_ snapshot: AccessibilitySnapshot) -> [ScreenElement] {
+            snapshot.elements.filter { $0.role == .link }
+        }
+        print("DEFECTLINK visible=\(links(visible).map { "\($0.label ?? "-") frame=\(String(describing: $0.frame)) actions=\($0.actions)" })")
+        print("DEFECTLINK all=\(links(all).map { "\($0.label ?? "-") frame=\(String(describing: $0.frame)) actions=\($0.actions)" })")
+        fflush(stdout)
+
+        let link = try #require(links(all).first { ($0.label ?? "").contains("ResultadoUm") })
+        let step = ActionStep(id: UUID(), action: .click(target: .element(link.id), button: .left, count: 1), origin: .fastPath)
+        let outcome = await bench.assembly.makeExecutor().execute(step, approvedTarget: link)
+        let arrived = await defectSettles {
+            (try? await defectSnapshot(bench))?.windowTitle?.contains("PaginaAlvo") == true
+        }
+        print("DEFECTLINK outcome=\(outcome) arrived=\(arrived)")
+        fflush(stdout)
+        #expect(arrived, "clicking the first result did not open it")
+    }
+
+    /// D7: clicking a file by name in Explorer selects it; it does not open it.
+    @Test(.enabled(if: DefectScreen.hasScreen, "there is no desktop to touch"))
+    func deletingAFileByNameSelectsIt() async throws {
+        _ = defectApps.readAgain()
+        let folder = FileManager.default.temporaryDirectory.appendingPathComponent("versailles-defect-\(UUID().uuidString)", isDirectory: true)
+        try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+        let file = folder.appendingPathComponent("teste-apagar-um.txt")
+        try "texto inventado para o teste".write(to: file, atomically: true, encoding: .utf8)
+        try "outro texto inventado".write(to: folder.appendingPathComponent("outra-nota.txt"), atomically: true, encoding: .utf8)
+        func explorerWindows() -> [WindowInfo] {
+            applicationWindows().filter { executableStem(ofPath: processExecutablePath(pid: $0.pid) ?? "").lowercased() == "explorer" }
+        }
+        func notepadWindows() -> [WindowInfo] {
+            applicationWindows().filter { executableStem(ofPath: processExecutablePath(pid: $0.pid) ?? "").lowercased() == "notepad" }
+        }
+        let beforeExplorer = Set(explorerWindows().map { handleValue($0.handle) })
+        let beforeNotepad = Set(notepadWindows().map { handleValue($0.handle) })
+        defer {
+            defectCloseNew(beforeExplorer, matching: "explorer")
+            defectCloseNew(beforeNotepad, matching: "notepad")
+            try? FileManager.default.removeItem(at: folder)
+        }
+
+        let bench = try await SessionBench([.jev(), .anthropic()])
+        _ = try await defectApps.open(application: "File Explorer")
+        try await defectDriver.execute(.press(KeyCombo(key: "l", modifiers: [.command])))
+        try await defectDriver.execute(.typeText(folder.path))
+        try await defectDriver.execute(.press(KeyCombo(key: "return", modifiers: [])))
+        let listed = await defectSettles {
+            let now = (try? await defectSnapshot(bench))
+            return now?.elements.contains { (($0.label ?? "") + ($0.title ?? "")).contains("teste-apagar-um") } == true
+        }
+        print("DEFECTDEL listed=\(listed)")
+        fflush(stdout)
+        #expect(listed, "the test folder did not come up in Explorer")
+
+        let start = try await defectSnapshot(bench)
+        let rows = start.elements.filter { $0.role == .row || $0.role == .cell }
+        print("DEFECTDEL rows=\(rows.map { "\($0.label ?? $0.title ?? "-") role=\($0.role) selected=\($0.isSelected) actions=\($0.actions) frame=\(String(describing: $0.frame))" })")
+        fflush(stdout)
+        let row = try #require(rows.first { (($0.label ?? "") + ($0.title ?? "")).contains("teste-apagar-um") })
+
+        let step = ActionStep(id: UUID(), action: .click(target: .element(row.id), button: .left, count: 1), origin: .fastPath)
+        let outcome = await bench.assembly.makeExecutor().execute(step, approvedTarget: row)
+        let stillExplorer = foregroundWindow().map { executableStem(ofPath: processExecutablePath(pid: $0.pid) ?? "").lowercased() == "explorer" } ?? false
+        let selected = await defectSettles {
+            let now = (try? await defectSnapshot(bench))
+            return now?.elements.contains { $0.role == .row && $0.isSelected && (($0.label ?? "") + ($0.title ?? "")).contains("teste-apagar-um") } == true
+        }
+        let openedNew = notepadWindows().contains { !beforeNotepad.contains(handleValue($0.handle)) }
+        print("DEFECTDEL outcome=\(outcome) stillExplorer=\(stillExplorer) selected=\(selected) openedNotepad=\(openedNew) front=\(foregroundWindowSummary().map { "\($0.pid)" } ?? "-")")
+        fflush(stdout)
+        #expect(stillExplorer && selected && !openedNew, "the click opened the file instead of selecting it")
+    }
+}

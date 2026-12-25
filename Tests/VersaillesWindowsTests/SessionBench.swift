@@ -20,8 +20,9 @@ final class SessionBench {
     let assembly: WindowsSessionAssembly
     let router: InvokedRouter
 
-    /// `welcome`: what is in the file of the welcome, when there is one.
-    init(_ providers: [ConfiguredProvider], hasKeys: Bool = true, welcome: Data? = nil) async throws {
+    /// `welcome`: what is in the file of the welcome, when there is one. `over`: another way to the models than `transport`.
+    init(_ providers: [ConfiguredProvider], hasKeys: Bool = true, welcome: Data? = nil, over other: (any HTTPTransport)? = nil,
+         presence: (@MainActor @Sendable () -> SessionPresence)? = nil) async throws {
         try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
         let store = ConfigurationStore(fileURL: folder.appendingPathComponent("providers.json")), secrets = InMemorySecretStore()
         try store.save(ProvidersConfiguration(providers: providers))
@@ -29,7 +30,7 @@ final class SessionBench {
             for ref in providers.compactMap(\.secretRef) { try await secrets.setSecret(Secret("chave-inventada"), for: ref) }
         }
         try welcome?.write(to: folder.appendingPathComponent("onboarding.json"))
-        let opened = try await Self.open(store: store, secrets: secrets, transport: transport)
+        let opened = try await Self.open(store: store, secrets: secrets, transport: other ?? transport, presence: presence)
         assembly = opened.assembly
         router = opened.router
     }
@@ -41,9 +42,10 @@ final class SessionBench {
         router = opened.router
     }
 
-    private static func open(store: ConfigurationStore, secrets: any SecretStore,
-                             transport: any HTTPTransport) async throws -> (assembly: WindowsSessionAssembly, router: InvokedRouter) {
-        let assembly = WindowsSessionAssembly(secrets: secrets, transport: transport, configurationStore: store)
+    private static func open(store: ConfigurationStore, secrets: any SecretStore, transport: any HTTPTransport,
+                             presence: (@MainActor @Sendable () -> SessionPresence)? = nil) async throws
+        -> (assembly: WindowsSessionAssembly, router: InvokedRouter) {
+        let assembly = WindowsSessionAssembly(secrets: secrets, transport: transport, configurationStore: store, presence: presence)
         let router = try #require(await assembly.makeRouter(registry: assembly.buildRegistry()) as? InvokedRouter)
         return (assembly, router)
     }

@@ -24,6 +24,8 @@ public enum OpenMicrophoneFilter {
         if words.starts(with: ["quanto", "mais"]) { return false }
         // Something to repeat makes it local; without it, "de novo" is part of a talk.
         if FollowUpRequest.opensAsRepeat(words) { return route == .local || isAChangeOfSize(words) }
+        // "Write it down, you forgot the last time": what comes after is not what to write.
+        if words.dropFirst().starts(with: ["it", "down"]), addressesSomebody(words) { return false }
         // "toma nota que a reunião mudou", but "anota o placar do jogo?" asks somebody.
         if let note = NoteRequest.reading(text) { return note != .forSomebody && !isForFamily(Array(words.prefix(3))) }
         if StandaloneQuestion.isASum(text) { return true }
@@ -36,6 +38,14 @@ public enum OpenMicrophoneFilter {
         // "Faça um poema maior", "encurta esse parágrafo": nobody there is asked for it, unless they are named.
         if !isDictation, WritingRequest.read(words, afterText: false, asks: text.hasSuffix("?"))?.namesText == true {
             return !isSaidToSomebody(words, in: text)
+        }
+        // What is written or sent may say anything, and the rest of any other order tells whom it is for.
+        if !isDictation, !Subject(of: [text]).isAMessage {
+            if LongerSentence.goesOnWithSomebodyThere(text) { return false }
+            // "Pick up some batteries on the way home, the smoke alarm keeps chirping": what is asked for is in the clause that asks.
+            if route != .local, let order = LongerSentence.orderBeforeARemark(text), isForSomebody(order, in: order.joined(separator: " "), searchesSomewhere: false, opensAnApp: false) { return false }
+            // "Muda o canal, eu não aguento mais isso": nothing says it is of a screen, and right after a request the model tells (`mayGoOn`).
+            if LongerSentence.leavesDoubt(text, isKnown: route != .ignore) { return false }
         }
         // What is dictated may say anything: "escreve que eu te ligo depois". "Escreve pra sua mãe" says who does it.
         let isTheirs = isDictation ? isForFamily(whomItIsFor(words)) || NoteRequest.isOnPaper(words)
@@ -134,6 +144,15 @@ public enum OpenMicrophoneFilter {
         return words.contains { $0 != "tudo" && (isOfAPage($0) || maybeOfAPage.contains($0)) && !(isAtHome && windows.contains($0)) }
     }
     private static let windows: Set<String> = ["janela", "janelas", "window", "windows"]
+    /// "Fecha a janela do quarto", "open the bedroom window", wherever it is in the sentence, and not "procura o preço da janela do quarto".
+    private static func hasAWindowOfTheHouse(_ words: [String]) -> Bool {
+        !windowVerbs.isDisjoint(with: words) && words.indices.contains { index in
+            guard windows.contains(words[index]) else { return false }
+            return index > 0 && rooms.contains(words[index - 1]) || index + 2 < words.count && ["do", "da"].contains(words[index + 1]) && rooms.contains(words[index + 2])
+        }
+    }
+    private static let windowVerbs = ActionVerbs.forms(["abrir", "fechar", "reabrir", "trancar", "encostar", "limpar"]).union(["open", "close", "shut", "reopen", "lock", "clean"])
+    private static let rooms: Set<String> = ["quarto", "cozinha", "banheiro", "sala", "garagem", "carro", "bedroom", "kitchen", "bathroom", "garage", "car"]
 
     // MARK: - What the screen has to say
 
@@ -183,6 +202,20 @@ public enum OpenMicrophoneFilter {
     ]
     private static let consequences = SaidRequest.withConsequence.subtracting(ActionVerbs.pay)
 
+    /// Whether an order sends, publishes or deletes ("envia a mensagem"): the button that does it goes by the same verb.
+    public static func hasAConsequence(_ order: String) -> Bool { verb(of: order).map(consequences.contains) == true }
+
+    /// Whether `button` is what the one that does the order would be called: "Enviar", for "envie a mensagem".
+    public static func isAsked(by order: String, button: String) -> Bool {
+        guard let verb = verb(of: order), let first = CalledByName.words(button).first else { return false }
+        return first == verb || ActionVerbs.forms([first]).contains(verb)
+    }
+
+    private static func verb(of order: String) -> String? {
+        let words = CalledByName.words(order)
+        return words.first { !leadIns.contains($0) } ?? words.first
+    }
+
     // MARK: - Clearly for somebody in the room
 
     /// What the last exchanges were about, for the words that go on with them.
@@ -206,7 +239,8 @@ public enum OpenMicrophoneFilter {
     /// the house or the body. Only that: "Alinha à direita." and "Qual é o mais novo?" do not say whom they are for, and may go on
     /// with what was just done.
     public static func isForTheRoom(_ text: String, after subject: Subject) -> Bool {
-        if callsBetweenCommas(text) { return true }
+        // "Avisa ela que eu já cheguei e vem jantar" is what to write, after a message.
+        if callsBetweenCommas(text) || !(subject.isAMessage && passesOn(text)) && LongerSentence.goesOnWithSomebodyThere(text) { return true }
         var words = CalledByName.words(text)
         while let first = words.first, words.count > 1, leadIns.contains(first) || ["nao", "no", "sim", "yes", "isso"].contains(first) { words.removeFirst() }
         guard let first = words.first else { return false }
@@ -221,12 +255,14 @@ public enum OpenMicrophoneFilter {
         let isWrittenTo = subject.isAMessage && words.count > 1 && ["pra", "pro", "para", "da", "do", "to", "from"].contains(words[words.count - 2])
         let relatives = subject.isAMessage ? yours : yours.union(["o", "a", "os", "as", "the", "pro", "pra", "ao", "meu", "minha", "meus", "minhas", "my", "nosso", "nossa", "our"])
         if zip(words, words.dropFirst()).contains(where: { relatives.contains($0) && family.contains($1) }) { return true }
-        if !isWrittenTo && endsCallingSomebody(words, in: text) || addressesSomebody(words) || speaksOfUs(words) || asksToBeFollowed(words) { return true }
+        // "Do you know a shorter word for it?", "você conhece outro?": anybody may be asked for one of a kind.
+        let isAsked = addressesSomebody(words) && !StandaloneQuestion.asksForOneOfAKind(words)
+        if !isWrittenTo && endsCallingSomebody(words, in: text) || isAsked || speaksOfUs(words) || asksToBeFollowed(words) { return true }
         if opensByDegrees(words) || onlyTells(words) { return true }
         // "Querem suco?": what is offered to who is there.
         if words.count > 1, ["quer", "querem", "want", "wanna"].contains(first), words[1] != "dizer", text.hasSuffix("?") { return true }
         // "Reabre a janela do quarto" has a window of the house.
-        let isAtHome = words.last.map(house.contains) == true
+        let isAtHome = words.last.map(house.contains) == true || hasAWindowOfTheHouse(words)
         if words.contains(where: { $0 != "tudo" && isOfAPage($0) && !(isAtHome && windows.contains($0)) }) { return false }
         // "Vai buscar", "go get": somebody is sent. "Vai nevar?" and "go further" send nobody.
         if let next = words.dropFirst().first {
@@ -256,6 +292,8 @@ public enum OpenMicrophoneFilter {
             // The one of the television is just "o controle"; "o controle de volume" and "remote access" are others.
             if ["controle", "remote"].contains(word), index + 1 == words.count, ["o", "the"].contains(before) { return true }
             guard house.contains(word) else { return ["casa", "home"].contains(word) && ["em", "pra", "para", "at"].contains(before) }
+            // "Sete e meia", "meia hora".
+            if word == "meia", before == "e" || index + 1 < words.count && words[index + 1] == "hora" { return false }
             if ["carro", "onibus", "car", "bus"].contains(word), ["de", "by"].contains(before) { return false }
             if meals.contains(word), !scheduling.isDisjoint(with: words[..<index]) { return false }
             // "Move pro lixo", "drag it to the trash", but "leva o lixo".
@@ -284,7 +322,7 @@ public enum OpenMicrophoneFilter {
         "message", "messages", "chat", "responde", "responda", "reply", "encaminha", "encaminhe", "forward", "manda", "mande", "envia", "envie", "send",
     ]
     /// What only a body does: things on a page are also held, picked, set and cleaned.
-    private static let ofTheBody: Set<String> = [
+    static let ofTheBody: Set<String> = [
         "senta", "sente", "sentem", "levanta", "levante", "vem", "venha", "come", "coma", "bebe", "beba", "corre", "corra", "dorme", "durma", "acalma", "lava", "lave",
         "veste", "abraca", "sit", "stand", "eat", "drink", "hurry", "wash", "calm", "feed", "sleep", "wear",
     ]
@@ -359,6 +397,7 @@ public enum OpenMicrophoneFilter {
         var named = Set(fetches ? words.dropFirst() : words[...])
         // "Segue a Ana Luz": a name is no thing of the house.
         if let follow = ItemRequest.read(text), follow.action == .follow, case let .of(name) = follow.which { named.subtract(name) }
+        if hasAWindowOfTheHouse(words) { named.subtract(windows) }
         if !searchesSomewhere, !named.contains(where: isOfAPage), !named.isDisjoint(with: fetches ? house.union(family) : house) { return true }
         if endsCallingSomebody(words, in: text) || asksToBeFollowed(words) { return true }
         // "Faz um bolo maior": only a text, or a thing of the screen, is made again another way.
@@ -452,7 +491,7 @@ public enum OpenMicrophoneFilter {
 
     // MARK: - Words
 
-    private static let leadIns: Set<String> = [
+    static let leadIns: Set<String> = [
         "agora", "entao", "ai", "ok", "okay", "ei", "e", "and", "now", "so", "then", "actually", "please", "bom", "depois", "wait",
         "na", "verdade", "also", "tambem",
     ]
@@ -471,7 +510,7 @@ public enum OpenMicrophoneFilter {
         "espera", "espere", "vira", "vire", "da", "desce", "desca", "sobe", "suba", "bring", "take", "get", "put", "keep", "give", "help", "turn",
         "try", "wait", "watch", "let", "buy", "pay", "drop", "fill", "drag", "hide", "check", "call", "clear", "wake", "empty", "book",
     ]
-    private static let bodily: Set<String> = [
+    static let bodily: Set<String> = [
         "senta", "sente", "sentem", "levanta", "levante", "segura", "segure", "pega", "pegue", "vem", "venha", "come", "coma", "bebe", "beba", "corre",
         "corra", "dorme", "durma", "acalma", "calma", "lava", "lave", "veste", "vista", "calca", "larga", "solta", "solte", "cuida", "cuide",
         "arruma", "arrume", "toma", "tome", "anda", "ande", "abraca", "sit", "stand", "hold", "grab", "pick", "eat", "drink", "hurry", "wash",

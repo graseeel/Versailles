@@ -98,6 +98,59 @@ struct ItemApplicationsTests {
         #expect(!ItemApplications.asksForMail("cria uma mensagem nova"))
     }
 
+    @Test("A note, a sheet, a presentation or an e-mail is not tried blind: something has to say it is made there")
+    func notTriedBlind() {
+        for kind in [NewItemKind.note, .spreadsheet, .presentation] { #expect(ItemApplications.needsSaying(kind), "\(kind)") }
+        #expect(ItemApplications.needsSaying(.message, isMail: true))
+        for kind in [NewItemKind.document, .file, .window, .tab, .message] { #expect(!ItemApplications.needsSaying(kind), "\(kind)") }
+    }
+
+    @Test("The table or the menu says it", arguments: [
+        ("com.apple.Notes", nil, NewItemKind.note), ("com.apple.Numbers", "Novo…", .spreadsheet),
+        ("com.example.writer", "Nova Nota", .note), ("com.example.writer", "New Page", .note), ("com.apple.Stickies", "Nova Nota", .note),
+        ("com.example.sheets", "New Spreadsheet", .spreadsheet), ("com.example.post", "Nova Mensagem", .message),
+    ] as [(String, String?, NewItemKind)])
+    func said(_ bundleID: String, _ title: String?, _ kind: NewItemKind) {
+        #expect(ItemApplications.says(kind, by: bundleID, menuItem: title, isMail: kind == .message), "\(bundleID) \(title ?? "-") \(kind)")
+    }
+
+    @Test("A menu with no new item, one that did not answer, or one that names something else says nothing of it", arguments: [
+        ("com.example.editor", nil, NewItemKind.note), ("com.example.editor", "Novo…", .note), ("com.example.editor", "New", .note),
+        ("com.example.editor", "Nova conversa", .note), ("com.example.editor", "New Thread", .note), ("com.example.editor", nil, .spreadsheet),
+        ("com.example.editor", nil, .presentation), ("com.apple.TextEdit", "Novo", .note), ("com.apple.mail", "Nova Mensagem", .note),
+    ] as [(String, String?, NewItemKind)])
+    func notSaid(_ bundleID: String, _ title: String?, _ kind: NewItemKind) {
+        #expect(!ItemApplications.says(kind, by: bundleID, menuItem: title), "\(bundleID) \(title ?? "-") \(kind)")
+    }
+
+    @Test("A mail application makes an e-mail whatever its menu says")
+    func mailApplications() {
+        for bundleID in ["com.apple.mail", "com.microsoft.Outlook", "org.mozilla.thunderbird", "org.gnome.Geary"] {
+            #expect(ItemApplications.says(.message, by: bundleID, menuItem: nil, isMail: true), "\(bundleID)")
+            #expect(!ItemApplications.says(.message, by: bundleID, menuItem: nil), "a message is no e-mail")
+        }
+        #expect(!ItemApplications.says(.message, by: "com.example.editor", menuItem: nil, isMail: true))
+    }
+
+    @Test("\"Aqui\" says the application in front", arguments: [
+        "Cria uma nota aqui", "cria uma nota aqui mesmo, por favor", "Aqui, cria uma nota", "Cria aqui uma nota", "Nova nota aqui",
+        "Cria uma nota aqui chamada Compras", "Faz uma nota aqui e escreve um poema", "Cria uma nota nesse app", "Nova nota neste aplicativo",
+        "Cria uma nota nessa janela", "Cria uma nota no app da frente", "Cria uma planilha nova neste programa", "Create a note here",
+        "create a new note right here", "Here, make a note", "New note in this app", "make a note in this window please",
+    ])
+    func pointsHere(_ text: String) {
+        #expect(ItemApplications.saysHere(text), "\(text)")
+    }
+
+    @Test("\"Aqui\" said of something else is no place of the item", arguments: [
+        "Cria uma nota", "Cria uma nota aí", "Cria uma nota com o endereço daqui", "Anota aí: a reunião é aqui no prédio",
+        "Cria uma nota chamada Aqui", "Cria uma nota dizendo que o bolo está aqui", "Aqui está frio, liga o aquecedor",
+        "Create a note about the best places around here", "Cria uma nota no Obsidian", "Escreve aqui",
+    ])
+    func elsewhere(_ text: String) {
+        #expect(!ItemApplications.saysHere(text), "\(text)")
+    }
+
     @Test("The menu of an application behind has to say the kind itself")
     func theMenuBehind() {
         #expect(ItemApplications.menuItem("Nova Nota", names: .note))
@@ -115,11 +168,39 @@ struct ItemApplicationsTests {
     }
 }
 
+/// "Aqui", said over a page: it may be the page itself when it is one of notes, sheets, documents or presentations.
+@Suite("Pages that speak of new items")
+struct ItemPagesTests {
+    private static func page(_ title: String, _ address: String?, in app: String = "com.apple.Safari") -> AccessibilitySnapshot {
+        let bar = ScreenElement(id: ElementID(rawValue: "u"), role: .textField, rawRole: "AXTextField", value: address)
+        return AccessibilitySnapshot(app: AppRef(bundleID: app, name: "Navegador", pid: 77), windowTitle: title, elements: [bar], capturedAt: Date(timeIntervalSince1970: 0))
+    }
+
+    @Test("By a whole word of the title or of the address, or by the end of a site's name", arguments: [
+        ("Minhas notas", nil), ("Notes", nil), ("Documentos", nil), ("Suas apresentações - Exemplo", nil), ("Planilhas - Navegador", nil), ("Blank spreadsheet", nil),
+        ("Início", "docs.example.com/u/0"), ("Home", "example.com/presentation/d/1a"), ("Home", "app.examplenotes.com"), ("Home", "sheet.example.com"),
+    ] as [(String, String?)])
+    func spokenOf(_ title: String, _ address: String?) {
+        #expect(ItemApplications.areSpokenOf(by: Self.page(title, address)), "\(title) \(address ?? "")")
+        // A folder or a window of commands with that name is no page.
+        #expect(!ItemApplications.areSpokenOf(by: Self.page(title, address, in: "com.apple.finder")), "\(title) \(address ?? "")")
+    }
+
+    @Test("Another word, or a part of one, says nothing", arguments: [
+        ("Notícias de hoje", "example.com/noticias"), ("Página inicial", "example.com/pages"), ("Notebook em oferta", "example.com/notebook"), ("Anote o pedido", nil),
+        ("Arquivos", "example.com/files"), ("", nil),
+    ] as [(String, String?)])
+    func ofSomethingElse(_ title: String, _ address: String?) {
+        #expect(!ItemApplications.areSpokenOf(by: Self.page(title, address)), "\(title) \(address ?? "")")
+    }
+}
+
 /// The button of a page that makes a new item, read by its label and never by the site.
 @Suite("Buttons that make a new item")
 struct NewItemButtonTests {
     @Test("Every word of the label is known, and it says new", arguments: [
         ("Nova nota", NewItemKind.note), ("Criar nota", .note), ("New note", .note), ("Create a note", .note), ("+ Nova nota", .note), ("Nova nota (N)", .note),
+        ("Criar uma nota…", .note), ("Take a note…", .note),
         ("Novo documento", .document), ("Documento em branco", .document), ("New doc", .document), ("Blank document", .document),
         ("New page", .note), ("New page", .document), ("Nova página", .note), ("Criar planilha", .spreadsheet),
         ("Nova planilha em branco", .spreadsheet), ("New presentation", .presentation), ("Apresentação em branco", .presentation),

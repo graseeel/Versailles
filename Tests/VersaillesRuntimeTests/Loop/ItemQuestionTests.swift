@@ -19,6 +19,7 @@ struct ItemQuestionTests {
         switch try question().reply(to: text, isOpen: open) {
         case let .picks(.item(item)): item.name
         case .picks(.pointed): "pointed"
+        case let .doubts(items): items.map(\.name).joined(separator: ", ")
         case .refuses: "none"
         case nil: nil
         }

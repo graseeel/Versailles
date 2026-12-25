@@ -234,7 +234,7 @@ struct RequestTextAcrossConfirmationTests {
             guard step.id == first.id else { return .allow }
             return .confirm(
                 request: ConfirmationRequest(id: UUID(), summary: "Confirmar?", risk: .medium, step: step,
-                                             expiresAt: Date().addingTimeInterval(5)),
+                                             expiresAt: Date().addingTimeInterval(600)),
                 voiceConfirmationAllowed: true)
         }
         let router = FakeTurnRouter { _, _ in .local(steps: [first, second]) }

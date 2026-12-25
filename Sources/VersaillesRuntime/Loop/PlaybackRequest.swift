@@ -15,6 +15,8 @@ enum PlaybackRequest {
     static let clickWait: Duration = .milliseconds(1_500)
     static let pollInterval: Duration = .milliseconds(200)
     static let note = "Nothing is playing yet. Start what was asked from this screen, then done."
+    /// New rounds for something of the screen the request was said on: only to press what a stopped video still asks for.
+    static let roundsHere = 1
 
     /// Whether the words hold a verb that may ask for playback; `asks` decides once it is known what was opened.
     static func mightAsk(_ text: String) -> Bool {
@@ -112,16 +114,93 @@ enum PlaybackRequest {
         }
     }
 
-    /// Whether what was asked is playing. With silence before the request, sound is the proof. With something
-    /// already sounding it proves nothing: then a pause button, or an address of one track that was not there.
+    /// Whether what was asked is playing. With silence before the request, a sound is proof, and so is what the screen shows
+    /// (`isSeenToPlay`): most videos of a feed make none. With something already sounding, neither tells which one it is:
+    /// then a pause button, or an address of one track that was not there.
+    /// `pressed`: where the press that was to start it landed. `earlier`: the reading before `screen`.
     static func isPlaying(
         soundBefore: Bool, soundNow: Bool?, acted: Bool,
-        screenBefore: AccessibilitySnapshot?, screen: AccessibilitySnapshot?
+        screenBefore: AccessibilitySnapshot?, screen: AccessibilitySnapshot?,
+        pressed: Rect? = nil, earlier: AccessibilitySnapshot? = nil
     ) -> Bool {
-        guard soundBefore else { return soundNow == true }
+        guard soundBefore else {
+            return soundNow == true || acted && isSeenToPlay(on: screen, since: screenBefore, pressed: pressed, earlier: earlier)
+        }
         guard acted, let screen else { return false }
         return !ScreenIntentResolver.buttons(in: screen.elements, named: ScreenControlVocabulary.pause).isEmpty
             || !trackAddresses(screen).subtracting(screenBefore.map(trackAddresses) ?? []).isEmpty
+    }
+
+    // MARK: - What the screen shows of it
+
+    /// Whether the screen shows that it plays, whatever sounds. The first of these is enough: a pause button that was not there, the
+    /// player's own words ("Tocando em 3 de 120 s"), or a bar or a time that moved since the `earlier` reading.
+    static func isSeenToPlay(
+        on screen: AccessibilitySnapshot?, since before: AccessibilitySnapshot?, pressed: Rect?, earlier: AccessibilitySnapshot?
+    ) -> Bool {
+        guard let screen else { return false }
+        let isNew = before.map { isAnotherScreen(screen, than: $0) } ?? true
+        let shown = controls(ScreenControlVocabulary.pause, on: screen), paused = isNew ? [] : before.map { controls(ScreenControlVocabulary.pause, on: $0) } ?? []
+        // Of a page that opened, only its own video tells: an advertisement beside it plays by itself.
+        let pauses = isNew ? ofTheMainVideo(shown, on: screen) : shown
+        if isNew, isMainVideoStopped(on: screen) { return false }
+        // Beside another video that was playing already, only the button that was pressed tells.
+        if paused.isEmpty ? !pauses.isEmpty : isOne(of: pauses, at: pressed) && !isOne(of: paused, at: pressed) { return true }
+        guard paused.isEmpty else { return false }
+        let told = isNew ? [] : Set(before?.elements.compactMap(PlayerTimes.words) ?? [])
+        if screen.elements.contains(where: { PlayerTimes.saysItPlays($0) && !told.contains(PlayerTimes.words($0) ?? "") }) { return true }
+        guard let earlier, !isAnotherScreen(screen, than: earlier) else { return false }
+        return PlayerTimes(screen).moved(since: PlayerTimes(earlier))
+    }
+
+    /// Whether the page that opened shows its video stopped, waiting for one more press: a button to play it, by its name or in the middle
+    /// of the video, and nothing that pauses it. The button of another video of that page says nothing of this one.
+    static func isSeenStopped(on screen: AccessibilitySnapshot) -> Bool {
+        guard ofTheMainVideo(controls(ScreenControlVocabulary.pause, on: screen), on: screen).isEmpty else { return false }
+        let plays = controls(ScreenControlVocabulary.play, on: screen)
+        guard let video = PlayerOnScreen.surface(among: screen.elements)?.frame else { return !plays.isEmpty }
+        return plays.contains { PlayerControls.isOnThePlayer($0, video) } || screen.elements.contains { element in
+            guard element.role == .button, element.isEnabled, let frame = element.frame, frame.size.width * 2 < video.size.width else { return false }
+            return abs(frame.center.x - video.center.x) <= video.size.width / 10 && abs(frame.center.y - video.center.y) <= video.size.height / 10
+        }
+    }
+
+    /// The buttons on the main video of the page; all of them where nothing has the shape of one.
+    private static func ofTheMainVideo(_ buttons: [ScreenElement], on screen: AccessibilitySnapshot) -> [ScreenElement] {
+        guard let video = PlayerOnScreen.surface(among: screen.elements)?.frame else { return buttons }
+        return buttons.filter { PlayerControls.isOnThePlayer($0, video) }
+    }
+
+    /// Whether the main video of the page has the button that plays it: what moves elsewhere is something else.
+    private static func isMainVideoStopped(on screen: AccessibilitySnapshot) -> Bool {
+        PlayerOnScreen.surface(among: screen.elements) != nil && ofTheMainVideo(controls(ScreenControlVocabulary.pause, on: screen), on: screen).isEmpty
+            && !ofTheMainVideo(controls(ScreenControlVocabulary.play, on: screen), on: screen).isEmpty
+    }
+
+    /// Another page, another window or another application.
+    static func isAnotherScreen(_ now: AccessibilitySnapshot, than before: AccessibilitySnapshot) -> Bool {
+        now.isAnotherPage(than: before) || OnePressRequest.isAnotherWindow(now, than: before)
+    }
+
+    /// The buttons of the page's players. A floating video is of another tab.
+    private static func controls(_ names: Set<String>, on screen: AccessibilitySnapshot) -> [ScreenElement] {
+        ScreenIntentResolver.buttons(in: screen.elements, named: names).filter { $0.subrole != ScreenElement.floatingPlayerSubrole }
+    }
+
+    private static func isOne(of buttons: [ScreenElement], at place: Rect?) -> Bool {
+        guard let place else { return false }
+        return buttons.contains { $0.frame.map { $0.contains(place.center) || place.contains($0.center) } == true }
+    }
+
+    /// Whether the media pressed for this request is open and plays by what the screen shows, whatever sounds: a pause button that was
+    /// not there before it. Over a sound that was there already, the address of one track that was not is enough too.
+    static func hasOpened(soundBefore: Bool, screenBefore: AccessibilitySnapshot?, screen: AccessibilitySnapshot?) -> Bool {
+        guard let screen else { return false }
+        func pauses(_ screen: AccessibilitySnapshot) -> Bool {
+            !ScreenIntentResolver.buttons(in: screen.elements, named: ScreenControlVocabulary.pause).isEmpty
+        }
+        if pauses(screen), screenBefore.map(pauses) != true { return true }
+        return soundBefore && !trackAddresses(screen).subtracting(screenBefore.map(trackAddresses) ?? []).isEmpty
     }
 
     /// How many results of the page opened for `url` are on screen: links and buttons with a name, inside the web
@@ -175,12 +254,12 @@ enum PlaybackRequest {
 
     private enum Verb { case play, put }
 
-    private static let mediaWords: Set<String> = [
+    static let mediaWords: Set<String> = [
         "musica", "musicas", "cancao", "video", "videos", "clipe", "clip", "playlist", "album", "podcast",
         "episodio", "filme", "trailer", "song", "songs", "music", "movie", "episode",
     ]
     /// Words that make the request a change to a player or a list, not something to play; "como", a question.
-    private static let otherRequests: Set<String> = [
+    static let otherRequests: Set<String> = [
         "volume", "mudo", "mute", "legenda", "legendas", "caption", "captions", "subtitle", "subtitles", "cheia", "fullscreen", "velocidade", "speed",
         "fila", "queue", "como", "how",
     ]

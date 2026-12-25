@@ -8,7 +8,7 @@ public struct FastPathEngine: Sendable {
 
     /// Tunables.
     public var config: FastPathConfig
-    let appResolver: (any FastPathApplicationResolving)?
+    public let appResolver: (any FastPathApplicationResolving)?
 
     var grammar: CommandGrammar {
         CommandGrammar(config: config, appResolver: appResolver)
@@ -41,11 +41,15 @@ public struct FastPathEngine: Sendable {
                 originalRemainderAfterWake(original: transcript.text, stripped: stripped, bodyNormalized: body))
     }
 
+    /// What `transcript` asks of one of the videos in sight (`VideoRequest`).
+    public func videoRequest(in transcript: Transcript) -> VideoRequest? { body(of: transcript).original.flatMap(VideoRequest.read) }
+
     /// What a request with no site asks to search on the web, in the person's own words; nil for any other request, and
-    /// when its end names an installed app or a site the browser knows ("… no Slack"): that is where to search.
-    public func webSearchQuery(in transcript: Transcript) -> String? {
+    /// when its end names an installed app or a site the browser knows ("… no Slack"): that is where to search. `onSite`:
+    /// see `SearchSites.webSearchQuery`.
+    public func webSearchQuery(in transcript: Transcript, onSite: Bool = false) -> String? {
         let (words, original) = body(of: transcript)
-        guard let query = SearchSites.webSearchQuery(words: words, original: original) else { return nil }
+        guard let query = SearchSites.webSearchQuery(words: words, original: original, onSite: onSite) else { return nil }
         let asked = TextNormalizer.words(TextNormalizer.normalize(query))
         for index in asked.indices.dropLast() where SearchSites.sitePrepositions.contains(asked[index]) && asked.count - index <= 4 {
             if isApplicationOrSite(TextNormalizer.stripLeadingArticle(asked[(index + 1)...].joined(separator: " "))) { return nil }
@@ -131,7 +135,17 @@ public struct FastPathEngine: Sendable {
         snapshot: AccessibilitySnapshot?,
         lastActionLine: String?
     ) -> FastPathDecision {
-        let transcript = restored(transcript)
+        // "Próxima aba, se puder", "pausa, por gentileza".
+        let said = restored(transcript), asked = withoutCourtesy(said, isWhole: true)
+        let decision = evaluateRestored(asked, sessionOpen: sessionOpen, snapshot: snapshot, lastActionLine: lastActionLine)
+        guard asked.text != said.text, decision.holdsTheirWords else { return decision }
+        // What is written, and what is left for the model, is as it was said: "abre o Notas e pede pra Ana me ligar quando puder".
+        return evaluateRestored(withoutCourtesy(said, isWhole: true, keepsTheEnd: true), sessionOpen: sessionOpen, snapshot: snapshot, lastActionLine: lastActionLine)
+    }
+
+    private func evaluateRestored(
+        _ transcript: Transcript, sessionOpen: Bool, snapshot: AccessibilitySnapshot?, lastActionLine: String?
+    ) -> FastPathDecision {
         let lastActionLine = FollowUpRequest.isOffered(body(of: transcript).words, by: transcript) ? nil : lastActionLine
         if let whole = wholeRequest(transcript, after: lastActionLine) {
             let isCalled = Addressing.stripWake(
@@ -183,6 +197,36 @@ public struct FastPathEngine: Sendable {
         guard asked.origin != .typed, asked.origin.isDeliberate || !asked.mayBeTheLoudspeaker else { return asked }
         asked.text = SpokenName.written(in: asked.text)
         return asked
+    }
+
+    /// The same request without what is said only to be polite (`Courtesy`): "toca o segundo vídeo, por gentileza". As with `restored`, words
+    /// nobody called for are touched only when they were said in silence, and what the loudspeaker may have said never is.
+    /// `isWhole`: also when one word is left ("pausa, por gentileza"), for the grammar, which knows an order when it reads one. `keepsTheEnd`:
+    /// only what opens it goes, where the last words may be of a text.
+    public func withoutCourtesy(_ transcript: Transcript, isWhole: Bool = false, keepsTheEnd: Bool = false) -> Transcript {
+        let words = TextNormalizer.words(TextNormalizer.normalize(transcript.text)), name = Addressing.lengthOfTheName(words, config: config)
+        guard transcript.isDeliberate || name > 0 || transcript.wasSaidInSilence else { return transcript }
+        var asked = transcript
+        asked.text = Courtesy.without(transcript.text, name: name, isWhole: isWhole, keepsTheEnd: keepsTheEnd)
+        return asked
+    }
+
+    /// The scroll of "para baixo" and "pra cima, por favor": with no verb, only as the whole of what was said, and never of what a loudspeaker
+    /// may have said.
+    public func wayAlone(in transcript: Transcript) -> Action? {
+        guard transcript.isFinal, transcript.measured != .loudspeaker else { return nil }
+        let stripped = Addressing.stripWake(normalized: TextNormalizer.normalize(transcript.text), original: transcript.text, config: config)
+        guard transcript.origin.isDeliberate
+            || !transcript.mayBeTheLoudspeaker && (stripped.hasWakeWord || transcript.isDeliberate || transcript.wasSaidInSilence) else { return nil }
+        return CommandGrammar.wayAlone(stripped.words)
+    }
+
+    /// Whether this Mac writes words of the request by itself, or leaves some of them for the model: the last ones may be of the text.
+    public func takesTheirWords(_ transcript: Transcript) -> Bool {
+        var said = transcript
+        said.isFinal = true
+        return NoteRequest.reading(transcript.text) != nil || longDictation(in: transcript) != nil || textPlace(in: transcript.text) != nil || addition(in: transcript.text) != nil
+            || fieldTyping(in: transcript) != nil || evaluate(transcript: said, sessionOpen: true, snapshot: nil, lastActionLine: nil).holdsTheirWords
     }
 
     private func asRequested(_ transcript: Transcript, inABrowser: Bool?) -> Transcript {
@@ -282,7 +326,7 @@ public struct FastPathEngine: Sendable {
             // "Comenta nesse post não" may say what to write.
             guard item.action != .comment else { return true }
             switch item.which {
-            case .this, .position: return false
+            case .this, .position, .place: return false
             case .of, .about: return true
             }
         default: break
@@ -342,8 +386,10 @@ public struct FastPathEngine: Sendable {
         guard !whole.stop, Self.isWholeOrder(whole), !whole.actions.contains(where: Self.writesOrOpens) else { return false }
         // `CalledByName` read what is asked of an item of the screen, and left out what may be news: "se inscreve na Copa do Mundo".
         if case .item? = whole.intent { return false }
-        guard let rest = rest.map(order) else { return true }
-        return rest.actions != whole.actions || rest.intent != whole.intent
+        // "Para baixo" is an order only when it is all that was said: in "rola para baixo", the verb counts.
+        guard let rest, wayAlone(in: rest) == nil else { return true }
+        let last = order(rest)
+        return last.actions != whole.actions || last.intent != whole.intent
     }
 
     private static func writesOrOpens(_ action: Action) -> Bool {
@@ -483,14 +529,18 @@ public struct FastPathEngine: Sendable {
         let isANewWindow = transcript.wasSaidInSilence && ["nova janela", "janela nova", "new window"].contains(joinedAfter)
         let bareSpokenNewItem = !stripped.hasWakeWord && !called && !isANewWindow
             && matchedNewItem.map { !$0.hasVerb && $0.kind != .tab } == true
+        // "Para baixo", "pra cima, por favor": with no verb, only as the whole of what was said, and never what a loudspeaker may have said.
+        let wayAlone = wayAlone(in: transcript)
         let noteReading = NoteRequest.reading(original), note = noteReading == .forSomebody ? nil : noteReading
         // "Curte esse post", "comenta nesse post: …": the item and its button are found on the screen by the caller.
         let itemRequest = ItemRequest.read(stripped.originalRemainder ?? joinedAfter)
         let commandShaped = !bareSpokenNewItem && (
-            Addressing.isCommandShaped(words: afterWake)
+            Addressing.isCommandShaped(words: afterWake) || wayAlone != nil
             || matchedNewItem?.hasVerb == true
             || note != nil
             || itemRequest != nil
+            // "Clica no vídeo da Ana", "deixa o de cima em tela cheia": which player is found on the screen, too.
+            || VideoRequest.read(stripped.originalRemainder ?? joinedAfter) != nil
             || isPlannerShaped(joinedAfter)
             || isAddressedQuestion(joinedAfter)
             || isQuestionShaped(joinedAfter)
@@ -560,6 +610,10 @@ public struct FastPathEngine: Sendable {
             }
             return FastPathDecision(addressed: called || stripped.hasWakeWord, stop: false, route: called || stripped.hasWakeWord ? .planner : .ignore,
                                     reason: called || stripped.hasWakeWord ? .noMatch : .notAddressed)
+        }
+        if let wayAlone {
+            return FastPathDecision(addressed: true, stop: false, route: .local, actions: [wayAlone],
+                                    reason: stripped.hasWakeWord ? .wakeWord : .openSessionCommand)
         }
         if let step = PageHistory.step(TextNormalizer.words(bodyNormalized)),
            PageHistory.isKept(by: snapshot?.app.bundleID ?? appResolver?.frontBundleID(), showing: snapshot) {
@@ -653,7 +707,8 @@ public struct FastPathEngine: Sendable {
         ) {
         case let .local(actions):
             let reason = stripped.hasWakeWord ? FastPathReason.wakeWord : FastPathReason.openSessionCommand
-            return FastPathDecision(addressed: true, stop: false, route: .local, actions: actions, reason: reason)
+            return FastPathDecision(addressed: true, stop: false, route: .local, actions: actions, reason: reason,
+                                    textPlacement: grammar.placement(of: actions, dictatedIn: bodyOriginal))
         case let .intent(intent):
             // Resolved on the screen by the caller: no canonical line here. A volume command says so in its reason.
             let reason: FastPathReason = switch intent {

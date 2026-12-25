@@ -37,7 +37,7 @@ import VersaillesCore
 
     /// With nobody there, the sound proves nothing, and the words tell: what played had these very ones, some of them, or could not
     /// be read.
-    @Test(arguments: [("abre agenda", .loudspeaker), ("abre janela", .partly), (nil, nil)] as [(String?, MeasuredVoice?)])
+    @Test(arguments: [("abre agenda", .loudspeaker), ("abre janela", .mixed), (nil, nil)] as [(String?, MeasuredVoice?)])
     func whatTheSoundDoesNotProveTheWordsMay(played: String?, who: MeasuredVoice?) async {
         let read: ParakeetHearing = { _ in
             guard let played else { throw VersaillesError.providerUnavailable("test") }

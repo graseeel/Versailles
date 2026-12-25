@@ -19,15 +19,17 @@ public final class RecentConversation: Sendable {
     static let courtesyWindow: Duration = .seconds(15)
     /// With no name, how long after an exchange any words may still be about it.
     static let goingOnWindow: Duration = .seconds(25)
+    /// Up to this many words need nothing else; up to `longestGoingOn`, an order or a question in one of the clauses.
     static let goingOnWords = 10
+    static let longestGoingOn = 25
     /// This many in a row were for somebody else: people are talking there.
     static let notForItLimit = 2
     static let kept = 3
 
     /// What this Mac can go on from by itself.
     enum Thread: Hashable, Sendable {
-        /// The exact value, not the rounded one that was shown.
-        case sum(SpokenAmount)
+        /// The exact value, not the rounded one that was shown, and what it did last, for another number to be said in the place of that one.
+        case sum(SpokenAmount, last: SpokenArithmetic.Step = .init())
         /// `heardIn`: the language the names of places are looked up in.
         case clock(ClockQuestion, heardIn: String)
     }
@@ -67,7 +69,13 @@ public final class RecentConversation: Sendable {
         /// A question that was searched for is still what the next one goes on with, and "there" is not the search page.
         var isAboutAnAnswer: Bool {
             guard case let .did(steps) = outcome else { return isAnswer }
-            return steps.count == 1 && steps[0].hasPrefix("open-url ") && StandaloneQuestion.searchWords(said).isQuestion
+            return steps.count == 1 && steps[0].hasPrefix("open-url ") && StandaloneQuestion.searchWords(said).isQuestion || searchedFor != nil
+        }
+        /// What the web was searched for, when that is all that was done. "E em Cambará do Sul", with no "?" from the recognizer, was asked too.
+        var searchedFor: String? {
+            guard case let .did(steps) = outcome, steps.count == 1, steps[0].hasPrefix("open-url "),
+                  let page = URL(string: String(steps[0].dropFirst("open-url ".count))) else { return nil }
+            return UncertainAnswer.wordsSearched(page).flatMap { $0.isEmpty ? nil : $0 }
         }
     }
 
@@ -147,15 +155,19 @@ public final class RecentConversation: Sendable {
         var notForIt = 0
         /// How many times small talk was answered, for the next reply to be another.
         var replies = 0
+        /// When it last got more than a word back ("quem é você?"). That is no exchange, and who thanks for it is still talking to it.
+        var talkedAt: ContinuousClock.Instant?
         /// How many times all of it was forgotten.
         var forgotten = 0
         /// How many of those ended the conversation.
         var ended = 0
         /// How many times only the exchanges up to then were (`forgetExchanges`).
         var cleared = 0
+        /// What was changed in a text, oldest first, and whether something else was done since.
+        var changes: [ChangedText] = [], didMore = false
 
-        /// Only the counts stay.
-        mutating func drop() { (exchanges, at, notForIt) = ([], nil, 0) }
+        /// Only the counts stay, and that it was talked to.
+        mutating func drop() { (exchanges, at, notForIt, changes, didMore) = ([], nil, 0, [], false) }
     }
 
     private final class Box: @unchecked Sendable {
@@ -215,7 +227,8 @@ public final class RecentConversation: Sendable {
 
     /// `begun`: `timesForgotten` when the request began. One that was still running when the screen was locked is not kept
     /// either. `cleared`: `timesCleared` when it ended, for one noted later than that: what was forgotten meanwhile stays forgotten.
-    func note(_ exchange: Exchange, at now: ContinuousClock.Instant, begun: Int? = nil, cleared: Int? = nil) {
+    /// `changes`: the ones of a text that there are now to go back from; nil when it did nothing to one.
+    func note(_ exchange: Exchange, at now: ContinuousClock.Instant, begun: Int? = nil, cleared: Int? = nil, changes: [ChangedText]? = nil) {
         guard !Self.isSensitive(exchange) else { return forget() }
         var exchange = exchange
         if let text = exchange.text {
@@ -237,7 +250,32 @@ public final class RecentConversation: Sendable {
             kept.exchanges = (kept.exchanges + [exchange]).suffix(Self.kept)
             kept.at = now
             kept.notForIt = 0
+            if let changes {
+                (kept.changes, kept.didMore) = (changes.suffix(ChangedText.kept), false)
+            } else if case let .did(steps) = exchange.outcome, !steps.allSatisfy({ $0 == "press cmd+z" }) {
+                kept.didMore = true
+            }
         }
+    }
+
+    // MARK: - A text as it was
+
+    /// What was changed in a text, oldest first; empty once the time passed.
+    func changes(now: ContinuousClock.Instant) -> [ChangedText] {
+        box.with { Self.isRecent($0.at, now, Self.window) ? $0.changes : [] }
+    }
+    /// Nobody knows any more what a text was: a change of it was stopped halfway.
+    func forgetChanges() { box.with { $0.changes = [] } }
+
+    /// What `said` asks to have back of the last change. With something else done since, only words that name a text are of it; and words
+    /// nobody called for are, only right after it and when they say what they are of.
+    func goingBack(_ said: Transcript, now: ContinuousClock.Instant, with engine: FastPathEngine) -> GoingBack? {
+        guard !changes(now: now).isEmpty, let going = engine.goingBack(in: said.text) else { return nil }
+        let isRightAfter = box.with { Self.isRecent($0.at, now, Self.questionWindow) }, hasMore = box.with { $0.didMore }
+        if hasMore, WritingRequest.noun(naming: TextNormalizer.words(TextNormalizer.normalize(said.text))[...]) == nil { return nil }
+        let isForIt = said.origin != .openMicrophone || said.conversation == .silence && !said.isJudgedRequest
+            || Addressing.stripWake(normalized: TextNormalizer.normalize(said.text), original: said.text, config: engine.config).hasWakeWord
+        return isForIt || isRightAfter && engine.goingBack(in: said.text, saysOfWhat: true) != nil ? going : nil
     }
 
     /// The model said that words let in by `mayGoOn` are not for it. Nothing else of them is kept, and they do not make the last
@@ -248,6 +286,7 @@ public final class RecentConversation: Sendable {
     public func forget() {
         box.with { kept in
             kept.drop()
+            kept.talkedAt = nil
             kept.forgotten += 1
             kept.ended += 1
         }
@@ -273,21 +312,34 @@ public final class RecentConversation: Sendable {
     var lastKept: ContinuousClock.Instant? { box.with { $0.at } }
 
     /// Small talk is no exchange: "menos 200", after "muito bom", still goes on with the sum.
-    func reply(to talk: SmallTalk) -> String {
+    func reply(to talk: SmallTalk, now: ContinuousClock.Instant = .now) -> String {
         talk.reply(box.with { kept in
             defer { kept.replies &+= 1 }
+            // A "de nada" is the last word: people who thank each other go on for longer than that.
+            if !talk.kind.isCourtesy { kept.talkedAt = now }
             return kept.replies
         })
     }
 
     // MARK: - Going on, with no model
 
+    /// What the next words may go on from: what this Mac kept, or the number the answer came to, whoever worked it out.
+    private static func thread(after exchanges: [Exchange], locale: String) -> Thread? {
+        guard let exchange = exchanges.last else { return nil }
+        if let thread = exchange.thread { return thread }
+        // A code read out loud, or asked for, is no amount.
+        guard case let .answered(text) = exchange.outcome, !hasACode(exchange.said), !namesACode(exchange.said + " " + text),
+              let value = SpokenArithmetic.outcome(of: text, locale: locale) else { return nil }
+        // The model had the conversation: "quanto mesmo?" is still of what was divided before it.
+        return .sum(value, last: .init(kinds: exchanges.reduce(into: []) { $0.formUnion(SpokenArithmetic.step(asked: $1.said, locale: locale).kinds) }))
+    }
+
     /// What this Mac answers to words that only go on with the last exchange; nil when they do not, or not for sure.
     func answer(_ request: String, locale: String, now: ContinuousClock.Instant) async -> (text: String, thread: Thread)? {
-        switch exchanges(now: now).last?.thread {
-        case let .sum(value):
-            guard let result = SpokenArithmetic.goOn(request, from: value, locale: locale) else { return nil }
-            return (result.text, .sum(result.value))
+        switch Self.thread(after: exchanges(now: now), locale: locale) {
+        case let .sum(value, last):
+            guard let result = SpokenArithmetic.goOn(request, from: value, after: last, locale: locale) else { return nil }
+            return (result.text, .sum(result.value, last: result.last))
         case let .clock(question, language):
             guard let next = question.goOn(request), let told = await clock.answer(next, locale: language) else { return nil }
             return (told, .clock(next, heardIn: language))
@@ -298,8 +350,8 @@ public final class RecentConversation: Sendable {
 
     /// Whether `answer` may have something to say: no draft of the model is worth paying for then.
     func mayAnswer(_ request: String, locale: String, now: ContinuousClock.Instant) -> Bool {
-        switch exchanges(now: now).last?.thread {
-        case let .sum(value): SpokenArithmetic.goOn(request, from: value, locale: locale) != nil
+        switch Self.thread(after: exchanges(now: now), locale: locale) {
+        case let .sum(value, last): SpokenArithmetic.goOn(request, from: value, after: last, locale: locale) != nil
         case let .clock(question, language): question.goOn(request).map { clock.places.isKnown($0, language: language) } ?? false
         case nil: false
         }
@@ -307,7 +359,7 @@ public final class RecentConversation: Sendable {
 
     /// What `said` leaves to go on from, now that `answer` was given to it.
     func thread(of said: String, answered answer: String, locale: String, wakeWords: Set<String>) -> Thread? {
-        if let sum = SpokenArithmetic.answer(said, locale: locale), sum.text == answer { return .sum(sum.value) }
+        if let sum = SpokenArithmetic.answer(said, locale: locale), sum.text == answer { return .sum(sum.value, last: sum.last) }
         if let question = ClockQuestion.read(said, wakeWords: wakeWords) { return .clock(question, heardIn: question.language(heard: locale)) }
         return nil
     }
@@ -344,6 +396,22 @@ public final class RecentConversation: Sendable {
         return placesAsked.isDisjoint(with: TextNormalizer.words(TextNormalizer.normalize(question)))
     }
 
+    /// "Aumenta o volume", "abre o Notas", said when the app was waiting to hear which of the videos in `offer` to play: what the grammar
+    /// settles by itself is an order of its own, and so are "mais alto", "pra baixo" and something else to play. "Play" and "o próximo" may
+    /// still be about them, and what this Mac says orders nothing.
+    static func isAnotherOrder(_ transcript: Transcript, than offer: ShownByName.Offer, with engine: FastPathEngine) -> Bool {
+        guard transcript.measured != .loudspeaker, !offer.isNamed(by: transcript.text) else { return false }
+        if ShownByName.Offer.isAnAmountOrAWay(transcript.text) || offer.lacks(whatIsAskedIn: transcript) { return true }
+        let order = engine.evaluate(transcript: transcript, sessionOpen: true, snapshot: nil, lastActionLine: nil)
+        guard order.route == .local, !order.stop, order.clarification == nil else { return false }
+        switch order.intent {
+        case nil: return !order.actions.isEmpty
+        case .media(.play): return false
+        case .media(.next), .media(.previous): return engine.namesTheMedia(transcript)
+        default: return true
+        }
+    }
+
     private static let placesAsked: Set<String> = [
         "onde", "aonde", "lugar", "app", "aplicativo", "nota", "notas", "documento", "campo", "where", "place", "note", "notes", "document", "field",
     ]
@@ -363,19 +431,40 @@ public final class RecentConversation: Sendable {
     /// False: they look like it and are for somebody there ("e no trabalho?", after the time). Nil: this has nothing to say,
     /// and they are judged as any others.
     public func goesOn(_ request: String, locale: String, now: ContinuousClock.Instant = .now) -> Bool? {
-        guard let last = exchanges(now: now).last else { return nil }
+        let last = exchanges(now: now).last
         func isWithin(_ window: Duration) -> Bool { box.with { Self.isRecent($0.at, now, window) } }
+        func isTalking(_ window: Duration) -> Bool { isWithin(window) || box.with { Self.isRecent($0.talkedAt, now, window) } }
         // Said to it, and only for a moment after it did or said something. A greeting needs its name: anybody may come in.
         if let talk = SmallTalk.read(request)?.kind {
-            if talk.isCourtesy, isWithin(Self.courtesyWindow) { return true }
-            if talk.isAboutIt, isWithin(Self.questionWindow) { return true }
+            if talk.isCourtesy, isTalking(Self.courtesyWindow) { return true }
+            if talk.isAboutIt, isTalking(Self.questionWindow) { return true }
         }
-        if isWithin(Self.questionWindow), SmallTalk.asksToTalk(request) { return true }
+        if isTalking(Self.questionWindow), SmallTalk.asksToTalk(request) { return true }
+        guard let last else { return nil }
         let engine = FastPathEngine()
+        if isWithin(Self.questionWindow), !changes(now: now).isEmpty, !box.with({ $0.didMore }), engine.goingBack(in: request, saysOfWhat: true) != nil { return true }
         if let (asked, text) = Self.writing(request, after: exchanges(now: now), with: engine), let text, asked.kind != .compose,
            Self.reaches(text, asked, in: request, now: now, with: engine), !OpenMicrophoneFilter.isSaidToSomebody(request) { return true }
-        if mayAnswer(request, locale: locale, now: now) { return !SpokenArithmetic.isOffered(request) }
+        // "E café também", right after something went in the list. "E a Bia também" and "põe a mesa também" may be for somebody there.
+        if last.text != nil, isWithin(Self.questionWindow) {
+            if engine.addition(in: request, after: last.said) != nil, !request.dropFirst().contains(where: \.isUppercase),
+               CalledByName.reading(of: request, paused: true) != .request, !OpenMicrophoneFilter.isSaidToSomebody(request) { return true }
+            // "E as crianças também vêm": they are talking.
+            if engine.isTalk(request, after: last.said) { return false }
+        }
+        if case let .sum(value, step)? = Self.thread(after: exchanges(now: now), locale: locale) {
+            // Of a number the model told, only a sum or a price goes on: "mais 10 minutos", after "são 20 minutos", is said to somebody there.
+            // What can be read two ways is for the assistant too, and the model tells which.
+            if last.thread != nil || SpokenArithmetic.isASumOrAPrice(last.said, answered: value, locale: locale),
+               SpokenArithmetic.next(request, from: value, after: step, locale: locale) != nil { return !SpokenArithmetic.isOffered(request) }
+        } else if mayAnswer(request, locale: locale, now: now) {
+            return !SpokenArithmetic.isOffered(request)
+        }
         if case let .clock(question, _)? = last.thread, let place = question.goOn(request)?.place, StandaloneQuestion.isAroundHere(place) { return false }
+        // "Lá venta amanhã", "e no sábado": of what was just answered or searched for. A sum has neither place nor day, and the clock has its own.
+        // With no "?" and nothing of that in what was asked, they are in doubt (`mayGoOn`).
+        if last.thread == nil, last.isAnswer || last.searchedFor != nil, isWithin(Self.questionWindow),
+           StandaloneQuestion.goesOnWithThePlaceOrTheDay(request, after: UncertainAnswer.askedAbout(exchanges(now: now))) { return true }
         guard last.isAnswer, isWithin(Self.questionWindow),
               StandaloneQuestion.goesOnWithAnAnswer(request, needsQuestionWord: last.thread != nil) else { return nil }
         return true
@@ -392,6 +481,11 @@ public final class RecentConversation: Sendable {
     static func mayChange(_ text: Text, _ request: String, now: ContinuousClock.Instant, with engine: FastPathEngine) -> Bool {
         guard let asked = engine.writing(in: request, afterText: true) else { return isRecent(text.at, now, questionWindow) }
         return WritingRequest.isSame(asked.pointed ?? asked.noun, as: text.noun) != false && reaches(text, asked, in: request, now: now, with: engine)
+    }
+
+    /// Whether `request` is of a text with another name: "traduz a lista", of a poem.
+    static func namesAnother(_ text: Text, _ request: String, with engine: FastPathEngine) -> Bool {
+        engine.writing(in: request, afterText: true).map { WritingRequest.isSame($0.pointed ?? $0.noun, as: text.noun) == false } == true
     }
 
     /// "Continua o poema", "troca mar por lua", "escreve mais nas notas". "Continua escrevendo" says neither.
@@ -419,17 +513,56 @@ public final class RecentConversation: Sendable {
     /// (`GoingOn.perhaps`).
     ///
     /// What is clearly for somebody in the room does not leave this Mac, and neither do secrets, a stop said alone, nor a sound, a yes
-    /// or a no that answers nothing.
+    /// or a no that answers nothing. People who go on also say why first ("it's getting late, so move the alarm to seven"): a longer
+    /// sentence goes when it asks for something, and it is whom that part is for that counts (`LongerSentence`).
     public func mayGoOn(_ request: String, locale: String, now: ContinuousClock.Instant = .now) -> Bool {
         let exchanges = exchanges(now: now)
         guard let last = exchanges.last, isRightAfter(now: now), box.with({ $0.notForIt < Self.notForItLimit }) else { return false }
-        let words = TextNormalizer.words(TextNormalizer.normalize(request))
-        guard !words.isEmpty, !StopPhrases.onlyStops(request), request.split(whereSeparator: \.isWhitespace).count <= Self.goingOnWords,
+        let words = TextNormalizer.words(TextNormalizer.normalize(request)), length = request.split(whereSeparator: \.isWhitespace).count
+        guard !words.isEmpty, !StopPhrases.onlyStops(request), length <= Self.longestGoingOn,
               last.asks || !(words.allSatisfy(Self.saysNothingAlone.contains) || words == ["isso"]) else { return false }
         // "Valeu, muito bom", "ah, oi!". After a question, "ok, valeu" may be its answer.
         let isOnlyTalk = request.split(separator: ",").allSatisfy { SmallTalk.read(String($0)) != nil } || !last.asks && SmallTalk.read(request) != nil
-        return !isOnlyTalk && !Self.readsACode(request, afterAQuestion: last.asks) && goesOn(request, locale: locale, now: now) != false && !Self.isSensitive([request]) && !Self.mayNameAPaper(words)
-            && !OpenMicrophoneFilter.isForTheRoom(request, after: .init(of: exchanges.flatMap { [$0.said] + $0.told }))
+        guard !isOnlyTalk, !Self.readsACode(request, afterAQuestion: last.asks), goesOn(request, locale: locale, now: now) != false, !Self.isSensitive([request]),
+              !Self.mayNameAPaper(words) else { return false }
+        // A longer one leaves for what it asks or lists, and never with a code in the middle.
+        guard length <= Self.goingOnWords || !Self.hasACode(request) else { return false }
+        // "Pão, leite e café": of the house, and what was just asked to be written down.
+        if Self.asksForAList(last.said), LongerSentence.listsThings(request) { return true }
+        let subject = OpenMicrophoneFilter.Subject(of: exchanges.flatMap { [$0.said] + $0.told })
+        if length > Self.goingOnWords { return LongerSentence.asks(request, after: subject) }
+        return !OpenMicrophoneFilter.isForTheRoom(request, after: subject) || LongerSentence.asksPastARemark(request, after: subject)
+    }
+
+    /// "Cria uma lista de compras", "anota aí": what comes next may be only the things to put in it.
+    private static func asksForAList(_ request: String) -> Bool {
+        !Set(TextNormalizer.words(TextNormalizer.normalize(request)))
+            .isDisjoint(with: ["lista", "list", "checklist", "itens", "items", "anota", "anote", "anotar", "nota", "note", "jot"])
+    }
+
+    /// A code read aloud in the middle of a longer sentence: many digits, written or said one by one, or a few beside the word for it.
+    private static func hasACode(_ request: String) -> Bool {
+        let words = request.lowercased().split { !$0.isLetter && !$0.isNumber }.map(String.init)
+        var inARow = 0, most = 0
+        // "Quatro um oito meia", "quarenta e um, vinte e oito".
+        for word in words where inARow == 0 || !["e", "and"].contains(word) {
+            let isOne = word.count == 1 ? word.first?.isNumber == true
+                : ["um", "uma", "meia", "one"].contains(word) || TextNormalizer.normalizeNumberWords(TextNormalizer.normalize(word)).allSatisfy(\.isNumber)
+            inARow = isOne ? inARow + 1 : 0
+            most = max(most, inARow)
+        }
+        // "482 913", "48, 29, 13". A date and an amount have signs of their own inside.
+        var together = 0, digits = 0
+        for piece in request.split(whereSeparator: \.isWhitespace).map({ $0.trimmingCharacters(in: .punctuationCharacters) }) {
+            together = !piece.isEmpty && piece.allSatisfy(\.isNumber) ? together + piece.count : 0
+            digits = max(digits, together)
+        }
+        let longest = words.filter { $0.allSatisfy(\.isNumber) }.map(\.count).max() ?? 0
+        return max(longest, digits) >= 6 || most >= 4 || namesACode(request) && (longest >= 3 || most >= 3)
+    }
+
+    private static func namesACode(_ text: String) -> Bool {
+        !Set(TextNormalizer.words(TextNormalizer.normalize(text))).isDisjoint(with: ["codigo", "code", "pin", "protocolo"])
     }
 
     /// A code read aloud to somebody: nothing but digits, written or said one by one, or three and more that end what "é" says; and the words

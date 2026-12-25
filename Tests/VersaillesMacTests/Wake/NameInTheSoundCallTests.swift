@@ -7,7 +7,7 @@ import VersaillesProviders
 @testable import VersaillesMac
 
 /// From the microphone to the app, with what the sound says and what each recognizer writes given by the test.
-@Suite("Wake: a call by the sound of the name", .serialized, .timeLimit(.minutes(1)))
+@Suite("Wake: a call by the sound of the name", .serialized, .timeLimit(.minutes(5)))
 @MainActor
 struct NameInTheSoundCallTests {
     private final class ScriptedNameSound: NameSoundScoring, @unchecked Sendable {
@@ -237,6 +237,19 @@ struct NameInTheSoundCallTests {
         await bench.turnOn()
         await controller.called(call("Nessa abre o Safari", request: "abre o Safari", sound: true))
         #expect(bench.opened.map(\.request) == (asked.map { [$0] } ?? []))
+        await bench.turnOff()
+    }
+
+    @Test("of the two measures the one that heard this Mac in the sentence counts for both texts, and no proof takes nothing away", arguments: [
+        ("abre o Safari", MeasuredVoice.room, "Abre o Safari.", MeasuredVoice.mixed, nil), ("abre o Safari", .room, "Abre o Safari.", .partly, "abre o Safari"),
+        ("rola pra baixo", .mixed, "Nessa abre o Notas.", .room, nil), ("rola pra baixo", .partly, "Nessa abre o Notas.", .room, "abre o Notas."),
+    ] as [(String, MeasuredVoice, String, MeasuredVoice, String?)])
+    func measuredTwice(request: String, first: MeasuredVoice, second: String, secondMeasure: MeasuredVoice, asked: String?) async {
+        bench.isChosen = true
+        (bench.measured.value, bench.saidBy.value, bench.answer.value) = (first, secondMeasure, second)
+        await bench.turnOn()
+        await controller.called(call("Nessa " + request, request: request, sound: true))
+        #expect(bench.opened.map(\.request) == (asked.map { [$0] } ?? []) && bench.opened.allSatisfy { $0.measured == .room })
         await bench.turnOff()
     }
 

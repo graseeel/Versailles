@@ -5,6 +5,9 @@ import Foundation
 /// Told by its shape, never by the site. Where Return sends, the box is a small part of the page, says that it writes to somebody,
 /// or has the button that sends in sight.
 public enum DocumentPage {
+    /// With Command and Shift, what web editors share: three kinds of list, and the text to the left, centred, to the right and justified.
+    public static let stylingKeys: Set<String> = ["7", "8", "9", "l", "e", "r", "j"]
+
     public static func isADocument(_ field: ScreenElement, in snapshot: AccessibilitySnapshot, tree: ScreenTree) -> Bool {
         // A part of the screen that was not read may be the button.
         guard !snapshot.truncated, field.role == .textArea, field.isEnabled, !SafetyTextAnalysis.isSecureElementEvidence(field),

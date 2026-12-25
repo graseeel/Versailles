@@ -28,6 +28,10 @@ final class LiveTreeAccessibilityReader: AccessibilityReader, @unchecked Sendabl
         var pins: [ElementID: (key: String, recorded: ScreenElement)] = [:]
         var pinCount = 0
         var snapshotCount = 0
+        /// How many times one element was looked at again.
+        var lookCount = 0
+        /// How many readings of the whole tree, and of one element, came before the first effect.
+        var beforeTheFirstEffect: (snapshots: Int, looks: Int)?
         var effects: [Effect] = []
         /// The application in front, when it is not the one this tree belongs to.
         var front: AppRef?
@@ -43,6 +47,8 @@ final class LiveTreeAccessibilityReader: AccessibilityReader, @unchecked Sendabl
         var onPerform: (@Sendable (inout State) -> Void)?
         /// What the application says is selected in the text with the focus; nil when it does not say.
         var selectedText: Range<Int>?
+        /// What a list says is chosen in it, by its key; one that is not here does not say.
+        var choices: [String: ElementSelection] = [:]
     }
 
     let app: AppRef
@@ -118,6 +124,7 @@ final class LiveTreeAccessibilityReader: AccessibilityReader, @unchecked Sendabl
     /// must still match it. An id returned by an earlier pin keeps naming the same node.
     func pin(_ approved: ScreenElement) async throws -> ScreenElement {
         try withState { state in
+            state.lookCount += 1
             let pinned = state.pins[approved.id]
             guard let recorded = pinned?.recorded ?? state.recorded[approved.id],
                   let key = pinned?.key ?? state.handles[approved.id] else {
@@ -171,6 +178,10 @@ final class LiveTreeAccessibilityReader: AccessibilityReader, @unchecked Sendabl
         withState { state in state.selectedText.map { placement.selection(in: element.value ?? "", selected: $0) } }
     }
 
+    func selection(in approved: ScreenElement) async -> ElementSelection? {
+        withState { state in (state.pins[approved.id]?.key ?? state.handles[approved.id]).flatMap { state.choices[$0] } }
+    }
+
     func changes(for app: AppRef?) -> AsyncStream<AccessibilityChange> {
         AsyncStream { $0.finish() }
     }
@@ -181,6 +192,7 @@ final class LiveTreeAccessibilityReader: AccessibilityReader, @unchecked Sendabl
                   state.nodes.contains(where: { $0.key == key }) else {
                 throw VersaillesError.elementNotFound(id)
             }
+            if state.beforeTheFirstEffect == nil { state.beforeTheFirstEffect = (state.snapshotCount, state.lookCount) }
             state.effects.append(Effect(kind: kind, key: key, value: value))
         }
     }

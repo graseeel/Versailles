@@ -24,6 +24,10 @@ private let press = Action.click(target: .element(ElementID(rawValue: "add")), b
 private final class HandedOut: @unchecked Sendable {
     private let lock = NSLock()
     private var stored: [String] = []
+    /// Called as each reading is handed out, before the wait sleeps again: stops the stepped time there. Only
+    /// while a test looks at the handing-out itself (`freezeOnNote`): a wait driven to its ceiling must go past it.
+    var onNote: (@Sendable () -> Void)?
+    var freezeOnNote = false
     var all: [String] { lock.withLock { stored } }
     func note(_ reading: EarlyReading) {
         lock.withLock {
@@ -32,6 +36,7 @@ private final class HandedOut: @unchecked Sendable {
             case .changed: stored.append("changed")
             }
         }
+        if freezeOnNote { onNote?() }
     }
 }
 
@@ -54,7 +59,11 @@ private struct Stage {
                                       observationClock: time)
         await observer.beginActiveObservation()
         _ = try await observer.currentDetailedObservation()
-        return Stage(reader: reader, observer: observer, time: time)
+        let stage = Stage(reader: reader, observer: observer, time: time)
+        // The moment a reading is handed out is the moment the test looks at: freeze the wait's time there, so a
+        // stall afterwards cannot let the wait end behind the test's back.
+        stage.handedOut.onNote = { time.freeze() }
+        return stage
     }
 
     func show(_ snapshot: AccessibilitySnapshot) { reader.setSnapshots([snapshot], frontmost: notes) }
@@ -71,6 +80,8 @@ private struct Stage {
 
     /// Time runs until something is handed out, and stops there.
     func untilHandedOut() async {
+        handedOut.freezeOnNote = true
+        defer { handedOut.freezeOnNote = false }
         #expect(await time.run { await SignalWait.poll(every: .milliseconds(1)) { !handedOut.all.isEmpty } })
     }
 

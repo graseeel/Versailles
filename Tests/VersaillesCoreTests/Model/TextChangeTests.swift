@@ -330,6 +330,104 @@ struct TextChangeTests {
         #expect(TextChange.fit(new, over: Self.note, for: TextIntent(said), said: said) == fit)
     }
 
+    /// One thing out of a short list, with the "e" that the last two get: one word is new, however few there are.
+    @Test(arguments: [
+        ("Tira o ovo", "Pão, ovo, uva", "Pão e uva"), ("tira o feijão da lista", "arroz, feijão, leite, café", "arroz, leite e café"), ("tira o feijão da lista", "arroz\nfeijão\nleite", "arroz\nleite"),
+        ("tira a água da lista de compras", "Pão, ovo, uva, sal, chá, mel, água", "Pão, ovo, uva, sal, chá e mel"), ("remove the beans", "rice, beans, milk", "rice and milk"),
+        ("take the beans off the list", "rice, beans, milk", "rice and milk"), ("corta o Caio dessa lista", "Ana, Caio, Bia", "Ana e Bia"), ("deixa só o arroz", "arroz, feijão, leite", "arroz"),
+    ])
+    func oneThingOfAListGoes(_ said: String, _ old: String, _ new: String) {
+        #expect(TextChange.fit(new, over: old, for: TextIntent(said), said: said) == .inItsPlace)
+    }
+
+    /// What goes is what they named, in whatever words, and what comes in is what they said.
+    @Test(arguments: [
+        ("Tira o leite e põe café e açúcar", "Lista: arroz, feijão e leite", "Lista: arroz, feijão, café e açúcar"), ("já comprei o leite", "arroz\nfeijão\nleite", "arroz\nfeijão"),
+        ("não precisa mais do leite", "arroz\nfeijão\nleite", "arroz\nfeijão"), ("risca o leite", "arroz\nfeijão\nleite", "arroz\nfeijão"), ("I don't need the milk anymore", "rice\nbeans\nmilk", "rice\nbeans"),
+        ("cross out the milk", "rice\nbeans\nmilk", "rice\nbeans"), ("já paguei a luz", "pagar luz\nlevar o Thor no veterinário\ncomprar ração", "levar o Thor no veterinário\ncomprar ração"),
+    ])
+    func whatTheyNamedMayGo(_ said: String, _ old: String, _ new: String) {
+        #expect(TextChange.fit(new, over: old, for: TextIntent(said), said: said) == .inItsPlace)
+    }
+
+    /// And nothing else does: another line, all of the list, or the order typed over it.
+    @Test(arguments: [
+        ("já comprei o leite", "arroz\nfeijão\nleite\ncafé", "arroz"), ("já paguei a luz", "pagar luz\nlevar o Thor no veterinário\ncomprar ração", "comprar ração"),
+        ("tira o leite", "Lista: arroz, feijão e leite", "tira o leite"), ("acrescenta café", "arroz\nfeijão\nleite", "arroz\ncafé"), ("tira o leite", "arroz\nfeijão\nleite", "Baleias dormem de pé no mar"),
+        ("põe café", "arroz\nfeijão\nleite", "feijão\ncafé"), ("põe em ordem alfabética", "arroz\nfeijão\nleite\ncafé", "arroz\ncafé"), ("um por linha", "Ana, Caio, Bia e Davi", "Ana\nBia"),
+    ])
+    func whatNobodyNamedStays(_ said: String, _ old: String, _ new: String) {
+        #expect(TextChange.fit(new, over: old, for: TextIntent(said), said: said) != .inItsPlace)
+    }
+
+    private static let long = (1...44).map { "peça\($0)" }.joined(separator: "\n") + "\nleite\ncafé"
+
+    /// Item by item: with one gone that nobody named the list stays as it was, whether they asked for another to go or only told of it.
+    @Test(arguments: [
+        ("já comprei o leite", "arroz\nfeijão\nleite\ncafé", "arroz\nfeijão"), ("já comprei o leite", "arroz, feijão, leite, café", "arroz, feijão"), ("tira o leite", "arroz\nfeijão\nleite\ncafé", "arroz\nfeijão"),
+        ("tira o leite", "arroz, feijão, leite, café, pão, ovos", "arroz"), ("já comprei o leite e o pão", "arroz, feijão, leite, pão, café e ovos", "arroz e feijão"),
+        ("tira o leite", "leite\npão\npão de queijo\ncafé", "pão de queijo\ncafé"), ("remove the milk", "rice, beans, milk and coffee", "rice and beans"), ("I already got the milk", "rice\nbeans\nmilk\ncoffee", "rice\nbeans"),
+        ("tira o leite", long, (1...44).map { "peça\($0)" }.joined(separator: "\n")), ("tira o leite", "Compras: arroz, feijão, leite e café.\nLigar pra Ana.", "Compras: arroz, feijão e café."),
+        ("apaga o leite e o café", "arroz\nfeijão\nleite\ncafé", "arroz"), ("tira o leite e deixa o resto", "arroz\nfeijão\nleite\ncafé", "arroz\nfeijão"), ("primeiro tira o leite", "arroz\nfeijão\nleite\ncafé", "arroz\nfeijão"),
+        ("I got the milk last night", "rice\nbeans\nmilk\ncoffee", "rice\nbeans"), ("já comprei o leite", "comprar pão\ncomprar leite\nligar pra Ana", "ligar pra Ana"),
+        ("tira o pão de queijo", "pão\npão de queijo\ncafé", "café"), ("já comprei o leite pra Ana", "bolo pra festa\nleite\ncafé", "café"),
+    ])
+    func anItemNobodyNamedStays(_ said: String, _ old: String, _ new: String) {
+        #expect(TextChange.fit(new, over: old, for: TextIntent(said), said: said) == .losesSome)
+    }
+
+    /// What they named goes, and so does what they told by its place, by what is left or by how it is said.
+    @Test(arguments: [
+        ("já comprei o leite", "arroz\nfeijão\nleite integral\ncafé", "arroz\nfeijão\ncafé"), ("tira o leite", "arroz, feijão, leite, café", "arroz, feijão e café"), ("tira o leite e o café", "arroz\nfeijão\nleite\ncafé", "arroz\nfeijão"),
+        ("deixa só o arroz", "arroz\nfeijão\nleite\ncafé", "arroz"), ("tira tudo menos o arroz", "arroz\nfeijão\nleite\ncafé", "arroz"), ("tira os dois últimos", "arroz\nfeijão\nleite\ncafé", "arroz\nfeijão"),
+        ("tira o leite e o último", "arroz\nleite\nfeijão\ncafé", "arroz\nfeijão"), ("apaga do leite pra baixo", "arroz\nleite\nfeijão\ncafé", "arroz"), ("remove the milk and the last 2", "rice\nmilk\nbeans\ncoffee\nsugar", "rice\nbeans"),
+        ("tira o leite", "arroz\nleite integral\nleite desnatado\ncafé", "arroz\ncafé"), ("tira as gírias", "E aí mano, bora fechar o rolê de sexta? Tamo junto.", "Olá, vamos confirmar o encontro de sexta? Estamos juntos."),
+        ("tira o relatório", "A reunião, que era na sexta, ficou pra segunda, e o relatório, que o Léo fez, vai junto.", "A reunião, que era na sexta, ficou pra segunda."),
+        ("remove the milk", "rice, beans, milk and coffee", "rice, beans and coffee"), ("leave only the rice", "rice\nbeans\nmilk", "rice"), ("tira a parte do relatório", "Reunião na sexta às dez, levar o relatório.", "Reunião na sexta às dez."),
+        ("tira o leite", long, (1...44).map { "peça\($0)" }.joined(separator: "\n") + "\ncafé"),
+    ])
+    func whatTheyNamedGoes(_ said: String, _ old: String, _ new: String) {
+        #expect(TextChange.fit(new, over: old, for: TextIntent(said), said: said) == .inItsPlace)
+    }
+
+    /// "Põe um embaixo do outro" names nothing to put in: it is the same text in other lines. "Põe o leite embaixo do arroz" does.
+    @Test(arguments: [
+        ("põe um embaixo do outro", TextIntent.revise), ("Coloca um por linha.", .revise), ("um item por linha", .revise), ("põe em ordem alfabética", .revise), ("bota tudo em maiúsculas", .revise),
+        ("separa em linhas", .revise), ("numera os itens", .revise), ("put each one on its own line", .revise), ("one per line", .revise), ("sort it alphabetically", .revise),
+        ("põe o leite embaixo do arroz", .add), ("coloca mais uma linha com o total", .add), ("põe uma linha", .add), ("bota café na lista", .add), ("put milk on the list", .add), ("add a line", .add),
+    ])
+    func theSameWordsInOtherLines(_ said: String, _ intent: TextIntent) { #expect(TextIntent(said) == intent) }
+
+    /// "macarrão" typed at the top by mistake is glued to the word there, and comes apart again.
+    @Test func whatIsLaidOutAnotherWayIsStillThere() {
+        let glued = "macarrãoLista de compras: arroz, feijão e leite.", said = "põe um embaixo do outro"
+        #expect(TextChange.fit("Lista de compras:\narroz\nfeijão\nleite\nmacarrão", over: glued, for: TextIntent(said), said: said) == .inItsPlace)
+        #expect(TextChange.fit("Lista:\narroz", over: glued, for: TextIntent(said), said: said) == .losesSome)
+    }
+
+    /// Lines that became a sentence are all in it, and one that nothing tells is gone.
+    @Test func linesInOneSentence() {
+        let old = "Reunião adiada.\nNova data: quinta.\nTragam os papéis."
+        #expect(!TextChange.loses(old, in: "Olá, pessoal! A reunião foi adiada para quinta-feira. Por favor, tragam os papéis. Obrigado!", for: .revise))
+        #expect(TextChange.loses(old, in: "Olá, pessoal! A reunião foi adiada. Por favor, tragam os papéis. Obrigado!", for: .revise))
+    }
+
+    /// "Tira as gírias" changes words, and leaves out nothing of what was said.
+    @Test func whatGoesMayBeAWayOfSpeaking() {
+        let old = "E aí mano, bora fechar o rolê de sexta? Tamo junto.", said = "tira as gírias"
+        #expect(TextChange.fit("Olá, vamos confirmar o encontro de sexta? Estamos juntos.", over: old, for: TextIntent(said), said: said) == .inItsPlace)
+        #expect(TextChange.fit("Olá, tudo bem com você?", over: old, for: TextIntent(said), said: said) == .losesSome)
+    }
+
+    /// With no word of how, a third of the words tell that it is the same text; new words, and the very ones they said, are another.
+    @Test func theSameToldAnotherWay() {
+        let old = "Preciso do relatório hoje.", kinder = "Oi! Tudo bem? Quando puder, me manda o relatório ainda hoje, por favor? Obrigado!"
+        #expect(TextChange.tellsTheSame(kinder, as: old, said: "tá muito seco") && TextChange.tellsTheSame(kinder, as: old, said: "too blunt"))
+        #expect(!TextChange.tellsTheSame(kinder, as: old, said: "escreve um pedido do relatório"), "they asked for another text")
+        #expect(!TextChange.tellsTheSame("Comprar pão e leite", as: old, said: "tá muito seco") && !TextChange.tellsTheSame("macarrão", as: "arroz\nfeijão\nleite", said: "e macarrão"))
+        #expect(!TextChange.tellsTheSame("Hoje", as: "Oi", said: "hum"))
+    }
+
     // MARK: - Of the same text
 
     /// Most of a text, in another one: the same, changed by hand. A few words may be of any.
@@ -338,6 +436,24 @@ struct TextChangeTests {
         #expect(TextChange.isMostly(poem, in: "Comprar pão\n" + poem.replacingOccurrences(of: "A areia guarda o passo", with: "aqui lembrei do meu avô")))
         #expect(!TextChange.isMostly(poem, in: Self.note) && !TextChange.isMostly(Self.note, in: poem) && !TextChange.isMostly(poem, in: ""))
         #expect(!TextChange.isMostly("Pão\nLeite", in: "Coisas da casa\nPão\nLeite\nOvos"))
+    }
+
+    /// The text a change left, with more around it. Another note may have all of its words, and has them in other places.
+    @Test func aTextIsStillItWithMoreAroundIt() {
+        let was = "Reunião na segunda às dez, levar o relatório."
+        #expect(TextChange.isStill(was, in: was + "\nE a chave da sala, que ficou com o Léo."))
+        #expect(TextChange.isStill(was, in: "Trabalho\n" + was.replacingOccurrences(of: "levar", with: "trazer")))
+        #expect(!TextChange.isStill(was, in: "Segunda: reunião com o Léo às dez na sede, levar o carro e o relatório"))
+        #expect(TextChange.isStill("Comprar leite", in: "Comprar leite hoje") && !TextChange.isStill("Comprar leite", in: "Comprar leite, arroz e café"))
+    }
+
+    @Test func onlyWhatChangedIsUndone() {
+        let old = "\n Oi, a reunião é sexta às dez.", new = "\n Oi, a reunião é segunda às dez."
+        #expect(TextChange.undoing(new, from: old, in: "🎉\n" + new + "\nAté!") == "🎉\n" + old + "\nAté!")
+        #expect(TextChange.undoing(new, from: old, in: new + " Ou segunda às onze.") == nil, "nobody can say which")
+        #expect(TextChange.undoing(new, from: old, in: "Oi, a reunião é terça às dez.") == nil)
+        #expect(TextChange.undoing("Sala 3 às dez", from: "Sala 12 às dez", in: "Levar 3 chaves") == nil)
+        #expect(TextChange.undoing("Arroz\nleite\ncafé", from: "Arroz\ncafé", in: "Arroz\nleite\ncafé\npão") == "Arroz\ncafé\npão")
     }
 
     @Test func aVersionHasMostOfItsWords() {

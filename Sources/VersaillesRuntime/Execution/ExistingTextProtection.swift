@@ -72,12 +72,20 @@ public enum ExistingTextProtection {
         /// What may have come from the loudspeaker takes the place of nothing.
         var mayBeNobody = false
         var cursor = Cursor.asTheyLeftIt
+        /// They ask for the text there is to be another one, and say nothing of how much of it may go: "refaz".
+        var changesIt = false
+        /// "Volta como estava": the text there was, and no other, takes the place of the one there is.
+        var goesBack = false
+        /// What the text was before the last changes of it.
+        var before: [String] = []
 
         /// `request`: without the assistant's name in front. `writing`: what it asks of a text (`WritingRequest`).
-        init(_ request: String, writing: WritingRequest? = nil, mayBeNobody: Bool = false, cursor: Cursor = .asTheyLeftIt) {
+        init(_ request: String, writing: WritingRequest? = nil, mayBeNobody: Bool = false, cursor: Cursor = .asTheyLeftIt, before: [String] = []) {
             (said, self.mayBeNobody, self.cursor) = (request, mayBeNobody, cursor)
             isForATitle = writing.map { $0.addsATitle && $0.isWhole } == true
             guard !mayBeNobody else { return }
+            changesIt = writing.map { $0.kind == .remake && $0.isWhole } == true
+            (goesBack, self.before) = (FastPathEngine().goingBack(in: request) != nil, before)
             // "Substitui amanhã por sexta", "troca o título": all the rest of the text stays.
             (intent, allowsReplacing) = (TextIntent(request), requestAllowsReplacing(request) && writing?.isOfAPart != true)
         }
@@ -120,7 +128,7 @@ public enum ExistingTextProtection {
         switch action {
         case let .setValue(_, new):
             guard !asked.mayBeNobody, !new.allSatisfy(\.isWhitespace), !there.whole.allSatisfy(\.isWhitespace) else { return .asItIs }
-            switch asked.allowsReplacing ? .inItsPlace : TextChange.fit(new, over: there.whole, for: asked.intent, said: asked.said) {
+            switch asked.allowsReplacing ? .inItsPlace : fit(new, over: there.whole, asked: asked) {
             case .inItsPlace: return losesAPicture(there, in: new) ? .refused : .at(.instead(of: there.whole))
             case .besideIt: return asked.isForATitle && !new.trimmingCharacters(in: .whitespacesAndNewlines).contains(where: \.isNewline) ? .at(.atTop) : .below
             case .losesSome: return .refused
@@ -140,7 +148,7 @@ public enum ExistingTextProtection {
             // A word it went and selected is one it means to change.
             let isAFewWords = selection.split(whereSeparator: \.isWhitespace).count <= 6 && !selection.contains(where: \.isNewline)
             if asked.allowsReplacing || asked.cursor == .selecting && isAFewWords { return .at(.instead(of: selection)) }
-            switch TextChange.fit(new, over: selection, for: asked.intent, said: asked.said) {
+            switch asked.cursor == .selecting ? fit(new, over: selection, asked: asked) : TextChange.fit(new, over: selection, for: asked.intent, said: asked.said) {
             case .inItsPlace: return .at(.instead(of: selection))
             case .besideIt: return .at(.ownLine)
             case .losesSome: return .refused
@@ -148,6 +156,16 @@ public enum ExistingTextProtection {
         default:
             return .asItIs
         }
+    }
+
+    /// How `new` fits in the place of `old`, which the model itself went and selected, or sets another value for. That is no way to add: where
+    /// the words ask for the text to be another, and where it is one that was there before or tells the same, both do not stay. One that
+    /// nobody knows from before is no way back, and nothing is written.
+    private static func fit(_ new: String, over old: String, asked: Asked) -> TextChange.Fit {
+        let fit = TextChange.fit(new, over: old, for: asked.intent, said: asked.said)
+        guard fit == .besideIt, asked.intent == nil else { return fit }
+        let isIt = asked.changesIt || asked.before.contains { TextPlacement.isAll($0, of: new) } || TextChange.tellsTheSame(new, as: old, said: asked.said)
+        return isIt ? .inItsPlace : asked.goesBack ? .losesSome : .besideIt
     }
 
     /// "A Bia ligou agora."
@@ -198,11 +216,12 @@ public enum ExistingTextProtection {
     }
 
     /// Marks the step with what the person's request allows; only `set-value` uses it. `mayBeNobody`: what may have come from the
-    /// loudspeaker allows nothing.
-    public static func marked(_ step: ActionStep, request: String?, mayBeNobody: Bool = false) -> ActionStep {
-        guard case .setValue = step.action, !mayBeNobody else { return step }
+    /// loudspeaker allows nothing. `mayBeForAnother`: words that may be for somebody else have to say the field they empty.
+    public static func marked(_ step: ActionStep, request: String?, mayBeNobody: Bool = false, mayBeForAnother: Bool = false) -> ActionStep {
+        guard case let .setValue(_, value) = step.action, !mayBeNobody else { return step }
         var marked = step
         marked.userAskedToReplaceText = requestAllowsReplacing(request)
+            || value.allSatisfy(\.isWhitespace) && WrittenOver.isToBeEmptied(request, sayingTheField: mayBeForAnother)
         return marked
     }
 

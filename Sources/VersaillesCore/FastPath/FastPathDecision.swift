@@ -64,6 +64,8 @@ public struct FastPathDecision: Sendable, Hashable {
     /// A screen command closed locally but resolved on the screen by the caller (full screen, media, seek,
     /// continuous scroll). Set only with `route == .local`, `stop == false` and no `actions`.
     public var intent: ScreenIntent?
+    /// Where dictated words go, when a place was said before them: "embaixo: ligar pro João". Nil: where the cursor is.
+    public var textPlacement: TextPlacement?
 
     public init(
         addressed: Bool,
@@ -75,7 +77,8 @@ public struct FastPathDecision: Sendable, Hashable {
         remainder: String? = nil,
         directWriteTitle: String? = nil,
         actionItemKinds: [NewItemKind?] = [],
-        intent: ScreenIntent? = nil
+        intent: ScreenIntent? = nil,
+        textPlacement: TextPlacement? = nil
     ) {
         self.addressed = addressed
         self.stop = stop
@@ -87,6 +90,19 @@ public struct FastPathDecision: Sendable, Hashable {
         self.directWriteTitle = directWriteTitle
         self.actionItemKinds = actionItemKinds
         self.intent = intent
+        self.textPlacement = textPlacement
+    }
+
+    /// Whether it writes words of the request, or leaves some of them for the model.
+    var holdsTheirWords: Bool {
+        if remainder != nil || textPlacement != nil || directWriteTitle != nil { return true }
+        if case let .item(item) = intent, item.text != nil { return true }
+        return actions.contains { action in
+            switch action {
+            case .typeText, .setValue: true
+            default: false
+            }
+        }
     }
 
     /// The canonical lines for `actions`, or empty when an action cannot serialize.

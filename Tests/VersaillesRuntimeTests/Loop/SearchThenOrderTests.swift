@@ -222,6 +222,7 @@ struct SearchThenOrderTests {
         }
         #expect(try chain("https://www.youtube.com/results?search_query=gatos"))
         #expect(try chain("https://lista.mercadolivre.com.br/gatos"))
+        #expect(try chain("https://www.amazon.com/s?k=gatos") && chain("https://en.wikipedia.org/w/index.php?search=gatos"))
         #expect(try !chain("https://www.youtube.com"))
         #expect(try !chain("https://exemplo.com/artigo"))
         #expect(try !chain("https://pt.wikipedia.org/wiki/Gato"))

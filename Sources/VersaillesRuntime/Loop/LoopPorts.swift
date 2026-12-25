@@ -193,8 +193,16 @@ public struct RoutingContext: Sendable {
     var earlier: [RecentConversation.Exchange] = []
     /// The item the person chose when asked which (`ItemQuestion`), as it was when it was asked. Nil in every other request.
     var chosenItem: ItemButtonFinder.Item? = nil
+    /// This request made an item, and what is dictated goes in it: whether it is there is for the loop to say.
+    var writesInAnItem = false
+    /// How its list calls the line that "esse arquivo" is about, when `snapshot` hides that. For the grammar alone, never for a model.
+    var chosenName: String? = nil
+    /// The list was asked for that name already: without one, the request is for the model.
+    var isChosenNameAsked = false
     /// Asked before `screenImage` is sent anywhere; nil when there is nothing to ask.
     public var pictureCheck: ScreenPictureCheck? = nil
+    /// Nobody knows yet whom the words are for, and the model is asked again: its answer has no longer to come than the first one had.
+    var isInDoubt = false
     /// The answer already asked for on the screen right after the last action (`EarlyRoundPlanning`).
     public var earlyRound: EarlyPlannerRound? = nil
 
@@ -354,6 +362,8 @@ public struct StepGateContext: Sendable {
     public var isWebPage: Bool
     /// The application in front is the one this request opened (`SessionCoordinator`, never the model).
     public var frontApplicationWasOpenedByThisRequest = false
+    /// The last Cmd+C of this request was there (`SessionCoordinator`, never the model).
+    public var frontApplicationWasCopiedFromByThisRequest = false
     /// A password manager or a terminal was in front in the last minute (`TargetContext.followsSensitiveApplication`).
     public var followsSensitiveApplication = false
     /// The address of the link the step presses, read just now (`StepGateContextEnrichment.linkAddress`).
@@ -456,6 +466,13 @@ public struct StepGateContextEnrichment: Sendable {
     /// Those of `sensitiveFlows` that only a word in the name of the page suggests: the gate asks for them like for any
     /// other, and nothing said before is forgotten because of them.
     public var hintedFlows: Set<SensitiveFlow> = []
+    /// Those of `sensitiveFlows` whose word is surely only of a headline: a post, the news, a product, and nothing on the page that pays.
+    /// Words that may be for somebody else go to a model there, and on no other page about money. Whatever is in doubt is not here.
+    public var headlineFlows: Set<SensitiveFlow> = []
+    /// The window itself, a page or not, has a button that pays, a card, a balance, a bid or a bet (`MoneyOnScreen`), whatever its name. Words
+    /// that may be for somebody else stay on this Mac. The gate asks nothing because of it, and nothing is forgotten. Only looked for when
+    /// the window alone is asked about, and not under each step.
+    public var showsMoney = false
     public var expectedConfirmationTerms: [String]
     public var url: URL?
     /// True when the front app is a web page (a browser, or an app showing an `AXWebArea`), even when its
@@ -610,6 +627,10 @@ public protocol StepExecutor: Sendable {
     func pointerSurroundings() async -> PointerSurroundings
     /// Whether `element` is selected now or, of a text field, whether some text is selected in it. Nil when the application does not say.
     func isSelected(_ element: ScreenElement) async -> Bool?
+    /// What `list` itself says is chosen in it: how many, and what is read first in one of them. Nil when it does not say.
+    func selection(in list: ScreenElement) async -> ElementSelection?
+    /// Whether the menu of `app` offers to take back something it has just deleted.
+    func offersToUndoADeletion(in app: AppRef) async -> Bool
     /// Whether a continuous scroll goes on by `glide` after a first whole step.
     var glidesScrolls: Bool { get }
     /// One more small turn of the wheel where the last whole step turned it. `checksWindow`: only while the window of
@@ -632,6 +653,9 @@ public protocol StepExecutor: Sendable {
 }
 
 public extension StepExecutor {
+    /// Default for executors that ask the application nothing.
+    func selection(in list: ScreenElement) async -> ElementSelection? { nil }
+
     /// Default for executors that check neither where a drag ends nor the application in front.
     func executeStep(
         _ step: ActionStep,
@@ -692,6 +716,9 @@ public extension StepExecutor {
 
     /// Default for executors that read no element.
     func isSelected(_ element: ScreenElement) async -> Bool? { nil }
+
+    /// Default for executors that press no menu.
+    func offersToUndoADeletion(in app: AppRef) async -> Bool { false }
 
     /// Default for executors that only run whole steps.
     var glidesScrolls: Bool { false }

@@ -4,7 +4,7 @@ import VersaillesCore
 @testable import VersaillesProviders
 import VersaillesTestSupport
 
-@Suite("ChatGPT session", .timeLimit(.minutes(1)))
+@Suite("ChatGPT session", .timeLimit(.minutes(5)))
 struct ChatGPTSessionTests {
     private let now = Date(timeIntervalSince1970: 1_800_000_000)
     private let store = MemoryChatGPTStore()

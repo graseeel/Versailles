@@ -33,6 +33,7 @@ struct EarlyRoundTests {
         }
         await session.run()
         #expect(session.writer.requests.count == 2)
+        #expect(await waitUntil { await session.executor.executedSteps.count == 2 }, "both steps ran")
         let steps = await session.executor.executedSteps
         #expect(steps.map { LoopDiagnostics.verb(of: $0.action) } == ["click", "click"])
         #expect(steps.last?.provenance?.snapshotGeneration == 3, "planned on the screen that was confirmed")
@@ -51,8 +52,11 @@ struct EarlyRoundTests {
         }
         await session.run()
         #expect(session.writer.requests.count == 3)
-        #expect(await session.executor.executedSteps.last?.action == .click(
-            target: .element(ElementID(rawValue: "c")), button: .left, count: 1))
+        // The last step of the round asked again on the screen in front, however late it executes.
+        #expect(await waitUntil {
+            let steps = await session.executor.executedSteps
+            return steps.count == 2 && steps.last?.action == .click(target: .element(ElementID(rawValue: "c")), button: .left, count: 1)
+        }, "the step of the new screen ran")
         #expect(await session.executor.executedSteps.count == 2, "no step of the early answer ran")
         #expect(session.early == ["early round=1 used=no reason=request savedMs=0 wastedCalls=1"])
     }
@@ -127,6 +131,7 @@ struct EarlyRoundTests {
         }
         await session.run()
         #expect(session.writer.requests.count == 2)
+        #expect(await waitUntil { await session.executor.executedSteps.count == 1 }, "the first step ran")
         #expect(await session.executor.executedSteps.count == 1)
     }
 
@@ -143,6 +148,19 @@ struct EarlyRoundTests {
         await session.run()
         // A call that had been made would have its line, used or not.
         #expect(session.early.isEmpty, "\(session.early)")
+    }
+
+    @Test("no early call after the press that is all that was asked for", arguments: ["clica nesse negócio aqui", "click this thing here"])
+    func notAskedAfterTheOnePress(request: String) async throws {
+        let session = makeSession(["click @a\n", "done\n"])
+        await session.observer.onWait { early in
+            #expect(await waitUntil { session.log.lines.contains { $0.hasPrefix("call ") && $0.contains("round=0 ") } })
+            early(.screen(reading(third, 2)))
+            return reading(third, 3)
+        }
+        await session.run(request)
+        #expect(session.early.isEmpty, "\(session.early)")
+        #expect(session.writer.requests.count == 1, "the press did it")
     }
 
     // MARK: - A request to play: the sound has a moment to start after each click
@@ -180,6 +198,7 @@ struct EarlyRoundTests {
         }
         await session.run(request)
         #expect(session.writer.requests.count == 2)
+        #expect(await waitUntil { await session.executor.executedSteps.count == 1 }, "the first step ran")
         #expect(await session.executor.executedSteps.count == 1, "no step of the early answer ran")
         #expect(session.early == ["early round=1 used=no reason=turnEnded savedMs=0 wastedCalls=1"])
         #expect(await session.overlay.states.filter { $0.0 == .error }.isEmpty)

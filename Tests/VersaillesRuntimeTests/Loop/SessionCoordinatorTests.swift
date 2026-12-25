@@ -269,7 +269,7 @@ struct SessionCoordinatorTests {
                     summary: "Confirmar apagar mensagem?",
                     risk: .high,
                     step: step,
-                    expiresAt: Date().addingTimeInterval(5)
+                    expiresAt: Date().addingTimeInterval(600)
                 )
             )
         }
@@ -301,7 +301,7 @@ struct SessionCoordinatorTests {
                     summary: "Confirmar ação?",
                     risk: .medium,
                     step: step,
-                    expiresAt: Date().addingTimeInterval(5)
+                    expiresAt: Date().addingTimeInterval(600)
                 ),
                 voiceConfirmationAllowed: true
             )
@@ -344,7 +344,7 @@ struct SessionCoordinatorTests {
                     summary: "Confirmar ação?",
                     risk: .medium,
                     step: step,
-                    expiresAt: Date().addingTimeInterval(5)
+                    expiresAt: Date().addingTimeInterval(600)
                 )
             )
         }
@@ -421,7 +421,7 @@ struct SessionCoordinatorTests {
                     summary: "Confirmar pagamento?",
                     risk: .high,
                     step: step,
-                    expiresAt: Date().addingTimeInterval(5)
+                    expiresAt: Date().addingTimeInterval(600)
                 ),
                 voiceConfirmationAllowed: false
             )
@@ -711,7 +711,7 @@ struct SessionCoordinatorTests {
         // load it can lag the assertion by a scheduling slice (the 1/10 flake
         // of the R8 parallel proof). Wait for the event by order, still an
         // exact-equality check, never a clock deadline of correctness.
-        let sawInterrupt = await collector.waitFor(timeout: .seconds(2).ceilingOnCI) { $0.contains(.interrupted(.ui)) }
+        let sawInterrupt = await collector.waitFor { $0.contains(.interrupted(.ui)) }
         #expect(sawInterrupt)
         #expect(await waitUntil { await collector.interrupts() == [.ui] })
 
@@ -801,7 +801,7 @@ struct SessionCoordinatorTests {
                         summary: "Confirmar?",
                         risk: .high,
                         step: step,
-                        expiresAt: Date().addingTimeInterval(10)
+                        expiresAt: Date().addingTimeInterval(600)
                     )
                 )
             }

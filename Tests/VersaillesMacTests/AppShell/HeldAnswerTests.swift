@@ -55,8 +55,10 @@ struct HeldAnswerTests {
     private actor Executor: StepExecutor {
         private(set) var at: ContinuousClock.Instant?
         private(set) var steps = 0
+        /// The ones of a request that works by itself (`Router.work`).
+        private(set) var ownSteps = 0
         func executeStep(_ step: ActionStep, approvedTarget: ScreenElement?) async -> ActionExecutionResult {
-            steps += 1
+            if step.action == Router.ownStep { ownSteps += 1 } else { steps += 1 }
             at = at ?? .now
             return ActionExecutionResult(step: step, outcome: .success, duration: .zero, effectApplied: true)
         }
@@ -67,6 +69,7 @@ struct HeldAnswerTests {
     private struct Gate: StepGate {
         let reason: SafetyReason
         func evaluate(step: ActionStep, context: StepGateContext) async -> StepGateDecision {
+            if step.action == Router.ownStep { return .allow }
             let summary = reason == .possibleDataLoss ? "Clicar no botão “Fechar”?" : "Clicar no botão “Enviar”?"
             let evaluation = SafetyEvaluation(
                 verdict: .confirm, risk: reason == .possibleDataLoss ? .medium : .high, reasons: [reason], summary: summary,
@@ -82,12 +85,52 @@ struct HeldAnswerTests {
     private actor Router: TurnRouter {
         private let steps: Int
         init(steps: Int = 1) { self.steps = steps }
+        /// Requests that stay with the router until `letGo`, and the ones that another cut short there.
+        private var held: Set<String> = []
+        private(set) var cutShort: [String] = []
+        func hold(_ request: String) { held.insert(request) }
+        func letGo(_ request: String) { held.remove(request) }
+        /// Requests that do a step at once, which asks for nothing, and another one when they are let go.
+        static let ownStep = Action.openApplication(name: "Fotos")
+        private var working: Set<String> = []
+        func work(on request: String) { working.insert(request); held.insert(request) }
+        private func isHeld(_ request: String) -> Bool { held.contains(request) }
+        /// Requests that ask, though they are not the first.
+        private var asking: Set<String> = []
+        func ask(on request: String) { asking.insert(request) }
+        /// Runs as a request gets here, before anything else is made of it.
+        private var arrival: (request: String, run: @Sendable () -> Void)?
+        func when(_ request: String, _ run: @escaping @Sendable () -> Void) { arrival = (request, run) }
         private(set) var requests: [String] = []
+        /// The same, with the ones that the pause of a speech handed over before its final marked.
+        private(set) var arrivals: [String] = []
         func route(transcript: Transcript, context: RoutingContext) async throws -> TurnRoute {
             requests.append(transcript.text)
+            arrivals.append(transcript.providerID == LiveSpeechCoordinator.clauseProviderID ? "pause: \(transcript.text)" : transcript.text)
             let first = requests.count == 1
-            return .planner(stream: AsyncThrowingStream { [count = steps] steps in
-                for _ in 0..<(first ? count : 0) {
+            if arrival?.request == transcript.text { arrival?.run(); arrival = nil }
+            if working.contains(transcript.text) {
+                let text = transcript.text
+                return .planner(stream: AsyncThrowingStream { steps in
+                    let work = Task {
+                        defer { if Task.isCancelled { self.cutShort.append(text) } }
+                        steps.yield(.action(ActionStep(id: UUID(), action: Self.ownStep, risk: .low, origin: .planner)))
+                        while self.isHeld(text) { try await Task.sleep(for: .milliseconds(5)) }
+                        steps.yield(.action(ActionStep(id: UUID(), action: Self.ownStep, risk: .low, origin: .planner)))
+                        steps.yield(.control(.done))
+                        steps.finish()
+                    }
+                    steps.onTermination = { if case .cancelled = $0 { work.cancel() } }
+                })
+            }
+            while held.contains(transcript.text) {
+                do { try await Task.sleep(for: .milliseconds(5)) } catch {
+                    cutShort.append(transcript.text)
+                    throw error
+                }
+            }
+            return .planner(stream: AsyncThrowingStream { [count = asking.contains(transcript.text) ? 1 : first ? steps : 0] steps in
+                for _ in 0..<count {
                     steps.yield(.action(ActionStep(id: UUID(), action: .openApplication(name: "Notas"), risk: .low, origin: .planner)))
                 }
                 steps.yield(.control(.done))
@@ -121,6 +164,26 @@ struct HeldAnswerTests {
                 while self.now < deadline { try await Task.sleep(for: .milliseconds(10)) }
             })
         }
+        private var asleep: [UUID: ContinuousClock.Instant] = [:]
+        /// Whether somebody's time came and they did not wake up yet.
+        var isWaking: Bool { lock.withLock { asleep.values.contains { $0 <= time } } }
+        /// The same for how long the words being said stood still.
+        var speech: SpeechTime {
+            SpeechTime(now: { self.now }, sleep: { duration in
+                let id = UUID(), deadline = self.now.advanced(by: duration)
+                self.lock.withLock { self.asleep[id] = deadline }
+                defer { self.lock.withLock { self.asleep[id] = nil } }
+                while self.now < deadline { try await Task.sleep(for: .milliseconds(5)) }
+            })
+        }
+    }
+
+    /// A question's identity, given once.
+    private final class SharedID: @unchecked Sendable {
+        private let lock = NSLock()
+        private var id: UUID?
+        func set(_ id: UUID?) { lock.withLock { self.id = id } }
+        func take() -> UUID? { lock.withLock { defer { id = nil }; return id } }
     }
 
     private final class Seen {
@@ -138,14 +201,14 @@ struct HeldAnswerTests {
         let controller: InvocationPanelController
         let model = InvocationPanelModel()
         let overlay = NotchOverlay(reduceMotion: { true })
-        let executor = Executor(), router: Router, seen = Seen(), time = SessionTime()
+        let executor = Executor(), router: Router, seen = Seen(), time = SessionTime(), journal = ActionJournal()
 
         init(_ reason: SafetyReason = .send, playing: Bool = false, asks: Bool = true, questions: Int = 1) async {
             router = Router(steps: questions)
             let pipeline = VoicePipeline(dependencies: .init(audioInput: FakeAudioInput(), speechToText: FakeSpeechToText()))
             session = SessionCoordinator(
                 dependencies: .init(router: router, gate: Gate(reason: reason), executor: executor, observer: Screen(),
-                                    voice: pipeline, overlay: overlay, journal: ActionJournal(), eventBus: EventBus(),
+                                    voice: pipeline, overlay: overlay, journal: journal, eventBus: EventBus(),
                                     mediaPlayback: Playback(playing: playing)),
                 configuration: .init(silentMode: true, reopenListeningOnAsk: false, answerShortcut: "Fn+Control"),
                 applicationResolver: nil, timeSource: time.source)
@@ -479,24 +542,28 @@ struct HeldAnswerTests {
 
     // MARK: An open conversation
 
-    /// The person opened the microphone, asked, and the question is on the screen.
-    private func conversation(_ bench: Bench, playing: Bool = false, measured: MeasuredVoice? = nil) async -> (InvocationPanelController, Voice) {
+    /// The person opened the microphone, asked, and the question is on the screen. `first`: what they asked for, nil for nothing yet.
+    private func conversation(
+        _ bench: Bench, asks: Bool = true, first: String? = "fecha o documento por favor e avisa", speechTime: SpeechTime = SpeechTime(),
+        playing: @escaping () -> Bool = { false }, measured: @escaping () -> MeasuredVoice? = { nil }, isRequest: @escaping (String) -> Bool = { _ in true }
+    ) async -> (InvocationPanelController, Voice) {
         let voice = Voice(nil)
         let controller = InvocationPanelController(
             model: InvocationPanelModel(), voice: voice, coordinator: InvocationCoordinatorAdapter(session: bench.session),
             // On the real clock a stalled machine took longer than the microphone's limit: the pill failed, and no words were taken.
             idleTimeout: UnexercisedClocks.idleTimeout, voiceLimit: UnexercisedClocks.voiceLimit,
-            watchdogSleep: UnexercisedClocks.watchdogSleep,
+            watchdogSleep: UnexercisedClocks.watchdogSleep, speechTime: speechTime,
             // The app in front is the test's, not the one somebody is using on this Mac.
             present: {}, dismiss: {}, announce: { _ in }, frontmostApplication: { "com.apple.finder" },
             frontmostLimit: UnexercisedClocks.frontmostLimit)
         let fastPath = RoutingServices(registry: ProviderRegistry(), applications: InstalledAppsCatalog(initialApps: [])).fastPath
         controller.configureLiveSpeech(fastPath: fastPath)
-        controller.configureConversation(window: .seconds(600), soundPlaying: { playing }, isRequest: { _, _ in true }, measure: { _ in measured })
+        controller.configureConversation(window: .seconds(600), soundPlaying: playing, isRequest: { words, _ in isRequest(words) }, measure: { _ in measured() })
         controller.open(mode: .voiceOnly)
         await Self.until { await voice.starts == 1 }
-        voice.hear("fecha o documento por favor e avisa", final: true)
-        await Self.until { bench.overlay.isAsking }
+        guard let first else { return (controller, voice) }
+        voice.hear(first, final: true)
+        await Self.until { asks ? bench.overlay.isAsking : await bench.router.requests.count == 1 }
         return (controller, voice)
     }
 
@@ -507,7 +574,7 @@ struct HeldAnswerTests {
     ])
     func answeringInAConversation(words: String, playing: Bool, measured: MeasuredVoice?, steps: Int) async {
         let bench = await Bench(.possibleDataLoss, playing: playing, asks: false)
-        let (controller, voice) = await conversation(bench, playing: playing, measured: measured)
+        let (controller, voice) = await conversation(bench, playing: { playing }, measured: { measured })
         #expect(bench.overlay.isAsking)
         voice.hear(words)
         // Longer than a pause: a command said here would be waiting for the question's end by now.
@@ -522,17 +589,514 @@ struct HeldAnswerTests {
         await bench.session.stop()
     }
 
-    @Test("a request said over the question runs once, not again after it")
-    func aRequestInAConversation() async {
+    // MARK: One speech, one request
+
+    /// What reached the router after the first request, once `last` got there, or the listening pill gave up.
+    private func arrivals(_ bench: Bench, _ controller: InvocationPanelController, until last: String) async -> [String] {
+        await Self.until {
+            if controller.isShowingFailure || !controller.isActive { return true }
+            return await bench.router.arrivals.last == last
+        }
+        return await Array(bench.router.arrivals.dropFirst())
+    }
+
+    /// The pause of a speech hands its command to the queue, behind the question. The final goes to the session, past the queue. The
+    /// speech after it comes last: whatever was left in the queue would have run before it, however slow the machine is.
+    @Test("a request said over the question runs once, not again after it", arguments: [
+        ("tela cheia", "tela cheia", "tela cheia"), ("tela cheia", "Tela cheia, por favor.", "Tela cheia, por favor."),
+        ("manda oi pra Ana", "manda oi pra Ana", "manda oi pra Ana"),
+        // The final has the last word: the recognizer heard better, or the person took it back.
+        ("tela cheia", "vai para o topo", "vai para o topo"), ("tela cheia", "tela cheia, não, minimiza", "tela cheia, não, minimiza"),
+    ])
+    func aRequestInAConversation(pause: String, final: String, request: String) async {
         let bench = await Bench(.possibleDataLoss, asks: false)
         let (controller, voice) = await conversation(bench)
-        voice.hear("tela cheia", pause: true)
-        try? await Task.sleep(for: .milliseconds(900))
+        voice.hear(pause, pause: true)
+        voice.hear(final, final: true)
+        await Self.until { await bench.router.requests.count >= 2 }
+        voice.hear("rola para baixo", pause: true)
+        voice.hear("rola para baixo", final: true)
+        let arrived = await arrivals(bench, controller, until: "pause: rola para baixo")
+        #expect(arrived == [request, "pause: rola para baixo"], "what reached the router: \(arrived)")
+        #expect(!controller.isShowingFailure, "the next speech is not compared with that one")
+        #expect(await bench.executor.steps == 0)
+        controller.cancel()
+        await bench.session.stop()
+    }
+
+    @Test("a command that nobody marked as a pause does not run when its time comes, after the final took the question's place")
+    func thePauseThatComesTooLate() async {
+        let clock = SessionTime()
+        let bench = await Bench(.possibleDataLoss, asks: false)
+        let (controller, voice) = await conversation(bench, speechTime: clock.speech)
+        voice.hear("tela cheia")
         voice.hear("tela cheia", final: true)
         await Self.until { await bench.router.requests.count >= 2 }
-        try? await Task.sleep(for: .milliseconds(500))
-        #expect(await bench.router.requests.dropFirst() == ["tela cheia"])
+        // The words stood still, and then were a pause.
+        for _ in 0..<2 {
+            clock.pass(LiveSpeechSegmenter.pauseDelay)
+            await Self.until { !clock.isWaking }
+        }
+        voice.hear("rola para baixo", pause: true)
+        voice.hear("rola para baixo", final: true)
+        let arrived = await arrivals(bench, controller, until: "pause: rola para baixo")
+        #expect(arrived == ["tela cheia", "pause: rola para baixo"], "what reached the router: \(arrived)")
+        controller.cancel()
+        await bench.session.stop()
+    }
+
+    @Test("the question is gone while the final is on its way: the request still runs once")
+    func theQuestionEndsMeanwhile() async {
+        let bench = await Bench(.possibleDataLoss, asks: false)
+        let session = bench.session, seen = bench.seen
+        let question = SharedID()
+        let (controller, voice) = await conversation(bench, playing: {
+            // Read as the final is marked, on its way to the session: the button is pressed right then.
+            guard let id = question.take() else { return false }
+            let pressed = DispatchSemaphore(value: 0)
+            Task.detached { await session.resolveConfirmation(id: id, approved: false); pressed.signal() }
+            pressed.wait()
+            seen.closed += 1
+            return false
+        })
+        voice.hear("tela cheia", pause: true)
+        await Self.until { controller.waitingClausesForTesting == 1 }
+        question.set(await session.pendingQuestion)
+        voice.hear("tela cheia", final: true)
+        await Self.until { await bench.router.requests.count >= 2 && seen.closed == 1 }
+        voice.hear("rola para baixo", pause: true)
+        voice.hear("rola para baixo", final: true)
+        let arrived = await arrivals(bench, controller, until: "pause: rola para baixo")
+        #expect(arrived == ["tela cheia", "pause: rola para baixo"], "what reached the router: \(arrived)")
+        controller.cancel()
+        await bench.session.stop()
+    }
+
+    /// The command of the pause ran, and it is what asks. Its own final is not a second request over the question.
+    @Test("the final of the speech that asked does not take the place of its own question")
+    func theQuestionOfThisSpeech() async {
+        let bench = await Bench(.possibleDataLoss, asks: false)
+        let (controller, voice) = await conversation(bench, first: nil)
+        voice.hear("tela cheia", pause: true)
+        await Self.until { bench.overlay.isAsking }
+        voice.hear("Tela cheia.", final: true)
+        voice.hear("confirmar", final: true)
+        await Self.until {
+            if await bench.router.requests.count > 1 { return true }
+            return await bench.executor.steps == 1
+        }
+        #expect(await bench.executor.steps == 1, "the question was still there for its answer")
+        #expect(await bench.router.arrivals == ["pause: tela cheia"])
+        controller.cancel()
+        await bench.session.stop()
+    }
+
+    @Test("a yes in the same breath as the request approves nothing")
+    func aYesInTheSameBreath() async {
+        let bench = await Bench(.possibleDataLoss, asks: false)
+        let (controller, voice) = await conversation(bench, first: nil)
+        voice.hear("tela cheia", pause: true)
+        await Self.until { bench.overlay.isAsking }
+        voice.hear("tela cheia, confirmar", final: true)
+        await Self.until { await bench.router.requests.count == 2 }
         #expect(await bench.executor.steps == 0)
+        controller.cancel()
+        await bench.session.stop()
+    }
+
+    @Test("a final that may be a video's takes no question's place, and what was asked in silence still waits its turn")
+    func theSoundThatStartsMeanwhile() async {
+        let bench = await Bench(.possibleDataLoss, playing: true, asks: false)
+        var hasSound = false, answersRead = 0
+        let (controller, voice) = await conversation(bench, playing: { hasSound }, measured: { answersRead += 1; return nil })
+        voice.hear("tela cheia", pause: true)
+        await Self.until { controller.waitingClausesForTesting == 1 }
+        hasSound = true
+        voice.hear("tela cheia", final: true)
+        // Read only after that one: over sound, it is measured first.
+        voice.hear("confirmar", final: true)
+        await Self.until { answersRead == 1 }
+        #expect(controller.waitingClausesForTesting == 1)
+        #expect(bench.overlay.isAsking, "the question is still there")
+        if let id = await bench.session.pendingQuestion { await bench.session.resolveConfirmation(id: id, approved: true) }
+        await Self.until { await bench.router.requests.count == 2 }
+        #expect(await bench.router.arrivals.dropFirst() == ["pause: tela cheia"])
+        #expect(await bench.executor.steps == 1)
+        controller.cancel()
+        await bench.session.stop()
+    }
+
+    @Test("with no question, a final that changes a command still in the queue is the request", arguments: [
+        ("vai para o topo", ["vai para o topo"]), ("tela cheia", ["pause: tela cheia"]),
+    ])
+    func theFinalChangesWhatStillWaits(final: String, requests: [String]) async {
+        let bench = await Bench(.possibleDataLoss, asks: false, questions: 0)
+        await bench.router.hold("fecha o documento")
+        let (controller, voice) = await conversation(bench, asks: false, first: "fecha o documento")
+        voice.hear("tela cheia", pause: true)
+        await Self.until { controller.waitingClausesForTesting == 1 }
+        voice.hear(final, final: true)
+        voice.hear("rola para baixo", final: true)
+        await Self.until { controller.waitingRequestsForTesting >= 2 }
+        await bench.router.letGo("fecha o documento")
+        let arrived = await arrivals(bench, controller, until: "rola para baixo")
+        #expect(arrived == requests + ["rola para baixo"], "what reached the router: \(arrived)")
+        #expect(!controller.isShowingFailure, "nothing of it was done")
+        controller.cancel()
+        await bench.session.stop()
+    }
+
+    @Test("a request that waited since before the question does not cut short the one said over it, nor does the next one")
+    func anotherWaitsInTheQueue() async {
+        let bench = await Bench(.possibleDataLoss, asks: false)
+        await bench.router.hold("fecha o documento")
+        await bench.router.hold("vai para o topo")
+        let (controller, voice) = await conversation(bench, asks: false, first: "fecha o documento")
+        // Said while the first one still thinks.
+        voice.hear("tela cheia", final: true)
+        await Self.until { controller.waitingRequestsForTesting == 1 }
+        await bench.router.letGo("fecha o documento")
+        await Self.until { bench.overlay.isAsking }
+        voice.hear("vai para o topo", pause: true)
+        voice.hear("vai para o topo", final: true)
+        await Self.until { await bench.router.requests.count >= 2 }
+        voice.hear("rola para baixo", final: true)
+        await Self.until { controller.waitingRequestsForTesting == 2 || controller.waitingRequestsForTesting == 0 }
+        await bench.router.letGo("vai para o topo")
+        let arrived = await arrivals(bench, controller, until: "rola para baixo")
+        #expect(arrived == ["vai para o topo", "tela cheia", "rola para baixo"], "what reached the router: \(arrived)")
+        #expect(await bench.router.cutShort.isEmpty)
+        controller.cancel()
+        await bench.session.stop()
+    }
+
+    @Test("the same thing said twice, in two speeches, is two requests", arguments: [true, false])
+    func saidTwiceOnPurpose(overAQuestion: Bool) async {
+        let bench = await Bench(.possibleDataLoss, asks: false, questions: overAQuestion ? 1 : 0)
+        let (controller, voice) = await conversation(bench, asks: overAQuestion)
+        voice.hear("rola para baixo", pause: true)
+        voice.hear("rola para baixo", final: true)
+        await Self.until { await bench.router.requests.count >= 2 }
+        voice.hear("rola para baixo", pause: true)
+        voice.hear("rola para baixo", final: true)
+        await Self.until {
+            if controller.isShowingFailure { return true }
+            return await bench.router.requests.count >= 3
+        }
+        voice.hear("vai para o topo", final: true)
+        let arrived = await arrivals(bench, controller, until: "vai para o topo")
+        #expect(arrived.count == 3, "what reached the router: \(arrived)")
+        controller.cancel()
+        await bench.session.stop()
+    }
+
+    // MARK: A stop, and the request that took the question's place
+
+    @Test("a stop reaches the request that took the question's place, and nothing more of it is done", arguments: [
+        "pare", "Para.", "stop", "pode cancelar", "Chega, já entendi.", "can you cancel it",
+    ], [false, true])
+    func theStopReachesIt(words: String, afterAPause: Bool) async {
+        let bench = await Bench(.possibleDataLoss, asks: false)
+        await bench.router.work(on: "vai para o topo")
+        let (controller, voice) = await conversation(bench)
+        voice.hear("vai para o topo", final: true)
+        await Self.until { await bench.executor.ownSteps == 1 }
+        if afterAPause { voice.hear(words, pause: true) }
+        voice.hear(words, final: true)
+        // Before anything else is said, or that would be what cut it short.
+        await Self.until { await bench.router.cutShort == ["vai para o topo"] }
+        voice.hear("rola para baixo", final: true)
+        let arrived = await arrivals(bench, controller, until: "rola para baixo")
+        #expect(arrived == ["vai para o topo", "rola para baixo"], "what reached the router: \(arrived)")
+        await bench.router.letGo("vai para o topo")
+        #expect(await bench.executor.ownSteps == 1)
+        #expect(await bench.executor.steps == 0)
+        #expect(!bench.overlay.isAsking && !controller.isShowingFailure)
+        controller.cancel()
+        await bench.session.stop()
+    }
+
+    @Test("a stop said while the request is on its way to the session is for it too: it never starts", arguments: ["pare", "Para.", "stop", "pare já entendi"], [false, true])
+    func theStopOnTheWay(words: String, afterAPause: Bool) async {
+        let bench = await Bench(.possibleDataLoss, asks: false)
+        var says: (() -> Void)?
+        // Read as the final is marked, before the session has it.
+        let (controller, voice) = await conversation(bench, playing: { says?(); says = nil; return false })
+        if afterAPause {
+            voice.hear("tela cheia", pause: true)
+            await Self.until { controller.waitingClausesForTesting == 1 }
+        }
+        says = { voice.hear(words, final: true) }
+        voice.hear("tela cheia", final: true)
+        await Self.until { says == nil }
+        voice.hear("rola para baixo", final: true)
+        let arrived = await arrivals(bench, controller, until: "rola para baixo")
+        #expect(arrived == ["rola para baixo"], "what reached the router: \(arrived)")
+        #expect(await bench.executor.steps == 0)
+        #expect(!bench.overlay.isAsking, "nor does the one that asked go on")
+        controller.cancel()
+        await bench.session.stop()
+    }
+
+    @Test("a stop that comes while the session is taking the request in: it does not begin after the stop")
+    func theStopInTheMiddle() async {
+        let bench = await Bench(.possibleDataLoss, asks: false)
+        let (controller, voice) = await conversation(bench)
+        // The question that gives its place is written down before the request begins: the journal is busy until the stop is there.
+        let (busy, isBusy) = AsyncStream.makeStream(of: Void.self)
+        let stopped = DispatchSemaphore(value: 0), journal = bench.journal
+        Task.detached { await journal.keepBusy(from: isBusy, until: stopped) }
+        for await _ in busy { break }
+        voice.hear("vai para o topo", final: true)
+        await Self.until { await bench.session.pendingQuestion == nil }
+        voice.hear("pare", final: true)
+        await Self.until { await bench.session.state == .interrupted }
+        stopped.signal()
+        voice.hear("rola para baixo", final: true)
+        let arrived = await arrivals(bench, controller, until: "rola para baixo")
+        #expect(arrived == ["rola para baixo"], "what reached the router: \(arrived)")
+        controller.cancel()
+        await bench.session.stop()
+    }
+
+    @Test("words for a question that a stop closed on their way begin nothing")
+    func theStopGetsThereFirst() async throws {
+        let bench = await Bench(.possibleDataLoss)
+        let question = try #require(await bench.session.pendingQuestion)
+        await bench.session.interrupt(source: .voice, keepsMicrophone: true)
+        let now = Date()
+        let turn = await bench.session.handleAnswer(
+            Transcript(id: UUID(), text: "vai para o topo", isFinal: true, locale: "pt-BR", startedAt: now, updatedAt: now, providerID: "test",
+                       origin: .openMicrophone, conversation: .silence), to: question)
+        await turn?.value
+        #expect(turn == nil)
+        #expect(await bench.router.requests.count == 1)
+        await bench.end()
+    }
+
+    @Test("a stop said as the request gets to the router still reaches it")
+    func theStopAsItArrives() async {
+        let bench = await Bench(.possibleDataLoss, asks: false)
+        await bench.router.work(on: "vai para o topo")
+        let (controller, voice) = await conversation(bench)
+        await bench.router.when("vai para o topo") { voice.hear("pare", final: true) }
+        voice.hear("vai para o topo", final: true)
+        await Self.until { await bench.router.cutShort == ["vai para o topo"] }
+        voice.hear("rola para baixo", final: true)
+        let arrived = await arrivals(bench, controller, until: "rola para baixo")
+        #expect(arrived == ["vai para o topo", "rola para baixo"], "what reached the router: \(arrived)")
+        #expect(await bench.executor.ownSteps <= 1)
+        controller.cancel()
+        await bench.session.stop()
+    }
+
+    /// Who asked did not come from the conversation: the request was typed, and the microphone was opened over its question.
+    @Test("over the question of a typed request: the one that takes its place runs, a stop reaches it, and the next one waits for it", arguments: [true, false])
+    func theQuestionOfATypedRequest(stops: Bool) async {
+        let bench = await Bench(.possibleDataLoss)
+        await bench.router.work(on: "vai para o topo")
+        let (controller, voice) = await conversation(bench, first: nil)
+        #expect(bench.overlay.isAsking)
+        voice.hear("vai para o topo", final: true)
+        await Self.until { await bench.executor.ownSteps == 1 }
+        if stops {
+            voice.hear("pare", final: true)
+            await Self.until { await bench.router.cutShort == ["vai para o topo"] }
+        }
+        voice.hear("rola para baixo", final: true)
+        voice.hear("tela cheia", final: true)
+        if !stops {
+            await Self.until { controller.waitingRequestsForTesting == 2 }
+            #expect(await bench.router.cutShort.isEmpty)
+            await bench.router.letGo("vai para o topo")
+        }
+        let arrived = await arrivals(bench, controller, until: "tela cheia")
+        #expect(arrived == ["vai para o topo", "rola para baixo", "tela cheia"], "what reached the router: \(arrived)")
+        #expect(await bench.executor.ownSteps == (stops ? 1 : 2))
+        #expect(await bench.executor.steps == 0)
+        controller.cancel()
+        await bench.end()
+    }
+
+    @Test("a stop said over the question of a typed request closes it")
+    func theStopOverATypedOne() async {
+        let bench = await Bench(.possibleDataLoss)
+        let (controller, voice) = await conversation(bench, first: nil)
+        #expect(bench.overlay.isAsking)
+        voice.hear("pare", final: true)
+        await Self.until { !bench.overlay.isAsking }
+        #expect(await bench.executor.steps == 0)
+        #expect(await bench.router.requests.count == 1)
+        controller.cancel()
+        await bench.end()
+    }
+
+    /// The conversation asked for something before, so words that are no request are left alone, as "pode cancelar" is with nothing running.
+    @Test("a stop reaches a typed request, at work or with its question on the screen", arguments: [
+        "pare", "pode cancelar", "pare já entendi", "chega, já entendi",
+    ], [true, false])
+    func theStopOfATypedOne(words: String, asks: Bool) async {
+        let bench = await Bench(.possibleDataLoss, asks: false, questions: 0)
+        let (controller, voice) = await conversation(bench, asks: false, first: "tela cheia", isRequest: { $0 != words })
+        await Self.until { !controller.hasRequestRunningForTesting }
+        if asks { await bench.router.ask(on: "vai para o topo") } else { await bench.router.work(on: "vai para o topo") }
+        bench.controller.open(voiceSkippedInOnboarding: true)
+        bench.model.draft = "vai para o topo"
+        bench.model.submit()
+        await Self.until { asks ? bench.overlay.isAsking : await bench.executor.ownSteps == 1 }
+        voice.hear(words, final: true)
+        await Self.until { asks ? !bench.overlay.isAsking : await bench.router.cutShort == ["vai para o topo"] }
+        voice.hear("rola para baixo", final: true)
+        let arrived = await arrivals(bench, controller, until: "rola para baixo")
+        #expect(arrived == ["vai para o topo", "rola para baixo"], "what reached the router: \(arrived)")
+        #expect(await bench.executor.steps == 0)
+        #expect(await bench.executor.ownSteps == (asks ? 0 : 1))
+        controller.cancel()
+        await bench.end()
+    }
+
+    /// The words came with the shortcut held, and no answer: the conversation runs them in the place of the question.
+    @Test("a request said with the shortcut held over the question: a stop reaches it, and the next one waits for it",
+          arguments: [true, false], [true, false])
+    func theRequestOfTheShortcut(typedFirst: Bool, stops: Bool) async {
+        let bench = await Bench(.possibleDataLoss, asks: typedFirst)
+        await bench.router.work(on: "vai para o topo")
+        let (controller, voice) = typedFirst ? await conversation(bench, first: nil) : await conversation(bench)
+        #expect(bench.overlay.isAsking)
+        let now = Date()
+        #expect(controller.takeOver(with: Transcript(id: UUID(), text: "vai para o topo", isFinal: true, locale: "pt-BR", startedAt: now,
+                                                     updatedAt: now, providerID: "test", origin: .shortcut)))
+        await Self.until { await bench.executor.ownSteps == 1 }
+        if stops {
+            voice.hear("pare", final: true)
+            await Self.until { await bench.router.cutShort == ["vai para o topo"] }
+        }
+        voice.hear("rola para baixo", final: true)
+        voice.hear("tela cheia", final: true)
+        if !stops {
+            await Self.until { controller.waitingRequestsForTesting == 2 }
+            #expect(await bench.router.cutShort.isEmpty)
+            await bench.router.letGo("vai para o topo")
+        }
+        let arrived = await arrivals(bench, controller, until: "tela cheia")
+        #expect(arrived == ["vai para o topo", "rola para baixo", "tela cheia"], "what reached the router: \(arrived)")
+        #expect(await bench.executor.ownSteps == (stops ? 1 : 2), "stopped, or done to the end")
+        controller.cancel()
+        await bench.end()
+    }
+
+    /// "…" is where the person paused with the sentence still going on.
+    @Test("a stop and then another request: the second one runs, once", arguments: [
+        ["pare, rola para baixo"], ["pare…", "pare, rola para baixo"], ["pare", "rola para baixo"], ["pare…", "pare", "rola para baixo"],
+    ], [true, false])
+    func aStopAndAnother(said: [String], overTheQuestion: Bool) async {
+        let bench = await Bench(.possibleDataLoss, asks: false)
+        await bench.router.work(on: "vai para o topo")
+        let (controller, voice) = await conversation(bench)
+        if !overTheQuestion {
+            voice.hear("vai para o topo", final: true)
+            await Self.until { await bench.executor.ownSteps == 1 }
+        }
+        for words in said {
+            if words.hasSuffix("…") { voice.hear(String(words.dropLast()), pause: true) } else { voice.hear(words, final: true) }
+        }
+        voice.hear("tela cheia", final: true)
+        let arrived = await arrivals(bench, controller, until: "tela cheia")
+        #expect(arrived == (overTheQuestion ? [] : ["vai para o topo"]) + ["rola para baixo", "tela cheia"], "what reached the router: \(arrived)")
+        #expect(await bench.executor.ownSteps == (overTheQuestion ? 0 : 1))
+        #expect(await bench.executor.steps == 0)
+        controller.cancel()
+        await bench.session.stop()
+    }
+
+    enum Moment: CaseIterable { case overTheQuestion, running, afterAPause }
+
+    /// Who writes down what was heard seldom puts the comma.
+    @Test("a stop with talk after it stops, and the talk is no request", arguments: [
+        "Pare, já entendi.", "pare já entendi", "para tá bom assim", "para de rolar", "para para para", "stop that's fine",
+        "Cancela isso.", "cancela tudo", "cancela, por favor", "interrompe isso", "espera um pouco", "para o que você está fazendo", "cancel that", "hold on a second",
+    ], Moment.allCases)
+    func aStopAndTalk(words: String, moment: Moment) async {
+        let bench = await Bench(.possibleDataLoss, asks: false)
+        await bench.router.work(on: "vai para o topo")
+        let (controller, voice) = await conversation(bench, isRequest: { $0 != words })
+        if moment != .overTheQuestion {
+            voice.hear("vai para o topo", final: true)
+            await Self.until { await bench.executor.ownSteps == 1 }
+        }
+        if moment == .afterAPause { voice.hear(words, pause: true) }
+        voice.hear(words, final: true)
+        await Self.until { moment == .overTheQuestion ? !bench.overlay.isAsking : await bench.router.cutShort == ["vai para o topo"] }
+        voice.hear("rola para baixo", final: true)
+        let arrived = await arrivals(bench, controller, until: "rola para baixo")
+        #expect(arrived == (moment == .overTheQuestion ? [] : ["vai para o topo"]) + ["rola para baixo"], "what reached the router: \(arrived)")
+        #expect(await bench.executor.steps == 0)
+        controller.cancel()
+        await bench.session.stop()
+    }
+
+    /// "Cancela isso e abre o Notas" stops, and what was asked after it has its turn.
+    @Test("a longer stop and then another request", arguments: ["cancela o pedido e rola para baixo", "cancela o que você está fazendo e rola para baixo", "cancela isso, rola para baixo", "espera um pouco, rola para baixo", "para o que você está fazendo, rola para baixo", "cancel that, rola para baixo"], [true, false])
+    func aLongerStopAndAnother(words: String, overTheQuestion: Bool) async {
+        let bench = await Bench(.possibleDataLoss, asks: false)
+        await bench.router.work(on: "vai para o topo")
+        let (controller, voice) = await conversation(bench)
+        if !overTheQuestion {
+            voice.hear("vai para o topo", final: true)
+            await Self.until { await bench.executor.ownSteps == 1 }
+        }
+        voice.hear(words, final: true)
+        voice.hear("tela cheia", final: true)
+        let arrived = await arrivals(bench, controller, until: "tela cheia")
+        let asked = arrived.map { $0.hasPrefix("e ") ? String($0.dropFirst(2)) : $0 }
+        #expect(asked == (overTheQuestion ? [] : ["vai para o topo"]) + ["rola para baixo", "tela cheia"], "what reached the router: \(arrived)")
+        #expect(await bench.router.cutShort == (overTheQuestion ? [] : ["vai para o topo"]))
+        controller.cancel()
+        await bench.session.stop()
+    }
+
+    @Test("words that only begin like a stop wait for their turn, and what runs goes on", arguments: [
+        "cancela a reunião de amanhã", "cancela o alarme", "cancel the alarm", "pausa", "para trás", "espera que eu vou te mostrar",
+        "cancela o pedido 12", "cancela a minha assinatura", "pode cancelar o pedido 12", "cancel my order", "cancel the 3 pm meeting",
+        "para baixo", "para o topo", "para a próxima aba", "para, o vídeo", "para de seguir a Ana Luz", "pare o cronômetro", "pare, o cronômetro",
+        "para mim abre o Safari", "stop the timer", "stop sharing",
+    ])
+    func whatIsNoStop(words: String) async {
+        let bench = await Bench(.possibleDataLoss, asks: false)
+        await bench.router.work(on: "vai para o topo")
+        let (controller, voice) = await conversation(bench)
+        voice.hear("vai para o topo", final: true)
+        await Self.until { await bench.executor.ownSteps == 1 }
+        voice.hear(words, final: true)
+        voice.hear("rola para baixo", final: true)
+        await Self.until { controller.waitingRequestsForTesting == 2 }
+        await bench.router.letGo("vai para o topo")
+        await Self.until { await bench.executor.ownSteps == 2 }
+        #expect(await bench.router.cutShort.isEmpty)
+        controller.cancel()
+        await bench.session.stop()
+    }
+
+    /// The rule of any stop: a command of a pause that did not start is dropped, and a whole request said before still has its turn.
+    @Test("what waited since before the question follows the same rule when a stop reaches the one that took its place")
+    func whatWaitedBefore() async {
+        let bench = await Bench(.possibleDataLoss, asks: false)
+        await bench.router.hold("fecha o documento")
+        await bench.router.work(on: "vai para o topo")
+        let (controller, voice) = await conversation(bench, asks: false, first: "fecha o documento")
+        voice.hear("tela cheia", pause: true)
+        await Self.until { controller.waitingClausesForTesting == 1 }
+        voice.hear("tela cheia", final: true)
+        voice.hear("rola para baixo", final: true)
+        await Self.until { controller.waitingRequestsForTesting == 3 }
+        await bench.router.letGo("fecha o documento")
+        await Self.until { bench.overlay.isAsking }
+        voice.hear("vai para o topo", final: true)
+        await Self.until { await bench.executor.ownSteps == 1 }
+        voice.hear("pare", final: true)
+        let arrived = await arrivals(bench, controller, until: "rola para baixo")
+        #expect(arrived == ["vai para o topo", "rola para baixo"], "what reached the router: \(arrived)")
+        #expect(await bench.executor.ownSteps == 1)
         controller.cancel()
         await bench.session.stop()
     }
@@ -580,5 +1144,13 @@ struct HeldAnswerTests {
     @Test(arguments: [("Fn+Control", "Fn+Control"), ("Option+Space", "Option+\(ShortcutRules.space)"), ("Ctrl+Cmd+k", "⌃⌘K"), ("Control+Option+Space", "⌃⌥\(ShortcutRules.space)")])
     func theShortcutInASentence(stored: String, written: String) {
         #expect(ShortcutRules.written(stored) == written)
+    }
+}
+
+private extension ActionJournal {
+    /// Whoever writes here waits until `end`.
+    func keepBusy(from beginning: AsyncStream<Void>.Continuation, until end: DispatchSemaphore) {
+        beginning.yield()
+        end.wait()
     }
 }

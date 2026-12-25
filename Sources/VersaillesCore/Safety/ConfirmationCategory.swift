@@ -92,6 +92,7 @@ public enum ConfirmationCategoryPolicy {
                 // Delete on a list item: Notes and Mail keep what it removes ("Apagadas Recentemente", Lixo).
                 return .deleteRecoverably
             }
+            if case let .performElementAction(_, name) = action, AskedDeletion.deletes(name) { return .deleteRecoverably }
             if case let .press(combo) = action, combo.modifiers == [.command] {
                 switch combo.key {
                 case "w", "q", "d": return .closeOrQuit   // Cmd+D is "Don't Save" in a save sheet.
@@ -186,10 +187,11 @@ public enum ConfirmationCategoryPolicy {
     static let asksWhenCalledInSilence: Set<SafetyReason> = sendingAndPaying
     static let sendingAndPaying: Set<SafetyReason> = [.send, .submit, .sharing, .payment, .purchase]
 
-    /// Whether a step that would run waits for a question because of who may have asked for it.
+    /// Whether a step that would run waits for a question because of who may have asked for it. `isSuspected`: the screen may be giving orders.
     static func asks(
         _ step: ActionStep, askedBy speaker: RequestSpeaker, reasons: [SafetyReason], context: SafetyContext,
-        requestText: String? = nil, calledInSilence: Set<SafetyReason> = asksWhenCalledInSilence, asksWithoutShortcut: Bool = true
+        requestText: String? = nil, calledInSilence: Set<SafetyReason> = asksWhenCalledInSilence, asksWithoutShortcut: Bool = true,
+        isSuspected: Bool = false
     ) -> Bool {
         // With something playing, the name of the button may be an advertisement's.
         if speaker != .loudspeaker, SubscriptionButton.onlyOpensThePlan(step, reasons: reasons, context: context, requestText: requestText) { return false }
@@ -199,14 +201,17 @@ public enum ConfirmationCategoryPolicy {
         // The person chose not to be asked: somebody near the Mac sends and publishes like the shortcut.
         if !asksWithoutShortcut, speaker == .caller || speaker == .anyone, onlyReachesOthers(step, reasons: reasons, context: context) {
             return speaker == .anyone
-                && asksWhenAnyoneMayHaveSpoken(step, askedBy: speaker, reasons: reasons.filter { !reachingOthers.contains($0) }, context: context)
+                && asksWhenAnyoneMayHaveSpoken(
+                    step, askedBy: speaker, reasons: reasons.filter { !reachingOthers.contains($0) }, context: context, requestText: requestText)
         }
         return switch speaker {
         case .person: false
         case .caller: !calledInSilence.isDisjoint(with: reasons)
-        case .anyone, .overheard: asksWhenAnyoneMayHaveSpoken(step, askedBy: speaker, reasons: reasons, context: context)
+        case .anyone, .overheard:
+            asksWhenAnyoneMayHaveSpoken(step, askedBy: speaker, reasons: reasons, context: context, requestText: requestText, isSuspected: isSuspected)
         case .loudspeaker:
-            asksWhenAnyoneMayHaveSpoken(step, askedBy: speaker, reasons: reasons, context: context) || mayCommitUnseen(step, context: context)
+            asksWhenAnyoneMayHaveSpoken(step, askedBy: speaker, reasons: reasons, context: context, requestText: requestText)
+                || mayCommitUnseen(step, context: context)
         }
     }
 
@@ -224,19 +229,19 @@ public enum ConfirmationCategoryPolicy {
     /// Whether a step waits for a question when its request may have come from a loudspeaker: it sends, publishes,
     /// pays, buys, approves, deletes, quits, signs out, leaves without saving, copies, cuts or pastes; it accepts,
     /// calls, joins, blocks or replaces; it types over what a field holds or into a payment's, or puts a text in the place of
-    /// another, unless that one is the assistant's own and the words were for it; or it hands an address to an app that is no
-    /// browser (`tel:`). Clicking, typing, opening, scrolling, playing, searching and closing a window or a tab do not.
+    /// another, unless all of that one stays in it, or the words were for it and that one is the assistant's own or was to change;
+    /// or it hands an address to an app that is no browser (`tel:`). Clicking, typing, opening, scrolling, playing, searching and closing a window or a tab do not.
     ///
     /// Judged by what the step does, not by its category: a step of the local grammar runs with reasons that fit no
     /// category, and those are asked too.
     private static func asksWhenAnyoneMayHaveSpoken(
-        _ step: ActionStep, askedBy speaker: RequestSpeaker, reasons: [SafetyReason], context: SafetyContext
+        _ step: ActionStep, askedBy speaker: RequestSpeaker, reasons: [SafetyReason], context: SafetyContext, requestText: String?, isSuspected: Bool = false
     ) -> Bool {
         let own = Set(reasons).subtracting(contextReasons)
         if !own.isDisjoint(with: lastingReasons) { return true }
         if own.contains(.possibleDataLoss) { return !closesOnlyASurface(step.action, target: context.target) }
         if SafetyTextAnalysis.isPasteInvocation(step.action, element: context.target.element) { return true }
-        if changesWhatThePersonFilledIn(step, field: context.target.element, askedBy: speaker) { return true }
+        if changesWhatThePersonFilledIn(step, field: context.target.element, askedBy: speaker, requestText: requestText, isSuspected: isSuspected) { return true }
         if case let .openURL(url) = step.action {
             return !SafetyTextAnalysis.isOrdinaryWebURL(url)
         }
@@ -249,7 +254,9 @@ public enum ConfirmationCategoryPolicy {
 
     /// Typing over what a field holds, or into one that says how much is paid and to whom: the person may send it later
     /// without seeing that it changed. A search is typed over all the time.
-    private static func changesWhatThePersonFilledIn(_ step: ActionStep, field: ScreenElement?, askedBy speaker: RequestSpeaker) -> Bool {
+    private static func changesWhatThePersonFilledIn(
+        _ step: ActionStep, field: ScreenElement?, askedBy speaker: RequestSpeaker, requestText: String?, isSuspected: Bool
+    ) -> Bool {
         guard let field, !SafetyTextAnalysis.isSearchField(field) else { return false }
         let takesSome: Bool
         switch step.action {
@@ -257,9 +264,12 @@ public enum ConfirmationCategoryPolicy {
         case .setValue: takesSome = step.replacesFieldText || step.takesOnlyItsOwnText
         default: return false
         }
-        // What the assistant has just written is no work of the person's: whoever talks to it may have it changed. Words that may be for
-        // somebody else, or a loudspeaker's, may not.
-        let isFree = step.takesOnlyItsOwnText && speaker == .anyone
+        // What the assistant wrote is no work of the person's, was sent to nobody, and Undo brings it back: words that may be for somebody else
+        // may change it too, unless the screen may be giving orders. A text of the person's is put as they ask, but not by those words. With
+        // all of what was there still in it, nothing is taken away: that is writing. What may be a loudspeaker's changes nothing.
+        let isItsOwn = step.takesOnlyItsOwnText && (speaker == .anyone || speaker == .overheard && !isSuspected)
+        let isFree = isItsOwn || speaker == .anyone && WrittenOver.isAsked(step, requestText: requestText)
+            || speaker != .loudspeaker && WrittenOver.keepsAll(step, field: field)
         // A value that was not read may be there.
         if takesSome, !isFree, field.value?.isEmpty != true { return true }
         return isPaymentDetail(field)
@@ -356,9 +366,17 @@ public enum ConfirmationCategoryPolicy {
         let asked = RequestIntent(requestText).acts
         guard isAPaste else { return asked.contains(.copy) }
         // "Colar" in a menu does not say which field takes the text.
-        guard asked.contains(.paste), case .press = step.action, let clipboard = context.clipboard,
+        guard case let .press(combo) = step.action, asked.contains(.paste) || asked.contains(.copy) && finishesACopyOfAFile(combo, target),
+              let clipboard = context.clipboard,
               !clipboard.containsSensitiveData, !clipboard.containsSecret else { return false }
         return !clipboard.hasLineBreak || !RiskClassifier.returnMayCommit(in: context)
+    }
+
+    /// In the Finder, "faz uma cópia desse arquivo" is Cmd+C and then Cmd+V: the second puts there what this same request has just copied, as
+    /// Cmd+D would. In a field it would write a name, a dialog may take the key, and with Option it moves the file.
+    private static func finishesACopyOfAFile(_ combo: KeyCombo, _ target: TargetContext) -> Bool {
+        combo.modifiers == [.command] && target.wasCopiedFromByThisRequest && target.app?.bundleID?.lowercased() == "com.apple.finder"
+            && target.dialogText == nil && !target.isInsideNotice && target.element.map { !writing.contains($0.role) } == true
     }
 
     private static let writing: Set<ElementRole> = [.textField, .textArea, .comboBox]
@@ -429,6 +447,9 @@ public enum ConfirmationCategoryPolicy {
             return asksToClose(step, target: context.target, intent: intent)
         case .deleteRecoverably where intent.deletesOnlyWords:
             return intent.categories.contains(category) && context.target.element.map { writing.contains($0.role) } == true
+        case .deleteRecoverably where intent.asksToDeleteAll && deletesAnItem(step.action, context.target.element):
+            // "Apaga todas as notas" may take more than whoever says it has in mind, one after another.
+            return false
         case .deleteRecoverably where !intent.acts.contains(.deleteRecoverably):
             return intent.acts.contains(.clear) && PermanentErasure.clears(context.target.element)
         case .payOrBuy where !intent.asksToPay && PaidFollow.pays(context.target):
@@ -437,6 +458,15 @@ public enum ConfirmationCategoryPolicy {
         case .payOrBuy, .deletePermanently, .deleteRecoverably, .copyAndPaste, .terminalAndSystemSettings,
              .passwordManagersAndInstallers:
             return intent.categories.contains(category)
+        }
+    }
+
+    /// Whether what goes is a thing kept on its own, and not some text: by the key, or by a way of its own. A button is pressed by its name.
+    private static func deletesAnItem(_ action: Action, _ element: ScreenElement?) -> Bool {
+        switch action {
+        case .press: element.map { !writing.contains($0.role) } == true
+        case let .performElementAction(_, name): AskedDeletion.deletes(name)
+        default: false
         }
     }
 
@@ -509,10 +539,17 @@ public enum ConfirmationCategoryPolicy {
     }
 
     /// Whether the personal data a step types (e-mail addresses, phone, CPF or other long numbers) is all in
-    /// the person's own words, so it was dictated, not taken from a page.
-    public static func isDictatedPersonalData(_ step: ActionStep, reasons: [SafetyReason], requestText: String?) -> Bool {
-        guard Set(reasons).subtracting(contextReasons) == [.personalDataInput],
-              let requestText, let payload = SafetyTextAnalysis.typedPayload(step.action) else { return false }
+    /// the person's own words, so it was dictated, not taken from a page. An address and a phone number said aloud ("arroba", "ponto",
+    /// "nove oito…") count in the field for them, in an ordinary form, and never with this Mac playing something.
+    public static func isDictatedPersonalData(
+        _ step: ActionStep, reasons: [SafetyReason], requestText: String?, target: TargetContext? = nil, speaker: RequestSpeaker = .loudspeaker
+    ) -> Bool {
+        let own = Set(reasons).subtracting(contextReasons)
+        guard let requestText, let payload = SafetyTextAnalysis.typedPayload(step.action) else { return false }
+        // Eleven digits in a row look like a CPF. A valid one was refused long before this.
+        if own == [.personalDataInput] || own == [.sensitiveDataInput], speaker != .loudspeaker, target?.sensitiveFlows.isEmpty == true,
+           SpokenData.isSaid(payload, for: target?.element, in: requestText) { return true }
+        guard own == [.personalDataInput] else { return false }
         let pieces = personalDataPieces(in: payload)
         guard !pieces.emails.isEmpty || !pieces.numbers.isEmpty else { return false }
         // Compared piece by piece (a number must be a whole number of the request, not a run of

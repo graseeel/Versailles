@@ -94,6 +94,22 @@ struct CalledVoiceIOTests {
         #expect(heard.measured == who && heard.conversation == (who == .room ? .playing : .silence) && heard.isJudgedRequest == (who == .room))
     }
 
+    @Test("an order nobody can tell who gave passes when what it is about is here", arguments: [MeasuredVoice.partly, .mixed, .loudspeaker, nil])
+    func whatIsHereMayTell(who: MeasuredVoice?) async throws {
+        let source = Source()
+        let voice = CalledVoiceIO(source, soundPlaying: { true }, isRequest: { words, playing in words != "e ele foi embora" && !playing },
+                                  measure: { _ in who }, isItsTargetHere: { words, measured in words != "abre o cofre" && measured == who })
+        var events = voice.events.makeAsyncIterator()
+        voice.goOn()
+        try await voice.startListening(locale: "pt-BR", format: format)
+        for words in ["e ele foi embora", "abre o cofre", "abre o navegador"] { source.say(words) }
+        source.input.finish()
+        let heard = await events.next()
+        guard who?.isInDoubt == true else { return #expect(heard == nil) }
+        guard case let .transcript(order)? = heard else { Issue.record("no transcript"); return }
+        #expect(order.text == "abre o navegador" && order.isJudgedRequest && order.conversation == .playing && order.measured == who)
+    }
+
     @Test("words heard while the person types do not reach the session")
     func typingWins() async throws {
         let source = Source(), typing = Flag(true)

@@ -63,6 +63,17 @@ struct WordsInDoubtTests {
         #expect(kept(in: room).isEmpty)
     }
 
+    @Test("a headline with a word of money keeps them from no model, and a bank does all the same")
+    func aHeadline() async {
+        let room = await room()
+        (room.flows, room.hinted, room.headlines) = ([.checkout], [.checkout], [.checkout])
+        _ = await room.say("que barulho foi esse", origin: .openMicrophone, goesOn: .perhaps)
+        #expect(room.model.requests.count == 1)
+        room.flows = [.checkout, .banking]
+        _ = await room.say("que barulho foi esse", origin: .openMicrophone, goesOn: .perhaps)
+        #expect(room.model.requests.count == 1)
+    }
+
     @Test("over a page only named like one the model is still not asked, and nothing is forgotten")
     func aPageOnlyNamedLikeOne() async {
         let room = await room()
@@ -88,6 +99,43 @@ struct WordsInDoubtTests {
         await harness.coordinator.runTurn(transcript: said)
         #expect(model.starts == 1, "the model is asked, with the window in front in words")
         #expect(model.images.isEmpty)
+    }
+
+    @Test("nor when an answer that could not be read is asked for again")
+    func whatIsBesideItStaysHereTheSecondTime() async {
+        let model = PausePlanner([.text("drag @e1 @e1\n"), .text("not-for-me\n")]), observer = FakeObserver()
+        await observer.setObservation(ObservationUpdate(
+            snapshot: LoopTestFixtures.snapshot(),
+            image: ImagePayload(data: Data([1]), mimeType: "image/png", pixelWidth: 10, pixelHeight: 10), generation: 1))
+        let router = Self.patientRouter(model)
+        let harness = LoopTestHarness(observer: observer, router: FakeTurnRouter(
+            routeHandler: { try await router.route(transcript: $0, context: $1) },
+            continueHandler: {
+                #expect($1.isInDoubt, "it has no longer to answer than the first had")
+                return try await router.continuePlanner(transcript: $0, context: $1)
+            }))
+        var said = LoopTestFixtures.transcript("mais uma também")
+        (said.origin, said.soundWhileSaid, said.goesOn) = (.openMicrophone, false, .perhaps)
+        await harness.coordinator.runTurn(transcript: said)
+        #expect(model.starts == 2 && model.images.isEmpty)
+        // It is told that nothing could be read, and may still say that they are for somebody else.
+        #expect(model.prompts.last?.contains("could be read") == true && model.prompts.last?.contains("WHOM <user> IS FOR") == true)
+        #expect(model.prompts.last?.contains("Words that are not for you are still not-for-me.") == true)
+    }
+
+    /// "Versailles, the coffee is over, open the site": a video says such things too, and only silence tells that somebody called.
+    @Test("a remark after the name, and the order only then, is no call over the sound of this Mac", arguments: [
+        (true, nil, false), (true, .room, true), (true, .silence, true), (false, nil, true),
+    ] as [(Bool, MeasuredVoice?, Bool)])
+    func anOrderPastARemarkOverSound(_ sound: Bool, _ measured: MeasuredVoice?, _ isHeard: Bool) async {
+        for text in ["acabou o café aqui em casa, abre o site do mercado.", "tô atrasado pra reunião, manda uma mensagem pro Caio."] {
+            let model = PausePlanner([.text("done\n")]), router = TurnRouterEngine(fastPath: FastPathEngine(), generator: model)
+            let harness = LoopTestHarness(router: FakeTurnRouter(routeHandler: { try await router.route(transcript: $0, context: $1) }))
+            var said = LoopTestFixtures.transcript(text)
+            (said.origin, said.soundWhileSaid, said.measured) = (.wakePhrase, sound, measured)
+            await harness.coordinator.runTurn(transcript: said)
+            #expect((model.starts > 0) == isHeard, "\(text)")
+        }
     }
 
     @Test("once the model takes them, what comes after the first step has the picture as any request")
@@ -266,6 +314,46 @@ struct WordsInDoubtTests {
         // Said to the assistant, they are answered here as always.
         #expect(await room.say(said, locale: locale).answers.isEmpty == false)
         #expect(room.model.requests.count == 1)
+    }
+
+    /// Some recognizers leave the "?" out, and the verb asks as well as any question word.
+    @Test("an answer is said when they ask something, with a question word or with none, and only then", arguments: [
+        ("tem como ver o preço", "pt-BR", true), ("conhece um sinônimo disso", "pt-BR", true), ("ficou caro, quanto custa o outro", "pt-BR", true),
+        ("know a shorter word for it", "en-US", true), ("is there a way to see the price", "en-US", true),
+        ("dá pra ver que cansou", "pt-BR", false), ("sabe, o jogo foi ontem", "pt-BR", false), ("tem dias que não dá", "pt-BR", false), ("it was so loud", "en-US", false),
+    ])
+    func whatIsAnswered(_ said: String, _ locale: String, _ isAnswered: Bool) async {
+        let room = Room(["answer \"R$ 40\""])
+        #expect(await room.say("nova aba").steps == ["press cmd+t"])
+        let told = await room.say(said, locale: locale, origin: .openMicrophone, goesOn: .perhaps)
+        #expect(room.model.requests.count == 1 && told.steps.isEmpty)
+        #expect(told.answers == (isAnswered ? ["R$ 40"] : []), "\(told.answers)")
+    }
+
+    /// The model sorts a joke as talk, and it is still what was asked for.
+    @Test("so it is when they order something that words fulfil, and not when they order anything else", arguments: [
+        ("me conta uma piada", "pt-BR", true), ("ficou comprido, resume em duas linhas", "pt-BR", true), ("inventa um nome pra esse gato", "pt-BR", true),
+        ("compara os dois pra mim", "pt-BR", true), ("vê se tem vaga amanhã", "pt-BR", true), ("me dá uma dica de presente", "pt-BR", true),
+        ("explain the second one again", "en-US", true), ("it's too long, sum it up for me", "en-US", true), ("suggest a shorter title", "en-US", true),
+        ("fecha a porta", "pt-BR", false), ("nossa, que frio", "pt-BR", false), ("fala sério", "pt-BR", false), ("diz pra ela que eu já vou", "pt-BR", false),
+        ("close the door", "en-US", false), ("tell her I'm late", "en-US", false),
+    ])
+    func whatIsTold(_ said: String, _ locale: String, _ isAnswered: Bool) async {
+        for sort in ["# fact", "# talk"] {
+            let room = Room([sort + "\nanswer \"O segundo é menor.\""])
+            #expect(await room.say("nova aba").steps == ["press cmd+t"])
+            let told = await room.say(said, locale: locale, origin: .openMicrophone, goesOn: .perhaps)
+            #expect(room.model.requests.count == 1 && told.steps.isEmpty)
+            #expect(told.answers == (isAnswered ? ["O segundo é menor."] : []), "\(sort): \(told.answers)")
+        }
+    }
+
+    @Test("asked for words, one that says it cannot is still for nobody", arguments: ["cannot \"Não consigo ler isso.\"", "answer \"Não sei.\"", "not-for-me"])
+    func whatIsNotTold(_ reply: String) async {
+        let room = Room([reply])
+        #expect(await room.say("nova aba").steps == ["press cmd+t"])
+        let told = await room.say("me explica o segundo", origin: .openMicrophone, goesOn: .perhaps)
+        #expect(room.model.requests.count == 1 && told.answers.isEmpty && told.steps.isEmpty && !room.shown.contains(.error))
     }
 
     /// Either they do not go on, or only the model says something back.

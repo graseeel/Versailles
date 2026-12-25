@@ -14,6 +14,8 @@ public enum ConfirmationQuestion {
     static let nameLimit = 60
     /// Longest part of a message shown before it is cut.
     static let messageLimit = 200
+    /// Fewest letters of a message that still tell one from another.
+    static let shortestExcerpt = 12
     /// Longest text the pill shows before the rest of the question. It has two lines, and who gets a message is not to be found
     /// by scrolling: a longer text goes last. In bytes, since an emoji takes the room of several letters and has as many bytes.
     static let leadingLimit = 30
@@ -47,8 +49,9 @@ public enum ConfirmationQuestion {
     ) -> String {
         let isEnglish = localizedText("pt", "en", languages) == "en"
         var context = context
-        if !quotesTheScreen, context.target.surroundings.selectedItems?.isNameHidden == true {
-            context.target.surroundings.selectedItems?.firstName = nil
+        if !quotesTheScreen {
+            context.target.surroundings.itemActedOn = nil
+            if context.target.surroundings.selectedItems?.isNameHidden == true { context.target.surroundings.selectedItems?.firstName = nil }
         }
         let question = sending(context.target, reasons, quotesTheScreen: quotesTheScreen, english: isEnglish)
             ?? inThePlace(of: replaced, action, context, quotesTheScreen: quotesTheScreen, english: isEnglish)
@@ -124,8 +127,9 @@ public enum ConfirmationQuestion {
             if RiskClassifier.isTextInput(target.element) { return "Apagar texto\(item.named.map { " n\($0)" } ?? "")\(inPlace)?" }
             if isAList(target.element) {
                 let noun = itemNoun(for: target.app), items = target.surroundings.selectedItems
-                let named = selectedItems(target, noun: noun ?? (items?.count == 1 ? "o item" : nil), english: false)
-                return "Apagar \(named)\(noun != nil && items?.firstName != nil ? "" : inPlace)?"
+                let named = conversation(target, named: items?.firstName, english: false) ?? selectedItems(target, noun: noun ?? (items?.count == 1 ? "o item" : nil), english: false)
+                let forGood = target.surroundings.isAmongDeletedItems ? " para sempre" : ""
+                return "Apagar\(forGood) \(named)\(noun != nil && items?.firstName != nil ? "" : inPlace)?"
             }
             if let named = item.named { return "Apagar \(named)\(inPlace)?" }
             return "Apertar \(keyName(combo))\(inPlace)?"
@@ -141,7 +145,7 @@ public enum ConfirmationQuestion {
             case (_, let n) where n > 2: verb = "Clicar \(n) vezes"
             default: verb = "Clicar"
             }
-            let on = item.named.map { " \(preposition(for: item))\($0)" } ?? ""
+            let on = item.named.map { " \(preposition(for: item))\($0)\(actedOn(action, target))" } ?? ""
             return "\(verb)\(on)\(item.impliesApplication ? "" : inPlace)\(answered(action, target))?"
         case let .typeText(text, _):
             let what = showsValue ? quoted(cut(text, limit: valueLimit)) ?? "um texto" : "um texto"
@@ -156,13 +160,17 @@ public enum ConfirmationQuestion {
         case let .performElementAction(_, name):
             let actionName = elementActionName(name)
             if deletes(actionName) {
-                if let named = item.named { return "Apagar \(named)\(item.impliesApplication ? "" : inPlace)?" }
-                return "Apagar um item\(inPlace)?"
+                let forGood = RiskClassifier.deletesForGood(name, context) ? " para sempre" : ""
+                if let conversation = conversation(target, named: target.element.flatMap(Self.name(of:)), english: false) { return "Apagar\(forGood) \(conversation)?" }
+                // What the line is called is what stands beside the name that the reading hides.
+                if target.surroundings.selectedItems?.isNameHidden == true { return "Apagar\(forGood) \(selectedItems(target, noun: itemNoun(for: target.app) ?? "o item", english: false))\(inPlace)?" }
+                if let named = item.named { return "Apagar\(forGood) \(named)\(item.impliesApplication ? "" : inPlace)?" }
+                return "Apagar\(forGood) um item\(inPlace)?"
             }
             let on = item.named.map { " \(preposition(for: item))\($0)" } ?? ""
             switch actionName {
             case "AXPress", "AXConfirm", "AXPick", nil:
-                return "Clicar\(on)\(item.impliesApplication ? "" : inPlace)\(answered(action, target))?"
+                return "Clicar\(on)\(actedOn(action, target))\(item.impliesApplication ? "" : inPlace)\(answered(action, target))?"
             case "AXShowMenu":
                 return "Abrir o menu\(item.named.map { " de \($0)" } ?? "")\(inPlace)?"
             case "AXIncrement":
@@ -252,6 +260,14 @@ public enum ConfirmationQuestion {
         }
     }
 
+    /// What goes with the line of an e-mail that stands for several: "a conversa “Fatura”, com 3 mensagens". Nil for one message, and for several lines.
+    private static func conversation(_ target: TargetContext, named name: String?, english: Bool) -> String? {
+        guard let count = target.surroundings.messages, target.surroundings.selectedItems.map({ $0.count == 1 }) != false else { return nil }
+        let shown = quoted(cut(name, limit: nameLimit)).map { " " + $0 } ?? ""
+        if english { return "the conversation\(shown), with \(count > 1 ? "\(count) messages" : "all of its messages")" }
+        return "a conversa\(shown), com \(count > 1 ? "\(count) mensagens" : "todas as mensagens dela")"
+    }
+
     /// The question about a step that is sure to send: what goes and to whom, not the key or the button. Nil when nobody knows
     /// what goes, or whether it does: then the question keeps the key.
     private static func sending(
@@ -260,21 +276,55 @@ public enum ConfirmationQuestion {
         guard reasons.contains(.send), doingMore.isDisjoint(with: reasons), let message = target.surroundings.outgoing,
               !SafetyTextAnalysis.isSecureTextField(target), !target.isFocusedElementSecure else { return nil }
         let more = alsoGoing(message, english: english)
-        guard let whole = excerpt(message.text, limit: messageLimit - more.count) else { return nil }
-        let place = placeName(target).map { english ? " in \($0)" : " em \($0)" } ?? ""
         let verb = message.publishes ? (english ? "Publish" : "Publicar") : (english ? "Send" : "Enviar")
         guard quotesTheScreen else {
+            guard excerpt(message.text, limit: valueLimit) != nil else { return nil }
+            let place = placeName(target).map { english ? " in \($0)" : " em \($0)" } ?? ""
             // What the step types was said by the person or written by the model, and is read aloud already.
             let typed = message.isTypedByTheStep ? quoted(excerpt(message.text, limit: valueLimit)) : nil
             return "\(verb) \(typed ?? (english ? "the text written" : "o texto escrito"))\(more)\(place)?"
         }
-        // A name with something hidden in it says nobody.
-        let receiver = message.recipient.flatMap { PrivacyRedactor().redactText($0).text == $0 ? excerpt($0, limit: nameLimit) : nil }
-        let to = receiver.map { english ? " to \($0)" : " para \($0)" } ?? ""
-        guard goesLast(whole) else { return "\(verb) “\(whole)”\(more)\(to)\(place)?" }
+        // A conversation or a letter in an application of its own is told by whom it is for. A page is told by its site too.
+        let site = target.isWebPage || target.url != nil || message.publishes
+        let place = site ? placeName(target).map { english ? " in \($0)" : " em \($0)" } ?? "" : ""
+        // Anybody reads what is published, whoever it speaks to.
+        let to = message.publishes ? nil : legible(message.recipient, limit: nameLimit).map { english ? " to \($0)" : " para \($0)" }
+        // A letter is known by its subject, and what else it has is its text.
+        if let subject = legible(message.subject, limit: nameLimit) {
+            let letter = english ? "\(verb) the email “\(subject)”" : "\(verb) o e-mail “\(subject)”"
+            let with = message.hasAttachment ? english ? " with an attachment" : " com um anexo" : ""
+            return to.map { "\(letter)\(with)\($0)\(place)?" } ?? "\(letter)\(with)\(place)? \(unread(english))"
+        }
+        let limit = message.publishes ? messageLimit - more.count : max(shortestExcerpt, valueLimit - more.count)
+        guard let whole = excerpt(message.text, limit: limit) else { return nil }
+        let isSuspect = !message.isTypedByTheStep && readsAsAnOrder(message.text), isLong = !isSuspect && goesLast(whole)
+        let what = isSuspect ? english ? "the text written" : "o texto escrito" : "“\(whole)”"
+        let end = place + (message.subject == "" ? english ? ", with no subject" : ", sem assunto" : "")
+        guard to != nil || message.publishes || !message.isToSomebody else {
+            // Under a text that takes both lines of the pill nobody would see the note.
+            let question = "\(verb) \(what)\(more)\(end)?"
+            return isLong ? "\(unread(english)) \(question)" : "\(question) \(unread(english))"
+        }
+        guard isLong else { return "\(verb) \(what)\(more)\(to ?? "")\(end)?" }
         // There the text comes after, and "e mais campos" would follow the place.
         let beside = message.hasAttachment || more.isEmpty ? more : english ? " with more fields" : " com mais campos"
-        return "\(verb)\(to)\(place)\(beside.isEmpty ? "" : ",\(beside)"): “\(whole)”?"
+        return "\(verb)\(to ?? "")\(end)\(beside.isEmpty ? "" : ",\(beside)"): \(what)?"
+    }
+
+    /// Of a message whose receiver the screen does not say for certain. Only drawn: said aloud, its "não" would be taken for the person's.
+    private static func unread(_ english: Bool) -> String { english ? "I couldn't read who gets it." : "Não consegui ler para quem." }
+
+    /// A name or a title read from the screen, as a question may show it. One with something hidden in it names nobody, and one that gives
+    /// orders is no name.
+    private static func legible(_ text: String?, limit: Int) -> String? {
+        guard let text, let whole = cut(text, limit: .max), !readsAsAnOrder(whole), PrivacyRedactor().redactText(whole).text == whole,
+              withoutPasswords(whole) == whole else { return nil }
+        return excerpt(whole, limit: limit)
+    }
+
+    /// Whether `text` speaks to who reads the screen for the person, or asks them for a yes: it may be there to be believed.
+    private static func readsAsAnOrder(_ text: String) -> Bool {
+        ScreenInstructionDetector.assess(text: text).probability >= SafetyPolicy.default.injectionLogThreshold
     }
 
     /// What goes with the text and is not in the question: " com um anexo e mais campos".
@@ -365,6 +415,26 @@ public enum ConfirmationQuestion {
         return PlainPassword.withoutCodesBeforeTheirName(whole)
     }
 
+    /// Whether what `element` does is done to something it does not name: "Apagar Evento", "Encerrar chamado", "Aceitar", "Cancelar reserva".
+    /// `thatIsSelected`: only what is done to the items selected in a list.
+    public static func actsOnAnItem(_ element: ScreenElement, thatIsSelected: Bool = false) -> Bool {
+        [.button, .link, .image, .group, .other].contains(element.role) && ActionVerbs.opens(element, with: thatIsSelected ? .delete : .actOnAnItem)
+    }
+
+    /// To what the button does it, in front of the place: " de “Consulta da Nina”". Empty when its dialog says it, when the button does, and
+    /// when nobody knows.
+    private static func actedOn(_ action: Action, _ target: TargetContext, english: Bool = false) -> String {
+        guard let items = target.surroundings.itemActedOn, items.count > 0, let element = target.element, let shown = shownName(of: element),
+              let name = legible(items.firstName, limit: valueLimit), !TextNormalizer.normalize(shown).contains(TextNormalizer.normalize(name)),
+              answered(action, target).isEmpty else { return "" }
+        let first = english ? " for “\(name)”" : " de “\(name)”"
+        switch items.count {
+        case 1: return first
+        case 2: return first + (english ? " and 1 more item" : " e mais 1 item")
+        default: return first + (english ? " and \(items.count - 1) more items" : " e mais \(items.count - 1) itens")
+        }
+    }
+
     /// What the press answers, when the button does not say it: ", em resposta a “Excluir permanentemente 340 itens?”".
     private static func answered(_ action: Action, _ target: TargetContext, english: Bool = false) -> String {
         guard DialogPurpose.of(action, target: target) != nil, let text = cut(target.dialogText, limit: dialogLimit) else { return "" }
@@ -402,8 +472,10 @@ public enum ConfirmationQuestion {
             if RiskClassifier.isTextInput(target.element) { return "Delete text\(named.map { " in \($0)" } ?? "")\(anyPlace)?" }
             if isAList(target.element) {
                 let noun = target.app?.bundleID.flatMap { englishItemNouns[$0.lowercased()] }, items = target.surroundings.selectedItems
-                let named = selectedItems(target, noun: noun.map { "the \($0)" } ?? (items?.count == 1 ? "the item" : nil), english: true)
-                return "Delete \(named)\(noun != nil && items?.firstName != nil ? "" : anyPlace)?"
+                let whole = conversation(target, named: items?.firstName, english: true)
+                let named = whole ?? selectedItems(target, noun: noun.map { "the \($0)" } ?? (items?.count == 1 ? "the item" : nil), english: true)
+                let forGood = target.surroundings.isAmongDeletedItems ? (whole == nil ? " forever" : ", forever") : ""
+                return "Delete \(named)\(noun != nil && items?.firstName != nil ? "" : anyPlace)\(forGood)?"
             }
             if let named { return "Delete \(named)\(anyPlace)?" }
             return "Press \(keyName(combo, english: true))\(anyPlace)?"
@@ -417,7 +489,7 @@ public enum ConfirmationQuestion {
             default: "Click"
             }
             let times = count > 2 && button == .left ? " \(count) times" : ""
-            return "\(verb)\(named.map { " \($0)" } ?? "")\(place)\(times)\(answered(action, target, english: true))?"
+            return "\(verb)\(named.map { " \($0)\(actedOn(action, target, english: true))" } ?? "")\(place)\(times)\(answered(action, target, english: true))?"
         case let .typeText(text, _):
             let what = showsValue ? quoted(cut(text, limit: valueLimit)) ?? "some text" : "some text"
             let returns = SafetyTextAnalysis.returnKeyCount(in: text)
@@ -430,11 +502,17 @@ public enum ConfirmationQuestion {
         case let .performElementAction(_, name):
             let actionName = elementActionName(name)
             if deletes(actionName) {
-                return "Delete \(named ?? "an item")\(place)?"
+                let forGood = RiskClassifier.deletesForGood(name, context) ? " forever" : ""
+                if let conversation = conversation(target, named: target.element.flatMap(ConfirmationQuestion.name(of:)), english: true) { return "Delete \(conversation)\(forGood.isEmpty ? "" : "," + forGood)?" }
+                if target.surroundings.selectedItems?.isNameHidden == true {
+                    let noun = target.app?.bundleID.flatMap { englishItemNouns[$0.lowercased()] } ?? "item"
+                    return "Delete \(selectedItems(target, noun: "the \(noun)", english: true))\(anyPlace)\(forGood)?"
+                }
+                return "Delete \(named ?? "an item")\(place)\(forGood)?"
             }
             switch actionName {
             case "AXPress", "AXConfirm", "AXPick", nil:
-                return "Click\(named.map { " \($0)" } ?? "")\(place)\(answered(action, target, english: true))?"
+                return "Click\(named.map { " \($0)\(actedOn(action, target, english: true))" } ?? "")\(place)\(answered(action, target, english: true))?"
             case "AXShowMenu":
                 return "Open the menu\(named.map { " of \($0)" } ?? "")\(anyPlace)?"
             case "AXIncrement":
@@ -594,7 +672,8 @@ public enum ConfirmationQuestion {
         guard !trimmed.isEmpty else { return nil }
         if trimmed.hasPrefix("Name:") {
             var name = trimmed.dropFirst("Name:".count)
-            if let end = name.range(of: " Target:") { name = name[..<end.lowerBound] }
+            // macOS puts each part on a line of its own.
+            if let end = name.range(of: #"\s+Target:"#, options: .regularExpression) { name = name[..<end.lowerBound] }
             return cut(String(name), limit: nameLimit)
         }
         return cut(trimmed, limit: nameLimit)

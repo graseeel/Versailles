@@ -87,7 +87,7 @@ struct RecentConversationTests {
         #expect(chain(["quanto é 20 vezes 30", "menos 200", "e a metade", "mais 10%"]) == ["600 − 200 = 400", "400 ÷ 2 = 200", "200 + 10% = 220"])
         #expect(chain(["50 reais mais 40 reais", "menos 12 e 50", "dividido por 2"]).first == "nil")
         #expect(chain(["50 reais mais 40 reais", "menos 12,50", "dividido por 4"]) == ["R$ 90,00 − R$ 12,50 = R$ 77,50", "R$ 77,50 ÷ 4 ≈ R$ 19,38"])
-        #expect(chain(["2 metros vezes 3", "mais 50"]) == ["6 metros + 50 metros = 56 metros"])
+        #expect(chain(["2 metros vezes 3", "mais 5", "mais 50"]) == ["6 metros + 5 metros = 11 metros", "nil"])
         #expect(chain(["90 times 52", "with a 20% tip"], locale: "en-US") == ["4,680 + 20% = 5,616"])
         #expect(chain(["Quanto é 1250 menos 18 por cento?", "menos 10 por cento", "Divide por 3"])
             == ["1.025 − 10% = 922,5", "922,5 ÷ 3 = 307,5"])
@@ -291,8 +291,8 @@ struct ConversationTurnTests {
     }
 
     final class Room {
-        /// The states the last turn showed.
-        private(set) var shown: [AgentState] = []
+        /// The states the last turn showed, and the words with them.
+        private(set) var shown: [AgentState] = [], said: [String] = []
         let recent = RecentRequest(conversation: RecentConversation(clock: testClock())), time = ManualTimeSource()
         let model: Model
         /// Asked instead of `model`.
@@ -301,17 +301,17 @@ struct ConversationTurnTests {
         var flows: Set<SensitiveFlow> = [], telling: LoopLatch?
         /// What the page under the step was about, when that is not what comes after it.
         var flowsUnderTheStep: Set<SensitiveFlow>?
-        /// Those of `flows` that only the name of the page suggests.
-        var hinted: Set<SensitiveFlow> = []
+        /// Those of `flows` that only the name of the page suggests, and those that are surely of a headline.
+        var hinted: Set<SensitiveFlow> = [], headlines: Set<SensitiveFlow> = []
         /// Holds the screen after a step, which comes with the request already over.
         var reading: LoopLatch?
         private var last: LoopTestHarness?
         private struct Page: StepGateContextEnrichmentProvider {
-            let flows: Set<SensitiveFlow>, underTheStep: Set<SensitiveFlow>?, hinted: Set<SensitiveFlow>, telling: LoopLatch?
+            let flows: Set<SensitiveFlow>, underTheStep: Set<SensitiveFlow>?, hinted: Set<SensitiveFlow>, headlines: Set<SensitiveFlow>, telling: LoopLatch?
             func enrichment(for step: ActionStep, snapshot: AccessibilitySnapshot?) async -> StepGateContextEnrichment {
                 let isAlone = if case .wait = step.action { true } else { false }
                 var page = StepGateContextEnrichment(sensitiveFlows: isAlone ? flows : underTheStep ?? flows)
-                page.hintedFlows = hinted
+                (page.hintedFlows, page.headlineFlows) = (hinted, headlines)
                 if isAlone { await telling?.enterAndWait() }
                 return page
             }
@@ -334,7 +334,7 @@ struct ConversationTurnTests {
                 time: time, observer: observer,
                 router: FakeTurnRouter(routeHandler: { try await router.route(transcript: $0, context: $1) }),
                 executor: executor, overlay: overlay, recentRequest: recent,
-                gateContextEnrichmentProvider: flows.isEmpty ? nil : Page(flows: flows, underTheStep: flowsUnderTheStep, hinted: hinted, telling: telling))
+                gateContextEnrichmentProvider: flows.isEmpty ? nil : Page(flows: flows, underTheStep: flowsUnderTheStep, hinted: hinted, headlines: headlines, telling: telling))
             let now = Date()
             var transcript = Transcript(
                 id: UUID(), text: text, isFinal: true, locale: locale, startedAt: now, updatedAt: now, providerID: "apple-speech",
@@ -342,7 +342,7 @@ struct ConversationTurnTests {
             transcript.goesOn = goesOn
             last = harness
             await harness.coordinator.runTurn(transcript: transcript)
-            shown = await overlay.states.map(\.0)
+            (shown, said) = await (overlay.states.map(\.0), overlay.states.compactMap(\.1))
             return (await overlay.answers.map(\.text), await executor.executedSteps.compactMap { try? $0.action.line })
         }
 

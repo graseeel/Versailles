@@ -136,11 +136,12 @@ struct StepScreen: Sendable {
     }
 
     /// Runs for whoever is near this Mac. Over its sound, on a page that gives orders, and in a step nobody asked for, it asks.
-    func expectOnlyNear(_ action: Action, said: String? = nil, sourceLocation: SourceLocation = #_sourceLocation) async {
-        for speaker in [RequestSpeaker.person, .caller, .anyone] {
+    /// `others`: who else it runs for.
+    func expectOnlyNear(_ action: Action, and others: [RequestSpeaker] = [], said: String? = nil, sourceLocation: SourceLocation = #_sourceLocation) async {
+        for speaker in [RequestSpeaker.person, .caller, .anyone] + others {
             #expect(await answer(action, by: speaker, said: said) == .runs, "\(speaker)", sourceLocation: sourceLocation)
         }
-        for speaker in [RequestSpeaker.overheard, .loudspeaker] {
+        for speaker in [RequestSpeaker.overheard, .loudspeaker] where !others.contains(speaker) {
             #expect(await answer(action, by: speaker, said: said) != .runs, "\(speaker)", sourceLocation: sourceLocation)
         }
         #expect(await answer(action, by: .person, said: said, origin: .untrusted) != .runs, "nobody asked", sourceLocation: sourceLocation)

@@ -9,8 +9,9 @@ import Foundation
 /// - a plain key (Space, arrows, letters), also when the focused element cannot be read;
 /// - a common shortcut (`CommonActionPolicy.isCommonShortcut`), reloading, saving, full screen and moving by word;
 /// - a digit, when the focus was read and is no protected field, or when the person said that digit;
-/// - for whoever asks from near the Mac, going to the start or the end of a text, the folders of the Finder's Go menu, and the
-///   Return that lets the name of an item of the Finder be written.
+/// - going to the start or the end of what is in front, unless a loudspeaker may have asked;
+/// - for whoever asks from near the Mac, the folders of the Finder's Go menu, the Return that lets the name of an item of the
+///   Finder be written, arranging windows, and the look of a text.
 ///
 /// Sending, closing, quitting, copying and pasting are never decided here, whatever the focus: they belong to
 /// `ConfirmationCategoryPolicy`, which lets them run when the person's own words asked for them. The one key it does not
@@ -132,20 +133,21 @@ enum EverydayActionPolicy {
             || isReversibleShortcut(combo)
         let isNavigation = navigationKeys.contains(combo.key) && combo.modifiers.isSubset(of: [.shift])
         // Moving around or finding something in a conversation sends nothing.
-        if isShortcut || isNavigation { return target.sensitiveFlows.isSubset(of: [.messaging]) }
+        if isShortcut || isNavigation || speaker != .loudspeaker && goesToAnEnd(combo) { return target.sensitiveFlows.isSubset(of: [.messaging]) }
 
         let isInText = target.element.map { textRoles.contains($0.role) } == true && target.sensitiveFlows.isSubset(of: [.messaging])
         let isNear = [.person, .caller, .anyone].contains(speaker)
         // "Aperta delete" in a text takes away a letter or a word, and so does "apaga o coração". Undo brings it back.
         if ["delete", "forward-delete"].contains(combo.key), combo.modifiers.isSubset(of: [.option]), isInText {
             let intent = RequestIntent(requestText)
-            return intent.dictates(combo) || isNear && intent.asksToTakeAway
+            // Words that may be for somebody else have to say the field: "limpa esse campo", and not "limpa isso".
+            return intent.dictates(combo) || isNear && intent.asksToTakeAway || speaker == .overheard && intent.asksToEmptyAField
         }
         // Selecting to the end of the line or of the text.
         if isInText, isNear, combo.modifiers == [.command, .shift], ["up", "down", "left", "right"].contains(combo.key) { return true }
-        // Going to the start or the end of the text.
-        if isInText, isNear, combo.modifiers == [.command], ["home", "end"].contains(combo.key) { return true }
         if isNear, opensAFolder(combo, in: target.app) || startsRenaming(combo, target) { return true }
+        if isNear, duplicatesAsAsked(combo, target, requestText) { return true }
+        if isNear, arrangesWindows(combo) || onlyShows(combo, target) || isInText && changesTheLook(combo, target) { return true }
         if isNear, combo.key == "w", combo.modifiers == [.command, .option], target.app?.bundleID?.lowercased() == "com.apple.safari",
            RequestIntent(requestText).asksToCloseTheOtherTabs { return true }
 
@@ -166,6 +168,11 @@ enum EverydayActionPolicy {
             return click.0 == .low && click.1.isEmpty && isHarmlessControl(target)
         }
         return true
+    }
+
+    /// The start and the end of a text, a list or a page: Home and End with Cmd or Control go where those keys alone go.
+    private static func goesToAnEnd(_ combo: KeyCombo) -> Bool {
+        ["home", "end"].contains(combo.key) && [[.command], [.control]].contains(combo.modifiers)
     }
 
     /// Reload, save (also "save as", which only opens a panel), print (a panel too), full screen, and moving or selecting by word or
@@ -196,6 +203,45 @@ enum EverydayActionPolicy {
               target.sensitiveFlows.isEmpty, target.dialogText == nil, !target.isInsideNotice, let role = target.element?.role else { return false }
         let window = SafetyTextAnalysis.normalized(target.windowTitle ?? "")
         return [.list, .row, .cell, .image].contains(role) && !["servidor", "server"].contains(where: window.contains)
+    }
+
+    /// In the Finder, another of the selected item beside it: "duplica esse arquivo", "make a copy".
+    private static func duplicatesAsAsked(_ combo: KeyCombo, _ target: TargetContext, _ requestText: String?) -> Bool {
+        combo.key == "d" && combo.modifiers == [.command] && target.app?.bundleID?.lowercased() == "com.apple.finder" && target.dialogText == nil
+            && !target.isInsideNotice && RequestIntent(requestText).acts.contains(.copy)
+    }
+
+    /// Tiling a window, filling the screen with it and putting it back as it was, all the windows at once, and the next desktop. macOS takes
+    /// these keys before any application does.
+    private static func arrangesWindows(_ combo: KeyCombo) -> Bool {
+        let isArrow = ["up", "down", "left", "right"].contains(combo.key)
+        switch combo.modifiers {
+        case [.control], [.control, .function, .shift], [.control, .function, .shift, .option]: return isArrow
+        case [.control, .function]: return isArrow || ["f", "c", "r"].contains(combo.key)
+        default: return false
+        }
+    }
+
+    /// The Finder's view options and quick look, and a browser's favourite, which its own panel takes back, and the list of them. A
+    /// dialog may take the same key for one of its buttons: there Cmd+D is "Don't Save".
+    private static func onlyShows(_ combo: KeyCombo, _ target: TargetContext) -> Bool {
+        guard target.element != nil, target.dialogText == nil, !target.isInsideNotice, target.sensitiveFlows.isSubset(of: [.messaging]) else { return false }
+        if target.app?.bundleID?.lowercased() == "com.apple.finder" { return combo.modifiers == [.command] && ["j", "y"].contains(combo.key) }
+        return KnownApplications.isBrowser(target.app?.bundleID)
+            && (combo.modifiers == [.command] && combo.key == "d" || combo.modifiers == [.command, .option] && combo.key == "b")
+    }
+
+    /// A style, a list or a side for the text, by the application that says so in its own list of keys: in Mail the same ones answer
+    /// everybody. In a document that fills a page, the ones that web editors share.
+    private static func changesTheLook(_ combo: KeyCombo, _ target: TargetContext) -> Bool {
+        let app = target.app?.bundleID?.lowercased()
+        switch combo.modifiers {
+        case [.command, .shift]:
+            if app == "com.apple.notes" { return ["t", "h", "j", "b", "m", "l", "u", "7", "8", "9"].contains(combo.key) }
+            return app == "com.microsoft.word" && combo.key == "l" || target.surroundings.isInADocument && DocumentPage.stylingKeys.contains(combo.key)
+        case [.command]: return app == "com.microsoft.word" && ["l", "e", "r", "j"].contains(combo.key)
+        default: return false
+        }
     }
 
     private static let navigationKeys: Set<String> = [

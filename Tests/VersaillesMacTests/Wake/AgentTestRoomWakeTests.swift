@@ -10,6 +10,8 @@ import VersaillesTestSupport
 
 /// The recording's time, which moves only when the test says so.
 private final class RoomTime: AgentTestAudioClock, @unchecked Sendable {
+    /// The same time, for the limits of who listens.
+    let listening = SteppedClock()
     private let lock = NSLock()
     private var time = Duration.zero
     private var sleepers: [(deadline: Duration, wake: CheckedContinuation<Void, Never>)] = []
@@ -17,6 +19,7 @@ private final class RoomTime: AgentTestAudioClock, @unchecked Sendable {
     var now: Duration { lock.withLock { time } }
 
     func playABlock() {
+        listening.advance(by: .milliseconds(85))
         let due = lock.withLock {
             time += .milliseconds(85)
             defer { sleepers.removeAll { $0.deadline <= time } }
@@ -35,6 +38,27 @@ private final class RoomTime: AgentTestAudioClock, @unchecked Sendable {
             if isDue { wake.resume() }
         }
     }
+}
+
+/// The microphone of the name in a room whose recording goes at the pace of who listens: one more block each time the app asks for
+/// sound, and none while it `checks` what it heard. On a slow machine nothing is said before the app listens again.
+private final class PacedWakeMicrophone: WakeAudioSource, @unchecked Sendable {
+    private let microphone: WakeEngineAudioSource, clock: RoomTime, checks: @Sendable () async -> Bool
+
+    init(_ microphone: WakeEngineAudioSource, clock: RoomTime, checks: @escaping @Sendable () async -> Bool) {
+        (self.microphone, self.clock, self.checks) = (microphone, clock, checks)
+    }
+
+    func startWakeListening() async throws -> AsyncStream<WakeAudioFrame> {
+        let frames = try await microphone.startWakeListening()
+        return AsyncStream(unfolding: { [clock, checks] in
+            await waitWhile(checks)
+            clock.playABlock()
+            return await frames.first { _ in true }
+        })
+    }
+    func stopWakeListening() async { await microphone.stopWakeListening() }
+    func yieldWakeMicrophone() { microphone.yieldWakeMicrophone() }
 }
 
 /// The recording of the agent test mode, heard by the app's own microphones.
@@ -110,13 +134,20 @@ struct AgentTestRoomWakeTests {
     @Test func theRecordingCallsTheAppAndTheWordsLeftOutAreHandedOver() async throws {
         func tone(_ ms: Int) -> [Int16] { (0..<ms * 16).map { Int16(6_000 * sin(Double($0) * 2 * .pi * 220 / 16_000)) } }
         func silence(_ ms: Int) -> [Int16] { [Int16](repeating: 0, count: ms * 16) }
-        let room = AgentTestRoom(recording: AgentTestWAV(samples: silence(700) + tone(900) + silence(2_500) + tone(900) + silence(1_000)))
-        let tail = MicrophoneTail(now: { EngineAudioInput.hostTimeNanos() })
+        let clock = RoomTime(), began: UInt64 = 5_000_000_000
+        let room = AgentTestRoom(recording: AgentTestWAV(samples: silence(700) + tone(900) + silence(2_500) + tone(900) + silence(1_000)),
+                                 clock: clock, hostTime: { began })
+        let tail = MicrophoneTail(now: { began + UInt64(clock.now / .nanoseconds(1)) })
         let recognizer = ScriptedWakeRecognizer(), session = ScriptedPresence()
+        let app = Locked<WakeController?>(nil)
         let controller = WakeController(status: WakeStatusModel(), environment: .init(
-            makeAudio: { WakeEngineAudioSource(room: room, tail: tail) }, makeRecognizer: { recognizer },
+            makeAudio: {
+                PacedWakeMicrophone(WakeEngineAudioSource(room: room, tail: tail), clock: clock,
+                                    checks: { await app.value?.listenerForTesting?.state == .recognizing })
+            }, makeRecognizer: { recognizer },
             unavailability: { _ in nil }, requestMicrophoneOpened: {}, assistantIsSpeaking: { false },
-            soundPlaying: { false }, tail: tail), presence: session.presence)
+            soundPlaying: { false }, clock: clock.listening, tail: tail), presence: session.presence)
+        app.value = controller
         let refused = Locked<[String]>([])
         controller.transcripts = TranscriptDebugLog(handingOver: { stage, text, reason in
             refused.update { $0.append("\(stage.rawValue)|\(text)|\(reason ?? "-")") }
@@ -127,17 +158,19 @@ struct AgentTestRoomWakeTests {
         controller.apply(settings.listeningForThisRun())
 
         await waitWhile { recognizer.sessions.value.isEmpty }
-        #expect((600...2_600).contains(room.positionMs), "the voice of the recording started it")
+        #expect((700...1_600).contains(room.positionMs), "the voice of the recording started it")
         recognizer.sessions.value[0].hear("vamos jantar mais tarde")
         await waitWhile { refused.value.isEmpty }
         #expect(refused.value.first?.hasPrefix("wake|vamos jantar mais tarde|") == true)
         #expect(called.isEmpty)
         await waitWhile { recognizer.sessions.value.count < 2 }
+        #expect((4_100...5_000).contains(room.positionMs), "and so did the next one")
         recognizer.sessions.value[1].hear("Versailles, abre a Calculadora")
         await waitWhile { called.isEmpty }
         #expect(called.first?.request == "abre a Calculadora")
         controller.shutdown()
         await controller.settleForTesting()
+        app.value = nil
     }
 
     @Test func theVoiceOfARunIsNeverSaved() async throws {

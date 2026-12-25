@@ -588,18 +588,18 @@ struct WritingByVoiceTests {
     }
 
     /// These are said of a text and of nothing else, so at any time they are about the one the person is in, whoever wrote it. It gives way to
-    /// another only with a yes.
+    /// another as they ask. Words that may be for somebody else change nothing by themselves: a model has to say that they are for it.
     @Test(arguments: [
         ("Corrige isso.", "pt-BR"), ("Traduz isso.", "pt-BR"), ("Mais curto.", "pt-BR"), ("Fix it.", "en-US"), ("Shorter.", "en-US"),
     ])
-    func whatIsSaidOnlyOfATextAsksBeforeItChanges(_ said: String, _ locale: String) async {
+    func whatIsSaidOnlyOfATextChangesIt(_ said: String, _ locale: String) async {
         let new = ["Corrige isso.", "Fix it."].contains(said) ? Self.mended : Self.other
-        for (seconds, approves) in [(40, false), (100, false), (40, true)] {
+        for (seconds, inDoubt) in [(40, false), (100, false), (40, true), (100, true)] {
             let editor = EditorOnScreen(corrections: .none), desk = Desk(editor, texts: [Self.short, new])
             await desk.say("Escreva um poema.", origin: .openMicrophone)
             #expect(Self.lines(editor.text) == Self.lines(Self.short) && desk.asked.isEmpty, "\(desk.asked) \(editor.text.debugDescription)")
-            await desk.say(said, locale: locale, after: .seconds(seconds), origin: .openMicrophone, approves: approves)
-            #expect(desk.asked.count == 1 && Self.lines(editor.text) == Self.lines(approves ? new : Self.short), "\(seconds) \(desk.asked) \(editor.text)")
+            await desk.say(said, locale: locale, after: .seconds(seconds), origin: .openMicrophone, inDoubt: inDoubt)
+            #expect(desk.asked.isEmpty && Self.lines(editor.text) == Self.lines(inDoubt ? Self.short : new), "\(seconds) \(desk.asked) \(editor.text)")
         }
     }
 
@@ -722,7 +722,7 @@ struct WritingByVoiceTests {
     }
 
     /// Called by its name, it is still that poem later on, with nobody asked. Loose words so late are of whatever is there, and ask
-    /// (`whatIsSaidOnlyOfATextAsksBeforeItChanges`).
+    /// (`whatIsSaidOnlyOfATextChangesIt`).
     @Test(arguments: [("Faz um poema maior.", "Escreva um poema.", "pt-BR"), ("Make the poem longer.", "Write a poem.", "en-US")])
     func calledByItsNameItIsItsOwnLaterToo(_ said: String, _ first: String, _ locale: String) async {
         let editor = EditorOnScreen(corrections: .none), desk = Desk(editor, texts: [Self.short, Self.long])
@@ -731,50 +731,53 @@ struct WritingByVoiceTests {
         #expect(desk.asked.isEmpty && Self.lines(editor.text) == Self.lines(Self.long), "\(desk.asked) \(editor.text)")
     }
 
-    /// Words that may be for somebody else ask before anything of it goes, whichever way the model writes it, and what a loudspeaker may have
-    /// said takes none of it.
+    /// Words that may be for somebody else change it too, whichever way the model writes it: it is the assistant's own, and Undo brings it back.
+    /// What a loudspeaker may have said takes none of it.
     @Test(arguments: changes.filter { $0.to == short || $0.to.contains("\n\n") && $0.from.hasPrefix("Areia") || $0.from.hasPrefix("Sand") }, ["type", "set-value"])
-    func wordsInDoubtAskAndSoundTakesNothing(_ change: Change, verb: String) async {
+    func wordsInDoubtChangeItsOwnTextAndSoundTakesNothing(_ change: Change, verb: String) async {
         let text = "\"" + change.to.replacingOccurrences(of: "\n", with: "\\n") + "\""
         let plan = verb == "type" ? "press cmd+a\ntype \(text) focused\ndone" : "set-value @e1 \(text)\ndone"
-        for (inDoubt, approves) in [(true, false), (true, true), (false, false)] {
+        for inDoubt in [true, false] {
             let editor = EditorOnScreen(corrections: .none), desk = Desk(editor, plans: [plan], texts: [change.from, change.to])
             await desk.say(change.first, locale: change.locale, origin: .openMicrophone)
             let held = editor.text.trimmingCharacters(in: .newlines)
-            await desk.say(change.said, locale: change.locale, origin: .openMicrophone, overSound: !inDoubt, inDoubt: inDoubt, approves: approves)
-            #expect(desk.asked.count == 1 || !inDoubt, "\(desk.asked) \(desk.steps)")
-            #expect(approves ? Self.lines(editor.text) == Self.lines(change.to) : editor.text.hasPrefix(held), "\(editor.text)")
+            await desk.say(change.said, locale: change.locale, origin: .openMicrophone, overSound: !inDoubt, inDoubt: inDoubt)
+            #expect(desk.asked.isEmpty || !inDoubt, "\(desk.asked) \(desk.steps)")
+            #expect(inDoubt ? Self.lines(editor.text) == Self.lines(change.to) : editor.text.hasPrefix(held), "\(editor.text)")
         }
     }
 
-    /// What they wrote, what they dictated, and what they changed with their own hands in a text of the assistant's.
+    /// What they wrote, what they dictated, and what they changed with their own hands in a text of the assistant's: it changes as they ask, and
+    /// not by words that may be for somebody else.
     @Test(arguments: [("Deixa mais curto.", "Escreva um poema.", "Digita: comprar pão, leite e café", "pt-BR"), ("Make it shorter.", "Write a poem.", "Type: buy bread, milk and coffee", "en-US")])
-    func whatIsTheirsStillAsks(_ said: String, _ first: String, _ dictated: String, _ locale: String) async {
-        let list = "Comprar pão, leite e café\nLigar pra Ana amanhã cedo"
+    func whatIsTheirsChangesAsTheyAsk(_ said: String, _ first: String, _ dictated: String, _ locale: String) async {
+        let list = "Comprar pão, leite e café\nLigar pra Ana amanhã cedo", placed = dictated.replacingOccurrences(of: ":", with: locale == "pt-BR" ? " embaixo:" : " below:")
         for (what, before, requests, change) in [
-            ("theirs", list, [], nil), ("dictated", "", [dictated], nil),
+            ("theirs", list, [], nil), ("dictated", "", [dictated], nil), ("dictated below", "", [placed], nil),
             ("changed by hand", "", [first], { (text: String) in text.replacingOccurrences(of: "e chama a lua", with: "e o barco volta pra casa") }),
         ] as [(String, String, [String], ((String) -> String)?)] {
-            let editor = EditorOnScreen(before, corrections: .none)
-            let desk = Desk(editor, texts: requests == [first] ? [Self.short, "O mar acorda"] : ["comprar pão", "comprar pão"])
-            for request in requests { await desk.say(request, locale: locale, origin: .openMicrophone) }
-            if let change { editor.change(change) }
-            let held = editor.text
-            await desk.say(said, locale: locale, origin: .openMicrophone)
-            #expect(desk.asked.count == 1 && editor.text == held, "\(what): \(desk.asked) \(desk.steps) \(editor.text)")
+            for inDoubt in [false, true] {
+                let editor = EditorOnScreen(before, corrections: .none)
+                let desk = Desk(editor, texts: requests == [first] ? [Self.short, "O mar acorda"] : ["comprar pão", "comprar pão"])
+                for request in requests { await desk.say(request, locale: locale, origin: .openMicrophone) }
+                if let change { editor.change(change) }
+                let held = editor.text
+                await desk.say(said, locale: locale, origin: .openMicrophone, inDoubt: inDoubt)
+                #expect(desk.asked.isEmpty && (editor.text == held) == inDoubt, "\(what): \(desk.asked) \(desk.steps) \(editor.text)")
+            }
         }
     }
 
-    /// All of what they dictated, set at once by the model that plans, is asked about like one written piece by piece.
+    /// All of what they dictated, set at once by the model that plans, is like one written piece by piece: words in doubt ask about it.
     @Test(arguments: [
         ("Digita: comprar pão, leite e café", "comprar pão, leite e café", "Traduz o texto pro inglês e deixa em maiúsculas.", "BUY BREAD, MILK AND COFFEE", "pt-BR"),
         ("Type: buy bread, milk and coffee", "buy bread, milk and coffee", "Translate the text into Portuguese and put it in capitals.", "COMPRAR PÃO, LEITE E CAFÉ", "en-US"),
-    ]) func whatTheyDictatedAsksWhicheverWayItIsWritten(first: String, kept: String, said: String, new: String, locale: String) async {
-        for approves in [false, true] {
+    ]) func whatTheyDictatedAsksInDoubtWhicheverWayItIsWritten(first: String, kept: String, said: String, new: String, locale: String) async {
+        for (inDoubt, approves) in [(false, false), (true, false), (true, true)] {
             let editor = EditorOnScreen(corrections: .none), desk = Desk(editor, plans: ["set-value @e1 \"\(new)\"\ndone"])
             await desk.say(first, locale: locale, origin: .openMicrophone)
-            await desk.say(said, locale: locale, origin: .openMicrophone, approves: approves)
-            #expect(desk.asked.count == 1 && editor.text == (approves ? new : kept), "\(desk.asked) \(desk.steps) \(editor.text)")
+            await desk.say(said, locale: locale, origin: .openMicrophone, inDoubt: inDoubt, approves: approves)
+            #expect(desk.asked.count == (inDoubt ? 1 : 0) && editor.text == (!inDoubt || approves ? new : kept), "\(desk.asked) \(desk.steps) \(editor.text)")
         }
     }
 

@@ -115,6 +115,9 @@ public struct Transcript: Hashable, Codable, Sendable {
     private func whoSpoke(soundPlaying: Bool?) -> RequestSpeaker {
         switch (conversation, measured) {
         case (.silence, _), (.playing, .silence): .person
+        // Nobody proved who spoke. That what they ask for is here (`TargetHere`) makes it an order, and a video may still have given it:
+        // it asks what the loudspeaker's would, and is approved like it, with the sound over by then too.
+        case (_, let measured?) where measured.isInDoubt && isJudgedRequest: .loudspeaker
         case (.playing, .room): .anyone
         case (.playing, _): .loudspeaker
         case (nil, _) where isMeasuredNear: origin.speaker(soundPlaying: false)

@@ -19,6 +19,8 @@ final class CalledVoiceIO: VoiceIO, @unchecked Sendable {
     private let isRequest: @Sendable (_ words: String, _ soundPlaying: Bool) async -> Bool
     /// Who said words heard over that sound.
     private let measure: @Sendable (Transcript) async -> MeasuredVoice?
+    /// Whether what an order is about is on this computer (`TargetHere`), for one that sound proves neither way.
+    private let isItsTargetHere: @Sendable (_ words: String, MeasuredVoice) async -> Bool
     /// Before the session gets words. False: the person types instead.
     private let wordsCount: @Sendable () -> Bool
     private let names: @Sendable () -> [String]
@@ -35,12 +37,14 @@ final class CalledVoiceIO: VoiceIO, @unchecked Sendable {
     init(_ base: any VoiceIO, soundPlaying: @escaping @Sendable () async -> Bool = { false },
          isRequest: @escaping @Sendable (_ words: String, _ soundPlaying: Bool) async -> Bool = { _, _ in true },
          measure: @escaping @Sendable (Transcript) async -> MeasuredVoice? = { _ in nil },
+         isItsTargetHere: @escaping @Sendable (_ words: String, MeasuredVoice) async -> Bool = { _, _ in false },
          wordsCount: @escaping @Sendable () -> Bool = { true },
          names: @escaping @Sendable () -> [String] = { WakeSettings.load().phrases }) {
         self.base = base
         self.soundPlaying = soundPlaying
         self.isRequest = isRequest
         self.measure = measure
+        self.isItsTargetHere = isItsTargetHere
         self.wordsCount = wordsCount
         self.names = names
     }
@@ -121,7 +125,10 @@ final class CalledVoiceIO: VoiceIO, @unchecked Sendable {
                 if overSound, heard.isFinal { transcript.measured = await measure(said) }
             }
             // After a name that only the sound had.
-            if called == .openMicrophone { transcript.isJudgedRequest = !overSound || transcript.measured?.isSomebodyNear == true }
+            if called == .openMicrophone {
+                transcript.isJudgedRequest = !overSound || transcript.measured?.isSomebodyNear == true
+                if heard.isFinal, !transcript.isJudgedRequest { transcript.isJudgedRequest = await hasItsTarget(transcript) }
+            }
         }
         guard saidFor == .anybody, heard.isFinal else { return transcript }
         if StopPhrases.isStop(normalized: TextNormalizer.normalize(heard.text), config: .default) { return transcript }
@@ -131,13 +138,21 @@ final class CalledVoiceIO: VoiceIO, @unchecked Sendable {
         let playing = lock.withLock { heardSound } || playsNow
         if playing { transcript.measured = await measure(said) }
         // Said by somebody in the room, words are judged as in silence.
-        guard transcript.measured != .loudspeaker, await isRequest(heard.text, playing && transcript.measured?.isSomebodyNear != true) else {
+        var isAsked = false
+        if transcript.measured != .loudspeaker { isAsked = await isRequest(heard.text, playing && transcript.measured?.isSomebodyNear != true) }
+        if !isAsked, await hasItsTarget(transcript) { (isAsked, transcript.isJudgedRequest) = (true, true) }
+        guard isAsked else {
             WindowsTrace.log("conversation: not a request, ignored chars=\(heard.text.count) sound=\(playing) said=\(transcript.measured?.rawValue ?? "?")")
             return nil
         }
         transcript.conversation = playing && transcript.measured != .silence ? .playing : .silence
         if transcript.measured == .room { transcript.isJudgedRequest = true }
         return transcript
+    }
+
+    private func hasItsTarget(_ said: Transcript) async -> Bool {
+        guard let measured = said.measured, measured.isInDoubt, await isRequest(said.text, false) else { return false }
+        return await isItsTargetHere(said.text, measured)
     }
 
     var errors: AsyncStream<VersaillesError> {

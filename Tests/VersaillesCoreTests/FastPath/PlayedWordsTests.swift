@@ -101,6 +101,34 @@ struct PlayedWordsTests {
         }
     }
 
+    @Test("an order judged by what it is about is nobody's until somebody is proven to have given it", arguments: [
+        (MeasuredVoice.partly, RequestSpeaker.loudspeaker), (.mixed, .loudspeaker), (.loudspeaker, .loudspeaker), (.room, .anyone),
+    ])
+    func judgedInDoubt(measured: MeasuredVoice, speaker: RequestSpeaker) {
+        for (conversation, isJudged) in [(nil, false), (nil, true), (ConversationSound.playing, false), (.playing, true)] {
+            var words = Transcript(id: UUID(), text: "fecha a aba", isFinal: true, locale: "pt-BR", startedAt: .distantPast, updatedAt: .distantPast,
+                                   providerID: "voice", origin: .openMicrophone, soundWhileSaid: true, isJudgedRequest: isJudged)
+            (words.conversation, words.measured) = (conversation, measured)
+            // Whatever plays by the time it is asked about.
+            for playing in [true, false, nil] { #expect(words.speaker(soundPlaying: playing) == speaker) }
+            #expect(words.mayBeTheLoudspeaker == (measured != .room), "and read only as it was said")
+        }
+        var near = Transcript(id: UUID(), text: "fecha a aba", isFinal: true, locale: "pt-BR", startedAt: .distantPast, updatedAt: .distantPast,
+                              providerID: "voice", origin: .openMicrophone, soundWhileSaid: true, isJudgedRequest: true)
+        (near.conversation, near.measured) = (.silence, measured)
+        #expect(near.speaker(soundPlaying: false) == .person, "nothing was playing in the conversation the person opened")
+    }
+
+    @Test("the button that does an order goes by its verb", arguments: [
+        ("envie a mensagem", "Enviar", true), ("envia o e-mail", "Enviar agora", true), ("apaga esse e-mail", "Apagar", true), ("exclua a foto", "Excluir", true),
+        ("send the message", "Send", true), ("apaga esse e-mail", "Enviar", false), ("envia a mensagem", "Cancelar", false), ("envia a mensagem", "", false),
+    ])
+    func theVerbOfTheButton(order: String, button: String, isAsked: Bool) {
+        #expect(OpenMicrophoneFilter.hasAConsequence(order))
+        #expect(OpenMicrophoneFilter.isAsked(by: order, button: button) == isAsked)
+        #expect(!OpenMicrophoneFilter.hasAConsequence("abre a mensagem"))
+    }
+
     @Test("only a stop by itself needs no proof", arguments: [
         ("pare", true), ("para", true), ("stop", true), ("Pare agora, por favor.", true), ("pari", true),
         ("cancela", false), ("pode parar", false), ("para de rolar", false), ("espera", false), ("deu", false),

@@ -7,7 +7,12 @@ import Foundation
 struct SteppedObservationClock: ObservationClock {
     private let time = ManualTimeSource()
     private let events = Events()
+    private let gate = Gate()
     var guardsFrom = Duration.seconds(5)
+
+    /// Stops time where it is until the next `run`: what the test is about to look at was true when it was handed
+    /// out, and a machine that stalls between that moment and the look must not let the wait go past it.
+    func freeze() { gate.freeze() }
 
     var now: ContinuousClock.Instant { time.source.now() }
 
@@ -22,8 +27,14 @@ struct SteppedObservationClock: ObservationClock {
 
     /// Lets time run, one wake-up at a time, while `work` runs. Only what sleeps moves it: never in the middle of a reading.
     func run<Value: Sendable>(_ work: @Sendable () async throws -> Value) async rethrows -> Value {
+        gate.thaw()
         let running = Task {
             while !Task.isCancelled {
+                if gate.isFrozen {
+                    try? await Task.sleep(for: .milliseconds(1))
+                    await Task.yield()
+                    continue
+                }
                 // Asked once: who falls asleep after an empty answer would take time past an event nobody looked for.
                 if let wake = time.nextWake {
                     if let event = events.next(until: wake) {
@@ -40,6 +51,14 @@ struct SteppedObservationClock: ObservationClock {
         }
         defer { running.cancel() }
         return try await work()
+    }
+
+    private final class Gate: @unchecked Sendable {
+        private let lock = NSLock()
+        private var stopped = false
+        var isFrozen: Bool { lock.withLock { stopped } }
+        func freeze() { lock.withLock { stopped = true } }
+        func thaw() { lock.withLock { stopped = false } }
     }
 
     private final class Events: @unchecked Sendable {

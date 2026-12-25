@@ -85,6 +85,9 @@ public struct DirectTextWriter: DirectTextWriting {
     public var limits: TextModelWaitLimits
     /// One log line per call, same format as the planner's (`planner call … round=write`).
     public var onCall: (@Sendable (TextModelCallReport) -> Void)?
+    /// What day it is, for a text that names one (`RequestHints.datesAsSaid`).
+    public var now: @Sendable () -> Date = { Date() }
+    public var calendar = Calendar.current
 
     /// Room for a text that takes the place of a short one. What the model thinks before it writes takes up of it too.
     static let rewritingRoom = 4_096
@@ -119,17 +122,22 @@ public struct DirectTextWriter: DirectTextWriting {
     }
 
     public func directTextStream(instruction: String, locale: String, hasTitle: Bool) -> AsyncThrowingStream<String, Error>? {
-        stream(Self.request(instruction: instruction, locale: locale, hasTitle: hasTitle))
+        stream(Self.request(instruction: dated(instruction), locale: locale, hasTitle: hasTitle))
     }
 
     public func directTextStream(instruction: String, rewriting text: String, goingOn: Bool, locale: String) -> AsyncThrowingStream<String, Error>? {
-        stream(Self.request(instruction: instruction, rewriting: text, goingOn: goingOn, locale: locale), mayTakeAPlace: !goingOn,
+        stream(Self.request(instruction: dated(instruction), rewriting: text, goingOn: goingOn, locale: locale), mayTakeAPlace: !goingOn,
                without: TextMarks(around: text, asked: instruction))
     }
 
     public func directTextStream(instruction: String, revising text: String, isAgain: Bool, locale: String) -> AsyncThrowingStream<String, Error>? {
-        stream(Self.request(instruction: instruction, revising: text, isAgain: isAgain, locale: locale), mayTakeAPlace: true,
+        stream(Self.request(instruction: dated(instruction), revising: text, isAgain: isAgain, locale: locale), mayTakeAPlace: true,
                without: TextMarks(around: text, asked: instruction))
+    }
+
+    /// The words of the person and, after them, what the model has to know when they name a day. The instructions before them stay as they are.
+    func dated(_ instruction: String) -> String {
+        RequestHints.datesAsSaid(in: instruction, now: now(), calendar: calendar).map { "\(instruction)\n\n<runtime>\n\($0)\n</runtime>" } ?? instruction
     }
 
     /// All of a new version of `old`, which the person wrote, once it is known to lose nothing they did not ask to lose. One that does is
@@ -154,7 +162,7 @@ public struct DirectTextWriter: DirectTextWriting {
                         }
                         new = BareText.read(new, for: old, asked: instruction)
                         // What is no text at all is told as it is (`WritingExcuse`).
-                        guard TextChange.loses(old, in: new, for: intent), WritingExcuse.read(new, asked: instruction, isWhole: true) == .text else {
+                        guard TextChange.loses(old, in: new, for: intent, said: instruction), WritingExcuse.read(new, asked: instruction, isWhole: true) == .text else {
                             if TextChange.difference(from: old, to: new) == nil { return continuation.finish(throwing: UntypedText.changesNothing) }
                             continuation.yield(new)
                             return continuation.finish()

@@ -22,16 +22,59 @@ public struct SearchSite: Sendable, Hashable {
     public var page: Page
     /// Its results are videos that play when pressed: where something named is played when no place is said.
     public var playsVideo: Bool
+    /// The hosts its pages are on; "*.domain" is every name under it.
+    public var hosts: [String]
+    /// What its pages call themselves in a window title besides `names`, as Wikipedia's home page does.
+    public var titles: [String]
+    /// When not empty, only a search said to be of one of these is the site's, unless it was just opened by request.
+    public var onlyFor: Set<String>
+    /// When not empty, only the pages under these first parts of the path are the site: its host has other services too.
+    public var paths: Set<String>
+    /// A shop: a phone, an address and hours are said of what it sells, and orders, sellers and sizes are on its pages.
+    public var sells: Bool
+    /// It has a home for each country or language, and what is searched is searched in the one in front.
+    public var hasManyHomes: Bool
+
     /// Whether the model is told its search page. Its fixed text has little room, and the grammar already searches by name.
     public var isTold: Bool
 
-    public init(names: [String], home: String, page: Page, playsVideo: Bool = false, isTold: Bool = true) {
+    public init(
+        names: [String], home: String, page: Page, playsVideo: Bool = false,
+        hosts: [String] = [], titles: [String] = [], onlyFor: Set<String> = [],
+        paths: Set<String> = [], sells: Bool = false, hasManyHomes: Bool = false, isTold: Bool = true
+    ) {
         self.names = names
+        (self.hosts, self.titles, self.onlyFor) = (hosts, titles, onlyFor)
+        (self.paths, self.sells, self.hasManyHomes) = (paths, sells, hasManyHomes)
         // A table row is fixed text: a wrong address is a mistake of the table, caught by its tests.
         self.home = URL(string: home) ?? URL(fileURLWithPath: "/")
         self.page = page
         self.playsVideo = playsVideo
         self.isTold = isTold
+    }
+
+    /// Whether `address` is a page of the site.
+    public func isAt(_ address: URL) -> Bool {
+        isOnItsHost(address) && (paths.isEmpty || paths.contains(address.path().split(separator: "/").first.map(String.init) ?? ""))
+    }
+
+    /// Whether `address` is on a host of the site, in it or in another service there.
+    func isOnItsHost(_ address: URL) -> Bool {
+        guard let host = address.host()?.lowercased() else { return false }
+        return hosts.contains { $0.hasPrefix("*.") ? host.hasSuffix($0.dropFirst()) : host == $0 }
+    }
+
+    /// The search page for `query` on the home of the site that `address` is at: the shop of another country, the encyclopedia
+    /// in another language.
+    public func searchURL(for query: String, from address: URL?) -> URL? {
+        guard let page = searchURL(for: query) else { return nil }
+        guard hasManyHomes, let address, isAt(address), let host = address.host()?.lowercased(),
+              var parts = URLComponents(url: page, resolvingAgainstBaseURL: false) else { return page }
+        let bare = host.hasPrefix("www.") ? String(host.dropFirst(4)) : host
+        // The door to all of them ("wikipedia.org") is none of them.
+        guard !hosts.contains("*." + bare) else { return page }
+        parts.host = hosts.contains("www." + bare) ? "www." + bare : host
+        return parts.url ?? page
     }
 
     /// The site's search page for `query`, or nil when the text leaves nothing to search.
@@ -64,35 +107,52 @@ private extension URLComponents {
 
 /// The sites the fast path searches by name, and how a request that names one is read.
 public enum SearchSites {
+    /// The countries where the shop has a home of its own, by the end of its address.
+    private static let amazonHomes = [
+        "com.br", "com", "com.mx", "ca", "co.uk", "ie", "de", "fr", "es", "it", "nl", "com.be", "se", "pl", "com.tr", "ae", "sa", "eg", "in",
+        "co.jp", "sg", "com.au", "co.za",
+    ]
+
     /// The table. Addresses are the sites' own search pages (checked by hand on 20/12/2026).
     public static let standard: [SearchSite] = [
         SearchSite(
             names: ["YouTube", "You Tube"], home: "https://www.youtube.com",
-            page: .queryItem(base: "https://www.youtube.com/results", name: "search_query"), playsVideo: true
+            page: .queryItem(base: "https://www.youtube.com/results", name: "search_query"), playsVideo: true,
+            hosts: ["youtube.com", "www.youtube.com", "m.youtube.com"]
         ),
         SearchSite(
             names: ["YouTube Music", "You Tube Music", "YT Music"], home: "https://music.youtube.com",
-            page: .queryItem(base: "https://music.youtube.com/search", name: "q"), isTold: false
+            page: .queryItem(base: "https://music.youtube.com/search", name: "q"),
+            hosts: ["music.youtube.com"], isTold: false
         ),
         SearchSite(
             names: ["Google"], home: "https://www.google.com",
-            page: .queryItem(base: "https://www.google.com/search", name: "q")
+            page: .queryItem(base: "https://www.google.com/search", name: "q"),
+            hosts: ["google.com", "www.google.com", "google.com.br", "www.google.com.br"], paths: ["", "webhp", "search"]
         ),
         SearchSite(
             names: ["Wikipédia"], home: "https://pt.wikipedia.org",
-            page: .queryItem(base: "https://pt.wikipedia.org/w/index.php", name: "search")
+            page: .queryItem(base: "https://pt.wikipedia.org/w/index.php", name: "search"),
+            hosts: ["wikipedia.org", "*.wikipedia.org"],
+            titles: ["Wikipédia, a enciclopédia livre", "Wikipedia, the free encyclopedia"], hasManyHomes: true
         ),
         SearchSite(
             names: ["Mercado Livre", "Mercadolivre"], home: "https://www.mercadolivre.com.br",
-            page: .pathSlug(base: "https://lista.mercadolivre.com.br/")
+            page: .pathSlug(base: "https://lista.mercadolivre.com.br/"),
+            hosts: ["mercadolivre.com.br", "*.mercadolivre.com.br"], sells: true
         ),
         SearchSite(
             names: ["Amazon"], home: "https://www.amazon.com.br",
-            page: .queryItem(base: "https://www.amazon.com.br/s", name: "k")
+            page: .queryItem(base: "https://www.amazon.com.br/s", name: "k"),
+            hosts: amazonHomes.flatMap { ["amazon." + $0, "www.amazon." + $0] }, titles: ["Amazon.com. Spend less. Smile more."],
+            sells: true, hasManyHomes: true
         ),
         SearchSite(
             names: ["GitHub", "Git Hub"], home: "https://github.com",
-            page: .queryItem(base: "https://github.com/search", name: "q")
+            page: .queryItem(base: "https://github.com/search", name: "q"),
+            hosts: ["github.com", "www.github.com", "gist.github.com"],
+            onlyFor: ["repositorio", "repositorios", "repo", "repos", "repository", "repositories", "codigo fonte", "source code",
+                      "pull request", "pull requests"]
         ),
     ]
 }
@@ -232,7 +292,7 @@ extension SearchSites {
             _ site: SearchSite, _ spokenRange: Range<Int>, remainder: Range<Int>?
         ) -> (request: SiteRequest, remainderStart: Int?)? {
             let queryRange = queryCore(spokenRange, in: rest)
-            guard !queryRange.isEmpty, let page = site.searchURL(for: original(queryRange)) else { return nil }
+            guard !queryRange.isEmpty, let page = site.searchURL(for: withoutTheArticle(original(queryRange), asked: rest)) else { return nil }
             return (SiteRequest(action: .openURL(page), remainder: remainder.map(original)),
                     remainder.map { $0.lowerBound + start })
         }
@@ -443,7 +503,8 @@ extension SearchSites {
     /// Skydive da OpenAI"), or nil when the request is anything else. The search page is the table's own
     /// `Google` row, so no address is written twice.
     public static func webSearchPage(forUtterance text: String) -> URL? {
-        webSearchQuery(words: TextNormalizer.words(TextNormalizer.normalize(text)), original: text).flatMap(webSearchPage(for:))
+        let words = TextNormalizer.words(TextNormalizer.normalize(text))
+        return webSearchQuery(words: words, original: text).flatMap { webSearchPage(for: withoutTheArticle($0, asked: words)) }
     }
 
     /// The web search page for these words.
@@ -459,11 +520,179 @@ extension SearchSites {
         for separator in [" - ", " – ", " — ", " | ", " · ", ": "] { parts = parts.flatMap { $0.components(separatedBy: separator) } }
         let named = parts.map { Array(TextNormalizer.words(TextNormalizer.normalize($0)).drop { $0.allSatisfy(\.isNumber) }) }
         for part in [named.first].compactMap({ $0 }) + named.suffix(2) {
+            if let own = standard.first(where: { $0.titles.contains { TextNormalizer.words(TextNormalizer.normalize($0)) == part } }) { return own }
             guard let found = site(at: 0, in: part) else { continue }
-            // "Amazon.com.br": the rest of the address.
-            if part.dropFirst(found.count).allSatisfy(["com", "br", "org"].contains) { return found.site }
+            // "Amazon.com.br", "Mercado Livre Brasil": the rest of the address, or the country.
+            if part.dropFirst(found.count).allSatisfy(["com", "br", "org", "brasil", "brazil"].contains) { return found.site }
         }
         return nil
+    }
+
+    /// The site of the table whose page is in front of a browser: by the address its bar shows, else by the title.
+    public static func site(inFrontOf screen: AccessibilitySnapshot) -> SearchSite? {
+        guard KnownApplications.isBrowser(screen.app.bundleID) else { return nil }
+        if let address = PageName.address(on: screen), address.host() != nil { return standard.first { $0.isAt(address) } }
+        return site(ofPageTitled: screen.windowTitle.map { PageName.pageTitle(of: $0, in: screen.app) ?? $0 })
+    }
+
+    /// Whether the site in front takes a search that names no place: not when the person says the web or Google, nor what is
+    /// plainly no site's. One that is only for some things needs them said, or to have just been opened by request.
+    public static func takes(_ site: SearchSite, query: String, utterance: String, justOpened: Bool = false) -> Bool {
+        // Google is the web.
+        guard !site.names.contains("Google") else { return true }
+        let said = TextNormalizer.words(TextNormalizer.normalize(utterance))
+        guard !saysElsewhere(said) else { return false }
+        // What is said to be its own is, whatever it is about: "a weather API repository".
+        let isItsOwn = said.indices.contains { index in
+            site.onlyFor.contains(said[index]) || index + 1 < said.count && site.onlyFor.contains(said[index] + " " + said[index + 1])
+        }
+        return isItsOwn || (site.onlyFor.isEmpty || justOpened) && !isOfTheWeb(query, inAShop: site.sells)
+    }
+
+    /// The search page for these words on the site in front: where it is open, in its own country or language.
+    public static func searchPage(of site: SearchSite, for query: String, on screen: AccessibilitySnapshot) -> URL? {
+        site.searchURL(for: query, from: PageName.address(on: screen))
+    }
+
+    /// Whether the page in front is another service on the host of a site of the table, as maps beside a search: it has a search of
+    /// its own, which is not the site's.
+    public static func isBesideASite(_ screen: AccessibilitySnapshot) -> Bool {
+        guard KnownApplications.isBrowser(screen.app.bundleID), let address = PageName.address(on: screen) else { return false }
+        return standard.contains { $0.isOnItsHost(address) } && !standard.contains { $0.isAt(address) }
+    }
+
+    /// "Na internet", "no Google", "googla …", "search the web for …".
+    private static func saysElsewhere(_ words: [String]) -> Bool {
+        let places: [[String]] = [
+            ["na", "internet"], ["na", "web"], ["no", "navegador"], ["on", "the", "web"], ["on", "the", "internet"], ["in", "the", "browser"],
+            ["no", "google"], ["pelo", "google"], ["on", "google"],
+        ]
+        // "Search Google Pixel case" is of the phone.
+        let openings: [[String]] = [["google"], ["search", "google", "for"], ["search", "the", "web"], ["search", "the", "internet"]]
+        return words.contains("googla") || openings.contains(where: words.starts(with:)) || places.contains { holds(words, $0) }
+    }
+
+    /// Whether what is searched is nowhere in one site: the weather, the way to a place, what is near, or the phone, the address and
+    /// the hours of a place. The search has to open with it, or to close with it said of what comes before: "capa de telefone" and
+    /// "weather station" are things, and "Where Is My Mind" is a title. `inAShop`: there a phone and an address are of what it sells.
+    public static func isOfTheWeb(_ query: String, inAShop: Bool = false) -> Bool {
+        let spelled = LiveSpeechTokens(query)
+        let words = spelled.words
+        func isName(_ index: Int) -> Bool { words.indices.contains(index) && query[spelled.tokens[index].range.lowerBound].isUppercase }
+        func isATitle(_ said: Range<Int>) -> Bool { isName(said.lowerBound) && isName(said.upperBound - 1) }
+        func ends(of phrases: [[String]], at index: Int) -> [Int] {
+            phrases.filter { words[index...].starts(with: $0) }.map { index + $0.count }
+        }
+        func opens(_ phrases: [[String]], if fits: (Range<Int>) -> Bool = { _ in true }) -> Bool {
+            words.indices.prefix { $0 == 0 || leadIns.contains(words[$0 - 1]) || words[$0 - 1].allSatisfy(\.isNumber) }.contains { index in
+                ends(of: phrases, at: index).contains { fits(index..<$0) }
+            }
+        }
+        func closes(_ phrases: [[String]], if fits: (Range<Int>) -> Bool = { _ in true }) -> Bool {
+            words.indices.dropFirst().contains { index in
+                !joining.contains(words[index - 1]) && ends(of: phrases, at: index).contains { end in
+                    (end == words.count || saidOfIt.contains(words[end])) && fits(index..<end)
+                }
+            }
+        }
+
+        // "Weather in Porto", "weather Porto", "Porto weather": not "weather station", nor the band "Weather Report".
+        if opens(weather) || opens([["weather"], ["forecast"]], if: { said in
+            let next = said.upperBound
+            return next == words.count || !isATitle(said.lowerBound..<(next + 1)) && (afterWeather.contains(words[next]) || isName(next))
+        }) || closes([["weather"], ["forecast"], ["weather", "forecast"]], if: { (0..<$0.lowerBound).contains(where: isName) }) { return true }
+        // "Where is my mind", "how to get to 100 subscribers", "how to get to sleep": no place.
+        if opens(ways, if: { said in
+            guard said.upperBound < words.count, !isATitle(said) else { return false }
+            return !noPlaces.contains(words[said.upperBound]) && !words[said.upperBound].allSatisfy(\.isNumber)
+        }) { return true }
+        if opens([["nearby"]]) || closes(near, if: { !isATitle($0) }) { return true }
+        // "A farmácia mais próxima" is nearest to them; "o planeta mais próximo do Sol" is not.
+        if words.dropLast().last == "mais", ["proximo", "proxima", "proximos", "proximas"].contains(words.last ?? "") { return true }
+        if ["nearest", "closest"].contains(words.first { $0 != "the" } ?? ""), !words.contains("to") { return true }
+        guard !inAShop else { return false }
+        return opens(ofAPlace)
+            || opens([["phone", "number"], ["opening", "hours"]], if: { $0.upperBound == words.count || ["of", "for", "at"].contains(words[$0.upperBound]) })
+            || closes([["endereco"], ["horario", "de", "funcionamento"], ["phone", "number"], ["opening", "hours"]])
+    }
+
+    /// "Como chegar no End no Minecraft", "where is the End in Minecraft": the way may be inside something else, and then a site of videos
+    /// has it.
+    public static func isAWayInsideSomething(_ query: String) -> Bool {
+        let words = TextNormalizer.words(TextNormalizer.normalize(query))
+        guard let way = ways.first(where: { words.starts(with: $0) }) else { return false }
+        let places = words.indices.dropFirst(way.count).filter {
+            ["em", "no", "na", "nos", "nas", "ao", "in", "on"].contains(words[$0]) && $0 + 1 < words.count && !times.contains(words[$0 + 1])
+        }
+        return places.count > (way.last == "chegar" ? 1 : 0)
+    }
+
+    private static func phrases(_ texts: [String]) -> [[String]] { texts.map { $0.split(separator: " ").map(String.init) } }
+    /// What may come before: "qual o telefone da farmácia", "what is the weather in Porto", "10 day forecast".
+    private static let leadIns: Set<String> = [
+        "o", "a", "os", "as", "um", "uma", "qual", "quais", "e", "se", "como", "esta", "ta", "vai", "ser", "sobre",
+        "the", "what", "s", "is", "are", "how", "day", "days",
+    ]
+    /// After these the phrase is said of the thing before them: "quadro com horário de funcionamento".
+    private static let joining: Set<String> = ["de", "do", "da", "dos", "das", "com", "sem", "para", "pra", "por", "e", "of", "for", "with", "and"]
+    /// What may still come after a phrase that closes a search: "perto de mim aberta agora", "near me that delivers".
+    private static let saidOfIt: Set<String> = days.union([
+        "aberto", "aberta", "abertos", "abertas", "24", "agora", "hoje", "amanha", "que", "com",
+        "open", "now", "today", "tonight", "tomorrow", "this", "next", "that", "with",
+    ])
+    private static let weather = phrases([
+        "previsao do tempo", "previsao de chuva", "vai chover", "tempo hoje", "tempo amanha", "clima hoje", "clima amanha", "clima em",
+        "clima de hoje", "clima de amanha", "weather forecast",
+    ])
+    private static let afterWeather = saidOfIt.union(["in", "for", "at", "on", "is", "like", "near", "report", "will"])
+    private static let ways = phrases(["como chegar", "rota para", "rota pra", "onde fica", "directions to", "where is", "how to get to"])
+    private static let noPlaces: Set<String> = [
+        "my", "your", "his", "her", "our", "their", "he", "she", "it", "everybody", "everyone", "sleep", "know", "level", "rank", "nivel",
+    ]
+    private static let near = phrases([
+        "perto de mim", "perto daqui", "perto de casa", "perto do trabalho", "aqui perto", "por perto", "proximo de mim", "proxima de mim",
+        "near me", "nearby", "near here", "close to me",
+    ])
+    private static let ofAPlace = phrases([
+        "endereco de", "endereco do", "endereco da", "telefone do", "telefone da", "horario de funcionamento", "que horas abre", "que horas fecha",
+        "address of",
+    ])
+
+    private static func holds(_ words: [String], _ phrase: [String]) -> Bool {
+        words.indices.contains { words[$0...].starts(with: phrase) }
+    }
+
+    /// What is typed in the site. In one that takes only what is said to be its own, the words that say so are no part of
+    /// what is looked for: "o repositório do X" and "the X repository" look for X.
+    public static func siteQuery(_ query: String, on site: SearchSite) -> String {
+        guard !site.onlyFor.isEmpty else { return query }
+        var tokens = query.split(whereSeparator: \.isWhitespace).map(String.init)
+        func word(_ index: Int) -> String { tokens.indices.contains(index) ? TextNormalizer.normalize(tokens[index]) : "" }
+        /// How many tokens at `index` say it is a repository, or the source of something: "código-fonte" is one, "source code" two.
+        func ofIts(_ index: Int) -> Int {
+            if ["repositorio", "repo", "repository", "codigo fonte"].contains(word(index)) { return 1 }
+            return ["codigo fonte", "source code"].contains(word(index) + " " + word(index + 1)) ? 2 : 0
+        }
+        let naming: Set<String> = ["chamado", "chamada", "called", "named"], of: Set<String> = ["do", "da", "dos", "das", "of", "for"]
+        let lead = queryDeterminers.contains(word(0)) ? 1 : 0
+        var end = lead + ofIts(lead)
+        if end == lead, ["projeto", "codigo", "project", "code"].contains(word(lead)) {
+            // Loose, it may be part of what is looked for: "projeto de lei", "código de conduta", "project management".
+            let next = word(lead + 1)
+            let isSaidOfIt = naming.contains(next) || lead > 0 && (of.contains(next) || next == "de" && ["um", "uma"].contains(word(lead + 2))
+                || ["projeto", "codigo"].contains(word(lead)) && next != "de")
+            if isSaidOfIt { end += 1 }
+        }
+        if end > lead {
+            while of.contains(word(end)) || word(end) == "de" || naming.contains(word(end)) { end += 1 }
+            if end < tokens.count { tokens.removeFirst(end) }
+        }
+        // "The X repository", "X source code"; not "open source code".
+        if let count = [1, 2].first(where: { tokens.count > $0 && ofIts(tokens.count - $0) == $0 }), word(tokens.count - count - 1) != "open" {
+            tokens.removeLast(count)
+            if tokens.count > 1, queryDeterminers.contains(word(0)) { tokens.removeFirst() }
+        }
+        return tokens.joined(separator: " ")
     }
 
     /// "Na internet", "on the web": the person said where to search.
@@ -495,7 +724,9 @@ extension SearchSites {
     /// things on the screen, so an article or the name of a kind of thing after them leaves the request to the model
     /// ("procura o contrato"). For any verb it does too when the words point at a place here ("nesta página", "na
     /// pasta", "nas minhas mensagens"), name a site of the table (`request(words:original:)` reads those) or ask for a second step.
-    static func webSearchQuery(words: [String], original: String?) -> String? {
+    ///
+    /// `onSite`: a site of the table is in front, so "procura um fone" and "busca a Marina" may be the site's.
+    static func webSearchQuery(words: [String], original: String?, onSite: Bool = false) -> String? {
         guard let verb = words.first else { return nil }
         let looksUp = verb == "look" && words.dropFirst().first == "up"
         guard searchVerbs.contains(verb) || looksUp else { return nil }
@@ -524,7 +755,17 @@ extension SearchSites {
         let rest = Array(words[lower..<upper])
         guard let first = rest.first, !nonQueryStarts.contains(first), !rest.contains(where: sequencers.contains),
               !pointsAtTheScreen(rest), !rest.contains("aqui"), !rest.contains("here") else { return nil }
-        if articles.contains(first), !isClear || rest.dropFirst().first.map(placeNouns.contains) == true { return nil }
+        let spelled = OriginalAlignment(words: words, original: original)
+        if isOfOneInFront(rest, after: verb, isClear: isClear, spelled: { spelled.originalText(wordRange: (lower + $0)..<(lower + $0 + 1)) }) { return nil }
+        if articles.contains(first), !isClear || rest.dropFirst().first.map(placeNouns.contains) == true {
+            // On a site: "um fone", or a name written as one. Never a place or a thing of the screen.
+            let isAny = ["um", "uma", "uns", "umas"].contains(first) || verb == "find" && ["a", "an"].contains(first)
+            let named = spelled.originalText(wordRange: (lower + 1)..<min(lower + 2, upper))
+            guard onSite, rest.count > 1, !placeNouns.contains(rest[1]),
+                  isAny || named?.first?.isUppercase == true || ["repositorio", "repo", "projeto", "repository", "project"].contains(rest[1])
+                    || ["codigo fonte", "source code"].contains(rest.dropFirst().prefix(2).joined(separator: " ")),
+                  !rest.contains(where: { thingNouns.contains($0) }), !["la", "ali", "there"].contains(rest[rest.count - 1]) else { return nil }
+        }
         if !isClear, joiningEmail(rest).prefix(2).contains(where: { placeNouns.contains($0) || thingNouns.contains($0) }) { return nil }
         for index in rest.indices.dropFirst() where sitePrepositions.contains(rest[index - 1]) && site(at: index, in: rest) != nil {
             return nil
@@ -544,11 +785,142 @@ extension SearchSites {
             let isStillTheOpening = TextNormalizer.words(TextNormalizer.normalize(String(next))).first == verb
             if !isStillTheOpening, secondSteps.contains(word) || takeBacks.contains(word) { return nil }
         }
-        let text = OriginalAlignment(words: words, original: original).originalText(wordRange: lower..<upper)
-            ?? rest.joined(separator: " ")
+        let text = spelled.originalText(wordRange: lower..<upper) ?? rest.joined(separator: " ")
         let query = text.trimmingCharacters(in: CharacterSet(charactersIn: " ,;.!?").union(.whitespacesAndNewlines))
         return query.isEmpty ? nil : query
     }
+
+    /// Whether what comes after the verb of a search is of one of the things in front, which only the screen has: nothing to type, there or on
+    /// the web. `isClear`: the words ask for a search by themselves ("pesquisa", "procura por"). `spelled`: a word as it was written.
+    package static func isOfOneInFront(_ rest: [String], after verb: String, isClear: Bool, spelled: (Int) -> String?) -> Bool {
+        let isClear = isClear || !lookingVerbs.contains(verb)
+        return saysOnlyWhichOne(rest, inEnglish: ["find", "search", "look"].contains(verb), mayGoOn: !isClear, spelled: spelled)
+            || !isClear && pointsAtOneInFront(rest)
+    }
+
+    /// Whether the words say which one and not one of what: "um mais barato", "algo igual a esse", "a red one", "one that fits". A name is a
+    /// thing, whatever it means: "um Galaxy". `mayGoOn`: more may come after it, "um azul com desconto".
+    private static func saysOnlyWhichOne(_ rest: [String], inEnglish: Bool, mayGoOn: Bool, spelled: (Int) -> String?) -> Bool {
+        func isName(_ index: Int) -> Bool { spelled(index)?.first?.isUppercase == true }
+        // "One" is a number once normalized.
+        func isTheOne(_ index: Int) -> Bool { rest[index] == "ones" || rest[index] == "1" && spelled(index) == "one" }
+        func isAny(_ index: Int) -> Bool { !isName(index) && (anyOne.contains(rest[index]) || inEnglish && ["a", "an"].contains(rest[index])) }
+        var start = 0
+        while start < rest.count, isAny(start) || start == 0 && isTheOne(0) { start += 1 }
+        let saysAny = start > 0, isBare = saysAny && rest[start - 1] != "a" && rest[start - 1] != "an"
+        // "Algo sobre vulcões", "something about jazz": there is more to look for than which one.
+        if start < rest.count, saysAny, ["sobre", "about", "de", "of"].contains(rest[start]), ["algo", "coisa", "something", "anything"].contains(rest[start - 1]) {
+            return false
+        }
+        if !saysAny, ["o", "a", "os", "as", "the"].contains(rest[0]) { start = 1 }
+        let head = start..<(rest[start...].firstIndex(where: endsTheHead.contains) ?? rest.count)
+        guard !head.contains(where: isName) else { return false }
+        // "Pesquisa os melhores do ano" says of what. In "um igual a esse" what comes after only points.
+        guard mayGoOn || head.upperBound == rest.count || pointsAtOneInFront(rest) else { return false }
+        if let last = head.last, isTheOne(last) { return true }
+        // With no article the words have to compare: "fone azul" and "mais fones" are looked for, "mais barato" is of one in front.
+        guard saysAny || head.first.map({ degrees.contains(rest[$0]) || comparing.contains(rest[$0]) }) == true else { return false }
+        // "A light" is a thing: in English nothing is called by a quality alone.
+        guard isBare || !inEnglish || head.isEmpty || head.contains(where: { degrees.contains(rest[$0]) || comparing.contains(rest[$0]) }) else { return false }
+        var index = head.lowerBound
+        while index < head.upperBound {
+            if degrees.contains(rest[index]) {
+                // "Um mais resistente": after the article, whatever comes next is said of it.
+                guard saysAny || index + 1 < head.upperBound && isAQuality(rest[index + 1]) else { return false }
+                index += 2
+            } else if isAQuality(rest[index]) { index += 1 } else { return false }
+        }
+        return true
+    }
+
+    /// `query` without the article that only the sentence asks for: "sobre o Arthur Morgan" looks for "Arthur Morgan". One that is of the name is
+    /// written with a capital, "O Globo", "The Last of Us", and before what is no name it stays as it was said: "o preço do dólar", "a que horas abre".
+    /// "O cortiço" may be the book, written as it was heard. `asked`: the words of the request, whose verb tells the language: the "a" of "find a
+    /// Bigger Bang" is another article, and so is the "the" of "pesquisa the Office".
+    public static func withoutTheArticle(_ query: String, asked request: [String]) -> String {
+        let words = query.split(maxSplits: 1, whereSeparator: \.isWhitespace)
+        let isEnglish = request.first { searchVerbs.contains($0) || playVerbs.contains($0) || $0 == "look" }
+            .map(["find", "search", "look", "google", "play", "put"].contains) == true
+        guard words.count == 2, (isEnglish ? ["the"] : ["o", "a", "os", "as"]).contains(words[0]),
+              let next = words[1].split(whereSeparator: \.isWhitespace).first, next.count > 1, next.contains(where: \.isUppercase) else { return query }
+        return String(words[1])
+    }
+
+    /// "O Pedro na natação", "a Dona Célia": with its article, a name may be of somebody who is there.
+    package static func namesSomebody(_ query: String) -> Bool {
+        let words = query.split(whereSeparator: \.isWhitespace)
+        return words.count > 1 && ["o", "a"].contains(words[0].lowercased()) && words[1].first?.isUppercase == true
+    }
+
+    /// "Uma capa pra esse celular", "a song like this": of something in front that the words do not name. "Os jogos desta semana" is not.
+    private static func pointsAtOneInFront(_ rest: [String]) -> Bool {
+        rest.indices.dropFirst().contains { index in
+            guard ofThese.contains(rest[index]) || these.contains(rest[index]) && beforeThese.contains(rest[index - 1]) else { return false }
+            return !rest[(index + 1)...].prefix(2).contains(where: times.contains)
+        }
+    }
+
+    /// Whether what is looked for is a part of what the page shows, which nobody searches the site for: a review, a comment, an order, a
+    /// seller, a size. With no article only in a shop: "comentários da rodada" may be looked for anywhere else.
+    public static func isOfThePage(_ query: String, on site: SearchSite) -> Bool {
+        let words = TextNormalizer.words(TextNormalizer.normalize(query))
+        let start = words.prefix { anyOne.contains($0) || ["a", "an"].contains($0) }.count
+        guard start > 0 || site.sells else { return false }
+        let head = words[start...].prefix { !endsTheHead.contains($0) }.filter { !isAQuality($0) && !degrees.contains($0) }
+        // In Portuguese the thing comes first, in English last: "a size 10 shoe" is a shoe. A video may be a review.
+        return head.first.map(partsOfAPage.contains) == true
+            || head.last.map { partsOfAPageInEnglish.contains($0) && !(site.playsVideo && $0.hasPrefix("review")) } == true
+    }
+
+    private static let partsOfAPage: Set<String> = [
+        "avaliacao", "avaliacoes", "comentario", "comentarios", "pedido", "pedidos", "vendedor", "vendedora", "vendedores", "tamanho", "tamanhos",
+    ]
+    private static let partsOfAPageInEnglish: Set<String> = ["review", "reviews", "comment", "comments", "order", "orders", "seller", "sellers", "size", "sizes"]
+    /// Before no thing, any one of those there are.
+    private static let anyOne: Set<String> = [
+        "um", "uma", "uns", "umas", "outro", "outra", "outros", "outras", "algum", "alguma", "alguns", "algumas", "qualquer", "algo", "coisa",
+        "another", "some", "any", "something", "anything",
+    ]
+    private static let degrees: Set<String> = ["mais", "menos", "more", "less", "most", "least"]
+    private static let comparing: Set<String> = [
+        "maior", "maiores", "menor", "menores", "melhor", "melhores", "pior", "piores",
+        "bigger", "smaller", "larger", "cheaper", "better", "worse", "newer", "older", "lighter", "heavier", "darker", "longer", "shorter", "taller",
+        "wider", "thinner", "thicker", "nicer", "prettier", "simpler", "faster", "softer", "stronger", "quieter",
+    ]
+    private static func isAQuality(_ word: String) -> Bool {
+        comparing.contains(word) || qualities.contains(word) || word.allSatisfy(\.isNumber)
+    }
+    /// What is said of a thing and names none. Left out is what is also the name of one: "um baixo", "um seguro", "an orange".
+    private static let qualities: Set<String> = {
+        let endingInO = [
+            "barat", "baratinh", "car", "nov", "novinh", "seminov", "usad", "velh", "antig", "modern", "pequen", "medi", "larg", "estreit", "curt",
+            "comprid", "long", "alt", "fin", "gross", "pesad", "rapid", "vermelh", "amarel", "pret", "branc", "rox", "dourad", "pratead", "escur",
+            "clar", "colorid", "bonit", "fei", "parecid", "igualzinh", "identic", "gratuit", "feminin", "masculin", "automatic", "eletric", "muit", "pouc",
+        ]
+        return Set(endingInO.flatMap { stem in ["o", "a", "os", "as"].map { stem + $0 } } + [
+            "azul", "azuis", "verde", "verdes", "cinza", "cinzas", "rosa", "marrom", "marrons", "laranja", "bege", "lilas", "transparente", "transparentes",
+            "grande", "grandes", "enorme", "enormes", "leve", "leves", "simples", "gratis", "igual", "iguais", "similar", "similares", "semelhante", "semelhantes",
+            "diferente", "diferentes", "original", "originais", "recente", "recentes", "infantil", "infantis", "bom", "boa", "bons", "boas", "ruim", "ruins",
+            "bem", "super", "tao", "so",
+            "cheap", "expensive", "big", "small", "large", "little", "tiny", "huge", "long", "short", "tall", "wide", "thin", "thick", "light", "heavy", "dark",
+            "new", "used", "old", "good", "best", "bad", "nice", "pretty", "simple", "free", "same", "similar", "different", "identical",
+            "red", "blue", "green", "yellow", "black", "white", "gray", "grey", "pink", "purple", "brown",
+            "very", "much", "bit", "really", "slightly", "even",
+        ])
+    }()
+    /// Where what is looked for ends and what is said of it begins.
+    private static let endsTheHead = endsAThing.union([
+        "ate", "acima", "abaixo", "entre", "como", "onde", "under", "over", "below", "above", "between", "like", "than", "which", "where",
+    ])
+    private static let these: Set<String> = [
+        "esse", "essa", "esses", "essas", "este", "esta", "estes", "estas", "isso", "isto", "aquele", "aquela", "aquilo", "this", "that", "these", "those",
+    ]
+    private static let beforeThese: Set<String> = [
+        "pra", "para", "com", "de", "em", "a", "ao", "por", "que", "for", "with", "of", "from", "like", "to", "as", "than",
+    ]
+    private static let ofThese: Set<String> = [
+        "desse", "dessa", "desses", "dessas", "deste", "desta", "destes", "destas", "disso", "disto", "daquele", "daquela", "daquilo",
+    ]
 
     /// Verbs of `searchVerbs` that are also said of what is on the screen.
     private static let lookingVerbs: Set<String> = ["procura", "procure", "procurar", "busca", "busque", "buscar", "find"]
@@ -559,7 +931,7 @@ extension SearchSites {
         words.first.map(lookingVerbs.contains) == false || saysTheWeb(words.joined(separator: " "))
     }
 
-    private static func isInfinitive(_ word: String) -> Bool {
+    static func isInfinitive(_ word: String) -> Bool {
         word.count > 3 && ["ar", "er", "ir"].contains(where: word.hasSuffix)
     }
 

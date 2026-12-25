@@ -35,11 +35,64 @@ struct MayGoOnTests {
     }
 
     @Test func upToTenWords() {
-        let ten = "troca a cor da borda de cima para azul claro", eleven = ten + " agora"
+        let ten = "a cor da borda de cima ficou clara demais ali", eleven = ten + " agora"
         #expect(ten.split(separator: " ").count == 10)
         #expect(conversation(opened).mayGoOn(ten, locale: "pt-BR", now: after(1)))
         #expect(!conversation(opened).mayGoOn(eleven, locale: "pt-BR", now: after(1)))
         #expect(!conversation(opened).mayGoOn(" … ", locale: "pt-BR", now: after(1)))
+    }
+
+    /// "It's getting late, so move the alarm to seven": whoever goes on says why first.
+    @Test("up to twenty-five when a clause asks for something, for as long", arguments: [
+        ("a cor da borda de cima ficou clara demais ali, troca ela por azul", "pt-BR"), ("essa rota passa pelo centro que tá parado, tem outra mais rápida por fora", "pt-BR"),
+        ("minha tia mandou o endereço da festa no grupo da família, abre ele no mapa", "pt-BR"),
+        ("the blue one is out of stock in my size, show me something else", "en-US"), ("there is way too much stuff in here, how much space does it take", "en-US"),
+    ])
+    func upToTwentyFiveWordsThatAsk(_ said: String, _ locale: String) {
+        let count = said.split(separator: " ").count, wordy = Array(repeating: "mesmo", count: 25 - count).joined(separator: " ") + " "
+        #expect(count > 10)
+        #expect(conversation(opened).mayGoOn(said, locale: locale, now: after(25)))
+        #expect(!conversation(opened).mayGoOn(said, locale: locale, now: after(25.1)))
+        #expect(!RecentConversation().mayGoOn(said, locale: locale, now: start), "nothing to go on with")
+        #expect(conversation(opened).mayGoOn(wordy + said, locale: locale, now: after(1)))
+        #expect(!conversation(opened).mayGoOn("mesmo " + wordy + said, locale: locale, now: after(1)))
+        let tired = conversation(opened)
+        tired.noteNotForIt()
+        tired.noteNotForIt()
+        #expect(!tired.mayGoOn(said, locale: locale, now: after(1)), "people are talking there")
+    }
+
+    @Test("in a few words too, who is named in the remark is not who the order is for", arguments: [
+        ("minha tia mandou a foto, salva ela aqui", "pt-BR", true), ("my dad can't see it, zoom in a bit", "en-US", true),
+        ("o pai chegou, abre o portão", "pt-BR", false), ("mãe, abre ele no mapa", "pt-BR", false), ("my dad is home, open the door", "en-US", false),
+    ])
+    func whomTheOrderIsFor(_ said: String, _ locale: String, _ goesOn: Bool) {
+        #expect(conversation(opened).mayGoOn(said, locale: locale, now: after(1)) == goesOn)
+    }
+
+    @Test("a longer sentence for the room, with a secret or a code in it stays here", arguments: [
+        "filho, guarda o tênis e vem jantar que a comida está esfriando", "ontem eu encontrei a Regina na feira e ela contou que vai mudar",
+        "a minha senha do banco é girassol, abre o site e coloca ela lá", "o código que chegou é 482913, abre o site e coloca lá pra mim",
+        "chegou o código aqui, é quatro oito dois um, coloca lá no site", "o número é 98765432, abre a conversa e manda pra ele agora mesmo",
+        "put your shoes on and grab your jacket, we are leaving in five minutes", "the code they sent me is 4821, open the page and put it there",
+    ])
+    func aLongerOneThatStaysHere(_ said: String) {
+        #expect(said.split(separator: " ").count > 10)
+        #expect(!conversation(opened).mayGoOn(said, locale: "pt-BR", now: after(1)))
+        #expect(!conversation(asked).mayGoOn(said, locale: "pt-BR", now: after(1)))
+    }
+
+    /// "Create a shopping list" asks for what comes next, and that has no verb and is of the house.
+    @Test func theThingsOfAListThatWasAskedFor() {
+        for (list, things) in [
+            ("cria uma lista de compras", "pão, leite e café"), ("anota aí pra feira", "martelo, fita métrica, uma caixa de parafusos, duas lixas e um pincel"),
+            ("make a shopping list", "milk, eggs, two loaves of bread, a box of cereal and some coffee"),
+        ] {
+            let listing = conversation(.init(said: list, outcome: .did(["press cmd+n"])))
+            #expect(listing.mayGoOn(things, locale: "pt-BR", now: after(1)), "\(things)")
+            #expect(!conversation(opened).mayGoOn(things, locale: "pt-BR", now: after(1)), "\(things)")
+            #expect(!listing.mayGoOn("você viu a chave, o carro e a bolsa", locale: "pt-BR", now: after(1)))
+        }
     }
 
     /// People are talking there: fewer of their words leave this Mac.
@@ -185,8 +238,13 @@ struct GoingOnPromptTests {
             return try #require(texts(request).last)
         }
         let plain = try hint("outro")
-        for said in ["é esse", "the other one", "as outras", "no, the other", "com isso feito, fecha a lista"] { #expect(try hint(said) == plain, "\(said)") }
-        for said in ["e o açúcar", "farinha também", "and the sugar", "flour too"] { #expect(try hint(said).contains("It adds to something"), "\(said)") }
+        for said in ["é esse", "the other one", "as outras", "com isso feito, fecha a lista", "ficou bom, não mexe", "não gostei", "it's fine, no need", "quer dizer", "não, espera, apaga isso", "não, tira, vou pensar", "no, wait, delete that"] {
+            #expect(try hint(said) == plain, "\(said)")
+        }
+        for said in ["e o açúcar", "farinha também", "falta o sal", "and the sugar", "flour too"] { #expect(try hint(said).contains("It adds to something"), "\(said)") }
+        for said in ["não, a da direita", "não, tira o café", "terça, não segunda", "essa não, a anterior", "por nome e não por data", "quer dizer, a do Caio", "no, the other", "ten, not nine", "I mean the red one"] {
+            #expect(try hint(said).contains("It corrects something"), "\(said)")
+        }
         for said in ["às oito", "pra mesma pasta", "with the team"] { #expect(try hint(said).contains("it completes that request"), "\(said)") }
         for said in ["avisa que eu já saí", "and tell her it's ready"] { #expect(try hint(said).contains("What is told to somebody is typed"), "\(said)") }
         for outcome in [.asked("Que horas?"), .answered("Pronto. Quer mais uma?")] as [RecentConversation.Exchange.Outcome] {
@@ -272,7 +330,7 @@ struct GoingOnTurnTests {
     }
 
     @Test("what is not for it ends in silence and is not kept", arguments: [
-        "not-for-me", "# talk\nnot-for-me", "# not-for-me", "done", "hm, what?", "", "# talk\nanswer \"Foi mesmo!\"",
+        "not-for-me", "# talk\nnot-for-me", "# not-for-me", "done", "", "# talk\nanswer \"Foi mesmo!\"",
     ])
     func whatIsNotForIt(_ reply: String) async {
         let room = await room([reply, reply])

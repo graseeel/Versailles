@@ -571,6 +571,7 @@ public final class WindowsSessionAssembly: @unchecked Sendable {
                 }
             },
             measure: { [weak self] in await self?.whoSaid($0.text, at: $0.wordTimes) },
+            isItsTargetHere: { [weak self] in await self?.hasItsTarget($0, measured: $1) == true },
             wordsCount: { [uiHost] in uiHost?.invocationGivesWay() ?? true })
         // While a request runs, the same microphone hears only what stops it, and over a question its answer. Only with a
         // recognizer on this computer: nobody asked for that sound to go anywhere.
@@ -667,6 +668,13 @@ public final class WindowsSessionAssembly: @unchecked Sendable {
             if parakeet?.folder != folder { parakeet = folder.map { WindowsParakeet(folder: $0) } }
             return parakeet
         }
+    }
+
+    /// The Mac's own rule for an order heard over sound that nobody can tell who gave.
+    private func hasItsTarget(_ words: String, measured: MeasuredVoice) async -> Bool {
+        guard let fastPath = stateLock.withLock({ fastPath }) else { return false }
+        return await HeardVoice.hasItsTarget(words, measured: measured, on: TargetHere(applications: resolver, reader: accessibility),
+                                             fastPath: fastPath, locale: Self.speechLocale())
     }
 
     /// What played is read by the reader of the microphone: a video in another language becomes the same wrong words only when the

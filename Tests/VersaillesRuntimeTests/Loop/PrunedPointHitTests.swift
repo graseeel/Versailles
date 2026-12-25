@@ -10,16 +10,20 @@ import VersaillesTestSupport
 private actor PrunedHitObserver: DetailedObserver {
     private let update: ObservationUpdate
     private let hits: [Point: ObservedHit]
+    private let isStale: Bool
 
-    init(hits: [Point: ObservedHit]) {
+    init(hits: [Point: ObservedHit], snapshot: AccessibilitySnapshot, isStale: Bool) {
         self.hits = hits
-        self.update = ObservationUpdate(snapshot: LoopTestFixtures.snapshot(), generation: 1)
+        self.isStale = isStale
+        self.update = ObservationUpdate(snapshot: snapshot, generation: 1)
     }
 
     func currentObservation() async throws -> ObservationUpdate { update }
     func reobserve(after action: Action) async throws -> ObservationUpdate { update }
     func currentGeneration() async -> UInt64 { 1 }
-    func validateElementReferences(in action: Action, generation referenceGeneration: UInt64) async throws {}
+    func validateElementReferences(in action: Action, generation referenceGeneration: UInt64) async throws {
+        if isStale, case let .click(.element(id), _, _) = action { throw VersaillesError.elementNotFound(id) }
+    }
     func hitTest(_ point: Point) async -> ObservedHit? { hits[point] }
 
     func currentDetailedObservation() async throws -> ScreenObservation {
@@ -64,17 +68,20 @@ private func hit(_ id: String, ownUI: Bool = false) -> ObservedHit {
     )
 }
 
-private func run(_ action: Action, hits: [Point: ObservedHit]) async -> (executed: Int, Void) {
-    let step = LoopTestFixtures.step(action)
+private func run(
+    _ action: Action, hits: [Point: ObservedHit], citing provenance: StepProvenance? = nil,
+    on snapshot: AccessibilitySnapshot = LoopTestFixtures.snapshot(), isStale: Bool = false
+) async -> (executed: Int, judged: [StepGateContext]) {
+    let step = LoopTestFixtures.step(action, provenance: provenance)
     let router = FakeTurnRouter { _, _ in .local(steps: [step]) }
-    let executor = FakeStepExecutor()
+    let executor = FakeStepExecutor(), gate = FakeStepGate()
     let bus = EventBus()
     let coordinator = SessionCoordinator(
         dependencies: .init(
             router: router,
-            gate: FakeStepGate(),
+            gate: gate,
             executor: executor,
-            observer: PrunedHitObserver(hits: hits),
+            observer: PrunedHitObserver(hits: hits, snapshot: snapshot, isStale: isStale),
             voice: FakeVoiceIO(),
             overlay: LoopFakeOverlay(),
             journal: ActionJournal(),
@@ -85,7 +92,7 @@ private func run(_ action: Action, hits: [Point: ObservedHit]) async -> (execute
     await coordinator.runTurn(transcript: LoopTestFixtures.transcript("faz"))
     let executed = await executor.executedSteps.count
     await coordinator.stop()
-    return (executed, ())
+    return (executed, await gate.evaluatedContexts)
 }
 
 @Suite("Point on an element the reading cut away", .serialized)
@@ -105,6 +112,34 @@ struct PrunedPointHitTests {
         #expect(origin.executed == 0)
         let destination = await run(.drag(from: here, to: there), hits: [there: hit("pruned-2")])
         #expect(destination.executed == 0)
+    }
+
+    @Test("An item that a drag names was checked itself, whatever small part of it is at the point")
+    func dragBetweenNamedItems() async {
+        let from = LoopTestFixtures.buttonE1.frame!.center, to = LoopTestFixtures.buttonE3.frame!.center
+        let hits = [from: hit("pruned-1"), to: hit("pruned-2")]
+        func dragged(
+            _ names: [String], generation: UInt64 = 1, from start: Point? = nil, _ elements: [ScreenElement]? = nil, isStale: Bool = false
+        ) async -> Int {
+            let result = await run(
+                .drag(from: start ?? from, to: to), hits: hits,
+                citing: StepProvenance(referencedElementIDs: names.map(ElementID.init(rawValue:)), snapshotGeneration: generation),
+                on: elements.map { LoopTestFixtures.snapshot(elements: $0) } ?? LoopTestFixtures.snapshot(), isStale: isStale)
+            #expect(result.judged.allSatisfy { $0.resolvedElement?.title == "Enviar" }, "the question tells what is dragged")
+            return result.executed
+        }
+        #expect(await dragged(["e1", "e3"]) == 1)
+        #expect(await dragged(["e1"]) == 0, "nobody knows what is at the other end")
+        #expect(await dragged(["e1", "e3"], generation: 2) == 0, "the names are of another reading")
+        #expect(await dragged(["e1", "e9"]) == 0)
+        #expect(await dragged(["e1", "e3"], isStale: true) == 0, "the screen is changing")
+        #expect(await dragged(["e1", "e3"], from: Point(x: from.x + 1, y: from.y)) == 0, "it is not there any more")
+        var nameless = LoopTestFixtures.buttonE3
+        (nameless.title, nameless.label) = (nil, " ")
+        #expect(await dragged(["e1", "e3"], [LoopTestFixtures.buttonE1, nameless]) == 0, "nothing would tell another one in its place")
+        var secret = LoopTestFixtures.buttonE3
+        secret.subrole = "AXSecureTextField"
+        #expect(await dragged(["e1", "e3"], [LoopTestFixtures.buttonE1, secret]) == 0)
     }
 
     @Test("Typing at such a point is refused")

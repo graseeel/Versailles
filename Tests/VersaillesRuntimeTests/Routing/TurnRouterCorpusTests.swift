@@ -49,6 +49,12 @@ import VersaillesTestSupport
         case "ignore":
             if decision.turnRoute != .ignore { problems.append("route=\(decision.turnRoute.rawValue) esperado=ignore") }
         case "decision", "planner":
+            if let typed = typedOnTheScreen[c.text] {
+                guard case let .steps(steps, _, .local) = decision else { problems.append("esperado steps local, veio \(decision.turnRoute.rawValue)"); break }
+                let actual = steps.compactMap { try? $0.action.line }
+                if actual != typed { problems.append("actions=\(actual) esperado=\(typed)") }
+                break
+            }
             // Local-only mode: a turn that needs a provider surfaces as
             // unableToDecide (never a wrong local execution).
             if decision.turnRoute != .ignore, case .steps = decision {
@@ -68,6 +74,9 @@ import VersaillesTestSupport
     }
     #expect(failures.isEmpty)
 }
+
+/// The FastPath does not aim, and leaves these for whoever sees the screen. The router does: the field they name is there, and needs no provider.
+private let typedOnTheScreen = ["escreve 'reunião cancelada' no campo de notas": ["type \"reunião cancelada\" @e30"]]
 
 /// Same legacy-spelling map as the FastPath corpus harness.
 private func canonicalizeExpected(_ line: String) -> String {

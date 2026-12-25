@@ -37,7 +37,7 @@ public struct HeardVoice: InvocationVoiceControlling {
 
     /// Whether words heard in the open window, without the assistant's name, are for it. Decided on this Mac, before
     /// anything opens or leaves it: talk with somebody else in the room goes nowhere (`OpenMicrophoneFilter`). A few short words
-    /// said right after an exchange are the exception (`RecentConversation.mayGoOn`).
+    /// said right after an exchange, or more that ask for something, are the exception (`RecentConversation.mayGoOn`).
     ///
     /// `soundPlaying`: another process of this Mac is playing sound (nil: it cannot tell, read as playing). The words may
     /// then come from the loudspeaker, and only what does no harm passes: media, volume, scrolling, stopping, going
@@ -87,13 +87,23 @@ public struct HeardVoice: InvocationVoiceControlling {
         return fastPath.opensOrClosesByName(decision, in: heard)
     }
 
+    /// Whether what an order is about is on this Mac now (`TargetHere`), for one the microphone could prove neither way: it then
+    /// needs no name. One nobody measured is only kept from coming in front of whoever is writing. One line in the log, without the words.
+    public static func hasItsTarget(_ request: String, measured: MeasuredVoice?, on target: TargetHere, fastPath: FastPathEngine, locale: String) async -> Bool {
+        let began = ContinuousClock.now
+        let isHere = await target.isHere(for: request, measured: measured, fastPath: fastPath, locale: locale)
+        ShortcutTrace.log("target of the order: \(isHere ? "here" : "not here") measured=\(measured?.rawValue ?? "none") "
+            + "after=\(Int((ContinuousClock.now - began) / .milliseconds(1))) ms", category: "wake")
+        return isHere
+    }
+
     /// The same for a conversation the person opened, where the name is heard with the request: called by `names`, the
     /// words pass whatever plays, and the safety gate asks before what cannot be taken back.
     public static func isForTheConversation(
         _ request: String, fastPath: FastPathEngine, locale: String, soundPlaying: Bool?, names: WakePhraseDetector,
         lastActionLine: String? = nil, conversation: RecentConversation? = nil, question: ItemQuestion? = nil
     ) -> Bool {
-        if case .match(_, _?) = names.evaluate(request, isFinal: true) { return true }
+        if case .match(_, _?) = names.evaluate(request, isFinal: true, overSound: soundPlaying != false) { return true }
         return isForTheAssistant(request, fastPath: fastPath, locale: locale, soundPlaying: soundPlaying, lastActionLine: lastActionLine,
                                  conversation: conversation, question: question)
     }

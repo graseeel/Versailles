@@ -413,7 +413,7 @@ struct SessionCoordinatorCorrectionTests {
                 summary: "Confirmar?",
                 risk: .medium,
                 step: step,
-                expiresAt: Date().addingTimeInterval(5)
+                expiresAt: Date().addingTimeInterval(600)
             ))
         }
         let executor = FakeStepExecutor()

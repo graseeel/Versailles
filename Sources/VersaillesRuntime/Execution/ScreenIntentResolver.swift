@@ -43,12 +43,18 @@ public protocol MenuCommandPressing: Sendable {
     func pressMenuItem(
         titledAnyOf titles: [String], inSubmenuTitledAnyOf submenus: [String], in app: AppRef, timeout: Duration
     ) async -> MenuCommandOutcome
+
+    /// Whether an enabled direct item of the app's top menus has a title that begins with one of `beginnings` ("Desfazer Apagar Lembrete").
+    /// Presses nothing.
+    func offersMenuItem(beginningWithAnyOf beginnings: [String], in app: AppRef, timeout: Duration) async -> Bool
 }
 
 extension MenuCommandPressing {
     public func pressMenuItem(
         titledAnyOf titles: [String], inSubmenuTitledAnyOf submenus: [String], in app: AppRef, timeout: Duration
     ) async -> MenuCommandOutcome { .notPressed }
+
+    public func offersMenuItem(beginningWithAnyOf beginnings: [String], in app: AppRef, timeout: Duration) async -> Bool { false }
 }
 
 /// Resolves a screen command ("tela cheia", "pausa o vídeo", "pula pra metade") on an accessibility snapshot.
@@ -69,19 +75,23 @@ public struct ScreenIntentResolver: Sendable {
     /// `mediaPosition`: where a time forward or back starts from, when the bar on `snapshot` is late (`RecentRequest`).
     public func resolve(
         _ intent: ScreenIntent, on snapshot: AccessibilitySnapshot?, audioPlaying: Bool? = nil,
-        namesWhatIsHeard: Bool = false, namesTheMedia: Bool = false, mediaPosition: Int? = nil
+        namesWhatIsHeard: Bool = false, namesWhatIsSeen: Bool = false, namesTheMedia: Bool = false, mediaPosition: Int? = nil
     ) -> ScreenIntentResolution {
         var elements = snapshot?.elements ?? []
         // The floating window of a video whose tab is not in front: only "pause" looks at it, and presses its button.
         let floating = elements.filter { $0.subrole == ScreenElement.floatingPlayerSubrole }
         elements.removeAll { $0.subrole == ScreenElement.floatingPlayerSubrole }
+        // "O vídeo" is the one of the page in front while it plays, whatever else is heard or floats over it.
+        if intent == .media(.pause), namesWhatIsSeen, let button = Self.pauseButton(ofThePlayerAmong: elements) {
+            return .actions([Self.press(button)])
+        }
         if intent == .media(.pause), !(namesWhatIsHeard && audioPlaying == true),
            let button = Self.buttons(in: floating, named: ScreenControlVocabulary.pause).first {
             return .actions([Self.press(button)])
         }
         switch intent {
         case let .fullScreen(enter):
-            return fullScreen(enter: enter, elements: elements)
+            return fullScreen(enter: enter, elements: elements, on: snapshot)
         case let .captions(on):
             return captions(on: on, elements: elements)
         case let .media(command):
@@ -157,10 +167,14 @@ public struct ScreenIntentResolver: Sendable {
 
     // MARK: - Intents
 
-    private func fullScreen(enter: Bool, elements: [ScreenElement]) -> ScreenIntentResolution {
+    private func fullScreen(enter: Bool, elements: [ScreenElement], on snapshot: AccessibilitySnapshot?) -> ScreenIntentResolution {
         let wanted = Self.buttons(in: elements, named: enter ? ScreenControlVocabulary.enterFullScreen : ScreenControlVocabulary.exitFullScreen)
         if wanted.count == 1 { return .actions([Self.press(wanted[0])]) }
-        if wanted.count > 1 { return .needsDecision(candidates: wanted.map(\.id)) }
+        if wanted.count > 1 {
+            // Of more than one player, the one that is looked at.
+            if let button = snapshot.flatMap({ VideosOnScreen($0).inFront(of: wanted) }) { return .actions([Self.press(button)]) }
+            return .needsDecision(candidates: wanted.map(\.id))
+        }
         // The player offers only the way out: the video is already full screen.
         if enter, !Self.buttons(in: elements, named: ScreenControlVocabulary.exitFullScreen).isEmpty { return .alreadyDone }
         let fallback: Action = enter ? Self.fullScreenKey : Self.escape
@@ -210,6 +224,46 @@ public struct ScreenIntentResolver: Sendable {
             || anotherTabIsSounding(elements)
     }
 
+    /// Whether what is on `snapshot` is a player that is stopped: it offers Play and nothing there offers Pause. With neither, what the system
+    /// says of the sound tells, unless a player is there with its controls hidden.
+    static func isStopped(on snapshot: AccessibilitySnapshot?, audioPlaying: Bool?) -> Bool {
+        let elements = (snapshot?.elements ?? []).filter { $0.subrole != ScreenElement.floatingPlayerSubrole }
+        guard buttons(in: elements, named: ScreenControlVocabulary.pause).isEmpty else { return false }
+        if !buttons(in: elements, named: ScreenControlVocabulary.play).filter(isOnScreen).isEmpty { return true }
+        return audioPlaying == false && PlayerControls.player(among: elements) == nil
+    }
+
+    /// The play button of the player on `snapshot`, when it is stopped: the only one there, or the only one drawn on the player.
+    static func playButton(on snapshot: AccessibilitySnapshot?) -> ScreenElement? {
+        guard let snapshot, isStopped(on: snapshot, audioPlaying: nil) else { return nil }
+        let all = buttons(in: snapshot.elements, named: ScreenControlVocabulary.play)
+            .filter { $0.subrole != ScreenElement.floatingPlayerSubrole && isOnScreen($0) }
+        let its = all.count > 1 ? all.filter { PlayerControls.isOnThePlayer($0, PlayerControls.player(in: snapshot)?.frame) } : all
+        return its.count == 1 ? its[0] : nil
+    }
+
+    /// The pause button of the player of the page: the only one drawn on it.
+    static func pauseButton(ofThePlayerAmong elements: [ScreenElement]) -> ScreenElement? {
+        guard let player = PlayerControls.player(among: elements)?.frame else { return nil }
+        let its = buttons(in: elements, named: ScreenControlVocabulary.pause).filter {
+            $0.subrole != ScreenElement.floatingPlayerSubrole && isOnScreen($0) && PlayerControls.isOnThePlayer($0, player)
+        }
+        return its.count == 1 ? its[0] : nil
+    }
+
+    /// Whether something else than the page in front may be what the media key reaches: a tab behind that sounds, or the floating player.
+    static func anotherMayTakeTheKey(on snapshot: AccessibilitySnapshot) -> Bool {
+        anotherTabIsSounding(snapshot.elements) || !buttons(
+            in: snapshot.elements.filter { $0.subrole == ScreenElement.floatingPlayerSubrole }, named: ScreenControlVocabulary.pause).isEmpty
+    }
+
+    /// What `transcript`, which the grammar reads as `intent`, is on the screen in front: "coloca a música de novo", with the player stopped,
+    /// is to play on and not to go back.
+    static func asked(_ intent: ScreenIntent, by transcript: Transcript, on snapshot: AccessibilitySnapshot?, audioPlaying: Bool?) -> ScreenIntent {
+        guard case .seek = intent, FastPathEngine().whenStopped(transcript) == .playsOn, isStopped(on: snapshot, audioPlaying: audioPlaying) else { return intent }
+        return .media(.play)
+    }
+
     /// Which player: what is sounding wins over what is muted or plays by itself in a feed. When the one on
     /// screen is muted, or a tab behind is the one sounding, the system's media key goes to the active media
     /// session. The key toggles, so it is only pressed with a sign that something is playing (or, with no
@@ -228,8 +282,12 @@ public struct ScreenIntentResolver: Sendable {
         let muted = !Self.buttons(in: elements, named: ScreenControlVocabulary.unmute).isEmpty
         switch command {
         case .pause:
-            // The one on screen is not what is heard: a tab behind, a muted video, or two that offer Pause.
-            if tabBehind || (audioPlaying == true && (muted || pause.count > 1)) { return .actions([Self.mediaKey]) }
+            // The one on screen is not what is heard: a tab behind, a muted video, two that offer Pause, or one that is not of the player,
+            // which hides its own.
+            let player = PlayerControls.player(among: elements)?.frame
+            if tabBehind || (audioPlaying == true && (muted || pause.count > 1 || pause.contains { !PlayerControls.isOnThePlayer($0, player) })) {
+                return .actions([Self.mediaKey])
+            }
             if let resolved = pressOne(pause) { return resolved }
             if !play.isEmpty || audioPlaying == false { return .alreadyDone }
         case .play:
@@ -380,8 +438,20 @@ public struct ScreenIntentResolver: Sendable {
               let read = position(of: slider), abs(read - time.current) <= 2,
               let goal = goal(of: intent, from: mediaPosition ?? time.current, total: time.total) else { return nil }
         if case .seek = intent { return placeMark + String(goal) }
+        // A bar that says in words where it is is kept up to date by its page; the browser's own may be old while the media plays.
+        if case let .skip(seconds) = intent, mediaPosition == nil, timePair(slider.valueDescription ?? "") == nil, timePair(slider.value ?? "") == nil {
+            return seekMark + String(goal) + fromHereMark + String(seconds)
+        }
         return seekMark + String(goal)
     }
+
+    private static let fromHereMark = " from here "
+    /// So many seconds from where the media is, which the bar may not say yet. Nil for a time said as such.
+    static func secondsFromHere(_ rationale: String?) -> Int? {
+        guard let rationale, rationale.hasPrefix(seekMark), let mark = rationale.range(of: fromHereMark) else { return nil }
+        return Int(rationale[mark.upperBound...])
+    }
+    static func seekRationale(to second: Int) -> String { seekMark + String(second) }
 
     /// The second `intent` leaves the media at; nil for one that is no time of it.
     private static func goal(of intent: ScreenIntent, from current: Int, total: Int) -> Int? {
@@ -409,7 +479,7 @@ public struct ScreenIntentResolver: Sendable {
     }
 
     static func seekTarget(of rationale: String?) -> Int? {
-        rationale.flatMap { $0.hasPrefix(seekMark) ? Int($0.dropFirst(seekMark.count)) : nil }
+        rationale.flatMap { $0.hasPrefix(seekMark) ? Int($0.dropFirst(seekMark.count).prefix { $0 != " " }) : nil }
     }
 
     /// The second a click on the bar is for, whether or not it is read back.
@@ -611,7 +681,7 @@ public struct ScreenIntentResolver: Sendable {
 /// Accessible names of player controls in Portuguese and English, compared after `normalize`.
 enum ScreenControlVocabulary {
     static let enterFullScreen: Set<String> = [
-        "tela cheia", "modo tela cheia", "entrar em tela cheia", "ativar tela cheia",
+        "tela cheia", "modo tela cheia", "entrar em tela cheia", "entrar no modo tela cheia", "ativar tela cheia",
         "tela inteira", "modo tela inteira", "entrar em tela inteira",
         "full screen", "fullscreen", "enter full screen", "enter fullscreen", "full screen mode"
     ]

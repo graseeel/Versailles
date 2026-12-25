@@ -18,7 +18,7 @@ public struct TextPlace: Hashable, Sendable {
     public var kind: NewItemKind
     /// The application the words name. Nil of "num documento", which any that makes one serves, and with none installed.
     public var application: FastPathApplication?
-    /// How the request calls it, normalized: "notas".
+    /// How the request calls it, normalized: "notas". Empty of a new item, whatever is open: "cria uma nota com isso", "cria uma nota que diga X".
     public var name: String
     public var content: Content
     public var title: String?
@@ -26,7 +26,7 @@ public struct TextPlace: Hashable, Sendable {
     /// one it is. Always for a new item, whatever is open.
     public var asPut: String?
 
-    fileprivate static let prepositions: Set<String> = ["em", "no", "na", "nos", "nas", "num", "numa", "in", "into", "on", "to"]
+    static let prepositions: Set<String> = ["em", "no", "na", "nos", "nas", "num", "numa", "in", "into", "on", "to"]
     fileprivate static let english: Set<String> = ["in", "into", "on", "to"]
     /// The place ends before one of these: "nas notas musicais" is no application.
     fileprivate static let goingOn: Set<String> = [
@@ -52,7 +52,7 @@ extension FastPathEngine {
     /// text needs more than the words of the request, which only a model that reads the screen has.
     public func textPlace(in request: String) -> TextPlace? {
         let said = Self.withoutCourtesy(LiveSpeechTokens(withoutTheCall(request)))
-        if let item = holding(said.words) { return item }
+        if let item = holding(said.words) ?? itemWithItsWords(request) { return item }
         for start in said.words.indices where TextPlace.prepositions.contains(said.words[start]) {
             guard var place = named(in: said, at: start) else { continue }
             guard let content = noted(said, around: start..<place.end) ?? dictated(said, around: start..<place.end)
@@ -89,14 +89,14 @@ extension FastPathEngine {
     }
 
     /// "Por favor" at the end is not of what is to be kept.
-    private static func withoutCourtesy(_ said: LiveSpeechTokens) -> LiveSpeechTokens {
+    static func withoutCourtesy(_ said: LiveSpeechTokens) -> LiveSpeechTokens {
         guard let courtesy = [["por", "favor"], ["please"]].first(where: { Array(said.words.suffix($0.count)) == $0 }),
               said.words.count > courtesy.count else { return said }
         return LiveSpeechTokens(said.text(of: 0..<(said.words.count - courtesy.count)))
     }
 
     /// "Nas notas", "no meu bloco de notas", "in Pages", "num documento": the words from `start` that name a place.
-    private func named(in said: LiveSpeechTokens, at start: Int) -> (found: TextPlace, end: Int)? {
+    func named(in said: LiveSpeechTokens, at start: Int) -> (found: TextPlace, end: Int)? {
         let words = said.words
         var index = start + 1, isAnyOne = ["num", "numa"].contains(words[start])
         while index < words.count {
@@ -137,6 +137,8 @@ extension FastPathEngine {
             return nil
         }
         guard !words[kept].allSatisfy(TextPlace.pointers.contains) else { return nil }
+        // "Anota nas notas quanto custa a obra" asks for the answer, which is on the screen.
+        if !isIntroduced, WritingRequest.asksForAnAnswer(["anota"] + (start == place.lowerBound ? words[place.upperBound...] : words[kept])) { return nil }
         // "Anota nas notas uma lista de presentes" asks for the list.
         if !isIntroduced, WrittenComposition.isComposition(words[kept].joined(separator: " ")) {
             guard WritingRequest.read(["escreve"] + words[kept], afterText: false)?.isWhole == true else { return nil }
@@ -156,7 +158,7 @@ extension FastPathEngine {
     }
 
     /// The words as they were said, without the stop a recognizer puts at the end of one sentence.
-    private static func kept(_ said: LiveSpeechTokens, _ range: Range<Int>) -> String {
+    static func kept(_ said: LiveSpeechTokens, _ range: Range<Int>) -> String {
         guard range.upperBound == said.tokens.count else { return said.text(of: range) }
         let text = said.text(from: range.lowerBound)
         return text.hasSuffix(".") && !text.dropLast().contains(where: ".!?\n".contains) ? String(text.dropLast()) : text

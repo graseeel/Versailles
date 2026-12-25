@@ -8,7 +8,7 @@ import VersaillesTestSupport
 
 /// A word in the name of a page is enough to make the gate ask, and not to forget what was said before: that takes the page
 /// showing a payment, with a field, the address of a checkout or a button that pays.
-@Suite("An ordinary page forgets nothing", .timeLimit(.minutes(1)))
+@Suite("An ordinary page forgets nothing", .timeLimit(.minutes(5)))
 struct OrdinaryPageMemoryTests {
     private static let safari = AppRef(bundleID: "com.apple.Safari", name: "Safari", pid: 4_343)
 

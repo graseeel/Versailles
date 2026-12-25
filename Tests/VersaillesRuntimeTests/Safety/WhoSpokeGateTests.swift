@@ -32,7 +32,7 @@ struct WhoSpokeGateTests {
     ])
     func asksWhenItMayBeAVideo(_ step: String, _ request: String) async throws {
         #expect(try await allows(step, request, .person), "the person's own request runs as before")
-        #expect(try await !allows(step, request, .anyone))
+        for speaker in [RequestSpeaker.anyone, .overheard] { #expect(try await !allows(step, request, speaker), "\(speaker)") }
     }
 
     @Test("copying and pasting wait only when a video may have asked, or when the words asked for something else", arguments: [
@@ -57,7 +57,7 @@ struct WhoSpokeGateTests {
     @Test("quitting by the local grammar asks too", arguments: [("press cmd+q", "fecha o Mail"), ("press cmd+q", "quit Mail")])
     func localStepsAskToo(_ step: String, _ request: String) async throws {
         #expect(try await allows(step, request, .person, origin: .fastPath))
-        #expect(try await !allows(step, request, .anyone, origin: .fastPath))
+        for speaker in [RequestSpeaker.anyone, .overheard] { #expect(try await !allows(step, request, speaker, origin: .fastPath), "\(speaker)") }
     }
 
     @Test("clicking, typing, opening, scrolling, tabs and windows go on without a question", arguments: [
@@ -66,9 +66,7 @@ struct WhoSpokeGateTests {
         ("press page-down", "desce a página"),
     ])
     func harmlessStepsNeverAsk(_ step: String, _ request: String) async throws {
-        #expect(try await allows(step, request, .person))
-        #expect(try await allows(step, request, .anyone))
-        #expect(try await allows(step, request, .loudspeaker))
+        for speaker in [RequestSpeaker.person, .anyone, .overheard, .loudspeaker] { #expect(try await allows(step, request, speaker), "\(speaker)") }
     }
 
     @Test("a button that commits to something waits when a video may have named it, and only then", arguments: [

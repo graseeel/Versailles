@@ -38,9 +38,9 @@ private final class OpenWindow: Sendable {
     private let observer: FakeObserver
     private let first: ObservationUpdate
 
-    init(focus: String, selected: Set<String> = [], textSelected: Range<Int>? = nil, isCut: Bool = false, answers: [[Action]],
+    init(in app: AppRef = LoopTestFixtures.sampleApp, focus: String, selected: Set<String> = [], textSelected: Range<Int>? = nil, isCut: Bool = false, answers: [[Action]],
          after: (@Sendable (Action, inout LiveTreeAccessibilityReader.State) -> Void)? = nil) {
-        let reader = LiveTreeAccessibilityReader(app: LoopTestFixtures.sampleApp, nodes: nodes(selected: selected), focusedKey: focus)
+        let reader = LiveTreeAccessibilityReader(app: app, nodes: nodes(selected: selected), focusedKey: focus)
         reader.withState { $0.selectedText = textSelected }
         self.reader = reader
         /// What a real reading says too: the texts came from the screen, and which element has the focus.
@@ -206,9 +206,12 @@ struct DeletingOwnSelectionTests {
 
     @Test("the only item selected goes, with no question", arguments: ["Put it in the trash.", "joga isso no lixo", "apaga esse arquivo", "delete this one", "apaga o Contrato"])
     func selectedItem(_ said: String) async {
+        let finder = AppRef(bundleID: "com.apple.finder", name: "Finder", pid: LoopTestFixtures.sampleApp.pid)
         for deleting in ["cmd+delete", "delete"] {
-            let done = await OpenWindow(focus: "Lista", selected: ["Contrato", "célula"], answers: [[key(deleting), key(deleting)]]).say(said)
+            let done = await OpenWindow(in: finder, focus: "Lista", selected: ["Contrato", "célula"], answers: [[key(deleting), key(deleting)]]).say(said)
             #expect(done.keys == [key(deleting)] && done.questions == 0, "\(deleting)")
+            let asked = await OpenWindow(focus: "Lista", selected: ["Contrato", "célula"], answers: [[key(deleting)]]).say(said)
+            #expect(asked.keys.isEmpty && asked.questions == 1, "nobody knows whether this one has a Trash: \(deleting)")
         }
     }
 

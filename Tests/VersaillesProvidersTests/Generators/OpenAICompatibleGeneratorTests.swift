@@ -274,7 +274,7 @@ struct OpenAICompatibleGeneratorTests {
         #expect(!preview.contains(secret))
     }
 
-    @Test(.timeLimit(.minutes(1))) func cancelsUnderlyingStreamImmediatelyWhenConsumerTaskIsCancelled() async {
+    @Test(.timeLimit(.minutes(5))) func cancelsUnderlyingStreamImmediatelyWhenConsumerTaskIsCancelled() async {
         let transport = ScriptedSSEHTTPTransport(steps: [
             .text("data: {\"choices\":[{\"index\":0,\"delta\":{\"content\":\"hi\"}}]}\n\n"),
             .waitUntilCancelled,

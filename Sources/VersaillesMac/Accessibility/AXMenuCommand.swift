@@ -35,24 +35,32 @@ public struct AXMenuCommand: MenuCommandPressing {
         return await press(titles, submenus: submenus, in: app, seconds: max(0.01, min(1, seconds)))
     }
 
+    public func offersMenuItem(beginningWithAnyOf beginnings: [String], in app: AppRef, timeout: Duration) async -> Bool {
+        guard app.pid > 0, AXIsProcessTrusted() else { return false }
+        let pid = app.pid, deadline = ContinuousClock.now.advanced(by: .milliseconds(Int((AXNewItemMenuProbe.boundedSeconds(timeout) * 1000).rounded())))
+        // Each call waits only for the time left, so this ends by itself.
+        return await withCheckedContinuation { continuation in
+            Self.queue.async {
+                continuation.resume(returning: Self.offers(beginnings, in: AXCommandMenuBar(pid: pid, deadline: deadline), isPastDeadline: { ContinuousClock.now >= deadline }))
+            }
+        }
+    }
+
     private func press(_ titles: [String], submenus: [String], in app: AppRef, seconds: Double) async -> MenuCommandOutcome {
         guard app.pid > 0, !titles.isEmpty, AXIsProcessTrusted() else { return .notPressed }
         let started = ContinuousClock.now
         let deadline = started.advanced(by: .milliseconds(Int((seconds * 1000).rounded())))
         let pid = app.pid
         let outcome: Search = await withCheckedContinuation { continuation in
-            let once = ResumeOnce(continuation)
-            let pressing = OSAllocatedUnfairLock(initialState: false)
+            let once = ResumeOnce(continuation), turn = PressOrTimeout()
             Self.queue.async {
                 once.resume(Self.press(titles: titles, submenus: submenus, in: AXCommandMenuBar(pid: pid, deadline: deadline),
-                                       isPastDeadline: { ContinuousClock.now >= deadline },
-                                       willPress: { pressing.withLock { $0 = true } }))
+                                       isPastDeadline: { ContinuousClock.now >= deadline }, mayPress: turn.press))
             }
             // The caller never waits past the deadline. Once the press is on its way, its answer may be late but the
             // press may have happened: unconfirmed, never "not pressed".
             DispatchQueue.global(qos: .userInitiated).asyncAfter(deadline: .now() + seconds + 0.005) {
-                let pressed = pressing.withLock { $0 }
-                once.resume(Search(result: pressed ? .unconfirmed : .notPressed, reason: .timedOut))
+                once.resume(Search(result: turn.timeIsUp(), reason: .timedOut))
             }
         }
         let elapsed = started.duration(to: ContinuousClock.now)
@@ -86,10 +94,33 @@ public struct AXMenuCommand: MenuCommandPressing {
         case unclear
     }
 
+    /// Which came first, the press or the end of the time, decided once and for both: whoever was told "not pressed" may already be doing the
+    /// same in another way, and a press after that would do it twice.
+    final class PressOrTimeout: Sendable {
+        private enum First { case press, timeout }
+        private let first = OSAllocatedUnfairLock<First?>(initialState: nil)
+
+        /// Whether the press may go out: not once the caller was told that there was none.
+        func press() -> Bool {
+            first.withLock { first in
+                if first == nil { first = .press }
+                return first == .press
+            }
+        }
+
+        /// What the caller is told when the time is up, which from then on stays true.
+        func timeIsUp() -> MenuCommandOutcome {
+            first.withLock { first in
+                if first == nil { first = .timeout }
+                return first == .press ? .unconfirmed : .notPressed
+            }
+        }
+    }
+
     /// Presses the first enabled direct item of the top menus (the Apple menu, index 0, is never read) whose title
-    /// is one of `titles`; with `submenus`, of the submenu that has one of those titles.
+    /// is one of `titles`; with `submenus`, of the submenu that has one of those titles. `mayPress` is asked right before the press.
     static func press<Bar: CommandMenuBar>(titles: [String], submenus: [String] = [], in bar: Bar, isPastDeadline: () -> Bool,
-                                           willPress: () -> Void = {}) -> Search {
+                                           mayPress: () -> Bool = { true }) -> Search {
         let wanted = names(titles)
         guard let top = bar.topMenus() else { return Search(result: .notPressed, reason: .noMenuBar) }
         var menus = Array(top.dropFirst())
@@ -122,7 +153,9 @@ public struct AXMenuCommand: MenuCommandPressing {
                     sawDisabled = true
                     continue
                 }
-                willPress()
+                guard mayPress() else {
+                    return Search(result: .notPressed, reason: .timedOut, menusRead: search.menusRead, itemsRead: search.itemsRead)
+                }
                 switch bar.press(item) {
                 case .done:
                     search.result = .pressed
@@ -139,6 +172,19 @@ public struct AXMenuCommand: MenuCommandPressing {
         }
         if sawDisabled { search.reason = .disabled }
         return search
+    }
+
+    /// Whether the first direct item of the top menus whose title begins with one of `beginnings` is enabled.
+    static func offers<Bar: CommandMenuBar>(_ beginnings: [String], in bar: Bar, isPastDeadline: () -> Bool) -> Bool {
+        let wanted = names(beginnings)
+        for menu in (bar.topMenus() ?? []).dropFirst() where !isPastDeadline() {
+            for item in bar.directItems(of: menu) ?? [] {
+                guard !isPastDeadline() else { return false }
+                guard let title = bar.title(of: item).map(ScreenIntentResolver.normalizedName), wanted.contains(where: title.hasPrefix) else { continue }
+                return bar.isEnabled(item)
+            }
+        }
+        return false
     }
 
     private static func names(_ titles: [String]) -> Set<String> {
@@ -159,7 +205,7 @@ protocol CommandMenuBar {
 }
 
 /// An app's menu bar read through Accessibility, each call bounded by the time left until `deadline`.
-private struct AXCommandMenuBar: CommandMenuBar {
+struct AXCommandMenuBar: CommandMenuBar {
     let pid: pid_t
     let deadline: ContinuousClock.Instant
 

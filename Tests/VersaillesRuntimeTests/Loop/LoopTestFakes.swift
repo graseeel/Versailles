@@ -538,9 +538,12 @@ actor FakeVoiceIO: VoiceIO {
     private(set) var stopSpeakingCount = 0
     private var speakDelay: Duration
     nonisolated let isListening: Bool
+    /// The clock the reading's delay runs on: a test's own, so a slow machine cannot end the reading early.
+    private let waitClock: TextModelWaitClock
 
-    init(speakDelay: Duration = .zero, isListening: Bool = true) {
+    init(speakDelay: Duration = .zero, isListening: Bool = true, waitClock: TextModelWaitClock = .continuous) {
         self.isListening = isListening
+        self.waitClock = waitClock
         let (stream, continuation) = AsyncStream.makeStream(
             of: VoiceEvent.self,
             bufferingPolicy: .bufferingNewest(64)
@@ -580,7 +583,7 @@ actor FakeVoiceIO: VoiceIO {
         _ = locale
         spokenTexts.append(text)
         if speakDelay > .zero {
-            try await Task.sleep(for: speakDelay)
+            try await waitClock.sleep(waitClock.now().advanced(by: speakDelay))
         }
     }
 
@@ -668,6 +671,8 @@ actor LoopFakeOverlay: Overlay {
 actor EventCollector {
     private(set) var events: [AgentEvent] = []
     private var task: Task<Void, Never>?
+    /// Who waits for something to come, told as it comes.
+    private var waiting: [UUID: (hasCome: @Sendable ([AgentEvent]) -> Bool, go: CheckedContinuation<Bool, Never>)] = [:]
 
     init(bus: EventBus) async {
         let stream = await bus.subscribe()
@@ -686,7 +691,10 @@ actor EventCollector {
 
     private func append(_ event: AgentEvent) {
         events.append(event)
+        for (id, waiter) in waiting where waiter.hasCome(events) { tell(id, true) }
     }
+
+    private func tell(_ id: UUID, _ came: Bool) { waiting.removeValue(forKey: id)?.go.resume(returning: came) }
 
     func stateChanges() -> [AgentState] {
         events.compactMap { event in
@@ -702,16 +710,24 @@ actor EventCollector {
         }
     }
 
-    func waitFor(
-        timeout: Duration = .seconds(3).ceilingOnCI,
-        predicate: @Sendable ([AgentEvent]) -> Bool
-    ) async -> Bool {
-        let deadline = ContinuousClock().now.advanced(by: timeout)
-        while ContinuousClock().now < deadline, !Task.isCancelled {
-            if predicate(events) { return true }
-            try? await Task.sleep(for: .milliseconds(10))
+    /// Waits for what has to come by its arrival, not by a clock: how long a slow machine takes to bring it changes nothing.
+    /// False only when the test is over its limit or, in a suite without one, after `SignalWait.limit`.
+    func waitFor(_ hasCome: @escaping @Sendable ([AgentEvent]) -> Bool) async -> Bool {
+        let id = UUID()
+        let hangs = Task { [weak self] in
+            guard (try? await Task.sleep(for: SignalWait.limit)) != nil else { return }
+            await self?.tell(id, false)
         }
-        return predicate(events)
+        defer { hangs.cancel() }
+        return await withTaskCancellationHandler {
+            await withCheckedContinuation { go in
+                if hasCome(events) { return go.resume(returning: true) }
+                if Task.isCancelled { return go.resume(returning: false) }
+                waiting[id] = (hasCome, go)
+            }
+        } onCancel: {
+            Task { await self.tell(id, false) }
+        }
     }
 }
 

@@ -112,6 +112,8 @@ O parser:
 - processa também uma última linha não terminada quando o stream termina ou `.finished` chega;
 - varre o buffer de forma **linear**: mantém cursor de varredura e contagem incremental de bytes, sem revarrer o que já foi examinado a cada delta (F5 — uma linha de 20 mil caracteres em deltas de 1 caractere parseia em menos de 100 ms);
 - ignora linhas vazias, comentários iniciados por `#` ou `//` e cercas de código iniciadas por ```` ``` ````; **linha de ruído zera o contador de linhas inválidas consecutivas** (F11 — linhas inválidas “seguidas” significa sem nenhuma linha válida ou de ruído entre elas);
+- aceita três formas de fora da gramática da ação, porque só podem dizer uma coisa: a tecla pelo símbolo (`press cmd+=`, `KeyByAnotherName`); o arrastar entre dois itens (`drag @e40 @e32`, `DragByReference`), que vira uma ação entre dois pontos e guarda as duas referências na proveniência; e, numa pergunta ou conversa, uma resposta que é só uma frase (`AnswerInProse`);
+- nunca usa como endereço uma marca copiada das instruções, como `TERMS` (`CopiedMarker`);
 - conta como inválida qualquer outra linha que não seja ação canônica ou controle válido;
 - valida cada referência `.element` contra o `AccessibilitySnapshot` vigente passado pelo chamador. Referência a elemento que existe mas está **desabilitado** também vira erro de linha (F13); a validação é contra o snapshot inteiro, incluindo elementos que a poda não mostrou ao modelo;
 - usa `Action.init?(line:)` e chama `validate()` antes de emitir a ação;
@@ -144,7 +146,7 @@ ASK          := "ask" WS QUOTED_QUESTION
 - A pergunta precisa ser não vazia depois de descontados espaços e quebras nas bordas. Não pode haver texto antes ou depois da string citada.
 - `done` significa: “não há mais passos neste turno”.
 - `ask` significa: “falta informação que só o usuário pode dar”. A pergunta deve estar no idioma/localidade do usuário. No ciclo, ela vira pergunta falada/visível e reabre a escuta, conforme `ciclo.md`.
-- `not-for-me` significa: “essas palavras não eram para o app”. Só existe na resposta a uma fala sem o nome, dita logo depois de uma troca (`GoingOn.perhaps`, [`contratos.md`](contratos.md) §6.1), porque só esse pedido a oferece. Em qualquer outro, é uma linha que não diz nada. A primeira linha dessa resposta tem 3 s para chegar inteira (`TextModelWaitLimits.firstLineInDoubt`), sem nova tentativa.
+- `not-for-me` significa: “essas palavras não eram para o app”. Só existe na resposta a uma fala sem o nome, dita logo depois de uma troca (`GoingOn.perhaps`, [`contratos.md`](contratos.md) §6.1), porque só esse pedido a oferece. Em qualquer outro, é uma linha que não diz nada. A primeira linha dessa resposta tem 3 s para chegar inteira (`TextModelWaitLimits.firstLineInDoubt`), sem nova tentativa. Uma resposta que não deu para ler não diz de quem são as palavras: é pedida de novo, uma vez, como a de qualquer pedido, com os mesmos 3 s, sem a imagem da tela e sem nada na pílula. Se a segunda também não der para ler, silêncio.
 
 Exemplos válidos:
 

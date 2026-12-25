@@ -13,17 +13,29 @@ enum WebSearchRouting {
         case screenDecides
     }
 
-    /// `asksForTheWeb`: `FastPathEngine.asksForTheWeb`, of the same request.
-    static func place(for query: String, utterance: String, asksForTheWeb: Bool, on snapshot: AccessibilitySnapshot?) -> Place? {
-        let web = SearchSites.webSearchPage(for: query).map(Place.page)
-        guard let snapshot, !snapshot.elements.isEmpty else { return web }
-        guard KnownApplications.isBrowser(snapshot.app.bundleID) else { return hasItsOwnSearch(snapshot) ? .inFront : web }
+    /// `asksForTheWeb`: `FastPathEngine.asksForTheWeb`, of the same request. `opened`: the page the request before opened.
+    static func place(
+        for query: String, utterance: String, asksForTheWeb: Bool, opened: URL? = nil, on snapshot: AccessibilitySnapshot?
+    ) -> Place? {
+        let asked = TextNormalizer.words(TextNormalizer.normalize(utterance)), subject = SearchSites.withoutTheArticle(query, asked: asked)
+        let web = SearchSites.webSearchPage(for: subject).map(Place.page)
+        guard let snapshot else { return web }
         let targeting = SearchFieldTargeting()
-        if let site = SearchSites.site(ofPageTitled: snapshot.windowTitle) {
+        // A site of the table in front is searched, even with its tree unread: the title says where.
+        if let site = SearchSites.site(inFrontOf: snapshot) {
+            // A part of what the page shows, or the way to a place that may be one of a game: the model sees which.
+            let isOfThePage = !asksForTheWeb && SearchSites.isOfThePage(query, on: site)
+            if isOfThePage || site.playsVideo && SearchSites.isAWayInsideSomething(query), !SearchSites.saysTheWeb(utterance) { return .screenDecides }
+            guard SearchSites.takes(site, query: query, utterance: utterance, justOpened: opened.map(site.isAt) == true) else { return web }
+            let typed = SearchSites.withoutTheArticle(SearchSites.siteQuery(query, on: site), asked: asked)
             // Its field when it is there and empty; else its search page, which needs no field.
-            if targeting.actions(for: utterance, on: snapshot) != nil { return .inFront }
-            return site.searchURL(for: query).map(Place.page)
+            if typed == subject, targeting.actions(for: utterance, on: snapshot) != nil { return .inFront }
+            return SearchSites.searchPage(of: site, for: typed, on: snapshot).map(Place.page)
         }
+        // The maps on the host of a search engine: what is searched there is what they show.
+        if SearchSites.isBesideASite(snapshot), !SearchSites.saysTheWeb(utterance) { return .screenDecides }
+        guard !snapshot.elements.isEmpty else { return web }
+        guard KnownApplications.isBrowser(snapshot.app.bundleID) else { return hasItsOwnSearch(snapshot) ? .inFront : web }
         // "… no Receitas Caseiras", with that page in front: its name is left out of what is typed.
         if let typed = targeting.query(in: utterance, on: snapshot), count(typed) + 1 < count(query) { return .inFront }
         // "Procura fone sem fio" in a shop with its search in view: the model sees the field. A search engine's own page is

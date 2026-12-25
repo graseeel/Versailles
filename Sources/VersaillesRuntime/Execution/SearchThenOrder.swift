@@ -40,7 +40,7 @@ struct SearchThenOrder: Equatable {
     private var site: SearchSite? {
         let query = Self.searched(page)
         return SearchSites.standard.first { site in
-            guard let search = site.searchURL(for: query) else { return false }
+            guard let search = site.searchURL(for: query, from: page) else { return false }
             return search.host() == page.host() && search.path() == page.path()
         }
     }

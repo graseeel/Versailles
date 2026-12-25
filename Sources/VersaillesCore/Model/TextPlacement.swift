@@ -20,12 +20,22 @@ public enum TextPlacement: Hashable, Sendable {
     case beside(String)
     /// On a line of its own above everything: a title.
     case atTop
+    /// On a line of its own below everything.
+    case atEnd
     /// Right after what is selected, which stays as it is.
     case afterSelected
     /// Where the cursor is, apart from the words on its two sides and never inside one: on a line of its own in a list.
     case apart
     /// The cursor alone, at this place in UTF-16 units: where the person had it.
     case cursor(Int)
+
+    /// The text whose place the new one takes.
+    public var givesWay: String? {
+        switch self {
+        case let .replacing(text, _), let .instead(text, _): text
+        default: nil
+        }
+    }
 
     /// What to select in a field that holds `value`, where `selected` is what is selected now. In UTF-16 units, as
     /// accessibility counts.
@@ -66,6 +76,7 @@ public enum TextPlacement: Hashable, Sendable {
             return TextSelection(range: start..<end, before: isGlued ? "\n" : "", foundText: isGlued)
         case .atTop:
             return TextSelection(range: 0..<0, before: "", after: isEmpty ? "" : "\n", foundText: true)
+        case .atEnd: return TextPlacement.ownLine.selection(in: value, selected: nil)
         case .afterSelected:
             let chosen = (selected ?? units.count..<units.count).clamped(to: units.indices)
             guard let last = units[chosen].lastIndex(where: Self.isInk) else { return TextSelection(range: chosen.upperBound..<chosen.upperBound, before: "", foundText: true) }
@@ -143,7 +154,7 @@ public enum TextPlacement: Hashable, Sendable {
     /// A few words, or two short lines, may be the person's own, in another note: only the cursor still right after them, or in them where
     /// they were typed, says they were just typed, and never when what was typed began somewhere else.
     private static func isSurelyItsOwn(_ range: Range<Int>, in units: [UInt16], from start: Int?, cursor: Int?) -> Bool {
-        if range.count >= 40 { return true }
+        if range.count >= 40 || units[range].split(whereSeparator: isLineBreak).count(where: { $0.contains(where: isInk) }) > 2 { return true }
         let beginsThere = start.map { isBlank(from: $0, to: range.lowerBound, in: units) }
         // A word of it was changed since, and the cursor was left there. A note that was just opened has the cursor before everything.
         if beginsThere == true, let cursor, cursor > range.lowerBound, cursor < range.upperBound { return true }

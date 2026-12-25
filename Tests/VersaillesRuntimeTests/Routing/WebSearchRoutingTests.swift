@@ -33,12 +33,16 @@ struct WebSearchRoutingTests {
 
     private static let text = OrdinalFixtures.element("t1", .staticText, "Um texto qualquer", x: 20, y: 200)
 
-    private static func route(_ said: String = said, on snapshot: AccessibilitySnapshot?) async throws -> Outcome {
+    private static func route(
+        _ said: String = said, on snapshot: AccessibilitySnapshot?, earlier: [RecentConversation.Exchange] = []
+    ) async throws -> Outcome {
+        var context = RouterSessionContext(sessionOpen: true, snapshotGeneration: 1)
+        context.earlier = earlier
         let decider = FakeDecisionProvider(answers: ["route": .choice(key: "agent_task", scores: ["agent_task": 0.9])])
         let writer = FakeGeneratorProvider(events: [.textDelta("done\n"), .finished(GenerationUsage(model: "fake", total: .zero))])
         let decision = try await TurnRouterEngine(decisionProvider: decider, generator: writer, plannerSpeculationEnabled: false).route(
             transcript: OrdinalFixtures.transcript(said), snapshot: snapshot, screenImage: nil,
-            context: RouterSessionContext(sessionOpen: true, snapshotGeneration: 1), speculated: nil)
+            context: context, speculated: nil)
         var (actions, isLocal): ([Action], Bool) = ([], false)
         switch decision {
         case let .steps(steps, _, .local): (actions, isLocal) = (steps.map(\.action), true)
@@ -214,5 +218,128 @@ struct WebSearchRoutingTests {
         let outcome = try await Self.route(said, on: Self.screen("com.apple.Safari", "Loja do Exemplo", [Self.text, Self.field()]))
         let opensTheWeb = outcome.actions.contains { if case let .openURL(page) = $0 { page.host == "www.google.com" } else { false } }
         #expect(opensTheWeb == isOfTheWeb, "\(said)")
+    }
+
+    // MARK: - A site of the table in front
+
+    /// A browser's page by its title, and by its address when the bar is given.
+    private static func page(_ title: String, address: String? = nil, app: String = "com.apple.Safari") -> AccessibilitySnapshot {
+        let bar = address.map {
+            [OrdinalFixtures.element("u", .textField, "Endereço", x: 300, y: 10, width: 600, rawRole: "AXTextField", value: $0)]
+        } ?? []
+        return screen(app, title, bar + [text])
+    }
+
+    private static func searched(_ outcome: Outcome) -> String? {
+        outcome.page?.queryItems?.first?.value
+    }
+
+    /// The home page of Wikipedia is not titled by its name alone, and nor are its articles.
+    @Test(arguments: [
+        "Pesquisa sobre a história do rádio", "Pesquisa a história do rádio", "pesquise sobre vulcões", "procura vulcões", "busca sobre vulcões",
+        "procura a Revolução Francesa", "busca o Santos Dumont", "procura um artigo sobre baleias", "Versailles, pesquisa sobre vulcões",
+        "search for volcanoes", "search the French Revolution", "find the French Revolution", "find a documentary about volcanoes",
+        "look up volcanoes",
+    ])
+    func wikipediaInFrontIsSearchedItself(_ said: String) async throws {
+        let pages = [
+            Self.page("Wikipédia, a enciclopédia livre"), Self.page("Vulcão – Wikipédia, a enciclopédia livre"),
+            Self.page("Wikipedia, the free encyclopedia - Google Chrome", app: "com.google.Chrome"), Self.page("Volcano - Wikipedia"),
+            // Its tree not read: the title says where.
+            Self.screen("com.apple.Safari", "Wikipédia, a enciclopédia livre", []),
+        ]
+        for front in pages {
+            let outcome = try await Self.route(said, on: front)
+            #expect(outcome.isLocal && outcome.modelCalls == 0, "\(said) \(front.windowTitle ?? "")")
+            #expect(outcome.page?.host == "pt.wikipedia.org", "\(said) \(front.windowTitle ?? "") \(outcome.actions)")
+        }
+    }
+
+    @Test func itsEmptyFieldIsTypedInWhenItIsThere() async throws {
+        let front = Self.screen("com.apple.Safari", "Wikipédia, a enciclopédia livre", [Self.text, Self.field()])
+        let outcome = try await Self.route("Pesquisa sobre o Santos Dumont", on: front)
+        #expect(outcome.actions.first == .typeText(text: "Santos Dumont", into: .element(ElementID(rawValue: "s9"))))
+    }
+
+    @Test(arguments: [
+        ("Amazon.com.br | Tudo pra você, de A a Z.", nil, "www.amazon.com.br"),
+        ("Amazon.com. Spend less. Smile more.", nil, "www.amazon.com.br"),
+        ("Fone de ouvido em oferta", "amazon.com.br/dp/X1", "www.amazon.com.br"),
+        ("Mercado Livre Brasil - Frete grátis", nil, "lista.mercadolivre.com.br"),
+        ("Mercado Libre", "www.mercadolivre.com.br", "lista.mercadolivre.com.br"),
+        ("(3) YouTube", nil, "www.youtube.com"),
+        ("Um vídeo qualquer", "https://www.youtube.com/watch?v=abc", "www.youtube.com"),
+        ("Vulcão", "pt.wikipedia.org", "pt.wikipedia.org"),
+    ] as [(String, String?, String)])
+    func everySiteOfTheTableByItsTitleOrItsAddress(title: String, address: String?, host: String) async throws {
+        for said in ["pesquisa fone sem fio", "procura um fone sem fio", "search for wireless headphones"] {
+            let outcome = try await Self.route(said, on: Self.page(title, address: address))
+            #expect(outcome.modelCalls == 0 && outcome.page?.host == host, "\(title) \(said) \(outcome.actions)")
+        }
+    }
+
+    @Test(arguments: [
+        "pesquisa previsão do tempo em Recife", "pesquisa farmácia perto de mim", "procura uma farmácia perto de mim",
+        "pesquisa o endereço do museu", "pesquisa como chegar no aeroporto", "pesquisa que horas abre o mercado",
+        "search for restaurants near me", "search for the weather in Porto", "pesquisa vulcões na internet", "procura vulcões na web",
+        "pesquisa vulcões no navegador", "search the web for volcanoes", "googla vulcões",
+    ])
+    func theWebSaidOrWhatNoSiteHasGoesToTheWeb(_ said: String) async throws {
+        for title in ["Vulcão – Wikipédia, a enciclopédia livre", "Início - YouTube"] {
+            let outcome = try await Self.route(said, on: Self.page(title))
+            #expect(outcome.modelCalls == 0 && outcome.page?.host == "www.google.com", "\(title) \(said) \(outcome.actions)")
+        }
+    }
+
+    /// "Procura" with an article is still of what is on the screen: a thing of it, and not a name.
+    @Test(arguments: [
+        "procura o contrato", "procura o botão de salvar", "busca o link de download", "procura a aba de história", "find the Subscribe button",
+        "procura a chave ali", "procura um botão", "procura o nome dele",
+    ])
+    func aThingOfTheScreenIsNotSearchedInTheSite(_ said: String) async throws {
+        let outcome = try await Self.route(said, on: Self.page("Vulcão – Wikipédia, a enciclopédia livre"))
+        #expect(outcome.page == nil && outcome.modelCalls >= 1, "\(said) \(outcome.actions)")
+    }
+
+    /// A page that writes about a site is another page, when its address says so or its title is not the site's.
+    @Test func aPageAboutASiteIsNotTheSite() async throws {
+        for front in [Self.page("Wikipédia - Blog do Exemplo", address: "blog.example.com/wiki"), Self.page("Como usar a Wikipédia")] {
+            let outcome = try await Self.route("pesquisa vulcões", on: front)
+            #expect(outcome.page?.host == "www.google.com", "\(front.windowTitle ?? "")")
+        }
+    }
+
+    @Test func gitHubTakesWhatIsSaidToBeItsOwn() async throws {
+        let front = Self.page("GitHub", address: "github.com")
+        for said in ["pesquisa receita de bolo", "procura vulcões", "search for volcanoes"] {
+            let outcome = try await Self.route(said, on: front)
+            #expect(outcome.page?.host == "www.google.com", "\(said) \(outcome.actions)")
+        }
+        for (said, words) in [
+            ("pesquisa o repositório swift-testing", "swift-testing"), ("search for the swift-testing repository", "swift-testing"),
+            ("procura o repositório de um compilador", "um compilador"), ("procura o código-fonte do parser", "parser"),
+            ("search for JSON source code", "JSON"), ("search for the repo called left-pad", "left-pad"),
+        ] {
+            let outcome = try await Self.route(said, on: front)
+            #expect(outcome.page?.host == "github.com" && Self.searched(outcome) == words, "\(said) \(outcome.actions)")
+        }
+        // With its field in view, the words that only say whose it is are still not typed.
+        let withField = Self.screen("com.apple.Safari", "GitHub", [Self.text, Self.field()])
+        let outcome = try await Self.route("pesquisa repositório swift-testing", on: withField)
+        #expect(Self.searched(outcome) == "swift-testing", "\(outcome.actions)")
+    }
+
+    @Test func gitHubJustOpenedByRequestTakesAnySearch() async throws {
+        let front = Self.page("GitHub")
+        let opened = [RecentConversation.Exchange(said: "abre o GitHub", outcome: .did(["open-url https://github.com"]))]
+        for (said, words) in [("pesquisa swift testing", "swift testing"), ("procura um compilador", "um compilador")] {
+            let outcome = try await Self.route(said, on: front, earlier: opened)
+            #expect(outcome.page?.host == "github.com" && Self.searched(outcome) == words, "\(said) \(outcome.actions)")
+        }
+        // Opened longer ago, with something else since: no.
+        let later = opened + [RecentConversation.Exchange(said: "que horas são", outcome: .answered("10:00"))]
+        let outcome = try await Self.route("pesquisa swift testing", on: front, earlier: later)
+        #expect(outcome.page?.host == "www.google.com")
+        #expect(try await Self.route("procura um compilador", on: front).page == nil)
     }
 }

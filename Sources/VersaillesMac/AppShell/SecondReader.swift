@@ -118,7 +118,7 @@ public final class SecondReader {
             call.measured = measured
             return call
         }
-        // Of a mention only the second words can ask something.
+        // Of a mention only the second words can ask something. The two texts are of one sentence, and so are the two measures.
         let choice = choice(actsAtOnce: { isMention ? actsAtOnce($0, isByName) : isDoneNow($0) }, isRequest: { asks($0, measured) })
         guard choice.source == .second else {
             // Over sound, both texts have to be somebody's here.
@@ -126,6 +126,7 @@ public final class SecondReader {
             guard isMention, call.wasTakenBack, isSaidHere, let second,
                   SecondHearing.isACallMisheard(first: call.written, second: second, score: call.nameScore, names: names) else {
                 log("kept")
+                if call.request != nil { call.measured = .counting(first, with: measured) }
                 return call
             }
             log("not understood")
@@ -134,7 +135,7 @@ public final class SecondReader {
         }
         log("used")
         call.request = choice.request
-        call.measured = measured
+        call.measured = .counting(measured, with: first)
         // They were of the words that do not stand.
         call.wordTimes = nil
         call.isUnfinished = false
@@ -181,7 +182,7 @@ public final class SecondReader {
             + "after=\(Int((clock.now - closed) / .milliseconds(1))) ms", category: "wake")
         guard let found else { return nil }
         var called = WakeActivation(source: .wakePhrase, phrase: found.phrase, request: found.request, soundWhileSaid: call.soundWhileSaid)
-        called.measured = heard?.measured
+        called.measured = .counting(heard?.measured, with: call.measured)
         called.voiceSince = call.voiceSince
         called.voiceLevel = call.voiceLevel
         return called
@@ -210,6 +211,7 @@ public final class SecondReader {
             log("loudspeaker")
             return nil
         }
+        first?.measured = .counting(call.measured, with: heard?.measured)
         guard let heard, !isOverSound || heard.measured != nil, heard.reading.text.contains(where: \.isLetter) else {
             log("kept")
             return first
@@ -217,7 +219,7 @@ public final class SecondReader {
         var called = call
         called.sound = nil
         called.mayHoldTheName = false
-        called.measured = heard.measured
+        called.measured = .counting(heard.measured, with: call.measured)
         // They were of the words that do not stand.
         called.wordTimes = nil
         called.isUnfinished = false
@@ -274,5 +276,13 @@ extension ShellModel {
     private func secondRecognizer() async -> ParakeetSpeechToTextProvider? {
         guard state.selectedSpeechEngine == .parakeetLocal else { return nil }
         return await parakeet.service.readyProvider() as? ParakeetSpeechToTextProvider
+    }
+}
+
+extension MeasuredVoice? {
+    /// What `own` counts for, with `other` measured of the same sentence for the other text: one that heard this Mac in it tells for
+    /// both. That nobody can tell (`partly`) says nothing against words proven to be somebody's here.
+    static func counting(_ own: MeasuredVoice?, with other: MeasuredVoice?) -> MeasuredVoice? {
+        [MeasuredVoice.loudspeaker, .mixed].first { $0 == own || $0 == other } ?? own
     }
 }

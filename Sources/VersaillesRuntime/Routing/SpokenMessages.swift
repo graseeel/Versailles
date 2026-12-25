@@ -35,6 +35,21 @@ public enum SpokenMessages: Sendable {
         return isPortuguese(preferredLanguages) ? "Tocando: \(shown)" : "Playing: \(shown)"
     }
 
+    /// Several videos or songs in view may be the one asked for: nothing is pressed until the person says which. The first
+    /// `naming` are named.
+    static func whichToPlay(_ titles: [String], naming: Int, preferredLanguages: [String] = Locale.preferredLanguages) -> String {
+        let pt = isPortuguese(preferredLanguages)
+        let named = titles.prefix(naming).map { "“\(shortened($0, maxCharacters: 40))”" }
+        guard Set(named).count == named.count else { return pt ? "Qual deles?" : "Which one?" }
+        let all = named + (titles.count > naming ? [pt ? "outro" : "another one"] : [])
+        return pt ? "Qual deles: \(joined(all, last: "ou"))?" : "Which one: \(joined(all, last: "or"))?"
+    }
+
+    /// No result of the search says anything like what was asked for: the list stays open.
+    static func searchOpenedWhichOne(preferredLanguages: [String] = Locale.preferredLanguages) -> String {
+        isPortuguese(preferredLanguages) ? "Abri a pesquisa. Qual deles?" : "I opened the search. Which one?"
+    }
+
     /// Several installed apps answer to the name equally well: nothing opens until the person says which.
     public static func chooseApplication(
         options: [FastPathApplication],
@@ -670,6 +685,52 @@ public enum SpokenMessages: Sendable {
             : "I couldn't put the window on the \(half == .left ? "left" : "right"): this app or this version of macOS has no such command in the Window menu."
     }
 
+    // MARK: - One item, deleted
+
+    /// "Apaguei a nota “Mercado”. Ela está em “Apagadas Recentemente”." `place`: where the window says that deleted things stay, as it calls it.
+    /// `canUndo`: the application offers to take it back. `messages`: how many went, of a line that stood for a whole conversation; zero when nobody
+    /// knows how many. `isForGood`: it was in such a place already, and is nowhere now. `isSpoken`: what was read from the screen is only drawn, since a
+    /// voice is heard by whoever is near.
+    static func itemDeleted(
+        _ kind: AskedDeletion.Kind?, name: String?, messages: Int? = nil, place: String?, canUndo: Bool = false, isForGood: Bool = false, isSpoken: Bool = false,
+        preferredLanguages: [String] = Locale.preferredLanguages
+    ) -> String {
+        let pt = isPortuguese(preferredLanguages), noun = (kind ?? .item).portuguese
+        if isForGood || isSpoken {
+            let what = itemDeleted(kind, name: isSpoken ? nil : name, messages: messages, isSpoken: isSpoken, portuguese: pt)
+            return pt ? "Apaguei \(isForGood ? "para sempre " : "")\(what)." : "Deleted \(what)\(isForGood ? what.contains(", ") && messages != nil && !isSpoken ? ", forever" : " forever" : "")."
+        }
+        let kept = place.map { pt ? " \(noun.hasPrefix("a ") ? "Ela" : "Ele") está em “\($0)”." : " It is in “\($0)”." }
+            ?? (canUndo ? pt ? " ⌘Z traz de volta." : " ⌘Z brings it back." : "")
+        return (pt ? "Apaguei " : "Deleted ") + itemDeleted(kind, name: name, messages: messages, isSpoken: false, portuguese: pt) + "." + kept
+    }
+
+    /// "A conversa “Fatura”, com 3 mensagens".
+    private static func itemDeleted(_ kind: AskedDeletion.Kind?, name: String?, messages: Int?, isSpoken: Bool, portuguese pt: Bool) -> String {
+        let all = isSpoken ? "" : messages.map { count in
+            count > 1 ? pt ? ", com \(count) mensagens" : ", with \(count) messages" : pt ? ", com todas as mensagens dela" : ", with all of its messages"
+        } ?? ""
+        return deletedItem(messages == nil ? kind : .called("conversa"), name, portuguese: pt) + all
+    }
+
+    static func itemNotDeleted(_ kind: AskedDeletion.Kind?, name: String?, preferredLanguages: [String] = Locale.preferredLanguages) -> String {
+        let pt = isPortuguese(preferredLanguages), what = deletedItem(kind, name, portuguese: pt)
+        return pt ? "Não consegui apagar \(what)." : "I couldn't delete \(what)."
+    }
+
+    /// The application asks something of its own before it deletes.
+    static func itemAskedAboutByItsApplication(_ app: String, preferredLanguages: [String] = Locale.preferredLanguages) -> String {
+        isPortuguese(preferredLanguages) ? "O app \(app) pediu uma confirmação: responda na janela dele."
+            : "\(app) is asking you to confirm: answer in its window."
+    }
+
+    /// Not called by a name that holds something private.
+    private static func deletedItem(_ kind: AskedDeletion.Kind?, _ name: String?, portuguese: Bool) -> String {
+        let what = kind ?? .item
+        let shown = name.flatMap { PrivacyRedactor().redactText($0).text == $0 ? " “\(shortened($0, maxCharacters: 60))”" : nil } ?? ""
+        return (portuguese ? what.portuguese : "the \(what.english)") + shown
+    }
+
     // MARK: - One item of the screen
 
     /// "Curti o post de Débora Lima." `item` is `ItemRequest.item(named:…)`.
@@ -686,6 +747,13 @@ public enum SpokenMessages: Sendable {
         case (.follow, false): pt ? "Agora você segue \(item)." : "You now follow \(item)."
         case (.follow, true): pt ? "Você deixou de seguir \(item)." : "You no longer follow \(item)."
         }
+    }
+
+    /// After "não, o de baixo": what was done on another one was taken back. `wrong` is empty when it has no name.
+    static func itemMoved(_ request: ItemRequest, _ item: String, from wrong: String, preferredLanguages: [String] = Locale.preferredLanguages) -> String {
+        let pt = isPortuguese(preferredLanguages), done = String(itemDone(request, item, preferredLanguages: preferredLanguages).dropLast())
+        guard !wrong.isEmpty else { return pt ? "\(done), e desfiz no outro." : "\(done), and undid the other one." }
+        return pt ? "\(done), e desfiz no de \(wrong)." : "\(done), and undid the one by \(wrong)."
     }
 
     /// Whether `text` only lets the person know that there was nothing to do, or nowhere to do it: it answers no question.

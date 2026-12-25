@@ -1154,6 +1154,93 @@ public final class AXAccessibilityReader: AccessibilityReader, @unchecked Sendab
         try validateHitTestPoint(point)
         let live = try await pin(approved)
         let covered = ApprovedElementError.covered(approved.id)
+        let root = try await hitTestRoot(for: live, at: point, covered: covered)
+        guard let hit = try copyHit(root, at: point),
+              !OwnProcessAccessibility.isOwnProcess(hit, ownPID: ownProcessID) else {
+            throw covered
+        }
+        let isReached = {
+            guard let again = try self.copyHit(root, at: point) else { return false }
+            return try self.isReached(live, by: again, at: point)
+        }
+        let sleep = { (time: Duration) in try await Task.sleep(for: time) }
+        if try self.isReached(live, by: hit, at: point) {
+            guard live.role == .slider else { return live }
+            if try await !SettledHitTest.holds(isReached: isReached, sleep: sleep) {
+                // The first answer was a guess, and this is what is there.
+                guard let next = try copyHit(root, at: point),
+                      try await isPlayersOwn(live, answering: next, at: point, from: root, sleep: sleep) else { throw covered }
+            }
+        } else {
+            // The answer may be an old one (see `SettledHitTest`), but never about another application.
+            var owner = pid_t(0)
+            guard AXUIElementGetPid(hit, &owner) == .success, owner == live.app?.pid else { throw covered }
+            if try await !isPlayersOwn(live, answering: hit, at: point, from: root, sleep: sleep) {
+                let screen = state.read { $0.pinned.first { $0.recorded.id == live.id }?.screen } ?? []
+                guard try await SettledHitTest.reaches(
+                    clearing: SettledHitTest.places(on: screen, awayFrom: live.frame, point: point),
+                    ask: { _ = try self.copyHit(root, at: $0) }, isReached: isReached, sleep: sleep
+                ) else { throw covered }
+            }
+        }
+        // Time went by: a window may have opened over the point meanwhile.
+        _ = try await hitTestRoot(for: live, at: point, covered: covered)
+        return live
+    }
+
+    /// Whether `bar` is a slider of a player that answers for all that is drawn in it (`SettledHitTest.isBlind`): nothing says then
+    /// that the bar is covered, and what a click there does is read back from it. The page answers for all of it too, under a layer
+    /// that has no element: that is no player (`SettledHitTest.isAPlayer`). Who holds it is asked twice: controls that just came up
+    /// are first answered for by what was there before them.
+    private func isPlayersOwn(
+        _ bar: ScreenElement, answering hit: AXUIElement, at point: Point, from root: AXUIElement, sleep: (Duration) async throws -> Void
+    ) async throws -> Bool {
+        guard bar.role == .slider else { return false }
+        var holder = hit
+        var inside = buttons(in: hit, heldWith: bar, near: point)
+        if inside == nil {
+            try await sleep(SettledHitTest.lookup)
+            guard let again = try copyHit(root, at: point) else { return false }
+            (holder, inside) = (again, buttons(in: again, heldWith: bar, near: point))
+        }
+        let attributes = AXAttributeReader(messagingTimeout: axMessagingTimeout)
+        guard let inside, SettledHitTest.isAPlayer(
+            role: attributes.string(holder, "AXRole"), frame: attributes.frame(of: holder), of: bar.frame
+        ), try await SettledHitTest.isBlind(
+            inside: inside, ask: { _ = try self.copyHit(root, at: $0) },
+            answersTheHolder: { try self.copyHit(root, at: $0).map { CFEqual($0, holder) } == true }, sleep: sleep
+        ) else { return false }
+        return try copyHit(root, at: point).map { CFEqual($0, holder) } == true
+    }
+
+    /// The middle of the buttons that `holder` holds together with `bar`, the nearest to `point` first. Nil when it does not hold
+    /// the bar: it is something else, drawn over it.
+    private func buttons(in holder: AXUIElement, heldWith bar: ScreenElement, near point: Point) -> [Point]? {
+        let attributes = AXAttributeReader(messagingTimeout: axMessagingTimeout)
+        guard let own = try? handle(for: bar.id), !CFEqual(own, holder), AccessibilityAncestry.contains(
+            holder, descendant: own, parent: { attributes.element($0, "AXParent") }, isSame: { CFEqual($0, $1) }
+        ) else { return nil }
+        var (places, next, asked) = ([Point](), [holder], 0)
+        while !next.isEmpty, asked < Self.mostAskedInAPlayer {
+            let element = next.removeFirst()
+            asked += 1
+            if attributes.string(element, "AXRole") == "AXButton" {
+                if let frame = attributes.frame(of: element), frame.size.width >= 4, frame.size.height >= 4, bar.frame?.contains(frame.center) != true {
+                    places.append(frame.center)
+                }
+            } else {
+                next += attributes.elements(element, "AXChildren")
+            }
+        }
+        func away(_ place: Point) -> Double { hypot(place.x - point.x, place.y - point.y) }
+        return places.sorted { away($0) < away($1) }
+    }
+
+    /// A player has some twenty elements in it; a whole page is not looked through.
+    private static let mostAskedInAPlayer = 60
+
+    /// What the hit test at `point` is asked of. Throws `covered` when a window there would take the mouse.
+    private func hitTestRoot(for live: ScreenElement, at point: Point, covered: ApprovedElementError) async throws -> AXUIElement {
         guard !(await environment.clickableOwnWindows()).contains(where: { $0.frame.contains(point) }) else {
             throw covered
         }
@@ -1168,35 +1255,29 @@ public final class AXAccessibilityReader: AccessibilityReader, @unchecked Sendab
               ) == nil else {
             throw covered
         }
-        let root: AXUIElement
         if OwnProcessAccessibility.ownWindow(at: point, in: await environment.windows(), ownPID: ownProcessID) == nil {
-            root = AXUIElementCreateSystemWide()
-        } else if let app = live.app, app.pid != ownProcessID {
-            root = AXUIElementCreateApplication(app.pid)
-        } else {
-            throw covered
+            return AXUIElementCreateSystemWide()
         }
-        guard let hit = try copyHit(root, at: point),
-              !OwnProcessAccessibility.isOwnProcess(hit, ownPID: ownProcessID) else {
-            throw covered
-        }
+        guard app.pid != ownProcessID else { throw covered }
+        return AXUIElementCreateApplication(app.pid)
+    }
 
+    /// Whether what the hit test found is the approved element, or inside it.
+    private func isReached(_ live: ScreenElement, by hit: AXUIElement, at point: Point) throws -> Bool {
         let handle = try handle(for: live.id)
-        if CFEqual(hit, handle) { return live }
+        if CFEqual(hit, handle) { return true }
         let attributes = AXAttributeReader(messagingTimeout: axMessagingTimeout)
         let isInside = AccessibilityAncestry.contains(
             handle, descendant: hit, parent: { attributes.element($0, "AXParent") }, isSame: { CFEqual($0, $1) }
         )
         // A password field inside the approved element is not what was approved.
         let hitIsSecure = attributes.string(hit, "AXSubrole") == "AXSecureTextField"
-        if isInside, !hitIsSecure { return live }
+        if isInside, !hitIsSecure { return true }
         // The window checks above are about this point; the new node still has to be what the point reaches.
-        guard !hitIsSecure, let replaced = replacingOrphan(live, at: point),
-              CFEqual(hit, replaced) || AccessibilityAncestry.contains(
-                  replaced, descendant: hit, parent: { attributes.element($0, "AXParent") },
-                  isSame: { CFEqual($0, $1) }
-              ) else { throw covered }
-        return live
+        guard !hitIsSecure, let replaced = replacingOrphan(live, at: point) else { return false }
+        return CFEqual(hit, replaced) || AccessibilityAncestry.contains(
+            replaced, descendant: hit, parent: { attributes.element($0, "AXParent") }, isSame: { CFEqual($0, $1) }
+        )
     }
 
     /// The other cause of "covered": the node was rebuilt and the old handle, which still answers, hangs from

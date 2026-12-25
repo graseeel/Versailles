@@ -17,10 +17,7 @@ extension AccessibilitySnapshot {
 extension Action {
     /// This action on the element `real` gives for the one it names; as it is when it names none, or `real` has none.
     func renamingElement(_ real: [ElementID: ElementID]) -> Action {
-        func rename(_ target: ActionTarget) -> ActionTarget {
-            guard case let .element(id) = target else { return target }
-            return .element(real[id] ?? id)
-        }
+        func rename(_ target: ActionTarget) -> ActionTarget { target.renamingElement(real) }
         switch self {
         case let .click(target, button, count): return .click(target: rename(target), button: button, count: count)
         case let .scroll(target, dx, dy): return .scroll(target: rename(target), dx: dx, dy: dy)
@@ -29,5 +26,12 @@ extension Action {
         case let .setValue(id, value): return .setValue(real[id] ?? id, value: value)
         case .moveMouse, .drag, .press, .openApplication, .openURL, .activate, .wait: return self
         }
+    }
+}
+
+extension ActionTarget {
+    func renamingElement(_ real: [ElementID: ElementID]) -> ActionTarget {
+        guard case let .element(id) = self else { return self }
+        return .element(real[id] ?? id)
     }
 }

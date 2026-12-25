@@ -20,7 +20,9 @@ enum WritingPlan: Hashable {
     /// More than is written again at once.
     case tooLong
 
-    init(_ asked: WritingRequest, about text: RecentConversation.Text?, on observation: ObservationUpdate?) {
+    /// `there`: what the field holds, with that text in it just as it is given here. A list is then changed where it is, wherever the cursor is, and never
+    /// written once more below; and so is a text that a cursor away from it would leave in doubt (`TextPlacement.replacing`).
+    init(_ asked: WritingRequest, about text: RecentConversation.Text?, on observation: ObservationUpdate?, in there: FieldText? = nil) {
         let editor = Self.editor(on: observation, named: asked.place)
         if asked.kind == .compose {
             // The line of a chat is no place for it, unless a model that reads the screen says so.
@@ -36,11 +38,21 @@ enum WritingPlan: Hashable {
         let isThere = observation.map { SessionCoordinator.sameApplication(text.app, $0.snapshot.app) } == true
         // "Faz uma lista maior", with only a poem there: the poem stays.
         let isThatOne = WritingRequest.isSame(asked.noun, as: text.noun) ?? true
+        let isTheirs = text.isOfThePerson || text.isDictated, laidOut = isThere ? asked.layout?.of(text.whole, isOwn: !isTheirs) : nil
+        let whereItWas = TextPlacement.replacing(text.whole, from: text.start), isSeen = there.map { there in
+            Self.place(of: text, in: there) != nil && (ListInText(text.whole) != nil || !whereItWas.selection(in: there.whole, selected: there.selected).foundText)
+        } == true
+        let inItsPlace = isTheirs || isSeen ? TextPlacement.instead(of: text.whole) : whereItWas
         switch asked.kind {
+        // Of the list that is in the field (`overTheirs`).
+        case .remake where asked.added != nil: self = .asUsual
         case .put: self = .type(text.whole, isThere ? .unlessThere(text.whole) : .ownLine)
-        case .remake where isThere && isThatOne && (text.isOfThePerson || text.isDictated || asked.isOfAPart):
+        // The words that are there are enough: no model.
+        case .remake where isThatOne && laidOut != nil:
+            self = .type(laidOut ?? text.whole, inItsPlace)
+        case .remake where isThere && isThatOne && (isTheirs || asked.isOfAPart):
             self = text.whole.utf16.count > Self.mostRevised ? .tooLong : .revise(text.whole)
-        case .remake where isThere && isThatOne: self = .rewrite(text.whole, goingOn: false, .replacing(text.whole, from: text.start))
+        case .remake where isThere && isThatOne: self = .rewrite(text.whole, goingOn: false, inItsPlace)
         case .goOn where isThere: self = .rewrite(text.whole, goingOn: true, .after(text.whole))
         // "Faz um poema maior", with the one on the pill. "Mais curto" is of what the pill says, and stays there.
         case .remake where asked.namesText && !asked.isOfAPart: self = .rewrite(text.whole, goingOn: false, .ownLine)
@@ -60,6 +72,26 @@ enum WritingPlan: Hashable {
         guard asked.kind == .remake || asked.kind == .goOn, !theirs.whole.allSatisfy(\.isWhitespace) else { return nil }
         // "Não, melhor sexta", "tira o último item": of what was just written, and of nothing they had.
         if asked.isOfAPart, asked.isLoose, asked.swapped == nil { return nil }
+        if let added = asked.added {
+            self = Self.adding(added, to: theirs, after: last) ?? .asUsual
+            return
+        }
+        // Another list of theirs, or some lines that may be one, and the cursor there.
+        if let layout = asked.layout, let place = theirs.selected, place.isEmpty, let own = Self.place(of: last, in: theirs), Self.isFreeToLeave(theirs.whole) {
+            let there = ListInText(theirs.whole, near: place)
+            if let there, there.isHere, !there.place.overlaps(own), let new = layout.of(theirs.whole, near: place) { self = .type(new, .instead(of: theirs.whole)); return }
+            if there == nil, let lines = ListInText.linesOfTheirs(in: theirs.whole, around: place), !lines.overlaps(own) {
+                // A picture would be lost with the text.
+                self = theirs.whole.contains("\u{FFFC}") || theirs.whole.utf16.count > Self.mostRevised ? .asUsual : .revise(theirs.whole)
+                return
+            }
+        }
+        // Of two lists, the one the cursor is in now.
+        if let layout = asked.layout, let last, last.isOfThePerson || last.isDictated, theirs.selected?.isEmpty == true, TextPlacement.isAll(last.whole, of: theirs.whole),
+           Self.isFreeToLeave(theirs.whole), let new = layout.of(theirs.whole, near: theirs.selected) {
+            self = .type(new, .instead(of: theirs.whole))
+            return
+        }
         if let last {
             if WritingRequest.isSame(asked.pointed ?? asked.noun, as: last.noun) == true { return nil }
             // Where that one was typed, and right after an answer on the pill, only something else they selected is meant.
@@ -76,7 +108,8 @@ enum WritingPlan: Hashable {
         guard asked.isOfAText || asked.swapped != nil, asked.fits(theirs.whole, askedAs: ""),
               !WritingRequest.isTitle(named) || isATitle && !hasATitle(snapshot, besides: field) else { return nil }
         let text = asked.kind == .goOn ? before(theirs) : isATitle ? top(of: theirs.whole) : asked.isOfAPart ? around(asked, theirs) : theirs.selection ?? theirs.whole
-        guard isFreeToLeave(text) else { return nil }
+        // Windows and files are put in order too: only a text with something in it to be laid out is meant.
+        guard asked.layout?.fits(text) != false, isFreeToLeave(text) else { return nil }
         let isAll = TextPlacement.isAll(text, of: theirs.whole), toChange = asked.kind == .remake && isFreeToLeave(theirs.whole) ? WritingPlan.model(hint: hint(toChange: theirs.whole, in: field)) : nil
         // "Traduz isso", "esse e-mail", beside something else to read: only what is selected is surely meant.
         if theirs.selection == nil, asked.mayBeOf == .page || WritingRequest.sort(of: named) != nil, hasMoreToRead(snapshot, besides: field) { return nil }
@@ -85,7 +118,47 @@ enum WritingPlan: Hashable {
         // Nobody knows whether some of it is selected, which says nothing of a part they name; and a picture in the middle of the text
         // would be lost with it.
         guard theirs.selected != nil || asked.isOfAPart && isAll, !text.contains("\u{FFFC}") else { return toChange }
+        if let new = asked.layout?.of(text, near: theirs.selection == nil ? theirs.selected : nil) { return .type(new, .instead(of: text)) }
         return text.utf16.count > mostRevised ? .tooLong : .revise(text)
+    }
+
+    /// `added` in the list they mean, with no model when there is no doubt of which one it is and of what is in it. In doubt, the text model reads all of
+    /// the text. Nil with no list there, and for what one has already: the words are as any others.
+    private static func adding(_ added: WritingRequest.Added, to theirs: FieldText, after last: RecentConversation.Text?) -> WritingPlan? {
+        guard isFreeToLeave(theirs.whole) else { return nil }
+        var list = ListInText(theirs.whole, near: theirs.selected), own = place(of: last, in: theirs)
+        // One that the assistant wrote is a list whatever is around it, but where the cursor is in another one, or in lines of theirs.
+        if let place = own {
+            let there = list.map { $0.isHere ? $0.place : place } ?? theirs.selected.flatMap { ListInText.linesOfTheirs(in: theirs.whole, around: $0) } ?? place
+            let mine = there.overlaps(place) ? ListInText(in: theirs.whole, at: place, near: theirs.selected) : nil
+            (list, own) = (mine ?? list, mine == nil ? nil : place)
+        }
+        if let new = list?.adding(added.items, atTheTop: added.isAtTheTop, of: added.whole) {
+            // It stays its own, and theirs around it is not touched.
+            if let own, let last {
+                let units = Array(new.utf16), below = theirs.whole.utf16.count - own.upperBound
+                return .type(String(decoding: units[own.lowerBound..<units.count - below], as: UTF16.self), .instead(of: last.whole))
+            }
+            return .type(new, .instead(of: theirs.whole))
+        }
+        // "Põe Mercado no começo" may be a title.
+        let mayBeATitle = added.isAtTheTop && added.items.contains { $0.first?.isUppercase == true }
+        guard list?.has(added.items) != true, !mayBeATitle, theirs.selected != nil, own != nil || ListInText.isIn(theirs.whole, near: theirs.selected), !theirs.whole.contains("\u{FFFC}"),
+              theirs.whole.utf16.count <= mostRevised else { return nil }
+        return .revise(theirs.whole)
+    }
+
+    /// Where the field has `text`, which the assistant wrote, when it has it once and tells where the cursor is.
+    private static func place(of text: RecentConversation.Text?, in theirs: FieldText) -> Range<Int>? {
+        guard let text, !text.isOfThePerson, !text.isDictated, theirs.selected != nil else { return nil }
+        let there = TextPlacement.instead(of: text.whole).selection(in: theirs.whole, selected: nil)
+        return there.foundText ? there.range : nil
+    }
+
+    /// Whether this changes `text` and nothing else, and the assistant wrote it: it is still its own.
+    func isOf(_ text: RecentConversation.Text?) -> Bool {
+        guard case let .type(_, place) = self, let text, !text.isOfThePerson, !text.isDictated else { return false }
+        return place.givesWay == text.whole
     }
 
     /// Whether nothing in `text` is for its owner alone: no key, no card, no number of a document, by the rule of the gate, and no password beside
@@ -146,6 +219,19 @@ enum WritingPlan: Hashable {
         } == true
     }
     private static let titleFields: Set<String> = ["titulo", "title", "assunto", "subject"]
+
+    /// Whether `field` holds the text of a new item, or its title. Whom it is for, who comes and what is looked for are typed in the same request, each in a
+    /// field of its own. `noun`: what the item is called, which a title may be too, "Novo lembrete".
+    static func isOfAnItem(_ field: ScreenElement, app: AppRef, called noun: String?, isMessage: Bool) -> Bool {
+        guard FieldFinder.isTextField(field), !FieldFinder.isSearch(field) else { return false }
+        let told = TextNormalizer.words(TextNormalizer.normalize([field.title, field.label, field.placeholder, field.help].compactMap { $0 }.joined(separator: " ")))
+        guard !["para", "to"].contains(told.joined(separator: " ")), receivers.isDisjoint(with: told) else { return false }
+        // One line with no name may be whom a message is for, and anything on a page.
+        return isEditor(field, app: app) || told.contains { titleFields.contains($0) || $0 == noun } || told.isEmpty && !isMessage && !KnownApplications.isBrowser(app.bundleID)
+    }
+    private static let receivers: Set<String> = [
+        "destinatario", "destinatarios", "recipient", "recipients", "cc", "cco", "bcc", "convidado", "convidados", "guest", "guests", "invitees", "contato", "contatos", "contact", "contacts",
+    ]
 
     /// Something long to read in the window besides the field: a message that is being answered, an article.
     static func hasMoreToRead(_ snapshot: AccessibilitySnapshot, besides field: ScreenElement) -> Bool {
@@ -225,11 +311,14 @@ enum WritingPlan: Hashable {
 
     /// The one field in view that holds a text of theirs, with the focus somewhere else. Two of them, and nobody knows which one is meant.
     static func onlyDraft(on observation: ObservationUpdate?) -> ScreenElement? {
-        guard let observation else { return nil }
-        let drafts = observation.snapshot.elements.filter { field in
+        let drafts = drafts(on: observation)
+        return drafts.count == 1 ? drafts[0] : nil
+    }
+    static func drafts(on observation: ObservationUpdate?) -> [ScreenElement] {
+        guard let observation else { return [] }
+        return observation.snapshot.elements.filter { field in
             field.value != nil && !isEmpty(field) && isEditor(field, app: observation.snapshot.app) && isOfTheFront(field, on: observation)
         }
-        return drafts.count == 1 ? drafts[0] : nil
     }
 
     static func isEditor(_ field: ScreenElement, app: AppRef) -> Bool {

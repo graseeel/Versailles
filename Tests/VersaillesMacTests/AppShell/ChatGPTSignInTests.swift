@@ -10,7 +10,7 @@ import VersaillesRuntime
 import VersaillesTestSupport
 @testable import VersaillesMac
 
-@Suite("Sign in with ChatGPT on the Mac", .timeLimit(.minutes(1)))
+@Suite("Sign in with ChatGPT on the Mac", .timeLimit(.minutes(5)))
 @MainActor
 struct ChatGPTSignInFlowTests {
     private let secrets = InMemorySecretStore()

@@ -110,6 +110,55 @@ struct CalledByNameTests {
         #expect(detector.evaluate(Self.said(rest), isFinal: true) == .noMatch)
     }
 
+    /// The name written right, a comma, and why before what.
+    @Test("an order in another clause is a call, and the whole sentence is the request", arguments: [
+        "acabou o café aqui em casa, abre o site do mercado.", "tô atrasado pra reunião, manda uma mensagem pro Caio.", "a música tá alta demais, abaixa o volume.",
+        "I'm out of coffee, open the grocery store website.", "my battery is almost dead, turn on low power mode.",
+    ])
+    func anOrderFurtherOn(_ rest: String) {
+        #expect(!CalledByName.tellsAboutTheName(rest), "nor is it set aside later")
+        guard case let .match(_, request) = detector.evaluate("Versailles, " + rest, isFinal: true) else {
+            Issue.record("the person has to say it again")
+            return
+        }
+        #expect(request?.hasPrefix(rest.prefix(20)) == true)
+        #expect(detector.evaluate("Versailles, " + rest, isFinal: false) != .noMatch)
+    }
+
+    @Test("said of the name, without the comma, or after a name that only sounds like it, it is still none", arguments: [
+        "Versailles, aquele app, abre a pílula sozinho.", "Versailles, que eu instalei ontem, abre o site errado.", "Versailles, o palácio dos reis, abre as portas ao público.",
+        "Versailles, eu fui lá ontem, abre às nove.", "Versailles, eu testei ontem, manda a mensagem errada às vezes.",
+        "Versailles, terminou a obra, abre as portas ao público.", "Versailles, eu acho, abre o site do mercado.", "Versailles acabou o café aqui em casa, abre o site do mercado.",
+        "Versalhes, acabou o café aqui em casa, abre o site do mercado.", "Versailles, that old palace, open the map.",
+    ])
+    func noOrderFurtherOn(_ sentence: String) { #expect(detector.evaluate(sentence, isFinal: true) == .noMatch) }
+
+    @Test("'para' that stops something is a call: for how long, what, doing what, or why", arguments: [
+        "para um pouco aí que eu já volto", "para um pouquinho", "para um minuto que tocaram a campainha", "para um segundinho, vou atender a porta", "para aí", "para já", "para agora", "para tudo",
+        "para com isso", "para isso", "para já com esse barulho", "para de tocar", "para de falar um pouco", "para o vídeo", "para essa música", "para a música, é muito alta", "para o filme um instante",
+        "para que eu já volto", "para que o telefone tá tocando", "para tudo, é urgente", "para só um segundo", "pare um pouco", "para, por favor", "para esse vídeo que chegou gente",
+        // "For" opens a request too.
+        "para amanhã, cria um lembrete", "para quem eu mandei o último e-mail", "para quem faltou, manda o resumo", "para 2027, prepara uma planilha", "para estudar, toca um piano",
+    ])
+    func stoppingIsACall(_ rest: String) {
+        #expect(CalledByName.reading(of: rest, paused: true) == .request)
+        guard case .match = detector.evaluate("Versailles, " + rest, isFinal: true) else {
+            Issue.record("the person has to say it again")
+            return
+        }
+    }
+
+    @Test("'para' that says for whom, what for or when, and what the name is there, is talk about it", arguments: [
+        "para muitos, é o lugar mais bonito do mundo", "para quem não conhece, é uma cidade perto da capital", "para alguns, foi um exagero", "para muitas famílias, era o passeio de domingo",
+        "para cada visita, há um guia", "para visitar, é preciso reservar", "para entrar, tem fila", "para 2027, é esperado um recorde", "para os franceses, é um símbolo", "para quem gosta de história, foi um presente",
+    ])
+    func presentingIsNoCall(_ rest: String) {
+        #expect(CalledByName.reading(of: rest, paused: true) != .request)
+        #expect(detector.evaluate("Versailles, " + rest, isFinal: true) == .noMatch)
+        // Asked, it is a question for it.
+        #expect(CalledByName.reading(of: rest + "?", paused: true) == .request)
+    }
+
     @Test func inTheOpenWindowASentenceAboutTheNameIsNoRequestEither() {
         #expect(Self.mentions.allSatisfy(detector.onlyMentionsTheName))
         #expect(!Self.calls.contains(where: detector.onlyMentionsTheName))

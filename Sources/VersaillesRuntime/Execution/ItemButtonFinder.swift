@@ -56,7 +56,7 @@ struct ItemButtonFinder {
     private let children: [[Int]]
     private var readings: [Int: ItemButtonWords.Reading]
     /// What of the page, or of the window, is visible.
-    private let area: Rect?
+    let area: Rect?
 
     init(_ snapshot: AccessibilitySnapshot) {
         self.snapshot = snapshot
@@ -111,14 +111,7 @@ struct ItemButtonFinder {
 
     private func fitting(_ request: ItemRequest, pointer: Point?) -> [Item] {
         let items = withLacking(items(for: request.action), for: request.action)
-        let fitting: [Item]
-        switch request.which {
-        case .this: fitting = this(among: items, request: request, pointer: pointer)
-        case let .of(words) where request.action == .follow: fitting = whoIsCalled(words, among: items)
-        case let .of(words): fitting = named(words, among: items, byOpening: true, for: request.action)
-        case let .about(words): fitting = named(words, among: items, byOpening: false, for: request.action)
-        case let .position(position): fitting = placed(position, among: items)
-        }
+        let fitting = fitting(request.which, among: items, request: request, pointer: pointer)
         let free = fitting.filter { !$0.charges }
         guard free.count < fitting.count else { return fitting }
         if free.isEmpty { return [fitting[0]] }
@@ -127,6 +120,36 @@ struct ItemButtonFinder {
         guard free.count == 1 else { return request.undoes ? free : [] }
         return (request.undoes || free[0].isDone == true) && isOfOneAccount(fitting) ? free : []
     }
+
+    private func fitting(_ which: ItemRequest.Which, among all: [Item], request: ItemRequest, pointer: Point?) -> [Item] {
+        // Nobody calls "o vídeo" what was written under it, not even by who made the video.
+        let items = [.video, .photo, .post].contains(request.thing) ? all.filter { !isAComment($0) } : all
+        return switch which {
+        case .this: this(among: withWhatWasNamed(items, for: request), request: request, pointer: pointer)
+        case let .of(words) where request.action == .follow: whoIsCalled(words, among: items)
+        case let .of(words): withItsVideo(named(words, among: items, byOpening: true, for: request.action), for: request)
+        case let .about(words): withItsVideo(named(words, among: items, byOpening: false, for: request.action), for: request)
+        case let .position(position): placed(position, among: withWhatWasNamed(items, for: request))
+        case let .place(place): placed(place, among: withWhatWasNamed(items, for: request), request: request, pointer: pointer)
+        }
+    }
+
+    /// Those of `items` that `which` tells, by whose they are, by their words or by their place.
+    func fitting(_ which: ItemRequest.Which, among items: [Item]) -> [Item] {
+        fitting(which, among: items, request: ItemRequest(action: .like, which: which, thing: .item), pointer: nil)
+    }
+
+    /// The item with `element` in it, whatever its buttons are; nil when it is in none.
+    func item(holding element: ElementID) -> Item? {
+        guard let index = index(of: element), let holder = declaredItem(of: index) else { return nil }
+        return item(button: index, holder: holder, isAlone: false, onlyNames: false)
+    }
+
+    /// All that is in `item`.
+    func inside(of item: Item) -> [ScreenElement] { item.holder.flatMap(index(of:)).map { descendants(of: $0).map { elements[$0] } } ?? [] }
+
+    /// How much of the page `element` takes up, what is near the middle counting for more.
+    func weight(of element: ScreenElement) -> Double { element.frame.map { weight(of: $0, area ?? $0) } ?? 0 }
 
     /// Whether `items` are called the same, as the header of a profile and what it sells in another place of the page.
     private func isOfOneAccount(_ items: [Item]) -> Bool { !items[0].name.isEmpty && items.allSatisfy { $0.name == items[0].name } }
@@ -149,7 +172,10 @@ struct ItemButtonFinder {
         guard snapshot.truncated, request.action.publishes, !request.lacksText else { return false }
         switch find(request, pointer: pointer) {
         case let .press(item), let .alreadyDone(item):
-            if case .position = request.which { return false }
+            switch request.which {
+            case .position, .place(.top): return false
+            case .this, .of, .about, .place: break
+            }
             if isTheSubject(item, of: request.action) || pointer.map({ item.frame?.contains($0) == true }) == true { return false }
         case .several, .none: break
         }
@@ -533,6 +559,8 @@ struct ItemButtonFinder {
             if !outside.isEmpty { return [] }
             if isBesideTheSubject(items, of: request.action) { return [] }
         }
+        // "O post", and nobody pointed at any: the one that takes up the screen.
+        if request.isUnpointed, request.action == .like || request.action == .save, items.allSatisfy({ !$0.charges }), let chief = chief(among: items) { return chief }
         // Even the only one read has to be in sight, as beside others. The page's own button is about all of it, however far down it is.
         if items.count == 1, items[0].holder != nil || snapshot.truncated, let area, partInSight(of: items[0], area) <= 0.15 { return [] }
         if items.count == 1 { return items }
@@ -562,6 +590,71 @@ struct ItemButtonFinder {
         guard !request.action.publishes, free.count == items.count, isClearlyNearest(near.map(\.item), area: area) else { return near.map(\.item) }
         return [near[0].item]
     }
+
+    /// The one that takes up most of the page, what is near the middle counting for more, as it does for who looks at it. Of a strip at the
+    /// edge nobody says "o post". Two that take up as much are both returned: that is a question. Nil with fewer than two in sight.
+    private func chief(among items: [Item]) -> [Item]? {
+        guard let area, area.size.height > 0 else { return nil }
+        let shown = shown(items, area)
+        guard shown.count > 1 else { return shown.isEmpty ? nil : shown }
+        let ranked = shown.map { item in (item, item.frame.map { weight(of: $0, area) } ?? 0) }.sorted { $0.1 > $1.1 }
+        return ranked[0].1 - ranked[1].1 > Self.evenly * area.size.height ? [ranked[0].0] : ranked.prefix { ranked[0].1 - $0.1 <= Self.evenly * area.size.height }.map(\.0)
+    }
+
+    /// How much of the height of `area` is taken up: a point of it is worth 1 in the middle and a quarter of that at the edges.
+    private func weight(of frame: Rect, _ area: Rect) -> Double {
+        guard let seen = frame.intersection(area) else { return 0 }
+        let half = area.size.height / 2
+        /// The sum of it from the middle down to `distance`.
+        func sum(_ distance: Double) -> Double { distance - 0.75 * distance * abs(distance) / (2 * half) }
+        return sum(seen.maxY - area.center.y) - sum(seen.minY - area.center.y)
+    }
+    private static let evenly = 0.03
+
+    /// Those the person sees: a strip at the edge of the page is not one of them.
+    private func shown(_ items: [Item], _ area: Rect) -> [Item] {
+        items.filter { item in
+            guard item.frame != nil else { return true }
+            return partInSight(of: item, area) > Self.strip
+        }
+    }
+    private static let strip = 0.15
+
+    /// "Essa foto", "o vídeo de cima": of the items, those with one in them. When the page tells of none, a photo may be in any. A video is
+    /// only what the page is about, or has its own button for: what repeats with none in it may be what people wrote under one.
+    private func withWhatWasNamed(_ items: [Item], for request: ItemRequest) -> [Item] {
+        guard request.action != .follow, [.photo, .video].contains(request.thing) else { return items }
+        let own = items.filter { item in
+            guard let holder = item.holder.flatMap(index(of:)) else { return false }
+            let inside = descendants(of: holder).map { elements[$0] }
+            // An avatar is a picture, too.
+            return request.thing == .video ? !VideosOnScreen.surfaces(among: inside).isEmpty
+                : inside.contains { $0.role == .image && ($0.frame?.size.width ?? 0) >= 120 && ($0.frame?.size.height ?? 0) >= 90 }
+        }
+        guard own.isEmpty else { return own }
+        return request.thing == .video ? items.filter { $0.holder == nil || isTheSubject($0, of: request.action) } : items
+    }
+
+    /// "O vídeo da Ana": of hers, the one with a video. When none tells of one, a post may still have it. What is not even a post may be what
+    /// she wrote under her own video.
+    private func withItsVideo(_ named: [Item], for request: ItemRequest) -> [Item] {
+        guard request.thing == .video else { return named }
+        let sure = withWhatWasNamed(named, for: request)
+        return sure.isEmpty ? named.filter { $0.holder.flatMap(index(of:)).map { elements[$0].subrole == "AXDocumentArticle" } == true } : sure
+    }
+
+    /// Whether the page itself calls it a comment, in its name or on its buttons: "Comment by Ana", "Marcar este comentário como “Gostei”".
+    private func isAComment(_ item: Item) -> Bool {
+        let holder = item.holder.flatMap(index(of:)).map { elements[$0] }
+        let name = [holder?.label, holder?.title].compactMap { $0 }.first { !$0.isEmpty }.map(ItemButtonWords.words) ?? []
+        if let first = name.first, Self.commented.contains(first), name.count == 1 || ["de", "do", "da", "by", "from"].contains(name[1]) { return true }
+        return ([item.button] + inside(of: item).filter { Self.pressed.contains($0.role) }).contains { button in
+            [button.label, button.title].compactMap { $0 }.map(ItemButtonWords.words).contains { words in
+                zip(words, words.dropFirst()).contains { ["este", "esse", "this"].contains($0) && Self.commented.contains($1) }
+            }
+        }
+    }
+    private static let commented: Set<String> = ["comentario", "comment"]
 
     /// From 0 to 1. One taller than the page is all in sight when it fills it.
     private func partInSight(of item: Item, _ area: Rect) -> Double {
@@ -691,14 +784,68 @@ struct ItemButtonFinder {
     private func placed(_ position: Int, among items: [Item]) -> [Item] {
         guard position == ItemRequest.last || position > 0 else { return [] }
         if position == ItemRequest.last {
-            guard !snapshot.truncated, snapshot.offscreenLeftOut != true, let last = items.last else { return [] }
-            return [last]
+            guard !snapshot.truncated, let last = items.last else { return [] }
+            // Of a list that goes on, the last one in sight.
+            if let area, items.contains(where: { $0.frame != nil }) { return Array(shown(items, area).suffix(1)) }
+            return snapshot.offscreenLeftOut == true ? [] : [last]
         }
         let shown = items.filter { item in
             guard let area, let frame = item.frame else { return true }
             return frame.center.y >= area.minY
         }
         return shown.count >= position ? [shown[position - 1]] : []
+    }
+
+    /// "De cima", "do meio", "de baixo", "o outro", among those in sight and from the top down. With one filling the page, the strips at
+    /// its edges are the ones above and below. More than one fits when the words do not tell: "o do meio" of two, "o outro" of three.
+    private func placed(_ place: ItemRequest.Place, among items: [Item], request: ItemRequest, pointer: Point?) -> [Item] {
+        guard let area else { return [] }
+        var shown = Self.fromTheTop(shown(items, area))
+        if shown.count < 2 { shown = inSight(items) }
+        guard place != .bottom && place != .middle || !isCutShort(items) else { return [] }
+        switch place {
+        case .top: return Array(shown.prefix(1))
+        case .bottom: return Array(shown.suffix(1))
+        case .middle: return shown.count % 2 == 1 ? [shown[shown.count / 2]] : shown
+        case .other:
+            // The one just done is not the other. With none done, it is the one in front that is not.
+            let left = shown.filter { $0.isDone != !request.undoes }
+            guard left.count == shown.count, shown.count > 1 else { return left }
+            var front = request
+            front.isUnpointed = pointer == nil
+            guard let own = Self.only(this(among: shown, request: front, pointer: pointer)) else { return shown }
+            return shown.filter { $0.button.id != own.button.id }
+        }
+    }
+
+    /// Every one of which something shows, from the top down.
+    private func inSight(_ items: [Item]) -> [Item] {
+        guard let area else { return items }
+        return Self.fromTheTop(items.filter { ($0.frame?.intersection(area)?.size.height ?? 0) >= 24 })
+    }
+
+    func inSight(for action: ItemRequest.Action) -> [Item] { inSight(items(for: action)) }
+
+    private static func fromTheTop(_ items: [Item]) -> [Item] {
+        items.enumerated().sorted { one, other in
+            guard let first = one.element.frame, let second = other.element.frame, abs(first.minY - second.minY) > 12 else { return one.offset < other.offset }
+            return first.minY < second.minY
+        }.map(\.element)
+    }
+
+    /// Whether the page was read halfway and there is room in sight for one more below the last of `items`.
+    private func isCutShort(_ items: [Item]) -> Bool {
+        guard snapshot.truncated, let area else { return snapshot.truncated }
+        guard let last = items.compactMap(\.frame?.maxY).max() else { return true }
+        return area.maxY - last > 0.15 * area.size.height
+    }
+
+    /// Whether `request` counts from the end of a page that was read halfway: it is read again before anything is pressed.
+    func needsTheRest(of request: ItemRequest) -> Bool {
+        switch request.which {
+        case .position(ItemRequest.last), .place(.bottom), .place(.middle), .place(.other): isCutShort(withLacking(items(for: request.action), for: request.action))
+        case .this, .of, .about, .position, .place: false
+        }
     }
 
     // MARK: - The prompt

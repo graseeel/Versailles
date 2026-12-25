@@ -32,6 +32,11 @@ public struct OrdinalReference: Hashable, Sendable {
     /// "clica no resultado", two requests in one).
     public static func parse(_ text: String) -> OrdinalReference? {
         var words = core(of: text)
+        // "Coloca o vídeo 3", "volta pra música 2": of what plays, to put it on. "Coloca a segunda foto" is to put it somewhere.
+        if let verb = words.first, putVerbs.contains(verb) {
+            words = core(of: words.dropFirst().joined(separator: " "))
+            guard words.contains(where: playedNouns.contains), !verb.hasPrefix("vol") || words.contains(where: { Int($0) != nil }) else { return nil }
+        }
         if words.count >= 2, let noun = nouns[words[0]] {
             // "o vídeo número 3", "result number 2".
             let numbered = words.count >= 3 && ["numero", "number"].contains(words[1])
@@ -55,6 +60,33 @@ public struct OrdinalReference: Hashable, Sendable {
         return words.count == 1 ? ordinal(words[0]) : nil
     }
 
+    /// "O terceiro da lista", "abre o último", "the third on the page": a position with nothing named, in the list that is in front.
+    static func position(inTheList text: String) -> Int? {
+        if let position = position(alone: text) { return position }
+        var words = core(of: text)
+        // Whatever is done with it: "coloca o terceiro da lista", "roda o último da página".
+        if let verb = words.first, putVerbs.contains(verb) || playVerbs.contains(verb) { words = core(of: words.dropFirst().joined(separator: " ")) }
+        if words.count > 2, words[1] == "1" { words.remove(at: 1) }
+        return words.count > 1 && ends(words.dropFirst()) ? ordinal(words[0]) : nil
+    }
+
+    /// "A 3", "toca o 2", "número 3", "play number 3": one of a list by its number, of the first ten. Anywhere else a number with neither the
+    /// article nor "número" is any word ("toca 3"); what `answers` which of them needs none.
+    public static func number(alone text: String, answers: Bool = false) -> Int? {
+        var words = LocalTargetWords.trimCourtesy(TextNormalizer.words(TextNormalizer.normalize(text)))
+        if let first = words.first, putVerbs.contains(first) || ["toca", "toque", "tocar", "play"].contains(first) { words.removeFirst() }
+        var isMarked = answers
+        for mark in [["o", "a", "the"], ["numero", "number"]] {
+            guard let first = words.first, mark.contains(first) else { continue }
+            words.removeFirst()
+            isMarked = true
+        }
+        // "The one": the number words are read as digits.
+        guard isMarked, words.count == 1, let number = Int(words[0]), (1...10).contains(number),
+              number > 1 || !text.lowercased().contains("the one") else { return nil }
+        return number
+    }
+
     /// The words without courtesy, the verb and the articles in front.
     private static func core(of text: String) -> [String] {
         var words = LocalTargetWords.trimCourtesy(TextNormalizer.words(TextNormalizer.normalize(text)))
@@ -72,8 +104,12 @@ public struct OrdinalReference: Hashable, Sendable {
         return words
     }
 
+    /// "Abre", "clica", "toca", "coloca", "open": what goes before the thing to open or to play.
+    static func isVerb(_ word: String) -> Bool { verbs.contains(word) || putVerbs.contains(word) }
+
     private static func ends(_ rest: ArraySlice<String>) -> Bool {
-        rest.isEmpty || trailingPlaces.contains(Array(rest))
+        let rest = rest.first == "ai" ? rest.dropFirst() : rest
+        return rest.isEmpty || trailingPlaces.contains(Array(rest)) || PlayByName.saysWhere(Array(rest))
     }
 
     private static let verbs: Set<String> = [
@@ -81,6 +117,10 @@ public struct OrdinalReference: Hashable, Sendable {
         "seleciona", "selecione", "selecionar", "escolhe", "escolha", "aperta", "aperte", "vai", "va", "assiste",
         "assista", "click", "open", "play", "select", "choose", "pick", "tap", "press", "go", "watch",
     ]
+    /// What is put on is played: "coloca o segundo vídeo".
+    private static let putVerbs: Set<String> = ["coloca", "coloque", "colocar", "bota", "bote", "botar", "poe", "ponha", "put", "volta", "volte", "voltar"]
+    private static let playVerbs: Set<String> = ["roda", "rode", "rodar", "assistir", "mostra", "mostre", "ver", "show", "start"]
+    private static let playedNouns: Set<String> = ["video", "musica", "song"]
     private static let fillerWords: Set<String> = [
         "no", "na", "em", "o", "a", "ao", "pro", "pra", "para", "on", "the", "to", "in", "into",
     ]
@@ -93,10 +133,10 @@ public struct OrdinalReference: Hashable, Sendable {
         "noticia": .result, "artigo": .result, "article": .result, "story": .result,
         "email": .message, "mensagem": .message, "message": .message,
     ]
-    private static let trailingPlaces: Set<[String]> = [
-        ["da", "lista"], ["da", "pagina"], ["da", "busca"], ["da", "pesquisa"],
-        ["on", "the", "page"], ["in", "the", "list"], ["on", "the", "list"],
-    ]
+    private static let trailingPlaces: Set<[String]> = {
+        let here = ["da", "dessa", "desta", "nessa", "nesta", "na"].flatMap { of in ["lista", "pagina", "busca", "pesquisa", "tela"].map { [of, $0] } }
+        return Set(here + ["on", "in", "from", "of"].flatMap { of in ["the", "this"].flatMap { the in ["page", "list", "screen"].map { [of, the, $0] } } })
+    }()
     private static let ordinalWords: [String: Int] = [
         "primeiro": 1, "primeira": 1, "segundo": 2, "segunda": 2, "terceiro": 3, "terceira": 3,
         "quarto": 4, "quarta": 4, "quinto": 5, "quinta": 5, "sexto": 6, "sexta": 6, "setimo": 7, "setima": 7,
@@ -169,6 +209,18 @@ public struct OrdinalTargeting: Sendable {
         var picture: ScreenElement?
         /// The title of a media item, when it has one.
         var title: ScreenElement?
+        /// The words end with the length the page reads after the title, and not with a time the title itself says.
+        var isReadOut = false
+        /// A length is on its picture, on a line of its own or after its title.
+        var hasLength = false
+        /// A video by its own length, or by that of most of the cards made like it.
+        var isSure = true
+        /// Of the same make, and by its words a channel or a playlist.
+        var isGroup = false
+        /// Its title, where the words of the element are not that: a card that is one link has all that is on it for a name.
+        var shown: String?
+        /// Whose it is may be the end of `shown`: the page has it all in one text.
+        var isInOneText = false
 
         /// The picture and the title together: what is next to it belongs to the item.
         var extent: Rect {
@@ -216,11 +268,21 @@ public struct OrdinalTargeting: Sendable {
         var cause: OrdinalGiveUp.Cause?
         // Titles a page reads out with each one's length are videos or songs, drawn with or without a picture the
         // tree shows. The length says so, so their spacing need not.
-        let timed = Self.timedTitles(in: snapshot)
+        let headed = Self.readTitles(in: snapshot), timed = headed.filter { !$0.isGroup }
+        // Videos among results or headlines, or behind a menu, are not what "o primeiro resultado" counts: nothing here tells what is.
+        if [.result, .item].contains(reference.noun), Self.isOfAnotherList(on: snapshot) { return (.noCandidates, [], .competingLists) }
+        // One that may be a video, or may be an ad, before the asked one: the model reads the whole page.
+        if reference.noun == .video || [.result, .item].contains(reference.noun) && Self.playable(in: snapshot).count > 1,
+           Self.isInDoubt(reference.position, on: snapshot) { return (.noCandidates, [], .blockAbove) }
         if reference.noun == .video && !timed.isEmpty || [.result, .item].contains(reference.noun) && timed.count >= 2 {
-            return (close(reference, timed, isStructured: true, isTimed: true, on: snapshot, &cause), timed, cause)
+            return (closeGrid(reference, headed, isTimed: true, on: snapshot, &cause)
+                ?? close(reference, timed, isStructured: true, isTimed: true, on: snapshot, &cause), timed, cause)
         }
         let media = Self.mediaItems(in: snapshot)
+        let cards = [.video, .result, .item].contains(reference.noun) ? Self.videoCards(in: snapshot) : []
+        if let resolution = closeGrid(reference, cards, isTimed: false, on: snapshot, &cause) {
+            return (resolution, cards.filter { !$0.isGroup }, cause)
+        }
         func byPictures() -> (OrdinalTargetResolution, [Candidate], OrdinalGiveUp.Cause?) {
             (close(reference, media, isStructured: true, on: snapshot, &cause), media, cause)
         }
@@ -231,7 +293,7 @@ public struct OrdinalTargeting: Sendable {
             let rows = Self.messageRows(in: snapshot)
             if !rows.isEmpty { return (close(reference, rows, isStructured: true, on: snapshot, &cause), rows, cause) }
         }
-        if reference.noun == .video, media.contains(where: { Self.hasMediaSignal($0, in: media, snapshot: snapshot) }) {
+        if reference.noun == .video, !cards.isEmpty || Self.haveMediaSignal(media, snapshot: snapshot) {
             return byPictures()
         }
         let all = Self.readingOrder(Self.titleLinks(in: snapshot))
@@ -245,6 +307,9 @@ public struct OrdinalTargeting: Sendable {
         }
         return (byTitles, titles, cause)
     }
+
+    /// Whether the page shows videos that are not its list (`videosAreTheList`).
+    static func isOfAnotherList(on snapshot: AccessibilitySnapshot) -> Bool { playable(in: snapshot).count > 1 && !videosAreTheList(in: snapshot) }
 
     /// The asked item of one list: the main column of `found`, local only without doubt. `cause` says why it was not.
     private func close(
@@ -275,6 +340,59 @@ public struct OrdinalTargeting: Sendable {
         return close(reference, column: Self.readingOrder(columns[0]), isStructured: isStructured, isTimed: isTimed, on: snapshot, &cause)
     }
 
+    /// The asked one of videos laid out in rows and columns, which have one order: along each row, from the top. Nil when they are not laid
+    /// out so as far as the asked one, or some of the cards may be something else.
+    private func closeGrid(
+        _ reference: OrdinalReference, _ layout: [Candidate], isTimed: Bool, on snapshot: AccessibilitySnapshot, _ cause: inout OrdinalGiveUp.Cause?
+    ) -> OrdinalTargetResolution? {
+        guard layout.allSatisfy(\.isSure), let grid = Self.grid(of: layout) else { return nil }
+        var why: OrdinalGiveUp.Cause?
+        let videos = grid.items.filter { !$0.isGroup }
+        let resolution = close(reference, column: videos, isStructured: true, isTimed: isTimed, isGrid: true, on: snapshot, &why)
+        // Of the first rows alone, neither the end of the list nor how many it has is known.
+        if !grid.isWhole {
+            guard reference.position != OrdinalReference.last, case .target = resolution else { return nil }
+        }
+        cause = why
+        return resolution
+    }
+
+    /// The rows of cards of one make from the top: as many in each as in the fullest, at the same places across and with their tops together.
+    /// `isWhole` when that is all of them; the last row may have fewer. Nil when the first row is no such row, or most of the page is laid out
+    /// in another way. One or two drawn bigger over the rows come before them; from a bigger one beside or among the rows on, no order is sure.
+    private static func grid(of layout: [Candidate]) -> (items: [Candidate], isWhole: Bool)? {
+        // By their pictures, the cards of the size most have. With about as many of another, nobody can tell which are meant.
+        var cards = layout, heads: [Candidate] = [], end = Double.infinity
+        if layout.allSatisfy({ $0.picture != nil }) {
+            let frames = layout.map(\.frame), made = frames.map { frame in frames.count { alike($0, frame) } }
+            guard let most = made.indices.max(by: { made[$0] < made[$1] }).map({ frames[$0] }) else { return nil }
+            cards = layout.filter { alike($0.frame, most) }
+            guard (layout.count - cards.count) * 2 <= cards.count, let top = cards.map(\.frame.minY).min() else { return nil }
+            let own = Set(cards.map(\.element.id)), widest = cards.map(\.frame.size.width).max() ?? 0
+            let bigger = layout.filter { !own.contains($0.element.id) && $0.frame.size.width > widest }
+            heads = readingOrder(bigger.filter { $0.extent.maxY <= top + 8 })
+            end = bigger.filter { $0.extent.maxY > top + 8 }.map(\.frame.minY).min() ?? .infinity
+        }
+        var rows: [[Candidate]] = []
+        for card in readingOrder(cards) {
+            if let first = rows.last?.first, sameRow(first.frame, card.frame) { rows[rows.count - 1].append(card) } else { rows.append([card]) }
+        }
+        guard let fullest = rows.max(by: { $0.count < $1.count }), fullest.count > 1 else { return nil }
+        func isLaidOut(_ row: [Candidate]) -> Bool {
+            zip(row, fullest).allSatisfy { abs($0.frame.minX - $1.frame.minX) <= 24 && abs($0.frame.minY - row[0].frame.minY) <= 12 }
+        }
+        let full = rows.prefix { $0.count == fullest.count && isLaidOut($0) && $0[0].frame.maxY <= end + 8 }, rest = rows.dropFirst(full.count)
+        let isWhole = end == .infinity && (rest.isEmpty || rest.count == 1 && rest.allSatisfy(isLaidOut))
+        let inRows = rows.filter { $0.count == fullest.count && isLaidOut($0) }.count * fullest.count
+        guard !full.isEmpty, isWhole || (cards.count - inRows) * 2 <= inRows else { return nil }
+        return (heads + (full + (isWhole ? Array(rest) : [])).flatMap { $0 }, isWhole)
+    }
+
+    private static func alike(_ lhs: Rect, _ rhs: Rect) -> Bool {
+        func isNear(_ lhs: Double, _ rhs: Double) -> Bool { min(lhs, rhs) >= 0.75 * max(lhs, rhs) }
+        return isNear(lhs.size.width, rhs.size.width) && isNear(lhs.size.height, rhs.size.height)
+    }
+
     private func ambiguous(_ reference: OrdinalReference, _ list: [Candidate], _ reason: OrdinalAmbiguity) -> OrdinalTargetResolution {
         // "Last" chooses from the end of a long list.
         let kept = reference.position == OrdinalReference.last
@@ -303,7 +421,7 @@ public struct OrdinalTargeting: Sendable {
     }
 
     private func close(
-        _ reference: OrdinalReference, column: [Candidate], isStructured: Bool, isTimed: Bool,
+        _ reference: OrdinalReference, column: [Candidate], isStructured: Bool, isTimed: Bool, isGrid: Bool = false,
         on snapshot: AccessibilitySnapshot, _ cause: inout OrdinalGiveUp.Cause?
     ) -> OrdinalTargetResolution {
         var list = column
@@ -312,7 +430,7 @@ public struct OrdinalTargeting: Sendable {
             return self.ambiguous(reference, list, reason)
         }
         func clean(_ list: [Candidate]) -> [Candidate] { Self.withoutAds(list, in: snapshot) }
-        if zip(list, list.dropFirst()).contains(where: { Self.sameRow($0.frame, $1.frame) }) {
+        if !isGrid, zip(list, list.dropFirst()).contains(where: { Self.sameRow($0.frame, $1.frame) }) {
             return ambiguous(clean(list), .grid, .grid)
         }
         // One item alone is no list to count in.
@@ -367,17 +485,18 @@ public struct OrdinalTargeting: Sendable {
         // A truncated tree may lack the markers, the first items or the ad above them. The cut takes the end of
         // the tree: with a title of the list read after the asked one, all of that one and what precedes it is here.
         if snapshot.truncated,
-           !(isTimed && !isLast && whole.contains { $0.index > list[position - 1].index }) {
+           !((isTimed || isGrid) && !isLast && whole.contains { $0.index > list[position - 1].index }) {
             return ambiguous(clean(list), .unclear, .cut)
         }
         // Without a title-and-source structure nothing tells a result from a page link ("Skip to content", a cookie
         // banner): the Jev reads them.
         guard isStructured else { return ambiguous(clean(list), .unclear, .noStructure) }
-        guard isTimed || Self.spacingIsEven(whole) else { return ambiguous(clean(list), .unclear, .unevenSpacing) }
+        guard isTimed || isGrid || Self.spacingIsEven(whole) else { return ambiguous(clean(list), .unclear, .unevenSpacing) }
         let target = list[position - 1]
         // A block of related questions or searches above it: whether its lines count is not clear.
         if Self.hasAsideBlock(above: target, in: list, snapshot: snapshot) { return ambiguous(clean(list), .unclear, .blockAbove) }
-        if reference.noun == .video, !isTimed, !Self.hasDuration(target, in: whole, snapshot: snapshot) {
+        if reference.noun == .video, !isTimed, !isGrid, !Self.hasDuration(target, in: whole, snapshot: snapshot),
+           !Self.videoCards(in: snapshot).contains(where: { $0.element.id == target.element.id && $0.isSure && !$0.isGroup }) {
             return ambiguous(clean(list), .unclear, .noDuration)
         }
         return .target(target.element.id)
@@ -416,19 +535,21 @@ public struct OrdinalTargeting: Sendable {
     /// side, dialog or toolbar part of the page (a cookie banner, "skip to content"). The same text twice in one
     /// row is one item.
     static func titleLinks(in snapshot: AccessibilitySnapshot) -> [Candidate] {
+        ScreenLists.of(snapshot).once(.titleLinks) { findTitleLinks(in: snapshot) }
+    }
+
+    private static func findTitleLinks(in snapshot: AccessibilitySnapshot) -> [Candidate] {
         let byID = Dictionary(snapshot.elements.map { ($0.id, $0) }, uniquingKeysWith: { first, _ in first })
-        var result: [Candidate] = []
+        var result: [Candidate] = [], placed: [[String]: [Rect]] = [:]
         for (index, element) in snapshot.elements.enumerated() {
             guard element.role == .link, element.isEnabled, let frame = element.frame,
                   frame.size.width > 0, frame.size.height > 0,
                   let text = LocalTargetWords.visibleText(element) else { continue }
-            let words = TextNormalizer.words(TextNormalizer.normalize(text))
+            let words = PageText.of(text).words
             guard words.count >= 3 || text.count >= 15 else { continue }
             guard !isInPageLevelPart(element, byID: byID) else { continue }
-            let normalized = words.joined(separator: " ")
-            if result.contains(where: {
-                TextNormalizer.normalize($0.text) == normalized && sameRow($0.frame, frame)
-            }) { continue }
+            if placed[words]?.contains(where: { sameRow($0, frame) }) == true { continue }
+            placed[words, default: []].append(frame)
             result.append(Candidate(element: element, frame: frame, text: text, index: index))
         }
         return result
@@ -437,60 +558,71 @@ public struct OrdinalTargeting: Sendable {
     /// The items of a list of videos or photos: large links or images outside the page's own parts, two or more of
     /// one size in a column or a row, each with the title beside or under it. Empty when the page has no such list.
     static func mediaItems(in snapshot: AccessibilitySnapshot) -> [Candidate] {
+        ScreenLists.of(snapshot).once(.media) { pictures(in: snapshot).repeated }
+    }
+
+    /// Those of a size that repeats, and those of a size of their own. `pressable`: a button or a group that takes a press may be the card too.
+    private static func pictures(in snapshot: AccessibilitySnapshot, pressable: Bool = false) -> (repeated: [Candidate], alone: [Candidate]) {
         let byID = Dictionary(snapshot.elements.map { ($0.id, $0) }, uniquingKeysWith: { first, _ in first })
         var blocks: [(element: ScreenElement, frame: Rect, index: Int)] = []
         for (index, element) in snapshot.elements.enumerated() {
-            guard element.role == .link || element.role == .image, element.isEnabled, let frame = element.frame,
-                  frame.size.width >= 100, frame.size.height >= (reads(asTitle: element) && element.role == .link ? 80 : 56),
+            let isPressed = element.role == .link || pressable && (element.role == .button || element.role == .group && element.actions.contains("AXPress"))
+            guard isPressed || element.role == .image, element.isEnabled, let frame = element.frame, frame.size.width >= 100, frame.size.height >= 56,
+                  frame.size.height >= 80 || !isPressed || !reads(asTitle: element),
                   !isInPageLevelPart(element, byID: byID) else { continue }
             blocks.append((element, frame, index))
         }
-        // An image drawn inside a link is that link.
+        // An image drawn inside a link is that link, and what holds a link or an image is no card of its own.
         blocks = blocks.filter { block in
-            block.element.role == .link || !blocks.contains { $0.element.role == .link && $0.frame.contains(block.frame.center) }
-        }
-        func alike(_ lhs: Double, _ rhs: Double) -> Bool { min(lhs, rhs) >= 0.75 * max(lhs, rhs) }
-        let repeated = blocks.filter { block in
-            blocks.contains { other in
-                other.element.id != block.element.id
-                    && alike(other.frame.size.width, block.frame.size.width)
-                    && alike(other.frame.size.height, block.frame.size.height)
-                    && (abs(other.frame.minX - block.frame.minX) <= 24 || sameRow(other.frame, block.frame))
+            block.element.role == .link || !blocks.contains { other in
+                other.element.id != block.element.id && (block.element.role == .image ? other.element.role != .image && other.frame.contains(block.frame.center)
+                    : other.index > block.index && other.frame.size.height <= block.frame.size.height && block.frame.contains(other.frame.center))
             }
         }
-        guard repeated.count >= 2 else { return [] }
-        let pictures = Set(repeated.map(\.element.id))
-        let titles = titleLinks(in: snapshot).filter { !pictures.contains($0.element.id) }
-        return repeated.map { block in
-            let near = titles.filter { isTitle($0.frame, of: block.frame) }
-            let title = near.min { ($0.frame.minY, $0.frame.minX) < ($1.frame.minY, $1.frame.minX) }
+        let all = blocks.map(\.frame)
+        let isRepeated = all.indices.map { place in
+            all.indices.contains { other in
+                other != place && alike(all[other], all[place]) && (abs(all[other].minX - all[place].minX) <= 24 || sameRow(all[other], all[place]))
+            }
+        }
+        guard isRepeated.count(where: { $0 }) >= 2 else { return ([], []) }
+        let pictures = Set(blocks.indices.filter { isRepeated[$0] }.map { blocks[$0].element.id })
+        let titles = titleLinks(in: snapshot).filter { !pictures.contains($0.element.id) }, frames = titles.map(\.frame), places = blocks.map(\.frame)
+        func item(_ block: (element: ScreenElement, frame: Rect, index: Int)) -> Candidate {
+            let near = frames.indices.filter { title in
+                titles[title].element.id != block.element.id && (isUnder(frames[title], block.frame) || isBeside(frames[title], block.frame)
+                    // Under another picture, it is the title of that one.
+                    && !places.contains { $0 != block.frame && isUnder(frames[title], $0) })
+            }
+            let title = near.min { (frames[$0].minY, frames[$0].minX) < (frames[$1].minY, frames[$1].minX) }.map { titles[$0] }
             return Candidate(
                 element: title?.element ?? block.element, frame: block.frame,
                 text: title?.text ?? LocalTargetWords.visibleText(block.element) ?? "",
                 index: block.index, picture: block.element, title: title?.element
             )
         }
+        return (blocks.indices.filter { isRepeated[$0] }.map { item(blocks[$0]) }, blocks.indices.filter { !isRepeated[$0] }.map { item(blocks[$0]) })
     }
 
-    /// Beside the picture, within its height; or right under it, within its width.
-    private static func isTitle(_ title: Rect, of picture: Rect) -> Bool {
-        let beside = title.center.y >= picture.minY && title.center.y <= picture.maxY
+    /// Beside the picture, within its height.
+    private static func isBeside(_ title: Rect, _ picture: Rect) -> Bool {
+        title.center.y >= picture.minY && title.center.y <= picture.maxY
             && max(title.minX - picture.maxX, picture.minX - title.maxX) >= -8
             && max(title.minX - picture.maxX, picture.minX - title.maxX) <= 60
-        let under = title.minY - picture.maxY >= -8 && title.minY - picture.maxY <= 80
-            && title.center.x >= picture.minX && title.minX <= picture.maxX
-        return beside || under
+    }
+
+    /// Right under it, within its width.
+    static func isUnder(_ title: Rect, _ picture: Rect) -> Bool {
+        title.minY - picture.maxY >= -8 && title.minY - picture.maxY <= 80 && title.center.x >= picture.minX && title.minX <= picture.maxX
     }
 
     private static func reads(asTitle element: ScreenElement) -> Bool {
         guard let text = LocalTargetWords.visibleText(element) else { return false }
-        return TextNormalizer.words(TextNormalizer.normalize(text)).count >= 3 || text.count >= 15
+        return PageText.of(text).words.count >= 3 || text.count >= 15
     }
 
     static func isPageLevelPart(_ element: ScreenElement) -> Bool {
-        let evidence = TextNormalizer.normalize(
-            [element.role.rawValue, element.rawRole, element.subrole].compactMap { $0 }.joined(separator: " ")
-        ).replacingOccurrences(of: " ", with: "")
+        let evidence = PageText.of([element.role.rawValue, element.rawRole, element.subrole].compactMap { $0 }.joined(separator: " ")).words.joined()
         return pageLevelParts.contains { evidence.contains($0) }
     }
 
@@ -575,17 +707,28 @@ public struct OrdinalTargeting: Sendable {
     /// within 60 points, or every item whose frame they touch (a group around several).
     static func owned(by list: [Candidate], snapshot: AccessibilitySnapshot) -> [Int: [ScreenElement]] {
         let items = Set(list.map(\.element.id))
-        let extents = list.map(\.extent)
+        let extents = extents(of: list, snapshot: snapshot)
         var owned: [Int: [ScreenElement]] = [:]
+        guard let top = extents.map(\.minY).min(), let bottom = extents.map(\.maxY).max() else { return owned }
+        let byHeight = FramesByHeight(extents)
         for element in snapshot.elements where !items.contains(element.id) {
-            guard let frame = element.frame, frame.size.width > 0, frame.size.height > 0 else { continue }
+            guard let frame = element.frame, frame.size.width > 0, frame.size.height > 0, frame.maxY >= top - 60, frame.minY <= bottom + 60 else { continue }
             var best: (index: Int, gap: Double)?
             var touching: [Int] = []
-            for (index, item) in extents.enumerated() {
+            for index in byHeight.near(frame.minY - 60, frame.maxY + 60) {
+                let item = extents[index]
                 guard frame.maxX > item.minX - 40, frame.minX < item.maxX + 40 else { continue }
                 let gap = max(0, frame.minY - item.maxY, item.minY - frame.maxY)
                 if gap == 0 { touching.append(index) }
                 if best == nil || gap < best!.gap || (gap == best!.gap && index > best!.index) { best = (index, gap) }
+            }
+            // Side by side, what is drawn within the width of one is not of its neighbour, however near.
+            func isWithin(_ index: Int) -> Bool { frame.maxX > extents[index].minX && frame.minX < extents[index].maxX }
+            func isNeighbour(_ index: Int, of other: Int) -> Bool { index != other && !isWithin(index) && isWithin(other) && sameRow(extents[index], extents[other]) }
+            if touching.count > 1 { touching = touching.filter { index in !touching.contains { isNeighbour(index, of: $0) } } }
+            if touching.isEmpty, let near = best, !isWithin(near.index),
+               let own = extents.indices.first(where: { isNeighbour(near.index, of: $0) }) {
+                best = (own, max(0, frame.minY - extents[own].maxY, extents[own].minY - frame.maxY))
             }
             if !touching.isEmpty {
                 for index in touching { owned[index, default: []].append(element) }
@@ -594,6 +737,33 @@ public struct OrdinalTargeting: Sendable {
             }
         }
         return owned
+    }
+
+    /// Where each item is, with the lines that follow the title of a card one right after another: the last of them may be nearer to the picture
+    /// of the card below.
+    static func extents(of list: [Candidate], snapshot: AccessibilitySnapshot) -> [Rect] {
+        func isCard(_ item: Candidate) -> Bool {
+            guard let picture = item.picture?.frame, let title = item.title?.frame, item.frame == picture else { return false }
+            return title.minY >= picture.maxY - 8
+        }
+        guard list.contains(where: isCard) else { return list.map(\.extent) }
+        let own = Set(list.flatMap { [$0.element.id, $0.picture?.id].compactMap { $0 } })
+        let lines = snapshot.elements.filter { [.staticText, .link].contains($0.role) && !own.contains($0.id) }.compactMap(\.frame)
+            .filter { $0.size.width > 0 && $0.size.height > 0 && $0.size.height <= 48 }.sorted { $0.minY < $1.minY }
+        return list.map { item in
+            var extent = item.extent
+            guard isCard(item) else { return extent }
+            var low = 0, high = lines.count
+            while low < high {
+                let middle = (low + high) / 2
+                if lines[middle].minY < extent.maxY - 48 { low = middle + 1 } else { high = middle }
+            }
+            for line in lines[low...] {
+                guard line.minY - extent.maxY <= 10 else { break }
+                if line.minX >= extent.minX - 8, line.minX < extent.maxX, line.maxY > extent.maxY { extent.size.height = line.maxY - extent.minY }
+            }
+            return extent
+        }
     }
 
     // MARK: - Advertisements
@@ -616,8 +786,7 @@ public struct OrdinalTargeting: Sendable {
         let byID = Dictionary(snapshot.elements.map { ($0.id, $0) }, uniquingKeysWith: { first, _ in first })
         var ads = Set<Int>()
         for (index, item) in list.enumerated() {
-            let words = TextNormalizer.words(TextNormalizer.normalize(item.text))
-            if words.prefix(3).contains(where: { adMarkers.contains($0) }) { ads.insert(index) }
+            if isOneText(item) ? isPlainlyAnAd(item) : PageText.of(item.text).words.prefix(3).contains(where: { adMarkers.contains($0) }) { ads.insert(index) }
             var parent = item.element.parent
             var depth = 0
             while let id = parent, depth < 6, let element = byID[id] {
@@ -632,13 +801,42 @@ public struct OrdinalTargeting: Sendable {
         return ads
     }
 
+    /// A card that has all of its words in one name: the title, whose it is, how many saw it.
+    private static func isOneText(_ item: Candidate) -> Bool { item.picture != nil && item.title == nil }
+
+    /// The mark comes first, with no more than a length before it, or last, after whose it is.
+    private static func isPlainlyAnAd(_ card: Candidate) -> Bool {
+        let shown = card.shown ?? card.text
+        return PageText.of(card.text).words.first.map(adMarkers.contains) == true
+            || adMarks(in: card.text).first.map { separateWords(of: card.text)[..<$0].allSatisfy { $0.allSatisfy(\.isNumber) } } == true
+            || adMarks(in: shown).last == separateWords(of: shown).count - 1
+    }
+
+    private static func separateWords(of text: String) -> [Substring] { text.split { !$0.isLetter && !$0.isNumber } }
+
+    /// The mark is anywhere else among them. It may be a word of the title after all.
+    static func mayBeAnAd(_ card: Candidate) -> Bool {
+        guard isOneText(card), !isPlainlyAnAd(card) else { return false }
+        return !adMarks(in: card.text).isEmpty || card.shown.flatMap { PageText.of($0).words.last }.map(adMarkers.contains) == true
+    }
+
+    /// Which of the words are a mark: written as a label is, with a capital, and led by no word that makes it a thing spoken of ("um Anúncio").
+    private static func adMarks(in text: String) -> [Int] {
+        let raw = separateWords(of: text), words = raw.map { TextNormalizer.words(TextNormalizer.normalize(String($0))).joined() }
+        return raw.indices.filter { place in
+            guard raw[place].first?.isUppercase == true, place == 0 || !leadsAThing.contains(words[place - 1]) else { return false }
+            return adMarkers.contains(words[place]) || place + 1 < words.count && adPhrases.contains(words[place] + " " + words[place + 1])
+        }
+    }
+    private static let leadsAThing: Set<String> = ["o", "a", "os", "as", "um", "uma", "do", "de", "no", "em", "the", "an", "of"]
+
     /// A short text (four words at most) carrying an ad marker, or a longer line that starts with one
     /// ("Anúncio · loja.exemplo.com › formas").
     static func isMarker(_ element: ScreenElement) -> Bool {
         // A static text read on the Mac has its words in its value.
         guard let text = LocalTargetWords.visibleText(element) ?? (element.role == .staticText ? element.value : nil)
         else { return false }
-        let words = TextNormalizer.words(TextNormalizer.normalize(text))
+        let words = PageText.of(text).words
         guard !words.isEmpty else { return false }
         let line = words.joined(separator: " ") + " "
         if adPhrases.contains(where: { line.hasPrefix($0 + " ") }) { return true }
@@ -671,26 +869,50 @@ public struct OrdinalTargeting: Sendable {
             guard let frame = element.frame, frame.minY < target.frame.minY,
                   frame.maxX > target.extent.minX, frame.minX < target.extent.maxX,
                   let text = LocalTargetWords.visibleText(element) ?? element.value else { return false }
-            let line = TextNormalizer.words(TextNormalizer.normalize(text)).joined(separator: " ")
-            return asideHeadings.contains(line)
+            return asideHeadings.contains(PageText.of(text).words.joined(separator: " "))
         }
     }
 
     // MARK: - Video
 
-    /// A length on the item or next to it, drawn ("10:32") or said in words.
-    static func hasDuration(_ item: Candidate, in list: [Candidate], snapshot: AccessibilitySnapshot) -> Bool {
+    /// A length on the item or next to it, drawn ("10:32") or said in words. Among the words of its title, or of what its picture is called, only
+    /// where most of the others have one there too.
+    static func hasDuration(_ item: Candidate, in list: [Candidate], snapshot: AccessibilitySnapshot, owned: [Int: [ScreenElement]]? = nil) -> Bool {
         guard let position = list.firstIndex(where: { $0.element.id == item.element.id }) else { return false }
-        let own = [item.picture].compactMap { $0 } + (owned(by: list, snapshot: snapshot)[position] ?? [])
-        let texts = [item.text] + own.compactMap {
-            LocalTargetWords.visibleText($0) ?? ($0.role == .staticText ? $0.value : nil)
+        func name(_ item: Candidate) -> String? { item.picture.flatMap(LocalTargetWords.visibleText) }
+        func isRead(_ text: String, _ all: [String]) -> Bool {
+            let said = PageText.of(text)
+            return said.endsWithLength && readsLengths(all) || said.length != nil && areLengths(all)
         }
-        return texts.contains { endsWithLength($0) || $0.range(of: #"\b\d{1,2}:\d{2}\b"#, options: .regularExpression) != nil }
+        if isRead(item.text, list.map(\.text)) { return true }
+        if let own = name(item), isALength(own) || isRead(own, list.compactMap(name)) { return true }
+        let own = ((owned ?? self.owned(by: list, snapshot: snapshot))[position] ?? []).filter { $0.id != item.picture?.id }
+            .compactMap { LocalTargetWords.visibleText($0) ?? ($0.role == .staticText ? $0.value : nil) }
+        return own.contains { isALength($0) || showsAClock($0) }
+    }
+
+    /// Whether a time among the words of these, made alike, is the length of each: "10:30" may be in any title, so most have one, and they are
+    /// no hours of the day.
+    private static func areLengths(_ texts: [String]) -> Bool {
+        let having = texts.compactMap { PageText.of($0).length }
+        return having.count > 1 && having.count * 2 >= texts.count && !PageText.areHours(having)
+    }
+
+    private static func showsAClock(_ text: String) -> Bool {
+        text.contains(":") && text.range(of: #"\b\d{1,2}:\d{2}\b"#, options: .regularExpression) != nil
     }
 
     /// Links inside a heading whose name ends with a length said in words ("… 1 hora e 5 minutos"), on screen and
     /// outside the page's own parts. Those below the fold have no height and are left out.
-    static func timedTitles(in snapshot: AccessibilitySnapshot) -> [Candidate] {
+    static func timedTitles(in snapshot: AccessibilitySnapshot) -> [Candidate] { readTitles(in: snapshot).filter { !$0.isGroup } }
+
+    /// The titles the page reads out with their length, those made like them, and the cards beside them that have it drawn. Empty when the
+    /// pictures of the page show more videos than its titles do.
+    static func readTitles(in snapshot: AccessibilitySnapshot) -> [Candidate] {
+        ScreenLists.of(snapshot).once(.titles) { findReadTitles(in: snapshot) }
+    }
+
+    private static func findReadTitles(in snapshot: AccessibilitySnapshot) -> [Candidate] {
         let byID = Dictionary(snapshot.elements.map { ($0.id, $0) }, uniquingKeysWith: { first, _ in first })
         let headed: [Candidate] = snapshot.elements.enumerated().compactMap { index, element in
             guard element.role == .link, element.isEnabled, let frame = element.frame,
@@ -700,60 +922,216 @@ public struct OrdinalTargeting: Sendable {
                   !isInPageLevelPart(element, byID: byID) else { return nil }
             return Candidate(element: element, frame: frame, text: text, index: index, title: element)
         }
-        let timed = headed.filter { endsWithLength($0.text) }
+        // "Pão em vinte minutos" ends in a time that is of the title: those around it are not read out with one.
+        let texts = headed.map { PageText.of($0.text) }, frames = headed.map(\.frame)
+        let timed = headed.indices.filter { title in
+            texts[title].endsWithLength && readsLengths(frames.indices.filter { isInLine(frames[$0], frames[title]) }.map { texts[$0] })
+        }.map { headed[$0] }
         guard let lowest = timed.map(\.frame.minY).max() else { return [] }
+        let own = Set(timed.map(\.element.id)), cards = videoCards(in: snapshot)
+        let drawn = cards.filter { $0.hasLength && $0.title?.role == .link && !own.contains($0.element.id) }
+        guard drawn.count <= timed.count else { return [] }
+        let drawnTitles = Set(drawn.map(\.element.id))
         // A title built the same way, above or between them, is an item of that list too: a live stream has no
         // length. A channel or a playlist is built that way as well, and says so.
         let others = headed.filter { item in
-            !endsWithLength(item.text) && item.frame.minY < lowest
-                && timed.contains { abs($0.frame.minX - item.frame.minX) <= 24 }
+            !own.contains(item.element.id)
+                && (drawnTitles.contains(item.element.id) ? timed.contains { isInLine($0, item) }
+                    : item.frame.minY < lowest && timed.contains { abs($0.frame.minX - item.frame.minX) <= 24 } || timed.contains { sameRow($0.frame, item.frame) })
+                && !isInAnotherList(item, among: headed, beside: timed)
         }
-        guard !others.isEmpty else { return timed }
-        let all = readingOrder(timed + others)
-        let owned = owned(by: all, snapshot: snapshot)
-        let groups = Set(all.indices.filter { place in
-            !endsWithLength(all[place].text) && isGroup(all[place].text, beside: owned[place] ?? [])
-        }.map { all[$0].element.id })
-        return all.filter { !groups.contains($0.element.id) }.sorted { $0.index < $1.index }
+        let all = readingOrder(timed + others), owned = others.isEmpty ? [:] : owned(by: all, snapshot: snapshot)
+        return all.indices.map { place in
+            var item = all[place]
+            item.isReadOut = own.contains(item.element.id)
+            item.isGroup = !item.isReadOut && !drawnTitles.contains(item.element.id) && isGroup(item.text, beside: owned[place] ?? [])
+            return item
+        }.sorted { $0.index < $1.index }
+    }
+
+    /// A row with more in it than the list has columns is another list, though some of it stands under them: a shelf of shorts among the videos.
+    private static func isInAnotherList(_ item: Candidate, among all: [Candidate], beside list: [Candidate]) -> Bool {
+        guard let left = list.map(\.frame.minX).min(), let right = list.map(\.frame.maxX).max() else { return false }
+        let row = all.filter { sameRow($0.frame, item.frame) && $0.frame.minX >= left - 24 && $0.frame.minX < right }, own = Set(list.map(\.element.id))
+        return !row.contains { own.contains($0.element.id) } && row.contains { one in !list.contains { abs($0.frame.minX - one.frame.minX) <= 24 } }
+    }
+
+    /// The cards that a length shows to be videos, drawn on the picture, said as its name or written among the words of the card, and those made
+    /// like them in the same rows and columns: a live one has no length.
+    static func videoCards(in snapshot: AccessibilitySnapshot) -> [Candidate] {
+        ScreenLists.of(snapshot).once(.cards) {
+            let cards = videoCards(among: pictures(in: snapshot), in: snapshot)
+            // A card may be a button, or a box that takes a press, and no link.
+            return cards.isEmpty ? videoCards(among: pictures(in: snapshot, pressable: true), in: snapshot) : cards
+        }
+    }
+
+    private static func videoCards(among found: (repeated: [Candidate], alone: [Candidate]), in snapshot: AccessibilitySnapshot) -> [Candidate] {
+        guard !found.repeated.isEmpty else { return [] }
+        // One of a size of its own is of the list by a length drawn on it, when it is bigger than the others: what the page puts first.
+        let widest = found.repeated.map(\.frame.size.width).max() ?? 0
+        let media = readingOrder(found.repeated + found.alone.filter { $0.frame.size.width > widest }), isAlone = Set(found.alone.map(\.element.id))
+        let names = media.map { $0.picture.flatMap(LocalTargetWords.visibleText) ?? "" }, frames = media.map(\.frame)
+        let areNamed = readsLengths(names), areReadOut = readsLengths(media.compactMap { $0.title == nil ? nil : $0.text })
+        func areWritten(_ texts: [String]) -> [Bool] {
+            var known: [(size: Size, are: Bool)] = []
+            return texts.indices.map { place in
+                guard PageText.of(texts[place]).length != nil else { return false }
+                if let same = known.first(where: { $0.size == frames[place].size }) { return same.are }
+                let are = areLengths(texts.indices.filter { !texts[$0].isEmpty && alike(frames[$0], frames[place]) }.map { texts[$0] })
+                known.append((frames[place].size, are))
+                return are
+            }
+        }
+        let inName = areWritten(names), inTitle = areWritten(media.map { $0.title == nil ? "" : $0.text })
+        let owned = owned(by: media, snapshot: snapshot)
+        var cards = media.indices.map { place in
+            var card = media[place]
+            let own = (owned[place] ?? []).filter { $0.id != card.picture?.id }
+            card.isReadOut = areReadOut && card.title != nil && endsWithLength(card.text) || inTitle[place]
+            card.hasLength = card.isReadOut || isALength(names[place]) || areNamed && endsWithLength(names[place]) || inName[place] || own.contains { element in
+                // On the Mac a drawn text has its words in its value. A line under the title that has a time in it may only say when.
+                let isOnThePicture = element.role != .link && element.frame.map { card.frame.contains($0.center) } == true
+                return [LocalTargetWords.visibleText(element), element.role == .staticText ? element.value : nil].compactMap { $0 }
+                    .contains { isALength($0) || isOnThePicture && labelsALength($0) }
+            }
+            card.isGroup = !card.hasLength && isGroup(card.text, beside: owned[place] ?? [])
+            (card.title, card.shown, card.isInOneText) = title(of: card, named: names[place], isLengthInName: inName[place], among: own)
+            return card
+        }
+        // Along the rows and down the columns, from one that is a video to the whole of the grid.
+        let proven = cards.filter(\.hasLength)
+        var reached = Set(cards.indices.filter { cards[$0].hasLength }), edge = Array(reached)
+        while !edge.isEmpty {
+            edge = cards.indices.filter { card in !reached.contains(card) && edge.contains { isInLine(frames[$0], frames[card]) && alike(frames[$0], frames[card]) } }
+            reached.formUnion(edge)
+        }
+        cards = cards.indices.filter { place in
+            reached.contains(place) && (cards[place].hasLength || !isAlone.contains(cards[place].element.id) && !isInAnotherList(cards[place], among: cards, beside: proven))
+        }.map { cards[$0] }
+        // A few among many of the same make: the others are there, and may be anything.
+        let areMost = proven.count * 2 >= cards.count { !$0.isGroup }
+        let whole = cards.indices.filter { cards[$0].isInOneText }, titles = PageText.withoutCounts(whole.map { cards[$0].shown ?? "" })
+        for (place, title) in zip(whole, titles) { cards[place].shown = title }
+        for place in cards.indices { cards[place].isSure = cards[place].hasLength || areMost }
+        return cards
+    }
+
+    /// The title of a card, what is shown of it when that is not the text of the card, and whether whose it is may be in the same text. With no
+    /// link of its own, it is the first of the texts drawn in the card or under it, or else all that the card is called, less the length.
+    private static func title(
+        of card: Candidate, named name: String, isLengthInName: Bool, among own: [ScreenElement]
+    ) -> (title: ScreenElement?, shown: String?, isInOneText: Bool) {
+        if card.title != nil { return (card.title, card.isReadOut ? PageText.of(card.text).withoutLength : nil, false) }
+        let words = isALength(name) ? "" : PageText.of(name).words.joined(separator: " ")
+        let drawn = own.filter { element in
+            guard element.role == .staticText || element.rawRole == "AXHeading", let frame = element.frame, let text = LocalTargetWords.visibleText(element) ?? element.value,
+                  frame.minX >= card.frame.minX - 8, frame.minX < card.frame.maxX, frame.minY >= card.frame.minY, frame.minY - card.frame.maxY <= 80 else { return false }
+            let said = PageText.of(text)
+            return (said.words.count >= 3 || text.count >= 15) && !said.isALength && !labelsALength(text) && (words.isEmpty || words.contains(said.words.joined(separator: " ")))
+        }
+        if let title = drawn.min(by: { ($0.frame?.minY ?? 0, $0.frame?.minX ?? 0) < ($1.frame?.minY ?? 0, $1.frame?.minX ?? 0) }) {
+            return (title, PlayByName.onOneLine(LocalTargetWords.visibleText(title) ?? title.value ?? ""), false)
+        }
+        return (nil, words.isEmpty ? nil : isLengthInName ? PageText.of(name).withoutLength : PlayByName.onOneLine(name), isLengthInName)
+    }
+
+    /// One under another or side by side.
+    private static func isInLine(_ lhs: Candidate, _ rhs: Candidate) -> Bool { isInLine(lhs.frame, rhs.frame) }
+
+    private static func isInLine(_ lhs: Rect, _ rhs: Rect) -> Bool { abs(lhs.minX - rhs.minX) <= 24 || sameRow(lhs, rhs) }
+
+    /// Whether a page reads each of these titles out with its length: most end so, or two do to the second. A title that ends in a round time
+    /// by itself is one among others that do not.
+    private static func readsLengths(_ said: [String]) -> Bool { readsLengths(said.map(PageText.of)) }
+
+    private static func readsLengths(_ said: [PageText]) -> Bool {
+        let titles = said.filter { !$0.words.isEmpty && !$0.isALength }, ends = titles.filter(\.endsWithLength)
+        return !ends.isEmpty && (ends.count * 2 >= titles.count || ends.count { $0.lengthParts > 1 } > 1)
+    }
+
+    /// The videos and songs in sight, in reading order: the titles read out with a length and the cards with one on their picture, with what is
+    /// made like them. No ads. Empty when the page has no such list, whatever words are on it.
+    static func playable(in snapshot: AccessibilitySnapshot) -> [Candidate] {
+        ScreenLists.of(snapshot).once(.playable) { findPlayable(in: snapshot) }
+    }
+
+    private static func findPlayable(in snapshot: AccessibilitySnapshot) -> [Candidate] {
+        let titles = timedTitles(in: snapshot), own = Set(titles.map(\.element.id))
+        let cards = videoCards(in: snapshot).filter { !$0.isGroup && !own.contains($0.element.id) && (titles.isEmpty || $0.hasLength) }
+        let list = readingOrder(titles + (titles.isEmpty ? cards : cards.map { card in
+            // Beside titles, a card is where its title is.
+            var card = card
+            card.frame = card.title?.frame ?? card.frame
+            return card
+        }))
+        guard !list.isEmpty else { return [] }
+        let ads = advertisementIndexes(in: list, snapshot: snapshot)
+        let places = ListInSight(list.map(\.element), in: snapshot)?.places
+        return list.indices.filter { index in
+            !ads.contains(index) && places.map { [.inSight, .unclear].contains($0[index]) } != false
+        }.map { list[$0] }
+    }
+
+    /// The short lines drawn in the card of each item, inside it or right under it: whose it is, among others. A text with a number
+    /// says how many saw it, or when. Two cards side by side never share a line.
+    static func lines(of list: [Candidate], snapshot: AccessibilitySnapshot) -> [[String]] {
+        let own = Set(list.flatMap { [$0.element.id, $0.picture?.id, $0.title?.id].compactMap { $0 } })
+        let extents = list.map(\.extent), byHeight = FramesByHeight(extents)
+        var lines = list.map { _ in [String]() }
+        for element in snapshot.elements where [.link, .staticText].contains(element.role) && !own.contains(element.id) {
+            guard let frame = element.frame, frame.size.width > 0, frame.size.height > 0,
+                  let text = LocalTargetWords.visibleText(element) ?? element.value,
+                  element.role == .link || !text.contains(where: \.isNumber),
+                  PageText.of(text).words.count <= 6 else { continue }
+            let near = byHeight.near(frame.minY - 60, frame.minY + 4).filter { index in
+                let card = extents[index]
+                return frame.minX >= card.minX - 8 && frame.minX <= max(card.maxX, card.minX + 60)
+                    && frame.minY >= card.minY - 4 && frame.minY <= card.maxY + 60
+            }
+            // The one it is under, when two are near.
+            guard let index = near.max(by: { extents[$0].minY < extents[$1].minY }), !lines[index].contains(text) else { continue }
+            lines[index].append(text)
+        }
+        return lines
     }
 
     /// Whether a title names a channel or a list and not one video: by its own words, or by a short line beside it
     /// (a count of subscribers, the button to subscribe, "Playlist").
     private static func isGroup(_ title: String, beside elements: [ScreenElement]) -> Bool {
-        let own = TextNormalizer.words(TextNormalizer.normalize(title))
+        let own = PageText.of(title).words
         if own.first == "mix" || own.first == "canal" || own.first == "channel" || own.contains("playlist") {
             return true
         }
         let marks: Set<String> = ["inscritos", "subscribers", "inscrever", "subscribe", "playlist", "mix"]
         return elements.contains { element in
             guard let text = LocalTargetWords.visibleText(element) ?? element.value else { return false }
-            let words = TextNormalizer.words(TextNormalizer.normalize(text))
+            let words = PageText.of(text).words
             return words.count <= 6 && words.contains { marks.contains($0) }
         }
     }
 
     /// A title followed by its length. The length alone ("5 minutos") is no title.
-    static func endsWithLength(_ text: String) -> Bool {
-        let unit = "(?:hora|horas|minuto|minutos|segundo|segundos|hour|hours|minute|minutes|second|seconds)"
-        let part = "[0-9]+ " + unit
-        return TextNormalizer.words(TextNormalizer.normalize(text)).joined(separator: " ")
-            .range(of: "[^ ]+ " + part + "(?: (?:e |and )?" + part + ")*$", options: .regularExpression) != nil
+    static func endsWithLength(_ text: String) -> Bool { PageText.of(text).endsWithLength }
+
+    /// Nothing but a length: "10:32", "1:02:11", "10 minutos e 32 segundos".
+    static func isALength(_ text: String) -> Bool { PageText.of(text).isALength }
+
+    /// A length with a word or two around it, as a label on a picture has it: "Duração: 10:32", "10:32 HD".
+    private static func labelsALength(_ text: String) -> Bool {
+        let words = text.split(whereSeparator: \.isWhitespace)
+        return words.count <= 3 && words.contains { isALength(String($0)) } || (1...2).contains { isALength(words.dropFirst($0).joined(separator: " ")) }
     }
 
-    /// A duration ("10:32") or the word video on the item or next to it. Without one, "the first video" may be an
+    /// A duration ("10:32") or the word video on one of the items or next to it. Without one, "the first video" may be an
     /// article.
-    static func hasMediaSignal(_ item: Candidate, in list: [Candidate], snapshot: AccessibilitySnapshot) -> Bool {
-        guard let position = list.firstIndex(where: { $0.element.id == item.element.id }) else { return false }
-        let own = [item.picture].compactMap { $0 } + (owned(by: list, snapshot: snapshot)[position] ?? [])
-        // A duration drawn on a picture is often a static text, whose words are its value.
-        let texts = [item.text] + own.compactMap {
-            LocalTargetWords.visibleText($0) ?? ($0.role == .staticText ? $0.value : nil)
-        }
-        return texts.contains { text in
-            if TextNormalizer.words(TextNormalizer.normalize(text)).contains(where: { ["video", "videos", "watch"].contains($0) }) {
-                return true
-            }
-            return text.range(of: #"\b\d{1,2}:\d{2}\b"#, options: .regularExpression) != nil
+    private static func haveMediaSignal(_ list: [Candidate], snapshot: AccessibilitySnapshot) -> Bool {
+        let owned = list.isEmpty ? [:] : owned(by: list, snapshot: snapshot)
+        return list.indices.contains { place in
+            // A duration drawn on a picture is often a static text, whose words are its value.
+            ([list[place].text] + ([list[place].picture].compactMap { $0 } + (owned[place] ?? [])).compactMap {
+                LocalTargetWords.visibleText($0) ?? ($0.role == .staticText ? $0.value : nil)
+            }).contains { text in PageText.of(text).words.contains { ["video", "videos", "watch"].contains($0) } || showsAClock(text) }
         }
     }
 }
@@ -845,8 +1223,9 @@ public struct SearchFieldTargeting: Sendable {
         }
         // "… nas minhas mensagens": where to look is not what to type. The model sees which field that is.
         guard Self.isContentQuery(tokens.map(word), hadLead: hadLead),
+              !SearchSites.isOfOneInFront(tokens.map(word), after: word(verb), isClear: hadLead, spelled: { tokens[$0] }),
               !SearchSites.pointsAtTheScreen(tokens.flatMap { TextNormalizer.words(word($0)) }) else { return nil }
-        let query = tokens.joined(separator: " ").trimmingCharacters(in: trim)
+        let query = SearchSites.withoutTheArticle(tokens.joined(separator: " ").trimmingCharacters(in: trim), asked: [word(verb)])
         return query.isEmpty ? nil : query
     }
 
@@ -972,7 +1351,7 @@ public struct LocalScreenTarget: Hashable, Sendable {
 public enum LocalScreenTargets {
     public static func resolve(_ utterance: String, on snapshot: AccessibilitySnapshot?) -> LocalScreenTarget? {
         guard let snapshot else { return nil }
-        if let reference = OrdinalReference.parse(utterance) {
+        if let reference = reference(in: utterance, on: snapshot) {
             guard case let .target(id) = OrdinalTargeting().resolve(reference, on: snapshot) else { return nil }
             return LocalScreenTarget(actions: [.click(target: .element(id), button: .left, count: 1)], origin: .planner)
         }
@@ -980,15 +1359,33 @@ public enum LocalScreenTargets {
             .map { LocalScreenTarget(actions: $0, origin: .fastPath) }
     }
 
+    /// What an ordinal asks for. "O terceiro da lista", with nothing named, is of the videos where that is what the page lists.
+    /// With videos on the page that are not its list, what may be of anything else is the model's, with all of the screen.
+    private static func reference(in utterance: String, on snapshot: AccessibilitySnapshot) -> OrdinalReference? {
+        // "Quero ver o segundo vídeo", "dá play no segundo".
+        if OrdinalReference.parse(utterance) == nil, OrdinalReference.position(inTheList: utterance) == nil, let plain = AskedToWatch.plain(utterance) {
+            return reference(in: plain, on: snapshot)
+        }
+        if let reference = OrdinalReference.parse(utterance) {
+            guard [.result, .item].contains(reference.noun), OrdinalTargeting.isOfAnotherList(on: snapshot) else { return reference }
+            // "A segunda música" says of what. With songs in rows of their own, it is one of those, and no clip.
+            guard PageText.of(utterance).words.contains(where: PlayByName.namesMedia), !OrdinalTargeting.hasTimedRows(in: snapshot) else { return nil }
+            return OrdinalReference(position: reference.position, noun: .video)
+        }
+        guard let position = OrdinalReference.position(inTheList: utterance), OrdinalTargeting.videosAreTheList(in: snapshot),
+              OrdinalTargeting.playable(in: snapshot).allSatisfy(\.isSure) else { return nil }
+        return OrdinalReference(position: position, noun: .video)
+    }
+
     /// Why an ordinal was left to the model. Nil when the screen settles it, and for any other request.
     static func ordinalGiveUp(for utterance: String, on snapshot: AccessibilitySnapshot?) -> OrdinalGiveUp? {
-        guard let snapshot, let reference = OrdinalReference.parse(utterance) else { return nil }
+        guard let snapshot, let reference = reference(in: utterance, on: snapshot) else { return nil }
         return OrdinalTargeting().giveUp(reference, on: snapshot)
     }
 
     /// For an ordinal past the end of the list: how many items it has ("o quinto" of three). Nil otherwise.
     public static func ordinalItemsAvailable(for utterance: String, on snapshot: AccessibilitySnapshot?) -> Int? {
-        guard let snapshot, let reference = OrdinalReference.parse(utterance),
+        guard let snapshot, let reference = reference(in: utterance, on: snapshot),
               case let .tooFew(available) = OrdinalTargeting().resolve(reference, on: snapshot) else { return nil }
         return available
     }
@@ -996,14 +1393,13 @@ public enum LocalScreenTargets {
     /// Where a click may mean one of the items an ordinal is about: the title or the picture of each. Nil when the
     /// request is no ordinal; empty when the screen shows no such item.
     static func ordinalClickAreas(for utterance: String, on snapshot: AccessibilitySnapshot?) -> [Rect]? {
-        guard let reference = OrdinalReference.parse(utterance) else { return nil }
-        guard let snapshot else { return [] }
-        return OrdinalTargeting().clickAreas(reference, on: snapshot)
+        guard let snapshot else { return OrdinalReference.parse(utterance) == nil ? nil : [] }
+        return reference(in: utterance, on: snapshot).map { OrdinalTargeting().clickAreas($0, on: snapshot) }
     }
 
     /// For an ordinal the screen cannot settle: the few candidates the Jev should choose from. Nil otherwise.
     public static func ordinalCandidates(for utterance: String, on snapshot: AccessibilitySnapshot?) -> [ElementID]? {
-        guard let snapshot, let reference = OrdinalReference.parse(utterance),
+        guard let snapshot, let reference = reference(in: utterance, on: snapshot),
               case let .ambiguous(candidates, _) = OrdinalTargeting().resolve(reference, on: snapshot),
               !candidates.isEmpty else { return nil }
         return candidates

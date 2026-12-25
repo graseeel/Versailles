@@ -18,6 +18,8 @@ public struct ItemQuestion: Sendable {
 
     enum Reply: Hashable, Sendable {
         case picks(Pick)
+        /// "Não, o que fala do jogo", and more than one of the others does: which of these is still to be asked.
+        case doubts([ItemButtonFinder.Item])
         case refuses
     }
 
@@ -28,20 +30,41 @@ public struct ItemQuestion: Sendable {
     let speaker: RequestSpeaker
     /// Those the question named, in the order of the screen.
     let items: [ItemButtonFinder.Item]
+    /// Nothing was asked: the act was done on this one, and "não, o de baixo" takes it back and does it on another of `items`.
+    var done: ItemButtonFinder.Item?
+    /// It was so before anybody asked: there is nothing to take back from it.
+    var wasAlreadySo = false
+    /// What a correction takes the act back from: only what was done here, and never what the person had done.
+    var wrong: ItemButtonFinder.Item? { wasAlreadySo ? nil : done }
     private let app: String?
     private let title: String?
     private let page: UInt64?
 
     /// Nil when there is nothing to choose from.
-    init?(_ request: ItemRequest, said: String, by speaker: RequestSpeaker, items: [ItemButtonFinder.Item], on screen: AccessibilitySnapshot) {
+    init?(
+        _ request: ItemRequest, said: String, by speaker: RequestSpeaker, items: [ItemButtonFinder.Item], on screen: AccessibilitySnapshot, ofAll: Bool = false
+    ) {
         guard items.count > 1 else { return nil }
         self.request = request
         self.said = said
         self.speaker = speaker
-        self.items = Self.named(items)
+        self.items = ofAll ? items : Self.named(items)
         app = screen.app.bundleID
         title = screen.windowTitle.map(Self.withoutCounts)
         page = screen.pageFingerprint
+    }
+
+    /// Right after `done` was liked or saved, for whoever says that it was another one. What other people read is asked about before, and a
+    /// follow says whom.
+    init?(
+        correcting request: ItemRequest, done: ItemButtonFinder.Item, wasAlreadySo: Bool = false, said: String, by speaker: RequestSpeaker, on screen: AccessibilitySnapshot
+    ) {
+        guard [.like, .save].contains(request.action) else { return nil }
+        let items = ItemButtonFinder(screen).inSight(for: request.action)
+        guard let own = items.first(where: { $0.holder != nil && $0.button.id == done.button.id }) else { return nil }
+        self.init(request, said: said, by: speaker, items: items, on: screen, ofAll: true)
+        self.done = own
+        self.wasAlreadySo = wasAlreadySo
     }
 
     /// The ones the question names, in the order the person sees them: "o segundo" is then the second said and the second shown.
@@ -59,6 +82,10 @@ public struct ItemQuestion: Sendable {
     /// Talk answers nothing, whatever the authors are called, and "para" stops or pauses as it always does.
     func reply(to text: String, isOpen: Bool) -> Reply? {
         guard !SmallTalk.isTalk(text), !StopPhrases.isBarePause(normalized: TextNormalizer.normalize(text), config: .default) else { return nil }
+        if let done {
+            let others = corrected(to: text, from: done, isOpen: isOpen)
+            return others.count > 1 ? .doubts(others) : others.first.map { .picks(.item($0)) }
+        }
         guard let answer = ItemAnswer.read(text, for: request.action, isOpen: isOpen) else { return nil }
         // Side by side, none is above another.
         let tops = items.compactMap { $0.frame?.minY }
@@ -67,21 +94,50 @@ public struct ItemQuestion: Sendable {
         switch answer {
         case .refusal: return .refuses
         case .which(.this), .loosely(.this): return .picks(.pointed)
+        case let .which(.about(words)):
+            let own = items.filter { item in words.allSatisfy(item.words.contains) }
+            chosen = own.count == 1 ? own[0] : nil
         case let .which(.of(name)): chosen = one(called: name, isLoose: false)
         case let .loosely(.of(name)): chosen = one(called: name, isLoose: isOpen)
-        case .which(.about), .loosely: chosen = nil
+        case .which(.place(.other)), .loosely: chosen = nil
         case let .which(.position(position)):
             chosen = position == ItemRequest.last ? items.last : items.indices.contains(position - 1) ? items[position - 1] : nil
-        case .top: chosen = isAColumn ? items.first : nil
-        case .middle: chosen = isAColumn && items.count == 3 ? items[1] : nil
-        case .bottom: chosen = isAColumn ? items.last : nil
+        case .which(.place(.top)): chosen = isAColumn ? items.first : nil
+        case .which(.place(.middle)): chosen = isAColumn && items.count == 3 ? items[1] : nil
+        case .which(.place(.bottom)): chosen = isAColumn ? items.last : nil
         }
         return chosen.map { .picks(.item($0)) }
     }
 
-    /// The one by `name`; when nobody has it, the one whose name sounds the same, by the rule of a whole request ("David" for
-    /// "Davi"). `isLoose`: only the first name or all of it, since any other word of a name is also a word of a talk.
+    /// "Não, o de baixo", "no, Davi's": the other one, or all those it may be. Below and above are of the one just done, which is what the
+    /// person looks at and says no to. Without the "não" it is a request of its own, or talk.
+    private func corrected(to text: String, from done: ItemButtonFinder.Item, isOpen: Bool) -> [ItemButtonFinder.Item] {
+        guard let (other, isLoose) = ItemAct(request: request, item: done, isAsked: false).another(in: text, isOpen: isOpen),
+              let place = items.firstIndex(of: done) else { return [] }
+        let left = items.filter { $0 != done }
+        let fitting: [ItemButtonFinder.Item] = switch other.which {
+        case .this: []
+        case .place(.top): Array(items[..<place].suffix(1))
+        case .place(.bottom): Array(items[(place + 1)...].prefix(1))
+        case .place(.middle): items.count == 3 ? [items[1]] : []
+        // "Não, o outro" is said of anything in the room: only one other is certainly of these.
+        case .place(.other): isOpen && left.count > 1 ? [] : left
+        case .position(ItemRequest.last): Array(items.suffix(1))
+        case let .position(position): items.indices.contains(position - 1) ? [items[position - 1]] : []
+        case let .of(name): those(called: name, among: left, isLoose: isLoose)
+        case let .about(words): left.filter { item in words.allSatisfy(item.words.contains) }
+        }
+        return fitting.filter { $0 != done }
+    }
+
     private func one(called name: [String], isLoose: Bool) -> ItemButtonFinder.Item? {
+        let theirs = those(called: name, among: items, isLoose: isLoose)
+        return theirs.count == 1 ? theirs[0] : nil
+    }
+
+    /// Those by `name`; when nobody has it, those whose name sounds the same, by the rule of a whole request ("David" for
+    /// "Davi"). `isLoose`: only the first name or all of it, since any other word of a name is also a word of a talk.
+    private func those(called name: [String], among items: [ItemButtonFinder.Item], isLoose: Bool) -> [ItemButtonFinder.Item] {
         let named = items.filter { Self.hasAName($0, in: request) }.filter { item in
             guard isLoose else { return true }
             let own = ItemButtonWords.words(item.name).filter { !["o", "a", "os", "as", "do", "da", "de", "dos", "das", "the", "of"].contains($0) }
@@ -90,9 +146,8 @@ public struct ItemQuestion: Sendable {
             called.opening = [first]
             return ItemButtonFinder.sounds(name, like: called)
         }
-        var theirs = named.filter { item in name.allSatisfy { item.opening.contains($0) || item.handle.contains($0) } }
-        if theirs.isEmpty { theirs = named.filter { ItemButtonFinder.sounds(name, like: $0) } }
-        return theirs.count == 1 ? theirs[0] : nil
+        let theirs = named.filter { item in name.allSatisfy { item.opening.contains($0) || item.handle.contains($0) } }
+        return theirs.isEmpty ? named.filter { ItemButtonFinder.sounds(name, like: $0) } : theirs
     }
 
     /// With no author, what opens a post is its text. A product and an email are called by theirs.
@@ -147,7 +202,7 @@ struct ItemAnswered: Sendable {
 
     /// The request asked about, as said by who answered. Who counts for the safety gate is `speaker(_:)`.
     var transcript: Transcript {
-        guard case .picks = reply else { return heard }
+        if case .refuses = reply { return heard }
         var asked = heard
         asked.text = question.said
         return asked

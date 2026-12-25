@@ -253,6 +253,8 @@ public final class EngineAudioInput: AudioInput, @unchecked Sendable {
     struct PermissionProbe: Sendable {
         var authorizationStatus: @Sendable () -> AVAuthorizationStatus
         var requestAccess: @Sendable (@escaping @Sendable (Bool) -> Void) -> Void
+        /// How long a start waits for the answer. Tests, which may share a slow machine, wait longer.
+        var answerTime: TimeInterval = 30
 
         static let live = PermissionProbe(
             authorizationStatus: { AVCaptureDevice.authorizationStatus(for: .audio) },
@@ -938,7 +940,7 @@ public final class EngineAudioInput: AudioInput, @unchecked Sendable {
                 semaphore.signal()
             }
             ShortcutTrace.log("start: waiting for the microphone prompt", level: .warning, category: "audio")
-            _ = semaphore.wait(timeout: .now() + 30)
+            _ = semaphore.wait(timeout: .now() + permissionProbe.answerTime)
             // A stop() that landed while waiting wins over the permission
             // prompt: abort instead of starting capture nobody holds.
             try abortIfStopped()

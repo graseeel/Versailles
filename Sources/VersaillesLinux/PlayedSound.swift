@@ -61,7 +61,7 @@ final class PlayedSound: @unchecked Sendable {
         WindowsTrace.log("voice: words compared=\(comparison.compared) origin=\(comparison.origin) rhythm=\(rhythm.map { String(format: "%.2f", $0) } ?? "?")")
         switch comparison.origin {
         case .loudspeaker: return .loudspeaker
-        case .partly: return .partly
+        case .partly: return .mixed
         // One word may be the played one written another way ("OK" for "Okay").
         case .room where comparison.compared < 2 && !comparison.isOneClearWord && !spoken.isEmpty: return .partly
         // Asked over what has no words too, unlike on the Mac: this reader wrote nothing of some pieces of a film, whose own words

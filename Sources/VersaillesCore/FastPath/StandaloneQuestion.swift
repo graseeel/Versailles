@@ -109,6 +109,134 @@ public enum StandaloneQuestion {
             && Set(words).isDisjoint(with: OpenMicrophoneFilter.house.union(OpenMicrophoneFilter.family).union(OpenMicrophoneFilter.vocatives))
     }
 
+    // MARK: - The same place, another day
+
+    /// Whether `text`, heard with no name right after an answer or a search, only says of which place or day it asks now: "lá venta amanhã",
+    /// "nessa cidade faz frio em julho?", "e no fim de semana", "is it cold there?". Portuguese says a question in the order of a
+    /// statement, and some recognizers leave the "?" out. Then only two are surely one: the sky of a place that `asked` names, and another
+    /// day of something that has one. "Vai ficar cheio lá no sábado" may be told to somebody there.
+    ///
+    /// "Lá" also ends half of what people say to each other ("sei lá", "vai lá", "tá lá em casa"). So it has to be at an end of the
+    /// sentence, and what is left has to open as what is said of a place, with nothing of the people or of the house in it.
+    public static func goesOnWithThePlaceOrTheDay(_ text: String, after asked: String) -> Bool {
+        let said = text.lowercased().split(whereSeparator: \.isWhitespace).map { $0.trimmingCharacters(in: CharacterSet(charactersIn: "?!.,;:…")) }.filter { !$0.isEmpty }
+        // "É caro lá" is no "e".
+        let isJoined = said.count > 1 && ["e", "and"].contains(said[0])
+        var words = said.dropFirst(isJoined ? 1 : 0).flatMap(Self.words)
+        guard !words.isEmpty, !speaksToSomebody(words), !endsForAgreement(words),
+              Set(words).isDisjoint(with: OpenMicrophoneFilter.house.union(OpenMicrophoneFilter.family).union(OpenMicrophoneFilter.vocatives)) else { return false }
+        let asksForAnother = words.count > 2 && ["what", "how"].contains(words[0]) && words[1] == "about"
+        if asksForAnother { words.removeFirst(2) }
+        guard words.count <= 9 else { return false }
+
+        let when = whenWords(in: words), isOfTheSky = !weather.union(sky).isDisjoint(with: words), isAsked = text.contains("?")
+        let isSure = isAsked || isOfTheSky && namesAPlace(asked)
+        // "E o fim de semana?" asks how it was.
+        if when.count == words.count { return (isAsked || hasADay(asked)) && (asksForAnother || isJoined && !["o", "a", "os", "as", "the"].contains(said[1])) }
+        guard let place = placePointedAt(in: words) else {
+            // "E vai chover no sábado": the sky of what was asked about.
+            let rest = words.indices.filter { !when.contains($0) }.map { words[$0] }
+            return isJoined && isOfTheSky && isSure && saysHowItIs(rest) && rest.allSatisfy { weather.contains($0) || sky.contains($0) || emptyWords.contains($0) || ofAPlace.contains($0) }
+        }
+        guard place.lowerBound == 0 || words.indices.suffix(from: place.upperBound).allSatisfy(when.contains) else { return false }
+        let rest = words.indices.filter { !place.contains($0) && !when.contains($0) }.map { words[$0] }
+        guard isSure, !rest.isEmpty, !leansOnTheRoom(rest), rest.count == 1 || !asksWhoIsHere(rest), !["quem", "who", "who's"].contains(rest[0]) else { return false }
+        if let opening = questionOpening(rest) { return rest.dropFirst(opening).contains { !emptyWords.contains($0) } }
+        return saysHowItIs(rest) && (rest.dropFirst().contains { !emptyWords.contains($0) } || weather.contains(rest[0]))
+    }
+
+    /// "No domingo", "in July": a day, and not a place.
+    public static func saysOnlyADay(_ text: String) -> Bool {
+        let words = words(text)
+        return !words.isEmpty && whenWords(in: words).count == words.count
+    }
+
+    /// Whether `text` names a place, by its capital letter: "vai chover em Gramado?", "a capital da Austrália", "the weather in Sydney".
+    static func namesAPlace(_ text: String) -> Bool {
+        let isOfPlaces = !weather.union(sky).union(ofPlaces).isDisjoint(with: words(text))
+        return names(in: text).contains { isOfPlaces || $0.isThere }
+    }
+
+    /// Whether what `text` asks has another day to be asked about: the weather, the hours of something, what there is in some place.
+    static func hasADay(_ text: String) -> Bool {
+        !weather.union(sky).union(days).union(hours).isDisjoint(with: words(text)) || names(in: text).contains(where: \.isThere)
+    }
+
+    /// The names in `text`, but for the first word of it, and whether each is said as where something is: "em Gramado", "in Sydney". Recognizers
+    /// write months and days of English with a capital letter too.
+    private static func names(in text: String) -> [(word: String, isThere: Bool)] {
+        var names: [(word: String, isThere: Bool)] = []
+        for line in text.split(whereSeparator: \.isNewline) {
+            let said = line.split(whereSeparator: \.isWhitespace), plain = said.map { words(String($0)).first ?? "" }
+            for index in said.indices.dropFirst() where said[index].first?.isUppercase == true && plain[index].count > 1 && !days.contains(plain[index]) {
+                names.append((plain[index], ["em", "no", "na", "nos", "nas", "in", "at"].contains(plain[index - 1])))
+            }
+        }
+        return names
+    }
+    private static let ofPlaces = places.union([
+        "capital", "populacao", "habitantes", "praia", "praias", "hotel", "hoteis", "previsao", "population", "beach", "beaches", "hotels", "forecast",
+    ])
+    private static let hours: Set<String> = [
+        "hora", "horas", "horario", "abre", "abrem", "fecha", "fecham", "aberto", "aberta", "funciona", "comeca", "termina", "time", "hours", "open", "opens", "close", "closes", "starts",
+    ]
+
+    /// Where `words` say a day or a time of the year, with the little words before it: "no fim de semana", "next Friday".
+    private static func whenWords(in words: [String]) -> Set<Int> {
+        var when: Set<Int> = []
+        for index in words.indices where days.contains(words[index]) {
+            when.insert(index)
+            for before in words.indices[..<index].reversed() {
+                guard besideADay.contains(words[before]) || days.contains(words[before]) else { break }
+                when.insert(before)
+            }
+            // "Semana que vem".
+            if words[index...].dropFirst().starts(with: ["que", "vem"]) { when.formUnion([index + 1, index + 2]) }
+        }
+        return when
+    }
+
+    /// "Lá", "por lá", "nessa cidade", "in that country", and the "there" of a place: "is there milk" has another.
+    private static func placePointedAt(in words: [String]) -> Range<Int>? {
+        for index in words.indices {
+            let next = index + 1 < words.count ? words[index + 1] : ""
+            if words[index] == "la" || words[index] == "there" && index > 0 {
+                return (index > 0 && ["por", "de", "from"].contains(words[index - 1]) ? index - 1 : index)..<(index + 1)
+            }
+            if ["nesse", "nessa", "neste", "nesta", "naquele", "naquela"].contains(words[index]), places.contains(next) { return index..<(index + 2) }
+            if ["in", "at"].contains(words[index]), next == "that", index + 2 < words.count, places.contains(words[index + 2]) { return index..<(index + 3) }
+        }
+        return nil
+    }
+
+    /// Whether it opens as what is said of a place, or of its sky, and not of somebody: "é", "tem", "faz", "não chove", "vai nevar".
+    private static func saysHowItIs(_ words: [String]) -> Bool {
+        let words = words.drop { ["nao", "sempre", "tambem", "so", "ainda", "ja"].contains($0) }
+        guard let first = words.first else { return false }
+        if ["vai", "costuma", "deve", "pode"].contains(first) { return words.dropFirst().first.map { weather.contains($0) || ["fazer", "ficar", "estar", "ter", "ser"].contains($0) } == true }
+        return weather.contains(first) || ofAPlace.contains(first) || turnedAround.contains(first)
+    }
+
+    private static let ofAPlace: Set<String> = ["e", "sao", "tem", "ha", "existe", "existem", "faz", "fica", "ta", "esta", "custa", "vale", "anoitece", "amanhece"]
+    /// Said before the "it", they ask.
+    private static let turnedAround: Set<String> = ["is", "are", "does", "do", "will", "can"]
+    private static let sky: Set<String> = [
+        "frio", "fria", "calor", "quente", "sol", "chuva", "neve", "vento", "nublado", "abafado", "temperatura", "graus", "tempo", "clima", "temporal", "tempestade",
+        "weather", "temperature", "degrees", "storm", "sun", "wind", "snows", "rains",
+    ]
+    private static let places: Set<String> = ["lugar", "cidade", "pais", "estado", "regiao", "ilha", "bairro", "place", "city", "country", "state", "region", "island", "town"]
+    private static let days: Set<String> = [
+        "hoje", "amanha", "ontem", "segunda", "terca", "quarta", "quinta", "sexta", "sabado", "domingo", "segunda-feira", "terca-feira", "quarta-feira", "quinta-feira",
+        "sexta-feira", "semana", "mes", "ano", "manha", "tarde", "noite", "madrugada", "feriado", "natal", "verao", "inverno", "outono", "primavera", "janeiro", "fevereiro",
+        "marco", "abril", "maio", "junho", "julho", "agosto", "setembro", "outubro", "novembro", "dezembro", "today", "tomorrow", "yesterday", "tonight", "monday",
+        "tuesday", "wednesday", "thursday", "friday", "saturday", "sunday", "week", "weekend", "month", "year", "morning", "afternoon", "evening", "night", "christmas",
+        "summer", "winter", "spring", "autumn", "january", "february", "march", "april", "june", "july", "august", "september", "october", "november", "december",
+    ]
+    private static let besideADay: Set<String> = [
+        "o", "a", "os", "as", "em", "no", "na", "nos", "nas", "de", "do", "da", "pra", "para", "pela", "pelo", "depois", "fim", "final", "proximo", "proxima", "esse", "essa",
+        "este", "esta", "nesse", "nessa", "neste", "nesta", "on", "in", "at", "the", "this", "next", "for", "by", "after", "of",
+    ]
+
     private static let whoWasNamed: Set<String> = [
         "ele", "ela", "eles", "elas", "dele", "dela", "deles", "delas", "he", "she", "they", "him", "her", "his", "their", "them",
     ]
@@ -138,6 +266,61 @@ public enum StandaloneQuestion {
     private static let endingVerbs: Set<String> = [
         "fica", "ficam", "tem", "e", "sao", "foi", "era", "custa", "nasceu", "morreu", "vale", "mede", "pesa", "escreveu", "fez", "significa",
     ]
+
+    // MARK: - With no question word
+
+    /// "Conhece um sinônimo disso", "tem como aumentar", "dá pra ver o preço", "know a shorter word for it", with a "?" or without: the verb
+    /// that opens it asks. "Sabe que eu gostei", "dá pra ver que cansou" and "pode ser" tell or agree.
+    static func asksWithItsVerb(_ said: [String]) -> Bool {
+        var words = said[...]
+        while words.count > 1, let first = words.first, leadIns.contains(first) || ["voce", "vc"].contains(first) { words = words.dropFirst() }
+        guard let first = words.first, words.count > 1 else { return false }
+        let rest = Array(words.dropFirst()), next = rest[0], third = rest.count > 1 ? rest[1] : "", fourth = rest.count > 2 ? rest[2] : ""
+        func isToDo(_ word: String) -> Bool {
+            ["ar", "er", "ir"].contains(where: word.hasSuffix) && !["acreditar", "imaginar", "deixar", "ser"].contains(word)
+        }
+        /// "Ver que", "perceber que": what is seen is told.
+        func tells(_ word: String, _ after: String) -> Bool { after == "que" && ["ver", "notar", "perceber", "sentir", "ouvir", "dizer"].contains(word) }
+        switch first {
+        case "sabe": return next != "que" && !rest.starts(with: ["o", "que", "eu"])
+            && (["me", "dizer", "se", "o", "a", "os", "as", "um", "uma"].contains(next) || oneOfAKind.contains(next) || questionOpening(rest) != nil)
+        case "conhece": return ["um", "uma"].contains(next) || oneOfAKind.contains(next)
+        case "tem": return next == "como" || next == "jeito" || oneOfAKind.contains(next) && !["coisa", "coisas"].contains(third)
+        case "da": return ["pra", "para"].contains(next) && isToDo(third) && !tells(third, fourth)
+        case "consegue": return isToDo(next == "me" ? third : next)
+        case "pode", "poderia", "podia": return next == "me" && isToDo(third)
+        case "existe", "existem", "ha": return next == "como" || oneOfAKind.contains(next)
+        // Past its "é".
+        case "possivel": return isToDo(next)
+        case "sera": return next == "que"
+        case "alguma", "algum": return ["ideia", "sugestao", "dica", "chance"].contains(next)
+        case "do": return next == "you" && ["know", "have", "see", "remember", "recommend"].contains(third) && rest.count > 2 && rest.suffix(2) != ["i", "mean"]
+        case "know": return ["a", "an", "of", "some"].contains(next) || oneOfAKind.contains(next)
+        case "can", "could": return ["you", "i", "it", "this", "that"].contains(next) && rest.count > 1 && !["believe", "imagine"].contains(third)
+        case "is", "are": return next == "there" || next == "it" && third == "possible"
+        case "does", "will": return ["it", "this", "that"].contains(next) && rest.count > 1
+        case "any": return ["way", "idea", "ideas", "chance", "other", "suggestion", "suggestions"].contains(next)
+        case "got", "have": return oneOfAKind.contains(next)
+        default: return false
+        }
+    }
+
+    /// "Você conhece um sinônimo disso", "do you know another one", "do you know how to spell it": of what is there or was just said, and no
+    /// more of a "you" than any question. "Do you know a good dentist" and "você conhece o Paulo" are for somebody there.
+    static func asksForOneOfAKind(_ words: [String]) -> Bool {
+        let openings = [["voce", "sabe"], ["voce", "conhece"], ["voce", "tem"], ["vc", "sabe"], ["vc", "conhece"], ["do", "you", "know"], ["do", "you", "have"]]
+        guard let opening = openings.first(where: { words.starts(with: $0) }), words.count > opening.count + 1 || oneOfAKind.contains(words.last ?? "") else { return false }
+        let rest = Array(words.dropFirst(opening.count))
+        guard !speaksToSomebody(rest), !leansOnTheRoom(rest.last.map { ["isso", "isto"].contains($0) } == true ? rest.dropLast() : rest) else { return false }
+        if ["tem", "have"].contains(opening.last) { return rest.contains { ["outro", "outra", "outros", "outras", "another", "other", "others"].contains($0) } }
+        return ["um", "uma", "a", "an", "se", "if"].contains(rest[0]) && rest.contains { ofWhatIsThere.contains($0) || oneOfAKind.contains($0) || factNouns.contains($0) }
+            || oneOfAKind.contains(rest[0]) || questionOpening(rest) != nil && rest.contains(where: ofWhatIsThere.contains)
+    }
+    private static let ofWhatIsThere: Set<String> = ["isso", "isto", "disso", "disto", "nisso", "it", "its", "this", "that"]
+
+    static func opensWithAQuestionWord(_ words: [String]) -> Bool { questionOpening(asked(words)) != nil }
+
+    private static let oneOfAKind: Set<String> = ["algum", "alguma", "alguns", "algumas", "outro", "outra", "outros", "outras", "any", "another", "other"]
 
     // MARK: - Searching for a question that goes on
 
@@ -437,10 +620,12 @@ public enum StandaloneQuestion {
 
     /// Two units and a number, or a number, a unit and a question of how many: "26 milhas em quilômetros".
     private static func isConversion(_ words: [String]) -> Bool {
-        let units = Set(words.filter(Self.units.contains))
-        guard !units.isEmpty else { return false }
         let hasNumber = words.contains(where: isNumber)
         let counts = !Set(words).isDisjoint(with: ["quantos", "quantas", "quanto", "many", "much", "converte", "converter", "convert"])
+        // "Atrasa cinco minutos por dia" says how often, and asks nothing. "Cinco minutos por dia em horas" does.
+        let tells = !counts && Set(words).isDisjoint(with: ["em", "in", "to", "into"])
+        func isARate(_ index: Int) -> Bool { tells && index > 0 && ["por", "per", "cada"].contains(words[index - 1]) }
+        let units = Set(words.indices.filter { Self.units.contains(words[$0]) && !isARate($0) }.map { words[$0] })
         return units.count >= 2 && (hasNumber || counts)
     }
 
@@ -520,6 +705,8 @@ public enum StandaloneQuestion {
     /// "capital da França", "sinônimo de triste": the noun of a fact, and of what.
     private static func namesAFact(_ words: [String]) -> Bool {
         var rest = words[...]
+        // "That recipe calls for more butter": one they both know.
+        if pointing.contains(words[0]) || mine.contains(words[0]) { return false }
         if determiners.contains(rest.first ?? "") { rest = rest.dropFirst() }
         guard let noun = rest.first, factNouns.contains(noun), rest.count > 2 else { return false }
         return rest.dropFirst().prefix(2).contains { ["de", "da", "do", "dos", "das", "of", "for", "entre", "between", "em", "in"].contains($0) }

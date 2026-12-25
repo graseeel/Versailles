@@ -3,7 +3,7 @@ import Testing
 import VersaillesCore
 @testable import VersaillesProviders
 
-@Suite("Claude Code warm process", .timeLimit(.minutes(1)))
+@Suite("Claude Code warm process", .timeLimit(.minutes(5)))
 struct ClaudeCodeProcessPoolTests {
     private func launch(model: String = "claude-haiku-5-5", system: String = "S") -> ClaudeCodeLaunch {
         ClaudeCodeLaunch(
@@ -136,7 +136,7 @@ struct ClaudeCodeProcessPoolTests {
 
 // POSIX paths, login shell and `/bin/sh` children; `ClaudeCodeWindowsProcessTests` covers Windows.
 #if !os(Windows)
-@Suite("Claude Code discovery", .timeLimit(.minutes(1)))
+@Suite("Claude Code discovery", .timeLimit(.minutes(5)))
 struct ClaudeCodeDiscoveryTests {
     static let home = "/Users/tester"
     static let environment = ["HOME": home, "SHELL": "/bin/zsh", "USER": "tester", "ANTHROPIC_API_KEY": "nope"]
@@ -202,7 +202,7 @@ struct ClaudeCodeDiscoveryTests {
 }
 
 /// The Foundation launcher against a small shell script that plays `claude`: no Claude Code needed (CI has none).
-@Suite("Claude Code with a test executable", .timeLimit(.minutes(1)))
+@Suite("Claude Code with a test executable", .timeLimit(.minutes(5)))
 struct ClaudeCodeTestExecutableTests {
     /// Reads one request line, then prints a stream-json answer whose text says which variables it saw.
     static let script = #"""

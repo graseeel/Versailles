@@ -79,6 +79,56 @@ public enum ItemApplications {
             || KnownApplications.runsCommands(bundleID) || KnownApplications.isPasswordManager(bundleID)
     }
 
+    /// Whether "aqui", said with this one in front, points at nothing: none is made there (`makesNone`), so one goes where it goes without
+    /// the word. Not in a password manager: a note there may be a secret.
+    public static func hereIsNowhere(_ bundleID: String?) -> Bool {
+        makesNone(bundleID) && !KnownApplications.isPasswordManager(bundleID)
+    }
+
+    /// Whether the page of a browser speaks of notes, sheets, documents or presentations, by its title or its address: "aqui" may then be
+    /// the page, which may make one in a way none of its buttons tells.
+    public static func areSpokenOf(by screen: AccessibilitySnapshot) -> Bool {
+        guard KnownApplications.isBrowser(screen.app.bundleID) else { return false }
+        // "Notas" is "nota", and "apresentacoes" is "apresentacao".
+        func words(_ text: String?) -> [String] {
+            TextNormalizer.normalize(text ?? "").split { !$0.isLetter && !$0.isNumber }
+                .map { $0.hasSuffix("coes") ? $0.dropLast(3) + "ao" : String($0.hasSuffix("s") ? $0.dropLast() : $0) }
+        }
+        let title = screen.windowTitle.map { PageName.pageTitle(of: $0, in: screen.app) ?? $0 }, address = PageName.address(on: screen)
+        let site = words(address?.host()), pages = ["note", "sheet", "slide"]
+        return (words(title) + site + words(address?.path())).contains { word in
+            pages.contains(word) || [.note, .spreadsheet, .document, .presentation].contains { menuItem(word, names: $0) }
+        } || site.contains { word in pages.contains(where: word.hasSuffix) } // A site may be called "examplenotes".
+    }
+
+    // MARK: - What is not tried blind
+
+    /// The kinds whose shortcut goes to an application the person did not point at only when it says it makes them
+    /// (`says`): in another one, Command-N opens something else, a new chat for a note.
+    public static func needsSaying(_ kind: NewItemKind, isMail: Bool = false) -> Bool {
+        [.note, .spreadsheet, .presentation].contains(kind) || kind == .message && isMail
+    }
+
+    /// Whether the application says it makes `kind`: the table has it, or its menu names it. A menu read with no Command-N and
+    /// one that did not answer both say nothing.
+    public static func says(_ kind: NewItemKind, by bundleID: String?, menuItem: String?, isMail: Bool = false) -> Bool {
+        if kinds(madeBy: bundleID).contains(kind) { return true }
+        if isMail, kind == .message, let bundleID, mailApplications.contains(bundleID.lowercased()) { return true }
+        return menuItem.map { names(kind, in: TextNormalizer.words(TextNormalizer.normalize($0))) } ?? false
+    }
+
+    /// The mail applications of the Mac, of Office and of Linux. Not rows of the table, which choose where to open: an e-mail goes to
+    /// the application the person chose for it.
+    private static let mailApplications: Set<String> = [
+        "com.apple.mail", "com.microsoft.outlook",
+        "thunderbird", "thunderbird_thunderbird", "org.mozilla.thunderbird", "org.gnome.geary", "org.gnome.evolution",
+    ]
+
+    /// Whether the words say the item goes in the application in front (`NewItemRequest.saysHere`).
+    public static func saysHere(_ text: String) -> Bool {
+        NewItemRequest.saysHere(TextNormalizer.words(TextNormalizer.normalize(text)))
+    }
+
     // MARK: - The menu
 
     /// Whether the application in front makes `kind` with Command-N. `menuItem`: how its menu calls that item, nil when it
@@ -86,7 +136,7 @@ public enum ItemApplications {
     ///
     /// A title that names another thing, known here ("Nova janela") or not ("New Playlist"), is of another thing. One that
     /// names nothing ("Novo…"), or no title at all, leaves it to what the application is known for; of one nobody knows,
-    /// the shortcut is tried, as it always was.
+    /// the shortcut is tried. For the kinds of `needsSaying` this is only of an application the person pointed at.
     public static func isMade(_ kind: NewItemKind, by bundleID: String?, menuItem: String?, isMail: Bool = false) -> Bool {
         guard kinds.contains(kind) || kind == .message && isMail else {
             return menuItem.map { NewItemKind.menuItemTitleMatches($0, requested: kind) } ?? true
@@ -162,7 +212,7 @@ public enum NewItemButton {
         let words = TextNormalizer.words(TextNormalizer.normalize(label))
         guard !words.isEmpty, words.count <= 7 else { return false }
         if isMail, kind == .message, words.count == 1, composing.contains(words[0]) { return true }
-        let verbs = NewItemRequest.creatingVerbs.union(composing)
+        let verbs = NewItemRequest.creatingVerbs.union(composing).union(["take"])
         // "Adicionar página" is one more sheet of the document already open.
         let adds = !Set(words).isDisjoint(with: ["adiciona", "adicione", "adicionar", "add"])
         guard ItemApplications.names(kind, in: words), !adds || !NewItemKind.kinds(in: words).isEmpty else { return false }

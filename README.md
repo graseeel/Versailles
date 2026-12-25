@@ -280,7 +280,8 @@ the shell with `VERSAILLES_SHELL_TRUSTS=<folder of the build>/` (the last slash 
   in memory, never in a file, and passwords and cards are left out.
 - **Listening for the name is off by default.** When on, the microphone stays
   open (macOS shows the orange dot) and audio is checked on the Mac until you
-  call. For 25 seconds after a request, a short phrase without the name, even one
+  call. For 25 seconds after a request, a short phrase without the name, or a
+  longer one (up to 25 words) that asks for something or lists items, even one
   said to somebody else, may go to the text provider, with the text of the
   window in front and no picture, to tell whether it was for the app. What is
   clearly for somebody in the room stays on the Mac, and so does everything said

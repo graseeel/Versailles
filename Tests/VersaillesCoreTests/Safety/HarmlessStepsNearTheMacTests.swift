@@ -61,17 +61,39 @@ private enum Near {
 
 @Suite("Keys that only move do not ask")
 struct KeysThatOnlyMoveTests {
-    @Test("the start and the end of a text", arguments: ["home", "end"])
-    func endsOfAText(key: String) throws {
-        let press = try Near.key(key, [.command]), note = Near.element("Editor de nota", in: Near.notes)
-        for speaker in Near.speakers {
-            #expect(Near.verdict(press, on: note, in: Near.notes, by: speaker, said: "anota isso no final") == .allow, "\(speaker)")
+    /// Home and End alone go for everybody, in a text, in a list or where nobody can tell what has the focus.
+    @Test("the start and the end of what is in front", arguments: ["home", "end"], [Modifier.command, .control])
+    func endsOfWhatIsInFront(key: String, modifier: Modifier) throws {
+        let press = try Near.key(key, [modifier]), alone = try Near.key(key), said = "vai pro final"
+        let note = Near.element("Editor de nota", in: Near.notes), list = Near.element("Lista de notas", .list, in: Near.notes)
+        for (focus, app) in [(note, Near.notes), (list, Near.notes), (nil, Near.notes), (Near.element("Texto", in: Near.editor), Near.editor),
+                             (Near.element("Página", .group, in: Near.safari), Near.safari), (list, Near.finder)] as [(ScreenElement?, AppRef)] {
+            for speaker in Near.speakers + [.overheard] {
+                #expect(Near.verdict(press, on: focus, in: app, by: speaker, said: said) == .allow, "\(speaker), \(focus?.title ?? "") in \(app.name)")
+                #expect(Near.verdict(alone, on: focus, in: app, by: speaker, said: said) == .allow, "\(speaker), alone")
+            }
+            // Asked by a sound of the Mac, by the page, or with a page that gives orders, it asks as ever.
+            #expect(Near.verdict(press, on: focus, in: app, by: .loudspeaker, said: said) == .confirm)
+            #expect(Near.verdict(press, on: focus, in: app, by: .person, said: said, origin: .untrusted) != .allow)
+            #expect(Near.verdict(press, on: focus, in: app, by: .overheard, said: said, injection: 0.9) != .allow)
+            #expect(Near.verdict(press, on: focus, in: app, by: .anyone, said: said, taint: .contaminated(since: Near.now, reasons: [.injectionScore])) != .allow)
         }
-        Near.expectAsIfNothingChanged(press, on: note, in: Near.notes, said: "anota isso no final")
-        // Outside a text nobody knows what it does, nor with another key pressed.
-        #expect(Near.verdict(press, on: Near.element("Slides", .list, in: Near.editor), in: Near.editor, by: .person) == .confirm)
-        #expect(Near.verdict(press, on: nil, in: Near.notes, by: .person) == .confirm)
-        #expect(try Near.verdict(Near.key(key, [.command, .control]), on: note, in: Near.notes, by: .person) == .confirm)
+        #expect(Near.verdict(press, on: Near.element("Mensagem", in: Near.messages), in: Near.messages, by: .overheard, said: said, change: { $0.sensitiveFlows = [.messaging] }) == .allow)
+    }
+
+    /// Where Home and End alone ask, these ask, and so do the same keys with another one pressed.
+    @Test("and nowhere else", arguments: ["home", "end"], [Modifier.command, .control])
+    func endsAskWhereTheKeysAloneAsk(key: String, modifier: Modifier) throws {
+        let note = Near.element("Editor de nota", in: Near.notes)
+        for change in [{ $0.sensitiveFlows = [.checkout] }, { $0.isSystemSettingsSurface = true }, { $0.isShellSurface = true }, { $0.isPasswordManagerSurface = true },
+                       { $0.isFocusedElementSecure = true }] as [(inout TargetContext) -> Void] {
+            for keys in [[], [modifier]] as [Set<Modifier>] {
+                #expect(try Near.verdict(Near.key(key, keys), on: note, in: Near.notes, by: .person, change: change) != .allow)
+            }
+        }
+        for more in [Modifier.option, modifier == .command ? .control : .command] {
+            #expect(try Near.verdict(Near.key(key, [modifier, more]), on: note, in: Near.notes, by: .person) == .confirm, "\(more)")
+        }
     }
 
     @Test("the folders of the Go menu, in the Finder", arguments: ["a", "c", "d", "f", "g", "h", "i", "k", "l", "o", "r", "s", "u"])
@@ -394,22 +416,33 @@ struct ButtonsThatOnlyOpenTests {
 @Suite("The sound and the position of a player do not ask")
 struct PlayerValueTests {
     private static func change(_ name: String) -> Action { .performElementAction(ElementID(rawValue: "e1"), name: name) }
+    private static let anybody = Near.speakers + [.overheard, .loudspeaker]
 
-    @Test("a little more, a little less", arguments: ["AXIncrement", "AXDecrement"])
+    /// A product rule: whoever spoke, and with the player itself sounding. Only a screen somebody suspects asks.
+    @Test("a little more, a little less, for anybody and over the sound", arguments: ["AXIncrement", "AXDecrement"])
     func littleByLittle(action: String) {
         let volume = Near.element("Volume", .slider, in: Near.safari)
-        for speaker in Near.speakers {
+        for speaker in Self.anybody {
             #expect(Near.verdict(Self.change(action), on: volume, in: Near.safari, by: speaker) { $0.surroundings.movesAPlayer = true } == .allow, "\(speaker)")
             #expect(Near.verdict(Self.change(action), on: volume, in: Near.safari, by: speaker) == .confirm, "\(speaker): another control")
+            for flow in [SensitiveFlow.messaging, .checkout] {
+                #expect(Near.verdict(Self.change(action), on: volume, in: Near.safari, by: speaker) {
+                    ($0.surroundings.movesAPlayer, $0.sensitiveFlows) = (true, [flow])
+                } == .allow, "\(speaker): \(flow)")
+            }
+            #expect(Near.verdict(Self.change(action), on: volume, in: Near.safari, by: speaker, origin: .untrusted) { $0.surroundings.movesAPlayer = true } != .allow, "\(speaker)")
+            for injection in [0.4, 0.9] {
+                #expect(Near.verdict(Self.change(action), on: volume, in: Near.safari, by: speaker, injection: injection) { $0.surroundings.movesAPlayer = true } != .allow,
+                        "\(speaker): \(injection)")
+            }
         }
-        Near.expectAsIfNothingChanged(Self.change(action), on: volume, in: Near.safari) { $0.surroundings.movesAPlayer = true }
     }
 
     /// The value written at once runs without this fact, for a control of a page as for one of an application.
     @Test("a value of its own")
     func wholeValue() {
         let volume = Near.element("Volume", .slider, in: Near.safari)
-        for speaker in Near.speakers {
+        for speaker in Self.anybody {
             #expect(Near.verdict(.setValue(ElementID(rawValue: "e1"), value: "30"), on: volume, in: Near.safari, by: speaker) == .allow, "\(speaker)")
         }
     }

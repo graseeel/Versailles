@@ -74,9 +74,11 @@ public struct SafetyGate: Sendable {
             || context.injectionProbability.map({ !($0 < policy.injectionLogThreshold) }) == true
         if isSuspected || speaker == .loudspeaker {
             context.target.opensAnotherPage = false
+            // Nor is what a thing is called taken for a name because of the application it is in (`ItemName.isTheirs`).
+            context.target.element?.app = nil
         }
-        // So is what is around the target, and never when the words came over the sound of this Mac.
-        context.target.settleSurroundings(believed: !isSuspected && [.person, .caller, .anyone].contains(speaker))
+        // So is what is around the target; over the sound of this Mac, only that it is a player's volume or position.
+        context.target.settleSurroundings(askedBy: speaker, isSuspected: isSuspected)
         let absoluteReasons = AbsoluteBlockDetector.evaluate(step: step, context: context)
         let stateIsContaminated: Bool
         if case .contaminated = taint {
@@ -174,7 +176,7 @@ public struct SafetyGate: Sendable {
             )
             // Personal data the person dictated is typed without a question; taken from a page, it asks.
             if verdict == .confirm, !preferenceChanged, step.origin != .untrusted, !strongContamination,
-               ConfirmationCategoryPolicy.isDictatedPersonalData(step, reasons: reasons, requestText: requestText) {
+               ConfirmationCategoryPolicy.isDictatedPersonalData(step, reasons: reasons, requestText: requestText, target: context.target, speaker: speaker) {
                 verdict = .allow
                 preferenceChanged = true
             }
@@ -198,7 +200,8 @@ public struct SafetyGate: Sendable {
         }
         // The words may be a video's: what cannot be taken back waits for the person.
         if verdict == .allow, ConfirmationCategoryPolicy.asks(step, askedBy: speaker, reasons: reasons, context: context, requestText: requestText,
-                                                                 asksWithoutShortcut: asksWithoutShortcut) {
+                                                                 asksWithoutShortcut: asksWithoutShortcut,
+                                                                 isSuspected: strongContamination || reasons.contains(.injectionObserved)) {
             verdict = .confirm
             preferenceChanged = true
         }

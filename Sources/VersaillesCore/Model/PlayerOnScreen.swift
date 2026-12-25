@@ -49,7 +49,7 @@ public enum PlayerOnScreen {
     public static let pause: Set<String> = ["pausar", "pausa", "pause"]
     public static let play: Set<String> = ["reproduzir", "tocar", "play"]
     public static let progressWords: [String] = [
-        "progresso", "progress", "seek", "posicao", "position", "timeline", "linha do tempo", "reproducao",
+        "progresso", "progressao", "progress", "seek", "posicao", "position", "timeline", "linha do tempo", "reproducao",
         "playback", "scrubber", "tempo", "time", "duracao", "duration",
         // "Controle deslizante de busca": the Portuguese for a seek slider.
         "busca"
@@ -62,7 +62,7 @@ public enum PlayerOnScreen {
     /// How sure the screen makes it that a player is there.
     public enum Presence: Equatable, Sendable {
         case none
-        /// Only a surface with the shape of a video, which may be a picture: its controls have to show up first.
+        /// Only a surface with the shape of a video, or alone in full screen, which may be a picture: its controls have to show up first.
         case shapeOfOne
         case player
     }
@@ -92,7 +92,7 @@ public enum PlayerOnScreen {
     /// The bar of a video lies over its foot or right under it.
     private static let barBelow: Double = 60
 
-    private static func isProgressBar(_ element: ScreenElement) -> Bool {
+    public static func isProgressBar(_ element: ScreenElement) -> Bool {
         element.role == .slider && ControlName.mentions(progressWords, in: ControlName.all(of: element))
             && !ControlName.mentions(volumeWords, in: ControlName.all(of: element))
     }
@@ -110,26 +110,77 @@ public enum PlayerOnScreen {
         ControlName.mentions(names, in: ControlName.all(of: element))
     }
 
-    /// The largest passive surface named like a player and wide like one, or else the largest with the shape of a 16:9 video.
+    /// The largest passive surface named like a player and wide like one, or else the largest with the shape of a 16:9 video, or what is
+    /// alone in full screen. What is scrolled out of the page takes up nothing of it.
     public static func surface(among elements: [ScreenElement]) -> ScreenElement? {
         func shape(_ element: ScreenElement) -> Double {
             guard let size = element.frame?.size, size.height > 0 else { return 0 }
             return size.width / size.height
         }
-        func area(_ element: ScreenElement) -> Double {
-            (element.frame?.size.width ?? 0) * (element.frame?.size.height ?? 0)
+        let sights = [elements.first { $0.rawRole == "AXWebArea" }, elements.first { $0.rawRole == "AXWindow" }].compactMap { $0?.frame }
+        func area(_ size: Size?) -> Double { size.map { $0.width * $0.height } ?? 0 }
+        func isLess(_ one: ScreenElement, _ other: ScreenElement) -> Bool {
+            func shown(_ element: ScreenElement) -> Double {
+                area(sights.reduce(element.frame) { seen, sight in seen.flatMap { $0.intersection(sight) } }?.size)
+            }
+            return (shown(one), area(one.frame?.size)) < (shown(other), area(other.frame?.size))
         }
-        let surfaces = elements.filter { element in
-            guard [.group, .image, .other].contains(element.role), element.rawRole != "AXWebArea",
-                  let size = element.frame?.size else { return false }
+        let outside = around(thePageIn: elements)
+        let surfaces = elements.indices.filter { index in
+            guard [.group, .image, .other].contains(elements[index].role), elements[index].rawRole != "AXWebArea",
+                  !outside.contains(index), let size = elements[index].frame?.size else { return false }
             return size.width >= minimumWidth && size.height >= minimumHeight
-        }
+        }.map { elements[$0] }
         // A column or a whole page may carry "video" in its name too: a player is wider than it is tall.
         let named = surfaces.filter {
             (1.2...2.6).contains(shape($0)) && isNamedLikeOne($0)
         }
-        if let player = named.max(by: { area($0) < area($1) }) { return player }
-        return surfaces.filter { (1.70...1.85).contains(shape($0)) }.max { area($0) < area($1) }
+        if let player = named.max(by: isLess) { return player }
+        func largest(of surfaces: [ScreenElement]) -> ScreenElement? {
+            surfaces.filter { (1.70...1.85).contains(shape($0)) }.max(by: isLess)
+        }
+        guard let found = largest(of: surfaces) else { return alone(among: elements) }
+        guard let page = elements.first(where: { $0.rawRole == "AXWebArea" })?.frame, found.frame.map({ fills($0, page) }) == true else { return found }
+        // As large as the page: a video that fills it has its bar along its own foot, and a box that holds the page a smaller one in it.
+        let bars = elements.filter(isProgressBar).compactMap(\.frame)
+        func hasItsBar(_ element: ScreenElement) -> Bool {
+            guard let frame = element.frame else { return false }
+            return bars.contains { abs($0.center.y - frame.maxY) <= barBelow && $0.center.x > frame.minX && $0.center.x < frame.maxX && $0.size.width >= frame.size.width / 2 }
+        }
+        if hasItsBar(found) { return found }
+        let smaller = surfaces.filter { $0.frame.map { fills($0, page) } != true }
+        return smaller.filter(hasItsBar).min(by: isLess) ?? largest(of: smaller) ?? (bars.isEmpty ? found : nil)
+    }
+
+    /// The boxes a browser puts around its page, by their place in the tree. In a window of some sizes they have the shape of a video.
+    private static func around(thePageIn elements: [ScreenElement]) -> Set<Int> {
+        guard let page = elements.firstIndex(where: { $0.rawRole == "AXWebArea" }) else { return [] }
+        var (holders, depth) = (Set<Int>(), elements[page].depth)
+        for index in elements[..<page].indices.reversed() where elements[index].depth < depth {
+            holders.insert(index)
+            depth = elements[index].depth
+        }
+        return holders
+    }
+
+    /// The one thing a page in full screen shows. A video takes the shape of the screen there, with its black bars, and while its
+    /// controls are hidden nothing says what it is: only that there is nothing else to see.
+    public static func alone(among elements: [ScreenElement]) -> ScreenElement? {
+        guard let start = elements.firstIndex(where: { $0.rawRole == "AXWebArea" }), let page = elements[start].frame,
+              let window = elements.first(where: { $0.role == .window || $0.rawRole == "AXWindow" })?.frame, fills(page, window) else { return nil }
+        let shown = elements[(start + 1)...].prefix { $0.depth > elements[start].depth }
+        guard shown.allSatisfy(saysNothing) else { return nil }
+        return shown.first { $0.frame.map { fills($0, page) } == true }
+    }
+
+    /// A box with nothing to read in it and nothing to press.
+    public static func saysNothing(_ element: ScreenElement) -> Bool {
+        [.group, .image, .other].contains(element.role) && element.value?.isEmpty != false && ControlName.all(of: element).isEmpty
+    }
+
+    private static func fills(_ inner: Rect, _ outer: Rect) -> Bool {
+        guard let seen = inner.intersection(outer) else { return false }
+        return seen.size.width >= outer.size.width * 0.97 && seen.size.height >= outer.size.height * 0.97
     }
 
     private static let names = [

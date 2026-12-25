@@ -106,7 +106,9 @@ public enum TextIntent: Hashable, Sendable {
         // "Bota sexta no lugar de amanhã", "coloca sexta onde tá amanhã".
         if says("no", "lugar") || says("em", "vez") || says("in", "place") || says("instead", "of")
             || ["ta", "esta", "tem", "diz", "it"].contains(where: { says("onde", $0) || says("where", $0) }) { return .correct }
-        let at = words.firstIndex(where: verbs.contains), verb = at.map { words[$0] }
+        // "Você pode pôr": with no accents it is written as the "por" of "um por linha".
+        let at = words.firstIndex(where: verbs.contains) ?? (["voce", "vc", "pode", "poderia", "consegue"].contains(words.first) ? words.firstIndex(of: "por") : nil)
+        let verb = at.map { words[$0] == "por" ? "poe" : words[$0] }
         let namesAPart = words.contains { WritingRequest.size(of: $0) != nil || WritingRequest.isTitle($0) }, less: TextIntent = namesOnePart(words) ? .shortenAPart : .shorten
         let trades = tradesWords(words, from: at), how: TextIntent? = trades ? nil : asksForLess(words, after: verb) ? less : namesALanguage(words) ? .translate : nil
         if says("leave", "out") || says("take", "out") || says("take", "off") || says("get", "rid")
@@ -123,11 +125,40 @@ public enum TextIntent: Hashable, Sendable {
             return how ?? (WritingRequest.sayHow(words) && !trades ? .revise : .correct)
         case let verb? where adding.contains(verb) && !putting.contains(verb): return words.contains { WritingRequest.isTitle($0) } ? .entitle : .add
         // "Põe em inglês", "coloca mais curto", "põe um título".
-        case let verb? where putting.contains(verb): return how ?? (words.contains { WritingRequest.isTitle($0) } ? .entitle : .add)
+        case let verb? where putting.contains(verb): return how ?? (words.contains { WritingRequest.isTitle($0) } ? .entitle : laysOut(words, after: at) ? .revise : .add)
         case _?: return how ?? .revise
-        case nil: return how ?? (WritingRequest.sayHow(words) || !revised.isDisjoint(with: words) ? .revise : nil)
+        // "Sem emoji", "sem o título".
+        case nil where words.prefix(2).contains(where: ["sem", "without"].contains) && namesAPart: return .erase
+        case nil: return how ?? (WritingRequest.sayHow(words) || !revised.isDisjoint(with: words) || laysOut(words, after: nil) ? .revise : nil)
         }
     }
+
+    /// "Põe um embaixo do outro", "coloca em ordem alfabética", "one per line": the same words in another order or in lines of their own. Nothing
+    /// is named to go in, and what is ("põe o leite embaixo do arroz") is one thing more.
+    private static func laysOut(_ words: [String], after verb: Int?) -> Bool { laysOut(words[(verb.map { $0 + 1 } ?? 0)...]) }
+    /// `how`: what comes after the verb, when there is one.
+    static func laysOut(_ how: ArraySlice<String>) -> Bool {
+        !laying.isDisjoint(with: how) && (how.contains(where: relating.contains) || zip(how, how.dropFirst()).contains { $0 == ("da", "outra") } || cases(how)) && how.allSatisfy { laying.contains($0) || relating.contains($0) || placing.contains($0) }
+    }
+    /// "Tudo maiúsculo", "all caps": said of all of it, with no "em".
+    static func cases(_ how: ArraySlice<String>) -> Bool {
+        !cased.isDisjoint(with: how) && how.contains(where: ["tudo", "todo", "toda", "todos", "todas", "all", "everything"].contains)
+    }
+    private static let cased: Set<String> = ["maiuscula", "maiusculas", "maiusculo", "maiusculos", "minuscula", "minusculas", "minusculo", "minusculos", "uppercase", "lowercase", "caps"]
+    /// The one that `request` asks for, when that is all it asks for.
+    static func layout(of request: String) -> TextLayout? { request.isEmpty ? nil : FastPathEngine().writing(in: request, afterText: true)?.layout }
+    private static let laying: Set<String> = [
+        "embaixo", "debaixo", "abaixo", "baixo", "lado", "linha", "linhas", "ordem", "alfabetica", "alfabetico", "coluna", "colunas", "topico", "topicos", "lista", "itens", "item", "virgula", "virgulas",
+        "maiuscula", "maiusculas", "maiusculo", "maiusculos", "minuscula", "minusculas", "minusculo", "minusculos", "caixa", "alta", "baixa", "letra", "letras", "alfabeticamente", "numeros", "numerado", "numerada", "numerados",
+        "numeradas", "marcador", "marcadores", "under", "below", "underneath", "line", "lines", "order", "alphabetical", "alphabetically", "column", "columns", "bullet",
+        "bullets", "points", "list", "items", "comma", "commas", "uppercase", "lowercase", "caps", "capitals", "capital", "letters", "numbers", "numbered",
+    ]
+    private static let relating: Set<String> = ["em", "num", "numa", "por", "do", "ao", "in", "into", "on", "per", "under", "below", "underneath", "by", "with", "as", "alphabetically", "alfabeticamente", "com", "mesma", "same"]
+    private static let placing: Set<String> = [
+        "um", "uma", "1", "one", "o", "a", "os", "as", "da", "dos", "das", "no", "na", "de", "outro", "outra", "outros", "outras", "cada", "tudo", "todo", "toda", "todos", "todas", "coisa", "coisas", "isso", "ele", "ela", "eles", "elas", "so",
+        "separado", "separada", "separados", "separadas", "junto", "juntos", "agora", "favor", "ai", "aqui", "the", "an", "other", "another", "each", "every", "all", "everything", "thing", "things", "it", "them", "its", "own", "their",
+        "separate", "separated", "of", "please", "now", "just", "single", "unica", "unico", "propria", "formato", "forma", "format",
+    ]
 
     /// Fewer words are asked for: "mais curto", "shorter", "em poucas palavras", "num resumo", "deixa o texto curto". "Melhora o resumo" and
     /// "deixa esse texto curto mais formal" only say which text.
@@ -182,7 +213,9 @@ public enum TextIntent: Hashable, Sendable {
         "refaz", "refaca", "refazer", "change", "improve", "rewrite", "redo", "rephrase", "reword", "polish", "revise", "edit", "adjust", "adapt", "turn", "tidy", "expand",
         "extend", "lengthen", "write", "convert",
     ])
-    private static let verbs = shortening.union(cutting).union(erasing).union(translating).union(correcting).union(swapping).union(adding).union(revising)
+    /// The same words, in another order or in other lines.
+    static let arranging = ActionVerbs.forms(["separar", "quebrar", "dividir", "ordenar", "numerar", "enumerar", "juntar", "alinhar"]).union(["sort", "split", "arrange", "number"])
+    private static let verbs = shortening.union(cutting).union(erasing).union(translating).union(correcting).union(swapping).union(adding).union(revising).union(arranging)
         .union(["take", "get"])
     private static let revised: Set<String> = ["longer", "maior", "maiores", "melhor", "better"]
 
@@ -227,8 +260,9 @@ public enum TextChange {
             // The model may answer with that part alone. A stanza may take fewer lines, and there are as many stanzas.
             let pieces = blocks(old).count > 1 ? blocks : paragraphs(old).count > 1 ? paragraphs : sentences, were = pieces(old)
             return pieces(new).count < were.count || were.count { kept($0, in: new) < 0.7 } > 1
-        // What stays is what was there: a few words may be put right, and no other text takes its place.
-        case .erase: return kept(new, in: old) < min(0.9, 1 - 1 / Double(max(1, words(new).count)))
+        // What stays is what was there: one word in ten may be put right, or one of a few, and no other text takes its place. "Tira as gírias"
+        // tells all of it in other words.
+        case .erase: return !isOnlyOf(old, new) && loses(old, in: new, for: .revise)
         // Another language takes more or fewer words, and has none of the old ones to look for. Its lines are as many.
         case .translate:
             return paragraphs(new).count < paragraphs(old).count || left < was * (hasFewerSentences ? 0.85 : 0.45) || commas(new) < leastCommas(toTell: old)
@@ -240,6 +274,21 @@ public enum TextChange {
         case .correct: return left < was * 0.8 - 1 || hasFewerSentences && left < was * 0.9 || lacksAPiece(of: old, in: new, for: intent)
         case .revise, nil: return left < was * 0.6 || lacksAPiece(of: old, in: new, for: intent)
         }
+    }
+
+    /// The same, or more than what they named: `said`, the person's own words ("tira o leite").
+    public static func loses(_ old: String, in new: String, for intent: TextIntent?, said: String) -> Bool {
+        loses(old, in: new, for: intent) || (intent == nil || intent == .erase) && takesAnotherItem(new, from: old, said: said) || changesAnItem(new, from: old, said: said)
+    }
+
+    /// Whether they asked only for a list to be laid out another way ("em ordem alfabética"), and `new` says something more, less or else than it did,
+    /// or has what was under one thing under another. One more thing in it leaves the others where they were too.
+    private static func changesAnItem(_ new: String, from old: String, said: String) -> Bool {
+        guard ListInText.isIn(old) else { return false }
+        guard let layout = TextIntent.layout(of: said) else {
+            return FastPathEngine().addition(in: said, goingOn: true) != nil && !(ListInText.keepsAll(of: old, in: new) && ListInText.keepsLevels(of: old, in: new))
+        }
+        return !ListInText.isSame(old, new) || layout.shape != .line && !ListInText.keepsLevels(of: old, in: new)
     }
 
     /// What becomes of the text there is when a model writes another one over it.
@@ -256,24 +305,131 @@ public enum TextChange {
     public static func fit(_ new: String, over old: String, for intent: TextIntent?, said: String = "") -> Fit {
         // All of it is still there, with something more. In a long list one line is few of the words.
         let left = kept(old, in: new), mayLose = intent == .shorten || intent == .erase
-        if left >= 0.95, mayLose || !loses(old, in: new, for: intent) { return .inItsPlace }
+        let takesAnother = (intent == nil || intent == .erase) && takesAnotherItem(new, from: old, said: said)
+        if intent == .revise || intent == .add, changesAnItem(new, from: old, said: said) { return .losesSome }
+        if left >= 0.95, !takesAnother, mayLose || !loses(old, in: new, for: intent) { return .inItsPlace }
+        if takesOnlyWhatWasSaid(new, from: old, said: said, isToGo: intent == .erase) { return takesAnother ? .losesSome : .inItsPlace }
         func holds(_ text: String) -> Bool { !words(new).isEmpty && " \(words(text).joined(separator: " ")) ".contains(" \(words(new).joined(separator: " ")) ") }
         let isTold = holds(said)
         // A piece of it is no text to put beside it, unless they said that very piece.
         let isAnother = isTold || !isAVersion(new, of: old) && !holds(old)
         switch intent {
-        case nil: return isAnother ? .besideIt : loses(old, in: new, for: nil) ? .losesSome : .inItsPlace
+        case nil: return isAnother ? .besideIt : takesAnother || loses(old, in: new, for: nil) ? .losesSome : .inItsPlace
         // A title may take the place of another one.
         case .add, .entitle: return !loses(old, in: new, for: intent) ? .inItsPlace : isAnother ? .besideIt : .losesSome
         // A summary of the text keeps some of its words; one of a page beside it has none of them.
         case .shorten: return own(of: new, in: old) >= 0.4 ? .inItsPlace : .losesSome
         case .translate: return loses(old, in: new, for: .translate) || weight(of: new) > weight(of: old) * 2.2 + 4 ? .losesSome : .inItsPlace
-        // "Troca o título pra Maré": the word they said is a piece of the new text, and never all of it.
-        case .erase, .shortenAPart, .revise, .correct: return loses(old, in: new, for: intent) ? .losesSome : .inItsPlace
+        // "Troca o título pra Maré": the word they said is a piece of the new text, and never all of it. "Só o arroz" is what is left of it, and
+        // "tira o leite" is the order itself.
+        case .erase where isTold && !isOnlyOf(old, new): return .losesSome
+        case .erase, .shortenAPart, .revise, .correct: return takesAnother || loses(old, in: new, for: intent) ? .losesSome : .inItsPlace
+        }
+    }
+
+    /// Whether `new` may be `old` told another way, where the request says nothing of how ("tá muito seco"): a third of its words are there, and
+    /// nothing of it is gone. Never what they asked to be written, nor the very words they said.
+    public static func tellsTheSame(_ new: String, as old: String, said: String) -> Bool {
+        let theirs = words(said), told = words(new)
+        guard !WritingRequest.asksForNewWords(TextNormalizer.words(TextNormalizer.normalize(said))), words(old).count >= 3,
+              !" \(theirs.joined(separator: " ")) ".contains(" \(told.joined(separator: " ")) ") else { return false }
+        return kept(old, in: new) >= 0.34 && !loses(old, in: new, for: nil)
+    }
+
+    /// Whether all of `new` is of `old`, but for one word in ten, or one when they are fewer.
+    private static func isOnlyOf(_ old: String, _ new: String) -> Bool {
+        let told = words(new).count
+        return told - Int((kept(new, in: old) * Double(told)).rounded()) <= max(1, told / 10)
+    }
+
+    /// Whether what is gone from `old` is what the person named, and what is new in it are words of theirs: "já comprei o leite", "tira o leite
+    /// e põe café e açúcar". All the rest is as it was, and some of it is there. `isToGo`: they asked for something of it to go.
+    private static func takesOnlyWhatWasSaid(_ new: String, from old: String, said: String, isToGo: Bool) -> Bool {
+        let theirs = Set(words(said)), rest = words(new).filter { !theirs.contains($0) }.joined(separator: " ")
+        guard !theirs.isEmpty, !rest.isEmpty, isOnlyOf(old, rest) else { return false }
+        if isToGo { return true }
+        var held = Dictionary(words(new).map { ($0, 1) }, uniquingKeysWith: +)
+        let gone = telling(old).filter { word in
+            guard let left = held[word], left > 0 else { return true }
+            held[word] = left - 1
+            return false
+        }
+        return !gone.isEmpty && gone.filter { word in theirs.contains { $0 == word || isNear(word, $0) } }.count * 2 >= gone.count
+    }
+
+    /// Whether something else that `old` lists is gone with what they named: "já comprei o leite" and "tira o leite" take the milk, and the
+    /// coffee under it stays. Told line by line, and item by item where a line is a list. With none of what is gone named, it was told some
+    /// other way ("deixa só o arroz", "tira as gírias"), and so are the ones they point at ("os dois últimos", "do leite pra baixo").
+    private static func takesAnotherItem(_ new: String, from old: String, said: String) -> Bool {
+        let theirs = Set(words(said)), told = " " + words(said).joined(separator: " ") + " "
+        guard !theirs.isEmpty, told.range(of: pointing, options: .regularExpression) == nil else { return false }
+        var left = Dictionary(words(new).map { ($0, 1) }, uniquingKeysWith: +), same = Dictionary(listed(new).map { (words($0), 1) }, uniquingKeysWith: +)
+        func take(_ words: [String]) { for word in words { left[word, default: 0] -= 1 } }
+        // First the ones that are as they were: the "pão" of "pão de queijo" is no bread.
+        var gone = listed(old).map(words).filter { item in
+            guard let times = same[item], times > 0 else { return true }
+            same[item] = times - 1
+            take(item)
+            return false
+        }
+        gone = gone.filter { item in
+            let own = telling(item.joined(separator: " ")), found = own.filter { left[$0, default: 0] > 0 }
+            guard found.count * 2 >= own.count else { return true }
+            take(found)
+            return false
+        }
+        guard gone.count > 1 else { return false }
+        // "Pra" and "com" name nothing. "Comprar pão" has a word of "já comprei o leite", and "comprar leite" has both: it is the one they named.
+        let heard = Set(listed(old).flatMap(telling)).subtracting(linking).filter { word in theirs.contains { $0 == word || isNear(word, $0) } }
+        let said = Set(listed(old).map { heard.intersection(words($0)) })
+        let named = gone.count { item in
+            let own = heard.intersection(item)
+            return !own.isEmpty && !said.contains { own.isStrictSubset(of: $0) }
+        }
+        return named > 0 && named < gone.count
+    }
+    private static let linking: Set<String> = ["com", "sem", "para", "pra", "pro", "por", "que", "uma", "dos", "das", "and", "the", "for", "with", "from"]
+    /// What says which ones by where they are. "Primeiro tira o leite" and "last night" say when.
+    private static let pointing = " (o|a|os|as|do|da|dos|das|the) (\\d+ )?(primeir|ultim|penultim|first|last)\\w* | (para|pra|de) (baixo|cima) | em diante "
+        + "| (abaixo|acima|adiante|ate|parte|trecho|below|above|down|onwards|until|through|part) "
+
+    /// The lines of `text`, and the things that a line lists. Commas that keep whole clauses apart make no list.
+    private static func listed(_ text: String) -> [String] {
+        paragraphs(text).flatMap { line in
+            let told = items(of: line), isAList = told.dropFirst().allSatisfy { item in
+                let words = item.split(separator: " ")
+                return words.count <= (words.first?.first?.isNumber == true ? 5 : 3)
+            }
+            return isAList ? told : [line]
         }
     }
 
     // MARK: - Only what changes
+
+    /// `there` with what became another in `new` as it was in `old`: that one stretch and nothing around it, wherever it is by now. Nil when
+    /// it says too little to be told from any other, and when it is not there, or is there twice.
+    public static func undoing(_ new: String, from old: String, in there: String) -> String? {
+        guard let change = difference(from: new, to: old) else { return nil }
+        let left = String(decoding: Array(TextPlacement.withoutBlanks(new).utf16)[change.range], as: UTF16.self), wanted = left.utf16.map(TextPlacement.plain)
+        var units = Array(there.utf16)
+        let found = TextPlacement.exactRanges(of: left, in: units)
+        guard left.count(where: isOfAWord) >= 4, found.count == 1 else { return nil }
+        let start = found[0].lowerBound - wanted.prefix { !TextPlacement.isInk($0) }.count, place = start..<(start + wanted.count)
+        guard place.clamped(to: units.indices) == place, units[place].map(TextPlacement.plain) == wanted else { return nil }
+        units.replaceSubrange(place, with: Array(change.text.utf16))
+        return String(decoding: units, as: UTF16.self)
+    }
+
+    /// Whether `text` is still what `other` is: nearly all of its words are there, and most of them beside the ones they were beside. A few
+    /// words are in many texts, so they have to be most of it.
+    public static func isStill(_ text: String, in other: String) -> Bool {
+        let own = words(text), theirs = words(other)
+        guard own.count >= 2, kept(text, in: other) >= 0.8, own.count >= 5 || kept(other, in: text) > 0.5 else { return false }
+        func pairs(_ words: [String]) -> [String] { zip(words, words.dropFirst()).map { "\($0) \($1)" } }
+        var held = Dictionary(pairs(theirs).map { ($0, 1) }, uniquingKeysWith: +), found = 0
+        for pair in pairs(own) where held[pair, default: 0] > 0 { (held[pair, default: 0], found) = (held[pair, default: 0] - 1, found + 1) }
+        return Double(found) >= Double(own.count - 1) * 0.6
+    }
 
     /// The one stretch of `old` that is another in `new`, by whole words, and what goes in its place: the rest is not touched, and keeps
     /// the bold and the links an editor has in it. In UTF-16 units of `old`, both without the blanks at their two ends. Nil when nothing
@@ -374,7 +530,8 @@ public enum TextChange {
                 // All of its words are in others: it is gone when each is there fewer times.
                 if !piece.allSatisfy({ after[$0, default: 0] < before[$0, default: 0] }) { found = Set(piece) }
             } else {
-                let least = Double(own.count) * (isClose || staysAsItIs || are.count < were.count ? 0.34 : own.count >= 6 ? 0.15 : 0.01)
+                // Lines that became one sentence are told by one word in three: "Nova data: quinta", in "ficou para quinta".
+                let least = Double(own.count) * (isClose || staysAsItIs ? 0.34 : are.count < were.count ? 1 / 3 : own.count >= 6 ? 0.15 : 0.01)
                 if Double(found.count) < least {
                     for word in own.subtracting(found).sorted() {
                         guard let at = newcomers.firstIndex(where: { isNear(word, $0) }) else { continue }

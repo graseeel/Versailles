@@ -34,14 +34,15 @@ public enum CalledByName {
         let next = words.count > 1 ? words[1] : ""
 
         if isAboutTheScreenOrTheMac(words) || asksAboutSomebody(words, paused: paused, asks: asks) { return .request }
-        if opensWish(words) || opensQuestion(words, paused: paused, asks: asks) || opensCommandWithoutVerb(words, paused: paused) {
+        let isFor = first == "para" && !asks && saysForWhom(rest)
+        if !isFor, opensWish(words) || opensQuestion(words, paused: paused, asks: asks) || opensCommandWithoutVerb(words, paused: paused) {
             return .request
         }
         // "Follow Ana Luz", "like Ana's video": the whole of it asks for an item of the screen. "Curtiu o vídeo da Ana" tells.
         let item = ItemRequest.read(rest).flatMap { $0.isGuess || ItemRequest.heardAsPast.contains(first) ? nil : $0 }
         if isAPageOrder(words) || gives(words) || putsOnASide(words) || item.map({ isOnAPage($0, words) }) == true { return .request }
         if imperatives.contains(first) {
-            guard !asks, tells(words) || isWhatThePlaceDoes(words) else { return .request }
+            guard !asks, tells(words) || isWhatThePlaceDoes(words) else { return isFor ? .unclear : .request }
             // "Set…" and "put…" may still end on a side of the screen: the words heard so far settle nothing.
             return ["set", "put"].contains(first) ? .unclear : .about
         }
@@ -61,6 +62,28 @@ public enum CalledByName {
         return .unclear
     }
 
+    /// "Para" stops something, and is "for" too. It is "for" where it presents people, a purpose or a year and what comes past the comma tells what the
+    /// name is there: "para muitos, é o mais bonito", "para visitar, é preciso reservar". "Para um pouco que eu já volto", "para a música, é muito alta"
+    /// and "para quem faltou, manda o resumo" ask for something, and so does whatever leaves a doubt.
+    private static func saysForWhom(_ rest: String) -> Bool {
+        let parts = rest.split(separator: ",", maxSplits: 1)
+        guard parts.count == 2, let who = words(String(parts[0])).dropFirst().first, let written = parts[1].split(whereSeparator: \.isWhitespace).first?.lowercased(),
+              let verb = words(written).first else { return false }
+        let isAPurpose = who.count > 3 && ["ar", "er", "ir"].contains { who.hasSuffix($0) }
+        guard isAPurpose || peopleInGeneral.contains(who) || who.count == 4 && who.allSatisfy(\.isNumber) else { return false }
+        return written == "é" || verb == "ha" || subjectVerbs.contains(verb) || isPast(verb)
+    }
+    private static let peopleInGeneral: Set<String> = ["quem", "muitos", "muitas", "alguns", "algumas", "varios", "varias", "todos", "todas", "cada"]
+
+    /// "(Versailles,) agora em inglês", "sem emoji", "um por linha": all of it says how a text is to be, with no verb. It is for the assistant only when there
+    /// is a text to change, which the words do not tell: `reading` leaves it unclear, and whoever sees the screen decides. "Versailles em inglês"
+    /// may be a book, and the "now" of "Versailles agora em inglês" is of an order.
+    public static func saysOnlyHow(_ rest: String, paused: Bool) -> Bool {
+        guard paused || ["agora", "now"].contains(words(rest).first ?? ""), !rest.contains("?"), reading(of: rest, paused: paused) != .request,
+              let asked = FastPathEngine().writing(in: rest, afterText: true) else { return false }
+        return asked.kind == .remake && asked.isOfAText && asked.isWhole && asked.swapped == nil && asked.told.isEmpty
+    }
+
     /// Requests that name a thing of this Mac, or of the day, and no verb: "battery level", "modo não perturbe", "brightness
     /// down", "e o tempo amanhã", "any new emails", "lembrete pra regar as plantas".
     private static func isAboutTheScreenOrTheMac(_ words: [String]) -> Bool {
@@ -78,7 +101,7 @@ public enum CalledByName {
 
     /// Verbs that make the noun before them the subject of a statement.
     private static let subjectVerbs: Set<String> = ["is", "are", "was", "were", "has", "foi", "era", "sao", "tem", "fica"]
-    private static let macNouns: Set<String> = [
+    static let macNouns: Set<String> = [
         "battery", "bateria", "volume", "brightness", "brilho", "modo", "mode", "lembrete", "reminder", "alarme", "alarm", "timer", "cronometro",
         "wifi", "wi-fi", "bluetooth", "weather", "clima", "tempo", "previsao", "forecast", "noticias", "news", "agenda", "calendario", "calendar",
         "screenshot", "email", "emails", "e-mail", "e-mails", "mail", "mensagem", "mensagens", "message", "messages", "notificacoes", "notifications",
@@ -101,14 +124,14 @@ public enum CalledByName {
         return !paused && words.dropFirst(2).prefix(2).contains { isPast($0) && !["era", "foi"].contains($0) } && !words.contains("que")
     }
 
-    private static let arrivals: Set<String> = [
+    static let arrivals: Set<String> = [
         "chegou", "chegaram", "saiu", "sairam", "caiu", "cairam", "veio", "vieram", "terminou", "terminaram", "acabou", "acabaram", "comecou",
         "comecaram", "respondeu", "responderam", "baixou", "carregou",
     ]
 
     /// An order in form that says what the palace, the town or the team does: in Portuguese the third person is written the
     /// same. What it does it to belongs to such a place, or the sentence says to the world, why or since when, as news do.
-    private static func isWhatThePlaceDoes(_ words: [String]) -> Bool {
+    static func isWhatThePlaceDoes(_ words: [String]) -> Bool {
         let rest = words.dropFirst()
         guard let last = words[0].last, last == "a" || last == "e", !rest.isEmpty,
               Set(rest).isDisjoint(with: forTheAssistant) else { return false }
@@ -146,7 +169,7 @@ public enum CalledByName {
     /// first word is a verb in the past and nothing is asked.
     public static func tellsAboutTheName(_ text: String) -> Bool {
         guard !text.contains("?"), let first = words(text).first else { return false }
-        return isPast(first) && !imperatives.contains(first)
+        return isPast(first) && !imperatives.contains(first) && !LongerSentence.asksAfterARemark(text)
     }
 
     /// Whether `text`, said without the name, opens with an order for something to be done: "manda um oi pra Ana", but
@@ -265,14 +288,14 @@ public enum CalledByName {
     }
 
     /// Verbs that ask for attention or time, or keep a conversation going, more often than for something to be done.
-    private static let attention: Set<String> = [
+    static let attention: Set<String> = [
         "olha", "olhe", "ve", "veja", "vai", "va", "diz", "diga", "fala", "fale", "conta", "conte", "espera", "espere", "chega", "segue",
         "siga", "aguenta", "continua", "continue", "deixa", "deixe", "lembra", "lembre", "look", "let", "say", "tell", "wait", "go",
         "keep", "get", "take", "do", "try", "come", "give", "listen", "watch",
     ]
 
     /// An imperative in form that is a statement by what follows: "abre às nove", "vai receber uma mostra", "set the standard".
-    private static func tells(_ words: [String]) -> Bool {
+    static func tells(_ words: [String]) -> Bool {
         let first = words[0], next = words.count > 1 ? words[1] : ""
         return isTimetable(first, words.dropFirst()) || isStatement(first, words.dropFirst()) || isOldPast(first, next, words)
     }
@@ -337,7 +360,7 @@ public enum CalledByName {
     /// With a pause after the name, a verb nobody listed: "Versailles, desfragmenta o disco", "Versailles, compress this
     /// folder". What it does is a thing pointed at, so a word that only says what the name is never fits ("Versailles,
     /// cidade da França").
-    private static func isUnknownImperative(_ word: String, before next: String) -> Bool {
+    static func isUnknownImperative(_ word: String, before next: String) -> Bool {
         guard word.count > 3, !functionWords.contains(word), !isPast(word) else { return false }
         if ["o", "a", "os", "as", "esse", "essa", "este", "esta", "isso", "meu", "minha", "meus", "minhas",
             "tudo"].contains(next) {

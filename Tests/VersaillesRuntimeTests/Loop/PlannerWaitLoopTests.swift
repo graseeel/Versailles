@@ -109,16 +109,17 @@ struct PlannerWaitLoopTests {
         await harness.coordinator.stop()
     }
 
-    @Test("An answer made only of prose ends with the format reason, not a generic sentence")
+    @Test("An answer made only of prose, twice, ends with what could not be read, not a generic sentence")
     func proseAnswerNamesTheFormat() async {
         let prose = "Claro! Vou ajudar.\nPrimeiro abro o YouTube.\nDepois procuro a música.\nPor fim, dou play.\n"
         let model = ScriptedTextModel(rounds: [[.text(prose)]])
         let harness = LoopTestHarness(router: Self.router(Self.engine(model)))
 
         await harness.coordinator.runTurn(transcript: Self.typed(Self.ardiaRequest))
-        #expect(await waitUntil { await harness.coordinator.state == .error })
+        #expect(await waitUntil { await harness.coordinator.state == .idle })
 
-        #expect(await errorMessages(harness) == [SpokenMessages.textModelFailure(VersaillesError.invalidInput(""))].compactMap { $0 })
+        #expect(await errorMessages(harness) == [PlannerRoundPolicy.unreadableAfterStepsMessage()])
+        #expect(model.requestCount == 2)
         await harness.coordinator.stop()
     }
 

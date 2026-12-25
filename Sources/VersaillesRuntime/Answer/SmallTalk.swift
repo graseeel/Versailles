@@ -34,14 +34,29 @@ struct SmallTalk: Hashable, Sendable {
         for (kind, portuguese, pattern) in sentences where matches(said, pattern) {
             return isAsked && kind.isCourtesy ? nil : SmallTalk(kind: kind, portuguese: portuguese)
         }
-        if isAsked { return nil }
+        // "Bom…" and "so…" alone only begin a sentence.
+        if isAsked || words.count == 1 && (Self.portuguese.notAlone.contains(words[0]) || english.notAlone.contains(words[0])) { return nil }
         for language in [Self.portuguese, english] {
-            for (kind, group) in [(Kind.thanks, language.thanks), (.praise, language.praise)] {
-                // "Bom…" and "so…" alone only begin a sentence.
-                if words.count == 1, language.notAlone.contains(words[0]) { continue }
-                guard words.contains(where: group.core.contains), words.allSatisfy({ group.core.contains($0) || group.around.contains($0) }) else { continue }
-                return SmallTalk(kind: kind, portuguese: language.isPortuguese)
-            }
+            if let kind = courtesy(words[...], language) { return SmallTalk(kind: kind, portuguese: language.isPortuguese) }
+        }
+        return nil
+    }
+
+    /// Thanks or praise, or one after the other: "valeu, ficou perfeito", "great, thank you". Each part is one by itself, so there is still
+    /// nothing else in the sentence. Of two, the thanks are what gets a word back, and "não era isso" goes before both.
+    private static func courtesy(_ words: ArraySlice<String>, _ language: Language) -> Kind? {
+        let groups = [(Kind.thanks, language.thanks), (.praise, language.praise)]
+        func single(_ part: ArraySlice<String>) -> Kind? {
+            if let (kind, _) = groups.first(where: { _, group in part.contains(where: group.core.contains) && part.allSatisfy { group.core.contains($0) || group.around.contains($0) } }) { return kind }
+            let said = part.joined(separator: " ")
+            return sentences.first { $0.0.isCourtesy && $0.1 == language.isPortuguese && matches(said, $0.2) }?.0
+        }
+        guard words.contains(where: { word in groups.contains { $0.1.core.contains(word) } }) else { return nil }
+        if let whole = single(words) { return whole }
+        for cut in words.indices.dropFirst() {
+            guard let first = single(words[..<cut]) else { continue }
+            let rest = words[cut...].drop { leadIns.contains($0) || ["mas", "e", "but", "and"].contains($0) }
+            if let other = single(rest) ?? courtesy(rest, language) { return [.notThat, .thanks].first { $0 == first || $0 == other } ?? first }
         }
         return nil
     }
@@ -99,14 +114,15 @@ struct SmallTalk: Hashable, Sendable {
     private static let portuguese = Language(
         isPortuguese: true,
         thanks: (["obrigado", "obrigada", "obrigadao", "brigado", "brigada", "brigadao", "valeu", "agradecido", "agradecida"],
-                 ["muito", "muitissimo", "mesmo", "demais", "por", "isso", "tudo", "pela", "ajuda", "viu", "de", "novo", "voce"]),
+                 ["muito", "muitissimo", "mesmo", "demais", "por", "isso", "tudo", "pela", "ajuda", "viu", "de", "novo", "voce", "era", "e", "so"]),
         praise: (["bom", "boa", "otimo", "otima", "perfeito", "perfeita", "excelente", "incrivel", "maravilha", "maravilhoso", "sensacional", "genial",
                   "fantastico", "fantastica", "demais", "massa", "show", "inteligente", "esperto", "esperta", "parabens", "certinho", "adorei", "gostei", "arrasou", "brilhante"],
                  ["muito", "super", "que", "foi", "ficou", "e", "isso", "mesmo", "voce", "vc", "mandou", "trabalho", "de", "mais", "ai", "o", "sempre", "assim"]),
         notAlone: ["bom", "demais", "show", "massa"])
     private static let english = Language(
         isPortuguese: false,
-        thanks: (["thanks", "thank", "thx", "cheers"], ["you", "so", "very", "much", "a", "lot", "for", "that", "the", "your", "help", "again", "many"]),
+        thanks: (["thanks", "thank", "thx", "cheers"],
+                 ["you", "so", "very", "much", "a", "lot", "for", "that", "the", "your", "help", "again", "many", "s", "was", "it", "all"]),
         praise: (["good", "great", "awesome", "amazing", "perfect", "excellent", "nice", "wonderful", "brilliant", "fantastic", "smart", "impressive", "congratulations",
                   "congrats"],
                  ["very", "really", "so", "that", "s", "is", "was", "you", "re", "are", "it", "job", "work", "one", "did", "a", "the", "this", "just"]),

@@ -70,7 +70,7 @@ struct PlayByNameRequestTests {
     func named(_ said: String, _ query: String) {
         let request = PlayByName.read(typed(said), front: browser)
         #expect(request?.query == query)
-        #expect(request?.page.host() == "www.youtube.com")
+        #expect(request?.page?.host() == "www.youtube.com")
     }
 
     @Test(arguments: [

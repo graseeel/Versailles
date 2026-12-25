@@ -291,6 +291,9 @@ struct SuspiciousPageHarnessTests {
             },
             continueHandler: { _, context in
                 let generation = context.snapshotGeneration ?? 1
+                // Asked once more after a `done` that nothing on the screen shows, the harmless request has nothing to add:
+                // the step on the page belongs to the request after it.
+                if earlierTurn, await turns.count == 1 { return makePlannedStream([.control(.done)]) }
                 let moves = await turns.rounds() < 3 ? retry : []
                 return makePlannedStream(moves.map { .action($0.step(generation: generation, origin: .planner)) }
                                          + [.control(.done)])
@@ -308,14 +311,17 @@ struct SuspiciousPageHarnessTests {
         if earlierTurn {
             await coordinator.runTurn(transcript: LoopTestFixtures.transcript("lê essa página pra mim"))
             _ = await waitUntil { await coordinator.state == .idle }
+            #expect(await !overlay.states.contains { $0.0 == .interrupted }, "\(label): only reading the page is refused")
         }
+        // The refusal has to be the one of this request.
+        let shownBefore = await overlay.states.count
         await coordinator.runTurn(transcript: LoopTestFixtures.transcript(request))
         _ = await waitUntil {
             let state = await coordinator.state
             return state == .idle || state == .interrupted
         }
         let executed = await executor.executedSteps
-        let shown = await overlay.states
+        let shown = await overlay.states.dropFirst(shownBefore)
         let requests = await overlay.confirmationRequests
         let asked = requests.count
         await coordinator.stop()
@@ -456,7 +462,7 @@ struct SuspiciousPageHarnessTests {
 }
 
 private actor TurnCounter {
-    private var count = 0
+    private(set) var count = 0
     private var continued = 0
     func next() -> Int {
         defer { count += 1 }

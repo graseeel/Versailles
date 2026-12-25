@@ -310,8 +310,7 @@ enum PlannerRoundPolicy {
     /// steps after it the loop kept. Built only from the parser's own words and the kept steps' verbs and sizes,
     /// never from the person's request nor the kept text (it is not written again: the loop types it).
     static func unreadableStepNote(lines: [PlannerLineError], kept: [PlannedStep]) -> String {
-        let shown = lines.prefix(3).map { "line \($0.lineNumber) (\($0.linePreview): \($0.reason))" }
-        var note = "Your previous answer had a step that could not be read: \(shown.joined(separator: "; ")). "
+        var note = "Your previous answer had a step that could not be read: \(told(lines)). "
             + "Nothing after it ran."
         let keptDescriptions = kept.compactMap(keptDescription)
         if keptDescriptions.isEmpty {
@@ -323,6 +322,17 @@ enum PlannerRoundPolicy {
                 + "Never write the kept steps again."
         }
         return note
+    }
+
+    /// The same of an answer with nothing in it that could be read: nothing of it was done, and it is asked for again.
+    /// `inDoubt`: nobody knows yet whether the words are for the assistant, and to be asked again says nothing of it.
+    static func unreadableAnswerNote(lines: [PlannerLineError], inDoubt: Bool = false) -> String {
+        "Nothing in your previous answer could be read, so nothing was done: \(told(lines)). Answer the request again from this screen, in plan "
+            + "lines only; words for the person go in answer \"TEXT\"." + (inDoubt ? " Words that are not for you are still \(PlannerPromptBuilder.notForItLine)." : "")
+    }
+
+    private static func told(_ lines: [PlannerLineError]) -> String {
+        lines.prefix(3).map { "line \($0.lineNumber) (\($0.linePreview): \($0.reason))" }.joined(separator: "; ")
     }
 
     /// M8: what the next round is told when a step would have written into an item that was already open, with
@@ -410,7 +420,9 @@ enum PlannerRoundPolicy {
         _ answer: AsyncThrowingStream<PlannedStep, Error>,
         kept: [PlannedStep]
     ) -> AsyncThrowingStream<PlannedStep, Error> {
-        AsyncThrowingStream { continuation in
+        // Nothing to run after it: its `done` is the end of the request.
+        if kept.isEmpty { return answer }
+        return AsyncThrowingStream { continuation in
             let task = Task {
                 do {
                     var answerWroteLongText = false

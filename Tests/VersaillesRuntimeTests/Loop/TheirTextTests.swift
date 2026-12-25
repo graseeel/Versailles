@@ -253,13 +253,13 @@ struct TheirTextTests {
         #expect(heard.text == Self.mine && second.model.requests.allSatisfy { !WritingByVoiceTests.Model.says($0).contains("guarda-chuva") })
     }
 
-    /// Somebody else in the room may have said it: the person is asked first, and without a yes the text stays.
-    @Test func theOpenMicrophoneAsksBeforeTheirTextChanges() async {
+    /// Said near the Mac, it is still the person asking for it, and Undo brings the old one back. Words that may be for somebody else change nothing.
+    @Test func theOpenMicrophoneChangesTheirTextUnlessInDoubt() async {
         let new = Self.changes[3].new
-        for approves in [false, true] {
+        for inDoubt in [false, true] {
             let editor = EditorOnScreen(Self.mine), desk = Desk(editor, texts: [new])
-            await desk.say("Versailles, deixa o texto mais curto.", origin: .openMicrophone, approves: approves)
-            #expect(desk.asked.count == 1 && editor.text == (approves ? new : Self.mine))
+            await desk.say("Versailles, deixa o texto mais curto.", origin: .openMicrophone, inDoubt: inDoubt)
+            #expect(desk.asked.isEmpty && editor.text == (inDoubt ? Self.mine : new), "\(desk.asked) \(desk.steps) \(editor.text)")
         }
     }
 
@@ -335,7 +335,7 @@ struct TheirTextTests {
         #expect(Self.lines(editor.text) == Self.lines(mine, talk.whole))
         await desk.say(talk.said[2], locale: talk.locale)
         #expect(Self.lines(editor.text) == Self.lines(mine, talk.short))
-        let told = try #require(desk.told(2))
+        let told = try #require(desk.told(desk.model.requests.count - 1))
         #expect(Self.lines(talk.whole).allSatisfy(told.contains) && !told.contains("Lista da casa"))
     }
 
@@ -348,7 +348,8 @@ struct TheirTextTests {
         #expect(Self.lines(editor.text) == Self.lines("Lista da casa", talk.list))
         await desk.say(talk.said[2], locale: talk.locale)
         #expect(Self.lines(editor.text) == Self.lines("Lista da casa", "Toalha"))
-        #expect(try #require(desk.told(2)).contains(talk.list) && desk.told(2)?.contains("Lista da casa") == false)
+        let told = try #require(desk.told(desk.model.requests.count - 1))
+        #expect(told.contains(talk.list) && !told.contains("Lista da casa"))
     }
 
     /// A line of the person's between the two keeps them apart, and so does asking for another text.

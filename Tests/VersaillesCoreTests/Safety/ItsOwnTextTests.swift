@@ -24,12 +24,14 @@ struct ItsOwnTextTests {
     }
 
     private static func verdict(
-        _ step: ActionStep, _ said: String, by speaker: RequestSpeaker, field: String = "Corpo", flows: Set<SensitiveFlow> = editor, asks: Bool = true
+        _ step: ActionStep, _ said: String, by speaker: RequestSpeaker, field: String = "Corpo", flows: Set<SensitiveFlow> = editor, asks: Bool = true,
+        injection: Double? = nil, taint: TaintState = .clean
     ) -> SafetyVerdictKind {
         let body = ScreenElement(id: ElementID(rawValue: "b"), role: .textArea, rawRole: "AXTextArea", label: field, value: poem,
                                  frame: Rect(x: 0, y: 0, width: 600, height: 400), isFocused: true, app: app)
         return SafetyGate().evaluate(
-            step: step, context: SafetyContext(target: TargetContext(app: app, element: body, sensitiveFlows: flows), now: Date(timeIntervalSince1970: 0)), taint: .clean,
+            step: step, context: SafetyContext(
+                target: TargetContext(app: app, element: body, sensitiveFlows: flows), injectionProbability: injection, now: Date(timeIntervalSince1970: 0)), taint: taint,
             asksBefore: [.deletePermanently, .passwordManagersAndInstallers], requestText: said, speaker: speaker, asksWithoutShortcut: asks).verdict
     }
 
@@ -40,27 +42,41 @@ struct ItsOwnTextTests {
             for speaker in [RequestSpeaker.person, .caller, .anyone] {
                 #expect(Self.verdict(Self.step(way, itsOwn: true), said, by: speaker, asks: asks) == .allow, "\(speaker)")
             }
-            // What is not known to be its own is the person's.
-            #expect(Self.verdict(Self.step(way, itsOwn: false), said, by: .anyone, asks: asks) == .confirm)
+            // What is not known to be its own is the person's: only a change of that very text goes with no question.
+            let isTheChangeTheyAskFor = way != .whole && said == "make the poem longer"
+            #expect(Self.verdict(Self.step(way, itsOwn: false), said, by: .anyone, asks: asks) == (isTheChangeTheyAskFor ? .allow : .confirm))
         }
     }
 
-    /// Words that may be for somebody else, and what the Mac may be playing, take nothing away without a yes.
+    /// Words that may be for somebody else change what it wrote, which was sent to nobody and which Undo brings back. They take nothing of the
+    /// person's without a yes, and what the Mac may be playing takes nothing at all.
     @Test(arguments: Way.allCases, ["faz um poema maior", "make the poem longer"])
-    func wordsThatMayNotBeForItAskAboutAnyText(_ way: Way, _ said: String) {
-        for speaker in [RequestSpeaker.overheard, .loudspeaker] {
-            for itsOwn in [true, false] { #expect(Self.verdict(Self.step(way, itsOwn: itsOwn), said, by: speaker) == .confirm, "\(speaker) \(itsOwn)") }
+    func wordsInDoubtChangeOnlyItsOwnText(_ way: Way, _ said: String) {
+        for asks in [true, false] {
+            #expect(Self.verdict(Self.step(way, itsOwn: true), said, by: .overheard, asks: asks) == .allow)
+            #expect(Self.verdict(Self.step(way, itsOwn: false), said, by: .overheard, asks: asks) == .confirm)
+            for itsOwn in [true, false] { #expect(Self.verdict(Self.step(way, itsOwn: itsOwn), said, by: .loudspeaker, asks: asks) == .confirm, "\(itsOwn)") }
+        }
+        // Nor with a screen that may be giving orders, now or before.
+        for (injection, taint) in [(0.35, .clean), (0.9, .clean), (nil, .contaminated(since: Date(timeIntervalSince1970: 0), reasons: [.injectionScore]))] as [(Double?, TaintState)] {
+            #expect(Self.verdict(Self.step(way, itsOwn: true), said, by: .overheard, injection: injection, taint: taint) != .allow, "\(injection ?? 0)")
         }
     }
 
     /// Whose text goes answers for that alone: who is paid, and a line break that sends, are asked about as before.
     @Test func anyOtherReasonStillAsks() {
         for field in ["Valor", "Payee"] {
-            for way in Way.allCases { #expect(Self.verdict(Self.step(way, itsOwn: true), "faz maior", by: .anyone, field: field) == .confirm, "\(field) \(way)") }
+            for way in Way.allCases {
+                for speaker in [RequestSpeaker.anyone, .overheard] {
+                    #expect(Self.verdict(Self.step(way, itsOwn: true), "faz maior", by: speaker, field: field) == .confirm, "\(field) \(way) \(speaker)")
+                }
+            }
         }
         let twoLines = Self.step(.whole, itsOwn: true, text: "A chuva desce a rua\ne lava o chão")
-        #expect(Self.verdict(twoLines, "faz maior", by: .anyone) == .allow)
-        #expect(Self.verdict(twoLines, "faz maior", by: .anyone, flows: [.messaging]) == .confirm)
+        for speaker in [RequestSpeaker.anyone, .overheard] {
+            #expect(Self.verdict(twoLines, "faz maior", by: speaker) == .allow)
+            #expect(Self.verdict(twoLines, "faz maior", by: speaker, flows: [.messaging]) == .confirm)
+        }
     }
 
     /// No model, and nothing that was kept, can say that a text is the assistant's.

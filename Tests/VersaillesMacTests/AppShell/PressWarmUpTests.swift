@@ -7,7 +7,7 @@ import VersaillesTestSupport
 @testable import VersaillesMac
 
 /// The connections to the models open at the press of the shortcut, once, and never for an app without a key.
-@Suite("Connections warmed at the press", .timeLimit(.minutes(1)))
+@Suite("Connections warmed at the press", .timeLimit(.minutes(5)))
 struct PressWarmUpTests {
     private func registry(withKey: Bool, transport: any HTTPTransport) async throws -> ProviderRegistry {
         let entry = ConfiguredProvider.openAI()

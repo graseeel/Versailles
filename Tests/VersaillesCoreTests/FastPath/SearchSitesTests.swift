@@ -198,3 +198,110 @@ struct WebSearchPageTests {
         #expect(SearchSites.webSearchPage(forUtterance: text) == nil)
     }
 }
+
+@Suite("Which page is a site's, and which search is")
+struct SiteInFrontTests {
+    private func site(_ name: String) -> SearchSite {
+        SearchSites.standard.first { $0.names.first == name }!
+    }
+
+    @Test(arguments: [
+        ("Wikipédia, a enciclopédia livre", "Wikipédia"), ("Santos Dumont – Wikipédia, a enciclopédia livre", "Wikipédia"),
+        ("Wikipedia, the free encyclopedia", "Wikipédia"), ("Mercado Livre Brasil - Frete grátis", "Mercado Livre"),
+        ("Amazon.com. Spend less. Smile more.", "Amazon"),
+        ("GitHub · Build and ship software on a single, collaborative platform · GitHub", "GitHub"),
+    ])
+    func aPageIsKnownByWhatItCallsItself(title: String, name: String) {
+        #expect(SearchSites.site(ofPageTitled: title) == site(name), "\(title)")
+    }
+
+    @Test(arguments: ["A enciclopédia livre", "Como a Wikipédia funciona", "Receitas da Amazônia", "Spend less. Smile more."])
+    func anotherTitleIsNobodys(title: String) {
+        #expect(SearchSites.site(ofPageTitled: title) == nil, "\(title)")
+    }
+
+    @Test(arguments: [
+        ("https://pt.wikipedia.org/wiki/X", true), ("https://wikipedia.org", true), ("https://wikipedia.org.example.com", false),
+        ("https://notwikipedia.org", false),
+    ])
+    func addressesOfASite(address: String, isOfIt: Bool) throws {
+        #expect(site("Wikipédia").isAt(try #require(URL(string: address))) == isOfIt, "\(address)")
+    }
+
+    @Test(arguments: [
+        "previsão do tempo para sábado", "vai chover hoje", "a farmácia mais próxima", "nearest ATM", "Receita Federal endereço",
+        "opening hours of the library", "onde fica Bariloche",
+        "telefone da farmácia", "qual é o telefone do Procon", "a que horas abre o mercado", "se vai chover amanhã", "como chegar em Olinda",
+        "farmácia perto de mim", "farmácia perto de mim aberta agora", "Detran horário de funcionamento",
+        "weather in Porto", "how is the weather", "weather Porto", "Porto weather tomorrow", "10 day forecast for Porto", "coffee near me", "coffee near me that delivers",
+        "nearby restaurants", "library opening hours", "the address of the museum", "where is Bariloche",
+    ])
+    func noSiteHasIt(query: String) {
+        #expect(SearchSites.isOfTheWeb(query), "\(query)")
+    }
+
+    @Test(arguments: [
+        "o planeta mais próximo do Sol", "o clima da Amazônia", "Gettysburg Address", "endereço IP", "em busca do tempo perdido",
+        "closest star to the Sun", "história do mercado",
+        "capa de telefone da Samsung", "placa de endereço", "quadro com horário de funcionamento", "Fica Perto de Mim", "aula de previsão do tempo",
+        "weather station", "extreme weather", "Weather Report", "Where Is My Mind", "where is my mind", "how to get to sleep", "how to get to 100 subscribers",
+        "phone number stickers", "the weather girls",
+    ])
+    func aSiteMayHaveIt(query: String) {
+        #expect(!SearchSites.isOfTheWeb(query), "\(query)")
+    }
+
+    @Test("In a shop a phone, an address and hours are of what it sells; the weather and what is near are in none", arguments: [
+        ("telefone da Samsung", false), ("endereço de ferro", false), ("horário de funcionamento", false), ("phone number", false), ("address of a house in brass", false),
+        ("previsão do tempo", true), ("farmácia perto de mim", true), ("weather in Porto", true), ("como chegar em Olinda", true),
+    ])
+    func whatAShopHas(query: String, isOfTheWeb: Bool) {
+        #expect(SearchSites.isOfTheWeb(query))
+        #expect(SearchSites.isOfTheWeb(query, inAShop: true) == isOfTheWeb, "\(query)")
+    }
+
+    @Test("The row of Google is its home page and its results", arguments: [
+        ("https://www.google.com", true), ("https://google.com/", true), ("https://www.google.com.br/search?q=x", true), ("https://www.google.com/webhp?hl=pt", true),
+        ("https://www.google.com/maps/@1,1,15z", false), ("https://google.com/travel/flights", false), ("https://photos.google.com", false),
+        ("https://translate.google.com", false),
+    ])
+    func whereGoogleSearches(address: String, isIt: Bool) throws {
+        #expect(site("Google").isAt(try #require(URL(string: address))) == isIt, "\(address)")
+    }
+
+    @Test("A site with many homes is searched in the one that is open", arguments: [
+        ("Amazon", "https://www.amazon.com/dp/X", "https://www.amazon.com/s?k=a%20b"), ("Amazon", "https://amazon.co.uk", "https://www.amazon.co.uk/s?k=a%20b"),
+        ("Amazon", "https://www.amazon.com.br", "https://www.amazon.com.br/s?k=a%20b"), ("Amazon", "https://www.amazon.example", "https://www.amazon.com.br/s?k=a%20b"),
+        ("Wikipédia", "https://en.wikipedia.org/wiki/X", "https://en.wikipedia.org/w/index.php?search=a%20b"),
+        ("Wikipédia", "https://www.wikipedia.org", "https://pt.wikipedia.org/w/index.php?search=a%20b"),
+        ("YouTube", "https://m.youtube.com", "https://www.youtube.com/results?search_query=a%20b"),
+    ])
+    func whereItIsSearched(name: String, address: String, page: String) throws {
+        let open: URL = try #require(URL(string: address))
+        #expect(site(name).searchURL(for: "a b", from: open)?.absoluteString == page)
+        #expect(site(name).searchURL(for: "a b", from: nil) == site(name).searchURL(for: "a b"))
+    }
+
+    @Test("A part of what the page shows is not looked for in the site", arguments: [
+        ("uma avaliação ruim", "YouTube", true), ("um comentário do João", "YouTube", true), ("comentários da rodada", "YouTube", false),
+        ("a review of the phone", "YouTube", false), ("a review of the phone", "Amazon", true), ("avaliações do fone", "Mercado Livre", true),
+        ("um suporte para comentários", "Mercado Livre", false), ("a size 10 shoe", "Amazon", false), ("a size 10", "Amazon", true),
+        ("tênis tamanho 42", "Mercado Livre", false), ("tamanho do Brasil", "Wikipédia", false),
+    ])
+    func partsOfAPage(query: String, name: String, isIt: Bool) {
+        #expect(SearchSites.isOfThePage(query, on: site(name)) == isIt, "\(query)")
+    }
+
+    @Test(arguments: [
+        ("o repositório do versailles", "versailles"), ("the repo called left-pad", "left-pad"), ("repositório de receitas", "receitas"),
+        ("código de conduta", "código de conduta"), ("o código do Doom", "Doom"), ("code review tools", "code review tools"),
+        ("projeto", "projeto"), ("repositório swift-testing", "swift-testing"), ("project management tool", "project management tool"),
+        ("o projeto de lei 1234", "o projeto de lei 1234"), ("o projeto de um compilador", "um compilador"), ("projeto chamado versailles", "versailles"),
+        ("the project management tool", "the project management tool"), ("o código-fonte do Doom", "Doom"), ("Doom source code", "Doom"),
+        ("the source code of Doom", "Doom"), ("open source code", "open source code"),
+    ])
+    func whatIsTypedInASiteOfSomeThings(query: String, typed: String) {
+        #expect(SearchSites.siteQuery(query, on: site("GitHub")) == typed, "\(query)")
+        #expect(SearchSites.siteQuery(query, on: site("Wikipédia")) == query)
+    }
+}

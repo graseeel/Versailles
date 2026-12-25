@@ -85,6 +85,7 @@ struct PlannerLineFormsTests {
     @Test(arguments: [
         ("type @e2 \"Bom dia, \\\"pessoal\\\"!\"", "type \"Bom dia, \\\"pessoal\\\"!\" @e2"), ("type focused \"Good morning\"", "type \"Good morning\" focused"),
         ("action: click @e1", "click @e1"), ("Action: press cmd+l", "press cmd+l"), ("action: type @e2 \"oi\"", "type \"oi\" @e2"),
+        ("action click @e1", "click @e1"), ("Action press cmd+l", "press cmd+l"), ("step type @e2 \"oi\"", "type \"oi\" @e2"), ("step: click @e1", "click @e1"),
     ])
     func aStepSaidInAnotherOrderOrAfterALabelIsRead(_ line: String, _ canonical: String) async throws {
         let steps = try await parse(line + "\ndone\n")
@@ -94,7 +95,7 @@ struct PlannerLineFormsTests {
     }
 
     /// Two texts, a place that is none, another word before the step, and the label alone, which may announce what a page says.
-    @Test(arguments: ["type \"oi\" \"olá\"", "type here \"hello\"", "type @e2 oi", "reaction: click @e1", "action:\nclick @e1"])
+    @Test(arguments: ["type \"oi\" \"olá\"", "type here \"hello\"", "type @e2 oi", "reaction: click @e1", "action:\nclick @e1", "action needed", "step two is next"])
     func whatDoesNotSayTheStepStaysUnreadable(_ line: String) async throws {
         let steps = try await parse(line + "\n")
         #expect(Fixtures.actions(from: steps).isEmpty)

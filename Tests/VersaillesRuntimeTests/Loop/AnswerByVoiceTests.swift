@@ -66,7 +66,7 @@ struct AnswerByVoiceTests {
                 focusedApp: app, elementOwners: Dictionary(uniqueKeysWithValues: buttons.map { ($0.id, app) }), containsScreenReadText: true))
             observer = FakeObserver(snapshot: snapshot, reobserveHandler: { _, _ in read })
             screen = read
-            voice = FakeVoiceIO(speakDelay: reading ?? .zero, isListening: isListening)
+            voice = FakeVoiceIO(speakDelay: reading ?? .zero, isListening: isListening, waitClock: time.source)
             microphone = LeftMicrophone(base: audio)
             listener = StopOnlyListener(audioInput: microphone, recognizer: recognizer, names: { WakePhraseDetector(phrases: ["Versailles"]) },
                                         clock: time.source)
@@ -82,12 +82,15 @@ struct AnswerByVoiceTests {
         }
 
         /// The request that ends in a question nobody asked for by name.
-        func ask(_ origin: RequestOrigin = .shortcut, conversation: ConversationSound? = nil, questions: Int = 1) async -> Task<Void, Never> {
+        /// `inDoubt`: made over sound, about something that is here, with nobody able to tell who made it.
+        func ask(_ origin: RequestOrigin = .shortcut, conversation: ConversationSound? = nil, questions: Int = 1,
+                 inDoubt measured: MeasuredVoice? = nil) async -> Task<Void, Never> {
             await observer.setObservation(screen)
             var said = LoopTestFixtures.transcript("resolve as minhas mensagens")
             said.origin = origin
-            said.soundWhileSaid = false
+            said.soundWhileSaid = measured != nil
             said.conversation = conversation
+            (said.measured, said.isJudgedRequest) = (measured, measured != nil)
             let request = said
             let turn = Task { await coordinator.runTurn(transcript: request) }
             await asked(questions)
@@ -126,10 +129,10 @@ struct AnswerByVoiceTests {
         func runs(_ count: Int = 1) async -> Bool { await waitUntil { await executor.executedSteps.count == count } }
 
         /// Far longer than an accepted answer takes to run its step.
-        func staysAsking(steps: Int = 0) async {
+        func staysAsking(steps: Int = 0, after words: String = "") async {
             try? await Task.sleep(for: .milliseconds(250))
-            #expect(await executor.executedSteps.count == steps)
-            #expect(await coordinator.state == .awaitingConfirmation)
+            #expect(await executor.executedSteps.count == steps, "\(words)")
+            #expect(await coordinator.state == .awaitingConfirmation, "\(words)")
         }
 
         func end(_ turn: Task<Void, Never>) async {
@@ -606,6 +609,23 @@ struct AnswerByVoiceTests {
         await video.coordinator.handleTranscript(Self.said("confirmar", .openMicrophone, measured: .room))
         #expect(await video.runs())
         await video.end(asked)
+    }
+
+    /// The video that may have asked is over, and somebody here says something to somebody else.
+    @Test("a request nobody knows who made over sound is not approved in silence, with the name or without it",
+          arguments: [MeasuredVoice.partly, .mixed], [nil, ConversationSound.playing])
+    func bornInDoubt(measured: MeasuredVoice, conversation: ConversationSound?) async {
+        let bench = Bench()
+        bench.playback.play(true)
+        let turn = await bench.ask(.openMicrophone, conversation: conversation, inDoubt: measured)
+        bench.playback.play(false)
+        for (words, origin) in [("pode mandar", RequestOrigin.openMicrophone), ("confirmar", .openMicrophone), ("yes, send", .openMicrophone), ("pode mandar", .wakePhrase)] {
+            await bench.coordinator.handleTranscript(Self.said(words, origin, measured: .silence))
+            await bench.staysAsking(after: "\(words), \(origin)")
+        }
+        await bench.coordinator.handleTranscript(Self.said("pode mandar", .shortcut, measured: nil))
+        #expect(await bench.runs())
+        await bench.end(turn)
     }
 
     @Test("what this Mac itself said answers nothing, not even no")

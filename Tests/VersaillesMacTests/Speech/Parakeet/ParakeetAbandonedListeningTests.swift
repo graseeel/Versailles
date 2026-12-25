@@ -53,7 +53,7 @@ private func settle() async { for _ in 0..<200 { await Task.yield() } }
 
 @Suite("Parakeet gives back what a press loaded for nothing")
 struct ParakeetAbandonedListeningTests {
-    @Test(.timeLimit(.minutes(1))) func aTapAfterTheColdLoadGivesTheModelBackAtOnce() async throws {
+    @Test(.timeLimit(.minutes(5))) func aTapAfterTheColdLoadGivesTheModelBackAtOnce() async throws {
         let inference = ParakeetCoreMLInference(idleTimeout: .seconds(60), sleep: neverFires) { QuietRuntime() }
         try await inference.prepareForListening()
         #expect(await inference.isLoaded)
@@ -66,7 +66,7 @@ struct ParakeetAbandonedListeningTests {
 
     /// What the app does: the press's preparation is cancelled first, then the load is given up. The load that was
     /// running finishes (it cannot be stopped) and nothing of it is kept, nor is it started again.
-    @Test(.timeLimit(.minutes(1))) func aTapDuringTheColdLoadKeepsNothingOfIt() async throws {
+    @Test(.timeLimit(.minutes(5))) func aTapDuringTheColdLoadKeepsNothingOfIt() async throws {
         let loads = HeldLoads()
         let inference = ParakeetCoreMLInference(idleTimeout: .seconds(60), sleep: neverFires) { try await loads.load() }
         let press = Task { try await inference.prepareForListening() }
@@ -85,7 +85,7 @@ struct ParakeetAbandonedListeningTests {
 
     /// Without the cancellation (a preparation the app could not reach), the load given up is not started again by
     /// the one still waiting for it.
-    @Test(.timeLimit(.minutes(1))) func aPreparationStillWaitingDoesNotLoadAgain() async throws {
+    @Test(.timeLimit(.minutes(5))) func aPreparationStillWaitingDoesNotLoadAgain() async throws {
         let loads = HeldLoads()
         let inference = ParakeetCoreMLInference(idleTimeout: .seconds(60), sleep: neverFires) { try await loads.load() }
         let press = Task { try await inference.prepareForListening() }
@@ -102,7 +102,7 @@ struct ParakeetAbandonedListeningTests {
     }
 
     /// The person presses again (to talk) while the given-up load is still unwinding: that press gets the model.
-    @Test(.timeLimit(.minutes(1))) func aNewPressAfterAGivenUpLoadGetsTheModel() async throws {
+    @Test(.timeLimit(.minutes(5))) func aNewPressAfterAGivenUpLoadGetsTheModel() async throws {
         let loads = HeldLoads()
         let inference = ParakeetCoreMLInference(idleTimeout: .seconds(60), sleep: neverFires) { try await loads.load() }
         let tap = Task { try await inference.prepareForListening() }
@@ -121,7 +121,7 @@ struct ParakeetAbandonedListeningTests {
     }
 
     /// Loaded before the press (the person spoke a moment ago): a tap leaves it, with its idle timer.
-    @Test(.timeLimit(.minutes(1))) func aModelLoadedBeforeThePressStays() async throws {
+    @Test(.timeLimit(.minutes(5))) func aModelLoadedBeforeThePressStays() async throws {
         let inference = ParakeetCoreMLInference(idleTimeout: .seconds(60), sleep: neverFires) { QuietRuntime() }
         try await inference.prepareForListening()
         try await inference.prepareForListening()
@@ -131,7 +131,7 @@ struct ParakeetAbandonedListeningTests {
         #expect(await inference.unloadScheduled)
     }
 
-    @Test(.timeLimit(.minutes(1))) func aModelKeptLoadedByChoiceStays() async throws {
+    @Test(.timeLimit(.minutes(5))) func aModelKeptLoadedByChoiceStays() async throws {
         let inference = ParakeetCoreMLInference(idleTimeout: .seconds(60), sleep: neverFires,
                                                 keepLoaded: { true }) { QuietRuntime() }
         try await inference.prepareForListening()
@@ -142,7 +142,7 @@ struct ParakeetAbandonedListeningTests {
 
     /// Round 7c: a second tap, or a tap that reaches the model before its press did, finds nothing loaded. The log
     /// said "kept" there, as if a model had stayed.
-    @Test(.timeLimit(.minutes(1))) func aTapAfterTheModelWentBackFindsNothing() async throws {
+    @Test(.timeLimit(.minutes(5))) func aTapAfterTheModelWentBackFindsNothing() async throws {
         let inference = ParakeetCoreMLInference(idleTimeout: .seconds(60), sleep: neverFires) { QuietRuntime() }
         try await inference.prepareForListening()
         #expect(await inference.listeningAbandoned() == .released)

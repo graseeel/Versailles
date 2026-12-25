@@ -127,6 +127,8 @@ private enum TargetResolutionError: Error {
     /// Another window is over the place, and there is no free one to use instead. `hidden`: the windows, when they hide
     /// all of the target, or leave only other controls of it in sight.
     case underWindow(ElementID, hidden: [Rect])
+    /// Something is over the place asked for on a progress bar, and no other way took the media there.
+    case barOutOfReach(ElementID)
     case targetNotApproved(ElementID)
     /// The accessibility action failed in a way that is not a refusal, and a real click was not allowed in its
     /// place (see `ClickRoute`): nothing more was sent.
@@ -549,6 +551,12 @@ public struct ActionExecutor: Sendable {
         return !selection.range.isEmpty
     }
 
+    public func selection(in list: ScreenElement) async -> ElementSelection? { await accessibility.selection(in: list) }
+
+    public func offersToUndoADeletion(in app: AppRef) async -> Bool {
+        await menuCommand?.offersMenuItem(beginningWithAnyOf: ItemDeletion.undoTitles, in: app, timeout: ItemDeletion.menuTimeout) ?? false
+    }
+
     /// The same, and for a scroll without a target the point the wheel goes to (`ScrollAreaChooser`):
     /// `approvedTarget` is then the area to scroll, which needs no keyboard focus.
     public func executeStep(
@@ -644,6 +652,7 @@ public struct ActionExecutor: Sendable {
         let pointer = StepPointer()
         let executionTask = Task<Void, Error> {
             do {
+                let step = try await self.fromWhereItIs(step, on: approvedTarget, tracker: tracker)
                 do {
                     try await self.performAction(
                         step.action,
@@ -657,11 +666,13 @@ public struct ActionExecutor: Sendable {
                         textPlacement: step.textPlacement,
                         mayBreakTheLine: step.mayBreakTheLine,
                         readsBackText: step.rationale != ActionStep.directWriteRationale,
+                        mayHover: BarGoal(of: step, on: approvedTarget) == nil,
+                        deleting: step.deletedItem,
                         style: style,
                         tracker: tracker,
                         pointer: pointer
                     )
-                    try await self.confirmSeek(step) {
+                    try await self.confirmSeek(step, on: approvedTarget) {
                         try await self.performAction(
                             step.action, scrollPoint: scrollPoint, approvedTarget: approvedTarget,
                             approvedDropTarget: approvedDropTarget, approvedApplication: approvedApplication,
@@ -669,13 +680,13 @@ public struct ActionExecutor: Sendable {
                             pointer: pointer
                         )
                     }
-                } catch where Self.isCover(error) {
-                    // The place on the progress bar cannot be clicked: the bar's own steps take the media there.
-                    guard let goal = ScreenIntentResolver.barGoal(of: step.rationale), let bar = approvedTarget,
-                          bar.role == .slider,
-                          try await self.moveMedia(by: bar, to: goal, context: StepContext(
-                              style: style, approvedTarget: bar, approvedDropTarget: nil, tracker: tracker, pointer: pointer
-                          )) else { throw error }
+                } catch where Self.isCover(error) || Self.isUnconfirmedSeek(error) {
+                    // The place on the progress bar cannot be clicked, or the click did not take the media there.
+                    guard let goal = BarGoal(of: step, on: approvedTarget), let bar = approvedTarget else { throw error }
+                    try await self.reach(goal, on: bar, after: error, context: StepContext(
+                        style: style, approvedTarget: bar, approvedDropTarget: nil, tracker: tracker, pointer: pointer,
+                        mayHover: false
+                    ))
                 }
             } catch let error as ApprovedElementError {
                 await tracker.markTargetChanged()
@@ -696,6 +707,7 @@ public struct ActionExecutor: Sendable {
                 throw TargetResolutionError.textNotKept(approvedTarget?.id ?? id)
             } catch let error as TargetResolutionError {
                 if case .appLeftFront = error { await tracker.markTargetChanged() }
+                if case .barOutOfReach = error { await tracker.markTargetChanged() }
                 if case let .underWindow(id, hidden) = error {
                     await tracker.markTargetChanged()
                     await tracker.hidden(behind: hidden)
@@ -798,6 +810,9 @@ public struct ActionExecutor: Sendable {
         let approvedDropTarget: ScreenElement?
         let tracker: StepMetadataTracker
         let pointer: StepPointer
+        /// Whether a covered click waits for the pointer to bring hidden controls back. A place on a progress bar has
+        /// faster ways, tried first.
+        var mayHover = true
     }
 
     /// The longest a real click waits for the drawn cursor to reach its point (CUA idea, our design). The
@@ -850,26 +865,113 @@ public struct ActionExecutor: Sendable {
         return bundleID
     }
 
-    /// After a click that moves the media to a time, the bar is read back, and clicked once more when it is not
-    /// there. A bar that cannot be read is taken at its word: there is nothing to check against.
-    private func confirmSeek(_ step: ActionStep, again: () async throws -> Void) async throws {
-        guard let target = ScreenIntentResolver.seekTarget(of: step.rationale),
-              case let .click(.point(point), _, _) = step.action else { return }
-        if try await barShows(target, at: point) { return }
-        try await again()
-        guard try await barShows(target, at: point) else { throw TargetResolutionError.seekUnconfirmed }
+    /// Where a step takes the media by its progress bar.
+    private struct BarGoal {
+        let second: Int
+        /// The place of the bar the click goes to.
+        let point: Point
+        /// A time said as such ("2 minutos"), not a place ("metade").
+        let isExact: Bool
+        /// The very start or the very end.
+        let isAnEnd: Bool
+        /// How long the media is, only when the bar itself says so: one that counts in hundredths is no clock to go by.
+        let total: Int?
+        /// How far from it the bar may be, in seconds: for a place, a hundredth of the media or two points of the bar.
+        let slack: Int
+
+        init?(of step: ActionStep, on bar: ScreenElement?) {
+            guard let bar, bar.role == .slider, let goal = ScreenIntentResolver.barGoal(of: step.rationale),
+                  case let .click(.point(point), _, _) = step.action else { return nil }
+            let total = ScreenIntentResolver.timeShown(by: bar, in: [bar])?.total
+            let secondsInAPoint = Double(total ?? 0) / max(bar.frame?.size.width ?? 0, 100)
+            self.point = point
+            self.total = total
+            second = goal
+            isExact = ScreenIntentResolver.seekTarget(of: step.rationale) != nil
+            isAnEnd = goal <= 1 || total.map { goal >= $0 - 1 } == true
+            slack = isExact ? seekTolerance : max(seekTolerance, (total ?? 0) / 100, Int(2 * secondsInAPoint)) + 1
+        }
+
+        func isReached(at second: Int) -> Bool { abs(second - self.second) <= slack }
+        /// For a click: a bar may have room at its ends, and a place then lands a little beside.
+        func isClicked(at second: Int) -> Bool {
+            abs(second - self.second) <= (isExact ? slack : max(slack, (total ?? 0) * 3 / 100))
+        }
     }
 
-    private func barShows(_ target: Int, at point: Point) async throws -> Bool {
+    private enum BarAnswer { case there, elsewhere, still }
+
+    /// A time forward or back on a bar that may hold the place of the last jump: the one of a browser's own player is not written
+    /// while it plays. One step of it and the same one back bring it up to date, and the click goes as far as asked from there.
+    private func fromWhereItIs(_ step: ActionStep, on bar: ScreenElement?, tracker: StepMetadataTracker) async throws -> ActionStep {
+        guard let bar, let seconds = ScreenIntentResolver.secondsFromHere(step.rationale),
+              case let .click(.point(point), button, count) = step.action, let frame = bar.frame,
+              let (before, total) = ScreenIntentResolver.timeShown(by: bar, in: [bar]), total > 0,
+              // With something over it, the other ways to the bar are tried, or none.
+              let live = try? await accessibility.pin(bar, at: point), let old = ScreenIntentResolver.position(of: live),
+              // At its end there is no step forward to take back: the one back would leave what is live behind.
+              old < total - Self.seekTolerance,
+              live.actions.contains("AXIncrement"), live.actions.contains("AXDecrement") else { return step }
+        try Task.checkCancellation()
+        await tracker.use(.accessibility)
+        try? await accessibility.perform("AXIncrement", on: live.id)
+        let there: Int?
+        do {
+            there = try await position(of: bar, reads: Self.valueReads) { $0 != old }
+        } catch {
+            await takeBack(on: live)
+            throw error
+        }
+        await takeBack(on: live)
+        guard let there, let now = try await position(of: bar, reads: Self.valueReads, when: { $0 != there }),
+              abs(now - before) > Self.seekTolerance else { return step }
+        let second = min(max(now + seconds, 0), total)
+        var upToDate = step
+        upToDate.action = .click(
+            target: .point(Point(x: frame.minX + frame.size.width * Double(second) / Double(total), y: point.y)), button: button, count: count)
+        upToDate.rationale = ScreenIntentResolver.seekRationale(to: second)
+        logBar("was old; the time is counted from where the media is")
+        return upToDate
+    }
+
+    /// The step back goes out whatever became of the request meanwhile: a "pare" leaves the media where it was.
+    private func takeBack(on bar: ScreenElement) async {
+        await Task { [accessibility] in try? await accessibility.perform("AXDecrement", on: bar.id) }.value
+    }
+
+    /// After a click that moves the media, the bar is read back, and for an exact time clicked once more when it did not
+    /// move. A bar that cannot be read is taken at its word: there is nothing to check against. Where a player answers for its
+    /// bar, what is drawn over them both is not known, and may have taken the first click: no second one goes there.
+    private func confirmSeek(_ step: ActionStep, on bar: ScreenElement?, again: () async throws -> Void) async throws {
+        guard let goal = BarGoal(of: step, on: bar) else { return }
+        var answer = try await barAnswer(to: goal, at: goal.point, of: bar)
+        if answer == .still, goal.isExact, (try? await accessibility.element(at: goal.point))?.role == .slider {
+            try await again()
+            answer = try await barAnswer(to: goal, at: goal.point, of: bar)
+        }
+        guard answer == .there else { throw TargetResolutionError.seekUnconfirmed }
+    }
+
+    private func barAnswer(to goal: BarGoal, at point: Point, of bar: ScreenElement?) async throws -> BarAnswer {
+        guard goal.isExact || goal.total != nil else { return .there }
+        let before = bar.flatMap(ScreenIntentResolver.position)
+        var (last, readings) = (before, 0)
         for _ in 0..<Self.seekReads {
-            guard let bar = try? await accessibility.element(at: point), bar.role == .slider,
-                  let now = ScreenIntentResolver.position(of: bar) else { return true }
-            if abs(now - target) <= Self.seekTolerance { return true }
+            var read = try? await accessibility.element(at: point)
+            // Something else answers there (hidden controls, an old answer): the bar itself says.
+            if read?.role != .slider, let bar { read = try? await accessibility.pin(bar) }
+            guard let read, read.role == .slider, let now = ScreenIntentResolver.position(of: read) else { return .there }
+            if goal.isClicked(at: now) { return .there }
+            // It went to another place and stays there: a second click would leave it there too.
+            readings = now == last && now != before ? readings + 1 : 0
+            if readings >= Self.settledReads, goal.total != nil { return .elsewhere }
+            last = now
             try await clock.sleep(for: Self.frontPoll)
         }
-        return false
+        return .still
     }
 
+    private static let settledReads = 4
     private static let seekReads = 20
     private static let seekTolerance = 3
 
@@ -885,6 +987,8 @@ public struct ActionExecutor: Sendable {
         textPlacement: TextPlacement? = nil,
         mayBreakTheLine: Bool = false,
         readsBackText: Bool = true,
+        mayHover: Bool = true,
+        deleting deletedItem: AskedDeletion.Item? = nil,
         style: ActionStyle,
         tracker: StepMetadataTracker,
         pointer: StepPointer
@@ -895,7 +999,8 @@ public struct ActionExecutor: Sendable {
             approvedTarget: approvedTarget,
             approvedDropTarget: approvedDropTarget,
             tracker: tracker,
-            pointer: pointer
+            pointer: pointer,
+            mayHover: mayHover
         )
 
         // Foreground mode acts in front of the screen so the person can see it. Background mode brings the
@@ -962,7 +1067,14 @@ public struct ActionExecutor: Sendable {
             try Task.checkCancellation()
             var text = asked, atOnce = false, byKeys = false, takesAway = false
             var lineBreak: KeyCombo? = Self.returnKey, cursor: CursorLeft?, wasSelected: TextPlacement?
-            if case let .instead(old, _)? = textPlacement, !text.isEmpty {
+            if case .instead("", _)? = textPlacement, !text.isEmpty {
+                guard !ControlCharacterPolicy.containsForbidden(text) else { throw TargetResolutionError.controlCharacter }
+                // A text that was all taken away goes back there, and only while nothing else is. Its lines were in this box.
+                guard try await fieldInFront(field, context: context).value?.allSatisfy(\.isWhitespace) == true else {
+                    throw VersaillesError.invalidInput(ExistingTextProtection.unseenTextReason)
+                }
+                if !mayBreakTheLine { lineBreak = Self.softReturnKey }
+            } else if case let .instead(old, _)? = textPlacement, !text.isEmpty {
                 guard !ControlCharacterPolicy.containsForbidden(text) else { throw TargetResolutionError.controlCharacter }
                 // A text that has lines got them there, with the key that a message box leaves for that. In any other, none is known.
                 if !mayBreakTheLine { lineBreak = [old, field.value ?? ""].contains(where: Self.hasLines) ? Self.softReturnKey : nil }
@@ -1016,8 +1128,10 @@ public struct ActionExecutor: Sendable {
                 await tracker.markEffectApplied()
                 return
             }
+            let key = await asThisMacTakesIt(combo, in: app)
+            try Task.checkCancellation()
             await tracker.use(.keys)
-            try await input.execute(.press(combo))
+            try await input.execute(.press(key))
             await tracker.markEffectApplied()
 
         case let .press(combo):
@@ -1028,7 +1142,8 @@ public struct ActionExecutor: Sendable {
             // Keystrokes go to whichever application is in front, not to the one that owns the element.
             try await bringTargetToFront(approvedTarget)
             _ = try await awaitFocus(focused, sameElement: acts, forKey: true)
-            // The wait for the focus can take long enough for another application to come forward.
+            // The wait for the focus can take long enough for another application to come forward, or another item to be chosen.
+            if let deletedItem { try await requireSame(deletedItem) }
             try await requireFront(approvedTarget)
             await tracker.use(.keys)
             try await input.execute(.press(combo))
@@ -1058,9 +1173,25 @@ public struct ActionExecutor: Sendable {
             await tracker.markEffectApplied()
 
         case let .performElementAction(elementID, name):
+            if let deletedItem { try await requireSame(deletedItem) }
             let element = try await pinElement(elementID, approvedTarget: approvedTarget)
             try Task.checkCancellation()
             await tracker.use(.accessibility)
+            if let titles = ItemDeletion.menuTitles(for: name) {
+                // The menu takes what is chosen now, which has to be the very item that was judged.
+                guard element.isSelected else { throw ApprovedElementError.changed(elementID, attribute: "selection") }
+                guard let menuCommand, let app = element.app ?? approvedApplication else {
+                    throw VersaillesError.unsupported("There is no menu to press")
+                }
+                switch await menuCommand.pressMenuItem(titledAnyOf: titles, in: app, timeout: ItemDeletion.menuTimeout) {
+                case .pressed: await tracker.markEffectApplied()
+                case .unconfirmed:
+                    await tracker.markEffectApplied()
+                    throw TargetResolutionError.actionUnconfirmed(elementID, action: name)
+                case .notPressed: throw VersaillesError.unsupported("The menu of the application has no command that deletes the chosen item")
+                }
+                return
+            }
             do {
                 try await accessibility.perform(name, on: element.id)
             } catch VersaillesError.timeout {
@@ -1246,7 +1377,7 @@ public struct ActionExecutor: Sendable {
                 point = free
                 break covered
             }
-            guard Self.revealsByHovering(primitive(point)) else { throw ApprovedElementError.covered(id) }
+            guard context.mayHover, Self.revealsByHovering(primitive(point)) else { throw ApprovedElementError.covered(id) }
             // Only a passive surface of the same app that holds the control (the video under its own progress
             // bar) is worth a hover; a button, a field or a dialog in front means the target is really covered.
             guard let hit, Self.mayHideControls(hit, over: element) else { throw ApprovedElementError.covered(id) }
@@ -1308,6 +1439,11 @@ public struct ActionExecutor: Sendable {
         }
     }
 
+    private static func isUnconfirmedSeek(_ error: any Error) -> Bool {
+        if case .seekUnconfirmed? = error as? TargetResolutionError { return true }
+        return false
+    }
+
     private static func isCover(_ error: any Error) -> Bool {
         if case .covered? = error as? ApprovedElementError { return true }
         if case .underWindow? = error as? TargetResolutionError { return true }
@@ -1325,24 +1461,185 @@ public struct ActionExecutor: Sendable {
     private static let barRead = Duration.milliseconds(25)
     private static let barReads = 12
 
-    /// Takes the media to `goal` seconds by the steps of its progress bar: the bar's own increment, or an arrow key with
+    /// The other ways to a place of the progress bar, each one only when the bar did not show the one before: another place
+    /// of the bar, clicked, then the bar's own value or steps, then the keys a slider takes. Throws `refusal`, or that the bar
+    /// is out of reach, with the media where it was.
+    private func reach(_ goal: BarGoal, on bar: ScreenElement, after refusal: any Error, context: StepContext) async throws {
+        guard case .covered? = refusal as? ApprovedElementError else {
+            // A bar that is no clock may be right where the click left it: nothing says so.
+            if Self.isUnconfirmedSeek(refusal), goal.total == nil { throw refusal }
+            var moved = false
+            do {
+                moved = try await moveMedia(by: bar, to: goal, leaps: Self.isUnconfirmedSeek(refusal), context: context)
+            } catch let error where Self.isUnconfirmedSeek(refusal) && !(error is CancellationError) && !Task.isCancelled {}
+            if !moved { throw refusal }
+            return
+        }
+        let point = goal.point
+        let cover = try? await accessibility.element(at: point)
+        // A dialog of the application itself is answered first.
+        guard cover.map(Self.isADialog) != true else { throw refusal }
+        if try await clickBeside(for: goal, on: bar, under: cover, context: context) { return }
+        if try await moveMedia(by: bar, to: goal, leaps: true, context: context) { return }
+        // Nothing moved. Controls that hide leave the bar in the tree, under the video: the pointer brings them back, once.
+        var hovering = context
+        hovering.mayHover = true
+        do {
+            try await mouse(.click(button: .left, at: point, count: 1), at: point, on: bar, pulse: true, context: hovering)
+        } catch where Self.isCover(error) {
+            guard await context.tracker.snapshot().effectApplied else { throw TargetResolutionError.barOutOfReach(bar.id) }
+            throw TargetResolutionError.seekUnconfirmed
+        }
+        await context.tracker.markEffectApplied()
+        guard try await barAnswer(to: goal, at: point, of: bar) == .there else { throw TargetResolutionError.seekUnconfirmed }
+        logBar("reached by=hover")
+    }
+
+    /// Clicks the bar beside what is over the place asked for, at the first one the hit test says is the bar's.
+    private func clickBeside(
+        for goal: BarGoal, on bar: ScreenElement, under cover: ScreenElement?, context: StepContext
+    ) async throws -> Bool {
+        guard let frame = (try? await accessibility.pin(bar))?.frame else { return false }
+        for place in PlayerControls.places(
+            beside: goal.point, on: frame, under: cover?.frame, mayMove: !goal.isExact && !goal.isAnEnd) {
+            try Task.checkCancellation()
+            do {
+                try await mouse(.click(button: .left, at: place, count: 1), at: place, on: bar, pulse: true, context: context)
+            } catch where Self.isCover(error) {
+                continue
+            }
+            await context.tracker.markEffectApplied()
+            guard try await barAnswer(to: goal, at: place, of: bar) == .there else { return false }
+            logBar("reached by=\(place.x == goal.point.x ? "height" : "side")")
+            return true
+        }
+        return false
+    }
+
+    private func logBar(_ line: String) { logSink?.log(.info, category: "ActionExecutor", "bar \(line)") }
+
+    /// The bar's own value, when it takes one and says how long the media is. Returns where the media is then, nil when it is
+    /// where it was.
+    private func write(_ goal: BarGoal, on live: ScreenElement, of bar: ScreenElement, from start: Int, context: StepContext) async throws -> Int? {
+        guard let total = goal.total, let value = ProgressBarKeys.value(for: goal.second, of: total, on: live) else { return nil }
+        await context.tracker.use(.accessibility)
+        // Whatever it answers, the bar says whether it took it.
+        try? await accessibility.setValue(value, on: live.id)
+        if let read = try await position(of: bar, reads: Self.valueReads, when: goal.isReached) {
+            await context.tracker.markEffectApplied()
+            logBar("reached by=value")
+            return read
+        }
+        guard let near = try await moved(bar, from: start) else { return nil }
+        await context.tracker.markEffectApplied()
+        return near
+    }
+
+    /// Far from where the media is: the keys a slider takes, with the focus on it, on a bar that says how long the media is.
+    /// Returns where the media is then, nil with the media where it was.
+    private func leap(on bar: ScreenElement, to goal: BarGoal, from start: Int, context: StepContext) async throws -> Int? {
+        guard let total = goal.total else { return nil }
+        do {
+            try await takeFocus(bar, context: context)
+        } catch let error where !(error is CancellationError) && !Task.isCancelled {
+            logBar("keys sent=no")
+            return nil
+        }
+        do {
+            let read = try await leapByKeys(bar, to: goal, total: total, from: start, context: context)
+            if read != nil { await context.tracker.markEffectApplied() }
+            return read
+        } catch let error where !(error is CancellationError) && !Task.isCancelled {
+            // Some keys went, and the focus or the front was lost: the media is somewhere on the way.
+            await context.tracker.markEffectApplied()
+            throw TargetResolutionError.seekUnconfirmed
+        }
+    }
+
+    /// Home or End first when that is nearer, one page and one arrow to learn how far each goes, then all the others together:
+    /// a bar may show the last of many keys a quarter of a second late.
+    private func leapByKeys(_ bar: ScreenElement, to goal: BarGoal, total: Int, from start: Int, context: StepContext) async throws -> Int? {
+        let first = ProgressBarKeys.first(from: start, to: goal.second, total: total)
+        if first != .page { try await press(first == .end ? "end" : "home", on: bar, context: context) }
+        if goal.isAnEnd {
+            guard let read = try await position(of: bar, when: goal.isReached) else { return try await moved(bar, from: start) }
+            logBar("reached by=keys count=1")
+            return read
+        }
+        let base = first == .home ? 0 : start
+        // The first page may be longer than what is left before the end: there it is tried backwards.
+        let forward = first == .home || goal.second > start && start + max(total / 10, ProgressBarSteps.far) < total - 1
+        try await press(forward ? "page-up" : "page-down", on: bar, context: context)
+        guard var now = try await position(of: bar, when: {
+            // After Home the old place may still show, then the start.
+            (first != .home || $0 < start - 1) && ProgressBarSteps.size(from: base, to: $0, forward: forward) != nil
+        }) else { return try await moved(bar, from: start) }
+        var page = abs(now - base)
+        try await press(forward ? "right" : "left", on: bar, context: context)
+        let before = now
+        let stepped = try await position(of: bar, when: { ProgressBarSteps.size(from: before, to: $0, forward: forward) != nil })
+        let step = stepped.flatMap { ProgressBarSteps.size(from: before, to: $0, forward: forward) }
+        now = stepped ?? now
+        var keys = (first == .home ? 1 : 0) + 2
+        // A place read before the controls came back was an old one, and the page measured from it is wrong: the second
+        // round goes by what the first one did.
+        for _ in 0..<2 {
+            let plan = ProgressBarKeys.plan(from: now, to: goal.second, page: ProgressBarKeys.whole(page, of: step), step: step, total: total)
+            guard let plan, plan != (0, 0) else { break }
+            for _ in 0..<abs(plan.pages) { try await press(plan.pages > 0 ? "page-up" : "page-down", on: bar, context: context) }
+            for _ in 0..<abs(plan.steps) { try await press(plan.steps > 0 ? "right" : "left", on: bar, context: context) }
+            keys += abs(plan.pages) + abs(plan.steps)
+            let from = now
+            if let read = try await position(of: bar, reads: Self.seekReads, when: goal.isReached) {
+                now = read
+                break
+            }
+            guard let read = try await moved(bar, from: from) else { break }
+            now = read
+            if plan.pages != 0 { page = max(abs(now - from - plan.steps * (step ?? 0)) / abs(plan.pages), 1) }
+        }
+        logBar("reached by=keys count=\(keys)")
+        return now
+    }
+
+    /// Where the media is now, nil when that is where it was.
+    private func moved(_ bar: ScreenElement, from start: Int) async throws -> Int? {
+        try await position(of: bar, reads: 1) { abs($0 - start) >= 2 }
+    }
+
+    private static let valueReads = 5
+
+    /// Takes the media to `goal` by the steps of its progress bar: the bar's own increment, or an arrow key with
     /// the focus on it. One step is sent, its size read, and the rest go together, never past what was asked. False with
-    /// the media where it was: the bar does not say or does not move, or the way is too long for steps.
-    private func moveMedia(by bar: ScreenElement, to goal: Int, context: StepContext) async throws -> Bool {
+    /// the media where it was: the bar does not say or does not move, or the way is too long for steps. `leaps`: the bar's
+    /// value is tried first, and a long way is made by the keys.
+    private func moveMedia(by bar: ScreenElement, to place: BarGoal, leaps: Bool, context: StepContext) async throws -> Bool {
+        let goal = place.second
         guard var live = try? await accessibility.pin(bar), let start = ScreenIntentResolver.position(of: live) else { return false }
         // Over the bar, what waits for an answer comes first, and a key could be meant for it.
         if let frame = live.frame, let cover = await accessibility.windowCover(over: live), !Self.mayGoAround(cover, on: frame) {
             return false
         }
-        var now = start
-        if abs(goal - now) > ProgressBarSteps.far {
+        var (now, isNearby) = (start, false)
+        if leaps, let read = try await write(place, on: live, of: bar, from: now, context: context) {
+            if place.isReached(at: read) { return true }
+            now = read
+            live = try await accessibility.pin(bar)
+        }
+        if leaps, place.isAnEnd || abs(goal - now) > ProgressBarSteps.far {
+            guard let read = try await leap(on: bar, to: place, from: now, context: context) else { return false }
+            if place.isReached(at: read) { return true }
+            guard abs(goal - read) <= ProgressBarSteps.far else { throw TargetResolutionError.seekUnconfirmed }
+            (now, isNearby) = (read, true)
+            live = try await accessibility.pin(bar)
+        } else if abs(goal - now) > ProgressBarSteps.far {
             guard let place = await freePlace(on: live, near: goal, from: now) else { return false }
             try await mouse(.click(button: .left, at: place.point, count: 1), at: place.point, on: bar, pulse: true, context: context)
             await context.tracker.markEffectApplied()
             guard let read = try await position(of: bar, when: { abs($0 - place.second) <= place.slack }) else {
                 throw TargetResolutionError.seekUnconfirmed
             }
-            now = read
+            (now, isNearby) = (read, true)
             live = try await accessibility.pin(bar)
         }
         if abs(goal - now) <= 1 { return true }
@@ -1366,8 +1663,8 @@ public struct ActionExecutor: Sendable {
         case .takeBack:
             try await step(live, of: bar, forward: !forward, context: context)
             logSink?.log(.info, category: "ActionExecutor", "bar steps size=\(size) taken back")
-            // After the click on the bar this is as near as its steps go.
-            return await context.tracker.snapshot().effectApplied
+            // After the click on the bar, or the keys, this is as near as its steps go.
+            return isNearby
         case let .go(more):
             await context.tracker.markEffectApplied()
             for _ in 0..<more {
@@ -1398,8 +1695,8 @@ public struct ActionExecutor: Sendable {
     }
 
     /// Reads the bar until it says what is expected; nil when it does not in time, or no longer can be read.
-    private func position(of bar: ScreenElement, when expected: (Int) -> Bool) async throws -> Int? {
-        for read in 0..<Self.barReads {
+    private func position(of bar: ScreenElement, reads: Int = barReads, when expected: (Int) -> Bool) async throws -> Int? {
+        for read in 0..<reads {
             if read > 0 { try await clock.sleep(for: Self.barRead) }
             try Task.checkCancellation()
             guard let live = try? await accessibility.pin(bar), let now = ScreenIntentResolver.position(of: live) else { return nil }
@@ -1423,6 +1720,11 @@ public struct ActionExecutor: Sendable {
                 // Offered and refused: the key.
             }
         }
+        try await takeFocus(bar, context: context)
+        try await press(forward ? "right" : "left", on: bar, context: context)
+    }
+
+    private func takeFocus(_ bar: ScreenElement, context: StepContext) async throws {
         try await bringTargetToFront(bar)
         var focused = try await accessibility.pin(bar)
         if !(await holdsFocus(focused)) {
@@ -1435,10 +1737,15 @@ public struct ActionExecutor: Sendable {
             }
         }
         guard await holdsFocus(focused) else { throw TargetResolutionError.focusMoved(bar.id) }
+    }
+
+    /// A key for the bar, only while it holds the focus and its application is in front.
+    private func press(_ key: String, on bar: ScreenElement, context: StepContext) async throws {
+        guard await holdsFocus(try await accessibility.pin(bar)) else { throw TargetResolutionError.focusMoved(bar.id) }
         try await requireFront(bar)
         try Task.checkCancellation()
         await context.tracker.use(.keys)
-        try await input.execute(.press(KeyCombo(key: forward ? "right" : "left")))
+        try await input.execute(.press(KeyCombo(key: key)))
     }
 
     /// How long a hover gets to bring hidden controls back before the click is checked again.
@@ -1447,13 +1754,17 @@ public struct ActionExecutor: Sendable {
     /// The thing hit is a passive surface (a group, an image, a video, a scroll area) of the approved element's
     /// own app, and it holds the approved element: what players and toolbars draw their hidden controls over.
     static func mayHideControls(_ hit: ScreenElement, over approved: ScreenElement) -> Bool {
-        guard [.group, .image, .other, .scrollArea].contains(hit.role),
-              !["AXSheet", "AXWindow", "AXDialog"].contains(hit.rawRole),
-              !["AXDialog", "AXSystemDialog", "AXFloatingWindow"].contains(hit.subrole ?? "") else { return false }
+        guard [.group, .image, .other, .scrollArea].contains(hit.role), !isADialog(hit) else { return false }
         if let hitApp = hit.app?.pid, let approvedApp = approved.app?.pid, hitApp != approvedApp { return false }
         guard let outer = hit.frame, let inner = approved.frame else { return false }
         return outer.minX <= inner.minX && outer.minY <= inner.minY
             && outer.maxX >= inner.maxX && outer.maxY >= inner.maxY
+    }
+
+    private static func isADialog(_ hit: ScreenElement) -> Bool {
+        ["AXSheet", "AXWindow", "AXDialog"].contains(hit.rawRole)
+            || ["AXDialog", "AXSystemDialog", "AXFloatingWindow"].contains(hit.subrole ?? "")
+            || hit.subrole?.hasPrefix("AXApplicationAlert") == true || hit.subrole == "AXApplicationDialog"
     }
 
     /// A click (no button held, nothing dragged): hovering first changes nothing the person did not ask for.
@@ -1863,6 +2174,34 @@ public struct ActionExecutor: Sendable {
         ["return", "enter", "space", "delete", "forward-delete"].contains(combo.key.lowercased())
     }
 
+    /// The start and the end of a text, asked for with the keys of other systems: Command or Control with Home or End. In a text of a Mac
+    /// those only scroll, so the cursor stays where it was and what is typed next goes in there. The ones that move it have the arrows. A
+    /// sheet, a list and a page take the others as they come, a shell goes to its marks with the arrows and the file manager opens what is
+    /// selected. In a box with nothing in it the arrow may be for the last message sent. With no answer about the focus, nobody knows which it is.
+    private func asThisMacTakesIt(_ combo: KeyCombo, in app: AppRef) async -> KeyCombo {
+        guard let arrow = ["home": "up", "end": "down"][combo.key], !combo.modifiers.isDisjoint(with: [.command, .control]),
+              !combo.modifiers.contains(.option), !KnownApplications.isTerminal(app.bundleID), app.bundleID?.lowercased() != "com.apple.finder",
+              let focused = await focusedNow(in: app), focused.role != .comboBox, Self.takesText(focused),
+              focused.value?.contains(where: { !$0.isWhitespace }) == true, !Self.isOfACell(focused) else { return combo }
+        return (try? KeyCombo(
+            key: Self.movesWithHomeAndEnd(app) ? combo.key : arrow, modifiers: combo.modifiers.subtracting([.control]).union([.command]))) ?? combo
+    }
+
+    /// Whether a box is where a cell of a sheet is written, called by its place: "B12", "Célula AA7".
+    private static func isOfACell(_ box: ScreenElement) -> Bool {
+        [box.title, box.label, box.help].contains { name in
+            name?.split(separator: " ").last.map { $0.wholeMatch(of: /[A-Z]{1,3}[1-9][0-9]*/) != nil } == true
+        }
+    }
+
+    private func focusedNow(in app: AppRef) async -> ScreenElement? { try? await accessibility.focusedElementNow(in: app) }
+
+    /// Applications that move the cursor with Command and End, and do something else with the arrows: the next paragraph, the source of a name.
+    private static func movesWithHomeAndEnd(_ app: AppRef) -> Bool {
+        guard let id = app.bundleID?.lowercased() else { return false }
+        return id == "com.microsoft.word" || id == "com.google.android.studio" || id.hasPrefix("com.jetbrains.")
+    }
+
     private static func takesText(_ element: ScreenElement) -> Bool {
         [.textField, .textArea, .comboBox].contains(element.role)
             || ["AXTextField", "AXTextArea", "AXComboBox", "AXSearchField"].contains(element.rawRole)
@@ -2042,7 +2381,7 @@ public struct ActionExecutor: Sendable {
         await context.tracker.use(.keys)
         try await input.execute(.press(Self.documentEndKey))
         await context.tracker.markEffectApplied()
-        let isNew = switch placement { case .ownLine, .unlessThere, .afterSelected, .apart: true; case .replacing, .instead, .after, .beside, .atTop, .cursor: false }
+        let isNew = switch placement { case .ownLine, .unlessThere, .afterSelected, .apart, .atEnd: true; case .replacing, .instead, .after, .beside, .atTop, .cursor: false }
         return TextSelection(range: 0..<0, before: isNew ? "\n" : "\n\n", foundText: false)
     }
 
@@ -2209,6 +2548,9 @@ public struct ActionExecutor: Sendable {
     /// The same, by another window: the pointer over the target would bring nothing back.
     static func isUnderWindow(_ reason: String) -> Bool { reason.hasPrefix(coveredReason + byWindow) }
     private static let byWindow = " by another window"
+    /// The same, on a progress bar that the pointer, its own steps and the keyboard did not move either.
+    static func isOutOfReach(_ reason: String) -> Bool { reason.hasPrefix(coveredReason + everyWayTried) }
+    private static let everyWayTried = ", and nothing else moved the bar"
 
     /// Whether `reason` is the failure of `confirmWritten`.
     static func isTextNotKept(_ reason: String) -> Bool {
@@ -2475,6 +2817,32 @@ public struct ActionExecutor: Sendable {
         return try await accessibility.pin(approvedTarget)
     }
 
+    /// Fails unless what is about to be deleted is still what was judged: the line still says what it said and, for what takes whatever is chosen,
+    /// that line is chosen, with no other. Only those few elements are asked.
+    private func requireSame(_ item: AskedDeletion.Item) async throws {
+        if let list = item.list {
+            let isInSight = item.firstText == nil
+            switch await accessibility.selection(in: list) {
+            case let .items(count, first)?:
+                // A list that says nothing is chosen, with a line that is, speaks of something else.
+                guard count == item.count || count == 0 && isInSight, isInSight || ElementIdentity.isSameValue(item.firstText, first, approvedIsRedacted: true) else {
+                    throw ApprovedElementError.changed(list.id, attribute: "selection")
+                }
+            default:
+                guard isInSight else { throw ApprovedElementError.changed(list.id, attribute: "selection") }
+            }
+        }
+        if let line = item.line {
+            guard try await accessibility.pin(line).isSelected else { throw ApprovedElementError.changed(line.id, attribute: "selection") }
+        }
+        var changed = 0
+        for (place, text) in item.texts.enumerated() {
+            if let live = try? await accessibility.pin(text), ElementIdentity.isSameValue(text.value, live.value, approvedIsRedacted: true) { continue }
+            changed += 1
+            guard place > 0, changed <= item.mayChange else { throw ApprovedElementError.changed(text.id, attribute: "text of the item") }
+        }
+    }
+
     private func pinEnabledElement(_ id: ElementID, approvedTarget: ScreenElement?) async throws -> ScreenElement {
         let element = try await pinElement(id, approvedTarget: approvedTarget)
         guard element.isEnabled else {
@@ -2525,6 +2893,8 @@ public struct ActionExecutor: Sendable {
             switch resolutionError {
             case let .underWindow(id, _):
                 return "\(coveredReason)\(byWindow): \(id.rawValue)"
+            case let .barOutOfReach(id):
+                return "\(coveredReason)\(everyWayTried): \(id.rawValue)"
             case let .targetNotApproved(id):
                 return "Element was not approved for this action: \(id.rawValue)"
             case let .clickNotSent(id, action, reason):

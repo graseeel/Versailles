@@ -224,6 +224,13 @@ public struct TurnRouterEngine: TurnRouting, Sendable {
             }
         }
 
+        // "Apaga essa nota": the item and what deletes it are on the screen (`ItemDeletion`).
+        if fast.route != .ignore, !fast.stop, fast.intent == nil, fast.actions.isEmpty,
+           let step = itemDeletionStep(transcript, on: snapshot, calling: context.chosenName, knowsItsName: true, generation: context.snapshotGeneration) {
+            metrics.totalDuration = started.duration(to: clock.now)
+            return .steps([step], metrics: metrics, route: .local)
+        }
+
         // A sum for the calculator asked for by name is typed there.
         if fast.route != .ignore, !fast.stop,
            let request = CalculatorRequest.read(transcript.text, locale: transcript.locale) {
@@ -240,7 +247,7 @@ public struct TurnRouterEngine: TurnRouting, Sendable {
 
         // A search and then an order on its results: the search page opens now and the loop goes on (`SearchThenOrder`).
         if fast.route != .ignore, !fast.stop, fast.intent == nil, fast.clarification == nil,
-           let page = searchPage(before: transcript, fast: fast, on: snapshot),
+           let page = searchPage(before: transcript, fast: fast, on: snapshot, opened: Self.lastOpened(context.earlier)),
            SearchThenOrder(page: page, request: transcript.text) != nil {
             let action = Action.openURL(page)
             let step = ActionStep(
@@ -293,19 +300,47 @@ public struct TurnRouterEngine: TurnRouting, Sendable {
             )
         }
 
-        // Something to play, named: the video search opens now and the loop presses the result (`PlayByName`).
-        if fast.route != .ignore, !fast.stop, fast.intent == nil, fieldTyping?.isCertain != true,
-           let play = PlayByName.read(transcript, front: snapshot?.app, windowTitle: snapshot?.windowTitle),
-           play.covers(fast.actions),
-           play.namesTheKind || snapshot.map({ !play.isOnScreen($0) }) == true {
-            let action = Action.openURL(play.page)
-            let step = ActionStep(
-                id: UUID(), action: action, rationale: PlayByName.rationale, origin: .fastPath,
-                provenance: Self.provenance(for: action, snapshot: snapshot,
-                                            snapshotGeneration: context.snapshotGeneration)
-            )
+        // "Dá play no vídeo da Ana", "o de baixo em tela cheia": of the posts in sight, the one with it. Before a search by the same words.
+        if fast.route != .ignore, !fast.stop, let decision = videoDecision(transcript, snapshot: snapshot, context: context, metrics: metrics, started: started) {
+            return decision
+        }
+
+        // "Toca a 3", with videos in sight: the third of them. With none, a number is a name as any other.
+        if fast.route != .ignore, !fast.stop, fast.intent == nil, fast.actions.isEmpty, fieldTyping?.isCertain != true, let snapshot,
+           let step = numberedStep(transcript, on: snapshot, generation: context.snapshotGeneration) {
             metrics.totalDuration = started.duration(to: clock.now)
             return .steps([step], metrics: metrics, route: .local)
+        }
+
+        // Something to play, named or pointed at: the one the page in front lists is pressed. With none there, the video search
+        // opens now and the loop presses the result (`PlayByName`).
+        if fast.route != .ignore, !fast.stop, fast.intent == nil, fieldTyping?.isCertain != true,
+           let play = PlayByName.read(transcript, front: snapshot?.app, windowTitle: snapshot?.windowTitle),
+           play.covers(fast.actions) {
+            if let snapshot, let decision = try await shownDecision(
+                play, transcript, on: snapshot, screenImage: screenImage, context: context, metrics: metrics, started: started) {
+                return decision
+            }
+            if play.isPointed, generator != nil {
+                // In view, and in no list that can be read: the model looks for it. No search is opened.
+                metrics.usedPlannerFallback = true
+                return try await plannerDecision(
+                    transcript: transcript, snapshot: snapshot, screenImage: screenImage,
+                    screenImageFrameInPoints: screenImageFrameInPoints ?? context.screenImageFrameInPoints,
+                    context: context, prefetched: nil, draft: draft,
+                    metrics: &metrics, started: started, clock: clock
+                )
+            }
+            if let page = play.page, play.namesTheKind || snapshot.map({ !play.isOnScreen($0) }) == true {
+                let action = Action.openURL(page)
+                let step = ActionStep(
+                    id: UUID(), action: action, rationale: PlayByName.rationale, origin: .fastPath,
+                    provenance: Self.provenance(for: action, snapshot: snapshot,
+                                                snapshotGeneration: context.snapshotGeneration)
+                )
+                metrics.totalDuration = started.duration(to: clock.now)
+                return .steps([step], metrics: metrics, route: .local)
+            }
         }
 
         // "continua rolando pra baixo até eu falar pare": the loop repeats the step; no model is asked.
@@ -402,6 +437,15 @@ public struct TurnRouterEngine: TurnRouting, Sendable {
                 metrics: &metrics, started: started, clock: clock
             )
 
+        case .local where typesIntoNoField(fast, on: snapshot, context: context):
+            metrics.usedPlannerFallback = true
+            return try await plannerDecision(
+                transcript: transcript, snapshot: snapshot, screenImage: screenImage,
+                screenImageFrameInPoints: screenImageFrameInPoints ?? context.screenImageFrameInPoints,
+                context: context, prefetched: nil, draft: draft,
+                metrics: &metrics, started: started, clock: clock
+            )
+
         case .local:
             let actions: [Action]
             if let speculated,
@@ -420,12 +464,14 @@ public struct TurnRouterEngine: TurnRouting, Sendable {
             }
             let steps = actions.enumerated().map { index, action in
                 let kind = index < fast.actionItemKinds.count ? fast.actionItemKinds[index] : nil
-                return ActionStep(
+                var step = ActionStep(
                     id: UUID(), action: action,
                     rationale: kind.map { ActionStep.newItemRationale(for: $0) },
                     origin: .fastPath,
                     provenance: Self.provenance(for: action, snapshot: snapshot, snapshotGeneration: context.snapshotGeneration)
                 )
+                step.textPlacement = fast.textPlacement
+                return step
             }
             metrics.totalDuration = started.duration(to: clock.now)
             return .steps(steps, metrics: metrics, route: .local)
@@ -457,7 +503,7 @@ public struct TurnRouterEngine: TurnRouting, Sendable {
         case .planner:
             // An ordinal the screen settles ("clica no segundo resultado") or a search ("pesquisa X") closes here,
             // without a model. Anything less than clear goes on as before.
-            if let local = localScreenSteps(transcript, on: snapshot, generation: context.snapshotGeneration) {
+            if let local = localScreenSteps(transcript, on: snapshot, generation: context.snapshotGeneration, earlier: context.earlier) {
                 metrics.totalDuration = started.duration(to: clock.now)
                 return .steps(local, metrics: metrics, route: .local)
             }
@@ -492,7 +538,7 @@ public struct TurnRouterEngine: TurnRouting, Sendable {
         case .decision:
             // An ordinal the screen settles ("clica no segundo resultado") or a search ("pesquisa X") closes here,
             // without a model. Anything less than clear goes on as before.
-            if let local = localScreenSteps(transcript, on: snapshot, generation: context.snapshotGeneration) {
+            if let local = localScreenSteps(transcript, on: snapshot, generation: context.snapshotGeneration, earlier: context.earlier) {
                 metrics.totalDuration = started.duration(to: clock.now)
                 return .steps(local, metrics: metrics, route: .local)
             }
@@ -579,11 +625,14 @@ public struct TurnRouterEngine: TurnRouting, Sendable {
 
     /// The steps of a request that needs no model: an ordinal the screen settles, or a search that names no site.
     func localScreenSteps(
-        _ transcript: Transcript, on snapshot: AccessibilitySnapshot?, generation: UInt64?
+        _ transcript: Transcript, on snapshot: AccessibilitySnapshot?, generation: UInt64?,
+        earlier: [RecentConversation.Exchange] = []
     ) -> [ActionStep]? {
-        if let query = fastPath.webSearchQuery(in: transcript) {
+        let opened = Self.lastOpened(earlier)
+        if let query = fastPath.webSearchQuery(in: transcript) ?? siteOnlyQuery(transcript, on: snapshot, opened: opened) {
             switch WebSearchRouting.place(
-                for: query, utterance: transcript.text, asksForTheWeb: fastPath.asksForTheWeb(transcript), on: snapshot) {
+                for: query, utterance: transcript.text, asksForTheWeb: fastPath.asksForTheWeb(transcript), opened: opened,
+                on: snapshot) {
             case let .page(page)?:
                 let action = Action.openURL(page)
                 return [ActionStep(
@@ -596,6 +645,32 @@ public struct TurnRouterEngine: TurnRouting, Sendable {
         }
         return dictationSteps(transcript, on: snapshot, generation: generation)
             ?? decisionBatchBuilder.localSteps(transcript: transcript, snapshot: snapshot, snapshotGeneration: generation)
+    }
+
+    /// "Procura um fone", "busca a Marina": a search only where a site in front takes it, or what no site has, and only from who called
+    /// for it. "Busca o Pedro na natação" is said to somebody in the room, and an open microphone hears that too.
+    private func siteOnlyQuery(_ transcript: Transcript, on snapshot: AccessibilitySnapshot?, opened: URL?) -> String? {
+        guard let snapshot, let site = SearchSites.site(inFrontOf: snapshot),
+              let query = fastPath.webSearchQuery(in: transcript, onSite: true), isCalled(transcript, for: query),
+              SearchSites.takes(site, query: query, utterance: transcript.text, justOpened: opened.map(site.isAt) == true)
+                || SearchSites.isOfTheWeb(query) else { return nil }
+        return query
+    }
+
+    /// Said after the name, the shortcut or in the field, or in a conversation the person opened: there, after its first words, "o Pedro" may
+    /// be somebody in the room. That the words sound like a request (`Transcript.isJudgedRequest`) calls nobody.
+    private func isCalled(_ transcript: Transcript, for query: String) -> Bool {
+        transcript.origin.isDeliberate
+            || transcript.conversation == .silence && !(transcript.isJudgedRequest && SearchSites.namesSomebody(query))
+            || Addressing.stripWake(
+                normalized: TextNormalizer.normalize(transcript.text), original: transcript.text, config: fastPath.config).hasWakeWord
+    }
+
+    /// The page the request just before this one opened, by the line of its step.
+    private static func lastOpened(_ earlier: [RecentConversation.Exchange]) -> URL? {
+        guard case let .did(steps)? = earlier.last?.outcome,
+              let line = steps.last(where: { $0.hasPrefix("open-url ") }) else { return nil }
+        return line.dropFirst("open-url ".count).split(separator: " ").first.flatMap { URL(string: String($0)) }
     }
 
     func reportOrdinal(_ transcript: Transcript, on snapshot: AccessibilitySnapshot?) {
@@ -625,10 +700,75 @@ public struct TurnRouterEngine: TurnRouting, Sendable {
                           provenance: Self.provenance(for: action, snapshot: snapshot, snapshotGeneration: generation))
     }
 
+    /// The one of the videos in sight that "a 3" or "número 2" says, counted as "o terceiro vídeo" is, or else as they are read. Nil with no
+    /// list of them, or a shorter one.
+    func numberedStep(_ transcript: Transcript, on snapshot: AccessibilitySnapshot, generation: UInt64?) -> ActionStep? {
+        guard let number = OrdinalReference.number(alone: transcript.text) else { return nil }
+        let shown = ShownByName(snapshot), items = shown.items
+        // A card that may be no video is not pressed for one, nor is a video where the page lists something else.
+        guard items.count >= max(number, 2), shown.isTheList, items.allSatisfy(\.isSure), !OrdinalTargeting.isInDoubt(number, on: snapshot) else { return nil }
+        if let step = ordinalStep(OrdinalReference(position: number, noun: .video), on: snapshot, generation: generation) { return step }
+        let action = Action.click(target: .element(items[number - 1].element.id), button: .left, count: 1)
+        return ActionStep(id: UUID(), action: action, origin: .planner,
+                          provenance: Self.provenance(for: action, snapshot: snapshot, snapshotGeneration: generation))
+    }
+
+    /// The one of the videos and songs in view that `play` names, pressed; or the question of which. Nil when the page lists none
+    /// that may be it.
+    private func shownDecision(
+        _ play: PlayByName, _ transcript: Transcript, on snapshot: AccessibilitySnapshot, screenImage: ImagePayload?,
+        context: RouterSessionContext, metrics: RoutingMetrics, started: ContinuousClock.Instant
+    ) async throws -> RouteDecision? {
+        guard play.mayBeListed(on: snapshot) else { return nil }
+        let shown = ShownByName(snapshot)
+        var metrics = metrics, pressed: (item: ShownByName.Item, route: RouterRouteKind)?
+        let found = shown.find(play), offer = shown.offer(for: play)
+        if case let .one(item) = found {
+            pressed = (item, .local)
+        } else if offer == nil {
+            return nil
+        } else if found == .none, let item = try await itemPointedAt(shown.items, by: transcript, screenImage: screenImage, context: context, metrics: &metrics) {
+            pressed = (item, .decision)
+        }
+        metrics.totalDuration = started.duration(to: ContinuousClock().now)
+        guard let pressed else { return .unableToDecide(message: offer?.question() ?? "", metrics: metrics) }
+        let action = Action.click(target: .element(pressed.item.element.id), button: .left, count: 1)
+        let step = ActionStep(id: UUID(), action: action, rationale: PlayByName.shownRationale, origin: .planner,
+                              provenance: Self.provenance(for: action, snapshot: snapshot, snapshotGeneration: context.snapshotGeneration))
+        return .steps([step], metrics: metrics, route: pressed.route)
+    }
+
+    /// Asked of the decision model once, with the picture of the screen, only when the person pointed and nothing in view sounds
+    /// like what was heard. Nil when it is not sure, does not answer in the time any decision has, or there is none.
+    private func itemPointedAt(
+        _ items: [ShownByName.Item], by transcript: Transcript, screenImage: ImagePayload?, context: RouterSessionContext,
+        metrics: inout RoutingMetrics
+    ) async throws -> ShownByName.Item? {
+        guard let provider = decisionProvider else { return nil }
+        let image = await sendable(decisionScreenImage(screenImage), context.pictureCheck)
+        let request = decisionBatchBuilder.makePointedRequest(transcript, among: items, screenImage: image)
+        let info = DecisionCallReport.imageSummary(for: request)
+        let asked = decisionClock.now()
+        var outcome = DecisionCallReport.Outcome.ok, response: DecisionResponse?
+        do {
+            response = try await withDecisionTimeout(provider: provider, request: request)
+        } catch {
+            metrics.decisionTimedOut = error is RoutingTimeout
+            outcome = Task.isCancelled ? .cancelled : error is RoutingTimeout ? .timedOut : .failed(TextModelCallReport.kind(of: error))
+        }
+        let elapsed = decisionClock.now() - asked
+        metrics.decisionDuration = elapsed
+        onDecisionCall?(DecisionCallReport(
+            providerID: provider.id.rawValue, model: response?.usage.model, duration: elapsed, hasImage: info.hasImage,
+            imageBytes: info.bytes, imageWidth: info.width, imageHeight: info.height, outcome: outcome))
+        try Task.checkCancellation()
+        return response.flatMap { decisionBatchBuilder.pointedItem(from: $0, among: items) }
+    }
+
     /// The search results a request with a second order asks for first: of a site of the table, or of the web when
     /// no site is named and the screen has no search of its own for it. Nil for any other request.
     private func searchPage(
-        before transcript: Transcript, fast: FastPathDecision, on snapshot: AccessibilitySnapshot?
+        before transcript: Transcript, fast: FastPathDecision, on snapshot: AccessibilitySnapshot?, opened: URL?
     ) -> URL? {
         guard let split = NextOrder.split(transcript.text) else { return nil }
         if fast.actions.count == 1, case let .openURL(page) = fast.actions[0] { return page }
@@ -638,7 +778,7 @@ public struct TurnRouterEngine: TurnRouting, Sendable {
         head.text = split.head
         guard let query = fastPath.webSearchQuery(in: head),
               case let .page(page) = WebSearchRouting.place(
-                for: query, utterance: head.text, asksForTheWeb: fastPath.asksForTheWeb(head), on: snapshot) else { return nil }
+                for: query, utterance: head.text, asksForTheWeb: fastPath.asksForTheWeb(head), opened: opened, on: snapshot) else { return nil }
         return page
     }
 
@@ -1168,7 +1308,7 @@ public struct TurnRouterEngine: TurnRouting, Sendable {
         // the coordinator's element-reference validation treats
         // generation-0 provenance as cannot-freshness-check (fail-closed in
         // the gate), never as clean evidence.
-        let parser = planParser.answering(generationRequest, imageFrameInPoints: screenImageFrameInPoints)
+        let parser = planParser.answering(generationRequest, to: transcript.text, imageFrameInPoints: screenImageFrameInPoints)
         let stream = parser.parse(
             guardedGeneration(generator, generationRequest, round: 0, isInDoubt: transcript.goesOn == .perhaps),
             snapshot: snapshot,
@@ -1480,8 +1620,8 @@ extension TurnRouterEngine: TurnRouter, EarlyRoundPlanning {
         guard let snapshot = context.snapshot else { return nil }
         recordPlannerText(transcript)
         let request = await roundRequest(transcript: transcript, snapshot: snapshot, context: context, for: generator)
-        let parser = planParser.answering(request, imageFrameInPoints: context.screenImageFrameInPoints)
-        let ask = { @Sendable in guardedGeneration(generator, request, round: context.iteration) }
+        let parser = planParser.answering(request, to: transcript.text, imageFrameInPoints: context.screenImageFrameInPoints)
+        let ask = { @Sendable in guardedGeneration(generator, request, round: context.iteration, isInDoubt: context.isInDoubt) }
         return parser.parse(
             context.earlyRound?.take(for: request, on: snapshot, orElse: ask) ?? ask(),
             snapshot: snapshot, snapshotGeneration: context.snapshotGeneration ?? 0
@@ -1578,7 +1718,7 @@ extension TurnRouterEngine: TurnRouter, EarlyRoundPlanning {
                 partialText: text,
                 historyCount: context.history.count,
                 events: events,
-                parser: planParser.answering(request, imageFrameInPoints: context.screenImageFrameInPoints),
+                parser: planParser.answering(request, to: text, imageFrameInPoints: context.screenImageFrameInPoints),
                 snapshot: snapshot,
                 snapshotGeneration: context.snapshotGeneration
             )
@@ -1615,17 +1755,18 @@ extension TurnRouterEngine: TurnRouter, EarlyRoundPlanning {
             return fast.route == .planner ? .noScreen : .localRoute
         case let .probableRoute(prepared):
             guard prepared.route == .planner || prepared.route == .decision else { return .localRoute }
-            // A named thing to play needs no model, so no call is started while the name is still being said.
-            guard PlayByName.read(transcript, front: context.snapshot?.app,
-                                  windowTitle: context.snapshot?.windowTitle) == nil else { return .localRoute }
+            // A named thing to play needs no model, so no call is started while the name is still being said. One that is only
+            // looked for in view may still need it.
+            if let play = PlayByName.read(transcript, front: context.snapshot?.app, windowTitle: context.snapshot?.windowTitle),
+               play.page != nil || play.isPointed { return .localRoute }
             guard let snapshot = context.snapshot else { return .noScreen }
             // A compound request ("abre o Notas e …") first runs its local step and plans the rest from the screen
             // it leaves; an ordinal or a page's own search closes on the screen; a plain web search with nothing
             // readable in front opens in the browser. A draft of any of them would be paid for and thrown away.
             guard transcript.mentionedApplications.isEmpty,
                   evaluate(partial: transcript, context: context).actions.isEmpty,
-                  localScreenSteps(transcript, on: snapshot, generation: context.snapshotGeneration) == nil,
-                  windowSteps(transcript, on: snapshot) == nil,
+                  localScreenSteps(transcript, on: snapshot, generation: context.snapshotGeneration, earlier: context.earlier) == nil,
+                  windowSteps(transcript, on: snapshot) == nil, itemDeletionStep(transcript, on: snapshot, generation: nil) == nil,
                   !typesIntoAField(transcript, evaluate(partial: transcript, context: context), on: snapshot),
                   !snapshot.elements.isEmpty || SearchSites.webSearchPage(forUtterance: transcript.text) == nil else {
                 return .localRoute
@@ -1722,16 +1863,20 @@ public struct ScreenIntentReport: Hashable, Sendable {
         case planner
         /// Settled with the app's own tab search, with this many rows answering to the name.
         case tabSearch
+        /// None of these is what was meant, or it has no such control: left to the ways that come after.
+        case left
     }
 
     public var kind: String
     public var outcome: Outcome
     public var candidates: Int
     public var duration: Duration
+    /// Which of them and by what, or why none: numbers and fixed words, never the screen's.
+    public var detail: String? = nil
 
     public var logLine: String {
         let ms = Int((Double(duration.components.seconds) * 1000 + Double(duration.components.attoseconds) / 1e15).rounded())
-        return "screen intent kind=\(kind) outcome=\(outcome.rawValue) candidates=\(candidates) ms=\(ms)"
+        return "screen intent kind=\(kind) outcome=\(outcome.rawValue) candidates=\(candidates) ms=\(ms)" + (detail.map { " \($0)" } ?? "")
     }
 
     static func kind(of intent: ScreenIntent) -> String {
@@ -1759,7 +1904,7 @@ extension TurnRouterEngine {
     /// decision model when two controls fit alike. Nil when the intent is not a one-shot screen command
     /// (continuous scrolling has its own runner).
     func screenIntentDecision(
-        _ intent: ScreenIntent,
+        _ said: ScreenIntent,
         transcript: Transcript,
         snapshot: AccessibilitySnapshot?,
         screenImage: ImagePayload?,
@@ -1770,6 +1915,7 @@ extension TurnRouterEngine {
     ) async throws -> RouteDecision? {
         let clock = ContinuousClock()
         var metrics = initial
+        let intent = ScreenIntentResolver.asked(said, by: transcript, on: snapshot, audioPlaying: context.audioPlaying)
         let kind = ScreenIntentReport.kind(of: intent)
         func report(_ outcome: ScreenIntentReport.Outcome, candidates: Int = 0) {
             onScreenIntent?(ScreenIntentReport(kind: kind, outcome: outcome, candidates: candidates,
@@ -1798,6 +1944,7 @@ extension TurnRouterEngine {
 
         switch ScreenIntentResolver().resolve(intent, on: snapshot, audioPlaying: context.audioPlaying,
                                               namesWhatIsHeard: FastPathEngine().namesWhatIsHeard(transcript),
+                                              namesWhatIsSeen: FastPathEngine().namesWhatIsSeen(transcript),
                                               namesTheMedia: FastPathEngine().namesTheMedia(transcript),
                                               mediaPosition: context.mediaPosition) {
         case .notScreenResolvable:

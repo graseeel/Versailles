@@ -64,8 +64,6 @@ WakeStatusModel.tryAgain(): V34
 UnwrittenName: V27
 
 [9 what is seen]
-ConfirmationRequest.step: A16
-ConfirmationRequest.summary: A16
 
 [10a providers and accounts]
 

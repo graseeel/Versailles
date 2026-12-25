@@ -91,6 +91,35 @@ struct WindowsOverlayConfirmationTests {
         #expect(await task.value == false)
     }
 
+    @Test("what the Mac refuses to ask is not asked")
+    func refusesWhatTheMacRefuses() async {
+        var blocked = makeRequest(), empty = makeRequest()
+        blocked.step.risk = .blocked
+        empty.summary = "  "
+        for request in [blocked, empty] {
+            let overlay = WindowsOverlay(headless: true)
+            let asked = Task { await overlay.requestConfirmation(request) }
+            await waitForPending(overlay)
+            overlay.resolveConfirmation(id: request.id.uuidString, approved: true)
+            #expect(await asked.value == false)
+        }
+    }
+
+    @Test("a new question answers no to the one before, and a yes meant for it approves nothing")
+    func aNewQuestionTakesItsPlace() async {
+        let overlay = WindowsOverlay(headless: true)
+        let first = makeRequest(), second = makeRequest()
+        await overlay.inviteSpokenAnswer("a segunda", to: second.id)
+        let before = Task { await overlay.requestConfirmation(first) }
+        await waitForPending(overlay)
+        let after = Task { await overlay.requestConfirmation(second) }
+        for _ in 0..<100 where overlay.presentedHint != "a segunda" { try? await Task.sleep(for: .milliseconds(10)) }
+        overlay.resolveConfirmation(id: first.id.uuidString, approved: true)
+        #expect(await before.value == false)
+        overlay.resolveConfirmation(id: second.id.uuidString, approved: true)
+        #expect(await after.value == true)
+    }
+
     @Test("inviteSpokenAnswer buffers before confirmation, yields to hint, and clears")
     func spokenAnswerInvitation() async {
         let overlay = WindowsOverlay(headless: true)

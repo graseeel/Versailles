@@ -16,7 +16,8 @@ enum {
     VERSAILLES_WIN_KEYS_SHORTCUT = 0, // the shortcut went down: `key` is its own, `detail` its MOD_*
     VERSAILLES_WIN_KEYS_DOWN = 1,     // a key went down, or repeats: `detail` is what its sender marked it with (dwExtraInfo)
     VERSAILLES_WIN_KEYS_UP = 2,       // a key came up
-    VERSAILLES_WIN_KEYS_LOOK = 3      // time to see whether the shortcut is still down: Windows may stop showing the keys without a word
+    VERSAILLES_WIN_KEYS_LOOK = 3,     // time to see whether the shortcut is still down: Windows may stop showing the keys without a word
+    VERSAILLES_WIN_KEYS_MODIFIER = 4  // a modifier changed: `key` is its left/right VK_*, `detail` the physical mask now down
 };
 
 // key: VK_*, with left and right apart. at: when, on the clock of versailles_win_host_time.
@@ -27,6 +28,10 @@ typedef int (*versailles_win_keys_callback)(int event, unsigned int key, uintptr
 // The keys that open the bar (MOD_*, VK_*), and the name the bar shows. 0 when another program has them: the ones before stay.
 int versailles_win_ui_set_hotkey(void* handle, unsigned int modifiers, unsigned int vk, const char* name_utf8,
                                 versailles_win_keys_callback callback, void* context);
+// A chord made only of physical modifier keys (the WindowsModifierFlags mask), with no RegisterHotKey.
+// The hook that discovers the press stays on only in this mode; the timer and the other-key watch start when it is armed.
+int versailles_win_ui_set_modifier_chord(void* handle, unsigned int physical_modifiers, const char* name_utf8,
+                                         versailles_win_keys_callback callback, void* context);
 
 // Session presence signals delivered by the hidden keys window (lock, unlock, sleep, wake, display, user switch).
 enum {

@@ -127,6 +127,43 @@ import WinSDK
         #expect(shortcut.hear(Self.went, Self.space, detail: 3, at: 5) == 1, "down again, so it had come up")
         #expect(phases.told() == ["pressed 4", "released 5", "pressed 5"])
     }
+
+    // MARK: - Modifier-only chord
+
+    private static let modifier = Int32(VERSAILLES_WIN_KEYS_MODIFIER)
+
+    private static func chord(_ phases: Phases, _ flags: WindowsModifierFlags = [.leftControl, .leftAlt]) -> WindowsGlobalShortcut {
+        let shortcut = Self.shortcut(phases)
+        shortcut.use(chord: WindowsShortcut(chord: flags))
+        return shortcut
+    }
+
+    @Test func aModifierChordReachesTheSameShortcutPhases() {
+        let phases = Phases(), shortcut = Self.chord(phases)
+        let leftControl = UInt32(VK_LCONTROL), leftAlt = UInt32(VK_LMENU)
+        #expect(shortcut.hear(Self.modifier, leftControl, detail: 1, at: 1) == 0)
+        #expect(shortcut.hear(Self.modifier, leftAlt, detail: 5, at: 2) == 1)
+        #expect(shortcut.hear(Self.modifier, leftControl, detail: 4, at: 3) == 1)
+        #expect(shortcut.hear(Self.modifier, leftAlt, detail: 0, at: 4) == 0)
+        #expect(phases.told() == ["pressed 2", "released 4"])
+    }
+
+    @Test func anotherKeyCancelsAModifierChord() {
+        let phases = Phases(), shortcut = Self.chord(phases)
+        _ = shortcut.hear(Self.modifier, UInt32(VK_LCONTROL), detail: 1, at: 1)
+        _ = shortcut.hear(Self.modifier, UInt32(VK_LMENU), detail: 5, at: 2)
+        #expect(shortcut.hear(Self.down, Self.letter, detail: 0, at: 3) == 0)
+        #expect(phases.told() == ["pressed 2", "cancelled 3"])
+        #expect(shortcut.hear(Self.modifier, UInt32(VK_LMENU), detail: 0, at: 4) == 0)
+        #expect(phases.told() == [])
+    }
+
+    @Test func altGrDoesNotArmAModifierChord() {
+        let phases = Phases(), shortcut = Self.chord(phases, [.leftControl, .rightAlt])
+        #expect(shortcut.hear(Self.modifier, UInt32(VK_LCONTROL), detail: 1, at: 1) == 0)
+        #expect(shortcut.hear(Self.modifier, UInt32(VK_RMENU), detail: 9, at: 2) == 0)
+        #expect(phases.told().isEmpty)
+    }
 }
 
 /// With a key no keyboard has, pressed as another program would: what is held is what Windows tells of it.

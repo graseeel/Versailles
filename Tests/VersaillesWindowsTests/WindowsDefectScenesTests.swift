@@ -77,15 +77,21 @@ extension WindowsPillTests {
         }
     }
 
-    /// A session with the real router, gate, executor and observer of the app, and nobody really asked a model.
-    private func defectSession(_ bench: SessionBench) async -> SessionCoordinator {
-        let session = SessionCoordinator(dependencies: .init(
+    /// The real router, gate, executor, observer and ports of the screen of the app, and nobody really asked a model.
+    private func defectDependencies(_ bench: SessionBench) -> SessionCoordinator.Dependencies {
+        var dependencies = SessionCoordinator.Dependencies(
             router: bench.router,
             gate: SafetyStepGate(preferencesStore: InMemoryConfirmationPreferencesStore()),
             executor: bench.assembly.makeExecutor(),
             observer: bench.assembly.screenObserver,
             voice: VoicePipeline(dependencies: .init(audioInput: FakeAudioInput(), speechToText: FakeSpeechToText(), textToSpeech: FakeTextToSpeech(), audioOutput: FakeAudioOutput())),
-            overlay: FakeOverlay(), journal: ActionJournal(), eventBus: EventBus()),
+            overlay: FakeOverlay(), journal: ActionJournal(), eventBus: EventBus())
+        bench.assembly.connectScreen(to: &dependencies)
+        return dependencies
+    }
+
+    private func defectSession(_ bench: SessionBench) async -> SessionCoordinator {
+        let session = SessionCoordinator(dependencies: defectDependencies(bench),
             configuration: .init(silentMode: true), applicationResolver: bench.assembly.namedApplications())
         await session.start(monitorVoice: false)
         return session
@@ -228,6 +234,38 @@ extension WindowsPillTests {
         print("DEFECTLINK outcome=\(outcome) arrived=\(arrived)")
         fflush(stdout)
         #expect(arrived, "clicking the first result did not open it")
+    }
+
+    /// T61: before a link that says it sends, the gate is told where the link really goes. A link that only opens a page is not asked about.
+    @Test(.enabled(if: DefectScreen.hasScreen, "there is no desktop to touch"))
+    func theGateIsToldWhereALinkThatSendsGoes() async throws {
+        _ = defectApps.readAgain()
+        let folder = FileManager.default.temporaryDirectory.appendingPathComponent("versailles-defect-\(UUID().uuidString)", isDirectory: true)
+        try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: folder) }
+        let page = try defectPage(folder, "links.html", title: "PaginaDeEnvio", body: """
+            <p><a href="https://exemplo.invalid/posts/12/publish">Post</a></p><p><a href="https://exemplo.invalid/noticias">Notícias</a></p>
+            """)
+        let before = Set(defectEdgeWindows().map { handleValue($0.handle) })
+        defer { defectCloseNew(before, matching: "msedge") }
+
+        let bench = try await SessionBench([.jev(), .anthropic()])
+        _ = try await defectApps.open(application: "Microsoft Edge")
+        try await defectNavigate(bench, to: page, title: "PaginaDeEnvio")
+
+        let gate = try #require(defectDependencies(bench).gateContextEnrichmentProvider)
+        for (name, address) in [("Post", "https://exemplo.invalid/posts/12/publish"), ("Notícias", nil)] {
+            var found: (link: ElementID, screen: AccessibilitySnapshot)?
+            _ = await defectSettles {
+                guard let screen = try? await defectSnapshot(bench),
+                      let link = screen.elements.first(where: { $0.role == .link && [$0.title, $0.label].contains(name) }) else { return false }
+                found = (link.id, screen)
+                return true
+            }
+            let (link, screen) = try #require(found, "\(name) is not in the reading")
+            let step = ActionStep(id: UUID(), action: .performElementAction(link, name: "AXPress"), origin: .planner)
+            #expect(await gate.enrichment(for: step, snapshot: screen).linkAddress?.absoluteString == address, "\(name)")
+        }
     }
 
     /// D7: clicking a file by name in Explorer selects it; it does not open it.

@@ -81,6 +81,12 @@ private final class PasswordFieldWindow: @unchecked Sendable {
         _ = SetWindowPos(window, nil, x, y, 0, 0, UINT(SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE))
         DwmFlush()
     }
+
+    /// Only the field moves, inside a window that does not: what scrolling a page does to a field.
+    func moveField(to x: Int32, _ y: Int32) {
+        _ = SetWindowPos(field, nil, x, y, 0, 0, UINT(SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE))
+        DwmFlush()
+    }
 }
 
 /// Sixty-five password fields: one more than the reader returns.
@@ -385,6 +391,41 @@ struct WindowsScreenSourceTests {
         let moved = (x: Int(now.left + now.right) / 2, y: Int(now.top + now.bottom) / 2)
         #expect(isPainted(pixels, was.x - Int(pixels.frame.left), was.y - Int(pixels.frame.top)), "the place it had in the picture")
         #expect(isPainted(pixels, moved.x - Int(pixels.frame.left), moved.y - Int(pixels.frame.top)), "the place it has now")
+    }
+
+    /// The field moved inside a window that did not, between one picture and the next and again between the before
+    /// list and the after list of the next picture: every place it had is covered. The cache may serve the before
+    /// list, never the after one; a still frame says nothing about where the field is inside it.
+    @Test(.enabled(if: hasScreen)) func aPasswordFieldThatMovesInsideAStillWindowIsPainted() throws {
+        let box = PasswordFieldWindow(), source = WindowsScreenSource(outOfReach: { nil })
+        defer { box.close() }
+        let field = try #require(box.field)
+        func center() throws -> (x: Int, y: Int) {
+            var frame = RECT()
+            try #require(GetWindowRect(field, &frame))
+            return (Int(frame.left + frame.right) / 2, Int(frame.top + frame.bottom) / 2)
+        }
+        func painted(_ pixels: ScreenPixels, _ point: (x: Int, y: Int)) -> Bool {
+            isPainted(pixels, point.x - Int(pixels.frame.left), point.y - Int(pixels.frame.top))
+        }
+        let first = try center()
+        var ready = false
+        for _ in 0..<50 {
+            let pixels = try source.take(captureConfig(format: .png, excludeOwnWindows: false)).0
+            if painted(pixels, first) { ready = true; break }
+            DwmFlush()
+        }
+        try #require(ready)
+        box.moveField(to: 10, 44)
+        let between = try center()
+        let second = try source.take(captureConfig(format: .png, excludeOwnWindows: false)).0
+        #expect(painted(second, first), "the place it had in the picture before")
+        #expect(painted(second, between), "the place it moved to before this picture")
+        source.afterThePicture = { box.moveField(to: 10, 8) }
+        let third = try source.take(captureConfig(format: .png, excludeOwnWindows: false)).0
+        let last = try center()
+        #expect(painted(third, between), "the place it had when this picture was taken")
+        #expect(painted(third, last), "the place it moved to during this picture")
     }
 
     /// The reader stops at 64 fields: the 65th would otherwise go to the model.

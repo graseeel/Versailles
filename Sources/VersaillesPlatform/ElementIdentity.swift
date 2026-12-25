@@ -54,6 +54,28 @@ public enum ElementIdentity {
         return nil
     }
 
+    /// Whether `live` is the display that `approved` was, with another number in it.
+    ///
+    /// Calculator on Windows says in the name what it shows ("Display is 8"), so each key typed there gives it another one. For who has
+    /// just typed in it, and for nothing else: the name of a row or of a button is which one it is. It has to be the very same element,
+    /// by its id and by all that tells one from another, with the same words around the number.
+    public static func isDisplay(_ approved: ScreenElement, nowShowing live: ScreenElement) -> Bool {
+        guard approved.role == .staticText, live.id == approved.id,
+              let was = aroundNumber(approved.title), let now = aroundNumber(live.title), was.before == now.before,
+              was.after == now.after || max(was.after.split(separator: " ").count, now.after.split(separator: " ").count) <= 1 else { return false }
+        var renamed = live
+        renamed.title = approved.title
+        return mismatch(approved: approved, live: renamed, approvedValueIsRedacted: true) == nil
+    }
+
+    /// What a name says before and after the only number in it. After one may come the mark that was just typed: "Display is 8 point".
+    private static func aroundNumber(_ name: String?) -> (before: String, after: String)? {
+        guard let name, let first = name.firstIndex(where: \.isNumber), let last = name.lastIndex(where: \.isNumber),
+              name[first...last].allSatisfy({ $0.isNumber || ".,'’eE+-−\u{A0}\u{202F}".contains($0) }) else { return nil }
+        let signs = CharacterSet(charactersIn: "-−").union(.whitespaces)
+        return (name[..<first].trimmingCharacters(in: signs), name[name.index(after: last)...].trimmingCharacters(in: .whitespaces))
+    }
+
     /// Roles that show content instead of holding state, so another value means another thing.
     private static let rolesNamedByValue: Set<ElementRole> = [.staticText, .link, .cell, .menuItem]
 

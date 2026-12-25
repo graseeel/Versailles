@@ -2075,9 +2075,10 @@ public struct ActionExecutor: Sendable {
     /// element there is no proof of where the keys would land, so nothing is sent.
     ///
     /// The field that took the place of the approved one (`ReplacedField`) is returned instead of it. `forKey`: a key acts
-    /// on the field instead of writing in it, so it follows only from one search field to another.
+    /// on the field instead of writing in it, so it follows only from one search field to another. `justTyped`: a key of this same text went
+    /// to `target` a moment ago, so a display may already show it.
     private func confirmFocus(
-        _ target: ScreenElement?, sameElement: Bool = false, forKey: Bool = false
+        _ target: ScreenElement?, sameElement: Bool = false, forKey: Bool = false, justTyped: Bool = false
     ) async throws -> ScreenElement {
         guard let target else { throw TargetResolutionError.noFocusedElement }
         var why: any Error = TargetResolutionError.focusMoved(target.id)
@@ -2086,6 +2087,8 @@ public struct ActionExecutor: Sendable {
             if await takesKeys(live, sameElement: sameElement) { return live }
         } catch let error as ApprovedElementError {
             why = error
+            if justTyped, case .changed(_, attribute: "title") = error, let app = target.app, await isFrontmost(app),
+               let display = await focusedNow(in: app), ElementIdentity.isDisplay(target, nowShowing: display) { return display }
         }
         if Self.isGone(why), FieldFinder.isTextField(target) {
             // Another field may be on its way.
@@ -2728,7 +2731,7 @@ public struct ActionExecutor: Sendable {
                 if index > 0 {
                     if let interval { try await clock.sleep(for: interval) }
                     // Checked against its previous state, so a field that grows with the text stays the same one.
-                    focused = try await confirmFocus(focused, sameElement: sameElement)
+                    focused = try await confirmFocus(focused, sameElement: sameElement, justTyped: true)
                 }
                 try await requireFront(context.approvedTarget)
                 try Task.checkCancellation()

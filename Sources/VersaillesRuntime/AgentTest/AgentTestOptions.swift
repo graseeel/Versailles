@@ -58,7 +58,8 @@ public struct AgentTestOptions: Hashable, Sendable {
         case invalid(String)
     }
 
-    public static func parse(arguments: [String], environment: [String: String]) -> Parsed {
+    /// `system`: whose paths these are.
+    public static func parse(arguments: [String], environment: [String: String], on system: HostSystem = .current) -> Parsed {
         guard environment[environmentFlag] == "1" else { return .disabled }
         var command: String?
         var report: String?
@@ -106,7 +107,7 @@ public struct AgentTestOptions: Hashable, Sendable {
 
         var audio: AgentTestAudioOptions?
         if let audioPath {
-            guard audioPath.hasPrefix("/") else { return .invalid("\(audioFlag) must be an absolute path") }
+            guard isAbsolutePath(audioPath, on: system) else { return .invalid("\(audioFlag) must be an absolute path") }
             let rawMode = audioValues[audioModeFlag] ?? AgentTestAudioMode.hold.rawValue
             guard let mode = AgentTestAudioMode(rawValue: rawMode) else {
                 return .invalid("\(audioModeFlag) must be hold, open or wake")
@@ -127,14 +128,14 @@ public struct AgentTestOptions: Hashable, Sendable {
         }
         let reportURL: URL
         do {
-            reportURL = try validateReportPath(report)
+            reportURL = try validateReportPath(report, on: system)
         } catch {
             return .invalid("\(reportFlag): \(error)")
         }
 
         var script: URL?
         if let path = environment[providerVariable], !path.isEmpty {
-            guard Self.isAbsolutePath(path) else { return .invalid("\(providerVariable) must be an absolute path") }
+            guard isAbsolutePath(path, on: system) else { return .invalid("\(providerVariable) must be an absolute path") }
             script = URL(fileURLWithPath: path)
         }
 
@@ -154,56 +155,45 @@ public struct AgentTestOptions: Hashable, Sendable {
 
     /// Pure syntactic validation for a report directory path.
     /// Rejects relative paths, NUL bytes, `..` traversal components and the filesystem root.
-    public static func validateReportPath(_ rawPath: String) throws -> URL {
-        guard isAbsolutePath(rawPath) else {
+    public static func validateReportPath(_ rawPath: String, on system: HostSystem = .current) throws -> URL {
+        guard isAbsolutePath(rawPath, on: system) else {
             throw VersaillesError.invalidInput("must be an absolute path")
         }
         guard !rawPath.contains("\0") else {
             throw VersaillesError.invalidInput("contains a NUL byte")
         }
-        let components = rawPath.split(omittingEmptySubsequences: true, whereSeparator: isSeparator)
+        let components = rawPath.split(omittingEmptySubsequences: true) { isSeparator($0, on: system) }
         guard !components.isEmpty else {
             throw VersaillesError.invalidInput("must not be the filesystem root")
         }
         guard !components.contains("..") else {
             throw VersaillesError.invalidInput("must not contain '..' components")
         }
-        #if os(Windows)
-        // A drive root ("C:\") is the filesystem root there.
-        if components.count == 1, let only = components.first, only.count == 2, only.hasSuffix(":") {
+        // A drive root ("C:\") is the filesystem root on Windows.
+        if system == .windows, components.count == 1, let only = components.first, only.count == 2, only.hasSuffix(":") {
             throw VersaillesError.invalidInput("must not be the filesystem root")
         }
-        #endif
         var trimmed = rawPath
-        while trimmed.count > 1, trimmed.last.map(isSeparator) == true {
+        while trimmed.count > 1, let last = trimmed.last, isSeparator(last, on: system) {
             trimmed.removeLast()
         }
         return URL(fileURLWithPath: trimmed, isDirectory: true)
     }
 
     /// What parts the folders of a path. Elsewhere a backslash is a letter of a name.
-    private static func isSeparator(_ character: Character) -> Bool {
-        #if os(Windows)
-        return character == "/" || character == "\\"
-        #else
-        return character == "/"
-        #endif
+    private static func isSeparator(_ character: Character, on system: HostSystem) -> Bool {
+        character == "/" || (system == .windows && character == "\\")
     }
 
     /// POSIX absolute paths start with `/`; Windows absolute paths add a
     /// drive letter (`C:\` or `C:/`), which `hasPrefix("/")` alone rejects.
-    private static func isAbsolutePath(_ rawPath: String) -> Bool {
+    private static func isAbsolutePath(_ rawPath: String, on system: HostSystem) -> Bool {
         if rawPath.hasPrefix("/") { return true }
-#if os(Windows)
         // Windows drive paths (C:\ or C:/) are absolute only on Windows; on
         // POSIX hosts they would resolve relative to the current directory.
-        let characters = Array(rawPath)
-        guard characters.count >= 3, characters[1] == ":" else { return false }
-        guard characters[0].isLetter, characters[0].isASCII else { return false }
-        return characters[2] == "/" || characters[2] == "\\"
-#else
-        return false
-#endif
+        let start = Array(rawPath.prefix(3))
+        guard system == .windows, start.count == 3, start[0].isLetter, start[0].isASCII, start[1] == ":" else { return false }
+        return isSeparator(start[2], on: system)
     }
 
     /// Validates both syntax and filesystem state for a report destination.

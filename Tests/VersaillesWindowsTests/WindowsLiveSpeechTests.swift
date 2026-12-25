@@ -72,6 +72,8 @@ private actor SlowGate: StepGate {
     private let gate = SafetyStepGate(preferencesStore: InMemoryConfirmationPreferencesStore())
     private let (held, release) = AsyncStream<Void>.makeStream()
     private(set) var seen = 0
+    /// Who may have said each request, as the session tells it.
+    private(set) var speakers: [RequestSpeaker] = []
 
     init(_ way: Way) { self.way = way }
 
@@ -79,6 +81,7 @@ private actor SlowGate: StepGate {
 
     func evaluate(step: ActionStep, context: StepGateContext) async -> StepGateDecision {
         seen += 1
+        speakers.append(context.speaker)
         switch way {
         case .judges: return await gate.evaluate(step: step, context: context)
         case .holds:
@@ -488,6 +491,7 @@ struct WindowsLiveSpeechTests {
         await bench.voice.finishUtterance()
         await bench.opens(2)
         #expect(bench.opened == [Self.notepad, Self.painting])
+        #expect(await Set(bench.gate.speakers) == [.person], "nothing is asked about as if a loudspeaker had said it")
         await bench.end()
     }
 }

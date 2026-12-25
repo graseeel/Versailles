@@ -91,6 +91,7 @@ let sharedScreen: [String] = [
 ]
 let sharedShell: [String] = [
     "VersaillesMac/AppShell/CalculatorDemoResult.swift",
+    "VersaillesMac/AppShell/ChatGPTSignInModel.swift",
     "VersaillesMac/AppShell/ConfirmationSettingsModel.swift",
     "VersaillesMac/AppShell/DemoFailurePresentation.swift",
     "VersaillesMac/AppShell/HumanOverlay.swift",
@@ -110,6 +111,7 @@ let sharedUpdates: [String] = [
 let shared = sharedVoice + sharedScreen + sharedShell + sharedUpdates
 // The Mac's tests of those files, which run here too: one copy of each test.
 let sharedTests: [String] = [
+    "VersaillesMacTests/AppShell/ChatGPTSignInTests.swift",
     "VersaillesMacTests/AppShell/ConfirmationSettingsTests.swift",
     "VersaillesMacTests/AppShell/HoldToTalkTests.swift",
     "VersaillesMacTests/Audio/CleanSpeechTests.swift",

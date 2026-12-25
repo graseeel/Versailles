@@ -522,28 +522,36 @@ public final class WindowsSessionAssembly: @unchecked Sendable {
         stateLock.withLock { (calledVoice, canListen) = (voice, !(speechToText is UnavailableSpeechToTextProvider)) }
         let gate = SafetyStepGate(
             ownProcessIdentity: agentIdentity(),
-            preferencesStore: UserDefaultsConfirmationPreferencesStore()
+            preferencesStore: UserDefaultsConfirmationPreferencesStore(),
+            diagnostics: { WindowsTrace.log($0) },
+            readAround: { [accessibility] in await accessibility.surroundings(of: $0) }
         )
-        return SessionCoordinator(
-            dependencies: .init(
-                router: router,
-                gate: gate,
-                executor: executor,
-                observer: screenObserver,
-                voice: voice,
-                overlay: overlay,
-                journal: journal,
-                eventBus: eventBus,
-                userActivity: filteredActivity(),
-                gateContextEnrichmentProvider: SessionGateEnrichment(),
-                diagnostics: { WindowsTrace.log($0) },
-                frontWaiter: WindowsFrontApplicationWaiter(),
-                mediaPlayback: CoreAudioPlaybackProbe(),
-                recentRequest: recentRequest
-            ),
-            configuration: sessionConfiguration(),
-            applicationResolver: catalog
+        var dependencies = SessionCoordinator.Dependencies(
+            router: router,
+            gate: gate,
+            executor: executor,
+            observer: screenObserver,
+            voice: voice,
+            overlay: overlay,
+            journal: journal,
+            eventBus: eventBus,
+            userActivity: filteredActivity(),
+            gateContextEnrichmentProvider: SessionGateEnrichment(
+                readAddress: { [accessibility] in await accessibility.address(of: $0) },
+                readAgain: { [accessibility] in await StepReread.of($0, on: $1, with: accessibility) }),
+            diagnostics: { WindowsTrace.log($0) },
+            frontWaiter: WindowsFrontApplicationWaiter(),
+            mediaPlayback: CoreAudioPlaybackProbe(),
+            recentRequest: recentRequest
         )
+        #if os(Linux)
+        dependencies.newItemMenuProbe = LinuxNewItemProbe()
+        dependencies.openApplications = LinuxOpenApplications()
+        dependencies.clipboardChanges = { GnomeShell().copies() }
+        #else
+        dependencies.clipboardChanges = { Int(GetClipboardSequenceNumber()) }
+        #endif
+        return SessionCoordinator(dependencies: dependencies, configuration: sessionConfiguration(), applicationResolver: resolver)
     }
 
     private func buildRegistry() async -> ProviderRegistry {
@@ -582,16 +590,22 @@ public final class WindowsSessionAssembly: @unchecked Sendable {
         return WindowsParakeetProvider(hear: { try await engine.words(in: $0) }, reserve: reserve)
     }
 
+    /// The installed applications, with what only the system knows of them.
+    private var resolver: DefaultBrowserApplicationResolver {
+        let sites = BrowserHistorySites.shared
+        return DefaultBrowserApplicationResolver(
+            base: catalog, defaultBrowser: WindowsApplicationController.defaultBrowser,
+            knownSite: { sites.site(named: $0) }, firstKnownSitesArrived: { await sites.firstIndexArrived() },
+            isRunning: WindowsApplicationController.isRunning,
+            frontBundleID: WindowsApplicationController.frontBundleID, defaultMail: WindowsApplicationController.defaultMail)
+    }
+
     private func makeRouter(registry: ProviderRegistry) async -> any TurnRouter {
         var fastPathConfig = FastPathConfig.default
         fastPathConfig.systemFolders = WindowsApplicationController.systemFolders
         // "abre o X": a short name that is no installed app opens the site the browsers' history knows by it.
-        let sites = BrowserHistorySites.shared
-        sites.setupFinished()
-        let resolver = DefaultBrowserApplicationResolver(
-            base: catalog, defaultBrowser: WindowsApplicationController.defaultBrowser,
-            knownSite: { sites.site(named: $0) }, firstKnownSitesArrived: { await sites.firstIndexArrived() },
-            isRunning: WindowsApplicationController.isRunning)
+        BrowserHistorySites.shared.setupFinished()
+        let resolver = resolver
         let fastPath = FastPathEngine(config: fastPathConfig, appResolver: resolver)
         stateLock.withLock { self.fastPath = fastPath }
 

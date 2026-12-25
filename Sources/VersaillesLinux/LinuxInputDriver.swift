@@ -157,6 +157,9 @@ public final class LinuxInputDriver: InputDriver, @unchecked Sendable {
         case ("q", [.command]): ("f4", [.option])
         // "Minimiza a janela", "esconde o Firefox": Super+H does both here. With Ctrl they are other commands.
         case ("m", [.command]), ("h", [.command]): ("minimize", [])
+        // Half of the screen: Super and an arrow.
+        case ("left", [.control, .function]): ("half-left", [])
+        case ("right", [.control, .function]): ("half-right", [])
         case ("delete", [.command, .option]): ("forward-delete", [.shift])
         case ("up", [.command]): ("home", [.control])
         case ("down", [.command]): ("end", [.control])
@@ -175,7 +178,7 @@ public final class LinuxInputDriver: InputDriver, @unchecked Sendable {
         if !chord.modifiers.isDisjoint(with: [.control, .command]) { symbols.append(0xFFE3) }
         if chord.modifiers.contains(.option) { symbols.append(0xFFE9) }
         if chord.modifiers.contains(.shift) { symbols.append(0xFFE1) }
-        if ["show-desktop", "minimize"].contains(chord.key) { symbols.append(0xFFEB) }
+        if ["show-desktop", "minimize", "half-left", "half-right"].contains(chord.key) { symbols.append(0xFFEB) }
         return symbols + [try symbol(for: chord.key)]
     }
 
@@ -187,7 +190,7 @@ public final class LinuxInputDriver: InputDriver, @unchecked Sendable {
             "left-bracket": 0x5B, "right-bracket": 0x5D, "semicolon": 0x3B, "quote": 0x27, "grave": 0x60,
             "media-play-pause": 0x1008_FF14, "media-next": 0x1008_FF17, "media-previous": 0x1008_FF16,
             "volume-up": 0x1008_FF13, "volume-down": 0x1008_FF11, "volume-mute": 0x1008_FF12,
-            "print-screen": 0xFF61, "show-desktop": 0x64, "minimize": 0x68, "start-menu": 0xFFEB,
+            "print-screen": 0xFF61, "show-desktop": 0x64, "minimize": 0x68, "half-left": 0xFF51, "half-right": 0xFF53, "start-menu": 0xFFEB,
         ]
         if let symbol = named[key] { return symbol }
         if key.count == 1, let letter = key.lowercased().first, let code = letter.asciiValue, letter.isLetter || letter.isNumber { return UInt32(code) }

@@ -44,6 +44,8 @@ struct ItemApplicationsTests {
 
     @Test("An identifier is compared whole, whatever its case")
     func oneRowByIdentifier() {
+        #expect(ItemApplications.kinds(madeBy: "org.gnome.TextEditor").contains(.note))
+        #expect(ItemApplications.kinds(madeBy: "libreoffice-calc") == [.spreadsheet])
         #expect(ItemApplications.kinds(madeBy: "COM.APPLE.NOTES") == [.note])
         #expect(ItemApplications.kinds(madeBy: "com.apple.Notes.extra").isEmpty)
         #expect(ItemApplications.kinds(madeBy: nil).isEmpty)

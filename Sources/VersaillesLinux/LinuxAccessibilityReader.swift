@@ -129,9 +129,9 @@ public final class LinuxAccessibilityReader: AccessibilityReader, @unchecked Sen
 
     // MARK: One element
 
-    private struct Home { var object: Accessible, window: ShellWindow, layout: WindowLayout }
+    struct Home { var object: Accessible, window: ShellWindow, layout: WindowLayout }
 
-    private func window(of object: Accessible, in state: ShellState) async -> Home? {
+    func window(of object: Accessible, in state: ShellState) async -> Home? {
         guard let root = await bus.root(of: object) else { return nil }
         let extents = await bus.extents(of: root)
         func home(_ window: ShellWindow) -> Home { Home(object: root, window: window, layout: window.layout(root: extents)) }
@@ -145,7 +145,7 @@ public final class LinuxAccessibilityReader: AccessibilityReader, @unchecked Sen
         return nil
     }
 
-    private func element(_ object: Accessible, id: ElementID? = nil, parent: ElementID? = nil, wholeText: Bool = false,
+    func element(_ object: Accessible, id: ElementID? = nil, parent: ElementID? = nil, wholeText: Bool = false,
                          in state: ShellState) async -> ScreenElement? {
         async let node = bus.node(object, wholeText: wholeText)
         async let home = window(of: object, in: state)

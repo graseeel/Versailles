@@ -58,7 +58,7 @@ final class AccessibleNames: @unchecked Sendable {
 
 /// The states of AT-SPI that are read, by their place in the set.
 enum AccessibleState: Int {
-    case active = 1, checked = 4, defunct = 6, editable = 7, enabled = 8, expanded = 10, focusable = 11, focused = 12
+    case active = 1, busy = 3, checked = 4, defunct = 6, editable = 7, enabled = 8, expanded = 10, focusable = 11, focused = 12
     case modal = 16, multiLine = 17, pressed = 20, selected = 23, sensitive = 24, showing = 25, visible = 30
     case managesDescendants = 31, checkable = 41
 }

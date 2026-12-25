@@ -155,30 +155,60 @@ public final class LinuxApplicationController: ApplicationController, @unchecked
 
     // MARK: What the planner is told
 
-    /// The identifiers of the programs with a window open, as last heard. The grammar asks without waiting.
-    private static let open = OpenPrograms()
-    private final class OpenPrograms: @unchecked Sendable {
+    /// What the shell last said, for the grammar: it asks several times in a row, without waiting.
+    private static let last = LastState()
+    private final class LastState: @unchecked Sendable {
         let lock = NSLock()
-        var identities: Set<String> = []
+        var value: (state: ShellState?, at: ContinuousClock.Instant)?
     }
 
-    /// Reads which programs are open; before each request, so that what is asked without waiting is right.
-    func refreshOpen() async {
-        guard let windows = try? await shell.state().windows else { return }
-        let found = Set(windows.filter(\.isMain).compactMap { $0.appRef.bundleID })
-        Self.open.lock.withLock { Self.open.identities = found }
+    private static func stateNow() -> ShellState? {
+        last.lock.withLock {
+            if let value = last.value, value.at.duration(to: .now) < .milliseconds(250) { return value.state }
+            let state = GnomeShell().callNow("Windows", as: ShellState.self)
+            last.value = (state, .now)
+            return state
+        }
     }
 
-    static func openIdentities() -> Set<String> { open.lock.withLock { open.identities } }
+    /// The identifiers of the programs with a window open; nil when the shell does not answer.
+    private static func openNow() -> Set<String>? {
+        stateNow().map { Set($0.windows.filter(\.isMain).compactMap { $0.appRef.bundleID }) }
+    }
+
+    static func openIdentities() -> Set<String> { openNow() ?? [] }
 
     @Sendable static func isRunning(bundleID: String) -> Bool? {
-        openIdentities().contains { $0.lowercased() == bundleID.lowercased() }
+        openNow().map { $0.contains { $0.lowercased() == bundleID.lowercased() } }
     }
 
+    @Sendable static func frontBundleID() -> String? { stateNow()?.front?.appRef.bundleID }
+
     /// The program that opens an https address.
-    @Sendable static func defaultBrowser() -> FastPathApplication? {
-        guard let entry = DesktopEntries.shared.entry(defaultHandler(of: "x-scheme-handler/https")) else { return nil }
+    @Sendable static func defaultBrowser() -> FastPathApplication? { program(for: "x-scheme-handler/https") }
+    /// The one that writes an e-mail.
+    @Sendable static func defaultMail() -> FastPathApplication? { program(for: "x-scheme-handler/mailto") }
+
+    private static func program(for kind: String) -> FastPathApplication? {
+        guard let entry = DesktopEntries.shared.entry(defaultHandler(of: kind)) else { return nil }
         return FastPathApplication(displayName: entry.name(in: Locale.preferredLanguages), bundleID: entry.identifier)
+    }
+}
+
+/// For a new item that the program in front does not make. The shell keeps the windows from front to back.
+struct LinuxOpenApplications: OpenApplicationsListing {
+    func openApplications() async -> [AppRef] { (try? await LinuxApplicationController().runningApplications()) ?? [] }
+}
+
+/// The programs of GNOME have no menus to read, so what each one is for, in its own file, tells what its Control-N makes: one
+/// that is neither for documents nor for messages has at most another window to give, and a note typed there would be lost.
+struct LinuxNewItemProbe: NewItemMenuProbing {
+    var entries = DesktopEntries.shared
+
+    func commandNMenuItemTitle(in app: AppRef, timeout: Duration) async -> String? {
+        guard let entry = entries.entry(app.bundleID), ApplicationDeclaration.declaration(for: entry.categories) == nil,
+              entry.categories.isDisjoint(with: ["Calendar", "ContactManagement", "ProjectManagement", "TextTools"]) else { return nil }
+        return "New Window"
     }
 }
 

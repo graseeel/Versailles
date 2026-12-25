@@ -127,6 +127,11 @@ public final class WindowsApplicationController: ApplicationController, @uncheck
             ?? executableStem(ofPath: path), bundleID: applicationIdentity(ofPath: path))
     }
 
+    /// Nobody asks Windows for it yet: an e-mail is written where the person says.
+    @Sendable static func defaultMail() -> FastPathApplication? { nil }
+
+    @Sendable static func frontBundleID() -> String? { foregroundWindow().flatMap { processAppRef(pid: $0.pid).bundleID } }
+
     /// Identifiers of the applications with a window open.
     static func openIdentities() -> Set<String> {
         Set(Set(collectWindows().filter { $0.isVisible }.map(\.pid)).compactMap { processAppRef(pid: $0).bundleID })

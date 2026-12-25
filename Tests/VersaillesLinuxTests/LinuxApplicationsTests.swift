@@ -32,6 +32,25 @@ struct LinuxApplicationsTests {
         #expect(entry.isShown)
     }
 
+    @Test("Control-N of a program that is not for documents or messages makes no note")
+    func newItems() async throws {
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent("versailles-items-\(UUID().uuidString)")
+        defer { try? FileManager.default.removeItem(at: root) }
+        try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
+        for (name, categories) in [("sums", "Utility;Calculator;"), ("pages", "Utility;TextEditor;"), ("mail", "Network;Email;"), ("days", "GNOME;Calendar;")] {
+            try "[Desktop Entry]\nType=Application\nName=\(name)\nCategories=\(categories)\n"
+                .write(to: root.appendingPathComponent(name + ".desktop"), atomically: true, encoding: .utf8)
+        }
+        let probe = LinuxNewItemProbe(entries: DesktopEntries(folders: [root.path]))
+        func title(_ name: String) async -> String? {
+            await probe.commandNMenuItemTitle(in: AppRef(bundleID: name, name: name, pid: 1), timeout: .milliseconds(50))
+        }
+        let sums = await title("sums")
+        #expect(!ItemApplications.isMade(.note, by: "sums", menuItem: sums))
+        #expect(ItemApplications.isMade(.window, by: "sums", menuItem: sums))
+        for name in ["pages", "mail", "days", "unknown"] { #expect(await title(name) == nil, "\(name)") }
+    }
+
     @Test("What is hidden, not a program or of another desktop is not offered", arguments: [
         ("Type=Link\nName=A", nil), ("Type=Application\nName=A\nHidden=true", nil), ("Type=Application", nil),
         ("Type=Application\nName=A\nNoDisplay=true", false), ("Type=Application\nName=A\nOnlyShowIn=KDE;", false),

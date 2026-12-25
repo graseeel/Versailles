@@ -171,6 +171,9 @@ struct GnomeShell: Sendable {
     /// "" when nothing is copied, nil when it is something else than text or nobody knows.
     func copiedText() -> String? { callNow("Copied", as: String.self) }
 
+    /// How many times something was copied. A clock when an older extension does not count: then no copy is said to have failed.
+    func copies() -> Int { callNow("Copies", as: Int.self) ?? Int(DispatchTime.now().uptimeNanoseconds) }
+
     /// None while the system asks the person something: that is only for them, and what is behind it waits.
     func state() async throws -> ShellState { try await call("Windows", as: ShellState.self).whenFree() }
 

@@ -5,11 +5,12 @@ import VersaillesPlatform
 /// Talks to the programs through their accessibility bus (AT-SPI), as a screen reader does. Asks for many objects at once:
 /// one by one, a web page would take seconds.
 final class AccessibilityBus: Sendable {
-    private enum Interface {
+    enum Interface {
         static let accessible = "org.a11y.atspi.Accessible", component = "org.a11y.atspi.Component", text = "org.a11y.atspi.Text"
         static let editable = "org.a11y.atspi.EditableText", action = "org.a11y.atspi.Action", value = "org.a11y.atspi.Value"
         static let selection = "org.a11y.atspi.Selection", collection = "org.a11y.atspi.Collection"
         static let table = "org.a11y.atspi.Table", registry = "org.a11y.atspi.Registry"
+        static let document = "org.a11y.atspi.Document", link = "org.a11y.atspi.Hyperlink"
     }
 
     /// The coordinates of the object's own window: on Wayland no program knows where its window is on the screen.
@@ -75,12 +76,12 @@ final class AccessibilityBus: Sendable {
 
     // MARK: One question
 
-    private func ask(_ object: Accessible, _ interface: String, _ method: String, _ arguments: [BusArgument] = [],
+    func ask(_ object: Accessible, _ interface: String, _ method: String, _ arguments: [BusArgument] = [],
                      timeout: Duration = .seconds(1)) async throws -> BusValue {
         try await connection.bus().call(object.program, object.path, interface, method, arguments, timeout: timeout)
     }
 
-    private func property(_ object: Accessible, _ interface: String, _ name: String) async -> BusValue? {
+    func property(_ object: Accessible, _ interface: String, _ name: String) async -> BusValue? {
         try? await ask(object, "org.freedesktop.DBus.Properties", "Get", [.text(interface), .text(name)])[0]
     }
 
@@ -148,9 +149,9 @@ final class AccessibilityBus: Sendable {
 
     /// The address of a page.
     func address(of page: Accessible) async -> String? {
-        let answer = try? await ask(page, "org.a11y.atspi.Document", "GetAttributeValue", [.text("DocURL")])
+        let answer = try? await ask(page, Interface.document, "GetAttributeValue", [.text("DocURL")])
         if let text = answer?[0]?.text, !text.isEmpty { return text }
-        return (try? await ask(page, "org.a11y.atspi.Document", "GetAttributeValue", [.text("URI")]))?[0]?.text
+        return (try? await ask(page, Interface.document, "GetAttributeValue", [.text("URI")]))?[0]?.text
     }
 
     // MARK: One object
@@ -166,6 +167,12 @@ final class AccessibilityBus: Sendable {
         var node = AccessibleNode(object: object, role: role, states: states)
         node.interfaces = Set((await interfaces?.list ?? []).compactMap(\.text))
         node.extents = await extents
+        // Firefox only works out where the things of a page are once somebody asks, and until then says a size of -1.
+        for _ in 0..<10 where node.extents.map({ $0.size.width < 0 }) == true && node.offers(Interface.component) && states.contains(.showing) {
+            try? await Task.sleep(for: .milliseconds(30))
+            node.extents = await self.extents(of: object)
+        }
+        if let size = node.extents?.size, size.width < 0 || size.height < 0 { node.extents = nil }
         (node.parent, node.depth) = (parent, depth)
         return node
     }
@@ -173,15 +180,13 @@ final class AccessibilityBus: Sendable {
     /// - Parameter wholeText: of a field just written into; a long document is otherwise read up to a point.
     private func filled(_ outline: AccessibleNode, wholeText: Bool = false) async -> AccessibleNode {
         let object = outline.object
-        let isField = [11, 52, 60, 61, 76, 77, 79, 94, 96].contains(outline.role) || outline.states.contains(.editable)
+        let isField = Self.fields.contains(outline.role) || outline.states.contains(.editable)
         async let name = name(of: object)
         async let description = property(object, Interface.accessible, "Description")?.text
         async let actions = outline.offers(Interface.action) ? actions(of: object) : []
         async let range = outline.offers(Interface.value) && AccessibleKind.withRange.contains(outline.role) ? range(of: object) : nil
         // What is in a password field is not asked for, not even to be thrown away.
-        async let text = !outline.isSecret && outline.offers(Interface.text) && (isField || AccessibleKind.wordsInText.contains(outline.role))
-            ? text(of: object, limit: wholeText ? -1 : 20_000)
-            : outline.role == AccessibleKind.document && outline.states.contains(.editable) ? words(in: object) : nil
+        async let text = outline.isSecret ? nil : words(of: outline, isField: isField, wholeText: wholeText)
         async let placeholder = isField ? placeholder(of: object) : nil
         var node = outline
         node.name = await name
@@ -193,9 +198,17 @@ final class AccessibilityBus: Sendable {
         return node
     }
 
-    /// The paragraphs of a document that show, which are all that Writer tells of.
-    private func words(in document: Accessible) async -> String {
-        await together(await children(of: document)) { await self.text(of: $0) }.compactMap { $0 }.joined(separator: "\n")
+    private static let fields: Set<Int> = [11, 52, 60, 61, 76, 77, 79, 94, 96]
+
+    private func words(of node: AccessibleNode, isField: Bool, wholeText: Bool) async -> String? {
+        let isEditable = node.states.contains(.editable)
+        guard node.offers(Interface.text), isField || AccessibleKind.wordsInText.contains(node.role) else {
+            return node.role == AccessibleKind.document && isEditable ? await fieldText(of: node.object)?.whole ?? "" : nil
+        }
+        let text = await text(of: node.object, limit: wholeText ? -1 : 20_000)?.replacingOccurrences(of: String(FieldText.filling), with: "")
+        // The editors of Gmail and of WhatsApp keep each paragraph in an object of its own.
+        guard isEditable, text?.unicodeScalars.contains(TextNode.mark) == true else { return text }
+        return await fieldText(of: node.object)?.whole ?? text
     }
 
     func node(_ object: Accessible, wholeText: Bool = false) async -> AccessibleNode? {
@@ -339,7 +352,7 @@ final class AccessibilityBus: Sendable {
     }
 
     /// Asks about all of them at the same time, and gives the answers in the same order.
-    private func together<Item: Sendable, Answer: Sendable>(_ items: [Item], _ ask: @escaping @Sendable (Item) async -> Answer) async -> [Answer] {
+    func together<Item: Sendable, Answer: Sendable>(_ items: [Item], _ ask: @escaping @Sendable (Item) async -> Answer) async -> [Answer] {
         var answers: [(Int, Answer)] = []
         for start in stride(from: 0, to: items.count, by: Self.atOnce) {
             await withTaskGroup(of: (Int, Answer).self) { group in
@@ -559,7 +572,7 @@ final class AccessibilityBus: Sendable {
 
     enum Outcome: Sendable { case done, notSent, unconfirmed }
 
-    private func act(_ object: Accessible, _ interface: String, _ method: String, _ arguments: [BusArgument]) async -> Outcome {
+    func act(_ object: Accessible, _ interface: String, _ method: String, _ arguments: [BusArgument]) async -> Outcome {
         guard let answer = try? await ask(object, interface, method, arguments, timeout: .seconds(3)) else { return .unconfirmed }
         return answer[0]?.flag == false ? .notSent : .done
     }

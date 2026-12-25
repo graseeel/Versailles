@@ -40,6 +40,10 @@ export default class Versailles extends Extension {
         this._lastInput = 0;
         this._trusted = new Map();
         this._watchers = new Set();
+        this._copies = 0;
+        this._copied = global.display.get_selection().connect('owner-changed', (_selection, kind) => {
+            if (kind === Meta.SelectionType.SELECTION_CLIPBOARD) this._copies++;
+        });
         this._bus = Gio.DBus.session;
         this._object = Gio.DBusExportedObject.wrapJSObject(INTERFACE, this);
         this._object.export(this._bus, PATH);
@@ -51,6 +55,7 @@ export default class Versailles extends Extension {
         this._watchers.clear();
         this._updateWatch();
         this._attach(null);
+        global.display.get_selection().disconnect(this._copied);
         for (const leaving of this._trusted.values()) this._bus.signal_unsubscribe(leaving);
         Gio.bus_unown_name(this._name);
         this._object.unexport();
@@ -375,6 +380,9 @@ const METHODS = {
     BarStatus({text}, sender) { this._shown(sender)?.setBarStatus(text); },
     Theme({theme}, sender) { this._shown(sender)?.setTheme(theme); },
     Shortcut(keys, sender) { return this._shown(sender)?.setShortcut(keys) ?? false; },
+
+    /** How many times something was copied, never what. */
+    Copies() { return this._copies; },
 
     /** '' for nothing copied, null for something that is not text. */
     async Copied() {

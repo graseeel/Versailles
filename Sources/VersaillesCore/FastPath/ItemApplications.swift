@@ -34,6 +34,24 @@ public enum ItemApplications {
         ItemApplication("com.microsoft.Word", [.document, .file]),
         ItemApplication("com.microsoft.Excel", [.spreadsheet]),
         ItemApplication("com.microsoft.Powerpoint", [.presentation]),
+        // On Linux an identifier is the name of the desktop file: the one of the package, of the snap or of the Flatpak. Not
+        // every system there comes with an application for notes, and a page of the text editor does for one.
+        ItemApplication("org.gnome.Notes", [.note]),
+        ItemApplication("obsidian", [.note]),
+        ItemApplication("obsidian_obsidian", [.note]),
+        ItemApplication("md.obsidian.Obsidian", [.note]),
+        ItemApplication("joplin", [.note]),
+        ItemApplication("net.cozic.joplin_desktop", [.note]),
+        ItemApplication("libreoffice-writer", [.document, .file]),
+        ItemApplication("org.libreoffice.LibreOffice.writer", [.document, .file]),
+        ItemApplication("libreoffice-calc", [.spreadsheet]),
+        ItemApplication("org.libreoffice.LibreOffice.calc", [.spreadsheet]),
+        ItemApplication("libreoffice-impress", [.presentation]),
+        ItemApplication("org.libreoffice.LibreOffice.impress", [.presentation]),
+        ItemApplication("org.gnome.TextEditor", [.note, .document, .file]),
+        ItemApplication("org.gnome.gedit", [.note, .document, .file]),
+        ItemApplication("org.kde.kate", [.note, .document, .file]),
+        ItemApplication("org.kde.kwrite", [.note, .document, .file]),
     ]
 
     /// The kinds a request may be taken to another application for. A window and a tab are always of the one in front, and a

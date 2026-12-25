@@ -16,31 +16,30 @@ struct WindowsPresenceTests {
 
     private final class PresenceHarness: @unchecked Sendable {
         @MainActor var facts = SessionPresence.Facts(locked: false, onScreen: true)
-        @MainActor private var sink: (@MainActor @Sendable (SessionPresence.Signal) -> Void)?
-        @MainActor private var cached: SessionPresence?
+        /// The session and the listening for the name each observe with their own.
+        @MainActor private var sinks: [@MainActor @Sendable (SessionPresence.Signal) -> Void] = []
 
         @MainActor func makePresence() -> SessionPresence {
-            if let cached { return cached }
-            let presence = SessionPresence(
+            var mine = -1
+            return SessionPresence(
                 observe: { [unowned self] deliver in
-                    self.sink = deliver
-                    return { [weak self] in self?.sink = nil }
+                    mine = sinks.count
+                    sinks.append(deliver)
+                    return { [weak self] in self?.sinks[mine] = { _ in } }
                 },
                 read: { [unowned self] in facts },
                 settle: .milliseconds(10)
             )
-            cached = presence
-            return presence
         }
 
         @MainActor func lock() {
             facts.locked = true
-            sink?(.screenLocked)
+            for sink in sinks { sink(.screenLocked) }
         }
 
         @MainActor func unlock() {
             facts.locked = false
-            sink?(.screenUnlocked)
+            for sink in sinks { sink(.screenUnlocked) }
         }
     }
 
@@ -183,6 +182,28 @@ struct WindowsPresenceTests {
         // Unlock: presence returns to normal.
         await MainActor.run { harness.unlock() }
         #expect(await assembly.confirmSessionPresent() == true)
+    }
+
+    /// Turned on or off, the listening for the name takes nothing from the session, and hears of the lock itself.
+    @Test(arguments: [true, false]) @MainActor func theListeningForTheNameHasItsOwnPresence(_ isOn: Bool) async throws {
+        let harness = PresenceHarness()
+        let assembly = WindowsSessionAssembly(
+            secrets: InMemorySecretStore(),
+            microphone: WindowsAudioInput(device: FakeWindowsMicrophone().opened),
+            presence: { harness.makePresence() }
+        )
+        assembly.applyWakeNow(WakeSettings(isEnabled: isOn, phrases: ["Versailles"], preferredLanguages: ["pt-BR"]))
+        await assembly.start()
+        for _ in 0..<500 where assembly.presenceForWake.isObserving != isOn { try await Task.sleep(for: .milliseconds(10)) }
+        #expect(assembly.presenceForWake.isObserving == isOn)
+        assembly.recentRequest.conversation.note(
+            .init(said: "quanto é 20 vezes 30", outcome: .answered("20 × 30 = 600"), thread: .sum(.init(value: 600))), at: .now)
+
+        harness.lock()
+        #expect(assembly.recentRequest.conversation.exchanges().isEmpty)
+        #expect(!assembly.presenceForWake.isPresent)
+        #expect(await assembly.confirmSessionPresent() == false)
+        await assembly.stop()
     }
 }
 

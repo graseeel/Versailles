@@ -14,7 +14,7 @@ import WinSDK
             .row("Uma escolha"), .toggle("switch", true),
         ])
         host.onAction = { [weak host] action in
-            if case .openSettings = action {
+            if case .showRequested = action {
                 host?.hideInvocation()
                 host?.openSettings(page, section: .general)
             }

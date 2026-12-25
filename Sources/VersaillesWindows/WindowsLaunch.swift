@@ -6,6 +6,10 @@ import VersaillesProviders
 import VersaillesRuntime
 import WinSDK
 
+protocol WindowsKeyRemoving: Sendable {
+    func removeAll() throws
+}
+
 /// How this start of the app was asked for, and what comes on the screen by itself.
 public struct WindowsLaunch: Sendable {
     /// Nobody is looking: Windows opened the app with the session, or an update brought it back.
@@ -25,13 +29,27 @@ public struct WindowsLaunch: Sendable {
     /// Does what is not opening the app, and gives the exit code. Nil for an ordinary start.
     public func errand() -> Int32? { errand(keys: WindowsCredentialStore()) }
 
-    func errand(keys: WindowsCredentialStore) -> Int32? {
+    func errand(keys: any WindowsKeyRemoving) -> Int32? {
         guard arguments.contains(Self.forgetKeys) else { return nil }
+        // Another Versailles still has the keys in use. The uninstaller already asked it to leave.
+        if Self.anotherIsOpen() {
+            WindowsTrace.log("keys not deleted: Versailles is still open")
+            return 1
+        }
         do { try keys.removeAll() } catch {
             WindowsTrace.log("keys not deleted: \(error)")
             return 1
         }
         return 0
+    }
+
+    static func anotherIsOpen() -> Bool {
+        place.withCString(encodedAs: UTF16.self) { name in
+            let handle = CreateMutexW(nil, false, name)
+            let taken = GetLastError() == DWORD(ERROR_ALREADY_EXISTS)
+            if let handle { CloseHandle(handle) }
+            return taken
+        }
     }
 
     // MARK: - Only one

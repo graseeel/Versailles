@@ -132,6 +132,8 @@ function TerminateProcess(Process: THandle; ExitCode: UINT): BOOL;
   external 'TerminateProcess@kernel32.dll stdcall';
 function CloseHandle(Handle: THandle): BOOL;
   external 'CloseHandle@kernel32.dll stdcall';
+function RegisterWindowMessage(Name: String): UINT;
+  external 'RegisterWindowMessageW@user32.dll stdcall';
 
 { True once no Versailles is open here. It is asked to leave as by its own "Quit", which ends what is going on and gives
   the volume back; one that does not answer is ended. Waiting for the process, not for its window, is what lets go of
@@ -155,7 +157,7 @@ begin
       Process := OpenProcess(SYNCHRONIZE or PROCESS_TERMINATE, False, ProcessId);
       { Opened as administrator: only the person can close it. }
       if Process = 0 then Exit;
-      PostMessage(Wnd, WM_CLOSE, 0, 0);
+      PostMessage(Wnd, RegisterWindowMessage('Versailles.Close'), 0, 0);
       if WaitForSingleObject(Process, 6000) <> 0 then begin
         Log('The app did not leave when asked. Ending it.');
         TerminateProcess(Process, 1);

@@ -114,9 +114,10 @@ extension WindowsPillTests {
         let bar = HiddenBar()
         defer { bar.host.stop() }
         let window = ownWindow(WindowsLaunch.window)
+        // Another program can send WM_COMMAND: that is not a click of the person.
         for choice in WindowsTray.Choice.allCases {
             SendMessageW(window, UINT(WM_COMMAND), WPARAM(choice.rawValue), 0)
-            #expect(bar.heard() == [choice.action])
+            #expect(bar.heard() == [])
         }
         _ = WindowsTray(host: bar.host, version: nil, languages: ["pt-BR"])
         // What was told waits in line in the other window: with this, it is done.
@@ -126,6 +127,12 @@ extension WindowsPillTests {
             SendMessageW(window, UINT(WM_APP) + 2, 0, event)
             #expect(bar.heard() == [.typeRequested])
         }
+        let show = "Versailles.Show".withCString(encodedAs: UTF16.self) { RegisterWindowMessageW($0) }
+        let close = "Versailles.Close".withCString(encodedAs: UTF16.self) { RegisterWindowMessageW($0) }
+        SendMessageW(window, show, 0, 0)
+        #expect(bar.heard() == [.showRequested])
+        SendMessageW(window, close, 0, 0)
+        #expect(bar.heard() == [.closedFromOutside])
     }
 
     /// The windows are there before the rest of the app: an installer that closed it right after it opened was not heard.
@@ -134,7 +141,7 @@ extension WindowsPillTests {
         defer { host.stop() }
         SendMessageW(ownWindow(WindowsLaunch.window), UINT(WM_CLOSE), 0, 0)
         for _ in 0..<2 { host.onAction = { asked.note("\($0)") } }
-        #expect(asked.take() == ["quitRequested"])
+        #expect(asked.take() == ["closedFromOutside"])
     }
 
     /// Asked by the installer, or by Windows when the person leaves it: the window went and the app stayed, with nothing on
@@ -144,12 +151,12 @@ extension WindowsPillTests {
         defer { bar.host.stop() }
         let window = ownWindow(WindowsLaunch.window)
         SendMessageW(window, UINT(WM_CLOSE), 0, 0)
-        #expect(bar.heard() == [.quitRequested])
+        #expect(bar.heard() == [.closedFromOutside])
         // Another program held the end of the session back.
         SendMessageW(window, UINT(WM_ENDSESSION), 0, 0)
         #expect(bar.heard() == [])
         SendMessageW(window, UINT(WM_ENDSESSION), 1, 0)
-        #expect(bar.heard() == [.quitRequested])
+        #expect(bar.heard() == [.closedFromOutside])
         #expect(window != nil && ownWindow(WindowsLaunch.window) == window)
     }
 

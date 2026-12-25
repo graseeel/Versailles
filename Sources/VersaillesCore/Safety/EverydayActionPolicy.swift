@@ -134,9 +134,7 @@ enum EverydayActionPolicy {
             || isReversibleShortcut(combo)
         let isNavigation = navigationKeys.contains(combo.key) && combo.modifiers.isSubset(of: [.shift])
         // Moving around or finding something in a conversation sends nothing.
-        if isShortcut || isNavigation { return target.sensitiveFlows.isSubset(of: [.messaging]) }
-        // Going to the start or the end of a document that is being written only moves where one is.
-        if speaker != .loudspeaker && goesToAnEnd(combo) { return target.sensitiveFlows.isSubset(of: [.messaging, .documentEditing]) }
+        if isShortcut || isNavigation || speaker != .loudspeaker && goesToAnEnd(combo) { return target.sensitiveFlows.isSubset(of: [.messaging]) }
 
         let isInText = target.element.map { textRoles.contains($0.role) } == true && target.sensitiveFlows.isSubset(of: [.messaging])
         let isNear = [.person, .caller, .anyone].contains(speaker)

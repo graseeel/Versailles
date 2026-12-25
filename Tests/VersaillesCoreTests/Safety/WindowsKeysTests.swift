@@ -224,14 +224,21 @@ struct WindowsKeysTests {
     @Test("going to the end or the start does not ask in a page, a document or a conversation")
     func toTheEndOrStart() throws {
         for flows in [Set<SensitiveFlow>(), [.documentEditing], [.messaging]] {
-            var target = Desk.file()
-            target.sensitiveFlows = flows
-            for key in ["ctrl+end", "cmd+end", "ctrl+home", "cmd+home"] {
-                #expect(try Desk.press(key, at: target, said: "vai pro fim da página").verdict == .allow, "\(key) \(flows)")
+            for system in HostSystem.allCases {
+                let app = system == .windows ? Desk.files : Desk.finder
+                var target = TargetContext(app: app, windowTitle: "Documentos", element: Desk.element("convite.png", .row, in: app), sensitiveFlows: flows)
+                target.system = system
+                target.surroundings.selectedItems = .init(count: 1, firstName: "convite.png")
+                for key in ["ctrl+end", "cmd+end", "ctrl+home", "cmd+home"] {
+                    #expect(try Desk.press(key, at: target, said: "vai pro fim da página").verdict == .allow, "\(system) \(key) \(flows)")
+                }
             }
-            var mac = Desk.file(on: .mac)
-            mac.sensitiveFlows = flows
-            #expect(try Desk.press("cmd+end", at: mac, said: "go to the end of the page").verdict == .allow, "mac \(flows)")
+        }
+        // Only a flow allowed by `TargetContext.init` passes: a raw `.documentEditing` in `sensitiveFlows` still asks.
+        for system in HostSystem.allCases {
+            var raw = Desk.file(on: system)
+            raw.sensitiveFlows = [.documentEditing]
+            #expect(try Desk.press("cmd+end", at: raw, said: "vai pro fim da página").verdict == .confirm, "\(system)")
         }
         // Over a loudspeaker the same keys still ask, as any key does there — but in the system's own words.
         let asked = try Desk.press("ctrl+end", at: Desk.file(), by: .loudspeaker)

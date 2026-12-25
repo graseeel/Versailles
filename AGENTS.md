@@ -10,7 +10,7 @@ Use the full Xcode 27 or newer.
 ```sh
 scripts/check-portable.sh                      # seconds
 scripts/test.sh                                # warnings are errors; first build takes about 5 min (M1, 8 GB)
-scripts/test.sh --filter VersaillesCoreTests   # one test target or suite
+scripts/test.sh --filter VersaillesCoreTests   # one test target or suite; builds only that target
 scripts/package-app.sh                         # signed .app under ~/.versailles-build/; first time about 9 min
 ```
 

@@ -587,7 +587,7 @@ struct ProviderBadge: View {
         if entry.type == .claudeCodeSubscription {
             let pt = SpokenMessages.isPortuguese()
             guard entry.enabled else { return pt ? "Desativado" : "Disabled" }
-            return ClaudeCodeLabels.status(model.claudeState, portuguese: pt)
+            return ClaudeCodeLabels.status(model.claudeState)
         }
         guard entry.enabled else { return appText("Desativado", "Disabled") }
         let subscription = entry.type == .chatGPTSubscription

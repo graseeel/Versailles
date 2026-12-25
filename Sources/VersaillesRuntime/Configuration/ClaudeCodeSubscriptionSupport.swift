@@ -269,3 +269,30 @@ public struct ClaudeCodeSubscriptionModel: Sendable {
         }
     }
 }
+
+/// Names for the Claude subscription editor, on every system.
+public enum ClaudeCodeLabels {
+    public static func model(_ name: String) -> String {
+        switch name {
+        case ConfiguredProvider.defaultClaudeCodeModel: "Haiku 5.5"
+        case "sonnet": "Sonnet 5.5"
+        case "opus": "Opus 5.5"
+        default: name
+        }
+    }
+
+    public static func status(
+        _ state: ClaudeCodeSubscriptionModel.State?, preferredLanguages: [String] = Locale.preferredLanguages
+    ) -> String {
+        func text(_ portuguese: String, _ english: String) -> String {
+            appText(portuguese, english, preferredLanguages: preferredLanguages)
+        }
+        return switch state {
+        case .riskNotAccepted: text("Aceite pendente", "Consent required")
+        case .notInstalled: text("Não instalado", "Not installed")
+        case .notSignedIn: text("Não conectado", "Signed out")
+        case .ready: text("Pronto", "Ready")
+        case nil: text("Verificando…", "Checking…")
+        }
+    }
+}

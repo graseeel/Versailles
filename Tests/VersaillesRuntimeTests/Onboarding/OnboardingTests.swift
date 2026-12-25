@@ -486,6 +486,26 @@ struct OnboardingTests {
         #expect(await flow.currentState().currentStep == .welcome)
     }
 
+    @Test func localOnlyChoiceIsOneChoiceWhereWelcomeAndSettingsReadIt() throws {
+        let dir = try makeTempDir()
+        defer { try? FileManager.default.removeItem(at: dir) }
+        let store = OnboardingStateStore(fileURL: dir.appendingPathComponent("onboarding.json"))
+
+        #expect(try LocalOnlyChoice.isOn(in: store) == false)
+        try LocalOnlyChoice.set(true, in: store)
+        #expect(try LocalOnlyChoice.isOn(in: store) == true)
+        #expect(try #require(store.loadIfPresent()).fastPathOnlyMode == true)
+
+        // Turning it off takes the providers step out of the skipped ones, together with the flags.
+        try LocalOnlyChoice.set(true, in: store)
+        var state = try #require(store.loadIfPresent())
+        state.skippedSteps.insert(.providers)
+        try store.save(state)
+        try LocalOnlyChoice.set(false, in: store)
+        #expect(try LocalOnlyChoice.isOn(in: store) == false)
+        #expect(try #require(store.loadIfPresent()).skippedSteps.contains(.providers) == false)
+    }
+
     @Test func onboardingStateStoreEnforcesStrictSchemaNoFreeStringsAndFixes0755Dir() throws {
         let dir = try makeTempDir()
         defer { try? FileManager.default.removeItem(at: dir) }

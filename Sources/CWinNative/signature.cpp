@@ -96,7 +96,7 @@ int versailles_win_is_microsoft_signed(const char* path_utf8) {
     HCERTSTORE store = nullptr;
     HCRYPTMSG message = nullptr;
     if (!CryptQueryObject(CERT_QUERY_OBJECT_FILE, path.c_str(),
-                           CERT_QUERY_CONTENT_FLAG_PKCS7_SIGNED_EMBEDDED, CERT_QUERY_FORMAT_FLAG_BINARY, 0,
+                           CERT_QUERY_CONTENT_FLAG_PKCS7_SIGNED_EMBED, CERT_QUERY_FORMAT_FLAG_BINARY, 0,
                            nullptr, nullptr, nullptr, &store, &message, nullptr)) {
         return 0;
     }

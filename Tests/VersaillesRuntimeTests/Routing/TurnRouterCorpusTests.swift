@@ -10,14 +10,6 @@ import VersaillesTestSupport
 /// fast-path `decision`/`planner` verdicts degrade to `unableToDecide` only
 /// when a turn genuinely needs a provider. The corpus route is what the
 /// FastPath decided; the router must never contradict it.
-/// The corpus writes the keys of the Mac: the ones that Windows does by another are read as that one there.
-private func onThisSystem(_ line: String) -> String {
-    let commands: [CommonCommand] = [.minimizeWindow, .maximizeWindow, .redo]
-    guard let command = commands.first(where: { command in command.keys(on: .mac).contains { (try? Action.press($0).line) == line } }),
-          let combo = command.keys().first, let theirs = try? Action.press(combo).line else { return line }
-    return theirs
-}
-
 @Test func turnRouterCorpusMatchesAll262Cases() async throws {
     let cases = try RoutingFixtures.loadCorpus()
     #expect(cases.count == 262, "corpus mudou: \(cases.count) casos (esperado 262)")
@@ -49,7 +41,7 @@ private func onThisSystem(_ line: String) -> String {
                 // Volume drift (known contract gap): routed local with no action yet.
                 let isVolume = c.expected?.first?.hasPrefix("press vol") == true
                 if !isVolume {
-                    let expected = (c.expected ?? []).map(canonicalizeExpected).map(onThisSystem)
+                    let expected = (c.expected ?? []).map(canonicalizeExpected)
                     let actual = steps.compactMap { try? $0.action.line }.map(canonicalizeExpected)
                     if actual != expected { problems.append("actions=\(actual) esperado=\(expected)") }
                 }

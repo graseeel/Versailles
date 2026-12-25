@@ -23,7 +23,6 @@ ElementSigns.isLoaded: T10
 [3b picture]
 
 [4 hands and apps]
-InstalledAppsCatalog.updates(): T45
 MenuCommandPressing: T49
 NewItemMenuProbing: T50
 OpenTabsReading: T48
@@ -37,14 +36,11 @@ TabSearchSurface: T48
 
 [8a conversation by the shortcut]
 InvocationFastPathProviding: V45
+InvocationLiveSpeech: V45
+InvocationLiveSpeechHost: V45
+InvocationTurnCoordinating: V45
 ItemRequest: V45
 LiveSpeechCoordinator: V45
-SessionCoordinator.beginPanelSpeech(): V45
-SessionCoordinator.cancelPanelSpeech(): V45
-SessionCoordinator.interrupt(keepsMicrophone:): V45
-SessionCoordinator.runClauseTurn(): V45
-SessionCoordinator.runTurn(createdItemApplication:): V45
-SessionCoordinator.speculate(): V45
 
 [8b the name]
 Addressing: V26
@@ -72,7 +68,6 @@ WakeController.Environment.actsAtOnce: V22c
 WakeController.Environment.closesMicrophoneFirst: V22c
 WakeController.callBegan: V22c
 WakeController.callGivenUp(): V22c
-WakeController.endWindow(): V29 — the shortcut window closes in endOpenWindow(); the name window connection is left to 8c-3
 WakeController.isItsTargetHere: V30
 WakeController.mayGoOn: V29
 WakeController.measure: V22d
@@ -86,7 +81,6 @@ WakeController.secondReader: V22d
 WakeController.takenBack: V31
 WakeController.transcripts: V22c
 WakeController.wordsInDoubtTaken(): V31
-WakeListener.endFollowUp(): V29 — reached through WakeController.endWindow(); the name window connection is left to 8c-3
 WakeListener.settle(): V22c
 
 [8c the rest of the voice, for whoever comes first]
@@ -98,7 +92,6 @@ WakeController.report(): V61 — called by voiceForFailureReport(); the report s
 WakeStatusModel.isTesting: V34
 WakeStatusModel.tryAgain(): V34
 UnwrittenName: V27
-WakeVoiceTest: V34
 
 [9 what is seen]
 AppMentionFilter: A28
@@ -110,7 +103,6 @@ Transcript.mentionedApplications: A28
 [10a providers and accounts]
 
 [10b voice, permissions and the welcome]
-VoiceInputSettings.reduceNoise: A64
 
 [11 life of the app]
 

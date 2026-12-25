@@ -96,14 +96,6 @@ private func canonicalizeExpected(_ line: String) -> String {
     return result
 }
 
-/// The corpus writes the keys of the Mac: the ones that Windows does by another are read as that one there.
-private func onThisSystem(_ line: String) -> String {
-    let commands: [CommonCommand] = [.minimizeWindow, .maximizeWindow, .redo]
-    guard let command = commands.first(where: { command in command.keys(on: .mac).contains { (try? Action.press($0).line) == line } }),
-          let combo = command.keys().first, let theirs = try? Action.press(combo).line else { return line }
-    return theirs
-}
-
 @Test func fastPathCorpusMatchesAll262Cases() throws {
     let cases = try loadCorpus()
     #expect(cases.count == 262, "corpus mudou: \(cases.count) casos (esperado 262)")
@@ -120,7 +112,7 @@ private func onThisSystem(_ line: String) -> String {
         if actualRoute != c.route { problems.append("route=\(actualRoute) esperado=\(c.route) reason=\(decision.reason?.rawValue ?? "-")") }
         if decision.stop != c.stop { problems.append("stop=\(decision.stop) esperado=\(c.stop)") }
         if decision.addressed != c.addressed { problems.append("addressed=\(decision.addressed) esperado=\(c.addressed)") }
-        let expected = (c.expected ?? []).map(canonicalizeExpected).map(onThisSystem)
+        let expected = (c.expected ?? []).map(canonicalizeExpected)
         // The corpus spells volume as `press volup`/`voldn`/`volumute`. The
         // FastPath routes volume locally with a volume reason and no action;
         // rebuild the corpus line from the reason so the case stays checked.

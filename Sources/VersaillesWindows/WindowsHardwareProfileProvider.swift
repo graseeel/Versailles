@@ -19,7 +19,8 @@ public struct WindowsHardwareProfileProvider: HardwareProfileProvider, Sendable 
     public func current() async -> HardwareInfo {
         var sysInfo = SYSTEM_INFO()
         GetNativeSystemInfo(&sysInfo)
-        if let nativeMachine = nativeArchitecture() { sysInfo.wProcessorArchitecture = nativeMachine }
+        let architecture = nativeArchitecture().flatMap(Self.architectureName(ofMachine:))
+            ?? architectureName(of: sysInfo)
 
         var memory = MEMORYSTATUSEX()
         memory.dwLength = DWORD(MemoryLayout<MEMORYSTATUSEX>.size)
@@ -30,7 +31,7 @@ public struct WindowsHardwareProfileProvider: HardwareProfileProvider, Sendable 
         let version = ProcessInfo.processInfo.operatingSystemVersion
         return HardwareInfo(
             chip: cpuBrand(),
-            architecture: architectureName(of: sysInfo),
+            architecture: architecture,
             physicalMemoryBytes: physicalMemory,
             performanceCores: Int(sysInfo.dwNumberOfProcessors),
             efficiencyCores: nil,
@@ -79,6 +80,15 @@ public struct WindowsHardwareProfileProvider: HardwareProfileProvider, Sendable 
             .split(whereSeparator: { $0 == " " || $0 == "\t" || $0 == "\n" || $0 == "\r" })
             .joined(separator: " ")
         return name.isEmpty ? "Unknown CPU" : name
+    }
+
+    private static func architectureName(ofMachine machine: USHORT) -> String? {
+        switch machine {
+        case USHORT(IMAGE_FILE_MACHINE_AMD64): return "x86_64"
+        case USHORT(IMAGE_FILE_MACHINE_ARM64): return "arm64"
+        case USHORT(IMAGE_FILE_MACHINE_I386): return "x86"
+        default: return nil
+        }
     }
 
     private func architectureName(of sysInfo: SYSTEM_INFO) -> String {

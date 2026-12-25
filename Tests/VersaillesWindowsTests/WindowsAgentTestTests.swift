@@ -318,13 +318,9 @@ struct WindowsAgentTestTests {
         let option = ["-\(FailureLogStore.defaultsKey)", isKept ? "YES" : "NO"], own = on.merging(["LOCALAPPDATA": bench.folder.path]) { $1 }
         #expect(await exitCode(of: Self.app, ["--agent-test-audio", missing, "--agent-test-report", folder.path] + option, own) == 1)
         let trace = FailureLogStore.defaultDirectory(environment: own).appendingPathComponent(TraceLogFile.activeFilename)
-        guard isKept else {
-            #expect(FileManager.default.fileExists(atPath: folder.appendingPathComponent("result.json").path), "it ran to its end")
-            #expect(!FileManager.default.fileExists(atPath: trace.path))
-            return
-        }
-        #expect(try String(contentsOf: folder.appendingPathComponent("log.txt"), encoding: .utf8).contains("agent test: error"))
-        #expect(try String(contentsOf: trace, encoding: .utf8).contains("agent test: error"))
+        #expect(try String(contentsOf: folder.appendingPathComponent("log.txt"), encoding: .utf8).contains("agent test: error"),
+                "who ran the test asked for its log, whatever the option says")
+        #expect(FileManager.default.fileExists(atPath: trace.path) == isKept)
     }
 
     @Test func thePaidCallLimitIsSignaledOnceByTheTransport() async throws {

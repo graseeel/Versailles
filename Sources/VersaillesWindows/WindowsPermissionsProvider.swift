@@ -82,6 +82,14 @@ public struct WindowsPermissionsProvider: PermissionsProvider, Sendable {
         isDenied { consentStoreValue(root: $0, name: $1, valueName: "Value") }
     }
 
+    /// Whether the wake listening may open the microphone: consent given, and a device there. Never asks.
+    static func microphoneMayOpen(
+        denied: Bool? = nil,
+        hasMicrophone: Bool = versailles_win_has_microphone() != 0
+    ) -> Bool {
+        !((denied ?? isMicrophoneConsentDenied()) || !hasMicrophone)
+    }
+
     /// Both the top-level `microphone` toggle and the desktop-apps `microphone\NonPackaged` toggle block Win32 apps.
     private func microphoneConsentDenied() -> Bool {
         if let consentReader {

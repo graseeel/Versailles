@@ -55,6 +55,7 @@ public struct DecisionBatchBuilder: Sendable {
         public static let targetBox = "target_box"
         public static let targetVisible = "target_visible"
         public static let clickTarget = "click_target"
+        public static let pointedItem = "pointed_item"
     }
 
     /// Option keys of the `route` choice question.
@@ -63,6 +64,37 @@ public struct DecisionBatchBuilder: Sendable {
         public static let agentTask = "agent_task"
         public static let notForMe = "not_for_me"
     }
+
+    /// Smallest score of the item chosen in `pointedItem` for it to be pressed: a click on what nobody named has to be sure.
+    static let minimumPointedScore = 0.85
+    /// Items offered in `pointedItem`.
+    static let maximumPointedItems = 12
+
+    /// Which of the videos and songs in view the person pointed at, when nothing there sounds like the name that was heard: the
+    /// list is the options, beside the picture of the screen.
+    func makePointedRequest(_ transcript: Transcript, among items: [ShownByName.Item], screenImage: ImagePayload?) -> DecisionRequest {
+        var evidence = [NamedEvidence(key: EvidenceKey.utterance, value: .text(privacyRedactor.redactText(transcript.text).text))]
+        if let screenImage { evidence.append(NamedEvidence(key: EvidenceKey.screenImage, value: .image(screenImage))) }
+        let options = items.prefix(Self.maximumPointedItems).enumerated().map { index, item in
+            ChoiceOption(key: Self.pointedKey(index),
+                         label: privacyRedactor.redactText(([item.title] + item.lines.prefix(3)).joined(separator: " | ")).text)
+        }
+        return DecisionRequest(evidence: evidence, questions: [
+            QuestionKey.pointedItem: DecisionQuestion(
+                instructions: "The utterance in `utterance` points at one of the videos or songs listed on the screen, which are the options (title | channel and details), and asks to play it. Speech recognition may have written its name as other words that sound like it. Choose the one it points at.",
+                criteria: "Choose none unless one option is clearly the one meant, by the sound of its name, by what its picture shows, or by where it is on the screen.",
+                kind: .choice(options: options, allowNone: true))
+        ])
+    }
+
+    /// The item chosen, when the model is sure of it.
+    func pointedItem(from response: DecisionResponse, among items: [ShownByName.Item]) -> ShownByName.Item? {
+        guard case let .choice(key?, scores)? = response.answers[QuestionKey.pointedItem],
+              (scores[key] ?? 0) >= Self.minimumPointedScore else { return nil }
+        return items.prefix(Self.maximumPointedItems).enumerated().first { Self.pointedKey($0.offset) == key }?.element
+    }
+
+    private static func pointedKey(_ index: Int) -> String { "item_\(index + 1)" }
 
     /// Builds the grouped request for one final transcript.
     public func makeRequest(

@@ -718,13 +718,14 @@ Color drawGlassButton(Graphics& g, const RectF& r, bool primary, bool hovered) {
         return colorFromRgb(fg);
     }
     const dobra::Inks inks = dobra::inks();
-    SolidBrush fill(primary ? dobra::rgb(inks.light ? (hovered ? 0x0652b8 : 0x0865df) : hovered ? 0xffffff : dobra::kAction)
+    const int blue = liquid::paper() ? (hovered ? 0x0d4294 : 0x1355b8) : (hovered ? 0x0652b8 : 0x0865df);
+    SolidBrush fill(primary ? dobra::rgb(inks.light ? blue : hovered ? 0xffffff : dobra::kAction)
                             : dobra::rgb(inks.text, inks.light ? (hovered ? 0.16 : 0.09) : hovered ? 0.27 : 0.14));
     g.FillPath(&fill, &path);
     if (!primary) {
         GraphicsPath edge;
         roundRectPath(edge, inflateRect(r, -0.5f), r.Height / 2 - 0.5f);
-        Pen pen(dobra::rgb(inks.text, inks.light ? 0.14 : 0.22));
+        Pen pen(dobra::rgb(inks.text, inks.light ? 0.14 : liquid::navy() ? 0.0 : 0.22));
         g.DrawPath(&pen, &edge);
     }
     return dobra::rgb(!primary ? inks.text : inks.light ? 0xffffff : dobra::kPrimaryButtonText);
@@ -2031,6 +2032,15 @@ std::wstring clipboardLines() {
     return lines;
 }
 
+// DobraPalette.promptText over the field, as one color: GDI has no see-through ink.
+COLORREF promptColor(COLORREF field) {
+    if (liquid::paper()) return RGB(0x35, 0x48, 0x66);
+    if (dobra::inks().light) return RGB(0x1f, 0x2f, 0x49);
+    const double ink = liquid::navy() ? 0.76 : 0.9;
+    const auto part = [&](int under) { return static_cast<BYTE>(under + (255 - under) * ink + 0.5); };
+    return RGB(part(GetRValue(field)), part(GetGValue(field)), part(GetBValue(field)));
+}
+
 LRESULT CALLBACK invocationEditSubclassProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lParam, UINT_PTR, DWORD_PTR refData) {
     UiEngine* e = reinterpret_cast<UiEngine*>(refData);
     if (msg == WM_KEYDOWN && e) {
@@ -2065,8 +2075,7 @@ LRESULT CALLBACK invocationEditSubclassProc(HWND hwnd, UINT msg, WPARAM wParam, 
         HDC hdc = GetDC(hwnd);
         HGDIOBJ oldFont = SelectObject(hdc, reinterpret_cast<HFONT>(SendMessageW(hwnd, WM_GETFONT, 0, 0)));
         SetBkMode(hdc, TRANSPARENT);
-        SetTextColor(hdc, liquid::highContrast() ? GetSysColor(COLOR_GRAYTEXT)
-                                                 : (dobra::inks().light ? RGB(0x1f, 0x2f, 0x49) : RGB(230, 230, 230))); // DobraPalette.promptText
+        SetTextColor(hdc, liquid::highContrast() ? GetSysColor(COLOR_GRAYTEXT) : promptColor(e->invocationField));
         const wchar_t* hint = say(L"Digite aqui\u2026", L"Type here\u2026");
         TextOutW(hdc, S(hwnd, 3), S(hwnd, 1), hint, lstrlenW(hint));
         SelectObject(hdc, oldFont);
@@ -2253,7 +2262,7 @@ void drawInvocation(UiEngine* e, HWND hwnd, Graphics& g) {
     if (!e->invocationTalkHint.empty() && e->invocationEdit && GetWindowTextLengthW(e->invocationEdit) == 0) {
         const std::wstring hint = wideFromUtf8(e->invocationTalkHint);
         const Color hintColor = liquid::highContrast() ? colorFromRgb(GetSysColor(COLOR_WINDOWTEXT))
-            : (inks.light ? Color(200, 0x1f, 0x2f, 0x49) : Color(200, 230, 230, 230));
+            : colorFromRgb(promptColor(e->invocationField));
         SolidBrush hintBrush(hintColor);
         const RectF hintBox(static_cast<REAL>(L.talkHint.left), static_cast<REAL>(L.talkHint.top),
                             static_cast<REAL>(L.talkHint.right - L.talkHint.left), static_cast<REAL>(L.talkHint.bottom - L.talkHint.top));

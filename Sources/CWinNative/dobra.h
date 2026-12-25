@@ -212,7 +212,8 @@ inline void shadow(Graphics& g, const RectF& r, REAL radius, REAL blur, REAL dow
     }
 }
 
-// The words and the marks over the Liquid Glass (DobraPalette), which follow Windows' light, dark or high-contrast mode.
+// The words and the marks over the surfaces (DobraPalette): the glass follows Windows' light, dark or high-contrast mode, and
+// navy and paper are the person's choice.
 struct Inks { bool light; int text, detail, error, interrupted, confirmation, accent; };
 
 inline int sysHex(int index) {
@@ -227,14 +228,16 @@ inline Inks inks() {
         const int text = sysHex(COLOR_WINDOWTEXT), hot = sysHex(COLOR_HOTLIGHT);
         return {isLight, text, hot, hot, text, hot, hot};
     }
+    if (liquid::navy()) return {false, 0xffffff, kAction, 0xff9caf, 0xb9cbff, kAction, kAction};
+    if (liquid::paper()) return {true, 0x101b30, 0x15468c, 0xb51532, 0x33486e, 0x114ea8, 0x1152b5};
     if (liquid::lightTheme()) return {true, 0x101b30, 0x0b3270, 0x9e0f29, 0x33486e, 0x114ea8, 0x1152b5};
     return {false, 0xffffff, 0xc4f2ff, 0xff9caf, 0xb9cbff, kAction, kAction};
 }
 
 inline void glassShadow(Graphics& g, const RectF& r, REAL radius, REAL s) {
-    const bool light = inks().light;
-    shadow(g, r, radius, 16 * s, 12 * s, 0, light ? 0.16 : 0.30);
-    shadow(g, r, radius, 4 * s, 4 * s, 0, light ? 0.08 : 0.18);
+    const bool light = inks().light, dark = liquid::navy(), page = liquid::paper();
+    shadow(g, r, radius, 16 * s, 12 * s, dark ? 0x03153d : page ? 0x0c1a36 : 0, dark ? 0.31 : page ? 0.18 : light ? 0.16 : 0.30);
+    shadow(g, r, radius, 4 * s, 4 * s, dark ? 0x04194a : page ? 0x0c1a36 : 0, dark ? 0.21 : page ? 0.10 : light ? 0.08 : 0.18);
 }
 
 // The Liquid Glass of a window, made again only when it, the theme or what is behind it changes.
@@ -243,6 +246,7 @@ struct Glass {
     std::vector<uint32_t> pixels;
     RectF card;
     bool light = false, opaque = false, contrast = false;
+    int theme = 0;
 
     // `x`, `y`, `w`, `h`: the window's surface, on the screen. `at`: the card in it.
     void draw(Graphics& g, int x, int y, int w, int h, const RectF& at, REAL radius, REAL s) {
@@ -259,11 +263,13 @@ struct Glass {
         } else {
             changed = behind.refresh(x, y, w, h, 100);
         }
-        if (changed || pixels.empty() || !at.Equals(card) || lightNow != light || opaqueNow != opaque || contrastNow != contrast) {
+        if (changed || pixels.empty() || !at.Equals(card) || lightNow != light || opaqueNow != opaque || contrastNow != contrast
+            || liquid::barTheme != theme) {
             card = at;
             light = lightNow;
             opaque = opaqueNow;
             contrast = contrastNow;
+            theme = liquid::barTheme;
             pixels.assign(static_cast<size_t>(w) * h, 0);
             {
                 Bitmap under(w, h, w * 4, PixelFormat32bppPARGB, reinterpret_cast<BYTE*>(pixels.data()));

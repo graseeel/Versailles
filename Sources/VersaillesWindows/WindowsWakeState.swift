@@ -26,6 +26,8 @@ final class WindowsWakeState {
     /// Tells the pill once per reason after a request when calling by voice cannot run.
     var notListening = NotListeningNotice()
     var tellNotListening: @MainActor () -> Void = {}
+    var keyWatchingChanged: (Bool) -> Void = { _ in }
+    private var isWatchingKeys = false
 
     private(set) var controller: WakeController?
     /// What the person chose.
@@ -61,6 +63,7 @@ final class WindowsWakeState {
         if !settings.followUpEnabled { controller?.endWindow() }
         (chosen, isLent) = (settings, false)
         if !settings.isActive { setTesting(false) }
+        updateKeyWatching(settings.isActive)
         status.settingsChanged(settings)
     }
 
@@ -100,6 +103,7 @@ final class WindowsWakeState {
             giveBack()
         } else if isSpoken, hears, let lent = chosen.onlyForTheWindow {
             isLent = true
+            updateKeyWatching(true)
             controller.apply(lent)
             watchForTrouble()
         }
@@ -115,6 +119,7 @@ final class WindowsWakeState {
 
     func shutdown() {
         isLent = false
+        updateKeyWatching(false)
         inDoubt.leave()
         setTesting(false)
         controller?.shutdown()
@@ -123,7 +128,14 @@ final class WindowsWakeState {
     private func giveBack() {
         guard isLent else { return }
         isLent = false
+        updateKeyWatching(chosen.isActive)
         controller?.apply(chosen)
+    }
+
+    private func updateKeyWatching(_ needed: Bool) {
+        guard isWatchingKeys != needed else { return }
+        isWatchingKeys = needed
+        keyWatchingChanged(needed)
     }
 
     private func giveBackOnceItIsOver() {

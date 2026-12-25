@@ -17,7 +17,9 @@ final class WindowsUserActivityHub: @unchecked Sendable {
     private var activityContinuations: [Foundation.UUID: AsyncStream<UserInputEvent>.Continuation] = [:]
     private var pointContinuations: [Foundation.UUID: AsyncStream<(UserInputEvent, Point?)>.Continuation] = [:]
     private var hookHandle: UnsafeMutableRawPointer?
-    private var retainedSelf: UnsafeMutableRawPointer?
+    private var hookRetained: UnsafeMutableRawPointer?
+    private var hookIncludesMouse = false
+    private var watchingKeys = false
     private var lastKeyAt: ContinuousClock.Instant?
     private let agentTag: UInt
     private let now: @Sendable () -> ContinuousClock.Instant
@@ -27,7 +29,11 @@ final class WindowsUserActivityHub: @unchecked Sendable {
         self.now = now
     }
 
-    /// Seconds since the person last pressed a key (injected and mouse events never count); nil when unknown.
+    var hookState: (hasHook: Bool, includesMouse: Bool) {
+        lock.withLock { (hookHandle != nil, hookIncludesMouse) }
+    }
+
+    /// Seconds since the person last pressed a non-modifier key (injected and mouse events never count); nil when unknown.
     var secondsSinceLastKey: Double? {
         lock.withLock {
             guard let lastKeyAt else { return nil }
@@ -46,14 +52,11 @@ final class WindowsUserActivityHub: @unchecked Sendable {
             continuation.onTermination = { [weak self] _ in
                 self?.removeActivity(id)
             }
-            var retainedToRelease: UnsafeMutableRawPointer?
-            lock.withLock {
+            let transition = lock.withLock { () -> (stop: UnsafeMutableRawPointer?, release: UnsafeMutableRawPointer?) in
                 activityContinuations[id] = continuation
-                retainedToRelease = ensureHooksLocked()
+                return reconcileHooksLocked()
             }
-            if let retainedToRelease {
-                Unmanaged<WindowsUserActivityHub>.fromOpaque(retainedToRelease).release()
-            }
+            finishHookTransition(transition)
         }
     }
 
@@ -63,32 +66,61 @@ final class WindowsUserActivityHub: @unchecked Sendable {
             continuation.onTermination = { [weak self] _ in
                 self?.removePoint(id)
             }
-            var retainedToRelease: UnsafeMutableRawPointer?
-            lock.withLock {
+            let transition = lock.withLock { () -> (stop: UnsafeMutableRawPointer?, release: UnsafeMutableRawPointer?) in
                 pointContinuations[id] = continuation
-                retainedToRelease = ensureHooksLocked()
+                return reconcileHooksLocked()
             }
-            if let retainedToRelease {
-                Unmanaged<WindowsUserActivityHub>.fromOpaque(retainedToRelease).release()
-            }
+            finishHookTransition(transition)
         }
     }
 
-    /// Starts the hooks if needed. Returns the `retainedSelf` pointer when
-    /// hook installation failed so the caller can release it outside the
-    /// lock (releasing inside could deadlock via `deinit -> stopHooks`).
-    private func ensureHooksLocked() -> UnsafeMutableRawPointer? {
-        guard hookHandle == nil else { return nil }
-        if retainedSelf == nil {
-            retainedSelf = Unmanaged.passRetained(self).toOpaque()
+    func setKeyWatching(_ active: Bool) {
+        let transition = lock.withLock { () -> (stop: UnsafeMutableRawPointer?, release: UnsafeMutableRawPointer?) in
+            watchingKeys = active
+            return reconcileHooksLocked()
         }
-        guard let handle = versailles_win_hooks_start(agentTag, Self.hookCallback, retainedSelf) else {
-            let retained = retainedSelf
-            retainedSelf = nil
-            return retained
+        finishHookTransition(transition)
+    }
+
+    /// Keeps the installed hook aligned with `watchingKeys` and active subscribers without dropping `lastKeyAt` on mode switches.
+    /// Any replaced handle and its paired retain are returned to stop and release outside the lock (releasing inside could deadlock via `deinit`).
+    private func reconcileHooksLocked() -> (stop: UnsafeMutableRawPointer?, release: UnsafeMutableRawPointer?) {
+        let wantsMouse = !activityContinuations.isEmpty || !pointContinuations.isEmpty
+        let wantsKeys = watchingKeys || wantsMouse
+        guard wantsKeys else {
+            let oldHandle = hookHandle
+            let oldRetained = hookRetained
+            hookHandle = nil
+            hookRetained = nil
+            hookIncludesMouse = false
+            lastKeyAt = nil
+            return (oldHandle, oldRetained)
         }
-        hookHandle = handle
-        return nil
+        if hookHandle != nil && hookIncludesMouse == wantsMouse {
+            return (nil, nil)
+        }
+        let newRetained = Unmanaged.passRetained(self).toOpaque()
+        let started = wantsMouse
+            ? versailles_win_hooks_start(agentTag, Self.hookCallback, newRetained)
+            : versailles_win_hooks_start_keyboard(agentTag, Self.hookCallback, newRetained)
+        guard let started else {
+            return (nil, newRetained)
+        }
+        let oldHandle = hookHandle
+        let oldRetained = hookRetained
+        hookHandle = started
+        hookRetained = newRetained
+        hookIncludesMouse = wantsMouse
+        return (oldHandle, oldRetained)
+    }
+
+    private func finishHookTransition(_ transition: (stop: UnsafeMutableRawPointer?, release: UnsafeMutableRawPointer?)) {
+        if let handle = transition.stop {
+            versailles_win_hooks_stop(handle)
+        }
+        if let retained = transition.release {
+            Unmanaged<WindowsUserActivityHub>.fromOpaque(retained).release()
+        }
     }
 
     private static let hookCallback: versailles_win_input_callback = { kind, x, y, timestampMs, context in
@@ -106,7 +138,7 @@ final class WindowsUserActivityHub: @unchecked Sendable {
             event = .mouseMoved
         case 2:
             event = .mouseClicked
-        case 3:
+        case 3, 4:
             event = .keyPressed
         default:
             return
@@ -129,39 +161,33 @@ final class WindowsUserActivityHub: @unchecked Sendable {
     }
 
     private func removeActivity(_ id: Foundation.UUID) {
-        let shouldStop = lock.withLock { () -> Bool in
+        let transition = lock.withLock { () -> (stop: UnsafeMutableRawPointer?, release: UnsafeMutableRawPointer?) in
             activityContinuations.removeValue(forKey: id)
-            return hookHandle != nil && activityContinuations.isEmpty && pointContinuations.isEmpty
+            return reconcileHooksLocked()
         }
-        if shouldStop { stopHooks() }
+        finishHookTransition(transition)
     }
 
     private func removePoint(_ id: Foundation.UUID) {
-        let shouldStop = lock.withLock { () -> Bool in
+        let transition = lock.withLock { () -> (stop: UnsafeMutableRawPointer?, release: UnsafeMutableRawPointer?) in
             pointContinuations.removeValue(forKey: id)
-            return hookHandle != nil && activityContinuations.isEmpty && pointContinuations.isEmpty
+            return reconcileHooksLocked()
         }
-        if shouldStop { stopHooks() }
+        finishHookTransition(transition)
     }
 
     func stopHooks() {
-        let handle: UnsafeMutableRawPointer? = lock.withLock {
-            let current = hookHandle
+        let transition = lock.withLock { () -> (stop: UnsafeMutableRawPointer?, release: UnsafeMutableRawPointer?) in
+            watchingKeys = false
+            let oldHandle = hookHandle
+            let oldRetained = hookRetained
             hookHandle = nil
+            hookRetained = nil
+            hookIncludesMouse = false
             lastKeyAt = nil
-            return current
+            return (oldHandle, oldRetained)
         }
-        if let handle {
-            versailles_win_hooks_stop(handle)
-        }
-        let retained: UnsafeMutableRawPointer? = lock.withLock {
-            let current = retainedSelf
-            retainedSelf = nil
-            return current
-        }
-        if let retained {
-            Unmanaged<WindowsUserActivityHub>.fromOpaque(retained).release()
-        }
+        finishHookTransition(transition)
     }
 }
 
@@ -195,7 +221,7 @@ public final class WindowsInputDriver: InputDriver, @unchecked Sendable {
         var lifted: Set<WORD> = []
     }
 
-    private let hub: WindowsUserActivityHub
+    let hub: WindowsUserActivityHub
     private let hands = OSAllocatedUnfairLock(initialState: Hands())
     /// Where the events go: `SendInput` in the app; a test collects them instead.
     private let sink: @Sendable ([INPUT]) throws -> Void
@@ -242,6 +268,7 @@ public final class WindowsInputDriver: InputDriver, @unchecked Sendable {
     }
 
     var secondsSinceLastKey: Double? { hub.secondsSinceLastKey }
+    func setKeyWatching(_ active: Bool) { hub.setKeyWatching(active) }
 
     public func pointerSurroundings() async -> PointerSurroundings {
         var cursor = POINT()

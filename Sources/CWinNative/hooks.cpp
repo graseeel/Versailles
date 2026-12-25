@@ -52,6 +52,7 @@ struct HookWatcher {
     HANDLE readyEvent = nullptr;
     HHOOK keyboardHook = nullptr;
     HHOOK mouseHook = nullptr;
+    bool includeMouse = true;
     uintptr_t agentTag = 0;
     versailles_win_input_callback callback = nullptr;
     void* context = nullptr;
@@ -81,16 +82,21 @@ LRESULT CALLBACK keyboardProc(int nCode, WPARAM wParam, LPARAM lParam) {
         const auto* kb = reinterpret_cast<const KBDLLHOOKSTRUCT*>(lParam);
         const bool isTheirs = !keyboardIsInjectedOrOurs(kb, watcher->agentTag);
         const bool isDown = wParam == WM_KEYDOWN || wParam == WM_SYSKEYDOWN;
-        if (const int bit = isTheirs ? modifierBit(kb->vkCode) : 0) {
+        const int bit = isTheirs ? modifierBit(kb->vkCode) : 0;
+        if (bit) {
             if (isDown) g_heldModifiers.fetch_or(bit);
             else g_heldModifiers.fetch_and(~bit);
         }
         if (isTheirs && isDown) {
-            POINT point{};
-            GetCursorPos(&point);
-            const int kind = kb->vkCode == VK_ESCAPE ? 0 : 3;
-            watcher->callback(kind, static_cast<double>(point.x), static_cast<double>(point.y),
-                              unixTimeMs(), watcher->context);
+            if (watcher->includeMouse) {
+                POINT point{};
+                GetCursorPos(&point);
+                const int kind = bit != 0 ? 4 : (kb->vkCode == VK_ESCAPE ? 0 : 3);
+                watcher->callback(kind, static_cast<double>(point.x), static_cast<double>(point.y),
+                                  unixTimeMs(), watcher->context);
+            } else if (bit == 0) {
+                watcher->callback(3, 0, 0, 0, watcher->context);
+            }
         }
     }
     return CallNextHookEx(nullptr, nCode, wParam, lParam);
@@ -143,7 +149,9 @@ DWORD WINAPI hookThreadProc(LPVOID param) {
     watcher->lastMoveTime = std::chrono::steady_clock::now();
 
     watcher->keyboardHook = SetWindowsHookExW(WH_KEYBOARD_LL, keyboardProc, GetModuleHandleW(nullptr), 0);
-    watcher->mouseHook = SetWindowsHookExW(WH_MOUSE_LL, mouseProc, GetModuleHandleW(nullptr), 0);
+    if (watcher->includeMouse) {
+        watcher->mouseHook = SetWindowsHookExW(WH_MOUSE_LL, mouseProc, GetModuleHandleW(nullptr), 0);
+    }
     if (watcher->keyboardHook && g_keyboardHooks.fetch_add(1) == 0) {
         // Held since before anyone listened.
         int held = 0;
@@ -253,14 +261,11 @@ char* menuJsonCopy(const std::string& text) {
     return copy;
 }
 
-} // namespace
-
-extern "C" {
-
-void* versailles_win_hooks_start(uintptr_t agent_tag, versailles_win_input_callback callback, void* context) {
+void* startHooks(uintptr_t agent_tag, versailles_win_input_callback callback, void* context, bool include_mouse) {
     try {
         if (!callback) return nullptr;
         auto* watcher = new HookWatcher();
+        watcher->includeMouse = include_mouse;
         watcher->agentTag = agent_tag;
         watcher->callback = callback;
         watcher->context = context;
@@ -280,6 +285,18 @@ void* versailles_win_hooks_start(uintptr_t agent_tag, versailles_win_input_callb
     } catch (...) {
         return nullptr;
     }
+}
+
+} // namespace
+
+extern "C" {
+
+void* versailles_win_hooks_start(uintptr_t agent_tag, versailles_win_input_callback callback, void* context) {
+    return startHooks(agent_tag, callback, context, true);
+}
+
+void* versailles_win_hooks_start_keyboard(uintptr_t agent_tag, versailles_win_input_callback callback, void* context) {
+    return startHooks(agent_tag, callback, context, false);
 }
 
 void versailles_win_hooks_stop(void* handle) {

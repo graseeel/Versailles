@@ -262,6 +262,7 @@ extension WindowsSessionAssembly {
             if wake?.earlyCall.shows() == true { self?.uiHost?.overlayShow(stateCode: 1) }
         }
         wake.testChanged = { [weak self] on in self?.stateLock.withLock { self?.voiceState.testsTheName = on } }
+        wake.keyWatchingChanged = { [weak self] on in self?.input.setKeyWatching(on) }
         wake.hearsHere = { [weak self] in self?.hearsHere == true }
         wake.tellHow = { [weak self] in
             if let session = self?.currentSession() { await self?.tellHowToSpeakAgain(session) }

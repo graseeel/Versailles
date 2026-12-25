@@ -39,7 +39,10 @@ jobs:
 
   linux-portable:
     name: Linux portable build and tests
-    runs-on: ubuntu-latest
+    # Same idea as `MACOS_RUNNER`: the repository variable `LINUX_RUNNER` sends this job to another runner, today a
+    # throwaway BoxLite box (`boxlite-4vcpu-16gbmem-40gbdisk`; one compiler process alone takes more than 8 GB).
+    # Without it, and always for a fork, the job runs on GitHub. Deleting the variable is the way back.
+    runs-on: ${{ (github.event_name == 'push' || github.event.pull_request.head.repo.full_name == github.repository) && vars.LINUX_RUNNER || 'ubuntu-latest' }}
     timeout-minutes: 25
     container: swift:6.4
     steps:

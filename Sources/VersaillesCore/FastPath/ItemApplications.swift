@@ -199,10 +199,16 @@ public enum ItemApplications {
 
     /// What is made in a place said by what it keeps: "nas notas", "no bloco de notas", "in my notes". "Na nota" is the one
     /// there is. `name`: normalized.
-    public static func kind(keptIn name: String) -> NewItemKind? { places.contains(name) ? .note : nil }
+    public static func kind(keptIn name: String, on system: HostSystem = .current) -> NewItemKind? {
+        places.contains(name) || system == .windows && windowsPlaces.contains(name) ? .note : nil
+    }
 
     private static let places: Set<String> = [
-        "notas", "bloco de notas", "app de notas", "aplicativo de notas", "notas autoadesivas", "sticky notes", "notes", "notes app",
+        "notas", "bloco de notas", "app de notas", "aplicativo de notas", "notes", "notes app",
+    ]
+
+    private static let windowsPlaces: Set<String> = [
+        "notas autoadesivas", "sticky notes",
     ]
 
     /// Whether `text` asks for an e-mail, and not for any message.

@@ -655,6 +655,7 @@ public struct FastPathEngine: Sendable {
         if let split = CompoundRequest.newItemThenRest(
             words: item.words,
             original: item.original,
+            system: system,
             maker: maker,
             parse: { prefix, originalPrefix in
                 grammar.parse(normalized: prefix, originalRemainder: originalPrefix, snapshot: snapshot, lastActionLine: lastActionLine)

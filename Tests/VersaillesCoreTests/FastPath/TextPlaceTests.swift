@@ -131,6 +131,39 @@ struct TextPlaceTests {
         #expect(engine.placeForWhatIsShown(in: text) == nil, "\(text): \(String(describing: engine.placeForWhatIsShown(in: text)))")
     }
 
+    @Test("Sticky Notes is a notes keeper only on Windows")
+    func stickyNotesOnlyOnWindows() {
+        for name in ["notas autoadesivas", "sticky notes"] {
+            #expect(ItemApplications.kind(keptIn: name, on: .mac) == nil, "\(name)")
+            #expect(ItemApplications.kind(keptIn: name, on: .windows) == .note, "\(name)")
+        }
+        let macApps = MacWithItemApps(apps: MacWithItemApps.all + [
+            FastPathApplication(displayName: "Notas Autoadesivas", bundleID: "com.apple.Stickies"),
+        ])
+        let macEngine = FastPathEngine(appResolver: macApps, system: .mac)
+        for text in [
+            "escreve um poema nas notas autoadesivas",
+            "anota comprar pão nas notas autoadesivas",
+            "escreve nas notas autoadesivas: comprar pão",
+            "write this down in sticky notes: buy bread",
+        ] {
+            #expect(macEngine.textPlace(in: text) == nil, "\(text)")
+        }
+        let windowsApps = MacWithItemApps(apps: [
+            FastPathApplication(displayName: "Sticky Notes", bundleID: "microsoft.notes.exe"),
+        ])
+        let windowsEngine = FastPathEngine(appResolver: windowsApps, system: .windows)
+        for text in [
+            "escreve um poema nas notas autoadesivas",
+            "anota nas notas autoadesivas: comprar pão",
+            "anota comprar pão nas notas autoadesivas",
+            "write this down in sticky notes: buy bread",
+        ] {
+            let found = windowsEngine.textPlace(in: text)
+            #expect(found?.kind == .note && found?.application?.bundleID == "microsoft.notes.exe", "\(text): \(String(describing: found))")
+        }
+    }
+
     @Test("With none installed, the kind is known and no application is named")
     func nothingInstalled() {
         let place = FastPathEngine(appResolver: MacWithItemApps(apps: []), system: .mac).textPlace(in: "escreve um poema nas notas")

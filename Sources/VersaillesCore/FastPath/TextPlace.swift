@@ -45,7 +45,7 @@ extension FastPathEngine {
         guard let appResolver else { return nil }
         if let called = appResolver.application(wholeNamed: name),
            ItemApplications.kinds(madeBy: called.bundleID, on: system).contains(kind) { return called }
-        guard ItemApplications.kind(keptIn: name) == kind else { return nil }
+        guard ItemApplications.kind(keptIn: name, on: system) == kind else { return nil }
         return ItemApplications.makers(of: kind, on: system).lazy.compactMap { appResolver.resolveExactApplication(named: $0) }.first
     }
 
@@ -115,7 +115,7 @@ extension FastPathEngine {
                 if let item = NewItemRequest.items.first(where: { $0.words == Array(words[index..<end]) }), ItemApplications.pagesOfText.contains(item.kind) {
                     return found(item.kind, nil)
                 }
-            } else if let kind = ItemApplications.kind(keptIn: name) {
+            } else if let kind = ItemApplications.kind(keptIn: name, on: system) {
                 return found(kind, maker(named: name, of: kind))
             } else if let made = [NewItemKind.note, .document].lazy.compactMap({ kind in self.maker(named: name, of: kind).map { (kind, $0) } }).first {
                 return found(made.0, made.1)

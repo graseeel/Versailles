@@ -182,6 +182,7 @@ enum CompoundRequest {
     static func newItemThenRest(
         words: [String],
         original: String?,
+        system: HostSystem = .current,
         maker: (_ name: String, _ kind: NewItemKind) -> FastPathApplication? = { _, _ in nil },
         parse: (_ normalizedPrefix: String, _ originalPrefix: String?) -> CommandMatch
     ) -> (actions: [Action], itemKinds: [NewItemKind?], remainder: String?, directWriteTitle: String?)? {
@@ -190,7 +191,7 @@ enum CompoundRequest {
         func opening(_ range: Range<Int>) -> Action? {
             guard !range.isEmpty, range.count <= 4 else { return nil }
             let name = words[range].joined(separator: " ")
-            if let kind = ItemApplications.kind(keptIn: name), let app = maker(name, kind) { return .openApplication(name: app.displayName) }
+            if let kind = ItemApplications.kind(keptIn: name, on: system), let app = maker(name, kind) { return .openApplication(name: app.displayName) }
             let originalName = alignment.originalText(wordRange: range)
             guard case let .local(actions) = parse("abre " + name, originalName.map { "abre " + $0 }),
                   actions.count == 1, case .openApplication = actions[0] else { return nil }

@@ -12,7 +12,10 @@ final class Stage: @unchecked Sendable {
             made = make().compactMap { $0 }
             ready.signal()
             var message = MSG()
-            while GetMessageW(&message, nil, 0, 0) { DispatchMessageW(&message) }
+            while GetMessageW(&message, nil, 0, 0) {
+                TranslateMessage(&message)
+                DispatchMessageW(&message)
+            }
         }
         ready.wait()
     }
@@ -28,6 +31,8 @@ fileprivate func registerStageClass() {
         kind.hInstance = GetModuleHandleW(nil)
         kind.lpfnWndProc = { window, message, wide, long in
             if message == UINT(WM_DESTROY) { PostQuitMessage(0) }
+            // The keys are for what is in it.
+            if message == UINT(WM_SETFOCUS), let inside = GetWindow(window, UINT(GW_CHILD)) { SetFocus(inside) }
             return DefWindowProcW(window, message, wide, long)
         }
         RegisterClassW(&kind)

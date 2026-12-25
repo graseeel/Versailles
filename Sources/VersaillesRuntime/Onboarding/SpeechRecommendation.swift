@@ -44,8 +44,17 @@ public struct SpeechRecommendation: Hashable, Codable, Sendable {
     public static let parakeetModelDirectoryName = "parakeet-ultra-coreml"
     /// Minimum macOS major version that ships the on-device Apple Speech analyzer.
     public static let appleSpeechMinimumMacOSMajor = 26
-    /// Minimum RAM (GiB) to allow local Parakeet (7.5 GiB matches rounded 8 GB Macs).
+    /// Minimum RAM (GiB) to allow local Parakeet on macOS (7.5 GiB matches rounded 8 GB Macs).
     public static let parakeetMinimumMemoryGiB: Double = 7.5
+    /// Minimum RAM (GiB) to allow local Parakeet on Windows (many 8 GB PCs expose 7.4 GiB or less once video reserves memory).
+    public static let windowsParakeetMinimumMemoryGiB: Double = 5.5
+    /// Minimum RAM (GiB) to allow local Parakeet on `system`.
+    public static func parakeetMinimumMemoryGiB(on system: HostSystem = .current) -> Double {
+        switch system {
+        case .mac: parakeetMinimumMemoryGiB
+        case .windows: windowsParakeetMinimumMemoryGiB
+        }
+    }
     /// RAM (GiB) threshold where Parakeet runs with comfortable headroom and becomes recommended.
     public static let parakeetRecommendedMemoryGiB: Double = 16.0
 
@@ -182,7 +191,7 @@ public struct SpeechRecommendation: Hashable, Codable, Sendable {
     ///   2. Otherwise, if macOS 26+ -> Apple Speech (built-in, lighter on 8 GB / Intel / <8 GB Macs).
     ///   3. Otherwise, if Parakeet is supported (Apple Silicon + ANE + ≥7.5 GiB) -> Parakeet local.
     ///   4. Otherwise -> Cloud BYOK.
-    /// On Windows there is no Apple voice and the local model runs on the processor: Parakeet with ≥7.5 GiB, else Cloud BYOK.
+    /// On Windows there is no Apple voice and the local model runs on the processor: Parakeet with ≥5.5 GiB, else Cloud BYOK.
     public static func recommend(
         for hardware: HardwareInfo,
         locale: OnboardingLocale = .ptBR,
@@ -195,7 +204,7 @@ public struct SpeechRecommendation: Hashable, Codable, Sendable {
         let system: HostSystem = osNameLower.contains("windows") ? .windows : .mac
         let supportsAppleSpeech = isMacOS && hardware.osVersion.major >= appleSpeechMinimumMacOSMajor
         let isAppleSiliconWithANE = hardware.hasNeuralEngine && hardware.architecture.lowercased().contains("arm64")
-        let hasSufficientMemoryForParakeet = memoryGB >= parakeetMinimumMemoryGiB
+        let hasSufficientMemoryForParakeet = memoryGB >= parakeetMinimumMemoryGiB(on: system)
         let hasComfortableMemoryForParakeet = memoryGB >= parakeetRecommendedMemoryGiB
         let supportsParakeet = (isAppleSiliconWithANE || system == .windows) && hasSufficientMemoryForParakeet
 

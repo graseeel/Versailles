@@ -141,11 +141,7 @@ enum SpokenTestRequest {
     /// The whole sentence is one local order, and it opens Calculator.
     static func opensCalculator(_ transcript: Transcript, fastPath: FastPathEngine,
                                 applications: any FastPathApplicationResolving) -> Bool {
-        let decision = fastPath.evaluate(transcript: transcript, sessionOpen: true, snapshot: nil, lastActionLine: nil)
-        guard decision.route == .local, !decision.stop, decision.clarification == nil, decision.remainder == nil,
-              decision.intent == nil, decision.actions.count == 1,
-              case let .openApplication(name) = decision.actions[0] else { return false }
-        return applications.resolveApplication(named: name)?.bundleID == calculator
+        CalculatorDemoResult.opensCalculator(transcript, fastPath: fastPath, applications: applications, on: .mac)
     }
 }
 

@@ -43,4 +43,15 @@ public enum CalculatorDemoResult: Sendable {
             return ["calculatorapp.exe", "calculator.exe", "calc.exe", "microsoft.windowscalculator_8wekyb3d8bbwe!app"].contains(last)
         }
     }
+
+    /// The whole sentence is one local order, and it opens Calculator.
+    static func opensCalculator(_ transcript: Transcript, fastPath: FastPathEngine,
+                                applications: any FastPathApplicationResolving,
+                                on system: HostSystem = .current) -> Bool {
+        let decision = fastPath.evaluate(transcript: transcript, sessionOpen: true, snapshot: nil, lastActionLine: nil)
+        guard decision.route == .local, !decision.stop, decision.clarification == nil, decision.remainder == nil,
+              decision.intent == nil, decision.actions.count == 1,
+              case let .openApplication(name) = decision.actions[0] else { return false }
+        return isCalculator(applications.resolveApplication(named: name)?.bundleID, on: system)
+    }
 }

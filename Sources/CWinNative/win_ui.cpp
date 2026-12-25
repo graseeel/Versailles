@@ -44,15 +44,22 @@ constexpr UINT WM_APP_DRAIN = WM_APP + 1;
 constexpr UINT_PTR IDT_PILL_ANIM = 1;
 constexpr UINT_PTR IDT_HIGHLIGHT_PULSE = 2;
 constexpr UINT_PTR IDT_POINTER_PULSE = 3;
-constexpr UINT_PTR IDT_ANSWER_READ = 4;
 constexpr UINT_PTR IDT_PILL_READ = 5;
 constexpr UINT_PTR IDT_INPUT_BACK = 6;
-constexpr UINT_PTR IDT_ANSWER_GLASS = 7;
 constexpr UINT_PTR IDT_INVOCATION_VOICE = 8;
+constexpr UINT_PTR IDT_ACTION_READ = 9;
+constexpr UINT_PTR IDT_MICROPHONE = 10;
 
 // ---------------------------------------------------------------------------
 // Engine state
 // ---------------------------------------------------------------------------
+
+// One line of the answer: a stretch of its text.
+struct AnswerLine {
+    size_t start, length;
+    double width; // points
+    bool ended;   // by the text itself, not by the width
+};
 
 struct UiEngine {
     // Threading
@@ -91,7 +98,8 @@ struct UiEngine {
     RECT pillApproveRectLocal{};
     RECT pillDenyRectLocal{};
     RECT pillStopRectLocal{};
-    int pillHoverButton = 0; // 0=none, 1=stop, 2=approve, 3=deny
+    RECT pillRetryRectLocal{};
+    int pillHoverButton = 0; // 0=none, 1=stop or close, 2=approve, 3=deny, 4=try again
     int pillPressed = 0;     // the button of the question that the person's hand holds down
     std::atomic<bool> pillVisible{false};
     bool pillOnScreen = false;  // also while it leaves
@@ -99,20 +107,35 @@ struct UiEngine {
     dobra::Motion pillMotion;
     dobra::Glass pillGlass;
     bool pillHolding = false; // a failure or a notice still being read
+    double actionReadable = 0;           // dobra::seconds(): what is being done was read
+    std::function<void()> afterAction;   // what waits for it
 
-    // Streaming answer panel (same layered surface and placement as the pill).
-    HWND answerHwnd = nullptr;
-    dobra::Glass answerGlass;
-    std::string answerText;
-    bool answerComplete = false;
+    // The answer, written in the pill, from the size it had. Lengths in points, times of dobra::seconds().
     bool answerVisible = false;
-    bool answerAutoScroll = true;
-    int answerScroll = 0;
-    int answerContentHeight = 0;
-    int answerViewportHeight = 0;
-    std::atomic<bool> answerShown{false};
-    std::mutex answerRectMutex;
-    RECT answerScreenRect{};
+    bool answerComplete = false;
+    bool answerLeaving = false;  // its words go while the pill closes
+    std::wstring answerText;
+    std::vector<AnswerLine> answerLines;
+    float answerScale = 0;       // the pixels per point they were broken for
+    std::vector<std::pair<size_t, double>> answerArrivals; // up to which letter the text had come, and when
+    double answerBegan = 0;
+    bool answerFadesIn = false;  // there was no pill to write it in
+    std::wstring answerTitle;    // of the state the pill came from
+    dobra::Spring answerWidth, answerHeight;
+    double answerScroll = 0, answerScrollLimit = 0;
+    int answerMark = 0, answerMarkBefore = 0; // AnswerMark
+    double answerMarkChanged = 0;
+    bool answerPointed = false;
+    POINT answerPointer{};       // the pointer when it came: one that does not move is not over it
+    HHOOK answerKeys = nullptr;
+
+    // The microphone still open under an answer that is being read
+    HWND microphoneHwnd = nullptr;
+    dobra::Glass microphoneGlass;
+    bool microphoneShown = false;
+    double microphoneBegan = 0;
+    bool microphoneHovered = false;
+    RECT microphoneScreenRect{}; // with pillRectMutex
 
     // Highlight + pointer state
     HWND highlightHwnd = nullptr;
@@ -449,9 +472,17 @@ struct PillLayout {
     std::wstring hint;
     REAL hintH = 0;
     RECT stopButton{};
+    RECT retryButton{};
     RECT approveButton{};
     RECT denyButton{};
 };
+
+// Whether a detail string ends with a question mark once trailing whitespace is ignored (PillReadingTime.isQuestion).
+bool endsWithQuestionMark(const std::wstring& text) {
+    size_t end = text.size();
+    while (end > 0 && iswspace(text[end - 1])) --end;
+    return end > 0 && text[end - 1] == L'?';
+}
 
 PillLayout computePillLayout(UiEngine* e, Graphics& g, PillFonts& fonts, REAL s) {
     PillLayout L;
@@ -459,26 +490,28 @@ PillLayout computePillLayout(UiEngine* e, Graphics& g, PillFonts& fonts, REAL s)
     const bool confirming = state == 4;
     const std::wstring detail = wideFromUtf8(e->pillDetail);
     const bool button = !confirming && (state != 0);
-    const REAL controls = confirming ? (108 + 10 + 100) * s : button ? 36 * s : 0;
+    const REAL controls = (confirming ? 108 + 10 + 100 : state == 7 ? 124 + 10 + 36 : button ? 36 : 0) * s;
     const REAL right = controls + (confirming ? 20 : state == 7 ? 18 : 10) * s;
     L.markX = (confirming ? 18 : 14) * s;
     L.textX = L.markX + ((state == 1 ? 77 : 32) + (confirming ? 8 : 12)) * s;
 
     // A failure or a question says it all by itself.
     if (confirming) L.message = wideFromUtf8(e->confirmSummary);
-    else if (!detail.empty() && (state == 7 || (state == 6 && detail.back() == L'?'))) L.message = detail;
+    else if (!detail.empty() && (state == 7 || (state == 6 && endsWithQuestionMark(detail)))) L.message = detail;
 
     if (L.message.empty()) {
         static const float widths[] = {162, 230, 190, 168, 0, 190, 220, 232};
         const REAL title = measureText(g, pillStateTitle(e), fonts.title, 10000).Width;
         const REAL words = detail.empty() ? title : max(title, measureText(g, detail, fonts.detail, 10000).Width);
-        L.width = static_cast<int>(min(640 * s, max(widths[state & 7] * s, L.textX + words + right + 8 * s)));
+        const bool notice = state == 0 && !e->pillTitle.empty();
+        const REAL least = notice ? 396 : detail.empty() ? widths[state & 7] : 350;
+        L.width = static_cast<int>(min(640 * s, max(least * s, L.textX + words + right + 8 * s)));
         L.height = static_cast<int>(dobra::kCapsule * s);
     } else {
         if (confirming) L.hint = wideFromUtf8(e->confirmHint.empty() ? e->confirmInvitation : e->confirmHint);
         const REAL line = fonts.title.GetHeight(&g);
         // Wide enough for two lines; what needs more grows down: nothing the person approves is cut.
-        for (REAL width = (confirming ? 460 : 232) * s;; width += 10 * s) {
+        for (REAL width = confirming ? 460 * s : 396 * s + controls;; width += 10 * s) {
             L.width = static_cast<int>(width);
             L.messageH = measureText(g, L.message, fonts.title, width - L.textX - right).Height;
             if (!L.hint.empty()) L.hintH = measureText(g, L.hint, fonts.hint, width - L.textX - right).Height;
@@ -497,8 +530,14 @@ PillLayout computePillLayout(UiEngine* e, Graphics& g, PillFonts& fonts, REAL s)
         L.denyButton = place(120 * s, 108 * s);
     } else if (button) {
         L.stopButton = place(10 * s, 36 * s);
+        if (state == 7) L.retryButton = place(56 * s, 124 * s);
     }
     return L;
+}
+
+void setOpacity(ImageAttributes& attributes, double opacity) {
+    ColorMatrix matrix = {{{1, 0, 0, 0, 0}, {0, 1, 0, 0, 0}, {0, 0, 1, 0, 0}, {0, 0, 0, static_cast<REAL>(opacity), 0}, {0, 0, 0, 0, 1}}};
+    attributes.SetColorMatrix(&matrix);
 }
 
 // Runs `draw` into `g`, `opacity` of it.
@@ -513,9 +552,8 @@ void drawFaded(Graphics& g, int width, int height, double opacity, Draw draw) {
         lg.SetTextRenderingHint(TextRenderingHintAntiAlias);
         draw(lg);
     }
-    ColorMatrix matrix = {{{1, 0, 0, 0, 0}, {0, 1, 0, 0, 0}, {0, 0, 1, 0, 0}, {0, 0, 0, static_cast<REAL>(opacity), 0}, {0, 0, 0, 0, 1}}};
     ImageAttributes attributes;
-    attributes.SetColorMatrix(&matrix);
+    setOpacity(attributes, opacity);
     g.DrawImage(&layer, Rect(0, 0, width, height), 0, 0, width, height, UnitPixel, &attributes);
 }
 
@@ -598,12 +636,275 @@ void drawPillFace(UiEngine* e, Graphics& g, const RectF& card, const PillLayout&
         button(L.approveButton, true, 2, say(L"Confirmar", L"Confirm"));
     } else if (L.stopButton.right > L.stopButton.left) {
         button(L.stopButton, false, 1, L"");
+        if (state == 7) button(L.retryButton, false, 4, say(L"Tentar de novo", L"Try Again"));
     }
+}
+
+// ---------------------------------------------------------------------------
+// The answer, written in the pill (AnswerLayout, AnswerPill). Lengths in points.
+// ---------------------------------------------------------------------------
+
+constexpr double kAnswerLine = 23, kAnswerText = 400, kAnswerLeading = 58, kAnswerTrailing = 24;
+constexpr size_t kAnswerLines = 5; // past them the pill stops growing and the answer scrolls
+
+enum AnswerMark { kMarkRibbon, kMarkCopy, kMarkCopied, kMarkThinking };
+
+struct AnswerFont {
+    FontFamily family;
+    Font font;
+    StringFormat format; // with no room around the words: pieces of a line drawn apart fall where they would be together
+    explicit AnswerFont(REAL s)
+        : family(pickFamily(L"Segoe UI Variable Text", L"Segoe UI")), font(&family, 17 * s, FontStyleRegular, UnitPixel),
+          format(StringFormat::GenericTypographic()) {
+        format.SetFormatFlags(format.GetFormatFlags() | StringFormatFlagsMeasureTrailingSpaces | StringFormatFlagsNoWrap);
+    }
+    REAL width(Graphics& g, const wchar_t* text, size_t length) const {
+        RectF bounds;
+        if (length) g.MeasureString(text, static_cast<INT>(length), &font, PointF(0, 0), &format, &bounds);
+        return bounds.Width;
+    }
+};
+
+// Where each word goes: the lines are broken at one width, so a word already on the screen never moves to another while the
+// rest is still being written. The size of the pill follows from it.
+SizeF breakAnswer(UiEngine* e, REAL s) {
+    LayeredSurface scratch;
+    if (!scratch.create(8, 8)) return SizeF(150, dobra::kCapsule);
+    Graphics g(scratch.memDC);
+    g.SetTextRenderingHint(TextRenderingHintAntiAlias);
+    const AnswerFont font(s);
+    const std::wstring& text = e->answerText;
+    const auto width = [&](size_t start, size_t length) { return static_cast<double>(font.width(g, text.c_str() + start, length) / s); };
+    std::vector<AnswerLine>& lines = e->answerLines;
+    lines.clear();
+    for (size_t start = 0; start < text.size();) {
+        const size_t paragraph = min(text.find(L'\n', start), text.size());
+        while (start < paragraph && text[start] == L' ') ++start;
+        size_t end = start;
+        for (size_t word = start; word < paragraph; end = word) {
+            while (word < paragraph && text[word] == L' ') ++word;
+            while (word < paragraph && text[word] != L' ') ++word;
+            if (width(start, word - start) > kAnswerText) break;
+        }
+        if (end == start && start < paragraph) {
+            // An address longer than a line breaks between two letters.
+            for (end = start + 1; end < paragraph && width(start, end + 1 - start) <= kAnswerText;) ++end;
+            if (end < paragraph && IS_HIGH_SURROGATE(text[end - 1])) ++end;
+        }
+        size_t next = end;
+        while (next < paragraph && text[next] == L' ') ++next;
+        while (end > start && text[end - 1] == L' ') --end;
+        lines.push_back({start, end - start, width(start, end - start), next == paragraph});
+        start = next == paragraph ? paragraph + 1 : next;
+    }
+    // Once nothing else comes, a last line with one short word borrows the one before it, while the line above stays the longer.
+    if (e->answerComplete && lines.size() > 1) {
+        AnswerLine& last = lines.back();
+        AnswerLine& above = lines[lines.size() - 2];
+        const size_t space = above.length ? text.rfind(L' ', above.start + above.length - 1) : std::wstring::npos;
+        if (!above.ended && last.width < kAnswerText * 0.2 && space != std::wstring::npos && space > above.start) {
+            const size_t moved = last.start + last.length - space - 1;
+            const double kept = width(above.start, space - above.start), below = width(space + 1, moved);
+            if (below <= kAnswerText && kept >= below) {
+                above = {above.start, space - above.start, kept, false};
+                last = {space + 1, moved, below, last.ended};
+            }
+        }
+    }
+    double widest = 0;
+    for (const AnswerLine& line : lines) widest = max(widest, std::ceil(line.width));
+    const double shown = static_cast<double>(min(max(lines.size(), size_t{1}), kAnswerLines));
+    e->answerScale = s;
+    e->answerScrollLimit = max(0.0, (lines.size() - shown) * kAnswerLine);
+    e->answerScroll = min(e->answerScroll, e->answerScrollLimit);
+    return SizeF(static_cast<REAL>(max(150.0, kAnswerLeading + widest + kAnswerTrailing)),
+                 static_cast<REAL>(shown * kAnswerLine + dobra::kCapsule - kAnswerLine));
+}
+
+void setAnswerMark(UiEngine* e, int mark) {
+    if (mark == e->answerMark) return;
+    e->answerMarkBefore = e->answerMark;
+    e->answerMark = mark;
+    e->answerMarkChanged = dobra::seconds();
+}
+
+void drawAnswerMark(Graphics& g, PointF c, REAL s, int mark, double now) {
+    const dobra::Inks inks = dobra::inks();
+    switch (mark) {
+    case kMarkCopy: dobra::copyIcon(g, c, s, dobra::rgb(inks.accent)); break;
+    case kMarkCopied: dobra::copiedIcon(g, c, s, dobra::rgb(inks.accent), dobra::rgb(inks.light ? 0xffffff : dobra::kPrimaryButtonText)); break;
+    case kMarkThinking: dobra::thinkingRing(g, c.X - 16 * s, c.Y - 16 * s, s, now); break;
+    default: dobra::ribbon(g, c.X - 16 * s, c.Y - 16 * s, 32 * s);
+    }
+}
+
+void drawAnswerFace(UiEngine* e, Graphics& g, const RectF& card, REAL s, double now) {
+    // The small mark: what the pill came from, then the ribbon. The pointer over it offers the copy.
+    const double changed = dobra::ease((now - e->answerMarkChanged) / 0.18);
+    const auto mark = [&](int which, double shown) {
+        const PointF at(card.X + 30 * s, card.Y + 28 * s);
+        if (shown <= 0.01) return;
+        if (shown >= 0.99) { drawAnswerMark(g, at, s, which, now); return; }
+        const int side = static_cast<int>(std::ceil(40 * s));
+        Bitmap layer(side, side, PixelFormat32bppPARGB);
+        {
+            Graphics lg(&layer);
+            lg.SetSmoothingMode(SmoothingModeAntiAlias);
+            drawAnswerMark(lg, PointF(side / 2.0f, side / 2.0f), s, which, now);
+        }
+        ImageAttributes attributes;
+        setOpacity(attributes, shown);
+        const REAL size = side * static_cast<REAL>(0.75 + 0.25 * shown);
+        g.DrawImage(&layer, RectF(at.X - size / 2, at.Y - size / 2, size, size), 0, 0, static_cast<REAL>(side), static_cast<REAL>(side), UnitPixel, &attributes);
+    };
+    mark(e->answerMarkBefore, 1 - changed);
+    mark(e->answerMark, changed);
+
+    const int ink = dobra::inks().text;
+    const double title = e->answerFadesIn ? 0 : 1 - dobra::ease((now - e->answerBegan) / 0.09);
+    if (title > 0.01) {
+        PillFonts fonts(s);
+        StringFormat line;
+        line.SetFormatFlags(StringFormatFlagsNoWrap);
+        line.SetLineAlignment(StringAlignmentCenter);
+        SolidBrush brush(dobra::rgb(ink, title));
+        g.DrawString(e->answerTitle.c_str(), -1, &fonts.title,
+                     RectF(card.X + static_cast<REAL>(kAnswerLeading) * s, card.Y, card.Width, dobra::kCapsule * s), &line, &brush);
+    }
+
+    const double shownHeight = min(static_cast<double>(max(e->answerLines.size(), size_t{1})), static_cast<double>(kAnswerLines)) * kAnswerLine;
+    const int w = static_cast<int>(std::ceil((kAnswerText + 4) * s)), h = static_cast<int>(std::ceil(shownHeight * s));
+    Bitmap words(w, h, PixelFormat32bppPARGB);
+    {
+        Graphics wg(&words);
+        wg.SetTextRenderingHint(TextRenderingHintAntiAlias);
+        const AnswerFont font(s);
+        const REAL above = (static_cast<REAL>(kAnswerLine) * s - font.font.GetHeight(&wg)) / 2;
+        // The new words fade in, the ones before stay as they are.
+        struct Piece { size_t end; double opacity; };
+        std::vector<Piece> pieces;
+        for (const auto& [end, at] : e->answerArrivals) {
+            const double opacity = dobra::ease((now - at) / 0.2);
+            if (opacity >= 1 && !pieces.empty() && pieces.back().opacity >= 1) pieces.back().end = end;
+            else pieces.push_back({end, opacity});
+        }
+        for (size_t i = 0; i < e->answerLines.size(); ++i) {
+            const REAL y = static_cast<REAL>((i * kAnswerLine - e->answerScroll) * s);
+            if (y + kAnswerLine * s < 0 || y > h) continue;
+            const AnswerLine& line = e->answerLines[i];
+            const wchar_t* text = e->answerText.c_str();
+            size_t from = 0;
+            for (const Piece& piece : pieces) {
+                const size_t first = max(from, line.start), last = min(piece.end, line.start + line.length);
+                from = piece.end;
+                if (first >= last || piece.opacity <= 0.01) continue;
+                SolidBrush brush(dobra::rgb(ink, piece.opacity));
+                wg.DrawString(text + first, static_cast<INT>(last - first), &font.font,
+                              PointF(font.width(wg, text + line.start, first - line.start), y + above), &font.format, &brush);
+            }
+        }
+    }
+    // More text above or below fades out instead of being cut in the middle of a letter, and so does what the pill, on its way
+    // to its size, does not reach yet.
+    const bool hiddenAbove = e->answerScroll > 0.5, hiddenBelow = e->answerScroll < e->answerScrollLimit - 0.5;
+    const double missing = min(1.0, max(0.0, (e->answerWidth.target - card.Width / s) / 24));
+    if (hiddenAbove || hiddenBelow || missing > 0) {
+        BitmapData data;
+        Rect all(0, 0, w, h);
+        if (words.LockBits(&all, ImageLockModeRead | ImageLockModeWrite, PixelFormat32bppPARGB, &data) == Ok) {
+            for (int row = 0; row < h; ++row) {
+                double kept = 1;
+                if (hiddenAbove) kept = min(kept, (row + 0.5) / (16 * s));
+                if (hiddenBelow) kept = min(kept, (h - row - 0.5) / (16 * s));
+                if (kept >= 1 && missing <= 0) continue;
+                BYTE* part = static_cast<BYTE*>(data.Scan0) + row * data.Stride;
+                for (int column = 0; column < w; ++column, part += 4) {
+                    const double reach = (kAnswerLeading + column / s - card.Width / s + 44) / 34;
+                    const double here = kept * (1 - missing * min(1.0, max(0.0, reach)));
+                    for (int i = 0; i < 4; ++i) part[i] = static_cast<BYTE>(part[i] * here + 0.5);
+                }
+            }
+            words.UnlockBits(&data);
+        }
+    }
+    g.DrawImage(&words, static_cast<INT>(std::floor(card.X + kAnswerLeading * s + 0.5)),
+                static_cast<INT>(std::floor(card.Y + (dobra::kCapsule - kAnswerLine) / 2 * s + 0.5)), w, h);
+}
+
+// ---------------------------------------------------------------------------
+// The window of the pill and of the answer
+// ---------------------------------------------------------------------------
+
+struct PillPlace { int x = 0, y = 0, middle = 0, top = 0; }; // of the window on the screen, and of the pill in it
+
+// One frame of the glass, with what `face` draws in it. `roomW`, `roomH`: the most it takes until it is still, in points.
+template <typename Face>
+bool drawPill(UiEngine* e, REAL s, const dobra::Motion::Frame& frame, double roomW, double roomH, PillPlace& place, Face face) {
+    // From the top edge of the work area: the drop leaves it.
+    const int margin = static_cast<int>(30 * s);
+    place.top = static_cast<int>(18 * s);
+    const int surfW = static_cast<int>(roomW * s) + margin * 2, surfH = place.top + static_cast<int>(roomH * s) + margin;
+    LayeredSurface surface;
+    if (!surface.create(surfW, surfH)) return false;
+    RECT workArea{};
+    SystemParametersInfoW(SPI_GETWORKAREA, 0, &workArea, 0);
+    place.x = workArea.left + (workArea.right - workArea.left - surfW) / 2;
+    place.y = workArea.top;
+    place.middle = surfW / 2;
+    Graphics g(surface.memDC);
+    g.SetSmoothingMode(SmoothingModeAntiAlias);
+    g.SetTextRenderingHint(TextRenderingHintAntiAlias);
+
+    const REAL middle = surfW / 2.0f;
+    if (frame.drop >= 0) {
+        dobra::glassDrop(g, middle, place.top + dobra::kCapsule / 2 * s, s, frame.drop, (1 - frame.opacity) * dobra::ease(frame.drop / 0.09));
+    }
+    const REAL width = static_cast<REAL>(frame.width * s), height = static_cast<REAL>(frame.height * s);
+    const RectF card(middle - width / 2, place.top + static_cast<REAL>(frame.offset() * s), width, height);
+    const REAL radius = min(28 * s, height / 2);
+    drawFaded(g, surfW, surfH, frame.opacity, [&](Graphics& g) { e->pillGlass.draw(g, place.x, place.y, surfW, surfH, card, radius, s); });
+    drawFaded(g, surfW, surfH, frame.opacity * frame.content, [&](Graphics& g) {
+        GraphicsPath inside;
+        roundRectPath(inside, card, radius);
+        g.SetClip(&inside);
+        face(g, card);
+    });
+
+    presentLayered(e->pillHwnd, surface, place.x, place.y);
+    ShowWindow(e->pillHwnd, SW_SHOWNOACTIVATE);
+    e->pillOnScreen = true;
+    return true;
+}
+
+void renderAnswer(UiEngine* e) {
+    const REAL s = dpiForWindow(e->pillHwnd) / 96.0f;
+    const double now = dobra::seconds();
+    if (s != e->answerScale) {
+        const SizeF size = breakAnswer(e, s);
+        e->answerWidth.rest(size.Width);
+        e->answerHeight.rest(size.Height);
+    }
+    const dobra::Motion::Frame frame{e->answerWidth.value(now), e->answerHeight.value(now), 1,
+                                     e->answerFadesIn ? dobra::ease((now - e->answerBegan) / 0.16) : 1, -1, false};
+    PillPlace place;
+    if (!drawPill(e, s, frame, max(frame.width, e->answerWidth.target), max(frame.height, e->answerHeight.target), place,
+                  [&](Graphics& g, const RectF& card) { drawAnswerFace(e, g, card, s, now); })) return;
+    {
+        std::lock_guard<std::mutex> lock(e->pillRectMutex);
+        const int width = static_cast<int>(e->answerWidth.target * s), left = place.x + place.middle - width / 2, top = place.y + place.top;
+        e->pillScreenRect = {left, top, left + width, top + static_cast<int>(e->answerHeight.target * s)};
+        e->pillApproveRectLocal = e->pillDenyRectLocal = e->pillStopRectLocal = e->pillRetryRectLocal = RECT{};
+    }
+    const bool moves = e->answerWidth.moving(now) || e->answerHeight.moving(now) || now - e->answerMarkChanged < 0.18
+        || now - e->answerBegan < 0.16 || (!e->answerArrivals.empty() && now - e->answerArrivals.back().second < 0.2);
+    // At rest, what is behind the glass still moves.
+    SetTimer(e->pillHwnd, IDT_PILL_ANIM, moves ? 15 : 100, nullptr);
 }
 
 // Draws the pill as it is now, and again for as long as something in it moves.
 void renderPill(UiEngine* e) {
     if (!e->pillHwnd || (!e->pillVisible.load() && !e->pillOnScreen)) return;
+    if (e->answerVisible) { renderAnswer(e); return; }
     const REAL s = dpiForWindow(e->pillHwnd) / 96.0f;
     const double now = dobra::seconds();
     PillFonts fonts(s);
@@ -629,56 +930,30 @@ void renderPill(UiEngine* e) {
     if (motion.closing && frame.done) {
         KillTimer(e->pillHwnd, IDT_PILL_ANIM);
         ShowWindow(e->pillHwnd, SW_HIDE);
-        e->pillOnScreen = false;
+        e->pillOnScreen = e->answerLeaving = false;
         return;
     }
 
-    // From the top edge of the work area: the drop leaves it.
-    const int margin = static_cast<int>(30 * s), top = static_cast<int>(18 * s);
-    const int surfW = static_cast<int>(max(180.0, max(motion.fromWidth, motion.toWidth)) * s) + margin * 2;
-    const int surfH = top + static_cast<int>(max(motion.fromHeight, motion.toHeight) * s) + margin;
-    LayeredSurface surface;
-    if (!surface.create(surfW, surfH)) return;
-    RECT workArea{};
-    SystemParametersInfoW(SPI_GETWORKAREA, 0, &workArea, 0);
-    const int x = workArea.left + (workArea.right - workArea.left - surfW) / 2;
-    const int y = workArea.top;
-    Graphics g(surface.memDC);
-    g.SetSmoothingMode(SmoothingModeAntiAlias);
-    g.SetTextRenderingHint(TextRenderingHintAntiAlias);
-
-    const REAL middle = surfW / 2.0f;
-    if (frame.drop >= 0) {
-        dobra::glassDrop(g, middle, top + dobra::kCapsule / 2 * s, s, frame.drop, (1 - frame.opacity) * dobra::ease(frame.drop / 0.09));
-    }
-    const REAL width = static_cast<REAL>(frame.width * s), height = static_cast<REAL>(frame.height * s);
-    const RectF card(middle - width / 2, top + static_cast<REAL>(frame.offset() * s), width, height);
-    const REAL radius = min(28 * s, height / 2);
-    drawFaded(g, surfW, surfH, frame.opacity, [&](Graphics& g) { e->pillGlass.draw(g, x, y, surfW, surfH, card, radius, s); });
-    drawFaded(g, surfW, surfH, frame.opacity * frame.content, [&](Graphics& g) {
-        GraphicsPath inside;
-        roundRectPath(inside, card, radius);
-        g.SetClip(&inside);
-        drawPillFace(e, g, card, layout, fonts, s, now);
-    });
-
-    presentLayered(e->pillHwnd, surface, x, y);
-    ShowWindow(e->pillHwnd, SW_SHOWNOACTIVATE);
-    e->pillOnScreen = true;
-
+    PillPlace place;
+    if (!drawPill(e, s, frame, max(180.0, max(motion.fromWidth, motion.toWidth)), max(motion.fromHeight, motion.toHeight), place,
+                  [&](Graphics& g, const RectF& card) {
+                      if (e->answerLeaving) drawAnswerFace(e, g, card, s, now);
+                      else drawPillFace(e, g, card, layout, fonts, s, now);
+                  })) return;
     {
         std::lock_guard<std::mutex> lock(e->pillRectMutex);
-        const int left = static_cast<int>(middle) - layout.width / 2;
+        const int left = place.middle - layout.width / 2;
         // The visible card where it comes to rest, without its shadow.
-        e->pillScreenRect = {x + left, y + top, x + left + layout.width, y + top + layout.height};
+        e->pillScreenRect = {place.x + left, place.y + place.top, place.x + left + layout.width, place.y + place.top + layout.height};
         // Nothing can be pressed before it can be read.
         const bool ready = !motion.closing && frame.content >= 0.99 && (e->pillState != 4 || now >= e->confirmReady);
         const auto local = [&](const RECT& rc) {
-            return ready ? RECT{left + rc.left, top + rc.top, left + rc.right, top + rc.bottom} : RECT{};
+            return ready ? RECT{left + rc.left, place.top + rc.top, left + rc.right, place.top + rc.bottom} : RECT{};
         };
         e->pillApproveRectLocal = local(layout.approveButton);
         e->pillDenyRectLocal = local(layout.denyButton);
         e->pillStopRectLocal = local(layout.stopButton);
+        e->pillRetryRectLocal = local(layout.retryButton);
     }
 
     const int state = e->pillState;
@@ -689,7 +964,9 @@ void renderPill(UiEngine* e) {
 // The words on the pill, as the name of its window: a drawing says nothing to whoever does not see it.
 void namePill(UiEngine* e) {
     std::wstring words;
-    if (e->pillState == 4) {
+    if (e->answerVisible) {
+        words = e->answerText;
+    } else if (e->pillState == 4) {
         words = wideFromUtf8(e->confirmSummary);
         const std::string& hint = e->confirmHint.empty() ? e->confirmInvitation : e->confirmHint;
         if (!hint.empty()) words += L"\n" + wideFromUtf8(hint);
@@ -702,6 +979,7 @@ void namePill(UiEngine* e) {
 
 void showPill(UiEngine* e) {
     e->pillVisible.store(true);
+    e->answerLeaving = false;
     namePill(e);
     renderPill(e);
 }
@@ -716,21 +994,246 @@ void clearMarks(UiEngine* e) {
     if (e->pointerHwnd) KillTimer(e->pointerHwnd, IDT_POINTER_PULSE);
 }
 
+// What waits for the pill's words to be read waits no more.
+void stopWaiting(UiEngine* e) {
+    e->pillHolding = false;
+    e->actionReadable = 0;
+    e->afterAction = nullptr;
+    for (UINT_PTR timer : {IDT_PILL_READ, IDT_ACTION_READ}) KillTimer(e->pillHwnd, timer);
+}
+
+// An action that is over before its words could be seen keeps them until then, and `next` follows.
+bool waitsForTheAction(UiEngine* e, std::function<void()> next) {
+    const double left = e->actionReadable - dobra::seconds();
+    if (e->pillState != 3 || !e->pillVisible.load() || e->answerVisible || left <= 0) return false;
+    clearMarks(e);
+    e->afterAction = std::move(next);
+    SetTimer(e->pillHwnd, IDT_ACTION_READ, static_cast<UINT>(left * 1000) + 1, nullptr);
+    return true;
+}
+
+LRESULT CALLBACK answerKeysProc(int code, WPARAM message, LPARAM lParam);
+
+// The answer gives its place: what comes next on the pill, or its way out, starts from the size it has now.
+bool closeAnswer(UiEngine* e) {
+    if (!e->answerVisible) return false;
+    const double now = dobra::seconds();
+    e->pillMotion = dobra::Motion::resting(now, e->answerWidth.value(now), e->answerHeight.value(now));
+    e->pillDrawnState = -1;
+    e->answerVisible = e->answerComplete = e->answerPointed = false;
+    if (e->answerKeys) UnhookWindowsHookEx(e->answerKeys);
+    e->answerKeys = nullptr;
+    return true;
+}
+
 void hidePill(UiEngine* e) {
     clearMarks(e);
+    stopWaiting(e);
     e->pillVisible.store(false);
-    e->pillHolding = false;
     e->pillHoverButton = 0;
-    if (e->pillHwnd) KillTimer(e->pillHwnd, IDT_PILL_READ);
+    if (closeAnswer(e)) e->answerLeaving = true;
     if (!e->pillOnScreen || e->pillMotion.closing) return;
-    const dobra::Motion& last = e->pillMotion;
+    const dobra::Motion last = e->pillMotion;
     e->pillMotion = dobra::Motion::transition(&last, dobra::seconds(), last.toWidth, last.toHeight, true, false);
     renderPill(e);
 }
 
-// Whether the pill and the answer let the mouse (and lookups by point) reach what is under them.
+// It leaves at once: something else comes in its place.
+void dropPill(UiEngine* e) {
+    stopWaiting(e);
+    closeAnswer(e);
+    KillTimer(e->pillHwnd, IDT_PILL_ANIM);
+    ShowWindow(e->pillHwnd, SW_HIDE);
+    e->pillVisible.store(false);
+    e->pillOnScreen = e->answerLeaving = false;
+    e->pillHoverButton = 0;
+}
+
+// All of the answer so far, in the pill there is or in a new one.
+void writeAnswer(UiEngine* e, const std::string& text, bool complete) {
+    // A question on the screen is never covered.
+    if (text.empty() || (e->pillState == 4 && e->pillVisible.load())) return;
+    const bool reduced = dobra::reducedMotion();
+    if (reduced && !complete) return; // it appears once, whole
+    const double now = dobra::seconds();
+    if (!e->answerVisible) {
+        const bool there = e->pillOnScreen && !e->pillMotion.closing;
+        const dobra::Motion::Frame pill = e->pillMotion.frame(now);
+        e->answerFadesIn = reduced || !there || (e->pillMotion.opening && now - e->pillMotion.start < 0.16);
+        e->answerWidth.rest(there ? pill.width : dobra::kCapsule);
+        e->answerHeight.rest(there ? pill.height : dobra::kCapsule);
+        e->answerTitle = pillStateTitle(e);
+        e->answerMark = kMarkRibbon;
+        e->answerMarkBefore = there && e->pillState == 2 ? kMarkThinking : kMarkRibbon;
+        e->answerBegan = e->answerMarkChanged = now;
+        e->answerText.clear();
+        e->answerArrivals.clear();
+        e->answerScroll = 0;
+        GetCursorPos(&e->answerPointer);
+        clearMarks(e);
+        stopWaiting(e);
+        e->pillPressed = e->pillHoverButton = 0;
+        // A state that comes again with nothing new to say leaves the answer there.
+        e->pillTitle.clear();
+        e->pillDetail.clear();
+        if (e->pillState == 4) e->pillState = 0;
+    }
+    const std::wstring words = wideFromUtf8(text);
+    if (words != e->answerText) {
+        // Words the model did not repeat (taken out on the way) start over; the usual case only adds.
+        const size_t kept = words.compare(0, e->answerText.size(), e->answerText) == 0 ? e->answerText.size() : 0;
+        auto& arrivals = e->answerArrivals;
+        while (!arrivals.empty() && arrivals.back().first > kept) arrivals.pop_back();
+        while (arrivals.size() > 1 && now - arrivals[1].second >= 0.2) arrivals.erase(arrivals.begin());
+        // The first ones wait until "Pensando" is gone: two texts are never one over the other.
+        arrivals.push_back({words.size(), reduced ? now - 1 : arrivals.empty() && !e->answerFadesIn ? max(now, e->answerBegan + 0.072) : now});
+        e->answerText = words;
+    }
+    e->answerComplete = complete;
+    const SizeF size = breakAnswer(e, dpiForWindow(e->pillHwnd) / 96.0f);
+    if (reduced || (e->answerFadesIn && e->answerArrivals.size() <= 1)) {
+        e->answerWidth.rest(size.Width);
+        e->answerHeight.rest(size.Height);
+    } else {
+        e->answerWidth.move(size.Width, now);
+        e->answerHeight.move(size.Height, now);
+    }
+    e->answerVisible = true;
+    e->answerLeaving = false;
+    e->pillVisible.store(true);
+    if (complete) {
+        namePill(e); // whole, never word by word
+        if (!e->answerKeys) e->answerKeys = SetWindowsHookExW(WH_KEYBOARD_LL, answerKeysProc, GetModuleHandleW(nullptr), 0);
+    }
+    renderPill(e);
+}
+
+// Esc closes an answer that is being read, whatever has the keyboard, and still goes where it was going.
+LRESULT CALLBACK answerKeysProc(int code, WPARAM message, LPARAM lParam) {
+    if (code == HC_ACTION && message == WM_KEYDOWN) {
+        const auto* key = reinterpret_cast<const KBDLLHOOKSTRUCT*>(lParam);
+        // The agent's own ("fechar") is not the person's.
+        if (key->vkCode == VK_ESCAPE && key->dwExtraInfo != VERSAILLES_WIN_AGENT_TAG) {
+            postCommand(g_engine, [e = g_engine] { if (e->answerComplete) hidePill(e); });
+        }
+    }
+    return CallNextHookEx(nullptr, code, message, lParam);
+}
+
+// The pointer over a whole answer holds it there and offers the copy; the clock is in Swift (AnswerReadingTime).
+void pointAtAnswer(UiEngine* e, bool over) {
+    if (over == e->answerPointed) return;
+    e->answerPointed = over;
+    setAnswerMark(e, over ? kMarkCopy : kMarkRibbon);
+    fireAction(e, 18, over ? "over" : "away");
+    renderPill(e);
+}
+
+bool copyText(HWND owner, const std::wstring& text) {
+    std::wstring lines;
+    lines.reserve(text.size() + 16);
+    for (size_t i = 0; i < text.size(); ++i) {
+        if (text[i] == L'\n' && (i == 0 || text[i - 1] != L'\r')) lines += L'\r';
+        lines += text[i];
+    }
+    const size_t size = (lines.size() + 1) * sizeof(wchar_t);
+    HGLOBAL memory = GlobalAlloc(GMEM_MOVEABLE, size);
+    if (!memory) return false;
+    memcpy(GlobalLock(memory), lines.c_str(), size);
+    GlobalUnlock(memory);
+    bool open = false, copied = false;
+    for (int i = 0; i < 5 && !(open = OpenClipboard(owner)); ++i) Sleep(10); // another program has it for a moment
+    if (open) {
+        copied = EmptyClipboard() && SetClipboardData(CF_UNICODETEXT, memory);
+        CloseClipboard();
+    }
+    if (!copied) GlobalFree(memory);
+    return copied;
+}
+
+// ---------------------------------------------------------------------------
+// The microphone still open while an answer is read (OpenMicrophonePill), under it
+// ---------------------------------------------------------------------------
+
+void renderMicrophone(UiEngine* e) {
+    if (!e->microphoneHwnd || !e->microphoneShown) return;
+    const REAL s = dpiForWindow(e->microphoneHwnd) / 96.0f;
+    const double now = dobra::seconds();
+    const std::wstring title = pillStateTitle(e), detail = wideFromUtf8(e->pillDetail);
+    const FontFamily strong(pickFamily(L"Segoe UI Variable Text Semibold", L"Segoe UI Semibold")), plain(pickFamily(L"Segoe UI Variable Text", L"Segoe UI"));
+    const Font titleFont(&strong, 14 * s, FontStyleRegular, UnitPixel), detailFont(&plain, 12 * s, FontStyleRegular, UnitPixel);
+
+    const int width = static_cast<int>(246 * s), height = static_cast<int>(48 * s), margin = static_cast<int>(30 * s);
+    LayeredSurface surface;
+    if (!surface.create(width + margin * 2, height + margin * 2)) return;
+    RECT workArea{};
+    SystemParametersInfoW(SPI_GETWORKAREA, 0, &workArea, 0);
+    const int x = workArea.left + (workArea.right - workArea.left - width) / 2;
+    int y = workArea.top + static_cast<int>(18 * s);
+    if (e->pillOnScreen) {
+        std::lock_guard<std::mutex> lock(e->pillRectMutex);
+        y = e->pillScreenRect.bottom + static_cast<int>(12 * s);
+    }
+    Graphics g(surface.memDC);
+    g.SetSmoothingMode(SmoothingModeAntiAlias);
+    g.SetTextRenderingHint(TextRenderingHintAntiAlias);
+    const RectF card(static_cast<REAL>(margin), static_cast<REAL>(margin), static_cast<REAL>(width), static_cast<REAL>(height));
+    const double shown = dobra::reducedMotion() ? 1 : dobra::ease((now - e->microphoneBegan) / 0.2);
+    drawFaded(g, surface.width, surface.height, shown, [&](Graphics& g) {
+        e->microphoneGlass.draw(g, x - margin, y - margin, surface.width, surface.height, card, 24 * s, s);
+        const dobra::Inks inks = dobra::inks();
+        const PointF mark(card.X + 24 * s, card.Y + 24 * s);
+        Pen ring(dobra::rgb(inks.text, 0.14), 2.5f * s);
+        g.DrawEllipse(&ring, mark.X - 14.75f * s, mark.Y - 14.75f * s, 29.5f * s, 29.5f * s);
+        const double level = e->audioLevel.load();
+        SolidBrush voice(dobra::rgb(inks.accent, 0.42 * level));
+        const REAL reach = static_cast<REAL>(16 * (0.62 + 0.38 * level)) * s;
+        g.FillEllipse(&voice, mark.X - reach, mark.Y - reach, reach * 2, reach * 2);
+        const REAL size = static_cast<REAL>(20 * (1 + 0.16 * level)) * s;
+        dobra::microphoneMark(g, mark.X - size / 2, mark.Y - size / 2, size);
+
+        StringFormat line;
+        line.SetFormatFlags(StringFormatFlagsNoWrap);
+        line.SetTrimming(StringTrimmingEllipsisCharacter);
+        line.SetLineAlignment(StringAlignmentCenter);
+        const SolidBrush primary(dobra::rgb(inks.text)), secondary(dobra::rgb(inks.detail));
+        const REAL textX = card.X + 51 * s, textW = card.Width - (51 + 6 + 40) * s;
+        g.DrawString(title.c_str(), -1, &titleFont, RectF(textX, card.Y + (detail.empty() ? 0 : 7 * s), textW, detail.empty() ? card.Height : 18 * s), &line, &primary);
+        g.DrawString(detail.c_str(), -1, &detailFont, RectF(textX, card.Y + 25 * s, textW, 16 * s), &line, &secondary);
+        const RectF button(card.GetRight() - 40 * s, card.Y + 8 * s, 32 * s, 32 * s);
+        const Color ink = drawGlassButton(g, button, false, e->microphoneHovered);
+        SolidBrush brush(ink);
+        GraphicsPath square;
+        roundRectPath(square, RectF(button.X + 11 * s, button.Y + 11 * s, 10 * s, 10 * s), 3 * s);
+        g.FillPath(&brush, &square);
+    });
+    presentLayered(e->microphoneHwnd, surface, x - margin, y - margin);
+    ShowWindow(e->microphoneHwnd, SW_SHOWNOACTIVATE);
+    {
+        std::lock_guard<std::mutex> lock(e->pillRectMutex);
+        e->microphoneScreenRect = {x, y, x + width, y + height};
+    }
+    SetTimer(e->microphoneHwnd, IDT_MICROPHONE, 33, nullptr);
+}
+
+void showMicrophone(UiEngine* e) {
+    if (!e->microphoneShown) e->microphoneBegan = dobra::seconds();
+    e->microphoneShown = true;
+    renderMicrophone(e);
+}
+
+void hideMicrophone(UiEngine* e) {
+    if (!e->microphoneShown) return;
+    e->microphoneShown = e->microphoneHovered = false;
+    KillTimer(e->microphoneHwnd, IDT_MICROPHONE);
+    ShowWindow(e->microphoneHwnd, SW_HIDE);
+    std::lock_guard<std::mutex> lock(e->pillRectMutex);
+    e->microphoneScreenRect = RECT{};
+}
+
+// Whether the pill and the microphone let the mouse (and lookups by point) reach what is under them.
 void setInputThrough(UiEngine* e, bool through) {
-    for (HWND hwnd : {e->pillHwnd, e->answerHwnd}) {
+    for (HWND hwnd : {e->pillHwnd, e->microphoneHwnd}) {
         if (!hwnd) continue;
         LONG_PTR style = GetWindowLongPtrW(hwnd, GWL_EXSTYLE);
         LONG_PTR wanted = through ? (style | WS_EX_TRANSPARENT) : (style & ~static_cast<LONG_PTR>(WS_EX_TRANSPARENT));
@@ -738,99 +1241,56 @@ void setInputThrough(UiEngine* e, bool through) {
     }
 }
 
-void hideAnswer(UiEngine* e) {
-    if (!e) return;
-    if (e->answerHwnd) {
-        KillTimer(e->answerHwnd, IDT_ANSWER_READ);
-        KillTimer(e->answerHwnd, IDT_ANSWER_GLASS);
-        ShowWindow(e->answerHwnd, SW_HIDE);
-    }
-    e->answerVisible = false;
-    e->answerShown.store(false);
-    e->answerText.clear();
-    e->answerComplete = false;
-    e->answerScroll = 0;
-    {
-        std::lock_guard<std::mutex> lock(e->answerRectMutex);
-        e->answerScreenRect = {};
-    }
-}
-
 // ---------------------------------------------------------------------------
-// Streaming answer panel
+// What a state puts on the screen
 // ---------------------------------------------------------------------------
 
-void renderAnswer(UiEngine* e) {
-    if (!e || !e->answerHwnd || !e->answerVisible) return;
-    HWND hwnd = e->answerHwnd;
-    const REAL s = dpiForWindow(hwnd) / 96.0f;
-    FontFamily family(pickFamily(L"Segoe UI Variable Text", L"Segoe UI"));
-    Font font(&family, 17 * s, FontStyleRegular, UnitPixel);
-    const std::wstring text = wideFromUtf8(e->answerText);
-    const REAL leading = 58 * s, trailing = 24 * s;
-    REAL textW = 400 * s, padY = 0;
-    int contentH = 0, viewportH = 0;
-    {
-        LayeredSurface scratch;
-        if (!scratch.create(8, 8)) return;
-        Graphics measureG(scratch.memDC);
-        const SizeF size = measureText(measureG, text, font, textW);
-        const REAL line = font.GetHeight(&measureG);
-        textW = min(textW, max(68 * s, std::ceil(size.Width) + 1));
-        contentH = static_cast<int>(std::ceil(max(size.Height, line)));
-        viewportH = min(contentH, static_cast<int>(std::ceil(5 * line))); // the rest scrolls
-        padY = (dobra::kCapsule * s - line) / 2;
-    }
-    const int maxScroll = max(0, contentH - viewportH);
-    if (e->answerAutoScroll) e->answerScroll = maxScroll;
-    e->answerScroll = min(max(0, e->answerScroll), maxScroll);
-    e->answerContentHeight = contentH;
-    e->answerViewportHeight = viewportH;
+void hideInvocationBar(UiEngine* e);
+void setInvocationListening(UiEngine* e, bool listening);
+void stopInvocationListening(UiEngine* e);
 
-    const int cardW = static_cast<int>(leading + textW + trailing), cardH = static_cast<int>(viewportH + padY * 2);
-    const int margin = static_cast<int>(30 * s);
-    RECT workArea{};
-    SystemParametersInfoW(SPI_GETWORKAREA, 0, &workArea, 0);
-    const int x = workArea.left + (workArea.right - workArea.left - cardW) / 2;
-    // Under the pill, which keeps showing the state and its stop button.
-    int y = workArea.top + static_cast<int>(18 * s);
-    if (e->pillVisible.load()) {
-        std::lock_guard<std::mutex> lock(e->pillRectMutex);
-        y = e->pillScreenRect.bottom + static_cast<int>(10 * s);
+void showState(UiEngine* e, int state, const std::string& title, const std::string& detail, int holdMs) {
+    // Only `overlay_confirm` puts a question on the screen, as on the Mac.
+    if (state == 4 || (state == 0 && e->pillHolding)) return;
+    if (e->invocationShown && e->invocationHears) {
+        if (state <= 1 || state >= 6) {
+            // The bar has the pill's place: it says what went wrong, or why nothing was done, until it listens again.
+            e->pillState = state;
+            if (state != 0) e->invocationStatusText = state == 1 ? "" : detail;
+            setInvocationListening(e, state == 1);
+            if (state == 1 && GetWindowTextLengthW(e->invocationEdit) > 0) stopInvocationListening(e); // typed before it opened
+            return;
+        }
+        hideInvocationBar(e);
     }
-    LayeredSurface surface;
-    if (!surface.create(cardW + margin * 2, cardH + margin * 2)) return;
-    Graphics g(surface.memDC);
-    g.SetSmoothingMode(SmoothingModeAntiAlias);
-    g.SetTextRenderingHint(TextRenderingHintAntiAlias);
-    const RectF card(static_cast<REAL>(margin), static_cast<REAL>(margin), static_cast<REAL>(cardW), static_cast<REAL>(cardH));
-    e->answerGlass.draw(g, x - margin, y - margin, surface.width, surface.height, card, 28 * s, s);
-    dobra::ribbon(g, card.X + 14 * s, card.Y + 12 * s, 32 * s);
-
-    const int ink = dobra::inks().text;
-    SolidBrush words(dobra::rgb(ink));
-    StringFormat format;
-    format.SetTrimming(StringTrimmingNone);
-    const RectF viewport(card.X + leading, card.Y + padY, textW, static_cast<REAL>(viewportH));
-    g.SetClip(viewport);
-    g.DrawString(text.c_str(), -1, &font, RectF(viewport.X, viewport.Y - e->answerScroll, textW, static_cast<REAL>(contentH) + 1), &format, &words);
-    g.ResetClip();
-    if (maxScroll > 0) {
-        const REAL bar = viewport.Height * viewportH / contentH;
-        GraphicsPath path;
-        roundRectPath(path, RectF(card.GetRight() - 13 * s, viewport.Y + (viewport.Height - bar) * e->answerScroll / maxScroll, 3 * s, bar), 1.5f * s);
-        SolidBrush brush(dobra::rgb(ink, 0.35));
-        g.FillPath(&brush, &path);
+    if (state != 1) hideMicrophone(e);
+    if (state == 0 && holdMs <= 0 && (e->answerVisible || !e->pillVisible.load())) {
+        // A written answer outlives its session, and there is no "Pronto" after the bar was closed.
+        if (e->answerVisible && !e->answerComplete) hidePill(e);
+        e->pillState = 0;
+        return;
     }
-
-    presentLayered(hwnd, surface, x - margin, y - margin);
-    ShowWindow(hwnd, SW_SHOWNOACTIVATE);
-    SetTimer(hwnd, IDT_ANSWER_GLASS, 100, nullptr);
-    {
-        std::lock_guard<std::mutex> lock(e->answerRectMutex);
-        e->answerScreenRect = {x, y, x + cardW, y + cardH};
+    if (state == 0 && waitsForTheAction(e, [=] { showState(e, state, title, detail, holdMs); })) return;
+    const bool waits = state == 1 && e->answerComplete;
+    const bool same = e->pillVisible.load() && !e->afterAction && e->pillState == state && e->pillTitle == title && e->pillDetail == detail;
+    if (state != 7 && !waits && same) return;
+    if (state != 3) clearMarks(e);
+    stopWaiting(e);
+    e->pillState = state;
+    e->pillTitle = title;
+    e->pillDetail = detail;
+    if (waits) {
+        // An answer still being read stays while the microphone waits for the next request.
+        showMicrophone(e);
+        return;
     }
-    e->answerShown.store(true);
+    hideMicrophone(e);
+    closeAnswer(e);
+    showPill(e);
+    // The session ends right after a failure or a notice: its words stay for as long as on the Mac.
+    e->pillHolding = holdMs > 0;
+    if (holdMs > 0 || state == 0) SetTimer(e->pillHwnd, IDT_PILL_READ, holdMs > 0 ? holdMs : 1500, nullptr);
+    if (state == 3 && !detail.empty()) e->actionReadable = max(e->pillMotion.start + e->pillMotion.readable(), dobra::seconds()) + 0.25;
 }
 
 // ---------------------------------------------------------------------------
@@ -945,7 +1405,6 @@ InvocationLayout computeInvocationLayout(HWND hwnd) {
 }
 
 LRESULT CALLBACK invocationBarProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lParam);
-void hideInvocationBar(UiEngine* e);
 void showInvocationBar(UiEngine* e, int focusVoice);
 
 // The bar listens, or no longer does.
@@ -964,14 +1423,30 @@ void stopInvocationListening(UiEngine* e) {
     fireAction(e, 13, "");
 }
 
+// The request was sent: "Pensando" starts from the size of the bar, in its place, before the session has anything to show.
+void thinkInPlace(UiEngine* e) {
+    if (e->pillOnScreen && !e->pillMotion.closing) return;
+    stopWaiting(e);
+    hideMicrophone(e);
+    e->pillState = 2;
+    e->pillTitle.clear();
+    e->pillDetail.clear();
+    e->pillMotion = dobra::Motion::resting(dobra::seconds(), 420, dobra::kCapsule);
+    e->pillOnScreen = true;
+    e->pillDrawnState = -1;
+    showPill(e);
+}
+
 // What was typed goes, whole.
 void submitInvocation(UiEngine* e) {
     std::wstring words(static_cast<size_t>(GetWindowTextLengthW(e->invocationEdit)) + 1, L'\0');
     words.resize(static_cast<size_t>(GetWindowTextW(e->invocationEdit, words.data(), static_cast<int>(words.size()))));
     stopInvocationListening(e);
+    const bool asks = words.find_first_not_of(L" \t\r\n") != std::wstring::npos;
+    if (asks) thinkInPlace(e);
     // Hidden first: the request must find the person's app in front, not this bar.
     hideInvocationBar(e);
-    if (!words.empty()) fireAction(e, 5, utf8FromWide(words).c_str());
+    if (asks) fireAction(e, 5, utf8FromWide(words).c_str());
 }
 
 // Esc, the button and the shortcut that opened it: nothing is asked for.
@@ -1108,16 +1583,12 @@ void showInvocationBar(UiEngine* e, int focusVoice) {
     if (!e->invocationShown || (focusVoice && !e->invocationListening)) {
         SetWindowTextW(e->invocationEdit, L"");
         const int state = e->pillState;
-        e->invocationHears = focusVoice && (!e->pillVisible.load() || state <= 1 || state >= 6);
+        e->invocationHears = focusVoice && (!e->pillVisible.load() || state <= 1 || state >= 6 || e->answerComplete);
         if (e->invocationHears) {
             // It takes the pill's place.
             e->invocationStatusText.clear();
-            KillTimer(e->pillHwnd, IDT_PILL_ANIM);
-            KillTimer(e->pillHwnd, IDT_PILL_READ);
-            ShowWindow(e->pillHwnd, SW_HIDE);
-            e->pillVisible.store(false);
-            e->pillOnScreen = e->pillHolding = false;
-            hideAnswer(e);
+            dropPill(e);
+            hideMicrophone(e);
         }
         setInvocationListening(e, e->invocationHears);
         positionInvocationBar(e->invocationHwnd);
@@ -1341,7 +1812,15 @@ int pillButtonAt(UiEngine* e, LPARAM at) {
     const POINT point{GET_X_LPARAM(at), GET_Y_LPARAM(at)};
     std::lock_guard<std::mutex> lock(e->pillRectMutex);
     return PtInRect(&e->pillApproveRectLocal, point) ? 2 : PtInRect(&e->pillDenyRectLocal, point) ? 3
-        : PtInRect(&e->pillStopRectLocal, point) ? 1 : 0;
+        : PtInRect(&e->pillStopRectLocal, point) ? 1 : PtInRect(&e->pillRetryRectLocal, point) ? 4 : 0;
+}
+
+// On a whole answer, which holds it and copies it.
+bool onAnswer(UiEngine* e, LPARAM at) {
+    POINT point{GET_X_LPARAM(at), GET_Y_LPARAM(at)};
+    ClientToScreen(e->pillHwnd, &point);
+    std::lock_guard<std::mutex> lock(e->pillRectMutex);
+    return e->answerComplete && PtInRect(&e->pillScreenRect, point);
 }
 
 LRESULT CALLBACK pillProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lParam) {
@@ -1351,32 +1830,60 @@ LRESULT CALLBACK pillProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lParam) {
         return MA_NOACTIVATE;
     case WM_MOUSEMOVE: {
         if (!e) break;
+        TRACKMOUSEEVENT tme{sizeof(tme), TME_LEAVE, hwnd, 0};
+        TrackMouseEvent(&tme);
+        if (e->answerVisible) {
+            // An answer that comes under a pointer nobody moves is not pointed at.
+            POINT at{};
+            GetCursorPos(&at);
+            const bool moved = at.x != e->answerPointer.x || at.y != e->answerPointer.y;
+            if (moved || e->answerPointed) pointAtAnswer(e, onAnswer(e, lParam));
+            return 0;
+        }
         const int hit = pillButtonAt(e, lParam);
         if (hit != e->pillPressed) e->pillPressed = 0;
         if (hit != e->pillHoverButton) {
             e->pillHoverButton = hit;
             renderPill(e);
         }
-        TRACKMOUSEEVENT tme{sizeof(tme), TME_LEAVE, hwnd, 0};
-        TrackMouseEvent(&tme);
         return 0;
     }
     case WM_MOUSELEAVE:
+        if (e && e->answerVisible) pointAtAnswer(e, false);
         if (e && e->pillHoverButton != 0) {
             e->pillHoverButton = 0;
             renderPill(e);
         }
         return 0;
+    case WM_MOUSEWHEEL:
+        if (e && e->answerComplete && e->answerScrollLimit > 0) {
+            UINT lines = 3;
+            SystemParametersInfoW(SPI_GETWHEELSCROLLLINES, 0, &lines, 0);
+            const double notches = static_cast<double>(GET_WHEEL_DELTA_WPARAM(wParam)) / WHEEL_DELTA;
+            const double by = notches * min(lines, static_cast<UINT>(kAnswerLines)) * kAnswerLine; // "a page at a time" is a huge number
+            e->answerScroll = min(max(0.0, e->answerScroll - by), e->answerScrollLimit);
+            fireAction(e, 18, "scrolled");
+            renderPill(e);
+        }
+        return 0;
     case WM_SETCURSOR:
-        if (e && e->pillHoverButton != 0) {
+        if (e && (e->pillHoverButton != 0 || e->answerPointed)) {
             SetCursor(LoadCursorW(nullptr, reinterpret_cast<LPCWSTR>(IDC_HAND)));
             return TRUE;
         }
         break;
     case WM_LBUTTONDOWN: {
         if (!e) break;
+        if (e->answerVisible) {
+            if (onAnswer(e, lParam)) e->pillPressed = 5;
+            return 0;
+        }
         const int button = pillButtonAt(e, lParam);
-        if (button >= 2) {
+        if (button == 4) {
+            // As on the Mac, the person asks again.
+            hidePill(e);
+            fireAction(e, 19, "");
+        } else if (button >= 2) {
             // As on the Mac, only the person's hand answers a question: pressed and released on the same button.
             if (fromTheHand()) {
                 e->pillPressed = button;
@@ -1393,6 +1900,14 @@ LRESULT CALLBACK pillProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lParam) {
         if (!e || !e->pillPressed) return 0;
         const int button = e->pillPressed;
         e->pillPressed = 0;
+        if (button == 5) {
+            // The check only when the answer is really there to be pasted.
+            if (onAnswer(e, lParam) && copyText(hwnd, e->answerText)) {
+                setAnswerMark(e, kMarkCopied);
+                renderPill(e);
+            }
+            return 0;
+        }
         ReleaseCapture();
         if (!fromTheHand() || pillButtonAt(e, lParam) != button) return 0;
         const std::string answered = e->confirmId;
@@ -1416,6 +1931,12 @@ LRESULT CALLBACK pillProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lParam) {
             hidePill(e);
             return 0;
         }
+        if (wParam == IDT_ACTION_READ && e) {
+            const std::function<void()> next = std::move(e->afterAction);
+            stopWaiting(e);
+            if (next) next();
+            return 0;
+        }
         if (wParam == IDT_PILL_ANIM && e) {
             if (e->pillState == 4 && e->pillVisible.load() && dobra::seconds() >= e->confirmDeadline) {
                 fireAction(e, 3, e->confirmId.c_str());
@@ -1432,43 +1953,31 @@ LRESULT CALLBACK pillProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lParam) {
     return DefWindowProcW(hwnd, msg, wParam, lParam);
 }
 
-LRESULT CALLBACK answerProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lParam) {
+LRESULT CALLBACK microphoneProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lParam) {
     UiEngine* e = g_engine;
-    if (!e) return DefWindowProcW(hwnd, msg, wParam, lParam);
     switch (msg) {
     case WM_MOUSEACTIVATE:
         return MA_NOACTIVATE;
-    case WM_LBUTTONDOWN:
-    case WM_RBUTTONDOWN:
-        // While it is being written the next words would only bring it back.
-        if (e->answerComplete) hideAnswer(e);
-        return 0;
-    case WM_MOUSEWHEEL: {
-        if (!e->answerVisible) return 0;
-        e->answerAutoScroll = false;
-        int delta = GET_WHEEL_DELTA_WPARAM(wParam);
-        int line = max(1, S(hwnd, 24));
-        e->answerScroll -= MulDiv(delta, line, WHEEL_DELTA);
-        int maxScroll = max(0, e->answerContentHeight - e->answerViewportHeight);
-        e->answerScroll = min(max(0, e->answerScroll), maxScroll);
-        renderAnswer(e);
+    case WM_MOUSEMOVE: {
+        if (e) e->microphoneHovered = true;
+        TRACKMOUSEEVENT tme{sizeof(tme), TME_LEAVE, hwnd, 0};
+        TrackMouseEvent(&tme);
         return 0;
     }
+    case WM_MOUSELEAVE:
+        if (e) e->microphoneHovered = false;
+        return 0;
+    case WM_SETCURSOR:
+        SetCursor(LoadCursorW(nullptr, reinterpret_cast<LPCWSTR>(IDC_HAND)));
+        return TRUE;
+    case WM_LBUTTONDOWN:
+        // A click anywhere on it closes the microphone.
+        if (!e) return 0;
+        hideMicrophone(e);
+        fireAction(e, 1, "");
+        return 0;
     case WM_TIMER:
-        if (wParam == IDT_ANSWER_READ) {
-            hideAnswer(e);
-            return 0;
-        }
-        if (wParam == IDT_ANSWER_GLASS) {
-            renderAnswer(e);
-            return 0;
-        }
-        break;
-    case WM_DESTROY:
-        if (e->answerHwnd == hwnd) {
-            e->answerHwnd = nullptr;
-            e->answerShown.store(false);
-        }
+        if (e) renderMicrophone(e);
         return 0;
     }
     return DefWindowProcW(hwnd, msg, wParam, lParam);
@@ -1534,9 +2043,9 @@ HWND createOverlayWindow(const wchar_t* className, WNDPROC proc, int width, int 
 void registerOverlayClasses() {
     WNDCLASSEXW wc{};
     wc.cbSize = sizeof(wc);
-    wc.lpfnWndProc = answerProc;
+    wc.lpfnWndProc = microphoneProc;
     wc.hInstance = GetModuleHandleW(nullptr);
-    wc.lpszClassName = L"VersaillesAnswer";
+    wc.lpszClassName = L"VersaillesMicrophone";
     RegisterClassExW(&wc);
 
     wc.lpfnWndProc = pillProc;
@@ -1579,10 +2088,10 @@ DWORD WINAPI uiThreadProc(LPVOID param) {
         ShowWindow(e->pillHwnd, SW_HIDE);
     }
 
-    e->answerHwnd = createOverlayWindow(L"VersaillesAnswer", answerProc, 8, 8);
-    if (e->answerHwnd) {
-        excludeFromCapture(e->answerHwnd);
-        ShowWindow(e->answerHwnd, SW_HIDE);
+    e->microphoneHwnd = createOverlayWindow(L"VersaillesMicrophone", microphoneProc, 8, 8);
+    if (e->microphoneHwnd) {
+        excludeFromCapture(e->microphoneHwnd);
+        ShowWindow(e->microphoneHwnd, SW_HIDE);
     }
 
     // Highlight (click-through).
@@ -1628,6 +2137,7 @@ DWORD WINAPI uiThreadProc(LPVOID param) {
     }
 
     // Cleanup (timers die with their windows).
+    if (e->answerKeys) UnhookWindowsHookEx(e->answerKeys);
     settings::close();
     keys::stop();
     tray::stop();
@@ -1724,43 +2234,26 @@ int versailles_win_ui_stop(void* handle, uint32_t wait_ms) {
     return 1;
 }
 
-void versailles_win_ui_overlay_show(void* handle, int state_code, const char* title_utf8, const char* detail_utf8) {
+void versailles_win_ui_overlay_show(void* handle, int state_code, const char* title_utf8, const char* detail_utf8, int hold_ms) {
     UiEngine* e = static_cast<UiEngine*>(handle);
     if (!e) return;
     postCommand(e, [e, state_code, title = std::string(title_utf8 ? title_utf8 : ""),
-                    detail = std::string(detail_utf8 ? detail_utf8 : "")] {
-        // Only `overlay_confirm` puts a question on the screen, as on the Mac.
-        if (state_code == 4 || (state_code == 0 && e->pillHolding)) return;
-        if (e->invocationShown && e->invocationHears) {
-            if (state_code <= 1 || state_code >= 6) {
-                e->pillState = state_code;
-                if (state_code == 7) e->invocationStatusText = detail;
-                setInvocationListening(e, state_code == 1);
-                if (state_code == 1 && GetWindowTextLengthW(e->invocationEdit) > 0) stopInvocationListening(e); // typed before it opened
-                return;
-            }
-            hideInvocationBar(e);
-        }
-        if (state_code == 0 && !e->pillVisible.load()) { // the bar was closed: no "Pronto" after it
-            e->pillState = 0;
-            return;
-        }
-        if (state_code != 3) clearMarks(e);
-        // An answer still being read stays while the microphone waits for the next request.
-        if (state_code != 0 && !(state_code == 1 && e->answerComplete)) hideAnswer(e);
-        // The session ends right after a failure or a notice: its words stay for as long as on the Mac.
-        e->pillHolding = !detail.empty() && (state_code == 6 || state_code == 7);
-        e->pillState = state_code;
-        e->pillTitle = title;
-        e->pillDetail = detail;
-        if (e->pillHwnd) {
-            showPill(e);
-            if (e->answerVisible) renderAnswer(e);
-            if (e->pillHolding) SetTimer(e->pillHwnd, IDT_PILL_READ, state_code == 7 ? 6000 : 3000, nullptr);
-            else if (state_code == 0) SetTimer(e->pillHwnd, IDT_PILL_READ, 1500, nullptr);
-            else KillTimer(e->pillHwnd, IDT_PILL_READ);
-        }
+                    detail = std::string(detail_utf8 ? detail_utf8 : ""), hold_ms] {
+        if (e->pillHwnd) showState(e, state_code, title, detail, hold_ms);
     });
+}
+
+int versailles_win_ui_overlay_notice(void* handle, const char* title_utf8, const char* text_utf8, int hold_ms) {
+    UiEngine* e = static_cast<UiEngine*>(handle);
+    if (!e) return 0;
+    auto shown = std::make_shared<std::promise<int>>();
+    std::future<int> answer = shown->get_future();
+    postCommand(e, [e, shown, title = std::string(title_utf8 ? title_utf8 : ""), text = std::string(text_utf8 ? text_utf8 : ""), hold_ms] {
+        const bool free = e->pillHwnd && !e->pillOnScreen && !e->invocationShown;
+        if (free) showState(e, 0, title, text, hold_ms);
+        shown->set_value(free ? 1 : 0);
+    });
+    return answer.wait_for(std::chrono::seconds(1)) == std::future_status::ready ? answer.get() : 0;
 }
 
 void versailles_win_ui_overlay_confirm_hint(void* handle, const char* hint_utf8) {
@@ -1787,21 +2280,14 @@ void versailles_win_ui_overlay_answer(void* handle, const char* text_utf8, int i
     UiEngine* e = static_cast<UiEngine*>(handle);
     if (!e) return;
     postCommand(e, [e, text = std::string(text_utf8 ? text_utf8 : ""), is_complete] {
-        // A question on the screen is never covered.
-        if (!e->answerHwnd || text.empty() || (e->pillState == 4 && e->pillVisible.load())) return;
-        e->answerText = text;
-        e->answerComplete = is_complete != 0;
-        e->answerVisible = true;
-        if (is_complete) {
-            e->answerAutoScroll = false;
-            size_t readMs = (std::min<size_t>)((std::max<size_t>)(wideFromUtf8(text).size() * 60, 6000), 60000);
-            SetTimer(e->answerHwnd, IDT_ANSWER_READ, static_cast<UINT>(readMs), nullptr);
-        } else {
-            e->answerAutoScroll = true;
-            KillTimer(e->answerHwnd, IDT_ANSWER_READ);
-        }
-        renderAnswer(e);
+        if (e->pillHwnd) writeAnswer(e, text, is_complete != 0);
     });
+}
+
+void versailles_win_ui_overlay_answer_read(void* handle) {
+    UiEngine* e = static_cast<UiEngine*>(handle);
+    if (!e) return;
+    postCommand(e, [e] { if (e->answerComplete) hidePill(e); });
 }
 
 void versailles_win_ui_overlay_set_audio_level(void* handle, float level) {
@@ -1864,9 +2350,9 @@ void versailles_win_ui_overlay_confirm(void* handle, const char* request_id_utf8
         e->confirmRisk = risk;
         e->confirmHint.clear();
         e->confirmInvitation.clear();
-        e->pillHolding = false;
-        KillTimer(e->pillHwnd, IDT_PILL_READ);
-        hideAnswer(e);
+        stopWaiting(e);
+        hideMicrophone(e);
+        closeAnswer(e);
         // A press on what was there before answers nothing, and as on the Mac neither does a click that was on its way.
         e->pillPressed = 0;
         e->confirmReady = dobra::seconds() + 0.85;
@@ -1880,9 +2366,10 @@ void versailles_win_ui_overlay_hide(void* handle) {
     UiEngine* e = static_cast<UiEngine*>(handle);
     if (!e) return;
     postCommand(e, [e] {
-        if (!e->pillHolding) hidePill(e);
-        // A whole answer stays for as long as it takes to read, as on the Mac.
-        if (!e->answerComplete) hideAnswer(e);
+        hideMicrophone(e);
+        // What went wrong and a whole answer stay for as long as they take to read, as on the Mac.
+        if (e->pillHolding || e->answerComplete) return;
+        if (!waitsForTheAction(e, [e] { hidePill(e); })) hidePill(e);
     });
 }
 
@@ -1897,15 +2384,9 @@ void versailles_win_ui_let_input_through(void) {
 int versailles_win_ui_is_own_point(void* handle, double x, double y) {
     UiEngine* e = static_cast<UiEngine*>(handle);
     if (!e) return 0;
-    if (e->answerShown.load()) {
-        std::lock_guard<std::mutex> lock(e->answerRectMutex);
-        if (x >= e->answerScreenRect.left && x < e->answerScreenRect.right &&
-            y >= e->answerScreenRect.top && y < e->answerScreenRect.bottom) return 1;
-    }
-    if (!e->pillVisible.load()) return 0;
+    const POINT point{static_cast<LONG>(std::floor(x)), static_cast<LONG>(std::floor(y))};
     std::lock_guard<std::mutex> lock(e->pillRectMutex);
-    return (x >= e->pillScreenRect.left && x < e->pillScreenRect.right &&
-            y >= e->pillScreenRect.top && y < e->pillScreenRect.bottom) ? 1 : 0;
+    return PtInRect(&e->microphoneScreenRect, point) || (e->pillVisible.load() && PtInRect(&e->pillScreenRect, point)) ? 1 : 0;
 }
 
 void versailles_win_ui_show_invocation(void* handle, int focus_voice) {
@@ -1923,13 +2404,8 @@ int versailles_win_ui_invocation_give_way(void* handle) {
         const bool typing = e->invocationShown && GetWindowTextLengthW(e->invocationEdit) > 0;
         if (e->invocationShown && !typing) {
             const bool heard = e->invocationHears;
+            if (heard) thinkInPlace(e);
             hideInvocationBar(e);
-            if (heard) {
-                e->pillState = 1;
-                e->pillTitle.clear();
-                e->pillDetail.clear();
-                showPill(e);
-            }
         }
         answer->set_value(typing ? 0 : 1);
     });

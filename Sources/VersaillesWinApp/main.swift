@@ -60,7 +60,7 @@ host.onAction = { action in
     switch action {
     case .listenRequested where !assembly.hearsSpeech:
         settings.open(section: .voice)
-    case .hotkeyPressed, .listenRequested:
+    case .hotkeyPressed, .listenRequested, .retryRequested:
         let listens = assembly.hearsSpeech
         host.showInvocation(focusVoice: listens)
         if listens { Task { await assembly.listenForTheBar() } }
@@ -86,7 +86,7 @@ host.onAction = { action in
         assembly.recentRequest.conversation.forget()
     case .quitRequested:
         Task { await shutdown() }
-    case .invocationCancelled, .confirmationResolved:
+    case .invocationCancelled, .confirmationResolved, .answer:
         break
     }
 }

@@ -272,10 +272,10 @@ import VersaillesPlatform
         await overlay.show(state: .thinking, detail: nil)
         #expect(await settles("VersaillesPill", shown: true))
         await overlay.showAnswer("Paris", isComplete: false)
-        #expect(await settles("VersaillesAnswer", shown: true))
+        try? await Task.sleep(for: .milliseconds(300))
+        #expect(shown("VersaillesPill"))
         await overlay.hide()
         #expect(await settles("VersaillesPill", shown: false))
-        #expect(await settles("VersaillesAnswer", shown: false))
         // The session ends right after a failure: its words stay.
         await overlay.show(state: .error, detail: "Falhou")
         await overlay.show(state: .idle, detail: nil)

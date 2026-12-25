@@ -112,6 +112,13 @@ void* versailles_win_parakeet_load(const char* folder_utf8, int threads);
 char* versailles_win_parakeet_transcribe(void* handle, const float* samples, int count, int sample_rate);
 void versailles_win_parakeet_unload(void* handle);
 
+// --- The sound of the name ----------------------------------------------------
+// The network of `Resources/NameSound`, from the bytes of its file. NULL when they are not of this network.
+void* versailles_win_name_sound_load(const uint8_t* bytes, size_t size);
+// 0 to 1 for 24,000 samples at 16 kHz; less than 0 without memory for it.
+float versailles_win_name_sound_score(const void* handle, const float* samples);
+void versailles_win_name_sound_unload(void* handle);
+
 #ifndef _WIN32
 // --- The voice of the answers -----------------------------------------------
 // How a text sounds in one of eSpeak's voices, in the letters of phonetics and one line for each pause. `data`: the folder with

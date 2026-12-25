@@ -127,10 +127,10 @@ let hasDesktopLibraries = ["glib-2.0/gio/gio.h", "libsecret-1/libsecret/secret.h
 }
 // The parts of the Windows layer that say nothing of Windows but its name (`LinuxSharedNames.swift`).
 let sharedWithWindows = [
-    "CalledVoiceIO", "NameListening", "OpenConversation", "SettingsPage", "WindowsAudio", "WindowsOverlay", "WindowsParakeet", "WindowsProviderForm",
+    "CalledVoiceIO", "NameListening", "OpenConversation", "SettingsPage", "SoundOfTheName", "WindowsAudio", "WindowsOverlay", "WindowsParakeet", "WindowsProviderForm",
     "WindowsSessionAssembly", "WindowsSettings", "WindowsSharedSupport", "WindowsTextInserter", "WindowsVoiceModels",
 ].map { "VersaillesWindows/\($0).swift" }
-let sharedTests = ["CalledVoiceIO", "NameListening", "WindowsAudio", "WindowsParakeet", "WindowsSettings", "WindowsVoiceModels"].map { "VersaillesWindowsTests/\($0)Tests.swift" }
+let sharedTests = ["CalledVoiceIO", "NameListening", "SoundOfTheName", "WindowsAudio", "WindowsParakeet", "WindowsSettings", "WindowsVoiceModels"].map { "VersaillesWindowsTests/\($0)Tests.swift" }
 if hasDesktopLibraries {
     targets += [
         .systemLibrary(name: "CLinux", path: "Sources/CLinux", pkgConfig: "libsecret-1"),
@@ -139,7 +139,7 @@ if hasDesktopLibraries {
             name: "CWinNative",
             dependencies: ["CLinux"],
             path: "Sources/CWinNative",
-            sources: ["linux", "parakeet.cpp"],
+            sources: ["linux", "name_sound.c", "parakeet.cpp"],
             linkerSettings: [.linkedLibrary("pulse"), .linkedLibrary("pulse-simple"), .linkedLibrary("sqlite3")]
         ),
         .target(name: "VersaillesLinux", dependencies: ["VersaillesCore", "VersaillesPlatform", "VersaillesProviders", "VersaillesRuntime", "CLinux", "CWinNative"], path: "Sources", exclude: notShared(with: "VersaillesLinux", also: sharedWithWindows), sources: ["VersaillesLinux"] + shared + sharedWithWindows),

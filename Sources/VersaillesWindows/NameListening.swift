@@ -17,6 +17,9 @@ actor NameListening {
         var soundPlaying: @Sendable () async -> Bool?
         /// "Versailles abriu notas", with an application called so.
         var isOrder: @Sendable (String) -> Bool = { _ in false }
+        /// What knows the name by its sound, for when it is written as something else, and whether the grammar does words now.
+        var nameSound: (any NameSoundScoring)?
+        var actsAtOnce: (@Sendable (String) -> Bool)?
         /// The name was heard and the person still speaks: what was said after it so far.
         var show: @Sendable (_ request: String?) -> Void = { _ in }
         var level: @Sendable (Float) -> Void = { _ in }
@@ -97,6 +100,7 @@ actor NameListening {
                 guard call.request == nil else { return nil }
                 return { await Self.opened(app) }
             },
+            nameSound: app.nameSound, actsAtOnce: app.actsAtOnce,
             onReport: { [weak self] report in
                 switch report {
                 case .microphoneFailed: Task { await self?.microphoneFailed() }
@@ -184,12 +188,14 @@ actor NameListening {
     private func called(_ call: WakeActivation) {
         // Heard as the screen locked or the switch went off.
         guard listener != nil, !isAway, app.settings().isActive else { return app.hide() }
-        WindowsTrace.log("name: called words=\(call.request?.split(separator: " ").count ?? 0) sound=\(call.soundWhileSaid.map(String.init) ?? "?")")
+        WindowsTrace.log("name: called words=\(call.request?.split(separator: " ").count ?? 0) sound=\(call.soundWhileSaid.map(String.init) ?? "?") written=\(!call.isByTheSound)")
         isBusy = true
         ending?.cancel()
         // The listener goes on without waiting for the request.
         Task { [app] in
-            if await !app.open(call) { app.hide() }
+            // Over what this computer plays nobody knows whether a person said it, and a name nobody wrote is no proof.
+            let isProven = !call.isByTheSound || call.soundWhileSaid == false, opened = isProven ? await app.open(call) : false
+            if !opened { app.hide() }
             rests()
         }
     }

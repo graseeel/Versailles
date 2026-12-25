@@ -42,6 +42,25 @@ struct NameListeningTests {
         await room.names.stop()
     }
 
+    /// "Versailles, abre a calculadora", written as something else: the sound has the name, and what follows is asked. It is worth
+    /// less than the name written, and nothing over what this computer plays.
+    @Test(arguments: [false, true]) func theNameMayBeOnlyInTheSound(isPlaying: Bool) async throws {
+        let room = Room(hears: "Nessa abre a calculadora", nameScore: 0.95, isPlaying: isPlaying)
+        await room.names.personReturned()
+        await room.until { $0.isOpen }
+        await room.readWhatPlays()
+        room.speak()
+        if isPlaying {
+            await room.until { $0.opened == 2 }
+            #expect(room.state.calls.isEmpty)
+        } else {
+            await room.until { !$0.calls.isEmpty }
+            let call = try #require(room.state.calls.first)
+            #expect(call.request == "abre a calculadora" && call.isByTheSound && call.origin == .openMicrophone)
+        }
+        await room.names.stop()
+    }
+
     @Test func nothingListensBehindTheLockOrWithoutTheSwitchOrAModel() async {
         let room = Room(hears: "")
         await room.names.apply()
@@ -89,6 +108,16 @@ struct NameListeningTests {
         guard case let .transcript(heard)? = await events.next() else { return #expect(Bool(false)) }
         #expect(heard.origin == .wakePhrase && heard.soundWhileSaid == true)
     }
+
+    @Test(arguments: [false, true]) func aSentenceAfterANameInTheSoundIsWorthLess(isPlaying: Bool) async throws {
+        let voice = CalledVoiceIO(OneSentence(), soundPlaying: { isPlaying })
+        var events = voice.events.makeAsyncIterator()
+        voice.press(by: .openMicrophone)
+        try await voice.startListening(locale: "pt-BR", format: Room.format)
+        _ = await events.next()
+        guard case let .transcript(heard)? = await events.next() else { return #expect(Bool(false)) }
+        #expect(heard.origin == .openMicrophone && heard.soundWhileSaid == isPlaying && heard.isJudgedRequest == !isPlaying)
+    }
 }
 
 /// Somebody who says one thing, near a microphone and a computer that do what the test says.
@@ -103,14 +132,16 @@ private final class Room: @unchecked Sendable {
     private var current = State()
     private var frames: AsyncStream<WakeAudioFrame>.Continuation?
     private(set) var names: NameListening!
+    private let tail: MicrophoneTail
     var state: State { lock.withLock { current } }
     func change(_ change: (inout State) -> Void) { lock.withLock { change(&current) } }
 
-    init(hears words: String, hasMicrophone: Bool = true) {
+    init(hears words: String, hasMicrophone: Bool = true, nameScore: Float? = nil, isPlaying: Bool = false) {
         current.hasMicrophone = hasMicrophone
+        tail = MicrophoneTail(now: { 0 }, soundPlaying: { isPlaying })
         var app = NameListening.App(
             recognizer: { [self] in state.hasModel ? Recognizer(room: self, words: words) : nil },
-            microphone: { [self] in Microphone(room: self) }, soundPlaying: { false },
+            microphone: { [self] in Microphone(room: self) }, soundPlaying: { isPlaying },
             open: { [self] call in
                 change { $0.calls.append(call); $0.isBusy = true }
                 return true
@@ -118,11 +149,19 @@ private final class Room: @unchecked Sendable {
             isResting: { [self] in !state.isBusy })
         app.settings = { [self] in WakeSettings(isEnabled: state.isOn, phrases: ["Versailles"]) }
         app.locale = { "pt-BR" }
+        app.nameSound = nameScore.map(SameScore.init)
+        app.actsAtOnce = { $0.hasPrefix("abre ") }
         app.sleep = { [self] time in
             if time >= .seconds(5) { change { $0.waits.append(Int(time.components.seconds)) } }
             await Task.yield()
         }
-        names = NameListening(app: app, tail: MicrophoneTail(now: { 0 }))
+        names = NameListening(app: app, tail: tail)
+    }
+
+    /// What was heard a while ago counts as silence only when somebody looked then.
+    func readWhatPlays() async {
+        _ = tail.take(AudioChunk(format: Self.format, data: Data(count: 640), hostTimeNanos: 1), level: 0, from: .wake, keeps: true, isRead: false)
+        for _ in 0..<10_000 where tail.mayHaveSounded(since: 0) { await Task.yield() }
     }
 
     /// 400 ms of the room, 600 ms of a voice and two seconds of the room again, all heard by now: the ages stand for a clock.
@@ -137,6 +176,13 @@ private final class Room: @unchecked Sendable {
     }
 
     func until(_ isSo: (State) -> Bool) async { while !isSo(state), !Task.isCancelled { await Task.yield() } }
+
+    private struct SameScore: NameSoundScoring {
+        let score: Float
+        func load() -> Bool { true }
+        func unload() {}
+        func score(_: [Float]) -> Float? { score }
+    }
 
     private struct Microphone: WakeAudioSource {
         let room: Room

@@ -95,7 +95,9 @@ final class CalledVoiceIO: VoiceIO, @unchecked Sendable {
         if saidFor == .request {
             transcript.origin = called
             // A video may say the name too, and what comes after it.
-            if called == .wakePhrase { transcript.soundWhileSaid = overSound }
+            if called != .shortcut { transcript.soundWhileSaid = overSound }
+            // After a name that only the sound had.
+            if called == .openMicrophone { transcript.isJudgedRequest = !overSound }
         }
         guard saidFor == .anybody, heard.isFinal else { return transcript }
         if StopPhrases.isStop(normalized: TextNormalizer.normalize(heard.text), config: .default) { return transcript }

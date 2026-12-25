@@ -444,10 +444,8 @@ public final class WindowsInputDriver: InputDriver, @unchecked Sendable {
     /// window: it gets keys.
     static func insert(_ text: String, into window: HWND?) throws -> Bool {
         guard let window else { return false }
-        var name = [WCHAR](repeating: 0, count: 64)
-        let length = GetClassNameW(window, &name, Int32(name.count))
-        let kind = String(decoding: name.prefix(Int(length)), as: UTF16.self)
-        guard ["RichEditD2DPT", "RichEdit20W", "RichEdit50W", "Edit"].contains(kind) else { return false }
+        // Each library writes the name of its class in its own case ("RICHEDIT50W"), which counts for nothing in Windows.
+        guard ["richeditd2dpt", "richedit20w", "richedit50w", "edit"].contains(windowClass(window).lowercased()) else { return false }
         let answered = text.withCString(encodedAs: UTF16.self) {
             SendMessageTimeoutW(window, UINT(EM_REPLACESEL), 1, LPARAM(Int(bitPattern: $0)), UINT(SMTO_ABORTIFHUNG), 2_000, nil)
         }

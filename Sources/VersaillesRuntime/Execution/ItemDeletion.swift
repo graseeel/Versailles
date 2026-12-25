@@ -236,7 +236,10 @@ struct ItemsToDelete {
 
     /// `focus`: what takes the key. `told`: what the list itself said is chosen in it. `name`: how it calls the one chosen, when the reading hides that.
     /// Nil when the step deletes no item of a list.
-    init?(_ step: ActionStep, focus: ScreenElement?, told: StepSurroundings.SelectedItems?, name hiddenName: String? = nil, on screen: AccessibilitySnapshot?) {
+    init?(
+        _ step: ActionStep, focus: ScreenElement?, told: StepSurroundings.SelectedItems?, name hiddenName: String? = nil, on screen: AccessibilitySnapshot?,
+        of system: HostSystem = .current
+    ) {
         guard let screen else { return nil }
         switch step.action {
         case let .performElementAction(id, name) where AskedDeletion.deletes(name) || name.hasPrefix(AskedDeletion.menuCommand):
@@ -245,7 +248,7 @@ struct ItemsToDelete {
             let mark = lists.mark(of: line, in: list), firstText = mark.isNameHidden ? hiddenName : nil
             (marks, ownAction) = ([mark], isOwn ? name : nil)
             proof = AskedDeletion.Item(texts: lists.proof(of: mark), list: isOwn && firstText == nil ? nil : list?.element, firstText: firstText, mayChange: lists.mayChange(mark))
-        case let .press(combo) where DeletingKeyGuard.deletes(combo):
+        case let .press(combo) where DeletingKeyGuard.deletes(combo, on: screen, of: system):
             // In a page too: the key takes whatever is chosen there by then.
             guard let focus, !FieldFinder.isTextField(focus), case let lists = ItemLists(screen, inPages: true), let list = lists.list(with: focus) else { return nil }
             let chosen = list.chosen

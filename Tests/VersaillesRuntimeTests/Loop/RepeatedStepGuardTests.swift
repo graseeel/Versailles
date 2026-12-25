@@ -43,6 +43,20 @@ struct RepeatedStepGuardTests {
         #expect(!refuses(press("delete", []), after: press("delete", []), typing: true))
     }
 
+    /// The next one of the list is under the focus by then.
+    @Test("What deletes an item on Windows goes once too", arguments: ["forward-delete", "cmd+d", "ctrl+d", "cmd+delete", "cmd+option+delete"])
+    func theKeysOfWindowsThatDelete(line: String) throws {
+        let action = try #require(Action(line: "press \(line)"))
+        func refuses(typing: Bool = false, on system: HostSystem) -> Bool {
+            RepeatedStepGuard.refuses(
+                action, scene: StepScene(), focusTakesText: typing, after: .init(action: action, scene: StepScene(), changedScreen: true, round: 0), round: 1,
+                request: "apaga esse arquivo", on: system)
+        }
+        #expect(refuses(on: .windows))
+        #expect(!refuses(typing: true, on: .windows))
+        #expect(refuses(on: .mac) == line.hasSuffix("+delete"))
+    }
+
     private func box(_ name: String, y: Double, _ role: ElementRole = .checkbox) -> StepScene {
         var scene = button(name, role)
         scene.targetFrame = Rect(x: 40, y: y, width: 16, height: 16)

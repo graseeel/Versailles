@@ -240,9 +240,9 @@ struct WindowsSessionAssemblySettingsTests {
         #expect(WindowsSessionAssembly.speechLocale() == (portuguese ? "pt-BR" : "en-US"))
     }
 
-    @Test("Notepad's editor gets the text itself, other windows get keys")
+    @Test("An editor gets the text itself, other windows get keys")
     @MainActor func textForNotepadsEditor() throws {
-        let edit = Array("EDIT".utf16) + [0], notepads = Array("RichEditD2DPT".utf16) + [0]
+        let edit = Array("EDIT".utf16) + [0], notepads = Array("RichEditD2DPT".utf16) + [0], button = Array("BUTTON".utf16) + [0]
         var kind = WNDCLASSW()
         #expect(GetClassInfoW(nil, edit, &kind))
         let registered = notepads.withUnsafeBufferPointer { name in
@@ -254,13 +254,14 @@ struct WindowsSessionAssemblySettingsTests {
         func window(_ name: [WCHAR]) -> HWND? {
             CreateWindowExW(0, name, nil, DWORD(ES_MULTILINE), 0, 0, 100, 100, nil, nil, GetModuleHandleW(nil), nil)
         }
-        let editor = try #require(window(notepads)), other = try #require(window(edit))
-        defer { DestroyWindow(editor); DestroyWindow(other) }
+        let editor = try #require(window(notepads)), field = try #require(window(edit)), other = try #require(window(button))
+        defer { DestroyWindow(editor); DestroyWindow(field); DestroyWindow(other) }
         #expect(try WindowsInputDriver.insert("O mar é ", into: editor))
         #expect(try WindowsInputDriver.insert("azul 🌊", into: editor))
         var text = [WCHAR](repeating: 0, count: 64)
         let length = GetWindowTextW(editor, &text, 64)
         #expect(String(decoding: text.prefix(Int(length)), as: UTF16.self) == "O mar é azul 🌊")
+        #expect(try WindowsInputDriver.insert("meio", into: field))
         #expect(try !WindowsInputDriver.insert("x", into: other))
         #expect(try !WindowsInputDriver.insert("x", into: nil))
     }

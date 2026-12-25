@@ -159,6 +159,45 @@ import WinSDK
         #expect(folder.refused == current)
     }
 
+    @Test func anInstallerChangedAfterTheOldAppLeavesIsNotRun() throws {
+        let root = FileManager.default.temporaryDirectory.appending(path: "recheck-" + UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: root) }
+        let app = root.appending(path: "app"), previous = root.appending(path: "previous")
+        try FileManager.default.createDirectory(at: app, withIntermediateDirectories: true)
+        try FileManager.default.createDirectory(at: previous, withIntermediateDirectories: true)
+        try Data("new".utf8).write(to: app.appending(path: "Versailles.exe"))
+        try Data("old".utf8).write(to: previous.appending(path: "Versailles.exe"))
+        try Data("0.0.3".utf8).write(to: app.appending(path: "version.txt"))
+        try Data("0.0.2".utf8).write(to: previous.appending(path: "version.txt"))
+        let folder = WindowsUpdateFolder(root: root.appending(path: "Updates"))
+        try folder.prepare()
+        try FileManager.default.createDirectory(at: folder.ready, withIntermediateDirectories: true)
+        let name = "Versailles-Setup-0.0.3.exe"
+        let installer = folder.installer(named: name)
+        let original = Data("instalador integro".utf8)
+        try original.write(to: installer)
+        let digest = WindowsVoiceModels.sha256(installer)!
+        let list = Data("\(digest)  \(name)\n".utf8)
+        try list.write(to: folder.ready.appending(path: name + ".sha256"))
+        try Data("assinatura".utf8).write(to: folder.ready.appending(path: name + ".sha256.sig"))
+        let current = try #require(AppVersionNumber("0.0.2"))
+        let install = WindowsUpdateInstall(folder: folder, current: current, publicKey: [], app: app,
+                                           verify: { _, _, _ in true })
+        let exchange = WindowsUpdateFolder.Exchange(from: "0.0.2", to: "0.0.3", app: app, folder: previous, reopen: true)
+        try folder.write(exchange)
+        var runs = 0, opened: [URL] = []
+        let ending = WindowsUpdateHandoff.followed(exchange, after: 1, installer: installer, reopen: true,
+                                                   install: install, world: .init(isAlive: { _ in
+            try? Data("trocado".utf8).write(to: installer)
+            return false
+        }, open: { opened.append($0); return true }, runInstaller: { _, _ in runs += 1; return true }, pause: {}))
+        #expect(ending == .putBack)
+        #expect(runs == 0)
+        #expect(opened == [app])
+        #expect(try String(contentsOf: app.appending(path: "version.txt"), encoding: .utf8) == "0.0.2")
+        #expect(folder.refused == AppVersionNumber("0.0.3"))
+    }
+
     @Test func anInstallerThatFailsBringsTheOldFolderBack() throws {
         let root = FileManager.default.temporaryDirectory.appending(path: "follow-" + UUID().uuidString)
         defer { try? FileManager.default.removeItem(at: root) }
@@ -171,8 +210,16 @@ import WinSDK
         try Data("0.0.2".utf8).write(to: previous.appending(path: "version.txt"))
         let folder = WindowsUpdateFolder(root: root.appending(path: "Updates"))
         try folder.prepare()
+        try FileManager.default.createDirectory(at: folder.ready, withIntermediateDirectories: true)
+        let name = "Versailles-Setup-0.0.3.exe"
+        let installer = folder.installer(named: name)
+        try Data("instalador".utf8).write(to: installer)
+        let digest = WindowsVoiceModels.sha256(installer)!
+        try Data("\(digest)  \(name)\n".utf8).write(to: folder.ready.appending(path: name + ".sha256"))
+        try Data("assinatura".utf8).write(to: folder.ready.appending(path: name + ".sha256.sig"))
         let current = try #require(AppVersionNumber("0.0.2"))
-        let install = WindowsUpdateInstall(folder: folder, current: current, publicKey: [], app: app)
+        let install = WindowsUpdateInstall(folder: folder, current: current, publicKey: [], app: app,
+                                           verify: { _, _, _ in true })
         let exchange = WindowsUpdateFolder.Exchange(from: "0.0.2", to: "0.0.3", app: app, folder: previous, reopen: true)
         try folder.write(exchange)
         var opened: [URL] = []

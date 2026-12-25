@@ -15,9 +15,11 @@ public struct UpdateSource: Hashable, Sendable {
         self.isLocal = isLocal
     }
 
-    /// To try an update before publishing it: a file, or a server on this Mac. Nothing else.
+    /// To try an update before publishing it: a file, or a server on this computer. Nothing else.
     public init?(localFeed address: String) {
-        let url = address.hasPrefix("/") ? URL(fileURLWithPath: address) : URL(string: address)
+        // URL(string:) reads the drive letter of a local Windows file as a URL scheme.
+        let drivePath = HostSystem.current == .windows && address.range(of: #"^[A-Za-z]:[\\/]"#, options: .regularExpression) != nil
+        let url = address.hasPrefix("/") || drivePath ? URL(fileURLWithPath: address) : URL(string: address)
         guard let url, Self.isLocal(url) else { return nil }
         self.init(feed: url, isLocal: true)
     }

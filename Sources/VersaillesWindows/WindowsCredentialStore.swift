@@ -18,6 +18,9 @@ public struct WindowsCredentialStore: SecretStore, WindowsKeyRemoving, Sendable 
     /// distinguishable from other Credential Manager entries.
     public let service: String
 
+    /// A test puts a deletion that Windows refuses in its place.
+    var erase: @Sendable (String) -> DWORD = WindowsCredentialStore.erase
+
     /// `CRED_MAX_CREDENTIAL_BLOB_SIZE`.
     static let pieceBytes = 2560
     private static let splitMark = "versailles-pieces "
@@ -53,7 +56,6 @@ public struct WindowsCredentialStore: SecretStore, WindowsKeyRemoving, Sendable 
             Array(utf8[$0..<min($0 + Self.pieceBytes, utf8.count)])
         }
         try Self.lock.withLock {
-            let before = Self.pieces(of: target, comment: try read(target)?.comment)
             var comment: String?
             var names: [String] = []
             if parts.count > 1 {
@@ -68,16 +70,42 @@ public struct WindowsCredentialStore: SecretStore, WindowsKeyRemoving, Sendable 
                 names.forEach { try? delete($0) }
                 throw error
             }
-            before.forEach { try? delete($0) }
+            // Whatever else is under this name is from the secret before, or from a write that never ended.
+            for name in (try? storedPieces(of: target)) ?? [] where !names.contains(name) { try? delete(name) }
         }
     }
 
     public func removeSecret(for ref: SecretRef) async throws {
         let target = targetName(for: ref)
         try Self.lock.withLock {
-            let pieces = Self.pieces(of: target, comment: try read(target)?.comment)
-            try delete(target)
-            for name in pieces { try delete(name) }
+            // The pieces first and the main credential last: cut short, the secret still shows as saved and is removed
+            // again. It goes on past one that Windows refuses, to leave as little as it can, and then says so.
+            var refusal: (any Error)?
+            var names: [String] = []
+            do { names = try storedPieces(of: target) } catch { refusal = error }
+            for name in names + [target] {
+                do { try delete(name) } catch { refusal = refusal ?? error }
+            }
+            if let refusal { throw refusal }
+        }
+    }
+
+    /// The pieces of `target` that Windows holds, named by its main credential or not: a write that never ended, or a
+    /// deletion that Windows refused, leaves some with part of the secret.
+    private func storedPieces(of target: String) throws -> [String] {
+        var filter = wideString("\(target)#*")
+        var count: DWORD = 0, found: UnsafeMutablePointer<PCREDENTIALW?>?
+        guard filter.withUnsafeMutableBufferPointer({ CredEnumerateW($0.baseAddress, 0, &count, &found) }), let found else {
+            let code = GetLastError()
+            if code == DWORD(ERROR_NOT_FOUND) { return [] }
+            throw VersaillesError.system(operation: "credential.list", code: Int32(code))
+        }
+        defer { CredFree(found) }
+        return UnsafeBufferPointer(start: found, count: Int(count)).compactMap { entry -> String? in
+            guard let name = entry?.pointee.TargetName.map({ String(decodingCString: $0, as: UTF16.self) }) else { return nil }
+            // `<stamp>.<n>` alone: another secret may have a name that starts the same way.
+            let parts = name.dropFirst(target.count + 1).split(separator: ".")
+            return parts.count == 2 && UUID(uuidString: String(parts[0])) != nil && Int(parts[1]) != nil ? name : nil
         }
     }
 
@@ -135,16 +163,15 @@ public struct WindowsCredentialStore: SecretStore, WindowsKeyRemoving, Sendable 
     }
 
     private func delete(_ name: String) throws {
-        var target = wideString(name)
-        let deleted = target.withUnsafeMutableBufferPointer { buffer in
-            CredDeleteW(buffer.baseAddress, DWORD(CRED_TYPE_GENERIC), 0)
+        let code = erase(name)
+        if code != 0, code != DWORD(ERROR_NOT_FOUND) {
+            throw VersaillesError.system(operation: "credential.delete", code: Int32(code))
         }
-        if !deleted {
-            let code = GetLastError()
-            if code != DWORD(ERROR_NOT_FOUND) {
-                throw VersaillesError.system(operation: "credential.delete", code: Int32(code))
-            }
-        }
+    }
+
+    /// The deletion of Windows: 0, or its error code.
+    static func erase(_ name: String) -> DWORD {
+        name.withCString(encodedAs: UTF16.self) { CredDeleteW($0, DWORD(CRED_TYPE_GENERIC), 0) } ? 0 : GetLastError()
     }
 
     /// Every secret of this service, whatever its name. It goes on past one that Windows refuses, and then says so.

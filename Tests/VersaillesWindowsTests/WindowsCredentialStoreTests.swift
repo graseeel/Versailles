@@ -87,6 +87,58 @@ struct WindowsCredentialStoreTests {
         #expect(names(of: store) == [])
     }
 
+    @Test("removing a secret takes the pieces that a write cut short left behind")
+    func leftoverPieces() async throws {
+        let store = makeStore()
+        defer { try? store.removeAll() }
+        let ref = SecretRef(name: "cut")
+        try await store.setSecret(Secret("short"), for: ref)
+        // As a write leaves them when it ends before the main credential, which alone names them.
+        try await store.setSecret(Secret("part"), for: SecretRef(name: "cut#\(UUID().uuidString).1"))
+        // Not a piece, though its name starts like one.
+        try await store.setSecret(Secret("other"), for: SecretRef(name: "cut#other"))
+        try await store.removeSecret(for: ref)
+        #expect(names(of: store) == ["\(store.service)/cut#other"])
+    }
+
+    @Test("saving again sweeps the pieces that nothing names")
+    func savingSweepsLeftovers() async throws {
+        let store = makeStore()
+        defer { try? store.removeAll() }
+        try await store.setSecret(Secret("part"), for: SecretRef(name: "cut#\(UUID().uuidString).1"))
+        try await store.setSecret(Secret("short"), for: SecretRef(name: "cut"))
+        #expect(names(of: store) == ["\(store.service)/cut"])
+    }
+
+    @Test("removing takes the main credential last, and goes on past a piece that Windows refuses")
+    func removingGoesOnPastARefusal() async throws {
+        let store = makeStore()
+        defer { try? store.removeAll() }
+        let ref = SecretRef(name: "long"), main = "\(store.service)/long"
+        try await store.setSecret(Secret(String(repeating: "z", count: 7000)), for: ref)
+        let pieces = names(of: store).filter { $0 != main }
+        let refused = try #require(pieces.first), asked = Asked()
+        var refusing = store
+        refusing.erase = { name in
+            asked.add(name)
+            return name == refused ? DWORD(ERROR_ACCESS_DENIED) : WindowsCredentialStore.erase(name)
+        }
+        await #expect(throws: (any Error).self) { try await refusing.removeSecret(for: ref) }
+        #expect(asked.names.last == main)
+        #expect(Set(asked.names) == Set(pieces + [main]))
+        #expect(names(of: store) == [refused])
+        // What was left goes with the next try.
+        try await store.removeSecret(for: ref)
+        #expect(names(of: store) == [])
+    }
+
+    private final class Asked: @unchecked Sendable {
+        private let lock = NSLock()
+        private var all: [String] = []
+        var names: [String] { lock.withLock { all } }
+        func add(_ name: String) { lock.withLock { all.append(name) } }
+    }
+
     @Test("a long secret with a piece gone reads as none, and erasing everything takes the pieces")
     func damagedLongSecret() async throws {
         let store = makeStore()

@@ -263,6 +263,7 @@ public final class SecondReader {
     }
 }
 
+#if canImport(AppKit)
 extension ShellModel {
     /// Reads a whole sentence with the local model, when it is the voice the person chose. Loads it if needed.
     public func readAgain(_ sound: [AudioChunk]) async -> SecondReader.Reading? { await secondRecognizer()?.read(sound) }
@@ -278,6 +279,7 @@ extension ShellModel {
         return await parakeet.service.readyProvider() as? ParakeetSpeechToTextProvider
     }
 }
+#endif
 
 extension MeasuredVoice? {
     /// What `own` counts for, with `other` measured of the same sentence for the other text: one that heard this Mac in it tells for

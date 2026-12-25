@@ -2,7 +2,11 @@ import Foundation
 import VersaillesCore
 import VersaillesProviders
 import VersaillesRuntime
+#if canImport(VersaillesMac)
 @testable import VersaillesMac
+#else
+@testable import VersaillesWindows
+#endif
 
 /// Time moves only when the test says so; a sleep ends when it comes due, or when its task is cancelled.
 final class SteppedClock: WakeClock, @unchecked Sendable {
@@ -76,7 +80,8 @@ final class ScriptedWakeAudio: WakeAudioSource, @unchecked Sendable {
     func yieldWakeMicrophone() { log.update { $0.append("yield") } }
     /// 20 ms of sound.
     func say(level: Float) {
-        let chunk = AudioChunk(format: WakeEngineAudioSource.format, data: Data(count: 640), hostTimeNanos: 0)
+        let chunk = AudioChunk(format: AudioFormat(sampleRate: 16_000, channelCount: 1, encoding: .pcmInt16),
+                               data: Data(count: 640), hostTimeNanos: 0)
         stream.value?.yield(WakeAudioFrame(chunk: chunk, level: level))
     }
 }
@@ -106,14 +111,31 @@ final class ScriptedWakeRecognizer: WakeRecognizer, @unchecked Sendable {
     }
 }
 
-/// The Mac's session as the test wants it, with notification centers nobody else uses.
+/// The grammar of a request, as the app uses it to tell an order from talk.
+func wakeFastPath(applications: InstalledAppsCatalog? = InstalledAppsCatalog()) -> FastPathEngine {
+    #if canImport(AppKit)
+    RoutingServices(registry: ProviderRegistry(), applications: applications).fastPath
+    #else
+    var config = FastPathConfig.default
+    config.appAliases["calculadora"] = "com.apple.calculator"
+    config.appAliases["calculator"] = "com.apple.calculator"
+    return FastPathEngine(config: config, appResolver: applications)
+    #endif
+}
+
+/// The session as the test wants it: signals sent by hand, facts read from here.
 @MainActor
 final class ScriptedPresence {
-    let workspace = NotificationCenter()
-    let distributed = NotificationCenter()
     let clock = SteppedClock()
     var facts = SessionPresence.Facts(locked: false, onScreen: true)
+    private var sink: (@MainActor @Sendable (SessionPresence.Signal) -> Void)?
     private(set) lazy var presence = SessionPresence(
-        workspace: workspace, distributed: distributed, read: { [unowned self] in facts },
+        observe: { [unowned self] deliver in
+            sink = deliver
+            return { [weak self] in self?.sink = nil }
+        },
+        read: { [unowned self] in facts },
         settle: .seconds(1), sleep: { [clock] in try await clock.sleep(for: $0) })
+
+    func send(_ signal: SessionPresence.Signal) { sink?(signal) }
 }

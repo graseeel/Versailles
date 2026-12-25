@@ -3,7 +3,11 @@ import Testing
 import VersaillesCore
 import VersaillesProviders
 @testable import VersaillesRuntime
+#if canImport(VersaillesMac)
 @testable import VersaillesMac
+#else
+@testable import VersaillesWindows
+#endif
 
 @Suite("Wake: a sentence heard again by the chosen recognizer", .serialized, .timeLimit(.minutes(3)))
 @MainActor
@@ -24,10 +28,10 @@ struct SecondReaderTests {
                 makeAudio: { [audio] in audio }, makeRecognizer: { [recognizer] in recognizer }, unavailability: { _ in nil },
                 requestMicrophoneOpened: {}, assistantIsSpeaking: { false }, soundPlaying: { [playing] in playing.value },
                 clock: clock), presence: session.presence)
-            let fast = RoutingServices(registry: ProviderRegistry(), applications: InstalledAppsCatalog(initialApps: [
+            let fast = wakeFastPath(applications: InstalledAppsCatalog(initialApps: [
                 InstalledApp(displayName: "Safari", bundleID: "com.apple.Safari", path: "/Applications/Safari.app"),
                 InstalledApp(displayName: "Notas", bundleID: "com.apple.Notes", path: "/System/Applications/Notes.app"),
-            ])).fastPath
+            ]))
             controller.isForTheAssistant = { HeardVoice.isForTheAssistant($0, fastPath: fast, locale: "pt-BR", soundPlaying: $1) }
             controller.passesWhenNobodyCanTell = { HeardVoice.opensOrClosesByName($0, fastPath: fast, locale: "pt-BR") }
             controller.hearsCallsAgain = { [unowned self] in isChosen }
@@ -80,7 +84,7 @@ struct SecondReaderTests {
         var call = WakeActivation(source: name == nil ? .followUp : .wakePhrase, phrase: name, request: request, soundWhileSaid: sound)
         call.written = written
         call.wordTimes = [1, 2, 3]
-        call.sound = [AudioChunk(format: WakeEngineAudioSource.format, data: Data(count: 640), hostTimeNanos: 1)]
+        call.sound = [AudioChunk(format: AudioFormat(sampleRate: 16_000, channelCount: 1, encoding: .pcmInt16), data: Data(count: 640), hostTimeNanos: 1)]
         return call
     }
 

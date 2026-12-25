@@ -269,6 +269,8 @@ void versailles_win_ui_hide_invocation(void* handle);
 void versailles_win_ui_invocation_set_status(void* handle, const char* status_utf8);
 // The theme of the bar, the pill and the answer: 0 = as Windows, 1 = dark, 2 = light.
 void versailles_win_ui_set_theme(void* handle, int theme);
+// -1 = follow Windows (SPI_GETHIGHCONTRAST), 0 = off, 1 = on.
+void versailles_win_ui_set_high_contrast(void* handle, int mode);
 // The Settings window. The description has one line per item, fields apart by a tab (SettingsPage.swift). Opening it again
 // brings it to the front. section: the page to show; NULL or empty keeps the one there is. hidden: beyond every screen and
 // never active, for tests.

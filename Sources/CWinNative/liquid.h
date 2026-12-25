@@ -25,6 +25,13 @@ inline bool windowsIsLight() { return personalize(L"AppsUseLightTheme", 0); }
 inline int barTheme = 0;
 inline bool lightTheme() { return barTheme == 0 ? windowsIsLight() : barTheme == 2; }
 inline bool transparency() { return personalize(L"EnableTransparency", 1); }
+// -1 follows Windows (SPI_GETHIGHCONTRAST), 0 off, 1 on. Of the UI thread.
+inline int highContrastOverride = -1;
+inline bool highContrast() {
+    if (highContrastOverride >= 0) return highContrastOverride != 0;
+    HIGHCONTRASTW hc{sizeof(hc)};
+    return SystemParametersInfoW(SPI_GETHIGHCONTRAST, sizeof(hc), &hc, 0) && (hc.dwFlags & HCF_HIGHCONTRASTON) != 0;
+}
 
 // What is on the screen in a rectangle.
 struct Behind {
@@ -134,19 +141,26 @@ struct Picture {
     }
 };
 
+inline Light sysLight(int index) {
+    const COLORREF c = GetSysColor(index);
+    return {static_cast<float>(GetRValue(c)), static_cast<float>(GetGValue(c)), static_cast<float>(GetBValue(c))};
+}
+
 // Draws the glass over what `out` has (premultiplied, the size of `behind`). `x`, `y`, `w`, `h`: where it is in it; `s`: pixels per point.
-inline void glass(uint32_t* out, const Behind& behind, float x, float y, float w, float h, float radius, float s, bool light, bool opaque) {
+inline void glass(uint32_t* out, const Behind& behind, float x, float y, float w, float h, float radius, float s, bool light, bool opaque, bool contrast = false) {
+    if (contrast) opaque = true;
     const Picture sharp(behind);
     Picture soft = sharp;
-    soft.blur((std::max)(1, static_cast<int>(3 * s + 0.5f)));
+    if (!opaque) soft.blur((std::max)(1, static_cast<int>(3 * s + 0.5f)));
 
-    const float bezel = (std::min)(18 * s, h / 2), bend = 20 * s, line = 1.2f * s;
+    const float bezel = (std::min)(18 * s, h / 2), bend = 20 * s, line = (contrast ? 2.0f : 1.2f) * s;
     const Light white{255, 255, 255}, black{0, 0, 0};
     // How far the system's glass goes on the Mac, over black and over white (DobraPalette.glassVeil), and the veil over it.
     const float low = light ? 116.0f : 60.0f, high = light ? 222.0f : 189.0f;
     const Light veil = light ? white : Light{0x0b, 0x13, 0x26};
     const float veiled = light ? 0.36f : 0.57f;
-    const Light flat = light ? Light{0xf0, 0xf2, 0xf7} : Light{0x1b, 0x20, 0x2b};
+    const Light flat = contrast ? sysLight(COLOR_WINDOW) : (light ? Light{0xf0, 0xf2, 0xf7} : Light{0x1b, 0x20, 0x2b});
+    const Light contrastBorder = contrast ? sysLight(COLOR_WINDOWTEXT) : white;
 
     const int fromX = (std::max)(0, static_cast<int>(x) - 1), toX = (std::min)(behind.width, static_cast<int>(x + w) + 2);
     const int fromY = (std::max)(0, static_cast<int>(y) - 1), toY = (std::min)(behind.height, static_cast<int>(y + h) + 2);
@@ -193,22 +207,26 @@ inline void glass(uint32_t* out, const Behind& behind, float x, float y, float w
                 c = mix(c, white, 0.34f * facing * facing * std::exp(-(std::max)(0.0f, depth - line) / (2.6f * s)));
             }
             if (depth < line + 0.5f) {
-                const float along = (std::min)(1.0f, (std::max)(0.0f, ((px - x) / w + (py - y) / h) / 2)) * 3;
                 const float edge = (std::min)(1.0f, line + 0.5f - depth);
-                const Light primary = light ? black : white;
-                Light stroke = white;
-                float alpha = 0.16f;
-                if (along < 1) {
-                    alpha = 0.83f - 0.67f * along;
-                } else if (along < 2) {
-                    stroke = mix(white, primary, along - 1);
+                if (contrast) {
+                    c = mix(c, contrastBorder, edge);
                 } else {
-                    const float t = along - 2;
-                    alpha = 0.16f + 0.41f * t;
-                    const Light premul = mix(primary * 0.16f, white * 0.57f, t);
-                    stroke = premul * (1.0f / alpha);
+                    const float along = (std::min)(1.0f, (std::max)(0.0f, ((px - x) / w + (py - y) / h) / 2)) * 3;
+                    const Light primary = light ? black : white;
+                    Light stroke = white;
+                    float alpha = 0.16f;
+                    if (along < 1) {
+                        alpha = 0.83f - 0.67f * along;
+                    } else if (along < 2) {
+                        stroke = mix(white, primary, along - 1);
+                    } else {
+                        const float t = along - 2;
+                        alpha = 0.16f + 0.41f * t;
+                        const Light premul = mix(primary * 0.16f, white * 0.57f, t);
+                        stroke = premul * (1.0f / alpha);
+                    }
+                    c = mix(c, stroke, edge * alpha);
                 }
-                c = mix(c, stroke, edge * alpha);
             }
             uint32_t& under = out[static_cast<size_t>(row) * behind.width + column];
             const auto channel = [&](float value, int shift) {

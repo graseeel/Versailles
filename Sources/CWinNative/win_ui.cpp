@@ -255,11 +255,47 @@ void postCommand(UiEngine* engine, std::function<void()> command) {
 // DPI scaling
 // ---------------------------------------------------------------------------
 
+UINT dpiForMonitor(HMONITOR mon) {
+    if (!mon) return 0;
+    using GetDpiForMonitorFn = HRESULT(WINAPI*)(HMONITOR, int, UINT*, UINT*);
+    static const auto fn = []() -> GetDpiForMonitorFn {
+        HMODULE shcore = LoadLibraryW(L"shcore.dll");
+        return shcore ? reinterpret_cast<GetDpiForMonitorFn>(GetProcAddress(shcore, "GetDpiForMonitor")) : nullptr;
+    }();
+    UINT dx = 0, dy = 0;
+    return (fn && SUCCEEDED(fn(mon, 0 /*MDT_EFFECTIVE_DPI*/, &dx, &dy)) && dx > 0) ? dx : 0;
+}
+
+// Work area and DPI of the monitor holding the active foreground window (skipping our own overlays).
+RECT activeMonitorWorkArea(HWND fallback, UINT* outDpi = nullptr) {
+    HWND target = GetForegroundWindow();
+    if (target) {
+        DWORD pid = 0;
+        GetWindowThreadProcessId(target, &pid);
+        if (pid == GetCurrentProcessId()) target = nullptr;
+    }
+    HMONITOR mon = target ? MonitorFromWindow(target, MONITOR_DEFAULTTONEAREST) : nullptr;
+    if (!mon && fallback) mon = MonitorFromWindow(fallback, MONITOR_DEFAULTTONEAREST);
+    if (!mon) mon = MonitorFromPoint(POINT{0, 0}, MONITOR_DEFAULTTOPRIMARY);
+    MONITORINFO mi{sizeof(mi)};
+    RECT work{};
+    if (mon && GetMonitorInfoW(mon, &mi)) work = mi.rcWork;
+    else SystemParametersInfoW(SPI_GETWORKAREA, 0, &work, 0);
+    if (outDpi) {
+        UINT d = dpiForMonitor(mon);
+        if (d) *outDpi = d;
+    }
+    return work;
+}
+
 UINT dpiForWindow(HWND hwnd) {
     if (g_engine && hwnd) {
         if ((hwnd == g_engine->pillHwnd || hwnd == g_engine->microphoneHwnd) && g_engine->pillDpi) return g_engine->pillDpi;
         if ((hwnd == g_engine->invocationHwnd || hwnd == g_engine->invocationEdit) && g_engine->invocationDpi) return g_engine->invocationDpi;
     }
+    UINT activeDpi = 0;
+    activeMonitorWorkArea(hwnd, &activeDpi);
+    if (activeDpi != 0) return activeDpi;
     if (hwnd) {
         UINT dpi = GetDpiForWindow(hwnd);
         if (dpi != 0) return dpi;
@@ -658,6 +694,18 @@ void drawFaded(Graphics& g, int width, int height, double opacity, Draw draw) {
 Color drawGlassButton(Graphics& g, const RectF& r, bool primary, bool hovered) {
     GraphicsPath path;
     roundRectPath(path, r, r.Height / 2);
+    if (liquid::highContrast()) {
+        const COLORREF bg = GetSysColor(primary ? COLOR_HIGHLIGHT : COLOR_BTNFACE);
+        const COLORREF fg = GetSysColor(primary ? COLOR_HIGHLIGHTTEXT : COLOR_BTNTEXT);
+        const COLORREF edgeCol = GetSysColor(COLOR_WINDOWTEXT);
+        SolidBrush fill(colorFromRgb(bg));
+        g.FillPath(&fill, &path);
+        GraphicsPath edge;
+        roundRectPath(edge, inflateRect(r, -0.75f), max(1.0f, r.Height / 2 - 0.75f));
+        Pen pen(colorFromRgb(edgeCol), hovered ? 2.0f : 1.5f);
+        g.DrawPath(&pen, &edge);
+        return colorFromRgb(fg);
+    }
     const dobra::Inks inks = dobra::inks();
     SolidBrush fill(primary ? dobra::rgb(inks.light ? (hovered ? 0x0652b8 : 0x0865df) : hovered ? 0xffffff : dobra::kAction)
                             : dobra::rgb(inks.text, inks.light ? (hovered ? 0.16 : 0.09) : hovered ? 0.27 : 0.14));
@@ -1093,8 +1141,7 @@ bool drawPill(UiEngine* e, REAL s, const dobra::Motion::Frame& frame, double roo
     const int surfW = static_cast<int>(roomW * s) + margin * 2, surfH = place.top + static_cast<int>(roomH * s) + margin;
     LayeredSurface surface;
     if (!surface.create(surfW, surfH)) return false;
-    RECT workArea{};
-    SystemParametersInfoW(SPI_GETWORKAREA, 0, &workArea, 0);
+    RECT workArea = activeMonitorWorkArea(e->pillHwnd);
     place.x = workArea.left + (workArea.right - workArea.left - surfW) / 2;
     place.y = workArea.top;
     place.middle = surfW / 2;
@@ -1418,8 +1465,7 @@ void renderMicrophone(UiEngine* e) {
     const int width = static_cast<int>(246 * s), height = static_cast<int>(48 * s), margin = static_cast<int>(30 * s);
     LayeredSurface surface;
     if (!surface.create(width + margin * 2, height + margin * 2)) return;
-    RECT workArea{};
-    SystemParametersInfoW(SPI_GETWORKAREA, 0, &workArea, 0);
+    RECT workArea = activeMonitorWorkArea(e->microphoneHwnd);
     const int x = workArea.left + (workArea.right - workArea.left - width) / 2;
     int y = workArea.top + static_cast<int>(18 * s);
     if (e->pillOnScreen) {
@@ -1564,15 +1610,75 @@ void showState(UiEngine* e, int state, const std::string& title, const std::stri
 // Highlight window (the Mac's TargetMark)
 // ---------------------------------------------------------------------------
 
+// Frontmost visible normal window of another app, for clipping target highlights (TargetClip.frontWindow).
+HWND frontAppWindow() {
+    auto isUsable = [](HWND w) {
+        if (!w || !IsWindowVisible(w) || IsIconic(w)) return false;
+        DWORD pid = 0;
+        GetWindowThreadProcessId(w, &pid);
+        if (pid == GetCurrentProcessId()) return false;
+        DWORD cloaked = 0;
+        DwmGetWindowAttribute(w, DWMWA_CLOAKED, &cloaked, sizeof(cloaked));
+        if (cloaked) return false;
+        const LONG_PTR ex = GetWindowLongPtrW(w, GWL_EXSTYLE);
+        return (ex & WS_EX_TOOLWINDOW) == 0;
+    };
+    HWND fg = GetForegroundWindow();
+    if (isUsable(fg)) return fg;
+    for (HWND w = GetTopWindow(nullptr); w; w = GetWindow(w, GW_HWNDNEXT)) {
+        if (isUsable(w)) return w;
+    }
+    return nullptr;
+}
+
+// Clips `target` to the visible region of `winRect` on its monitor, inset by 10 pt (Mac TargetClip.panel).
+bool clipHighlightToFrontWindow(const RECT& target, REAL s, RECT& outClipped) {
+    HWND fg = frontAppWindow();
+    if (!fg) { outClipped = target; return true; }
+    RECT winRect{};
+    if (FAILED(DwmGetWindowAttribute(fg, DWMWA_EXTENDED_FRAME_BOUNDS, &winRect, sizeof(winRect)))) {
+        if (!GetWindowRect(fg, &winRect)) { outClipped = target; return true; }
+    }
+    HMONITOR mon = MonitorFromWindow(fg, MONITOR_DEFAULTTONEAREST);
+    MONITORINFO mi{sizeof(mi)};
+    RECT region = winRect;
+    if (mon && GetMonitorInfoW(mon, &mi)) {
+        if (!IntersectRect(&region, &winRect, &mi.rcMonitor)) return false;
+    }
+    if (region.right - region.left <= 20 || region.bottom - region.top <= 20) return false;
+    RECT overlap{};
+    if (!IntersectRect(&overlap, &target, &region)) return false;
+    const double targetArea = static_cast<double>(max<LONG>(0, target.right - target.left)) * max<LONG>(0, target.bottom - target.top);
+    const double overlapArea = static_cast<double>(overlap.right - overlap.left) * (overlap.bottom - overlap.top);
+    if (targetArea <= 0 || overlapArea < targetArea * 0.1) return false;
+    const LONG inset = static_cast<LONG>(std::floor(10 * s + 0.5));
+    RECT safe{region.left + inset, region.top + inset, region.right - inset, region.bottom - inset};
+    if (safe.right <= safe.left || safe.bottom <= safe.top) return false;
+    if (!IntersectRect(&outClipped, &target, &safe)) return false;
+    return (outClipped.right - outClipped.left) >= static_cast<LONG>(4 * s) &&
+           (outClipped.bottom - outClipped.top) >= static_cast<LONG>(4 * s);
+}
+
 void renderHighlight(UiEngine* e) {
     if (!e->highlightHwnd || !e->hlVisible) return;
     const REAL s = dpiForWindow(e->highlightHwnd) / 96.0f;
+    const RECT raw{
+        static_cast<LONG>(std::floor(e->hlX)),
+        static_cast<LONG>(std::floor(e->hlY)),
+        static_cast<LONG>(std::ceil(e->hlX + e->hlW)),
+        static_cast<LONG>(std::ceil(e->hlY + e->hlH))
+    };
+    RECT clipped{};
+    if (!clipHighlightToFrontWindow(raw, s, clipped)) {
+        ShowWindow(e->highlightHwnd, SW_HIDE);
+        return;
+    }
     const int pad = static_cast<int>(std::ceil(8 * s));
-    int w = static_cast<int>(e->hlW) + pad * 2;
-    int h = static_cast<int>(e->hlH) + pad * 2;
+    int w = static_cast<int>(clipped.right - clipped.left) + pad * 2;
+    int h = static_cast<int>(clipped.bottom - clipped.top) + pad * 2;
     if (w < 4 || h < 4) return;
-    int x = static_cast<int>(e->hlX) - pad;
-    int y = static_cast<int>(e->hlY) - pad;
+    int x = static_cast<int>(clipped.left) - pad;
+    int y = static_cast<int>(clipped.top) - pad;
 
     LayeredSurface surface;
     if (!surface.create(w, h)) return;
@@ -1791,8 +1897,7 @@ LRESULT CALLBACK invocationEditSubclassProc(HWND hwnd, UINT msg, WPARAM wParam, 
 void positionInvocationBar(HWND hwnd) {
     UiEngine* e = g_engine;
     InvocationLayout L = computeInvocationLayout(hwnd);
-    RECT workArea{};
-    SystemParametersInfoW(SPI_GETWORKAREA, 0, &workArea, 0);
+    RECT workArea = activeMonitorWorkArea(hwnd);
     int x = workArea.left + (workArea.right - workArea.left - L.w) / 2;
     // The pill's place, or under it while it is there.
     int y = workArea.top + S(hwnd, 18);
@@ -1824,7 +1929,7 @@ void positionInvocationBar(HWND hwnd) {
             const auto part = [&](int i) {
                 return static_cast<BYTE>(sum[i] / count * (1 - fill) + (inks.text >> (16 - 8 * i) & 255) * fill + 0.5);
             };
-            e->invocationField = RGB(part(0), part(1), part(2));
+            e->invocationField = liquid::highContrast() ? GetSysColor(COLOR_WINDOW) : RGB(part(0), part(1), part(2));
         }
     }
     const int radius = S(hwnd, 28);
@@ -1929,7 +2034,9 @@ void drawInvocation(UiEngine* e, HWND hwnd, Graphics& g) {
     roundRectPath(field, RectF(L.field.left + s / 2, L.field.top + s / 2, L.field.right - L.field.left - s, L.field.bottom - L.field.top - s), 14 * s);
     SolidBrush fill(colorFromRgb(e->invocationField));
     g.FillPath(&fill, &field);
-    Pen border(inks.light ? dobra::rgb(0x1355b8, 0.45) : dobra::rgb(dobra::kAction, 0.65), s);
+    Pen border(liquid::highContrast() ? colorFromRgb(GetSysColor(COLOR_WINDOWTEXT))
+                                      : (inks.light ? dobra::rgb(0x1355b8, 0.45) : dobra::rgb(dobra::kAction, 0.65)),
+               liquid::highContrast() ? 1.5f * s : s);
     g.DrawPath(&border, &field);
 }
 
@@ -2021,6 +2128,13 @@ LRESULT CALLBACK invocationBarProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lP
             ShowWindow(hwnd, SW_SHOW);
             RedrawWindow(hwnd, nullptr, nullptr, RDW_INVALIDATE | RDW_ALLCHILDREN);
         }
+        return 0;
+    }
+    if ((msg == WM_DISPLAYCHANGE || msg == WM_SETTINGCHANGE) && eng && eng->invocationShown) {
+        ShowWindow(hwnd, SW_HIDE);
+        positionInvocationBar(hwnd);
+        ShowWindow(hwnd, SW_SHOW);
+        RedrawWindow(hwnd, nullptr, nullptr, RDW_INVALIDATE | RDW_ALLCHILDREN);
         return 0;
     }
     if (msg == WM_TIMER && wParam == IDT_INVOCATION_VOICE) {
@@ -2238,6 +2352,10 @@ LRESULT CALLBACK pillProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lParam) {
     case WM_CAPTURECHANGED:
         if (e) e->pillPressed = 0;
         return 0;
+    case WM_DISPLAYCHANGE:
+    case WM_SETTINGCHANGE:
+        if (e) renderPill(e);
+        return 0;
     case WM_DPICHANGED:
         if (e) {
             e->pillDpi = HIWORD(wParam);
@@ -2298,6 +2416,10 @@ LRESULT CALLBACK microphoneProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lPara
         if (!e) return 0;
         hideMicrophone(e);
         fireAction(e, 1, "");
+        return 0;
+    case WM_DISPLAYCHANGE:
+    case WM_SETTINGCHANGE:
+        if (e) renderMicrophone(e);
         return 0;
     case WM_DPICHANGED:
         if (e) {
@@ -2839,10 +2961,28 @@ void versailles_win_ui_set_theme(void* handle, int theme) {
     if (!e) return;
     postCommand(e, [e, theme] {
         liquid::barTheme = theme;
+        if (e->pillVisible.load() || e->pillOnScreen) renderPill(e);
+        if (e->microphoneShown) renderMicrophone(e);
         // The pill and the answer draw themselves again all the time; the bar's glass, only when it comes.
         if (!e->invocationShown) return;
         ShowWindow(e->invocationHwnd, SW_HIDE);
         positionInvocationBar(e->invocationHwnd);
+        ShowWindow(e->invocationHwnd, SW_SHOW);
+        RedrawWindow(e->invocationHwnd, nullptr, nullptr, RDW_INVALIDATE | RDW_ALLCHILDREN);
+    });
+}
+
+void versailles_win_ui_set_high_contrast(void* handle, int mode) {
+    UiEngine* e = static_cast<UiEngine*>(handle);
+    if (!e) return;
+    postCommand(e, [e, mode] {
+        liquid::highContrastOverride = mode;
+        if (e->pillVisible.load() || e->pillOnScreen) renderPill(e);
+        if (e->microphoneShown) renderMicrophone(e);
+        if (!e->invocationShown) return;
+        ShowWindow(e->invocationHwnd, SW_HIDE);
+        positionInvocationBar(e->invocationHwnd);
+        ShowWindow(e->invocationHwnd, SW_SHOW);
         RedrawWindow(e->invocationHwnd, nullptr, nullptr, RDW_INVALIDATE | RDW_ALLCHILDREN);
     });
 }

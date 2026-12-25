@@ -1,5 +1,6 @@
 import CWinNative
 import Foundation
+import WinSDK
 import VersaillesCore
 import VersaillesPlatform
 import VersaillesRuntime
@@ -341,6 +342,12 @@ public final class WindowsUIHost: @unchecked Sendable {
         withHandle { versailles_win_ui_set_theme($0, theme == .liquidGlass ? 0 : theme == .dark ? 1 : 2) }
     }
 
+    /// Overrides high-contrast detection (`nil` follows Windows `SPI_GETHIGHCONTRAST`).
+    func setHighContrast(_ enabled: Bool?) {
+        let mode: Int32 = enabled == nil ? -1 : (enabled == true ? 1 : 0)
+        withHandle { versailles_win_ui_set_high_contrast($0, mode) }
+    }
+
     /// Opens Settings, or brings it to the front with what was typed in it. `section`: nil keeps the one it shows.
     /// `hidden`: beyond every screen and never active, for tests.
     func openSettings(_ description: String, section: SettingsSection?, hidden: Bool = false) {
@@ -631,39 +638,103 @@ public final class WindowsOverlay: Overlay, @unchecked Sendable {
     }
 }
 
+/// Pure geometry helpers for multi-monitor overlay placement (A11) and front-window highlight clipping (A14).
+enum WindowsOverlayGeometry {
+    /// Centers an overlay of width `width` at the top of `workArea` (with `topInset` padding).
+    static func pillOrigin(workArea: Rect, width: Double, topInset: Double) -> Point {
+        Point(x: workArea.origin.x + (workArea.size.width - width) / 2, y: workArea.origin.y + topInset)
+    }
+
+    /// Clips a highlight target rect to the visible portion of `frontWindow` on `monitor`, inset by `10 * scale`
+    /// (matching Mac `TargetClip.panel`). Returns nil when less than 10% of the target is visible or too narrow.
+    static func clipHighlight(_ target: Rect, frontWindow: Rect, monitor: Rect, scale: Double = 1) -> Rect? {
+        func intersect(_ a: Rect, _ b: Rect) -> Rect? {
+            let x1 = max(a.origin.x, b.origin.x), y1 = max(a.origin.y, b.origin.y)
+            let x2 = min(a.origin.x + a.size.width, b.origin.x + b.size.width)
+            let y2 = min(a.origin.y + a.size.height, b.origin.y + b.size.height)
+            guard x2 > x1, y2 > y1 else { return nil }
+            return Rect(x: x1, y: y1, width: x2 - x1, height: y2 - y1)
+        }
+        guard let region = intersect(frontWindow, monitor),
+              region.size.width > 20, region.size.height > 20,
+              let overlap = intersect(target, region) else { return nil }
+        let targetArea = target.size.width * target.size.height
+        let overlapArea = overlap.size.width * overlap.size.height
+        guard targetArea > 0, overlapArea >= targetArea * 0.1 else { return nil }
+        let inset = 10 * scale
+        let safe = Rect(x: region.origin.x + inset, y: region.origin.y + inset,
+                        width: region.size.width - 2 * inset, height: region.size.height - 2 * inset)
+        guard safe.size.width > 0, safe.size.height > 0,
+              let clipped = intersect(target, safe),
+              clipped.size.width >= 4 * scale, clipped.size.height >= 4 * scale else { return nil }
+        return clipped
+    }
+}
+
 /// The visible cursor that travels to each point before the real mouse acts,
 /// drawn by the native pointer-guide window (`mode` 1=moving, 2=clicking,
 /// 3=typing). Never receives input itself.
 public final class WindowsPointerGuide: PointerGuide, @unchecked Sendable {
     private let lock = NSLock()
     private let host: WindowsUIHost?
+    private let readCursor: @Sendable () -> Point?
+    private let isReducedMotion: @Sendable () -> Bool
+    private let onUpdate: (@Sendable (Double, Double, Int) -> Void)?
     private var current: Point?
 
     public init(host: WindowsUIHost? = nil) {
         self.host = host
+        self.readCursor = {
+            var pt = POINT()
+            return GetCursorPos(&pt) ? Point(x: Double(pt.x), y: Double(pt.y)) : nil
+        }
+        self.isReducedMotion = {
+            var animated: BOOL = true
+            return SystemParametersInfoW(UINT(SPI_GETCLIENTAREAANIMATION), 0, &animated, 0) && !animated
+        }
+        self.onUpdate = nil
+    }
+
+    init(readCursor: @escaping @Sendable () -> Point?,
+         isReducedMotion: @escaping @Sendable () -> Bool,
+         onUpdate: @escaping @Sendable (Double, Double, Int) -> Void) {
+        self.host = nil
+        self.readCursor = readCursor
+        self.isReducedMotion = isReducedMotion
+        self.onUpdate = onUpdate
+    }
+
+    private func emit(x: Double, y: Double, mode: Int) {
+        host?.pointerUpdate(x: x, y: y, mode: mode)
+        onUpdate?(x, y, mode)
     }
 
     public func travel(to point: Point) async {
-        let origin = lock.withLock { current } ?? point
+        let origin = lock.withLock { current } ?? readCursor() ?? point
+        if isReducedMotion() {
+            emit(x: point.x, y: point.y, mode: 1)
+            lock.withLock { current = point }
+            return
+        }
         let distance = hypot(point.x - origin.x, point.y - origin.y)
         let totalMilliseconds = Self.milliseconds(PointerTravel.duration(distance: distance))
         let steps = max(1, totalMilliseconds / 16)
         for step in 1...steps {
             let t = Double(step) / Double(steps)
-            host?.pointerUpdate(
+            emit(
                 x: origin.x + (point.x - origin.x) * t,
                 y: origin.y + (point.y - origin.y) * t,
                 mode: 1
             )
             try? await Task.sleep(nanoseconds: 16_000_000)
         }
-        host?.pointerUpdate(x: point.x, y: point.y, mode: 1)
+        emit(x: point.x, y: point.y, mode: 1)
         lock.withLock { current = point }
     }
 
     public func click() async {
         guard let point = lock.withLock({ current }) else { return }
-        host?.pointerUpdate(x: point.x, y: point.y, mode: 2)
+        emit(x: point.x, y: point.y, mode: 2)
     }
 
     public func beginTyping(near point: Point?) async {
@@ -671,11 +742,11 @@ public final class WindowsPointerGuide: PointerGuide, @unchecked Sendable {
             await travel(to: point)
         }
         guard let current = lock.withLock({ current }) else { return }
-        host?.pointerUpdate(x: current.x, y: current.y, mode: 3)
+        emit(x: current.x, y: current.y, mode: 3)
     }
 
     public func finish() async {
-        host?.pointerUpdate(x: 0, y: 0, mode: 0)
+        emit(x: 0, y: 0, mode: 0)
         lock.withLock { current = nil }
     }
 

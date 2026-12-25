@@ -212,10 +212,21 @@ inline void shadow(Graphics& g, const RectF& r, REAL radius, REAL blur, REAL dow
     }
 }
 
-// The words and the marks over the Liquid Glass (DobraPalette), which follow Windows' light or dark mode.
+// The words and the marks over the Liquid Glass (DobraPalette), which follow Windows' light, dark or high-contrast mode.
 struct Inks { bool light; int text, detail, error, interrupted, confirmation, accent; };
 
+inline int sysHex(int index) {
+    const COLORREF c = GetSysColor(index);
+    return (static_cast<int>(GetRValue(c)) << 16) | (static_cast<int>(GetGValue(c)) << 8) | static_cast<int>(GetBValue(c));
+}
+
 inline Inks inks() {
+    if (liquid::highContrast()) {
+        const COLORREF win = GetSysColor(COLOR_WINDOW);
+        const bool isLight = (0.299 * GetRValue(win) + 0.587 * GetGValue(win) + 0.114 * GetBValue(win)) > 128;
+        const int text = sysHex(COLOR_WINDOWTEXT), hot = sysHex(COLOR_HOTLIGHT);
+        return {isLight, text, hot, hot, text, hot, hot};
+    }
     if (liquid::lightTheme()) return {true, 0x101b30, 0x0b3270, 0x9e0f29, 0x33486e, 0x114ea8, 0x1152b5};
     return {false, 0xffffff, 0xc4f2ff, 0xff9caf, 0xb9cbff, kAction, kAction};
 }
@@ -231,16 +242,28 @@ struct Glass {
     liquid::Behind behind;
     std::vector<uint32_t> pixels;
     RectF card;
-    bool light = false, opaque = false;
+    bool light = false, opaque = false, contrast = false;
 
     // `x`, `y`, `w`, `h`: the window's surface, on the screen. `at`: the card in it.
     void draw(Graphics& g, int x, int y, int w, int h, const RectF& at, REAL radius, REAL s) {
-        const bool lightNow = inks().light, opaqueNow = !liquid::transparency();
-        const bool changed = behind.refresh(x, y, w, h, 100);
-        if (changed || pixels.empty() || !at.Equals(card) || lightNow != light || opaqueNow != opaque) {
+        const bool contrastNow = liquid::highContrast();
+        const bool lightNow = inks().light, opaqueNow = contrastNow || !liquid::transparency();
+        bool changed = false;
+        if (opaqueNow) {
+            if (behind.width != w || behind.height != h) {
+                behind.width = w;
+                behind.height = h;
+                behind.pixels.assign(static_cast<size_t>(w) * h, 0);
+                changed = true;
+            }
+        } else {
+            changed = behind.refresh(x, y, w, h, 100);
+        }
+        if (changed || pixels.empty() || !at.Equals(card) || lightNow != light || opaqueNow != opaque || contrastNow != contrast) {
             card = at;
             light = lightNow;
             opaque = opaqueNow;
+            contrast = contrastNow;
             pixels.assign(static_cast<size_t>(w) * h, 0);
             {
                 Bitmap under(w, h, w * 4, PixelFormat32bppPARGB, reinterpret_cast<BYTE*>(pixels.data()));
@@ -248,7 +271,7 @@ struct Glass {
                 ug.SetSmoothingMode(SmoothingModeAntiAlias);
                 glassShadow(ug, at, radius, s);
             }
-            liquid::glass(pixels.data(), behind, at.X, at.Y, at.Width, at.Height, radius, s, light, opaque);
+            liquid::glass(pixels.data(), behind, at.X, at.Y, at.Width, at.Height, radius, s, light, opaque, contrast);
         }
         Bitmap face(w, h, w * 4, PixelFormat32bppPARGB, reinterpret_cast<BYTE*>(pixels.data()));
         g.DrawImage(&face, 0, 0, w, h);

@@ -8,6 +8,14 @@ import WinSDK
 
 @Suite("WindowsHardwareProfileProvider")
 struct WindowsHardwareProfileTests {
+    @Test("uses the native machine architecture rather than the emulated process architecture")
+    func nativeArchitecture() async {
+        let info = await WindowsHardwareProfileProvider(nativeArchitecture: { 12 }).current()
+        #expect(info.architecture == "arm64")
+        let intel = await WindowsHardwareProfileProvider(nativeArchitecture: { 9 }).current()
+        #expect(intel.architecture == "x86_64")
+    }
+
     @Test("reports a plausible Windows hardware profile")
     func hardwareProfile() async {
         let info = await WindowsHardwareProfileProvider().current()

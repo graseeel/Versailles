@@ -3,6 +3,9 @@ import WinSDK
 import VersaillesCore
 import CWinNative
 
+@_silgen_name("IsWow64Process2")
+public func isWow64Process2(_ process: HANDLE, _ processMachine: UnsafeMutablePointer<USHORT>?, _ nativeMachine: UnsafeMutablePointer<USHORT>?) -> WindowsBool
+
 /// One top-level window as Win32 reports it.
 struct WindowInfo {
     var handle: HWND

@@ -117,7 +117,7 @@ struct WindowRequestTests {
     func noMenuPlacesItOnWindows(_ outcome: MenuCommandOutcome) async throws {
         let menu = Menu(outcome)
         guard case let .steps(steps, _, _) = try await route("põe essa janela na esquerda", menu: menu, on: .windows).decision else { Issue.record("not local"); return }
-        #expect(steps.compactMap { try? $0.action.line } == [Self.onWindows(Self.left)])
+        #expect(steps.compactMap { try? $0.action.line(on: .windows) } == [Self.onWindows(Self.left)])
         #expect(await menu.asked.isEmpty)
     }
 

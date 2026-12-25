@@ -680,7 +680,7 @@ void drawItem(const Item& item, HDC dc, const RECT& r) {
             if (main) box(canvas, face, capsule, t.accent);
             if (!main && !link) box(canvas, face, capsule, hover || down ? t.hover : Color(0, 0, 0, 0), item.enabled ? t.border : t.line);
             if (main && (hover || down)) box(canvas, face, capsule, dobra::rgb(t.light ? 0xffffff : 0x000000, down ? 0.18 : 0.09));
-            drawFocus(item.window, canvas, r, 9);
+            drawFocus(item.window, canvas, r, link ? 9 : (r.bottom - r.top) / 2.0 * 96 / g->dpi);
         }
         const Color& ink = !item.enabled ? t.off : main ? t.onAccent : link ? t.accent : t.text;
         if (isIcon(item)) write(dc, item.badge, face, Icon, ink, kCentered);

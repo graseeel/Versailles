@@ -114,6 +114,27 @@ public enum StopPhrases: Sendable {
         return named.count < rest.count || !(notAThing.contains(thing) || CalledByName.imperatives.contains(thing) || CalledByName.isPast(thing))
     }
 
+    /// Whether `text` opens with a word that stops and names nothing after it: "pare já entendi", "para tudo", "stop, that's fine". "Pare o
+    /// cronômetro", "para baixo" and "stop sharing" say what, and "pare, abre o Safari" goes on with an order. The comma tells nothing:
+    /// who writes down what was heard seldom puts it there.
+    public static func stopsAndNamesNothing(_ text: String, config: FastPathConfig = .default) -> Bool {
+        let words = withoutTheName(TextNormalizer.words(TextNormalizer.normalize(text)), config: config).words.map { recognizerSpellings[$0] ?? $0 }
+        guard let first = words.first, first == "parar" || assistantStopWords.contains(first),
+              isStop(normalized: words.joined(separator: " "), config: config) else { return false }
+        var rest = Array(words.drop(while: stopVerbs.contains))
+        // "Para de rolar" is what the assistant does. "Para de seguir a Ana Luz" is not.
+        if rest.first == "de" { return ItemRequest.stopsFollowing(text) == nil }
+        // "Para quando é a entrega", "para que serve isso?", "para eu ver melhor": there it is no verb.
+        if first == "para", rest.first == "quando" || rest.first == "que" && endsAsAQuestion(text)
+            || rest.count > 1 && ["ar", "er", "ir"].contains(where: rest[1].hasSuffix) { return false }
+        // "Para com isso", and "para na próxima aba".
+        if let next = rest.first, whichOne.contains(next) { rest.removeFirst() }
+        // "Pare agora o cronômetro".
+        let named = Array(rest.drop(while: insisting.contains))
+        if let next = named.first, determiners.contains(next), cancelsSomethingElse(["cancela"] + named) { return false }
+        return !opensWithAnOrder(rest) && !cancelsSomethingElse(["cancela"] + rest)
+    }
+
     private static let cancelVerbs: Set<String> = ["cancela", "cancelar", "cancel"]
     private static let determiners: Set<String> = pointing.union([
         "o", "a", "os", "as", "um", "uma", "meu", "minha", "meus", "minhas", "the", "my", "an", "our",
@@ -140,6 +161,7 @@ public enum StopPhrases: Sendable {
         "com", "de", "do", "da", "no", "na", "em", "tambem", "so", "ok", "okay", "certo", "beleza", "versailles", "nada", "tanto", "mesmo", "rapido",
         "i", "you", "he", "she", "we", "they", "and", "but", "because", "if", "when", "whenever", "anytime", "any", "sorry", "thanks", "thank", "never",
         "nevermind", "no", "yes", "not", "wait", "actually", "don", "dont", "im", "me", "in", "on", "at", "for", "to", "is", "was", "wrong", "enough",
+        "assim", "entendi", "vi", "imediatamente", "immediately", "s", "thats", "its", "here", "there", "doing", "got",
     ]
 
     /// After "chega" these only insist.

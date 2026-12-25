@@ -86,6 +86,8 @@ let sharedShell: [String] = [
     "VersaillesMac/AppShell/DemoFailurePresentation.swift",
     "VersaillesMac/AppShell/HumanOverlay.swift",
     "VersaillesMac/AppShell/TurnCompletion.swift",
+    "VersaillesMac/Overlay/AnswerReadingTime.swift",
+    "VersaillesMac/Overlay/PillReadingTime.swift",
     "VersaillesMac/Overlay/StateTitles.swift",
 ]
 let shared = sharedVoice + sharedScreen + sharedShell

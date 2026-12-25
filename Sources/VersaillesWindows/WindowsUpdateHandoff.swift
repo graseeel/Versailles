@@ -29,7 +29,8 @@ public enum WindowsUpdateHandoff {
 
     enum Ending: Equatable { case opened, stillOpening, putBack, stuck, nothingToDo }
 
-    /// Runs and gives the exit code when this start is part of an update; nil for an ordinary one.
+    /// Runs and gives the exit code when this start is part of an update; nil for an ordinary one. The one that follows is the copy
+    /// in `previous`: its version is the one being replaced, but its folder is not the one of the app.
     public static func runIfRequested(arguments: [String] = CommandLine.arguments) -> Int32? {
         runIfRequested(arguments: arguments, folder: WindowsUpdateFolder.standard)
     }
@@ -41,19 +42,21 @@ public enum WindowsUpdateHandoff {
         }
         guard arguments.count >= 3, arguments[1] == follow, let parent = DWORD(arguments[2]) else { return nil }
         // Only an update needs it. With no folder an ordinary start goes on, and `UpdateModel.live` turns the updates off.
-        guard let folder = try? standard() else { return 1 }
-        guard let exchange = folder.exchange, let current = AppVersionNumber(exchange.from),
-              let destination = AppVersionNumber(exchange.to) else { return 1 }
-        let installer = folder.ready.appending(path: UpdateFeed.fileName(of: destination, on: .windows))
+        guard let folder = try? standard(), let app = WindowsUpdateInstall.installedApp(),
+              let current = WindowsSettings.installedVersion().flatMap(AppVersionNumber.init) else { return 1 }
         let reopen = arguments.contains("--reopen") || FileManager.default.fileExists(atPath: folder.reopen.path)
         #if DEBUG
         let key = folder.publicKey() ?? UpdateReleaseSignature.publicKey
         #else
         let key = UpdateReleaseSignature.publicKey
         #endif
-        let install = WindowsUpdateInstall(folder: folder, current: current, publicKey: key,
-                                           app: exchange.app)
-        return followed(exchange, after: parent, installer: installer, reopen: reopen, install: install) == .stuck ? 1 : 0
+        let install = WindowsUpdateInstall(folder: folder, current: current, publicKey: key, app: app)
+        guard let exchange = install.pending() else { return 1 }
+        guard exchange.from == current.description else {
+            try? folder.write(nil)
+            return 1
+        }
+        return followed(exchange, after: parent, reopen: reopen, install: install) == .stuck ? 1 : 0
     }
 
     /// An ordinary start with an exchange pending. True when this copy gave the place back and must leave.
@@ -61,34 +64,32 @@ public enum WindowsUpdateHandoff {
                       install: WindowsUpdateInstall) -> Bool {
         guard current.description == exchange.to else {
             try? install.folder.write(nil)
-            if !install.folder.isSwapped(exchange.folder), FileManager.default.fileExists(atPath: exchange.folder.path) {
-                try? FileManager.default.removeItem(at: exchange.folder)
+            let previous = install.folder.previous
+            if !install.folder.isSwapped(previous), FileManager.default.fileExists(atPath: previous.path) {
+                try? FileManager.default.removeItem(at: previous)
             }
             return false
         }
         var exchange = exchange
         exchange.launches += 1
         if exchange.launches > launchLimit, install.undo(exchange) {
-            _ = open(exchange.app)
+            _ = open(install.app)
             return true
         }
         try? install.folder.write(exchange)
         return false
     }
 
-    static func confirmIfOpen(folder: WindowsUpdateFolder, current: AppVersionNumber?) -> AppVersionNumber? {
-        guard let exchange = folder.exchange, exchange.to == current?.description,
-              let current else { return nil }
+    static func confirmIfOpen(_ install: WindowsUpdateInstall) -> AppVersionNumber? {
+        guard let exchange = install.pending(), exchange.to == install.current.description else { return nil }
         do {
-            try folder.markConfirmed()
-            let install = WindowsUpdateInstall(folder: folder, current: current,
-                                               publicKey: UpdateReleaseSignature.publicKey, app: exchange.app)
-            try install.confirm(exchange)
-            return current
+            try install.folder.markConfirmed()
+            try install.confirm()
+            return install.current
         } catch { return nil }
     }
 
-    static func followed(_ exchange: WindowsUpdateFolder.Exchange, after parent: DWORD, installer: URL, reopen: Bool,
+    static func followed(_ exchange: WindowsUpdateFolder.Exchange, after parent: DWORD, reopen: Bool,
                          install: WindowsUpdateInstall, world: World = World()) -> Ending {
         var left = world.patience
         while world.isAlive(parent) {
@@ -98,33 +99,30 @@ public enum WindowsUpdateHandoff {
         }
         func putBack() -> Ending {
             guard install.undo(exchange) else { return .stuck }
-            _ = world.open(exchange.app)
+            _ = world.open(install.app)
             return .putBack
         }
-        do {
-            guard let destination = AppVersionNumber(exchange.to) else { return putBack() }
-            try install.checkReady(destination)
-        } catch { return putBack() }
-        guard world.runInstaller(installer, reopen) else { return putBack() }
+        guard let destination = AppVersionNumber(exchange.to) else { return putBack() }
+        let installer = install.folder.installer(named: UpdateFeed.fileName(of: destination, on: .windows))
+        guard (try? install.checkReady(destination)) != nil, world.runInstaller(installer, reopen) else { return putBack() }
         if !reopen { return .opened }
         var seen = false
         for _ in 0..<world.patience {
             if install.folder.isConfirmed || install.folder.exchange == nil { return .opened }
-            let running = world.isRunning(exchange.app)
+            let running = world.isRunning(install.app)
             if seen, !running { return install.folder.exchange == nil ? .opened : putBack() }
             seen = seen || running
             world.pause()
         }
         if install.folder.isConfirmed || install.folder.exchange == nil { return .opened }
-        return world.isRunning(exchange.app) ? .stillOpening : putBack()
+        return world.isRunning(install.app) ? .stillOpening : putBack()
     }
 
-    static func startFollowing(_ exchange: WindowsUpdateFolder.Exchange, installer: URL) throws -> Bool {
-        guard let folder = try? WindowsUpdateFolder.standard() else { throw UpdateRefusal.unreadable }
-        guard !folder.isSwapped(installer), !folder.isSwapped(exchange.folder) else { throw UpdateRefusal.swappedFolder }
-        let follower = exchange.folder.appending(path: "Versailles.exe")
+    static func startFollowing(in folder: WindowsUpdateFolder, installer: URL, reopen: Bool) throws -> Bool {
+        guard !folder.isSwapped(installer), !folder.isSwapped(folder.previous) else { throw UpdateRefusal.swappedFolder }
+        let follower = folder.previous.appending(path: "Versailles.exe")
         var arguments = [follow, String(GetCurrentProcessId())]
-        if exchange.reopen { arguments.append("--reopen") }
+        if reopen { arguments.append("--reopen") }
         return start(follower, arguments)
     }
 

@@ -45,14 +45,16 @@ extension UpdateModel {
         let current = source == nil ? nil : WindowsSettings.installedVersion().flatMap(AppVersionNumber.init)
         let app = Bundle.main.executableURL?.deletingLastPathComponent()
             ?? URL(fileURLWithPath: FileManager.default.currentDirectoryPath)
-        if let current, let exchange = folder.exchange {
+        if let current {
             let install = WindowsUpdateInstall(folder: folder, current: current, publicKey: key, app: app)
-            if WindowsUpdateHandoff.begin(exchange, current: current, install: install) {
+            if let exchange = install.pending(), WindowsUpdateHandoff.begin(exchange, current: current, install: install) {
                 exit(0)
             }
         }
+        // Run from another folder, it is not the one that the installer would replace.
+        let isInstalled = WindowsUpdateInstall.installedApp().map { WindowsUpdateInstall.isSamePlace($0, app) } ?? false
         return UpdateModel(
-            current: current, canReplace: key.count == 64 && current != nil, settings: UpdateSettings(),
+            current: current, canReplace: key.count == 64 && current != nil && isInstalled, settings: UpdateSettings(),
             work: .live(app: app, current: current, source: source ?? .gitHub, folder: folder, publicKey: key))
     }
 }
@@ -90,7 +92,7 @@ extension UpdateModel.Work {
                 try installer.install(version, reopen: opensAgain)
             },
             follow: { true },
-            confirm: { WindowsUpdateHandoff.confirmIfOpen(folder: folder, current: current) },
+            confirm: { installer.flatMap(WindowsUpdateHandoff.confirmIfOpen) },
             hasPower: { UpdatePower.isEnough() })
     }
 }

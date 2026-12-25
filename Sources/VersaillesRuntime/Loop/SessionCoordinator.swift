@@ -1261,6 +1261,8 @@ public actor SessionCoordinator {
     /// of a request that took its place, for whoever has another one waiting.
     @discardableResult
     public func handleAnswer(_ transcript: Transcript, to id: UUID) async -> Task<Void, Never>? {
+        // A stop that got here first is for these words too: they were on their way when it came.
+        guard lastInterruptedGeneration != activeTurnGeneration else { return nil }
         guard pendingConfirmation?.id == id || !ConfirmationMatcher.isAnswer(transcript.text, to: endedQuestion?.id == id ? endedQuestion?.act : nil)
             || StopPhrases.stopsTheAssistant(transcript.text) else {
             diagnose("confirmation answer ignored reason=theQuestionIsGone")
@@ -1606,6 +1608,8 @@ public actor SessionCoordinator {
                 await dependencies.eventBus.publish(
                     .stepFinished(declinedStep, .skipped(reason: "confirmation declined"))
                 )
+                // Nor does a request begin after a stop that came meanwhile.
+                guard lastInterruptedGeneration != activeTurnGeneration else { return }
             }
         }
 

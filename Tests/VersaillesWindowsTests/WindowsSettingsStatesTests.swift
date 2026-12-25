@@ -1,0 +1,73 @@
+import Foundation
+import Testing
+import VersaillesCore
+import VersaillesPlatform
+import VersaillesRuntime
+@testable import VersaillesWindows
+
+/// The pages while something passes on them: a question, a reason, a result. How they are the rest of the time is in `WindowsSettingsPagesTests`.
+extension WindowsPillTests {
+    private typealias Passing = (name: String, section: SettingsSection, lines: [SettingsLine])
+
+    private func passing(_ language: String) async throws -> [Passing] {
+        func state(_ name: String, _ section: SettingsSection, microphone: PermissionStatus = .granted, trouble: Bool = false, damaged: Bool = false,
+                   calculator: CalculatorDemoResult = .succeeded, _ clicks: String...) async throws -> Passing {
+            let why = trouble ? VoiceTrouble.known(hasVoice: true, online: nil, hasItsKey: false, microphone: microphone, languages: [language]) : nil
+            let bench = try Bench(languages: [language]) {
+                $0.microphone = { microphone }
+                $0.voiceTrouble = { why }
+                $0.openCalculator = { calculator }
+            }
+            defer { bench.end() }
+            for model in WindowsVoiceModel.all { try bench.voice.pretendToHave(model) }
+            if damaged { await bench.voice.markDamaged("parakeet-v3") }
+            await bench.settings.start()
+            await bench.settings.show()
+            for click in clicks { await bench.take(click) }
+            await bench.settings.shortcut.test?.value
+            return (name, section, await bench.settings.lines)
+        }
+        return [
+            try await state("remove", .voice, "voice.off", "voice.ask:fluid-speech-pro"),
+            try await state("damaged", .voice, damaged: true, "voice.ask:parakeet-v3"),
+            try await state("trouble", .voice, microphone: .denied, trouble: true),
+            try await state("none", .permissions, microphone: .unknown),
+            try await state("blocked", .permissions, microphone: .denied),
+            try await state("held", .confirmations, "confirm.sendOrPublish\t1"),
+            try await state("opened", .shortcut, "shortcut.record\t3,75", "shortcut.test"),
+            try await state("failed", .shortcut, calculator: .actionFailed, "shortcut.record\t3,75", "shortcut.test"),
+        ]
+    }
+
+    @Test(arguments: ["pt-BR", "en-US"]) func whatPassesFitsTheSmallestWindow(_ language: String) async throws {
+        let settings = HiddenSettings([.page(.voice, title: "")])
+        defer { settings.host.stop() }
+        for (name, section, lines) in try await passing(language) {
+            settings.open(lines, section)
+            for scale in [96, 120, 144] {
+                settings.size(760, 520, scale: scale)
+                #expect(settings.misplaced(scale: scale) == [], "\(name) at \(scale)")
+            }
+        }
+    }
+
+    /// For the eye, as in `pictures`.
+    @Test(.enabled(if: ProcessInfo.processInfo.environment["VERSAILLES_SETTINGS_PICTURES"] != nil), arguments: ["pt-BR", "en-US"])
+    func picturesOfWhatPasses(_ language: String) async throws {
+        let folder = URL(fileURLWithPath: try #require(ProcessInfo.processInfo.environment["VERSAILLES_SETTINGS_PICTURES"]))
+        try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+        let all = try await passing(language)
+        for light in [true, false] {
+            try withWindows(light: light) {
+                let settings = HiddenSettings(all[0].lines)
+                defer { settings.host.stop() }
+                settings.size(860, 680, scale: 96)
+                for (name, section, lines) in all {
+                    settings.open(lines, section)
+                    let file = "passing-\(language)-\(light ? "light" : "dark")-\(section.rawValue)-\(name).png"
+                    try picture(of: #require(settings.window)).write(to: folder.appendingPathComponent(file))
+                }
+            }
+        }
+    }
+}

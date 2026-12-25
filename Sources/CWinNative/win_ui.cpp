@@ -1880,7 +1880,7 @@ void showInvocationBar(UiEngine* e, int focusVoice) {
         e->invocationShown = true;
         fireAction(e, 14, "");
     }
-    SetForegroundWindow(e->invocationHwnd);
+    ui::activate(e->invocationHwnd);
     SetFocus(e->invocationEdit);
 }
 
@@ -2343,6 +2343,10 @@ LRESULT CALLBACK hostProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lParam) {
         for (auto& command : commands) command();
         return 0;
     }
+    case WM_TIMECHANGE:
+    case WM_SETTINGCHANGE:
+        ui::fire(22);
+        return 0;
     case WM_DESTROY:
         PostQuitMessage(0);
         return 0;
@@ -2512,6 +2516,32 @@ HWND hiddenWindow(const wchar_t* className, WNDPROC procedure) {
     RegisterClassExW(&wc);
     return CreateWindowExW(WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE, className, className, WS_POPUP,
                            0, 0, 10, 10, nullptr, nullptr, wc.hInstance, nullptr);
+}
+
+void activate(HWND window) {
+    if (!window) return;
+    if (IsIconic(window)) ShowWindowAsync(window, SW_RESTORE);
+    DWORD pid = 0;
+    GetWindowThreadProcessId(window, &pid);
+    AllowSetForegroundWindow(pid);
+    for (int attempt = 0; attempt < 2; ++attempt) {
+        const HWND popup = GetLastActivePopup(window);
+        if (SetForegroundWindow(popup ? popup : window)) {
+            for (int wait = 0; wait < 25; ++wait) {
+                const HWND front = GetForegroundWindow();
+                if (front && GetAncestor(front, GA_ROOTOWNER) == GetAncestor(window, GA_ROOTOWNER)) return;
+                Sleep(20);
+            }
+        }
+        if (attempt == 0) {
+            // As a click on the taskbar: the next foreground request carries a current input event of this process.
+            INPUT input{};
+            input.type = INPUT_MOUSE;
+            input.mi.dwExtraInfo = VERSAILLES_WIN_AGENT_TAG;
+            SendInput(1, &input, sizeof(input));
+            AllowSetForegroundWindow(ASFW_ANY);
+        }
+    }
 }
 
 void showBar() {

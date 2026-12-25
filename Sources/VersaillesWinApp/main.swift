@@ -13,15 +13,15 @@ import VersaillesProviders
 import VersaillesRuntime
 import VersaillesWindows
 
+adoptWindowsLanguages()
+adoptWindowsTimeZone()
+enablePerMonitorV2DPIAwareness()
 if let code = WindowsUpdateHandoff.runIfRequested() { exit(code) }
 
 // A test run (`VERSAILLES_AGENT_TEST=1`, see `AgentTestOptions`): its log goes to the report, so it comes before anything logs.
 let agentTest = WindowsAgentTest.asked()
 let launch = WindowsLaunch()
 if let code = launch.errand() { exit(code) }
-
-adoptWindowsLanguages()
-enablePerMonitorV2DPIAwareness()
 
 // Held until the process ends: a second launch only makes the first one show itself.
 let place = launch.takePlace()
@@ -213,6 +213,7 @@ host.onAction = { action in
         followed.closed()
         Task { await assembly.interrupt() }
     case .openSettings, .showRequested:
+        host.hideInvocation()
         settings.open()
     case .openOnboarding:
         settings.open(welcome: true)
@@ -237,6 +238,8 @@ host.onAction = { action in
             if let version = updates.updatedTo { updates.openChanges(of: version) }
             updates.updateWasSeen()
         }
+    case .systemTimeChanged:
+        adoptWindowsTimeZone()
     case .quitRequested:
         Task { await leaveByPerson() }
     case .closedFromOutside:

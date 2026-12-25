@@ -216,4 +216,25 @@ struct UpdateTransferTests {
         #expect(try await download(try #require(offer.image), with: transfer) == content)
         await #expect(throws: UpdateTransferError.foreignAddress) { try await download(image(), with: transfer) }
     }
+
+    @Test func sha256StreamsFilesAndReportsReadErrors() throws {
+        let folder = FileManager.default.temporaryDirectory.appending(path: "digest-" + id)
+        try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: folder) }
+        let chunked = Data((0..<(2 * (1 << 20) + 123)).map { UInt8(truncatingIfNeeded: $0 &* 37) })
+        let file = folder.appending(path: "chunked.bin")
+        try chunked.write(to: file)
+        #expect(try UpdateDigest.sha256(of: file) == UpdateDigest.sha256(chunked))
+
+        for unreadable in [folder, folder.appending(path: "missing.bin")] {
+            do {
+                _ = try UpdateDigest.sha256(of: unreadable)
+                Issue.record("expected read error for \(unreadable.lastPathComponent)")
+            } catch let error as UpdateTransferError {
+                Issue.record("expected read error, got transfer error \(error)")
+            } catch {
+                // Any read error is right; never an empty-buffer digest.
+            }
+        }
+    }
 }

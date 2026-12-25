@@ -49,6 +49,7 @@ final class CalledVoiceIO: VoiceIO, @unchecked Sendable {
     private var asking = false
     private var gaveSoundHint = false
     private var speaking = 0
+    private var presses = 0
     /// How many conversations ended: words said in one of them are no request in the next.
     private var ended = 0
     private var reason = Reason.answer
@@ -84,10 +85,24 @@ final class CalledVoiceIO: VoiceIO, @unchecked Sendable {
     /// The person pressed the button: the next microphone to open is for their request. `conversation`: "Ativar escuta", which goes on
     /// after it. A held shortcut never does. `origin`: `.wakePhrase` when it was the name that opened it. No key was pressed then: a
     /// video can say the name, so the words prove nobody's hand, and they stay on this computer.
-    func press(held: Bool = false, conversation: Bool = false, origin: RequestOrigin = .shortcut) {
+    @discardableResult
+    func press(held: Bool = false, conversation: Bool = false, origin: RequestOrigin = .shortcut) -> Int {
         lock.withLock {
             (opening, conversing, self.held, gaveSoundHint) = (.request, conversation && !held, held, false)
             self.origin = origin
+            presses += 1
+            return presses
+        }
+    }
+    /// The same, with who opens the microphone. The session may refuse, with the screen locked: the next microphone, which nobody pressed
+    /// for, is then not for a request.
+    func press(held: Bool = false, conversation: Bool = false, origin: RequestOrigin = .shortcut, open: () async -> Void) async {
+        let press = press(held: held, conversation: conversation, origin: origin)
+        await open()
+        lock.withLock {
+            // Not of a press that came meanwhile.
+            guard opening == .request, presses == press else { return }
+            (opening, conversing, self.held) = (.answer, false, false)
         }
     }
     func finishUtterance() async { await base.finishUtterance() }

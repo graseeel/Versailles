@@ -415,6 +415,47 @@ extension WindowsPillTests {
         #expect(ink(once) > 0 && zip(once, most).allSatisfy { abs($0 - $1) <= 2 }, "\(ink(once)) and \(shown.map(ink))")
     }
 
+    @Test func changingThePageCountRebuildsTabsWithoutLosingTheWindow() throws {
+        let allPages: [SettingsLine] = [
+            .window(title: "Configurações"),
+            .page(.providers, title: "Provedores"),
+            .row("Provedor"), .button("provider", "Abrir"),
+            .page(.privacy, title: "Privacidade"),
+            .row("Registro"), .toggle("privacy.log", true),
+        ]
+        let reportPage: [SettingsLine] = [
+            .window(title: "Relatar falha"),
+            .page(.privacy, title: "Relatar falha"),
+            .row("O que aconteceu?"),
+            .paragraph("report.comment", value: "", lines: 3),
+            .preview("Prévia", lines: 4),
+        ]
+        let settings = HiddenSettings(allPages, .privacy)
+        defer { settings.host.stop() }
+        #expect(settings.tabs.count == 2)
+
+        settings.open(reportPage, .privacy)
+
+        #expect(settings.tabs.count == 1)
+        #expect(settings.text(try #require(settings.tabs.first)) == "Relatar falha")
+        #expect(settings.controls("EDIT").count == 2)
+        #expect(settings.text(settings.controls("EDIT")[1]) == "Prévia")
+        #expect(try !settings.read().contains { $0.contains(" | ?") })
+
+        settings.update(allPages)
+
+        #expect(settings.tabs.map(settings.text) == ["Provedores", "Privacidade"])
+        #expect(SendMessageW(settings.tabs[1], UINT(BM_GETCHECK), 0, 0) == BST_CHECKED)
+        #expect(SendMessageW(try settings.button("Registro"), UINT(BM_GETCHECK), 0, 0) == BST_CHECKED)
+
+        settings.open(reportPage, .privacy)
+        settings.open(allPages, .privacy)
+
+        #expect(settings.tabs.map(settings.text) == ["Provedores", "Privacidade"])
+        #expect(SendMessageW(settings.tabs[1], UINT(BM_GETCHECK), 0, 0) == BST_CHECKED)
+        #expect(SendMessageW(try settings.button("Registro"), UINT(BM_GETCHECK), 0, 0) == BST_CHECKED)
+    }
+
     @Test func nothingTypedIsLostByOpeningAgainOrClosing() throws {
         let settings = HiddenSettings(sample())
         defer { settings.host.stop() }

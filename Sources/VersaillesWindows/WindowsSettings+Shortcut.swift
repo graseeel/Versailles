@@ -58,7 +58,10 @@ extension WindowsSettings {
     private var savedShortcut: WindowsShortcut? { defaults.string(forKey: WindowsShortcut.defaultsKey).flatMap(WindowsShortcut.init) }
 
     private func isMine(_ shortcut: WindowsShortcut) -> Bool { outside.setShortcut(shortcut, name(of: shortcut)) }
-    private func name(of shortcut: WindowsShortcut) -> String { shortcut.names(languages).joined(separator: "+") }
+    private func name(of shortcut: WindowsShortcut) -> String {
+        guard let physical = shortcut.physicalModifiers else { return shortcut.names(languages).joined(separator: "+") }
+        return physical.names(preferredLanguages: languages).joined(separator: "+")
+    }
 
     private func record(_ value: String) {
         // It has only begun: until the keys come the page stays as it is, or the window would make it again and give up on them.
@@ -78,6 +81,12 @@ extension WindowsSettings {
                  "That combination belongs to Windows or to the programs. Use two of Ctrl, Alt and Shift with another key, or one of F1 to F11 alone.")
         case let .types(character):
             text("No seu teclado, \(name) escreve “\(character)”. Tente outra combinação.", "On your keyboard, \(name) types “\(character)”. Try another combination.")
+        case .altGr:
+            text("\(name) é o AltGr do seu teclado e serve para escrever caracteres. Ele não pode abrir o Versailles.",
+                 "\(name) is your keyboard's AltGr and types characters. It cannot open Versailles.")
+        case .changesKeyboardLanguage:
+            text("\(name) também troca o idioma do teclado no Windows. Para não abrir o app sem querer, escolha outra combinação.",
+                 "\(name) also changes the keyboard language in Windows. So it does not open the app by accident, choose another combination.")
         case .taken where refused.key == 0:
             text("Outro programa já usa essa combinação com \(name). Tente outra.", "Another program already uses that combination with \(name). Try another.")
         case .taken:
@@ -97,7 +106,7 @@ extension WindowsSettings {
     var shortcutEditorLines: [SettingsLine] {
         var lines: [SettingsLine] = [
             .group(text("Atalho atual", "Current shortcut")),
-            shortcut.inForce.map { .keys($0.names(languages)) }
+            shortcut.inForce.map { .keys(name(of: $0).split(separator: "+").map(String.init)) }
                 ?? .row(text("Nenhum", "None"), text("Outros programas já usam os de fábrica. Grave um seu.", "Other programs already use the default ones. Record your own.")),
             .row(text("Trocar atalho", "Change the shortcut"),
                  text("Vale na hora. Se outro programa já usa a combinação, você é avisado aqui.",

@@ -1,4 +1,8 @@
+#if canImport(Accelerate)
 import Accelerate
+#else
+import PortableAccelerate
+#endif
 import Foundation
 import VersaillesCore
 

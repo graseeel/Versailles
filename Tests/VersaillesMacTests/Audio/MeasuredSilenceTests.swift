@@ -2,7 +2,11 @@ import Foundation
 import Testing
 import VersaillesCore
 import VersaillesRuntime
+#if canImport(VersaillesMac)
 @testable import VersaillesMac
+#else
+@testable import VersaillesWindows
+#endif
 
 /// A page left open in a browser that opens the output of the Mac and plays nothing, from what the system says to who is taken
 /// for the one who spoke.

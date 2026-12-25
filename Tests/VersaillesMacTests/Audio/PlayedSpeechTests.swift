@@ -1,8 +1,14 @@
+#if canImport(CoreAudio)
 import CoreAudio
+#endif
 import Foundation
 import Testing
 import VersaillesCore
+#if canImport(VersaillesMac)
 @testable import VersaillesMac
+#else
+@testable import VersaillesWindows
+#endif
 
 @Suite("Audio: what this Mac was playing, written down", .timeLimit(.minutes(2)))
 struct PlayedSpeechTests {
@@ -27,6 +33,7 @@ struct PlayedSpeechTests {
         open.finish()
     }
 
+    #if canImport(CoreAudio)
     @Test func theWindowIsComparedByAppleWhateverThePersonChose() async throws {
         #expect(PlayedSpeech { _ in nil }.limit == .milliseconds(600))
         guard #available(macOS 26, *) else { return }
@@ -64,4 +71,5 @@ struct PlayedSpeechTests {
         }
         #expect(!SystemOutput.isHeadphones(terminal: terminal, source: source, transport: transport), "and it is measured")
     }
+    #endif
 }

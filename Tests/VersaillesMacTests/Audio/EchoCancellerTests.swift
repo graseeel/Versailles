@@ -1,6 +1,10 @@
 import Foundation
 import Testing
+#if canImport(VersaillesMac)
 @testable import VersaillesMac
+#else
+@testable import VersaillesWindows
+#endif
 
 /// Short synthetic signals: "music" is colored noise with its own part in each speaker, the room is a delay, a few
 /// reflections and a tail, and the "voice" is a buzz with syllables.
@@ -194,6 +198,16 @@ struct EchoCancellerTests {
         let again = run(used, recording), fresh = run(EchoCanceller(), recording)
         #expect(again.output == fresh.output)
         #expect(again.reports == fresh.reports)
+    }
+
+    /// With no memory for its transform it takes nothing out, and stops nothing: the app used to end there.
+    @Test func withoutItsTransformTheMicrophoneGoesOnAsItCame() {
+        let recording = Recording(seconds: 2, delay: 752), canceller = EchoCanceller(setup: nil)
+        let silence = [Float](repeating: 0, count: Self.block)
+        canceller.playedUnheard(left: silence, right: silence)
+        let result = run(canceller, recording)
+        #expect(result.output == Array(recording.microphone.prefix(result.output.count)))
+        #expect(!result.reports.isEmpty && result.reports.allSatisfy { $0.personSpeaking && $0.echo == 0 }, "nobody can tell it from a voice")
     }
 
     @Test("An invalid sample does not stay in the filter")

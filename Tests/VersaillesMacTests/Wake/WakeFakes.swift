@@ -4,17 +4,6 @@ import VersaillesProviders
 import VersaillesRuntime
 @testable import VersaillesMac
 
-final class Locked<Value: Sendable>: @unchecked Sendable {
-    private let lock = NSLock()
-    private var stored: Value
-    init(_ value: Value) { stored = value }
-    var value: Value {
-        get { lock.withLock { stored } }
-        set { lock.withLock { stored = newValue } }
-    }
-    func update<T>(_ body: (inout Value) -> T) -> T { lock.withLock { body(&stored) } }
-}
-
 /// Time moves only when the test says so; a sleep ends when it comes due, or when its task is cancelled.
 final class SteppedClock: WakeClock, @unchecked Sendable {
     private struct Sleeper { let due: ContinuousClock.Instant; let wake: CheckedContinuation<Void, Error> }

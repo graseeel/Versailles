@@ -216,7 +216,8 @@ public final class WindowsAccessibilityReader: AccessibilityReader, @unchecked S
             return app
         }
 
-        var elements = Self.elements(of: decoded, appForPid: appForPid)
+        let inTaskbar = rootWindow.map { Self.isTaskbarWindowClass($0.className) } ?? false
+        var elements = Self.elements(of: decoded, inTaskbar: inTaskbar, appForPid: appForPid)
         if !query.includeOffscreen {
             // What is only partly out of sight still shows its edge: a link cut by the bottom of the window is
             // offscreen for UI Automation, and is the first result asked for.
@@ -260,6 +261,7 @@ public final class WindowsAccessibilityReader: AccessibilityReader, @unchecked S
     ) throws -> AccessibilitySnapshot {
         guard let sweep = sweeps.take(id) ?? PageSweep(of: handles) else { throw VersaillesError.system(operation: "uia.sweep", code: 0) }
         let until = ContinuousClock.now + .milliseconds(300), wanted = sweep.elements.count + max(1, query.maxElements)
+        let inTaskbar = Self.isTaskbarWindowClass(window.className)
         while !sweep.isOver, sweep.elements.count < wanted, ContinuousClock.now < until, !Task.isCancelled {
             guard let text = Self.string(from: versailles_uia_sweep_next(sweep.handle, Int32(clamping: wanted - sweep.elements.count), 50)),
                   let part = try? JSONDecoder().decode(SnapshotJSON.self, from: Data(text.utf8)) else { break }
@@ -273,7 +275,8 @@ public final class WindowsAccessibilityReader: AccessibilityReader, @unchecked S
                 apps[element.pid] = app
                 let parent = element.parent.flatMap { sweep.elements.indices.contains($0) ? sweep.elements[$0].id : nil }
                 // Numbered apart from the ones steps point at.
-                sweep.elements.append(Self.buildElement(element, id: ElementID(rawValue: "sweep-\(sweep.elements.count + 1)"), parent: parent) { _ in app })
+                sweep.elements.append(Self.buildElement(element, id: ElementID(rawValue: "sweep-\(sweep.elements.count + 1)"),
+                                                        parent: parent, inTaskbar: inTaskbar) { _ in app })
             }
         }
         if !sweep.isOver { sweeps.keep(sweep, as: id) }
@@ -286,10 +289,15 @@ public final class WindowsAccessibilityReader: AccessibilityReader, @unchecked S
     }
 
     /// Everything a reading brought, before anything is left out: the texts inside a row are what names it (`ListRowName`).
-    private static func elements(of reading: SnapshotJSON, appForPid: (Int) -> AppRef) -> [ScreenElement] {
-        ListRowName.labeled(reading.elements.map { element in
+    private static func elements(of reading: SnapshotJSON, inTaskbar: Bool = false, appForPid: (Int) -> AppRef) -> [ScreenElement] {
+        var taskbar = [Bool](repeating: false, count: reading.elements.count)
+        return ListRowName.labeled(reading.elements.enumerated().map { index, element in
+            let fromParent = element.parent.flatMap { taskbar.indices.contains($0) ? taskbar[$0] : nil } ?? false
+            let insideTaskbar = inTaskbar || fromParent || isTaskbarWindowClass(element.className)
+            taskbar[index] = insideTaskbar
             let parent = element.parent.flatMap { reading.elements.indices.contains($0) ? reading.elements[$0].id : nil }
-            return buildElement(element, id: ElementID(rawValue: element.id), parent: parent.map(ElementID.init(rawValue:)), appForPid: appForPid)
+            return buildElement(element, id: ElementID(rawValue: element.id), parent: parent.map(ElementID.init(rawValue:)),
+                                inTaskbar: insideTaskbar, appForPid: appForPid)
         })
     }
 
@@ -314,7 +322,8 @@ public final class WindowsAccessibilityReader: AccessibilityReader, @unchecked S
               let decoded = try? JSONDecoder().decode(ElementJSON.self, from: data) else {
             return nil
         }
-        return Self.buildElement(decoded, id: ElementID(rawValue: decoded.id), parent: nil, appForPid: { pid in
+        let inTaskbar = Self.isTaskbarButton(decoded, at: point)
+        return Self.buildElement(decoded, id: ElementID(rawValue: decoded.id), parent: nil, inTaskbar: inTaskbar, appForPid: { pid in
             processAppRef(pid: Int32(pid))
         })
     }
@@ -327,7 +336,8 @@ public final class WindowsAccessibilityReader: AccessibilityReader, @unchecked S
     /// `approved` as it is now, by its number alone.
     func liveElement(_ approved: ScreenElement) -> ScreenElement? {
         guard let decoded = Self.decode(versailles_uia_element_by_runtime_id(approved.id.rawValue)) else { return nil }
-        return Self.named(Self.buildElement(decoded, id: approved.id, parent: approved.parent, appForPid: { pid in
+        let inTaskbar = Self.isTaskbarButton(decoded)
+        return Self.named(Self.buildElement(decoded, id: approved.id, parent: approved.parent, inTaskbar: inTaskbar, appForPid: { pid in
             processAppRef(pid: Int32(pid))
         }), as: approved) {
             Self.string(from: versailles_uia_snapshot_of_element(approved.id.rawValue, Int32(ListRowName.maximumDescendants) + 1, 6))
@@ -503,7 +513,8 @@ public final class WindowsAccessibilityReader: AccessibilityReader, @unchecked S
     /// none.
     public func focusedElement() async -> ScreenElement? {
         guard let decoded = Self.decode(versailles_uia_focused_element()) else { return nil }
-        return Self.buildElement(decoded, id: ElementID(rawValue: decoded.id), parent: nil, appForPid: { pid in
+        let inTaskbar = Self.isTaskbarButton(decoded)
+        return Self.buildElement(decoded, id: ElementID(rawValue: decoded.id), parent: nil, inTaskbar: inTaskbar, appForPid: { pid in
             processAppRef(pid: Int32(pid))
         })
     }
@@ -512,7 +523,8 @@ public final class WindowsAccessibilityReader: AccessibilityReader, @unchecked S
         processAppRef(pid: pid, fallbackName: fallbackName)
     }
 
-    private static func buildElement(_ element: ElementJSON, id: ElementID, parent: ElementID?, appForPid: (Int) -> AppRef) -> ScreenElement {
+    private static func buildElement(_ element: ElementJSON, id: ElementID, parent: ElementID?,
+                                     inTaskbar: Bool = false, appForPid: (Int) -> AppRef) -> ScreenElement {
         let frame = element.rect.flatMap { rect -> Rect? in
             guard rect.count == 4 else { return nil }
             return Rect(x: rect[0], y: rect[1], width: rect[2], height: rect[3])
@@ -529,7 +541,7 @@ public final class WindowsAccessibilityReader: AccessibilityReader, @unchecked S
         var built = ScreenElement(
             id: id,
             role: role(of: element),
-            rawRole: rawRole(of: element),
+            rawRole: rawRole(of: element, inTaskbar: inTaskbar),
             subrole: subrole(of: element),
             title: element.name.isEmpty ? nil : element.name,
             label: text(element.label),
@@ -554,13 +566,32 @@ public final class WindowsAccessibilityReader: AccessibilityReader, @unchecked S
 
     private static func text(_ given: String?) -> String? { given?.isEmpty == false ? given : nil }
 
-    private static func rawRole(of element: ElementJSON) -> String {
+    static func isTaskbarWindowClass(_ name: String) -> Bool {
+        name == "Shell_TrayWnd" || name == "Shell_SecondaryTrayWnd"
+    }
+
+    private static func isTaskbarWindow(_ handle: uintptr_t) -> Bool {
+        guard let hwnd = HWND(bitPattern: handle) else { return false }
+        return isTaskbarWindowClass(windowClass(hwnd))
+    }
+
+    private static func isTaskbarButton(_ element: ElementJSON, at point: Point? = nil) -> Bool {
+        guard element.role == "Button" || element.role == "SplitButton" else { return false }
+        if element.className.lowercased().contains("taskbar") { return true }
+        if let point, let hit = WindowFromPoint(POINT(x: LONG(point.x), y: LONG(point.y))),
+           let root = GetAncestor(hit, UINT(GA_ROOT)), isTaskbarWindowClass(windowClass(root)) {
+            return true
+        }
+        return isTaskbarWindow(versailles_uia_window_of(element.id))
+    }
+
+    private static func rawRole(of element: ElementJSON, inTaskbar: Bool = false) -> String {
         // What no one can write in is a text: the columns of a list of files are told as fields.
         if element.role == "Edit", element.readOnly == true, !element.focusable, !element.password { return "AXStaticText" }
         // A button of the taskbar is a Dock item: pressing it opens or brings forward an application, so the
         // wait after it is the full one, as on the Mac.
         if (element.role == "Button" || element.role == "SplitButton"),
-           element.className.lowercased().contains("taskbar") { return "AXDockItem" }
+           inTaskbar || element.className.lowercased().contains("taskbar") { return "AXDockItem" }
         // A part of a page that takes text and says nothing of what it is.
         if element.role == "Group", element.takesText == true { return "AXTextArea" }
         return rawRole(controlType: element.role, isPage: element.web, isMultiline: element.multiline, scrolls: element.scrolls)

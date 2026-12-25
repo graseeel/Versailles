@@ -188,6 +188,21 @@ import VersaillesPlatform
         #expect(WindowsAccessibilityReader.role(forControlTypeName: "TabItem") == .tab)
     }
 
+    /// Buttons on the XAML taskbar have generic class names like ToggleButton, so the taskbar window identifies them.
+    @Test func xamlTaskbarButtonsReadAsDockItems() {
+        let app = AppRef(bundleID: #"c:\windows\explorer.exe"#, name: "Explorer", pid: 1)
+        let reading = """
+        {"truncated":false,"offscreen_left_out":false,"focused_id":null,"elements":[
+          {"id":"tray","name":"Taskbar","role":"Pane","rect":[0,752,1280,48],"enabled":true,"focusable":false,"focused":false,"offscreen":false,"password":false,"value":null,"depth":0,"parent":null,"pid":1,"class_name":"Shell_TrayWnd","help":"","selected":false,"framework":"Win32","automation_id":"","web":false,"dialog":false,"scrolls":false,"multiline":false,"actions":[]},
+          {"id":"start","name":"Start","role":"Button","rect":[396,752,45,48],"enabled":true,"focusable":true,"focused":false,"offscreen":false,"password":false,"value":null,"depth":1,"parent":0,"pid":1,"class_name":"ToggleButton","help":"","selected":false,"framework":"XAML","automation_id":"StartButton","web":false,"dialog":false,"scrolls":false,"multiline":false,"actions":["AXPress"]},
+          {"id":"plain","name":"Other","role":"Button","rect":[10,10,45,30],"enabled":true,"focusable":true,"focused":false,"offscreen":false,"password":false,"value":null,"depth":0,"parent":null,"pid":1,"class_name":"ToggleButton","help":"","selected":false,"framework":"XAML","automation_id":"Other","web":false,"dialog":false,"scrolls":false,"multiline":false,"actions":["AXPress"]}
+        ]}
+        """
+        let elements = WindowsAccessibilityReader.elements(ofReading: reading, app: app)
+        #expect(elements.first { $0.id.rawValue == "start" }?.rawRole == "AXDockItem")
+        #expect(elements.first { $0.id.rawValue == "plain" }?.rawRole == "AXButton")
+    }
+
     @Test func whatIsInFrontIsTakenOutOfTheMask() {
         let vault = Rect(x: 0, y: 0, width: 100, height: 100)
         #expect(uncovered(vault, by: Rect(x: 0, y: 0, width: 200, height: 200)).isEmpty)

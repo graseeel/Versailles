@@ -129,15 +129,17 @@ struct WhoseTextItIsTests {
     }
 
     /// With a line of theirs in the note, all of it written again takes that line too, and what they changed by hand: they asked for it, and Undo
-    /// brings it back. With words that may be for somebody else it asks, and with ones that name another text. A no leaves it all there.
+    /// brings it back. With words that may be for somebody else it asks, unless all of it is the assistant's own, and with ones that name another
+    /// text. A no leaves it all there.
     @Test(arguments: twoThings) func whatIsNotOnlyItsOwnAsksWhenTheModelWritesItAgain(_ said: String, _ locale: String) async {
         let list = said.replacingOccurrences(of: "o texto", with: "a lista").replacingOccurrences(of: "the text", with: "the list")
         let byHand = { (text: String) in text.replacingOccurrences(of: "e chama a lua", with: "e o barco volta pra casa") }
         for (what, before, change, inDoubt, words) in [
             ("a line of theirs", "Comprar pão", nil, false, said), ("a line of theirs, in doubt", "Comprar pão", nil, true, said), ("in doubt", "", nil, true, said),
             ("changed by hand", "", byHand, false, said), ("changed by hand, in doubt", "", byHand, true, said),
-        ] + (list == said ? [] : [("another text", "", nil, false, list)]) as [(String, String, ((String) -> String)?, Bool, String)] {
-            let next = before.isEmpty ? Self.next : "BUY BREAD\n" + Self.next, asks = inDoubt || words != said
+        ] + (list == said ? [] : [("another text", "", nil, false, list), ("another text, in doubt", "", nil, true, list)])
+            as [(String, String, ((String) -> String)?, Bool, String)] {
+            let next = before.isEmpty ? Self.next : "BUY BREAD\n" + Self.next, isItsOwn = before.isEmpty && change == nil, asks = inDoubt && !isItsOwn || words != said
             for plan in Self.plans(next) {
                 let editor = EditorOnScreen(before, corrections: .none), desk = Desk(editor, plans: [plan], texts: [Self.poem])
                 await desk.say(Self.first(locale), locale: locale, origin: .openMicrophone)
@@ -160,14 +162,16 @@ struct WhoseTextItIsTests {
     }
 
     /// Later on it is the same, also with words that do not say which text they are of: they ask for a change, of the one they are in. Those that
-    /// may be somebody's talk ask.
-    @Test(arguments: twoThings) func soMuchLaterOnlyWordsInDoubtAsk(_ said: String, _ locale: String) async {
+    /// may be somebody's talk ask then, unless they say it.
+    @Test(arguments: twoThings) func soMuchLaterWordsInDoubtHaveToSayWhichText(_ said: String, _ locale: String) async {
+        let sayWhich = !["Traduz e deixa em maiúsculas.", "Translate it and put it in capitals."].contains(said)
         for inDoubt in [false, true] {
+            let asks = inDoubt && !sayWhich
             for plan in Self.plans(Self.next) {
                 let editor = EditorOnScreen(corrections: .none), desk = Desk(editor, plans: [plan], texts: [Self.poem])
                 await desk.say(Self.first(locale), locale: locale, origin: .openMicrophone)
                 await desk.say(said, locale: locale, after: .seconds(100), origin: .openMicrophone, inDoubt: inDoubt)
-                #expect(desk.asked.isEmpty != inDoubt && Self.lines(editor.text) == Self.lines(inDoubt ? Self.poem : Self.next), "\(plan): \(desk.asked) \(desk.steps) \(editor.text)")
+                #expect(desk.asked.isEmpty != asks && Self.lines(editor.text) == Self.lines(asks ? Self.poem : Self.next), "\(plan): \(desk.asked) \(desk.steps) \(editor.text)")
             }
         }
     }

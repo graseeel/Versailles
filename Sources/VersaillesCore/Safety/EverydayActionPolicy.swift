@@ -9,8 +9,9 @@ import Foundation
 /// - a plain key (Space, arrows, letters), also when the focused element cannot be read;
 /// - a common shortcut (`CommonActionPolicy.isCommonShortcut`), reloading, saving, full screen and moving by word;
 /// - a digit, when the focus was read and is no protected field, or when the person said that digit;
-/// - for whoever asks from near the Mac, going to the start or the end of a text, the folders of the Finder's Go menu, the
-///   Return that lets the name of an item of the Finder be written, arranging windows, and the look of a text.
+/// - going to the start or the end of what is in front, unless a loudspeaker may have asked;
+/// - for whoever asks from near the Mac, the folders of the Finder's Go menu, the Return that lets the name of an item of the
+///   Finder be written, arranging windows, and the look of a text.
 ///
 /// Sending, closing, quitting, copying and pasting are never decided here, whatever the focus: they belong to
 /// `ConfirmationCategoryPolicy`, which lets them run when the person's own words asked for them. The one key it does not
@@ -132,7 +133,7 @@ enum EverydayActionPolicy {
             || isReversibleShortcut(combo)
         let isNavigation = navigationKeys.contains(combo.key) && combo.modifiers.isSubset(of: [.shift])
         // Moving around or finding something in a conversation sends nothing.
-        if isShortcut || isNavigation { return target.sensitiveFlows.isSubset(of: [.messaging]) }
+        if isShortcut || isNavigation || speaker != .loudspeaker && goesToAnEnd(combo) { return target.sensitiveFlows.isSubset(of: [.messaging]) }
 
         let isInText = target.element.map { textRoles.contains($0.role) } == true && target.sensitiveFlows.isSubset(of: [.messaging])
         let isNear = [.person, .caller, .anyone].contains(speaker)
@@ -144,8 +145,6 @@ enum EverydayActionPolicy {
         }
         // Selecting to the end of the line or of the text.
         if isInText, isNear, combo.modifiers == [.command, .shift], ["up", "down", "left", "right"].contains(combo.key) { return true }
-        // Going to the start or the end of the text.
-        if isInText, isNear, combo.modifiers == [.command], ["home", "end"].contains(combo.key) { return true }
         if isNear, opensAFolder(combo, in: target.app) || startsRenaming(combo, target) { return true }
         if isNear, duplicatesAsAsked(combo, target, requestText) { return true }
         if isNear, arrangesWindows(combo) || onlyShows(combo, target) || isInText && changesTheLook(combo, target) { return true }
@@ -169,6 +168,11 @@ enum EverydayActionPolicy {
             return click.0 == .low && click.1.isEmpty && isHarmlessControl(target)
         }
         return true
+    }
+
+    /// The start and the end of a text, a list or a page: Home and End with Cmd or Control go where those keys alone go.
+    private static func goesToAnEnd(_ combo: KeyCombo) -> Bool {
+        ["home", "end"].contains(combo.key) && [[.command], [.control]].contains(combo.modifiers)
     }
 
     /// Reload, save (also "save as", which only opens a panel), print (a panel too), full screen, and moving or selecting by word or

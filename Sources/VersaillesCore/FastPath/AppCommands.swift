@@ -40,7 +40,7 @@ extension CommandGrammar {
     /// In the file manager Cmd+Down opens the selected item and Cmd+Up leaves the folder: Home and End only scroll,
     /// and leave the selection alone. They also go when the app in front is unknown, because they open nothing.
     private static func pageEnd(top: Bool, front: AppRef?) -> Action? {
-        let onlyScrolls = front.map { $0.bundleID == fileManagerBundleID } ?? true
+        let onlyScrolls = front.map { KnownApplications.isFileManager($0.bundleID) } ?? true
         let combo = onlyScrolls
             ? try? KeyCombo(key: top ? "home" : "end")
             : try? KeyCombo(key: top ? "up" : "down", modifiers: [.command])
@@ -49,7 +49,7 @@ extension CommandGrammar {
 
     /// A page end repeated ("de novo") after another app took the front: the keys of the app in front now.
     static func repeated(_ action: Action, front: AppRef?) -> Action {
-        guard front?.bundleID == fileManagerBundleID, case let .press(combo) = action, combo.modifiers == [.command],
+        guard KnownApplications.isFileManager(front?.bundleID), case let .press(combo) = action, combo.modifiers == [.command],
               ["up", "down"].contains(combo.key) else { return action }
         return pageEnd(top: combo.key == "up", front: front) ?? action
     }
@@ -235,30 +235,51 @@ extension CommandGrammar {
 
     /// "abre a pasta X", "open the X folder": a system folder opens in the file manager with its shortcut. Another
     /// folder is the planner's, which sees the screen; it is never an app of that name nor the choice of an item.
-    /// Nil when no folder was asked for.
+    /// Nil when no folder was asked for. On Windows the file manager has no such shortcuts: the folder itself opens,
+    /// said with "pasta" or by its own name alone ("abre a lixeira", "open my videos").
     func folderNamed(rest: [String]) -> CommandMatch? {
-        var name: ArraySlice<String>
+        var name: ArraySlice<String>?
         if rest.count >= 2, rest[0] == "pasta" || rest[0] == "folder" {
-            name = rest.dropFirst()
-            if let of = name.first, ["de", "da", "do", "das", "dos"].contains(of), name.count > 1 {
-                name = name.dropFirst()
+            var taken = rest.dropFirst()
+            if let of = taken.first, ["de", "da", "do", "das", "dos"].contains(of), taken.count > 1 {
+                taken = taken.dropFirst()
             }
+            name = taken
         } else if rest.count >= 2, rest.last == "folder" {
             name = rest.dropLast()
-        } else {
-            return nil
         }
+        if system == .windows {
+            if let opened = windowsFolder(name.map(Array.init) ?? rest, isBare: name == nil) {
+                return .local([.openApplication(name: opened)])
+            }
+            return name == nil ? nil : .noMatch(.openEndedTask)
+        }
+        guard let name else { return nil }
         let spoken = name.joined(separator: " ")
-        #if os(Windows)
-        // The file manager has no such shortcuts there: the folder itself is what opens.
-        if let opened = config.systemFolders[spoken] { return .local([.openApplication(name: opened)]) }
-        #endif
         guard let folder = Self.folderShortcuts.first(where: { $0.names.contains(spoken) }),
               let combo = try? KeyCombo(key: folder.key, modifiers: folder.modifiers) else {
             return .noMatch(.openEndedTask)
         }
         return .local([.openApplication(name: Self.fileManagerBundleID), .press(combo)])
     }
+
+    /// What the Windows folder `words` names opens, by its shell name; a leading possessive ("meus vídeos", "my
+    /// music") is the person's own folder too. Said bare, the names of applications stay applications: "a música"
+    /// is the Media Player and "as fotos" are Photos, and only "a pasta Música"/"a pasta Fotos" are folders.
+    private func windowsFolder(_ words: [String], isBare: Bool) -> String? {
+        var candidate = words
+        if let first = candidate.first, candidate.count > 1,
+           ["meu", "minha", "meus", "minhas", "my"].contains(first) {
+            candidate.removeFirst()
+        }
+        let spoken = candidate.joined(separator: " ")
+        if isBare, Self.windowsBareFolderExclusions.contains(spoken) { return nil }
+        return config.systemFolders[spoken] ?? FastPathConfig.windowsSystemFolders[spoken]
+    }
+
+    private static let windowsBareFolderExclusions: Set<String> = [
+        "musica", "musicas", "music", "fotos", "imagens", "pictures", "images",
+    ]
 
     // MARK: - back to an app
 
@@ -329,7 +350,7 @@ extension CommandGrammar {
         if appResolver.hasApplicationAlias(object) { return .none }
         let tied = appResolver.tiedApplications(for: object)
         if tied.count > 1 { return .several(heard: object, tied) }
-        if let canonical = config.appAliases[object], let app = appResolver.resolveApplication(named: canonical) {
+        if let canonical = effectiveAppAliases[object], let app = appResolver.resolveApplication(named: canonical) {
             return .one(app)
         }
         if byEar, let app = appResolver.similarApplications(to: object).first,

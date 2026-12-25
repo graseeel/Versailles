@@ -31,7 +31,13 @@ public final class WindowsApplicationController: ApplicationController, @uncheck
 
     /// The spoken names that are the same here. The Mac's own apps ("ajustes" is com.apple.systempreferences there) are
     /// known here by the names in `knownApplications`, and an alias of an app that is not installed would hide them.
-    static let aliases = AppNameMatcher.defaultAliases.filter { !$0.value.hasPrefix("com.apple.") }
+    /// Over them, the customary names of Windows ("finder" is the Explorer, reminders are Microsoft To Do), which the
+    /// common code also reads (`FastPathConfig.windowsAppAliases`): one table, by system.
+    static let aliases: [String: String] = {
+        var aliases = AppNameMatcher.defaultAliases.filter { !$0.value.hasPrefix("com.apple.") }
+        for (name, canonical) in FastPathConfig.windowsAppAliases { aliases[name] = canonical }
+        return aliases
+    }()
 
     /// Resolves a bare application name to its installed path, or nil when
     /// the name is not a plain catalogued application name. A full path to an
@@ -59,17 +65,9 @@ public final class WindowsApplicationController: ApplicationController, @uncheck
         return nil
     }
 
-    /// The person's folders the grammar opens by name, by the shell's own names for them.
-    static let systemFolders: [String: String] = {
-        let spoken: [String: [String]] = [
-            "shell:Downloads": ["downloads", "download"],
-            "shell:Personal": ["documentos", "documents"],
-            "shell:Desktop": ["mesa", "area de trabalho", "desktop"],
-            "shell:My Pictures": ["imagens", "fotos", "pictures"],
-            "shell:AppsFolder": ["aplicativos", "aplicacoes", "apps", "applications"],
-        ]
-        return Dictionary(uniqueKeysWithValues: spoken.flatMap { folder, names in names.map { ($0, folder) } })
-    }()
+    /// The person's folders the grammar opens by name, by the shell's own names for them: the one table of the common
+    /// code (`FastPathConfig.windowsSystemFolders`).
+    static let systemFolders: [String: String] = FastPathConfig.windowsSystemFolders
 
     /// Brings forward the window `application` already has, the one used last; opens it only when it has none. Another window of the
     /// same program would hide the one with the person's work, and "fecha o Bloco de Notas" would close the new one.
@@ -297,7 +295,7 @@ public final class WindowsApplicationController: ApplicationController, @uncheck
         "calculatorapp": ("Calculator", ["Calculadora", "calc", "calc.exe"]),
         "mspaint": ("Paint", ["Microsoft Paint"]),
         "paint": ("Paint", []),
-        "explorer": ("File Explorer", ["Explorer", "Explorador de Arquivos"]),
+        "explorer": ("File Explorer", ["Explorer", "Explorador de Arquivos", "Explorador", "Finder"]),
         "cmd": ("Command Prompt", ["Prompt de Comando"]),
         "powershell": ("Windows PowerShell", ["PowerShell"]),
         "pwsh": ("PowerShell", []),
@@ -305,13 +303,29 @@ public final class WindowsApplicationController: ApplicationController, @uncheck
         "taskmgr": ("Task Manager", ["Gerenciador de Tarefas"]),
         // "System Settings" and "Mail" are the names the grammar gives to every way of asking for them.
         "systemsettings": ("Settings", ["System Settings", "Ajustes", "Definições", "Configurações", "Definições do Windows", "Configurações do Windows"]),
-        "olk": ("Outlook", ["Mail"]),
+        "olk": ("Outlook", ["Mail", "Outlook Novo", "New Outlook", "Calendário", "Calendar"]),
+        "outlook": ("Outlook", ["Mail", "Outlook Clássico", "Outlook Classic", "Calendário", "Calendar"]),
+        "todo": ("Microsoft To Do", ["To Do", "Lembretes", "Tarefas", "Tasks"]),
+        "microsoft.notes": ("Sticky Notes", ["Notas Autoadesivas", "Sticky Notes"]),
+        "stickynotes": ("Sticky Notes", ["Notas Autoadesivas", "Sticky Notes"]),
+        "ms-teams": ("Microsoft Teams", ["Teams", "Microsoft Teams"]),
+        "microsoft.teams": ("Microsoft Teams", ["Teams", "Microsoft Teams"]),
+        "phoneexperiencehost": ("Phone Link", ["Vincular ao Celular", "Phone Link", "Seu Telefone", "Your Phone"]),
+        "soundrecorder": ("Sound Recorder", ["Gravador de Som", "Gravador de Voz", "Sound Recorder", "Voice Recorder"]),
+        "sechealthui": ("Windows Security", ["Segurança do Windows", "Windows Security"]),
+        "photos": ("Photos", ["Fotos", "Photos"]),
+        "microsoft.photos": ("Photos", ["Fotos", "Photos"]),
+        "microsoft.media.player": ("Media Player", ["Media Player", "Música", "Music", "Microsoft Media Player", "Windows Media Player"]),
+        "evernote": ("Evernote", []),
+        "notion": ("Notion", []),
+        "obsidian": ("Obsidian", []),
+        "soffice": ("LibreOffice", ["LibreOffice"]),
         // Of the Office. The grammar's aliases ("word") lead to the names on the Mac, which here are only the other name.
         "winword": ("Word", ["Microsoft Word"]),
         "excel": ("Excel", ["Microsoft Excel"]),
         "powerpnt": ("PowerPoint", ["Microsoft PowerPoint"]),
         "onenote": ("OneNote", ["Microsoft OneNote"]),
-        "windowsterminal": ("Terminal", ["Windows Terminal"]),
+        "windowsterminal": ("Terminal", ["Windows Terminal", "Terminal do Windows"]),
         "windowscamera": ("Camera", ["Câmera"]),
         "time": ("Clock", ["Relógio"]),
         "snippingtool": ("Snipping Tool", ["Ferramenta de Captura"]),
@@ -566,13 +580,18 @@ public final class WindowsApplicationController: ApplicationController, @uncheck
             Entry(aliases: ["notepad", "notepad.exe", "bloco de notas"], displayName: "Notepad", candidates: ["notepad.exe"]),
             Entry(aliases: ["calc", "calc.exe", "calculator", "calculadora"], displayName: "Calculator", candidates: ["calc.exe"]),
             Entry(aliases: ["mspaint", "mspaint.exe", "paint"], displayName: "Paint", candidates: ["mspaint.exe"]),
-            Entry(aliases: ["explorer", "explorer.exe"], displayName: "File Explorer", candidates: ["explorer.exe"]),
+            Entry(aliases: ["explorer", "explorer.exe", "explorador", "explorador de arquivos", "finder"],
+                  displayName: "File Explorer", candidates: ["explorer.exe"]),
             Entry(aliases: ["cmd", "cmd.exe"], displayName: "Command Prompt", candidates: ["cmd.exe"]),
             Entry(aliases: ["powershell", "powershell.exe"], displayName: "Windows PowerShell",
                   candidates: ["WindowsPowerShell\\v1.0\\powershell.exe", "powershell.exe"]),
             Entry(aliases: ["regedit", "regedit.exe"], displayName: "Registry Editor", candidates: ["regedit.exe"]),
-            Entry(aliases: ["taskmgr", "taskmgr.exe"], displayName: "Task Manager", candidates: ["taskmgr.exe"]),
-            Entry(aliases: ["settings"], displayName: "Settings", candidates: ["ImmersiveControlPanel\\SystemSettings.exe"]),
+            Entry(aliases: ["taskmgr", "taskmgr.exe", "gerenciador de tarefas", "task manager"],
+                  displayName: "Task Manager", candidates: ["taskmgr.exe"]),
+            Entry(aliases: ["settings", "configurações", "configuracoes"], displayName: "Settings",
+                  candidates: ["ImmersiveControlPanel\\SystemSettings.exe"]),
+            Entry(aliases: ["sechealthui", "seguranca do windows", "windows security"],
+                  displayName: "Windows Security", candidates: ["SecHealthUI.exe"]),
         ]
         var catalog: [String: ResolvedApplication] = [:]
         for entry in entries {

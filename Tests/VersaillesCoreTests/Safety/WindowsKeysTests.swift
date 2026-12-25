@@ -431,13 +431,12 @@ struct WindowsKeysTests {
         #expect(verdict(command, on: .windows, at: asking, said: said, by: .person, .planner) == .confirm, "\(command)")
     }
 
-    @Test("the computer is locked with a yes, or when the words ask for just that", arguments: [RequestSpeaker.person, .caller, .anyone, .overheard, .loudspeaker])
+    @Test("the computer is locked only with a yes, once the text of the screen went to the model", arguments: [RequestSpeaker.person, .caller, .anyone, .overheard, .loudspeaker])
     func locking(_ speaker: RequestSpeaker) {
         for target in [Desk.file(), Desk.target(Desk.shop, nil), Desk.target(Desk.browser, nil, page: true)] {
             for said in ["bloqueia o computador", "lock the computer", "abre a calculadora", "bloqueia a Ana"] {
-                // Where nobody knows what is in front a Mac asks too, and what may be the sound of a video is asked about here.
-                let isAsked = said.hasSuffix("computador") || said.hasSuffix("computer"), goes = isAsked && target.element != nil && speaker != .loudspeaker
-                for origin in [ActionOrigin.fastPath, .planner] { #expect((verdict(.lockScreen, on: .windows, at: target, said: said, by: speaker, origin) == .allow) == goes, "\(said)") }
+                // The text of the screen went to the model here, and then a Mac asks too.
+                for origin in [ActionOrigin.fastPath, .planner] { #expect(verdict(.lockScreen, on: .windows, at: target, said: said, by: speaker, origin) != .allow, "\(said)") }
             }
         }
         let context = SafetyContext(target: Desk.file(), now: Desk.now)

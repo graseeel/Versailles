@@ -352,5 +352,32 @@ extension WindowsPillTests {
         try await settle(bar, 300)
         overlay.showLiveWords(say("o céu fica laranja no fim da tarde", "the sky turns orange late in the afternoon"))
         try await shot("20-barra-ouvindo", bar)
+
+        // The `@` list, with applications invented for it, and the bar with one of them tagged.
+        let invented = [(say("Bloco de Notas", "Notepad"), "notepad"), (say("Calculadora", "Calculator"), "calc"), ("Paint", "mspaint")].map {
+            InstalledApp(displayName: $0.0, bundleID: "test.\($0.1)", path: "C:\\Windows\\System32\\\($0.1).exe")
+        }
+        host.offerMentions { invented }
+        host.hideInvocation()
+        try await Task.sleep(for: .milliseconds(700))
+        backdrop.toTop()
+        host.showInvocation(focusVoice: false)
+        for _ in 0..<100 where !IsWindowVisible(bar) { try await Task.sleep(for: .milliseconds(20)) }
+        func type(_ words: String) { for unit in words.utf16 { SendMessageW(field, UINT(WM_CHAR), WPARAM(unit), 0) } }
+        func listed() async throws -> HWND {
+            for _ in 0..<150 where ownWindow("VersaillesMentions").map({ IsWindowVisible($0) }) != true {
+                try await Task.sleep(for: .milliseconds(20))
+            }
+            return try #require(ownWindow("VersaillesMentions") as HWND?)
+        }
+        type(say("abre o @", "open @"))
+        try await shot("21-barra-arroba", try await listed())
+        type("zzz")
+        try await shot("22-barra-arroba-nada", try await listed())
+        for _ in 0..<3 { SendMessageW(field, UINT(WM_CHAR), WPARAM(VK_BACK), 0) }
+        _ = try await listed()
+        SendMessageW(field, UINT(WM_KEYDOWN), WPARAM(VK_RETURN), 0)
+        type(say(" e escreve oi", " and write hi"))
+        try await shot("23-barra-marcada", bar)
     }
 }

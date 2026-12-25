@@ -67,16 +67,12 @@ TabSearchSurface: T48
 SpeechPrewarming: V49
 
 [7 microphone, shortcut and speech]
-MicrophoneVoiceMemory: V14
 VoicePipeline.Dependencies.voiceHeard: V14
 
 [8a conversation by the shortcut]
 AgentTestCallTimeline: V59
 AgentTestHost.declineConfirmation(): V59
-AgentTestRoom.listen(): V59
 AgentTestRoom.positionMs(): V59
-AgentTestVoiceSurface.isAtRest(): V59
-AgentTestVoiceSurface.listenForTheName(): V59
 InvocationFastPathProviding: V45
 InvocationSession: V18a
 ItemRequest: V45
@@ -103,36 +99,20 @@ SessionCoordinatorConfiguration.reopenListeningOnAsk: V18b
 Addressing: V26
 HeardVoice: V22d
 Transcript.measured: V22d
-MicrophoneTail.closed(): V22a
-MicrophoneTail.opening(): V22a
-MicrophoneTail.take(): V22a
 NameInTheSound: V24
 NotListeningNotice: V32
 RecentConversation.mayGoOn(): V29
 RecentRequest.forget(): V28
 RecentRequest.forgetLine(): V28
 RecentRequest.isAnswered(): V26
-RequestRefusal: V31
 SessionCoordinator.Dependencies.mayTakeWordsInDoubt: V29
 SessionCoordinator.stop(quietly:): V29
-SoundOfTheName: V24
 stopListeningAfterTheRequest: V28
 TargetHere: V30
-Transcript.goesOn: V29
-Transcript.isJudgedRequest: V30
 VoicePipeline.expectVoice(): V22d
-WakeActivationHandler: V22c
-WakeAudioSource: V22a
-WakeController: V22c
-WakeListener: V22c
-WakePhraseDetector.isOrder: V22d
-WakeRecognizer: V22b
-WakeSettingsText: V32
 
 [8c the rest of the voice, for whoever comes first]
-FailureReportVoice: V61
 UnwrittenName: V27
-WakeHearing: V20
 WakeVoiceTest: V34
 
 [9 what is seen]

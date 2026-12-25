@@ -157,6 +157,7 @@ public final class WindowsUIHost: @unchecked Sendable {
         if started != nil {
             versailles_win_keys_set_presence_callback(Self.presenceCallback, retained.toOpaque())
         } else {
+            WindowsTrace.log("windows: not opened, this process has them open already or Windows refused the thread")
             retained.release()
         }
     }

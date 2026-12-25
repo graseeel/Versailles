@@ -311,6 +311,22 @@ extension WindowsPillTests {
         #expect(ownWindow(WindowsLaunch.window) == nil)
     }
 
+    /// Two at once wrote in the same list of buttons, each from its own thread, and the process fell.
+    @Test func aSecondOneIsRefusedWhileTheWindowsAreOpen() throws {
+        let bar = HiddenBar()
+        defer { bar.host.stop() }
+        let window = try #require(ownWindow("VersaillesInvocationBar")), buttons = bar.controls("BUTTON")
+        let second = WindowsUIHost()
+        defer { second.stop() }
+        #expect(!second.isRunning)
+        second.stop()
+        #expect(bar.host.isRunning && ownWindow("VersaillesInvocationBar") == window && bar.controls("BUTTON") == buttons)
+        bar.host.stop()
+        let next = WindowsUIHost()
+        defer { next.stop() }
+        #expect(next.isRunning, "they open again once the first are gone")
+    }
+
     /// A26: multiline text grows the bar up to the 112 pt ceiling and Enter submits the whole multiline request.
     @Test func barGrowsForMultilineTextAndSubmitsWhole() async throws {
         let bar = HiddenBar()

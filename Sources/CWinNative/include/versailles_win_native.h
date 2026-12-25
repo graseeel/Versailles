@@ -239,6 +239,7 @@ typedef void (*versailles_win_ui_action_callback)(
 );
 
 // enable_shell: with the icon by the clock. portuguese: the language of the words the native windows write by themselves.
+// Null while the windows of another start are still there: a process has them once.
 void* versailles_win_ui_start(int enable_shell, int portuguese, versailles_win_ui_action_callback callback, void* context);
 // 0: its thread is still there after wait_ms, as happens on a busy computer. Nothing it uses is gone, and it can be asked again.
 int versailles_win_ui_stop(void* handle, uint32_t wait_ms);

@@ -37,31 +37,17 @@ TabSearchSurface: T48
 [8a conversation by the shortcut]
 
 [8b the name]
-Addressing: V26
 HeardVoice: V22d
-NameInTheSound: V24
 TargetHere: V30
 VoicePipeline.expectVoice(): V22d
-SecondReader.measure: V22d
-WakeActivation.isByTheSound: V22d
-WakeActivation.isMention: V22d
-WakeActivation.isNotUnderstood: V22d
-WakeActivation.mayHoldTheName: V22d
-WakeActivation.sound: V22d
-WakeActivation.soundWhileSaid: V22d
-WakeActivation.voiceLevel: V22d
-WakeActivation.voiceSince: V22d
-WakeActivation.wordTimes: V22d
 WakeController.callGivenUp(): V22c
 WakeController.isItsTargetHere: V30
-WakeController.secondReader: V22d
 WakeController.transcripts: V22c
 WakeListener.settle(): V22c
 
 [8c the rest of the voice, for whoever comes first]
 FailureReportVoice.appleModel: Windows has no Apple speech model; the report omits it.
 WakeStatusModel.tryAgain(): V34
-UnwrittenName: V27
 
 [9 what is seen]
 

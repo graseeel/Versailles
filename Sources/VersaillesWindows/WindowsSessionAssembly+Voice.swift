@@ -310,7 +310,7 @@ extension WindowsSessionAssembly {
     }
 
     /// One engine for each model folder. The second is kept apart so changing the chosen model never loads the wrong pair.
-    private func localEngine(for model: WindowsVoiceModel, second: Bool = true) -> WindowsParakeet? {
+    func localEngine(for model: WindowsVoiceModel, second: Bool = true) -> WindowsParakeet? {
         guard let folder = voiceModels.folder(of: model) else { return nil }
         return stateLock.withLock { () -> WindowsParakeet in
             let cached = second ? voiceState.secondParakeet : voiceState.parakeet

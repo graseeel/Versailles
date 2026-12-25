@@ -309,6 +309,61 @@ extension WindowsSessionAssembly {
             return await NamedInFront.isNamed(request, by: reader)
         }
         controller.hearsCallsAgain = { [weak self] in self?.onDeviceSpeechToText() != nil }
+        controller.secondReader = makeSecondReader()
+    }
+
+    @MainActor
+    func makeSecondReader() -> SecondReader? {
+        guard let other = WindowsSecondHearing.otherModel(
+            installed: voiceModels.models.filter(voiceModels.isInstalled),
+            inUse: voiceModels.inUse
+        ) else { return nil }
+        return SecondReader(
+            prepare: { [weak self] in await self?.localEngine(for: other)?.prepareForListening() },
+            read: { [weak self] sound in await self?.readAgainForWake(sound, with: other) },
+            measure: { [weak self] reading in await self?.measureAgainForWake(reading, with: other) },
+            actsAtOnce: { [weak self] request, calledByName in
+                guard let self, let fastPath = self.stateLock.withLock({ self.fastPath }) else { return false }
+                return self.recentRequest.accepts { line in
+                    HeardVoice.actsAtOnce(request, calledByName: calledByName, fastPath: fastPath,
+                                          locale: WakeSettings.recognizerLocale(), lastActionLine: line)
+                }
+            })
+    }
+
+    private func readAgainForWake(_ sound: [AudioChunk], with model: WindowsVoiceModel) async -> SecondReader.Reading? {
+        guard let engine = localEngine(for: model) else { return nil }
+        return await WindowsOnDeviceParakeetProvider(inference: engine).read(sound)
+    }
+
+    private func measureAgainForWake(_ reading: SecondReader.Reading, with model: WindowsVoiceModel) async -> MeasuredVoice? {
+        guard let engine = localEngine(for: model) else { return nil }
+        let provider = WindowsOnDeviceParakeetProvider(inference: engine)
+        return await MusicFilter.shared.whoSaid(reading.text, at: reading.wordTimes, from: .wake, comparingWith: .parakeet(provider))
+    }
+
+    private func makeUnwrittenCall(_ call: WakeActivation) -> WindowsUnwrittenCall {
+        let isOrder: @Sendable (String) -> Bool = { [weak self] words in
+            guard let self else { return false }
+            if self.recentRequest.isAnswered(byName: words) { return true }
+            return self.stateLock.withLock { self.fastPath }?.isAnOrderHeardWrong(words) ?? false
+        }
+        let actsAtOnce: @Sendable (String) -> Bool = { [weak self] words in
+            guard let self, let fastPath = self.stateLock.withLock({ self.fastPath }) else { return false }
+            return HeardVoice.actsAtOnce(words, calledByName: true, fastPath: fastPath, locale: WakeSettings.recognizerLocale())
+        }
+        var withoutTheName: (@Sendable (Transcript) -> String?)?
+        if call.isByTheSound {
+            let score = call.nameScore
+            let voiceBegan = call.voiceBegan
+            withoutTheName = { (said: Transcript) in
+                NameInTheSound.request(in: said.text, score: score, wordTimes: said.wordTimes,
+                                       voiceBegan: voiceBegan, actsAtOnce: actsAtOnce)
+            }
+        }
+        return WindowsUnwrittenCall(names: WakePhraseDetector(settings: .load(), isOrder: isOrder),
+                                    isInTheSound: { [tail] in tail.gaveTheCall },
+                                    requestWithoutTheName: withoutTheName)
     }
 
     @MainActor
@@ -408,8 +463,15 @@ extension WindowsSessionAssembly {
         }
         await requests.begins(opensMicrophone: true)
         uiHost?.showInvocation(focusVoice: true)
+        if call.isNotUnderstood {
+            uiHost?.overlayShow(stateCode: 1, detail: appText("Não entendi o pedido. Repita só o pedido.",
+                                                               "I didn't catch that. Just say the request again."))
+        }
+        let isByTheSound = call.isByTheSound
+        let origin: RequestOrigin = isByTheSound ? .openMicrophone : .wakePhrase
+        let unfinished = call.isUnfinished ? makeUnwrittenCall(call) : nil
         if let called = stateLock.withLock({ voiceState.called }) { await called.expectVoice(like: call.voiceLevel) }
-        await stateLock.withLock { voiceState.called }?.press(origin: .wakePhrase) {
+        await stateLock.withLock { voiceState.called }?.press(origin: origin, isJudged: isByTheSound, unfinishedCall: unfinished) {
             await session.beginListening(locale: Self.speechLocale())
         }
         await requests.cameBack(goesOn: false)

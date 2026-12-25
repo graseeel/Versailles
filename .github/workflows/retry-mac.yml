@@ -1,0 +1,41 @@
+name: Retry the Mac job
+
+# GitHub does not always have a Mac to give. After 15 minutes it cancels the job ("not acquired by Runner of type
+# hosted") and no test has run: 67 of 773 Mac jobs between 19 and 25 December 2026. This asks for the Mac again, up to
+# five attempts in all. A job that got a machine and failed is never retried.
+on:
+  workflow_run:
+    workflows: [CI]
+    types: [completed]
+
+# It runs with the file on main and only talks to the API: no checkout, so code from a pull request never runs here.
+permissions:
+  actions: write
+  checks: read
+
+jobs:
+  retry:
+    name: Ask for the Mac again
+    if: github.event.workflow_run.conclusion != 'success' && github.event.workflow_run.run_attempt < 5
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    env:
+      GH_TOKEN: ${{ github.token }}
+      REPO: ${{ github.repository }}
+      RUN: ${{ github.event.workflow_run.id }}
+      ATTEMPT: ${{ github.event.workflow_run.run_attempt }}
+      BRANCH: ${{ github.event.workflow_run.head_branch }}
+      EVENT: ${{ github.event.workflow_run.event }}
+    steps:
+      - name: Retry the jobs that never got a machine
+        run: |
+          jobs=$(gh api "repos/$REPO/actions/runs/$RUN/attempts/$ATTEMPT/jobs" \
+            --jq '.jobs[] | select(.conclusion == "cancelled" and (.runner_name // "") == "") | .id')
+          for job in $jobs; do
+            gh api "repos/$REPO/check-runs/$job/annotations" --jq '.[].message' | grep -q 'not acquired by Runner' || continue
+            # An older run would take the place of the newer one in the concurrency group of ci.yml.
+            newest=$(gh api -X GET "repos/$REPO/actions/workflows/ci.yml/runs" -f branch="$BRANCH" -f event="$EVENT" -F per_page=1 --jq '.workflow_runs[0].id')
+            if [ "$newest" != "$RUN" ]; then echo "Run $newest is newer: nothing to retry."; exit 0; fi
+            echo "Attempt $ATTEMPT got no machine: asking again for job $job."
+            gh api -X POST "repos/$REPO/actions/jobs/$job/rerun"
+          done

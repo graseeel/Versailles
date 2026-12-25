@@ -9,7 +9,11 @@ import VersaillesRuntime
 extension WindowsSessionAssembly {
     /// Starts or stops the listening when the person changes the switch or one of its phrases.
     func applyWake(_ settings: WakeSettings) {
-        Task { @MainActor in self.applyWakeNow(settings) }
+        Task { @MainActor in
+            self.applyWakeNow(settings)
+            // "Keep listening after a request" is one of them: turned off, a microphone it left open closes now.
+            await self.followUpChanged()
+        }
     }
 
     @MainActor

@@ -96,6 +96,28 @@ struct CalledVoiceIOTests {
         guard case .transcript? = await events.next() else { Issue.record("the words did not pass"); return }
     }
 
+    @Test("words still being judged when the conversation ends go nowhere, and the next request is heard")
+    func theEndDropsWhatIsBeingJudged() async throws {
+        let source = Source(), (judging, begins) = AsyncStream<Void>.makeStream(), (verdicts, verdict) = AsyncStream<Bool>.makeStream()
+        let voice = CalledVoiceIO(source, isRequest: { _, _ in
+            begins.yield()
+            return await verdicts.first { _ in true } ?? false
+        })
+        var events = voice.events.makeAsyncIterator()
+        voice.press()
+        voice.goOn()
+        try await voice.startListening(locale: "pt-BR", format: format)
+        source.say("o jogo é às nove")
+        _ = await judging.first { _ in true }
+        voice.endConversation()
+        voice.press()
+        try await voice.startListening(locale: "pt-BR", format: format)
+        verdict.yield(true)
+        source.say("que horas são")
+        guard case let .transcript(heard)? = await events.next() else { Issue.record("nothing was heard"); return }
+        #expect(heard.text == "que horas são" && heard.origin == .shortcut)
+    }
+
     @Test("words said while the computer plays sound are marked, even when it ends with them")
     func remembersSound() async throws {
         let source = Source(), playing = Flag(true)
@@ -128,7 +150,8 @@ struct OpenConversationTests {
         var all: [String] { lock.withLock { lines } }
     }
 
-    private func conversation(_ voice: CalledVoiceIO, _ log: Log, window: Duration? = .milliseconds(200)) -> OpenConversation {
+    private func conversation(_ voice: CalledVoiceIO, _ log: Log, window: Duration? = .milliseconds(200), isOn: Flag = Flag(true),
+                              pause: Duration = .milliseconds(10), hearsHere: Bool = true) -> OpenConversation {
         OpenConversation(
             voice: voice,
             session: .init(listen: {
@@ -138,8 +161,64 @@ struct OpenConversationTests {
             }, close: {
                 log.add("close")
                 await voice.stopListening()
-            }),
-            window: { window }, volume: { if $0 { log.add("low") } }, pause: .milliseconds(10), reading: .milliseconds(10))
+            }, hearsHere: { hearsHere }, tellHow: { log.add("tell") }),
+            window: { isOn.value ? window : nil }, volume: { if $0 { log.add("low") } }, pause: pause, reading: .milliseconds(10))
+    }
+
+    /// A request was made and is done, and the microphone waits for another one.
+    private func waiting(_ open: OpenConversation, _ log: Log, _ source: Source) async throws {
+        for state in [AgentState.listening, .thinking, .idle] { await open.handle(.stateChanged(state)) }
+        while !(log.all.contains("listen") && source.open) { try await Task.sleep(for: .milliseconds(5)) }
+    }
+
+    @Test("turned off, the microphone that waits closes at once", .timeLimit(.minutes(1)))
+    func turnedOffItCloses() async throws {
+        let (source, voice) = try await pressed()
+        let log = Log(), isOn = Flag(true), open = conversation(voice, log, window: .seconds(600), isOn: isOn)
+        try await waiting(open, log, source)
+        await open.windowChanged()
+        #expect(source.open, "still on")
+        isOn.value = false
+        await open.windowChanged()
+        #expect(log.all.last == "close" && !source.open && !voice.isConversing)
+    }
+
+    @Test("turned off between the request and the microphone, it does not open")
+    func turnedOffBeforeItOpens() async throws {
+        let (source, voice) = try await pressed()
+        await voice.stopListening()
+        let log = Log(), isOn = Flag(true), open = conversation(voice, log, isOn: isOn, pause: .seconds(600))
+        for state in [AgentState.listening, .thinking, .idle] { await open.handle(.stateChanged(state)) }
+        isOn.value = false
+        await open.windowChanged()
+        #expect(log.all == ["low"] && !source.open && !voice.isConversing)
+    }
+
+    @Test("turned off, a request the person started goes on", .timeLimit(.minutes(1)))
+    func turnedOffItKeepsARequest() async throws {
+        let (source, voice) = try await pressed()
+        let log = Log(), isOn = Flag(true), open = conversation(voice, log, window: .seconds(600), isOn: isOn)
+        try await waiting(open, log, source)
+        // The shortcut, before the news of it get here.
+        voice.press()
+        try await voice.startListening(locale: "pt-BR", format: format)
+        isOn.value = false
+        await open.windowChanged()
+        #expect(source.open && !log.all.contains("close"))
+    }
+
+    @Test("with nobody on this computer to hear it, it does not open, and the pill says how to speak again, unless it has something to read",
+          .timeLimit(.minutes(1)), arguments: [AgentState.acting, .error])
+    func nobodyHere(before state: AgentState) async throws {
+        let (source, voice) = try await pressed()
+        await voice.stopListening()
+        let log = Log(), isOn = Flag(true), open = conversation(voice, log, isOn: isOn, hearsHere: false)
+        for state in [AgentState.listening, .thinking, state, .idle] { await open.handle(.stateChanged(state)) }
+        while voice.isConversing { try await Task.sleep(for: .milliseconds(5)) }
+        // Waits for whatever was still going on.
+        isOn.value = false
+        await open.windowChanged()
+        #expect(log.all == (state == .error ? ["low"] : ["low", "tell"]) && !source.open)
     }
 
     private func pressed() async throws -> (Source, CalledVoiceIO) {
@@ -175,6 +254,17 @@ struct OpenConversationTests {
         try await Task.sleep(for: .milliseconds(200))
         #expect(log.all.isEmpty && !source.open)
         #expect(!voice.isConversing)
+    }
+
+    @Test("with the name on, the listening for it keeps the window: there is never a second microphone")
+    func oneOwnerOfTheWindow() {
+        var settings = WakeSettings(isEnabled: false, phrases: ["Versailles"], followUpEnabled: true, followUpSeconds: 40)
+        #expect(OpenConversation.window(of: settings) == .seconds(40))
+        settings.isEnabled = true
+        #expect(OpenConversation.window(of: settings) == nil)
+        settings.isEnabled = false
+        settings.followUpEnabled = false
+        #expect(OpenConversation.window(of: settings) == nil)
     }
 
     @Test("a typed request opens no microphone")

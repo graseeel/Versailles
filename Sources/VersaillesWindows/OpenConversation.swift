@@ -1,5 +1,6 @@
 import Foundation
 import VersaillesCore
+import VersaillesRuntime
 
 /// After a request said with Falar, the microphone goes on for a while, so the next one needs no button: the Mac's
 /// open conversation. It is on the pill the whole time, and closed at the end: between requests the microphone is
@@ -14,6 +15,11 @@ actor OpenConversation {
         var hearsHere: @Sendable () -> Bool = { true }
         /// Says that the shortcut is how to speak again.
         var tellHow: @Sendable () async -> Void = {}
+    }
+
+    /// Nil also with the name on: the listening for it has a window of its own after a request, and one microphone is enough.
+    static func window(of settings: WakeSettings) -> Duration? {
+        settings.isActive ? nil : settings.followUpDuration
     }
 
     private let voice: CalledVoiceIO
@@ -46,6 +52,19 @@ actor OpenConversation {
         case let .stateChanged(state): changed(to: state)
         default: break
         }
+    }
+
+    /// The person changed what `window` says. Turned off, it is off now: what waits closes, what was about to open does not, and what was
+    /// being said goes nowhere. A request they started stays, and ends the conversation when it is done.
+    func windowChanged() async {
+        guard window() == nil, goesOn || waiting != nil else { return }
+        let before = waiting
+        waiting = nil
+        before?.cancel()
+        // It may be just opening the microphone.
+        await before?.value
+        voice.endConversation()
+        if voice.isWaiting { await session.close() }
     }
 
     func end() {

@@ -113,14 +113,14 @@ public protocol InvocationTurnCoordinating: Sendable {
     var isAsking: Bool { get async }
     /// "Para" in a conversation with nothing running: "Which one: …?" does not wait any more.
     func dropWhichOne() async
-    /// "Para" in a conversation that asked for nothing: what was asked elsewhere, as a typed request, stops. Nothing by default.
-    func stopWhatWasAskedElsewhere() async
+    /// A stop in a conversation that asked for nothing: what was asked elsewhere, as a typed request, stops. False when nothing was.
+    func stopWhatWasAskedElsewhere() async -> Bool
 }
 
 extension InvocationTurnCoordinating {
     public var isAsking: Bool { get async { false } }
     public func dropWhichOne() async {}
-    public func stopWhatWasAskedElsewhere() async {}
+    public func stopWhatWasAskedElsewhere() async -> Bool { false }
     public func speculate(partial: Transcript) async {}
     public func beginSpeech(handsOverPartials: Bool) async {}
     public func cancelSpeech() async {}
@@ -170,10 +170,12 @@ public struct InvocationCoordinatorAdapter: InvocationTurnCoordinating {
     public var isAsking: Bool { get async { await session.isAsking } }
     public func dropWhichOne() async { await session.dropWhichOne() }
 
-    public func stopWhatWasAskedElsewhere() async {
+    public func stopWhatWasAskedElsewhere() async -> Bool {
         switch await session.state {
-        case .thinking, .acting, .awaitingConfirmation: await session.interrupt(source: .voice, keepsMicrophone: true)
-        case .idle, .listening, .interrupted, .error: break
+        case .thinking, .acting, .awaitingConfirmation:
+            await session.interrupt(source: .voice, keepsMicrophone: true)
+            return true
+        case .idle, .listening, .interrupted, .error: return false
         }
     }
 
@@ -429,6 +431,8 @@ public final class InvocationPanelController {
     var waitingClausesForTesting: Int { liveSpeechQueue.count(where: Self.isEarlyClause) }
     /// Everything that waits there (read by tests).
     var waitingRequestsForTesting: Int { liveSpeechQueue.count }
+    /// Whether one runs or waits (read by tests).
+    var hasRequestRunningForTesting: Bool { hasRequestRunning }
     /// The question waiting in the typing field for its answer (read by tests).
     var pendingQuestionForTesting: String? { pendingQuestion }
 
@@ -948,7 +952,7 @@ public final class InvocationPanelController {
             for await event in voice.events {
                 guard !Task.isCancelled else { break }
                 if let delivery = self?.liveSpeechDelivery {
-                    if case let .transcript(said) = event, said.isFinal, StopPhrases.stopsTheAssistant(said.text) { self?.stopLiveSpeech() }
+                    if case let .transcript(said) = event, said.isFinal, self?.isOnlyAStop(said) == true { self?.stopLiveSpeech() }
                     await delivery.end.value
                     guard !Task.isCancelled else { break }
                 }
@@ -963,6 +967,13 @@ public final class InvocationPanelController {
                     continue
                 }
                 if self?.setsAside(event) == true { continue }
+                if case let .transcript(said) = event, said.isFinal, self?.mayBeForWhatWasAskedElsewhere(said) == true,
+                   let coordinator = self?.coordinator, await coordinator.stopWhatWasAskedElsewhere() {
+                    await coordinator.dropWhichOne()
+                    self?.startNextUtterance()
+                    await (coordinator as? InvocationCoordinatorAdapter)?.session.endUtterance()
+                    continue
+                }
                 // Nothing else of this microphone is read meanwhile, so no utterance passes the one before it.
                 let event = await self?.measured(event) ?? event
                 guard !Task.isCancelled else { break }
@@ -1328,28 +1339,25 @@ public final class InvocationPanelController {
             close()
             return
         }
-        // "para": stops what runs; with nothing running it does nothing, and the pill goes on listening.
-        if StopPhrases.isBareAssistantStop(normalized: normalized, config: .default) {
-            let isOurs = hasRequestRunning
-            if isOurs { stopLiveSpeech() }
-            Task { [coordinator] in
-                if !isOurs { await coordinator.stopWhatWasAskedElsewhere() }
-                await coordinator.dropWhichOne()
-            }
+        // An output left open that plays nothing, as a paused video's, is silence.
+        if transcript.measured == .silence { transcript.conversation = .silence }
+        let overSound = transcript.conversation == .playing
+        // "para": stops what runs; with nothing running it does nothing, and the pill goes on listening. "Pare já entendi" is the same
+        // stop, and the rest of it no request. Over sound it may be a video's.
+        if StopPhrases.isBareAssistantStop(normalized: normalized, config: .default)
+            || !overSound && hasRequestRunning && StopPhrases.stopsAndNamesNothing(transcript.text) {
+            if hasRequestRunning { stopLiveSpeech() }
+            Task { [coordinator] in await coordinator.dropWhichOne() }
             startNextUtterance()
             return
         }
         // In silence, the first words are what the person opened the pill for; later ones pass the rule of the open
         // window. Over sound, so do the first ones.
         let acted = (liveSpeech?.actedCount ?? 0) > 0
-        // An output left open that plays nothing, as a paused video's, is silence.
-        if transcript.measured == .silence { transcript.conversation = .silence }
-        let overSound = transcript.conversation == .playing
         // Somebody in the room said them: they are judged as in silence, here and by the safety gate.
         let isVoiceInTheRoom = overSound && transcript.measured == .room
-        let onlyStops = !overSound && hasRequestRunning && isOnlyAStop(transcript)
         let isRequest = overSound ? isRequestOverSound(transcript)
-            : stopsWhatRuns(transcript.text) || onlyStops || hasRequestRunning && opensWithAStop(transcript)
+            : stopsWhatRuns(transcript.text) || hasRequestRunning && opensWithAStop(transcript)
                 || conversation?.isRequest(transcript.text, false) != false
         // After the ones the pill was opened for, so are the words of a silent room (`RecentConversation.exchanges(for:)`).
         if isRequest, isVoiceInTheRoom || !overSound && conversationHadRequest { transcript.isJudgedRequest = true }
@@ -1367,9 +1375,6 @@ public final class InvocationPanelController {
         // The final changed a command that still waits behind another request: nothing of it was done, and the final is what counts.
         if case .corrected? = requests.first?.kind, isRequest, let undone = takeBackWhatWaits().first {
             requests = liveSpeech?.revoke(undone) ?? requests
-        }
-        if onlyStops, case let .finalTurn(whole)? = requests.first?.kind, whole.text == transcript.text {
-            requests = [LiveSpeechRequest(kind: .stop(transcript), detail: "")]
         }
         // What comes after a stop is judged by itself.
         if case .stop? = requests.first?.kind, !overSound {
@@ -1432,18 +1437,21 @@ public final class InvocationPanelController {
     private func comesWithAStop(_ final: Transcript) -> Bool {
         if liveSpeechStopTask != nil || StopPhrases.stopsTheAssistant(final.text) { return true }
         // Over sound, a longer one may be a video's.
-        return !utteranceHeardSound && conversation?.soundPlaying() == false && opensWithAStop(final)
+        return isInSilence && opensWithAStop(final)
     }
 
-    /// "Pare, já entendi", "para de rolar": the whole of it is the stop, which never waits behind what it stops. "Para baixo" and
-    /// "pare o cronômetro" ask for something else: only a mark or "de" after the word tells.
+    /// "Pare", and in silence "pare já entendi". It never waits behind what it stops.
     private func isOnlyAStop(_ final: Transcript) -> Bool {
-        let normalized = TextNormalizer.normalize(final.text)
-        let words = TextNormalizer.words(normalized)
-        return words.first.map(StopPhrases.stopsTheAssistant) == true
-            && (words.dropFirst().first == "de" || StopPhrases.stopsTheAssistant(String(final.text.prefix { !$0.isPunctuation })))
-            && StopPhrases.isStop(normalized: normalized, config: .default) && liveSpeechGrammar?.fastPath.stopsFollowing(final.text) == nil
+        StopPhrases.stopsTheAssistant(final.text) || isInSilence && StopPhrases.stopsAndNamesNothing(final.text)
     }
+
+    /// With nothing asked in the conversation, "pare" and "pode cancelar" may be about a typed request, which the queue knows nothing of.
+    private func mayBeForWhatWasAskedElsewhere(_ final: Transcript) -> Bool {
+        conversing && isOpen && !hasRequestRunning
+            && (isOnlyAStop(final) || isInSilence && StopPhrases.isAboutWhatRuns(normalized: TextNormalizer.normalize(final.text)))
+    }
+
+    private var isInSilence: Bool { !utteranceHeardSound && conversation?.soundPlaying() == false }
 
     /// "Pare, rola para baixo": something is asked for after the stop.
     private func opensWithAStop(_ final: Transcript) -> Bool {

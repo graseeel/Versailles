@@ -541,8 +541,6 @@ public actor SessionCoordinator {
     private var latestPartialText: String?
     /// Final text of the request being handled: the person's own words, used by the open-application rule.
     private var currentRequestText: String?
-    /// Its language, for the language of a confirmation question.
-    private var currentLocale: String?
     /// Who may have said `currentRequestText`, for the gate. Settled when the turn starts.
     private var currentSpeaker = RequestSpeaker.person
     /// The stop-only microphone open for a request made without holding the shortcut, and the turn it serves.
@@ -1719,7 +1717,6 @@ public actor SessionCoordinator {
         currentRequestText = continuedQuestion.map { asked in
             ([asked.request] + asked.exchanges.map(\.answer) + [transcript.text]).joined(separator: "\n")
         } ?? transcript.text
-        currentLocale = transcript.locale
         // Until the turn reads whether this Mac plays sound, a call by name is judged as if it did.
         currentSpeaker = Self.whoCounts(transcript.speaker(soundPlaying: nil), answering: continuedQuestion, whichOne)
         // A new request starts a new reading: the previous turn's page score does not carry over here (the
@@ -2370,7 +2367,6 @@ public actor SessionCoordinator {
     private func readRequest(as transcript: Transcript, generation: UInt64) {
         guard activeTurnGeneration == generation else { return }
         currentRequestText = transcript.text
-        currentLocale = transcript.locale
         turnRequest = (transcript, generation)
         noteWhatIsAsked(transcript)
     }
@@ -7901,8 +7897,7 @@ public actor SessionCoordinator {
             userRequestText: currentRequestText,
             turnID: activeTurnID,
             speaker: currentSpeaker,
-            isWebPage: enrichment?.isWebPage ?? false,
-            locale: currentLocale
+            isWebPage: enrichment?.isWebPage ?? false
         )
         context.frontApplicationWasOpenedByThisRequest = turnOpenedApplication.map {
             Self.sameApplication(metadata?.focusedApp ?? snapshot?.app, $0)

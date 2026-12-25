@@ -390,9 +390,6 @@ public struct SafetyGate: Sendable {
         reasons: [SafetyReason],
         applicationDisplayName: String? = nil
     ) -> String {
-        // Asked in the language of the request, when that is known: an English question is answered in English
-        // even on a Portuguese machine, and the other way round.
-        let languages = context.locale.map { [$0] } ?? Locale.preferredLanguages
         if verdict == .block, case let .typeText(text, _) = step.action, ControlCharacterPolicy.containsForbidden(text) {
             // Said as is to the person, who would not otherwise guess why a plain text was refused.
             return ControlCharacterPolicy.refusal
@@ -402,36 +399,36 @@ public struct SafetyGate: Sendable {
             // An app open is about the named app, never the frontmost one, so no "em <target>" is added.
             switch verdict {
             case .allow:
-                return localizedText("Permitir \(action)", "Allow \(action)", languages)
+                return localizedText("Permitir \(action)", "Allow \(action)")
             case .confirm:
                 // A question the person can answer with a yes or no, e.g. "Open the app Calculator?".
                 let first = action.prefix(1).uppercased()
                 return "\(first)\(action.dropFirst())?"
             case .block:
-                return localizedText("Bloquear \(action)", "Block \(action)", languages)
+                return localizedText("Bloquear \(action)", "Block \(action)")
             }
         }
         if verdict == .confirm {
             // A question the person answers with a yes or no, in their words (M10).
-            return ConfirmationQuestion.text(for: step.typed, replacing: step.replacement, context: context, reasons: reasons, preferredLanguages: languages)
+            return ConfirmationQuestion.text(for: step.typed, replacing: step.replacement, context: context, reasons: reasons)
         }
         let target: String
         if verdict != .block,
            SafetyTextAnalysis.isFocusedKeyboardAction(step.action),
            context.target.element == nil {
-            target = localizedText("campo de destino desconhecido", "unknown target field", languages)
+            target = localizedText("campo de destino desconhecido", "unknown target field")
         } else {
             target = SafetyTextAnalysis.targetDescription(context)
         }
         switch verdict {
         case .allow:
-            return localizedText("Permitir \(action) em \(target)", "Allow \(action) in \(target)", languages)
+            return localizedText("Permitir \(action) em \(target)", "Allow \(action) in \(target)")
         case .confirm:
             return localizedText(
                 "Confirmar ação de risco \(riskName(risk)): \(action) em \(target)",
-                "Confirm action of risk \(riskName(risk)): \(action) in \(target)", languages)
+                "Confirm action of risk \(riskName(risk)): \(action) in \(target)")
         case .block:
-            return localizedText("Bloquear \(action) em \(target)", "Block \(action) in \(target)", languages)
+            return localizedText("Bloquear \(action) em \(target)", "Block \(action) in \(target)")
         }
     }
 }

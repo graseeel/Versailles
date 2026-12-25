@@ -242,22 +242,17 @@ public struct SafetyContext: Sendable, Hashable, Codable {
     public var clipboard: ClipboardAssessment?
     public var injectionProbability: Double?
     public var now: Date
-    /// The language the person asked in (`Transcript.locale`): a question back is asked in it, not in the
-    /// machine's. Nil: the machine's languages, as before.
-    public var locale: String?
 
     public init(
         target: TargetContext,
         clipboard: ClipboardAssessment? = nil,
         injectionProbability: Double? = nil,
-        now: Date,
-        locale: String? = nil
+        now: Date
     ) {
         self.target = target
         self.clipboard = clipboard
         self.injectionProbability = injectionProbability
         self.now = now
-        self.locale = locale
     }
 }
 

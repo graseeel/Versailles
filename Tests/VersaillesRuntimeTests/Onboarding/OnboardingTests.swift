@@ -494,16 +494,16 @@ struct OnboardingTests {
         #expect(try LocalOnlyChoice.isOn(in: store) == false)
         try LocalOnlyChoice.set(true, in: store)
         #expect(try LocalOnlyChoice.isOn(in: store) == true)
-        #expect(try #require(store.loadIfPresent()).fastPathOnlyMode == true)
+        #expect(try #require(try store.loadIfPresent()).fastPathOnlyMode == true)
 
         // Turning it off takes the providers step out of the skipped ones, together with the flags.
         try LocalOnlyChoice.set(true, in: store)
-        var state = try #require(store.loadIfPresent())
+        var state = try #require(try store.loadIfPresent())
         state.skippedSteps.insert(.providers)
         try store.save(state)
         try LocalOnlyChoice.set(false, in: store)
         #expect(try LocalOnlyChoice.isOn(in: store) == false)
-        #expect(try #require(store.loadIfPresent()).skippedSteps.contains(.providers) == false)
+        #expect(try #require(try store.loadIfPresent()).skippedSteps.contains(.providers) == false)
     }
 
     @Test func onboardingStateStoreEnforcesStrictSchemaNoFreeStringsAndFixes0755Dir() throws {

@@ -773,7 +773,7 @@ extension SettingsLine {
 
         await bench.take("provider.localOnly\t1")
         #expect(try LocalOnlyChoice.isOn(in: store) == true)
-        #expect(try #require(store.loadIfPresent()).fastPathOnlyMode == true)
+        #expect(try #require(try store.loadIfPresent()).fastPathOnlyMode == true)
         #expect(await Self.providerLines(bench).contains(.toggle("provider.localOnly", true, enabled: false)),
                 "turned on with no decision key, it stays until a key arrives")
 

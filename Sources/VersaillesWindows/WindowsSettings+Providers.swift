@@ -813,6 +813,9 @@ extension WindowsSettings {
             } catch let error as UnsuitableModel {
                 current.shared = shared
                 current.feedback = .init(tone: .bad, message: error.message(preferredLanguages: languages))
+            } catch {
+                current.shared = shared
+                current.feedback = .init(tone: .bad, message: notSaved)
             }
         } else {
             current.feedback = .init(tone: .bad, message: report.messagePtBR)

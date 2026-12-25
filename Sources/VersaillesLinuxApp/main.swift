@@ -50,7 +50,7 @@ host.onAction = { action in
     case .openSettings: settings.open()
     case .openOnboarding: settings.open(welcome: true)
     case .settingsChanged(let change): settings.heard(change)
-    case .personLeft: assembly.recentRequest.conversation.forget()
+    case .personLeft: Task { await assembly.personLeft() }
     case .quitRequested: Task { await shutdown() }
     case .invocationCancelled, .confirmationResolved: break
     }

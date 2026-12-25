@@ -780,6 +780,14 @@ public final class WindowsSessionAssembly: @unchecked Sendable {
         await session.endListening()
     }
 
+    /// The screen locked. Nothing is heard behind it, where nothing shows that the microphone is open, and a question left
+    /// there is not for whoever comes next to answer.
+    public func personLeft() async {
+        recentRequest.conversation.forget()
+        stateLock.withLock { calledVoice }?.endConversation()
+        if await currentSession()?.hasPendingConfirmation == true { await interrupt() } else { await endListening() }
+    }
+
     /// Stops voice listening (and any active turn) back to idle.
     public func stopListening() async {
         await currentSession()?.interrupt(source: .ui)

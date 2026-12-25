@@ -75,7 +75,7 @@ host.onAction = { action in
     case .settingsChanged(let change):
         settings.heard(change)
     case .personLeft:
-        assembly.recentRequest.conversation.forget()
+        Task { await assembly.personLeft() }
     case .quitRequested:
         Task { await shutdown() }
     case .invocationCancelled, .confirmationResolved:

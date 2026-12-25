@@ -9471,11 +9471,10 @@ public actor SessionCoordinator {
         if let layout = asked.layout, let last = text, there != nil, !layout.fits(last.whole) || !last.whole.contains(where: \.isNewline) && last.whole.split(separator: " ").count < 4 { text = nil }
         // "Faz um poema maior", in a note with a title: the poem alone.
         let toChange = asked.kind == .remake && !asked.isOfAPart ? text?.belowItsTitle ?? text : text
-        var plan = WritingPlan(asked, about: toChange, on: currentObservation), isTheirs = false
+        var plan = WritingPlan(asked, about: toChange, on: currentObservation, in: isThere ? there : nil), isTheirs = false
         if let field, let there, let snapshot = currentObservation?.snapshot, let own = WritingPlan(asked, over: there, after: text, in: field, on: snapshot) {
             // One more thing in a list the assistant wrote, which stays its own.
-            if case .type(_, .replacing) = own { isTheirs = false } else { isTheirs = true }
-            plan = own
+            (plan, isTheirs) = (own, !own.isOf(text))
         }
         // What is there is no list: "bota macarrão no final" is done as any other request.
         if asked.added != nil, plan == .asUsual { return false }
@@ -9822,7 +9821,8 @@ public actor SessionCoordinator {
                 kept.isOfThePerson = turnOwnText?.isOfThePerson == true || turnOwnText?.isDictated == true
                 kept.hasTitle = turnOwnText?.hasTitle == true
                 start = turnOwnText?.start
-            case let .replacing(old, _)? where result.foundItsText == true && old == turnOwnText?.belowItsTitle?.whole:
+            case let .replacing(old, _)? where result.foundItsText == true && old == turnOwnText?.belowItsTitle?.whole,
+                 let .instead(old, _)? where turnOwnText?.isOfThePerson == false && turnOwnText?.isDictated == false && old == turnOwnText?.belowItsTitle?.whole:
                 // The title is still above it.
                 guard let own = turnOwnText else { break }
                 kept.whole = own.whole.dropLast(old.count) + text

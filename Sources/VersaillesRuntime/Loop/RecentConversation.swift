@@ -446,8 +446,12 @@ public final class RecentConversation: Sendable {
         if let (asked, text) = Self.writing(request, after: exchanges(now: now), with: engine), let text, asked.kind != .compose,
            Self.reaches(text, asked, in: request, now: now, with: engine), !OpenMicrophoneFilter.isSaidToSomebody(request) { return true }
         // "E café também", right after something went in the list. "E a Bia também" and "põe a mesa também" may be for somebody there.
-        if last.text != nil, isWithin(Self.questionWindow), engine.addition(in: request, after: last.said) != nil, !request.dropFirst().contains(where: \.isUppercase),
-           CalledByName.reading(of: request, paused: true) != .request, !OpenMicrophoneFilter.isSaidToSomebody(request) { return true }
+        if last.text != nil, isWithin(Self.questionWindow) {
+            if engine.addition(in: request, after: last.said) != nil, !request.dropFirst().contains(where: \.isUppercase),
+               CalledByName.reading(of: request, paused: true) != .request, !OpenMicrophoneFilter.isSaidToSomebody(request) { return true }
+            // "E as crianças também vêm": they are talking.
+            if engine.isTalk(request, after: last.said) { return false }
+        }
         if case let .sum(value, step)? = Self.thread(after: exchanges(now: now), locale: locale) {
             // Of a number the model told, only a sum or a price goes on: "mais 10 minutos", after "são 20 minutos", is said to somebody there.
             // What can be read two ways is for the assistant too, and the model tells which.

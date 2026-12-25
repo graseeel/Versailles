@@ -31,11 +31,12 @@ jobs:
           swift --version
       - name: Check portable imports
         run: ./scripts/check-portable.sh
+      # The tests are built here too, with the flags of scripts/test.sh, so the next step only runs them.
       - name: Build
-        run: swift build -Xswiftc -warnings-as-errors
-      # Which tests stay out of the runner, and why, is in the script.
+        run: swift build --build-tests -Xswiftc -warnings-as-errors
+      # Which tests stay out of the runner, and why, is in scripts/test.sh.
       - name: Test
-        run: ./scripts/test.sh
+        run: ./scripts/test-together.sh ./scripts/test.sh
 
   linux-portable:
     name: Linux portable build and tests

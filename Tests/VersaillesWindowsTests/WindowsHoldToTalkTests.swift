@@ -23,13 +23,15 @@ import VersaillesTestSupport
         private var acts: [ShortcutHold.Action] = []
         private(set) var hold: WindowsHoldToTalk!
 
-        init(_ situation: WindowsHoldToTalk.Situation = .init(canHold: true)) {
+        init(_ situation: WindowsHoldToTalk.Situation = .init(canHold: true),
+             prepare: @escaping @Sendable () async -> Void = {}) {
             clock.now = start
             let input = WindowsAudioInput(device: device.opened), tail = MicrophoneTail(now: { [clock] in clock.now }, latency: { input.latency })
             // Nobody waits for the clock here: what closes by itself does it when the test ends.
             microphone = SharedMicrophone(input, tail: tail, sleep: { _ in try await Task.sleep(for: .seconds(3600)) })
             hold = WindowsHoldToTalk(microphone: microphone, tail: tail, configuration: { WindowsHoldToTalkTests.configuration },
-                                     situation: { situation }, act: { [weak self] action in self?.lock.withLock { self?.acts.append(action) } })
+                                     prepare: prepare, situation: { situation },
+                                     act: { [weak self] action in self?.lock.withLock { self?.acts.append(action) } })
         }
 
         private final class Clock: @unchecked Sendable {
@@ -61,6 +63,22 @@ import VersaillesTestSupport
             for try await chunk in stream { values.append(chunk.data.withUnsafeBytes { $0.load(as: Int16.self) }) }
             return values
         }
+    }
+
+    @Test func thePressPreparesTheRecognizerOnlyWhenTheMicrophoneOpens() async {
+        let prepared = OSAllocatedUnfairLock(initialState: 0)
+        let bench = Bench(prepare: { prepared.withLock { $0 += 1 } })
+        bench.shortcut(.pressed, at: 0)
+        for _ in 0..<100 where prepared.withLock({ $0 }) == 0 { try? await Task.sleep(for: .milliseconds(10)) }
+        #expect(prepared.withLock { $0 } == 1)
+        bench.shortcut(.released, at: 400)
+
+        let unused = OSAllocatedUnfairLock(initialState: 0)
+        let typing = Bench(.init(canHold: false), prepare: { unused.withLock { $0 += 1 } })
+        typing.shortcut(.pressed, at: 0)
+        typing.shortcut(.released, at: 900)
+        try? await Task.sleep(for: .milliseconds(30))
+        #expect(unused.withLock { $0 } == 0)
     }
 
     /// People speak with the key, and the bar, the session and the recognizer come after.

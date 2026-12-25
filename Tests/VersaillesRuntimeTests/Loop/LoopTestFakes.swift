@@ -956,6 +956,10 @@ final class ManualTimeSource: @unchecked Sendable {
         }
     }
 
+    /// Moves time forward and wakes nobody: the time has passed and what waits for it has not run yet, as on a busy
+    /// computer or one just woken. `advance(by: .zero)` then wakes it.
+    func jump(by duration: Duration) { lock.withLock { offset += duration } }
+
     /// Moves time forward and wakes everything that is due.
     func advance(by duration: Duration) {
         let due = lock.withLock { () -> [Sleeper] in

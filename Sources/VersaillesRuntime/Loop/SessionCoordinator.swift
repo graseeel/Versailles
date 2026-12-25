@@ -2665,10 +2665,9 @@ public actor SessionCoordinator {
             // The terminal notice and observer teardown then run concurrently in a detached
             // task bounded by `terminalCleanupTimeout` (<= 100 ms); past the budget the task is
             // abandoned. The cleanup token fences any late completion from a newer turn.
-            // Nobody waits for words in doubt that the model never took, and nobody is told.
-            let isUnaddressed = transcript.goesOn == .perhaps && state == .idle
+            let isUnaddressed = nobodyWaits(for: transcript)
             if !isUnaddressed {
-                await dependencies.eventBus.publish(.assistantSpeech(appText("Atingi o limite de tempo deste turno.", "I reached the time limit for this request.")))
+                await dependencies.eventBus.publish(.assistantSpeech(Self.timeLimitNotice))
             }
             if !finishedTurnIDs.contains(turnID) {
                 await emitTiming(stage: .turnFinished, turnID: turnID, detail: "limit")
@@ -2680,7 +2679,7 @@ public actor SessionCoordinator {
             // CONCURRENTLY under the 100 ms budget, each abandoned after it. The token fences
             // late steps: a new turn / interrupt bumps it and cancels the cleanup task, so a
             // notice left pending behind a slow teardown never speaks into the next turn.
-            let text = appText("Atingi o limite de tempo deste turno.", "I reached the time limit for this request.")
+            let text = Self.timeLimitNotice
             let speak = configuration.speakReplies && !configuration.silentMode && !isUnaddressed
             let locale = configuration.defaultLocale
             if speak {
@@ -2715,6 +2714,27 @@ public actor SessionCoordinator {
               activeTurnTask != nil else { return }
         expiredTurnGenerations.insert(generation)
         activeTurnTask?.cancel()
+    }
+
+    private static var timeLimitNotice: String {
+        appText("Atingi o limite de tempo deste turno.", "I reached the time limit for this request.")
+    }
+
+    /// Words in doubt that the model never took: nobody waits for them, and nobody is told how they ended.
+    private func nobodyWaits(for transcript: Transcript) -> Bool {
+        transcript.goesOn == .perhaps && state == .idle
+    }
+
+    /// The turn saw that its time is up before the alarm set for it ran, as on a busy computer or one just woken. It
+    /// writes so on the pill and rings that alarm itself, so the limit has one ending, which says it and lets go once.
+    private func reachTimeLimit(generation: UInt64) async {
+        if let request = turnRequest, !nobodyWaits(for: request.transcript) {
+            await drawing?.value
+            guard canContinueGeneration(generation) else { return }
+            await dependencies.overlay.show(state: .error, detail: Self.timeLimitNotice)
+        }
+        guard let activeTurnID else { return }
+        expireTurnForTimeLimit(turnID: activeTurnID, generation: generation)
     }
 
     private func cancellationFinishDetail(generation: UInt64) -> String {
@@ -4927,10 +4947,7 @@ public actor SessionCoordinator {
         var ends = EndCheck.Watch(request: transcript.text, copiesBefore: dependencies.clipboardChanges?(), after: turnEarlier.last, system: system)
 
         while let stream = currentStream, !Task.isCancelled, activeTurnGeneration == generation {
-            if timeSource.now() >= turnDeadline {
-                await handleTurnLimitReached(message: appText("Atingi o limite de tempo deste turno.", "I reached the time limit for this request."), generation: generation)
-                return
-            }
+            if timeSource.now() >= turnDeadline { return await reachTimeLimit(generation: generation) }
             if executedSteps >= configuration.maxStepsPerTurn {
                 await handleTurnLimitReached(message: appText("Atingi o limite de passos deste turno.", "I reached the step limit for this request."), generation: generation)
                 return
@@ -5886,10 +5903,7 @@ public actor SessionCoordinator {
                 await handleTurnLimitReached(message: appText("Atingi o limite de passos deste turno.", "I reached the step limit for this request."), generation: generation)
                 return
             }
-            if timeSource.now() >= turnDeadline {
-                await handleTurnLimitReached(message: appText("Atingi o limite de tempo deste turno.", "I reached the time limit for this request."), generation: generation)
-                return
-            }
+            if timeSource.now() >= turnDeadline { return await reachTimeLimit(generation: generation) }
 
             // Waiting and waiting is no plan (`WaitingAnswers`): the turn ends and says so.
             var waitedEnough = false
@@ -6418,8 +6432,8 @@ public actor SessionCoordinator {
         }
 
         if timeSource.now() >= turnDeadline {
-            await presentFailure(appText("Atingi o limite de tempo deste turno.", "I reached the time limit for this request."), generation: generation)
-            return .stopTurnLimitReached
+            await reachTimeLimit(generation: generation)
+            return .stopTurnInterrupted
         }
 
         if executedSteps >= configuration.maxStepsPerTurn {

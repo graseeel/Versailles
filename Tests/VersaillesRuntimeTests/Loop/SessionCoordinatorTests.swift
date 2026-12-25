@@ -257,6 +257,49 @@ struct SessionCoordinatorTests {
         await harness.coordinator.stop()
     }
 
+    /// Where a turn looks at the time by itself.
+    enum OwnLook: CaseIterable { case beforeTheAnswer, beforeAStep, afterAnAnswer }
+
+    /// A busy computer, or one just woken: the turn sees its time is up before the alarm set for it has run, and the
+    /// alarm then rings while the person is being told. The limit has one ending.
+    @Test("a limit the turn saw before its alarm is told once", arguments: OwnLook.allCases)
+    func limitSeenBeforeTheAlarm(_ look: OwnLook) async {
+        let time = ManualTimeSource()
+        let pass: @Sendable () async -> Void = {
+            await time.waitForSleepers()
+            time.jump(by: SessionCoordinatorConfiguration().turnTimeLimit + .seconds(1))
+        }
+        let step = LoopTestFixtures.step(.wait(milliseconds: 1))
+        let router = FakeTurnRouter { _, _ in
+            if look != .afterAnAnswer { await pass() }
+            if look == .beforeAStep { return .local(steps: [step]) }
+            return .planner(stream: makePlannedStream([.action(step)]))
+        }
+        let gate = FakeStepGate { _, _ in
+            if look == .afterAnAnswer { await pass() }
+            return .allow
+        }
+        // The notice lasts, so that the alarm can ring in the middle of it.
+        let voice = FakeVoiceIO(speakDelay: .seconds(5), waitClock: time.source)
+        let overlay = LoopFakeOverlay()
+        let harness = LoopTestHarness(time: time, router: router, gate: gate, voice: voice, overlay: overlay)
+        let notice = appText("Atingi o limite de tempo deste turno.", "I reached the time limit for this request.")
+
+        let turn = Task { await harness.coordinator.runTurn(transcript: LoopTestFixtures.transcript("tarefa demorada")) }
+        #expect(await waitUntil { await !voice.spokenTexts.isEmpty })
+        time.advance(by: .zero)
+        await turn.value
+        #expect(await waitUntil { await harness.observer.endCount >= 1 })
+        for _ in 0..<200 { await Task.yield() }
+
+        #expect(await voice.spokenTexts == [notice])
+        #expect(await overlay.states.filter { $0.0 == .error }.map(\.1) == [notice])
+        #expect(await harness.observer.endCount == 1)
+        #expect(await harness.coordinator.state == .idle)
+        time.advance(by: .seconds(10))
+        await harness.coordinator.stop()
+    }
+
     // MARK: - Confirmation & Block
 
     @Test("Confirmation accepted via overlay proceeds to acting and executes step")

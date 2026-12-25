@@ -167,7 +167,7 @@ public struct ProviderConnectionTester: Sendable {
         if entry.type == .apple {
             return Self.report(
                 providerID: entry.id, isSuccess: true,
-                message: appText("Este provedor roda no próprio Mac: não precisa de conexão nem de chave.", "This provider runs on your Mac, so it needs no connection and no key.")
+                message: Self.localOnlyMessage()
             )
         }
         if entry.type == .claudeCodeSubscription {
@@ -427,13 +427,20 @@ public struct ProviderConnectionTester: Sendable {
         ))
     }
 
+    /// What a provider that never leaves the computer answers to a test.
+    static func localOnlyMessage(preferredLanguages: [String] = Locale.preferredLanguages, on system: HostSystem = .current) -> String {
+        let computer = SystemNames.on(system).computer
+        return appText("Este provedor roda no próprio \(computer): não precisa de conexão nem de chave.",
+                       "This provider runs on your \(computer), so it needs no connection and no key.", preferredLanguages: preferredLanguages)
+    }
+
     /// Everything the provider lists, whatever each model does.
     public func catalog(for entry: ConfiguredProvider) async -> ModelListResult {
         if let invalid = invalidConfigurationReport(for: entry, mayCostMoney: entry.needsPaidTest) {
             return .unavailable(invalid)
         }
         if entry.type == .apple {
-            return .loaded([ProviderModelInfo(id: entry.model, displayName: entry.displayName ?? "Apple Speech")])
+            return .loaded([ProviderModelInfo(id: entry.model, displayName: entry.displayName ?? entry.type.defaultDisplayName)])
         }
         if entry.type == .claudeCodeSubscription {
             // Claude Code has no model list command: the default (fast) model and the two larger ones by alias.

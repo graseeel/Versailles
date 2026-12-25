@@ -24,12 +24,13 @@ public enum ClaudeCodeError: Error, Hashable, Sendable {
     case requestRejected
 
     /// Message for the pill and the settings, in the system language (Portuguese or English).
-    public func message(preferredLanguages: [String] = Locale.preferredLanguages) -> String {
+    public func message(preferredLanguages: [String] = Locale.preferredLanguages, on system: HostSystem = .current) -> String {
         let pt = preferredLanguages.first?.lowercased().hasPrefix("pt") ?? false
+        let settings = SystemNames.on(system).settings
         switch self {
         case .riskNotAccepted:
             return pt
-                ? "Para usar a sua assinatura do Claude, aceite antes o aviso em Ajustes › Provedores."
+                ? "Para usar a sua assinatura do Claude, aceite antes o aviso em \(settings) › Provedores."
                 : "To use your Claude subscription, first accept the notice in Settings › Providers."
         case .notInstalled:
             return pt
@@ -57,7 +58,7 @@ public enum ClaudeCodeError: Error, Hashable, Sendable {
                 : "Claude stopped the answer before the end. Try again."
         case .requestRejected:
             return pt
-                ? "O Claude Code recusou o pedido. Confira o modelo escolhido em Ajustes › Provedores."
+                ? "O Claude Code recusou o pedido. Confira o modelo escolhido em \(settings) › Provedores."
                 : "Claude Code refused the request. Check the chosen model in Settings › Providers."
         }
     }

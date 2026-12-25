@@ -69,6 +69,9 @@ public struct WritingRequest: Hashable, Sendable {
     public var added: Added?
     public struct Added: Hashable, Sendable {
         public var items: [String], isAtTheTop: Bool
+        /// Of what they say it is the end: "no final da nota", "na lista". Nil for "no final" alone, and with no end said.
+        public var whole: Whole?
+        public enum Whole: Hashable, Sendable { case text, list }
     }
 
     /// Whether it may be about `text`, which `said` asked for: what is to be taken out is in it, and what is told of it in one of the two.
@@ -571,11 +574,17 @@ public struct WritingRequest: Hashable, Sendable {
 
     /// Which of `words` go in the list there is, and whether they go first: "bota macarrão no final", "põe café e açúcar na lista", "add pasta to the
     /// list". Nil for what has to be made out before it is written ("a data", "um coração"), and for what is of the screen.
-    static func added(_ words: [String]) -> (what: Range<Int>, isAtTheTop: Bool)? {
+    static func added(_ words: [String]) -> (what: Range<Int>, isAtTheTop: Bool, whole: Added.Whole?)? {
+        // "E-mail" is heard as two words, and is one here.
+        let heard = words.indices.filter { !(words[$0] == "mail" && $0 > 0 && words[$0 - 1] == "e") } + [words.count], words = joined(words)
         var left = opened(words).words
         while let closing = (closings + [["tambem"], ["too"]]).first(where: { left.count > $0.count && Array(left.suffix($0.count)) == $0 }) { left.removeLast(closing.count) }
         if left.first == "also" || left.first == "tambem" { left.removeFirst() }
         guard let start = words.indices.first(where: { words[$0...].starts(with: left) }), let verb = left.first, putting.contains(verb) || adding.contains(verb) || noting.contains(verb) else { return nil }
+        // "No final da página" is of what is written there, as "no final do texto".
+        if let last = left.last, ["pagina", "folha", "page"].contains(last) { left[left.count - 1] = "texto" }
+        // "To the end of the list" is "at the end of the list".
+        if let to = left.lastIndex(of: "to"), to + 2 < left.count, left[to + 1] == "the", ends.contains(left[to + 2]) { left[to] = "at" }
         let rest = Array(left.dropFirst()), lists = [["na", "lista"], ["nessa", "lista"], ["nesta", "lista"], ["a", "lista"], ["to", "the", "list"], ["on", "the", "list"], ["in", "the", "list"], ["to", "this", "list"], ["nela"], ["to", "it"]]
         let ofAList = lists.first { rest.count > $0.count && Array(rest.suffix($0.count)) == $0 }.map { rest.count - $0.count }
         // "Acrescenta macarrão", "add milk": in few words, and no "adiciona 5 minutos".
@@ -585,7 +594,12 @@ public struct WritingRequest: Hashable, Sendable {
         guard let end = ofAList ?? isLast ?? atAnEnd(rest) ?? (isShort ? rest.count : nil), let what = itself(rest, 0..<end), what.count <= 12 else { return nil }
         // "Põe a música no final" may be of a player. "Pasta" is a folder in Portuguese alone.
         guard ofAList != nil || !rest[what].contains(where: { (OpenMicrophoneFilter.isOfAPage($0) || isText($0)) && !($0 == "pasta" && english.contains(verb)) }) else { return nil }
-        return ((start + 1 + what.lowerBound)..<(start + 1 + what.upperBound), !tops.isDisjoint(with: rest[end...]))
+        return (heard[start + 1 + what.lowerBound]..<heard[start + 1 + what.upperBound], !tops.isDisjoint(with: rest[end...]), ofAList != nil ? .list : whole(rest[end...]))
+    }
+    /// "No final da nota" is of all of it, "no final da lista" of the list, and "no final dela" says no more than "no final".
+    private static func whole(_ place: ArraySlice<String>) -> Added.Whole? {
+        if place.contains(where: ["lista", "listas", "list", "lists"].contains) { return .list }
+        return place.last.map { isText($0) || places.contains($0) || ["tudo", "everything"].contains($0) } == true ? .text : nil
     }
     /// Of "e café também", "and milk too" and "bota sal também", the things. Nil without one of those words, and for what may be a sentence of
     /// somebody's ("e eu também", "e comprei café"), of a day, or the end of it all ("e pronto").
@@ -602,8 +616,61 @@ public struct WritingRequest: Hashable, Sendable {
         }
         guard says, let what = itself(words, first..<first + left.count), what.count <= 8 else { return nil }
         guard !StopPhrases.isStopSaidAlone(Array(words[what])) else { return nil }
-        return words[what].contains { sentences.contains($0) || CalledByName.isPast($0) || $0.count >= 4 && $0.hasSuffix("ei") || OpenMicrophoneFilter.isOfAPage($0) || isText($0) } ? nil : what
+        // "A can of beans".
+        let isACan = what.count > 2 && words[what.lowerBound] == "can" && words[what.lowerBound + 1] == "of"
+        return words[what].dropFirst(isACan ? 1 : 0).contains { sentences.contains($0) || $0.count >= 4 && $0.hasSuffix("ei") || OpenMicrophoneFilter.isOfAPage($0) || isText($0) } ? nil : what
     }
+    /// Whether `words`, said with no verb of putting, are a thing and not a sentence: "papel higiênico", "dois quilos de arroz". "O arroz acabou", "a carne
+    /// custa caro" and "as crianças" are talk, and so is what may be: a word that agrees with "o papel" is no verb, and nobody knows of "chega".
+    static func isAThing(_ words: ArraySlice<String>) -> Bool {
+        let isTheOne = words.first.map { ["o", "a", "os", "as", "the"].contains($0) } == true, rest = Array(words.drop(while: owning.contains))
+        // "Dog food" is of the shop, and "custa dez reais" says how much.
+        guard let first = rest.first, !isSomebody(first) || !isTheOne && rest.count > 1 && ["dog", "cat", "baby", "kids", "cachorro"].contains(first), !(rest.count == 1 && remarks.contains(first)), !["muito", "muita", "tao", "bastante", "very", "really"].contains(first),
+              rest.count < 2 || isANumber(first) || !isANumber(rest[1]), !rest.contains(where: { ["tambem", "too", "also"].contains($0) }) else { return false }
+        for (index, word) in rest.enumerated() where isAVerb(word) {
+            // "Sliced bread", "a can of beans".
+            if index == 0 && rest.count > 1 && word.hasSuffix("ed") || word == "can" && index + 1 < rest.count && rest[index + 1] == "of" { continue }
+            return false
+        }
+        // "O leite" with more after it: "integral", "de coco", and no verb.
+        guard isTheOne, rest.count > 1 else { return true }
+        let more = rest.indices.dropFirst().filter { !linking.contains(rest[$0]) && !linking.contains(rest[$0 - 1]) }
+        if words.first == "the" { return !first.hasSuffix("s") && more.allSatisfy { !rest[$0].hasSuffix("s") && !["out", "up", "down", "off", "away", "over", "back", "again"].contains(rest[$0]) } }
+        return more.allSatisfy { index in ["o", "s", "l", "z", "r", "ada", "ida", "osa", "aria"].contains(where: rest[index].hasSuffix) && !rest[index].hasSuffix("mos") }
+    }
+    private static func isANumber(_ word: String) -> Bool { numbers.contains(word) || word.first?.isNumber == true }
+    private static let owning: Set<String> = ["o", "a", "os", "as", "the", "meu", "minha", "meus", "minhas", "seu", "sua", "seus", "suas", "teu", "tua", "nosso", "nossa", "my", "your", "our", "his", "her", "their"]
+    private static func isAVerb(_ word: String) -> Bool {
+        word != "s" && DictatedWords.verbs.contains(word) || CalledByName.isPast(word) && !["fava", "favas", "guava"].contains(word) || irregular.contains(word)
+    }
+    private static let irregular: Set<String> = [
+        "ran", "broke", "left", "quit", "sold", "said", "told", "found", "spent", "froze", "woke", "slept", "ate", "drank", "bought", "brought", "thought", "forgot", "threw", "hurt", "spoke", "wrote", "drove", "rang", "stole", "blew",
+        "flew", "knew", "met", "paid", "sent", "wore",
+    ]
+    /// "As crianças", "o pessoal", "dad": who may come too.
+    private static func isSomebody(_ word: String) -> Bool {
+        [word, word.hasSuffix("s") ? String(word.dropLast()) : word].contains { OpenMicrophoneFilter.family.contains($0) || OpenMicrophoneFilter.vocatives.contains($0) || people.contains($0) }
+    }
+    private static let people: Set<String> = [
+        "familia", "turma", "povo", "amigo", "amiga", "colega", "chefe", "professor", "professora", "neto", "neta", "sobrinho", "sobrinha", "cunhado", "cunhada", "genro", "nora", "moca", "moco", "rapaz", "visita", "pais",
+        "family", "friend", "boss", "teacher", "boy", "girl", "guy", "people", "folk", "everybody", "everyone", "somebody", "someone", "nephew", "niece", "cousin",
+    ]
+    /// What is told of a thing, said alone: "e caro", "and far".
+    private static let remarks: Set<String> = [
+        "caro", "cara", "barato", "barata", "longe", "perto", "bom", "boa", "otimo", "otima", "ruim", "lindo", "linda", "bonito", "bonita", "feio", "feia", "certo", "errado", "facil", "dificil", "cedo", "tarde", "rapido", "devagar", "gostoso",
+        "gostosa", "legal", "triste", "feliz", "expensive", "cheap", "far", "close", "good", "great", "nice", "bad", "right", "wrong", "easy", "hard", "early", "late", "fast", "slow", "cool", "fun",
+    ]
+    private static let linking: Set<String> = ["de", "do", "da", "dos", "das", "com", "sem", "em", "no", "na", "para", "pra", "pro", "ao", "of", "with", "for", "without"]
+    /// Whether words that begin with "e", right after something went in a list, only tell something: "e aí ele foi", "e a carne é cara".
+    static func isTalk(_ words: [String]) -> Bool {
+        let left = opened(words).words
+        guard left.count < words.count, !Set(words.prefix(words.count - left.count)).isDisjoint(with: ["e", "and"]) else { return false }
+        let subject = left.drop(while: owning.contains).first
+        // "Mais café" and "um pão" may go in it: the model tells.
+        guard left.first.map({ indefinite.contains($0) || another.contains($0) }) != true else { return false }
+        return left.contains(where: sentences.contains) || left.contains { isAVerb($0) || speakers.contains($0) } || left.dropLast().contains { ["tambem", "too", "also"].contains($0) } && left.first != "tambem" && left.first != "also" || subject.map(isSomebody) == true
+    }
+    private static let speakers: Set<String> = ["eu", "ele", "ela", "eles", "elas", "gente", "voce", "voces", "vc", "i", "he", "she", "we", "they", "you"]
     /// They are in what people tell and ask, and in the name of nothing that goes in a list.
     private static let sentences: Set<String> = [
         "eu", "voce", "vc", "ele", "ela", "eles", "elas", "nos", "gente", "me", "te", "se", "que", "quem", "qual", "quando", "onde", "como", "quanto", "porque", "nao", "sim", "so", "mais", "menos", "tudo", "nada", "assim",
@@ -616,9 +683,27 @@ public struct WritingRequest: Hashable, Sendable {
         var (start, end) = (item.lowerBound, item.upperBound)
         while start < end, around.contains(words[start]) || ["o", "a", "os", "as", "the", "some"].contains(words[start]) { start += 1 }
         while start < end, around.contains(words[end - 1]) { end -= 1 }
-        guard start < end, ![definite, indefinite, pointers, another, function, toMakeOut].contains(where: { $0.contains(words[start]) }), !isAGoodbye(Array(words[start..<end])) else { return nil }
-        return start..<end
+        // "Uma dúzia de ovos" says how much, and "um coração" what to draw.
+        let isAMeasure = end - start > 3 && measures.contains(words[start + 1]) && ["de", "of"].contains(words[start + 2])
+        guard start < end, isAMeasure || ![definite, indefinite, pointers, another, function, toMakeOut].contains(where: { $0.contains(words[start]) }) else { return nil }
+        let thing = Array(words[start..<end])
+        return isAGoodbye(thing) || isToSomebody(thing) ? nil : start..<end
     }
+    private static let measures: Set<String> = [
+        "quilo", "duzia", "litro", "pacote", "caixa", "lata", "garrafa", "pote", "saco", "maco", "cabeca", "barra", "fatia", "metro", "grama", "pound", "dozen", "gallon", "bottle", "bag", "box", "can", "jar", "loaf", "pack", "bunch", "carton",
+    ]
+    /// "Te amo", "me avisa", "call me", "take care": words of somebody to somebody. "Me matricular na academia" and "ligar pra ela" are things to do.
+    static func isToSomebody(_ words: [String]) -> Bool {
+        guard let first = words.first else { return false }
+        if ["me", "se", "te"].contains(first), words.count > 1 { return !SearchSites.isInfinitive(words[1]) }
+        if words.starts(with: ["take", "care"]) || words.starts(with: ["all", "the", "best"]) { return words.dropFirst(2).first != "of" }
+        if words.count < 3, first == "best" || first == "talk" { return true }
+        return first == "nos" || feeling.contains(first) || words.last == "love" || words.contains { told.contains($0) }
+    }
+    private static let feeling: Set<String> = [
+        "fica", "fique", "fiquem", "amo", "sinto", "espero", "esperamos", "conto", "contamos", "estamos", "tamo", "tamos", "desculpa", "desculpe", "desculpem", "perdao", "stay", "keep", "sorry", "yours", "looking", "have",
+    ]
+    private static let told: Set<String> = ["te", "ti", "mim", "voce", "voces", "vc", "vcs", "eu", "comigo", "contigo", "deus", "you", "me", "us", "we", "i", "god"]
     /// "Obrigado", "um abraço", "bom dia", "por favor", "best regards": what is said to somebody, and no thing.
     static func isAGoodbye(_ text: String) -> Bool { isAGoodbye(TextNormalizer.words(TextNormalizer.normalize(text))) }
     private static func isAGoodbye(_ words: [String]) -> Bool {
@@ -634,6 +719,7 @@ public struct WritingRequest: Hashable, Sendable {
     ]
     private static let courtesies: Set<String> = [
         "obrigado", "obrigada", "obrigados", "obrigadas", "obg", "valeu", "vlw", "grato", "grata", "gratos", "agradeco", "agradecido", "agradecida", "abraco", "abracos", "abs", "beijo", "beijos", "bjs", "bjo", "att",
+        "abracao", "beijao", "saudade", "saudades", "aguardo", "hugs", "kisses",
         "atenciosamente", "cordialmente", "respeitosamente", "saudacoes", "tchau", "adeus", "parabens", "favor", "carinhosamente",
         "thanks", "thank", "thx", "cheers", "regards", "sincerely", "bye", "goodbye", "congrats", "congratulations", "xoxo", "please",
     ]
@@ -1058,13 +1144,19 @@ extension FastPathEngine {
         guard !text.contains("?"), writing(in: text, afterText: true) == nil else { return nil }
         let heard = LiveSpeechTokens(withoutTheCall(text))
         let added = WritingRequest.added(heard.words)
-        guard let (what, isAtTheTop) = added ?? (goingOn ? WritingRequest.oneMore(heard.words) : nil).map({ ($0, false) }) else { return nil }
+        guard let (what, isAtTheTop, whole) = added ?? (goingOn ? WritingRequest.oneMore(heard.words) : nil).map({ ($0, false, nil) }) else { return nil }
         var items: [String] = [], start = what.lowerBound
+        // "A carne é cara": no "e".
+        guard !what.contains(where: { Self.isBeing(heard, at: $0) }) else { return nil }
         for index in what {
-            let joins = ["e", "and"].contains(heard.words[index]), isLast = index + 1 == what.upperBound || heard.tokens[index].punctuationAfter
+            let joins = ["e", "and"].contains(heard.words[index]) && !(index + 1 < heard.words.count && heard.words[index + 1] == "mail"), isLast = index + 1 == what.upperBound || heard.tokens[index].punctuationAfter
             if joins || isLast {
                 if start < index || !joins {
-                    guard let item = WritingRequest.itself(heard.words, start..<(joins ? index : index + 1)) else { return nil }
+                    let words = start..<(joins ? index : index + 1)
+                    // "E as crianças também vêm": with no verb of putting, only a thing goes in.
+                    let articles = heard.words.contains("and") ? ["the"] : ["o", "a", "os", "as", "the"]
+                    let from = words.lowerBound - (words.lowerBound > 0 && articles.contains(heard.words[words.lowerBound - 1]) ? 1 : 0)
+                    guard let item = WritingRequest.itself(heard.words, words), added != nil || WritingRequest.isAThing(heard.words[from..<item.upperBound]) else { return nil }
                     items.append(heard.text(of: item))
                 }
                 start = index + 1
@@ -1073,8 +1165,22 @@ extension FastPathEngine {
         // "E liga a luz" is an order of its own.
         guard added != nil || items.allSatisfy({ CalledByName.reading(of: $0, paused: true) != .request }) else { return nil }
         var asked = WritingRequest(kind: .remake, namesText: false)
-        (asked.isOfAPart, asked.added) = (true, .init(items: items, isAtTheTop: isAtTheTop))
+        (asked.isOfAPart, asked.added) = (true, .init(items: items, isAtTheTop: isAtTheTop, whole: whole))
         return asked
+    }
+    /// Whether `text`, said with no name right after `earlier` had something put in a list, only tells something of somebody or of a thing.
+    public func isTalk(_ text: String, after earlier: String) -> Bool {
+        guard !text.contains("?"), addition(in: "e sal", after: earlier) != nil, writing(in: text, afterText: true) == nil, CalledByName.reading(of: text, paused: true) != .request else { return false }
+        let heard = LiveSpeechTokens(text)
+        guard ["e", "and"].contains(heard.words.first) else { return false }
+        // "E a Bia também": a name with its article is of somebody.
+        let isOfSomebody = heard.words.indices.dropFirst(2).first.map { ["o", "a"].contains(heard.words[$0 - 1]) && heard.text(of: $0..<$0 + 1).first?.isUppercase == true } == true
+        // What looks like one more thing and may be none is left alone too.
+        return isOfSomebody || WritingRequest.isTalk(heard.words) || WritingRequest.oneMore(heard.words) != nil && addition(in: text, after: earlier) == nil || heard.words.indices.contains { Self.isBeing(heard, at: $0) }
+    }
+    /// "É", "está" and "vêm" lose their accent with the rest of the words.
+    private static func isBeing(_ heard: LiveSpeechTokens, at index: Int) -> Bool {
+        ["\u{E9}", "est\u{E1}", "t\u{E1}", "est\u{E3}o", "v\u{EA}m", "t\u{EA}m"].contains(heard.text(of: index..<index + 1).lowercased().precomposedStringWithCanonicalMapping)
     }
 
     /// The words without the assistant's name in front, as they were said.

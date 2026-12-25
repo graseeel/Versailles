@@ -20,6 +20,8 @@ public struct ListInText: Hashable, Sendable {
     private var isNamed = false
     /// More marks are further down with no blank line between them, or other words right under it.
     private var isParted = false, isFollowed = false
+    /// Where it is in the text, in UTF-16 units, and whether the cursor is in it.
+    public private(set) var place = 0..<0, isHere = false
 
     /// The one that is meant. `place`: what is selected in `text`, or where the cursor is, in UTF-16 units; nil when nobody knows.
     public init?(_ text: String, near place: Range<Int>? = nil) {
@@ -27,6 +29,18 @@ public struct ListInText: Hashable, Sendable {
         let units = Array(text.utf16)
         list.before = String(decoding: units[..<meant.place.lowerBound], as: UTF16.self) + list.before
         list.after += String(decoding: units[meant.place.upperBound...], as: UTF16.self)
+        (list.place, list.isHere) = (meant.place, place.map { meant.holds($0) || !$0.isEmpty && $0.clamped(to: meant.place) == meant.place } == true)
+        self = list
+    }
+
+    /// The one that is all of `own`, a stretch of `text` that whoever asks knows to be a list, whatever is around it.
+    public init?(in text: String, at own: Range<Int>, near place: Range<Int>? = nil) {
+        let units = Array(text.utf16)
+        guard own.upperBound <= units.count, var list = Self(String(decoding: units[own], as: UTF16.self)) else { return nil }
+        list.before = String(decoding: units[..<own.lowerBound], as: UTF16.self) + list.before
+        list.after += String(decoding: units[own.upperBound...], as: UTF16.self)
+        let under = Self.lines(of: text).first { $0.place.lowerBound > own.upperBound }.flatMap { $0.isBlank ? $0.place : nil }
+        (list.place, list.isHere) = (own, place.map { Found(place: own, list: nil, next: under).holds($0) } == true)
         self = list
     }
 
@@ -62,9 +76,25 @@ public struct ListInText: Hashable, Sendable {
             if there.isEmpty, !place.isEmpty { there = lists.filter { place.clamped(to: $0.place) == $0.place } }
             // Commas in a letter that has a list too may be only commas.
             if !there.isEmpty { return there.count == 1 && (there[0].isSure || lists.count == 1) ? there[0] : nil }
+            if linesOfTheirs(in: text, around: place) != nil { return nil }
         }
         let sure = lists.filter(\.isSure)
         return sure.count == 1 ? sure[0] : nil
+    }
+
+    /// The short lines with no mark that `place` is among, one under the other, or on the empty one below them: what they write there may be a list too.
+    /// A greeting, a goodbye with a name under it, and a line that goes on in the next one are none.
+    public static func linesOfTheirs(in text: String, around place: Range<Int>) -> Range<Int>? {
+        let lines = lines(of: text)
+        for block in runs(of: lines.indices.filter { !lines[$0].isBlank && !lines[$0].hasMark }) where block.count > 1 {
+            let whole = lines[block.lowerBound].place.lowerBound..<lines[block.upperBound - 1].place.upperBound
+            let next = block.upperBound < lines.count && lines[block.upperBound].isBlank ? lines[block.upperBound].place : nil
+            guard Found(place: whole, list: nil, next: next).holds(place) else { continue }
+            return lines[block].allSatisfy { line in
+                line.item.split(whereSeparator: \.isWhitespace).count <= 8 && line.item.last.map { !",:;?".contains($0) } == true && !WritingRequest.isAGoodbye(line.item)
+            } ? whole : nil
+        }
+        return nil
     }
 
     // MARK: - Reading
@@ -298,9 +328,9 @@ public struct ListInText: Hashable, Sendable {
     public func has(_ things: [String]) -> Bool { !Set(items.map(Self.plain)).isDisjoint(with: things.map(Self.plain)) }
 
     /// All of the text, with `new` at the end of the list, or at its start: "…, leite e macarrão.", or one more line. Nil when it has one of them
-    /// already: then it may be where they want it to go.
-    public func adding(_ new: [String], atTheTop: Bool = false) -> String? {
-        guard !new.isEmpty, !new.contains(where: { Self.plain($0).isEmpty }), !has(new), atTheTop || !mayEndForAll else { return nil }
+    /// already: then it may be where they want it to go. Nil too when that may not be the end they say, `of` a whole text or of a list.
+    public func adding(_ new: [String], atTheTop: Bool = false, of whole: WritingRequest.Added.Whole? = nil) -> String? {
+        guard !new.isEmpty, !new.contains(where: { Self.plain($0).isEmpty }), !has(new), atTheTop || !mayEndForAll, isItsEnd(atTheTop: atTheTop, of: whole) else { return nil }
         var list = self
         if atTheTop {
             switch lead {
@@ -325,6 +355,26 @@ public struct ListInText: Hashable, Sendable {
             list.marks = Self.numbered(atTheTop ? added.map { _ in Self.unticked(marks[0]) } + marks : marks + added.map { _ in Self.unticked(marks[marks.count - 1]) }, from: marks[0])
         }
         return list.text
+    }
+
+    /// Whether the end they say is this one. That of the text is, with nothing past the list and no more than a title over it; "no final" alone is
+    /// where the cursor is in it, and with only a goodbye below.
+    private func isItsEnd(atTheTop: Bool, of whole: WritingRequest.Added.Whole?) -> Bool {
+        let above = Self.lines(of: before).filter { !$0.isBlank }.map(\.item), below = Self.lines(of: after).filter { !$0.isBlank }.map(\.item)
+        switch whole {
+        case .list?: return true
+        case .text? where atTheTop: return above.isEmpty && head.isEmpty
+        case .text?: return below.isEmpty && (above.isEmpty || above.count == 1 && !isNamed)
+        case nil: return isHere || (atTheTop ? above.allSatisfy(WritingRequest.isAGoodbye) : Self.areAGoodbye(below))
+        }
+    }
+    /// "Obrigado", with who writes under it, or only who writes.
+    private static func areAGoodbye(_ lines: [String]) -> Bool {
+        guard let first = lines.first else { return true }
+        let words = lines.map { $0.split(whereSeparator: \.isWhitespace) }
+        if WritingRequest.isAGoodbye(first) { return lines.count <= 6 && words[0].count <= 10 && zip(words, lines).dropFirst().allSatisfy { $0.count <= 5 && !$1.contains(":") } }
+        return lines.count == 1 && words[0].count <= 3 && !first.contains(where: { ".:;,!?".contains($0) || $0.isNumber }) && words[0].allSatisfy { $0.first?.isUppercase == true }
+            && !isInfinitive(TextNormalizer.normalize(String(words[0][0])))
     }
 
     private static func plain(_ item: String) -> String { TextNormalizer.words(TextNormalizer.normalize(item)).joined(separator: " ") }

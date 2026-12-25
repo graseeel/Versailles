@@ -162,8 +162,6 @@ extension WindowsSessionAssembly {
     struct TestHooks: Sendable {
         /// Decides and plans in the place of the providers of Settings. Who hears is still theirs.
         var registry: ProviderRegistry?
-        /// The whole router, for a test that proves the session connection without a model.
-        var router: (any TurnRouter)?
         /// In the place of the saved one, which stays as it is.
         var configuration: ProvidersConfiguration?
         /// The voice on this computer, even turned off in Settings, and nobody in its place when it fails.

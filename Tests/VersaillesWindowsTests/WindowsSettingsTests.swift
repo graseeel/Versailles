@@ -74,7 +74,7 @@ struct Bench {
     var speech: ConfiguredProvider? { (try? store.load()).flatMap(WindowsProviderForm.speech) }
 }
 
-private extension SettingsLine {
+extension SettingsLine {
     var id: String? {
         switch self {
         case let .toggle(id, _, _), let .option(id, _, _, _, _, _, _, _), let .list(id, _, _, _), let .text(id, _, _, _), let .secret(id, _, _),
@@ -102,7 +102,7 @@ private extension SettingsLine {
         let lines = await bench.settings.lines
         #expect(lines.compactMap { if case let .page(section, _, _) = $0 { section } else { nil } } == SettingsSection.allCases)
         let texts = SettingsLine.encode(lines).replacingOccurrences(of: "Português", with: "")
-        for word in ["Mac", "Cmd", "Safari", "Finder", "Ajustes", "System Settings", "Trash", "app Senhas"] { #expect(!texts.contains(word), "\(word)") }
+        #expect(MacWords.found(in: texts) == [])
         #expect(texts.contains { "ãçéêíóõú".contains($0) } == (language == "pt-BR"), "a text is in one language only")
     }
 
@@ -122,6 +122,7 @@ private extension SettingsLine {
             "theme": { PillThemeSettings.load(from: $0.defaults).theme.rawValue },
             "privacy.history": { PrivacySettings.isUsingBrowserHistory(in: $0.defaults) ? "1" : "0" },
         ]
+        read["confirm.withoutShortcut"] = { UserDefaultsConfirmationPreferencesStore(defaults: $0.defaults).load().asksWithoutShortcut ? "1" : "0" }
         for category in ConfirmationCategory.allCases {
             read["confirm.\(category.rawValue)"] = { UserDefaultsConfirmationPreferencesStore(defaults: $0.defaults).load().asks(before: category) ? "1" : "0" }
         }
@@ -143,7 +144,10 @@ private extension SettingsLine {
             await bench.settings.take("\(id)\t\(value)")
             let (after, has) = (await bench.settings.lines, Self.read.mapValues { $0(bench) })
             #expect(has == had.merging([id: value]) { $1 }, "\(id)")
-            #expect(before.count == after.count && zip(before, after).allSatisfy { $0 == $1 || $0.id == id }, "\(id)")
+            // There is something to restore now, and "Enviar ou publicar" holds the line below it: `WindowsConfirmationsPageTests`.
+            let isAlone = zip(before, after).allSatisfy { $0 == $1 || [id, "confirm.restore"].contains($0.id) }
+            #expect(before.count == after.count && (isAlone || id == "confirm.sendOrPublish"), "\(id)")
+            if case let .toggle(_, on, _) = line { await bench.settings.take("\(id)\t\(on ? "1" : "0")") }
         }
         #expect(changed == Set(Self.read.keys), "the table has what the window has")
     }

@@ -61,15 +61,21 @@ func hiddenRects() -> [Rect] {
 }
 
 /// Asked of all at the same time: each is another program, which takes from 1 to 250 ms.
+/// The reader stops at 64 fields: a full list means the rest would go unpainted, so the whole window is covered.
 func passwordFields(in windows: [HWND]) -> [Rect] {
     let asked = windows.map { UInt(bitPattern: $0) }, lock = NSLock()
     nonisolated(unsafe) var found: [Rect] = []
     DispatchQueue.concurrentPerform(iterations: asked.count) { index in
         var numbers = [Double](repeating: 0, count: 4 * 64)
         let count = Int(versailles_uia_password_rects(asked[index], &numbers, 64))
-        lock.withLock {
-            found += (0..<count).map { Rect(x: numbers[4 * $0], y: numbers[4 * $0 + 1], width: numbers[4 * $0 + 2], height: numbers[4 * $0 + 3]) }
+        var rects = (0..<count).map { Rect(x: numbers[4 * $0], y: numbers[4 * $0 + 1], width: numbers[4 * $0 + 2], height: numbers[4 * $0 + 3]) }
+        if count >= 64, let window = HWND(bitPattern: asked[index]) {
+            var frame = RECT()
+            if GetWindowRect(window, &frame) {
+                rects.append(Rect(x: Double(frame.left), y: Double(frame.top), width: Double(frame.right - frame.left), height: Double(frame.bottom - frame.top)))
+            }
         }
+        lock.withLock { found += rects }
     }
     return found
 }
@@ -152,6 +158,7 @@ final class ScreenPixels {
     let dc: HDC
     private let bitmap: HBITMAP
     private let bytes: UnsafeMutableRawPointer
+    var takenWithGraphics = false
     var buffer: UnsafeRawBufferPointer { UnsafeRawBufferPointer(start: bytes, count: Int(width) * Int(height) * 4) }
 
     init(_ frame: RECT) throws {
@@ -181,12 +188,30 @@ final class ScreenPixels {
     }
 
     func takeScreen() throws {
+        takenWithGraphics = false
         guard let screen = GetDC(nil) else { throw VersaillesError.system(operation: "capture.getDC", code: lastWin32Error()) }
         defer { _ = ReleaseDC(nil, screen) }
         guard BitBlt(dc, 0, 0, width, height, screen, frame.left, frame.top, DWORD(SRCCOPY)) else {
             throw VersaillesError.system(operation: "capture.bitBlt", code: lastWin32Error())
         }
         _ = GdiFlush()
+    }
+
+    /// Windows.Graphics.Capture, when it answers in time. False: the caller uses BitBlt.
+    func takeGraphics(timeoutMs: Int32 = 300) -> Bool {
+        var captured: UnsafeMutablePointer<UInt8>?, capturedWidth: Int32 = 0, capturedHeight: Int32 = 0
+        let status = versailles_win_capture_monitor(frame.left, frame.top, timeoutMs, &captured, &capturedWidth, &capturedHeight)
+        defer { versailles_win_free(captured) }
+        guard status == 0, let captured, capturedWidth == width, capturedHeight == height else { return false }
+        bytes.copyMemory(from: captured, byteCount: Int(width) * Int(height) * 4)
+        takenWithGraphics = true
+        return true
+    }
+
+    func take(preferGraphics: Bool, graphicsOnly: Bool) throws {
+        if preferGraphics, takeGraphics() { return }
+        if graphicsOnly { throw VersaillesError.system(operation: "capture.graphics", code: 0) }
+        try takeScreen()
     }
 
     /// Only the window's own content: what is over it on the screen is not in the picture. When Windows refuses there is no
@@ -260,6 +285,23 @@ final class ScreenPixels {
     }
 }
 
+/// Which way the last picture was taken.
+enum CaptureWay: String, Sendable {
+    case graphics
+    case gdi
+}
+
+/// Where the time of the last picture went, in milliseconds.
+struct CaptureTiming: Sendable {
+    var way: CaptureWay
+    var windows: Double
+    var capture: Double
+    var paint: Double
+    var reduce: Double
+    var encode: Double
+    var total: Double { windows + capture + paint + reduce + encode }
+}
+
 /// Pictures of the screen. Points are pixels: the frame has the size of the display, and `scale` is how many of them each pixel
 /// of the encoded image stands for. What must not be seen (`hidden`) is painted over before anything else is done with it.
 public final class WindowsScreenSource: ScreenSource, @unchecked Sendable {
@@ -267,9 +309,17 @@ public final class WindowsScreenSource: ScreenSource, @unchecked Sendable {
     private var activity: CaptureActivity = .idle
     private var nextFrameID: UInt64 = 1
     private let away: @Sendable () -> ScreenOutOfReach?
+    /// Nil: Graphics Capture when it answers, otherwise BitBlt.
+    var forcedWay: CaptureWay?
+    /// Called after the picture and before the second list of windows, so a test can move a password window.
+    var afterThePicture: (() -> Void)?
+    private(set) var lastWay: CaptureWay = .gdi
+    private(set) var lastTiming = CaptureTiming(way: .gdi, windows: 0, capture: 0, paint: 0, reduce: 0, encode: 0)
 
     public convenience init() { self.init(outOfReach: ScreenOutOfReach.now) }
     init(outOfReach: @escaping @Sendable () -> ScreenOutOfReach?) { away = outOfReach }
+
+    deinit { versailles_win_capture_close() }
 
     public var outOfReach: ScreenOutOfReach? { away() }
 
@@ -311,7 +361,10 @@ public final class WindowsScreenSource: ScreenSource, @unchecked Sendable {
                     continuation.finish(throwing: error)
                 }
             }
-            continuation.onTermination = { _ in task.cancel() }
+            continuation.onTermination = { _ in
+                task.cancel()
+                versailles_win_capture_close()
+            }
         }
     }
 
@@ -337,23 +390,45 @@ public final class WindowsScreenSource: ScreenSource, @unchecked Sendable {
         }
         let display = displays[index]
         let pixels = try ScreenPixels(RECT(left: display.left, top: display.top, right: display.left + display.width, bottom: display.top + display.height))
+        var windowsMs = 0.0, captureMs = 0.0, paintMs = 0.0
+        let listed = ContinuousClock.now
         let before = shownWindows()
+        let beforeHidden = hidden(among: before, excludeOwnWindows: config.excludeOwnWindows)
+        let beforeSecrets = passwordFields(in: beforeHidden.toAsk)
+        windowsMs += Self.ms(listed)
         let own = config.excludeOwnWindows ? before.filter { $0.app.pid == OwnWindows.process }.map(\.handle) : []
+        let captureStarted = ContinuousClock.now
         let absent = try OwnWindows.leftOut(own) { absent in
-            try pixels.takeScreen()
+            try pixels.take(preferGraphics: forcedWay != .gdi, graphicsOnly: forcedWay == .graphics)
+            lock.withLock { lastWay = pixels.takenWithGraphics ? .graphics : .gdi }
             return absent
         }
+        captureMs = Self.ms(captureStarted)
+        afterThePicture?()
         // A picture of the lock, or of nothing.
         if let reason = outOfReach { throw reason }
+        let paintStarted = ContinuousClock.now
         let after = hidden(among: shownWindows(), absent: absent, excludeOwnWindows: config.excludeOwnWindows)
-        pixels.paint(hidden(among: before, absent: absent, excludeOwnWindows: config.excludeOwnWindows).rects
-            + after.rects + passwordFields(in: after.toAsk))
+        pixels.paint(beforeHidden.rects + after.rects + beforeSecrets + passwordFields(in: after.toAsk))
         if config.showsCursor { pixels.drawCursor() }
+        paintMs = Self.ms(paintStarted)
+        lock.withLock {
+            lastTiming = CaptureTiming(way: lastWay, windows: windowsMs, capture: captureMs, paint: paintMs, reduce: 0, encode: 0)
+        }
         return (pixels, DisplayID(rawValue: UInt32(index + 1)))
     }
 
     private func frame(of pixels: ScreenPixels, display: DisplayID, maxDimension: Int, format: CaptureFormat, changeRatio: Double? = nil) throws -> ScreenFrame {
-        let image = try pixels.reduced(maxDimension: maxDimension).encoded(format)
+        let reduceStarted = ContinuousClock.now
+        let small = try pixels.reduced(maxDimension: maxDimension)
+        let reduceMs = Self.ms(reduceStarted)
+        let encodeStarted = ContinuousClock.now
+        let image = small.encoded(format)
+        let encodeMs = Self.ms(encodeStarted)
+        lock.withLock {
+            lastTiming.reduce = reduceMs
+            lastTiming.encode = encodeMs
+        }
         let id = lock.withLock { () -> UInt64 in
             defer { nextFrameID += 1 }
             return nextFrameID
@@ -373,6 +448,7 @@ public final class WindowsScreenSource: ScreenSource, @unchecked Sendable {
     /// this so a provider never receives the rest of the monitor.
     public func captureWindow(pid: Int32, maxDimension: Int, format: CaptureFormat = .png) throws -> ScreenFrame {
         if let reason = outOfReach { throw reason }
+        guard pid != OwnWindows.process else { throw VersaillesError.invalidInput("capture.window") }
         guard let window = largestVisibleWindow(pid: pid) else { throw VersaillesError.system(operation: "capture.window", code: 0) }
         let displays = collectDisplays(), center = window.frame.center
         let index = displays.firstIndex { display in
@@ -391,5 +467,10 @@ public final class WindowsScreenSource: ScreenSource, @unchecked Sendable {
     private static func changeRatio(_ previous: [UInt8], _ current: [UInt8]) -> Double {
         guard previous.count == current.count, !current.isEmpty else { return 1 }
         return Double(zip(previous, current).count { $0 != $1 }) / Double(current.count)
+    }
+
+    private static func ms(_ start: ContinuousClock.Instant) -> Double {
+        let t = start.duration(to: .now)
+        return Double(t.components.seconds) * 1000 + Double(t.components.attoseconds) / 1e15
     }
 }

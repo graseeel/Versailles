@@ -76,6 +76,51 @@ private final class PasswordFieldWindow: @unchecked Sendable {
     }
 
     func close() { PostMessageW(window, UINT(WM_CLOSE), 0, 0) }
+
+    func move(to x: Int32, _ y: Int32) {
+        _ = SetWindowPos(window, nil, x, y, 0, 0, UINT(SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE))
+        DwmFlush()
+    }
+}
+
+/// Sixty-five password fields: one more than the reader returns.
+private final class ManyPasswordFields: @unchecked Sendable {
+    private(set) var window: HWND?
+    private(set) var fields: [HWND] = []
+
+    init() {
+        let ready = DispatchSemaphore(value: 0)
+        Thread.detachNewThread { [self] in
+            wideString("VersaillesTestManyPasswords").withUnsafeBufferPointer { name in
+                var kind = WNDCLASSW()
+                kind.lpszClassName = name.baseAddress
+                kind.hInstance = GetModuleHandleW(nil)
+                kind.hbrBackground = CreateSolidBrush(0x00FF_00FF)
+                kind.lpfnWndProc = { window, message, wide, long in
+                    if message == UINT(WM_DESTROY) { PostQuitMessage(0) }
+                    return DefWindowProcW(window, message, wide, long)
+                }
+                RegisterClassW(&kind)
+                window = CreateWindowExW(DWORD(WS_EX_TOPMOST | WS_EX_NOACTIVATE | WS_EX_TOOLWINDOW), name.baseAddress, nil,
+                                         DWORD(WS_POPUP) | DWORD(WS_VISIBLE), 40, 10, 180, 11 * 65 + 8, nil, nil, GetModuleHandleW(nil), nil)
+                wideString("Edit").withUnsafeBufferPointer { edit in
+                    for index in 0..<65 {
+                        if let field = CreateWindowExW(0, edit.baseAddress, wideString("x"),
+                                                       DWORD(WS_CHILD | WS_VISIBLE | ES_PASSWORD | ES_AUTOHSCROLL),
+                                                       4, Int32(4 + index * 11), 170, 10, window, nil, GetModuleHandleW(nil), nil) {
+                            fields.append(field)
+                        }
+                    }
+                }
+            }
+            ready.signal()
+            var message = MSG()
+            while GetMessageW(&message, nil, 0, 0) { DispatchMessageW(&message) }
+        }
+        ready.wait()
+    }
+
+    func close() { PostMessageW(window, UINT(WM_CLOSE), 0, 0) }
 }
 
 /// Not so in a service, which is what a connection from another computer runs the suites as.
@@ -244,6 +289,13 @@ struct WindowsScreenSourceTests {
         await #expect(throws: reason) { try await WindowsScreenSource(outOfReach: { asked.next() > 1 ? reason : nil }).capture(config) }
     }
 
+    /// The model's picture of one window is never a window of Versailles.
+    @Test func aWindowOfVersaillesIsRefusedAsAScopedPicture() {
+        #expect(throws: VersaillesError.invalidInput("capture.window")) {
+            try WindowsScreenSource(outOfReach: { nil }).captureWindow(pid: OwnWindows.process, maxDimension: 512)
+        }
+    }
+
     /// On a desktop the person can see, nothing is in the way.
     @Test(.enabled(if: hasScreen)) func aDesktopInReachHasNoReason() {
         #expect(ScreenOutOfReach.now() == nil)
@@ -260,6 +312,7 @@ struct WindowsScreenSourceTests {
     }
 
     private func isPainted(_ pixels: ScreenPixels, _ x: Int, _ y: Int) -> Bool {
+        guard x >= 0, y >= 0, x < Int(pixels.width), y < Int(pixels.height) else { return false }
         let first = (y * Int(pixels.width) + x) * 4
         return Array(pixels.buffer[first..<first + 3]) == [0x1C, 0x18, 0x18]
     }
@@ -289,6 +342,47 @@ struct WindowsScreenSourceTests {
         #expect(colour[0] < 40 && colour[1] < 40 && colour[2] < 40, "\(maxDimension): \(colour)")
     }
 
+    /// The window moved after the picture: both places of the field stay covered.
+    @Test(.enabled(if: hasScreen)) func aPasswordFieldThatMovedAfterThePictureIsStillPainted() throws {
+        let box = PasswordFieldWindow(), source = WindowsScreenSource(outOfReach: { nil })
+        defer { box.close() }
+        let field = try #require(box.field)
+        var first = RECT()
+        try #require(GetWindowRect(field, &first))
+        let was = (x: Int(first.left + first.right) / 2, y: Int(first.top + first.bottom) / 2)
+        var ready = false
+        for _ in 0..<50 {
+            let pixels = try source.take(captureConfig(format: .png, excludeOwnWindows: false)).0
+            if isPainted(pixels, was.x - Int(pixels.frame.left), was.y - Int(pixels.frame.top)) { ready = true; break }
+            DwmFlush()
+        }
+        try #require(ready)
+        source.afterThePicture = { box.move(to: 400, 300) }
+        let pixels = try source.take(captureConfig(format: .png, excludeOwnWindows: false)).0
+        var now = RECT()
+        try #require(GetWindowRect(field, &now))
+        let moved = (x: Int(now.left + now.right) / 2, y: Int(now.top + now.bottom) / 2)
+        #expect(isPainted(pixels, was.x - Int(pixels.frame.left), was.y - Int(pixels.frame.top)), "the place it had in the picture")
+        #expect(isPainted(pixels, moved.x - Int(pixels.frame.left), moved.y - Int(pixels.frame.top)), "the place it has now")
+    }
+
+    /// The reader stops at 64 fields: the 65th would otherwise go to the model.
+    @Test(.enabled(if: hasScreen)) func aWindowWithMorePasswordFieldsThanTheReaderKeepsIsPaintedWhole() throws {
+        let box = ManyPasswordFields(), source = WindowsScreenSource(outOfReach: { nil })
+        defer { box.close() }
+        let last = try #require(box.fields.last)
+        var frame = RECT()
+        try #require(GetWindowRect(last, &frame))
+        let middle = (x: Int(frame.left + frame.right) / 2, y: Int(frame.top + frame.bottom) / 2)
+        var painted = false
+        for _ in 0..<80 {
+            let pixels = try source.take(captureConfig(format: .png, excludeOwnWindows: false)).0
+            if isPainted(pixels, middle.x - Int(pixels.frame.left), middle.y - Int(pixels.frame.top)) { painted = true; break }
+            DwmFlush()
+        }
+        #expect(painted)
+    }
+
     /// The part is given on the screen, and the picture may be of another display.
     @Test(arguments: [0, -1280] as [Int32])
     func onlyThatPartIsPainted(corner: Int32) throws {
@@ -296,6 +390,58 @@ struct WindowsScreenSourceTests {
         let start = Double(corner)
         pixels.paint([Rect(x: start + 1.2, y: start + 1, width: 1.2, height: 2)])
         for y in 0..<4 { for x in 0..<4 { #expect(isPainted(pixels, x, y) == ((1...2).contains(x) && (1...2).contains(y)), "\(x) \(y)") } }
+    }
+
+    // MARK: The two ways of taking the picture
+
+    /// BitBlt always works on this machine. Graphics Capture is tried, and the automatic choice falls back when it cannot.
+    @Test(.enabled(if: hasScreen)) func bothWaysTakeAPictureAndSayWhichAndHowLong() async throws {
+        let gdi = WindowsScreenSource(outOfReach: { nil })
+        gdi.forcedWay = .gdi
+        let gdiFrame = try await gdi.capture(captureConfig(format: .jpeg(quality: 0.55), maxDimension: 768))
+        #expect(gdi.lastWay == .gdi)
+        #expect(gdiFrame.image.pixelWidth > 0)
+        print("FOTO gdi \(String(format: "%.0f", gdi.lastTiming.total)) ms janelas=\(String(format: "%.0f", gdi.lastTiming.windows)) captura=\(String(format: "%.0f", gdi.lastTiming.capture)) pintura=\(String(format: "%.0f", gdi.lastTiming.paint)) reducao=\(String(format: "%.0f", gdi.lastTiming.reduce)) jpeg=\(String(format: "%.0f", gdi.lastTiming.encode))")
+
+        let graphics = WindowsScreenSource(outOfReach: { nil })
+        graphics.forcedWay = .graphics
+        var graphicsWorked = false
+        do {
+            let frame = try await graphics.capture(captureConfig(format: .jpeg(quality: 0.55), maxDimension: 768))
+            graphicsWorked = true
+            #expect(graphics.lastWay == .graphics)
+            #expect(frame.image.pixelWidth > 0)
+            print("FOTO graphics \(String(format: "%.0f", graphics.lastTiming.total)) ms")
+        } catch {
+            print("FOTO graphics falhou: \(error)")
+        }
+
+        let automatic = WindowsScreenSource(outOfReach: { nil })
+        let started = ContinuousClock.now
+        let frame = try await automatic.capture(captureConfig(format: .jpeg(quality: 0.55), maxDimension: 768))
+        let ms = Double(started.duration(to: .now).components.seconds) * 1000
+            + Double(started.duration(to: .now).components.attoseconds) / 1e15
+        #expect(frame.image.pixelWidth > 0)
+        #expect(automatic.lastWay == (graphicsWorked ? .graphics : .gdi))
+        print("FOTO automatica \(automatic.lastWay.rawValue) \(String(format: "%.0f", ms)) ms")
+        versailles_win_capture_close()
+    }
+
+    /// Each connected display can be photographed. Two scales, when the machine has them.
+    @Test(.enabled(if: hasScreen)) func eachDisplayIsPhotographed() async throws {
+        let source = WindowsScreenSource(outOfReach: { nil })
+        let displays = try await source.displays()
+        #expect(!displays.isEmpty)
+        for display in displays {
+            var config = captureConfig(format: .png, maxDimension: 512)
+            config = CaptureConfiguration(display: display.id, maxDimension: 512, format: .png, idleFPS: 1, activeFPS: 2,
+                                          changeThreshold: 0, excludeOwnWindows: true, showsCursor: false)
+            let frame = try await source.capture(config)
+            #expect(frame.display == display.id)
+            #expect(frame.image.pixelWidth > 0 && frame.image.pixelHeight > 0)
+            print("FOTO tela #\(display.id.rawValue) \(Int(display.frame.size.width))x\(Int(display.frame.size.height)) scale=\(display.scale) \(source.lastWay.rawValue)")
+        }
+        if displays.count < 2 { print("FOTO uma tela so nesta maquina") }
     }
 
     @Test func whatIsOutsideThePictureIsNoTrouble() throws {

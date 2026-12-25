@@ -1,0 +1,218 @@
+import CWinNative
+import Foundation
+import Testing
+import VersaillesCore
+import VersaillesPlatform
+import VersaillesProviders
+import VersaillesRuntime
+import VersaillesTestSupport
+@testable import VersaillesWindows
+import WinSDK
+
+/// The app as it opens, with its real windows and no hands: the shortcut, the bar and what is said with the shortcut held.
+@MainActor private final class AnswerBench {
+    let folder = FileManager.default.temporaryDirectory.appendingPathComponent("versailles-win-tests-\(Foundation.UUID().uuidString)", isDirectory: true)
+    let host = WindowsUIHost(languages: ["pt-BR"]), time = SteppedInvocationTime(), hands = HandsThatOnlyCount()
+    /// Stands still until the answer is listened to.
+    let clock = JumpingClock(until: .zero)
+    let recording: AgentTestAudioInput
+    let assembly: WindowsSessionAssembly
+    let hints: UserDefaults
+    private(set) var invocation: WindowsInvocation!
+    private let suite = "versailles-win-tests-\(Foundation.UUID().uuidString)"
+
+    /// `answer`: what the voice on this computer makes of the recording; nil when there is no such voice.
+    init(answer: String? = nil, playing: Bool = false) throws {
+        try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+        hints = try #require(UserDefaults(suiteName: suite))
+        // Silence, a voice (a tone) and silence.
+        let samples = (0..<64_000).map { (3_200..<12_800).contains($0) ? Int16(8_000 * sin(Double($0) * 2 * .pi * 440 / 16_000)) : 0 }
+        recording = AgentTestAudioInput(room: AgentTestRoom(recording: AgentTestWAV(samples: samples), clock: clock, hostTime: WindowsAudioInput.hostTimeNanos))
+        assembly = WindowsSessionAssembly(uiHost: host, secrets: InMemorySecretStore(),
+                                          configurationStore: ConfigurationStore(fileURL: folder.appendingPathComponent("providers.json")),
+                                          microphone: recording)
+        var hooks = WindowsSessionAssembly.TestHooks()
+        (hooks.router, hooks.observer, hooks.executor) = (AsksBeforeQuitting(), NotepadInFront(), hands)
+        hooks.stopRecognizer = answer.map { WindowsOnDeviceParakeetProvider(inference: HearsOnly(text: $0)) }
+        hooks.playback = SoundPlaying(playing)
+        hooks.silent = true
+        assembly.use(hooks)
+        invocation = WindowsInvocation(host, assembly, hints: hints, clock: time, sleep: { [time] in try await time.sleep($0) })
+    }
+
+    func end() async {
+        clock.letGo()
+        await assembly.stop()
+        await recording.stop()
+        host.stop()
+        hints.removePersistentDomain(forName: suite)
+        try? FileManager.default.removeItem(at: folder)
+    }
+
+    /// A typed request, up to its question.
+    func ask() async throws -> SessionCoordinator {
+        await assembly.start()
+        let session = try #require(assembly.currentSession())
+        // It returns when the request is over, and the question comes before.
+        Task { [assembly] in await assembly.submitText("arruma a janela") }
+        await until { await session.hasPendingConfirmation && self.assembly.uiOverlay?.isAsking == true }
+        await until { self.invocation.situation().canAnswer }
+        return session
+    }
+
+    /// Holds the shortcut, says what is in the recording and lets go.
+    func answerWithTheShortcut() async {
+        host.onShortcut?(.pressed, WindowsAudioInput.hostTimeNanos())
+        await until { self.assembly.uiOverlay?.presentedHint == HeldAnswer.speakNow }
+        clock.goOn(until: .milliseconds(1_000))
+        // The voice ends at 800 ms.
+        await until { self.recording.positionMs >= 900 }
+        // In the time of the recording, which went by in a moment.
+        host.onShortcut?(.released, WindowsAudioInput.hostTimeNanos() + 1_000_000_000)
+    }
+
+    /// Only the time limit of the test ends a wait for what never comes.
+    func until(_ condition: @MainActor () async -> Bool) async {
+        while await !condition(), !Task.isCancelled { try? await Task.sleep(for: .milliseconds(10)) }
+    }
+}
+
+private func textOf(_ window: HWND?) -> String {
+    var text = [WCHAR](repeating: 0, count: Int(GetWindowTextLengthW(window)) + 1)
+    GetWindowTextW(window, &text, Int32(text.count))
+    return String(decoding: text.dropLast(), as: UTF16.self)
+}
+
+extension WindowsPillTests {
+    /// The question came from a typed request, so no microphone was open. Holding the shortcut opens one for the answer alone.
+    @Test(.timeLimit(.minutes(1))) @MainActor func confirmingWithTheShortcutHeldApprovesTheQuestion() async throws {
+        let bench = try AnswerBench(answer: "confirmar", playing: true)
+        let session = try await bench.ask()
+        #expect(await bench.hands.steps == 0)
+        #expect(!bench.recording.hasStarted, "whoever typed is not listened to")
+        await bench.answerWithTheShortcut()
+        await bench.until { await bench.hands.steps == 1 }
+        #expect(await !session.hasPendingConfirmation)
+        await bench.end()
+    }
+
+    @Test(.timeLimit(.minutes(1))) @MainActor func aNoWithTheShortcutHeldRefusesIt() async throws {
+        let bench = try AnswerBench(answer: "não")
+        let session = try await bench.ask()
+        await bench.answerWithTheShortcut()
+        await bench.until { await !session.hasPendingConfirmation }
+        await bench.until { await session.state != .awaitingConfirmation }
+        #expect(await bench.hands.steps == 0)
+        await bench.end()
+    }
+
+    /// A word people say to each other approves nothing, not even so: the pill says what does.
+    @Test(.timeLimit(.minutes(1))) @MainActor func aBareYesTeachesWhatToSay() async throws {
+        let bench = try AnswerBench(answer: "sim")
+        let session = try await bench.ask()
+        await bench.answerWithTheShortcut()
+        await bench.until { bench.assembly.uiOverlay?.presentedHint == SpokenMessages.howToConfirm(shortcut: nil, saying: nil) }
+        #expect(await session.hasPendingConfirmation)
+        #expect(await bench.hands.steps == 0)
+        await bench.end()
+    }
+
+    /// Its microphone closes with the session that asked, even with the shortcut still down.
+    @Test(.timeLimit(.minutes(1))) @MainActor func anAnswerEndsWithTheSessionThatAsked() async throws {
+        let bench = try AnswerBench(answer: "sim")
+        _ = try await bench.ask()
+        bench.host.onShortcut?(.pressed, WindowsAudioInput.hostTimeNanos())
+        await bench.until { bench.assembly.uiOverlay?.presentedHint == HeldAnswer.speakNow }
+        #expect(bench.invocation.isAnswering)
+        await bench.assembly.reloadConfiguration()
+        #expect(!bench.invocation.isAnswering)
+        #expect(await bench.hands.steps == 0)
+        await bench.end()
+    }
+
+    /// A tap over the question stops the request, as on the Mac, and approves nothing.
+    @Test(.timeLimit(.minutes(1))) @MainActor func aTapOverTheQuestionStopsTheRequest() async throws {
+        let bench = try AnswerBench(answer: "sim")
+        let session = try await bench.ask()
+        let pressed = WindowsAudioInput.hostTimeNanos()
+        bench.host.onShortcut?(.pressed, pressed)
+        bench.host.onShortcut?(.released, pressed + 100_000_000)
+        await bench.until { await !session.hasPendingConfirmation }
+        #expect(await bench.hands.steps == 0)
+        await bench.end()
+    }
+
+    /// Without the voice on this computer nobody would understand the yes, and none is ever sent out to be understood.
+    @Test(.timeLimit(.minutes(1))) @MainActor func withoutAVoiceOnThisComputerTheShortcutAnswersNothing() async throws {
+        let bench = try AnswerBench()
+        bench.assembly.shortcutIs("Ctrl+Alt+Espaço")
+        await bench.assembly.start()
+        #expect(!bench.assembly.hearsAnswers)
+        #expect(bench.assembly.sessionConfiguration().answerShortcut == nil, "the question does not teach what would not work")
+        await #expect(throws: VersaillesError.self) { _ = try await bench.assembly.makeAnswerVoice() }
+        await bench.end()
+    }
+
+    /// Words over the hint, and the hint back when they go.
+    @Test(.timeLimit(.minutes(1))) @MainActor func whatIsHeardShowsUnderTheQuestion() async {
+        let overlay = WindowsOverlay(headless: true)
+        let request = ConfirmationRequest(id: Foundation.UUID(), summary: "Apagar?", risk: .medium,
+                                          step: ActionStep(id: Foundation.UUID(), action: .wait(milliseconds: 1), origin: .planner), expiresAt: Date().addingTimeInterval(60))
+        #expect(!overlay.isAsking)
+        overlay.showAnswerWords("sim")
+        #expect(overlay.presentedHint == nil, "there is no question to show it under")
+        let asked = Task { await overlay.requestConfirmation(request) }
+        while !overlay.isAsking { await Task.yield() }
+        await overlay.showConfirmationHint("Segure o atalho e diga sim")
+        overlay.showAnswerWords("pode")
+        #expect(overlay.presentedHint == "pode")
+        overlay.showAnswerWords(nil)
+        #expect(overlay.presentedHint == "Segure o atalho e diga sim")
+        overlay.resolveConfirmation(id: request.id.uuidString, approved: false)
+        _ = await asked.value
+        #expect(!overlay.isAsking && overlay.presentedHint == nil)
+    }
+
+    /// The bar tells whether there is something in it, and never what.
+    @Test(.timeLimit(.minutes(1))) @MainActor func theBarTellsHowItsFieldIs() async throws {
+        let host = WindowsUIHost(languages: ["pt-BR"]), (told, tell) = AsyncStream<InvocationField>.makeStream()
+        defer { host.stop() }
+        host.onInvocationField = { tell.yield($0) }
+        let bar = try #require(ownWindow("VersaillesInvocationBar"))
+        let field = try #require("EDIT".withCString(encodedAs: UTF16.self) { FindWindowExW(bar, nil, $0, nil) })
+        // As it is typed or pasted. A text put there from outside is told to nobody.
+        func write(_ text: String) {
+            SendMessageW(field, UINT(EM_SETSEL), 0, -1)
+            _ = text.withCString(encodedAs: UTF16.self) { SendMessageW(field, UINT(EM_REPLACESEL), 0, LPARAM(Int(bitPattern: $0))) }
+        }
+        write("rascunho")
+        host.showInvocation(focusVoice: false)
+        while !IsWindowVisible(bar) { try await Task.sleep(for: .milliseconds(10)) }
+        write("que horas são")
+        write("")
+        host.hideInvocation()
+        while IsWindowVisible(bar) { try await Task.sleep(for: .milliseconds(10)) }
+        tell.finish()
+        // Whether this computer gave it the keyboard changes one word of the blank ones.
+        var fields: [InvocationField] = []
+        for await field in told where field != fields.last { fields.append(field) }
+        #expect(fields.first?.isBlank == true, "closed, it tells nothing; it opens empty")
+        #expect(fields.contains(.written))
+        #expect(fields.last == .gone)
+        #expect(fields.drop { $0 != .written }.dropFirst().first?.isBlank == true)
+    }
+
+    /// 120 s with the keyboard and 10 s without it, which this computer may not give to a window of a test.
+    @Test(.timeLimit(.minutes(1))) @MainActor func aBarOpenedToTypeInClosesWhenNobodyDoes() async throws {
+        let bench = try AnswerBench()
+        let bar = try #require(ownWindow("VersaillesInvocationBar"))
+        bench.invocation.open()
+        await bench.until { IsWindowVisible(bar) && bench.invocation.situation().tapCloses }
+        await bench.until {
+            bench.time.pass(.seconds(120))
+            return !IsWindowVisible(bar)
+        }
+        await bench.until { !bench.invocation.situation().tapCloses }
+        await bench.end()
+    }
+}

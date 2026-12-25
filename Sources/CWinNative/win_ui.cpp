@@ -1968,6 +1968,15 @@ void setInvocationListening(UiEngine* e, bool listening) {
     RedrawWindow(e->invocationHwnd, nullptr, nullptr, RDW_INVALIDATE | RDW_ALLCHILDREN);
 }
 
+// Whether there is something in the field and whether it has the keyboard: how long an empty bar stays depends on both.
+void tellField(UiEngine* e, bool hasKeyboard, bool typed) {
+    if (!e->invocationShown) return;
+    std::wstring words(static_cast<size_t>(GetWindowTextLengthW(e->invocationEdit)) + 1, L'\0');
+    words.resize(static_cast<size_t>(GetWindowTextW(e->invocationEdit, words.data(), static_cast<int>(words.size()))));
+    const bool written = words.find_first_not_of(L" \t\r\n") != std::wstring::npos;
+    fireAction(e, 24, written ? "written" : !hasKeyboard ? "left" : typed && !words.empty() ? "touched" : "blank");
+}
+
 // The person types, or is done with the bar: it hears nothing more.
 void stopInvocationListening(UiEngine* e) {
     if (!e->invocationListening) return;
@@ -2200,6 +2209,7 @@ void showInvocationBar(UiEngine* e, int focusVoice) {
     }
     ui::activate(e->invocationHwnd);
     SetFocus(e->invocationEdit);
+    tellField(e, GetFocus() == e->invocationEdit, false);
 }
 
 void hideInvocationBar(UiEngine* e) {
@@ -2208,6 +2218,7 @@ void hideInvocationBar(UiEngine* e) {
         ShowWindow(e->invocationHwnd, SW_HIDE);
         if (e->invocationGlass) ShowWindow(e->invocationGlass, SW_HIDE);
     }
+    if (e->invocationShown) fireAction(e, 24, "gone");
     e->invocationShown = e->invocationHears = false;
     e->invocationSendPressed = e->invocationSendArmed = e->invocationHadText = false;
     e->invocationLastH = 0;
@@ -2384,9 +2395,15 @@ LRESULT CALLBACK invocationBarProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lP
     }
     if (msg == WM_COMMAND && eng) {
         int id = LOWORD(wParam);
-        if (id == ID_INV_EDIT && HIWORD(wParam) == EN_CHANGE) {
-            if (GetWindowTextLengthW(eng->invocationEdit) > 0) stopInvocationListening(eng);
-            syncInvocationLayout(eng);
+        if (id == ID_INV_EDIT) {
+            const int what = HIWORD(wParam);
+            if (what == EN_CHANGE) {
+                if (GetWindowTextLengthW(eng->invocationEdit) > 0) stopInvocationListening(eng);
+                syncInvocationLayout(eng);
+            }
+            if (what == EN_CHANGE || what == EN_SETFOCUS || what == EN_KILLFOCUS) {
+                tellField(eng, what == EN_SETFOCUS || (what == EN_CHANGE && GetFocus() == eng->invocationEdit), what == EN_CHANGE);
+            }
             return 0;
         }
         if (id == ID_INV_SEND) {

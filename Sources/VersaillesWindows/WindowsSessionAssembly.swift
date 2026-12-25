@@ -163,6 +163,7 @@ public final class WindowsSessionAssembly: @unchecked Sendable {
         stopFollowing()
         stopWake()
         if let current {
+            await answerSettles()
             await current.stop()
         }
     }
@@ -226,6 +227,7 @@ public final class WindowsSessionAssembly: @unchecked Sendable {
             return current
         }
         guard let current else { return }
+        await answerSettles()
         await current.stop()
         await ensureSession()
     }

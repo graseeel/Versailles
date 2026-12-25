@@ -49,6 +49,7 @@ public final class WindowsHoldToTalk: @unchecked Sendable {
     /// A tap can be followed immediately by another press. Close the unused capture before the next one opens.
     private var opening: Task<Void, Never>?
     private var closing: Task<Void, Never>?
+    private var lastKey: UInt64 = 0
     /// The rule counts in this clock, and the keys come in the one of the microphone.
     private let origin = (instant: ContinuousClock.now, moment: WindowsAudioInput.hostTimeNanos())
 
@@ -70,6 +71,7 @@ public final class WindowsHoldToTalk: @unchecked Sendable {
     /// For ``WindowsUIHost/onShortcut``.
     public func shortcut(_ phase: ShortcutPhase, at moment: UInt64) {
         let now = origin.instant + .nanoseconds(Int64(bitPattern: moment &- origin.moment))
+        lock.withLock { lastKey = moment }
         switch phase {
         case .pressed:
             let there = situation()
@@ -129,6 +131,8 @@ public final class WindowsHoldToTalk: @unchecked Sendable {
         }
     }
 
+    /// When the shortcut last went down or came up, on the clock of the microphone. The keys may be told late.
+    var moment: UInt64 { lock.withLock { lastKey } }
     /// The shortcut is held, or was let go while the bar opens.
     public var isHolding: Bool { lock.withLock { hold.isHolding } }
     /// Another key joined while the bar was opening: there is nothing to open any more.

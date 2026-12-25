@@ -62,6 +62,21 @@ public enum WindowsUIAction: Sendable, Equatable {
     }
 }
 
+/// How the field of the bar is. Never what is written in it.
+enum InvocationField: String, Sendable {
+    /// Nothing in it, with the keyboard.
+    case blank
+    /// Typed into, and there is still nothing to read in it.
+    case touched
+    /// Nothing in it, and the keyboard is in another window.
+    case left
+    case written
+    /// The bar is closed.
+    case gone
+
+    var isBlank: Bool { self == .blank || self == .touched || self == .left }
+}
+
 /// Owns the native Win32 UI thread created by `versailles_win_ui_start`.
 ///
 /// Every `versailles_win_ui_*` entry point is safe to call from any thread:
@@ -97,6 +112,13 @@ public final class WindowsUIHost: @unchecked Sendable {
         set { lock.withLock { shortcutHandler = newValue } }
     }
     private var shortcutHandler: (@Sendable (ShortcutPhase, UInt64) -> Void)?
+
+    /// The field of the bar changed. On the native UI thread.
+    var onInvocationField: (@Sendable (InvocationField) -> Void)? {
+        get { lock.withLock { fieldHandler } }
+        set { lock.withLock { fieldHandler = newValue } }
+    }
+    private var fieldHandler: (@Sendable (InvocationField) -> Void)?
     private var shortcut: WindowsGlobalShortcut?
     private var presenceListeners: [Foundation.UUID: @Sendable (SessionPresence.Signal) -> Void] = [:]
 
@@ -193,6 +215,9 @@ public final class WindowsUIHost: @unchecked Sendable {
         case 21: action = .showRequested
         case 22: action = .systemTimeChanged
         case 23: action = .openWindowClosed
+        case 24:
+            if let field = InvocationField(rawValue: text) { onInvocationField?(field) }
+            return
         default: return
         }
         let heard = lock.withLock { () -> (@Sendable (WindowsUIAction) -> Void)? in
@@ -425,6 +450,8 @@ public final class WindowsOverlay: Overlay, @unchecked Sendable {
     private var presentedQuestion: Foundation.UUID?
     private var invitation: (question: Foundation.UUID, text: String)?
     private var currentHint: String?
+    /// What the held shortcut hears, in the place of the hint.
+    private var answerWords: String?
     private var onAnswer: (@Sendable (String) -> Void)?
     /// How long the answer on the screen still stays.
     private var reading = AnswerReadingTime()
@@ -474,7 +501,7 @@ public final class WindowsOverlay: Overlay, @unchecked Sendable {
         let remaining = request.expiresAt.timeIntervalSinceNow
         let bufferedInvitation = lock.withLock { () -> String? in
             presentedQuestion = request.id
-            currentHint = nil
+            (currentHint, answerWords) = (nil, nil)
             return invitation?.question == request.id ? invitation?.text : nil
         }
         if !headless {
@@ -509,7 +536,7 @@ public final class WindowsOverlay: Overlay, @unchecked Sendable {
     public func showConfirmationHint(_ text: String) async {
         let active = lock.withLock { () -> Bool in
             guard !confirmations.isEmpty else { return false }
-            currentHint = text
+            (currentHint, answerWords) = (text, nil)
             return true
         }
         guard active else { return }
@@ -525,10 +552,24 @@ public final class WindowsOverlay: Overlay, @unchecked Sendable {
         host?.overlayConfirmInvitation(text)
     }
 
-    /// The line currently under the question (hint takes precedence over invitation).
+    /// A question waits for its answer on the pill.
+    var isAsking: Bool { lock.withLock { presentedQuestion != nil } }
+
+    /// What the held shortcut hears, under the question; nil gives the line back. The question itself does not move.
+    func showAnswerWords(_ words: String?) {
+        let line = lock.withLock { () -> String? in
+            guard presentedQuestion != nil, answerWords != words else { return nil }
+            answerWords = words
+            return words.map(Self.drawn) ?? currentHint ?? ""
+        }
+        if let line, !headless { host?.overlayConfirmHint(line) }
+    }
+
+    /// The line currently under the question (what is heard, then the hint, take precedence over the invitation).
     var presentedHint: String? {
         lock.withLock {
             guard let question = presentedQuestion else { return nil }
+            if let answerWords { return answerWords }
             if let currentHint, !currentHint.isEmpty { return currentHint }
             return invitation?.question == question ? invitation?.text : nil
         }
@@ -628,7 +669,7 @@ public final class WindowsOverlay: Overlay, @unchecked Sendable {
         let continuation = confirmations.removeValue(forKey: id)
         if presentedQuestion?.uuidString == id {
             presentedQuestion = nil
-            currentHint = nil
+            (currentHint, answerWords) = (nil, nil)
             invitation = nil
         }
         lock.unlock()

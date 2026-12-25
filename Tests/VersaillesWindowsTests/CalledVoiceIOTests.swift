@@ -81,6 +81,36 @@ struct CalledVoiceIOTests {
         #expect(await next()?.text == "para a minha irmã Joana")
     }
 
+    /// "O segundo" is an answer only for a question that offers two, and that one is the session's to know.
+    @Test("what answers the question on the screen reaches it, with what the microphone says of it over sound")
+    func theQuestionTellsWhatAnswersIt() async throws {
+        let source = Source(), playing = Flag(false), asked = Foundation.UUID()
+        let voice = CalledVoiceIO(source, soundPlaying: { playing.value }, isRequest: { _, _ in false }, isForeign: { _ in true },
+                                  measure: { _ in .room })
+        voice.answers(.init(pending: { asked }, isAnswer: { $0 == "o segundo" }))
+        var events = voice.events.makeAsyncIterator()
+        func next() async -> Transcript? {
+            guard case let .transcript(heard)? = await events.next() else { return nil }
+            return heard
+        }
+        voice.goOn()
+        try await voice.startListening(locale: "pt-BR", format: format)
+        #expect(voice.listensFor == .conversation)
+        voice.setAsking(true)
+        // Said to somebody else, it goes no further.
+        source.say("o terceiro")
+        source.say("o segundo")
+        let first = try #require(await next())
+        #expect(first.text == "o segundo")
+        #expect(first.origin == .openMicrophone && first.soundWhileSaid == nil && first.measured == nil, "in silence the question knows")
+        #expect(voice.question(of: first) == asked)
+        #expect(voice.question(of: first) == nil, "asked once")
+        playing.value = true
+        source.say("o segundo")
+        let second = await next()
+        #expect(second?.soundWhileSaid == true && second?.measured == .room)
+    }
+
     @Test("words heard while the person types do not reach the session")
     func typingWins() async throws {
         let source = Source(), typing = Flag(true)

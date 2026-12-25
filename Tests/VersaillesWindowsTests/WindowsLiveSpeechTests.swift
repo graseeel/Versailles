@@ -95,6 +95,21 @@ private actor SlowGate: StepGate {
     }
 }
 
+/// The router of the app, which takes `talk` for no request. Anything else opens the painting.
+private struct HearsTalk: TurnRouter {
+    let base: InvokedRouter
+    let talk: String
+    let said: OSAllocatedUnfairLock<[String]>
+
+    func route(transcript: Transcript, context: RoutingContext) async throws -> TurnRoute {
+        said.withLock { $0.append(transcript.text) }
+        if transcript.text == talk { return .ignore }
+        var request = transcript
+        request.text = "abre a pintura"
+        return try await base.route(transcript: request, context: context)
+    }
+}
+
 /// Programs that do not open: each one asked for is written down, and is then the one in front.
 private struct Programs: ApplicationController {
     let asked = FakeApplicationController()
@@ -153,6 +168,8 @@ struct WindowsLiveSpeechTests {
         var opened: [String] { programs.asked.recordedOpenedApplications() }
         /// How much later it is for the session: the recording goes by in no time.
         let later = OSAllocatedUnfairLock(initialState: Duration.zero)
+        /// What reached the router, with something `takenForTalk`.
+        let said = OSAllocatedUnfairLock(initialState: [String]())
         let pill: Pill
         let gate: SlowGate
         let recording: AgentTestAudioInput
@@ -162,7 +179,7 @@ struct WindowsLiveSpeechTests {
         private let folder = FileManager.default.temporaryDirectory.appendingPathComponent("versailles-teste-\(UUID().uuidString)", isDirectory: true)
 
         init(_ partials: [(at: Double, text: String)], finals: [String], tail: String? = nil, gate way: SlowGate.Way = .judges, soundPlaying: Bool = false,
-             isSlowToStop: Bool = false) async throws {
+             isSlowToStop: Bool = false, takenForTalk: String? = nil) async throws {
             pill = Pill(isSlowToStop: isSlowToStop)
             let tone = (0..<112_000).map { (8_000..<40_000).contains($0) || (80_000..<96_000).contains($0) ? Int16(8_000 * sin(Double($0) * 2 * .pi * 440 / 16_000)) : 0 }
             recording = AgentTestAudioInput(room: AgentTestRoom(recording: AgentTestWAV(samples: tone), clock: clock, hostTime: WindowsAudioInput.hostTimeNanos))
@@ -182,8 +199,10 @@ struct WindowsLiveSpeechTests {
             let desktop = AppRef(bundleID: #"c:\windows\explorer.exe"#, name: "Explorer", pid: 10)
             let screen = FakeAccessibilityReader(snapshots: [Programs.screen(of: desktop)], frontmost: desktop)
             programs = Programs(screen: screen)
+            let router = InvokedRouter(engine: TurnRouterEngine(fastPath: grammar), agent: AgentProcessIdentity(), isOfOnePress: false, log: { _ in })
+            let hears: any TurnRouter = if let takenForTalk { HearsTalk(base: router, talk: takenForTalk, said: said) } else { router }
             session = SessionCoordinator(dependencies: .init(
-                router: InvokedRouter(engine: TurnRouterEngine(fastPath: grammar), agent: AgentProcessIdentity(), isOfOnePress: false, log: { _ in }),
+                router: hears,
                 gate: gate,
                 executor: ActionExecutor(input: FakeInputDriver(), applications: programs, accessibility: screen, eventBus: assembly.eventBus, applicationResolver: catalog),
                 observer: ScreenObserver(accessibilityReader: screen, screenSource: FakeScreenSource()),
@@ -434,6 +453,27 @@ struct WindowsLiveSpeechTests {
         bench.clock.goOn(until: .seconds(4.5))
         await bench.opens(1)
         #expect(bench.opened == [Self.notepad])
+        await bench.end()
+    }
+
+    /// The first part was taken for talk, and the next one makes no sense without it: both wait for the whole sentence, which the person
+    /// is still saying.
+    @Test func partsTakenBackAreDoneWithTheWholeSentence() async throws {
+        let bench = try await Bench([(1.5, "take me to X, cria uma nota, rola")], finals: ["Take me to X, cria uma nota."], takenForTalk: "take me to X")
+        await bench.press(held: true)
+        await pollWhile { bench.said.withLock { $0.isEmpty } }
+        await bench.settles()
+        await bench.voice.live?.resuming?.value
+        #expect(await bench.session.state == .listening, "the shortcut is still held")
+        #expect(bench.voice.isOpen)
+        #expect(await bench.assembly.requests.isRunning, "the request is not over")
+        await bench.voice.finishUtterance()
+        await bench.opens(1)
+        #expect(bench.said.withLock { $0 } == ["take me to X", "Take me to X, cria uma nota."])
+        #expect(bench.recording.openedSpans.count == 1, "the microphone never closed")
+        #expect(!bench.voice.isMidRequest)
+        await pollWhile { await bench.assembly.requests.isRunning }
+        #expect(await !bench.assembly.requests.isRunning)
         await bench.end()
     }
 

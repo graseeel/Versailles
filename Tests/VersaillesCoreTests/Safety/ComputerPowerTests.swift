@@ -59,7 +59,7 @@ struct ComputerPowerTests {
 
     @Test("each control of the power menu, in both languages", arguments: [
         ("Desligar", "Desligar o computador?"), ("Reiniciar", "Reiniciar o computador?"), ("Hibernar", "Hibernar o computador?"),
-        ("Suspender", "Suspender o computador?"), ("Sair", "Sair da conta do Windows?"), ("Atualizar e desligar", "Desligar o computador?"),
+        ("Suspender", "Suspender o computador?"), ("Sair", "Sair da conta do Windows?"), ("Terminar sessão", "Sair da conta do Windows?"), ("Atualizar e desligar", "Desligar o computador?"),
         ("Atualizar e reiniciar", "Reiniciar o computador?"), ("Bloquear", "Bloquear o computador?"),
         ("Shut down", "Shut down the computer?"), ("Restart", "Restart the computer?"), ("Hibernate", "Hibernate the computer?"),
         ("Sleep", "Put the computer to sleep?"), ("Sign out", "Sign out of Windows?"), ("Update and shut down", "Shut down the computer?"),
@@ -153,10 +153,10 @@ struct ComputerPowerTests {
 
     // MARK: Locking, which loses nothing
 
-    /// The key and the item of the menu, with a field in focus and with nothing known about it.
+    /// The key, and the item of the menu.
     private static func locks() throws -> [(Action, TargetContext)] {
         let editor = app(#"c:\program files\editor\editor.exe"#)
-        return [(try key("lock-screen"), target(editor, "Texto", .textArea)), (try key("lock-screen"), target(editor, nil)),
+        return [(try key("lock-screen"), target(editor, "Texto", .textArea)),
                 (press, target(start, "Bloquear")), (press, target(start, "Lock"))]
     }
 

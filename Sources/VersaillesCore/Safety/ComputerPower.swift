@@ -70,7 +70,7 @@ enum ComputerPower: CaseIterable {
         case .restart: ["reiniciar", "restart", "reboot"]
         case .hibernate: ["hibernar", "hibernate"]
         case .sleep: ["suspender", "sleep", "suspend"]
-        case .signOut: ["sair", "sign out", "log out", "log off", "logoff", "logout", "encerrar sessao", "fazer logoff"]
+        case .signOut: ["sair", "sign out", "log out", "log off", "logoff", "logout", "encerrar sessao", "terminar sessao", "fazer logoff"]
         case .lock: ["bloquear", "lock"]
         case .asChosen: []
         }

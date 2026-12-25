@@ -151,6 +151,46 @@ struct ComputerPowerTests {
         }
     }
 
+    // MARK: Locking, which loses nothing
+
+    /// The key and the item of the menu, with a field in focus and with nothing known about it.
+    private static func locks() throws -> [(Action, TargetContext)] {
+        let editor = app(#"c:\program files\editor\editor.exe"#)
+        return [(try key("lock-screen"), target(editor, "Texto", .textArea)), (try key("lock-screen"), target(editor, nil)),
+                (press, target(start, "Bloquear")), (press, target(start, "Lock"))]
+    }
+
+    @Test("asked for in full it is done, as on a Mac", arguments: [
+        "bloqueia a tela", "Bloqueia a tela.", "bloquear a tela", "bloqueie o computador", "tranca o pc agora", "bloqueia a tela por favor",
+        "fecha o Notas e bloqueia a tela", "lock the screen", "lock my computer", "please lock this computer",
+    ])
+    func lockingAsAsked(said: String) throws {
+        for (action, target) in try Self.locks() { #expect(Self.evaluation(action, target, said: said, by: .person).verdict == .allow, "\(action)") }
+        let field = ScreenElement(id: Self.id, role: .textArea, rawRole: "AXTextArea", frame: Rect(x: 1, y: 1, width: 90, height: 90), isFocused: true)
+        let onAMac = TargetContext(app: AppRef(bundleID: "com.apple.TextEdit", name: "TextEdit", pid: 1), windowTitle: nil, element: field)
+        #expect(Self.evaluation(try #require(CommonCommand.lockScreen.keys(on: .mac).first.map(Action.press)), onAMac, said: said, by: .person).verdict == .allow)
+    }
+
+    @Test("without those words it asks", arguments: [
+        nil, "que horas são", "não bloqueia a tela", "bloqueia a Ana", "bloqueia a tela do meu celular", "bloqueia a tela em cinco minutos", "bloqueia",
+        "como bloquear a tela?", "abre a tela de bloqueio", "desliga o computador", "se eu sair bloqueia a tela", "lock the door", "what does lock the screen do?",
+    ] as [String?])
+    func lockingUnasked(said: String?) throws {
+        for (action, target) in try Self.locks() { #expect(Self.evaluation(action, target, said: said, by: .person).verdict == .confirm, "\(action)") }
+    }
+
+    @Test("nor does a sound that may be of a video, or a page that gives orders, lock it")
+    func lockingByAnother() throws {
+        for (action, target) in try Self.locks() {
+            #expect(Self.evaluation(action, target, said: "bloqueia a tela", by: .loudspeaker).verdict == .confirm, "\(action)")
+            #expect(Self.evaluation(action, target, said: "bloqueia a tela", by: .person, origin: .untrusted).verdict != .allow, "\(action)")
+        }
+        // The words lock, and end nothing.
+        for name in ["Desligar", "Reiniciar", "Sair"] {
+            #expect(Self.evaluation(Self.press, Self.target(Self.start, name), said: "bloqueia o computador", by: .person).verdict == .confirm, "\(name)")
+        }
+    }
+
     @Test("a program that ends the session by being opened", arguments: ["shutdown", "logoff", "tsdiscon", "slidetoshutdown"])
     func aProgramThatEndsIt(name: String) {
         #expect(KnownApplications.runsCommands(#"c:\windows\system32\\#(name).exe"#))

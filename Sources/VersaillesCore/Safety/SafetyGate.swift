@@ -193,6 +193,14 @@ public struct SafetyGate: Sendable {
                 verdict = .allow
                 preferenceChanged = true
             }
+            // "Bloqueia a tela" is not asked again, as no key that locks a Mac is. With nobody asking for it, it is.
+            if verdict == .confirm, !preferenceChanged, step.origin != .untrusted, !strongContamination, speaker != .loudspeaker,
+               ComputerPower.isLocked(by: step.action, context.target),
+               Set(reasons).subtracting([.contaminatedSession]).isSubset(of: [.possibleDataLoss, .unknownTarget]),
+               RequestIntent(requestText).asksToLockTheComputer {
+                verdict = .allow
+                preferenceChanged = true
+            }
             // A click or a key that belongs to no kind of action (play, pause, an icon) does not ask, even after
             // the screen was read (voice test of 21/12/2026, 15h25).
             if verdict == .confirm,

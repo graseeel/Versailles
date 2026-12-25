@@ -31,6 +31,32 @@ struct CommonCommandTests {
         }
     }
 
+    /// Said of the window in front, with no model: "essa" is as common as "esta".
+    @Test(arguments: [("maximiza essa janela", CommonCommand.maximizeWindow), ("maximiza esta janela", .maximizeWindow), ("Maximize essa janela.", .maximizeWindow),
+                      ("minimiza essa janela", .minimizeWindow), ("minimiza a janela", .minimizeWindow), ("Minimize essa janela.", .minimizeWindow)])
+    func theWindowInFrontIsSaidInBothWays(_ request: String, _ command: CommonCommand) {
+        for system in [HostSystem.mac, .windows] {
+            #expect(Self.done(request, on: system) == command.keys(on: system).map(Action.press), "\(system)")
+            #expect(Self.done("não " + request, on: system).isEmpty, "\(system)")
+        }
+    }
+
+    /// The steps keep the names of the Mac's keys: what reaches the keyboard on Windows is Ctrl+End, and in the Explorer End, which opens nothing.
+    @Test(arguments: [("msedge", [.control]), ("notepad", [.control]), ("explorer", [])] as [(String, Set<Modifier>)])
+    func theEndsOfAPageAreTheKeysOfWindows(_ program: String, _ held: Set<Modifier>) {
+        let screen = AccessibilitySnapshot(app: AppRef(bundleID: #"c:\windows\\#(program).exe"#, name: program, pid: 1), windowTitle: "Página", elements: [], capturedAt: .now)
+        for (request, key) in [("vai pro fim da página", "end"), ("vai pro topo da página", "home")] {
+            guard case let .press(combo)? = Self.done(request, on: .windows, at: screen).first else { Issue.record("\(request)"); continue }
+            #expect(combo.typedOnWindows == (key, held), "\(request)")
+        }
+    }
+
+    private static func done(_ request: String, on system: HostSystem, at screen: AccessibilitySnapshot? = nil) -> [Action] {
+        let now = Date(timeIntervalSince1970: 1_700_000_000)
+        let said = Transcript(id: UUID(), text: request, isFinal: true, locale: "pt-BR", startedAt: now, updatedAt: now, providerID: FastPathEngine.typedProviderID)
+        return FastPathEngine(system: system).evaluate(transcript: said, sessionOpen: true, snapshot: screen, lastActionLine: nil).actions
+    }
+
     /// The three of the brief: Enter opened the file, Ctrl+D threw it away and Ctrl+H showed the history.
     @Test func noneOfThemIsTheMacsKeyWithControl() {
         for (command, wrong) in [(CommonCommand.renameFile, "return"), (.duplicateFile, "cmd+d"), (.hideApp, "cmd+h"), (.minimizeWindow, "cmd+m"), (.lockScreen, "ctrl+cmd+q")] {

@@ -73,12 +73,15 @@ struct PlannerRoundPolicyTests {
         #expect(await writes.run("preenche o formulário").executedVerbs == ["press", "type", "press"], "each one stands for one")
     }
 
-    @Test("Unreadable lines after steps are told, without another answer")
+    @Test("Unreadable lines after steps: one more answer, and then the person is told")
     func unreadableAfterSteps() async {
         let model = TimedPlannerModel(rounds: [["press cmd+n"], ["Claro, aqui está:"], ["done"]])
         let run = await model.run("cria um documento novo")
         #expect(run.executedVerbs == ["press"])
-        #expect(run.shownErrors == [PlannerRoundPolicy.unreadableAfterStepsMessage()])
-        #expect(model.account.calls == 2)
+        #expect(run.shownErrors.isEmpty)
+        #expect(model.account.calls == 3)
+        let again = TimedPlannerModel(rounds: [["press cmd+n"], ["Claro, aqui está:"], ["Claro, aqui está:"], ["done"]])
+        #expect(await again.run("cria um documento novo").shownErrors == [PlannerRoundPolicy.unreadableAfterStepsMessage()])
+        #expect(again.account.calls == 3)
     }
 }

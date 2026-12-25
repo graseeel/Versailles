@@ -91,6 +91,9 @@ public final class WindowsUIHost: @unchecked Sendable {
     /// What came before anyone listened. The windows are there first: an installer that closed the app right after it opened
     /// was not heard.
     private var early: [WindowsUIAction] = []
+    /// The `@` list of the bar, and where its apps come from. Both under `lock`.
+    private var mentionPicker = WindowsMentionPicker()
+    private var mentionApps: (@Sendable () -> [InstalledApp])?
 
     /// Invoked on the native UI thread for every shell action.
     public var onAction: (@Sendable (WindowsUIAction) -> Void)? {
@@ -201,7 +204,9 @@ public final class WindowsUIHost: @unchecked Sendable {
         case 9: action = .closedFromOutside
         case 12: action = .invocationCancelled
         case 13: action = .invocationListeningStopped
-        case 14: action = .invocationOpened
+        case 14:
+            lock.withLock { mentionPicker.reset() }
+            action = .invocationOpened
         case 15: action = .personLeft
         case 16: action = .settingsChanged(text)
         case 17:
@@ -218,6 +223,8 @@ public final class WindowsUIHost: @unchecked Sendable {
         case 24:
             if let field = InvocationField(rawValue: text) { onInvocationField?(field) }
             return
+        case 25: return mentionField(text)
+        case 26: return mentionKey(text)
         default: return
         }
         let heard = lock.withLock { () -> (@Sendable (WindowsUIAction) -> Void)? in
@@ -248,6 +255,57 @@ public final class WindowsUIHost: @unchecked Sendable {
         }
         if let context {
             Unmanaged<WindowsUIHost>.fromOpaque(context).release()
+        }
+    }
+
+    // MARK: - The `@` list of the bar
+
+    /// The apps that `@` offers in the bar.
+    public func offerMentions(_ apps: @escaping @Sendable () -> [InstalledApp]) {
+        lock.withLock { mentionApps = apps }
+    }
+
+    /// What was tagged with `@` and is still in `text`, to go with the request.
+    public func mentions(in text: String) -> [MentionedApplication] {
+        lock.withLock { mentionPicker.mentions(in: text) }
+    }
+
+    /// `"caret\ttext"`: what is in the field of the bar.
+    private func mentionField(_ payload: String) {
+        let parts = payload.split(separator: "\t", maxSplits: 1, omittingEmptySubsequences: false)
+        guard parts.count == 2, let caret = Int(parts[0]) else { return }
+        let apps = lock.withLock { mentionApps }
+        showMentions { picker in
+            picker.typed(String(parts[1]), caret: caret) { apps?() ?? [] }
+            return nil
+        }
+    }
+
+    /// A key or the pointer on the list: `"up"`, `"down"`, `"dismiss"`, `"take"`, `"mark\t<row>"` or `"take\t<row>"`.
+    private func mentionKey(_ payload: String) {
+        let parts = payload.split(separator: "\t")
+        let row = parts.count == 2 ? Int(parts[1]) : nil
+        showMentions { picker in
+            switch parts.first {
+            case "up": picker.move(-1)
+            case "down": picker.move(1)
+            case "mark": if let row { picker.mark(row) }
+            case "dismiss": _ = picker.dismiss()
+            case "take": return picker.take(row)
+            default: break
+            }
+            return nil
+        }
+    }
+
+    /// `change` returns the field's new text and caret when an app was tagged.
+    private func showMentions(_ change: (inout WindowsMentionPicker) -> (text: String, caret: Int)?) {
+        let (tagged, picker) = lock.withLock { (change(&mentionPicker), mentionPicker) }
+        let tags = picker.tags.map { String(decoding: WindowsMentionPicker.written($0), as: UTF16.self) }.joined(separator: "\n")
+        let rows = picker.suggestions.map { "\($0.displayName)\t\($0.path)" }.joined(separator: "\n")
+        withHandle { handle in
+            if let tagged { versailles_win_ui_mention_take(handle, tagged.text, Int32(tagged.caret), tags) }
+            versailles_win_ui_mention_list(handle, tags, rows, Int32(picker.selected), picker.isOpen ? 1 : 0)
         }
     }
 

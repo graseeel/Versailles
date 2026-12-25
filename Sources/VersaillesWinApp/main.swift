@@ -172,7 +172,8 @@ host.onAction = { action in
     case .invocationListeningStopped:
         Task { await assembly.endListening() }
     case .invocationTextSubmitted(let text):
-        Task { await assembly.submitText(text) }
+        let tagged = host.mentions(in: text)
+        Task { await assembly.submitText(text, mentioning: tagged) }
     case .invocationVoiceToggle:
         Task { await assembly.toggleListening() }
     case .stopRequested:

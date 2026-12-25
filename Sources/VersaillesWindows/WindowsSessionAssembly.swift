@@ -127,6 +127,9 @@ public final class WindowsSessionAssembly: @unchecked Sendable {
         self.pointerGuide = pointerGuide ?? WindowsPointerGuide(host: uiHost)
         catalog = InstalledAppsCatalog(initialApps: applications.installedApplications(), aliases: WindowsApplicationController.aliases)
         installedApplicationsMonitor = WindowsInstalledApplicationsMonitor(catalog: catalog, read: applications.readAgain)
+        // What `@` offers in the bar.
+        let offered = catalog
+        uiHost?.offerMentions { offered.snapshot() }
         self.secrets = secrets ?? ChainedSecretStore(
             primary: WindowsCredentialStore(),
             fallback: EnvironmentSecretStore()
@@ -323,14 +326,14 @@ public final class WindowsSessionAssembly: @unchecked Sendable {
     /// Runs one finalized text turn to completion (typed into the invocation
     /// bar path uses `FastPathEngine.typedProviderID` so it is always
     /// addressed to the assistant).
-    public func submitText(_ text: String) async {
-        guard let (transcript, session) = await typed(text) else { return }
+    public func submitText(_ text: String, mentioning apps: [MentionedApplication] = []) async {
+        guard let (transcript, session) = await typed(text, mentioning: apps) else { return }
         await requests.begins(opensMicrophone: false)
         await session.runTurn(transcript: transcript)
         await requests.cameBack(goesOn: true)
     }
 
-    func typed(_ text: String) async -> (Transcript, SessionCoordinator)? {
+    func typed(_ text: String, mentioning apps: [MentionedApplication] = []) async -> (Transcript, SessionCoordinator)? {
         let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !trimmed.isEmpty else { return nil }
         await ensureSession()
@@ -343,7 +346,8 @@ public final class WindowsSessionAssembly: @unchecked Sendable {
             locale: Self.speechLocale(),
             startedAt: now,
             updatedAt: now,
-            providerID: FastPathEngine.typedProviderID
+            providerID: FastPathEngine.typedProviderID,
+            mentionedApplications: apps
         )
         return (transcript, session)
     }

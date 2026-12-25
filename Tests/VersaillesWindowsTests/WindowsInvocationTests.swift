@@ -241,7 +241,12 @@ extension WindowsPillTests {
         let bench = try AnswerBench(saying: (speech, part))
         await bench.assembly.start()
         let assembly = bench.assembly, session = try #require(assembly.currentSession())
-        let called = assembly.stateLock.withLock { assembly.voiceState.called }
+        // The router in its place brings no grammar, and without one nothing runs before the end.
+        let grammar = assembly.makeFastPath(over: assembly.catalog)
+        let called = assembly.stateLock.withLock {
+            assembly.fastPath = grammar
+            return assembly.voiceState.called
+        }
         let voice = try #require(called)
         bench.host.onShortcut?(.pressed, WindowsAudioInput.hostTimeNanos())
         await bench.until { voice.isOpen }

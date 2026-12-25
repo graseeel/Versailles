@@ -223,14 +223,19 @@ struct HarmlessStepsOnTheScreenTests {
         Node(id: "slider", role: .slider, raw: raw, name: name, value: "40", frame: Rect(x: 0, y: 600, width: 200, height: 20))
     }
 
-    @Test("a little more and a little less of a player", arguments: [
+    @Test("a little more and a little less of a player, for anybody and over the sound", arguments: [
         "Volume", "Controle deslizante de volume", "Seek slider", "Barra de progresso", "Volume slider", "Posição da música", "Linha do tempo",
+        "Controle deslizante de busca", "Botão deslizante de busca", "Alterar volume", "Change progress",
     ])
     func player(name: String) async {
         for pause in ["Pausar", "Play"] {
             for screen in [StepScreen.page([Self.slider(name), StepScreen.button("pause", pause, at: 300, 600)]),
                            StepScreen(app: StepScreen.music, title: "Música", nodes: [Self.slider(name), StepScreen.button("pause", pause, at: 300, 600)])] {
-                for action in ["AXIncrement", "AXDecrement"] { await screen.expectOnlyNear(.on("slider", action)) }
+                for action in ["AXIncrement", "AXDecrement"] {
+                    await screen.expectOnlyNear(.on("slider", action), and: [.overheard, .loudspeaker])
+                    // A video in a conversation.
+                    await screen.with { $0.flows = [.messaging] }.expectOnlyNear(.on("slider", action), and: [.overheard, .loudspeaker])
+                }
             }
         }
     }
@@ -238,11 +243,11 @@ struct HarmlessStepsOnTheScreenTests {
     @Test("what is only seen or heard, with no player around", arguments: ["Volume", "Brilho", "Zoom", "Tamanho das miniaturas", "Brightness", "Playback speed"])
     func seenOrHeard(name: String) async {
         for screen in [StepScreen.page([Self.slider(name)]), StepScreen(app: StepScreen.other, title: "Mural", nodes: [Self.slider(name)])] {
-            for action in ["AXIncrement", "AXDecrement"] { await screen.expectOnlyNear(.on("slider", action)) }
+            for action in ["AXIncrement", "AXDecrement"] { await screen.expectOnlyNear(.on("slider", action), and: [.overheard]) }
         }
         // Its name may be the text beside it.
         let unnamed = Self.slider("").with { $0.name = nil }
-        await StepScreen.page([StepScreen.text("t", name, at: 0, 575), unnamed]).expectOnlyNear(.on("slider", "AXIncrement"))
+        await StepScreen.page([StepScreen.text("t", name, at: 0, 575), unnamed]).expectOnlyNear(.on("slider", "AXIncrement"), and: [.overheard])
     }
 
     @Test("a slider that may commit them to something asks as ever")

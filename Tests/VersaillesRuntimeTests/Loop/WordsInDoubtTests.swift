@@ -90,6 +90,21 @@ struct WordsInDoubtTests {
         #expect(model.images.isEmpty)
     }
 
+    /// "Versailles, the coffee is over, open the site": a video says such things too, and only silence tells that somebody called.
+    @Test("a remark after the name, and the order only then, is no call over the sound of this Mac", arguments: [
+        (true, nil, false), (true, .room, true), (true, .silence, true), (false, nil, true),
+    ] as [(Bool, MeasuredVoice?, Bool)])
+    func anOrderPastARemarkOverSound(_ sound: Bool, _ measured: MeasuredVoice?, _ isHeard: Bool) async {
+        for text in ["acabou o café aqui em casa, abre o site do mercado.", "tô atrasado pra reunião, manda uma mensagem pro Caio."] {
+            let model = PausePlanner([.text("done\n")]), router = TurnRouterEngine(fastPath: FastPathEngine(), generator: model)
+            let harness = LoopTestHarness(router: FakeTurnRouter(routeHandler: { try await router.route(transcript: $0, context: $1) }))
+            var said = LoopTestFixtures.transcript(text)
+            (said.origin, said.soundWhileSaid, said.measured) = (.wakePhrase, sound, measured)
+            await harness.coordinator.runTurn(transcript: said)
+            #expect((model.starts > 0) == isHeard, "\(text)")
+        }
+    }
+
     @Test("once the model takes them, what comes after the first step has the picture as any request")
     func thePictureOnceTaken() async {
         let model = PausePlanner([.text("press cmd+t\n"), .text("done\n")]), observer = FakeObserver()

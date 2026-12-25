@@ -394,22 +394,33 @@ struct ButtonsThatOnlyOpenTests {
 @Suite("The sound and the position of a player do not ask")
 struct PlayerValueTests {
     private static func change(_ name: String) -> Action { .performElementAction(ElementID(rawValue: "e1"), name: name) }
+    private static let anybody = Near.speakers + [.overheard, .loudspeaker]
 
-    @Test("a little more, a little less", arguments: ["AXIncrement", "AXDecrement"])
+    /// A product rule: whoever spoke, and with the player itself sounding. Only a screen somebody suspects asks.
+    @Test("a little more, a little less, for anybody and over the sound", arguments: ["AXIncrement", "AXDecrement"])
     func littleByLittle(action: String) {
         let volume = Near.element("Volume", .slider, in: Near.safari)
-        for speaker in Near.speakers {
-            #expect(Near.verdict(Self.change(action), on: volume, in: Near.safari, by: speaker) { $0.surroundings.isOrdinarySlider = true } == .allow, "\(speaker)")
+        for speaker in Self.anybody {
+            #expect(Near.verdict(Self.change(action), on: volume, in: Near.safari, by: speaker) { $0.surroundings.movesAPlayer = true } == .allow, "\(speaker)")
             #expect(Near.verdict(Self.change(action), on: volume, in: Near.safari, by: speaker) == .confirm, "\(speaker): another control")
+            for flow in [SensitiveFlow.messaging, .checkout] {
+                #expect(Near.verdict(Self.change(action), on: volume, in: Near.safari, by: speaker) {
+                    ($0.surroundings.movesAPlayer, $0.sensitiveFlows) = (true, [flow])
+                } == .allow, "\(speaker): \(flow)")
+            }
+            #expect(Near.verdict(Self.change(action), on: volume, in: Near.safari, by: speaker, origin: .untrusted) { $0.surroundings.movesAPlayer = true } != .allow, "\(speaker)")
+            for injection in [0.4, 0.9] {
+                #expect(Near.verdict(Self.change(action), on: volume, in: Near.safari, by: speaker, injection: injection) { $0.surroundings.movesAPlayer = true } != .allow,
+                        "\(speaker): \(injection)")
+            }
         }
-        Near.expectAsIfNothingChanged(Self.change(action), on: volume, in: Near.safari) { $0.surroundings.isOrdinarySlider = true }
     }
 
     /// The value written at once runs without this fact, for a control of a page as for one of an application.
     @Test("a value of its own")
     func wholeValue() {
         let volume = Near.element("Volume", .slider, in: Near.safari)
-        for speaker in Near.speakers {
+        for speaker in Self.anybody {
             #expect(Near.verdict(.setValue(ElementID(rawValue: "e1"), value: "30"), on: volume, in: Near.safari, by: speaker) == .allow, "\(speaker)")
         }
     }
@@ -418,7 +429,7 @@ struct PlayerValueTests {
     func anotherAction() {
         let volume = Near.element("Volume", .slider, in: Near.safari)
         for action in ["AXShowMenu", "AXConfirm", "AXCancel", "Name:Apagar Target:0x0 Selector:(null)"] {
-            #expect(Near.verdict(Self.change(action), on: volume, in: Near.safari, by: .person) { $0.surroundings.isOrdinarySlider = true } == .confirm, "\(action)")
+            #expect(Near.verdict(Self.change(action), on: volume, in: Near.safari, by: .person) { $0.surroundings.movesAPlayer = true } == .confirm, "\(action)")
         }
     }
 }

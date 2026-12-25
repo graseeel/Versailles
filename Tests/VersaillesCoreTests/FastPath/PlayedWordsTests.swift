@@ -101,20 +101,22 @@ struct PlayedWordsTests {
         }
     }
 
-    @Test("in doubt, an order judged by what it is about is overheard: always asked about, and never more than that", arguments: [
-        (MeasuredVoice.partly, RequestSpeaker.overheard), (.mixed, .overheard), (.loudspeaker, .loudspeaker), (.room, .anyone),
+    @Test("an order judged by what it is about is nobody's until somebody is proven to have given it", arguments: [
+        (MeasuredVoice.partly, RequestSpeaker.loudspeaker), (.mixed, .loudspeaker), (.loudspeaker, .loudspeaker), (.room, .anyone),
     ])
     func judgedInDoubt(measured: MeasuredVoice, speaker: RequestSpeaker) {
-        #expect(measured.isInDoubt == (speaker == .overheard))
-        for conversation in [nil, ConversationSound.playing] {
+        for (conversation, isJudged) in [(nil, false), (nil, true), (ConversationSound.playing, false), (.playing, true)] {
             var words = Transcript(id: UUID(), text: "fecha a aba", isFinal: true, locale: "pt-BR", startedAt: .distantPast, updatedAt: .distantPast,
-                                   providerID: "voice", origin: .openMicrophone, soundWhileSaid: true)
+                                   providerID: "voice", origin: .openMicrophone, soundWhileSaid: true, isJudgedRequest: isJudged)
             (words.conversation, words.measured) = (conversation, measured)
-            #expect(words.speaker(soundPlaying: true) == (measured.isInDoubt ? .loudspeaker : speaker), "not judged, as before")
-            words.isJudgedRequest = true
-            #expect(words.speaker(soundPlaying: true) == speaker)
+            // Whatever plays by the time it is asked about.
+            for playing in [true, false, nil] { #expect(words.speaker(soundPlaying: playing) == speaker) }
             #expect(words.mayBeTheLoudspeaker == (measured != .room), "and read only as it was said")
         }
+        var near = Transcript(id: UUID(), text: "fecha a aba", isFinal: true, locale: "pt-BR", startedAt: .distantPast, updatedAt: .distantPast,
+                              providerID: "voice", origin: .openMicrophone, soundWhileSaid: true, isJudgedRequest: true)
+        (near.conversation, near.measured) = (.silence, measured)
+        #expect(near.speaker(soundPlaying: false) == .person, "nothing was playing in the conversation the person opened")
     }
 
     @Test("the button that does an order goes by its verb", arguments: [

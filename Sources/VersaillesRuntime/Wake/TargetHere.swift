@@ -15,6 +15,9 @@ public protocol OpenTabsReading: Sendable {
 /// film gives orders too ("fecha a porta", "abre o segundo envelope"), to whoever is in it, and what they are about is not
 /// here. An order that names nothing ("fecha a janela") proves nothing: there always is one.
 ///
+/// It is a proof only of the whole order. A tab is not what is written or bought in it, an app is not the address opened in it, and
+/// a video speaks of its own page. Even so the order may be a video's: the safety gate takes it for one (`RequestSpeaker.loudspeaker`).
+///
 /// The words come first, so nothing is read for talk. The screen is read once, on this Mac, only to compare names: nothing of
 /// it is kept, written in a log or sent.
 public struct TargetHere: Sendable {
@@ -59,7 +62,8 @@ public struct TargetHere: Sendable {
         case .tab, .tabNamedIn: break
         case _ where measured == .mixed: return false
         case let .application(name):
-            return applications.resolveExactApplication(named: name).flatMap { applications.isApplicationRunning(bundleID: $0.bundleID) } == true
+            guard let app = applications.resolveExactApplication(named: name), applications.isApplicationRunning(bundleID: app.bundleID) == true else { return false }
+            return await inTime { await !takesFromAField(bringing: app.bundleID) }
         default: break
         }
         return await inTime { await isInSight(target, of: heard, fastPath: fastPath) }
@@ -83,33 +87,55 @@ public struct TargetHere: Sendable {
         case .close: return .closed
         default: break
         }
-        // It comes to the front first, whatever is done with it: to be closed, or hidden.
-        if case let .openApplication(name)? = decision.actions.first { return .application(name) }
+        // It comes to the front first, whatever is done with it: to be closed, or hidden. An address asked for in the same breath is
+        // not the app's, and an advertisement gives one all the time.
+        if case let .openApplication(name)? = decision.actions.first {
+            return decision.actions.dropFirst().allSatisfy { if case .press = $0 { true } else { false } } ? .application(name) : nil
+        }
         // A question about a page is no order, and neither is a like or a share, which a video asks for all the time.
         guard decision.actions.isEmpty, CalledByName.opensWithAnOrder(heard.text) else { return nil }
         if let item = OrdinalReference.parse(heard.text) { return .item(item) }
         if let position = OrdinalReference.position(alone: heard.text) { return .item(OrdinalReference(position: position, noun: .item)) }
         if OpenMicrophoneFilter.hasAConsequence(heard.text) { return .button(order: heard.text) }
         let words = TabStrip.words(heard.text)
-        if !words.dropFirst().filter(calledATab.contains).isEmpty { return .tabNamedIn(words) }
+        if !words.dropFirst().filter(calledATab.contains).isEmpty { return movesATab(words) ? .tabNamedIn(words) : nil }
         return OpenMicrophoneFilter.mayBeNamed(heard.text).flatMap { $0.isPointed ? .control($0.words) : nil }
     }
 
     /// What people call a tab, in the sentences the grammar leaves to the models.
     private static let calledATab: Set<String> = ["aba", "guia", "separador", "pagina", "site", "tab", "page", "website"]
 
+    /// Whether the verb is one the tab grammar goes to a tab with, or closes it. What is bought, written or accepted "na página do
+    /// clube" is not the page, and the video in it says that name all the time.
+    private static func movesATab(_ words: [String]) -> Bool {
+        LocalTargetWords.trimCourtesy(words).first.map { TabCommands.parse(words: [$0, "aba", "do", "clube"]) != nil } == true
+    }
+
+    /// Whether the sentence goes to the tab called `title`, or closes it, and asks for nothing more: not "abre o site do clube e escreve oi".
+    private static func isOnlyAbout(_ title: String, _ words: [String]) -> Bool {
+        let order = LocalTargetWords.trimCourtesy(words)
+        guard let name = place(of: title, in: order) else { return false }
+        let rest = Array((order[..<name.lowerBound] + order[name.upperBound...]).dropFirst())
+        return !rest.indices.contains { at in
+            // "Fecha para mim aquela aba" stops nothing.
+            ["e", "and"].contains(rest[at]) || rest[at] != "para" && CalledByName.opensWithAnOrder(rest[at...].joined(separator: " "))
+        }
+    }
+
     /// Whether the sentence has the name of `title` in it: two words in a row that say something, or all of one of its parts.
-    static func names(_ title: String, in words: [String]) -> Bool {
-        PageName.titleParts(of: title).contains { part in
-            guard part.contains(where: { $0.count > 2 && !calledATab.contains($0) }) else { return false }
-            return part.indices.contains { start in
-                part.indices[start...].contains { end in
+    static func names(_ title: String, in words: [String]) -> Bool { place(of: title, in: words) != nil }
+
+    /// The longest of them.
+    private static func place(of title: String, in words: [String]) -> Range<Int>? {
+        PageName.titleParts(of: title).filter { part in part.contains { $0.count > 2 && !calledATab.contains($0) } }.flatMap { part in
+            part.indices.flatMap { start in
+                part.indices[start...].flatMap { end -> [Range<Int>] in
                     let run = Array(part[start...end]), isWhole = run.count == part.count
-                    guard isWhole || run.count(where: { $0.count > 3 }) > 1 else { return false }
-                    return words.indices.contains { words[$0...].starts(with: run) }
+                    guard isWhole || run.count(where: { $0.count > 3 }) > 1 else { return [] }
+                    return words.indices.filter { words[$0...].starts(with: run) }.map { $0..<($0 + run.count) }
                 }
             }
-        }
+        }.max { $0.count < $1.count }
     }
 
     private func isInSight(_ target: Target, of heard: Transcript, fastPath: FastPathEngine) async -> Bool {
@@ -122,7 +148,7 @@ public struct TargetHere: Sendable {
         case let .tab(name):
             let asked = TabStrip.words(name)
             return await isATab(of: screen) { TabStrip.score(title: $0, name: asked) > 0 }
-        case let .tabNamedIn(words): return await isATab(of: screen) { Self.names($0, in: words) }
+        case let .tabNamedIn(words): return await isATab(of: screen) { Self.isOnlyAbout($0, words) }
         case .closed:
             let decision = fastPath.evaluate(transcript: heard, sessionOpen: true, snapshot: screen, lastActionLine: nil)
             guard case let .close(asked) = decision.intent else { return false }
@@ -130,7 +156,7 @@ public struct TargetHere: Sendable {
             return await isATab(of: screen) { PageName.isNamed($0, asked.words, isSite: asked.site != nil) }
         case .application: return false
         case let .item(item):
-            return switch OrdinalTargeting().resolve(item, on: screen) {
+            return switch OrdinalTargeting().resolve(item, on: Self.withoutThePlayer(screen)) {
             case .target: true
             case let .ambiguous(candidates, _): !candidates.isEmpty && candidates.count >= item.position
             case .tooFew, .noCandidates: false
@@ -145,12 +171,21 @@ public struct TargetHere: Sendable {
     }
 
     /// The window in front as somebody else could not speak of it: a video talks about its own page all the time ("clica em
-    /// inscrever-se"), so where one plays only the tabs of the window are left.
+    /// inscrever-se", "abre o primeiro link"), so where one plays only the tabs of the window are left.
     private static func withoutThePlayer(_ screen: AccessibilitySnapshot) -> AccessibilitySnapshot {
         guard PlayerOnScreen.isPlainlyThere(among: screen.elements) else { return screen }
         var others = screen
         others.elements = TabStrip.strips(in: screen).filter { !$0.isInPage }.flatMap(\.tabs)
         return others
+    }
+
+    /// Whether the app would come in front of a field with something written in it, and take the keys of whoever is filling it in.
+    /// What is typed in a search is there to be left. What a password holds is not read, so there it may always be half written.
+    private func takesFromAField(bringing bundleID: String) async -> Bool {
+        guard let front = try? await reader.frontmostApplication(), front.bundleID != bundleID,
+              let field = (try? await reader.focusedElementNow(in: front)).flatMap({ $0 }) else { return false }
+        if WrittenFieldReading.isSecure(rawRole: field.rawRole, subrole: field.subrole) { return true }
+        return FieldFinder.isTextField(field) && !ComposerNeighborhood.isSearchField(field) && field.value?.isEmpty == false
     }
 
     /// Whether the page in front, a tab of the strip, or one that only the app's own menu lists has the name. In a browser the

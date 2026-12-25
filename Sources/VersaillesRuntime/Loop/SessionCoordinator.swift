@@ -2200,7 +2200,10 @@ public actor SessionCoordinator {
         } catch {
             guard !Task.isCancelled, activeTurnGeneration == generation else { return nil }
             verification = nil
-            await presentFailure(appText("Não consegui observar a tela depois dessa ação.", "I couldn't read the screen after that action."), generation: generation)
+            let reason = error as? ScreenOutOfReach
+            // All that was asked went out, and whoever locked the screen knows it.
+            if reason == .locked { return nil }
+            await presentFailure(reason?.message() ?? appText("Não consegui observar a tela depois dessa ação.", "I couldn't read the screen after that action."), generation: generation)
             return nil
         }
     }
@@ -3217,6 +3220,10 @@ public actor SessionCoordinator {
         } catch {
             guard !Task.isCancelled, activeTurnGeneration == generation else { return }
             if isUnaddressed, state == .idle { return await endUnaddressed(refused: false, generation: generation) }
+            if let reason = error as? ScreenOutOfReach {
+                turnUntoldFailure = reason.message()
+                return await endWithUntoldFailure(generation: generation)
+            }
             launchDetachedTeardownIfActive(generation: generation)
             await publishFailure(error, detail: appText("Não consegui concluir o pedido.", "I couldn't complete the request."), expectedGeneration: generation)
             await emitTiming(stage: .turnFinished, turnID: turnID, detail: "error")
@@ -7101,6 +7108,7 @@ public actor SessionCoordinator {
                 currentObservation = nil
             }
             await emitTiming(stage: .snapshotUpdated, detail: "reobserve-error")
+            if let reason = error as? ScreenOutOfReach { return await stopOutOfReach(reason, generation: generation) }
             return .failure(
                 reason: "Reobservation failed: \(String(describing: error))",
                 userMessage: appText("Não consegui observar a tela depois dessa ação.", "I couldn't read the screen after that action.")
@@ -7646,6 +7654,16 @@ public actor SessionCoordinator {
         await transition(to: .interrupted, detail: reason, expectedGeneration: generation)
         await speakReply(reason, generation: generation)
         // The sentence says why the step was refused: it stays up as long as an error does.
+        scheduleInterruptedReset(hold: max(configuration.interruptedDisplayDuration, configuration.explanationDisplayDuration))
+        return .stopTurnInterrupted
+    }
+
+    /// The screen was locked, or the system opened a permission window, in the middle of a request: no step reaches anything
+    /// any more, and no model is asked about a screen that is not there. Whoever locked it knows, and is told nothing aloud.
+    private func stopOutOfReach(_ reason: ScreenOutOfReach, generation: UInt64) async -> StepFlowResult {
+        diagnose("interrupted source=screen reason=\(reason.rawValue)")
+        await transition(to: .interrupted, detail: reason.message(), expectedGeneration: generation)
+        if reason != .locked { await speakReply(reason.message(), generation: generation) }
         scheduleInterruptedReset(hold: max(configuration.interruptedDisplayDuration, configuration.explanationDisplayDuration))
         return .stopTurnInterrupted
     }

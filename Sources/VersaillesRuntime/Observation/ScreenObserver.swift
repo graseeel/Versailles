@@ -1490,6 +1490,8 @@ public actor ScreenObserver: EarlyReadingObserver, PageInstructionScanning {
     ) async throws -> ScreenObservation {
         beginReading()
         defer { endReading() }
+        // What would be read is behind what the person sees, and no step reaches it.
+        if let reason = screenSource.outOfReach { throw reason }
         let operationEpoch = invalidationEpoch
         let snapshotStarted = clock.now
         let frontmostLookup = FrontmostApplicationLookup(

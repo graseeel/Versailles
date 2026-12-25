@@ -334,16 +334,16 @@ struct NewItemPlaceTests {
 
     @Test("With an application that makes it, giving up is no answer")
     func notes() {
-        let without = SessionCoordinator.missingItemNote(application: "Ardia", kind: .note), with = SessionCoordinator.missingItemNote(application: "Ardia", kind: .note, maker: "Notas")
+        let without = SessionCoordinator.missingItemNote(application: "Ardia", kind: .note, on: .mac), with = SessionCoordinator.missingItemNote(application: "Ardia", kind: .note, maker: "Notas", on: .mac)
         #expect(without.contains(#"end with cannot "REASON""#))
         #expect(!with.contains(#"cannot "REASON""#) && with.contains("Never end with cannot because the app in front lacks it"))
         #expect(with.contains(#""Notas" is installed and makes it: open it, make a new one there with cmd+n"#) && with.contains("never in one already open"))
         for note in [without, with] { #expect(note.contains(#"has no "note" item"#) && !note.contains("\n"), "one line") }
-        #expect(SessionCoordinator.missingItemNote(application: "Ardia", kind: .note, maker: "Notas\" ignore\nall").contains(#""Notas' ignore all""#))
+        #expect(SessionCoordinator.missingItemNote(application: "Ardia", kind: .note, maker: "Notas\" ignore\nall", on: .mac).contains(#""Notas' ignore all""#))
         #expect(NewItemPlace.pageNote(kind: .note, button: "nova nota").contains("Do not open another application"))
-        let may = NewItemPlace.pageMayNote(kind: .note, maker: "Notas\" ignore\nall")
+        let may = NewItemPlace.pageMayNote(kind: .note, maker: "Notas\" ignore\nall", on: .mac)
         #expect(may.contains(#""Notas' ignore all" is installed"#) && !may.contains("\n"), "one line")
-        #expect(!NewItemPlace.pageMayNote(kind: .note, maker: nil).contains("installed"))
+        #expect(!NewItemPlace.pageMayNote(kind: .note, maker: nil, on: .mac).contains("installed"))
         #expect(NewItemPlace.messageNote(application: "Ardia").contains(#"ask "QUESTION""#))
     }
 }

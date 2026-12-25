@@ -100,7 +100,7 @@ struct VisibleTextTests {
     @Test func everySentenceThatTakesASystemIsBuiltForWindows() throws {
         let built = try [
             "VersaillesRuntimeTests/Configuration/SystemWordsTests.swift", "VersaillesCoreTests/Safety/WindowsWordsTests.swift",
-            "VersaillesCoreTests/Model/KeyNamesTests.swift",
+            "VersaillesCoreTests/Model/KeyNamesTests.swift", "VersaillesRuntimeTests/Planner/ModelTextsBySystemTests.swift",
         ].map { try String(contentsOf: Self.root.appendingPathComponent("Tests/\($0)"), encoding: .utf8) }.joined()
         let declared = #/func\s+(\w+)\([^{]*?on system: HostSystem[^{]*?->\s*String\??/#
         var sentences = 0

@@ -800,7 +800,8 @@ struct LoopTestHarness {
         newItemMenuProbe: (any NewItemMenuProbing)? = nil,
         recentRequest: RecentRequest = RecentRequest(),
         gateContextEnrichmentProvider: (any StepGateContextEnrichmentProvider)? = nil,
-        clipboardChanges: (@Sendable () -> Int)? = nil
+        clipboardChanges: (@Sendable () -> Int)? = nil,
+        system: HostSystem = .mac
     ) {
         let (activityStream, activityContinuation) = AsyncStream.makeStream(
             of: UserInputEvent.self,
@@ -837,6 +838,7 @@ struct LoopTestHarness {
                 clipboardChanges: clipboardChanges
             ),
             configuration: configuration,
+            system: system,
             timeSource: time.source
         )
     }

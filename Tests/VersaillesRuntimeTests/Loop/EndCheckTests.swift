@@ -314,7 +314,7 @@ struct EndCheckTests {
         #expect(doubt(.answer(said), request, [], goesOn: true) == .offeredMore(said) && doubt(.ask(said), request, [], goesOn: true) == .offeredMore(said))
         #expect(doubt(.answer(said), request, []) == nil && doubt(.ask(said), request, []) == nil)
         #expect(doubt(.answer("Anotado."), request, [], goesOn: true) == nil && doubt(.answer(said), request, Self.did(Self.click), goesOn: true) == nil)
-        #expect(EndCheck.Doubt.offeredMore(said).message == nil && EndCheck.Doubt.offeredMore(said).note.contains("in the same place"))
+        #expect(EndCheck.Doubt.offeredMore(said).message == nil && EndCheck.Doubt.offeredMore(said).note(on: .mac).contains("in the same place"))
         func earlier(_ said: String, _ outcome: RecentConversation.Exchange.Outcome = .did(["type (12 chars)"])) -> RecentConversation.Exchange {
             .init(said: said, outcome: outcome)
         }
@@ -433,10 +433,10 @@ struct EndCheckTests {
     func messages() {
         for doubt in [EndCheck.Doubt.nothingCopied, .nothingWritten(pasted: true), .nothingWritten(pasted: false), .saveStillAsked, .nothingChanged,
                       .noTimeOnReminder] {
-            #expect(doubt.message?.isEmpty == false && !doubt.note.isEmpty)
+            #expect(doubt.message?.isEmpty == false && !doubt.note(on: .mac).isEmpty)
         }
         #expect(EndCheck.Doubt.unseen.message == nil && EndCheck.Doubt.offered("Quer?").message == nil)
-        let note = EndCheck.Doubt.offered("Quer que eu\nabra \"Notas\"?").note
+        let note = EndCheck.Doubt.offered("Quer que eu\nabra \"Notas\"?").note(on: .mac)
         #expect(note.contains("Quer que eu abra 'Notas'?") && !note.contains("\n"))
     }
 
@@ -464,7 +464,7 @@ struct EndCheckTests {
         let model = Self.model([["press cmd+c", "open \"Notas\"", "press cmd+v", "done"], ["click @e1 x3", "press cmd+c", "done"]], copying: [2])
         let run = await model.run(request)
         #expect(run.executedVerbs == ["press", "click", "press"])
-        #expect(model.plannerNotes == [nil, EndCheck.Doubt.nothingCopied.note])
+        #expect(model.plannerNotes == [nil, EndCheck.Doubt.nothingCopied.note(on: .mac)])
         #expect(model.historyEffects.last == [.noEffect])
         #expect(run.shownErrors.isEmpty)
     }
@@ -502,7 +502,7 @@ struct EndCheckTests {
         let run = await model.run("cola na nota")
         #expect(run.executedVerbs == (goesThere ? ["press", "open", "press"] : ["press", "press"]))
         #expect(model.account.calls == 2)
-        #expect(model.plannerNotes == [nil, EndCheck.Doubt.nothingWritten(pasted: true).note])
+        #expect(model.plannerNotes == [nil, EndCheck.Doubt.nothingWritten(pasted: true).note(on: .mac)])
         #expect(model.historyEffects.last?.last == .noEffect, "the history the model reads never says that it worked")
         #expect(run.shownErrors == (goesThere ? [] : [EndCheck.Doubt.nothingWritten(pasted: true).message]))
     }
@@ -514,7 +514,7 @@ struct EndCheckTests {
         })
         let run = await model.run("salva esse texto")
         #expect(model.account.calls == 2)
-        #expect(model.plannerNotes.last == EndCheck.Doubt.saveStillAsked.note)
+        #expect(model.plannerNotes.last == EndCheck.Doubt.saveStillAsked.note(on: .mac))
         #expect(run.executedVerbs == (isAnswered ? ["press", "click"] : ["press"]))
         #expect(run.shownErrors == (isAnswered ? [] : [EndCheck.Doubt.saveStillAsked.message]))
     }

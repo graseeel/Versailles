@@ -58,10 +58,16 @@ import VersaillesProviders
     }
 
     /// There Return opens a file, and there is no Reminders app.
-    @Test(arguments: [("renomeia esse arquivo para contas", "To rename a file"), ("me lembra de ligar pra Ana amanhã às 9", "Reminders app")])
+    @Test(arguments: [("renomeia esse arquivo para contas", "press return, type only the new name"), ("me lembra de ligar pra Ana amanhã às 9", "Reminders app")])
     func whatIsSoOnlyOnAMacIsNotTold(_ request: String, _ told: String) {
         #expect(prompt(request, isWindows: false).contains(told))
         #expect(!prompt(request, isWindows: true).contains(told))
+    }
+
+    /// On Windows renaming is told with F2 instead: Return there opens the file.
+    @Test func renamingOnWindowsIsToldWithF2() {
+        #expect(prompt("renomeia esse arquivo para contas", isWindows: true).contains("press f2, type only the new name"))
+        #expect(prompt("renomeia esse arquivo para contas", isWindows: false).contains("press return, type only the new name"))
     }
 
     @Test func theModelIsToldWhichComputerItIs() {

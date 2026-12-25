@@ -421,4 +421,173 @@ extension WindowsPillTests {
         }
         #expect(escaped, "Escape closes the answer")
     }
+
+    /// D22: in light theme, the border gradient fades smoothly instead of stepping abruptly from white to grey.
+    @Test func lightGlassBorderBlendsSmoothly() async throws {
+        let pill = ShownPill()
+        defer {
+            pill.host.setTheme(.liquidGlass)
+            pill.host.stop()
+        }
+        pill.host.setTheme(.light)
+        await pill.overlay.show(state: .thinking, detail: nil)
+        _ = await ShownPill.says { $0.contains("Pensando") }
+        try? await Task.sleep(for: .milliseconds(400))
+        let window = try #require(ownWindow("VersaillesPill"))
+        SetWindowDisplayAffinity(window, DWORD(WDA_NONE))
+        defer { SetWindowDisplayAffinity(window, DWORD(WDA_EXCLUDEFROMCAPTURE)) }
+        var r = RECT()
+        GetWindowRect(window, &r)
+        let w = Int(r.right - r.left), h = Int(r.bottom - r.top)
+        let dpi = Int(GetDpiForWindow(window))
+        let screen = GetDC(nil), dc = CreateCompatibleDC(screen), bmp = CreateCompatibleBitmap(screen, Int32(w), Int32(h))
+        defer { DeleteDC(dc); DeleteObject(bmp); ReleaseDC(nil, screen) }
+        SelectObject(dc, bmp)
+        #expect(PrintWindow(window, dc, UINT(PW_RENDERFULLCONTENT)))
+        // Sample along the straight top border of the pill card (`y = 18 pt`, skipping the rounded corners).
+        let borderY = 18 * dpi / 96 + 1
+        let startX = w / 2 - 40 * dpi / 96
+        let endX = w / 2 + 40 * dpi / 96
+        var maxJump = 0
+        var prevLum: Int?
+        for x in startX...endX {
+            let px = UInt32(GetPixel(dc, Int32(x), Int32(borderY)))
+            let lum = Int(((px & 0xFF) + ((px >> 8) & 0xFF) + ((px >> 16) & 0xFF)) / 3)
+            if let prev = prevLum { maxJump = max(maxJump, abs(lum - prev)) }
+            prevLum = lum
+        }
+        #expect(maxJump < 25, "light border should blend smoothly, max step was \(maxJump)")
+    }
+
+    /// A12: open-microphone pill shows countdown, widens for live words and explanation, and closes on click.
+    @Test func openMicrophoneCountdownWordsExplanationAndClickCloses() async throws {
+        let pill = ShownPill()
+        defer { pill.host.stop() }
+        pill.overlay.showOpenMicrophone(remaining: 15, total: 20, face: .ready)
+        let ready = await ShownPill.windowSays("VersaillesMicrophone") { $0.contains("Pode falar") && $0.contains("Microfone aberto") }
+        #expect(ready.contains("Pode falar"))
+        #expect(ready.contains("Microfone aberto"))
+        let mic = try #require(ownWindow("VersaillesMicrophone"))
+        var readyRect = RECT()
+        GetWindowRect(mic, &readyRect)
+
+        pill.overlay.showOpenMicrophone(remaining: 14, total: 20, face: .words("abre o bloco de notas"))
+        let words = await ShownPill.windowSays("VersaillesMicrophone") { $0 == "abre o bloco de notas" }
+        #expect(words == "abre o bloco de notas")
+        var wideRect = RECT()
+        GetWindowRect(mic, &wideRect)
+        #expect((wideRect.right - wideRect.left) > (readyRect.right - readyRect.left), "words face widens the open-microphone pill")
+
+        pill.overlay.showOpenMicrophone(remaining: 12, total: 20, face: .explanation("Não entendi como um pedido"))
+        let note = await ShownPill.windowSays("VersaillesMicrophone") { $0 == "Não entendi como um pedido" }
+        #expect(note == "Não entendi como um pedido")
+
+        SendMessageW(mic, UINT(WM_LBUTTONDOWN), 1, LPARAM(10 << 16 | 10))
+        var closed = false
+        for _ in 0..<40 {
+            if !IsWindowVisible(mic) { closed = true; break }
+            try? await Task.sleep(for: .milliseconds(30))
+        }
+        #expect(closed)
+        #expect(pill.received().contains(.stopRequested))
+    }
+
+    /// A30: "Ainda transcrevendo / Esc cancela" shows in PT and EN, ignores agent Esc, and cancels on person Esc.
+    @Test func stillTranscribingShowsAndEscapeCancels() async throws {
+        let pt = ShownPill(languages: ["pt-BR"])
+        defer { pt.host.stop() }
+        pt.overlay.showTranscribing()
+        let ptText = await ShownPill.says { $0.contains("Ainda transcrevendo") && $0.contains("Esc cancela") }
+        #expect(ptText == "Ainda transcrevendo\nEsc cancela")
+        let window = try #require(ownWindow("VersaillesPill"))
+
+        sendEscapeKey(extraInfo: ULONG_PTR(VERSAILLES_WIN_AGENT_TAG))
+        try? await Task.sleep(for: .milliseconds(200))
+        #expect(IsWindowVisible(window), "agent-tagged Escape does not cancel transcription")
+
+        sendEscapeKey(extraInfo: 0)
+        var stopped = false
+        for _ in 0..<40 {
+            if !IsWindowVisible(window) && pt.received().contains(.stopRequested) { stopped = true; break }
+            try? await Task.sleep(for: .milliseconds(40))
+        }
+        #expect(stopped)
+
+        let en = ShownPill(languages: ["en-US"])
+        defer { en.host.stop() }
+        en.overlay.showTranscribing()
+        let enText = await ShownPill.says { $0.contains("Still transcribing") && $0.contains("Esc cancels") }
+        #expect(enText == "Still transcribing\nEsc cancels")
+    }
+
+    /// A11 & A14: pure geometry follows secondary monitors (including negative coordinates) and clips highlights to front window.
+    @Test func overlayGeometryFollowsActiveMonitorAndClipsHighlights() {
+        let secondary = Rect(x: -1920, y: 40, width: 1920, height: 1040)
+        let origin = WindowsOverlayGeometry.pillOrigin(workArea: secondary, width: 320, topInset: 18)
+        #expect(origin == Point(x: -1120, y: 58))
+
+        let monitor = Rect(x: 0, y: 0, width: 1920, height: 1080)
+        let front = Rect(x: 100, y: 100, width: 800, height: 600)
+        // Target extending outside front window gets clipped to front window inset by 10pt.
+        let clipped = WindowsOverlayGeometry.clipHighlight(Rect(x: 50, y: 150, width: 200, height: 100), frontWindow: front, monitor: monitor)
+        #expect(clipped == Rect(x: 110, y: 150, width: 140, height: 100))
+        // Target mostly outside front window (<10% overlap) is suppressed.
+        let outside = WindowsOverlayGeometry.clipHighlight(Rect(x: 895, y: 150, width: 200, height: 100), frontWindow: front, monitor: monitor)
+        #expect(outside == nil)
+    }
+
+    /// T39: pointer guide starts from real cursor position and jumps without animation under reduced motion.
+    @Test func pointerGuideStartsFromRealCursorAndRespectsReducedMotion() async {
+        final class Recorder: @unchecked Sendable {
+            let lock = NSLock()
+            var points: [(Double, Double, Int)] = []
+            func add(_ x: Double, _ y: Double, _ mode: Int) { lock.withLock { points.append((x, y, mode)) } }
+            func all() -> [(Double, Double, Int)] { lock.withLock { points } }
+        }
+        let normal = Recorder()
+        let guide = WindowsPointerGuide(readCursor: { Point(x: 200, y: 300) }, isReducedMotion: { false }, onUpdate: normal.add)
+        await guide.travel(to: Point(x: 600, y: 300))
+        let steps = normal.all()
+        #expect(steps.count > 2)
+        #expect(steps.first!.0 > 200 && steps.first!.0 < 400, "starts travelling from the real cursor instead of teleporting")
+        #expect(steps.last!.0 == 600 && steps.last!.1 == 300)
+
+        let reduced = Recorder()
+        let stillGuide = WindowsPointerGuide(readCursor: { Point(x: 200, y: 300) }, isReducedMotion: { true }, onUpdate: reduced.add)
+        await stillGuide.travel(to: Point(x: 800, y: 500))
+        let jumped = reduced.all()
+        #expect(jumped.count == 1)
+        #expect(jumped.first?.0 == 800 && jumped.first?.1 == 500)
+    }
+
+    /// A20: high contrast switches pill surface to solid system window color and restores cleanly.
+    @Test func highContrastUsesSolidSurface() async throws {
+        let pill = ShownPill()
+        defer {
+            pill.host.setHighContrast(nil)
+            pill.host.stop()
+        }
+        pill.host.setHighContrast(true)
+        await pill.overlay.show(state: .thinking, detail: nil)
+        _ = await ShownPill.says { $0.contains("Pensando") }
+        try? await Task.sleep(for: .milliseconds(350))
+        let window = try #require(ownWindow("VersaillesPill"))
+        #expect(IsWindowVisible(window))
+        SetWindowDisplayAffinity(window, DWORD(WDA_NONE))
+        defer { SetWindowDisplayAffinity(window, DWORD(WDA_EXCLUDEFROMCAPTURE)) }
+        var r = RECT()
+        GetWindowRect(window, &r)
+        let w = Int(r.right - r.left), h = Int(r.bottom - r.top)
+        let screen = GetDC(nil), dc = CreateCompatibleDC(screen), bmp = CreateCompatibleBitmap(screen, Int32(w), Int32(h))
+        defer { DeleteDC(dc); DeleteObject(bmp); ReleaseDC(nil, screen) }
+        SelectObject(dc, bmp)
+        #expect(PrintWindow(window, dc, UINT(PW_RENDERFULLCONTENT)))
+        // Sample inside the pill's solid area (to the right of text): matches COLOR_WINDOW.
+        let expected = GetSysColor(COLOR_WINDOW)
+        let dpi = Int(GetDpiForWindow(window))
+        let px = GetPixel(dc, Int32(w / 2 + 45 * dpi / 96), Int32(28 * dpi / 96))
+        #expect(abs(Int(px & 0xFF) - Int(expected & 0xFF)) <= 4)
+        #expect(abs(Int((px >> 8) & 0xFF) - Int((expected >> 8) & 0xFF)) <= 4)
+        #expect(abs(Int((px >> 16) & 0xFF) - Int((expected >> 16) & 0xFF)) <= 4)
+    }
 }

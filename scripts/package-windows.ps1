@@ -138,6 +138,8 @@ Copy-Item $releaseExe $stagedExe -Force
 Copy-Item $iconPath (Join-Path $StageDir "AppIcon.ico") -Force
 Copy-Item (Join-Path $RepoRoot "LICENSE") (Join-Path $StageDir "LICENSE") -Force
 Copy-Item (Join-Path $RepoRoot "NOTICE") (Join-Path $StageDir "NOTICE") -Force
+# What knows the name by its sound (SoundOfTheName): without it, only the words count.
+Copy-Item (Join-Path $RepoRoot "Resources\NameSound\versailles.f16") (Join-Path $StageDir "versailles.f16") -Force
 # Settings > General reads it.
 Set-Content (Join-Path $StageDir "version.txt") $Version -Encoding ascii
 

@@ -208,14 +208,18 @@ struct UiEngine {
     HWND invocationHwnd = nullptr;
     HWND invocationGlass = nullptr; // behind it: the edge and the shadow
     dobra::Glass invocationBehind;
+    liquid::Behind invocationBackdrop; // pre-captured taller backdrop for flicker-free vertical growth
     COLORREF invocationField = 0;   // the field's color over that glass
     HWND invocationEdit = nullptr;
     std::string invocationStatusText;
+    std::string invocationTalkHint;
     bool invocationShown = false;
     bool invocationHears = false;     // opened to speak or type: it shows the listening, not the pill
     bool invocationListening = false; // the microphone is open for it
     bool invocationSendPressed = false;
     bool invocationSendArmed = false;
+    bool invocationHadText = false;
+    int invocationLastH = 0;
     HFONT invocationFont = nullptr;
     UINT pillDpi = 0;
     UINT invocationDpi = 0;
@@ -1618,6 +1622,7 @@ void hideInvocationBar(UiEngine* e);
 void nameInvocationBar(UiEngine* e);
 void setInvocationListening(UiEngine* e, bool listening);
 void stopInvocationListening(UiEngine* e);
+void syncInvocationLayout(UiEngine* e);
 
 void showState(UiEngine* e, int state, const std::string& title, const std::string& detail, int holdMs) {
     // Only `overlay_confirm` puts a question on the screen, as on the Mac.
@@ -1637,6 +1642,7 @@ void showState(UiEngine* e, int state, const std::string& title, const std::stri
             }
             setInvocationListening(e, state == 1);
             nameInvocationBar(e);
+            syncInvocationLayout(e);
             if (state == 1 && GetWindowTextLengthW(e->invocationEdit) > 0) stopInvocationListening(e); // typed before it opened
             return;
         }
@@ -1829,27 +1835,110 @@ constexpr int ID_INV_CLOSE = 2005;
 
 struct InvocationLayout {
     int w = 0, h = 0;
-    RECT field{}, edit{};
+    int headerH = 0, ribbonY = 0;
+    int editH = 0;
+    bool needsScroll = false;
+    bool wrappedStatus = false;
+    RECT titleRect{}, shortcutRect{};
+    RECT field{}, edit{}, talkHint{};
     RECT btnVoice{}, btnClose{}, btnSend{};
 };
 
-InvocationLayout computeInvocationLayout(HWND hwnd) {
+InvocationLayout computeInvocationLayout(UiEngine* e, HWND hwnd) {
     InvocationLayout L;
-    const auto rect = [&](int x, int y, int w, int h) {
-        return RECT{S(hwnd, x), S(hwnd, y), S(hwnd, x + w), S(hwnd, y + h)};
-    };
+    const REAL s = S(hwnd, 1.0f);
     L.w = S(hwnd, 420);
-    L.h = S(hwnd, 120);
-    L.btnClose = rect(420 - 14 - 28, 16, 28, 28);
-    L.btnVoice = rect(420 - 14 - 28 - 10 - 88, 14, 88, 32);
-    L.field = rect(14, 60, 392, 46);
-    L.btnSend = rect(420 - 14 - 8 - 30, 68, 30, 30);
-    L.edit = rect(26, 72, 334, 23);
+
+    // Header: default 60 pt, or taller when status/question wraps up to 4 lines (A27).
+    const int titleLeft = S(hwnd, 54);
+    const int voiceLeft = S(hwnd, 420 - 14 - 28 - 10 - 88);
+    const int titleW = voiceLeft - S(hwnd, 60);
+    L.headerH = S(hwnd, 60);
+    L.titleRect = {titleLeft, S(hwnd, 11), titleLeft + titleW, S(hwnd, 32)};
+    L.shortcutRect = {titleLeft, S(hwnd, 31), titleLeft + titleW, S(hwnd, 48)};
+    const bool liveHeader = e && e->invocationListening && e->liveWords.newest && !e->liveWords.words.empty();
+    if (e && !liveHeader && !e->invocationStatusText.empty()) {
+        LayeredSurface scratch;
+        if (scratch.create(8, 8)) {
+            Graphics g(scratch.memDC);
+            PillFonts fonts(s);
+            const std::wstring status = wideFromUtf8(e->invocationStatusText);
+            StringFormat wrap;
+            wrap.SetTrimming(StringTrimmingEllipsisCharacter);
+            RectF bounds;
+            g.MeasureString(status.c_str(), -1, &fonts.title,
+                            RectF(0, 0, static_cast<REAL>(titleW), 10000), &wrap, &bounds);
+            const REAL lineH = max(18.0f * s, fonts.title.GetHeight(&g));
+            const REAL maxH = lineH * 4.0f + 2.0f * s;
+            const REAL wrappedH = min(maxH, max(21.0f * s, std::ceil(bounds.Height)));
+            if (wrappedH > 23.0f * s) {
+                L.wrappedStatus = true;
+                L.titleRect = {titleLeft, S(hwnd, 12), titleLeft + titleW, S(hwnd, 12) + static_cast<int>(std::ceil(wrappedH)) + S(hwnd, 2)};
+                L.shortcutRect = {titleLeft, L.titleRect.bottom + S(hwnd, 2), titleLeft + titleW, L.titleRect.bottom + S(hwnd, 19)};
+                L.headerH = max(S(hwnd, 60), L.shortcutRect.bottom + S(hwnd, 10));
+            }
+        }
+    }
+    const int headerMid = L.headerH / 2;
+    L.ribbonY = headerMid - S(hwnd, 16);
+    L.btnVoice = {voiceLeft, headerMid - S(hwnd, 16), voiceLeft + S(hwnd, 88), headerMid + S(hwnd, 16)};
+    L.btnClose = {S(hwnd, 420 - 14 - 28), headerMid - S(hwnd, 14), S(hwnd, 420 - 14), headerMid + S(hwnd, 14)};
+
+    // Multiline growing field: 26..112 pt (Mac InvocationPanel.swift:254 & 901) (A26).
+    int linePx = S(hwnd, 21);
+    int lines = 1;
+    if (e && e->invocationEdit) {
+        lines = max(1, static_cast<int>(SendMessageW(e->invocationEdit, EM_GETLINECOUNT, 0, 0)));
+        if (HDC dc = GetDC(e->invocationEdit)) {
+            HGDIOBJ old = e->invocationFont ? SelectObject(dc, e->invocationFont) : nullptr;
+            TEXTMETRICW tm{};
+            if (GetTextMetricsW(dc, &tm) && tm.tmHeight > 0) linePx = tm.tmHeight;
+            if (old) SelectObject(dc, old);
+            ReleaseDC(e->invocationEdit, dc);
+        }
+    }
+    const int minEditH = S(hwnd, 26), maxEditH = S(hwnd, 112);
+    const int rawEditH = lines <= 1 ? minEditH : max(minEditH, lines * linePx + S(hwnd, 4));
+    L.needsScroll = rawEditH > maxEditH;
+    L.editH = min(maxEditH, rawEditH);
+
+    const int fieldH = L.editH + S(hwnd, 20);
+    L.field = {S(hwnd, 14), L.headerH, S(hwnd, 14 + 392), L.headerH + fieldH};
+    L.edit = {S(hwnd, 26), L.field.top + S(hwnd, 10), S(hwnd, 26 + 334), L.field.top + S(hwnd, 10) + L.editH};
+    L.btnSend = {S(hwnd, 420 - 14 - 8 - 30), L.field.bottom - S(hwnd, 8 + 30), S(hwnd, 420 - 14 - 8), L.field.bottom - S(hwnd, 8)};
+
+    // TalkHint line below field (A29): reserves space even when hidden by typing so the field never jumps.
+    if (e && !e->invocationTalkHint.empty()) {
+        L.talkHint = {L.field.left + S(hwnd, 14), L.field.bottom + S(hwnd, 8),
+                      L.field.right - S(hwnd, 14), L.field.bottom + S(hwnd, 24)};
+        L.h = L.talkHint.bottom + S(hwnd, 12);
+    } else {
+        L.h = L.field.bottom + S(hwnd, 14);
+    }
     return L;
 }
 
 LRESULT CALLBACK invocationBarProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lParam);
 void showInvocationBar(UiEngine* e, int focusVoice);
+void positionInvocationBar(HWND hwnd);
+
+// Updates bar size and TalkHint visibility when text, status, or hint changes while the bar is visible.
+void syncInvocationLayout(UiEngine* e) {
+    if (!e || !e->invocationHwnd || !e->invocationShown) return;
+    const InvocationLayout L = computeInvocationLayout(e, e->invocationHwnd);
+    const bool hasText = e->invocationEdit && GetWindowTextLengthW(e->invocationEdit) > 0;
+    const bool textToggled = hasText != e->invocationHadText;
+    e->invocationHadText = hasText;
+    if (L.h != e->invocationLastH) {
+        positionInvocationBar(e->invocationHwnd);
+        RedrawWindow(e->invocationHwnd, nullptr, nullptr, RDW_INVALIDATE | RDW_ALLCHILDREN);
+    } else {
+        if (e->invocationEdit) ShowScrollBar(e->invocationEdit, SB_VERT, L.needsScroll ? TRUE : FALSE);
+        if (textToggled && !e->invocationTalkHint.empty()) {
+            InvalidateRect(e->invocationHwnd, &L.talkHint, FALSE);
+        }
+    }
+}
 
 // What the invocation bar says right now, as its window title (for tests and screen readers).
 void nameInvocationBar(UiEngine* e) {
@@ -1898,8 +1987,14 @@ void thinkInPlace(UiEngine* e) {
 // What was typed goes, whole, only while the bar is visible on screen.
 void submitInvocation(UiEngine* e) {
     if (!e || !e->invocationShown || !e->invocationHwnd || !IsWindowVisible(e->invocationHwnd)) return;
-    std::wstring words(static_cast<size_t>(GetWindowTextLengthW(e->invocationEdit)) + 1, L'\0');
-    words.resize(static_cast<size_t>(GetWindowTextW(e->invocationEdit, words.data(), static_cast<int>(words.size()))));
+    std::wstring raw(static_cast<size_t>(GetWindowTextLengthW(e->invocationEdit)) + 1, L'\0');
+    raw.resize(static_cast<size_t>(GetWindowTextW(e->invocationEdit, raw.data(), static_cast<int>(raw.size()))));
+    std::wstring words;
+    words.reserve(raw.size());
+    for (size_t i = 0; i < raw.size(); ++i) {
+        if (raw[i] == L'\r' && i + 1 < raw.size() && raw[i + 1] == L'\n') continue;
+        words += raw[i];
+    }
     stopInvocationListening(e);
     const bool asks = words.find_first_not_of(L" \t\r\n") != std::wstring::npos;
     if (asks) thinkInPlace(e);
@@ -1915,15 +2010,20 @@ void closeInvocation(UiEngine* e) {
     hideInvocationBar(e);
 }
 
-// The field has one line, and Windows would paste only the first of a text with more. All go: a line end alone would be there and
-// not be drawn, so each has a space before it.
+// Normalizes pasted line breaks to CRLF for the multiline EDIT control.
 std::wstring clipboardLines() {
     std::wstring lines;
     if (const HANDLE copied = GetClipboardData(CF_UNICODETEXT)) {
         if (const auto* text = static_cast<const wchar_t*>(GlobalLock(copied))) {
             for (size_t i = 0, end = GlobalSize(copied) / sizeof(wchar_t); i < end && text[i]; ++i) {
-                if (text[i] == L'\n') lines += L" \n";
-                else if (text[i] != L'\r') lines += text[i];
+                if (text[i] == L'\r') {
+                    lines += L"\r\n";
+                    if (i + 1 < end && text[i + 1] == L'\n') ++i;
+                } else if (text[i] == L'\n') {
+                    lines += L"\r\n";
+                } else {
+                    lines += text[i];
+                }
             }
             GlobalUnlock(copied);
         }
@@ -1935,6 +2035,11 @@ LRESULT CALLBACK invocationEditSubclassProc(HWND hwnd, UINT msg, WPARAM wParam, 
     UiEngine* e = reinterpret_cast<UiEngine*>(refData);
     if (msg == WM_KEYDOWN && e) {
         if (wParam == VK_RETURN) {
+            if ((GetKeyState(VK_SHIFT) & 0x8000) != 0) {
+                // Shift+Enter inserts a newline without submitting (Mac InvocationPanel.swift:891).
+                SendMessageW(hwnd, EM_REPLACESEL, TRUE, reinterpret_cast<LPARAM>(L"\r\n"));
+                return 0;
+            }
             if (e->invocationShown && IsWindowVisible(e->invocationHwnd) && GetFocus() == hwnd) submitInvocation(e);
             return 0;
         }
@@ -1949,15 +2054,21 @@ LRESULT CALLBACK invocationEditSubclassProc(HWND hwnd, UINT msg, WPARAM wParam, 
         SendMessageW(hwnd, EM_REPLACESEL, TRUE, reinterpret_cast<LPARAM>(lines.c_str()));
         return 0;
     }
-    if (msg == WM_CHAR && (wParam == VK_RETURN || wParam == VK_ESCAPE)) return 0; // no beep
+    if (msg == WM_SETTEXT && e) {
+        const LRESULT result = DefSubclassProc(hwnd, msg, wParam, lParam);
+        if (e->invocationShown) syncInvocationLayout(e);
+        return result;
+    }
+    if (msg == WM_CHAR && (wParam == VK_RETURN || wParam == L'\n' || wParam == VK_ESCAPE)) return 0; // no beep
     if (msg == WM_PAINT && GetWindowTextLengthW(hwnd) == 0) {
         const LRESULT result = DefSubclassProc(hwnd, msg, wParam, lParam);
         HDC hdc = GetDC(hwnd);
         HGDIOBJ oldFont = SelectObject(hdc, reinterpret_cast<HFONT>(SendMessageW(hwnd, WM_GETFONT, 0, 0)));
         SetBkMode(hdc, TRANSPARENT);
-        SetTextColor(hdc, dobra::inks().light ? RGB(0x1f, 0x2f, 0x49) : RGB(230, 230, 230)); // DobraPalette.promptText
+        SetTextColor(hdc, liquid::highContrast() ? GetSysColor(COLOR_GRAYTEXT)
+                                                 : (dobra::inks().light ? RGB(0x1f, 0x2f, 0x49) : RGB(230, 230, 230))); // DobraPalette.promptText
         const wchar_t* hint = say(L"Digite aqui\u2026", L"Type here\u2026");
-        TextOutW(hdc, S(hwnd, 3), 0, hint, lstrlenW(hint));
+        TextOutW(hdc, S(hwnd, 3), S(hwnd, 1), hint, lstrlenW(hint));
         SelectObject(hdc, oldFont);
         ReleaseDC(hwnd, hdc);
         return result;
@@ -1967,7 +2078,7 @@ LRESULT CALLBACK invocationEditSubclassProc(HWND hwnd, UINT msg, WPARAM wParam, 
 
 void positionInvocationBar(HWND hwnd) {
     UiEngine* e = g_engine;
-    InvocationLayout L = computeInvocationLayout(hwnd);
+    InvocationLayout L = computeInvocationLayout(e, hwnd);
     RECT workArea = activeMonitorWorkArea(hwnd);
     int x = workArea.left + (workArea.right - workArea.left - L.w) / 2;
     // The pill's place, or under it while it is there.
@@ -1977,31 +2088,47 @@ void positionInvocationBar(HWND hwnd) {
         y = e->pillScreenRect.bottom + S(hwnd, 10);
     }
     // A window with an edit cannot be translucent: this one ends inside the glass drawn behind it, which has the edge and the
-    // shadow, and shows the same glass, as it was when the bar came: a field that changes as one types would flicker.
-    if (e && !IsWindowVisible(hwnd)) {
+    // shadow. Capture a tall backdrop once before showing so vertical growth (A26/A27/A29) never hides the bar or drops focus.
+    const bool freshCapture = e && !IsWindowVisible(hwnd);
+    const bool heightChanged = e && L.h != e->invocationLastH;
+    if (e && (freshCapture || heightChanged)) {
         const REAL s = S(hwnd, 1.0f);
         const int margin = S(hwnd, 30);
+        if (freshCapture) {
+            const int capH = max(L.h, S(hwnd, 360));
+            if (!liquid::highContrast() && liquid::transparency()) {
+                e->invocationBackdrop.refresh(x - margin, y - margin, L.w + margin * 2, capH + margin * 2, 0);
+            } else {
+                e->invocationBackdrop.width = L.w + margin * 2;
+                e->invocationBackdrop.height = capH + margin * 2;
+                e->invocationBackdrop.pixels.assign(static_cast<size_t>(e->invocationBackdrop.width) * e->invocationBackdrop.height, 0);
+            }
+        }
         LayeredSurface surface;
         if (e->invocationGlass && surface.create(L.w + margin * 2, L.h + margin * 2)) {
             Graphics g(surface.memDC);
-            e->invocationBehind.draw(g, x - margin, y - margin, surface.width, surface.height,
-                                     RectF(static_cast<REAL>(margin), static_cast<REAL>(margin), static_cast<REAL>(L.w), static_cast<REAL>(L.h)), 28 * s, s);
+            e->invocationBehind.drawFromBackdrop(g, e->invocationBackdrop, surface.width, surface.height,
+                                                 RectF(static_cast<REAL>(margin), static_cast<REAL>(margin), static_cast<REAL>(L.w), static_cast<REAL>(L.h)),
+                                                 28 * s, s);
             presentLayered(e->invocationGlass, surface, x - margin, y - margin);
-            // The field has one color, the mean of the glass under it: an edit has no other.
-            const dobra::Inks inks = dobra::inks();
-            double sum[3]{}, count = 0;
-            for (int row = L.field.top; row < L.field.bottom; row += 3) {
-                for (int column = L.field.left; column < L.field.right; column += 3, ++count) {
-                    const uint32_t p = e->invocationBehind.pixels[static_cast<size_t>(row + margin) * surface.width + column + margin];
-                    for (int i = 0; i < 3; ++i) sum[i] += p >> (16 - 8 * i) & 255;
+            if (freshCapture) {
+                // The field has one color, the mean of the glass under it: an edit has no other.
+                const dobra::Inks inks = dobra::inks();
+                double sum[3]{}, count = 0;
+                for (int row = L.field.top; row < L.field.bottom; row += 3) {
+                    for (int column = L.field.left; column < L.field.right; column += 3, ++count) {
+                        const uint32_t p = e->invocationBehind.pixels[static_cast<size_t>(row + margin) * surface.width + column + margin];
+                        for (int i = 0; i < 3; ++i) sum[i] += p >> (16 - 8 * i) & 255;
+                    }
                 }
+                const double fill = inks.light ? 0.065 : 0.1;
+                const auto part = [&](int i) {
+                    return static_cast<BYTE>((count > 0 ? sum[i] / count : 0) * (1 - fill) + (inks.text >> (16 - 8 * i) & 255) * fill + 0.5);
+                };
+                e->invocationField = liquid::highContrast() ? GetSysColor(COLOR_WINDOW) : RGB(part(0), part(1), part(2));
             }
-            const double fill = inks.light ? 0.065 : 0.1;
-            const auto part = [&](int i) {
-                return static_cast<BYTE>(sum[i] / count * (1 - fill) + (inks.text >> (16 - 8 * i) & 255) * fill + 0.5);
-            };
-            e->invocationField = liquid::highContrast() ? GetSysColor(COLOR_WINDOW) : RGB(part(0), part(1), part(2));
         }
+        e->invocationLastH = L.h;
     }
     const int radius = S(hwnd, 28);
     SetWindowRgn(hwnd, CreateRoundRectRgn(1, 1, L.w, L.h, radius * 2, radius * 2), TRUE);
@@ -2013,6 +2140,7 @@ void positionInvocationBar(HWND hwnd) {
             if (child) SetWindowPos(child, nullptr, r.left, r.top, r.right - r.left, r.bottom - r.top, SWP_NOZORDER | SWP_NOACTIVATE);
         };
         place(e->invocationEdit, L.edit);
+        if (e->invocationEdit) ShowScrollBar(e->invocationEdit, SB_VERT, L.needsScroll ? TRUE : FALSE);
         place(GetDlgItem(hwnd, ID_INV_VOICE), L.btnVoice);
         place(GetDlgItem(hwnd, ID_INV_CLOSE), L.btnClose);
         place(GetDlgItem(hwnd, ID_INV_SEND), L.btnSend);
@@ -2039,6 +2167,7 @@ void showInvocationBar(UiEngine* e, int focusVoice) {
     if (!e->invocationHwnd) return;
     // One that is there comes to the front as it is, with what was typed, unless it is now asked to listen.
     if (!e->invocationShown || (focusVoice && !e->invocationListening)) {
+        e->invocationHadText = false;
         SetWindowTextW(e->invocationEdit, L"");
         const int state = e->pillState;
         e->invocationHears = focusVoice && (!e->pillVisible.load() || state <= 1 || state >= 6 || e->answerComplete);
@@ -2067,21 +2196,22 @@ void hideInvocationBar(UiEngine* e) {
         if (e->invocationGlass) ShowWindow(e->invocationGlass, SW_HIDE);
     }
     e->invocationShown = e->invocationHears = false;
-    e->invocationSendPressed = e->invocationSendArmed = false;
+    e->invocationSendPressed = e->invocationSendArmed = e->invocationHadText = false;
+    e->invocationLastH = 0;
     setInvocationListening(e, false);
 }
 
-// What is behind the bar's children: the glass, the mark, the title and the field.
+// What is behind the bar's children: the glass, the mark, the title, the field and the talk hint.
 void drawInvocation(UiEngine* e, HWND hwnd, Graphics& g) {
-    const InvocationLayout L = computeInvocationLayout(hwnd);
+    const InvocationLayout L = computeInvocationLayout(e, hwnd);
     const REAL s = S(hwnd, 1.0f);
     const int margin = S(hwnd, 30);
-    if (!e->invocationBehind.pixels.empty()) {
+    if (!e->invocationBehind.pixels.empty() && e->invocationBehind.behind.width == L.w + margin * 2 && e->invocationBehind.behind.height == L.h + margin * 2) {
         Bitmap glass(L.w + margin * 2, L.h + margin * 2, (L.w + margin * 2) * 4, PixelFormat32bppPARGB,
                      reinterpret_cast<BYTE*>(e->invocationBehind.pixels.data()));
         g.DrawImage(&glass, 0, 0, margin, margin, L.w, L.h, UnitPixel);
     }
-    dobra::ribbon(g, 14 * s, 14 * s, 32 * s);
+    dobra::ribbon(g, 14 * s, static_cast<REAL>(L.ribbonY), 32 * s);
 
     PillFonts fonts(s);
     const dobra::Inks inks = dobra::inks();
@@ -2090,15 +2220,24 @@ void drawInvocation(UiEngine* e, HWND hwnd, Graphics& g) {
     line.SetFormatFlags(StringFormatFlagsNoWrap);
     line.SetTrimming(StringTrimmingEllipsisCharacter);
     line.SetLineAlignment(StringAlignmentCenter);
-    const REAL width = L.btnVoice.left - 60 * s;
     if (e->invocationListening && e->liveWords.newest && !e->liveWords.words.empty()) {
-        drawLiveWords(g, e->liveWords, RectF(58 * s, 16 * s, max(40.0f * s, L.btnVoice.left - 66 * s), 28 * s), s, dobra::seconds());
+        drawLiveWords(g, e->liveWords, RectF(58 * s, static_cast<REAL>(L.ribbonY + 2 * s), max(40.0f * s, L.btnVoice.left - 66 * s), 28 * s), s, dobra::seconds());
     } else {
         const std::wstring title = !e->invocationStatusText.empty() ? wideFromUtf8(e->invocationStatusText)
             : e->invocationListening ? say(L"Ouvindo. Fale ou digite.", L"Listening. Speak or type.")
             : say(L"Pronto. Fale ou digite.", L"Ready. Speak or type.");
-        g.DrawString(title.c_str(), -1, &fonts.title, RectF(54 * s, 11 * s, width, 21 * s), &line, &primary);
-        g.DrawString(keys::name().c_str(), -1, &fonts.hint, RectF(54 * s, 31 * s, width, 17 * s), &line, &secondary);
+        const RectF titleBox(static_cast<REAL>(L.titleRect.left), static_cast<REAL>(L.titleRect.top),
+                             static_cast<REAL>(L.titleRect.right - L.titleRect.left), static_cast<REAL>(L.titleRect.bottom - L.titleRect.top));
+        if (L.wrappedStatus) {
+            StringFormat wrap;
+            wrap.SetTrimming(StringTrimmingEllipsisCharacter);
+            g.DrawString(title.c_str(), -1, &fonts.title, titleBox, &wrap, &primary);
+        } else {
+            g.DrawString(title.c_str(), -1, &fonts.title, titleBox, &line, &primary);
+        }
+        const RectF shortcutBox(static_cast<REAL>(L.shortcutRect.left), static_cast<REAL>(L.shortcutRect.top),
+                                static_cast<REAL>(L.shortcutRect.right - L.shortcutRect.left), static_cast<REAL>(L.shortcutRect.bottom - L.shortcutRect.top));
+        g.DrawString(keys::name().c_str(), -1, &fonts.hint, shortcutBox, &line, &secondary);
     }
 
     GraphicsPath field;
@@ -2109,6 +2248,17 @@ void drawInvocation(UiEngine* e, HWND hwnd, Graphics& g) {
                                       : (inks.light ? dobra::rgb(0x1355b8, 0.45) : dobra::rgb(dobra::kAction, 0.65)),
                liquid::highContrast() ? 1.5f * s : s);
     g.DrawPath(&border, &field);
+
+    // TalkHint line below the field (A29): shown only when empty, while keeping layout space constant.
+    if (!e->invocationTalkHint.empty() && e->invocationEdit && GetWindowTextLengthW(e->invocationEdit) == 0) {
+        const std::wstring hint = wideFromUtf8(e->invocationTalkHint);
+        const Color hintColor = liquid::highContrast() ? colorFromRgb(GetSysColor(COLOR_WINDOWTEXT))
+            : (inks.light ? Color(200, 0x1f, 0x2f, 0x49) : Color(200, 230, 230, 230));
+        SolidBrush hintBrush(hintColor);
+        const RectF hintBox(static_cast<REAL>(L.talkHint.left), static_cast<REAL>(L.talkHint.top),
+                            static_cast<REAL>(L.talkHint.right - L.talkHint.left), static_cast<REAL>(L.talkHint.bottom - L.talkHint.top));
+        g.DrawString(hint.c_str(), -1, &fonts.hint, hintBox, &line, &hintBrush);
+    }
 }
 
 void drawInvocationButton(Graphics& g, const RectF& r, int variant, const UiEngine::ControlState& state, REAL s) {
@@ -2137,7 +2287,7 @@ void createInvocationBar(UiEngine* e) {
     wc.hbrBackground = nullptr;
     RegisterClassExW(&wc);
 
-    InvocationLayout L = computeInvocationLayout(nullptr);
+    InvocationLayout L = computeInvocationLayout(e, nullptr);
     e->invocationGlass = CreateWindowExW(
         WS_EX_TOPMOST | WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE | WS_EX_LAYERED | WS_EX_TRANSPARENT,
         L"VersaillesOverlayFx", L"", WS_POPUP, 0, 0, 8, 8,
@@ -2163,13 +2313,15 @@ void createInvocationBar(UiEngine* e) {
     HFONT editFont = makeFont(e->invocationHwnd, 16, FW_NORMAL);
     e->invocationFont = editFont;
 
-    // Borderless edit over the painted input area.
+    // Borderless multiline edit over the painted input area (A26).
     e->invocationEdit = CreateWindowExW(0, L"EDIT", L"",
-                                        WS_CHILD | WS_VISIBLE | ES_AUTOHSCROLL,
+                                        WS_CHILD | WS_VISIBLE | ES_MULTILINE | ES_AUTOVSCROLL | ES_WANTRETURN | WS_VSCROLL,
                                         L.edit.left, L.edit.top,
                                         L.edit.right - L.edit.left, L.edit.bottom - L.edit.top,
                                         e->invocationHwnd, reinterpret_cast<HMENU>(ID_INV_EDIT), wc.hInstance, nullptr);
     SendMessageW(e->invocationEdit, WM_SETFONT, reinterpret_cast<WPARAM>(editFont), TRUE);
+    SendMessageW(e->invocationEdit, EM_SETLIMITTEXT, 0, 0);
+    ShowScrollBar(e->invocationEdit, SB_VERT, FALSE);
     SetWindowSubclass(e->invocationEdit, invocationEditSubclassProc, 1, reinterpret_cast<DWORD_PTR>(e));
 
     const auto button = [&](const wchar_t* name, int id, const RECT& r, int variant) {
@@ -2211,16 +2363,17 @@ LRESULT CALLBACK invocationBarProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lP
     if (msg == WM_TIMER && wParam == IDT_INVOCATION_VOICE) {
         InvalidateRect(GetDlgItem(hwnd, ID_INV_VOICE), nullptr, FALSE);
         if (eng && eng->liveWords.newest && eng->liveWords.animating(dobra::seconds(), dobra::reducedMotion())) {
-            const InvocationLayout L = computeInvocationLayout(hwnd);
-            RECT header{S(hwnd, 56), S(hwnd, 12), L.btnVoice.left, S(hwnd, 48)};
+            const InvocationLayout L = computeInvocationLayout(eng, hwnd);
+            RECT header{S(hwnd, 56), S(hwnd, 12), L.btnVoice.left, L.headerH};
             InvalidateRect(hwnd, &header, FALSE);
         }
         return 0;
     }
     if (msg == WM_COMMAND && eng) {
         int id = LOWORD(wParam);
-        if (id == ID_INV_EDIT && HIWORD(wParam) == EN_CHANGE && GetWindowTextLengthW(eng->invocationEdit) > 0) {
-            stopInvocationListening(eng);
+        if (id == ID_INV_EDIT && HIWORD(wParam) == EN_CHANGE) {
+            if (GetWindowTextLengthW(eng->invocationEdit) > 0) stopInvocationListening(eng);
+            syncInvocationLayout(eng);
             return 0;
         }
         if (id == ID_INV_SEND) {
@@ -2867,7 +3020,7 @@ void versailles_win_ui_overlay_live_words(void* handle, const char* words_utf8) 
         const REAL s = target ? dpiForWindow(target) / 96.0f : 1.0f;
         double availablePt = 271.0;
         if (inBar && e->invocationHwnd) {
-            const InvocationLayout L = computeInvocationLayout(e->invocationHwnd);
+            const InvocationLayout L = computeInvocationLayout(e, e->invocationHwnd);
             availablePt = max(40.0, static_cast<double>(L.btnVoice.left) / s - 66.0);
         }
         updateLiveWords(e->liveWords, wide, availablePt, s, now);
@@ -2876,8 +3029,8 @@ void versailles_win_ui_overlay_live_words(void* handle, const char* words_utf8) 
         }
         if (inBar) {
             nameInvocationBar(e);
-            const InvocationLayout L = computeInvocationLayout(e->invocationHwnd);
-            RECT header{S(e->invocationHwnd, 56), S(e->invocationHwnd, 12), L.btnVoice.left, S(e->invocationHwnd, 48)};
+            const InvocationLayout L = computeInvocationLayout(e, e->invocationHwnd);
+            RECT header{S(e->invocationHwnd, 56), S(e->invocationHwnd, 12), L.btnVoice.left, L.headerH};
             InvalidateRect(e->invocationHwnd, &header, FALSE);
         } else if (inPill) {
             namePill(e);
@@ -3069,7 +3222,22 @@ void versailles_win_ui_invocation_set_status(void* handle, const char* status_ut
             e->liveWords.noticedAt = dobra::seconds();
         }
         nameInvocationBar(e);
-        if (e->invocationHwnd) InvalidateRect(e->invocationHwnd, nullptr, FALSE);
+        if (e->invocationHwnd) {
+            if (e->invocationShown) syncInvocationLayout(e);
+            InvalidateRect(e->invocationHwnd, nullptr, FALSE);
+        }
+    });
+}
+
+void versailles_win_ui_invocation_set_talk_hint(void* handle, const char* hint_utf8) {
+    UiEngine* e = static_cast<UiEngine*>(handle);
+    if (!e) return;
+    postCommand(e, [e, hint = std::string(hint_utf8 ? hint_utf8 : "")] {
+        e->invocationTalkHint = hint;
+        if (e->invocationHwnd) {
+            if (e->invocationShown) syncInvocationLayout(e);
+            InvalidateRect(e->invocationHwnd, nullptr, FALSE);
+        }
     });
 }
 

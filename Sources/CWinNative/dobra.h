@@ -276,6 +276,37 @@ struct Glass {
         Bitmap face(w, h, w * 4, PixelFormat32bppPARGB, reinterpret_cast<BYTE*>(pixels.data()));
         g.DrawImage(&face, 0, 0, w, h);
     }
+
+    // Re-renders the glass at `(w, h)` from a pre-captured `backdrop` (width == `w`, height >= `h`) without re-reading the screen.
+    void drawFromBackdrop(Graphics& g, const liquid::Behind& backdrop, int w, int h, const RectF& at, REAL radius, REAL s) {
+        const bool contrastNow = liquid::highContrast();
+        const bool lightNow = inks().light, opaqueNow = contrastNow || !liquid::transparency();
+        behind.width = w;
+        behind.height = h;
+        behind.pixels.assign(static_cast<size_t>(w) * h, 0);
+        if (!opaqueNow && backdrop.width == w && backdrop.height > 0 && !backdrop.pixels.empty()) {
+            const int copyRows = (std::min)(h, backdrop.height);
+            std::copy_n(backdrop.pixels.begin(), static_cast<size_t>(copyRows) * w, behind.pixels.begin());
+            for (int row = copyRows; row < h; ++row) {
+                std::copy_n(backdrop.pixels.begin() + static_cast<size_t>(copyRows - 1) * w, w,
+                            behind.pixels.begin() + static_cast<size_t>(row) * w);
+            }
+        }
+        card = at;
+        light = lightNow;
+        opaque = opaqueNow;
+        contrast = contrastNow;
+        pixels.assign(static_cast<size_t>(w) * h, 0);
+        {
+            Bitmap under(w, h, w * 4, PixelFormat32bppPARGB, reinterpret_cast<BYTE*>(pixels.data()));
+            Graphics ug(&under);
+            ug.SetSmoothingMode(SmoothingModeAntiAlias);
+            glassShadow(ug, at, radius, s);
+        }
+        liquid::glass(pixels.data(), behind, at.X, at.Y, at.Width, at.Height, radius, s, light, opaque, contrast);
+        Bitmap face(w, h, w * 4, PixelFormat32bppPARGB, reinterpret_cast<BYTE*>(pixels.data()));
+        g.DrawImage(&face, 0, 0, w, h);
+    }
 };
 
 // Quadratic curve of SwiftUI's paths.

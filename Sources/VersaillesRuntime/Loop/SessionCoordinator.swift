@@ -1433,7 +1433,7 @@ public actor SessionCoordinator {
         if !transcript.isFinal {
             // The draft starts from the words the final will be read as.
             let isAnswer = pendingConfirmation != nil || openQuestion != nil
-            await handlePartialTranscript(isAnswer ? transcript : FastPathEngine().restored(transcript))
+            await handlePartialTranscript(isAnswer ? transcript : FastPathEngine().withoutCourtesy(FastPathEngine().restored(transcript)))
             return
         }
 
@@ -1647,9 +1647,9 @@ public actor SessionCoordinator {
             && dependencies.recentRequest.conversation.mayAnswer(transcript.text, locale: transcript.locale, now: timeSource.now())
         let heard = continuedQuestion == nil && !goesOn && whichOne == nil
             ? FastPathEngine().restored(said, inABrowser: applicationResolver?.isBrowserInFront()) : said
-        // "mais 10" right after a skip: from here on, the request is the whole one it stands for.
-        let transcript = whichOne?.transcript ?? (continuedQuestion != nil || pausesPlayer || goesOn ? heard : FastPathEngine().wholeRequest(
-            heard, after: dependencies.recentRequest.line(now: timeSource.now())) ?? heard)
+        // "mais 10" right after a skip: from here on, the request is the whole one it stands for. "Por gentileza" is no part of it.
+        let transcript = whichOne?.transcript ?? (continuedQuestion != nil || pausesPlayer || goesOn ? heard : FastPathEngine().withoutCourtesy(
+            FastPathEngine().wholeRequest(heard, after: dependencies.recentRequest.line(now: timeSource.now())) ?? heard))
 
         // Only a new turn replaces the person's request: a "sim"/"não" to a confirmation, or a stop, is not a
         // request, and the turn's next steps keep being judged with the original words (rodada 4).

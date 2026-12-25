@@ -118,6 +118,7 @@ private struct Session {
     let log = Lines()
     let time = ManualTimeSource()
     let speakers = Speakers()
+    let bus = EventBus()
 
     /// `results`: what the search opens on. `takes`: how long the page before it takes to be read.
     init(_ screen: AccessibilitySnapshot, results: AccessibilitySnapshot? = nil, takes: Duration = .zero, readsTrees: Bool = true) {
@@ -131,19 +132,21 @@ private struct Session {
         coordinator = SessionCoordinator(
             dependencies: SessionCoordinator.Dependencies(
                 router: router, gate: FakeStepGate(), executor: executor, observer: page, voice: FakeVoiceIO(), overlay: overlay,
-                journal: ActionJournal(), eventBus: EventBus(), diagnostics: log.append, mediaPlayback: speakers),
+                journal: ActionJournal(), eventBus: bus, diagnostics: log.append, mediaPlayback: speakers),
             configuration: SessionCoordinatorConfiguration(interruptedDisplayDuration: .milliseconds(80)), applicationResolver: Apps(),
             timeSource: time.source)
     }
 
-    func say(_ text: String) async {
+    func say(_ text: String, _ origin: RequestOrigin = .openMicrophone) async {
         let clock = Task { [time] in
             while !Task.isCancelled {
                 try? await Task.sleep(for: .milliseconds(1))
                 time.advance(by: .milliseconds(20))
             }
         }
-        await coordinator.runTurn(transcript: LoopTestFixtures.transcript(text))
+        var said = LoopTestFixtures.transcript(text)
+        said.origin = origin
+        await coordinator.runTurn(transcript: said)
         clock.cancel()
     }
 
@@ -177,6 +180,37 @@ struct ShownByNameLoopTests {
         #expect(await session.coordinator.state == .idle)
         #expect(session.log.all.contains("play by name chosen=shown"))
         #expect(!session.log.all.contains { $0.contains("KamiKit") || $0.contains("Oceano") || $0.contains("Came") })
+        await session.coordinator.stop()
+    }
+
+    @Test("asked in another way, or politely, it is pressed at once too", arguments: [
+        ("coloca a música Oceano do Djavan, por gentileza", "click t2"), ("Por gentileza, toca o segundo vídeo se não for incômodo.", "click t1"), ("quero ver o vídeo do KamiKit", "click t0"),
+        ("se puder, roda o vídeo do KamiKit", "click t0"), ("dá play no segundo", "click t1"), ("deixa eu ver o do KamiKit", "click t0"), ("deixa eu ver o segundo vídeo", "click t1"), ("quero ver o segundo vídeo, obrigado", "click t1"),
+        ("abre o vídeo do KamiKit", "click t0"), ("I want to watch the second video, if you don't mind", "click t1"),
+    ])
+    func askedInAnotherWay(_ text: String, _ step: String) async {
+        let session = Session(Shelf.page())
+        await session.say(text, .shortcut)
+        #expect(await session.done == [step])
+        #expect(await session.router.notes.isEmpty)
+        #expect(await session.page.trees == 1)
+        #expect(await session.page.whole == 0)
+        #expect(await session.overlay.states.filter { $0.0 == .error }.isEmpty)
+        await session.coordinator.stop()
+    }
+
+    @Test("what is done without the courtesy is shown as it was said")
+    func shownAsSaid() async {
+        let session = Session(Shelf.page()), events = await session.bus.subscribe()
+        await session.say("toca o segundo vídeo, por gentileza", .shortcut)
+        await session.bus.publish(.assistantSpeech("sentinel"))
+        var shown: [String] = []
+        for await event in events {
+            if case let .transcript(said) = event { shown.append(said.text) }
+            if case .assistantSpeech("sentinel") = event { break }
+        }
+        #expect(shown == ["toca o segundo vídeo, por gentileza"])
+        #expect(await session.done == ["click t1"])
         await session.coordinator.stop()
     }
 

@@ -161,7 +161,7 @@ import VersaillesPlatform
 
     /// A button of the taskbar reads as a Dock item, so pressing it waits for the application it opens.
     @Test func aTaskbarButtonReadsAsADockItem() async throws {
-        let tray = try #require(FindWindowW(nil, wideString("Shell_TrayWnd")), "no taskbar on this machine")
+        let tray = try #require(FindWindowW(wideString("Shell_TrayWnd"), nil), "no taskbar on this machine")
         var rect = RECT()
         #expect(GetWindowRect(tray, &rect))
         let reader = WindowsAccessibilityReader()

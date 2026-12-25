@@ -56,7 +56,8 @@ public enum ConfirmationQuestion {
             context.target.surroundings.itemActedOn = nil
             if context.target.surroundings.selectedItems?.isNameHidden == true { context.target.surroundings.selectedItems?.firstName = nil }
         }
-        let question = sending(context.target, reasons, quotesTheScreen: quotesTheScreen, english: isEnglish)
+        let question = ComputerPower.ended(by: action, context.target)?.question(english: isEnglish)
+            ?? sending(context.target, reasons, quotesTheScreen: quotesTheScreen, english: isEnglish)
             ?? inThePlace(of: replaced, action, context, quotesTheScreen: quotesTheScreen, english: isEnglish, system)
             ?? overASelection(action, context.target, quotesTheScreen: quotesTheScreen, english: isEnglish, system)
             ?? (isEnglish ? english(action, context: context, system) : portuguese(action, context: context, system))

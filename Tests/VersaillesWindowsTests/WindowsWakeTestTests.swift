@@ -43,7 +43,8 @@ private final class WakeTestState: @unchecked Sendable {
                 onAccept?(form)
             }
             outside.retryWake = { state.retry() }
-            if let levels { outside.showLevel = { levels.note("\($0)") } }
+            // Never the real bar, which another test may have on the screen.
+            outside.showLevel = { levels?.note("\($0)") }
             return outside
         }(), settings: bench.suite, languages: ["pt-BR"])
     }

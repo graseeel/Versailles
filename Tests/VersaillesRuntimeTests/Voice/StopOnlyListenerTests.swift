@@ -103,10 +103,11 @@ private func eventually(_ condition: @Sendable () async -> Bool) async -> Bool {
 }
 
 /// Says each text once the listener weighed the one before it: its time goes on only after that, on any machine.
-private func say(_ texts: [String], _ session: ScriptedStopSession, to listener: StopOnlyListener) async {
+private func say(_ texts: [String], _ session: ScriptedStopSession, to listener: StopOnlyListener,
+                 wordTimes: [UInt64]? = nil) async {
     for text in texts {
         let before = await listener.weighedForTesting
-        session.say(text)
+        session.say(text, wordTimes: wordTimes)
         #expect(await eventually { await listener.weighedForTesting > before }, "\(text)")
     }
 }
@@ -195,11 +196,10 @@ struct StopOnlyListenerTests {
         let reader = Task { for await command in commands { heard.add(command) } }
         #expect(await eventually { time.sleeperCount == 0 })
         let named = time.source.now()
-        session.say("Versailles, pode")
-        // It waits for the word after "pode": the name was read.
-        await time.waitForSleepers()
+        // Each is read before the time goes on: read late, the name would be noted late, or "pode" taken as the answer.
+        await say(["Versailles, pode"], session, to: listener)
         time.advance(by: .milliseconds(500))
-        session.say("Versailles, pode mandar", wordTimes: [1, 2, 3, 4])
+        await say(["Versailles, pode mandar"], session, to: listener, wordTimes: [1, 2, 3, 4])
         #expect(await eventually { time.advance(by: .milliseconds(100)); return !heard.values.isEmpty })
         #expect(heard.answers == ["pode mandar"])
         guard case let .answer(answer)? = heard.values.first else { return }
@@ -294,10 +294,9 @@ struct StopOnlyListenerTests {
         let recognizer = ScriptedOnDeviceRecognizer()
         let (listener, heard, reader) = await opened(recognizer, time: time)
         let session = try #require(await recognizer.sessions.first)
-        session.say("continua para")
-        await time.waitForSleepers()
+        // Time goes on only once each was weighed. A sleeper is no sign of it: the wait for the first audio may still be one.
+        await say(["continua para"], session, to: listener)
         time.advance(by: .milliseconds(600))
-        // Time goes on only once the rewrite was weighed: a count of turns can run out first.
         await say(["Continua para"], session, to: listener)
         #expect(heard.values.isEmpty)
         time.advance(by: .milliseconds(100))
@@ -312,8 +311,7 @@ struct StopOnlyListenerTests {
         let recognizer = ScriptedOnDeviceRecognizer()
         let (listener, heard, reader) = await opened(recognizer, time: time)
         let session = try #require(await recognizer.sessions.first)
-        session.say("role para")
-        await time.waitForSleepers()
+        await say(["role para"], session, to: listener)
         session.say("role para cima")
         #expect(await eventually { heard.values == [.direction(up: true)] })
         time.advance(by: .seconds(5))

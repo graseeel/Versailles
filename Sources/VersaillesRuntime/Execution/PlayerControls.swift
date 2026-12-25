@@ -44,6 +44,21 @@ enum PlayerControls {
         return FastPathEngine().saysPlayOrPause(transcript)
     }
 
+    /// A play or a pause of what is seen ("pausa o vídeo", "continua o filme").
+    static func playOrPauseOfTheVideo(_ transcript: Transcript) -> ScreenIntent.MediaCommand? {
+        let grammar = FastPathEngine()
+        guard grammar.namesWhatIsSeen(transcript), case let .media(command)? = grammar.evaluate(
+            transcript: transcript, sessionOpen: true, snapshot: nil, lastActionLine: nil).intent, [.play, .pause].contains(command) else { return nil }
+        return command
+    }
+
+    /// The player of the page in front, when nothing tells whether it plays: its buttons are away.
+    static func playerThatSaysNothing(in snapshot: AccessibilitySnapshot) -> ScreenElement? {
+        let own = snapshot.elements.filter { $0.subrole != ScreenElement.floatingPlayerSubrole }
+        guard ScreenIntentResolver.buttons(in: own, named: ScreenControlVocabulary.pause.union(ScreenControlVocabulary.play)).isEmpty else { return nil }
+        return player(in: snapshot)
+    }
+
     /// Whether the snapshot lacks what `need` acts on.
     static func isMissing(_ need: Need, in snapshot: AccessibilitySnapshot) -> Bool {
         switch need {
@@ -100,7 +115,8 @@ enum PlayerControls {
     static func player(among elements: [ScreenElement]) -> ScreenElement? { PlayerOnScreen.surface(among: elements) }
 
     /// For words that name the media ("o meio do vídeo") where nothing looks like a player: the largest box of the page with nothing
-    /// to read in it nor to press. A video of any shape, without a name, is one; the pointer over it presses nothing.
+    /// to read in it nor to press but the controls of a player. A video of any shape, without a name, is one; the pointer over it presses
+    /// nothing.
     static func likelyPlayer(in snapshot: AccessibilitySnapshot) -> ScreenElement? {
         if let player = player(in: snapshot) { return player }
         let elements = snapshot.elements
@@ -109,9 +125,15 @@ enum PlayerControls {
         let boxes = elements.indices.dropFirst(start + 1).filter { index in
             guard let size = elements[index].frame?.size, size.width >= 200, size.height >= 110 else { return false }
             return PlayerOnScreen.saysNothing(elements[index])
-                && elements[(index + 1)...].prefix { $0.depth > elements[index].depth }.allSatisfy(PlayerOnScreen.saysNothing)
+                && elements[(index + 1)...].prefix { $0.depth > elements[index].depth }.allSatisfy { PlayerOnScreen.saysNothing($0) || isAPlayersControl($0) }
         }
         return boxes.max { shown($0) < shown($1) }.map { elements[$0] }
+    }
+
+    private static func isAPlayersControl(_ element: ScreenElement) -> Bool {
+        if PlayerOnScreen.isProgressBar(element) { return true }
+        let names = ControlName.all(of: element)
+        return [.button, .checkbox].contains(element.role) && !names.isEmpty && names.allSatisfy(ScreenControlVocabulary.isOnlyAPlayersControl)
     }
 
     /// The pointer goes into the player and then down to where the control bar is drawn: two moves, so there is
@@ -134,6 +156,8 @@ enum PlayerControls {
     }
 
     static let revealMilliseconds = 300
+    /// How long a player that was just started is given to draw its controls, each time it is looked at.
+    static let startMilliseconds = 500
 
     /// What a click on the bar found drawn over it: the player around the bar, or, when nothing on screen looks like one,
     /// the picture a bar that wide goes under.
@@ -176,6 +200,12 @@ enum PlayerControls {
     static let missingBarNote = "The player's progress bar is not on screen, also after moving the pointer over what looks like the "
         + "player. Nothing was changed. " + whereAPlaceIs + "Bring the bar up and act on it, or say it cannot be done."
 
+    /// Neither the bar nor a pause button: what was never started has none, and its play button may be only drawn on the picture.
+    static let notStartedNote = "The player's progress bar is not on screen, also after moving the pointer over what looks like the "
+        + "player, and neither is a pause button: the media may not have been started. Nothing was changed. " + barOfAPlace
+        + "If the picture of the media is waiting to be played, click on it once, and nothing else: the bar comes up then, and the "
+        + "media is taken to the place asked for by itself. Otherwise bring the bar up and act on it, or say it cannot be done."
+
     static let pictureNote = "Your click was on the picture of the player and was not run. " + whereAPlaceIs
         + "If no such slider is on screen, say it cannot be done."
 
@@ -196,9 +226,33 @@ enum PlayerControls {
             && !snapshot.elements.contains { $0.role.isControl && $0.frame?.contains(point) == true }
     }
 
+    /// Whether a click on the picture may be what starts the media: nothing on screen says that it was started already.
+    static func mayNotHaveStarted(in snapshot: AccessibilitySnapshot) -> Bool {
+        isMissing(.position, in: snapshot) && ScreenIntentResolver.buttons(in: snapshot.elements, named: ScreenControlVocabulary.pause).isEmpty
+    }
+
+    /// Whether `action` cannot have moved the media.
+    static func leavesTheMediaThere(_ action: Action) -> Bool {
+        switch action {
+        case .moveMouse, .scroll, .wait: true
+        default: false
+        }
+    }
+
+    /// Whether the bar on `snapshot` settles the place `transcript` asks for, with no model asked.
+    static func isSettledByTheBar(_ transcript: Transcript, on snapshot: AccessibilitySnapshot) -> Bool {
+        let intent = FastPathEngine().evaluate(transcript: transcript, sessionOpen: true, snapshot: nil, lastActionLine: nil).intent
+        switch intent {
+        case .seek, .skip, .seekTo:
+            guard let intent, case .actions = ScreenIntentResolver().resolve(intent, on: snapshot) else { return false }
+            return true
+        default: return false
+        }
+    }
+
     /// "The middle of the video" is a time, and the middle of its picture is a button.
-    private static let whereAPlaceIs = "A place of the media (its middle, a minute) is a place of its progress bar, the time slider: "
-        + "never click on the picture for it, that only plays or pauses. "
+    private static let whereAPlaceIs = barOfAPlace + "Never click on the picture for it, that only plays or pauses. "
+    private static let barOfAPlace = "A place of the media (its middle, a minute) is a place of its progress bar, the time slider. "
 }
 
 /// The bar's own value, and the keys a slider has to take (Home, End, Page Up, Page Down, arrows), for a place far from where

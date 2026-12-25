@@ -1944,6 +1944,7 @@ extension TurnRouterEngine {
 
         switch ScreenIntentResolver().resolve(intent, on: snapshot, audioPlaying: context.audioPlaying,
                                               namesWhatIsHeard: FastPathEngine().namesWhatIsHeard(transcript),
+                                              namesWhatIsSeen: FastPathEngine().namesWhatIsSeen(transcript),
                                               namesTheMedia: FastPathEngine().namesTheMedia(transcript),
                                               mediaPosition: context.mediaPosition) {
         case .notScreenResolvable:

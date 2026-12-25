@@ -16,6 +16,8 @@ struct VideosOnScreen {
         var controls: [ScreenElement]
         /// Its bar says that some of it has been seen.
         var isUnderWay = false
+        /// The time drawn on it is of its first seconds.
+        var isAtItsStart = false
 
         /// It offers to stop. With no button to tell, one whose bar is past the start, for a stopped one shows the button to go on.
         var isPlaying: Bool { has(.pause) || !tells && isUnderWay }
@@ -59,7 +61,8 @@ struct VideosOnScreen {
                   seen.size.height >= min(Self.leastInSight, frame.size.height) else { return nil }
             let item = finder.item(holding: surface.id)
             let around = (item.map(finder.inside(of:)) ?? snapshot.elements).filter { PlayerControls.isOnThePlayer($0, frame) }
-            return Video(surface: surface, item: item, controls: around.filter(Self.isAControl), isUnderWay: around.contains(where: Self.isPastTheStart))
+            return Video(surface: surface, item: item, controls: around.filter(Self.isAControl), isUnderWay: around.contains(where: Self.isPastTheStart),
+                         isAtItsStart: Self.isAtTheStart(around))
         }
         let inItems = inSight.filter { $0.item != nil }
         // Beside the items, a picture that only has a button to stop it may be anything that moves.
@@ -121,7 +124,11 @@ struct VideosOnScreen {
         }
         let under = request.isUnpointed ? nil : pointer.flatMap { pointer in own.first { isUnder(pointer, $0, wholePost: request.isOfThePost) } }
         if let under, [.play, .click].contains(request.act) { return (under, .pointer) }
-        let playing = request.act == .play ? [] : own.filter(\.isPlaying)
+        // The one pointed at has put its buttons away, as one that plays does: it is looked at before any that tells, which may be a picture that
+        // moves and always offers to stop.
+        if looks, let under, !under.tells { return (under, .hiding) }
+        // One that began when the pointer was brought to it, to see whether it played, did not play: the person did not put it there.
+        let playing = request.act == .play ? [] : own.filter { $0.isPlaying && (looks || !$0.isAtItsStart || $0 == under) }
         if let one = playing.first(where: { $0 == under }) ?? mostInSight(playing) { return (one, .playing) }
         // Players put their buttons away only while they play: beside one that shows Play, one that shows neither is looked at first.
         if looks, request.act != .play, request.act != .click, own.contains(where: { $0.has(.play) }) {
@@ -304,6 +311,18 @@ struct VideosOnScreen {
         guard let value = element.value else { return false }
         return Double(value).map { $0 > element.minValue ?? 0 } ?? value.contains { ("1"..."9").contains($0) }
     }
+
+    /// "0:01 / 0:30", said in words. A bar's bare number may be of when it was last moved, as in the browser's own player: it tells nothing.
+    private static func isAtTheStart(_ around: [ScreenElement]) -> Bool {
+        guard var bar = around.first(where: PlayerOnScreen.isProgressBar) else {
+            return around.lazy.compactMap { ($0.value ?? $0.label).flatMap(ScreenIntentResolver.timePair) }.first.map { $0.current <= firstSeconds } == true
+        }
+        if bar.value.flatMap(ScreenIntentResolver.timePair) == nil { bar.value = nil }
+        return ScreenIntentResolver.timeShown(by: bar, in: around).map { $0.current <= firstSeconds } == true
+    }
+
+    /// The pointer goes there, the controls are drawn and the page is read.
+    private static let firstSeconds = 2
 
     private static func hasTheSizeOfOne(_ element: ScreenElement) -> Bool {
         guard [.group, .image, .other].contains(element.role), element.rawRole != "AXWebArea", element.subrole != "AXDocumentArticle",

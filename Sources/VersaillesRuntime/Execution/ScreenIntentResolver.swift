@@ -75,12 +75,16 @@ public struct ScreenIntentResolver: Sendable {
     /// `mediaPosition`: where a time forward or back starts from, when the bar on `snapshot` is late (`RecentRequest`).
     public func resolve(
         _ intent: ScreenIntent, on snapshot: AccessibilitySnapshot?, audioPlaying: Bool? = nil,
-        namesWhatIsHeard: Bool = false, namesTheMedia: Bool = false, mediaPosition: Int? = nil
+        namesWhatIsHeard: Bool = false, namesWhatIsSeen: Bool = false, namesTheMedia: Bool = false, mediaPosition: Int? = nil
     ) -> ScreenIntentResolution {
         var elements = snapshot?.elements ?? []
         // The floating window of a video whose tab is not in front: only "pause" looks at it, and presses its button.
         let floating = elements.filter { $0.subrole == ScreenElement.floatingPlayerSubrole }
         elements.removeAll { $0.subrole == ScreenElement.floatingPlayerSubrole }
+        // "O vídeo" is the one of the page in front while it plays, whatever else is heard or floats over it.
+        if intent == .media(.pause), namesWhatIsSeen, let button = Self.pauseButton(ofThePlayerAmong: elements) {
+            return .actions([Self.press(button)])
+        }
         if intent == .media(.pause), !(namesWhatIsHeard && audioPlaying == true),
            let button = Self.buttons(in: floating, named: ScreenControlVocabulary.pause).first {
             return .actions([Self.press(button)])
@@ -236,6 +240,21 @@ public struct ScreenIntentResolver: Sendable {
             .filter { $0.subrole != ScreenElement.floatingPlayerSubrole && isOnScreen($0) }
         let its = all.count > 1 ? all.filter { PlayerControls.isOnThePlayer($0, PlayerControls.player(in: snapshot)?.frame) } : all
         return its.count == 1 ? its[0] : nil
+    }
+
+    /// The pause button of the player of the page: the only one drawn on it.
+    static func pauseButton(ofThePlayerAmong elements: [ScreenElement]) -> ScreenElement? {
+        guard let player = PlayerControls.player(among: elements)?.frame else { return nil }
+        let its = buttons(in: elements, named: ScreenControlVocabulary.pause).filter {
+            $0.subrole != ScreenElement.floatingPlayerSubrole && isOnScreen($0) && PlayerControls.isOnThePlayer($0, player)
+        }
+        return its.count == 1 ? its[0] : nil
+    }
+
+    /// Whether something else than the page in front may be what the media key reaches: a tab behind that sounds, or the floating player.
+    static func anotherMayTakeTheKey(on snapshot: AccessibilitySnapshot) -> Bool {
+        anotherTabIsSounding(snapshot.elements) || !buttons(
+            in: snapshot.elements.filter { $0.subrole == ScreenElement.floatingPlayerSubrole }, named: ScreenControlVocabulary.pause).isEmpty
     }
 
     /// What `transcript`, which the grammar reads as `intent`, is on the screen in front: "coloca a música de novo", with the player stopped,

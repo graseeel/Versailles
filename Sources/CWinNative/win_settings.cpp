@@ -337,6 +337,7 @@ struct Window {
     HWND tips = nullptr;       // the names of the buttons without words, for the mouse
     HWND recorder = nullptr;   // while it records
     UINT held = 0, pressed = 0; // the modifiers down now, and all since it began
+    UINT physicalHeld = 0, physicalPressed = 0; // the same, with left and right apart
 
     std::vector<Item>& items() {
         static std::vector<Item> none; // before the first description
@@ -1187,14 +1188,41 @@ void stopRecording() {
     if (!g->recorder) return;
     if (const Item* item = itemOf(g->recorder)) setText(item->window, item->text);
     g->recorder = nullptr;
-    g->held = g->pressed = 0;
+    g->held = g->pressed = g->physicalHeld = g->physicalPressed = 0;
 }
 
 void recorded(UINT modifiers, UINT key) {
     const Item* item = itemOf(g->recorder);
     const std::wstring id = item ? item->id : L"";
+    const UINT physical = g->physicalPressed;
     stopRecording();
-    tell(id, std::to_wstring(modifiers) + L"," + std::to_wstring(key));
+    auto value = std::to_wstring(modifiers) + L"," + std::to_wstring(key);
+    if (key == 0 && physical) value += L"," + std::to_wstring(physical);
+    tell(id, value);
+}
+
+UINT physicalModifierVk(UINT vk) {
+    switch (vk) {
+    case VK_LCONTROL: return 1 << 0;
+    case VK_RCONTROL: return 1 << 1;
+    case VK_LMENU: return 1 << 2;
+    case VK_RMENU: return 1 << 3;
+    case VK_LSHIFT: return 1 << 4;
+    case VK_RSHIFT: return 1 << 5;
+    case VK_LWIN: return 1 << 6;
+    case VK_RWIN: return 1 << 7;
+    default: return 0;
+    }
+}
+
+UINT physicalModifierOf(WPARAM key, LPARAM how) {
+    UINT scan = ((how >> 16) & 0xFF) | ((how & (1 << 24)) ? 0xE000 : 0);
+    UINT vk = static_cast<UINT>(key);
+    if (vk == VK_SHIFT || vk == VK_CONTROL || vk == VK_MENU) {
+        const UINT distinct = MapVirtualKeyW(scan, MAPVK_VSC_TO_VK_EX);
+        if (distinct) vk = distinct;
+    }
+    return physicalModifierVk(vk);
 }
 
 UINT modifierOf(WPARAM key) {
@@ -1222,17 +1250,26 @@ bool recording(HWND window, UINT message, WPARAM key, LPARAM how, LRESULT& answe
     if (g->recorder != window) return false;
     switch (message) {
     case WM_GETDLGCODE: answer = DLGC_WANTALLKEYS; return true;
-    case WM_KEYDOWN: case WM_SYSKEYDOWN:
+    case WM_KEYDOWN: case WM_SYSKEYDOWN: {
         if (how & (1 << 30)) return true; // still held from before
+        const UINT physical = physicalModifierOf(key, how);
+        if (physical) {
+            g->physicalHeld |= physical;
+            g->physicalPressed |= physical;
+        }
         if (const UINT modifier = modifierOf(key)) { g->held |= modifier; g->pressed |= modifier; }
         else if (key == VK_ESCAPE && !g->held) stopRecording();
         else recorded(g->held, static_cast<UINT>(key));
         return true;
-    case WM_KEYUP: case WM_SYSKEYUP:
+    }
+    case WM_KEYUP: case WM_SYSKEYUP: {
+        const UINT physical = physicalModifierOf(key, how);
+        if (physical) g->physicalHeld &= ~physical;
         g->held &= ~modifierOf(key);
         // A combination another program has never gets here: only its modifiers do.
         if (modifierOf(key) && !g->held && g->pressed) recorded(g->pressed, 0);
         return true;
+    }
     case WM_CHAR: case WM_DEADCHAR: case WM_SYSDEADCHAR: return true;
     case WM_KILLFOCUS: stopRecording(); return false;
     default: return false;
@@ -1853,6 +1890,14 @@ void heard(HWND control, UINT code) {
         SetFocus(control);
         g->recorder = control;
         g->held = (GetKeyState(VK_MENU) < 0 ? MOD_ALT : 0) | (GetKeyState(VK_CONTROL) < 0 ? MOD_CONTROL : 0) | (GetKeyState(VK_SHIFT) < 0 ? MOD_SHIFT : 0);
+        g->physicalHeld = g->physicalPressed = 0;
+        for (const UINT vk : {VK_LCONTROL, VK_RCONTROL, VK_LMENU, VK_RMENU, VK_LSHIFT, VK_RSHIFT, VK_LWIN, VK_RWIN}) {
+            if (GetAsyncKeyState(static_cast<int>(vk)) < 0) {
+                const UINT bit = physicalModifierVk(vk);
+                g->physicalHeld |= bit;
+                g->physicalPressed |= bit;
+            }
+        }
         setText(control, item->value);
         tell(item->id);
         return;

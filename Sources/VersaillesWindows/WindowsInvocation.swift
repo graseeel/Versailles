@@ -74,9 +74,14 @@ public final class WindowsInvocation: @unchecked Sendable {
         let overTyping = now.field.isBlank && now.state != .listening
         // The voice test has what is pressed at rest, and so has the test of the name. A question, or a request that goes on, keeps its
         // shortcut.
-        return .init(canHold: hears && now.state.isResting && (now.field == .gone || overTyping), tapCloses: overTyping,
+        return .init(canHold: hears && isFree(now) && (now.field == .gone || overTyping), tapCloses: overTyping,
                      canAnswer: isAsked && assembly.hearsAnswers, answerWaits: now.answerWaits,
                      isTaken: (isTaken || now.field == .gone && assembly.testsTheName) && now.state.isResting)
+    }
+
+    /// Nothing goes on, or only the reading of a reply, which gives way to who speaks: the session still thinks until it was read.
+    private func isFree(_ now: Now) -> Bool {
+        now.state.isResting || assembly.hearsSpeech && now.state != .awaitingConfirmation && now.state != .listening && assembly.isSpeaking
     }
 
     private func isAsked(_ now: Now) -> Bool { now.state == .awaitingConfirmation && assembly.uiOverlay?.isAsking != false }
@@ -132,7 +137,7 @@ public final class WindowsInvocation: @unchecked Sendable {
     private func toggle() {
         let now = now.withLock { $0 }
         if now.field != .gone || now.state == .listening { return close() }
-        if now.state.isResting { open() } else { Task { await assembly.interrupt() } }
+        if isFree(now) { open() } else { Task { await assembly.interrupt() } }
     }
 
     /// Listening when there is who hears; to type otherwise.

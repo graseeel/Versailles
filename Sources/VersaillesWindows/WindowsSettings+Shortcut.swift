@@ -49,6 +49,9 @@ extension WindowsSettings {
         }
     }
 
+    /// The keys that listen while held, as the bar says them; nil when none is in force.
+    public var talkShortcut: String? { shortcut.inForce.map(name(of:)) }
+
     /// The one the person knows opens the bar. False when another program took it since.
     var shortcutWorks: Bool { shortcut.inForce != nil && (savedShortcut ?? shortcut.inForce) == shortcut.inForce }
 

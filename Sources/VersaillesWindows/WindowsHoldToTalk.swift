@@ -43,6 +43,7 @@ public final class WindowsHoldToTalk: @unchecked Sendable {
     private let prepare: @Sendable () async -> Void
     private let situation: @Sendable () -> Situation
     private let act: @Sendable (ShortcutHold.Action) -> Void
+    private let pressedWhileWaiting: @Sendable () -> Void
     private let lock = NSLock()
     private var hold = ShortcutHold()
     /// A tap can be followed immediately by another press. Close the unused capture before the next one opens.
@@ -55,9 +56,10 @@ public final class WindowsHoldToTalk: @unchecked Sendable {
     public init(microphone: SharedMicrophone, tail: MicrophoneTail,
                 configuration: @escaping @Sendable () -> AudioInputConfiguration = { WindowsHoldToTalk.inputOfARequest },
                 prepare: @escaping @Sendable () async -> Void = {},
-                situation: @escaping @Sendable () -> Situation, act: @escaping @Sendable (ShortcutHold.Action) -> Void) {
+                situation: @escaping @Sendable () -> Situation, act: @escaping @Sendable (ShortcutHold.Action) -> Void,
+                pressedWhileWaiting: @escaping @Sendable () -> Void = {}) {
         (self.microphone, self.tail, self.configuration, self.prepare) = (microphone, tail, configuration, prepare)
-        (self.situation, self.act) = (situation, act)
+        (self.situation, self.act, self.pressedWhileWaiting) = (situation, act, pressedWhileWaiting)
     }
 
     /// What `VoicePipeline` opens the microphone with: opened with something else, it would close and open again.
@@ -91,6 +93,8 @@ public final class WindowsHoldToTalk: @unchecked Sendable {
                 return action
             }
             apply(action)
+            // The request said before is not dropped by this press: the person is told to wait for it.
+            if action == .none, there.requestWaits, !there.isTaken { pressedWhileWaiting() }
         case .released:
             let (action, wasHeld) = lock.withLock { () -> (ShortcutHold.Action, Bool) in
                 let wasHeld = hold.heldFor(at: now) != nil
@@ -158,9 +162,22 @@ extension WindowsUIHost {
     @discardableResult
     public func followShortcut(for assembly: WindowsSessionAssembly,
                                situation: @escaping @Sendable () -> WindowsHoldToTalk.Situation,
-                               act: @escaping @Sendable (ShortcutHold.Action) -> Void) -> WindowsHoldToTalk {
+                               act: @escaping @Sendable (ShortcutHold.Action) -> Void,
+                               defaults: UserDefaults = .standard) -> WindowsHoldToTalk {
+        nonisolated(unsafe) let talk = defaults
         let hold = WindowsHoldToTalk(microphone: assembly.listening, tail: assembly.tail,
-                                     prepare: { await assembly.prepareVoiceForListening() }, situation: situation, act: act)
+                                     prepare: { await assembly.prepareVoiceForListening() }, situation: {
+            var there = situation()
+            there.requestWaits = there.requestWaits || assembly.isWaitingForWords
+            return there
+        }, act: { [weak self] action in
+            // Talked with the shortcut: the line that teaches it did its work (`TalkHint`).
+            if action == .end(.talk) {
+                TalkHint.learned(defaults: talk)
+                self?.invocationSetTalkHint(nil)
+            }
+            act(action)
+        }, pressedWhileWaiting: { assembly.uiOverlay?.showTranscribing() })
         onShortcut = { hold.shortcut($0, at: $1) }
         return hold
     }

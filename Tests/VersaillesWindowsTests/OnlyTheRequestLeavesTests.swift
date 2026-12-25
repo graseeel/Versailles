@@ -105,16 +105,16 @@ struct OnlyTheRequestLeavesTests {
         let asked = OpenAISpeechToTextProvider(configuration: OpenAISpeechConfiguration(baseURL: try #require(URL(string: "https://voz.example.com"))), transport: internet)
         let here = WindowsParakeetProvider(hear: { _ in "daqui" }, reserve: nil).onlyHere
         // The request and two sentences to somebody else, all said before the internet answers.
-        let quiet = AudioChunk(format: format, data: Data(count: 3_200), hostTimeNanos: 0)
-        let sentence = Array(repeating: voice, count: 7) + Array(repeating: quiet, count: 20)
-        let room = FakeAudioInput(chunks: sentence + sentence + sentence, staysOpen: true)
+        let room = FakeAudioInput(chunks: (0..<81).map { tenth in
+            AudioChunk(format: format, data: (3..<10).contains(tenth % 27) ? voice.data : Data(count: 3_200), hostTimeNanos: UInt64(tenth + 1) * 100_000_000)
+        }, staysOpen: true)
         let pipeline = VoicePipeline(dependencies: .init(audioInput: room, speechToText: OnlyTheRequestLeaves(asked: asked, waiting: here),
                                                          textToSpeech: nil, audioOutput: nil))
         try await OnlyTheRequestLeaves.$isAsked.withValue(true) { try await pipeline.startListening(locale: "pt-BR", format: format) }
         await internet.isAsked()
         internet.answer("de longe")
         var heard: [String] = []
-        for await event in pipeline.events {
+        for await event in await pipeline.events {
             if case let .transcript(words) = event, words.isFinal { heard.append(words.text) }
             if heard.count == 3 { break }
         }

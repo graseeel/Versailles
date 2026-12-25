@@ -182,6 +182,44 @@ import VersaillesTestSupport
     }
 }
 
+private final class PrewarmingSpeechToText: SpeechToTextProvider, SpeechPrewarming, @unchecked Sendable {
+    let id = ProviderID(rawValue: "prewarming-test")
+    let kind = ProviderKind.speechToText
+    let displayName = "Prewarming test"
+    let capabilities: Set<Capability> = [.speechToText]
+    private let lock = NSLock()
+    private var preparations = 0
+
+    var prepared: Int { lock.withLock { preparations } }
+    func supportedLocales() async -> [String] { ["pt-BR"] }
+    func makeSession(locale: String, format: AudioFormat) async throws -> any SpeechToTextSession {
+        FakeSpeechToTextSession(script: [])
+    }
+    func prepareForListening(locale: String) async { lock.withLock { preparations += 1 } }
+}
+
+extension WindowsHoldToTalkTests {
+    @Test func theFirstPressPreparesTheRecognizerBeforeTheSessionExists() async throws {
+        let folder = FileManager.default.temporaryDirectory.appendingPathComponent("versailles-win-tests-\(UUID().uuidString)", isDirectory: true)
+        try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: folder) }
+        let recognizer = PrewarmingSpeechToText()
+        let device = FakeWindowsMicrophone()
+        let assembly = WindowsSessionAssembly(secrets: InMemorySecretStore(),
+                                              configurationStore: ConfigurationStore(fileURL: folder.appendingPathComponent("providers.json")),
+                                              microphone: WindowsAudioInput(device: device.opened))
+        var hooks = WindowsSessionAssembly.TestHooks()
+        hooks.recognizer = recognizer
+        assembly.use(hooks)
+        #expect(assembly.stateLock.withLock { assembly.voiceState.speechToText == nil })
+        await assembly.prepareVoiceForListening()
+        #expect(recognizer.prepared == 1)
+        #expect(assembly.stateLock.withLock { assembly.voiceState.speechToText as? PrewarmingSpeechToText } === recognizer)
+        #expect(assembly.currentSession() == nil)
+        await assembly.stop()
+    }
+}
+
 extension WindowsPillTests {
     /// The shortcut, the capture thread, the real pipeline and an invented transcript. The recognizer comes after the release.
     @Test(.timeLimit(.minutes(1))) func theHeldRequestReachesTheRecognizerOnce() async throws {

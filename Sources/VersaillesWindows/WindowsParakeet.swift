@@ -204,12 +204,13 @@ final class WindowsParakeet: @unchecked Sendable {
         scheduleUnloadIfNeeded()
     }
 
-    /// Reloads the model in the background when the shortcut is pressed after an idle unload.
-    func prepareForListening() {
-        queue.async { [weak self] in
-            guard let self else { return }
-            if self.loadIfNeededOnQueue() != nil {
-                self.scheduleUnloadIfNeeded()
+    /// Reloads the model when the shortcut is pressed after an idle unload and waits until it is ready.
+    func prepareForListening() async -> Bool {
+        await withCheckedContinuation { continuation in
+            queue.async { [self] in
+                let loaded = loadIfNeededOnQueue() != nil
+                if loaded { scheduleUnloadIfNeeded() }
+                continuation.resume(returning: loaded)
             }
         }
     }
@@ -545,7 +546,7 @@ struct WindowsParakeetProvider: SpeechToTextProvider, SpeechPrewarming {
     func supportedLocales() async -> [String] { await reserve?.supportedLocales() ?? Self.languages.sorted() }
 
     func prepareForListening(locale _: String) async {
-        await (inference as? WindowsParakeet)?.waitUntilLoaded()
+        await (inference as? WindowsParakeet)?.prepareForListening()
     }
 
     func makeSession(locale: String, format: AudioFormat) async throws -> any SpeechToTextSession {

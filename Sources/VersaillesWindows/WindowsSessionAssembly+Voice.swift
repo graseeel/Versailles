@@ -204,7 +204,13 @@ extension WindowsSessionAssembly {
 
     /// Starts loading the chosen recognizer while the person presses the shortcut and speaks.
     func prepareVoiceForListening() async {
-        let speech = stateLock.withLock { voiceState.speechToText }
+        var speech = stateLock.withLock { voiceState.speechToText }
+        if speech == nil {
+            let test = stateLock.withLock { self.test }
+            let elsewhere = await buildRegistry().speechToTextProvider()
+            speech = test.recognizer ?? onThisComputer(elsewhere)
+            if let speech { stateLock.withLock { voiceState.speechToText = speech } }
+        }
         await (speech as? any SpeechPrewarming)?.prepareForListening(locale: Self.speechLocale())
     }
 

@@ -154,13 +154,20 @@ import VersaillesRuntime
 
     @Test func shortcutPrewarmingLoadsTheLocalModelThroughTheProvider() async {
         let state = FakeNativeState()
-        let engine = WindowsParakeet(folder: URL(fileURLWithPath: "C:\\fake-v49-prewarm"), hooks: state.hooks)
+        let engine = WindowsParakeet(
+            folder: URL(fileURLWithPath: "C:\\fake-v49-prewarm"),
+            idleTimeout: .milliseconds(60), keepLoaded: { false }, hooks: state.hooks
+        )
         let provider = WindowsParakeetProvider(inference: engine, reserve: nil)
         #expect((provider as any SpeechToTextProvider) is any SpeechPrewarming)
         await (provider as any SpeechPrewarming).prepareForListening(locale: "pt-BR")
         #expect(state.loads == 1 && engine.isLoaded)
         await (provider as any SpeechPrewarming).prepareForListening(locale: "pt-BR")
         #expect(state.loads == 1, "a model already in memory is not loaded again")
+        await pollWhile(every: .milliseconds(10)) { state.unloads < 1 }
+        #expect(!engine.isLoaded)
+        await (provider as any SpeechPrewarming).prepareForListening(locale: "pt-BR")
+        #expect(state.loads == 2 && state.unloads == 1 && engine.isLoaded)
     }
 
     @Test func idleUnloadReleasesModelAndReloadsOnNextUse() async throws {

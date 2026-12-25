@@ -199,6 +199,8 @@ extension WindowsPillTests {
     /// The request before did not work, and the pill reads why. Whoever holds the shortcut then has something to say: the reading gives way.
     @Test(.timeLimit(.minutes(1))) @MainActor func theShortcutSpeaksOverAReplyReadAloud() async throws {
         let bench = try AnswerBench(answer: "", fails: true)
+        // On a new computer the replies begin silent.
+        await bench.assembly.setSilentMode(false)
         await bench.assembly.start()
         let session = try #require(bench.assembly.currentSession())
         Task { [assembly = bench.assembly] in await assembly.submitText("arruma a janela") }

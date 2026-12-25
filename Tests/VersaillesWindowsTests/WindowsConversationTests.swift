@@ -48,6 +48,8 @@ private struct HearsWhatIsSaid: ParakeetTranscribing {
         (hooks.router, hooks.observer, hooks.executor) = (AsksBeforeQuitting(), NotepadInFront(), hands)
         (hooks.playback, hooks.silent, hooks.wakeClock) = (SoundPlaying(false), true, RoomWakeClock(clock))
         assembly.use(hooks)
+        // It comes with the app's router, which this one replaces, and without it no sentence of the window is for the assistant.
+        assembly.fastPath = FastPathEngine()
         assembly.applyWakeNow(WakeSettings(isEnabled: false, followUpEnabled: true, followUpSeconds: 60))
         let hints = try #require(UserDefaults(suiteName: suite))
         invocation = WindowsInvocation(host, assembly, hints: hints, clock: time, sleep: { [time] in try await time.sleep($0) })

@@ -133,6 +133,19 @@ struct NativeVideoInAPostTests {
         #expect(VideosOnScreen(Self.feed([.plays, .away, .stopped], picture: picture)).choose(VideoRequest(.fullScreen), looks: true).why == .playing)
     }
 
+    /// The browser writes the number of its own bar when the media is moved, and not while it plays: a nought there does not say that the
+    /// one looked at has only begun. A time in words does.
+    @Test func theNumberOfAnOldBarSaysNothing() throws {
+        func chosen(_ change: (inout ScreenElement) -> Void) -> String? {
+            var screen = Self.feed([.stopped, .stopped, .plays])
+            for index in screen.elements.indices where screen.elements[index].role == .slider { change(&screen.elements[index]) }
+            return VideosOnScreen(screen).choose(VideoRequest(.fullScreen), pointer: Self.frame(0).center).video.map { PostScreens.name($0.surface.id) }
+        }
+        #expect(chosen { ($0.value, $0.minValue, $0.maxValue) = ("0", 0, 120) } == "video.2")
+        #expect(chosen { ($0.value, $0.valueDescription) = ("0", "0:01 / 2:00") } == "video.0")
+        #expect(chosen { ($0.value, $0.valueDescription) = ("9", "0:09 / 2:00") } == "video.2")
+    }
+
     /// The empty group of a stopped one is drawn out of its place, and does not take that of the video.
     @Test func theEmptyGroupOutOfItsPlace() async throws {
         var posts = (0..<2).map { Self.post($0) }

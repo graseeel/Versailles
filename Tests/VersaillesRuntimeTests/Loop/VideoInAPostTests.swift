@@ -21,6 +21,14 @@ private actor Feed: Observer {
     var leaving: Int?
     /// Those that are no longer on the page, as when it is scrolled.
     var gone: Set<Int> = []
+    /// Those whose buttons are always there, as those of a picture that moves, and those that never show them away from the pointer.
+    var alwaysShown: Set<Int> = []
+    var shyOnes: Set<Int> = []
+    /// The pointer rests there and the buttons went away, until it moves.
+    var resting: Int?
+    /// Those that play only while the pointer is on them, and the second that each one says it is at.
+    var playsUnderThePointer: Set<Int> = []
+    var seconds: [Int: Int] = [:]
     /// What was done on the page, by the name of the post.
     private(set) var done: [String] = []
     private var generation = 0
@@ -49,7 +57,10 @@ private actor Feed: Observer {
 
     private func act(_ action: Action) {
         switch action {
-        case let .moveMouse(point): hover = video(at: point)
+        case let .moveMouse(point):
+            (hover, resting) = (video(at: point), nil)
+            playing.subtract(playsUnderThePointer)
+            if let hover, playsUnderThePointer.contains(hover) { playing.insert(hover) }
         case let .click(.point(point), _, _):
             guard let index = video(at: point) else { return done.append("click elsewhere") }
             toggle(index)
@@ -88,7 +99,12 @@ private actor Feed: Observer {
             guard videos.contains(index) else { return node }
             let frame = Self.frame(post)
             var kids = [PostScreens.group("video.\(index)", frame, label: "Vídeo incorporado", subrole: "AXEmptyGroup", [])]
-            if hover == index || leaving == index || showsWhenStopped && !playing.contains(index), !isBare {
+            let isShown = hover == index && resting != index || leaving == index || alwaysShown.contains(index)
+                || showsWhenStopped && !playing.contains(index) && !shyOnes.contains(index)
+            if isShown, let second = seconds[index] {
+                kids.append(PostScreens.text("time.\(index)", "0:0\(second) / 0:30", at: 560, frame.maxY - 35))
+            }
+            if isShown, !isBare {
                 kids += [
                     PostScreens.button("play.\(index)", playing.contains(index) ? "Pausar" : "Reproduzir", at: 430, frame.maxY - 35),
                     PostScreens.button("sound.\(index)", silent.contains(index) ? "Ativar som" : "Desativar som", at: 500, frame.maxY - 35),
@@ -300,6 +316,43 @@ struct VideoInAPostTests {
             #expect(await session.feed.done == [done], "\(said) \(mouse)")
             #expect(await session.router.askedModel == 0, "\(said)")
         }
+    }
+
+    /// The mouse rests on a video that plays, its buttons gone, and beside it a picture that moves shows its own all the time.
+    @Test(arguments: [
+        ("Pausa esse vídeo", "pause 0"), ("Para esse vídeo", "pause 0"), ("Pause this video", "pause 0"), ("Coloca esse vídeo em tela cheia", "full 0"),
+        ("Tira o som desse vídeo", "mute 0"),
+    ])
+    func theOneUnderTheMouseComesBeforeOneThatAlwaysShowsItsButtons(_ said: String, _ done: String) async {
+        let session = Session()
+        await session.leaveTheMouse(on: 0)
+        await session.feed.set { ($0.playing, $0.silent, $0.alwaysShown, $0.resting) = ([0, 2], [2], [2], 0) }
+        await session.say(said)
+        #expect(await session.feed.done == [done], "\(said)")
+        #expect(await session.router.askedModel == 0, "\(said)")
+    }
+
+    /// With the mouse on none of them, the one that tells that it plays is the one.
+    @Test func withTheMouseElsewhereTheOneThatTellsIsTheOne() async {
+        let session = Session()
+        await session.feed.set { ($0.playing, $0.alwaysShown) = ([0, 2], [2]) }
+        await session.say("Pausa esse vídeo")
+        #expect(await session.feed.done == ["pause 2"])
+    }
+
+    /// Looked at, it plays only because the pointer was brought to it: the one the person pointed at is still the one. One that was playing
+    /// already says a later time.
+    @Test(arguments: [("Coloca esse vídeo em tela cheia", 0), ("Put this video in full screen", 0), ("Coloca esse vídeo em tela cheia", 9)])
+    func whatThePointerBroughtToLifeWasNotPlaying(_ said: String, _ second: Int) async {
+        let session = Session()
+        await session.leaveTheMouse(on: 0)
+        await session.feed.set {
+            ($0.showsWhenStopped, $0.shyOnes, $0.seconds) = (true, [2], [2: second])
+            if second == 0 { $0.playsUnderThePointer = [2] } else { $0.playing = [2] }
+        }
+        await session.say(said)
+        #expect(await session.feed.done == [second == 0 ? "full 0" : "full 2"], "\(said) \(second)")
+        #expect(await session.router.askedModel == 0, "\(said)")
     }
 
     @Test func whatPlaysAlreadyIsNotPaused() async {

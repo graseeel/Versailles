@@ -166,7 +166,7 @@ struct WrittenTextReadbackTests {
         var hidden = field()
         hidden.frame = Rect(x: 40, y: 80, width: 0, height: 19)
         let empty = WrittenFieldReading.read(value: "", isFocused: true)
-        #expect(await ReadBackHarness(target: hidden, answers: [empty]).type("Marina").outcome == .success)
+        #expect(await ReadBackHarness(target: hidden, answers: [empty, empty]).type("Marina").outcome == .success)
         // The focus left, or nothing was typed: still what it was.
         let left = ReadBackHarness(target: hidden, answers: [.read(value: "", isFocused: false)])
         #expect(failureReason(await left.type("Marina")).map(ActionExecutor.isTextNotKept) == true)

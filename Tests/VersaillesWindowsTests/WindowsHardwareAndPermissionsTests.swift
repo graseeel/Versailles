@@ -10,10 +10,14 @@ import WinSDK
 struct WindowsHardwareProfileTests {
     @Test("uses the native machine architecture rather than the emulated process architecture")
     func nativeArchitecture() async {
-        let info = await WindowsHardwareProfileProvider(nativeArchitecture: { 12 }).current()
-        #expect(info.architecture == "arm64")
-        let intel = await WindowsHardwareProfileProvider(nativeArchitecture: { 9 }).current()
+        let arm = await WindowsHardwareProfileProvider(nativeArchitecture: { USHORT(IMAGE_FILE_MACHINE_ARM64) }).current()
+        #expect(arm.architecture == "arm64")
+        let intel = await WindowsHardwareProfileProvider(nativeArchitecture: { USHORT(IMAGE_FILE_MACHINE_AMD64) }).current()
         #expect(intel.architecture == "x86_64")
+        let x86 = await WindowsHardwareProfileProvider(nativeArchitecture: { USHORT(IMAGE_FILE_MACHINE_I386) }).current()
+        #expect(x86.architecture == "x86")
+        let fallback = await WindowsHardwareProfileProvider(nativeArchitecture: { nil }).current()
+        #expect(["x86_64", "arm64", "x86"].contains(fallback.architecture))
     }
 
     @Test("reports a plausible Windows hardware profile")
@@ -23,7 +27,7 @@ struct WindowsHardwareProfileTests {
         #expect(info.physicalMemoryBytes > 0)
         #expect(!info.chip.isEmpty)
         #expect(info.chip != "Unknown CPU")
-        #expect(!info.architecture.isEmpty)
+        #expect(["x86_64", "arm64", "x86"].contains(info.architecture))
         #expect(info.osVersion.major >= 10)
         #expect(info.hasNeuralEngine == false)
     }

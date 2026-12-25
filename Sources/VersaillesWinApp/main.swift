@@ -201,6 +201,7 @@ host.onAction = { action in
         Task { await WindowsLaunch.type(host, settings, assembly) }
     case .invocationOpened:
         assembly.personCalled()
+        Task { host.applyTalkHint(shortcut: assembly.hearsSpeech ? await settings.talkShortcut : nil) }
     case .invocationListeningStopped:
         followed.closed()
         Task { await assembly.endListening() }

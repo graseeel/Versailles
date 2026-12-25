@@ -280,5 +280,18 @@ extension WindowsPillTests {
         var afterTyping = RECT()
         GetWindowRect(window, &afterTyping)
         #expect((afterTyping.bottom - afterTyping.top) == hHint, "bar height stays constant when typing hides TalkHint")
+
+        // A bar that listens is already being talked to: no line that teaches to talk.
+        _ = "".withCString(encodedAs: UTF16.self) { SetWindowTextW(field, $0) }
+        bar.host.showInvocation(focusVoice: true)
+        var listening = hHint
+        for _ in 0..<40 {
+            var r = RECT()
+            GetWindowRect(window, &r)
+            listening = r.bottom - r.top
+            if listening < hHint { break }
+            try? await Task.sleep(for: .milliseconds(25))
+        }
+        #expect(listening < hHint, "no TalkHint while the bar listens")
     }
 }

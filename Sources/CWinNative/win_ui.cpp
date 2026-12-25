@@ -1910,8 +1910,9 @@ InvocationLayout computeInvocationLayout(UiEngine* e, HWND hwnd) {
     L.edit = {S(hwnd, 26), L.field.top + S(hwnd, 10), S(hwnd, 26 + 334), L.field.top + S(hwnd, 10) + L.editH};
     L.btnSend = {S(hwnd, 420 - 14 - 8 - 30), L.field.bottom - S(hwnd, 8 + 30), S(hwnd, 420 - 14 - 8), L.field.bottom - S(hwnd, 8)};
 
-    // TalkHint line below field (A29): reserves space even when hidden by typing so the field never jumps.
-    if (e && !e->invocationTalkHint.empty()) {
+    // TalkHint line below field (A29): reserves space even when hidden by typing so the field never jumps. A bar that
+    // listens already is being talked to.
+    if (e && !e->invocationTalkHint.empty() && !e->invocationListening) {
         L.talkHint = {L.field.left + S(hwnd, 14), L.field.bottom + S(hwnd, 8),
                       L.field.right - S(hwnd, 14), L.field.bottom + S(hwnd, 24)};
         L.h = L.talkHint.bottom + S(hwnd, 12);
@@ -1963,6 +1964,7 @@ void setInvocationListening(UiEngine* e, bool listening) {
     if (listening) SetTimer(e->invocationHwnd, IDT_INVOCATION_VOICE, 33, nullptr);
     else KillTimer(e->invocationHwnd, IDT_INVOCATION_VOICE);
     nameInvocationBar(e);
+    syncInvocationLayout(e);
     RedrawWindow(e->invocationHwnd, nullptr, nullptr, RDW_INVALIDATE | RDW_ALLCHILDREN);
 }
 
@@ -2261,7 +2263,7 @@ void drawInvocation(UiEngine* e, HWND hwnd, Graphics& g) {
     g.DrawPath(&border, &field);
 
     // TalkHint line below the field (A29): shown only when empty, while keeping layout space constant.
-    if (!e->invocationTalkHint.empty() && e->invocationEdit && GetWindowTextLengthW(e->invocationEdit) == 0) {
+    if (!e->invocationTalkHint.empty() && !e->invocationListening && e->invocationEdit && GetWindowTextLengthW(e->invocationEdit) == 0) {
         const std::wstring hint = wideFromUtf8(e->invocationTalkHint);
         const Color hintColor = liquid::highContrast() ? colorFromRgb(GetSysColor(COLOR_WINDOWTEXT))
             : colorFromRgb(promptColor(e->invocationField));

@@ -5,6 +5,7 @@ import VersaillesPlatform
 import VersaillesProviders
 import VersaillesRuntime
 import VersaillesTestSupport
+import WinSDK
 @testable import VersaillesWindows
 
 /// The keys, the rule of the Mac and the microphone, over a device of the test.
@@ -23,6 +24,9 @@ import VersaillesTestSupport
         private var acts: [ShortcutHold.Action] = []
         private(set) var hold: WindowsHoldToTalk!
 
+        private var waited = 0
+        var toldToWait: Int { lock.withLock { waited } }
+
         init(_ situation: WindowsHoldToTalk.Situation = .init(canHold: true),
              prepare: @escaping @Sendable () async -> Void = {}) {
             clock.now = start
@@ -31,7 +35,8 @@ import VersaillesTestSupport
             microphone = SharedMicrophone(input, tail: tail, sleep: { _ in try await Task.sleep(for: .seconds(3600)) })
             hold = WindowsHoldToTalk(microphone: microphone, tail: tail, configuration: { WindowsHoldToTalkTests.configuration },
                                      prepare: prepare, situation: { situation },
-                                     act: { [weak self] action in self?.lock.withLock { self?.acts.append(action) } })
+                                     act: { [weak self] action in self?.lock.withLock { self?.acts.append(action) } },
+                                     pressedWhileWaiting: { [weak self] in self?.lock.withLock { self?.waited += 1 } })
         }
 
         private final class Clock: @unchecked Sendable {
@@ -79,6 +84,15 @@ import VersaillesTestSupport
         typing.shortcut(.released, at: 900)
         try? await Task.sleep(for: .milliseconds(30))
         #expect(unused.withLock { $0 } == 0)
+    }
+
+    @Test func whileTheLastRequestIsStillBecomingTextThePressOnlySaysSo() async throws {
+        let bench = Bench(.init(canHold: true, requestWaits: true))
+        bench.shortcut(.pressed, at: 0)
+        bench.shortcut(.released, at: 900)
+        #expect(bench.acted() == [])
+        #expect(bench.toldToWait == 1)
+        #expect(bench.device.asked.buffers == [])
     }
 
     /// People speak with the key, and the bar, the session and the recognizer come after.
@@ -221,6 +235,63 @@ extension WindowsHoldToTalkTests {
 }
 
 extension WindowsPillTests {
+    /// The request was said and the key let go: until it is text, another press says to wait, and opens no microphone.
+    @Test(.timeLimit(.minutes(1))) func aPressBeforeTheWordsArriveSaysToWait() async throws {
+        let host = WindowsUIHost(languages: ["pt-BR"]), device = FakeWindowsMicrophone()
+        defer { host.stop() }
+        let assembly = WindowsSessionAssembly(uiHost: host, secrets: InMemorySecretStore(), microphone: WindowsAudioInput(device: device.opened))
+        _ = host.followShortcut(for: assembly, situation: { .init(canHold: true) }, act: { _ in })
+        let key = try #require(host.onShortcut)
+
+        await assembly.finishHeldUtterance()
+        #expect(!assembly.isWaitingForWords, "nothing was listening")
+        assembly.noteSession(.stateChanged(.listening))
+        await assembly.finishHeldUtterance()
+        #expect(assembly.isWaitingForWords)
+
+        key(.pressed, WindowsAudioInput.hostTimeNanos())
+        let pill = try #require(await pillSaying("Ainda transcrevendo"))
+        #expect(pill == "Ainda transcrevendo\nEsc cancela")
+        #expect(device.asked.buffers.isEmpty)
+
+        assembly.noteSession(.stateChanged(.thinking))
+        #expect(!assembly.isWaitingForWords)
+    }
+
+    /// The line of the bar that teaches to hold the shortcut leaves with the first request said so.
+    @Test(.timeLimit(.minutes(1))) func talkingWithTheShortcutTeachesItOnce() async throws {
+        let host = WindowsUIHost(languages: ["pt-BR"]), device = FakeWindowsMicrophone()
+        defer { host.stop() }
+        let suite = "talk-\(UUID().uuidString)"
+        let defaults = try #require(UserDefaults(suiteName: suite))
+        defer { defaults.removePersistentDomain(forName: suite) }
+        let assembly = WindowsSessionAssembly(uiHost: host, secrets: InMemorySecretStore(), microphone: WindowsAudioInput(device: device.opened))
+        let (actions, send) = AsyncStream<ShortcutHold.Action>.makeStream()
+        var received = actions.makeAsyncIterator()
+        let hold = host.followShortcut(for: assembly, situation: { .init(canHold: true) }, act: { send.yield($0) }, defaults: defaults)
+        let key = try #require(host.onShortcut)
+        let pressed = WindowsAudioInput.hostTimeNanos() - 3_000_000_000
+        key(.pressed, pressed)
+        #expect(await received.next() == .open)
+        key(.released, pressed + 1_800_000_000)
+        #expect(!defaults.bool(forKey: TalkHint.learnedKey), "nothing is heard yet")
+        hold.opened()
+        #expect(await received.next() == .end(.talk))
+        #expect(defaults.bool(forKey: TalkHint.learnedKey))
+    }
+
+    private func pillSaying(_ words: String) async -> String? {
+        for _ in 0..<200 {
+            let window = ownWindow("VersaillesPill")
+            var text = [WCHAR](repeating: 0, count: 256)
+            let count = GetWindowTextW(window, &text, 256)
+            let said = String(decoding: text.prefix(Int(count)), as: UTF16.self)
+            if said.contains(words) { return said }
+            try? await Task.sleep(for: .milliseconds(50))
+        }
+        return nil
+    }
+
     /// The shortcut, the capture thread, the real pipeline and an invented transcript. The recognizer comes after the release.
     @Test(.timeLimit(.minutes(1))) func theHeldRequestReachesTheRecognizerOnce() async throws {
         let host = WindowsUIHost(), device = FakeWindowsMicrophone()

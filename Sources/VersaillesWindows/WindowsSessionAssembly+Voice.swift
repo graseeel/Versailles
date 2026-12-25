@@ -67,6 +67,10 @@ extension WindowsSessionAssembly {
         var silentMode = SilentReplies.isOn()
         /// Goes on listening after a request, while there is a session.
         var following: Task<Void, Never>?
+        /// What the session last said it was doing.
+        var session = AgentState.idle
+        /// What was said holding the shortcut is over and not yet text.
+        var waitsForWords = false
         /// Active spoken-test pipeline on step 6 of the setup.
         var spokenTestCapture: SpokenTestCapture?
         /// Reads `CalledVoiceIO` for the session. The Mac panel does this, so the coordinator starts with `monitorVoice: false`.
@@ -272,9 +276,13 @@ extension WindowsSessionAssembly {
         let events = await eventBus.subscribe()
         let (before, called) = stateLock.withLock { (voiceState.following, voiceState.called) }
         before?.cancel()
+        noteSession(.stateChanged(.idle))
         let conversation = called.map { openConversation(over: $0, coordinator) }
-        let following = Task {
-            for await event in events { await conversation?.handle(event) }
+        let following = Task { [weak self] in
+            for await event in events {
+                self?.noteSession(event)
+                await conversation?.handle(event)
+            }
             await conversation?.end()
         }
         stateLock.withLock { voiceState.following = following }
@@ -397,7 +405,20 @@ extension WindowsSessionAssembly {
 
     /// The release ends a held request through the same recognizer as the press.
     public func finishHeldUtterance() async {
+        stateLock.withLock { voiceState.waitsForWords = voiceState.session == .listening }
         await stateLock.withLock { voiceState.called }?.finishUtterance()
+    }
+
+    /// The request held is still becoming words: another press must not take its microphone.
+    var isWaitingForWords: Bool { stateLock.withLock { voiceState.waitsForWords } }
+
+    /// What the session is doing: it went on, to the request or away from it.
+    func noteSession(_ event: AgentEvent) {
+        guard case let .stateChanged(state) = event else { return }
+        stateLock.withLock {
+            voiceState.session = state
+            if state != .listening { voiceState.waitsForWords = false }
+        }
     }
 
     /// The person types instead, or closed the bar: the microphone closes, and nothing is told to be interrupted.

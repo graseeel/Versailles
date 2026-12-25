@@ -82,6 +82,73 @@ struct WindowsWakePhrasesEditor: Equatable, Sendable {
     }
 }
 
+struct WindowsPersonalWordsEditor: Equatable, Sendable {
+    enum Problem: Equatable, Sendable { case tooLong, noLetter, full }
+
+    struct Refusal: Equatable, Sendable {
+        let problem: Problem
+        let count: Int
+    }
+
+    static let shownAtFirst = 12
+
+    var draft = ""
+    private(set) var repeated: Set<String> = []
+    private(set) var refusal: Refusal?
+    var showsAll = false
+
+    func shown(in list: PersonalWords) -> [String] {
+        let newest = Array(list.words.reversed())
+        guard newest.count > Self.shownAtFirst, !showsAll else { return newest }
+        let first = newest.prefix(Self.shownAtFirst)
+        return newest.dropFirst(Self.shownAtFirst).filter(repeated.contains) + first
+    }
+
+    mutating func add(_ typed: String, into list: PersonalWords) -> PersonalWords {
+        draft = typed
+        return add(into: list)
+    }
+
+    mutating func add(into list: PersonalWords) -> PersonalWords {
+        var words = list.words
+        var known = Dictionary(words.map { (PersonalWords.key($0), $0) }, uniquingKeysWith: { first, _ in first })
+        var added: [String] = []
+        var repeatedList: [String] = []
+        var refused: [(word: String, problem: Problem)] = []
+
+        for piece in draft.split(whereSeparator: { $0 == "," || $0.isNewline }) {
+            let word = PersonalWords.cleaned(String(piece))
+            if word.isEmpty { continue }
+            let key = PersonalWords.key(word)
+            if let problem = PersonalWords.problem(with: word) {
+                refused.append((word, problem == .tooLong ? .tooLong : .noLetter))
+            } else if let same = known[key] {
+                if !added.contains(same), !repeatedList.contains(same) { repeatedList.append(same) }
+            } else if words.count >= PersonalWords.maximumCount {
+                refused.append((word, .full))
+            } else {
+                known[key] = word
+                words.append(word)
+                added.append(word)
+            }
+        }
+
+        let updated = PersonalWords(words)
+        let isFull = updated.words.count >= PersonalWords.maximumCount
+        draft = isFull ? "" : refused.first?.word ?? ""
+        repeated = Set(repeatedList)
+        refusal = refused.first.map { Refusal(problem: isFull ? .full : $0.problem, count: refused.count) }
+        return updated
+    }
+
+    mutating func remove(_ word: String, from list: PersonalWords) -> PersonalWords {
+        let updated = PersonalWords(list.words.filter { $0 != word })
+        repeated.remove(word)
+        if refusal?.problem == .full { refusal = nil }
+        return updated
+    }
+}
+
 /// What the Voice page remembers.
 struct VoicePageState {
     /// The download or removal of a voice, as last heard of.
@@ -94,7 +161,7 @@ struct VoicePageState {
     var online: ConfiguredProvider?, refused: (model: String?, why: String)?
     /// The spoken-reply provider over the internet as it is saved, and what was refused about it.
     var onlineReply: ConfiguredProvider?, refusedReply: (model: String?, voice: String?, why: String)?
-    var leftWordsOut = false
+    var words = WindowsPersonalWordsEditor()
     /// The last reason why the voice did not work that Settings opened at.
     var told: VoiceTrouble?
     /// Local wake-phrase rows, including unsaved drafts while Settings is open.
@@ -194,7 +261,14 @@ extension WindowsSettings {
             return .quiet
         case "sound.lowers": defaults.set(on, forKey: ListeningVolume.enabledKey)
         case "sound.reduceNoise": VoiceInputSettings(reduceNoise: on).save(to: defaults)
-        case "words": keep(words: value)
+        case "words": addPersonalWords(value)
+        case "words.add":
+            guard !hearing.words.draft.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { return .quiet }
+            addPersonalWords(hearing.words.draft)
+        case let id where id.hasPrefix("words.remove:"):
+            removePersonalWord(String(id.dropFirst("words.remove:".count)))
+        case "words.more":
+            hearing.words.showsAll.toggle()
         case "replies.silent":
             defaults.set(on, forKey: SilentReplies.key)
             await outside.setSilent(on)
@@ -341,7 +415,7 @@ extension WindowsSettings {
     }
 
     func closeVoice() async {
-        (hearing.asked, hearing.refused, hearing.refusedReply, hearing.leftWordsOut, hearing.wakePhrases, hearing.micTestNotice) = (nil, nil, nil, false, nil, nil)
+        (hearing.asked, hearing.refused, hearing.refusedReply, hearing.words, hearing.wakePhrases, hearing.micTestNotice) = (nil, nil, nil, .init(), nil, nil)
         await stopVoiceTests(refreshWake: false)
     }
 
@@ -461,11 +535,19 @@ extension WindowsSettings {
         await readProvider()
     }
 
-    private func keep(words typed: String) {
-        let entries = typed.split { $0 == "," || $0.isNewline }.map { PersonalWords.cleaned(String($0)) }, words = PersonalWords(entries)
-        words.save(in: defaults)
-        hearing.leftWordsOut = !Set(entries.filter { PersonalWords.problem(with: $0) != .noLetter }.map(PersonalWords.key))
-            .isSubset(of: words.words.map(PersonalWords.key))
+    private func addPersonalWords(_ typed: String) {
+        let before = PersonalWords.load(from: defaults)
+        let after = hearing.words.add(typed, into: before)
+        guard after != before else { return }
+        after.save(in: defaults)
+        _ = outside.sessionPartsChanged()
+    }
+
+    private func removePersonalWord(_ word: String) {
+        let before = PersonalWords.load(from: defaults)
+        let after = hearing.words.remove(word, from: before)
+        guard after != before else { return }
+        after.save(in: defaults)
         _ = outside.sessionPartsChanged()
     }
 
@@ -524,20 +606,90 @@ extension WindowsSettings {
                  text("Pede ao Windows o tratamento de voz do microfone. Ajuda em lugar barulhento, quando o aparelho oferece.",
                       "Asks Windows for the microphone's voice processing. Helps in noisy places, when the device offers it.")),
             .toggle("sound.reduceNoise", VoiceInputSettings.load(from: defaults).reduceNoise),
-            .row(text("Palavras que você usa", "Words you use"),
-                 text("Nomes que ele escreve errado, separados por vírgula. Valem na voz deste computador e na pela internet.",
-                      "Names it misspells, separated by commas. Used by voice on this computer and over the internet.")),
-            .text("words", value: PersonalWords.load(from: defaults).words.joined(separator: ", "), width: 260, hint: ""),
-        ]
-        if hearing.leftWordsOut {
-            lines += [.row(""), .status(.bad, text("Nem todas entraram: são até \(PersonalWords.maximumCount) palavras, de até \(PersonalWords.maximumLength) letras.",
-                                                   "Some were left out: up to \(PersonalWords.maximumCount) words, of up to \(PersonalWords.maximumLength) letters."))]
-        }
+        ] + personalWordsLines
         return lines + [
             .group(text("Respostas", "Replies")),
             .row(text("Modo silencioso", "Silent mode"), text("Desativa as respostas faladas.", "Turns off spoken replies.")),
             .toggle("replies.silent", SilentReplies.isOn(in: defaults)),
         ] + speechReplyLines
+    }
+
+    private var personalWordsLines: [SettingsLine] {
+        let list = PersonalWords.load(from: defaults)
+        let isFull = list.words.count >= PersonalWords.maximumCount
+        let placeholder = list.isEmpty
+            ? text("Escreva a primeira palavra", "Type the first word")
+            : text("Outra palavra", "Another word")
+        var lines: [SettingsLine] = [
+            .row(text("Palavras que você usa", "Words you use"),
+                 text("Nomes que o Versailles costuma ouvir errado, como GitHub ou um sobrenome. Valem na voz deste computador e na pela internet.",
+                      "Names Versailles tends to mishear, like GitHub or a surname. Used by voice on this computer and over the internet.")),
+        ]
+        if isFull {
+            lines.append(.status(.plain, text("Lista cheia", "The list is full")))
+        } else {
+            lines.append(.text("words", value: hearing.words.draft, width: 200, hint: placeholder))
+            lines.append(.button("words.add", text("Adicionar", "Add")))
+        }
+        if isFull {
+            lines += [.row(""), .status(.plain, personalWordsFullMessage(refused: hearing.words.refusal?.count ?? 0))]
+        } else if let refusal = hearing.words.refusal {
+            lines += [.row(""), .status(.bad, personalWordsRefusalMessage(refusal))]
+        }
+        if !hearing.words.repeated.isEmpty {
+            lines += [.row(""), .status(.plain, personalWordsRepeatedMessage(hearing.words.repeated))]
+        }
+        for word in hearing.words.shown(in: list) {
+            let detail = hearing.words.repeated.contains(word) ? text("Já está na lista.", "Already on the list.") : ""
+            lines += [
+                .row(word, detail),
+                .icon("words.remove:\(word)", text("Remover “\(word)”", "Remove “\(word)”"), .remove),
+            ]
+        }
+        if list.words.count > WindowsPersonalWordsEditor.shownAtFirst {
+            let title = hearing.words.showsAll
+                ? text("Mostrar menos", "Show Fewer")
+                : text("Mostrar todas as \(list.words.count)", "Show All \(list.words.count)")
+            lines += [.row(""), .button("words.more", title)]
+        }
+        return lines
+    }
+
+    private func personalWordsLeftOut(_ count: Int) -> String {
+        switch count {
+        case 0: ""
+        case 1: text("Uma não entrou. ", "One was left out. ")
+        default: text("\(count) não entraram. ", "\(count) were left out. ")
+        }
+    }
+
+    private func personalWordsFullMessage(refused: Int) -> String {
+        personalWordsLeftOut(refused) + text(
+            "São até \(PersonalWords.maximumCount) palavras. Tire uma para escrever outra.",
+            "The limit is \(PersonalWords.maximumCount) words. Remove one to add another."
+        )
+    }
+
+    private func personalWordsRefusalMessage(_ refusal: WindowsPersonalWordsEditor.Refusal) -> String {
+        let others = refusal.count > 1 ? personalWordsLeftOut(refusal.count) : ""
+        switch refusal.problem {
+        case .full:
+            return personalWordsFullMessage(refused: refusal.count)
+        case .tooLong:
+            return others + text(
+                "Comprida demais: use até \(PersonalWords.maximumLength) letras.",
+                "Too long: use up to \(PersonalWords.maximumLength) letters."
+            )
+        case .noLetter:
+            return others + text("Falta uma letra ou um número.", "It needs a letter or a number.")
+        }
+    }
+
+    private func personalWordsRepeatedMessage(_ repeated: Set<String>) -> String {
+        if repeated.count == 1, let word = repeated.first {
+            return text("\(word) já está na lista.", "\(word) is already in the list.")
+        }
+        return text("\(repeated.count) já estavam na lista.", "\(repeated.count) were already in the list.")
     }
 
     private func time(_ seconds: Int) -> String {

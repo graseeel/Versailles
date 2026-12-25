@@ -46,23 +46,26 @@ final class SteppedInvocationTime: InvocationClock, @unchecked Sendable {
 @Suite("A bar nobody uses closes by itself", .timeLimit(.minutes(1))) struct UnusedInvocationTests {
     private struct Bench {
         let time = SteppedInvocationTime(), unused: UnusedInvocation
-        private let closings: AsyncStream<Void>
+        private let closings: AsyncStream<UnusedInvocation.Ending>
 
         init() {
-            let (closings, close) = AsyncStream<Void>.makeStream()
+            let (closings, close) = AsyncStream<UnusedInvocation.Ending>.makeStream()
             self.closings = closings
-            unused = UnusedInvocation(clock: time, sleep: { [time] in try await time.sleep($0) }) { close.yield() }
+            unused = UnusedInvocation(clock: time, sleep: { [time] in try await time.sleep($0) }) { close.yield($0) }
         }
 
         /// It waits for this long, and then closes.
-        func closes(after duration: Duration) async {
+        func closes(after duration: Duration, _ ending: UnusedInvocation.Ending) async {
             await time.isWaited(for: duration)
             time.pass(duration)
-            await isClosed()
+            await isClosed(ending)
         }
 
-        func isClosed() async {
-            for await _ in closings { break }
+        func isClosed(_ ending: UnusedInvocation.Ending) async {
+            for await told in closings {
+                #expect(told == ending)
+                break
+            }
             #expect(unused.left == nil, "nothing is counted any more")
         }
     }
@@ -75,7 +78,7 @@ final class SteppedInvocationTime: InvocationClock, @unchecked Sendable {
         let bench = Bench()
         #expect(bench.unused.left == nil, "with nothing open nothing is counted")
         bench.unused.listens(held: false)
-        await bench.closes(after: .seconds(10))
+        await bench.closes(after: .seconds(10), .unheard)
     }
 
     @Test func anEmptyFieldWaitsTwoMinutesForWhoeverIsAtIt() async {
@@ -86,7 +89,7 @@ final class SteppedInvocationTime: InvocationClock, @unchecked Sendable {
         // The keyboard goes to another window: 10 s from then on.
         bench.time.pass(.seconds(50))
         bench.unused.field(.left)
-        await bench.closes(after: .seconds(10))
+        await bench.closes(after: .seconds(10), .untyped)
     }
 
     @Test func whatIsWrittenNeverCloses() async {
@@ -99,7 +102,7 @@ final class SteppedInvocationTime: InvocationClock, @unchecked Sendable {
         #expect(bench.unused.left == nil)
         // Erased, the time starts again.
         bench.unused.field(.blank)
-        await bench.closes(after: .seconds(120))
+        await bench.closes(after: .seconds(120), .untyped)
     }
 
     @Test func whoeverSpeaksIsNotCutAndANoiseGivesNoMoreTime() async {
@@ -110,7 +113,7 @@ final class SteppedInvocationTime: InvocationClock, @unchecked Sendable {
         #expect(bench.unused.left == nil, "somebody speaks")
         bench.unused.hears(.endpointReached)
         // It was no word: the time goes on from where it was.
-        await bench.closes(after: .seconds(6))
+        await bench.closes(after: .seconds(6), .unheard)
     }
 
     @Test func aRequestIsNobodysToClose() async {
@@ -130,6 +133,40 @@ final class SteppedInvocationTime: InvocationClock, @unchecked Sendable {
         #expect(bench.unused.left == nil, "held for as long as the person wants")
         // It came up with nothing said.
         bench.unused.hears(.endpointReached)
-        await bench.isClosed()
+        await bench.isClosed(.notUnderstood)
+    }
+
+    /// A television near the microphone, or a recognizer that never answers.
+    @Test func aSpeechThatNeverEndsClosesInFortyFiveSeconds() async {
+        let bench = Bench()
+        bench.unused.listens(held: false)
+        bench.unused.hears(.userSpeechStarted)
+        await bench.time.isWaited(for: .seconds(45))
+        // What is heard meanwhile gives no more time.
+        bench.time.pass(.seconds(30))
+        bench.unused.hears(.userSpeechStarted)
+        await bench.closes(after: .seconds(15), .neverEnded)
+    }
+
+    @Test func whatWasSaidWithTheShortcutBecomesWordsInFortyFiveSecondsOfTheRelease() async {
+        let bench = Bench()
+        bench.unused.listens(held: true)
+        bench.time.pass(.seconds(300))
+        bench.unused.released()
+        await bench.closes(after: .seconds(45), .neverEnded)
+        // The microphone may be told of after the shortcut came up.
+        bench.unused.listens(held: true, isDown: false)
+        await bench.closes(after: .seconds(45), .neverEnded)
+    }
+
+    /// "Ativar escuta" listens until it is told otherwise, to a long speech too.
+    @Test func aConversationHasNoLimitForASpeech() async {
+        let bench = Bench()
+        bench.unused.listens(held: false, goesOn: true, limit: .seconds(20))
+        bench.unused.hears(.userSpeechStarted)
+        bench.unused.released()
+        bench.unused.hears(.endpointReached)
+        // Only the time to begin to speak is counted.
+        await bench.closes(after: .seconds(20), .unheard)
     }
 }

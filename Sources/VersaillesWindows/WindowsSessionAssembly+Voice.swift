@@ -585,6 +585,13 @@ extension WindowsSessionAssembly {
         await session.endListening()
     }
 
+    /// The microphone closes by itself, and the pill says why when there is something to say. Not over what came meanwhile.
+    func closeUnused(_ why: String?) async {
+        await endListening()
+        guard let why, await currentSession()?.state == .idle else { return }
+        await overlay.show(state: .interrupted, detail: why)
+    }
+
     /// The conversation goes on after the request: the microphone opens again, or is about to.
     var isConversing: Bool { stateLock.withLock { voiceState.called }?.isConversing ?? false }
 

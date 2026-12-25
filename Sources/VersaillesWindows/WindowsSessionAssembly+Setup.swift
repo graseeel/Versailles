@@ -95,9 +95,9 @@ extension WindowsSessionAssembly {
         return await CalculatorDemoResult.running(OnboardingStrings.demoCommand(locale: .system()), using: session, journal: journal)
     }
 
-    /// Prepares the chosen recognizer before step 6's spoken test takes the shortcut. Returns why it cannot listen, or nil.
+    /// Checks the chosen recognizer before step 6's spoken test takes the shortcut. This never opens a session,
+    /// a capture or the microphone: those belong to the press and to `beginSpokenTestListening`.
     func prepareSpokenTest() async -> String? {
-        await ensureSession()
         if let trouble = await whyItCannotHear() { return trouble.why }
         guard let engine = stateLock.withLock({ voiceState.parakeet }) else { return nil }
         let silence = AudioChunk(format: AgentTestRoom.format, data: Data(count: 2 * AgentTestRoom.blockFrames), hostTimeNanos: 0)
@@ -110,14 +110,6 @@ extension WindowsSessionAssembly {
     /// Starts listening for step 6's spoken Calculator test without sending anything to a decision model or log.
     func beginSpokenTestListening(onWords: @escaping @Sendable (String) -> Void) async -> String? {
         await cancelSpokenTestListening()
-        // Now, and not when the recognizer is ready: the person speaks with the key.
-        await voiceTestListens(true)
-        let trouble = await openSpokenTest(onWords: onWords)
-        if trouble != nil { await voiceTestListens(false) }
-        return trouble
-    }
-
-    private func openSpokenTest(onWords: @escaping @Sendable (String) -> Void) async -> String? {
         await ensureSession()
         if let trouble = await whyItCannotHear() { return trouble.why }
         guard let speechToText = stateLock.withLock({ voiceState.speechToText }) else {
@@ -133,9 +125,11 @@ extension WindowsSessionAssembly {
         stateLock.withLock { voiceState.spokenTestCapture = capture }
         do {
             try await capture.start(locale: Self.speechLocale(), onWords: onWords)
+            await MainActor.run { voiceTestListens(true) }
             return nil
         } catch {
             stateLock.withLock { voiceState.spokenTestCapture = nil }
+            await MainActor.run { voiceTestListens(false) }
             return VoiceProblem.describing(error).message()
         }
     }
@@ -149,7 +143,7 @@ extension WindowsSessionAssembly {
             return .cancelled
         }
         let (transcript, error) = await capture.finish()
-        await voiceTestListens(false)
+        await MainActor.run { voiceTestListens(false) }
         let text = transcript?.text.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
         if let transcript, !text.isEmpty {
             let grammar = stateLock.withLock { fastPath } ?? makeFastPath(over: catalog)
@@ -171,7 +165,7 @@ extension WindowsSessionAssembly {
             return voiceState.spokenTestCapture
         }) else { return }
         await capture.cancel()
-        await voiceTestListens(false)
+        await MainActor.run { voiceTestListens(false) }
     }
 
     /// Before the microphone: with nothing to understand it, or nothing to open, it would only end in "listening was interrupted".

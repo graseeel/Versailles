@@ -182,7 +182,7 @@ extension WindowsSettings {
     }
 
     private func makeOnboardingFlow(persistToDisk: Bool) -> OnboardingFlow {
-        let modelDirectory = voice.root ?? SpeechRecommendation.defaultParakeetModelDirectory()
+        let modelDirectory = voice.inUse.flatMap { voice.folder(of: $0) } ?? SpeechRecommendation.defaultParakeetModelDirectory()
         return OnboardingFlow(
             permissions: WelcomePermissionsBridge(
                 microphone: outside.microphone,
@@ -242,6 +242,7 @@ extension WindowsSettings {
 
     func closeWelcome() async {
         cancelWelcomeTasks()
+        await outside.cancelSpokenTestListening()
         if !welcomeState.revisiting {
             await persistWelcomeIfAllowed()
         }
@@ -368,7 +369,7 @@ extension WindowsSettings {
             return
         case .shortcutAndDemo:
             guard welcomeState.state.demoCompleted else { return }
-            endSpokenTest()
+            await endSpokenTest()
             _ = try? await flow.advance()
             await finishWelcomeStep(autoClose: true)
             return
@@ -388,7 +389,7 @@ extension WindowsSettings {
 
         // Going back from step 6 goes to step 5 without touching OnboardingFlow (same as Mac).
         if step == .shortcutAndDemo, welcomeState.showingDemo {
-            endSpokenTest()
+            await endSpokenTest()
             welcomeState.demoTask?.cancel()
             welcomeState.demoTask = nil
             welcomeState.demoRunning = false
@@ -418,7 +419,7 @@ extension WindowsSettings {
             _ = try? await flow.skipCurrentStep()
             _ = outside.sessionPartsChanged()
         case .shortcutAndDemo where welcomeState.showingDemo:
-            endSpokenTest()
+            await endSpokenTest()
             _ = try? await flow.skipDemo()
             welcomeState.noticeTone = .plain
             welcomeState.notice = text(
@@ -502,14 +503,14 @@ extension WindowsSettings {
         } else {
             welcomeState.noticeTone = .ok
             welcomeState.notice = text("A Calculadora foi aberta pelo Versailles.", "Versailles opened Calculator.")
-            endSpokenTest()
+            await endSpokenTest()
         }
         showChanges()
     }
 
     private func beginSpokenTestIfAvailable() {
         guard canTestBySpeaking, !welcomeState.state.demoCompleted else {
-            endSpokenTest()
+            Task { await endSpokenTest() }
             return
         }
         welcomeState.spokenPrepareTask?.cancel()
@@ -536,7 +537,7 @@ extension WindowsSettings {
         showChanges()
     }
 
-    private func endSpokenTest() {
+    private func endSpokenTest() async {
         welcomeState.spokenPrepareTask?.cancel()
         welcomeState.spokenPrepareTask = nil
         welcomeState.spokenListenTask?.cancel()
@@ -544,6 +545,7 @@ extension WindowsSettings {
         welcomeState.spokenPressedAt = nil
         welcomeState.spokenPhase = .idle
         setSpokenTestActive(false)
+        await outside.cancelSpokenTestListening()
     }
 
     private func syncSpokenTestActive() {

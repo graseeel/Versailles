@@ -10,7 +10,8 @@ package final class WindowsHTTPSession: Sendable {
     package enum Redirects: Sendable {
         case sameOrigin
         case refuse
-        case validate(@Sendable (URL) throws -> Void)
+        /// Throws to refuse going from the first address to the second.
+        case validate(@Sendable (_ from: URL, _ to: URL) throws -> Void)
     }
 
     private final class Pool: @unchecked Sendable {
@@ -93,7 +94,7 @@ package final class WindowsHTTPSession: Sendable {
                     ?? HTTPRedirectPolicy.refusalReason(from: request.url, to: target) {
                     throw VersaillesError.network(reason)
                 }
-            case .validate(let validate): try validate(target)
+            case .validate(let validate): try validate(request.url, target)
             case .refuse: return response
             }
             if (response.statusCode == 303 && request.method != "HEAD")

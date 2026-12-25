@@ -83,10 +83,16 @@ extension WindowsSettings {
     }
 
     var shortcutPage: [SettingsLine] {
-        var lines: [SettingsLine] = [
+        [
             .page(.shortcut, title: text("Atalho", "Shortcut"),
-                  detail: text("Abre a barra do Versailles em qualquer programa. Ela já começa ouvindo, e você também pode digitar.",
-                               "Opens the Versailles bar in any program. It is already listening, and you can type too.")),
+                  detail: text("Segure o atalho para falar; um toque rápido abre o campo para digitar.",
+                               "Hold the shortcut to speak; a quick tap opens the field to type.")),
+        ] + shortcutEditorLines + testLines
+    }
+
+    /// Shared between the Shortcut tab and step 5 of the welcome guide.
+    var shortcutEditorLines: [SettingsLine] {
+        var lines: [SettingsLine] = [
             .group(text("Atalho atual", "Current shortcut")),
             shortcut.inForce.map { .keys($0.names(languages)) }
                 ?? .row(text("Nenhum", "None"), text("Outros programas já usam os de fábrica. Grave um seu.", "Other programs already use the default ones. Record your own.")),
@@ -99,7 +105,7 @@ extension WindowsSettings {
         if saved != nil { lines.append(.button("shortcut.restore", text("Voltar ao padrão", "Restore the default"))) }
         // The saved one is not in force: another program took it since, or a new keyboard writes with it.
         let problem = shortcut.problem ?? saved.flatMap { $0 == shortcut.inForce ? nil : why($0.refusal() ?? .taken, $0) }
-        return (problem.map { lines + [.row(""), .status(.bad, $0)] } ?? lines) + testLines
+        return problem.map { lines + [.row(""), .status(.bad, $0)] } ?? lines
     }
 
     private var testLines: [SettingsLine] {

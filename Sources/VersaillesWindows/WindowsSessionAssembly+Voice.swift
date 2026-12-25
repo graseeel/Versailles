@@ -56,10 +56,13 @@ extension WindowsSessionAssembly {
         var called: CalledVoiceIO?
         /// There is a recognizer for what the person says.
         var canListen: Bool
+        var speechToText: (any SpeechToTextProvider)?
         var parakeet: WindowsParakeet?
         var silentMode = SilentReplies.isOn()
         /// Goes on listening after a request, while there is a session.
         var following: Task<Void, Never>?
+        /// Active spoken-test pipeline on step 6 of the setup.
+        var spokenTestCapture: SpokenTestCapture?
 
         /// The person may call before the first session is ready, which tells it for sure.
         init(models: WindowsVoiceModels, configurationStore: ConfigurationStore) {
@@ -163,7 +166,11 @@ extension WindowsSessionAssembly {
             },
             isForeign: { HeardLanguage.isForeign($0) },
             wordsCount: { [uiHost] in uiHost?.invocationGivesWay() ?? true }, heard: test.heard)
-        stateLock.withLock { (voiceState.called, voiceState.canListen) = (called, !(speechToText is UnavailableSpeechToTextProvider)) }
+        stateLock.withLock {
+            voiceState.called = called
+            voiceState.canListen = !(speechToText is UnavailableSpeechToTextProvider)
+            voiceState.speechToText = speechToText is UnavailableSpeechToTextProvider ? nil : speechToText
+        }
         return called
     }
 
@@ -288,6 +295,9 @@ extension WindowsSessionAssembly {
 
     /// There is a recognizer for what the person says.
     public var hearsSpeech: Bool { stateLock.withLock { voiceState.canListen } }
+
+    /// True while the current session is actively listening to the microphone.
+    public var isListening: Bool { get async { await currentSession()?.state == .listening } }
 
     /// The bar opened to speak or type: listens at once, unless a request is under way.
     public func listenForTheBar(held: Bool = false) async {

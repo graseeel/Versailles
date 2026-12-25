@@ -51,7 +51,7 @@ struct Bench {
         )
         outside.open = { [asked] description, section in
             let control = description.prefix { $0 != "\n" }.split(separator: "\t").dropFirst(2).map(String.init) // when there is one to go to
-            asked.note((["open", section?.rawValue ?? "-"] + control + ["\(description.contains("\nnote\tBoas-vindas"))"]).joined(separator: " "))
+            asked.note((["open", section?.rawValue ?? "-"] + control + ["\(description.contains("\nsetup\t"))"]).joined(separator: " "))
         }
         outside.setTheme = { [asked] in asked.note("theme \($0.rawValue)") }
         outside.sessionPartsChanged = { [asked] in
@@ -233,14 +233,15 @@ extension SettingsLine {
     }
 
     @Test func theWelcomeIsThereUntilTheWindowCloses() async throws {
-        let bench = try Bench()
+        // An existing user (with a provider) revisiting the welcome guide from General returns to Settings after closing.
+        let bench = try Bench(saved: [.quebraGalho()])
         defer { bench.end() }
         await bench.settings.show(welcome: false)
         await bench.settings.take("general.welcome\t")
         await bench.settings.show(welcome: false)
         await bench.settings.take("window.closed\t")
         await bench.settings.show(welcome: false)
-        #expect(bench.asked.take() == ["open - false", "open providers true", "open - true", "open - false"])
+        #expect(bench.asked.take() == ["open - false", "open - true", "open - true", "open - false"])
     }
 
     /// A notice takes the person to what it is about, and opening from the menu keeps the page they were on.

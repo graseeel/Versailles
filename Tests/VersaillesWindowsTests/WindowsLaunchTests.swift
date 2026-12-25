@@ -49,6 +49,32 @@ import WinSDK
         #expect(await launch().opening(bench.store, bench.secrets, shortcutWorks: true) == .page(.providers))
     }
 
+    @Test func unfinishedOnboardingResumesAndLocalModeOpensTheBar() async throws {
+        // 1. Unfinished onboarding.json resumes at welcome even when a provider was already saved.
+        let bench1 = try Bench(saved: [Self.answering])
+        defer { bench1.end() }
+        try await bench1.secrets.setSecret(Secret("inventada"), for: try #require(Self.answering.secretRef))
+        let store1 = OnboardingStateStore(fileURL: bench1.store.fileURL.deletingLastPathComponent().appendingPathComponent("onboarding.json"))
+        try store1.save(OnboardingState(currentStep: .providers, welcomeAcknowledged: true))
+        #expect(await launch().opening(bench1.store, bench1.secrets, shortcutWorks: true) == .welcome)
+
+        // 2. Completed onboarding in local-only mode opens the bar (never welcome or providers).
+        let bench2 = try Bench(saved: [])
+        defer { bench2.end() }
+        let store2 = OnboardingStateStore(fileURL: bench2.store.fileURL.deletingLastPathComponent().appendingPathComponent("onboarding.json"))
+        try store2.save(OnboardingState(
+            currentStep: .completed,
+            completedSteps: [.welcome, .permissions, .shortcutAndDemo, .completed],
+            skippedSteps: [.voice, .providers],
+            welcomeAcknowledged: true,
+            fastPathOnlyMode: true,
+            fastPathOnlyUserChoice: true,
+            demoCompleted: true
+        ))
+        #expect(await launch().opening(bench2.store, bench2.secrets, shortcutWorks: true) == .bar)
+        #expect(await launch().opening(bench2.store, bench2.secrets, shortcutWorks: false) == .page(.shortcut))
+    }
+
     /// Another program took the shortcut of the person: the one of the factory in its place is not one they know.
     @Test func aShortcutThatWasTakenCountsAsMissing() async throws {
         let mine = WindowsShortcut.factory[0].text, taken = "3,89"

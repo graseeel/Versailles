@@ -855,6 +855,7 @@ extension WindowsSettings {
         for id in invalidated { provider.connectionErrors[id] = nil }
 
         await readProvider()
+        await refreshWelcomeAfterProviderSave()
         _ = outside.sessionPartsChanged()
         return nil
     }
@@ -883,15 +884,16 @@ extension WindowsSettings {
     // MARK: - Page rendering (`SettingsLine`)
 
     var providersPage: [SettingsLine] {
-        var lines: [SettingsLine] = [
+        [
             .page(.providers, title: text("Provedores", "Providers"),
                   detail: text("Quem entende o pedido e escreve as respostas. Pode receber seu comando, textos e imagens da tela.",
                                "Who understands the request and writes the answers. It may get your command, texts and images of the screen.")),
-        ]
-        if welcome, case .list = provider.mode {
-            lines.append(.note(text("Boas-vindas ao Versailles! Para começar rápido, configure o Jev 1.16 (em Decisão) e a Anthropic com Haiku 5.5 (em Texto). Depois, veja o atalho na seção Atalho.",
-                                    "Welcome to Versailles! To get started quickly, configure Jev 1.16 (under Decision) and Anthropic with Haiku 5.5 (under Text). Then check your shortcut in the Shortcut section.")))
-        }
+        ] + providerContentLines
+    }
+
+    /// Shared between the Providers tab and step 4 of the welcome guide.
+    var providerContentLines: [SettingsLine] {
+        var lines: [SettingsLine] = []
         if provider.isUnreadable {
             lines += [.row(""), .status(.bad, unreadableMessage)]
         }

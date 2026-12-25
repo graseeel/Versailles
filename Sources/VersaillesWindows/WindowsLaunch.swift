@@ -75,18 +75,28 @@ public struct WindowsLaunch: Sendable {
     }
 
     /// As the Mac app does when it opens: what is missing comes first.
+    /// An unfinished `onboarding.json` always resumes at its saved step; without that file, someone who already has an enabled provider
+    /// never falls back into the welcome guide on update.
     func opening(_ store: ConfigurationStore, _ secrets: any SecretStore, shortcutWorks: Bool) async -> Opening {
         if isQuiet { return .nothing }
         let opening = await Self.typing(store, secrets)
         return opening == .bar && !shortcutWorks ? .page(.shortcut) : opening
     }
 
-    /// The bar, unless nobody could answer what is typed in it.
+    /// The bar, unless onboarding is still open or nobody could answer what is typed in it.
     private static func typing(_ store: ConfigurationStore, _ secrets: any SecretStore) async -> Opening {
+        let onboardingURL = store.fileURL.deletingLastPathComponent().appendingPathComponent(OnboardingStateStore.defaultURL.lastPathComponent)
+        let savedOnboarding = try? OnboardingStateStore(fileURL: onboardingURL).loadIfPresent()
+        if let savedOnboarding, savedOnboarding.currentStep != .completed {
+            return .welcome
+        }
+        if let savedOnboarding, savedOnboarding.currentStep == .completed, savedOnboarding.fastPathOnlyUserChoice {
+            return .bar
+        }
         // The page says that they cannot be read, and which file it is.
         guard let configuration = try? store.loadIfPresent() ?? ProvidersConfiguration() else { return .page(.providers) }
         let answering = configuration.providers.filter { $0.enabled && $0.functionGroup != .voice }
-        if answering.isEmpty { return .welcome }
+        if answering.isEmpty { return savedOnboarding?.currentStep == .completed ? .page(.providers) : .welcome }
         return await answering.contains(anyWithKeyIn: secrets) ? .bar : .page(.providers)
     }
 

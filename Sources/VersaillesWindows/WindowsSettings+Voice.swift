@@ -86,6 +86,7 @@ extension WindowsSettings {
         await voice.connect(changed: outside.sessionPartsChanged, moved: { [turns] in turns.yield { await $0.lookAtVoice() } })
         await voice.perform(command)
         (hearing.phase, hearing.damaged) = (await voice.phase, await voice.damaged)
+        await refreshWelcomeAfterVoiceChange()
         return .shown
     }
 
@@ -105,11 +106,12 @@ extension WindowsSettings {
     private func lookAtVoice() async {
         hearing.phase = await voice.phase
         hearing.damaged = await voice.damaged
+        await refreshWelcomeAfterVoiceChange()
         showChanges()
     }
 
     /// There is where to send the sound to.
-    private var canHearOnline: Bool { hearing.online?.baseURL != nil || lender.map(WindowsProviderForm.lends) ?? false }
+    var canHearOnline: Bool { hearing.online?.baseURL != nil || lender.map(WindowsProviderForm.lends) ?? false }
 
     private func changeSpeech(on: Bool? = nil, model: String? = nil) async {
         guard canHearOnline, let before = try? store.load() else { return }
@@ -121,6 +123,7 @@ extension WindowsSettings {
             hearing.refused = (model, error is WindowsProviderForm.Problem ? badModel : notSaved)
         }
         await readProvider()
+        await refreshWelcomeAfterVoiceChange()
     }
 
     private func keep(words typed: String) {
@@ -253,7 +256,7 @@ extension WindowsSettings {
         }
     }
 
-    private var speechLines: [SettingsLine] {
+    var speechLines: [SettingsLine] {
         let title = text("Usar seu provedor como reserva", "Use your provider as a reserve")
         guard canHearOnline else {
             return [.row(title, lender == nil

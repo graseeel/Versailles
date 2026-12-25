@@ -464,6 +464,10 @@ extension WindowsSessionAssembly {
             if !isRunning { wakeOnMain.controller?.requestEnded(madeRequest: false) }
             return false
         }
+        if let uiHost, !uiHost.invocationGivesWay() {
+            wakeOnMain.controller?.callGivenUp()
+            return false
+        }
         if let request = call.request?.trimmingCharacters(in: .whitespacesAndNewlines), !request.isEmpty {
             await requests.begins(opensMicrophone: true)
             let now = Date()

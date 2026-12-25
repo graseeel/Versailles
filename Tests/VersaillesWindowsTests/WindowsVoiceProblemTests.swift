@@ -90,4 +90,15 @@ private let format = AudioFormat(sampleRate: 16_000, channelCount: 1, encoding: 
         #expect(voice.isConversing)
         await voice.stopListening()
     }
+
+    /// The tray action has its own branch: it starts the conversation, and does not merely open the bar once.
+    @Test func theTrayActionStartsTheConversation() throws {
+        let root = (0..<3).reduce(URL(fileURLWithPath: #filePath)) { path, _ in path.deletingLastPathComponent() }
+        let main = try String(contentsOf: root.appendingPathComponent("Sources/VersaillesWinApp/main.swift"), encoding: .utf8)
+        let listen = try #require(main.range(of: "case .listenRequested:")?.lowerBound)
+        let hotkey = try #require(main.range(of: "case .hotkeyPressed", range: listen..<main.endIndex)?.lowerBound)
+        let branch = main[listen..<hotkey]
+        #expect(branch.contains("assembly.startListening()"))
+        #expect(!branch.contains("listenForTheBar"))
+    }
 }

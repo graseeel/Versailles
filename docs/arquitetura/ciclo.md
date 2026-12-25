@@ -103,6 +103,10 @@ Tudo o que compõe protocolos de plataforma fica no alvo portátil `VersaillesRu
 5. **Ciclo do planejador.** Para tarefas de vários passos, o planejador segue em iterações observar → agir:
    - com o snapshot novo e o histórico curto, até `done`, até `ask "…"` (que vira pergunta falada e reabre a escuta) ou até o limite;
    - o limite padrão é de 12 passos e 90 s por turno; ao atingi-lo, o agente fala e para.
+   - **Abriu o que foi pedido, acabou (24/12/2026).** Um pedido de uma coisa só da tela ("abre o segundo vídeo", "clica no link do edital") é um clique (`AskedHere`). Quando ele abre a página ou o tocador, o turno termina, sem outra rodada. Se nada mudou, a tela é relida e há uma rodada a mais, só uma.
+   - **Quem apontou para a tela não sai dela.** Com posição, "esse", ou um nome que está na página, um passo do modelo que abre endereço, pesquisa, digita, troca de aba ou de app nunca roda, e o turno termina. "Numa aba nova", "um vídeo de receita", o nome de um app ou de um site, e um nome que não está na tela ficam fora disso.
+   - **Tocar se prova pelo som ou pela vista** (`PlaybackRequest.isSeenToPlay`), quando nada tocava antes: um botão de pausar que não estava lá, o tempo ou a barra andando entre duas leituras, ou o texto do próprio tocador. A primeira prova encerra. Se abriu e nada mostra o vídeo parado, o turno termina quieto. Com outro som antes, vale só o que já valia.
+   - **Conferir não pergunta.** Numa rodada pedida só para ver se tocou, um passo que pediria confirmação é pulado, e o turno termina.
 6. **Resposta.** Uma frase curta falada no fim, ou quando há algo a dizer. Ela respeita o modo silencioso, que vem ligado até a pessoa escolher, e para na hora se o usuário falar.
 
 ## 3. Concorrência e interrupção

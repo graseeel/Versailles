@@ -40,8 +40,13 @@ extension WindowsPillTests {
         let window = try #require(ownWindow("VersaillesInvocationBar"))
         let field = try #require(bar.controls("EDIT").first), request = String(repeating: "um relatório ", count: 400) + "fim"
         bar.host.showInvocation(focusVoice: false)
-        for _ in 0..<100 where !IsWindowVisible(window) { try? await Task.sleep(for: .milliseconds(20)) }
+        for _ in 0..<100 {
+            if IsWindowVisible(window), GetForegroundWindow() == window { break }
+            SetForegroundWindow(window)
+            try? await Task.sleep(for: .milliseconds(20))
+        }
         #expect(IsWindowVisible(window))
+        SendMessageW(window, UINT(WM_SETFOCUS), 0, 0)
         _ = bar.heard()
         _ = request.withCString(encodedAs: UTF16.self) { SetWindowTextW(field, $0) }
         SendMessageW(field, UINT(WM_KEYDOWN), WPARAM(VK_RETURN), 0)

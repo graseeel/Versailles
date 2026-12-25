@@ -74,8 +74,11 @@ public final class WindowsApplicationController: ApplicationController, @uncheck
     public func open(application: String) async throws -> AppRef {
         try Task.checkCancellation()
         if Self.systemFolders.values.contains(application) {
+            let before = Set(Self.foldersOpen().map { handleValue($0.handle) })
             Self.letWhatOpensComeForward()
             try shellExecute(application)
+            // The Explorer may show each folder from a process of its own.
+            if let window = await Self.awaitFolder(besides: before) { return window.appRef }
             var pid: DWORD = 0
             if let shell = GetShellWindow() { _ = GetWindowThreadProcessId(shell, &pid) }
             return processAppRef(pid: Int32(bitPattern: pid), fallbackName: "explorer")
@@ -99,6 +102,24 @@ public final class WindowsApplicationController: ApplicationController, @uncheck
                 ApplicationOpenFailure.launchFailedReason(resolved.displayName, detail: "\(operation) \(code)"))
         }
         return Self.reference(to: resolved, pid: await Self.awaitWindow(of: resolved, launched: pid, besides: before) ?? pid)
+    }
+
+    private static func foldersOpen() -> [WindowInfo] { applicationWindows().filter { windowClass($0.handle) == "CabinetWClass" } }
+
+    /// The window of the folder that was just opened, in front. One that was open already comes forward by itself, with no new window: the one in
+    /// front is it, after the time a new one takes.
+    private static func awaitFolder(besides before: Set<Int>) async -> WindowInfo? {
+        let started = ContinuousClock.now
+        while !Task.isCancelled, ContinuousClock.now - started < .seconds(2) {
+            try? await Task.sleep(for: .milliseconds(30))
+            let open = foldersOpen()
+            if let window = open.first(where: { !before.contains(handleValue($0.handle)) }) {
+                _ = await bringForward(window.handle)
+                return window
+            }
+            if ContinuousClock.now - started > .milliseconds(800), let window = open.first(where: \.isForeground) { return window }
+        }
+        return nil
     }
 
     /// The process that shows the window says who it is: what opened may only be a launcher of it.

@@ -48,7 +48,7 @@ enum NearOrder {
         let zoom: Set<String> = ["o zoom", "zoom"], page: Set<String> = ["a pagina", "pagina"]
         let closed: Set<String> = ["a aba fechada", "aba fechada", "a ultima aba", "a ultima aba fechada"]
         return ["diminui": zoom, "aumenta": zoom, "reabre": closed, "atualiza": page, "recarrega": page, "rola": Set(ways.keys.map { $0.joined(separator: " ") }),
-                "minimiza": ["a janela", "esta janela"]]
+                "minimiza": ["a janela", "esta janela", "essa janela"]]
     }()
     /// "Diminuo" for each, and "diminuiu", "reabri" for the verbs in "-ir", whose past is a weak vowel away. "Aumentou" and
     /// "atualizou" are not: they tell.

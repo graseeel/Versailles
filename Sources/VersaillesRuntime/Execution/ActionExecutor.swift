@@ -419,6 +419,7 @@ public struct ActionExecutor: Sendable {
     public let eventBus: EventBus?
     public let configuration: ActionExecutorConfiguration
     private let applicationResolver: (any FastPathApplicationResolving)?
+    private let system: HostSystem
     private let textInserter: (any TextInserter)?
     private let pointerGuide: (any PointerGuide)?
     private let clock: any Clock<Duration>
@@ -442,6 +443,7 @@ public struct ActionExecutor: Sendable {
     ///     keys are sent.
     ///   - style: the person's "Como escrever" and "Onde agir" choices; read once at the start of every step.
     ///   - logSink: where a drag given up halfway is noted ("drag cancelled"). Without one nothing is logged.
+    ///   - system: the one whose names `open` understands.
     public init(
         input: any InputDriver,
         applications: any ApplicationController,
@@ -456,8 +458,10 @@ public struct ActionExecutor: Sendable {
         typingPacing: TypingPacing = TypingPacing(),
         menuCommand: (any MenuCommandPressing)? = nil,
         style: @escaping @Sendable () -> ActionStyle = { ActionStyle.load() },
-        logSink: (any LogSink)? = nil
+        logSink: (any LogSink)? = nil,
+        system: HostSystem = .current
     ) {
+        self.system = system
         self.input = input
         self.applications = applications
         self.accessibility = accessibility
@@ -855,8 +859,10 @@ public struct ActionExecutor: Sendable {
 
     /// The identity to open for `name`: the installed application the catalog knows by it, else the running
     /// application whose bundle identifier it is (a system app the catalog does not list is still there to be
-    /// brought forward). Anything else is refused: a name is never handed to the system to guess.
+    /// brought forward). Anything else is refused: a name is never handed to the system to guess. The folders that Windows knows by a name of
+    /// its own ("shell:Downloads") are in no catalog, and only the ones of the table are opened.
     private func applicationIdentifier(for name: String) async throws -> String {
+        if system == .windows, FastPathConfig.windowsSystemFolders.values.contains(name) { return name }
         guard let applicationResolver else { return name }
         if let resolved = applicationResolver.resolveExactApplication(named: name) { return resolved.bundleID }
         let running = try await applications.runningApplications()

@@ -160,6 +160,18 @@ struct RequestIntent {
     /// The person asked to grant access, authorize, approve, release or withdraw.
     var asksToGrantOrApprove: Bool { asksWith(ActionVerbs.grant) }
 
+    /// "Bloqueia a tela", "lock my computer": the whole of it said, and nothing else. "Bloqueia a Ana" and "bloqueia a tela em cinco minutos" are not it.
+    var asksToLockTheComputer: Bool {
+        asksWith(ActionVerbs.lock) && clauses.contains { clause in
+            guard clause.head.map(ActionVerbs.lock.contains) == true else { return false }
+            let object = Self.objectWords(of: clause)
+            return !object.isEmpty && object.allSatisfy(Self.lockable.contains)
+        }
+    }
+    private static let lockable: Set<String> = [
+        "tela", "computador", "pc", "windows", "notebook", "laptop", "maquina", "screen", "computer", "machine",
+    ]
+
     /// The person asked to pay with a verb that says so. "Se inscreve" and "subscribe" also follow somebody, for free.
     var asksToPay: Bool {
         acts.contains(.pay) && clauses.contains { clause in

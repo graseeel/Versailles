@@ -518,9 +518,9 @@ public struct CommandGrammar: Sendable {
 
     private func windowAction(normalized: String) -> Action? {
         switch normalized {
-        case "minimiza esta janela", "minimize this window", "minimiza a janela":
+        case "minimiza esta janela", "minimiza essa janela", "minimize this window", "minimiza a janela":
             return keyAction(.minimizeWindow)
-        case "maximiza esta janela", "maximize this window", "maximiza a janela":
+        case "maximiza esta janela", "maximiza essa janela", "maximize this window", "maximiza a janela":
             // Full-screen toggle: cmd+ctrl+f (fastpath.md corpus).
             return keyAction(.maximizeWindow)
         case "seleciona tudo", "select all":

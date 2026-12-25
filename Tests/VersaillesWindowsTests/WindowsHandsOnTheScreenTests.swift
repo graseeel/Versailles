@@ -382,6 +382,26 @@ extension WindowsPillTests {
         #expect(versailles_win_explorer_has_no_bin(nil) == 0)
     }
 
+    /// "Abre a pasta downloads", through the executor as the session has it: what comes next is done in the window of that folder, and another one
+    /// of the Explorer was in front.
+    @Test func aFolderThatWindowsKnowsOpensInFront() async throws {
+        func folders() -> [WindowInfo] { applicationWindows().filter { windowClass($0.handle) == "CabinetWClass" } }
+        let already = Set(folders().map { handleValue($0.handle) })
+        defer { Self.close(folders().filter { !already.contains(handleValue($0.handle)) }.map(\.handle)) }
+        try await openFolder(#"C:\Windows"#)
+        #expect(await settles { folders().contains { !already.contains(handleValue($0.handle)) } })
+        let other = try #require(folders().first { !already.contains(handleValue($0.handle)) })
+        #expect(await WindowsApplicationController.bringForward(other.handle))
+
+        let opened = try await apps.open(application: "shell:Downloads")
+        let front = try #require(foregroundWindow())
+        #expect(windowClass(front.handle) == "CabinetWClass" && handleValue(front.handle) != handleValue(other.handle))
+        #expect(opened.pid == front.pid && KnownApplications.isExplorer(opened.bundleID))
+        // The same again: the window that is already there.
+        #expect(try await apps.open(application: "shell:Downloads").pid == front.pid)
+        #expect(foregroundWindow().map { handleValue($0.handle) } == handleValue(front.handle))
+    }
+
     /// Of two windows of a program, what is said is about the one in front, not about the largest.
     @Test func theWindowInFrontIsTheOneThatIsRead() async throws {
         let large = TouchedWindow(isSizable: true), small = TouchedWindow()

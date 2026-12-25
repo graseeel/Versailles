@@ -38,6 +38,12 @@ enum ComputerPower: CaseIterable {
         return name.flatMap { named(String($0), byItself: isOfTheSystem) }
     }
 
+    /// Whether `action` only locks it: nothing closes, and the person opens it again with their password.
+    static func isLocked(by action: Action, _ target: TargetContext) -> Bool {
+        if case let .press(combo) = action, combo.windowsCommand == .lockScreen { return true }
+        return ended(by: action, target) == .lock
+    }
+
     /// A program with a path of Windows is one of Windows on any machine.
     private static func isOfWindows(_ target: TargetContext) -> Bool {
         target.system == .windows || target.app?.bundleID.map(KnownApplications.isOfWindows) == true

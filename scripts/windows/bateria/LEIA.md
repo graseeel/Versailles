@@ -65,18 +65,28 @@ o relatório diz erro/bloqueio/tempo esgotado, ou não há relatório.
   verdade: páginas são os arquivos locais de `paginas/`, arquivos ficam na
   pasta do pedido e somem com a limpeza.
 
-Um comando só, na máquina das chaves (`versailles-windows`), por volta das
-6h30 — a máquina é ligada pelo orquestrador e desligada em seguida:
+Um comando só, na máquina das chaves (`versailles-windows`) — ela é ligada
+pelo orquestrador e desligada em seguida (teto de 35 minutos ligados):
 
 ```sh
-MAQUINA=versailles-windows bash ~/versailles-briefs/ferramentas/win.sh labrouste compilar
-MAQUINA=versailles-windows bash ~/versailles-briefs/ferramentas/win.sh labrouste rodar 'bash scripts/windows/bateria/rodar-tela.sh labrouste -WithModel -LoadKeys -MaxPaidCalls 150'
+MAQUINA=versailles-windows bash ~/versailles-briefs/ferramentas/win.sh labrouste rodar 'bash scripts/windows/bateria/rodar-tela.sh labrouste -Everything -LoadKeys'
 ```
 
-Roda primeiro os sem modelo e depois os com modelo (`needsModel`), com Jev
-1.16 decidindo e Haiku 5.5 escrevendo conforme o `keys.env` da máquina
-(Gemini e QuebraGalho fora). Para só os com modelo, acrescente
-`-Only <id1,id2>`.
+`-Everything` roda a lista inteira como a pessoa usa (os 33, com e sem
+`needsModel`), com Jev 1.16 decidindo e Haiku 5.5 escrevendo conforme o
+`keys.env` da máquina (Gemini e QuebraGalho fora). Tetos: 200 chamadas pagas
+no total (`-MaxPaidCalls`, padrão do `-Everything`) e 35 minutos
+(`-MaxMinutes`). Cada pedido grava o resultado na hora
+(`resultado.json`/`resultado.md` reescritos a cada um): se a máquina cair no
+meio, o que passou está salvo. Rodando de novo, o que já deu certo na rodada
+anterior é pulado (`pulado (ja certo)`); `-NoResume` desliga isso. Para só
+alguns, acrescente `-Only <id1,id2>`.
+
+A compilação fica na máquina 1: o pacote pronto (exe + DLLs) é montado lá
+com `scripts/package-windows.ps1 -SkipBuild -Configuration debug` e vai para
+a máquina das chaves com um `scp` (ver o comando final entregue pelo
+Labrouste na 13-3), para os 35 minutos serem só de bateria. Sem o pacote,
+`win.sh compilar` na máquina das chaves leva alguns minutos do teto.
 
 ## Problemas já vistos
 

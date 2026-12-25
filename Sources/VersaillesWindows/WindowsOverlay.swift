@@ -51,6 +51,8 @@ public enum WindowsUIAction: Sendable, Equatable {
     case answer(AnswerPointer)
     /// Pill "Tentar de novo" / "Try Again" button on an error.
     case retryRequested
+    /// The Windows clock, time zone or regional format changed.
+    case systemTimeChanged
 
     public enum AnswerPointer: String, Sendable {
         case over, away, scrolled
@@ -186,6 +188,7 @@ public final class WindowsUIHost: @unchecked Sendable {
         case 19: action = .retryRequested
         case 20: action = .personReturned
         case 21: action = .showRequested
+        case 22: action = .systemTimeChanged
         default: return
         }
         let heard = lock.withLock { () -> (@Sendable (WindowsUIAction) -> Void)? in

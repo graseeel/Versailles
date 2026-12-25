@@ -172,3 +172,76 @@ struct WindowsApplicationNamesTests {
             .evaluate(transcript: said, sessionOpen: true, snapshot: nil, lastActionLine: nil).actions
     }
 }
+
+/// "Volta pro Edge" and "fecha o Bloco de Notas" opened another window, and the one with the person's work stayed behind.
+@Suite("WindowsApplicationController the window that is already open")
+struct WindowsOpenWindowTests {
+    typealias Resolved = WindowsApplicationController.ResolvedApplication
+
+    private static let edge = Resolved(path: #"C:\Program Files (x86)\Microsoft\Edge\Application\msedge.exe"#, displayName: "Microsoft Edge", isShortcut: false)
+    private static let notepad = Resolved(path: #"C:\Windows\System32\notepad.exe"#, displayName: "Notepad", isShortcut: false)
+    private static let calculator = Resolved(path: #"C:\Windows\System32\calc.exe"#, displayName: "Calculator", isShortcut: false)
+    private static let clock = Resolved(path: #"C:\Program Files\WindowsApps\Clock_1\Time.exe"#, displayName: "Clock", isShortcut: false, storeID: "Clock_x!App")
+    private static let chat = Resolved(path: #"C:\Menu\Conversa.lnk"#, displayName: "Conversa", isShortcut: true)
+
+    private func likeness(_ program: String, _ windowID: String? = nil, _ app: Resolved, _ id: String? = nil) -> Int {
+        WindowsApplicationController.likeness(of: program, windowID: windowID, to: app, id: id ?? app.storeID)
+    }
+
+    @Test func aWindowIsKnownByItsProgram() {
+        #expect(likeness(#"c:\program files (x86)\microsoft\edge\application\MSEDGE.exe"#, "MSEdge", Self.edge) > 0)
+        // The one that came with Windows only opens the one of the Store, and an update moves a program to another folder.
+        #expect(likeness(#"C:\Program Files\WindowsApps\Notepad_11\Notepad\Notepad.exe"#, "Notepad_x!App", Self.notepad) > 0)
+        #expect(likeness(#"C:\Windows\System32\win32calc.exe"#, nil, Self.calculator) > 0)
+        #expect(likeness(#"C:\Program Files\WindowsApps\Calc_1\CalculatorApp.exe"#, "Calc_x!App", Self.calculator) > 0)
+        #expect(likeness(#"C:\Windows\explorer.exe"#, nil, Self.edge) == 0)
+        #expect(likeness("", nil, Self.edge) == 0, "a program that cannot be read")
+    }
+
+    /// Minimized, an app of the Store leaves its frame, which belongs to a process of Windows.
+    @Test func anAppOfTheStoreIsKnownByItsNameInTheTaskbar() {
+        #expect(likeness(#"C:\Windows\System32\ApplicationFrameHost.exe"#, "clock_x!app", Self.clock) > 0)
+        #expect(likeness(#"C:\Windows\System32\ApplicationFrameHost.exe"#, "Calc_x!App", Self.clock) == 0)
+    }
+
+    /// An installed page runs in the browser: it is not the window of "volta pro Edge", and it is the one of its own name.
+    @Test func aPageInstalledAsAnAppIsNotTheBrowser() {
+        let page = Resolved(path: #"C:\Menu\Exemplo.lnk"#, displayName: "Exemplo", isShortcut: true)
+        #expect(likeness(Self.edge.path, "MSEdge._crx_abc.Default", Self.edge) == 0)
+        #expect(likeness(Self.edge.path, "MSEdge._crx_abc.Default", page, "MSEdge._crx_abc.Default") > 0)
+        #expect(likeness(Self.edge.path, "MSEdge", page, "MSEdge._crx_abc.Default") == 0)
+    }
+
+    /// Its shortcut opens a program that looks for updates, and that one opens the chat.
+    @Test func aShortcutIsKnownByTheProgramOfItsName() {
+        #expect(likeness(#"C:\Users\x\AppData\Local\Conversa\app-1.2\Conversa.exe"#, nil, Self.chat) > 0)
+        #expect(likeness(#"C:\Users\x\AppData\Local\Outro\Outro.exe"#, nil, Self.chat) == 0)
+    }
+
+    /// The shortcut of Edge says more than the program, and the one of the Explorer names none: each of them opened another window.
+    @Test func aShortcutWithoutAProgramIsKnownByWhatPeopleCallIt() {
+        let edge = Resolved(path: #"C:\Menu\Microsoft Edge.lnk"#, displayName: "Microsoft Edge", isShortcut: true)
+        #expect(likeness(Self.edge.path, "MSEdge.Trabalho", edge, "MSEdge") > 0)
+        #expect(likeness(Self.edge.path, "MSEdge._crx_abc.Default", edge, "MSEdge") == 0)
+        let files = Resolved(path: #"C:\Menu\File Explorer.lnk"#, displayName: "File Explorer", isShortcut: true)
+        #expect(likeness(#"C:\Windows\explorer.exe"#, nil, files) > 0)
+        #expect(likeness(Self.edge.path, nil, files) == 0)
+    }
+
+    /// The same program is surer than one of the same name in another folder.
+    @Test func theSameProgramComesFirst() {
+        #expect(likeness(Self.notepad.path, nil, Self.notepad) > likeness(#"C:\Outra\notepad.exe"#, nil, Self.notepad))
+        #expect(likeness(#"C:\Outra\notepad.exe"#, nil, Self.notepad) > likeness(#"C:\Windows\System32\win32calc.exe"#, nil, Self.notepad))
+    }
+
+    /// The desktop and the taskbar belong to the Explorer, which was open for as long as the computer was on.
+    @Test func theDesktopIsNoWindowOfAnApplication() {
+        #expect(!applicationWindows().contains { ["Progman", "WorkerW", "Shell_TrayWnd"].contains(windowClass($0.handle)) })
+    }
+
+    @Test func anAppThatIsNotThereIsSaidByItsName() async {
+        await #expect(throws: VersaillesError.invalidInput(ApplicationOpenFailure.notFoundReason("Aplicativo Que Nao Existe"))) {
+            _ = try await WindowsApplicationController().open(application: "Aplicativo Que Nao Existe")
+        }
+    }
+}

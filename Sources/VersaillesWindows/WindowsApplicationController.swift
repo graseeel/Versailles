@@ -71,37 +71,49 @@ public final class WindowsApplicationController: ApplicationController, @uncheck
         return Dictionary(uniqueKeysWithValues: spoken.flatMap { folder, names in names.map { ($0, folder) } })
     }()
 
+    /// Brings forward the window `application` already has, the one used last; opens it only when it has none. Another window of the
+    /// same program would hide the one with the person's work, and "fecha o Bloco de Notas" would close the new one.
     public func open(application: String) async throws -> AppRef {
+        try Task.checkCancellation()
         if Self.systemFolders.values.contains(application) {
+            Self.letWhatOpensComeForward()
             try shellExecute(application)
             var pid: DWORD = 0
             if let shell = GetShellWindow() { _ = GetWindowThreadProcessId(shell, &pid) }
             return processAppRef(pid: Int32(bitPattern: pid), fallbackName: "explorer")
         }
         guard let resolved = resolveApplication(application) else {
-            throw VersaillesError.invalidInput("Application is not a plain catalogued name: \(application)")
+            throw VersaillesError.invalidInput(ApplicationOpenFailure.notFoundReason(application))
         }
-        if let id = resolved.storeID {
-            let pid = versailles_win_open_store_app(id)
-            guard pid != 0 else { throw VersaillesError.system(operation: "openStoreApplication", code: lastWin32Error()) }
-            return AppRef(bundleID: applicationIdentity(ofPath: resolved.path), name: resolved.displayName, pid: Int32(bitPattern: pid))
+        if let window = Self.openWindow(of: resolved) {
+            guard await Self.bringForward(window.handle) else {
+                throw VersaillesError.providerUnavailable(
+                    ApplicationOpenFailure.launchFailedReason(resolved.displayName, detail: "Windows kept its window behind"))
+            }
+            return Self.reference(to: resolved, pid: window.pid)
         }
-        // Settings opens only by its address, not by its program.
-        let isSettings = executableStem(ofPath: resolved.path).lowercased() == "systemsettings"
-        if resolved.isShortcut || isSettings {
-            let before = Set(collectWindows().map(\.pid))
-            try shellExecute(isSettings ? "ms-settings:" : resolved.path)
-            let pid = try await Self.awaitNewPID(besides: before)
-            return AppRef(bundleID: applicationIdentity(ofPath: resolved.path), name: resolved.displayName, pid: pid)
+        let before = Set(applicationWindows().map { handleValue($0.handle) })
+        let pid: Int32
+        do {
+            pid = try launch(resolved)
+        } catch let VersaillesError.system(operation, code) {
+            throw VersaillesError.providerUnavailable(
+                ApplicationOpenFailure.launchFailedReason(resolved.displayName, detail: "\(operation) \(code)"))
         }
-        let pid = try launchExecutable(resolved.path)
-        return AppRef(bundleID: applicationIdentity(ofPath: resolved.path), name: resolved.displayName, pid: pid)
+        return Self.reference(to: resolved, pid: await Self.awaitWindow(of: resolved, launched: pid, besides: before) ?? pid)
+    }
+
+    /// The process that shows the window says who it is: what opened may only be a launcher of it.
+    private static func reference(to app: ResolvedApplication, pid: Int32) -> AppRef {
+        AppRef(bundleID: processExecutablePath(pid: pid).map(applicationIdentity(ofPath:)) ?? applicationIdentity(ofPath: app.path),
+               name: app.displayName, pid: pid)
     }
 
     public func open(url: URL) async throws {
         guard let scheme = url.scheme?.lowercased(), ["http", "https", "mailto"].contains(scheme) else {
             throw VersaillesError.invalidInput("URL scheme is not allowed on Windows: \(url.scheme ?? "none")")
         }
+        Self.letWhatOpensComeForward()
         try shellExecute(url.absoluteString)
     }
 
@@ -112,6 +124,7 @@ public final class WindowsApplicationController: ApplicationController, @uncheck
         guard let scheme = url.scheme?.lowercased(), ["http", "https", "mailto"].contains(scheme) else {
             throw VersaillesError.invalidInput("URL scheme is not allowed on Windows: \(url.scheme ?? "none")")
         }
+        Self.letWhatOpensComeForward()
         if let browserPath = browserExecutablePath(for: application), Self.isSafeCommandLineURL(url) {
             try launchWithURL(browserPath, url: url.absoluteString)
             return
@@ -129,13 +142,44 @@ public final class WindowsApplicationController: ApplicationController, @uncheck
 
     /// Identifiers of the applications with a window open.
     static func openIdentities() -> Set<String> {
-        Set(Set(collectWindows().filter { $0.isVisible }.map(\.pid)).compactMap { processAppRef(pid: $0).bundleID })
+        Set(Set(applicationWindows().map(\.pid)).compactMap { processAppRef(pid: $0).bundleID })
     }
 
-    /// By the program's file name: what the catalog opens may be a launcher or a shortcut of the program that runs.
     @Sendable static func isRunning(bundleID: String) -> Bool? {
-        let asked = executableStem(ofPath: bundleID).lowercased()
-        return openIdentities().contains { executableStem(ofPath: $0) == asked }
+        let path = applicationPath(ofIdentity: bundleID), store = "shell:appsfolder\\"
+        return openWindow(of: ResolvedApplication(
+            path: path, displayName: executableStem(ofPath: path), isShortcut: path.lowercased().hasSuffix(".lnk"),
+            storeID: path.lowercased().hasPrefix(store) ? String(path.dropFirst(store.count)) : nil)) != nil
+    }
+
+    /// The window `app` has open. Of several, the one used last, and a minimized one only when there is no other.
+    static func openWindow(of app: ResolvedApplication) -> WindowInfo? {
+        let id = app.storeID ?? (app.isShortcut ? nativeString(versailles_win_shortcut_app_id(app.path)) : nil)
+        var programs: [Int32: String] = [:]
+        let windows = applicationWindows().map { window -> (window: WindowInfo, likeness: Int) in
+            let program = programs[window.pid] ?? processExecutablePath(pid: window.pid) ?? ""
+            programs[window.pid] = program
+            return (window, likeness(of: program, windowID: window.appID, to: app, id: id))
+        }
+        guard let best = windows.map({ $0.likeness }).max(), best > 0 else { return nil }
+        let own = windows.filter { $0.likeness == best }.map { $0.window }
+        return own.first { !IsIconic($0.handle) } ?? own.first
+    }
+
+    /// How sure it is that a window of `program` is of `app`: 0 when it is of another. `windowID` and `id` are the names the taskbar
+    /// groups them by. What the catalog opens may be a launcher, a shortcut or an older copy of the program that runs.
+    static func likeness(of program: String, windowID: String?, to app: ResolvedApplication, id: String?) -> Int {
+        if let windowID, let id, windowID.caseInsensitiveCompare(id) == .orderedSame { return 4 }
+        // A page installed as an app is a window of its browser with a name of its own.
+        if let windowID, windowID.contains("_crx_") { return 0 }
+        if program.caseInsensitiveCompare(app.path) == .orderedSame { return 3 }
+        let (running, asked) = (executableStem(ofPath: program).lowercased(), executableStem(ofPath: app.path).lowercased())
+        if !running.isEmpty, running == asked { return 2 }
+        guard let known = knownApplications[running] else { return app.isShortcut && !running.isEmpty && running == app.displayName.lowercased() ? 1 : 0 }
+        // calc.exe only opens the calculator that took its place. And a shortcut may have only its name to go by: the one of Edge
+        // opens more than the program, and the one of the Explorer names none.
+        return known.0 == knownApplications[asked]?.0
+            || app.isShortcut && (known.1 + [known.0]).contains { $0.caseInsensitiveCompare(app.displayName) == .orderedSame } ? 1 : 0
     }
 
     /// Resolves the AppRef to a browser .exe path. `bundleID` identifies its
@@ -181,34 +225,63 @@ public final class WindowsApplicationController: ApplicationController, @uncheck
     }
 
     public func activate(_ app: AppRef) async throws {
-        guard let window = largestVisibleWindow(pid: app.pid) else {
-            throw VersaillesError.system(operation: "activateApplication", code: 0)
+        try Task.checkCancellation()
+        let windows = applicationWindows()
+        let own = windows.contains { $0.pid == app.pid } ? windows.filter { $0.pid == app.pid }
+            : windows.filter { app.bundleID != nil && $0.appRef.bundleID == app.bundleID }
+        guard let window = own.first(where: { !IsIconic($0.handle) }) ?? own.first ?? largestVisibleWindow(pid: app.pid) else {
+            throw VersaillesError.invalidInput("Application is not running: \(app.name)")
         }
-        _ = SetForegroundWindow(window.handle)
-        // Windows denies foreground activation to background processes; when
-        // denied the foreground stays elsewhere. Surface that as an error
-        // instead of bypassing the lock (AttachThreadInput tricks would let
-        // the agent steal the keyboard from the person typing).
-        guard let nowForeground = foregroundWindow(), handleValue(nowForeground.handle) == handleValue(window.handle) else {
-            throw VersaillesError.system(operation: "activateApplication.denied", code: lastWin32Error())
+        guard await Self.bringForward(window.handle) else {
+            throw VersaillesError.providerUnavailable("Failed to activate application: \(app.name)")
+        }
+    }
+
+    /// As a click on it in the taskbar. False when Windows keeps it behind.
+    static func bringForward(_ window: HWND) async -> Bool {
+        if IsIconic(window) { _ = ShowWindowAsync(window, SW_RESTORE) }
+        for isSecondTry in [false, true] {
+            if isSecondTry { takeTheTurn() }
+            // A question the window opened is what gets the keys.
+            guard SetForegroundWindow(GetLastActivePopup(window) ?? window) || isSecondTry else { continue }
+            // A minimized one has the keys at once, and shows itself only when its program gets to it.
+            for _ in 0..<25 {
+                if !IsIconic(window), let front = GetForegroundWindow(),
+                   GetAncestor(front, UINT(GA_ROOTOWNER)) == GetAncestor(window, UINT(GA_ROOTOWNER)) { return true }
+                try? await Task.sleep(for: .milliseconds(20))
+            }
+        }
+        return false
+    }
+
+    /// Windows lets a program change the window in front only while the last event of the mouse or of the keyboard was for it, and
+    /// since the person asked they may have clicked elsewhere. This is such an event, of a mouse that does not move.
+    private static func takeTheTurn() {
+        var nothing = INPUT()
+        nothing.type = DWORD(INPUT_MOUSE)
+        nothing.mi.dwExtraInfo = ULONG_PTR(truncatingIfNeeded: WindowsInputDriver.defaultAgentTag)
+        _ = SendInput(1, &nothing, Int32(MemoryLayout<INPUT>.size))
+    }
+
+    /// The right to be in front, passed on to the program about to open. Without it, it opens behind and only blinks in the taskbar.
+    private static func letWhatOpensComeForward() {
+        let anyone = DWORD.max
+        if !AllowSetForegroundWindow(anyone) {
+            takeTheTurn()
+            _ = AllowSetForegroundWindow(anyone)
         }
     }
 
     public func runningApplications() async throws -> [AppRef] {
         var seen: Set<Int32> = []
-        var apps: [AppRef] = []
-        for window in collectWindows() where window.isVisible && window.pid > 0 {
-            if seen.insert(window.pid).inserted {
-                apps.append(window.appRef)
-            }
-        }
-        return apps
+        return applicationWindows().filter { $0.pid > 0 && seen.insert($0.pid).inserted }.map(\.appRef)
     }
 
     /// exe-stem -> (displayName, alternateNames) for known Windows apps.
     private static let knownApplications: [String: (String, [String])] = [
         "notepad": ("Notepad", ["Bloco de Notas"]),
         "calc": ("Calculator", ["Calculadora"]),
+        "win32calc": ("Calculator", ["Calculadora"]),
         "calculator": ("Calculator", ["Calculadora"]),
         "calculatorapp": ("Calculator", ["Calculadora", "calc", "calc.exe"]),
         "mspaint": ("Paint", ["Microsoft Paint"]),
@@ -506,6 +579,21 @@ public final class WindowsApplicationController: ApplicationController, @uncheck
 
     // MARK: - Launching
 
+    /// The process it started, or 0 when Windows does not say which.
+    private func launch(_ app: ResolvedApplication) throws -> Int32 {
+        Self.letWhatOpensComeForward()
+        if let id = app.storeID {
+            let pid = versailles_win_open_store_app(id)
+            guard pid != 0 else { throw VersaillesError.system(operation: "openStoreApplication", code: lastWin32Error()) }
+            return Int32(bitPattern: pid)
+        }
+        // Settings opens only by its address, not by its program.
+        let isSettings = executableStem(ofPath: app.path).lowercased() == "systemsettings"
+        guard app.isShortcut || isSettings else { return try launchExecutable(app.path) }
+        try shellExecute(isSettings ? "ms-settings:" : app.path)
+        return 0
+    }
+
     private func launchExecutable(_ path: String) throws -> Int32 {
         var commandLine = wideString("\"\(path)\"")
         var startupInfo = STARTUPINFOW()
@@ -535,17 +623,31 @@ public final class WindowsApplicationController: ApplicationController, @uncheck
         }
     }
 
-    /// Best-effort pid for a shortcut launch: the pid of a window that
-    /// appeared shortly after launch, 0 when none is found in time.
-    /// `before`: who had windows until then, read before the launch.
-    private static func awaitNewPID(besides before: Set<Int32>) async throws -> Int32 {
-        for _ in 0..<20 {
-            try await Task.sleep(nanoseconds: 100_000_000)
-            let foreground = foregroundWindow()
-            if let foreground, foreground.pid > 0, !before.contains(foreground.pid) {
-                return foreground.pid
+    /// The process that shows the window of what was just launched, once it has one, and in front if Windows lets it. Nil after two
+    /// seconds without any. `before`: the windows there were.
+    ///
+    /// Many programs end right away, after asking another process to open the window, and those of a terminal never have one of
+    /// their own: the process with the window is the application.
+    private static func awaitWindow(of app: ResolvedApplication, launched: Int32, besides before: Set<Int>) async -> Int32? {
+        let started = ContinuousClock.now
+        var found: (window: WindowInfo, at: ContinuousClock.Instant)?
+        while !Task.isCancelled, ContinuousClock.now - started < .seconds(2) {
+            try? await Task.sleep(for: .milliseconds(30))
+            if found == nil {
+                let new = applicationWindows().filter { !before.contains(handleValue($0.handle)) }
+                let hasEnded = processExecutablePath(pid: launched) == nil
+                let window = new.first { $0.pid == launched } ?? openWindow(of: app)
+                    ?? new.first { $0.isForeground && (hasEnded || KnownApplications.isTerminal($0.appRef.bundleID)) }
+                found = window.map { ($0, .now) }
+            }
+            guard let found else { continue }
+            if let front = foregroundWindow(), front.pid == found.window.pid { break }
+            // It usually comes forward by itself.
+            if ContinuousClock.now - found.at > .milliseconds(200) {
+                _ = await bringForward(found.window.handle)
+                break
             }
         }
-        return 0
+        return found?.window.pid
     }
 }

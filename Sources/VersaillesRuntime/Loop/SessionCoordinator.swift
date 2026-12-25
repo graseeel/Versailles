@@ -1243,6 +1243,9 @@ public actor SessionCoordinator {
         isExecutingStep
     }
 
+    /// What ran last was stopped, and nothing began since: true from the first moment of the stop.
+    public var wasStopped: Bool { lastInterruptedGeneration == activeTurnGeneration }
+
     /// Returns whether a confirmation request is currently pending.
     public var hasPendingConfirmation: Bool {
         pendingConfirmation != nil

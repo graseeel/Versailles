@@ -442,7 +442,7 @@ final class WindowsAgentTestHost: AgentTestHost, AgentTestVoiceSurface {
     var listeningProblem: String? { MainActor.assumeIsolated { assembly.wakeListeningProblem() } }
 
     private var isResting: Bool { [.idle, .interrupted, .error].contains(state) }
-    var isIdle: Bool { !isOpening && isResting && !assembly.isConversing }
+    var isIdle: Bool { !isOpening && isResting && !assembly.isConversing && !assembly.isMidRequest }
 
     func isAtRest() async -> Bool {
         guard isIdle else { return false }

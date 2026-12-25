@@ -272,7 +272,7 @@ public final class WindowsSessionAssembly: @unchecked Sendable {
             executor: executor,
             observer: hooks.observer ?? detailedObserver,
             voice: await makeVoice(registry: registry),
-            overlay: overlay,
+            overlay: overlayWhileSpeaking(),
             journal: journal,
             eventBus: eventBus,
             userActivity: filteredActivity(),

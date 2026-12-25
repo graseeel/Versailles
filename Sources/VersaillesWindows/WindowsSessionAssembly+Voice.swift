@@ -329,14 +329,18 @@ extension WindowsSessionAssembly {
         noteSession(.stateChanged(.idle))
         let requests = requests
         let conversation = called.map { openConversation(over: $0, coordinator, requests) }
+        if let called, let conversation { await actBeforeTheEnd(of: coordinator, over: called, conversation, requests) }
         let following = Task { [weak self] in
             for await event in events {
                 self?.noteSession(event)
+                // Between the parts of a sentence it rests and listens again, and the request goes on. Its end is told apart.
+                if case let .stateChanged(state) = event, [.idle, .listening].contains(state), called?.isMidRequest == true { continue }
                 // In this order: whether the conversation goes on is known by then.
                 await conversation?.handle(event)
                 await requests.handle(event)
             }
             await conversation?.end()
+            called?.live = nil
         }
         stateLock.withLock { voiceState.following = following }
     }
@@ -349,12 +353,15 @@ extension WindowsSessionAssembly {
         called.answers(.init(pending: { await coordinator.pendingQuestion }, isAnswer: { await coordinator.isAnswer($0) }))
         let hearing = Task { [weak self] in
             for await event in called.events {
-                if case let .transcript(words) = event, words.isFinal, let question = called.question(of: words) {
+                if case let .transcript(words) = event, words.isFinal, called.wasTaken(words) {
+                    // It ran while it was said (`WindowsLiveSpeech`).
+                } else if case let .transcript(words) = event, words.isFinal, let question = called.question(of: words) {
                     // The question may be gone when they get here: an answer is then nobody's, and no request.
                     await coordinator.handleAnswer(words, to: question)
                 } else {
                     await coordinator.handleVoiceEvent(event)
                 }
+                if case let .transcript(words) = event, words.isFinal { await called.live?.handedOver() }
                 // "Para" ends "Which one?" too, with nothing running to stop.
                 if case let .transcript(words) = event, words.isFinal, StopPhrases.stopsTheAssistant(words.text) { await coordinator.dropWhichOne() }
                 self?.stateLock.withLock { self?.voiceState.hearsForTheBar }?(event)
@@ -383,6 +390,8 @@ extension WindowsSessionAssembly {
             tellHow: { [weak self] in await self?.tellHowToSpeakAgain(coordinator) }, over: { await requests.conversationEnded() }),
             window: { WakeSettings.load().listeningDuration },
             volume: { [volume = voice.volume] in
+                // The person still talks.
+                guard !called.isMidRequest else { return }
                 guard $0, let wait = called.lowersTheSound else { return volume.listeningEnded() }
                 volume.listeningBegan(after: wait)
             })
@@ -517,6 +526,9 @@ extension WindowsSessionAssembly {
         await listen(held: held)
         return await currentSession()?.state == .listening
     }
+
+    /// A part of a sentence ran, and the person may still be saying the rest.
+    var isMidRequest: Bool { stateLock.withLock { voiceState.called }?.isMidRequest ?? false }
 
     /// What the microphone of the request was last opened for.
     var listensFor: CalledVoiceIO.Reason { stateLock.withLock { voiceState.called }?.listensFor ?? .conversation }

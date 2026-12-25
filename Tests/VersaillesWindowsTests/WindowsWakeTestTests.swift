@@ -30,15 +30,20 @@ private final class WakeTestState: @unchecked Sendable {
 }
 
 @Suite struct WindowsWakeTestTests {
-    private func makePage(_ bench: Bench, _ state: WakeTestState) -> WindowsSettings {
+    private func makePage(_ bench: Bench, _ state: WakeTestState, levels: Asked? = nil,
+                          onAccept: (@Sendable (String) -> Void)? = nil) -> WindowsSettings {
         WindowsSettings(store: bench.store, secrets: bench.secrets, voice: bench.voice, outside: {
             var outside = WindowsSettings.Outside(test: {
                 ProviderConnectionReport(providerID: $0.id, isSuccess: true, messagePtBR: "Funciona")
             })
             outside.wakeTest = { state.read() }
             outside.setWakeTesting = { state.setTesting($0) }
-            outside.acceptWakeTestForm = { state.accept($0) }
+            outside.acceptWakeTestForm = { form in
+                state.accept(form)
+                onAccept?(form)
+            }
             outside.retryWake = { state.retry() }
+            if let levels { outside.showLevel = { levels.note("\($0)") } }
             return outside
         }(), settings: bench.suite, languages: ["pt-BR"])
     }
@@ -82,8 +87,16 @@ private final class WakeTestState: @unchecked Sendable {
     @Test func aMissedNameCanBeAcceptedAsAnotherPhrase() async throws {
         let bench = try Bench(saved: [.quebraGalho()])
         defer { bench.end() }
-        let state = WakeTestState(), page = makePage(bench, state)
+        let state = WakeTestState()
+        let suite = bench.suite
+        let page = makePage(bench, state) { form in
+            guard let defaults = UserDefaults(suiteName: suite) else { return }
+            var saved = WakeSettings.load(from: defaults, preferredLanguages: ["pt-BR"])
+            saved.setPhrases(saved.phrases + [form])
+            saved.save(to: defaults)
+        }
         let settings = WakeSettings(isEnabled: true, phrases: ["Versailles"], preferredLanguages: ["pt-BR"])
+        settings.save(to: bench.defaults)
         var test = WakeVoiceTest()
         test.hear(.words("Versurras"), minimum: nil, settings: settings, isCommonWord: { _ in false })
         test.hear(.quiet, minimum: nil, settings: settings, isCommonWord: { _ in false })
@@ -92,9 +105,44 @@ private final class WakeTestState: @unchecked Sendable {
         #expect(test.formToAccept == "Versurras")
         state.setSnapshot(WindowsWakeTestSnapshot(isTesting: true, canTest: true, test: test))
         await page.show(welcome: false)
-        #expect(await page.lines.contains(.button("wake.test.accept:Versurras", "Contar como Versurras")))
+        #expect(await page.lines.contains(.button("wake.test.accept:Versurras", "Contar como Versailles")))
         await page.take("wake.test.accept:Versurras\t")
         #expect(state.acceptedForm == "Versurras")
+        #expect(await page.lines.contains(.text("wake.phrase:2", value: "Versurras", width: 260, hint: "Ex.: Versailles")))
+        await page.take("window.closed\t")
+    }
+
+    @Test(.timeLimit(.minutes(1))) func wakeTestDrivesTheLevelBarAndResetsItWhenStopped() async throws {
+        let bench = try Bench(saved: [.quebraGalho()])
+        defer { bench.end() }
+        let state = WakeTestState(), levels = Asked()
+        let page = makePage(bench, state, levels: levels)
+        let settings = WakeSettings(isEnabled: true, phrases: ["Versailles"], preferredLanguages: ["pt-BR"])
+        await page.show(welcome: false)
+        await page.take("wake.test\t")
+
+        var heard = WakeVoiceTest()
+        heard.hear(.voice(level: 0.15), minimum: 0.05, settings: settings, isCommonWord: { _ in false })
+        let expected = Int((min(1, max(0, heard.level)) * 100).rounded())
+        #expect(expected > 0)
+        state.setSnapshot(WindowsWakeTestSnapshot(isTesting: true, canTest: true, test: heard))
+
+        var seen: [String] = []
+        while !seen.contains("\(expected)"), !Task.isCancelled {
+            try await Task.sleep(for: .milliseconds(25))
+            seen += levels.take()
+        }
+        #expect(seen.contains("\(expected)"))
+
+        // Auto-stop at the test limit also resets the level bar to 0.
+        state.setSnapshot(WindowsWakeTestSnapshot(isTesting: false, canTest: true, test: WakeVoiceTest()))
+        seen = []
+        while !seen.contains("0"), !Task.isCancelled {
+            try await Task.sleep(for: .milliseconds(25))
+            seen += levels.take()
+        }
+        #expect(seen.contains("0"))
+        await page.take("window.closed\t")
     }
 
     /// As on the Mac, the page says what keeps the name from being heard, also when it changes by itself, and a model that did

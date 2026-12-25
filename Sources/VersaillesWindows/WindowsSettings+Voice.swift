@@ -168,6 +168,7 @@ extension WindowsSettings {
         case "wake.test":
             await outside.setWakeTesting(!hearing.wakeTest.isTesting)
             hearing.wakeTest = await outside.wakeTest()
+            outside.showLevel(hearing.wakeTest.isTesting ? Self.wakeLevelPercent(hearing.wakeTest.test.level) : 0)
             followWake()
         case "wake.retry":
             await outside.retryWake()
@@ -265,6 +266,11 @@ extension WindowsSettings {
         }
     }
 
+    private static func wakeLevelPercent(_ level: Double) -> Int {
+        guard level.isFinite else { return 0 }
+        return Int((min(1, max(0, level)) * 100).rounded())
+    }
+
     /// While the test runs, the page follows the microphone and stops it at the common limit. With the name on, it follows
     /// what keeps it from being heard: a download on its way, or why it stopped.
     private func followWake() {
@@ -275,8 +281,11 @@ extension WindowsSettings {
                 do { try await Task.sleep(for: .milliseconds(testing ? 100 : 500)) } catch { return }
                 let before = hearing.wakeTest
                 hearing.wakeTest = await outside.wakeTest()
+                if testing || hearing.wakeTest.isTesting {
+                    outside.showLevel(hearing.wakeTest.isTesting ? Self.wakeLevelPercent(hearing.wakeTest.test.level) : 0)
+                }
                 // Drawn again only for something new: the person may be typing in the page.
-                if testing || hearing.wakeTest != before { showChanges() }
+                if hearing.wakeTest != before { showChanges() }
             }
         }
     }
@@ -307,6 +316,9 @@ extension WindowsSettings {
         hearing.phase = await voice.phase
         hearing.damaged = await voice.damaged
         hearing.wakeTest = await outside.wakeTest()
+        if hearing.wakeTest.isTesting {
+            outside.showLevel(Self.wakeLevelPercent(hearing.wakeTest.test.level))
+        }
         syncWakePhrases()
         followWake()
     }
@@ -566,6 +578,7 @@ extension WindowsSettings {
                           WakeSettingsText.testMicrophoneState(isHeard: test.isHeard, preferredLanguages: languages)))
         lines.append(.level)
         if test.isTooLow {
+            lines.append(.row(""))
             lines.append(.status(.bad, WakeSettingsText.voiceTooLow(preferredLanguages: languages, on: .windows)))
             lines.append(.button("wake.test.sound", WakeSettingsText.openSound(preferredLanguages: languages), .link))
         } else if test.isStillWaiting {
@@ -575,11 +588,11 @@ extension WindowsSettings {
                           test.words.isEmpty ? WakeSettingsText.testNoWords(preferredLanguages: languages) : test.words))
         lines.append(.row(WakeSettingsText.testName(preferredLanguages: languages),
                           WakeSettingsText.testNameState(test.name, preferredLanguages: languages)))
+        if let form = test.formToAccept {
+            lines.append(.button("wake.test.accept:\(form)", WakeSettingsText.countAs(name, preferredLanguages: languages)))
+        }
         if test.saysNoShortcut {
             lines.append(.note(WakeSettingsText.noShortcutInTheTest(preferredLanguages: languages)))
-        }
-        if let form = test.formToAccept {
-            lines.append(.button("wake.test.accept:\(form)", WakeSettingsText.countAs(form, preferredLanguages: languages)))
         }
         return lines
     }

@@ -10,7 +10,7 @@ struct WindowsModifierChordTests {
         let flags: WindowsModifierFlags = [.leftControl, .leftAlt]
         #expect(flags.refusal == nil)
         let chord = try #require(WindowsModifierChord(flags: flags))
-        #expect(chord.shortcut == WindowsShortcut(modifiers: WindowsShortcut.control | WindowsShortcut.alt, key: 0))
+        #expect(chord.shortcut == WindowsShortcut(chord: flags))
     }
 
     @Test func oneModifierAndTheWindowsKeyCannot() {
@@ -64,5 +64,22 @@ struct WindowsModifierChordTests {
         _ = chord.update(key: UInt32(VK_LMENU), flags: [.leftControl, .leftAlt])
         #expect(chord.releaseLost(current: []) == .fired)
         #expect(chord.releaseLost(current: []) == .none)
+    }
+
+    @Test func thePhysicalMaskSurvivesSaving() throws {
+        let flags: WindowsModifierFlags = [.rightControl, .rightAlt]
+        let shortcut = WindowsShortcut(chord: flags)
+        #expect(shortcut.text == "3,0,10")
+        #expect(WindowsShortcut(shortcut.text) == shortcut)
+        #expect(shortcut.physicalModifiers == flags)
+    }
+
+    @Test func legacyZeroKeyValuesKeepTheirOldMeaning() throws {
+        #expect(WindowsShortcut("3,0")?.physicalModifiers == nil)
+        #expect(WindowsShortcut("3,0")?.refusal(types: { _ in nil }) == .taken)
+        #expect(WindowsShortcut("2,0")?.refusal(types: { _ in nil }) == .keys)
+        #expect(WindowsShortcut("3,0,1") == nil, "a boolean is not a physical mask")
+        #expect(WindowsShortcut("3,0,10")?.physicalModifiers == [.rightControl, .rightAlt])
+        #expect(WindowsShortcut("2,0,10") == nil, "the MOD_* and physical mask must agree")
     }
 }

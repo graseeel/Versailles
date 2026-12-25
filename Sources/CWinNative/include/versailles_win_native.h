@@ -309,8 +309,8 @@ void versailles_win_ui_overlay_answer_read(void* handle);
 void versailles_win_ui_overlay_live_words(void* handle, const char* words_utf8);
 // Open-microphone pill (A12): countdown ring, words or explanation, close button.
 // face: 0 = ready ("Pode falar" + "Microfone aberto · N s"), 1 = live words, 2 = explanation note.
-// remaining_s <= 0 && total_s <= 0 hides it.
-void versailles_win_ui_overlay_microphone(void* handle, int remaining_s, int total_s, int face, const char* text_utf8);
+// remaining_s <= 0 && total_s <= 0 hides it. is_of_the_session: it is the session that listens, and its next state hides it too.
+void versailles_win_ui_overlay_microphone(void* handle, int remaining_s, int total_s, int face, const char* text_utf8, int is_of_the_session);
 // Shows "Ainda transcrevendo / Esc cancela" (A30): thinking ring, stop button, and Esc cancels.
 void versailles_win_ui_overlay_transcribing(void* handle);
 void versailles_win_ui_overlay_hide(void* handle);

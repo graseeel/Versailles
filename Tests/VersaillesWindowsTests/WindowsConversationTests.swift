@@ -5,6 +5,7 @@ import VersaillesPlatform
 import VersaillesProviders
 import VersaillesRuntime
 import VersaillesTestSupport
+import WinSDK
 @testable import VersaillesWindows
 
 /// The voice of this computer as it is, with a model that hears what is being said in the room.
@@ -155,6 +156,23 @@ extension WindowsPillTests {
         await talk.say(talk.request) { talk.recording.positionMs >= silent }
         #expect(await talk.isClosed() && talk.recording.openedSpans.count == opened)
         #expect(await talk.hands.steps == 1)
+        await talk.over()
+    }
+    /// A change in Settings makes the session again, and the window after the last request goes on listening.
+    @Test(.timeLimit(.minutes(1))) @MainActor func theOpenMicrophoneIsShownWhenTheSessionIsMadeAgain() async throws {
+        let talk = try await Conversation()
+        func isShown() -> Bool { ownWindow("VersaillesMicrophone").map { IsWindowVisible($0) } ?? false }
+        await talk.hold(talk.request, ready: talk.isListening)
+        await talk.until(talk.isAsked)
+        await talk.hold(talk.isPortuguese ? "não" : "no", ready: talk.answers)
+        await talk.until { await !talk.session.hasPendingConfirmation }
+        await talk.say { talk.waits() && isShown() }
+        await talk.assembly.reloadConfiguration()
+        _ = talk.assembly.uiHost?.invocationGivesWay()
+        #expect(talk.waits() && isShown(), "the microphone is still open")
+        await talk.assembly.endOpenWindow()
+        await talk.say { talk.assembly.wakeStateForTest().idle && !isShown() }
+        #expect(!isShown())
         await talk.over()
     }
     /// "Ativar escuta": "para" is about what runs, and only "pare de ouvir" is about the conversation.

@@ -443,7 +443,7 @@ extension WindowsSessionAssembly {
     /// The open microphone has its own pill with the time left, as on the Mac. It is up before the session listens, so
     /// no pill of listening comes first.
     static func listenInOpenWindow(_ overlay: WindowsOverlay?, seconds: Int, listen: () async -> Bool) async -> Bool {
-        overlay?.showOpenMicrophone(remaining: seconds, total: seconds)
+        overlay?.showOpenMicrophone(remaining: seconds, total: seconds, ofTheSession: true)
         if await listen() { return true }
         overlay?.hideOpenMicrophone()
         return false

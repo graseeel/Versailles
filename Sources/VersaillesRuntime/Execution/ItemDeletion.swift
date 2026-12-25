@@ -472,8 +472,9 @@ struct ItemLists {
     func calls(_ item: ScreenElement, _ name: [String], inPart: Bool) -> Bool? {
         guard let own = self.name(of: item) else { return nil }
         if Self.calls(own).contains(name) { return true }
-        // The list calls it without its ending, and the person said the whole name: "teste-apagar-um.txt" there.
-        if name.count > 1, let last = name.last, (2...5).contains(last.count), last.allSatisfy({ $0.isLetter }),
+        // The list hides the endings, and the person said the whole name: "teste-apagar-um.txt". Only an ending of a file is one: "relatório final"
+        // is not the file called "Relatório".
+        if name.count > 1, let last = name.last, Self.fileEndings.contains(last), Self.ending(of: own) == nil,
            Self.calls(own).contains(Array(name.dropLast())) { return true }
         // "O lembrete das 3" is told by its time.
         guard inPart, name.contains(where: { $0.contains(where: \.isLetter) }) else { return nil }
@@ -598,9 +599,17 @@ struct ItemLists {
 
     /// A file is called with or without its ending.
     private static func calls(_ name: String) -> [[String]] {
-        let ending = name.range(of: #"\.[A-Za-z0-9]{1,5}$"#, options: .regularExpression)
-        return [name, ending.map { String(name[..<$0.lowerBound]) }].compactMap { $0.map(AskedDeletion.telling) }.filter { !$0.isEmpty }
+        [name, ending(of: name).map { String(name[..<$0.lowerBound]) }].compactMap { $0.map(AskedDeletion.telling) }.filter { !$0.isEmpty }
     }
+
+    private static func ending(of name: String) -> Range<String.Index>? {
+        name.range(of: #"\.[A-Za-z0-9]{1,5}$"#, options: .regularExpression)
+    }
+
+    private static let fileEndings: Set<String> = [
+        "txt", "md", "rtf", "pdf", "doc", "docx", "odt", "xls", "xlsx", "csv", "ods", "ppt", "pptx", "odp", "jpg", "jpeg", "png", "gif", "heic", "webp", "svg",
+        "mp3", "m4a", "wav", "mp4", "mov", "avi", "mkv", "zip", "rar", "exe", "msi", "html", "json", "xml",
+    ]
 
     /// What is written in `item` in the order it is read, its name first. A field that comes first has the name, whatever the line is called after what is
     /// beside it: the one of a file is there, and its date is no name. `hidden`: all of it, when the reading hides that name.

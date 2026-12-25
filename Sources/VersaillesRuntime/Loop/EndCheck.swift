@@ -201,8 +201,8 @@ enum EndCheck {
     /// pasted, false when it was typed, nil when it was written.
     private static func wroteNothing(_ seen: Seen) -> Bool? {
         guard let step = writing(seen.worked), let before = seen.beforeWriting, let now = seen.now,
-              // The Finder pastes files, needs no field for them and shows them a moment later.
-              !isCommand(["v"], step.action) || now.app.bundleID?.lowercased() != "com.apple.finder",
+              // The file manager pastes files, needs no field for them and shows them a moment later.
+              !isCommand(["v"], step.action) || !KnownApplications.isFileManager(now.app.bundleID),
               // A small part of the picture changed: it may be the text, where the application draws it and no element says so.
               let change = step.pictureChange, change == 0 || change >= 0.5,
               !now.elements.contains(where: { ($0.isFocused || $0.id == now.focusedElement) && FieldFinder.isTextField($0) }),

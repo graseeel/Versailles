@@ -72,10 +72,10 @@ enum AfterStep {
 
     /// A plain key that neither presses, deletes nor writes a clipboard (Escape, an arrow), or a scroll. The others act
     /// on the very element with the focus, which an application may still be choosing: the full wait.
-    static func goesToTheFocus(_ action: Action) -> Bool {
+    static func goesToTheFocus(_ action: Action, on system: HostSystem = .current) -> Bool {
         switch action {
         case let .press(combo):
-            !DeletingKeyGuard.deletes(combo) && !combo.isPaste
+            !combo.mayDelete(on: system) && !combo.isPaste
                 && ![KeyName.return.rawValue, KeyName.space.rawValue, "enter", "v", "x"].contains(combo.key.lowercased())
         case .scroll(.focused, _, _):
             true
@@ -85,10 +85,10 @@ enum AfterStep {
     }
 
     /// A shortcut that neither sends nor deletes nor pastes, typing into whatever has the focus, or an address.
-    static func needsNoElement(_ action: Action) -> Bool {
+    static func needsNoElement(_ action: Action, on system: HostSystem = .current) -> Bool {
         switch action {
         case let .press(combo):
-            combo.targetsFrontApplication && !DeletingKeyGuard.deletes(combo)
+            combo.targetsFrontApplication && !combo.mayDelete(on: system)
                 && ![KeyName.return.rawValue, KeyName.space.rawValue, "v", "x"].contains(combo.key)
         case let .typeText(text, target):
             (target == nil || target == .focused) && !text.contains(where: \.isNewline)

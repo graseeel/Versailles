@@ -24,6 +24,7 @@ private final class ListWindow: Observer, MenuCommandPressing, @unchecked Sendab
     static let reminders = AppRef(bundleID: "com.apple.reminders", name: "Lembretes", pid: 502)
     static let mail = AppRef(bundleID: "com.apple.mail", name: "Mail", pid: 503)
     static let finder = AppRef(bundleID: "com.apple.finder", name: "Finder", pid: 504)
+    static let explorer = AppRef(bundleID: #"c:\windows\explorer.exe"#, name: "explorer", pid: 507)
     static let chat = AppRef(bundleID: "net.whatsapp.WhatsApp", name: "WhatsApp", pid: 506)
     /// Nobody knows whether it keeps what is deleted in it.
     static let unknown = AppRef(bundleID: "com.example.mural", name: "Mural", pid: 505)
@@ -205,7 +206,7 @@ private final class ListWindow: Observer, MenuCommandPressing, @unchecked Sendab
         }
         for key in keys[seenKeys...] {
             switch key {
-            case let .press(combo) where combo.key == "delete":
+            case let .press(combo) where combo.mayDelete(on: reader.app == Self.explorer ? .windows : .mac):
                 ways.append(isInTheText ? "letra" : "tecla")
                 if !isInTheText { delete(chosen) }
             default: ways.append("\(key)")
@@ -341,11 +342,13 @@ private final class ShortWaits: @unchecked Sendable {
 
 /// The gate, and what happens in the window right after it judged a step: while its question waits or, with none, before it goes out.
 private final class GateAndMeanwhile: StepGate, @unchecked Sendable {
-    private let gate = SafetyStepGate(preferencesStore: InMemoryConfirmationPreferencesStore())
+    private let gate: SafetyStepGate
     private let lock = NSLock()
     private var judged = 0
     private let changes: [Int: @Sendable () -> Void]
-    init(_ changes: [Int: @Sendable () -> Void]) { self.changes = changes }
+    init(_ changes: [Int: @Sendable () -> Void], on system: HostSystem) {
+        (self.changes, gate) = (changes, SafetyStepGate(preferencesStore: InMemoryConfirmationPreferencesStore(), system: system))
+    }
 
     func evaluate(step: ActionStep, context: StepGateContext) async -> StepGateDecision {
         let decision = await gate.evaluate(step: step, context: context)
@@ -385,15 +388,15 @@ struct ItemDeletionTests {
         let voice = FakeVoiceIO()
         let coordinator: SessionCoordinator
 
-        /// `meanwhile`: what happens in the window right after the step of that place was judged.
+        /// `meanwhile`: what happens in the window right after the step of that place was judged. `system`: whose gate judges it.
         init(_ window: ListWindow, answers: LoopFakeOverlay.ConfirmationBehavior = .approve(), sound: Bool = false, steps: [ActionStep]? = nil,
-             meanwhile: [Int: @Sendable (ListWindow) -> Void] = [:]) {
+             meanwhile: [Int: @Sendable (ListWindow) -> Void] = [:], on system: HostSystem = .current) {
             self.window = window
             router = Router(steps)
             overlay = LoopFakeOverlay(confirmationBehavior: answers)
             coordinator = SessionCoordinator(
                 dependencies: SessionCoordinator.Dependencies(
-                    router: router, gate: GateAndMeanwhile(meanwhile.mapValues { change in { window.change(change) } }),
+                    router: router, gate: GateAndMeanwhile(meanwhile.mapValues { change in { window.change(change) } }, on: system),
                     executor: ActionExecutor(input: window.input, applications: FakeApplicationController(runningApplications: [window.reader.app]),
                                              accessibility: window.reader, menuCommand: window),
                     observer: window, voice: voice, overlay: overlay, journal: ActionJournal(), eventBus: EventBus(),
@@ -1243,8 +1246,11 @@ struct ItemDeletionTests {
 
     // MARK: - Files in a list
 
-    private func files(_ names: [String] = ["IMG_0412.jpg", "IMG_0413.jpg"], chosen: String = "IMG_0412.jpg", isSaid: Bool = true) -> ListWindow {
-        let window = ListWindow(ListWindow.finder, names.map { .init(title: $0, more: ["Hoje, 10:32", "2 MB", "Documento"]) }, chosen: [chosen])
+    private func files(
+        _ names: [String] = ["IMG_0412.jpg", "IMG_0413.jpg"], chosen: String = "IMG_0412.jpg", isSaid: Bool = true, on system: HostSystem = .mac
+    ) -> ListWindow {
+        let window = ListWindow(system == .mac ? ListWindow.finder : ListWindow.explorer,
+                                names.map { .init(title: $0, more: ["Hoje, 10:32", "2 MB", "Documento"]) }, chosen: [chosen])
         (window.title, window.places, window.place) = ("Documentos", ["Recentes", "Documentos"], "Documentos")
         (window.isInTheText, window.menu, window.namesAreFields) = (false, ["Mover para o Lixo"], true)
         window.chosenOutOfSight = isSaid ? 0 : nil
@@ -1252,11 +1258,14 @@ struct ItemDeletionTests {
         return window
     }
 
-    /// The question about the first of them, with the place of deleted files as this system calls it.
-    private var askedAboutTheFile: String {
-        let words = SystemNames.on(.current)
-        return localizedText("Mover “IMG_0412.jpg” \(words.toTheBin)?", "Move “IMG_0412.jpg” to \(words.englishTheBin)?")
+    /// What is asked about the first of them, with the name that the system gives to where it goes.
+    private func question(on system: HostSystem) -> String {
+        let names = SystemNames.on(system)
+        return localizedText("Mover “IMG_0412.jpg” \(names.toTheBin)?", "Move “IMG_0412.jpg” to \(names.englishTheBin)?")
     }
+
+    /// The keys that throw a file away on each system. A turn takes Ctrl+D for one of them only where it runs.
+    private static let keysForAFile = HostSystem.allCases.map { ($0, "cmd+delete") } + (HostSystem.current == .windows ? [(.windows, "cmd+d")] : [])
 
     @Test("a file in a list is called by its name, and never by its date or by what hides it", arguments: [false, true])
     func aFileInAList(_ isAsked: Bool) async {
@@ -1272,19 +1281,19 @@ struct ItemDeletionTests {
         #expect(!kept.contains { $0.contains("IMG_0412") || $0.contains("10:32") || $0.contains("hidden") }, "\(kept)")
     }
 
-    @Test("a file goes by a model's key, whatever else claims the focus", arguments: [true, false])
-    func everyCellClaimsTheFocus(_ clicksFirst: Bool) async throws {
-        let window = files(chosen: clicksFirst ? "IMG_0413.jpg" : "IMG_0412.jpg")
+    @Test("a file goes by a model's key, whatever else claims the focus", arguments: [true, false], HostSystem.allCases)
+    func everyCellClaimsTheFocus(_ clicksFirst: Bool, _ system: HostSystem) async throws {
+        let window = files(chosen: clicksFirst ? "IMG_0413.jpg" : "IMG_0412.jpg", on: system)
         window.change { window in
             window.everyCellClaimsTheFocus = true
             for index in window.lines.indices { window.lines[index].actions = ["AXPress"] }
         }
         let row = try #require(window.snapshot().elements.first { $0.role == .row && $0.frame?.minX == 200 })
         let key = LoopTestFixtures.step(.press(try KeyCombo(key: "delete", modifiers: [.command])))
-        let session = Session(window, sound: true, steps: (clicksFirst ? [LoopTestFixtures.step(.performElementAction(row.id, name: "AXPress"))] : []) + [key])
+        let session = Session(window, sound: true, steps: (clicksFirst ? [LoopTestFixtures.step(.performElementAction(row.id, name: "AXPress"))] : []) + [key], on: system)
         await session.say("apaga esse arquivo", byShortcut: false)
         _ = window.snapshot()
-        #expect(await session.questions == [askedAboutTheFile])
+        #expect(await session.questions == [question(on: system)])
         #expect(window.deleted == ["IMG_0412.jpg"])
     }
 
@@ -1304,35 +1313,74 @@ struct ItemDeletionTests {
 
     @Test("a file in a column is asked about by its name, and the yes is for that one", arguments: [0, 1], [["IMG_0412.jpg"], ["IMG_0413.jpg"], ["IMG_0412.jpg", "IMG_0413.jpg"]] as [Set<String>])
     func theYesInAColumn(_ moment: Int, _ chosen: Set<String>) async throws {
-        let window = files(), key = LoopTestFixtures.step(.press(try KeyCombo(key: "delete", modifiers: [.command])))
-        window.change { window in
-            window.isInColumns = true
-            for index in window.lines.indices { window.lines[index].actions = ["AXPress"] }
+        for (system, keys) in Self.keysForAFile {
+            let window = files(on: system), key = LoopTestFixtures.step(.pressing(keys))
+            window.change { window in
+                window.isInColumns = true
+                for index in window.lines.indices { window.lines[index].actions = ["AXPress"] }
+            }
+            let line = try #require(window.snapshot().elements.first { $0.role == .textField && $0.frame?.minX == 200 })
+            let session = Session(window, sound: true, steps: [LoopTestFixtures.step(.performElementAction(line.id, name: "AXPress")), key],
+                                  meanwhile: [moment + 1: { $0.chosen = chosen }], on: system)
+            let isTheSame = chosen == ["IMG_0412.jpg"]
+            await session.say("apaga esse arquivo", byShortcut: false)
+            _ = window.snapshot()
+            #expect(await session.questions == [question(on: system)])
+            #expect(window.deleted == (isTheSame ? ["IMG_0412.jpg"] : []) && window.ways.contains("tecla") == isTheSame, "\(system) \(keys) \(window.ways)")
+            #expect(await (session.said == SpokenMessages.targetChanged()) == !isTheSame, "\(system) \(keys)")
         }
-        let line = try #require(window.snapshot().elements.first { $0.role == .textField && $0.frame?.minX == 200 })
-        let session = Session(window, sound: true, steps: [LoopTestFixtures.step(.performElementAction(line.id, name: "AXPress")), key], meanwhile: [moment + 1: { $0.chosen = chosen }])
-        let isTheSame = chosen == ["IMG_0412.jpg"]
-        await session.say("apaga esse arquivo", byShortcut: false)
-        _ = window.snapshot()
-        #expect(await session.questions == [askedAboutTheFile])
-        #expect(window.deleted == (isTheSame ? ["IMG_0412.jpg"] : []) && window.ways.contains("tecla") == isTheSame, "\(window.ways)")
-        #expect(await (session.said == SpokenMessages.targetChanged()) == !isTheSame)
     }
 
     @Test("a reading that came with no time for the file is made once more before the key is refused", arguments: [(1, nil), (1, "IMG_0413.jpg"), (2, nil)] as [(Int, String?)])
     func theFileIsLeftOutOfAReading(_ readings: Int, _ chosenByThen: String?) async throws {
-        let window = files(chosen: "IMG_0413.jpg"), goes = readings == 1 && chosenByThen == nil
-        window.change { window in
-            (window.losesTheLines, window.readingsWithoutTheLines, window.chosenByThen) = (true, readings, chosenByThen.map { [$0] })
-            for index in window.lines.indices { window.lines[index].actions = ["AXPress"] }
+        for (system, keys) in Self.keysForAFile {
+            let window = files(chosen: "IMG_0413.jpg", on: system), goes = readings == 1 && chosenByThen == nil
+            window.change { window in
+                (window.losesTheLines, window.readingsWithoutTheLines, window.chosenByThen) = (true, readings, chosenByThen.map { [$0] })
+                for index in window.lines.indices { window.lines[index].actions = ["AXPress"] }
+            }
+            let row = try #require(window.snapshot().elements.first { $0.role == .row && $0.frame?.minX == 200 })
+            let session = Session(window, sound: true, steps: [LoopTestFixtures.step(.performElementAction(row.id, name: "AXPress")), LoopTestFixtures.step(.pressing(keys))], on: system)
+            await session.say("apaga esse arquivo", byShortcut: false)
+            _ = window.snapshot()
+            #expect(await session.questions == (goes ? [question(on: system)] : []))
+            #expect(window.deleted == (goes ? ["IMG_0412.jpg"] : []) && window.ways.contains("tecla") == goes, "\(system) \(keys) \(window.ways)")
         }
-        let row = try #require(window.snapshot().elements.first { $0.role == .row && $0.frame?.minX == 200 })
-        let key = LoopTestFixtures.step(.press(try KeyCombo(key: "delete", modifiers: [.command])))
-        let session = Session(window, sound: true, steps: [LoopTestFixtures.step(.performElementAction(row.id, name: "AXPress")), key])
+    }
+
+    /// The whole way there: the key the model writes, the question in the words of Windows, and the last look before the key goes out.
+    @Test("on Windows, Del and Ctrl+D go as the key of a file does on a Mac", .enabled(if: HostSystem.current == .windows),
+          arguments: ["forward-delete", "cmd+d", "ctrl+d", "cmd+delete"], [["IMG_0412.jpg"], ["IMG_0413.jpg"]] as [Set<String>])
+    func theKeysOfWindows(_ line: String, _ chosen: Set<String>) async throws {
+        let window = files(on: .windows), key = LoopTestFixtures.step(.pressing(line))
+        let session = Session(window, sound: true, steps: [key], meanwhile: [0: { $0.chosen = chosen }]), isTheSame = chosen == ["IMG_0412.jpg"]
         await session.say("apaga esse arquivo", byShortcut: false)
         _ = window.snapshot()
-        #expect(await session.questions == (goes ? [askedAboutTheFile] : []))
-        #expect(window.deleted == (goes ? ["IMG_0412.jpg"] : []) && window.ways.contains("tecla") == goes, "\(window.ways)")
+        #expect(await session.questions == [question(on: .windows)])
+        #expect(window.deleted == (isTheSame ? ["IMG_0412.jpg"] : []) && window.ways == (isTheSame ? ["tecla"] : []), "\(window.ways)")
+        #expect(await (session.said == SpokenMessages.targetChanged()) == !isTheSame)
+    }
+
+    /// On Windows Ctrl+D deletes a file, and any other shortcut goes to whatever the application has chosen by then.
+    @Test("whatever the key, it goes out only for the file that was judged", arguments: ["cmd+delete", "cmd+d", "ctrl+d", "forward-delete"], ["", "another file", "the places"])
+    func theKeyOfAnotherSystem(_ line: String, _ meanwhile: String) async throws {
+        let window = files(on: .windows), screen = window.snapshot()
+        let row = try #require(screen.elements.first { $0.role == .row && $0.isSelected && $0.frame?.minX == 200 })
+        let holder = try #require(DeletingKeyGuard.landing(for: row, in: screen)).holder
+        var step = LoopTestFixtures.step(.pressing(line))
+        step.deletedItem = try #require(ItemsToDelete(step, focus: holder, told: nil, on: screen, of: .windows)).proof
+        let isTheSame = meanwhile.isEmpty
+        window.reader.withState { $0.tellsTheFocusBeside = true }
+        window.change {
+            if meanwhile == "another file" { $0.chosen = ["IMG_0413.jpg"] }
+            // The file is still the one chosen in its list, and the key would go to a folder on the left.
+            if meanwhile == "the places" { $0.focusedOn = "places" }
+        }
+        let executor = ActionExecutor(input: window.input, applications: FakeApplicationController(runningApplications: [window.reader.app]),
+                                      accessibility: window.reader, menuCommand: window)
+        let result = await executor.executeStep(step, approvedTarget: holder, approvedDropTarget: nil, approvedApplication: window.reader.app)
+        #expect((result.outcome == .success) == isTheSame, "\(result.outcome)")
+        #expect(window.input.recordedPrimitives() == (isTheSame ? [step.action].compactMap { if case let .press(combo) = $0 { .press(combo) } else { nil } } : []))
     }
 
     @Test("the name shown over the one chosen does not answer for one more", arguments: [["IMG_0412.jpg"], ["IMG_0413.jpg"], ["IMG_0412.jpg", "IMG_0413.jpg"]] as [Set<String>])

@@ -6568,7 +6568,7 @@ public actor SessionCoordinator {
         // person named themselves ("aperta delete") with nothing chosen before it is for the focus they left, which
         // the executor checks like any other key.
         var deletingKeyLanding: DeletingKeyGuard.Landing?
-        if case let .press(combo) = step.action, DeletingKeyGuard.deletes(combo),
+        if case let .press(combo) = step.action, DeletingKeyGuard.deletes(combo, on: currentObservation?.snapshot),
            turnSubject != nil || DeletingKeyGuard.needsSubject(step.origin) {
             func whereItLands(_ subject: ScreenElement) -> DeletingKeyGuard.Landing? {
                 currentObservation.flatMap {

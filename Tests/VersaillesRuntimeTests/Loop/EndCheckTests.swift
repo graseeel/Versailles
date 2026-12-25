@@ -84,11 +84,12 @@ struct EndCheckTests {
         #expect(doubt(.done, request, Self.did(.typeText(text: "oi", into: .element(ElementID(rawValue: "e1"))))) == nil, "a field that was named")
     }
 
-    private static let finder = AppRef(bundleID: "com.apple.finder", name: "Finder", pid: 99)
+    private static let fileManagers = [AppRef(bundleID: "com.apple.finder", name: "Finder", pid: 99), AppRef(bundleID: #"c:\windows\explorer.exe"#, name: "explorer", pid: 98)]
 
-    @Test("In the Finder a paste is of files: no field takes it, and the copy shows a moment later", arguments: ["copia esse arquivo e cola aqui", "copy this file and paste it here"])
-    func pastedInTheFinder(_ request: String) async throws {
-        var files = Self.screen([Self.element("e1", "relatorio.pdf", .group, raw: "AXOutline")], title: "Documentos", app: Self.finder)
+    @Test("In the file manager a paste is of files: no field takes it, and the copy shows a moment later",
+          arguments: ["copia esse arquivo e cola aqui", "copy this file and paste it here"], fileManagers)
+    func pastedInTheFileManager(_ request: String, _ app: AppRef) async throws {
+        var files = Self.screen([Self.element("e1", "relatorio.pdf", .group, raw: "AXOutline")], title: "Documentos", app: app)
         files.focusedElement = ElementID(rawValue: "e1")
         let folder = files, pasted = Self.did(try Self.keys("v"))
         #expect(doubt(.done, request, planned: folder, first: folder, now: folder, pasted, copied: true) == nil)

@@ -1116,7 +1116,8 @@ public struct ActionExecutor: Sendable {
                     try await confirmWritten(asked, into: written, before: field.value, typed: true))
             }
 
-        case let .press(combo) where combo.targetsFrontApplication:
+        // One that deletes an item goes only to that item, whatever the key: on Windows it may be Ctrl+D.
+        case let .press(combo) where combo.targetsFrontApplication && deletedItem == nil:
             guard let app = approvedApplication ?? approvedTarget?.app else {
                 throw TargetResolutionError.noApprovedApplication
             }
@@ -1136,7 +1137,7 @@ public struct ActionExecutor: Sendable {
 
         case let .press(combo):
             // The gate judged the control that has the focus: a key that acts on it goes to that one only.
-            let acts = Self.actsOnFocus(combo)
+            let acts = Self.actsOnFocus(combo) || deletedItem != nil
             let focused = try await confirmFocus(approvedTarget, sameElement: acts, forKey: true)
             try Task.checkCancellation()
             // Keystrokes go to whichever application is in front, not to the one that owns the element.

@@ -196,6 +196,46 @@ struct WindowsDialogsTests {
             guard case .block = await decision(action, on: run, said: "roda isso") else { Issue.record("\(line)"); continue }
         }
     }
+
+    // MARK: A file
+
+    @Test("Del and Ctrl+D ask in the words of Windows, and go when the person asked")
+    func deleting() async throws {
+        let app = app(Self.files, "explorer"), row = element("r", "convite.png", .row, in: "l", of: app, focused: true)
+        var chosen = row
+        chosen.isSelected = true
+        let snapshot = AccessibilitySnapshot(app: app, windowTitle: "Documentos", elements: [element("l", "Itens", .list, of: app), chosen], capturedAt: now, focusedElement: row.id)
+        for combo in [try KeyCombo(key: "forward-delete"), try KeyCombo(key: "delete", modifiers: [.command]), try KeyCombo(key: "d", modifiers: [.command]),
+                      try KeyCombo(key: "d", modifiers: [.control])] {
+            guard case let .confirm(request, evaluation, _, _) = await decision(.press(combo), on: snapshot, said: "abre a pasta de fotos") else {
+                Issue.record("\(combo)")
+                continue
+            }
+            #expect(request.summary.contains("convite.png") && (request.summary.contains("Lixeira") || request.summary.contains("Recycle Bin")), "\(request.summary)")
+            // The step is the one that came: only the reading of it changes.
+            #expect(request.step.action == .press(combo))
+            #expect(SpokenApproval.terms(for: request, evaluation: evaluation, given: []) == ["apagar"], "\(combo)")
+            #expect(DeletingKeyGuard.deletes(combo, on: snapshot, of: .windows))
+            // After the yes, it goes only if it is still that file.
+            #expect(ItemsToDelete(ActionStep(id: UUID(), action: .press(combo), origin: .planner), focus: row, told: nil, on: snapshot, of: .windows) != nil)
+        }
+    }
+
+    @Test("Ctrl+D deletes only where Windows deletes with it")
+    func controlD() throws {
+        let combo = try KeyCombo(key: "d", modifiers: [.command])
+        func screen(_ path: String, _ role: ElementRole, page: Bool = false) -> AccessibilitySnapshot {
+            var elements = [element("r", "Fatura", role, of: app(path), focused: true)]
+            if page { elements[0].rawRole = "AXWebArea" }
+            return AccessibilitySnapshot(app: app(path), windowTitle: "x", elements: elements, capturedAt: now)
+        }
+        let browser = #"c:\program files (x86)\microsoft\edge\application\msedge.exe"#
+        #expect(DeletingKeyGuard.deletes(combo, on: screen(Self.files, .row), of: .windows))
+        #expect(!DeletingKeyGuard.deletes(combo, on: screen(Self.files, .row), of: .mac))
+        #expect(!DeletingKeyGuard.deletes(combo, on: screen(browser, .group, page: true), of: .windows))
+        #expect(!DeletingKeyGuard.deletes(combo, on: nil, of: .windows))
+        #expect(!DeletingKeyGuard.deletes(try KeyCombo(key: "w", modifiers: [.command]), on: screen(Self.files, .row), of: .windows))
+    }
 }
 
 private extension StepGateDecision {

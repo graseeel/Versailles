@@ -49,6 +49,8 @@ final class LiveTreeAccessibilityReader: AccessibilityReader, @unchecked Sendabl
         var selectedText: Range<Int>?
         /// What a list says is chosen in it, by its key; one that is not here does not say.
         var choices: [String: ElementSelection] = [:]
+        /// Whether it can tell what has the focus in the window of an element, which is the whole tree here.
+        var tellsTheFocusBeside = false
     }
 
     let app: AppRef
@@ -180,6 +182,14 @@ final class LiveTreeAccessibilityReader: AccessibilityReader, @unchecked Sendabl
 
     func selection(in approved: ScreenElement) async -> ElementSelection? {
         withState { state in (state.pins[approved.id]?.key ?? state.handles[approved.id]).flatMap { state.choices[$0] } }
+    }
+
+    func focusedElementBeside(_ approved: ScreenElement) async throws -> ScreenElement? {
+        withState { state in
+            guard state.tellsTheFocusBeside, var element = state.nodes.first(where: { $0.key == state.focusedKey })?.element else { return nil }
+            (element.id, element.app, element.isFocused) = (ElementID(rawValue: "beside"), app, true)
+            return element
+        }
     }
 
     func changes(for app: AppRef?) -> AsyncStream<AccessibilityChange> {

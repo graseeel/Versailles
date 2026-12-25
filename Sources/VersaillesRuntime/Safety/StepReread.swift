@@ -23,7 +23,9 @@ public struct StepReread: Sendable, Hashable {
 
     /// Asks what `action` needs, which for most is nothing: a text or a list about to change, and the fields around a button that
     /// answers when the reading left something out.
-    public static func of(_ action: Action, on snapshot: AccessibilitySnapshot, with reader: any AccessibilityReader) async -> StepReread? {
+    public static func of(
+        _ action: Action, on snapshot: AccessibilitySnapshot, with reader: any AccessibilityReader, of system: HostSystem = .current
+    ) async -> StepReread? {
         switch action {
         case let .click(.element(id), .left, 1), let .performElementAction(id, "AXPress"):
             guard snapshot.truncated || snapshot.offscreenLeftOut == true, let button = snapshot.elements.first(where: { $0.id == id }),
@@ -32,7 +34,7 @@ public struct StepReread: Sendable, Hashable {
             guard fields.count >= StepSurroundingsReader.textFields(around: button, in: snapshot).count else { return nil }
             return StepReread(isSomethingWritten: fields.contains(where: StepSurroundingsReader.mayHoldADraft))
         case .press, .typeText:
-            guard let place = StepSurroundingsReader.holderOfTheSelection(action, in: snapshot) else { return nil }
+            guard let place = StepSurroundingsReader.holderOfTheSelection(action, in: snapshot, of: system) else { return nil }
             switch await reader.selection(in: place) {
             case let .items(count, first)?: return StepReread(selectedItems: .init(count: count, firstName: first, isNameHidden: true))
             case let .text(text)?:

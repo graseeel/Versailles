@@ -117,7 +117,7 @@ struct SessionCoordinatorR7Tests {
             await harness.coordinator.state == .error
         }
         #expect(failed, "coordinator stayed stuck in .listening after a voice failure")
-        let sawFailure = await collector.waitFor(timeout: .seconds(5).ceilingOnCI) { events in
+        let sawFailure = await collector.waitFor { events in
             events.contains { if case .failure = $0 { return true }; return false }
         }
         #expect(sawFailure)

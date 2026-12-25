@@ -65,7 +65,7 @@ struct AnswerByVoiceTests {
                 focusedApp: app, elementOwners: Dictionary(uniqueKeysWithValues: buttons.map { ($0.id, app) }), containsScreenReadText: true))
             observer = FakeObserver(snapshot: snapshot, reobserveHandler: { _, _ in read })
             screen = read
-            voice = FakeVoiceIO(speakDelay: reading ?? .zero)
+            voice = FakeVoiceIO(speakDelay: reading ?? .zero, waitClock: time.source)
             microphone = LeftMicrophone(base: audio)
             listener = StopOnlyListener(audioInput: microphone, recognizer: recognizer, names: { WakePhraseDetector(phrases: ["Versailles"]) },
                                         clock: time.source)

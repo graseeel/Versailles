@@ -109,7 +109,7 @@ struct NewItemPlaceTests {
     // MARK: - The time it takes
 
     private static func choose(_ mac: ItemMac, _ apps: [ItemMac.App], knowing titles: [Int32: String] = [:]) async -> (app: String?, titles: [Int32: String]) {
-        let chosen = await NewItemPlace(resolver: ItemMacCatalog(apps), listing: mac, probe: mac, timeSource: mac.clock)
+        let chosen = await NewItemPlace(resolver: ItemMacCatalog(apps), listing: mac, probe: mac, timeSource: mac.clock, system: .mac)
             .choose(.note, besides: ItemMac.browser.ref, knowing: titles)
         return (chosen.application?.displayName, chosen.titles)
     }

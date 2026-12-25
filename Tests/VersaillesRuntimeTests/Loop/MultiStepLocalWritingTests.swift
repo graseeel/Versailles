@@ -245,7 +245,7 @@ struct MultiStepLocalWritingTests {
             ),
             configuration: SessionCoordinatorConfiguration(
                 interruptedDisplayDuration: .milliseconds(50), confirmationTimeout: .milliseconds(200),
-                speakReplies: false
+                speakReplies: false, system: .mac
             ),
             applicationResolver: NotesCatalog(), timeSource: time
         )
@@ -374,7 +374,7 @@ struct MultiStepLocalWritingTests {
                 return system.hasPrefix("Escreva só o texto") ? writing : [.textDelta("done\n")]
             },
         ])
-        var engine = TurnRouterEngine(fastPath: FastPathEngine(appResolver: NotesCatalog()), generator: generator)
+        var engine = TurnRouterEngine(fastPath: FastPathEngine(appResolver: NotesCatalog(), system: .mac), generator: generator)
         // The fake model answers: the real 8 s first-text limit must not end that answer on a loaded machine.
         engine.textModelWait = TextModelWaitLimits(firstText: .seconds(60), betweenText: .seconds(60),
                                                    firstTextBeforeNewTry: .seconds(60))
@@ -776,7 +776,7 @@ struct MultiStepLocalWritingTests {
     }
 
     @Test func withoutATextModelTheLocalStepsStillRunAndThePillSaysWhatTheRestNeeds() async throws {
-        let engine = TurnRouterEngine(fastPath: FastPathEngine(appResolver: NotesCatalog()))
+        let engine = TurnRouterEngine(fastPath: FastPathEngine(appResolver: NotesCatalog(), system: .mac))
         let h = await harness(
             router: EngineRouter(engine: engine),
             initial: observation(app: notes, front: .external(notes), elements: [noteList(focused: true)], generation: 1),
@@ -897,7 +897,7 @@ struct YouTubeInOpenedBrowserTests {
             .textDelta(planner),
             .finished(GenerationUsage(model: "muse-ember-1.1", inputTokens: 0, outputTokens: 1, total: .zero)),
         ])
-        let engine = TurnRouterEngine(fastPath: FastPathEngine(appResolver: BrowserCatalog()), generator: generator)
+        let engine = TurnRouterEngine(fastPath: FastPathEngine(appResolver: BrowserCatalog(), system: .mac), generator: generator)
         let executor = URLApplicationExecutor()
         let browser = observation(app: ardia, front: .external(ardia), elements: [], generation: 2)
         let observer = ScriptedObserver(
@@ -910,7 +910,8 @@ struct YouTubeInOpenedBrowserTests {
                 voice: FakeVoiceIO(), overlay: LoopFakeOverlay(), journal: ActionJournal(), eventBus: EventBus()
             ),
             configuration: SessionCoordinatorConfiguration(
-                interruptedDisplayDuration: .milliseconds(50), confirmationTimeout: .milliseconds(200), speakReplies: false
+                interruptedDisplayDuration: .milliseconds(50), confirmationTimeout: .milliseconds(200), speakReplies: false,
+                system: .mac
             ),
             applicationResolver: BrowserCatalog()
         )
@@ -1005,7 +1006,7 @@ struct CloseByNameTests {
             .textDelta("done\n"),
             .finished(GenerationUsage(model: "m", inputTokens: 0, outputTokens: 1, total: .zero)),
         ])
-        let engine = TurnRouterEngine(fastPath: FastPathEngine(appResolver: catalog), generator: generator)
+        let engine = TurnRouterEngine(fastPath: FastPathEngine(appResolver: catalog, system: .mac), generator: generator)
         let opened = catalog.opened
         let executor = FakeStepExecutor(customHandler: { step in
             let result: AppRef? = if case .openApplication = step.action { opened } else { nil }
@@ -1025,7 +1026,7 @@ struct CloseByNameTests {
             ),
             configuration: SessionCoordinatorConfiguration(
                 interruptedDisplayDuration: .milliseconds(50), confirmationTimeout: .milliseconds(200),
-                speakReplies: false
+                speakReplies: false, system: .mac
             ),
             applicationResolver: catalog
         )
@@ -1093,7 +1094,7 @@ struct CloseByNameTests {
         catalog.isRunning = false
         let result = await run("fecha a calculadora", catalog: catalog)
         #expect(result.steps.isEmpty, "\(result.steps.map(\.action))")
-        let fast = FastPathEngine(appResolver: catalog).evaluate(
+        let fast = FastPathEngine(appResolver: catalog, system: .mac).evaluate(
             transcript: typed("fecha a calculadora"), sessionOpen: true, snapshot: nil, lastActionLine: nil)
         let said = fast.clarification.map { SpokenMessages.clarification($0, preferredLanguages: ["pt-BR"]) }
         #expect(said == "O app “Calculadora” não está aberto.")

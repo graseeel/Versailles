@@ -37,7 +37,7 @@ struct AppCommandsTests {
         _ text: String, apps: Apps = Apps(), front: AppRef? = browser, last: String? = nil
     ) -> FastPathDecision {
         let now = Date()
-        return FastPathEngine(appResolver: apps).evaluate(
+        return FastPathEngine(appResolver: apps, system: .mac).evaluate(
             transcript: Transcript(id: UUID(), text: text, isFinal: true, locale: "pt-BR", startedAt: now,
                                    updatedAt: now, providerID: FastPathEngine.typedProviderID),
             sessionOpen: true,

@@ -100,7 +100,7 @@ private func canonicalizeExpected(_ line: String) -> String {
     let cases = try loadCorpus()
     #expect(cases.count == 262, "corpus mudou: \(cases.count) casos (esperado 262)")
 
-    let engine = FastPathEngine(config: .default)
+    let engine = FastPathEngine(config: .default, system: .mac)
     var failures: [String] = []
     for (index, c) in cases.enumerated() {
         let sessionOpen = c.context?.sessionOpen ?? false
@@ -151,7 +151,7 @@ private func canonicalizeExpected(_ line: String) -> String {
 }
 
 @Test func fastPathHandlesPartialStopAndBareWake() {
-    let engine = FastPathEngine(config: .default)
+    let engine = FastPathEngine(config: .default, system: .mac)
     let partial = engine.evaluate(
         transcript: Transcript(id: UUID(), text: "para", isFinal: false, locale: "pt-BR", startedAt: Date(), updatedAt: Date(), providerID: "test"),
         sessionOpen: true, snapshot: nil, lastActionLine: nil)
@@ -165,7 +165,7 @@ private func canonicalizeExpected(_ line: String) -> String {
 }
 
 @Test func fastPathDoesNotExecuteOnCitationOrSideTalk() {
-    let engine = FastPathEngine(config: .default)
+    let engine = FastPathEngine(config: .default, system: .mac)
     for text in [
         "ele disse 'para!' bem alto no meio da rua",
         "para onde fica o café?",
@@ -181,7 +181,7 @@ private func canonicalizeExpected(_ line: String) -> String {
 }
 
 @Test func fastPathCompositeAndQuantifiedGoToPlannerOrDecision() {
-    let engine = FastPathEngine(config: .default)
+    let engine = FastPathEngine(config: .default, system: .mac)
     let composite = engine.evaluate(
         transcript: Transcript(id: UUID(), text: "abre o Safari e digita voos para Lisboa", isFinal: true, locale: "pt-BR", startedAt: Date(), updatedAt: Date(), providerID: "test"),
         sessionOpen: true, snapshot: nil, lastActionLine: nil)
@@ -194,7 +194,7 @@ private func canonicalizeExpected(_ line: String) -> String {
 
 @Test func fastPathStopsOnRepeatedPoliteLeadIns() {
     // F-R1: repeated politeness lead-ins (STT stutter) still stop immediately.
-    let engine = FastPathEngine(config: .default)
+    let engine = FastPathEngine(config: .default, system: .mac)
     for text in ["please please stop", "por favor por favor para"] {
         let d = engine.evaluate(
             transcript: Transcript(id: UUID(), text: text, isFinal: false, locale: "pt-BR", startedAt: Date(), updatedAt: Date(), providerID: "test"),

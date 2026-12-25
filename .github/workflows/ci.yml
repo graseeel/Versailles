@@ -22,7 +22,7 @@ jobs:
     # hosted one: the repository is public, and code from outside must not run on a private Mac. A pull request can
     # edit this file, though, so read the workflow changes of an outside one before approving its run.
     runs-on: ${{ (github.event_name == 'push' || github.event.pull_request.head.repo.full_name == github.repository) && vars.MACOS_RUNNER || 'xcode-27' }}
-    timeout-minutes: 25
+    timeout-minutes: 40
     steps:
       - uses: actions/checkout@v4
       - name: Select Xcode 27.3

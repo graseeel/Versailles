@@ -66,14 +66,20 @@ struct SecondReaderTests {
             await controller.settleForTesting()
         }
         /// Speaks until there is a recognizer for it.
-        func speak() async -> ScriptedWakeRecognizer.Session {
+        nonisolated func speak() async throws -> ScriptedWakeRecognizer.Session {
+            let listener = await controller.listenerForTesting
             let before = recognizer.sessions.value.count
             await waitWhile {
-                audio.say(level: 0.3)
-                clock.advance(by: .milliseconds(20))
-                return recognizer.sessions.value.count == before
+                guard recognizer.sessions.value.count == before else { return false }
+                if await listener?.state != .recognizing {
+                    audio.say(level: 0.3)
+                    clock.advance(by: .milliseconds(20))
+                }
+                return true
             }
-            return recognizer.sessions.value[before]
+            let session = recognizer.sessions.value.dropFirst(before).first
+            if session == nil { await turnOff() }
+            return try #require(session, "The voice did not start a new recognition session")
         }
     }
 
@@ -110,10 +116,10 @@ struct SecondReaderTests {
         await bench.turnOff()
     }
 
-    @Test func throughTheListening() async {
+    @Test func throughTheListening() async throws {
         bench.answers.value = "Versailles, abre o Safari."
         await bench.turnOn()
-        let session = await bench.speak()
+        let session = try await bench.speak()
         session.hear("Versailles, abre um", isFinal: false)
         await waitWhile { bench.shown.isEmpty }
         session.hear("Versailles, abre um app")
@@ -154,7 +160,7 @@ struct SecondReaderTests {
     func aMention(second: String, asked: [String?]) async throws {
         bench.answers.value = second
         await bench.turnOn()
-        let session = await bench.speak()
+        let session = try await bench.speak()
         session.hear("Versailles", isFinal: false)
         await waitWhile { bench.shown.isEmpty }
         #expect(bench.prepared.value <= 1)
@@ -183,10 +189,10 @@ struct SecondReaderTests {
     @Test("no name written, through the listening: only the name read by the second one opens the app", arguments: [
         ("Versailles, abre o Safari.", ["abre o Safari."]), ("Nessa abre o Safari.", []), ("Abre o Safari.", []), ("Versailles.", []),
     ])
-    func theNameWrittenAsSomethingElse(second: String, asked: [String]) async {
+    func theNameWrittenAsSomethingElse(second: String, asked: [String]) async throws {
         bench.answers.value = second
         await bench.turnOn()
-        let session = await bench.speak()
+        let session = try await bench.speak()
         session.hear("Nessa abre", isFinal: false)
         try? await Task.sleep(for: .milliseconds(20))
         #expect(bench.prepared.value == 0 && bench.reads.value.isEmpty, "nothing is loaded before the end")

@@ -38,18 +38,33 @@ jobs:
         run: ./scripts/test.sh
 
   linux-portable:
-    name: Linux portable build and tests
+    name: Linux portable build and tests (${{ matrix.shard }} of 4)
+    # Compiling the tests is most of the work, so each machine compiles and runs only its part of them.
+    # scripts/test-shard.pl divides the test files: each belongs to exactly one part, and all parts must pass.
+    strategy:
+      fail-fast: false
+      matrix:
+        shard: [1, 2, 3, 4]
     # Same idea as `MACOS_RUNNER`: the repository variable `LINUX_RUNNER` sends this job to another runner, today a
     # throwaway BoxLite box (`boxlite-4vcpu-16gbmem-40gbdisk`; one compiler process alone takes more than 8 GB).
     # Without it, and always for a fork, the job runs on GitHub. Deleting the variable is the way back.
     runs-on: ${{ (github.event_name == 'push' || github.event.pull_request.head.repo.full_name == github.repository) && vars.LINUX_RUNNER || 'ubuntu-latest' }}
     timeout-minutes: 25
     container: swift:6.4
+    env:
+      # Same limit as scripts/test.sh, and for the same reason.
+      SWT_EXPERIMENTAL_MAXIMUM_PARALLELIZATION_WIDTH: 64
     steps:
       - uses: actions/checkout@v4
       - name: Check portable imports
+        if: matrix.shard == 1
         run: ./scripts/check-portable.sh
+      - name: Keep the tests of this part
+        id: shard
+        run: ./scripts/test-shard.pl ${{ matrix.shard }}/4 >> "$GITHUB_OUTPUT"
+      # One target at a time: one that imports another without declaring it only fails while the other is not built yet.
       - name: Build portable targets
+        if: matrix.shard == 1
         run: |
           swift build --target VersaillesCore
           swift build --target VersaillesProviders
@@ -57,5 +72,20 @@ jobs:
           swift build --target VersaillesRuntime
           swift build --target VersaillesTestSupport
           swift build --target versailles-mcp
+      # Once in about a thousand calls SwiftPM itself crashes on Linux while planning (signal 11 in libdispatch), and the
+      # shell sees 139. Only that is tried again: a compile error exits with 1.
+      - name: Build the tests of this part
+        run: |
+          code=0; swift build --build-tests || code=$?
+          if [ "$code" -eq 139 ]; then code=0; swift build --build-tests || code=$?; fi
+          exit "$code"
+      - name: Check that no test was left out
+        env:
+          EXPECTED: ${{ steps.shard.outputs.tests }}
+        run: |
+          swift test list --skip-build > "$RUNNER_TEMP/tests.txt"
+          found=$(grep -c '^Versailles' "$RUNNER_TEMP/tests.txt" || true)
+          echo "$found tests built, at least $EXPECTED expected"
+          [ "$found" -ge "$EXPECTED" ]
       - name: Test portable targets
         run: swift test

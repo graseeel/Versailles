@@ -157,7 +157,7 @@ public final class WindowsInvocation: @unchecked Sendable {
         keys?.closed()
         limits?.ends()
         host.hideInvocation()
-        Task { await assembly.endListening() }
+        Task { await assembly.closeTheRequest() }
     }
 
     private func nobodyUsedIt(_ ending: UnusedInvocation.Ending) {

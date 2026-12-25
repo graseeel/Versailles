@@ -515,7 +515,8 @@ extension WindowsSessionAssembly {
         // A held shortcut already opened it on key down. A plain invocation may still be waiting for the first session.
         let opening = !held && hearsSpeech ? Task { await listening.openAhead(WindowsHoldToTalk.inputOfARequest) } : nil
         await ensureSession()
-        await endListening()
+        // Only what listens: a request under way keeps its conversation.
+        if await currentSession()?.state == .listening { await endListening() }
         let state = await currentSession()?.state, isReadingAloud = await currentSession()?.isReadingAloud ?? false
         guard state?.isResting == true || isReadingAloud, hearsSpeech else {
             await opening?.value
@@ -592,14 +593,21 @@ extension WindowsSessionAssembly {
 
     /// The person types instead, or closed the bar: the microphone closes, and nothing is told to be interrupted.
     public func endListening() async {
-        guard let session = currentSession(), await session.state == .listening else { return }
+        // Before the session is asked: with a part of a sentence running it does not listen, and would once the part is done.
         stateLock.withLock { voiceState.called }?.endConversation()
+        guard let session = currentSession(), await session.state == .listening else { return }
         await session.endListening()
+    }
+
+    /// The bar closed, by hand or by itself: what runs of a sentence still being said stops too, as on the Mac.
+    func closeTheRequest() async {
+        await endListening()
+        await stateLock.withLock { voiceState.called }?.live?.leave()
     }
 
     /// The microphone closes by itself, and the pill says why when there is something to say. Not over what came meanwhile.
     func closeUnused(_ why: String?) async {
-        await endListening()
+        await closeTheRequest()
         guard let why, await currentSession()?.state == .idle else { return }
         await overlay.show(state: .interrupted, detail: why)
     }

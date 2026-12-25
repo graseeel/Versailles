@@ -8,7 +8,7 @@ import WinSDK
 @testable import VersaillesWindows
 
 /// A window of this test, over the others, that writes down what the mouse and the keyboard bring it.
-private final class TouchedWindow: @unchecked Sendable {
+final class TouchedWindow: @unchecked Sendable {
     struct Heard { var message: UINT, wide: WPARAM, long: LPARAM }
 
     nonisolated(unsafe) private static var byHandle: [Int: TouchedWindow] = [:]

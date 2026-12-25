@@ -3560,8 +3560,22 @@ void versailles_win_ui_let_input_through(void) {
     UiEngine* e = g_engine;
     if (!e || !e->pillHwnd) return;
     setInputThrough(e, true);
-    // ponytail: a person's click on "Parar" in these 400 ms also goes through; Esc twice still stops.
     postCommand(e, [e] { SetTimer(e->pillHwnd, IDT_INPUT_BACK, 400, nullptr); });
+}
+
+int versailles_win_ui_takes_press(double x, double y, int is_main_button) {
+    UiEngine* e = g_engine;
+    // Windows chose who gets it before this is asked: with the mouse going through, the program below. Taking the mouse back is too late.
+    if (!e || !(GetWindowLongPtrW(e->pillHwnd, GWL_EXSTYLE) & WS_EX_TRANSPARENT) || !versailles_win_ui_is_own_point(e, x, y)) return 0;
+    postCommand(e, [e, is_main_button, at = POINT{static_cast<LONG>(x), static_cast<LONG>(y)}]() mutable {
+        setInputThrough(e, false);
+        if (!is_main_button) return;
+        HWND pressed = PtInRect(&e->microphoneScreenRect, at) ? e->microphoneHwnd : e->pillHwnd;
+        ScreenToClient(pressed, &at);
+        // A question still takes no answer from here: this is not the hand itself (`fromTheHand`).
+        SendMessageW(pressed, WM_LBUTTONDOWN, MK_LBUTTON, MAKELPARAM(at.x, at.y));
+    });
+    return 1;
 }
 
 int versailles_win_ui_is_own_point(void* handle, double x, double y) {

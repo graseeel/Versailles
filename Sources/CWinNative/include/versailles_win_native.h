@@ -318,6 +318,9 @@ void versailles_win_ui_overlay_hide(void* handle);
 // right before each. The pill takes the mouse again 400 ms after the last call. Without a UI it does nothing.
 void versailles_win_ui_let_input_through(void);
 int versailles_win_ui_is_own_point(void* handle, double x, double y);
+// Asked in the mouse hook, for each press of the person's hand and never for one of the agent. 1: it is on the pill or on the microphone
+// while the mouse goes through them. They take it, "Parar" too, and the hook must give it to nobody else.
+int versailles_win_ui_takes_press(double x, double y, int is_main_button);
 
 // focus_voice: the bar shows the listening itself, unless a request is under way.
 void versailles_win_ui_show_invocation(void* handle, int focus_voice);

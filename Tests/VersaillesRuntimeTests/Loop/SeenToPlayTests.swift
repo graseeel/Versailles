@@ -31,6 +31,23 @@ struct SeenToPlayTests {
         #expect(!isSeen(screen([element("f", .button, "Pausar", subrole: ScreenElement.floatingPlayerSubrole)]), since: screen([])), "a floating video is of another tab")
     }
 
+    @Test("on a page that opened, the button of its own video, and not of another beside it")
+    func mainVideo() {
+        func box(_ id: String, _ role: ElementRole, _ label: String, _ frame: Rect) -> ScreenElement {
+            ScreenElement(id: ElementID(rawValue: id), role: role, rawRole: "AXGroup", label: label, frame: frame, isEnabled: true, app: Self.app)
+        }
+        let video = box("v", .group, "Player de vídeo", Rect(x: 100, y: 100, width: 800, height: 450)), before = screen([], title: "Lista")
+        let play = box("p", .button, "Reproduzir", Rect(x: 120, y: 510, width: 30, height: 26)), pause = box("p", .button, "Pausar", Rect(x: 120, y: 510, width: 30, height: 26))
+        let other = box("o", .button, "Pausar", Rect(x: 1_000, y: 200, width: 30, height: 26))
+        #expect(isSeen(screen([video, pause]), since: before))
+        #expect(!isSeen(screen([video, other]), since: before))
+        #expect(!isSeen(screen([video, play, other]), since: before))
+        #expect(PlaybackRequest.isSeenStopped(on: screen([video, play, other])))
+        // What moves beside a video that waits for its press is of the other.
+        let one = [video, play, other, element("t", .staticText, "0:03 / 0:30")], next = [video, play, other, element("t", .staticText, "0:04 / 0:30")]
+        #expect(!isSeen(screen(next, at: 1), since: before, earlier: screen(one)))
+    }
+
     @Test("a time or a bar that goes on between two readings", arguments: [
         ("0:27 / 2:00", "0:28 / 2:00"), ("0:27", "0:28"), ("3 de 120 s", "4 de 120 s"), ("-1:53", "-1:52"), ("1:02:03", "1:02:04"),
         ("Faltam 1:53", "Faltam 1:52"), ("Tempo decorrido 0:07", "Tempo decorrido 0:08"),

@@ -5,6 +5,14 @@ import VersaillesRuntime
 
 /// What Settings and the setup ask of the session, and what it tells them.
 extension WindowsSessionAssembly {
+    /// The request of the setup's test, the whole way: the router, the gate and Calculator open.
+    func openCalculator() async -> CalculatorDemoResult {
+        await ensureSession()
+        // A request under way is the person's: this one does not stop it.
+        guard let session = currentSession(), [.idle, .interrupted, .error].contains(await session.state) else { return .actionDidNotRun }
+        return await CalculatorDemoResult.running(OnboardingStrings.demoCommand(locale: .system()), using: session, journal: journal)
+    }
+
     /// Before the microphone: with nothing to understand it, or nothing to open, it would only end in "listening was interrupted".
     func whyItCannotHear() async -> VoiceTrouble? {
         let hasVoice = hearsSpeech

@@ -5,12 +5,15 @@ import VersaillesRuntime
 /// What the Shortcut page remembers: the one in force, and why the last one recorded is not.
 struct ShortcutPageState {
     var inForce: WindowsShortcut?, problem: String?
+    /// The request that opens Calculator, while it runs, and how the last one ended.
+    var test: Task<Void, Never>?, tested: CalculatorDemoResult?
 }
 
 /// Shortcut: the keys that call it.
 extension WindowsSettings {
     func takeShortcut(_ id: String, _ value: String) -> Taken {
         switch id {
+        case "shortcut.test": testCalculator()
         case "shortcut.record": record(value)
         case "shortcut.restore":
             shortcut.problem = nil
@@ -29,7 +32,22 @@ extension WindowsSettings {
         shortcut.inForce = ([savedShortcut].compactMap { $0 }.filter { $0.refusal() == nil } + WindowsShortcut.factory).first(where: isMine)
     }
 
-    func closeShortcut() { shortcut.problem = nil }
+    func closeShortcut() {
+        shortcut.test?.cancel()
+        (shortcut.problem, shortcut.test, shortcut.tested) = (nil, nil, nil)
+    }
+
+    /// As on the Mac: a shortcut in force, and then the whole way of a request, up to Calculator open.
+    private func testCalculator() {
+        guard shortcut.inForce != nil, shortcut.test == nil else { return }
+        shortcut.tested = nil
+        shortcut.test = Task {
+            let result = await outside.openCalculator()
+            guard !Task.isCancelled else { return }
+            (shortcut.test, shortcut.tested) = (nil, result)
+            showChanges()
+        }
+    }
 
     private var savedShortcut: WindowsShortcut? { defaults.string(forKey: WindowsShortcut.defaultsKey).flatMap(WindowsShortcut.init) }
 
@@ -39,7 +57,7 @@ extension WindowsSettings {
     private func record(_ value: String) {
         // It has only begun: until the keys come the page stays as it is, or the window would make it again and give up on them.
         guard let pressed = WindowsShortcut(value) else { return }
-        shortcut.problem = nil
+        (shortcut.problem, shortcut.tested) = (nil, nil)
         if let refusal = pressed.refusal() ?? (isMine(pressed) ? nil : .taken) { return shortcut.problem = why(refusal, pressed) }
         shortcut.inForce = pressed
         if pressed == WindowsShortcut.factory[0] { defaults.removeObject(forKey: WindowsShortcut.defaultsKey) }
@@ -78,6 +96,19 @@ extension WindowsSettings {
         if saved != nil { lines.append(.button("shortcut.restore", text("Voltar ao padrão", "Restore the default"))) }
         // The saved one is not in force: another program took it since, or a new keyboard writes with it.
         let problem = shortcut.problem ?? saved.flatMap { $0 == shortcut.inForce ? nil : why($0.refusal() ?? .taken, $0) }
-        return problem.map { lines + [.row(""), .status(.bad, $0)] } ?? lines
+        return (problem.map { lines + [.row(""), .status(.bad, $0)] } ?? lines) + testLines
+    }
+
+    private var testLines: [SettingsLine] {
+        let lines: [SettingsLine] = [
+            .row(text("Testar", "Try it"), text("Faz um pedido de verdade: abrir a Calculadora.", "Makes a real request: to open Calculator.")),
+            // On while it runs too, when it does nothing: off, the keyboard would have to leave it.
+            .button("shortcut.test", text("Testar abertura da Calculadora", "Test Opening Calculator"), enabled: shortcut.inForce != nil),
+        ]
+        if shortcut.test != nil { return lines + [.row(""), .status(.plain, text("Abrindo a Calculadora…", "Opening Calculator…"))] }
+        guard let tested = shortcut.tested else { return lines }
+        let problem = DemoFailurePresentation.message(for: tested, inSetup: false, preferredLanguages: languages)
+        return lines + [.row(""), problem.map { .status(.bad, $0) }
+            ?? .status(.ok, text("A Calculadora foi aberta pelo Versailles.", "Versailles opened Calculator."))]
     }
 }

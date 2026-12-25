@@ -54,3 +54,58 @@ import VersaillesTestSupport
         #expect(MacWords.found(in: said).isEmpty && !said.contains("Pular") && !said.contains("Skip"), "\(said)")
     }
 }
+
+/// The button of the Shortcut page.
+@Suite struct WindowsShortcutTestButtonTests {
+    private static func page(_ bench: Bench) async -> [SettingsLine] {
+        let page = await bench.settings.shortcutPage
+        return Array(page[page.firstIndex { $0.id == "shortcut.test" }!...])
+    }
+    private static let button = SettingsLine.button("shortcut.test", "Testar abertura da Calculadora")
+
+    @Test func thereHasToBeAShortcutInForce() async throws {
+        let bench = try Bench { [asked = Asked()] in
+            $0.setShortcut = { _, _ in false }
+            $0.openCalculator = { asked.note("opened"); return .succeeded }
+        }
+        defer { bench.end() }
+        await bench.settings.start()
+        #expect(await Self.page(bench) == [.button("shortcut.test", "Testar abertura da Calculadora", enabled: false)])
+        await bench.take("shortcut.test")
+        #expect(await bench.settings.shortcut.test == nil)
+    }
+
+    @Test(arguments: [
+        (CalculatorDemoResult.succeeded, SettingsLine.status(.ok, "A Calculadora foi aberta pelo Versailles.")),
+        (.actionFailed, .status(.bad, "A ação rodou, mas a Calculadora não abriu. Confira se ela está instalada e tente de novo.")),
+        (.actionDidNotRun, .status(.bad, "A ação não rodou. Tente de novo.")),
+    ] as [(CalculatorDemoResult, SettingsLine)])
+    func itSaysThatItIsOpeningAndThenHowItEnded(_ result: CalculatorDemoResult, _ says: SettingsLine) async throws {
+        let (answers, answer) = AsyncStream<CalculatorDemoResult>.makeStream(), opened = Asked()
+        let bench = try Bench { $0.openCalculator = { opened.note("opened"); return await answers.first { _ in true } ?? .actionDidNotRun } }
+        defer { bench.end() }
+        await bench.settings.start()
+        await bench.take("shortcut.test", "shortcut.test")
+        #expect(await Self.page(bench) == [Self.button, .row(""), .status(.plain, "Abrindo a Calculadora…")])
+        let test = await bench.settings.shortcut.test
+        answer.yield(result)
+        await test?.value
+        #expect(await Self.page(bench) == [Self.button, .row(""), says])
+        #expect(opened.take() == ["opened"], "one at a time")
+        await bench.take("shortcut.record\t6,120")
+        #expect(await Self.page(bench) == [Self.button], "of the shortcut before")
+    }
+
+    @Test func closingTheWindowForgetsIt() async throws {
+        let (answers, answer) = AsyncStream<CalculatorDemoResult>.makeStream()
+        let bench = try Bench { $0.openCalculator = { await answers.first { _ in true } ?? .actionDidNotRun } }
+        defer { bench.end() }
+        await bench.settings.start()
+        await bench.take("shortcut.test")
+        let test = await bench.settings.shortcut.test
+        await bench.take("window.closed")
+        answer.yield(.succeeded)
+        await test?.value
+        #expect(await Self.page(bench) == [Self.button])
+    }
+}

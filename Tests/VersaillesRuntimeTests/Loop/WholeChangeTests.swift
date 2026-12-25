@@ -89,8 +89,8 @@ struct WholeChangeTests {
     }
 
     @Test func whatIsSaidIsInBothLanguages() {
-        #expect(SpokenMessages.stoppedHalfway(preferredLanguages: ["pt-BR"]) == "Parei no meio da troca. ⌘Z traz o texto de antes.")
-        #expect(SpokenMessages.stoppedHalfway(preferredLanguages: ["en-US"]) == "I stopped halfway through. ⌘Z brings the old text back.")
-        #expect(["pt-BR", "en-US"].allSatisfy { !SpokenMessages.stoppedHalfway(isSpoken: true, preferredLanguages: [$0]).contains("⌘") })
+        #expect(SpokenMessages.stoppedHalfway(preferredLanguages: ["pt-BR"], on: .mac) == "Parei no meio da troca. ⌘Z traz o texto de antes.")
+        #expect(SpokenMessages.stoppedHalfway(preferredLanguages: ["en-US"], on: .mac) == "I stopped halfway through. ⌘Z brings the old text back.")
+        #expect(["pt-BR", "en-US"].allSatisfy { !SpokenMessages.stoppedHalfway(isSpoken: true, preferredLanguages: [$0], on: .mac).contains("⌘") })
     }
 }

@@ -29,7 +29,10 @@ public enum ConfiguredProviderType: String, CaseIterable, Hashable, Codable, Sen
     }
 
     /// Default display name for UI and diagnostics.
-    public var defaultDisplayName: String {
+    public var defaultDisplayName: String { defaultDisplayName(on: .current) }
+
+    /// The voice of the system itself has a name of its own only on a Mac.
+    public func defaultDisplayName(on system: HostSystem) -> String {
         switch self {
         case .jev: return "TypeSafe Jev"
         case .geminiDecision: return "Google Gemini Decisions"
@@ -37,7 +40,7 @@ public enum ConfiguredProviderType: String, CaseIterable, Hashable, Codable, Sen
         case .gemini: return "Google Gemini"
         case .anthropic: return "Anthropic"
         case .openAISpeech: return "OpenAI Speech"
-        case .apple: return "Apple Speech"
+        case .apple: return system == .mac ? "Apple Speech" : "System speech"
         case .chatGPTSubscription: return ChatGPTSubscriptionGenerator.Configuration.defaultDisplayName
         case .claudeCodeSubscription: return ClaudeCodeGenerator.Configuration.defaultDisplayName
         }
@@ -471,12 +474,13 @@ public extension ConfiguredProvider {
     static func appleSpeech(
         model: String = "apple-speech",
         priority: Int = 100,
-        enabled: Bool = true
+        enabled: Bool = true,
+        on system: HostSystem = .current
     ) -> ConfiguredProvider {
         ConfiguredProvider(
             id: ProviderID(rawValue: "apple-speech"),
             type: .apple,
-            displayName: "Apple Speech",
+            displayName: ConfiguredProviderType.apple.defaultDisplayName(on: system),
             capabilities: [.speechToText, .streamingSpeechToText, .audioInput],
             priority: priority,
             enabled: enabled,

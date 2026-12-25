@@ -1,4 +1,5 @@
 import Foundation
+import VersaillesCore
 import VersaillesPlatform
 
 /// Speech-to-text options presented during Soto-style voice onboarding.
@@ -181,6 +182,7 @@ public struct SpeechRecommendation: Hashable, Codable, Sendable {
     ///   2. Otherwise, if macOS 26+ -> Apple Speech (built-in, lighter on 8 GB / Intel / <8 GB Macs).
     ///   3. Otherwise, if Parakeet is supported (Apple Silicon + ANE + ≥7.5 GiB) -> Parakeet local.
     ///   4. Otherwise -> Cloud BYOK.
+    /// On Windows there is no Apple voice and the local model runs on the processor: Parakeet with ≥7.5 GiB, else Cloud BYOK.
     public static func recommend(
         for hardware: HardwareInfo,
         locale: OnboardingLocale = .ptBR,
@@ -190,17 +192,18 @@ public struct SpeechRecommendation: Hashable, Codable, Sendable {
         let roundedGB = Int(memoryGB.rounded())
         let osNameLower = hardware.osName.lowercased()
         let isMacOS = osNameLower.contains("mac") || osNameLower.contains("darwin")
+        let system: HostSystem = osNameLower.contains("windows") ? .windows : .mac
         let supportsAppleSpeech = isMacOS && hardware.osVersion.major >= appleSpeechMinimumMacOSMajor
         let isAppleSiliconWithANE = hardware.hasNeuralEngine && hardware.architecture.lowercased().contains("arm64")
         let hasSufficientMemoryForParakeet = memoryGB >= parakeetMinimumMemoryGiB
         let hasComfortableMemoryForParakeet = memoryGB >= parakeetRecommendedMemoryGiB
-        let supportsParakeet = isAppleSiliconWithANE && hasSufficientMemoryForParakeet
+        let supportsParakeet = (isAppleSiliconWithANE || system == .windows) && hasSufficientMemoryForParakeet
 
         let normalizedInstalledBytes = installedParakeetBytes.flatMap { $0 > 0 ? $0 : nil }
         let formattedInstalledSize = normalizedInstalledBytes.map { formatByteSize($0, locale: locale) }
 
         let recommended: SpeechEngineOption
-        if supportsParakeet && hasComfortableMemoryForParakeet {
+        if supportsParakeet && (hasComfortableMemoryForParakeet || system == .windows) {
             recommended = .parakeetLocal
         } else if supportsAppleSpeech {
             recommended = .appleSpeech
@@ -219,7 +222,8 @@ public struct SpeechRecommendation: Hashable, Codable, Sendable {
             supportsParakeet: supportsParakeet,
             roundedGB: roundedGB,
             formattedInstalledSize: formattedInstalledSize,
-            locale: locale
+            locale: locale,
+            on: system
         )
 
         let parakeetNote = OnboardingStrings.parakeetHardwareNote(
@@ -229,25 +233,26 @@ public struct SpeechRecommendation: Hashable, Codable, Sendable {
             chip: hardware.chip,
             roundedGB: roundedGB,
             formattedInstalledSize: formattedInstalledSize,
-            locale: locale
+            locale: locale,
+            on: system
         )
 
         let appleNote: String? = supportsAppleSpeech
             ? nil
-            : OnboardingStrings.appleSpeechUnavailableNote(locale: locale)
+            : OnboardingStrings.appleSpeechUnavailableNote(locale: locale, on: system)
 
         func badge(for option: SpeechEngineOption, available: Bool) -> String? {
             if recommended == option {
-                return OnboardingStrings.recommendedBadge(locale: locale)
+                return OnboardingStrings.recommendedBadge(locale: locale, on: system)
             }
             return available ? nil : OnboardingStrings.unavailableBadge(locale: locale)
         }
 
-        let options: [SpeechOptionDescriptor] = [
+        var options: [SpeechOptionDescriptor] = [
             SpeechOptionDescriptor(
                 option: .appleSpeech,
-                title: OnboardingStrings.speechOptionTitle(.appleSpeech, appleVoice: supportsAppleSpeech, locale: locale),
-                summary: OnboardingStrings.speechOptionSummary(.appleSpeech, appleVoice: supportsAppleSpeech, locale: locale),
+                title: OnboardingStrings.speechOptionTitle(.appleSpeech, appleVoice: supportsAppleSpeech, locale: locale, on: system),
+                summary: OnboardingStrings.speechOptionSummary(.appleSpeech, appleVoice: supportsAppleSpeech, locale: locale, on: system),
                 isRecommended: recommended == .appleSpeech,
                 isAvailableNow: supportsAppleSpeech,
                 badge: badge(for: .appleSpeech, available: supportsAppleSpeech),
@@ -255,8 +260,8 @@ public struct SpeechRecommendation: Hashable, Codable, Sendable {
             ),
             SpeechOptionDescriptor(
                 option: .parakeetLocal,
-                title: OnboardingStrings.speechOptionTitle(.parakeetLocal, appleVoice: supportsAppleSpeech, locale: locale),
-                summary: OnboardingStrings.speechOptionSummary(.parakeetLocal, appleVoice: supportsAppleSpeech, locale: locale),
+                title: OnboardingStrings.speechOptionTitle(.parakeetLocal, appleVoice: supportsAppleSpeech, locale: locale, on: system),
+                summary: OnboardingStrings.speechOptionSummary(.parakeetLocal, appleVoice: supportsAppleSpeech, locale: locale, on: system),
                 isRecommended: recommended == .parakeetLocal,
                 isAvailableNow: supportsParakeet,
                 badge: badge(for: .parakeetLocal, available: supportsParakeet),
@@ -264,14 +269,16 @@ public struct SpeechRecommendation: Hashable, Codable, Sendable {
             ),
             SpeechOptionDescriptor(
                 option: .cloudBYOK,
-                title: OnboardingStrings.speechOptionTitle(.cloudBYOK, appleVoice: supportsAppleSpeech, locale: locale),
-                summary: OnboardingStrings.speechOptionSummary(.cloudBYOK, appleVoice: supportsAppleSpeech, locale: locale),
+                title: OnboardingStrings.speechOptionTitle(.cloudBYOK, appleVoice: supportsAppleSpeech, locale: locale, on: system),
+                summary: OnboardingStrings.speechOptionSummary(.cloudBYOK, appleVoice: supportsAppleSpeech, locale: locale, on: system),
                 isRecommended: recommended == .cloudBYOK,
                 isAvailableNow: true,
                 badge: badge(for: .cloudBYOK, available: true),
                 note: nil
             ),
         ]
+        // A choice that cannot exist there is not offered at all.
+        if system == .windows { options.removeAll { $0.option == .appleSpeech } }
 
         let hardwareSummary = "\(hardware.chip) · \(hardware.architecture) · \(roundedGB) GB · \(hardware.osName) \(hardware.osVersion.major).\(hardware.osVersion.minor).\(hardware.osVersion.patch)"
         return SpeechRecommendation(

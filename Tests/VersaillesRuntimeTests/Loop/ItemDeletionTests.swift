@@ -603,7 +603,7 @@ struct ItemDeletionTests {
             await session.say("apaga esse lembrete")
             #expect(window.deleted == ["Dois"])
             let said = SpokenMessages.itemDeleted(.listed(by: ListWindow.reminders), name: "Dois", place: nil, canUndo: canUndo)
-            #expect(said.contains("⌘Z") == canUndo)
+            #expect(said.contains(HostSystem.current == .mac ? "⌘Z" : "Ctrl+Z") == canUndo)
             #expect(await session.shown.last { !$0.isEmpty } == said, "\(undo ?? "nada")")
         }
     }

@@ -14,7 +14,7 @@ struct VoiceProblemTests {
 
     @Test func everyProblemHasItsOwnShortSentenceInBothLanguages() {
         for languages in [["pt-BR"], ["en-US"]] {
-            let messages = Self.all.map { $0.message(preferredLanguages: languages) }
+            let messages = Self.all.map { $0.message(preferredLanguages: languages, on: .mac) }
             #expect(Set(messages).count == messages.count)
             for message in messages {
                 #expect(message.count <= 130, "\(message)")
@@ -47,8 +47,8 @@ struct VoiceProblemTests {
             ("en-US", "“Apple + Parakeet” needs the Parakeet model. Download it in Settings or pick another voice.",
              "The Parakeet model is not ready on this Mac. Download it in Settings or pick another voice."),
         ] {
-            #expect(problem.message(preferredLanguages: [language], appleVoice: true) == both)
-            #expect(problem.message(preferredLanguages: [language], appleVoice: false) == alone)
+            #expect(problem.message(preferredLanguages: [language], appleVoice: true, on: .mac) == both)
+            #expect(problem.message(preferredLanguages: [language], appleVoice: false, on: .mac) == alone)
         }
     }
 

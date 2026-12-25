@@ -134,16 +134,18 @@ struct WindowsSessionPortsTests {
         let bench = try await SessionBench([.jev(), .anthropic()])
         await bench.assembly.ensureSession()
         let step = ActionStep(id: UUID(), action: .typeText(text: "frase inventada", into: nil), origin: .planner)
-        await bench.assembly.eventBus.publish(.stepFinished(step, .failed(reason: "no window")))
-        await bench.assembly.eventBus.publish(.failure(.http(status: 418, bodyPreview: "corpo inventado")))
+        // The record outlives a run: only what this one marked counts.
+        let run = Int.random(in: 1_000...999_999)
+        await bench.assembly.eventBus.publish(.stepFinished(step, .failed(reason: "no window \(run)")))
+        await bench.assembly.eventBus.publish(.failure(.http(status: run, bodyPreview: "corpo inventado")))
         let file = FailureLogStore.defaultDirectory().appendingPathComponent(TraceLogFile.activeFilename)
         var written = ""
-        while !written.contains("session failure kind=http-418"), !Task.isCancelled {
+        while !written.contains("session failure kind=http-\(run)"), !Task.isCancelled {
             try await Task.sleep(for: .milliseconds(20))
             WindowsTrace.flush()
             written = (try? String(contentsOf: file, encoding: .utf8)) ?? ""
         }
-        #expect(written.contains("step failed action=type origin="))
+        #expect(written.contains("step failed action=type origin=planner reason=no window \(run)"))
         #expect(!written.contains("frase inventada") && !written.contains("corpo inventado"))
         await bench.assembly.stop()
     }

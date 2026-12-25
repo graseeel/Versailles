@@ -284,9 +284,17 @@ public final class RecentConversation: Sendable {
 
     // MARK: - Going on, with no model
 
+    /// What the next words may go on from: what this Mac kept, or the number the answer came to, whoever worked it out.
+    private static func thread(after exchange: Exchange?, locale: String) -> Thread? {
+        if let thread = exchange?.thread { return thread }
+        // A code read out loud, or asked for, is no amount.
+        guard let exchange, case let .answered(text) = exchange.outcome, !hasACode(exchange.said), !namesACode(exchange.said + " " + text) else { return nil }
+        return SpokenArithmetic.outcome(of: text, locale: locale).map { .sum($0) }
+    }
+
     /// What this Mac answers to words that only go on with the last exchange; nil when they do not, or not for sure.
     func answer(_ request: String, locale: String, now: ContinuousClock.Instant) async -> (text: String, thread: Thread)? {
-        switch exchanges(now: now).last?.thread {
+        switch Self.thread(after: exchanges(now: now).last, locale: locale) {
         case let .sum(value):
             guard let result = SpokenArithmetic.goOn(request, from: value, locale: locale) else { return nil }
             return (result.text, .sum(result.value))
@@ -300,7 +308,7 @@ public final class RecentConversation: Sendable {
 
     /// Whether `answer` may have something to say: no draft of the model is worth paying for then.
     func mayAnswer(_ request: String, locale: String, now: ContinuousClock.Instant) -> Bool {
-        switch exchanges(now: now).last?.thread {
+        switch Self.thread(after: exchanges(now: now).last, locale: locale) {
         case let .sum(value): SpokenArithmetic.goOn(request, from: value, locale: locale) != nil
         case let .clock(question, language): question.goOn(request).map { clock.places.isKnown($0, language: language) } ?? false
         case nil: false
@@ -471,8 +479,11 @@ public final class RecentConversation: Sendable {
             digits = max(digits, together)
         }
         let longest = words.filter { $0.allSatisfy(\.isNumber) }.map(\.count).max() ?? 0
-        let isNamed = !Set(TextNormalizer.words(TextNormalizer.normalize(request))).isDisjoint(with: ["codigo", "code", "pin", "protocolo"])
-        return max(longest, digits) >= 6 || most >= 4 || isNamed && (longest >= 3 || most >= 3)
+        return max(longest, digits) >= 6 || most >= 4 || namesACode(request) && (longest >= 3 || most >= 3)
+    }
+
+    private static func namesACode(_ text: String) -> Bool {
+        !Set(TextNormalizer.words(TextNormalizer.normalize(text))).isDisjoint(with: ["codigo", "code", "pin", "protocolo"])
     }
 
     /// A code read aloud to somebody: nothing but digits, written or said one by one, or three and more that end what "é" says; and the words

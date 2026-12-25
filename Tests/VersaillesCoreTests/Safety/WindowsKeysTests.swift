@@ -220,8 +220,8 @@ struct WindowsKeysTests {
         }
     }
 
-    /// D4: "vai pro fim da página" never asks "Apertar ⌘End?", in any flow, on either system.
-    @Test("going to the end or the start never asks, in any flow")
+    /// D4: "vai pro fim da página" does not ask "Apertar ⌘End?" in a page, a document or a conversation, on either system.
+    @Test("going to the end or the start does not ask in a page, a document or a conversation")
     func toTheEndOrStart() throws {
         for flows in [Set<SensitiveFlow>(), [.documentEditing], [.messaging]] {
             var target = Desk.file()

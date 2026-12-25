@@ -386,6 +386,29 @@ Vale para `person`, `caller` e `anyone`, em lugar comum e sem texto suspeito na 
 
 CPF, cartão, senha e conta de banco continuam bloqueados em todos os casos.
 
+### 6.12 No Windows (24/12/2026)
+
+As regras são as mesmas; o que muda é o nome das coisas. Antes de julgar, a trava troca a tecla pela do Mac que faz a mesma coisa no lugar em que ela cai (`KeyCombo.meaning(at:)`). O passo roda como veio, e a pergunta mostra a tecla que a pessoa conhece.
+
+| Tecla | Onde | Vale como |
+|---|---|---|
+| `Ctrl+D` e `Del` | Explorador de Arquivos; `Ctrl+D` também no e-mail e nas listas de arquivos de outro app, mas não em página nem em planilha | mandar para a Lixeira; dentro dela, apagar para sempre |
+| `Shift+Del` | fora de um texto (num texto, recorta) | apagar para sempre |
+| `Ctrl+-` | planilha, fora de um texto | apagar as linhas escolhidas; nos outros apps é o zoom |
+| `Alt+←` e `Alt+→` | qualquer lugar | sair da página; pergunta se há um campo preenchido em foco |
+| `Alt+S` e `Ctrl+Enter` | e-mail e conversa | enviar |
+| `Alt+F4` e `Ctrl+F4` | qualquer lugar | encerrar o app; fechar a aba ou a janela |
+| Backspace, `Enter` e `Alt+Enter` | num item do Explorador | voltar, abrir e ver as propriedades |
+| uma letra, com `Alt` ou sozinha | diálogo, instalador, menu aberto, janela que formata | um botão que ninguém sabe qual é: vale o que a janela faz |
+
+- **O item é conferido de novo na hora da tecla**, como no Mac, com `Del` e também com `Ctrl+D`: se outro item foi escolhido depois da pergunta, nada é apagado. A tecla que joga um arquivo fora é a `Del`; no Windows, `Ctrl+Backspace` apaga uma palavra.
+- **Nada é apertado nem escrito** no Controle de Conta de Usuário, no pedido de senha ou de PIN, na tela bloqueada, no SmartScreen, na Segurança do Windows, no “Abrir Arquivo - Aviso de Segurança” e em qualquer diálogo de um programa do próprio Windows que peça senha ou permissão. A janela de um programa que o Windows não deixa ler conta como uma dessas.
+- **Instalador** é o programa que se chama assim (`msiexec`, `setup`, `unins000`, um `.tmp`), ou o que roda de Downloads ou da pasta temporária e diz na janela que instala.
+- **O Painel de Controle** abre dentro do Explorador e segue a regra dos Ajustes do Sistema, como as Configurações, o `regedit` e o `mmc`.
+- **Disco:** no Gerenciamento de Disco e na janela “Formatar”, o que apaga é `permanentDelete`, também com `Enter`.
+- **A barra de endereço do Explorador e a janela Executar** rodam o que está escrito nelas e seguem a regra do Terminal. Ir para uma pasta deste computador não pergunta.
+- **Comandos que nunca rodam**, além dos da seção 5: os que baixam e executam (`iwr … | iex`, `mshta https:…`), o PowerShell codificado, `format`, `diskpart`, apagar a raiz de um disco, desligar o antivírus, o firewall ou o Controle de Conta, e copiar as senhas guardadas.
+
 ## 7. Regras de contaminação (taint)
 
 ### 7.1 O que marca a sessão como contaminada

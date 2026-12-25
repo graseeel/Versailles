@@ -322,13 +322,8 @@ public struct CommandGrammar: Sendable {
         }
         // "Suba mais para cima", "desce para baixo mais um pouco", "scroll further down": how much, around the way.
         words = withoutAmount(words)
-        let down: Bool?
-        switch Array(words) {
-        case []: down = nil
-        case ["pra", "baixo"], ["para", "baixo"], ["pro", "baixo"], ["abaixo"], ["down"]: down = true
-        case ["pra", "cima"], ["para", "cima"], ["pro", "alto"], ["acima"], ["up"]: down = false
-        default: return nil
-        }
+        let down = goesDown(words)
+        guard words.isEmpty || down != nil else { return nil }
         let goesDown: Bool
         if scrollDownVerbs.contains(verb) {
             guard down != false else { return nil }
@@ -342,6 +337,21 @@ public struct CommandGrammar: Sendable {
             return nil
         }
         return .scroll(target: .focused, dx: 0, dy: goesDown ? -400 : 400)
+    }
+
+    /// "Para baixo", "mais pra cima", "a bit further down": a scroll with its verb left out.
+    static func wayAlone(_ words: [String]) -> Action? {
+        let courtesy: Set<String> = ["por", "favor", "please", "agora", "now", "ai", "ok"]
+        let way = withoutAmount(ArraySlice(words.filter { !courtesy.contains($0) }))
+        return goesDown(way).map { .scroll(target: .focused, dx: 0, dy: $0 ? -400 : 400) }
+    }
+
+    private static func goesDown(_ way: ArraySlice<String>) -> Bool? {
+        switch Array(way) {
+        case ["pra", "baixo"], ["para", "baixo"], ["pro", "baixo"], ["abaixo"], ["down"]: true
+        case ["pra", "cima"], ["para", "cima"], ["pro", "alto"], ["acima"], ["up"]: false
+        default: nil
+        }
     }
 
     private static let scrollAmounts: [[String]] = [

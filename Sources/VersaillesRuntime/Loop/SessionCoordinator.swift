@@ -1358,7 +1358,10 @@ public actor SessionCoordinator {
     /// last step, which is over, unless a button that cancels is in front. At any other time it may be about such a button.
     private func isAStopNow(_ transcript: Transcript) async -> Bool {
         let normalized = TextNormalizer.normalize(transcript.text)
-        guard !hasWorkToStop else { return StopPhrases.isAboutWhatRuns(normalized: normalized) }
+        // "Hold on a second", "cancele isso": over sound, a video may have said it.
+        guard !hasWorkToStop else {
+            return StopPhrases.isAboutWhatRuns(normalized: normalized) || !transcript.mayBeTheLoudspeaker && StopPhrases.onlyStopsTheWork(transcript.text)
+        }
         let words = TextNormalizer.words(normalized)
         guard StopPhrases.asksOnlyToCancel(normalized: words.dropFirst(Addressing.lengthOfTheName(words)).joined(separator: " ")) else {
             return false
@@ -1450,7 +1453,7 @@ public actor SessionCoordinator {
         if !transcript.isFinal {
             // The draft starts from the words the final will be read as.
             let isAnswer = pendingConfirmation != nil || openQuestion != nil
-            await handlePartialTranscript(isAnswer ? transcript : FastPathEngine().withoutCourtesy(FastPathEngine().restored(transcript)))
+            await handlePartialTranscript(isAnswer ? transcript : FastPathEngine(appResolver: applicationResolver).asAnOrder(FastPathEngine().restored(transcript)))
             return
         }
 
@@ -1475,7 +1478,10 @@ public actor SessionCoordinator {
 
         // Words that answer it are for the assistant.
         let isUnaddressed = transcript.goesOn == .perhaps
-        var whichOne = isUnaddressed ? nil : answerToWhichOne(transcript)
+        // "Para baixo", said to a question, answers nothing: the page moves, and the question goes on waiting.
+        let way = isUnaddressed ? nil : FastPathEngine().wayAlone(in: transcript)
+        if let way, pendingConfirmation != nil { return await scrollUnderTheQuestion(way) }
+        var whichOne = isUnaddressed || way != nil ? nil : answerToWhichOne(transcript)
 
         // Stop and exact confirmation replies are handled before turn startup. The transcript
         // event is published in these branches here; for a new turn it is published inside the
@@ -1635,7 +1641,7 @@ public actor SessionCoordinator {
         // 3. Remaining stop phrases (e.g. "cancela", "pode parar") interrupt when no confirmation is pending.
         // Said to the model's question, "cancela" and "espera" drop the request: the turn says so and ends.
         // Words that may be for somebody else are no answer, and the question still waits for one.
-        let continuedQuestion = isUnaddressed ? nil : openQuestion.flatMap { asked -> OpenQuestion? in
+        let continuedQuestion = isUnaddressed || way != nil ? nil : openQuestion.flatMap { asked -> OpenQuestion? in
             let engine = FastPathEngine(appResolver: applicationResolver)
             if let offer = asked.offer, RecentConversation.isAnotherOrder(transcript, than: offer, with: engine) { return nil }
             return timeSource.now() < asked.expiresAt
@@ -1654,7 +1660,7 @@ public actor SessionCoordinator {
         }
 
         // M17: a request right after the model's question is its answer; the turn goes on with what was asked.
-        if !isUnaddressed { openQuestion = nil }
+        if !isUnaddressed, way == nil { openQuestion = nil }
 
         // "Resumo que está escrito aqui": from here on, the model and the safety gate read it as it was said. The answer to a
         // question stays as it was heard.
@@ -1664,8 +1670,9 @@ public actor SessionCoordinator {
             && dependencies.recentRequest.conversation.mayAnswer(transcript.text, locale: transcript.locale, now: timeSource.now())
         let heard = continuedQuestion == nil && !goesOn && whichOne == nil
             ? FastPathEngine().restored(said, inABrowser: applicationResolver?.isBrowserInFront()) : said
-        // "mais 10" right after a skip: from here on, the request is the whole one it stands for. "Por gentileza" is no part of it.
-        let transcript = whichOne?.transcript ?? (continuedQuestion != nil || pausesPlayer || goesOn ? heard : FastPathEngine().withoutCourtesy(
+        // "mais 10" right after a skip: from here on, the request is the whole one it stands for. "Por gentileza" is no part of an order that
+        // this Mac does by itself; anything else goes on as it was said.
+        let transcript = whichOne?.transcript ?? (continuedQuestion != nil || pausesPlayer || goesOn ? heard : FastPathEngine(appResolver: applicationResolver).asAnOrder(
             FastPathEngine().wholeRequest(heard, after: dependencies.recentRequest.line(now: timeSource.now())) ?? heard))
 
         // Only a new turn replaces the person's request: a "sim"/"não" to a confirmation, or a stop, is not a
@@ -6528,13 +6535,19 @@ public actor SessionCoordinator {
         var deletingKeyLanding: DeletingKeyGuard.Landing?
         if case let .press(combo) = step.action, DeletingKeyGuard.deletes(combo),
            turnSubject != nil || DeletingKeyGuard.needsSubject(step.origin) {
-            let landing = if let turnSubject {
+            func whereItLands(_ subject: ScreenElement) -> DeletingKeyGuard.Landing? {
                 currentObservation.flatMap {
                     DeletingKeyGuard.takesTextForAnItem(asked: currentRequestText, selectedIn: turnSelectedField, on: $0)
-                        ? nil : DeletingKeyGuard.landing(for: turnSubject, in: $0.snapshot)
+                        ? nil : DeletingKeyGuard.landing(for: subject, in: $0.snapshot)
                 }
-            } else {
-                await landingAsked(of: combo, isFirst: executedSteps == 0)
+            }
+            var landing = if let turnSubject { whereItLands(turnSubject) } else { await landingAsked(of: combo, isFirst: executedSteps == 0) }
+            // A reading with no time for the whole window may leave the item out: it is read once more before that is a refusal.
+            if landing == nil, let turnSubject, currentObservation?.snapshot.truncated == true, let again = try? await dependencies.observer.readNow() {
+                guard !Task.isCancelled, activeTurnGeneration == generation else { return .stopTurnInterrupted }
+                diagnose("deleting key held on half a screen; read again whole=\(!again.snapshot.truncated)")
+                currentObservation = again
+                landing = whereItLands(turnSubject)
             }
             guard !Task.isCancelled, activeTurnGeneration == generation else { return .stopTurnInterrupted }
             if landing == nil, let own = ownDeletion(insteadOf: step) {
@@ -6569,7 +6582,7 @@ public actor SessionCoordinator {
         let approvedDropTarget = underPoints[1]
         var gateContext = await makeGateContext(
             for: step,
-            resolvedElement: (deletingKeyLanding?.item ?? resolvedElement ?? pointHitElement(Self.preferredPointHit(in: pointHits)) ?? dragged[0])
+            resolvedElement: (deletingKeyLanding?.judged ?? resolvedElement ?? pointHitElement(Self.preferredPointHit(in: pointHits)) ?? dragged[0])
                 .map { ListItemName.named($0, in: currentObservation?.snapshot) },
             screenTextInPrompt: screenTextInPrompt,
             pointHits: pointHits
@@ -6713,7 +6726,8 @@ public actor SessionCoordinator {
             // A post has its own way to know that it is still the one asked about.
             let sending = question == nil ? askedAboutSending(step, asked, reasons: evaluation?.reasons ?? [], target: approvedTarget, context: gateContext) : nil
             async let hasChanged = watchFields(of: sending)
-            let dialog = dialogAsked(by: step, on: approvedTarget, in: gateContext.snapshot, isSending: sending != nil), askedAt = timeSource.now()
+            // What it deletes is found again by itself, below: the name that a gallery shows over the one chosen is no dialog that answers for it.
+            let dialog = deleted != nil ? nil : dialogAsked(by: step, on: approvedTarget, in: gateContext.snapshot, isSending: sending != nil), askedAt = timeSource.now()
             let outcome = if let sending, sending.message != nil, sending == approved { ConfirmationOutcome.approved } else {
                 await runConfirmation(
                     request: asked,
@@ -7593,6 +7607,23 @@ public actor SessionCoordinator {
         let context = await makeGateContext(for: step, resolvedElement: scroll.area, screenTextInPrompt: false)
         guard Self.isAllow(await dependencies.gate.evaluate(step: step, context: context)) else { return false }
         return await dependencies.executor.wheelReaches(scroll.area, at: wheel.point)
+    }
+
+    /// The page moves under the question on the screen: what it asks about may be further down. Judged as any scroll is, and no turn of its own.
+    private func scrollUnderTheQuestion(_ way: Action) async {
+        guard let turnID = activeTurnID, let observation = currentObservation else { return }
+        let step = ActionStep(
+            id: UUID(), action: way, origin: .fastPath,
+            provenance: TurnRouterEngine.provenance(for: way, snapshot: observation.snapshot, snapshotGeneration: observation.generation))
+        let surroundings = await dependencies.executor.pointerSurroundings()
+        guard !stepActsOnSuspiciousPage(step), let scroll = ScrollAreaChooser.choose(
+            in: observation.snapshot, surroundings: surroundings, lastClick: lastClickPoint, keeping: nil) else { return }
+        let context = await makeGateContext(for: step, resolvedElement: scroll.area, screenTextInPrompt: false)
+        guard Self.isAllow(await dependencies.gate.evaluate(step: step, context: context)), activeTurnID == turnID, pendingConfirmation != nil else { return }
+        let result = await dependencies.executor.executeStep(
+            step, approvedTarget: scroll.area, approvedDropTarget: nil, approvedApplication: context.focusedApp, openURLWith: nil, scrollPoint: scroll.point)
+        diagnose("scrolled under the question")
+        await dependencies.journal.record(step: step, outcome: result.outcome, duration: result.duration, effectApplied: result.effectApplied)
     }
 
     // MARK: - Safety refusal

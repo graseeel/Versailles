@@ -59,7 +59,7 @@ struct NameBeforeAnOrderTests {
     /// With or without a pause after the name.
     @Test("a request that this Mac does or answers to the last word is a call", arguments: [
         "página anterior", "aba quatro", "aba do YouTube", "dez segundos para frente", "ten more seconds", "favorita essa receita", "follow this account",
-        "tá, rola para baixo", "alright, scroll down", "dois mais dois", "15% de 80", "twelve times twelve",
+        "tá, rola para baixo", "alright, scroll down", "para baixo", "dois mais dois", "15% de 80", "twelve times twelve",
     ])
     func allOfItIsDoneHere(request: String) {
         for text in ["Versailles, " + request, "Versailles " + request] { #expect(calls(knowing, text), "\(text)") }

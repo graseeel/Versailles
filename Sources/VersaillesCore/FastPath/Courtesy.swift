@@ -2,20 +2,21 @@ import Foundation
 
 /// What is said only to be polite: "por gentileza", "se não for incômodo", "obrigado", "if you don't mind". It asks for nothing, and at the
 /// start or at the end of a request it changes nothing of what is asked. This is the one place that knows it, by how it is made and not by the
-/// sentence: the fast path reads every request without it.
+/// sentence. It is left out only to recognize an order that this Mac does by itself: the model and whoever writes get the sentence as it was
+/// said, because in "pede pra Ana me ligar quando puder" nobody here can tell the courtesy from the message.
 ///
 /// It is content in a request that carries a text ("escreve obrigado", "anota ligar quando puder"), where the words before lead to it ("manda
 /// um valeu") and where it is written as a name ("toca Thank You"). Said alone it is no request, and in the answer to a question it stays.
 public enum Courtesy {
     /// `text` without the courtesy it opens and closes with, as it was written. The same when there is none or it may be content.
     /// `name`: how many words in front are the assistant's name. `isWhole`: anything may be left, a word or what has no verb ("pausa, por
-    /// gentileza", "próxima aba, se puder"), for the grammar, which knows an order when it reads one.
-    public static func without(_ text: String, name: Int = 0, isWhole: Bool = false) -> String {
+    /// gentileza", "próxima aba, se puder"), for the grammar, which knows an order when it reads one. `keepsTheEnd`: only what it opens with.
+    public static func without(_ text: String, name: Int = 0, isWhole: Bool = false, keepsTheEnd: Bool = false) -> String {
         let said = LiveSpeechTokens(text), words = said.words
         guard words.count > name + 1 else { return text }
         var start = name, end = words.count
         while let length = opening(words[start..<end], isWhole: isWhole) { start += length }
-        if !carriesAText(said, start..<end) {
+        if !keepsTheEnd, !carriesAText(said, start..<end) {
             while let length = closing(said, start..<end, isWhole: isWhole) { end -= length }
             while let length = opening(words[start..<end], isWhole: isWhole) { start += length }
         }
@@ -58,6 +59,8 @@ public enum Courtesy {
         return (1...most).last { length in
             let said = words.prefix(length), next = words[words.startIndex + length]
             guard isWhole || opensARequest(words.dropFirst(length)) else { return false }
+            // "Se puder me manda o link": to whom it goes is of what is asked.
+            if toWhom.contains(said.last ?? ""), !["for", "excuse"].contains(said.dropLast().last ?? "") { return false }
             // "Obrigado por tudo", "valeu, para mim está bom".
             if let kind = kind(said) { return kind != .thanks || (isWhole || asksForSomething(words.dropFirst(length))) && !["para", "ve", "le", "me", "eu", "que", "como"].contains(next) }
             // "Você poderia fazer o favor de abrir", "me faz um favor, abre", "do me a favor and open", "would you be so kind as to open".
@@ -72,8 +75,8 @@ public enum Courtesy {
         guard range.count > 1, let length = (1...min(range.count - 1, longest)).last(where: { kind(words[(range.upperBound - $0)..<range.upperBound]) != nil }) else { return nil }
         let start = range.upperBound - length, kind = kind(words[start..<range.upperBound])
         let before = said.text[said.tokens[start - 1].range.upperBound..<said.tokens[start].range.lowerBound]
-        // "Pesquisa a frase: por favor": what a colon leads to is the thing itself.
-        if before.contains(":") { return nil }
+        // "Pesquisa a frase: por favor", "põe na nota: beijo, obrigado": what a colon leads to is the thing itself.
+        if before.contains(":") || kind != .plain && leadsToAText(said, range.lowerBound..<start) { return nil }
         if kind == .thanks, !isWhole, !asksForSomething(words[range.lowerBound..<start]) { return nil }
         if before.contains(where: ",;.!?–—…".contains) { return length }
         // "Um valeu", "o significado de por favor", "como se diz obrigado".
@@ -84,7 +87,14 @@ public enum Courtesy {
         // "Toca Thank You", "pesquisa receita quando der", "coloca no fim muito obrigado": with no pause it may be of what is asked.
         let isWritten = said.text[said.tokens[start].range].first?.isUppercase == true && said.text[said.tokens[range.lowerBound].range].last?.isUppercase != true
         guard !isWritten, !searching.contains(verb), !asking.contains(verb) else { return nil }
+        // "Toca a música obrigado", "apaga a frase quando puder": it is known by its words, and these may be the ones.
+        if knownByWords.contains(words[start - 1]), kind == .thanks || ActionVerbs.delete.contains(verb) { return nil }
         return kind == .clause || start - 1 > range.lowerBound && !quoting.contains(verb) ? length : nil
+    }
+
+    /// "Põe na nota: beijo", and not "às 15:30".
+    private static func leadsToAText(_ said: LiveSpeechTokens, _ range: Range<Int>) -> Bool {
+        range.dropLast().contains { said.text[said.tokens[$0].range.upperBound..<said.tokens[$0 + 1].range.lowerBound].contains(":") && Int(said.words[$0 + 1]) == nil }
     }
 
     /// Whether `words` start as a request: with an order, a wish, a question or the thing itself. "Tudo bem, obrigado" and "não, obrigado" are none.
@@ -118,6 +128,11 @@ public enum Courtesy {
     private static let plain: Set<String> = ["please", "pls", "plz", "pfv", "pfvr", "pf", "kindly"]
     private static let pairs: Set<[String]> = [["pretty", "please"], ["com", "licenca"], ["excuse", "me"]]
     private static let favors: Set<String> = ["favor", "favorzinho", "gentileza", "obsequio", "bondade", "caridade", "delicadeza"]
+    private static let toWhom: Set<String> = ["me", "te", "lhe", "lhes", "nos"]
+    private static let knownByWords: Set<String> = [
+        "frase", "expressao", "texto", "trecho", "titulo", "nome", "musica", "cancao", "faixa", "botao", "opcao",
+        "phrase", "sentence", "expression", "text", "title", "name", "song", "track", "button", "option",
+    ]
     private static let doing: Set<String> = ["faz", "faca", "fazer", "fazendo", "faria", "fazia", "fizer", "fizesse"]
     private static let beforeAFavor: Set<String> = [
         "voce", "vc", "ce", "tu", "o", "a", "um", "uma", "1", "senhor", "senhora", "pode", "poderia", "podia", "consegue", "me", "se", "can", "could", "would", "will", "you", "do", "be", "so", "please",

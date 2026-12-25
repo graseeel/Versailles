@@ -1720,6 +1720,7 @@ void syncMode(bool nextSetup, std::vector<Page>& pages) {
         }
         g->pages.swap(pages);
         updateSetupProgress(false);
+        SetWindowPos(g->page, HWND_TOP, 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE); // Tab visits page controls before footer buttons
         SetWindowTextW(g->page, g->pages[0].title.c_str());
         createControls();
         if (firstLoad) {

@@ -61,7 +61,10 @@ struct WindowsAgentTestTests {
     /// A folder of its own, a recording in it, and an app that touches nothing of the person's.
     private struct Bench {
         let folder = FileManager.default.temporaryDirectory.appendingPathComponent("versailles-teste-\(UUID().uuidString)", isDirectory: true)
-        let clock = JumpingClock(until: .seconds(4))
+        /// The room is quiet until the session listens (`speaks`): the recording goes by in a moment, and a microphone opened ahead of a
+        /// session that a busy computer makes slowly does not wait for ever.
+        let clock = JumpingClock(until: .zero)
+        func speaks() { clock.goOn(until: .seconds(4)) }
 
         init() throws { try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true) }
 
@@ -168,7 +171,8 @@ struct WindowsAgentTestTests {
         assembly.use(hooks)
         await assembly.start()
         #expect(assembly.hearsSpeech && !recording.hasStarted)
-        await assembly.listenForTheBar()
+        #expect(await assembly.listenForTheBar())
+        bench.speaks()
         let end = await stages.first { $0.stage == .turnFinished }
         #expect(end?.detail == "answered")
         #expect(heard.withLock { $0 }.count == 1)
@@ -227,7 +231,7 @@ struct WindowsAgentTestTests {
 
     @Test("holding through a pause keeps the request; the release sends it", .timeLimit(.minutes(1)))
     @MainActor func holdingSendsTheRequestAtTheRelease() async throws {
-        let bench = try Bench(), clock = JumpingClock(until: .milliseconds(2_750))
+        let bench = try Bench(), clock = JumpingClock(until: .zero)
         defer { bench.end(); clock.letGo() }
         let wav = Bench.speech(silenceMs: 200, voiceMs: 500, pauseMs: 1_200, thenVoiceMs: 500, afterMs: 300)
         let recording = AgentTestAudioInput(room: AgentTestRoom(recording: wav, clock: clock, hostTime: WindowsAudioInput.hostTimeNanos))
@@ -245,6 +249,8 @@ struct WindowsAgentTestTests {
         await assembly.start()
         let hold = Self.follow(host, assembly), pressed = WindowsAudioInput.hostTimeNanos()
         host.onShortcut?(.pressed, pressed)
+        await Self.until { await assembly.currentSession()?.state == .listening }
+        clock.goOn(until: .milliseconds(2_750))
         await Self.until { recording.positionMs >= 2_700 }
         #expect(heard.withLock { $0 } == [], "the pause did not end the hold")
         // In the time of the recording, which went by in a moment.

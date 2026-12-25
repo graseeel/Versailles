@@ -33,7 +33,7 @@ import VersaillesTestSupport
         let desktop = AccessibilitySnapshot(app: AppRef(bundleID: #"c:\windows\explorer.exe"#, name: "Explorer", pid: 10), elements: [], capturedAt: Date())
         let accessibility = FakeAccessibilityReader(snapshots: [desktop])
         let session = SessionCoordinator(dependencies: .init(
-            router: WindowsInvokedRouter(engine: TurnRouterEngine(fastPath: FastPathEngine(appResolver: catalog)), agent: AgentProcessIdentity()),
+            router: InvokedRouter(engine: TurnRouterEngine(fastPath: FastPathEngine(appResolver: catalog)), agent: AgentProcessIdentity(), isOfOnePress: false, log: { _ in }),
             gate: SafetyStepGate(preferencesStore: InMemoryConfirmationPreferencesStore()),
             executor: ActionExecutor(input: FakeInputDriver(), applications: applications, accessibility: accessibility, eventBus: events, applicationResolver: catalog),
             observer: ScreenObserver(accessibilityReader: accessibility, screenSource: FakeScreenSource()),

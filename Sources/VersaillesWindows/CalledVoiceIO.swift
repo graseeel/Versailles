@@ -50,6 +50,10 @@ final class CalledVoiceIO: VoiceIO, @unchecked Sendable {
     private var talking = false
     private var heardSound = false
     private var conversing = false
+    /// The person talked over a reply, which gave way, and what they say is still to be heard to its end.
+    private var talksOver = false
+    /// The last final said over a reply.
+    private var saidOver: UUID?
     private var asking = false
     private var gaveSoundHint = false
     /// Replies being read aloud.
@@ -100,7 +104,7 @@ final class CalledVoiceIO: VoiceIO, @unchecked Sendable {
     func press(held: Bool = false, conversation: Bool = false, origin: RequestOrigin = .shortcut,
                isJudged: Bool = false, unfinishedCall: UnwrittenCall? = nil) -> Int {
         lock.withLock {
-            (opening, conversing, self.held, gaveSoundHint) = (.request, conversation && !held, held, false)
+            (opening, conversing, self.held, gaveSoundHint, talksOver) = (.request, conversation && !held, held, false, false)
             (self.origin, self.isJudged, self.unfinishedCall) = (origin, isJudged, unfinishedCall)
             presses += 1
             return presses
@@ -133,7 +137,7 @@ final class CalledVoiceIO: VoiceIO, @unchecked Sendable {
     func goOn() { lock.withLock { opening = .anybody } }
     func endConversation() {
         lock.withLock {
-            (conversing, ended) = (false, ended + 1)
+            (conversing, talksOver, ended) = (false, false, ended + 1)
             if opening == .anybody { opening = .answer }
         }
     }
@@ -166,7 +170,10 @@ final class CalledVoiceIO: VoiceIO, @unchecked Sendable {
     func wasTaken(_ heard: Transcript) -> Bool { lock.withLock { taken.remove(heard.id) } != nil }
     var conversationsEnded: Int { lock.withLock { ended } }
 
-    var isConversing: Bool { lock.withLock { conversing } }
+    /// The microphone goes on after what is going on now.
+    var isConversing: Bool { lock.withLock { conversing || talksOver } }
+    /// `heard` was said over a reply, which is quiet since its first sound.
+    func wasOverAReply(_ heard: Transcript) -> Bool { lock.withLock { saidOver == heard.id } }
     var isOpen: Bool { lock.withLock { open } }
     /// What is heard now, or was when the microphone failed, nobody asked to be heard.
     var hearsAnybody: Bool { lock.withLock { next == .anybody } }
@@ -210,8 +217,10 @@ final class CalledVoiceIO: VoiceIO, @unchecked Sendable {
             await live?.sentenceEnded()
             return event
         case .bargeInDetected:
-            // Said to nobody's reply: the person goes on with the sentence a part of which was answered. The voice is quiet already.
-            return await live?.isMidRequest == true ? nil : event
+            // The voice is quiet already, and reading a reply is the last thing a request does: nothing is left to stop. Told of it, the
+            // session would close the microphone the person is speaking in.
+            if await live?.isMidRequest != true { lock.withLock { talksOver = open } }
+            return nil
         case let .transcript(transcript):
             let asked = transcript.isFinal ? await lock.withLock({ question })?.pending() : nil
             guard let heard = await judged(transcript) else { return nil }
@@ -234,7 +243,12 @@ final class CalledVoiceIO: VoiceIO, @unchecked Sendable {
     private func judged(_ heard: Transcript) async -> Transcript? {
         var transcript = heard
         let (saidFor, calledBy, judgedCall, answers, conversation) = lock.withLock {
-            defer { if heard.isFinal { next = .anybody } }
+            defer {
+                if heard.isFinal {
+                    if talksOver { saidOver = heard.id }
+                    (next, talksOver) = (.anybody, false)
+                }
+            }
             return (next, origin, isJudged, asking, ended)
         }
         if saidFor == .request { transcript.origin = calledBy }
@@ -315,7 +329,7 @@ final class CalledVoiceIO: VoiceIO, @unchecked Sendable {
 
     /// The microphone or the recognizer died: it does not open again by itself.
     private func failed() async {
-        lock.withLock { (open, talking, conversing, isJudged, unfinishedCall) = (false, false, false, false, nil) }
+        lock.withLock { (open, talking, conversing, talksOver, isJudged, unfinishedCall) = (false, false, false, false, false, nil) }
         await live?.closed()
     }
 

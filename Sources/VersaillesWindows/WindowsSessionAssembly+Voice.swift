@@ -48,7 +48,8 @@ extension WindowsSessionAssembly {
             )
             // A recording goes on as it came, like the Mac's: the filter takes out what this computer plays, and a
             // recording has none of it. Who spoke is still told by what plays meanwhile (`hearsARecording` below).
-            let throughTheFilter: any AudioInput = device != nil ? WindowsFilteredMicrophone(microphone) : microphone
+            let throughTheFilter: any AudioInput = device != nil
+                ? WindowsFilteredMicrophone(microphone, readsAReply: { [tail] in tail.isHearingTheAssistant }) : microphone
             listening = SharedMicrophone(throughTheFilter, tail: tail, mayOpen: { device?.isThere ?? true })
             assistantSpeakers = AssistantSpeakers(speakers, tail: tail)
             if device == nil { VoiceInTheRoom.hearsARecording(true) }
@@ -383,6 +384,9 @@ extension WindowsSessionAssembly {
                 } else if case let .transcript(words) = event, words.isFinal, let question = called.question(of: words) {
                     // The question may be gone when they get here: an answer is then nobody's, and no request.
                     await coordinator.handleAnswer(words, to: question)
+                } else if case let .transcript(words) = event, words.isFinal, called.wasOverAReply(words), StopPhrases.stopsTheAssistant(words.text) {
+                    // Said to the voice that was reading, and not to the music that plays.
+                    await coordinator.interrupt(source: .voice)
                 } else {
                     await coordinator.handleVoiceEvent(event)
                 }

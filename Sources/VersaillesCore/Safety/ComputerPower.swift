@@ -11,7 +11,7 @@ enum ComputerPower: CaseIterable {
 
     /// What `action` does to the computer by what it presses, or nil when it ends nothing.
     static func ended(by action: Action, _ target: TargetContext) -> ComputerPower? {
-        guard target.system == .windows, !target.isWebPage, !target.isInsidePage, !KnownApplications.isBrowser(target.app?.bundleID) else { return nil }
+        guard isOfWindows(target), !target.isWebPage, !target.isInsidePage, !KnownApplications.isBrowser(target.app?.bundleID) else { return nil }
         let isLetter: Bool
         switch action {
         case let .click(_, button, _) where button == .left: isLetter = false
@@ -38,9 +38,14 @@ enum ComputerPower: CaseIterable {
         return name.flatMap { named(String($0), byItself: isOfTheSystem) }
     }
 
+    /// A program with a path of Windows is one of Windows on any machine.
+    private static func isOfWindows(_ target: TargetContext) -> Bool {
+        target.system == .windows || target.app?.bundleID.map(KnownApplications.isOfWindows) == true
+    }
+
     /// "Desligar ou sair", in the menu of the right button on the Start button, opens the menu with each of them.
     static func onlyOpensItsMenu(_ target: TargetContext) -> Bool {
-        target.system == .windows && KnownApplications.isExplorer(target.app?.bundleID) && target.element?.role == .menuItem
+        isOfWindows(target) && KnownApplications.isExplorer(target.app?.bundleID) && target.element?.role == .menuItem
             && ["desligar ou sair", "shut down or sign out"].contains(SafetyTextAnalysis.normalized(target.element?.title ?? ""))
     }
 

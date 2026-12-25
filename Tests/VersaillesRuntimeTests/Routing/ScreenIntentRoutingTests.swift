@@ -73,6 +73,10 @@ struct ScreenIntentRoutingTests {
         Action(line: "press \(combo)") ?? .wait(milliseconds: -1)
     }
 
+    private static var fullScreenKey: Action {
+        ScreenIntentResolver.fullScreenKey(on: .current)
+    }
+
     private func route(_ intent: ScreenIntent, router: TurnRouterEngine, snapshot: AccessibilitySnapshot?,
                        image: ImagePayload? = nil, frame: Rect? = nil) async throws -> RouteDecision? {
         try await router.screenIntentDecision(
@@ -120,7 +124,7 @@ struct ScreenIntentRoutingTests {
         var router = TurnRouterEngine()
         router.menuCommand = RecordingMenu(.notPressed)
         let result = steps(try await route(.fullScreen(enter: true), router: router, snapshot: Self.snapshot([])))
-        #expect(result?.actions == [Self.press("ctrl+cmd+f")])
+        #expect(result?.actions == [Self.fullScreenKey])
     }
 
     @Test func anUnconfirmedMenuPressIsNeverFollowedByTheKey() async throws {
@@ -140,7 +144,7 @@ struct ScreenIntentRoutingTests {
         var router = TurnRouterEngine()
         router.menuCommand = menu
         let result = steps(try await route(.fullScreen(enter: true), router: router, snapshot: nil))
-        #expect(result?.actions == [Self.press("ctrl+cmd+f")])
+        #expect(result?.actions == [Self.fullScreenKey])
         #expect(await menu.callCount() == 0)
     }
 

@@ -50,7 +50,7 @@ Cada módulo implementa um protocolo daqui, no seu próprio diretório. Os contr
 | `Sources/VersaillesProviders/Speech/` | STT e TTS em nuvem |
 | `Sources/VersaillesPlatform/` | protocolos e `EnvironmentSecretStore` |
 | `Sources/PortableAccelerate/` | as funções do Accelerate que a escuta usa, para os sistemas sem ele |
-| `Sources/VersaillesTestSupport/` | fakes dos protocolos, em `Fakes/<Area>/` |
+| `Sources/VersaillesTestSupport/` | fakes dos protocolos, em `Fakes/<Area>/`; o que o Windows ainda não liga, em `Ports/` |
 | `Sources/VersaillesMac/Screen/` e `Sources/VersaillesMac/Accessibility/` | tela e acessibilidade |
 | `Sources/VersaillesMac/Input/` e `Sources/VersaillesMac/Apps/` | entrada e apps |
 | `Sources/VersaillesMac/Audio/` e `Sources/VersaillesMac/Speech/` | áudio e fala |
@@ -409,6 +409,8 @@ Um alvo portátil, só usado pelos testes, com um fake de cada protocolo:
 - `FakeDecisionProvider` e `FakeGeneratorProvider`, roteirizados por regras, com latência simulada configurável.
 - `FakeSpeechToText`, que emite parciais e finais roteirizados.
 - `MockHTTPTransport`, que responde por URL e corpo e registra as requisições.
+
+`PortSurvey` lê o código dos dois sistemas e diz quais portas do código comum o Mac liga e o Windows não: respostas padrão de protocolo, parâmetros e campos opcionais, pedidos que o sistema ignora, funções que ninguém chama, arquivos comuns sem uso. Porta assim não dá erro ao compilar; a função some em silêncio. Só conta o que o app do Windows alcança a partir do `main.swift`: peça pronta que ninguém cria nem chama ainda falta. `WindowsPortsTests` (Core, então roda em qualquer sistema) exige que cada uma esteja ligada ou em `Tests/Fixtures/windows-ports.txt`, com o número do levantamento e a parte que a deve, ou com por que não se aplica. A lista só encolhe: porta ligada que continua nela também falha. `WindowsSessionPortsTests` confere o mesmo numa sessão montada no Windows.
 
 As fixtures ficam em `Tests/Fixtures/`. Inclua pelo menos um snapshot AX realista: uma janela do Mail com cerca de 40 elementos.
 

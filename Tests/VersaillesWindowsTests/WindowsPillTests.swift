@@ -637,6 +637,53 @@ extension WindowsPillTests {
     }
 }
 
+/// Counts a click with its own mark as one of the person's: what a program sends never does for the app's own hook, and a hand on the
+/// mouse is not to be had in a test.
+private final class HandOnTheMouse: @unchecked Sendable {
+    private static let mark: ULONG_PTR = 0x48414E44
+    private var thread: DWORD = 0
+    private let isOver = DispatchSemaphore(value: 0)
+
+    init() {
+        let ready = DispatchSemaphore(value: 0)
+        Thread.detachNewThread { [self] in
+            let hook = SetWindowsHookExW(WH_MOUSE_LL, { code, message, details in
+                if code == HC_ACTION, message == WPARAM(WM_LBUTTONDOWN),
+                   let mouse = UnsafePointer<MSLLHOOKSTRUCT>(bitPattern: Int(details)), mouse.pointee.dwExtraInfo == HandOnTheMouse.mark,
+                   versailles_win_ui_takes_press(Double(mouse.pointee.pt.x), Double(mouse.pointee.pt.y), 1) != 0 {
+                    return 1
+                }
+                return CallNextHookEx(nil, code, message, details)
+            }, GetModuleHandleW(nil), 0)
+            thread = GetCurrentThreadId()
+            var message = MSG()
+            PeekMessageW(&message, nil, 0, 0, UINT(PM_NOREMOVE))
+            ready.signal()
+            while GetMessageW(&message, nil, 0, 0) {}
+            UnhookWindowsHookEx(hook)
+            isOver.signal()
+        }
+        ready.wait()
+    }
+
+    func click() { Self.send(Self.mark) }
+    static func appClicks() { send(ULONG_PTR(VERSAILLES_WIN_AGENT_TAG)) }
+    func leave() {
+        PostThreadMessageW(thread, UINT(WM_QUIT), 0, 0)
+        isOver.wait()
+    }
+
+    private static func send(_ mark: ULONG_PTR) {
+        for flags in [MOUSEEVENTF_LEFTDOWN, MOUSEEVENTF_LEFTUP] {
+            var click = INPUT()
+            click.type = DWORD(INPUT_MOUSE)
+            click.mi.dwFlags = DWORD(flags)
+            click.mi.dwExtraInfo = mark
+            _ = SendInput(1, &click, Int32(MemoryLayout<INPUT>.size))
+        }
+    }
+}
+
 extension WindowsPillTests {
     private func isShown(_ name: String) -> Bool { ownWindow(name).map { IsWindowVisible($0) } ?? false }
     private func frame(_ name: String) -> RECT {
@@ -719,5 +766,60 @@ extension WindowsPillTests {
         await pill.overlay.show(state: .error, detail: "Sem microfone")
         _ = pill.host.invocationGivesWay()
         #expect(!isShown("VersaillesMicrophone"))
+    }
+
+    /// The mouse goes through the pill while the app acts. The press fell in the program below, and nothing stopped.
+    @Test(.enabled(if: TouchedWindow.hasScreen, "there is no desktop to touch"))
+    func aPressOnStopWhileTheAppActsStopsAndGoesNoFurther() async throws {
+        let below = TouchedWindow(), pill = ShownPill(), hand = HandOnTheMouse()
+        var before = POINT()
+        GetCursorPos(&before)
+        defer {
+            hand.leave()
+            pill.host.stop()
+            below.close()
+            SetCursorPos(before.x, before.y)
+        }
+        func presses() -> Int { below.heard.filter { $0.message == UINT(WM_LBUTTONDOWN) || $0.message == UINT(WM_LBUTTONDBLCLK) }.count }
+        await pill.overlay.show(state: .acting, detail: "Abrindo o Bloco de Notas")
+        _ = await ShownPill.says { $0.contains("Bloco de Notas") }
+        let place = frame("VersaillesPill")
+        SetWindowPos(below.window, ownWindow("VersaillesPill"), place.left, place.top, place.right - place.left, place.bottom - place.top, UINT(SWP_NOACTIVATE))
+        // The button has 36 points, 10 from the edge of the card, and the glass 30 around it.
+        _ = try await ShownPill.pointAtButton(offsetFromRightPt: 58)
+
+        versailles_win_ui_let_input_through()
+        HandOnTheMouse.appClicks()
+        #expect(await below.settles { presses() == 1 }, "what the app does reaches the program below")
+        #expect(!pill.received().contains(.stopRequested))
+
+        versailles_win_ui_let_input_through()
+        hand.click()
+        #expect(await below.settles { pill.received().contains(.stopRequested) }, "the person stopped it")
+        #expect(presses() == 1, "and pressed nothing below")
+    }
+
+    /// The press is handed to the pill by the app itself, and that is not the hand that approves.
+    @Test(.enabled(if: TouchedWindow.hasScreen, "there is no desktop to touch"))
+    func aPressOnConfirmWhileTheAppActsAnswersNothing() async throws {
+        let below = TouchedWindow(), pill = ShownPill(), hand = HandOnTheMouse()
+        var before = POINT()
+        GetCursorPos(&before)
+        let asked = Task { await pill.overlay.requestConfirmation(question("Apagar o arquivo?", seconds: 60)) }
+        defer {
+            asked.cancel()
+            hand.leave()
+            pill.host.stop()
+            below.close()
+            SetCursorPos(before.x, before.y)
+        }
+        _ = try await ShownPill.pointAtLastButton()
+        let place = frame("VersaillesPill")
+        SetWindowPos(below.window, ownWindow("VersaillesPill"), place.left, place.top, place.right - place.left, place.bottom - place.top, UINT(SWP_NOACTIVATE))
+        versailles_win_ui_let_input_through()
+        hand.click()
+        try await Task.sleep(for: .milliseconds(500))
+        #expect(pill.overlay.pendingConfirmationCount == 1)
+        #expect(!below.heard.contains { $0.message == UINT(WM_LBUTTONDOWN) })
     }
 }

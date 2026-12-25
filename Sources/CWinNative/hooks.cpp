@@ -195,6 +195,7 @@ LRESULT CALLBACK mouseProc(int nCode, WPARAM wParam, LPARAM lParam) {
         if (kind >= 0) {
             watcher->callback(kind, static_cast<double>(ms->pt.x), static_cast<double>(ms->pt.y),
                               unixTimeMs(), watcher->context);
+            if (kind == 2 && versailles_win_ui_takes_press(ms->pt.x, ms->pt.y, wParam == WM_LBUTTONDOWN)) return 1;
         }
     }
     return CallNextHookEx(nullptr, nCode, wParam, lParam);

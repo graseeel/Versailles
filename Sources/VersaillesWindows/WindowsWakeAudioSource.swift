@@ -255,7 +255,7 @@ extension WindowsWakeAudioSource.Driver {
         open: { onChunk, onGone in
             let input = WindowsAudioInput(piece: WindowsWakeAudioSource.piece)
             let stream = try await input.start(AudioInputConfiguration(format: WindowsWakeAudioSource.format, voiceProcessing: false))
-            let consuming = Task {
+            Task {
                 do {
                     for try await chunk in stream {
                         onChunk(chunk, WindowsWakeAudioSource.level(of: chunk))
@@ -265,10 +265,7 @@ extension WindowsWakeAudioSource.Driver {
                     onGone()
                 }
             }
-            return WindowsWakeAudioSource.Capture(close: {
-                consuming.cancel()
-                await input.stop()
-            })
+            return WindowsWakeAudioSource.Capture(close: { await input.stop() })
         }
     )
 }

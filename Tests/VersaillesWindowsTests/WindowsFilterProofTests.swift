@@ -43,6 +43,22 @@ struct WindowsFilterProofTests {
         #expect(rest == Array(said[1...]), "\(rest.count)")
     }
 
+    /// Its end was told late, to whoever listened by then.
+    @Test func aListeningThatEndedDoesNotCloseTheNextOne() async throws {
+        let microphone = OpenMicrophone(), filtered = WindowsFilteredMicrophone(microphone, filter: MusicFilter(environment: .silent))
+        let said = AudioChunk(format: MicrophoneLane.format, data: Data(count: 320), hostTimeNanos: 10_000_000)
+        for _ in 0..<200 {
+            let before = try await filtered.start(.init(format: MicrophoneLane.format, voiceProcessing: false))
+            microphone.goAway()
+            for try await _ in before {}
+            var next = try await filtered.start(.init(format: MicrophoneLane.format, voiceProcessing: false)).makeAsyncIterator()
+            await Task.yield()
+            microphone.hear(said)
+            try #require(try await next.next() == said)
+            await filtered.stop()
+        }
+    }
+
     /// Whoever speaks over a reply is told by how loud the microphone is: as on the Mac, with the music already out of it.
     @Test func howLoudItIsIsMeasuredAfterTheFilter() async throws {
         let mac = FakeMusicMac(), microphone = OpenMicrophone(), filter = MusicFilter(environment: mac.environment())
@@ -129,6 +145,7 @@ private final class OpenMicrophone: AudioInput {
         left.value.forEach(hear)
         heard.value?.finish()
     }
+    func goAway() { heard.value?.finish() }
     func hear(_ chunk: AudioChunk) {
         levels.continuation.yield(ChunkRMSLevel.level(of: chunk))
         heard.value?.yield(chunk)

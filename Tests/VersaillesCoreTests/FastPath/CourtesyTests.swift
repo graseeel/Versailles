@@ -74,6 +74,8 @@ struct CourtesyTests {
         "abre o Notas e escreve obrigado", "diz pra Ana que eu vou se der", "fala obrigado", "comenta valeu", "me lembra de ligar pra Ana quando der", "cria uma nota comprar pão, se puder", "faz uma nota com muito obrigado",
         "type thank you", "reply thanks", "send Ana a message saying thank you", "remind me to call Ana when you can", "write please", "tell Ana thanks",
         "toca Thank You", "toca Obrigado", "toca a música Quando Der", "play Thank You", "o que significa por favor", "como se diz obrigado em inglês", "como se escreve por favor", "traduz obrigado", "translate thank you",
+"põe na nota: beijo, obrigado", "bota no fim do texto: até amanhã, valeu", "put this in the note: see you, thank you",
+        "apaga a frase muito obrigado", "apaga a frase quando puder", "toca a música obrigado", "clica no botão obrigado", "delete the phrase thank you", "play the song thank you", "click the button thanks",
         "pesquisa o que fazer quando der", "pesquisa a frase: por favor", "o que quer dizer muito obrigado", "que horas eu saio daqui quando der", "coloca no final: muito obrigado", "coloca no fim muito obrigado", "procura um valeu", "search for thank you",
     ])
     func content(_ text: String) {
@@ -109,6 +111,63 @@ struct CourtesyTests {
     @Test("with nothing left but the verb, the thanks are what was asked for", arguments: ["toca obrigado", "toca valeu", "abre obrigado"])
     func onlyTheVerb(_ text: String) {
         #expect(Courtesy.without(text, isWhole: true) == text)
+    }
+
+    @Test("to whom it goes is of what is asked", arguments: [
+        ("se puder me manda o link", "me manda o link"), ("quando puder me lembra de sair", "me lembra de sair"), ("por gentileza me mostra as notas", "me mostra as notas"),
+        ("faz um favor me manda o link", "me manda o link"), ("Se puder, me abre o Safari.", "me abre o Safari."), ("me faz um favor: me manda o link", "me manda o link"),
+        ("se não te incomodar me mostra o vídeo", "me mostra o vídeo"), ("do me a favor and open Safari", "open Safari"), ("if possible for me open Safari", "open Safari"),
+    ])
+    func toWhom(_ text: String, _ asked: String) {
+        #expect(Courtesy.without(text) == asked)
+        #expect(Courtesy.without(text, isWhole: true) == asked)
+    }
+
+    @Test("only what opens it goes, where the last words may be of a text")
+    func onlyTheStart() {
+        #expect(Courtesy.without("por gentileza, pede pra Ana me ligar quando puder", keepsTheEnd: true) == "pede pra Ana me ligar quando puder")
+        #expect(Courtesy.without("abre o Notas quando puder", keepsTheEnd: true) == "abre o Notas quando puder")
+    }
+
+    /// The first step is done at once, and what is left for the model is every word there was.
+    @Test("what is left of a request, or written by this Mac, is as it was said", arguments: [
+        ("abre o Safari e pede pra Ana me ligar quando puder", "pede pra Ana me ligar quando puder"),
+        ("por gentileza, abre o Safari e pede pra Ana me ligar quando puder", "pede pra Ana me ligar quando puder"),
+        ("abre o Safari e põe na lista ligar pra Ana quando puder", "põe na lista ligar pra Ana quando puder"),
+        ("open Safari and ask Ana to call me when you can", "ask Ana to call me when you can"),
+    ])
+    func whatIsLeft(_ text: String, _ rest: String) {
+        let decision = decided(text)
+        #expect(!decision.actions.isEmpty)
+        #expect(decision.remainder == rest)
+    }
+
+    @Test("a request known to take words of theirs", arguments: [
+        "anota ligar pra Ana quando puder", "bota leite na lista", "abre o Safari e escreve obrigado", "digita beijo, obrigado", "note down call Ana when you can", "type see you, thank you",
+    ])
+    func takesTheirWords(_ text: String) {
+        #expect(FastPathEngine().takesTheirWords(said(text)))
+    }
+
+    @Test("an order with none of them", arguments: ["abre o Safari", "fecha a aba", "toca o segundo vídeo", "aumenta o volume", "rola para baixo", "open Safari", "pede pra Ana me ligar"])
+    func takesNone(_ text: String) {
+        #expect(!FastPathEngine().takesTheirWords(said(text)))
+    }
+
+    @Test("a piece of writing is changed the same way", arguments: ["deixa mais curto", "traduz pro inglês", "corrige o texto", "make it shorter"])
+    func writing(_ order: String) {
+        let engine = FastPathEngine(), plain = engine.writing(in: order, afterText: true)
+        #expect(plain != nil)
+        #expect(["se puder", "por gentileza", "quando puder", "if you can"].filter { engine.writing(in: "\(order), \($0)", afterText: true) != plain } == [])
+        #expect(["se puder", "por gentileza", "if you don't mind"].filter { engine.writing(in: "\($0), \(order)", afterText: true) != plain } == [])
+    }
+
+    @Test("a thing goes in a list the same way, and nothing is taken from a task", arguments: [
+        ("bota leite na lista, se puder", ["leite"]), ("coloca café e açúcar na lista, por gentileza", ["café", "açúcar"]), ("se puder, põe pão na lista", ["pão"]),
+        ("bota ligar pra Ana na lista quando puder", ["ligar pra Ana"]), ("put bread on the list when you get a chance", ["bread"]), ("e café, por gentileza", ["café"]), ("e ligar pra Ana quando puder", nil),
+    ])
+    func addition(_ text: String, _ items: [String]?) {
+        #expect(FastPathEngine().addition(in: text, after: "bota arroz na lista")?.added?.items == items)
     }
 
     @Test("the name stays in front, and the question is still one")

@@ -30,12 +30,12 @@ struct StopAfterARequestTests {
             return requests.map(Self.told)
         }
 
-        mutating func end(with text: String) -> [String] { live.ingest(Self.transcript(text, final: true)).map(Self.told) }
+        mutating func end(with text: String, sound: Bool = false) -> [String] { live.ingest(Self.transcript(text, final: true, sound: sound)).map(Self.told) }
 
-        private static func transcript(_ text: String, final: Bool) -> Transcript {
+        private static func transcript(_ text: String, final: Bool, sound: Bool = false) -> Transcript {
             let now = Date(timeIntervalSince1970: 1_700_000_000)
             return Transcript(id: UUID(), text: text, isFinal: final, locale: "pt-BR", startedAt: now, updatedAt: now, providerID: "apple-speech",
-                              origin: .shortcut, endsSegment: !final, soundWhileSaid: false)
+                              origin: sound ? .openMicrophone : .shortcut, endsSegment: !final, soundWhileSaid: sound)
         }
 
         private static func told(_ request: LiveSpeechRequest) -> String {
@@ -132,6 +132,30 @@ struct StopAfterARequestTests {
         #expect(alone.end(with: words) == ["final: \(words)"])
         var ofAThing = Speech(hasRequestRunning: true)
         #expect(ofAThing.end(with: "Versailles, pode cancelar a consulta de sexta") == ["final: Versailles, pode cancelar a consulta de sexta"])
+    }
+
+    /// "Cancela isso" stops what runs, and what comes after it is still done. A video says it too.
+    @Test(arguments: ["Cancela isso", "cancela tudo", "interrompe isso", "espera um pouco", "para o que você está fazendo", "cancel that", "hold on a second"])
+    func inMoreWords(_ stop: String) {
+        var speech = Speech(hasRequestRunning: true)
+        #expect(speech.end(with: stop) == ["stop: \(stop)", "nothing left"])
+        var another = Speech(hasRequestRunning: true)
+        #expect(another.end(with: "\(stop), rola para baixo") == ["stop: \(stop)", "final: rola para baixo"])
+        var video = Speech(hasRequestRunning: true)
+        #expect(video.end(with: "\(stop), rola para baixo", sound: true).allSatisfy { !$0.hasPrefix("stop") })
+    }
+
+    /// With no comma written, the stop ends where the next order begins.
+    @Test(arguments: [("Cancela o pedido", "e rola para baixo"), ("cancela o que você está fazendo", "e rola para baixo"), ("para tudo", "e rola para baixo"), ("cancel the request", "and scroll down")])
+    func andThenAnother(_ stop: String, _ order: String) {
+        var speech = Speech(hasRequestRunning: true)
+        #expect(speech.end(with: "\(stop) \(order)") == ["stop: \(stop)", "final: \(order)"])
+    }
+
+    @Test(arguments: ["Cancela a reunião de amanhã", "cancela o alarme", "cancela o pedido 12", "pode cancelar o pedido 12", "cancel my order", "cancel the alarm", "espera que eu vou te mostrar", "para baixo", "para trás"])
+    func whatOnlyLooksLikeOne(_ words: String) {
+        var speech = Speech(hasRequestRunning: true)
+        #expect(speech.end(with: words) == ["final: \(words)"])
     }
 
     /// One word is enough at the release too. "Pausa" names a player, which only the session can tell.

@@ -51,6 +51,15 @@ import WinSDK
         #expect(await launch().opening(bench.store, bench.secrets, shortcutWorks: true) == .welcome)
     }
 
+    /// Saving a key in Settings writes the choice too, and the welcome came back to who was already set up.
+    @Test func whoSetItUpInSettingsIsNotSentToTheWelcome() async throws {
+        let bench = try Bench(saved: [Self.answering])
+        defer { bench.end() }
+        try await bench.secrets.setSecret(Secret("inventada"), for: try #require(Self.answering.secretRef))
+        try LocalOnlyChoice.set(false, in: await bench.settings.onboardingStore)
+        #expect(await launch().opening(bench.store, bench.secrets, shortcutWorks: true) == .bar)
+    }
+
     @Test func settingsThatCannotBeReadAreShown() async throws {
         let bench = try Bench(saved: [Self.answering])
         defer { bench.end() }

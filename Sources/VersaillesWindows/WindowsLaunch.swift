@@ -87,7 +87,9 @@ public struct WindowsLaunch: Sendable {
     private static func typing(_ store: ConfigurationStore, _ secrets: any SecretStore) async -> Opening {
         let onboardingURL = store.fileURL.deletingLastPathComponent().appendingPathComponent(OnboardingStateStore.defaultURL.lastPathComponent)
         let savedOnboarding = try? OnboardingStateStore(fileURL: onboardingURL).loadIfPresent()
-        if let savedOnboarding, savedOnboarding.currentStep != .completed {
+        // Settings writes the local-only choice in the same file, also for who never opened the welcome: nothing was left halfway there.
+        if let savedOnboarding, savedOnboarding.currentStep != .completed,
+           savedOnboarding.welcomeAcknowledged || savedOnboarding.currentStep != .welcome {
             return .welcome
         }
         if let savedOnboarding, savedOnboarding.currentStep == .completed, savedOnboarding.fastPathOnlyUserChoice {

@@ -173,6 +173,9 @@ targets += [
             .linkedLibrary("winsqlite3"),
             .linkedLibrary("wtsapi32"),
             .linkedLibrary("elscore"),
+            .linkedLibrary("d3d11"),
+            .linkedLibrary("dxgi"),
+            .linkedLibrary("windowsapp"),
         ]
     ),
     .target(name: "VersaillesWindows", dependencies: ["VersaillesCore", "VersaillesPlatform", "VersaillesProviders", "VersaillesRuntime", "PortableAccelerate", "CWinUIA", "CWinNative"], path: "Sources", exclude: allBut("VersaillesWindows", shared, in: "Sources"), sources: ["VersaillesWindows"] + shared),

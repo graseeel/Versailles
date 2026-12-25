@@ -66,6 +66,19 @@ int versailles_win_encode_image(
 void versailles_win_free(void* ptr);
 
 // --- WASAPI audio input ----------------------------------------------------
+// Error codes reported by audio input opening or capture failure.
+enum {
+    VERSAILLES_WIN_AUDIO_ERR_NONE = 0,
+    VERSAILLES_WIN_AUDIO_ERR_NO_DEVICE = 1,
+    VERSAILLES_WIN_AUDIO_ERR_ACCESS_DENIED = 2,
+    VERSAILLES_WIN_AUDIO_ERR_IN_USE = 3,
+    VERSAILLES_WIN_AUDIO_ERR_INIT = 5,
+    VERSAILLES_WIN_AUDIO_ERR_CAPTURE_SERVICE = 6,
+    VERSAILLES_WIN_AUDIO_ERR_START = 7,
+    VERSAILLES_WIN_AUDIO_ERR_DISCONNECTED = 8,
+    VERSAILLES_WIN_AUDIO_ERR_WAIT = 9
+};
+
 // The performance counter in nanoseconds. Every moment told by this file is on it; it never jumps, as the time of day does.
 uint64_t versailles_win_host_time(void);
 
@@ -95,6 +108,11 @@ void* versailles_win_audio_input_start(
     versailles_win_audio_error_callback on_error,
     void* context
 );
+// Waits up to timeout_ms for the capture thread to open and start the microphone.
+// Returns 1 on success, 0 on failure (writing error code and HRESULT), or -1 on timeout.
+int versailles_win_audio_input_wait_open(void* handle, int timeout_ms, int32_t* out_error, int32_t* out_hr);
+// Signals that the default microphone changed (for tests with an injected device).
+void versailles_win_audio_input_device_changed(void* handle);
 // How late the open microphone is, in nanoseconds, as Windows tells it. 0 until it opened.
 int64_t versailles_win_audio_input_latency(void* handle);
 // Tells what was heard until now, and nothing after it returns.
@@ -156,6 +174,8 @@ int versailles_win_tool_wait(void* handle, int wait_ms);
 void versailles_win_tool_end(void* handle);
 // SHA-256 of a file, in lowercase hex. 0 when it cannot be read.
 int versailles_win_sha256(const char* path_utf8, char hex[65]);
+// SHA-256 of a byte buffer, in lowercase hex. 0 on failure.
+int versailles_win_sha256_bytes(const uint8_t* data, size_t size, char hex[65]);
 
 // --- Shell and system sound -------------------------------------------------
 // Strings are malloc'd UTF-8 (release with versailles_win_free) or NULL.
@@ -174,6 +194,16 @@ char* versailles_win_default_browser(void);
 int versailles_win_audio_processes(int capturing, int audible_only, uint32_t* pids, int capacity);
 // Device id of the default output; NULL for headphones, muted or none.
 char* versailles_win_output_to_lower(void);
+// Default capture endpoint metadata (never reads the device display name).
+// kind: 0 = other, 1 = built-in, 2 = bluetooth, 3 = usb. Returns 1 when a default microphone exists, 0 otherwise.
+int versailles_win_default_microphone_info(
+    char* id_utf8,
+    int id_capacity,
+    int* out_kind,
+    int* out_sample_rate,
+    int* out_channels,
+    int* out_muted
+);
 // 0...1, or -1 when the device is not connected.
 float versailles_win_output_volume(const char* device_id_utf8);
 int versailles_win_set_output_volume(const char* device_id_utf8, float level);

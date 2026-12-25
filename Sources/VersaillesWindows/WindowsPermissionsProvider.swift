@@ -12,12 +12,26 @@ import VersaillesPlatform
 public struct WindowsPermissionsProvider: PermissionsProvider, Sendable {
     /// Opens a `ms-settings:` URI; injectable for tests.
     public typealias SettingsURLOpener = @Sendable (String) throws -> Void
+    /// Reads `"Value"` from a ConsentStore subkey path (e.g. `"microphone"` or `"microphone\\NonPackaged"`).
+    typealias ConsentReader = @Sendable (_ subkey: String) -> String?
 
     private let urlOpener: SettingsURLOpener
+    private let consentReader: ConsentReader?
     private let hasMicrophone: @Sendable () -> Bool
 
     public init(urlOpener: SettingsURLOpener? = nil, hasMicrophone: @escaping @Sendable () -> Bool = { versailles_win_has_microphone() != 0 }) {
         self.urlOpener = urlOpener ?? Self.shellExecuteSettings
+        self.consentReader = nil
+        self.hasMicrophone = hasMicrophone
+    }
+
+    init(
+        urlOpener: SettingsURLOpener? = nil,
+        consentReader: @escaping ConsentReader,
+        hasMicrophone: @escaping @Sendable () -> Bool
+    ) {
+        self.urlOpener = urlOpener ?? Self.shellExecuteSettings
+        self.consentReader = consentReader
         self.hasMicrophone = hasMicrophone
     }
 
@@ -63,10 +77,17 @@ public struct WindowsPermissionsProvider: PermissionsProvider, Sendable {
         }
     }
 
-    /// The CapabilityAccessManager consent store records "Deny" for a
-    /// blocked microphone; an absent value means consent was never asked.
+    /// True when Windows privacy settings deny microphone access either globally or for desktop (`NonPackaged`) apps.
+    public static func isMicrophoneConsentDenied() -> Bool {
+        isDenied { consentStoreValue(root: $0, name: $1, valueName: "Value") }
+    }
+
+    /// Both the top-level `microphone` toggle and the desktop-apps `microphone\NonPackaged` toggle block Win32 apps.
     private func microphoneConsentDenied() -> Bool {
-        Self.isDenied { consentStoreValue(root: $0, name: $1, valueName: "Value") }
+        if let consentReader {
+            return Self.isConsentDenied(reading: consentReader)
+        }
+        return Self.isDenied { Self.consentStoreValue(root: $0, name: $1, valueName: "Value") }
     }
 
     /// One switch is for every program and, below it, one for the programs of the desktop, as this one: either blocks it, for the person
@@ -77,7 +98,16 @@ public struct WindowsPermissionsProvider: PermissionsProvider, Sendable {
         }
     }
 
-    private func consentStoreValue(root: HKEY, name: String, valueName: String) -> String? {
+    private static func isConsentDenied(reading read: ConsentReader) -> Bool {
+        for subkey in ["microphone", "microphone\\NonPackaged"] {
+            if let value = read(subkey), value.caseInsensitiveCompare("Deny") == .orderedSame {
+                return true
+            }
+        }
+        return false
+    }
+
+    private static func consentStoreValue(root: HKEY, name: String, valueName: String) -> String? {
         let subkey = wideString("SOFTWARE\\Microsoft\\Windows\\CurrentVersion\\CapabilityAccessManager\\ConsentStore\\\(name)")
         let value = wideString(valueName)
         var data = [WCHAR](repeating: 0, count: 64)

@@ -124,6 +124,9 @@ public struct CoreAudioPlaybackProbe: MediaPlaybackProbing {
         return true
     }
 
+    /// Whether another process currently has an active audio capture stream.
+    public static func anotherProcessUsesInput() -> Bool? { processes(capturing: true).map { !$0.isEmpty } }
+
     private static let callApps: Set<String> = [
         "zoom", "teams", "ms-teams", "discord", "slack", "whatsapp", "whatsapp.root", "skype", "ciscocollabhost", "webex", "signal",
     ]

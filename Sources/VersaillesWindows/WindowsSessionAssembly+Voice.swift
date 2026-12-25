@@ -78,8 +78,39 @@ extension WindowsSessionAssembly {
 
     func connectVoice(to dependencies: inout SessionCoordinator.Dependencies) {
         dependencies.mediaPlayback = CoreAudioPlaybackProbe()
+        dependencies.voiceFailureMessage = { [weak self] error in
+            self?.describeVoiceFailure(error)
+        }
         // PORT: `mayTakeWordsInDoubt`, together with the words in doubt of `CalledVoiceIO`.
         // PORT: `stopListener` and `measureVoice`, the microphone that hears "para" in a long action, and whether a voice was in the room.
+    }
+
+    /// Plain-language failure message for voice and microphone errors (replaces generic "Listening was interrupted.").
+    public func describeVoiceFailure(_ error: any Error, preferredLanguages: [String] = Locale.preferredLanguages) -> String? {
+        if let micError = error as? WindowsMicrophoneError {
+            return micError.userMessage(preferredLanguages: preferredLanguages)
+        }
+        if let problem = error as? VoiceProblem {
+            return problem.message(preferredLanguages: preferredLanguages, on: .windows)
+        }
+        if let versailles = error as? VersaillesError {
+            switch versailles {
+            case .permissionDenied(.microphone):
+                return VoiceProblem.permissionMissing(.microphone).message(preferredLanguages: preferredLanguages, on: .windows)
+            case let .system(operation, code) where operation == "audio.input" || operation == "audio.input.start":
+                if code == WindowsAudioInput.noSoundErrorCode {
+                    return WindowsMicrophoneError.noSound.userMessage(preferredLanguages: preferredLanguages)
+                }
+                let circumstances = MicrophoneCircumstances.current(
+                    errorCode: code,
+                    permissionsDenied: WindowsPermissionsProvider.isMicrophoneConsentDenied()
+                )
+                return circumstances.message(preferredLanguages: preferredLanguages, on: .windows)
+            default:
+                return nil
+            }
+        }
+        return nil
     }
 
     func connectVoice(to configuration: inout SessionCoordinatorConfiguration) {

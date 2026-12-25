@@ -28,6 +28,25 @@ typedef int (*versailles_win_keys_callback)(int event, unsigned int key, uintptr
 int versailles_win_ui_set_hotkey(void* handle, unsigned int modifiers, unsigned int vk, const char* name_utf8,
                                 versailles_win_keys_callback callback, void* context);
 
+// Session presence signals delivered by the hidden keys window (lock, unlock, sleep, wake, display, user switch).
+enum {
+    VERSAILLES_WIN_PRESENCE_LOCKED = 0,
+    VERSAILLES_WIN_PRESENCE_UNLOCKED = 1,
+    VERSAILLES_WIN_PRESENCE_WILL_SLEEP = 2,
+    VERSAILLES_WIN_PRESENCE_DID_WAKE = 3,
+    VERSAILLES_WIN_PRESENCE_DISPLAY_OFF = 4,
+    VERSAILLES_WIN_PRESENCE_DISPLAY_ON = 5,
+    VERSAILLES_WIN_PRESENCE_SESSION_RESIGNED = 6,
+    VERSAILLES_WIN_PRESENCE_SESSION_ACTIVATED = 7
+};
+
+typedef void (*versailles_win_presence_callback)(int signal, void* context);
+void versailles_win_keys_set_presence_callback(versailles_win_presence_callback callback, void* context);
+// Queries the current session state: locked (0/1) and active on screen (0/1). Returns 1 when read.
+int versailles_win_session_facts(int* out_locked, int* out_on_screen);
+// Last reported laptop lid state: 1 = closed, 0 = open, -1 = unknown (no lid or not yet reported).
+int versailles_win_lid_closed(void);
+
 #ifdef __cplusplus
 }
 #endif

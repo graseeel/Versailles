@@ -669,7 +669,11 @@ public struct ScreenIntentResolver: Sendable {
 
     // Valid canonical keys; the force-unwrap-free fallbacks below never run.
     static let escape: Action = Action(line: "press escape") ?? .wait(milliseconds: 0)
+    #if os(Windows)
+    static let fullScreenKey: Action = Action(line: "press f11") ?? .wait(milliseconds: 0)
+    #else
     static let fullScreenKey: Action = Action(line: "press ctrl+cmd+f") ?? .wait(milliseconds: 0)
+    #endif
     static let mediaKey: Action = Action(line: "press media-play-pause") ?? .wait(milliseconds: 0)
     static let nextKey: Action = Action(line: "press media-next") ?? .wait(milliseconds: 0)
     static let previousKey: Action = Action(line: "press media-previous") ?? .wait(milliseconds: 0)

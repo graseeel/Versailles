@@ -151,11 +151,6 @@ extension CommandGrammar {
     /// name; the rest ("esconde as fotos", "hide the comments") is the model's, which sees the screen. So is a name that
     /// the window of another app shows too: in an editor "esconde o terminal" is its panel. Nil then.
     func hideCommand(words: [String], snapshot: AccessibilitySnapshot? = nil) -> CommandMatch? {
-        #if os(Windows)
-        // PORT: no key hides an app there. Cmd+H is typed as Ctrl+H, which opens the history of a browser and Replace in an
-        // editor. The request stays the model's until the windows of an app can be minimized.
-        return nil
-        #else
         guard let asked = Self.askedToHide(words),
               let app = appResolver?.application(wholeNamed: asked.name.joined(separator: " ")),
               appResolver?.isApplicationRunning(bundleID: app.bundleID) == true,
@@ -163,7 +158,6 @@ extension CommandGrammar {
         if !asked.isSaidToBeAnApp, let snapshot, snapshot.app.bundleID != app.bundleID,
            Self.showsAPart(named: asked.name, of: snapshot) { return nil }
         return .local([.openApplication(name: app.displayName), .press(combo)])
-        #endif
     }
 
     /// What "esconde o Safari" and "hide the Safari app" name, and whether they say that it is an app.

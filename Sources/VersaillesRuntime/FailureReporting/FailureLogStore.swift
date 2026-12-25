@@ -48,8 +48,24 @@ public struct FailureLogEntry: Hashable, Codable, Sendable {
 /// this store, never other items in the injected directory. The actor serializes
 /// append, rotation, reading and removal.
 public actor FailureLogStore {
+    public static let defaultsKey = "storeFailureLogs"
     public static let defaultMaximumFileCount = 3
     public static let defaultMaximumFileBytes = 512 * 1_024
+
+    /// Default log directory: `%LOCALAPPDATA%\Versailles` on Windows (falling back to `%APPDATA%`),
+    /// `~/Library/Logs/Versailles` elsewhere.
+    public static func defaultDirectory(
+        environment: [String: String] = ProcessInfo.processInfo.environment
+    ) -> URL {
+        #if os(Windows)
+        if let root = environment["LOCALAPPDATA"] ?? environment["APPDATA"], !root.isEmpty {
+            return URL(fileURLWithPath: root, isDirectory: true).appendingPathComponent("Versailles", isDirectory: true)
+        }
+        return URL(fileURLWithPath: NSTemporaryDirectory(), isDirectory: true).appendingPathComponent("Versailles", isDirectory: true)
+        #else
+        return URL.homeDirectory.appending(path: "Library/Logs/Versailles")
+        #endif
+    }
 
     public private(set) var isEnabled: Bool
     public let directoryURL: URL
@@ -78,11 +94,15 @@ public actor FailureLogStore {
     /// Changes the explicit local opt-in. Turning it off deletes all owned log files.
     public func setEnabled(_ enabled: Bool) throws {
         if enabled {
+            #if os(Windows)
+            try FileManager.default.createDirectory(at: directoryURL, withIntermediateDirectories: true)
+            #else
             try FileManager.default.createDirectory(
                 at: directoryURL,
                 withIntermediateDirectories: true,
                 attributes: [.posixPermissions: 0o700]
             )
+            #endif
             isEnabled = true
         } else {
             try removeAllFiles()
@@ -142,11 +162,15 @@ public actor FailureLogStore {
     }
 
     private func append(_ entry: FailureLogEntry) throws {
+        #if os(Windows)
+        try FileManager.default.createDirectory(at: directoryURL, withIntermediateDirectories: true)
+        #else
         try FileManager.default.createDirectory(
             at: directoryURL,
             withIntermediateDirectories: true,
             attributes: [.posixPermissions: 0o700]
         )
+        #endif
         let encoder = Self.makeEncoder()
         var line = try encoder.encode(entry)
         line.append(0x0A)
@@ -166,6 +190,11 @@ public actor FailureLogStore {
             try handle.seekToEnd()
             try handle.write(contentsOf: line)
         } else {
+            #if os(Windows)
+            guard FileManager.default.createFile(atPath: activeURL.path, contents: line) else {
+                throw VersaillesError.system(operation: "failure-log.create", code: -1)
+            }
+            #else
             guard FileManager.default.createFile(
                 atPath: activeURL.path,
                 contents: line,
@@ -173,6 +202,7 @@ public actor FailureLogStore {
             ) else {
                 throw VersaillesError.system(operation: "failure-log.create", code: -1)
             }
+            #endif
         }
     }
 

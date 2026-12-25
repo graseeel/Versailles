@@ -1,0 +1,84 @@
+import Foundation
+import Testing
+@testable import VersaillesRuntime
+
+@Suite("TraceLogFile")
+struct TraceLogFileTests {
+    private func temporaryDirectory() throws -> URL {
+        let url = FileManager.default.temporaryDirectory
+            .appendingPathComponent("versailles-trace-log-tests-\(UUID().uuidString)", isDirectory: true)
+        try FileManager.default.createDirectory(at: url, withIntermediateDirectories: true)
+        return url
+    }
+
+    @Test func redactsSecretsSpeechWindowContentAndHomePathsWithSpaces() throws {
+        let directory = try temporaryDirectory()
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let file = TraceLogFile(
+            directoryURL: directory,
+            uptime: { 42.125 },
+            homeDirectories: [#"C:\Users\Ana Maria"#, "/Users/João Silva"]
+        )
+
+        let hostile = [
+            "api_key=sk-proj-1234567890abcdefghijklmnop",
+            "senha: super-secret-password",
+            "password=hunter2-secret",
+            "fala: abre o banco e transfere cem reais",
+            "speech: open my private bank account",
+            "transcript: confidential words spoken",
+            "título da janela: Extrato Bancário Privado",
+            "window title: Private Bank Statement",
+            "conteúdo da tela: saldo secreto",
+            "screen content: hidden message body",
+            #"erro em C:\Users\Ana Maria\Documents\relatorio.docx"#,
+            "erro em file:///C:/Users/Ana%20Maria/Documents/segredo.txt",
+            "erro em /Users/João Silva/Desktop/conta.pdf",
+        ]
+        for line in hostile { file.append(line) }
+        file.append("parakeet: ready in 412 ms")
+        file.flush()
+
+        let text = try String(contentsOf: directory.appendingPathComponent(TraceLogFile.activeFilename), encoding: .utf8)
+        for forbidden in [
+            "sk-proj-", "super-secret-password", "hunter2-secret", "transfere cem reais",
+            "private bank account", "confidential words", "Extrato Bancário", "Private Bank",
+            "saldo secreto", "hidden message body", "Ana Maria", "Maria", "relatorio.docx",
+            "segredo.txt", "João", "Silva", "conta.pdf",
+        ] {
+            #expect(!text.contains(forbidden), "leaked: \(forbidden)")
+        }
+        #expect(text.contains("t=42.125 parakeet: ready in 412 ms"))
+    }
+
+    @Test func rotatesWhenFileWouldExceedLimit() throws {
+        let directory = try temporaryDirectory()
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let file = TraceLogFile(directoryURL: directory, maximumFileBytes: 200, uptime: { 1.0 })
+
+        for index in 0..<20 {
+            file.append("router: event=\(index) duration=12ms")
+        }
+        file.flush()
+
+        let active = directory.appendingPathComponent(TraceLogFile.activeFilename)
+        let rotated = directory.appendingPathComponent(TraceLogFile.rotatedFilename)
+        let activeSize = (try FileManager.default.attributesOfItem(atPath: active.path)[.size] as? Int) ?? 0
+        let rotatedSize = (try FileManager.default.attributesOfItem(atPath: rotated.path)[.size] as? Int) ?? 0
+        #expect(activeSize > 0 && activeSize <= 200)
+        #expect(rotatedSize > 0 && rotatedSize <= 200)
+        let text = try String(contentsOf: active, encoding: .utf8)
+        #expect(text.contains("event=19"))
+    }
+
+    @Test func unwritablePathNeverThrows() throws {
+        let directory = try temporaryDirectory()
+        defer { try? FileManager.default.removeItem(at: directory) }
+        // A regular file where a directory is expected makes createDirectory fail silently.
+        let blocker = directory.appendingPathComponent("not-a-folder")
+        try Data("x".utf8).write(to: blocker)
+        let file = TraceLogFile(directoryURL: blocker)
+        file.append("router: safe diagnostic")
+        file.flush()
+    }
+}

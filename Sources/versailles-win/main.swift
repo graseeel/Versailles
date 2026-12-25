@@ -46,6 +46,8 @@ func run(_ arguments: [String]) async throws -> Int {
         return try await secretsCommand(rest)
     case "speak":
         return try await speak(rest)
+    case "hear-output":
+        return try await hearOutput(rest)
     case "help", "--help", "-h":
         printUsage()
         return 0
@@ -69,6 +71,7 @@ func printUsage() {
       versailles-win permissions
       versailles-win secrets <set|status|delete> <name> [value]
       versailles-win speak "<text>" [--locale pt-BR]
+      versailles-win hear-output [--seconds N]
 
     Run options:
       --model MODEL                 vision model id (or env VERSAILLES_WIN_MODEL)
@@ -1032,6 +1035,14 @@ func speak(_ arguments: [String]) async throws -> Int {
     let stream = provider.synthesize(text, voice: nil, locale: locale)
     try await output.play(stream)
     return 0
+}
+
+/// Listens to what this computer plays, for a PC that has sound. The rented machine has none.
+func hearOutput(_ arguments: [String]) async throws -> Int {
+    let seconds = flagValue("--seconds", in: arguments).flatMap(Double.init) ?? 3
+    let report = await WindowsLoopbackHear.listen(seconds: max(0.5, seconds))
+    print(WindowsLoopbackHear.line(report))
+    return report.why == nil ? 0 : 1
 }
 
 // MARK: - Helpers

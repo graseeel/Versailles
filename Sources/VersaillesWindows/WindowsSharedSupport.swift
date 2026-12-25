@@ -106,11 +106,23 @@ public struct CoreAudioPlaybackProbe: MediaPlaybackProbing {
     public func isAnySoundPlaying() async -> Bool? { Self.anotherProcessIsAudible() }
 
     /// Discord and live wallpapers keep a stream open that sends nothing anyone can hear: that is no sound.
-    // PORT: a muted output still counts as sound here, and on the Mac it no longer does (`MediaPlaybackProbing.isAnySoundPlaying`).
-    public static func anotherProcessIsAudible() -> Bool? { processes(capturing: false, audibleOnly: true).map { !$0.isEmpty } }
+    /// Headphones and a muted output are no sound either: the microphone does not hear them.
+    public static func anotherProcessIsAudible() -> Bool? {
+        isAudible(anotherProcessIsPlaying(), output: WindowsSystemOutput.current())
+    }
 
-    /// The same answer: whether the sound goes to headphones is not looked at here.
-    public static func anotherProcessIsPlaying() -> Bool? { anotherProcessIsAudible() }
+    /// Whether another process is sending sound out, wherever it comes out.
+    public static func anotherProcessIsPlaying() -> Bool? {
+        processes(capturing: false, audibleOnly: true).map { !$0.isEmpty }
+    }
+
+    /// `output`: nil when there is none. Headphones and mute are silence for the microphone.
+    static func isAudible(_ playing: Bool?, output: SystemOutput?) -> Bool? {
+        guard playing == true else { return playing }
+        guard let output else { return playing }
+        if output.isHeadphones || output.gain == 0 { return false }
+        return true
+    }
 
     private static let callApps: Set<String> = [
         "zoom", "teams", "ms-teams", "discord", "slack", "whatsapp", "whatsapp.root", "skype", "ciscocollabhost", "webex", "signal",

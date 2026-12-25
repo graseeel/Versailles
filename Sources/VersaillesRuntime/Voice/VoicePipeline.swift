@@ -462,7 +462,11 @@ public actor VoicePipeline {
         bargeIn.begin(at: clock.now)
         eventsContinuation.yield(.speechStarted(trimmed))
 
+        #if os(Windows)
+        let chunks = watchedFromItsFirstSound(tts.synthesize(trimmed, voice: voice, locale: locale), generation)
+        #else
         let chunks = tts.synthesize(trimmed, voice: voice, locale: locale)
+        #endif
         let task = Task { [weak self] in
             do {
                 try await output.play(chunks)
@@ -483,6 +487,30 @@ public actor VoicePipeline {
             }
         }
     }
+
+    #if os(Windows)
+    /// The gate learns the echo in the first moments of the reply. A voice may take longer than that to begin, and the gate would
+    /// have learned the silence before it: the reply would then interrupt itself.
+    private func watchedFromItsFirstSound(
+        _ chunks: AsyncThrowingStream<AudioChunk, Error>, _ generation: UInt64
+    ) -> AsyncThrowingStream<AudioChunk, Error> {
+        nonisolated(unsafe) var chunks = chunks.makeAsyncIterator()
+        nonisolated(unsafe) var isSilent = true
+        return AsyncThrowingStream { [weak self] in
+            let chunk = try await chunks.next()
+            if isSilent, let chunk, ChunkRMSLevel.level(of: chunk) > 0.01 {
+                isSilent = false
+                await self?.replyBegins(generation)
+            }
+            return chunk
+        }
+    }
+
+    private func replyBegins(_ generation: UInt64) {
+        guard isSpeaking, speechGeneration == generation else { return }
+        bargeIn.begin(at: clock.now)
+    }
+    #endif
 
     /// Stops playback immediately. Idempotent.
     ///

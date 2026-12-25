@@ -18,9 +18,15 @@ enum SettingsLine: Equatable, Sendable {
     enum Tone: String, Sendable { case plain, ok, bad }
     /// The bar with a theme, drawn beside its option.
     enum Sample: String, Sendable { case none = "", both, dark, light }
+    /// Static illustration on a setup page (the last frame, as on the Mac with reduced motion).
+    enum Scene: String, Sendable { case calendar, calculator, completion }
+    /// Which side of the setup footer a button belongs to.
+    enum Side: String, Sendable { case left, right }
 
     /// `at`: the id of a control of the page that is shown, or of the one it opens at, to take the keyboard to.
     case window(title: String, at: String = "")
+    /// Turns the window into the step-by-step setup: hides the tabs and draws the header, story and fixed footer.
+    case setup(step: Int, of: Int, label: String, storyWidth: Int, title: String, body: String, detail: String = "")
     case page(SettingsSection, title: String, detail: String = "")
     case group(String)
     case row(String, String = "")
@@ -52,10 +58,18 @@ enum SettingsLine: Equatable, Sendable {
 
     case keys([String])
     case note(String)
+    /// Static artwork on a setup page. `label`: screen reader name (empty hides it). `extra`: scene-specific detail.
+    case scene(Scene, label: String, extra: String = "")
+    /// Fixed in the setup footer (child of the main window, after page items so Enter in a field still prefers the page's main button).
+    case footerButton(String, String, Look = .plain, side: Side = .right, enabled: Bool = true)
+    case footerStatus(Tone, String)
+    case footerHint([String], String)
 
     private var lines: [[String]] {
         switch self {
         case let .window(title, at): [["window", title, at]]
+        case let .setup(step, of, label, storyWidth, title, body, detail):
+            [["setup", String(step), String(of), label, String(storyWidth), title, body, detail]]
         case let .page(section, title, detail): [["page", section.rawValue, title, detail]]
         case let .group(title): [["group", title]]
         case let .row(title, detail): [["row", title, detail]]
@@ -77,6 +91,11 @@ enum SettingsLine: Equatable, Sendable {
             [["search", id, value, hint, of, none, String(rows)]] + choices.map { ["item", $0.value, $0.title] }
         case let .keys(names): [["keys"] + names]
         case let .note(text): [["note", text]]
+        case let .scene(kind, label, extra): [["scene", kind.rawValue, label, Self.inOneLine(extra)]]
+        case let .footerButton(id, title, look, side, enabled):
+            [["footer_button", id, title, look.rawValue, enabled ? "" : "off", side.rawValue]]
+        case let .footerStatus(tone, text): [["footer_status", tone.rawValue, text]]
+        case let .footerHint(keys, text): [["footer_hint", text] + keys]
         }
     }
 

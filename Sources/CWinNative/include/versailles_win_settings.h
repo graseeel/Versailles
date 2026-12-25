@@ -12,6 +12,9 @@ extern "C" {
 /// without a window it does nothing.
 void versailles_win_settings_level(int32_t percent);
 
+/// 1 when Windows reports an active screen reader (SPI_GETSCREENREADER), 0 otherwise.
+int32_t versailles_win_screen_reader_active(void);
+
 #ifdef __cplusplus
 }
 #endif

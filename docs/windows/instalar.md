@@ -4,6 +4,8 @@ O Versailles **não tem assinatura digital** (um certificado pago que confirma p
 
 Siga os passos abaixo só se você baixou o instalador direto da página oficial de versões do Versailles.
 
+**O que precisa:** Windows 10 versão 1709 ou mais novo, ou Windows 11, num computador com processador Intel ou AMD de 64 bits. Com processador ARM, precisa do Windows 11. Num computador que não serve, o instalador avisa e não instala nada.
+
 ---
 
 ## 1. Baixar o arquivo

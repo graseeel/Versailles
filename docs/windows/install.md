@@ -4,6 +4,8 @@ Versailles does not have a **digital signature** (a paid certificate that confir
 
 Follow the steps below only if you downloaded the installer straight from the official Versailles releases page.
 
+**What it takes:** Windows 10 version 1709 or later, or Windows 11, on a PC with a 64-bit Intel or AMD processor. With an ARM processor, it needs Windows 11. On a PC that cannot run it, the installer says so and installs nothing.
+
 ---
 
 ## 1. Download the file

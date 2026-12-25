@@ -57,7 +57,7 @@ extension WindowsPillTests {
     @Test func theIconAndItsMenuSayWhatWasChosen() {
         let bar = HiddenBar()
         defer { bar.host.stop() }
-        let window = ownWindow("VersaillesTray")
+        let window = ownWindow(WindowsLaunch.window)
         for choice in WindowsTray.Choice.allCases {
             SendMessageW(window, UINT(WM_COMMAND), WPARAM(choice.rawValue), 0)
             #expect(bar.heard() == [choice.action])
@@ -70,5 +70,30 @@ extension WindowsPillTests {
             SendMessageW(window, UINT(WM_APP) + 2, 0, event)
             #expect(bar.heard() == [.typeRequested])
         }
+    }
+
+    /// The windows are there before the rest of the app: an installer that closed it right after it opened was not heard.
+    @Test func whatIsAskedBeforeAnyoneListensWaits() {
+        let host = WindowsUIHost(), asked = Asked()
+        defer { host.stop() }
+        SendMessageW(ownWindow(WindowsLaunch.window), UINT(WM_CLOSE), 0, 0)
+        for _ in 0..<2 { host.onAction = { asked.note("\($0)") } }
+        #expect(asked.take() == ["quitRequested"])
+    }
+
+    /// Asked by the installer, or by Windows when the person leaves it: the window went and the app stayed, with nothing on
+    /// the screen to close it by.
+    @Test func closedFromOutsideTheAppQuits() {
+        let bar = HiddenBar()
+        defer { bar.host.stop() }
+        let window = ownWindow(WindowsLaunch.window)
+        SendMessageW(window, UINT(WM_CLOSE), 0, 0)
+        #expect(bar.heard() == [.quitRequested])
+        // Another program held the end of the session back.
+        SendMessageW(window, UINT(WM_ENDSESSION), 0, 0)
+        #expect(bar.heard() == [])
+        SendMessageW(window, UINT(WM_ENDSESSION), 1, 0)
+        #expect(bar.heard() == [.quitRequested])
+        #expect(window != nil && ownWindow(WindowsLaunch.window) == window)
     }
 }

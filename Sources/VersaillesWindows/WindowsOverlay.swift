@@ -49,8 +49,23 @@ public final class WindowsUIHost: @unchecked Sendable {
     private let lock = NSLock()
     private var handle: UnsafeMutableRawPointer?
     private var opaqueContext: UnsafeMutableRawPointer?
+    private var handler: (@Sendable (WindowsUIAction) -> Void)?
+    /// What came before anyone listened. The windows are there first: an installer that closed the app right after it opened
+    /// was not heard.
+    private var early: [WindowsUIAction] = []
+
     /// Invoked on the native UI thread for every shell action.
-    public var onAction: (@Sendable (WindowsUIAction) -> Void)?
+    public var onAction: (@Sendable (WindowsUIAction) -> Void)? {
+        get { lock.withLock { handler } }
+        set {
+            let missed = lock.withLock { () -> [WindowsUIAction] in
+                handler = newValue
+                defer { if newValue != nil { early = [] } }
+                return newValue == nil ? [] : early
+            }
+            for action in missed { newValue?(action) }
+        }
+    }
 
     /// Called on the thread of the keys. Hand each phase and its time to WindowsHoldToTalk without waiting for the UI.
     /// With no listener the shortcut simply toggles the bar.
@@ -113,10 +128,11 @@ public final class WindowsUIHost: @unchecked Sendable {
             action = choice.action
         default: return
         }
-        lock.lock()
-        let handler = onAction
-        lock.unlock()
-        handler?(action)
+        let heard = lock.withLock { () -> (@Sendable (WindowsUIAction) -> Void)? in
+            if handler == nil, early.count < 8 { early.append(action) }
+            return handler
+        }
+        heard?(action)
     }
 
     /// False once `stop()` ran or when the native thread failed to start.

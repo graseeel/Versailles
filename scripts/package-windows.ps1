@@ -5,12 +5,20 @@
 # Usage:
 #   pwsh -File scripts\package-windows.ps1
 #   pwsh -File scripts\package-windows.ps1 -Version 0.2.0 -SkipBuild
+#
+# To try the installer itself, the build already made for the tests is enough, and packing it takes seconds:
+#   pwsh -File scripts\package-windows.ps1 -SkipBuild -Configuration debug -Compression none -Version 0.0.1
 [CmdletBinding()]
 param(
     [string]$Version = "",
     [switch]$SkipBuild,
     [string]$StageDir = "",
-    [string]$OutDir = ""
+    [string]$OutDir = "",
+    [ValidateSet("release", "debug")]
+    [string]$Configuration = "release",
+    # Where the build is, as in `swift build --scratch-path`.
+    [string]$ScratchPath = "",
+    [string]$Compression = "lzma2/max"
 )
 
 $ErrorActionPreference = "Stop"
@@ -20,11 +28,14 @@ if ([string]::IsNullOrWhiteSpace($Version)) {
     $tag = (git -C $RepoRoot tag --sort=-v:refname 2>$null | Select-Object -First 1)
     if ($tag) { $Version = ($tag -replace '^v', '').Trim() } else { $Version = "0.2.0" }
 }
+if ([string]::IsNullOrWhiteSpace($ScratchPath)) {
+    $ScratchPath = Join-Path $RepoRoot ".build"
+}
 if ([string]::IsNullOrWhiteSpace($StageDir)) {
-    $StageDir = Join-Path $RepoRoot ".build\dist\Versailles"
+    $StageDir = Join-Path $ScratchPath "dist\Versailles"
 }
 if ([string]::IsNullOrWhiteSpace($OutDir)) {
-    $OutDir = Join-Path $RepoRoot ".build\dist"
+    $OutDir = Join-Path $ScratchPath "dist"
 }
 
 function Find-VCVars64 {
@@ -83,8 +94,8 @@ function Find-ISCC {
     throw "Inno Setup 6 (ISCC.exe) not found. Install with: winget install --id JRSoftware.InnoSetup --exact"
 }
 
-function Get-DirectDependents([string]$VCVars, [string]$BinaryPath) {
-    $out = cmd /c "call `"$VCVars`" >nul 2>nul && dumpbin /nologo /dependents `"$BinaryPath`""
+function Get-DirectDependents([string]$BinaryPath) {
+    $out = dumpbin /nologo /dependents $BinaryPath
     if ($LASTEXITCODE -ne 0) {
         throw "dumpbin /dependents failed for $BinaryPath"
     }
@@ -109,16 +120,21 @@ Write-Host "[package-windows] Inno Setup: $iscc"
 
 $buildScript = Join-Path $RepoRoot "scripts\build-windows.cmd"
 if (-not $SkipBuild) {
-    Write-Host "[package-windows] Building VersaillesWinApp (release, WINDOWS subsystem)..."
-    & cmd /c "`"$buildScript`" build --build-system native -c release --product VersaillesWinApp -Xlinker /SUBSYSTEM:WINDOWS -Xlinker /ENTRY:mainCRTStartup"
+    Write-Host "[package-windows] Building VersaillesWinApp ($Configuration, WINDOWS subsystem)..."
+    & cmd /c "`"$buildScript`" build --build-system native -c $Configuration --scratch-path `"$ScratchPath`" --product VersaillesWinApp -Xlinker /SUBSYSTEM:WINDOWS -Xlinker /ENTRY:mainCRTStartup"
     if ($LASTEXITCODE -ne 0) {
-        throw "Release build failed with exit code $LASTEXITCODE"
+        throw "Build failed with exit code $LASTEXITCODE"
     }
 }
 
-$releaseExe = Join-Path $RepoRoot ".build\x86_64-unknown-windows-msvc\release\VersaillesWinApp.exe"
-if (-not (Test-Path $releaseExe)) {
-    throw "Release binary not found at $releaseExe"
+$builtExe = Join-Path $ScratchPath "x86_64-unknown-windows-msvc\$Configuration\VersaillesWinApp.exe"
+if (-not (Test-Path $builtExe)) {
+    throw "Binary not found at $builtExe"
+}
+
+# The tools of the compiler, once for all the calls below: getting them ready takes seconds.
+foreach ($line in (cmd /c "call `"$vcvars`" >nul 2>nul && set PATH")) {
+    if ($line -match '^PATH=(.*)$') { $env:PATH = $Matches[1] }
 }
 
 $iconPath = Join-Path $RepoRoot "Resources\AppIcon\AppIcon.ico"
@@ -134,7 +150,7 @@ New-Item -ItemType Directory -Path $StageDir -Force | Out-Null
 New-Item -ItemType Directory -Path $OutDir -Force | Out-Null
 
 $stagedExe = Join-Path $StageDir "Versailles.exe"
-Copy-Item $releaseExe $stagedExe -Force
+Copy-Item $builtExe $stagedExe -Force
 Copy-Item $iconPath (Join-Path $StageDir "AppIcon.ico") -Force
 Copy-Item (Join-Path $RepoRoot "LICENSE") (Join-Path $StageDir "LICENSE") -Force
 Copy-Item (Join-Path $RepoRoot "NOTICE") (Join-Path $StageDir "NOTICE") -Force
@@ -151,11 +167,11 @@ if ($vcRedistDir) { $searchDirs += $vcRedistDir }
 $visited = New-Object 'System.Collections.Generic.HashSet[string]' ([System.StringComparer]::OrdinalIgnoreCase)
 $copied = New-Object 'System.Collections.Generic.List[string]'
 $queue = New-Object 'System.Collections.Generic.Queue[string]'
-$queue.Enqueue($releaseExe)
+$queue.Enqueue($builtExe)
 
 while ($queue.Count -gt 0) {
     $current = $queue.Dequeue()
-    $deps = Get-DirectDependents -VCVars $vcvars -BinaryPath $current
+    $deps = Get-DirectDependents -BinaryPath $current
     foreach ($dll in $deps) {
         if (-not $visited.Add($dll)) { continue }
         $found = $null
@@ -178,13 +194,15 @@ while ($queue.Count -gt 0) {
 Write-Host "[package-windows] Bundled $($copied.Count) runtime DLLs:"
 ($copied | Sort-Object) | ForEach-Object { Write-Host "  - $_" }
 
-# Sanity-check subsystem (must be 2 = WINDOWS GUI so no console window flashes).
-$headers = cmd /c "call `"$vcvars`" >nul 2>nul && dumpbin /headers `"$stagedExe`" | findstr /i `"subsystem`""
-Write-Host "[package-windows] Executable header: $($headers -join ' | ')"
+# WINDOWS GUI, so no console window flashes. The build for the tests is a console one.
+if ($Configuration -eq "debug") { editbin /nologo /SUBSYSTEM:WINDOWS $stagedExe }
+if (-not (dumpbin /headers $stagedExe | Select-String "2 subsystem \(Windows GUI\)")) {
+    throw "$stagedExe is not a Windows GUI executable"
+}
 
 $issPath = Join-Path $PSScriptRoot "installer.iss"
 Write-Host "[package-windows] Compiling installer with Inno Setup..."
-& $iscc "/DMyAppVersion=$Version" "/DStageDir=$StageDir" "/DOutDir=$OutDir" "/DRepoRoot=$RepoRoot" $issPath
+& $iscc "/DMyAppVersion=$Version" "/DStageDir=$StageDir" "/DOutDir=$OutDir" "/DRepoRoot=$RepoRoot" "/DMyCompression=$Compression" $issPath
 if ($LASTEXITCODE -ne 0) {
     throw "ISCC failed with exit code $LASTEXITCODE"
 }

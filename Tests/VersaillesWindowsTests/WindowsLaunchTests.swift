@@ -1,0 +1,122 @@
+import Foundation
+import Testing
+import VersaillesCore
+import VersaillesPlatform
+@testable import VersaillesRuntime
+import VersaillesTestSupport
+@testable import VersaillesWindows
+import WinSDK
+
+/// What comes on the screen when the app opens, and what the installer asks of it.
+@Suite struct WindowsLaunchTests {
+    private static let answering = ConfiguredProvider.quebraGalho(priority: 85)
+    private static let voice = ConfiguredProvider.openAISpeechToText(enabled: true)
+
+    private func launch(_ arguments: String...) -> WindowsLaunch { WindowsLaunch(arguments: ["Versailles.exe"] + arguments) }
+
+    private func opening(_ launch: WindowsLaunch, _ saved: [ConfiguredProvider]?, key: Bool = true, shortcutWorks: Bool = true) async throws -> WindowsLaunch.Opening {
+        let bench = try Bench(saved: saved)
+        defer { bench.end() }
+        if key, let ref = saved?.first?.secretRef { try await bench.secrets.setSecret(Secret("inventada"), for: ref) }
+        return await launch.opening(bench.store, bench.secrets, shortcutWorks: shortcutWorks)
+    }
+
+    /// Set up, it opened with nothing on the screen: only an icon by the clock, which Windows keeps hidden.
+    @Test func openedByThePersonItShowsTheBar() async throws {
+        #expect(try await opening(launch(), [Self.answering]) == .bar)
+        // One that runs in another program has no key here.
+        #expect(try await opening(launch(), [.claudeCodeSubscription(model: "sonnet", priority: 85)]) == .bar)
+    }
+
+    @Test func openedByWindowsOrByAnUpdateItShowsNothing() async throws {
+        #expect(try await opening(launch("--quiet"), [Self.answering]) == .nothing)
+        #expect(try await opening(launch("--quiet"), nil) == .nothing)
+    }
+
+    @Test func whatIsMissingComesFirst() async throws {
+        var off = Self.answering
+        off.enabled = false
+        for saved in [nil, [], [off], [Self.voice]] { #expect(try await opening(launch(), saved) == .welcome) }
+        // It counted as set up without a key, and nothing said that one was missing.
+        #expect(try await opening(launch(), [Self.answering], key: false) == .page(.providers))
+        #expect(try await opening(launch(), [Self.answering], shortcutWorks: false) == .page(.shortcut))
+    }
+
+    @Test func settingsThatCannotBeReadAreShown() async throws {
+        let bench = try Bench(saved: [Self.answering])
+        defer { bench.end() }
+        try Data("{".utf8).write(to: bench.store.fileURL)
+        #expect(await launch().opening(bench.store, bench.secrets, shortcutWorks: true) == .page(.providers))
+    }
+
+    /// Another program took the shortcut of the person: the one of the factory in its place is not one they know.
+    @Test func aShortcutThatWasTakenCountsAsMissing() async throws {
+        let mine = WindowsShortcut.factory[0].text, taken = "3,89"
+        for (saved, works) in [(nil, true), (mine, true), (taken, false)] as [(String?, Bool)] {
+            let bench = try Bench { $0.setShortcut = { shortcut, _ in shortcut.text != taken } }
+            defer { bench.end() }
+            if let saved { bench.defaults.set(saved, forKey: WindowsShortcut.defaultsKey) }
+            await bench.settings.start()
+            #expect(await bench.settings.shortcutWorks == works, "\(saved ?? "-")")
+        }
+    }
+
+    // MARK: Only one
+
+    private let name = "Local\\VersaillesTest-\(UUID().uuidString)"
+
+    /// Opened right after it was closed, the app did not come: the one on its way out still had the place.
+    @Test func theOneThatIsLeavingIsWaitedFor() throws {
+        let old = try #require(launch().takePlace(named: name, isOpen: { false }, comeForward: {}, pause: {}))
+        var pauses = 0
+        let new = launch().takePlace(named: name, isOpen: { false }, comeForward: { Issue.record("nobody is open") }, pause: {
+            pauses += 1
+            if pauses == 3 { CloseHandle(old) }
+        })
+        #expect(new != nil && pauses == 3)
+        CloseHandle(new)
+    }
+
+    @Test func aSecondOneMakesTheFirstComeForwardUnlessNobodyAsked() throws {
+        let first = try #require(launch().takePlace(named: name, isOpen: { false }, comeForward: {}, pause: {}))
+        defer { CloseHandle(first) }
+        var came = 0
+        for launch in [launch("--quiet"), launch()] {
+            #expect(launch.takePlace(named: name, isOpen: { true }, comeForward: { came += 1 }, pause: { Issue.record("it is open") }) == nil)
+        }
+        #expect(came == 1)
+    }
+
+    // MARK: What the installer asks
+
+    /// They stayed in Windows after the app was gone, and nothing said so.
+    @Test func itsKeysGoAndTheOnesOfOthersStay() async throws {
+        let mine = WindowsCredentialStore(service: "dev.versailles.test.\(UUID().uuidString)"), others = WindowsCredentialStore(service: mine.service + "x")
+        let names = ["provider.a.apiKey", "provider.chatgpt.session"].map(SecretRef.init(name:))
+        for ref in names { try await mine.setSecret(Secret("inventada"), for: ref) }
+        try await others.setSecret(Secret("inventada"), for: names[0])
+        #expect(launch().errand(keys: mine) == nil)
+        #expect(try await mine.secret(for: names[0]) != nil)
+        // The second time there is none.
+        for _ in 0..<2 { #expect(launch("--forget-keys").errand(keys: mine) == 0) }
+        for ref in names { #expect(try await mine.secret(for: ref) == nil) }
+        #expect(try await others.secret(for: names[0]) != nil)
+        try others.removeAll()
+    }
+
+    /// It knows the app only by these.
+    @Test func theInstallerUsesTheSameNames() throws {
+        let project = URL(fileURLWithPath: #filePath).deletingLastPathComponent().deletingLastPathComponent().deletingLastPathComponent()
+        let script = try String(contentsOf: project.appendingPathComponent("scripts/installer.iss"), encoding: .utf8)
+        #expect(script.contains("RunningMutex = '\(WindowsLaunch.place)';"))
+        #expect(script.contains("RunningWindow = '\(WindowsLaunch.window)';"))
+        #expect(script.contains("\"\"{app}\\{#MyAppExeName}\"\" \(WindowsLaunch.quiet)\""))
+        #expect(script.contains("'\(WindowsLaunch.forgetKeys)'"))
+        // What it deletes when the person says so.
+        let data = URL(fileURLWithPath: try #require(ProcessInfo.processInfo.environment["LOCALAPPDATA"])).appendingPathComponent("Versailles")
+        for folder in [WindowsVoiceModels().root, ConfigurationStore.defaultURL.deletingLastPathComponent()] {
+            #expect(folder?.standardizedFileURL.path == data.standardizedFileURL.path)
+        }
+        #expect(script.contains("{localappdata}\\{#MyAppName}'") && script.contains("#define MyAppName \"Versailles\""))
+    }
+}

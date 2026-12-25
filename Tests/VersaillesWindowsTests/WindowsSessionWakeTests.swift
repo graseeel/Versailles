@@ -7,7 +7,7 @@ import VersaillesProviders
 import VersaillesTestSupport
 @testable import VersaillesWindows
 
-@Suite("Wake: the session connection on Windows", .timeLimit(.minutes(2)))
+@Suite("Wake: the session connection on Windows", .serialized, .timeLimit(.minutes(2)))
 struct WindowsSessionWakeTests {
     @Test @MainActor func aCallWithARequestReachesTheSessionAndTheListeningComesBack() async throws {
         let router = RecordingRouter()
@@ -40,7 +40,18 @@ struct WindowsSessionWakeTests {
     @Test @MainActor func theRoomCallsTheSessionThroughTheRealController() async throws {
         let router = RecordingRouter()
         let tone = (0..<16_000).map { Int16(8_000 * sin(Double($0) * 2 * .pi * 440 / 16_000)) }
-        let recording = AgentTestAudioInput(recording: AgentTestWAV(samples: [Int16](repeating: 0, count: 1_600) + tone + [Int16](repeating: 0, count: 16_000)))
+        // The recording's time is the test's, not the wall clock's: a machine busy with the whole suite
+        // stretches real-time pacing (and every sleep in it) past any limit, though the recording is two seconds.
+        let clock = JumpingClock(until: .zero)
+        let recording = AgentTestAudioInput(room: AgentTestRoom(
+            recording: AgentTestWAV(samples: [Int16](repeating: 0, count: 1_600) + tone + [Int16](repeating: 0, count: 16_000)),
+            clock: clock,
+            // The blocks carry the recording's own time, as a microphone's would: the end of the utterance
+            // is told by their stamps, so a busy machine cannot stretch the silence between them.
+            hostTime: {
+                let parts = clock.now.components
+                return UInt64(parts.seconds) * 1_000_000_000 + UInt64(parts.attoseconds / 1_000)
+            }))
         let assembly = WindowsSessionAssembly(
             secrets: InMemorySecretStore(),
             configurationStore: ConfigurationStore(fileURL: FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)),
@@ -52,15 +63,28 @@ struct WindowsSessionWakeTests {
         // A busy computer takes longer to read the real screen than these tests wait.
         hooks.observer = NotepadInFront()
         hooks.recognizer = WindowsParakeetProvider(hear: { _ in "Versailles, abre a Calculadora" }, reserve: nil)
+        // The room is quiet in this recording; what this computer plays during the whole suite is not the test's to hear.
+        hooks.measured = .silence
         assembly.use(hooks)
         assembly.applyWakeNow(WakeSettings(isEnabled: true, phrases: ["Versailles"], preferredLanguages: ["pt-BR"]))
         await assembly.start()
+        // Stepped in real time, as a microphone delivers: the pipeline ends the utterance by the blocks'
+        // own timestamps, so a burst (or stopping early) never lets the trailing silence accumulate.
         func isIdle() async -> Bool { await MainActor.run { assembly.wakeStateForTest().idle } }
         await waitWhile { await isIdle() }
         #expect(!assembly.wakeStateForTest().idle)
         #expect(assembly.wakeStateForTest().observing)
+        let driving = Task {
+            for step in 1...600 where !Task.isCancelled && router.heard == nil {
+                clock.goOn(until: .milliseconds(100 * step))
+                try? await Task.sleep(for: .milliseconds(5))
+            }
+        }
+        defer { driving.cancel() }
 
-        await waitWhile { router.heard == nil }
+        await waitWhile {
+            return router.heard == nil
+        }
         #expect(router.heard?.text == "abre a Calculadora")
         #expect(router.heard?.origin == .wakePhrase)
         await assembly.stop()

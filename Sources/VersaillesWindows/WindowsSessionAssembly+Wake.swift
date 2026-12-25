@@ -308,8 +308,14 @@ extension WindowsSessionAssembly {
             return self.recentRequest.conversation.mayGoOn(request, locale: WakeSettings.recognizerLocale())
         }
         controller.takenBack = { [weak wake] in wake?.inDoubt.takeBack() == true }
-        controller.measure = { call in await VoiceInTheRoom.measure(inTheWindow: call) }
-        controller.measureBySound = { call in VoiceInTheRoom.measureBySound(inTheWindow: call) }
+        let measuredForTest = stateLock.withLock { self.test.measured }
+        controller.measure = { call in
+            if let measuredForTest { return measuredForTest }
+            return await VoiceInTheRoom.measure(inTheWindow: call)
+        }
+        controller.measureBySound = { call in
+            measuredForTest ?? VoiceInTheRoom.measureBySound(inTheWindow: call)
+        }
         controller.personLeft = { [weak self, weak wake] in
             wake?.inDoubt.leave()
             self?.recentRequest.conversation.forget()

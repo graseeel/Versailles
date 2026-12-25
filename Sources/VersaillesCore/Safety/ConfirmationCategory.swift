@@ -372,10 +372,10 @@ public enum ConfirmationCategoryPolicy {
         return !clipboard.hasLineBreak || !RiskClassifier.returnMayCommit(in: context)
     }
 
-    /// In the Finder, "faz uma cópia desse arquivo" is Cmd+C and then Cmd+V: the second puts there what this same request has just copied, as
+    /// In the Finder and in the Explorer, "faz uma cópia desse arquivo" is Cmd+C and then Cmd+V: the second puts there what this same request has just copied, as
     /// Cmd+D would. In a field it would write a name, a dialog may take the key, and with Option it moves the file.
     private static func finishesACopyOfAFile(_ combo: KeyCombo, _ target: TargetContext) -> Bool {
-        combo.modifiers == [.command] && target.wasCopiedFromByThisRequest && target.app?.bundleID?.lowercased() == "com.apple.finder"
+        combo.modifiers == [.command] && target.wasCopiedFromByThisRequest && KnownApplications.isFileManager(target.app?.bundleID)
             && target.dialogText == nil && !target.isInsideNotice && target.element.map { !writing.contains($0.role) } == true
     }
 
@@ -422,7 +422,7 @@ public enum ConfirmationCategoryPolicy {
         }
         // "Aperta command w": whoever says the keys knows what these do.
         if case let .press(combo) = step.action, [.closeOrQuit, .copyAndPaste, .passwordManagersAndInstallers].contains(category),
-           intent.dictates(combo) { return true }
+           context.target.isDictated(combo, by: intent) { return true }
         // With the question for installers turned off, "clica em continuar" is enough there.
         if isClickLike(step.action), category == .passwordManagersAndInstallers, RiskClassifier.isInstaller(context.target.app),
            intent.asksToPress(committingNames(of: step, category: category, context: context)) { return true }

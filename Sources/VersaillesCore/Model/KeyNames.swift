@@ -7,6 +7,8 @@ extension KeyCombo {
         switch (key, modifiers) {
         case ("f", [.command, .control]): ("f11", [])
         case ("q", [.command]): ("f4", [.option])
+        // The key that throws a file away: "delete" is Backspace there, which goes back a folder, or takes a word with Ctrl.
+        case ("delete", [.command]): ("forward-delete", [])
         case ("delete", [.command, .option]): ("forward-delete", [.shift])
         case ("up", [.command]): ("home", [.control])
         case ("down", [.command]): ("end", [.control])

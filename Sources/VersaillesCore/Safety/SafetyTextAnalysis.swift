@@ -588,11 +588,17 @@ enum SafetyTextAnalysis {
     }
 
     /// Whether a file URL names a common executable, installer or script.
-    static func isExecutableFileURL(_ url: URL) -> Bool {
-        guard url.scheme?.lowercased() == "file" else { return false }
-        let pathExtension = url.pathExtension.lowercased()
+    static func isExecutableFileURL(_ url: URL, on system: HostSystem = .current) -> Bool {
+        url.scheme?.lowercased() == "file" && isExecutable(extension: url.pathExtension, on: system)
+    }
+
+    /// Whether opening a file with this extension runs it.
+    static func isExecutable(extension pathExtension: String, on system: HostSystem = .current) -> Bool {
+        let pathExtension = pathExtension.lowercased()
         return ["app", "pkg", "mpkg", "dmg", "sh", "bash", "zsh", "command", "terminal", "tool", "bin", "exe", "scpt",
                 "applescript", "jar", "workflow", "action", "shortcut", "service"].contains(pathExtension)
+            || system == .windows && ["msi", "msp", "msix", "msixbundle", "appx", "appxbundle", "appinstaller", "com", "bat", "cmd", "ps1", "vbs", "vbe", "js",
+                                      "jse", "wsf", "hta", "scr", "pif", "cpl", "msc", "reg", "lnk"].contains(pathExtension)
     }
 
     /// Whether an http(s) URL is ordinary navigation rather than a custom external scheme.

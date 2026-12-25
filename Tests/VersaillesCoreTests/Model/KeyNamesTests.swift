@@ -17,6 +17,9 @@ struct KeyNamesTests {
         // Typed as another chord there, so it is told as that one.
         Chord(key: "q", modifiers: [.command], mac: "⌘Q", windows: "Alt+F4"),
         Chord(key: "delete", modifiers: [.command, .option], mac: "⌥⌘Delete", windows: "Shift+Delete"),
+        // A file goes to the Trash with it, and Backspace would only go back a folder.
+        Chord(key: "delete", modifiers: [.command], mac: "⌘Delete", windows: "Delete"),
+        Chord(key: "delete", modifiers: [.control], mac: "⌃Delete", windows: "Ctrl+Backspace"),
         Chord(key: "up", modifiers: [.command], mac: "⌘↑", windows: "Ctrl+Home"),
         Chord(key: "left-bracket", modifiers: [.command], mac: nil, windows: "Alt+←"),
         Chord(key: "delete", modifiers: [], mac: "Delete", windows: "Backspace"),

@@ -167,7 +167,7 @@ struct ConfirmationQuestionTests {
         let subject = element(.textField, label: "Assunto", app: mail)
         let edit = element(.other, label: "Editar campo", app: Self.calculator)
         let file = element(.row, label: "foto.png", app: finder), list = element(.list, label: "visualização em lista", app: finder)
-        let rows: [(String, SafetyContext, String, String)] = [
+        var rows: [(String, SafetyContext, String, String)] = [
             ("q", context(Self.calculator, element: edit), "Encerrar o app Calculadora?", "Quit the app Calculadora?"),
             ("q", context(Self.calculator, element: nil), "Encerrar o app Calculadora?", "Quit the app Calculadora?"),
             ("q", context(safari, element: nil, url: URL(string: "https://exemplo.test")), "Encerrar o app Safari?", "Quit the app Safari?"),
@@ -183,6 +183,7 @@ struct ConfirmationQuestionTests {
             ("v", context(mail, element: nil), "Colar num campo de destino desconhecido em Mail?", "Paste in an unknown target field in Mail?"),
             ("x", context(mail, element: nil), "Recortar de um campo desconhecido em Mail?", "Cut from an unknown field in Mail?"),
         ]
+        for index in rows.indices { rows[index].1.target.system = .mac }
         for (key, context, portuguese, english) in rows {
             let action = Action.press(try KeyCombo(key: key, modifiers: [.command]))
             #expect(Self.portuguese(for: action, context: context) == portuguese)

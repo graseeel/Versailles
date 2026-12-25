@@ -23,10 +23,10 @@ public enum ConfirmationQuestion {
     static let firstNameLimit = 24
 
     /// The question as it is said and kept. `replaced`: the text that goes, and the one that comes in its place (`ActionStep.replacement`).
-    /// `reasons` tell whether the step is sure to send something.
+    /// `reasons` tell whether the step is sure to send something. In the words of the system of `context`, unless `system` says another.
     public static func text(
         for action: Action, replacing replaced: (old: String, new: String)? = nil, context: SafetyContext, reasons: [SafetyReason] = [],
-        preferredLanguages languages: [String] = Locale.preferredLanguages, on system: HostSystem = .current
+        preferredLanguages languages: [String] = Locale.preferredLanguages, on system: HostSystem? = nil
     ) -> String {
         question(action, replacing: replaced, context, reasons, quotesTheScreen: false, languages, system)
     }
@@ -37,7 +37,7 @@ public enum ConfirmationQuestion {
     /// it is the same.
     public static func shown(
         for action: Action, replacing replaced: (old: String, new: String)? = nil, context: SafetyContext, reasons: [SafetyReason] = [],
-        preferredLanguages languages: [String] = Locale.preferredLanguages, on system: HostSystem = .current
+        preferredLanguages languages: [String] = Locale.preferredLanguages, on system: HostSystem? = nil
     ) -> String? {
         let shown = question(action, replacing: replaced, context, reasons, quotesTheScreen: true, languages, system)
         let said = text(for: action, replacing: replaced, context: context, reasons: reasons, preferredLanguages: languages, on: system)
@@ -46,10 +46,12 @@ public enum ConfirmationQuestion {
 
     private static func question(
         _ action: Action, replacing replaced: (old: String, new: String)?, _ context: SafetyContext, _ reasons: [SafetyReason],
-        quotesTheScreen: Bool, _ languages: [String], _ system: HostSystem
+        quotesTheScreen: Bool, _ languages: [String], _ given: HostSystem?
     ) -> String {
         let isEnglish = localizedText("pt", "en", languages) == "en"
         var context = context
+        if let given { context.target.system = given }
+        let system = context.target.system, action = context.target.naming(action)
         if !quotesTheScreen {
             context.target.surroundings.itemActedOn = nil
             if context.target.surroundings.selectedItems?.isNameHidden == true { context.target.surroundings.selectedItems?.firstName = nil }
@@ -133,10 +135,10 @@ public enum ConfirmationQuestion {
                 return "Apagar\(forGood) \(named)\(noun != nil && items?.firstName != nil ? "" : inPlace)?"
             }
             if let named = item.named { return "Apagar \(named)\(inPlace)?" }
-            return "Apertar \(combo.written(on: system, english: false))\(inPlace)?"
+            return "Apertar \((target.pressed ?? combo).written(on: system, english: false))\(inPlace)?"
         case let .press(combo):
             let on = item.named.map { " \(preposition(for: item))\($0)" } ?? ""
-            return "Apertar \(combo.written(on: system, english: false))\(on)\(item.impliesApplication ? "" : inPlace)\(answered(action, target))?"
+            return "Apertar \((target.pressed ?? combo).written(on: system, english: false))\(on)\(item.impliesApplication ? "" : inPlace)\(answered(action, target))?"
         case let .click(_, button, count):
             let verb: String
             switch (button, count) {
@@ -210,8 +212,10 @@ public enum ConfirmationQuestion {
             guard case let .press(combo) = action, combo.modifiers.contains(.command) else { return nil }
             let app = context.target.app?.bundleID
             guard combo.modifiers == [.command] else {
-                guard combo.key == "delete", app?.lowercased() == "com.apple.finder", !RiskClassifier.isTextInput(context.target.element),
+                guard combo.key == "delete", KnownApplications.isFileManager(app), !RiskClassifier.isTextInput(context.target.element),
                       combo.modifiers.isSubset(of: [.command, .option, .shift]) else { return nil }
+                // No key of Windows empties the Recycle Bin.
+                guard context.target.system == .mac || !combo.modifiers.contains(.shift) else { return nil }
                 self = combo.modifiers.contains(.shift) ? .emptyTrash : .deleteForGood
                 return
             }
@@ -223,7 +227,7 @@ public enum ConfirmationQuestion {
             case "v": self = .paste
             case "delete":
                 // In a name being edited it erases the text; in the Trash it puts back.
-                guard app?.lowercased() == "com.apple.finder", !RiskClassifier.isTextInput(context.target.element),
+                guard KnownApplications.isFileManager(app), !RiskClassifier.isTextInput(context.target.element),
                       !RiskClassifier.saysForGood(context), !Self.isTrash(context.target.windowTitle) else { return nil }
                 self = .moveToTrash
             default: return nil
@@ -383,7 +387,7 @@ public enum ConfirmationQuestion {
             return english ? "Paste over the selected text\(place)?" : "Colar no lugar do texto selecionado\(place)?"
         case let .press(combo) where combo.key == "return" && combo.modifiers.isSubset(of: [.shift]):
             // It may send the text or write a line in the place of the selection: nobody knows which here.
-            let keys = combo.written(on: system, english: english)
+            let keys = (target.pressed ?? combo).written(on: system, english: english)
             return english ? "Press \(keys) with text selected\(place)?" : "Apertar \(keys) com texto selecionado\(place)?"
         case let .typeText(text, _):
             let written = showsValue ? excerpt(text, limit: valueLimit) : nil
@@ -483,9 +487,9 @@ public enum ConfirmationQuestion {
                 return "Delete \(named)\(noun != nil && items?.firstName != nil ? "" : anyPlace)\(forGood)?"
             }
             if let named { return "Delete \(named)\(anyPlace)?" }
-            return "Press \(combo.written(on: system, english: true))\(anyPlace)?"
+            return "Press \((target.pressed ?? combo).written(on: system, english: true))\(anyPlace)?"
         case let .press(combo):
-            return "Press \(combo.written(on: system, english: true))\(named.map { " in \($0)" } ?? "")\(place)\(answered(action, target, english: true))?"
+            return "Press \((target.pressed ?? combo).written(on: system, english: true))\(named.map { " in \($0)" } ?? "")\(place)\(answered(action, target, english: true))?"
         case let .click(_, button, count):
             let verb = switch (button, count) {
             case (.left, 2): "Double-click"

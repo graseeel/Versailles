@@ -212,7 +212,7 @@ public enum AskedDeletion {
     ]
 
     /// Whether what is deleted in `app` is known to stay somewhere.
-    public static func isKept(by app: AppRef?) -> Bool { Place.known(app)?.keeps == true }
+    public static func isKept(by app: AppRef?) -> Bool { Place.known(app)?.keeps == true || KnownApplications.isFileManager(app?.bundleID) }
 
     /// Whether a line of a list of `app` may be what `thing` is about: the PDF in a note is not the note, nor is a note a file. `names`: what the
     /// place and its commands are called, for an application nobody knows. In a chat the line is the whole conversation, never one message nor an item.
@@ -248,8 +248,11 @@ public enum AskedDeletion {
         // A window says how many there are after the name, or where: "Lixo – iCloud".
         guard let name, let title = name.split(whereSeparator: { "–—-(,•|".contains($0) }).first else { return false }
         let words = RequestIntent.words(SafetyTextAnalysis.normalized(String(title))).filter { !$0.allSatisfy(\.isNumber) }
-        guard let first = words.first else { return false }
-        if words.count == 1, isTrash(first) { return true }
+        // "Recycle Bin", and "Lixeira e mais 1 guia", which is how the Explorer calls a window with other tabs.
+        let place = words.first == "recycle" ? words.dropFirst() : words[...]
+        guard let first = place.first else { return false }
+        let otherTabs: Set<String> = ["e", "mais", "guia", "guias", "and", "more", "tab", "tabs"]
+        if isTrash(first), place.dropFirst().allSatisfy(otherTabs.contains) { return true }
         let gone: Set<String> = ["apagadas", "apagados", "excluidas", "excluidos", "deletados", "deletadas", "deleted"]
         let said: Set<String> = ["recentemente", "recently", "itens", "items", "mensagens", "messages", "notas", "notes", "fotos", "photos", "arquivos", "files", "emails"]
         return words.contains(where: gone.contains) && words.allSatisfy { gone.contains($0) || said.contains($0) }

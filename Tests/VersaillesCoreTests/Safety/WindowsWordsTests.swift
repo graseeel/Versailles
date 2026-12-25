@@ -6,8 +6,9 @@ import VersaillesTestSupport
 /// The questions and refusals of the gate, as a person on Windows reads them. Checked on either machine.
 @Suite("Gate sentences on Windows")
 struct WindowsWordsTests {
-    private static let explorer = AppRef(bundleID: "com.apple.finder", name: "Explorador de Arquivos", pid: 310)
-    private static let editor = AppRef(bundleID: "com.example.ardia", name: "Ardia", pid: 900)
+    /// As the application in front comes there: by the path of its program.
+    private static let explorer = AppRef(bundleID: #"c:\windows\explorer.exe"#, name: "explorer", pid: 310)
+    private static let editor = AppRef(bundleID: #"%localappdata%\ardia\ardia.exe"#, name: "Ardia", pid: 900)
 
     private func context(_ app: AppRef, role: ElementRole, label: String, selected: Int? = nil) -> SafetyContext {
         var context = SafetyContext(
@@ -34,11 +35,14 @@ struct WindowsWordsTests {
     @Test("Deleting a file speaks of the Recycle Bin", arguments: [["pt-BR"], ["en-US"]])
     func theRecycleBin(languages: [String]) throws {
         let list = context(Self.explorer, role: .row, label: "convite.png", selected: 1)
-        for action in [try press("delete", [.command]), try press("delete", [.command, .shift])] {
+        // Del, whichever of its names it comes by, and Ctrl+D.
+        for action in [try press("forward-delete", []), try press("delete", [.command]), try press("d", [.command]), try press("d", [.control])] {
             let question = ConfirmationQuestion.text(for: action, context: list, preferredLanguages: languages, on: .windows)
-            #expect(question.contains("Lixeira") || question.contains("Recycle Bin"), "\(question)")
-            #expect(MacWords.found(in: question).isEmpty, "\(question)")
+            #expect(question == (languages == ["pt-BR"] ? "Mover “convite.png” para a Lixeira?" : "Move “convite.png” to the Recycle Bin?"))
         }
+        // No key of Windows empties it: the question is about the key.
+        let empty = ConfirmationQuestion.text(for: try press("delete", [.command, .shift]), context: list, preferredLanguages: languages, on: .windows)
+        #expect(empty.contains("Ctrl+Shift+Backspace"), "\(empty)")
     }
 
     @Test("Text that goes with a line break says Enter", arguments: [["pt-BR"], ["en-US"]])

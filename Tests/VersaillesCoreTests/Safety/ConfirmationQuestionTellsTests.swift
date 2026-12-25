@@ -18,6 +18,7 @@ struct ConfirmationQuestionTellsTests {
 
     private static func context(_ app: AppRef, _ element: ScreenElement?, _ change: (inout TargetContext) -> Void) -> SafetyContext {
         var target = TargetContext(app: app, element: element)
+        target.system = .mac
         change(&target)
         return SafetyContext(target: target, now: Date(timeIntervalSince1970: 1))
     }

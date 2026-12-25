@@ -20,18 +20,20 @@ public enum KnownApplications {
         "co.zeit.hyper", "co.hypercare.hyper",
     ]
 
-    #if os(Windows)
-    /// Windows entries are executable base names (the Windows platform layer
-    /// reports those as app names, e.g. "powershell", "WindowsTerminal").
-    public static let terminalNames = terminalNamesEverywhere.union([
-        "windowsterminal", "windowsterminalpreview", "powershell", "pwsh", "cmd", "conhost", "openconsole",
+    /// The same on Windows, by the name of the executable ("powershell", "windowsterminal"), which is also how the application is called there.
+    public static let terminalExecutableNames = terminalNamesEverywhere.union([
+        "windowsterminal", "windowsterminalpreview", "powershell", "powershell_ise", "pwsh", "cmd", "conhost", "openconsole",
         "wt", "wsl", "bash", "mintty",
         // The Start menu and its search run what is typed in them.
         "searchhost", "searchapp", "startmenuexperiencehost",
     ])
-    #else
-    public static let terminalNames = terminalNamesEverywhere
-    #endif
+
+    /// The names of the terminals of this system, for an app not resolved to an identifier.
+    public static var terminalNames: Set<String> { terminals(on: .current) }
+
+    static func terminals(on system: HostSystem) -> Set<String> {
+        system == .windows ? terminalExecutableNames : terminalNamesEverywhere
+    }
 
     /// Display or process names of the same terminals, for an app not resolved to a bundle identifier.
     private static let terminalNamesEverywhere: Set<String> = [
@@ -50,7 +52,13 @@ public enum KnownApplications {
 
     public static func isTerminal(_ bundleIdentifier: String?) -> Bool {
         guard let id = bundleIdentifier?.lowercased() else { return false }
-        return terminalBundleIdentifiers.contains(id) || isExecutable(id, in: terminalNames)
+        return terminalBundleIdentifiers.contains(id) || isExecutable(id, in: terminalExecutableNames)
+    }
+
+    /// The same, also by the displayed name, for an app whose identifier could not be read.
+    public static func isTerminal(app: AppRef?, on system: HostSystem = .current) -> Bool {
+        guard let app else { return false }
+        return isTerminal(app.bundleID) || terminals(on: system).contains(app.name.lowercased())
     }
 
     /// A terminal or an app that runs scripts or automations.
@@ -62,19 +70,47 @@ public enum KnownApplications {
     }
 
     /// Whether `identifier`, in lowercase, is of one of these executables. On Windows what reaches the gate is a resolved path
-    /// (`C:\Windows\System32\WindowsPowerShell\v1.0\powershell.exe`), and its stem ("powershell") is the name. Never on another
-    /// system: an identifier there is no path, and an app called "Control" is not the control panel.
-    static func isExecutable(_ identifier: String, in names: Set<String>) -> Bool {
-        #if os(Windows)
-        let last = identifier.split(separator: "/").last.flatMap { $0.split(separator: "\\").last } ?? ""
-        return names.contains(String(last.hasSuffix(".exe") ? last.dropLast(4) : last))
-        #else
-        return false
-        #endif
+    /// (`C:\Windows\System32\WindowsPowerShell\v1.0\powershell.exe`), and its stem ("powershell") is the name.
+    static func isExecutable(_ identifier: String, in names: Set<String>, on system: HostSystem = .current) -> Bool {
+        executableName(identifier, on: system).map(names.contains) ?? false
     }
 
-    /// Executable base names (Windows) of the tools that change machine-wide settings.
-    public static let systemToolExecutableNames: Set<String> = ["systemsettings", "regedit", "mmc", "control"]
+    /// The name of the executable that `identifier`, in lowercase, is the path of. A path says by itself that it is one of Windows, on any
+    /// machine; a name alone does only there: an app called "Control" on another system is not the control panel.
+    static func executableName(_ identifier: String, on system: HostSystem = .current) -> String? {
+        guard system == .windows || identifier.contains("\\") || identifier.hasSuffix(".exe") else { return nil }
+        guard let last = identifier.split(whereSeparator: { $0 == "/" || $0 == "\\" }).last else { return nil }
+        return String(last.hasSuffix(".exe") ? last.dropLast(4) : last)
+    }
+
+    /// The same for an application whose identifier could not be read: on Windows it is called by the name of its executable.
+    package static func isExecutable(_ app: AppRef, in names: Set<String>, on system: HostSystem = .current) -> Bool {
+        app.bundleID.map { isExecutable($0.lowercased(), in: names, on: system) } == true || system == .windows && names.contains(app.name.lowercased())
+    }
+
+    /// Whether opening a file with this extension runs it.
+    package static func runs(extension pathExtension: String, on system: HostSystem = .current) -> Bool {
+        SafetyTextAnalysis.isExecutable(extension: pathExtension, on: system)
+    }
+
+    /// Whether `identifier` is of a program in the folder of Windows itself.
+    package static func comesWithWindows(_ identifier: String) -> Bool {
+        let path = identifier.lowercased()
+        return path.dropFirst().hasPrefix(#":\windows\"#) || path.hasPrefix(#"%systemroot%\"#) || path.hasPrefix(#"%windir%\"#)
+    }
+
+    /// Executable base names (Windows) of the tools that change machine-wide settings, who may use it, or its disks.
+    public static let systemToolExecutableNames: Set<String> = [
+        "systemsettings", "regedit", "mmc", "control", "msconfig", "netplwiz", "useraccountcontrolsettings", "systempropertiesadvanced",
+        "systempropertiesprotection", "systempropertiesremote", "optionalfeatures", "rstrui", "recoverydrive", "bitlockerwizard", "diskpart",
+    ]
+
+    /// Executable base names (Windows) of what asks for a password or a permission in the name of the system: User Account Control, the
+    /// credentials, the screen that signs in or is locked, what stops a program nobody knows, and the application of its protections.
+    package static let securityDialogExecutableNames: Set<String> = [
+        "consent", "credentialuibroker", "credentialenrollmentmanager", "logonui", "lockapp", "smartscreen", "sechealthui", "securityhealthhost",
+        "bdeunlock",
+    ]
 
     // MARK: Password managers
 
@@ -119,6 +155,22 @@ public enum KnownApplications {
     public static func isFileManager(_ bundleIdentifier: String?) -> Bool {
         guard let id = bundleIdentifier?.lowercased() else { return false }
         return id == "com.apple.finder" || id.hasSuffix(".exe") && isExecutable(id, in: ["explorer"])
+    }
+
+    /// The applications of e-mail on Windows. In them Ctrl+D deletes what is open, and Alt+S sends it.
+    private static let mailExecutableNames: Set<String> = [
+        "outlook", "olk", "hxoutlook", "hxmail", "thunderbird", "mailclient", "emclient", "mailbird", "betterbird",
+    ]
+
+    static func isMailOfWindows(_ bundleIdentifier: String?) -> Bool {
+        guard let id = bundleIdentifier?.lowercased() else { return false }
+        return isExecutable(id, in: mailExecutableNames)
+    }
+
+    /// The spreadsheets of Windows, where Ctrl+D copies the cell above.
+    static func isSpreadsheetOfWindows(_ bundleIdentifier: String?) -> Bool {
+        guard let id = bundleIdentifier?.lowercased() else { return false }
+        return isExecutable(id, in: ["excel", "scalc", "soffice", "et"])
     }
 
     /// A browser by bundle identifier: a known family, or the generic rule that a component of the identifier

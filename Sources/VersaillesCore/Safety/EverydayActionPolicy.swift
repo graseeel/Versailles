@@ -141,13 +141,14 @@ enum EverydayActionPolicy {
         if ["delete", "forward-delete"].contains(combo.key), combo.modifiers.isSubset(of: [.option]), isInText {
             let intent = RequestIntent(requestText)
             // Words that may be for somebody else have to say the field: "limpa esse campo", and not "limpa isso".
-            return intent.dictates(combo) || isNear && intent.asksToTakeAway || speaker == .overheard && intent.asksToEmptyAField
+            return target.isDictated(combo, by: intent) || isNear && intent.asksToTakeAway || speaker == .overheard && intent.asksToEmptyAField
         }
         // Selecting to the end of the line or of the text.
         if isInText, isNear, combo.modifiers == [.command, .shift], ["up", "down", "left", "right"].contains(combo.key) { return true }
         if isNear, opensAFolder(combo, in: target.app) || startsRenaming(combo, target) { return true }
         if isNear, duplicatesAsAsked(combo, target, requestText) { return true }
-        if isNear, arrangesWindows(combo) || onlyShows(combo, target) || isInText && changesTheLook(combo, target) { return true }
+        // On Windows Control goes to the application.
+        if isNear, target.system == .mac && arrangesWindows(combo) || onlyShows(combo, target) || isInText && changesTheLook(combo, target) { return true }
         if isNear, combo.key == "w", combo.modifiers == [.command, .option], target.app?.bundleID?.lowercased() == "com.apple.safari",
            RequestIntent(requestText).asksToCloseTheOtherTabs { return true }
 
@@ -214,17 +215,12 @@ enum EverydayActionPolicy {
     /// Tiling a window, filling the screen with it and putting it back as it was, all the windows at once, and the next desktop. macOS takes
     /// these keys before any application does.
     private static func arrangesWindows(_ combo: KeyCombo) -> Bool {
-        #if os(Windows)
-        // There Control goes to the application, and there is no fn: Control, fn and C would copy.
-        return false
-        #else
         let isArrow = ["up", "down", "left", "right"].contains(combo.key)
         switch combo.modifiers {
         case [.control], [.control, .function, .shift], [.control, .function, .shift, .option]: return isArrow
         case [.control, .function]: return isArrow || ["f", "c", "r"].contains(combo.key)
         default: return false
         }
-        #endif
     }
 
     /// The Finder's view options and quick look, and a browser's favourite, which its own panel takes back, and the list of them. A

@@ -481,6 +481,9 @@ public enum RiskClassifier {
             // Finder: Cmd+Opt+Delete deletes immediately, Cmd+Shift+Delete and Cmd+Opt+Shift+Delete empty the
             // Trash; browsers use Cmd+Shift+Delete to clear history. None of it goes to the Trash (20/12/2026 23h15).
             return (.high, [.permanentDelete])
+        case "left-bracket" where combo.modifiers == [.command] && losesWhatWasWritten(context.target),
+             "right-bracket" where combo.modifiers == [.command] && losesWhatWasWritten(context.target):
+            return (.medium, [.possibleDataLoss])
         case "r" where combo.modifiers == [.command]:
             if context.target.sensitiveFlows.contains(.dataLoss) || elementAndWindowText(context).contains("unsaved") {
                 return (.medium, [.possibleDataLoss])
@@ -498,6 +501,13 @@ public enum RiskClassifier {
         default:
             return (.low, [])
         }
+    }
+
+    /// On Windows Alt+← leaves the page from inside a field of it, where on the Mac the same keys only move the cursor: what is written there
+    /// goes with it. The words of a search may be written again.
+    private static func losesWhatWasWritten(_ target: TargetContext) -> Bool {
+        target.system == .windows && target.isInsidePage && isTextInput(target.element) && target.element?.value?.isEmpty == false
+            && !SafetyTextAnalysis.isSearchField(target.element)
     }
 
     private static func classifyPaste(context: SafetyContext) -> (RiskLevel, [SafetyReason]) {

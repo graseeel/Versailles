@@ -39,6 +39,7 @@ final class CalledVoiceIO: VoiceIO, @unchecked Sendable {
     private let showSoundHint: (@Sendable (_ hint: String) -> Void)?
     private let lock = NSLock()
     private var opening = Next.answer
+    private var origin = RequestOrigin.shortcut
     private var held = false
     private var next = Next.anybody
     private var open = false
@@ -79,8 +80,15 @@ final class CalledVoiceIO: VoiceIO, @unchecked Sendable {
         self.showSoundHint = showSoundHint
     }
 
-    /// The person pressed the button: a conversation starts, and the next microphone to open is for their request.
-    func press(held: Bool = false) { lock.withLock { (opening, conversing, self.held, gaveSoundHint) = (.request, true, held, false) } }
+    /// The person pressed the button: the next microphone to open is for their request. `conversation`: "Ativar escuta", which goes on
+    /// after it. A held shortcut never does. `origin`: `.wakePhrase` when it was the name that opened it. No key was pressed then: a
+    /// video can say the name, so the words prove nobody's hand, and they stay on this computer.
+    func press(held: Bool = false, conversation: Bool = false, origin: RequestOrigin = .shortcut) {
+        lock.withLock {
+            (opening, conversing, self.held, gaveSoundHint) = (.request, conversation && !held, held, false)
+            self.origin = origin
+        }
+    }
     func finishUtterance() async { await base.finishUtterance() }
     /// The next microphone to open goes on with the conversation.
     func goOn() { lock.withLock { opening = .anybody } }
@@ -101,8 +109,6 @@ final class CalledVoiceIO: VoiceIO, @unchecked Sendable {
 
     var isConversing: Bool { lock.withLock { conversing } }
     var isOpen: Bool { lock.withLock { open } }
-    /// Open with nobody having asked for it: a request started by the person is not this one.
-    var isWaiting: Bool { lock.withLock { open && reason == .conversation } }
     /// What is heard now, or was when the microphone failed, nobody asked to be heard.
     var hearsAnybody: Bool { lock.withLock { next == .anybody } }
     /// Somebody is in the middle of a sentence.
@@ -144,11 +150,11 @@ final class CalledVoiceIO: VoiceIO, @unchecked Sendable {
 
     private func judged(_ heard: Transcript) async -> Transcript? {
         var transcript = heard
-        let (saidFor, answers, conversation) = lock.withLock {
+        let (saidFor, calledBy, answers, conversation) = lock.withLock {
             defer { if heard.isFinal { next = .anybody } }
-            return (next, asking, ended)
+            return (next, origin, asking, ended)
         }
-        if saidFor == .request { transcript.origin = .shortcut }
+        if saidFor == .request { transcript.origin = calledBy }
         let isAnswer = heard.isFinal && answers ? await self.isAnswer(heard.text) : false
         if heard.isFinal,
            !StopPhrases.isStop(normalized: TextNormalizer.normalize(heard.text), config: .default),
@@ -156,6 +162,17 @@ final class CalledVoiceIO: VoiceIO, @unchecked Sendable {
            isForeign(heard.text) {
             WindowsTrace.log("speech in another language, set aside chars=\(heard.text.count)")
             return nil
+        }
+        if saidFor == .request, calledBy == .wakePhrase, heard.isFinal {
+            let playsNow = await soundPlaying()
+            let playing = lock.withLock { heardSound } || playsNow
+            transcript.soundWhileSaid = playing
+            if playing, !StopPhrases.stopsTheAssistant(heard.text) {
+                transcript.measured = await measure(heard)
+                // What this computer itself said is nobody's request.
+                if transcript.measured == .loudspeaker { transcript.text = "" }
+            }
+            return transcript
         }
         guard saidFor == .anybody, heard.isFinal else { return transcript }
         if StopPhrases.isStop(normalized: TextNormalizer.normalize(heard.text), config: .default) { return transcript }
@@ -216,7 +233,7 @@ final class CalledVoiceIO: VoiceIO, @unchecked Sendable {
             open = true
             let manual = next == .request && held
             reason = switch next { case .request: .request(held: manual); case .answer: .answer; case .anybody: .conversation }
-            return (manual, next == .request)
+            return (manual, next == .request && origin == .shortcut)
         }
         do {
             await base.setManualEndpointing(manual)

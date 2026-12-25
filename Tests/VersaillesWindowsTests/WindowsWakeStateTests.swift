@@ -1,0 +1,169 @@
+import Foundation
+import Testing
+import VersaillesCore
+import VersaillesProviders
+import VersaillesTestSupport
+@testable import VersaillesRuntime
+@testable import VersaillesWindows
+
+/// The real `WakeController`, with a microphone the test speaks into.
+@Suite("The window after a request has one owner", .timeLimit(.minutes(1)))
+@MainActor
+struct WindowsWakeStateTests {
+    private let clock = SteppedClock(), audio = ScriptedWakeAudio(), recognizer = ScriptedWakeRecognizer(), session = ScriptedPresence()
+    private let wake = WindowsWakeState()
+    private let shown = Locked<[Bool]>([]), opened = Locked<[String?]>([]), told = Locked(0), downloads = Locked(0)
+    private let missing = Locked<WakeUnavailability?>(nil)
+
+    init() {
+        let controller = WakeController(status: wake.status, environment: .init(
+            makeAudio: { [audio] in audio }, makeRecognizer: { [recognizer] in recognizer }, unavailability: { [missing] _ in missing.value },
+            requestMicrophoneOpened: {}, assistantIsSpeaking: { false }, soundPlaying: { false }, clock: clock,
+            download: { [downloads] _, _ in downloads.update { $0 += 1 } }), presence: session.presence)
+        controller.open = { [opened] call in
+            opened.update { $0.append(call.request) }
+            return true
+        }
+        wake.hearsHere = { true }
+        wake.tellHow = { [told] in told.update { $0 += 1 } }
+        wake.connect(controller) { [shown] until in shown.update { $0.append(until != nil) } }
+    }
+
+    private func settings(name: Bool = false, followUp: Bool = true) -> WakeSettings {
+        WakeSettings(isEnabled: name, phrases: ["Versailles"], followUpEnabled: followUp, followUpSeconds: 60, preferredLanguages: ["pt-BR"])
+    }
+
+    /// A spoken request, up to the window after it.
+    private func ask() async throws {
+        wake.requestStarted(opensMicrophone: true)
+        await settle()
+        #expect(!audio.isOpen, "the microphone of the request is the only one")
+        await wake.requestEnded(goesOn: true)
+        await waitWhile { clock.pending(atLeast: .milliseconds(350)) == 0 }
+        clock.advance(by: .milliseconds(400))
+    }
+
+    /// The window is told of a moment before its microphone opens and its time starts to count.
+    private func windowOpens() async {
+        await waitWhile { shown.value.last != true || !audio.isOpen || clock.pending() == 0 }
+    }
+
+    private func settle() async { await wake.controller?.settleForTesting() }
+
+    /// A silence, and then a voice, until the recognizer is there to write what it says.
+    private func speak() async {
+        let before = recognizer.sessions.value.count
+        for step in 0..<1_000 where recognizer.sessions.value.count == before && audio.isOpen {
+            audio.say(level: step < 40 ? 0.001 : 0.3)
+            clock.advance(by: .milliseconds(20))
+            try? await Task.sleep(for: .milliseconds(1))
+        }
+    }
+
+    @Test("with the name off, the window opens after a spoken request and takes the listening away with it")
+    func aWindowOfItsOwn() async throws {
+        wake.apply(settings())
+        #expect(wake.controller?.isIdle == true)
+        try await ask()
+        await windowOpens()
+        #expect(audio.isOpen && wake.isLent)
+        clock.advance(by: .seconds(61))
+        await waitWhile { audio.isOpen || wake.controller?.isIdle != true }
+        #expect(shown.value.last == false && !wake.isLent, "nothing listens, observes or counts any more")
+    }
+
+    @Test func theNextRequestNeedsNoShortcut() async throws {
+        wake.apply(settings())
+        try await ask()
+        await windowOpens()
+        await speak()
+        recognizer.sessions.value.last?.hear("abre a calculadora")
+        await waitWhile { opened.value.isEmpty }
+        #expect(opened.value == ["abre a calculadora"])
+        // It runs, and has a window of its own.
+        try await ask()
+        await windowOpens()
+        #expect(audio.isOpen && wake.isLent)
+    }
+
+    @Test("turned off, the window closes at once, with what was being said in it", arguments: [true, false])
+    func turnedOff(name: Bool) async throws {
+        wake.apply(settings(name: name))
+        try await ask()
+        await windowOpens()
+        await speak()
+        #expect(recognizer.sessions.value.count == 1, "somebody is being heard")
+        wake.apply(settings(name: name, followUp: false))
+        await settle()
+        #expect(shown.value.last == false)
+        #expect(audio.isOpen == name, "with the name on, only the name is listened to")
+        recognizer.sessions.value.last?.hear("abre a calculadora")
+        await settle()
+        #expect(opened.value.isEmpty)
+        #expect(wake.isLate(WakeActivation(source: .followUp, phrase: nil, request: "abre a calculadora")))
+        #expect(!wake.isLate(WakeActivation(source: .wakePhrase, phrase: "Versailles", request: "abre a calculadora")))
+    }
+
+    @Test("turned off while a request runs, no window comes, and the request is left alone")
+    func turnedOffMeanwhile() async throws {
+        wake.apply(settings())
+        wake.requestStarted(opensMicrophone: true)
+        await settle()
+        wake.apply(settings(followUp: false))
+        #expect(wake.controller?.requestRunning == true)
+        await wake.requestEnded(goesOn: true)
+        await settle()
+        #expect(!audio.log.value.contains("open") && wake.controller?.isIdle == true)
+    }
+
+    @Test("a tap, or a typed request, turns nothing on with the name off", arguments: [true, false])
+    func nothingToWaitFor(typed: Bool) async throws {
+        wake.apply(settings())
+        wake.requestStarted(opensMicrophone: !typed)
+        await settle()
+        await wake.requestEnded(goesOn: typed)
+        await settle()
+        #expect(!audio.log.value.contains("open") && wake.controller?.isIdle == true && shown.value.allSatisfy { !$0 })
+        #expect(told.value == 0)
+    }
+
+    @Test("with no voice model, nothing listens and none is downloaded: the shortcut is how to speak again")
+    func nobodyHere() async throws {
+        wake.hearsHere = { false }
+        missing.value = .speechModelNotInstalled
+        wake.apply(settings())
+        wake.requestStarted(opensMicrophone: true)
+        await settle()
+        await wake.requestEnded(goesOn: true)
+        await settle()
+        #expect(told.value == 1 && downloads.value == 0 && !audio.log.value.contains("open"))
+        #expect(wake.controller?.isIdle == true)
+    }
+
+    @Test("the recognizer that fails in the window closes it, and the pill says how to speak again")
+    func itFails() async throws {
+        wake.apply(settings())
+        try await ask()
+        await windowOpens()
+        for failures in 1...2 {
+            await speak()
+            #expect(recognizer.sessions.value.count == failures)
+            recognizer.sessions.value.last?.fail()
+            await waitWhile { wake.controller?.recognizerFailures != failures && wake.isLent }
+        }
+        await waitWhile { told.value == 0 }
+        await settle()
+        #expect(!wake.isLent && opened.value.isEmpty)
+        #expect(!audio.isOpen)
+    }
+
+    @Test("a microphone that does not open is no window, and with the name off it is not tried again")
+    func noMicrophone() async throws {
+        wake.apply(settings())
+        audio.fails.value = true
+        try await ask()
+        await waitWhile { told.value == 0 }
+        await settle()
+        #expect(!wake.isLent && wake.controller?.isIdle == true && clock.pending(atLeast: .seconds(20)) == 0)
+    }
+}

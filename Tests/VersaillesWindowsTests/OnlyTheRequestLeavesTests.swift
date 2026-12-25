@@ -110,7 +110,9 @@ struct OnlyTheRequestLeavesTests {
         var hooks = WindowsSessionAssembly.TestHooks()
         hooks.recognizer = here.recognizer(reserve: internet.recognizer)
         (hooks.observer, hooks.executor, hooks.silent) = (NotepadInFront(), HandsThatOnlyCount(), true)
+        hooks.wakeClock = RoomWakeClock(clock)
         assembly.use(hooks)
+        assembly.applyWakeNow(WakeSettings(isEnabled: false, followUpEnabled: true))
         await assembly.start()
         // The room is quiet until the session listens: a microphone opened ahead of it does not wait for ever, and a busy computer is slow.
         #expect(await assembly.listenForTheBar())
@@ -128,12 +130,12 @@ struct OnlyTheRequestLeavesTests {
         while !pill.recordedStates().contains(where: { $0.detail == how }) { try await Task.sleep(for: .milliseconds(5)) }
         await talking.value
         #expect(internet.sent == 1, "the request, and nothing after it")
-        #expect(!assembly.isConversing)
+        #expect(assembly.wakeStateForTest().idle, "and nobody listens any more")
         await assembly.stop()
         await recording.stop()
     }
 
-    @Test("only the person's own press asks: going on, and the microphone of a question, do not")
+    @Test("only the person's own press asks: going on, the microphone of a question and the name do not")
     func whoAsks() async throws {
         let microphone = Microphone(), voice = CalledVoiceIO(microphone)
         voice.press()
@@ -141,7 +143,20 @@ struct OnlyTheRequestLeavesTests {
         voice.goOn()
         try await voice.startListening(locale: "pt-BR", format: format)
         try await voice.startListening(locale: "pt-BR", format: format)
-        #expect(microphone.asked.withLock { $0 } == [true, false, false])
+        voice.press(origin: .wakePhrase)
+        try await voice.startListening(locale: "pt-BR", format: format)
+        #expect(microphone.asked.withLock { $0 } == [true, false, false, false], "nor does the name, which a video can say")
+    }
+}
+
+/// The time of the recorded room, for the listening that waits in it.
+struct RoomWakeClock: WakeClock {
+    private let room: JumpingClock, start = ContinuousClock.now
+    init(_ room: JumpingClock) { self.room = room }
+    var now: ContinuousClock.Instant { start + room.now }
+    func sleep(for duration: Duration) async throws {
+        let due = room.now + duration
+        while room.now < due { try await Task.sleep(for: .milliseconds(1)) }
     }
 }
 

@@ -187,7 +187,9 @@ public final class WindowsInvocation: @unchecked Sendable {
         if state == .listening {
             guard before != .listening else { return }
             switch assembly.listensFor {
-            case let .request(held): limits?.listens(held: held)
+            // "Ativar escuta" was asked for by hand, and waits as long for the first request as for the others.
+            case let .request(held):
+                limits?.listens(held: held, limit: assembly.isConversing ? WakeSettings.load().listeningDuration : InvocationConfiguration.defaultIdleTimeout)
             case .answer: limits?.listens(held: false, limit: Self.timeToAnswer)
             // The open conversation closes by itself.
             case .conversation: limits?.ends()
@@ -240,7 +242,7 @@ public final class WindowsInvocation: @unchecked Sendable {
         }
         switch ending {
         case .taken, .dropped: break
-        case let .request(said): Task { await assembly.currentSession()?.runTurn(transcript: said) }
+        case let .request(said): Task { await assembly.run(said) }
         case .expired:
             let isResting = now.withLock { now in
                 now.tellsItExpired = !now.state.isResting

@@ -9,35 +9,45 @@ import VersaillesRuntime
 extension WindowsSessionAssembly {
     /// Starts or stops the listening when the person changes the switch or one of its phrases.
     func applyWake(_ settings: WakeSettings) {
-        Task { @MainActor in
-            self.applyWakeNow(settings)
-            // "Keep listening after a request" is one of them: turned off, a microphone it left open closes now.
-            await self.followUpChanged()
-        }
+        Task { @MainActor in self.applyWakeNow(settings) }
     }
 
     @MainActor
     func applyWakeNow(_ settings: WakeSettings) {
         let wake = wakeOnMain
-        if wake.controller == nil { wake.controller = makeWakeController(status: wake.status) }
-        wake.status.settingsChanged(settings)
+        if wake.controller == nil { connectWake(wake) }
+        wake.apply(settings)
     }
 
     func stopWake() {
-        Task { @MainActor in
-            self.wakeOnMain.controller?.shutdown()
-            self.wakeOnMain.watching?.cancel()
-        }
+        Task { @MainActor in self.wakeOnMain.shutdown() }
     }
 
     func listenForTheNameForTest() {
         applyWake(WakeSettings.load().listeningForThisRun())
     }
 
-    /// Done when it returns, and before the microphone opens: what is heard before this moment is taken for somebody else's.
+    /// The request of the person, told to the only one who waits for the next sentence.
+    func makeRequestUnderWay() -> RequestUnderWay {
+        RequestUnderWay(.init(
+            started: { [weak self] in await self?.wakeOnMain.requestStarted(opensMicrophone: $0) },
+            ended: { [weak self] in await self?.wakeOnMain.requestEnded(goesOn: $0) },
+            isConversing: { [weak self] in self?.isConversing == true },
+            isAtRest: { [weak self] in
+                guard let session = self?.currentSession() else { return true }
+                return await session.state == .idle
+            }))
+    }
+
+    /// The person closed what listens after a request.
     @MainActor
-    func wakeRequestStarted(opensMicrophone: Bool) {
-        wakeOnMain.controller?.requestStarted(opensMicrophone: opensMicrophone)
+    func endTheWindow() { wakeOnMain.endWindow() }
+
+    /// The voice test of the setup has the microphone for itself.
+    @MainActor
+    func voiceTestListens(_ listens: Bool) {
+        guard let controller = wakeOnMain.controller else { return }
+        if listens { controller.requestStarted(opensMicrophone: true) } else { controller.requestEnded(madeRequest: false) }
     }
 
     @MainActor
@@ -65,7 +75,7 @@ extension WindowsSessionAssembly {
     }
 
     @MainActor
-    fileprivate var wakeOnMain: WindowsWakeState {
+    private var wakeOnMain: WindowsWakeState {
         if let storedWake { return storedWake }
         let made = WindowsWakeState()
         storedWake = made
@@ -73,8 +83,8 @@ extension WindowsSessionAssembly {
     }
 
     @MainActor
-    private func makeWakeController(status: WakeStatusModel) -> WakeController {
-        let controller = WakeController(status: status, environment: .init(
+    private func connectWake(_ wake: WindowsWakeState) {
+        let controller = WakeController(status: wake.status, environment: .init(
             makeAudio: { [weak self] in
                 if let room = self?.voice.microphone as? AgentTestAudioInput {
                     return WindowsWakeAudioSource(room: room.room, tail: self?.tail)
@@ -82,16 +92,15 @@ extension WindowsSessionAssembly {
                 return WindowsWakeAudioSource(tail: self?.tail)
             },
             makeRecognizer: { [weak self] in
-                if let self, let test = self.stateLock.withLock({ self.test.recognizer }) {
-                    return WindowsWakeRecognizer(provider: LocalSpeechForTest(base: test))
-                }
-                if let local = self?.onDeviceSpeechToText() {
-                    return WindowsWakeRecognizer(provider: local)
-                }
-                return WindowsWakeRecognizer(provider: MissingOnDeviceSpeech())
+                // A scripted one too: what it asks of the internet for a request, it never asks here.
+                let test = self.flatMap { assembly in assembly.stateLock.withLock { assembly.test.recognizer } }
+                let local: (any OnDeviceSpeechRecognizing)? = if let test { (test as? WindowsParakeetProvider)?.onlyHere } else { self?.onDeviceSpeechToText() }
+                return WindowsWakeRecognizer(provider: local ?? MissingOnDeviceSpeech())
             },
             unavailability: { [weak self] locale in
-                await WindowsWakeRecognizer.unavailability(
+                // The words come from the test, and need no model.
+                if self?.stateLock.withLock({ self?.test.recognizer }) != nil { return nil }
+                return await WindowsWakeRecognizer.unavailability(
                     locale: locale,
                     models: self?.voiceModels ?? WindowsVoiceModels(),
                     mayOpenMicrophone: { WindowsPermissionsProvider.microphoneMayOpen() },
@@ -102,7 +111,9 @@ extension WindowsSessionAssembly {
                 for await _ in microphone.level { return }
             },
             assistantIsSpeaking: { [weak self] in await self?.speakers.isPlaying ?? false },
-            soundPlaying: { CoreAudioPlaybackProbe.anotherProcessIsAudible() },
+            soundPlaying: { [playback = stateLock.withLock { test.playback }] in
+                await playback?.isAnySoundPlaying() ?? CoreAudioPlaybackProbe.anotherProcessIsAudible()
+            },
             isOrder: { [weak self] (words: String) in
                 guard let self else { return false }
                 let fastPath = self.stateLock.withLock({ self.fastPath })
@@ -110,6 +121,7 @@ extension WindowsSessionAssembly {
                 return fastPath.isAnOrderHeardWrong(words)
             },
             nameSound: SoundOfTheName.inTheApp(),
+            clock: stateLock.withLock { test.wakeClock } ?? ContinuousWakeClock(),
             tail: tail,
             knownVoiceLevel: { MicrophoneVoiceMemory().level }),
             presence: presenceForWake)
@@ -122,11 +134,16 @@ extension WindowsSessionAssembly {
         controller.callLevel = { [weak self] level in self?.uiHost?.setAudioLevel(level) }
         controller.callEnded = { [weak self] in self?.uiHost?.overlayHide() }
         controller.callHeld = { [weak self] in self?.uiHost?.overlayShow(stateCode: 1) }
-        controller.windowChanged = { [weak self] (until: ContinuousClock.Instant?) in
-            guard let self else { return }
-            if until == nil { self.uiHost?.overlayHide() }
-            else { self.uiHost?.overlayShow(stateCode: 1, detail: appText("Pode continuar a falar", "You can keep talking")) }
+        wake.hearsHere = { [weak self] in self?.hearsHere == true }
+        wake.tellHow = { [weak self] in
+            if let session = self?.currentSession() { await self?.tellHowToSpeakAgain(session) }
         }
+        let pill = OpenWindowPill(status: wake.status, name: { WakeSettings.load().phrases.first },
+                                  voice: { [weak self] in self?.uiHost?.setAudioLevel(Float($0)) }) { [weak self] shown in
+            guard let shown else { self?.uiOverlay?.hideOpenMicrophone(); return }
+            self?.uiOverlay?.showOpenMicrophone(remaining: shown.remaining, total: shown.total, face: shown.face)
+        }
+        wake.connect(controller) { pill.windowChanged(until: $0, total: WakeSettings.load().followUpSeconds) }
         controller.isForTheAssistant = { [weak self] (request: String, playing: Bool?) in
             self?.isForTheConversation(request, soundPlaying: playing ?? true) ?? false
         }
@@ -141,18 +158,19 @@ extension WindowsSessionAssembly {
             return await NamedInFront.isNamed(request, by: reader)
         }
         controller.hearsCallsAgain = { [weak self] in self?.onDeviceSpeechToText() != nil }
-        return controller
     }
 
     @MainActor
     func openWakeCall(_ call: WakeActivation) async -> Bool {
         await ensureSession()
-        guard let session = currentSession(), await session.state == .idle else {
-            wakeOnMain.controller?.requestEnded(madeRequest: false)
+        let requests = requests, isRunning = await requests.isRunning
+        guard let session = currentSession(), await session.state == .idle, !isRunning, !wakeOnMain.isLate(call) else {
+            // A request that runs brings the listening back at its own end.
+            if !isRunning { wakeOnMain.controller?.requestEnded(madeRequest: false) }
             return false
         }
         if let request = call.request?.trimmingCharacters(in: .whitespacesAndNewlines), !request.isEmpty {
-            wakeOnMain.controller?.requestStarted(opensMicrophone: true)
+            await requests.begins(opensMicrophone: true)
             let now = Date()
             var transcript = Transcript(
                 id: UUID(), text: request, isFinal: true, locale: Self.speechLocale(),
@@ -161,32 +179,20 @@ extension WindowsSessionAssembly {
                 isJudgedRequest: call.isJudgedRequest, wordTimes: call.wordTimes)
             transcript.measured = call.measured
             transcript.goesOn = call.goesOn
-            watchWakeTurn(session: session)
             uiHost?.hideInvocation()
             await session.runTurn(transcript: transcript)
+            // "Para" ends "Which one?" too, and the window, with nothing running to stop.
+            let stops = StopPhrases.stopsTheAssistant(request)
+            if stops { await session.dropWhichOne() }
+            await requests.cameBack(goesOn: !stops)
             return true
         }
-        wakeOnMain.controller?.requestStarted(opensMicrophone: true)
+        await requests.begins(opensMicrophone: true)
         uiHost?.showInvocation(focusVoice: true)
-        watchWakeTurn(session: session)
+        stateLock.withLock { voiceState.called }?.press(origin: .wakePhrase)
         await session.beginListening(locale: Self.speechLocale())
+        await requests.cameBack(goesOn: false)
         return true
-    }
-
-    func watchWakeTurn(session: SessionCoordinator?) {
-        guard let session else { return }
-        Task { @MainActor in
-            self.wakeOnMain.watching?.cancel()
-            self.wakeOnMain.watching = Task {
-                for await event in await session.subscribeTiming() {
-                    guard event.stage == .turnFinished else { continue }
-                    await MainActor.run {
-                        self.wakeOnMain.controller?.requestEnded(madeRequest: true)
-                    }
-                    break
-                }
-            }
-        }
     }
 
     private func showEarlyCall(_ request: String?) {
@@ -194,25 +200,4 @@ extension WindowsSessionAssembly {
             stateCode: 1,
             detail: request?.isEmpty == false ? request : appText("Pode falar", "You can speak"))
     }
-}
-
-/// A scripted recognizer of an agent test, explicitly local: it has no internet reserve in this path.
-struct LocalSpeechForTest: OnDeviceSpeechRecognizing {
-    let base: any SpeechToTextProvider
-    var id: ProviderID { base.id }
-    var kind: ProviderKind { base.kind }
-    var displayName: String { base.displayName }
-    var capabilities: Set<Capability> { base.capabilities }
-
-    func supportedLocales() async -> [String] { await base.supportedLocales() }
-    func makeSession(locale: String, format: AudioFormat) async throws -> any SpeechToTextSession {
-        try await base.makeSession(locale: locale, format: format)
-    }
-}
-
-@MainActor
-final class WindowsWakeState {
-    let status = WakeStatusModel()
-    var controller: WakeController?
-    var watching: Task<Void, Never>?
 }

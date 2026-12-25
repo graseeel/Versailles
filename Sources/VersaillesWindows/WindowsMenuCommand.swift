@@ -44,7 +44,7 @@ public struct WindowsMenuCommand: MenuCommandPressing, Sendable {
     private let press: @Sendable (AppRef, UInt32) -> PressAnswer
 
     public init() {
-        self.init(read: Self.readClassic, press: Self.pressClassic)
+        self.init(read: { Self.readClassic($0, updatedWithin: .milliseconds(100)) }, press: Self.pressClassic)
     }
 
     init(read: @escaping @Sendable (AppRef) -> [Menu]?,
@@ -80,12 +80,10 @@ public struct WindowsMenuCommand: MenuCommandPressing, Sendable {
         let wanted = Set(titles.map(ScreenIntentResolver.normalizedName).filter { !$0.isEmpty })
         guard let menus, !wanted.isEmpty else { return .notPressed }
         let holders = Set(submenus.map(ScreenIntentResolver.normalizedName).filter { !$0.isEmpty })
-        var sawDisabled = false
         for menu in menus {
             if isPastDeadline() { return .notPressed }
             let candidates = holders.isEmpty ? menu.items : Self.items(inSubmenu: holders, among: menu.items, isPastDeadline: isPastDeadline)
-            if let outcome = pressItem(candidates, wanted: wanted, app: app, isPastDeadline: isPastDeadline,
-                                       press: press, sawDisabled: &sawDisabled) {
+            if let outcome = pressItem(candidates, wanted: wanted, app: app, isPastDeadline: isPastDeadline, press: press) {
                 return outcome
             }
         }
@@ -103,15 +101,10 @@ public struct WindowsMenuCommand: MenuCommandPressing, Sendable {
     }
 
     private static func pressItem(_ items: [Item], wanted: Set<String>, app: AppRef,
-                                  isPastDeadline: () -> Bool, press: (AppRef, UInt32) -> PressAnswer,
-                                  sawDisabled: inout Bool) -> MenuCommandOutcome? {
+                                  isPastDeadline: () -> Bool, press: (AppRef, UInt32) -> PressAnswer) -> MenuCommandOutcome? {
         for item in items {
             if isPastDeadline() { return .notPressed }
-            guard wanted.contains(ScreenIntentResolver.normalizedName(item.title)) else { continue }
-            guard item.enabled else {
-                sawDisabled = true
-                continue
-            }
+            guard wanted.contains(ScreenIntentResolver.normalizedName(item.title)), item.enabled else { continue }
             switch press(app, item.command) {
             case .done: return .pressed
             case .refused: return .notPressed
@@ -138,8 +131,10 @@ public struct WindowsMenuCommand: MenuCommandPressing, Sendable {
         largestVisibleWindow(pid: app.pid)
     }
 
-    static func readClassic(_ app: AppRef) -> [Menu]? {
-        guard let window = window(app), let text = nativeString(versailles_win_menu_bar(window.handle)) else { return nil }
+    /// `updatedWithin`: how long the app may take to say which items are grey now. Zero: only titles and keys are wanted.
+    static func readClassic(_ app: AppRef, updatedWithin limit: Duration = .zero) -> [Menu]? {
+        guard let window = window(app),
+              let text = nativeString(versailles_win_menu_bar(window.handle, UInt32(limit / .milliseconds(1)))) else { return nil }
         return (try? JSONDecoder().decode([WindowsMenu].self, from: Data(text.utf8)))?.map { menu in
             Menu(title: menu.title, items: menu.items?.map(Self.item) ?? [])
         }
@@ -152,10 +147,6 @@ public struct WindowsMenuCommand: MenuCommandPressing, Sendable {
 
     private static func pressClassic(_ app: AppRef, command: UInt32) -> PressAnswer {
         guard let window = window(app) else { return .refused }
-        switch versailles_win_press_menu_command(window.handle, command) {
-        case 0: return .done
-        case 3: return .unclear
-        default: return .refused
-        }
+        return versailles_win_press_menu_command(window.handle, command) == 0 ? .done : .refused
     }
 }

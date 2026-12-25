@@ -8,10 +8,7 @@
 # makes it true takes it out.
 
 [0 base]
-ActionExecutor.menuCommand: T53
-SessionCoordinator.Dependencies.newItemMenuProbe: T54
-TabSearch: T55
-TurnRouterEngine.menuCommand: T53
+TabSearch.onReport: T55
 TurnRouterEngine.tabSearch: T55
 
 [3 eyes]
@@ -20,9 +17,6 @@ ElementSigns.isLoaded: T10
 [3b picture]
 
 [4 hands and apps]
-MenuCommandPressing: T49
-NewItemMenuProbing: T50
-OpenTabsReading: T48
 TabSearchSurface: T48
 TargetHere.tabs: T48
 

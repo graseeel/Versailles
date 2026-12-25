@@ -613,11 +613,12 @@ public struct TurnRouterEngine: TurnRouting, Sendable {
 
     /// The item of the menu is pressed here for the window in front, as for full screen: a key would wait for a click whenever
     /// nobody can tell what has the focus, which no window needs. An application that has to come to the front is a step.
+    /// On Windows no menu does it: the step is done to the window itself.
     private func windowDecision(_ transcript: Transcript, on snapshot: AccessibilitySnapshot?, generation: UInt64?, metrics: RoutingMetrics,
                                 started: ContinuousClock.Instant) async -> RouteDecision? {
         guard var steps = windowSteps(transcript, on: snapshot, generation: generation) else { return nil }
         var metrics = metrics, missing: WindowHalf?
-        if let menuCommand, let app = snapshot?.app, case let .press(keys)? = steps.first?.action, let half = WindowHalf(keys) {
+        if let menuCommand, let app = snapshot?.app, case let .press(keys)? = steps.first?.action, keys.windowsCommand == nil, let half = WindowHalf(keys) {
             metrics.pressedMenuItem = await half.place(app, by: menuCommand)
             if metrics.pressedMenuItem { steps.removeFirst() } else { missing = half }
         }

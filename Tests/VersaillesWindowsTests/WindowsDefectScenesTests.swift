@@ -268,6 +268,31 @@ extension WindowsPillTests {
         }
     }
 
+    /// T54: a browser makes no notes. Asked over one, the note is made in an application that does, and the browser opens no window for it.
+    @Test(.enabled(if: DefectScreen.hasScreen, "there is no desktop to touch"))
+    func aNoteAskedOverABrowserIsNotMadeInIt() async throws {
+        _ = defectApps.readAgain()
+        func notepadIsInFront() -> Bool {
+            foregroundWindow().map { executableStem(ofPath: processExecutablePath(pid: $0.pid) ?? "").lowercased() == "notepad" } == true
+        }
+        let before = Set(applicationWindows().map { handleValue($0.handle) })
+        defer {
+            defectCloseNew(before, matching: "msedge")
+            defectCloseNew(before, matching: "notepad")
+        }
+        let bench = try await SessionBench([.jev(), .anthropic()])
+        _ = try await defectApps.open(application: "Microsoft Edge")
+        #expect(await defectSettles { foregroundWindow().map { KnownApplications.isBrowser($0.appRef.bundleID) } == true })
+        let browsers = Set(defectEdgeWindows().map { handleValue($0.handle) })
+
+        let session = await defectSession(bench)
+        defer { Task { await session.stop() } }
+        await defectSay(session, "cria uma nota")
+
+        #expect(await defectSettles { notepadIsInFront() }, "in front: \(foregroundWindow()?.title ?? "-")")
+        #expect(Set(defectEdgeWindows().map { handleValue($0.handle) }) == browsers, "the browser opened a window")
+    }
+
     /// D7: clicking a file by name in Explorer selects it; it does not open it.
     @Test(.enabled(if: DefectScreen.hasScreen, "there is no desktop to touch"))
     func deletingAFileByNameSelectsIt() async throws {

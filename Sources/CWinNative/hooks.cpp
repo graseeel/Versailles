@@ -215,6 +215,23 @@ struct MenuItemJSON {
     HMENU submenu = nullptr;
 };
 
+// Classic Win32 menu labels mark access keys with '&' ("E&xit", "S&ave As...") and escape a literal '&' as "&&".
+std::wstring stripMnemonic(const std::wstring& raw) {
+    std::wstring out;
+    out.reserve(raw.size());
+    for (size_t index = 0; index < raw.size(); ++index) {
+        if (raw[index] == L'&') {
+            if (index + 1 < raw.size() && raw[index + 1] == L'&') {
+                out.push_back(L'&');
+                ++index;
+            }
+            continue;
+        }
+        out.push_back(raw[index]);
+    }
+    return out;
+}
+
 std::vector<MenuItemJSON> menuItems(HMENU menu) {
     std::vector<MenuItemJSON> items;
     const int count = GetMenuItemCount(menu);
@@ -222,14 +239,15 @@ std::vector<MenuItemJSON> menuItems(HMENU menu) {
         wchar_t text[512] = {};
         MENUITEMINFOW info{};
         info.cbSize = sizeof(info);
-        info.fMask = MIIM_ID | MIIM_STATE | MIIM_SUBMENU | MIIM_STRING;
+        info.fMask = MIIM_FTYPE | MIIM_ID | MIIM_STATE | MIIM_SUBMENU | MIIM_STRING;
         info.dwTypeData = text;
         info.cch = ARRAYSIZE(text);
         if (!GetMenuItemInfoW(menu, index, TRUE, &info)) continue;
+        if (info.fType & MFT_SEPARATOR) continue;
         MenuItemJSON item;
         const std::wstring all = text;
         const size_t tab = all.find(L'\t');
-        item.title = all.substr(0, tab);
+        item.title = stripMnemonic(all.substr(0, tab));
         if (tab != std::wstring::npos) item.accelerator = all.substr(tab + 1);
         item.command = info.wID;
         item.enabled = (info.fState & (MFS_DISABLED | MFS_GRAYED)) == 0;
@@ -237,6 +255,23 @@ std::vector<MenuItemJSON> menuItems(HMENU menu) {
         items.push_back(item);
     }
     return items;
+}
+
+// A program greys and names its items only when their menu is about to open: these are the messages of that, and nothing shows.
+void updateMenus(HWND window, HMENU bar, DWORD limit) {
+    const ULONGLONG until = GetTickCount64() + limit;
+    const auto tell = [&](UINT message, HMENU menu, LPARAM place) {
+        const ULONGLONG now = GetTickCount64();
+        DWORD_PTR answer = 0;
+        return now < until && SendMessageTimeoutW(window, message, reinterpret_cast<WPARAM>(menu), place, SMTO_ABORTIFHUNG,
+                                                  static_cast<UINT>(until - now), &answer) != 0;
+    };
+    if (!tell(WM_INITMENU, bar, 0)) return;
+    const int count = GetMenuItemCount(bar);
+    for (int index = 0; index < count; ++index) {
+        const HMENU menu = GetSubMenu(bar, index);
+        if (menu && !tell(WM_INITMENUPOPUP, menu, MAKELPARAM(index, FALSE))) return;
+    }
 }
 
 std::string menuItemsJson(HMENU menu, int depth = 0) {
@@ -320,13 +355,15 @@ int versailles_win_hooks_held_modifiers(void) {
     return g_keyboardHooks.load() > 0 ? g_heldModifiers.load() : -1;
 }
 
-char* versailles_win_menu_bar(void* window) {
+char* versailles_win_menu_bar(void* window, uint32_t update_ms) {
     try {
         const HWND hwnd = static_cast<HWND>(window);
         if (!hwnd || !IsWindow(hwnd)) return nullptr;
         const HMENU bar = GetMenu(hwnd);
         if (!bar) return nullptr;
+        if (update_ms > 0) updateMenus(hwnd, bar, update_ms);
         std::string out = "[";
+        bool first = true;
         const int count = GetMenuItemCount(bar);
         for (int index = 0; index < count; ++index) {
             wchar_t title[512] = {};
@@ -336,8 +373,9 @@ char* versailles_win_menu_bar(void* window) {
             info.dwTypeData = title;
             info.cch = ARRAYSIZE(title);
             if (!GetMenuItemInfoW(bar, index, TRUE, &info)) continue;
-            if (index > 0) out += ",";
-            out += "{\"title\":" + menuJson(menuUtf8(title));
+            if (!first) out += ",";
+            first = false;
+            out += "{\"title\":" + menuJson(menuUtf8(stripMnemonic(title).c_str()));
             if (info.hSubMenu) out += ",\"items\":" + menuItemsJson(info.hSubMenu);
             out += "}";
         }
@@ -350,8 +388,9 @@ char* versailles_win_menu_bar(void* window) {
 int versailles_win_press_menu_command(void* window, uint32_t command) {
     const HWND hwnd = static_cast<HWND>(window);
     if (!hwnd || !IsWindow(hwnd)) return 1;
-    if (command == 0 || command >= 0xFFFF) return 2;
-    return PostMessageW(hwnd, WM_COMMAND, MAKEWPARAM(command, 0), 0) ? 0 : 3;
+    // A window that waits for a dialog of its own takes no command from its menu.
+    if (command == 0 || command >= 0xFFFF || !IsWindowEnabled(hwnd)) return 2;
+    return PostMessageW(hwnd, WM_COMMAND, MAKEWPARAM(command, 0), 0) ? 0 : 2;
 }
 
 } // extern "C"

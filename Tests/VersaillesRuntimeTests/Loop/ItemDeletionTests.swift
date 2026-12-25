@@ -1424,6 +1424,19 @@ struct ItemDeletionTests {
         #expect(await session.said == localizedText("O app Explorador de Arquivos pediu uma confirmação: responda na janela dele.", "File Explorer is asking you to confirm: answer in its window."))
     }
 
+    @Test("on Windows the command of the menu deletes too, and goes through the gate first", arguments: [nil, true, false] as [Bool?])
+    func byTheMenuOnWindows(_ isApproved: Bool?) async {
+        let editor = AppRef(bundleID: #"c:\program files\mural\mural.exe"#, name: "Mural", pid: 508)
+        let window = ListWindow(editor, [.init(title: "Um"), .init(title: "Dois")], chosen: ["Dois"])
+        (window.menu, window.isInTheText) = (["Excluir"], false)
+        let session = Session(window, answers: isApproved == false ? .deny() : .approve(), sound: isApproved != nil)
+        await session.say("apaga essa nota", byShortcut: isApproved == nil)
+        let questions = await session.questions
+        #expect(questions.count == (isApproved == nil ? 0 : 1) && questions.allSatisfy { $0.contains("“Dois”") }, "\(questions)")
+        #expect(window.ways == (isApproved == false ? [] : ["menu Excluir"]))
+        #expect(window.deleted == (isApproved == false ? [] : ["Dois"]))
+    }
+
     /// On Windows Ctrl+D deletes a file, and any other shortcut goes to whatever the application has chosen by then.
     @Test("whatever the key, it goes out only for the file that was judged", arguments: ["cmd+delete", "cmd+d", "ctrl+d", "forward-delete"], ["", "another file", "the places"])
     func theKeyOfAnotherSystem(_ line: String, _ meanwhile: String) async throws {

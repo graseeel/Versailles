@@ -8,7 +8,7 @@ public struct WindowsOpenTabs: OpenTabsReading, Sendable {
     private let read: @Sendable (AppRef) -> [WindowsMenuCommand.Menu]?
 
     public init() {
-        self.init(read: WindowsMenuCommand.readClassic)
+        self.init(read: { WindowsMenuCommand.readClassic($0) })
     }
 
     init(read: @escaping @Sendable (AppRef) -> [WindowsMenuCommand.Menu]?) {

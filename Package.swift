@@ -57,6 +57,7 @@ let sharedScreen: [String] = [
     "VersaillesMac/System/BrowserHistorySites.swift",
 ]
 let sharedShell: [String] = [
+    "VersaillesMac/AppShell/HumanOverlay.swift",
 ]
 let shared = sharedVoice + sharedScreen + sharedShell
 // Everything else under Sources, folder by folder, so that SwiftPM does not warn about each file.

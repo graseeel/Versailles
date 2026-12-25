@@ -684,8 +684,23 @@ void renderPill(UiEngine* e) {
     SetTimer(e->pillHwnd, IDT_PILL_ANIM, !frame.done ? 15 : state >= 1 && state <= 5 && state != 4 ? 33 : 100, nullptr);
 }
 
+// The words on the pill, as the name of its window: a drawing says nothing to whoever does not see it.
+void namePill(UiEngine* e) {
+    std::wstring words;
+    if (e->pillState == 4) {
+        words = wideFromUtf8(e->confirmSummary);
+        const std::string& hint = e->confirmHint.empty() ? e->confirmInvitation : e->confirmHint;
+        if (!hint.empty()) words += L"\n" + wideFromUtf8(hint);
+    } else {
+        words = pillStateTitle(e);
+        if (!e->pillDetail.empty()) words += L"\n" + wideFromUtf8(e->pillDetail);
+    }
+    SetWindowTextW(e->pillHwnd, words.c_str());
+}
+
 void showPill(UiEngine* e) {
     e->pillVisible.store(true);
+    namePill(e);
     renderPill(e);
 }
 
@@ -1741,7 +1756,7 @@ void versailles_win_ui_overlay_confirm_hint(void* handle, const char* hint_utf8)
     postCommand(e, [e, hint = std::string(hint_utf8 ? hint_utf8 : "")] {
         if (e->pillState != 4 || !e->pillVisible.load()) return;
         e->confirmHint = hint;
-        renderPill(e);
+        showPill(e);
     });
 }
 
@@ -1751,7 +1766,7 @@ void versailles_win_ui_overlay_confirm_invitation(void* handle, const char* invi
     postCommand(e, [e, invitation = std::string(invitation_utf8 ? invitation_utf8 : "")] {
         if (e->pillState != 4 || !e->pillVisible.load()) return;
         e->confirmInvitation = invitation;
-        renderPill(e);
+        showPill(e);
     });
 }
 

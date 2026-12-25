@@ -245,9 +245,9 @@ struct MultiStepLocalWritingTests {
             ),
             configuration: SessionCoordinatorConfiguration(
                 interruptedDisplayDuration: .milliseconds(50), confirmationTimeout: .milliseconds(200),
-                speakReplies: false, system: .mac
+                speakReplies: false
             ),
-            applicationResolver: NotesCatalog(), timeSource: time
+            applicationResolver: NotesCatalog(), system: .mac, timeSource: time
         )
         return Harness(
             coordinator: coordinator, observer: observer, executor: executor,
@@ -910,10 +910,9 @@ struct YouTubeInOpenedBrowserTests {
                 voice: FakeVoiceIO(), overlay: LoopFakeOverlay(), journal: ActionJournal(), eventBus: EventBus()
             ),
             configuration: SessionCoordinatorConfiguration(
-                interruptedDisplayDuration: .milliseconds(50), confirmationTimeout: .milliseconds(200), speakReplies: false,
-                system: .mac
+                interruptedDisplayDuration: .milliseconds(50), confirmationTimeout: .milliseconds(200), speakReplies: false
             ),
-            applicationResolver: BrowserCatalog()
+            applicationResolver: BrowserCatalog(), system: .mac
         )
         await coordinator.runTurn(transcript: typed(text))
         return (executor, generator)
@@ -1026,9 +1025,9 @@ struct CloseByNameTests {
             ),
             configuration: SessionCoordinatorConfiguration(
                 interruptedDisplayDuration: .milliseconds(50), confirmationTimeout: .milliseconds(200),
-                speakReplies: false, system: .mac
+                speakReplies: false
             ),
-            applicationResolver: catalog
+            applicationResolver: catalog, system: .mac
         )
         await coordinator.runTurn(transcript: typed(text))
         let result = (await executor.executedSteps, await overlay.confirmationRequests.count)

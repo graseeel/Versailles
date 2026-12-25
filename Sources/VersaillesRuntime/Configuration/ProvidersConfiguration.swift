@@ -609,7 +609,10 @@ public extension ConfiguredProvider {
 
 public extension ProvidersConfiguration {
     /// Default v1 configuration listing all built-in presets with Jev 1.16 as primary decision provider.
-    static var defaults: ProvidersConfiguration {
+    static var defaults: ProvidersConfiguration { defaults(on: .current) }
+
+    /// Only a system of Apple has the voice of Apple.
+    static func defaults(on system: HostSystem) -> ProvidersConfiguration {
         ProvidersConfiguration(
             version: currentVersion,
             providers: [
@@ -621,8 +624,17 @@ public extension ProvidersConfiguration {
                 .openRouter(),
                 .ollama(),
                 .lmStudio(),
-                .appleSpeech(),
-            ]
+            ] + (system == .mac ? [.appleSpeech()] : [])
         )
+    }
+
+    /// The providers the app knows well enough to add with one click and a key.
+    static func presets(on system: HostSystem = .current) -> [ConfiguredProvider] {
+        defaults(on: system).providers + [.openAISpeechToText(enabled: true), .openAITextToSpeech(enabled: true)]
+    }
+
+    /// The ones that are not in this list.
+    func remainingPresets(on system: HostSystem = .current) -> [ConfiguredProvider] {
+        Self.presets(on: system).filter { preset in !providers.contains { $0.id == preset.id } }
     }
 }

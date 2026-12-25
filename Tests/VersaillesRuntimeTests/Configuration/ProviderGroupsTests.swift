@@ -80,7 +80,12 @@ struct ProviderGroupsTests {
         let voice = sections[2]
         #expect(voice.title == appText("Voz", "Voice"))
         #expect(voice.isRequired == false)
-        #expect(voice.entries.map { $0.provider.id.rawValue } == ["apple-speech"])
+        #expect(voice.entries.map { $0.provider.id.rawValue } == (HostSystem.current == .mac ? ["apple-speech"] : []))
+
+        // Both systems explicitly, on any host.
+        #expect(ProvidersConfiguration.defaults(on: .mac).groupedForUI()[2].entries.map { $0.provider.id.rawValue } == ["apple-speech"])
+        #expect(ProvidersConfiguration.defaults(on: .windows).groupedForUI()[2].entries.isEmpty)
+        #expect(ProvidersConfiguration.defaults(on: .windows).remainingPresets(on: .windows).map { $0.id.rawValue } == ["openai-stt", "openai-tts"])
     }
 
     @Test func moveReordersWithinGroupAndRewritesInternalPriorities() {

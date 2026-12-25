@@ -954,7 +954,7 @@ final class ProviderDraft {
         model.perform { [self] in
             var saved = entry
             if let secret, asksPlan {
-                let entries = await model.following(secret, in: entry)
+                let entries = await model.editing.following(secret, in: entry)
                 saved = entries[0]
                 self.entry = saved
                 do { try await model.save(entries, key: secret) } catch let error as UnsuitableModel {

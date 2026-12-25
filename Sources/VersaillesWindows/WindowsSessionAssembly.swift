@@ -65,7 +65,8 @@ public final class WindowsSessionAssembly: @unchecked Sendable {
     var storedWake: WindowsWakeState?
     private let makePresence: @MainActor @Sendable () -> SessionPresence
     @MainActor private var activePresence: SessionPresence?
-    @MainActor var presenceForWake: SessionPresence { ensurePresenceStarted() }
+    /// Its own, as on the Mac: each one tells a single listener, and turning the name off would blind the session to the lock.
+    @MainActor private(set) lazy var presenceForWake = makePresence()
 
     /// - Parameters:
     ///   - uiHost: native shell; when nil the overlay is effectively headless.

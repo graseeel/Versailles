@@ -246,7 +246,7 @@ import VersaillesPlatform
         action.finish()
         var heard: [WindowsUIAction] = []
         for await one in actions { heard.append(one) }
-        #expect(heard == [.personLeft, .personLeft], "coming back says nothing")
+        #expect(heard == [.personReturned, .personLeft, .personLeft])
     }
 
     /// Texts written for the Mac and shown here too.

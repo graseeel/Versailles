@@ -247,6 +247,8 @@ struct UiEngine {
 };
 
 UiEngine* g_engine = nullptr;
+// Taken from the start of an engine until its thread is gone: the windows of a second one would be written into the first, from another thread.
+std::atomic<bool> g_taken{false};
 
 // ---------------------------------------------------------------------------
 // Small helpers
@@ -3260,6 +3262,7 @@ void redrawBar() {
 extern "C" {
 
 void* versailles_win_ui_start(int enable_shell, int portuguese, versailles_win_ui_action_callback callback, void* context) {
+    if (g_taken.exchange(true)) return nullptr;
     UiEngine* e = new UiEngine();
     e->enableShell = enable_shell != 0;
     e->portuguese = portuguese != 0;
@@ -3269,6 +3272,7 @@ void* versailles_win_ui_start(int enable_shell, int portuguese, versailles_win_u
     e->thread = CreateThread(nullptr, 0, uiThreadProc, e, 0, &e->threadId);
     if (!e->thread) {
         delete e;
+        g_taken.store(false);
         return nullptr;
     }
     WaitForSingleObject(e->readyEvent, 8000);
@@ -3287,6 +3291,7 @@ int versailles_win_ui_stop(void* handle, uint32_t wait_ms) {
     if (WaitForSingleObject(e->thread, wait_ms) != WAIT_OBJECT_0) return 0;
     CloseHandle(e->thread);
     delete e;
+    g_taken.store(false);
     return 1;
 }
 

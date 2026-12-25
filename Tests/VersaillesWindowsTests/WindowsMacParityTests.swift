@@ -406,7 +406,7 @@ import VersaillesPlatform
     }
 }
 
-// One after the other: a program has one window host, and a second one takes over what the first draws.
+// One after the other: a program has one window host, and a second one is refused while the first is open.
 @Suite(.serialized) struct WindowsPillTests {
     /// The native window of this process with that class, if it is on the screen.
     private func shown(_ name: String) -> Bool {

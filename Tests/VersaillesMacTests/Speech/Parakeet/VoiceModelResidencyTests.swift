@@ -72,12 +72,35 @@ struct VoiceModelResidencyTests {
         let inference = ParakeetCoreMLInference(idleTimeout: .seconds(60), sleep: clock.sleep,
                                                 keepLoaded: { false }) { ResidentRuntime() }
         _ = try await inference.transcribe([0])
-        // At times the reading returns before the model is kept: what comes is its idle timer, waited for.
+        try #require(await inference.unloadScheduled)
         await waitWhile { clock.armed < 1 }
-        #expect(await inference.unloadScheduled)
         clock.advance(.seconds(60))
         await waitWhile { await inference.isLoaded }
         #expect(await !inference.isLoaded)
+    }
+
+    /// The order of the tasks decides who sees the end of a load first, so it takes many cold loads to catch.
+    @Test(.timeLimit(.minutes(5))) func theLoadIsSettledByTheTimeTheReadingReturns() async {
+        let late = await withTaskGroup(of: Bool.self) { group in
+            for _ in 0..<5_000 {
+                group.addTask {
+                    let fails = Flag(true)
+                    let inference = ParakeetCoreMLInference(idleTimeout: UnexercisedClocks.idleTimeout) {
+                        guard fails.current else { return ResidentRuntime() }
+                        fails.set(false)
+                        throw CocoaError(.fileNoSuchFile)
+                    }
+                    _ = try? await inference.transcribe([0])
+                    // The retry loads again, and returns with the model kept and its idle timer armed.
+                    let retried = (try? await inference.transcribe([0])) != nil
+                    let timed = await inference.unloadScheduled
+                    await inference.unload()
+                    return !retried || !timed
+                }
+            }
+            return await group.reduce(into: 0) { if $1 { $0 += 1 } }
+        }
+        #expect(late == 0)
     }
 
     @Test(.timeLimit(.minutes(5))) func onTheModelStaysWithNoTimerAtAll() async throws {
@@ -85,7 +108,6 @@ struct VoiceModelResidencyTests {
         let inference = ParakeetCoreMLInference(idleTimeout: .seconds(60), sleep: clock.sleep,
                                                 keepLoaded: { true }) { ResidentRuntime() }
         _ = try await inference.transcribe([0])
-        await waitWhile { await !inference.isLoaded }
         try await inference.prepareForListening()
         await settle()
         #expect(await inference.unloadScheduled == false)
@@ -101,12 +123,10 @@ struct VoiceModelResidencyTests {
         let inference = ParakeetCoreMLInference(idleTimeout: .seconds(60), sleep: clock.sleep,
                                                 keepLoaded: { keep.current }) { ResidentRuntime() }
         _ = try await inference.transcribe([0])
-        // At times the reading returns before the model is kept, and a change before that finds nothing to time.
-        await waitWhile { await !inference.isLoaded }
         #expect(await inference.unloadScheduled == false)
         keep.set(false)
         await inference.residencyChanged()
-        #expect(await inference.unloadScheduled)
+        try #require(await inference.unloadScheduled)
         await waitWhile { clock.armed < 1 }
         clock.advance(.seconds(60))
         await waitWhile { await inference.isLoaded }

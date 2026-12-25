@@ -13,14 +13,19 @@ param(
 
 $ErrorActionPreference = "Stop"
 $RepoRoot = (Resolve-Path (Join-Path $PSScriptRoot "..\..")).Path
-if (-not $ScratchPath) { $ScratchPath = Join-Path $RepoRoot ".build" }
+if (-not $ScratchPath) {
+    $built = Join-Path $RepoRoot ".build\x86_64-unknown-windows-msvc\debug\VersaillesWinApp.exe"
+    $ScratchPath = if (Test-Path $built) { Join-Path $RepoRoot ".build" } else { Join-Path (Split-Path $RepoRoot -Parent) "b" }
+}
 if (-not $Folder) { $Folder = Join-Path $ScratchPath "installer-test" }
 
 if ($Prepare) {
-    foreach ($n in 1..3) {
+    foreach ($n in 1..5) {
         & (Join-Path $RepoRoot "scripts\package-windows.ps1") -SkipBuild -Configuration debug -Compression none -Version "0.0.$n" `
             -ScratchPath $ScratchPath -StageDir "$Folder\stage" -OutDir $Folder
     }
+    & (Join-Path $RepoRoot "scripts\package-windows.ps1") -SkipBuild -Configuration debug -Compression none -Version "0.0.6" -BreakApp `
+        -ScratchPath $ScratchPath -StageDir "$Folder\stage" -OutDir $Folder
     return
 }
 
@@ -253,6 +258,115 @@ try {
     Check "closed, it stays closed ($code)" ($code -eq 0 -and -not (Wait-For { Get-App } 1.5))
     $code = Install-InSilence 3 "/reopen=1"
     Check "closed, it opens when that was asked for ($code)" ($code -eq 0 -and (Wait-ForTheApp))
+
+    Say "-- the app looks for a version on this computer, and refuses what is not ours"
+    Close-App
+    $feedDir = Join-Path $Folder "feed"
+    New-Item -ItemType Directory $feedDir -Force | Out-Null
+    $openssl = Get-Command openssl -ErrorAction SilentlyContinue
+    if (-not $openssl) { $openssl = Get-Command "C:\Program Files\Git\usr\bin\openssl.exe" -ErrorAction SilentlyContinue }
+    if (-not $openssl) { throw "openssl is needed to sign a test version, and was not found." }
+    $key = Join-Path $feedDir "test.pem"
+    & $openssl.Source ecparam -name prime256v1 -genkey -noout -out $key
+    $pubDer = Join-Path $feedDir "pub.der"
+    & $openssl.Source ec -in $key -pubout -outform DER -out $pubDer
+    $pubBytes = [IO.File]::ReadAllBytes($pubDer)
+    $xy = ($pubBytes[($pubBytes.Length-64)..($pubBytes.Length-1)] | ForEach-Object { $_.ToString("x2") }) -join ""
+    $pubFile = Join-Path $feedDir "public.hex"
+    Set-Content $pubFile $xy -Encoding ascii
+    function Write-Feed([string]$version, [string]$setup, [string]$digest, [switch]$BadSig, [switch]$Old) {
+        $name = "Versailles-Setup-$version.exe"
+        Copy-Item $setup (Join-Path $feedDir $name) -Force
+        $shaFile = Join-Path $feedDir "$name.sha256"
+        Set-Content $shaFile "$digest  $name" -Encoding ascii
+        $sig = Join-Path $feedDir "$name.sha256.sig"
+        if ($BadSig) { Set-Content $sig "not-a-signature" -Encoding ascii }
+        else { & $openssl.Source dgst -sha256 -sign $key -out $sig $shaFile }
+        $size = (Get-Item (Join-Path $feedDir $name)).Length
+        $json = @"
+{"tag_name":"v$version","assets":[
+ {"name":"$name","size":$size,"digest":null,"browser_download_url":"file:///$($feedDir.Replace('\','/'))/$name"},
+ {"name":"$name.sha256","size":90,"browser_download_url":"file:///$($feedDir.Replace('\','/'))/$name.sha256"},
+ {"name":"$name.sha256.sig","size":80,"browser_download_url":"file:///$($feedDir.Replace('\','/'))/$name.sha256.sig"}]}
+"@
+        $feed = Join-Path $feedDir "feed.json"
+        Set-Content $feed $json -Encoding ascii
+        return $feed
+    }
+    function Sha256([string]$path) {
+        (Get-FileHash $path -Algorithm SHA256).Hash.ToLower()
+    }
+    Install-InSilence 3 "/reopen=1" | Out-Null
+    [void](Wait-ForTheApp)
+    $setup4 = Join-Path $Folder "Versailles-Setup-0.0.4.exe"
+    $feed = Write-Feed "0.0.4" $setup4 (Sha256 $setup4)
+    Close-App
+    Start-Process $Exe -ArgumentList @("--quiet", "--update-feed", $feed, "--update-key", $pubFile)
+    Check "looks with a local list" ((Wait-ForTheApp))
+    $updateMarker = Join-Path $env:LOCALAPPDATA "Versailles\update-folder"
+    $updateRoot = Join-Path (Split-Path $updateMarker -Parent) (Get-Content $updateMarker -Raw).Trim()
+    function Test-Ready([string]$version) {
+        Test-Path (Join-Path $updateRoot "ready\Versailles-Setup-$version.exe")
+    }
+    $ready = Join-Path $updateRoot "ready\Versailles-Setup-0.0.4.exe"
+    Check "brings the signed installer" ((Wait-For { Test-Path $ready } 90))
+    $before = Get-Version
+    Close-App
+    Check "closed from outside, the version stays" ((Get-Version) -eq $before)
+    Start-Process $Exe -ArgumentList @("--quiet", "--update-feed", $feed, "--update-key", $pubFile, "--update-quit-when-ready")
+    Check "Sair puts the new version in" ((Wait-For { (Get-Version) -eq "0.0.4" } 90) -and (Wait-ForTheApp))
+
+    Say "-- a file that was changed, a wrong signature, an older version, a download cut, a version that does not open"
+    $feed = Write-Feed "0.0.5" (Join-Path $Folder "Versailles-Setup-0.0.5.exe") (Sha256 (Join-Path $Folder "Versailles-Setup-0.0.5.exe"))
+    $tampered = Join-Path $feedDir "Versailles-Setup-0.0.5.exe"
+    $bytes = [IO.File]::ReadAllBytes($tampered); $bytes[0] = $bytes[0] -bxor 0xff; [IO.File]::WriteAllBytes($tampered, $bytes)
+    Close-App
+    Start-Process $Exe -ArgumentList @("--quiet", "--update-feed", $feed, "--update-key", $pubFile)
+    Start-Sleep 8
+    Check "a changed file is not kept" (-not (Test-Ready "0.0.5"))
+    Check "the version stays" ((Get-Version) -eq "0.0.4")
+    Close-App
+
+    $feed = Write-Feed "0.0.5" (Join-Path $Folder "Versailles-Setup-0.0.5.exe") (Sha256 (Join-Path $Folder "Versailles-Setup-0.0.5.exe")) -BadSig
+    Start-Process $Exe -ArgumentList @("--quiet", "--update-feed", $feed, "--update-key", $pubFile)
+    Start-Sleep 8
+    Check "a wrong signature is refused" ((Get-Version) -eq "0.0.4" -and -not (Test-Ready "0.0.5"))
+    Close-App
+
+    $feed = Write-Feed "0.0.3" (Join-Path $Folder "Versailles-Setup-0.0.3.exe") (Sha256 (Join-Path $Folder "Versailles-Setup-0.0.3.exe"))
+    Start-Process $Exe -ArgumentList @("--quiet", "--update-feed", $feed, "--update-key", $pubFile)
+    Start-Sleep 8
+    Check "an older version is not offered as ready" ((Get-Version) -eq "0.0.4")
+    Close-App
+
+    # A download cut in the middle: the file never becomes ready.
+    $feed = Write-Feed "0.0.5" (Join-Path $Folder "Versailles-Setup-0.0.5.exe") (Sha256 (Join-Path $Folder "Versailles-Setup-0.0.5.exe"))
+    $cut = Join-Path $feedDir "Versailles-Setup-0.0.5.exe"
+    $bytes = [IO.File]::ReadAllBytes($cut)
+    [IO.File]::WriteAllBytes($cut, $bytes[0..([Math]::Max(0, $bytes.Length / 2))])
+    Start-Process $Exe -ArgumentList @("--quiet", "--update-feed", $feed, "--update-key", $pubFile)
+    Start-Sleep 8
+    Check "a download cut in the middle is not kept" (-not (Test-Ready "0.0.5"))
+    Close-App
+
+    Say "-- a later version still goes in the same way"
+    $feed = Write-Feed "0.0.5" (Join-Path $Folder "Versailles-Setup-0.0.5.exe") (Sha256 (Join-Path $Folder "Versailles-Setup-0.0.5.exe"))
+    Start-Process $Exe -ArgumentList @("--quiet", "--update-feed", $feed, "--update-key", $pubFile, "--update-quit-when-ready")
+    Check "0.0.5 goes in and opens" ((Wait-For { (Get-Version) -eq "0.0.5" } 90) -and (Wait-ForTheApp))
+    Close-App
+
+    Say "-- a signed installer whose app is broken on purpose brings the old one back"
+    $broken = Join-Path $Folder "Versailles-Setup-0.0.6.exe"
+    $feed = Write-Feed "0.0.6" $broken (Sha256 $broken)
+    Start-Process $Exe -ArgumentList @("--quiet", "--update-feed", $feed, "--update-key", $pubFile, "--update-quit-when-ready")
+    Check "the broken version goes back to 0.0.5 and opens" ((Wait-For { (Get-Version) -eq "0.0.5" } 120) -and (Wait-ForTheApp))
+    Check "the broken version is not offered as ready again" (-not (Test-Ready "0.0.6"))
+    Close-App
+    Start-Process $Exe -ArgumentList @("--quiet", "--update-feed", $feed, "--update-key", $pubFile)
+    [void](Wait-ForTheApp)
+    Start-Sleep 8
+    Check "the broken version is not downloaded again" ((Get-Version) -eq "0.0.5" -and -not (Test-Ready "0.0.6"))
+    Close-App
 
     Say "-- uninstalled by its screens, in the language it was installed in"
     New-Leftovers

@@ -18,7 +18,9 @@ param(
     [string]$Configuration = "release",
     # Where the build is, as in `swift build --scratch-path`.
     [string]$ScratchPath = "",
-    [string]$Compression = "lzma2/max"
+    [string]$Compression = "lzma2/max",
+    # Only for the rollback proof: package an installer whose app cannot start.
+    [switch]$BreakApp
 )
 
 $ErrorActionPreference = "Stop"
@@ -151,6 +153,9 @@ New-Item -ItemType Directory -Path $OutDir -Force | Out-Null
 
 $stagedExe = Join-Path $StageDir "Versailles.exe"
 Copy-Item $builtExe $stagedExe -Force
+if ($BreakApp) {
+    [IO.File]::WriteAllBytes($stagedExe, [byte[]](0x4d, 0x5a, 0x00, 0x00))
+}
 Copy-Item $iconPath (Join-Path $StageDir "AppIcon.ico") -Force
 Copy-Item (Join-Path $RepoRoot "LICENSE") (Join-Path $StageDir "LICENSE") -Force
 Copy-Item (Join-Path $RepoRoot "NOTICE") (Join-Path $StageDir "NOTICE") -Force
@@ -195,9 +200,11 @@ Write-Host "[package-windows] Bundled $($copied.Count) runtime DLLs:"
 ($copied | Sort-Object) | ForEach-Object { Write-Host "  - $_" }
 
 # WINDOWS GUI, so no console window flashes. The build for the tests is a console one.
-if ($Configuration -eq "debug") { editbin /nologo /SUBSYSTEM:WINDOWS $stagedExe }
-if (-not (dumpbin /headers $stagedExe | Select-String "2 subsystem \(Windows GUI\)")) {
-    throw "$stagedExe is not a Windows GUI executable"
+if (-not $BreakApp) {
+    if ($Configuration -eq "debug") { editbin /nologo /SUBSYSTEM:WINDOWS $stagedExe }
+    if (-not (dumpbin /headers $stagedExe | Select-String "2 subsystem \(Windows GUI\)")) {
+        throw "$stagedExe is not a Windows GUI executable"
+    }
 }
 
 $issPath = Join-Path $PSScriptRoot "installer.iss"

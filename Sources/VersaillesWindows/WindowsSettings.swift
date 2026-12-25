@@ -1,3 +1,4 @@
+import CWinNative
 import Foundation
 import VersaillesCore
 import VersaillesPlatform
@@ -25,6 +26,8 @@ public actor WindowsSettings {
         var setSilent: @Sendable (Bool) async -> Void = { _ in }
         /// False when another program has it: the one before stays.
         var setShortcut: @Sendable (WindowsShortcut, _ name: String) -> Bool = { _, _ in true }
+        /// How loud it is now, from 0 to 100, for the `.level` of the page. Any thread, many times a second.
+        var showLevel: @Sendable (Int) -> Void = { versailles_win_settings_level(Int32($0)) }
         var test: @Sendable (ConfiguredProvider) async -> ProviderConnectionReport
     }
 
@@ -41,6 +44,8 @@ public actor WindowsSettings {
     /// What is done one after the other, in the order of the clicks: a button must not run ahead of the field changed before it.
     let turns: AsyncStream<@Sendable (WindowsSettings) async -> Void>.Continuation
     var welcome = false
+    /// The control to take the keyboard to, once: what the person just did put it, or what it is about, somewhere else.
+    var next = ""
 
     // What each page remembers. What is in them is said in the file of the page.
     var provider = ProviderPageState(), hearing = VoicePageState(), shortcut = ShortcutPageState()
@@ -105,13 +110,20 @@ public actor WindowsSettings {
     /// `welcome`: the first time, or asked for again.
     public nonisolated func open(welcome: Bool = false) { turns.yield { await $0.show(welcome: welcome) } }
 
+    /// For a notice that says what to change: at the page where it is, and with `control`, the id of a line of that page, right there.
+    public nonisolated func open(section: SettingsSection, at control: String? = nil) {
+        turns.yield { await $0.show(section: section, at: control) }
+    }
+
     /// `WindowsUIAction.settingsChanged`.
     public nonisolated func heard(_ change: String) { turns.yield { await $0.take(change) } }
 
-    func show(welcome: Bool) async {
+    func show(welcome: Bool = false, section: SettingsSection? = nil, at control: String? = nil) async {
         if welcome { self.welcome = true }
         await look()
-        outside.open(SettingsLine.encode(lines), welcome ? .providers : nil)
+        next = control ?? ""
+        outside.open(SettingsLine.encode(lines), welcome ? .providers : section)
+        next = ""
     }
 
     /// One thing done in the window: `"id\tvalue"`.
@@ -167,11 +179,14 @@ public actor WindowsSettings {
 
     /// Every page, as the window draws them.
     var lines: [SettingsLine] {
-        [.window(title: text("Configurações do Versailles", "Versailles Settings"))] + SettingsSection.allCases.flatMap(page)
+        [.window(title: text("Configurações do Versailles", "Versailles Settings"), at: next)] + SettingsSection.allCases.flatMap(page)
     }
 
     /// Called by whoever changed something that the person did not just ask for in the window.
-    func showChanges() { outside.update(SettingsLine.encode(lines)) }
+    func showChanges() {
+        outside.update(SettingsLine.encode(lines))
+        next = ""
+    }
 
     /// What can change while nobody looks at the window.
     private func look() async {

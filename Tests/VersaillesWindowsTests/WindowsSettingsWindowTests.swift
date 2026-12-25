@@ -123,7 +123,8 @@ final class HiddenSettings: @unchecked Sendable {
         return try #require(root["elements"] as? [[String: Any]]).map { element in
             let state = (element["toggle"] as? Int).map { $0 == 1 ? "on" : "off" } ?? (element["selected"] as? Bool).map { $0 ? "chosen" : "" }
             let name = (element["name"] as? String).flatMap { $0.isEmpty ? nil : $0 } ?? "?"
-            return [element["role"], name, element["help"], element["value"], state].compactMap { $0 as? String }.filter { !$0.isEmpty }.joined(separator: " | ")
+            let off = element["enabled"] as? Bool == false ? "disabled" : nil
+            return [element["role"], name, element["help"], element["value"], state, off].compactMap { $0 as? String }.filter { !$0.isEmpty }.joined(separator: " | ")
         }
     }
 }

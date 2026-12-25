@@ -7,6 +7,7 @@
 #include "win_settings.h"
 
 #include "dobra.h"
+#include "include/versailles_win_settings.h"
 #include "utf8.h"
 
 #include <windowsx.h>
@@ -15,12 +16,16 @@
 #include <initguid.h>
 #include <oleacc.h>
 #include <uiautomation.h>
+#include <uxtheme.h>
 
 #include <algorithm>
+#include <atomic>
+#include <cwctype>
 #include <utility>
 #include <vector>
 
 #pragma comment(lib, "oleacc.lib")
+#pragma comment(lib, "uxtheme.lib")
 
 namespace settings {
 namespace {
@@ -37,12 +42,16 @@ constexpr int kPad = 16;       // inside a panel, and between two controls
 constexpr int kRing = 4;       // around a control, for the mark of the keyboard focus
 constexpr int kBar = 14;       // where the scroll bar is, inside the window's edge
 constexpr int kTabsTop = 10, kTabsHeight = 40, kPageTop = 56;
+constexpr UINT kLevel = WM_APP + 1; // posted from any thread
 
 // ---------------------------------------------------------------------------
 // The description
 // ---------------------------------------------------------------------------
 
-enum class Kind { Subtitle, Group, Title, Detail, Progress, Switch, Option, List, Text, Secret, Button, Recorder, Status, Keys, Note };
+// From Switch to Status, but for Option, they are beside the words of their row; from Paragraph to Found, below them.
+enum class Kind {
+    Subtitle, Group, Title, Detail, Progress, Level, Switch, Option, List, Text, Secret, Button, Recorder, Status, Paragraph, Preview, Search, Found, Keys, Note
+};
 
 struct Item {
     Kind kind;
@@ -50,12 +59,13 @@ struct Item {
     std::wstring text;   // what it says, or its name for who cannot see it
     std::wstring value;  // the last one both sides know
     std::wstring detail; // the line below, or the hint of an empty field
-    std::wstring look;   // button: plain, main, link; status: plain, ok, bad; option: its sample
-    std::wstring badge, word;
+    std::wstring look;   // button: plain, main, link, icon; status: plain, ok, bad; option: its sample
+    std::wstring badge, word; // an icon is the badge of its button; of the list that is searched, the "of" in "3 of 40" and what says that there is none
     std::wstring help;   // what a screen reader says after the name
     std::vector<std::pair<std::wstring, std::wstring>> choices;
-    int width = 0;
-    bool on = false;
+    std::vector<size_t> found; // the choices that are in sight, when there is a search
+    int width = 0;             // of a field; how much, of a progress; how many lines, of what is tall
+    bool on = false, enabled = true;
 
     HWND window = nullptr;
     RECT at{}; // on the page, before it scrolls
@@ -74,6 +84,13 @@ std::vector<Fields> linesOf(const std::string& description) {
         else if (c == L'\t') lines.back().emplace_back();
         else lines.back().back() += c;
     }
+    return lines;
+}
+
+// The lines of a text, which come in one: an edit control wants them apart its own way.
+std::wstring linesBack(const std::wstring& text) {
+    std::wstring lines;
+    for (wchar_t c : text) lines += c == L'\x1F' ? std::wstring(L"\r\n") : std::wstring(1, c);
     return lines;
 }
 
@@ -110,7 +127,13 @@ std::vector<Page> pagesOf(const std::vector<Fields>& lines) {
         Item item{Kind::Note, field(1)};
         if (kind == L"group") { item = {Kind::Group, L"", field(1)}; rowTitle.clear(); rowDetail.clear(); }
         else if (kind == L"note") item = {Kind::Note, L"", field(1)};
-        else if (kind == L"switch") { item.kind = Kind::Switch; item.text = rowTitle; item.help = rowDetail; item.on = field(2) == L"1"; }
+        else if (kind == L"switch") {
+            item.kind = Kind::Switch;
+            item.text = rowTitle;
+            item.help = rowDetail;
+            item.on = field(2) == L"1";
+            item.enabled = field(3).empty();
+        }
         else if (kind == L"option") {
             item.kind = Kind::Option;
             item.value = field(2);
@@ -140,6 +163,8 @@ std::vector<Page> pagesOf(const std::vector<Fields>& lines) {
             item.text = field(2);
             item.look = kind == L"button" ? field(3) : L"main";
             item.value = kind == L"button" ? L"" : field(3);
+            item.enabled = kind != L"button" || field(4).empty();
+            item.badge = field(5);
             item.help = rowTitle;
         } else if (kind == L"status") {
             item = {Kind::Status, L"", field(2)};
@@ -147,6 +172,29 @@ std::vector<Page> pagesOf(const std::vector<Fields>& lines) {
         } else if (kind == L"progress") {
             item = {Kind::Progress, L""};
             item.width = _wtoi(field(1).c_str());
+        } else if (kind == L"level") {
+            item = {Kind::Level, L""};
+        } else if (kind == L"paragraph") {
+            item.kind = Kind::Paragraph;
+            item.text = rowTitle;
+            item.value = linesBack(field(2));
+            item.width = _wtoi(field(3).c_str());
+            item.detail = field(4);
+            item.help = sentences(rowDetail, item.detail);
+        } else if (kind == L"preview") {
+            item = {Kind::Preview, L"", rowTitle, linesBack(field(1))};
+            item.width = _wtoi(field(2).c_str());
+            item.help = rowDetail;
+        } else if (kind == L"search") { // how many there are, the field, and the list
+            items.push_back({Kind::Status, L""});
+            items.back().look = L"plain";
+            items.push_back({Kind::Search, field(1), field(3)});
+            items.back().detail = field(3);
+            items.back().help = rowTitle;
+            item = {Kind::Found, field(1), rowTitle, field(2)};
+            item.badge = field(4);
+            item.word = field(5);
+            item.width = _wtoi(field(6).c_str());
         } else if (kind == L"keys") {
             item = {Kind::Keys, L""};
             for (size_t i = 1; i < line.size(); ++i) {
@@ -172,7 +220,7 @@ bool sameControls(const std::vector<Item>& a, const std::vector<Item>& b) {
 
 struct Theme {
     bool light;
-    Color window, bar, tab, tabText, panel, line, hover, field, border, text, text2, accent, onAccent, chosen, key, ok, bad;
+    Color window, bar, tab, tabText, panel, line, hover, field, border, text, text2, accent, onAccent, chosen, key, ok, bad, off;
 };
 
 Theme themeNow(bool light) {
@@ -183,15 +231,15 @@ Theme themeNow(bool light) {
         const Color window = system(COLOR_WINDOW), text = system(COLOR_WINDOWTEXT);
         const Color mark = system(COLOR_HIGHLIGHT), onMark = system(COLOR_HIGHLIGHTTEXT);
         return {window.GetR() + window.GetG() + window.GetB() > 382, window, window, mark, onMark, window, text, window, window, text,
-                text, text, mark, onMark, window, window, text, text};
+                text, text, mark, onMark, window, window, text, text, system(COLOR_GRAYTEXT)};
     }
     const auto c = [](int rgb, double alpha = 1) { return dobra::rgb(rgb, alpha); };
     if (light) {
         return {true, c(0xf5f8fc), c(0xe8eef6), c(0xffffff), c(0x0e1833), c(0xffffff), c(0x0a1026, 0.10), c(0x0a1026, 0.06), c(0xffffff), c(0x0a1026, 0.48),
-                c(0x0e1833), c(0x4d5b78), c(0x14458c), c(0xffffff), c(0x14458c, 0.11), c(0xf1f5fa), c(0x146c3f), c(0x9e0f29)};
+                c(0x0e1833), c(0x4d5b78), c(0x14458c), c(0xffffff), c(0x14458c, 0.11), c(0xf1f5fa), c(0x146c3f), c(0x9e0f29), c(0x98a2b5)};
     }
     return {false, c(0x0a1026), c(0x070b1b), c(0x1b2547), c(0xebf2fc), c(0x121a36), c(0xcee4ff, 0.10), c(0xcee4ff, 0.06), c(0x0b122a), c(0xcee4ff, 0.40),
-            c(0xebf2fc), c(0xaab8d2), c(0xa9edff), c(0x0a1026), c(0xa9edff, 0.13), c(0x1b2547), c(0x86e4b6), c(0xff9caf)};
+            c(0xebf2fc), c(0xaab8d2), c(0xa9edff), c(0x0a1026), c(0xa9edff, 0.13), c(0x1b2547), c(0x86e4b6), c(0xff9caf), c(0x59668a)};
 }
 
 enum Face { Body, Strong, Small, Badge, Big, Icon, SmallIcon, Faces };
@@ -219,12 +267,13 @@ struct Window {
     UINT dpi = 96;
     Theme theme;
     HFONT fonts[Faces]{};
-    HBRUSH fieldBrush = nullptr;
+    HBRUSH fieldBrush = nullptr, keyBrush = nullptr;
     IAccPropServices* names = nullptr;
     Changed changed;
     std::string waiting; // an update that came in the middle of a click or of a choice
     HWND focused = nullptr, hovered = nullptr;
     bool ours = false;         // it is this file that changes the controls, not the person
+    HWND tips = nullptr;       // the names of the buttons without words, for the mouse
     HWND recorder = nullptr;   // while it records
     UINT held = 0, pressed = 0; // the modifiers down now, and all since it began
 
@@ -234,6 +283,7 @@ struct Window {
     }
 };
 Window* g = nullptr;
+std::atomic<HWND> levels{nullptr}; // the window, for who tells the level from another thread
 
 int s(int points) { return MulDiv(points, static_cast<int>(g->dpi), 96); }
 REAL f(double points) { return static_cast<REAL>(points * g->dpi / 96); }
@@ -257,8 +307,11 @@ Item* itemOf(HWND window) {
     return nullptr;
 }
 
-bool isField(const Item& item) { return item.kind == Kind::Text || item.kind == Kind::Secret; }
+bool isTall(Kind kind) { return kind == Kind::Paragraph || kind == Kind::Preview; }
+bool isBelow(Kind kind) { return kind >= Kind::Paragraph && kind <= Kind::Found; }
+bool isField(const Item& item) { return item.kind == Kind::Text || item.kind == Kind::Secret || item.kind == Kind::Search || isTall(item.kind); }
 bool isButton(const Item& item) { return item.kind == Kind::Button || item.kind == Kind::Recorder; }
+bool isIcon(const Item& item) { return item.kind == Kind::Button && item.look == L"icon"; }
 
 // ---------------------------------------------------------------------------
 // Drawing
@@ -328,10 +381,10 @@ void drawPage(HDC dc, int left, int top) {
     for (const RECT& r : g->rules) canvas.FillRectangle(&rule, exact(r));
     const HWND focus = GetFocus();
     for (const Item& item : g->items()) {
-        if (isField(item)) {
+        if (isField(item) || item.kind == Kind::Found) {
             const bool typing = focus && item.window == focus;
-            box(canvas, item.at, 6, t.field, typing ? t.accent : t.border, typing ? 2 : 1);
-        } else if (item.kind == Kind::Progress) {
+            box(canvas, item.at, 6, item.kind == Kind::Preview ? t.key : t.field, typing ? t.accent : t.border, typing ? 2 : 1);
+        } else if (item.kind == Kind::Progress || item.kind == Kind::Level) {
             box(canvas, item.at, 2, t.line);
             RECT done = item.at;
             done.right = done.left + MulDiv(done.right - done.left, (std::min)(100, (std::max)(0, item.width)), 100);
@@ -431,8 +484,9 @@ void drawItem(const Item& item, HDC dc, const RECT& r) {
         const RECT track = inset(r, s(kRing));
         const REAL middle = (track.top + track.bottom) / 2.0f, thumb = f(item.on ? 6 : 5);
         const REAL x = item.on ? track.right - f(12) : track.left + f(10);
-        box(canvas, track, 10, item.on ? t.accent : hover ? t.hover : Color(0, 0, 0, 0), item.on ? t.accent : t.border);
-        Gdiplus::SolidBrush knob(item.on ? t.onAccent : t.text2);
+        const Color& full = item.enabled ? t.accent : t.off;
+        box(canvas, track, 10, item.on ? full : hover ? t.hover : Color(0, 0, 0, 0), item.on ? full : item.enabled ? t.border : t.off);
+        Gdiplus::SolidBrush knob(item.on ? t.onAccent : item.enabled ? t.text2 : t.off);
         canvas.FillEllipse(&knob, x - thumb, middle - thumb, thumb * 2, thumb * 2);
         drawFocus(item.window, canvas, r, 14);
         return;
@@ -485,17 +539,19 @@ void drawItem(const Item& item, HDC dc, const RECT& r) {
     }
     case Kind::Button: case Kind::Recorder: {
         const RECT face = inset(r, s(kRing));
-        const bool main = item.look == L"main", link = item.look == L"link";
+        const bool main = item.look == L"main" && item.enabled, link = item.look == L"link";
         const bool down = SendMessageW(item.window, BM_GETSTATE, 0, 0) & BST_PUSHED;
         {
             Graphics canvas(dc);
             smooth(canvas);
             if (main) box(canvas, face, 6, t.accent);
-            if (!main && !link) box(canvas, face, 6, hover || down ? t.hover : Color(0, 0, 0, 0), t.border);
+            if (!main && !link) box(canvas, face, 6, hover || down ? t.hover : Color(0, 0, 0, 0), item.enabled ? t.border : t.line);
             if (main && (hover || down)) box(canvas, face, 6, dobra::rgb(t.light ? 0xffffff : 0x000000, down ? 0.18 : 0.09));
             drawFocus(item.window, canvas, r, 9);
         }
-        write(dc, textOf(item.window), face, main ? Strong : Body, main ? t.onAccent : link ? t.accent : t.text, kCentered);
+        const Color& ink = !item.enabled ? t.off : main ? t.onAccent : link ? t.accent : t.text;
+        if (isIcon(item)) write(dc, item.badge, face, Icon, ink, kCentered);
+        else write(dc, textOf(item.window), face, item.look == L"main" ? Strong : Body, ink, kCentered);
         return;
     }
     case Kind::Keys: {
@@ -577,6 +633,7 @@ int widthOf(const Item& item, int room) {
     switch (item.kind) {
     case Kind::Switch: return s(40);
     case Kind::Button: case Kind::Recorder: {
+        if (isIcon(item)) return s(32);
         const int wider = item.kind == Kind::Recorder ? static_cast<int>(measure(item.value, Strong).cx) : 0; // it does not move while it records
         return (std::max)(wider, static_cast<int>(measure(item.text, item.look == L"main" ? Strong : Body).cx)) + s(30);
     }
@@ -637,7 +694,8 @@ void place() {
             beginRow();
             Item& detail = items[i + 1];
             size_t first = i + 2, end = first;
-            Item* progress = first < items.size() && items[first].kind == Kind::Progress ? &items[first] : nullptr;
+            const auto isBar = [](const Item& item) { return item.kind == Kind::Progress || item.kind == Kind::Level; };
+            Item* progress = first < items.size() && isBar(items[first]) ? &items[first] : nullptr;
             if (progress) end = ++first;
             while (end < items.size() && items[end].kind >= Kind::Switch && items[end].kind <= Kind::Status && items[end].kind != Kind::Option) ++end;
             const int x = left + s(kPad);
@@ -649,7 +707,7 @@ void place() {
                 const int height = control.kind == Kind::Switch ? s(20) : control.kind == Kind::Status
                     ? static_cast<int>(measure(control.text, Body, width - (control.look == L"plain" ? 0 : s(22))).cy) : s(32);
                 control.at = {edge - width, 0, edge, height};
-                edge -= width + s(kPad);
+                edge -= width + s(k > first && isIcon(control) && isIcon(items[k - 1]) ? kPad / 2 : kPad); // of the same family
                 tallest = (std::max)(tallest, height);
             }
             const int room = (std::max)(1, edge + (first == end ? s(kPad) : 0) - x);
@@ -666,6 +724,13 @@ void place() {
                 if (control.kind == Kind::Switch || isButton(control)) InflateRect(&control.at, s(kRing), s(kRing));
             }
             y += height;
+            for (; end < items.size() && isBelow(items[end].kind); ++end) {
+                Item& wide = items[end];
+                const int high = wide.kind == Kind::Search ? s(32) : wide.kind == Kind::Found ? s(32) * (std::max)(1, wide.width) + s(8)
+                    : (std::max)(1, wide.width) * static_cast<int>(measure(L"Ág", Body).cy) + s(16);
+                wide.at = {x, y, right - s(kPad), y + high};
+                y += high + s(wide.kind == Kind::Search ? 8 : kPad);
+            }
             i = end - 1;
             break;
         }
@@ -681,7 +746,9 @@ void place() {
     for (const Item& item : items) {
         if (!item.window) continue;
         RECT r = item.at;
-        if (isField(item)) { // the box is the page's: only the line of text is the control
+        if (item.kind == Kind::Found) r = inset(r, s(4)); // the box is the page's, round corners included
+        else if (isTall(item.kind)) r = {r.left + s(11), r.top + s(8), r.right - s(5), r.bottom - s(8)};
+        else if (isField(item)) { // and here only the line of text is the control
             const int line = measure(L"Ág", Body).cy;
             r = {r.left + s(11), (r.top + r.bottom - line) / 2, r.right - s(11), (r.top + r.bottom - line) / 2 + line};
         }
@@ -731,6 +798,24 @@ void setText(HWND window, const std::wstring& text) {
     if (textOf(window) != text) SetWindowTextW(window, text.c_str());
 }
 
+// The bar only while there is something to scroll to.
+void fitBar(HWND window) {
+    RECT r;
+    GetClientRect(window, &r);
+    const bool has = GetWindowLongPtrW(window, GWL_STYLE) & WS_VSCROLL;
+    const bool needs = SendMessageW(window, EM_GETLINECOUNT, 0, 0) * measure(L"Ág", Body).cy > r.bottom;
+    if (has != needs) ShowScrollBar(window, SB_VERT, needs);
+}
+
+// Of a field with many lines, Windows does not say that the text changed when it is the program that changes it.
+void setField(Item& item, const std::wstring& text) {
+    setText(item.window, text);
+    if (!isTall(item.kind)) return;
+    item.empty = text.empty();
+    fitBar(item.window);
+    InvalidateRect(item.window, nullptr, TRUE);
+}
+
 void setCheck(HWND window, bool on) {
     SendMessageW(window, BM_SETCHECK, on ? BST_CHECKED : BST_UNCHECKED, 0);
 }
@@ -744,15 +829,76 @@ void setName(HWND window, const GUID& what, const std::wstring& text) {
 
 // What the person typed is a change once they leave the field, press Enter, or close the window.
 void commit(Item& item) {
-    if (!isField(item)) return;
-    const std::wstring typed = textOf(item.window);
+    if (!isField(item) || item.kind == Kind::Search || item.kind == Kind::Preview) return;
+    std::wstring typed = textOf(item.window);
     if (typed == item.value) return;
     item.value = typed;
+    typed.erase(std::remove(typed.begin(), typed.end(), L'\r'), typed.end());
     tell(item.id, typed);
 }
 
 void commitAll() {
     for (Item& item : g->items()) if (item.window) commit(item);
+}
+
+// Small letters without accents: who looks for "voz rapida" finds "Voz Rápida".
+std::wstring folded(const std::wstring& text) {
+    const int size = static_cast<int>(text.size());
+    std::wstring apart(static_cast<size_t>((std::max)(0, FoldStringW(MAP_COMPOSITE, text.c_str(), size, nullptr, 0))), L'\0'), plain;
+    FoldStringW(MAP_COMPOSITE, text.c_str(), size, apart.data(), static_cast<int>(apart.size()));
+    std::vector<WORD> kinds(apart.size());
+    if (!apart.empty()) GetStringTypeW(CT_CTYPE3, apart.c_str(), static_cast<int>(apart.size()), kinds.data());
+    for (size_t i = 0; i < apart.size(); ++i) if (!(kinds[i] & C3_NONSPACING)) plain += apart[i];
+    CharLowerBuffW(plain.data(), static_cast<DWORD>(plain.size()));
+    return plain;
+}
+
+// The choices of the list at `at` that have what was typed in the field before it, and before that how many they are.
+void sift(std::vector<Item>& items, size_t at, const std::wstring& typed) {
+    Item &list = items[at], &count = items[at - 2];
+    std::wstring wanted = folded(typed);
+    wanted.erase(0, (std::min)(wanted.find_first_not_of(L" \t"), wanted.size()));
+    while (!wanted.empty() && std::iswspace(wanted.back())) wanted.pop_back();
+    list.found.clear();
+    for (size_t i = 0; i < list.choices.size(); ++i) if (folded(list.choices[i].second).find(wanted) != std::wstring::npos) list.found.push_back(i);
+    const std::wstring all = std::to_wstring(list.choices.size()), now = std::to_wstring(list.found.size());
+    count.text = list.found.empty() ? list.word : now == all ? all : now + L" " + list.badge + L" " + all;
+}
+
+// The list as it is now, from its first line: at the one that is chosen, if it is there.
+void fillFound(const Item& list) {
+    SendMessageW(list.window, WM_SETREDRAW, FALSE, 0);
+    SendMessageW(list.window, LB_RESETCONTENT, 0, 0);
+    int chosen = -1;
+    for (const size_t i : list.found) {
+        const auto at = static_cast<int>(SendMessageW(list.window, LB_ADDSTRING, 0, reinterpret_cast<LPARAM>(list.choices[i].second.c_str())));
+        if (list.choices[i].first == list.value) chosen = at;
+    }
+    SendMessageW(list.window, LB_SETCURSEL, static_cast<WPARAM>(chosen), 0);
+    SendMessageW(list.window, WM_SETREDRAW, TRUE, 0);
+    InvalidateRect(list.window, nullptr, TRUE);
+}
+
+// Other words were typed in the field at `field`. The mark goes to the first of what was found, which is what Enter chooses.
+void searchAgain(size_t field) {
+    std::vector<Item>& items = g->items();
+    const std::wstring before = items[field - 1].text;
+    const std::vector<size_t> found = items[field + 1].found;
+    sift(items, field + 1, textOf(items[field].window));
+    if (items[field + 1].found != found) {
+        fillFound(items[field + 1]);
+        if (GetWindowTextLengthW(items[field].window)) SendMessageW(items[field + 1].window, LB_SETCURSEL, 0, 0);
+    }
+    if (items[field - 1].text == before) return;
+    setText(items[field - 1].window, items[field - 1].text);
+    place();
+    if (!g->ours) NotifyWinEvent(EVENT_OBJECT_LIVEREGIONCHANGED, items[field - 1].window, OBJID_CLIENT, CHILDID_SELF);
+}
+
+// The line under the mark, or the first: what Enter and a click choose.
+void chooseFound(const Item& list) {
+    const auto at = static_cast<size_t>((std::max)(static_cast<LRESULT>(0), SendMessageW(list.window, LB_GETCURSEL, 0, 0)));
+    if (at < list.found.size()) tell(list.id, list.choices[list.found[at]].first);
 }
 
 void stopRecording() {
@@ -863,26 +1009,82 @@ LRESULT CALLBACK controlProc(HWND window, UINT message, WPARAM w, LPARAM l, UINT
     return answer;
 }
 
+// The keyboard came to what is in a box of the page, or left it.
+void boxChanged(const Item& item, bool here) {
+    if (here) bringIntoView(item.window);
+    RECT edge = item.at;
+    OffsetRect(&edge, 0, -g->scroll);
+    InvalidateRect(g->page, &edge, FALSE);
+}
+
 LRESULT CALLBACK fieldProc(HWND window, UINT message, WPARAM w, LPARAM l, UINT_PTR, DWORD_PTR) {
+    const Item* item = g ? itemOf(window) : nullptr;
+    if (!item) return DefSubclassProc(window, message, w, l);
+    const bool isTallOne = isTall(item->kind);
+    switch (message) {
     // Windows also asks when only a strip, or nothing, changed. The hint goes over the whole field, so all of it has to be clean.
-    if (message == WM_PAINT) InvalidateRect(window, nullptr, TRUE);
-    const LRESULT answer = DefSubclassProc(window, message, w, l);
-    if (!g) return answer;
-    if (message == WM_CAPTURECHANGED) resume();
-    const Item* item = itemOf(window);
-    if (!item) return answer;
-    if (message == WM_SETFOCUS || message == WM_KILLFOCUS) {
-        if (message == WM_SETFOCUS) bringIntoView(window);
-        RECT edge = item->at;
-        OffsetRect(&edge, 0, -g->scroll);
-        InvalidateRect(g->page, &edge, FALSE);
+    case WM_PAINT: if (item->empty) InvalidateRect(window, nullptr, TRUE); break;
+    // By itself, one with many lines keeps Tab, and with Esc closes the window it is in.
+    case WM_GETDLGCODE:
+        if (!isTallOne) break;
+        return DLGC_WANTCHARS | DLGC_WANTARROWS | (w == VK_RETURN && item->kind == Kind::Paragraph ? DLGC_WANTMESSAGE : 0);
+    case WM_MOUSEWHEEL: // what has nothing to scroll moves the page
+        if (!isTallOne || !(GetWindowLongPtrW(window, GWL_STYLE) & WS_VSCROLL)) return SendMessageW(g->page, message, w, l);
+        break;
+    case WM_KEYDOWN: // from the field to its list
+        if (item->kind != Kind::Search || (w != VK_DOWN && w != VK_UP)) break;
+        if (const Item& list = item[1]; !list.found.empty()) {
+            const LRESULT at = SendMessageW(list.window, LB_GETCURSEL, 0, 0), last = static_cast<LRESULT>(list.found.size()) - 1;
+            const LRESULT next = w == VK_DOWN ? at + 1 : at < 0 ? last : at - 1;
+            SendMessageW(list.window, LB_SETCURSEL, static_cast<WPARAM>((std::max)(static_cast<LRESULT>(0), (std::min)(next, last))), 0);
+            SetFocus(list.window);
+        }
+        return 0;
+    default: break;
     }
+    const LRESULT answer = DefSubclassProc(window, message, w, l);
+    if (!g || !(item = itemOf(window))) return answer;
+    if (message == WM_CAPTURECHANGED) resume();
+    if (message == WM_SETFOCUS || message == WM_KILLFOCUS) boxChanged(*item, message == WM_SETFOCUS);
+    if (message == WM_SIZE && isTallOne) fitBar(window);
     if ((message == WM_PAINT || message == WM_PRINTCLIENT) && item->empty) {
         HDC dc = message == WM_PAINT ? GetDC(window) : reinterpret_cast<HDC>(w);
         RECT r;
         GetClientRect(window, &r);
-        write(dc, item->detail, r, Body, g->theme.text2);
+        write(dc, item->detail, r, Body, g->theme.text2, isTallOne ? kWrapped : DT_SINGLELINE | DT_VCENTER | DT_END_ELLIPSIS);
         if (message == WM_PAINT) ReleaseDC(window, dc);
+    }
+    return answer;
+}
+
+// The list of a search. Letters go on being typed in the field, so the person never has to go back to it.
+LRESULT CALLBACK foundProc(HWND window, UINT message, WPARAM w, LPARAM l, UINT_PTR, DWORD_PTR) {
+    const Item* item = g ? itemOf(window) : nullptr;
+    if (!item) return DefSubclassProc(window, message, w, l);
+    const HWND field = item[-1].window;
+    switch (message) {
+    case WM_CHAR:
+        if (w < L' ' && w != VK_BACK) break;
+        SetFocus(field);
+        return SendMessageW(field, message, w, l);
+    case WM_KEYDOWN:
+        if (w != VK_UP || SendMessageW(window, LB_GETCURSEL, 0, 0) > 0) break;
+        SetFocus(field);
+        return 0;
+    case WM_MOUSEWHEEL:
+        if (!(GetWindowLongPtrW(window, GWL_STYLE) & WS_VSCROLL)) return SendMessageW(g->page, message, w, l);
+        break;
+    default: break;
+    }
+    const LRESULT answer = DefSubclassProc(window, message, w, l);
+    if (!g || !(item = itemOf(window))) return answer;
+    if (message == WM_CAPTURECHANGED) resume();
+    if (message == WM_SETFOCUS || message == WM_KILLFOCUS) boxChanged(*item, message == WM_SETFOCUS);
+    if (message == WM_LBUTTONUP) { // on a line, and not on what is left below the last one
+        RECT line;
+        const POINT mouse{GET_X_LPARAM(l), GET_Y_LPARAM(l)};
+        const LRESULT at = SendMessageW(window, LB_GETCURSEL, 0, 0);
+        if (at >= 0 && SendMessageW(window, LB_GETITEMRECT, static_cast<WPARAM>(at), reinterpret_cast<LPARAM>(&line)) != LB_ERR && PtInRect(&line, mouse)) chooseFound(*item);
     }
     return answer;
 }
@@ -890,7 +1092,9 @@ LRESULT CALLBACK fieldProc(HWND window, UINT message, WPARAM w, LPARAM l, UINT_P
 // The font of now, and what each kind of control works out again when the font changes.
 void dress(HWND window, Kind kind = Kind::Note) {
     SendMessageW(window, WM_SETFONT, reinterpret_cast<WPARAM>(g->fonts[Body]), FALSE);
-    if (kind == Kind::Text || kind == Kind::Secret) SendMessageW(window, EM_SETMARGINS, EC_LEFTMARGIN | EC_RIGHTMARGIN, 0);
+    if (kind == Kind::Text || kind == Kind::Secret || kind == Kind::Search || isTall(kind)) SendMessageW(window, EM_SETMARGINS, EC_LEFTMARGIN | EC_RIGHTMARGIN, 0);
+    if (kind == Kind::Found) SendMessageW(window, LB_SETITEMHEIGHT, 0, s(32));
+    if (kind == Kind::Found || isTall(kind)) SetWindowTheme(window, g->theme.light ? L"Explorer" : L"DarkMode_Explorer", nullptr); // its scroll bar
     if (kind != Kind::List) return;
     SendMessageW(window, CB_SETITEMHEIGHT, 0, s(32));
     SendMessageW(window, CB_SETITEMHEIGHT, static_cast<WPARAM>(-1), s(26));
@@ -916,16 +1120,32 @@ void fill(const Item& item) {
     choose(item);
 }
 
+// What the mouse is told over a button without words.
+void tip(const Item& item) {
+    if (!g->tips) {
+        g->tips = CreateWindowExW(WS_EX_TOPMOST | WS_EX_TRANSPARENT, TOOLTIPS_CLASSW, nullptr, WS_POPUP | TTS_ALWAYSTIP | TTS_NOPREFIX, 0, 0, 0, 0,
+                                  g->main, nullptr, GetModuleHandleW(nullptr), nullptr);
+        SetWindowTheme(g->tips, g->theme.light ? L"Explorer" : L"DarkMode_Explorer", nullptr);
+    }
+    TTTOOLINFOW tool{static_cast<UINT>(TTTOOLINFOW_V2_SIZE), TTF_IDISHWND | TTF_SUBCLASS, g->page, reinterpret_cast<UINT_PTR>(item.window)};
+    std::wstring words = item.text;
+    tool.lpszText = words.data();
+    SendMessageW(g->tips, TTM_ADDTOOLW, 0, reinterpret_cast<LPARAM>(&tool));
+}
+
 void create(Item& item, bool startsOptions) {
     constexpr DWORD stop = WS_TABSTOP | WS_GROUP;
     switch (item.kind) {
-    case Kind::Progress: return; // the words beside it say how much
+    case Kind::Progress: case Kind::Level: return; // the words beside it say how much
     case Kind::Switch: item.window = make(L"BUTTON", item.text, BS_AUTOCHECKBOX | stop, g->page, controlProc); setCheck(item.window, item.on); break;
     case Kind::Option:
         item.window = make(L"BUTTON", item.text, BS_AUTORADIOBUTTON | (startsOptions ? stop : 0), g->page, controlProc);
         setCheck(item.window, item.on);
         break;
-    case Kind::Button: case Kind::Recorder: item.window = make(L"BUTTON", item.text, BS_PUSHBUTTON | stop, g->page, controlProc); break;
+    case Kind::Button: case Kind::Recorder:
+        item.window = make(L"BUTTON", item.text, BS_PUSHBUTTON | stop, g->page, controlProc);
+        if (isIcon(item)) tip(item);
+        break;
     case Kind::List:
         item.window = make(L"COMBOBOX", L"", CBS_DROPDOWNLIST | CBS_OWNERDRAWFIXED | CBS_HASSTRINGS | WS_VSCROLL | stop, g->page, controlProc);
         fill(item);
@@ -934,10 +1154,21 @@ void create(Item& item, bool startsOptions) {
         item.window = make(L"EDIT", item.value, ES_AUTOHSCROLL | (item.kind == Kind::Secret ? ES_PASSWORD : 0) | stop, g->page, fieldProc);
         item.empty = item.value.empty();
         break;
+    case Kind::Search: item.window = make(L"EDIT", L"", ES_AUTOHSCROLL | stop, g->page, fieldProc); break;
+    case Kind::Found:
+        item.window = make(L"LISTBOX", L"", LBS_NOTIFY | LBS_OWNERDRAWFIXED | LBS_HASSTRINGS | LBS_NOINTEGRALHEIGHT | WS_VSCROLL | stop, g->page, foundProc);
+        break;
+    case Kind::Paragraph: case Kind::Preview:
+        item.window = make(L"EDIT", item.value, ES_MULTILINE | ES_AUTOVSCROLL | (item.kind == Kind::Preview ? ES_READONLY : 0) | stop, g->page, fieldProc);
+        SendMessageW(item.window, EM_SETLIMITTEXT, 0, 0); // what is shown may be longer than what somebody types
+        item.empty = item.value.empty();
+        break;
     default: item.window = make(L"STATIC", item.text, SS_LEFT | SS_NOPREFIX | WS_GROUP, g->page, controlProc); break;
     }
+    if (!item.enabled) EnableWindow(item.window, FALSE);
     dress(item.window, item.kind);
-    if (item.kind == Kind::List || isField(item)) setName(item.window, Name_Property_GUID, item.text);
+    if (item.kind == Kind::Found) fillFound(item);
+    if (item.kind == Kind::List || item.kind == Kind::Found || isField(item)) setName(item.window, Name_Property_GUID, item.text);
     setName(item.window, HelpText_Property_GUID, item.help);
     if (item.kind == Kind::Status && g->names) {
         VARIANT polite;
@@ -950,6 +1181,7 @@ void create(Item& item, bool startsOptions) {
 void removeControls() {
     static const GUID said[] = {Name_Property_GUID, HelpText_Property_GUID, LiveSetting_Property_GUID};
     stopRecording();
+    if (g->tips) DestroyWindow(std::exchange(g->tips, nullptr));
     for (Item& item : g->items()) {
         if (!item.window) continue;
         if (g->names) g->names->ClearHwndProps(item.window, static_cast<DWORD>(OBJID_CLIENT), CHILDID_SELF, said, 3);
@@ -960,6 +1192,7 @@ void removeControls() {
 
 void createControls() {
     std::vector<Item>& items = g->items();
+    for (size_t i = 0; i < items.size(); ++i) if (items[i].kind == Kind::Found) sift(items, i, L"");
     for (size_t i = 0; i < items.size(); ++i) create(items[i], !i || items[i - 1].kind != Kind::Option);
     place();
 }
@@ -973,8 +1206,23 @@ void announce(const std::vector<Item>& before) {
     }
 }
 
+// A control that was turned off has no keys to give: the keyboard goes on from a button of its row, or from what comes next.
+void keepFocus(const Item* item) {
+    if (!item || !item->window || IsWindowEnabled(item->window)) return;
+    for (const Item& other : g->items()) {
+        if (isButton(other) && isButton(*item) && other.enabled && !other.help.empty() && other.help == item->help) { SetFocus(other.window); return; }
+    }
+    const HWND next = GetNextDlgTabItem(g->main, item->window, FALSE);
+    SetFocus(next ? next : g->tabs[g->shown]);
+}
+
 // The new description of the page that is shown, over the controls that already are there.
 void refresh(std::vector<Item>& items, std::vector<Item>& next) {
+    const HWND focus = GetFocus(); // Windows takes it from a control that is turned off
+    for (size_t i = 0; i < items.size(); ++i) {
+        if (next[i].kind == Kind::Found) sift(next, i, textOf(items[i - 1].window));
+        if (next[i].kind == Kind::Level) next[i].width = items[i].width; // nobody says it here
+    }
     for (size_t i = 0; i < items.size(); ++i) {
         Item &item = items[i], &now = next[i];
         now.window = item.window;
@@ -982,8 +1230,12 @@ void refresh(std::vector<Item>& items, std::vector<Item>& next) {
         if (!item.window) continue;
         const bool sameText = now.text == item.text;
         switch (item.kind) {
-        case Kind::Text:
-            if (textOf(item.window) == item.value) setText(item.window, now.value); // else: still being typed
+        case Kind::Text: case Kind::Paragraph: case Kind::Preview:
+            if (textOf(item.window) == item.value) setField(item, now.value); // else: still being typed
+            break;
+        case Kind::Search: break; // what is looked for is of the window alone
+        case Kind::Found:
+            if (now.choices != item.choices || now.found != item.found || now.value != item.value) fillFound(now);
             break;
         case Kind::Secret: // it never comes back, so what is there stays until it is saved or given up
             now.value = item.value;
@@ -1000,11 +1252,13 @@ void refresh(std::vector<Item>& items, std::vector<Item>& next) {
         default: if (!sameText) setText(item.window, now.text); break;
         }
         now.empty = item.empty; // of the text it has by now
+        if (now.enabled != item.enabled) EnableWindow(item.window, now.enabled);
         if (now.help != item.help) setName(item.window, HelpText_Property_GUID, now.help);
         if (now.detail != item.detail && isField(item)) InvalidateRect(item.window, nullptr, TRUE);
     }
     items.swap(next);
     place();
+    keepFocus(itemOf(focus));
     announce(next);
 }
 
@@ -1027,12 +1281,15 @@ void show(size_t page) {
 // Other controls on the page that is shown: what was being typed, the focus and the scroll go on.
 void rebuild(std::vector<Page>& pages) {
     struct Typed { Kind kind; std::wstring id, text, told; };
+    struct Seen { std::wstring id; LRESULT top, at; };
+    std::vector<Seen> seen; // of the lists that are searched
     std::vector<Typed> typed;
     Item focus{Kind::Note};
     DWORD from = 0, to = 0; // what is selected there
     const HWND focused = GetFocus();
     for (const Item& item : g->items()) {
         if (item.window && item.window == focused) focus = item;
+        if (item.kind == Kind::Found) seen.push_back({item.id, SendMessageW(item.window, LB_GETTOPINDEX, 0, 0), SendMessageW(item.window, LB_GETCURSEL, 0, 0)});
         if (isField(item) && (item.kind == Kind::Secret || textOf(item.window) != item.value)) typed.push_back({item.kind, item.id, textOf(item.window), item.value});
     }
     if (isField(focus)) SendMessageW(focused, EM_GETSEL, reinterpret_cast<WPARAM>(&from), reinterpret_cast<LPARAM>(&to));
@@ -1046,15 +1303,25 @@ void rebuild(std::vector<Page>& pages) {
         for (const Typed& old : typed) {
             if (old.kind != item.kind || old.id != item.id || (item.kind == Kind::Secret && !item.on && old.text == old.told)) continue;
             if (item.kind == Kind::Secret) item.value = old.told;
-            setText(item.window, old.text);
+            setField(item, old.text);
+        }
+    }
+    for (size_t i = 0; i < g->items().size(); ++i) {
+        const Item& list = g->items()[i];
+        if (list.kind != Kind::Found) continue;
+        searchAgain(i - 1);
+        for (const Seen& old : seen) {
+            if (old.id != list.id) continue;
+            SendMessageW(list.window, LB_SETCURSEL, static_cast<WPARAM>(old.at), 0);
+            SendMessageW(list.window, LB_SETTOPINDEX, static_cast<WPARAM>(old.top), 0);
         }
     }
     scrollTo(scroll);
     if (focus.window) {
         HWND same = nullptr, beside = nullptr; // a button may have become another, in the same row
         for (const Item& item : g->items()) {
-            if (item.kind == focus.kind && item.id == focus.id && (item.kind != Kind::Option || item.value == focus.value)) same = item.window;
-            if (!beside && isButton(item) && isButton(focus) && !item.help.empty() && item.help == focus.help) beside = item.window;
+            if (item.kind == focus.kind && item.id == focus.id && item.enabled && (item.kind != Kind::Option || item.value == focus.value)) same = item.window;
+            if (!beside && isButton(item) && isButton(focus) && item.enabled && !item.help.empty() && item.help == focus.help) beside = item.window;
         }
         SetFocus(same ? same : beside ? beside : g->tabs[g->shown]);
         if (same && isField(focus)) SendMessageW(same, EM_SETSEL, from, to);
@@ -1065,12 +1332,24 @@ void rebuild(std::vector<Page>& pages) {
     announce(pages[g->shown].items);
 }
 
+// To one control of the page that is shown, near the top of the window: what it is about comes with it.
+void goTo(const std::wstring& id) {
+    for (const Item& item : g->items()) {
+        if (!item.window || item.id != id) continue;
+        scrollTo(item.at.top - s(3 * kSide));
+        g->focused = item.window; // for when the window comes to the front
+        SetFocus(item.window);
+        return;
+    }
+}
+
 void receive(const std::string& description, const std::wstring& section) {
     g->waiting.clear(); // this one is newer
     const std::vector<Fields> lines = linesOf(description);
     std::vector<Page> pages = pagesOf(lines);
     if (pages.empty()) return;
-    if (lines[0].size() > 1 && lines[0][0] == L"window") setText(g->main, lines[0][1]);
+    const Fields window = lines[0][0] == L"window" ? lines[0] : Fields(); // its title, and where to go
+    if (window.size() > 1) setText(g->main, window[1]);
     if (g->tabs.empty()) {
         g->pages.swap(pages);
         for (const Page& page : g->pages) {
@@ -1090,6 +1369,7 @@ void receive(const std::string& description, const std::wstring& section) {
         rebuild(pages);
     }
     for (size_t i = 0; i < g->pages.size(); ++i) if (g->pages[i].id == section && i != g->shown) { show(i); break; }
+    if (window.size() > 2 && !window[2].empty()) goTo(window[2]);
 }
 
 // ---------------------------------------------------------------------------
@@ -1111,6 +1391,7 @@ void heard(HWND control, UINT code) {
         item->empty = !item->empty;
         InvalidateRect(control, nullptr, TRUE);
     }
+    if (code == EN_CHANGE && isTall(item->kind)) fitBar(control);
     if (g->ours) return;
     switch (item->kind) {
     case Kind::Switch:
@@ -1143,20 +1424,34 @@ void heard(HWND control, UINT code) {
         if (code == CBN_CLOSEUP || (code == CBN_SELCHANGE && !SendMessageW(control, CB_GETDROPPEDSTATE, 0, 0))) pick(*item);
         if (code == CBN_CLOSEUP) resume();
         return;
-    case Kind::Text: case Kind::Secret: if (code == EN_KILLFOCUS) commit(*item); return;
+    case Kind::Text: case Kind::Secret: case Kind::Paragraph: if (code == EN_KILLFOCUS) commit(*item); return;
+    case Kind::Search: if (code == EN_CHANGE) searchAgain(static_cast<size_t>(item - g->items().data())); return;
+    case Kind::Found: if (code == LBN_DBLCLK) chooseFound(*item); return; // from a screen reader: a click of the mouse chose already
     default: return;
     }
 }
 
-// Enter: the button that has the focus. In a field, the page's main button, after what was typed.
+// Enter: the button that has the focus. In a field, after what was typed, the main button of its row, or else of the page.
 void enter() {
     const HWND focus = GetFocus();
     Item* item = itemOf(focus);
     if (!item) return;
     if (isButton(*item)) { SendMessageW(focus, BM_CLICK, 0, 0); return; }
+    if (item->kind == Kind::Search || item->kind == Kind::Found) return chooseFound(item->kind == Kind::Found ? *item : item[1]);
     if (!isField(*item)) return;
     commit(*item);
-    for (const Item& button : g->items()) if (button.kind == Kind::Button && button.look == L"main") { tell(button.id); return; }
+    const Item* main = nullptr;
+    for (const Item& button : g->items()) {
+        if (button.kind != Kind::Button || button.look != L"main") continue;
+        if (!main || (button.help == item->text && main->help != item->text)) main = &button;
+    }
+    if (main && main->enabled) tell(main->id);
+}
+
+// Esc: gives up a search, and nothing else. The window would close with what was typed.
+void escape() {
+    const Item* item = itemOf(GetFocus());
+    if (item && (item->kind == Kind::Search || item->kind == Kind::Found)) tell(item->id + L".close");
 }
 
 void wheel(WPARAM w) {
@@ -1168,8 +1463,29 @@ void wheel(WPARAM w) {
     scrollTo(g->scroll - MulDiv(GET_WHEEL_DELTA_WPARAM(w), step, WHEEL_DELTA));
 }
 
+// One line of a list that is searched: the chosen one has a mark, and where Enter chooses, another color.
+void drawFound(const Item& list, const DRAWITEMSTRUCT& draw) {
+    const Theme& t = g->theme;
+    FillRect(draw.hDC, &draw.rcItem, g->fieldBrush);
+    if (draw.itemID >= list.found.size()) return;
+    const auto& choice = list.choices[list.found[draw.itemID]];
+    const bool chosen = choice.first == list.value;
+    if (draw.itemState & ODS_SELECTED) {
+        Graphics canvas(draw.hDC);
+        smooth(canvas);
+        const bool here = draw.itemState & ODS_FOCUS && !(draw.itemState & ODS_NOFOCUSRECT);
+        box(canvas, inset(draw.rcItem, s(1)), 4, t.chosen, here ? t.accent : Color(0, 0, 0, 0), 2);
+    }
+    RECT words = draw.rcItem;
+    words.left += s(9);
+    words.right -= s(34);
+    write(draw.hDC, choice.second, words, chosen ? Strong : Body, t.text, DT_SINGLELINE | DT_VCENTER | DT_PATH_ELLIPSIS);
+    if (chosen) write(draw.hDC, L"\uE73E", {words.right, draw.rcItem.top, draw.rcItem.right - s(6), draw.rcItem.bottom}, Icon, t.accent, kCentered);
+}
+
 void drawChoice(const DRAWITEMSTRUCT& draw) {
     const Item* item = itemOf(draw.hwndItem);
+    if (item && item->kind == Kind::Found) return drawFound(*item, draw);
     if (!item || draw.itemState & ODS_COMBOBOXEDIT || draw.itemID >= item->choices.size()) {
         InvalidateRect(draw.hwndItem, nullptr, FALSE); // the closed list is ours to draw
         return;
@@ -1195,10 +1511,14 @@ LRESULT CALLBACK pageProc(HWND window, UINT message, WPARAM w, LPARAM l) {
     case WM_ERASEBKGND: return 1;
     case WM_SIZE: if (!g->ours && !g->pages.empty()) { g->ours = true; place(); g->ours = false; } return 0;
     case WM_COMMAND: heard(reinterpret_cast<HWND>(l), HIWORD(w)); return 0;
-    case WM_CTLCOLOREDIT:
+    case WM_CTLCOLOREDIT: case WM_CTLCOLORLISTBOX:
         SetTextColor(reinterpret_cast<HDC>(w), g->theme.text.ToCOLORREF());
         SetBkColor(reinterpret_cast<HDC>(w), g->theme.field.ToCOLORREF());
         return reinterpret_cast<LRESULT>(g->fieldBrush);
+    case WM_CTLCOLORSTATIC: // text that is only to read: the words of the page are drawn by us and do not ask
+        SetTextColor(reinterpret_cast<HDC>(w), g->theme.text.ToCOLORREF());
+        SetBkColor(reinterpret_cast<HDC>(w), g->theme.key.ToCOLORREF());
+        return reinterpret_cast<LRESULT>(g->keyBrush);
     case WM_MEASUREITEM: reinterpret_cast<MEASUREITEMSTRUCT*>(l)->itemHeight = static_cast<UINT>(s(32)); return TRUE;
     case WM_DRAWITEM: drawChoice(*reinterpret_cast<DRAWITEMSTRUCT*>(l)); return TRUE;
     case WM_MOUSEWHEEL: wheel(w); return 0;
@@ -1234,8 +1554,7 @@ LRESULT CALLBACK pageProc(HWND window, UINT message, WPARAM w, LPARAM l) {
 
 void freeLook() {
     for (HFONT& font : g->fonts) { if (font) DeleteObject(font); font = nullptr; }
-    if (g->fieldBrush) DeleteObject(g->fieldBrush);
-    g->fieldBrush = nullptr;
+    for (HBRUSH* brush : {&g->fieldBrush, &g->keyBrush}) { if (*brush) DeleteObject(*brush); *brush = nullptr; }
 }
 
 // Fonts, colors and the window's frame, for the scale and the theme of now.
@@ -1248,8 +1567,9 @@ void look() {
                                   CLIP_DEFAULT_PRECIS, CLEARTYPE_QUALITY, DEFAULT_PITCH, there.IsAvailable() ? kFaces[i].name : kFaces[i].older);
     }
     g->theme = themeNow(liquid::windowsIsLight());
-    if (g->fieldBrush) DeleteObject(g->fieldBrush);
+    for (HBRUSH brush : {g->fieldBrush, g->keyBrush}) if (brush) DeleteObject(brush);
     g->fieldBrush = CreateSolidBrush(g->theme.field.ToCOLORREF());
+    g->keyBrush = CreateSolidBrush(g->theme.key.ToCOLORREF());
 
     const BOOL dark = !g->theme.light;
     const COLORREF caption = g->theme.window.ToCOLORREF(), text = g->theme.text2.ToCOLORREF();
@@ -1285,13 +1605,14 @@ LRESULT CALLBACK mainProc(HWND window, UINT message, WPARAM w, LPARAM l) {
     }
     case WM_COMMAND: {
         if (LOWORD(w) == IDOK && !l) { enter(); return 0; }
+        if (LOWORD(w) == IDCANCEL && !l) { escape(); return 0; }
         const auto tab = std::find(g->tabs.begin(), g->tabs.end(), reinterpret_cast<HWND>(l));
         const auto at = static_cast<size_t>(tab - g->tabs.begin());
         if (l && tab != g->tabs.end() && HIWORD(w) == BN_CLICKED && at != g->shown && !g->ours) {
             show(at);
             for (HWND each : g->tabs) InvalidateRect(each, nullptr, FALSE);
         }
-        return 0; // Esc too: it closes an open list, and not the window with what was typed
+        return 0;
     }
     case WM_MOUSEWHEEL: wheel(w); return 0;
     case WM_ACTIVATE:
@@ -1299,7 +1620,7 @@ LRESULT CALLBACK mainProc(HWND window, UINT message, WPARAM w, LPARAM l) {
         else tell(L"window.activated");
         break;
     case WM_SETFOCUS:
-        SetFocus(IsChild(window, g->focused) ? g->focused : g->tabs.empty() ? nullptr : g->tabs[g->shown]);
+        SetFocus(IsChild(window, g->focused) && IsWindowEnabled(g->focused) ? g->focused : g->tabs.empty() ? nullptr : g->tabs[g->shown]);
         return 0;
     case WM_SETTINGCHANGE: case WM_SYSCOLORCHANGE: case WM_THEMECHANGED:
         look();
@@ -1312,8 +1633,17 @@ LRESULT CALLBACK mainProc(HWND window, UINT message, WPARAM w, LPARAM l) {
         return 0;
     }
     case WM_APP: update(std::exchange(g->waiting, {})); return 0;
+    case kLevel:
+        for (Item& item : g->items()) {
+            if (item.kind != Kind::Level || item.width == static_cast<int>(w)) continue;
+            item.width = static_cast<int>(w);
+            RECT bar = item.at;
+            OffsetRect(&bar, 0, -g->scroll);
+            InvalidateRect(g->page, &bar, FALSE);
+        }
+        return 0;
     case WM_CLOSE: close(); return 0;
-    case WM_DESTROY: g->ours = true; removeControls(); tell(L"window.closed"); return 0;
+    case WM_DESTROY: levels = nullptr; g->ours = true; removeControls(); tell(L"window.closed"); return 0;
     case WM_NCDESTROY:
         freeLook();
         if (g->names) g->names->Release();
@@ -1356,6 +1686,7 @@ void createWindow(bool hidden, HICON icon) {
     g->page = CreateWindowExW(WS_EX_CONTROLPARENT, L"VersaillesSettingsPage", L"", WS_CHILD | WS_VISIBLE | WS_CLIPCHILDREN | WS_VSCROLL,
                               0, 0, 8, 8, g->main, nullptr, GetModuleHandleW(nullptr), nullptr);
     if (const UINT dpi = GetDpiForWindow(g->main)) g->dpi = dpi;
+    levels = g->main;
     look();
     RECT size{0, 0, s(kWidth), s(kHeight - 34)};
     AdjustWindowRectExForDpi(&size, style, FALSE, extra, g->dpi);
@@ -1372,12 +1703,14 @@ void open(const std::string& description, const std::string& section, bool hidde
     if (!g) return;
     g->changed = std::move(changed);
     receive(description, wideFromUtf8(section));
-    if (hidden) { ShowWindow(g->main, SW_SHOWNOACTIVATE); return; }
-    // For the first window of a program, Windows does what its shortcut or launcher asked, minimized or hidden, instead of
-    // what the call says. That was for the start; whoever asks for Settings wants to see it.
-    ShowWindow(g->main, SW_SHOW);
-    ShowWindow(g->main, IsIconic(g->main) ? SW_RESTORE : SW_SHOW);
-    SetForegroundWindow(g->main);
+    if (hidden) ShowWindow(g->main, SW_SHOWNOACTIVATE);
+    else {
+        // For the first window of a program, Windows does what its shortcut or launcher asked, minimized or hidden, instead of
+        // what the call says. That was for the start; whoever asks for Settings wants to see it.
+        ShowWindow(g->main, SW_SHOW);
+        ShowWindow(g->main, IsIconic(g->main) ? SW_RESTORE : SW_SHOW);
+        SetForegroundWindow(g->main);
+    }
 }
 
 void update(const std::string& description) {
@@ -1406,3 +1739,7 @@ bool tookHotkey(UINT modifiers, UINT key) {
 }
 
 } // namespace settings
+
+extern "C" void versailles_win_settings_level(int32_t percent) {
+    if (const HWND window = settings::levels) PostMessageW(window, settings::kLevel, static_cast<WPARAM>((std::min)(100, (std::max)(0, static_cast<int>(percent)))), 0);
+}

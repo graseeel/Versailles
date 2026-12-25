@@ -6,7 +6,7 @@ import VersaillesRuntime
 import WinSDK
 @testable import VersaillesWindows
 
-private extension HiddenSettings {
+extension HiddenSettings {
     /// As if moved to a screen of that scale, and made as small or as big as asked.
     func size(_ width: Int, _ height: Int, scale: Int) {
         var there = RECT(left: -9000, top: -9000, right: -9000 + LONG(width * scale / 96), bottom: -9000 + LONG(height * scale / 96))
@@ -31,7 +31,7 @@ private extension HiddenSettings {
         return Int(size.pointee.cx)
     }
 
-    func choices(of list: HWND) -> [String] {
+    private func choices(of list: HWND) -> [String] {
         (0..<SendMessageW(list, UINT(CB_GETCOUNT), 0, 0)).map { index in
             var text = [WCHAR](repeating: 0, count: 200)
             SendMessageW(list, UINT(CB_GETLBTEXT), WPARAM(index), text.withUnsafeMutableBufferPointer { LPARAM(Int(bitPattern: $0.baseAddress)) })
@@ -43,11 +43,12 @@ private extension HiddenSettings {
     func misplaced(scale: Int) -> [String] {
         let px = { $0 * scale / 96 }
         var page = RECT(), wrong: [String] = []
-        let kinds = ["STATIC", "BUTTON", "COMBOBOX", "EDIT"]
+        let kinds = ["STATIC", "BUTTON", "COMBOBOX", "EDIT", "LISTBOX"]
         let all = kinds.flatMap { kind in
             controls(kind).filter { GetWindowLongW($0, GWL_STYLE) & WS_VISIBLE != 0 }.map { control in
                 var r = place(of: control)
                 if kind == "EDIT" { InflateRect(&r, Int32(px(11)), Int32(px(6))) } // the box drawn around it
+                if kind == "LISTBOX" { InflateRect(&r, Int32(px(4)), Int32(px(4))) }
                 return (name: "\(kind) \(text(control))", control: control, at: r)
             }
         }
@@ -116,7 +117,7 @@ extension WindowsPillTests {
         defer { settings.host.stop() }
         for section in SettingsSection.allCases {
             settings.open(lines, section)
-            let read = try settings.read().filter { line in ["RadioButton", "ComboBox", "Edit", "CheckBox", "Button"].contains { line.hasPrefix("\($0) | ") } }
+            let read = try settings.read().filter { line in ["RadioButton", "ComboBox", "Edit", "CheckBox", "Button", "List"].contains { line.hasPrefix("\($0) | ") } }
             // The arrow of a list is a button of Windows, with the same name in every list.
             let alike = read.count - Set(read).count, arrows = max(0, settings.controls("COMBOBOX").count - 1)
             #expect(!read.contains { $0.contains(" | ?") } && alike == arrows, "\(section.rawValue): \(read)")
@@ -124,7 +125,7 @@ extension WindowsPillTests {
             var reached: Set<HWND> = [], stop = GetNextDlgTabItem(settings.window, nil, false)
             while let here = stop, reached.insert(here).inserted { stop = GetNextDlgTabItem(settings.window, here, false) }
             // Of a group of options, Tab goes to the chosen one and the arrows to the others.
-            let expected = ["BUTTON", "COMBOBOX", "EDIT"].flatMap(settings.controls).filter { control in
+            let expected = ["BUTTON", "COMBOBOX", "EDIT", "LISTBOX"].flatMap(settings.controls).filter { IsWindowEnabled($0) }.filter { control in
                 let isOption = GetWindowLongW(control, GWL_STYLE) & BS_TYPEMASK == BS_AUTORADIOBUTTON
                 return !isOption || SendMessageW(control, UINT(BM_GETCHECK), 0, 0) == LRESULT(BST_CHECKED)
             }
@@ -158,7 +159,7 @@ extension WindowsPillTests {
     }
 
     /// Windows in that theme, for this program alone: another registry of the person, which goes away.
-    private func withWindows(light: Bool, _ body: () throws -> Void) throws {
+    func withWindows(light: Bool, _ body: () throws -> Void) throws {
         let name = wideString("Software\\VersaillesTests-\(UUID().uuidString)")
         // HKEY_CURRENT_USER as C has it: Swift's lacks the sign, and this one call wants it.
         let ofThePerson = HKEY(bitPattern: Int(Int32(bitPattern: 0x8000_0001)))
@@ -177,7 +178,7 @@ extension WindowsPillTests {
         try body()
     }
 
-    private func picture(of window: HWND) throws -> Data {
+    func picture(of window: HWND) throws -> Data {
         var r = RECT()
         GetWindowRect(window, &r)
         let (width, height) = (r.right - r.left, r.bottom - r.top)

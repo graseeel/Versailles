@@ -59,11 +59,14 @@ public protocol ScreenSource: Sendable {
     func prepareCapture(_ config: CaptureConfiguration) async
     /// False while the person has not allowed pictures of the screen: none is asked for, and nothing waits for one.
     var isCaptureAllowed: Bool { get }
+    /// Why the screen cannot be seen now, on a system that tells. Asked before each reading, so it has to be quick.
+    var outOfReach: ScreenOutOfReach? { get }
 }
 
 extension ScreenSource {
     public func prepareCapture(_ config: CaptureConfiguration) async {}
     public var isCaptureAllowed: Bool { true }
+    public var outOfReach: ScreenOutOfReach? { nil }
 }
 
 /// Constraints for an accessibility snapshot query.

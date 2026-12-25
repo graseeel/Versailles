@@ -89,18 +89,18 @@ Na leitura (`load` / `decode`) e antes de gravar (`save`):
 
 ## 5. Montagem do registro (`ProviderFactory`)
 
-`ProviderFactory` recebe `SecretStore`, `HTTPTransport` e `PlatformProviderFactories` (fábricas injetadas pelo app para `jev`, `geminiDecision`, `appleSpeech` e `appleTextToSpeech`).
+`ProviderFactory` recebe `SecretStore`, `HTTPTransport` e `PlatformProviderFactories`: `PlatformProviderFactories.decisions` faz `jev` e `geminiDecision`, iguais em todos os sistemas, e o app do Mac acrescenta `appleSpeech` e `appleTextToSpeech`.
 
 - `openAICompatible`, `gemini`, `anthropic` e `openAISpeech` (STT e TTS) são instanciados diretamente usando os conectores de `VersaillesProviders`.
 - `chatGPTSubscription` usa a sessão do “Sign in with ChatGPT”, e `claudeCodeSubscription` usa o Claude Code instalado pela pessoa, só depois de ela aceitar o aviso de risco. Nenhum dos dois guarda chave no arquivo.
-- `jev`, `geminiDecision` e `apple` usam os closures injetados em `PlatformProviderFactories` (mantendo o `VersaillesRuntime` portátil e desacoplado de frameworks macOS específicas).
+- `jev`, `geminiDecision` e `apple` usam os closures de `PlatformProviderFactories` (mantendo o `VersaillesRuntime` portátil e desacoplado de frameworks macOS específicas). Sem eles, a entrada fica fora do registro como `missingFactory`: ninguém decide, e a pessoa não vê aviso. Por isso todo app passa `.decisions`.
 - **Degradação graciosa:** entradas desabilitadas vão para `skippedDisabledIDs`; entradas sem chave (`missingSecret`), sem fábrica (`missingFactory`), inválidas (`invalidConfiguration`), com erro de `SecretStore` (`secretStoreError`) ou falha na inicialização (`initializationFailed`) ficam fora do registro e aparecem em `issues` sem abortar os demais provedores.
 - Mensagens de erro em `ProviderBuildIssue` passam pelo `Redactor` (truncadas em 300 caracteres) e removem o valor literal da chave caso conhecido.
 
 ## 6. Como o app usa
 
 1. Carregar `try ConfigurationStore().loadIfPresent() ?? .defaults`.
-2. Instanciar `ProviderFactory(secretStore: keychain, transport: transport, platformFactories: ...)`.
+2. Instanciar `ProviderFactory(secretStore: keychain, transport: transport, platformFactories: .decisions)`, com o que for só daquele sistema.
 3. Chamar `let result = await factory.build(configuration: config)`.
 4. Entregar `result.registry` ao ciclo do agente e exibir `result.issues` na tela de ajustes (ex.: botão para preencher a chave faltante de `jev` ou `anthropic`).
 

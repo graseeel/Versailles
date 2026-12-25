@@ -180,6 +180,20 @@ import WinSDK
         #expect(script.contains("{localappdata}\\{#MyAppName}'") && script.contains("#define MyAppName \"Versailles\""))
     }
 
+    /// Older than this, the program does not open: what it imports is not there. Windows 11 on ARM runs it emulated.
+    @Test func theInstallerRefusesAComputerThatCannotRunTheApp() throws {
+        let project = URL(fileURLWithPath: #filePath).deletingLastPathComponent().deletingLastPathComponent().deletingLastPathComponent()
+        let script = try String(contentsOf: project.appendingPathComponent("scripts/installer.iss"), encoding: .utf8)
+        #expect(script.contains("#define MyMinVersion \"10.0.16299\""))
+        #expect(script.contains("MinVersion={#MyMinVersion}"))
+        #expect(script.contains("#define MyArchitectures \"x64compatible\""))
+        for language in ["brazilianportuguese", "english"] {
+            // The one Inno Setup shows, whether the version or the processor is what is wrong.
+            let said = script.split(separator: "\n").first { $0.hasPrefix("\(language).WindowsVersionNotSupported=") }
+            #expect(said?.contains("1709") == true && said?.contains("ARM") == true)
+        }
+    }
+
     @Test func theInstallerGoesStraightToInstallAndKeepsTheLicenseInTheApp() throws {
         let project = URL(fileURLWithPath: #filePath).deletingLastPathComponent().deletingLastPathComponent().deletingLastPathComponent()
         let script = try String(contentsOf: project.appendingPathComponent("scripts/installer.iss"), encoding: .utf8)

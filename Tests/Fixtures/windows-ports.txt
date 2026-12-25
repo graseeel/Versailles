@@ -1,0 +1,214 @@
+# What the Mac connects to the common code and Windows does not yet. The compiler misses nothing: a port left out answers something empty,
+# and what the person had goes away in silence. `WindowsPortsTests` reads the code of both and stops at any that is not here.
+#
+# This list only gets shorter: whoever connects a port takes its line out. A piece that is written and that nothing in the app gets to yet
+# connects nothing. A new one of the Mac comes in under the part of the work that owes it, or at the end with why it does not apply.
+# A line is `name: number`, as in the surveys of 24/12/2026 (T: screen and hands, V: voice, A: what one sees and sets up, D: defects seen);
+# `new` is one that only this test found. A name with spaces is a rule that the names in the code do not tell. Nothing checks it: whoever
+# makes it true takes it out.
+
+[0 base]
+ActionExecutor.menuCommand: T53
+BrowserHistorySites.refreshIfStale(): new
+DefaultBrowserApplicationResolver.defaultMail: T56
+DefaultBrowserApplicationResolver.frontBundleID: T56
+DirectTextWriting.directTextStream(instruction:revising:isAgain:locale:): T62
+DirectTextWriting.directTextStream(instruction:rewriting:goingOn:locale:): T62
+OpenApplicationsListing: T58
+pressedMenuItem: T62
+SafetyStepGate.diagnostics: T60
+SafetyStepGate.readAround: T60
+ScreenObserverConfiguration.ownBundleIdentifiers: T64
+ScreenObserverConfiguration.ownProcessID: T64
+SessionCoordinator.Dependencies.clipboardChanges: T59
+SessionCoordinator.Dependencies.newItemMenuProbe: T54
+SessionCoordinator.Dependencies.openApplications: T58
+SessionGateEnrichment.readAddress: T61
+SessionGateEnrichment.readAgain: T61
+TabSearch: T55
+The session knows the apps, the sites and the mail that the router knows: T57
+TurnRouterEngine.menuCommand: T53
+TurnRouterEngine.tabSearch: T55
+
+[3 eyes]
+AccessibilityQuery.controlsOnly: T12
+AccessibilityQuery.record: T12
+AccessibilityQuery.sweep: T12
+AccessibilityQuery.unlimited: T12
+AccessibilityReader.address(of:): T13
+AccessibilityReader.isAnotherControl(at:inside:): T18
+AccessibilityReader.observationInstallMilliseconds(of:): T9
+AccessibilityReader.observesChanges(of:): T9
+AccessibilityReader.place(_:in:): T17
+AccessibilityReader.selectedRange(in:holding:): T17
+AccessibilityReader.selection(in:): T16
+AccessibilityReader.signs(of:): T10
+AccessibilityReader.surroundings(of:): T14
+AccessibilityReader.textFields(around:): T15
+AccessibilityReader.windowCover(over:): T18
+AccessibilityReader.windowCover(overFrontWindowOf:): T18
+AccessibilitySnapshot.pageFingerprint: T11
+AccessibilitySnapshot.windowIdentity: T11
+ElementSelection: T16
+ListRowName: T5
+ScreenElement.label: T4
+ScreenElement.placeholder: T4
+ScreenTree: T15
+TextPlacement: T17
+WindowCover: T18
+
+[3b picture]
+
+[4 hands and apps]
+InstalledAppsCatalog.updates(): T45
+MenuCommandPressing: T49
+NewItemMenuProbing: T50
+OpenTabsReading: T48
+TabSearchSurface: T48
+
+[5 sound]
+The microphone goes through the music filter: V39d
+SessionCoordinator.Dependencies.measureVoice: V37
+Transcript.measured: V40
+VoiceInTheRoom: V40
+
+[6 recognizer]
+SpeechPrewarming: V49
+
+[7 microphone, shortcut and speech]
+AudioInputConfiguration.voiceProcessing: V13
+VoicePipeline.Dependencies.voiceHeard: V14
+
+[8a conversation by the shortcut]
+AgentTestCallTimeline: V59
+AgentTestHost.declineConfirmation(): V59
+AgentTestRoom.listen(): V59
+AgentTestRoom.positionMs(): V59
+AgentTestVoiceSurface.isAtRest(): V59
+AgentTestVoiceSurface.listenForTheName(): V59
+InvocationFastPathProviding: V45
+InvocationSession: V18a
+ItemRequest: V45
+ListeningVolume.listeningBegan(after:): V2
+LiveSpeechCoordinator: V45
+MicrophoneTail.begin(): V36
+MicrophoneTail.beginAtThePress(): V11
+MicrophoneTail.endAtTheRelease(): V11
+PaidCallLimitedTransport.onLimitExceeded: V59
+SessionCoordinator.answer(): V5
+SessionCoordinator.beginHeldAnswer(): V5
+SessionCoordinator.beginPanelSpeech(): V45
+SessionCoordinator.cancelPanelSpeech(): V45
+SessionCoordinator.Dependencies.stopListener: V36
+SessionCoordinator.dropWhichOne(): V37
+SessionCoordinator.endHeldAnswer(): V5
+SessionCoordinator.handleAnswer(): V37
+SessionCoordinator.interrupt(keepsMicrophone:): V45
+SessionCoordinator.isAnswer(): V37
+SessionCoordinator.questionExpired(): V5
+SessionCoordinator.runClauseTurn(): V45
+SessionCoordinator.runTurn(createdItemApplication:): V45
+SessionCoordinator.speculate(): V45
+SessionCoordinatorConfiguration.answerShortcut: V5
+SessionCoordinatorConfiguration.reopenListeningOnAsk: V18b
+StopOnlyListener: V36
+VoicePipeline.finishUtterance(): V2
+VoicePipeline.setManualEndpointing(): V2
+
+[8b the name]
+Addressing: V26
+HeardVoice: V22d
+MicrophoneTail.closed(): V22a
+MicrophoneTail.hearTheCallAgain(): V22d
+MicrophoneTail.joined(): V22c
+MicrophoneTail.keep(): V22c
+MicrophoneTail.opening(): V22a
+MicrophoneTail.take(): V22a
+NameInTheSound: V24
+NotListeningNotice: V32
+OnDeviceSpeechRecognizing: V22b
+RecentConversation.mayGoOn(): V29
+RecentRequest.forget(): V28
+RecentRequest.forgetLine(): V28
+RecentRequest.isAnswered(): V26
+RequestRefusal: V31
+SessionCoordinator.Dependencies.mayTakeWordsInDoubt: V29
+SessionCoordinator.stop(quietly:): V29
+SoundOfTheName: V24
+stopListeningAfterTheRequest: V28
+TargetHere: V30
+Transcript.goesOn: V29
+Transcript.isJudgedRequest: V30
+VoicePipeline.expectVoice(): V22d
+WakeActivation: V22c
+WakeActivationHandler: V22c
+WakeAudioSource: V22a
+WakeController: V22c
+WakeListener: V22c
+WakePhraseDetector.isOrder: V22d
+WakeRecognizer: V22b
+WakeSettings.isEnabled: V22d
+WakeSettingsText: V32
+WakeVoiceGate: V22c
+
+[8c the rest of the voice, for whoever comes first]
+BackedSpeechToText: V27
+FailureReportVoice: V61
+SecondHearing: V27
+UnwrittenName: V27
+WakeHearing: V20
+WakeVoiceTest: V34
+
+[9 what is seen]
+AppMentionFilter: A28
+ConfirmationRequest.step: A16
+ConfirmationRequest.summary: A16
+InstalledAppsCatalog.snapshot(): A28
+OpenWindowHearing: A12
+TalkHint: A29
+Transcript.mentionedApplications: A28
+
+[10a providers and accounts]
+ChatGPTSession: A58
+ChatGPTSignIn: A58
+ChatGPTSubscriptionError: A58
+ChatGPTSubscriptionGenerator: A58
+With nobody to decide, no model is used and the app says what is missing (after saving one provider stops erasing another): A47
+
+[10b voice, permissions and the welcome]
+FailureLogStore.removeAllFiles(): A86
+FailureLogStore.setEnabled(): A86
+OnboardingFlow: A81
+ParakeetModelAvailabilityProvider: A81
+VoiceInputSettings.reduceNoise: A64
+
+[11 life of the app]
+AppVersionNumber: A88
+UpdateFeed: A88
+UpdateSettings: A88
+
+[12 failure log and report]
+FailureLogStore.record(): A86
+FailureReport: A85
+FailureReportRedaction: A87
+FailureReportSending: A85
+FailureReportStrings: A85
+TextModelWait: A86
+
+[does not apply]
+AgentTestRecorder.finish(paidCallLimitExceeded:): The Mac writes the default in full.
+AgentTestRecorder.finish(paidCalls:): The Mac writes the default in full.
+HardwareInfo.efficiencyCores: Only a line of the command tool reads it.
+InstalledAppEligibility: It tells apps from the helpers of macOS. The Start menu has only what a person opens.
+PaidCallLimitedTransport.limit: The Mac writes the default in full.
+ParakeetTranscribing.read(_:words:): This recognizer takes no list of words: the engine puts the saved ones in each reading by itself.
+PlatformProviderFactories: What the Mac adds to the common ones is Apple's voice.
+ProviderRegistry.register(): The voice of this computer goes in front of the ones over the internet in `makeVoice`, and not in the registry.
+SafetyStepGate.taintTracker: Each gate makes its own, and each session has its own gate, as on the Mac.
+ScreenSource.isCaptureAllowed: There is no permission to take a picture. A screen out of reach says so in `ScreenSource.outOfReach`.
+ScreenSource.prepareCapture(_:): There is no permission to ask for, and nothing that is slow to start.
+SessionCoordinator.endUtterance(): The session has the microphone, and not the panel, so it knows where the words ended.
+SessionCoordinator.handleVoiceEvent(): The session has the microphone, and not the panel, so it hears by itself.
+TaintTracker: Each gate makes its own, and each session has its own gate, as on the Mac.
+VoicePipeline.start(): The session opens the microphone, and not the panel.
+VoicePipeline.stop(): The session closes the microphone, and not the panel.

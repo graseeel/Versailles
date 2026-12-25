@@ -1,0 +1,41 @@
+import Foundation
+import Testing
+import VersaillesProviders
+import VersaillesRuntime
+import VersaillesTestSupport
+@testable import VersaillesWindows
+
+/// `WindowsPortsTests` reads what the code connects, which may be in a function that nobody calls any more: here is what a session has.
+@Suite("Ports of a Windows session")
+struct WindowsSessionPortsTests {
+    /// The first `Wanted` inside `value`.
+    private func find<Wanted>(_ wanted: Wanted.Type, in value: Any, depth: Int = 4) -> Wanted? {
+        if let value = value as? Wanted { return value }
+        guard depth > 0 else { return nil }
+        for child in Mirror(reflecting: value).children where child.label?.hasPrefix("$") != true {
+            if let found = find(wanted, in: child.value, depth: depth - 1) { return found }
+        }
+        return nil
+    }
+
+    @Test func aSessionHasWhatTheCodeConnects() async throws {
+        let bench = try await SessionBench([.jev(), .anthropic()]), session = await bench.assembly.makeSession()
+        let dependencies = try #require(find(SessionCoordinator.Dependencies.self, in: session))
+        let engine = try #require(find(TurnRouterEngine.self, in: dependencies.router))
+        let voice = try #require(find(VoicePipeline.Dependencies.self, in: dependencies.voice))
+        let survey = try await PortSurvey(root: (0..<3).reduce(URL(fileURLWithPath: #filePath)) { path, _ in path.deletingLastPathComponent() })
+        let parts: [(String, Any)] = [("SessionCoordinator.Dependencies", dependencies), ("TurnRouterEngine", engine), ("ActionExecutor", dependencies.executor),
+                                      ("SafetyStepGate", dependencies.gate), ("VoicePipeline.Dependencies", voice)]
+        for (type, value) in parts {
+            var seen = 0
+            for child in Mirror(reflecting: value).children {
+                let port = "\(type).\(child.label ?? "")", inside = Mirror(reflecting: child.value)
+                // Off unless somebody of the team turns it on.
+                guard survey.ports[port]?.onWindows != nil, port != "TurnRouterEngine.jevOnly" else { continue }
+                seen += 1
+                #expect(inside.displayStyle != .optional || !inside.children.isEmpty, "The code connects \(port), and a session does not have it")
+            }
+            #expect(seen > 0, "\(type)")
+        }
+    }
+}

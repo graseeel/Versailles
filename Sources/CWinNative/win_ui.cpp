@@ -207,6 +207,8 @@ struct UiEngine {
     bool invocationShown = false;
     bool invocationHears = false;     // opened to speak or type: it shows the listening, not the pill
     bool invocationListening = false; // the microphone is open for it
+    bool invocationSendPressed = false;
+    bool invocationSendArmed = false;
     HFONT invocationFont = nullptr;
     UINT pillDpi = 0;
     UINT invocationDpi = 0;
@@ -401,12 +403,46 @@ HFONT makeFont(HWND hwnd, int px, int weight, const wchar_t* face = L"Segoe UI")
 
 enum BarButton { kBtnGlassMic, kBtnGlassSend, kBtnGlassClose };
 
-// Hover and the hand cursor.
+bool fromTheHand();
+void submitInvocation(UiEngine* e);
+
+// Hover, the hand cursor, and hardware-input gating on the Send button.
 LRESULT CALLBACK barButtonProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lParam, UINT_PTR, DWORD_PTR refData) {
     UiEngine* e = reinterpret_cast<UiEngine*>(refData);
     if (!e) return DefSubclassProc(hwnd, msg, wParam, lParam);
     auto it = e->controls.find(hwnd);
     bool known = it != e->controls.end();
+    if (known && it->second.variant == kBtnGlassSend) {
+        if (msg == BM_CLICK) return 0; // another program's BM_CLICK never submits
+        if (msg == WM_LBUTTONDOWN) {
+            if (!fromTheHand()) {
+                e->invocationSendPressed = false;
+                return 0;
+            }
+            e->invocationSendPressed = true;
+        } else if (msg == WM_LBUTTONUP) {
+            const bool hand = e->invocationSendPressed && fromTheHand();
+            e->invocationSendPressed = false;
+            if (!hand) return 0;
+            e->invocationSendArmed = true;
+            const LRESULT result = DefSubclassProc(hwnd, msg, wParam, lParam);
+            e->invocationSendArmed = false;
+            return result;
+        } else if (msg == WM_CAPTURECHANGED) {
+            e->invocationSendPressed = false;
+        } else if (msg == WM_KEYUP && wParam == VK_SPACE) {
+            if (GetFocus() == hwnd && fromTheHand()) {
+                e->invocationSendArmed = true;
+                const LRESULT result = DefSubclassProc(hwnd, msg, wParam, lParam);
+                e->invocationSendArmed = false;
+                return result;
+            }
+            return 0;
+        } else if (msg == WM_KEYDOWN && wParam == VK_RETURN) {
+            if (GetFocus() == hwnd && fromTheHand()) submitInvocation(e);
+            return 0;
+        }
+    }
     switch (msg) {
     case WM_MOUSEMOVE:
         if (known && !it->second.hovered) {
@@ -1682,8 +1718,9 @@ void thinkInPlace(UiEngine* e) {
     showPill(e);
 }
 
-// What was typed goes, whole.
+// What was typed goes, whole, only while the bar is visible on screen.
 void submitInvocation(UiEngine* e) {
+    if (!e || !e->invocationShown || !e->invocationHwnd || !IsWindowVisible(e->invocationHwnd)) return;
     std::wstring words(static_cast<size_t>(GetWindowTextLengthW(e->invocationEdit)) + 1, L'\0');
     words.resize(static_cast<size_t>(GetWindowTextW(e->invocationEdit, words.data(), static_cast<int>(words.size()))));
     stopInvocationListening(e);
@@ -1721,11 +1758,11 @@ LRESULT CALLBACK invocationEditSubclassProc(HWND hwnd, UINT msg, WPARAM wParam, 
     UiEngine* e = reinterpret_cast<UiEngine*>(refData);
     if (msg == WM_KEYDOWN && e) {
         if (wParam == VK_RETURN) {
-            submitInvocation(e);
+            if (e->invocationShown && IsWindowVisible(e->invocationHwnd) && GetFocus() == hwnd) submitInvocation(e);
             return 0;
         }
         if (wParam == VK_ESCAPE) {
-            closeInvocation(e);
+            if (e->invocationShown && IsWindowVisible(e->invocationHwnd)) closeInvocation(e);
             return 0;
         }
     }
@@ -1854,6 +1891,7 @@ void hideInvocationBar(UiEngine* e) {
         if (e->invocationGlass) ShowWindow(e->invocationGlass, SW_HIDE);
     }
     e->invocationShown = e->invocationHears = false;
+    e->invocationSendPressed = e->invocationSendArmed = false;
     setInvocationListening(e, false);
 }
 
@@ -2001,7 +2039,11 @@ LRESULT CALLBACK invocationBarProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lP
             return 0;
         }
         if (id == ID_INV_SEND) {
-            submitInvocation(eng);
+            // Only a hardware click or keyboard press on the Send button arms submission; a forged WM_COMMAND 2003 does nothing.
+            if (eng->invocationSendArmed) {
+                eng->invocationSendArmed = false;
+                submitInvocation(eng);
+            }
             return 0;
         }
         if (id == ID_INV_VOICE && eng->invocationListening) {

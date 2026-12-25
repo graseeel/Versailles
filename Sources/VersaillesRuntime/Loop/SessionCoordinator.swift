@@ -4916,7 +4916,10 @@ public actor SessionCoordinator {
                     if isUnaddressed {
                         switch plannedStep {
                         case .control(.notForIt), .control(.done), .lineError: break
-                        case .answering where !mayBeAnswered, .control(.answer) where !mayBeAnswered: break reading
+                        case .answering where !mayBeAnswered, .control(.answer) where !mayBeAnswered:
+                            // Talk, and not an answer that could not be read.
+                            unreadableLines.removeAll()
+                            break reading
                         case .action, .answering, .control:
                             guard await isStillInFront(routedScreen, generation: generation) else {
                                 diagnose("words in doubt: what was in front is not there any more")
@@ -4980,6 +4983,8 @@ public actor SessionCoordinator {
                     }
 
                     if case let .lineError(lineError) = plannedStep {
+                        // Nobody is told of an answer to words that may not be for the assistant.
+                        if unreadableRepairUsed, isUnaddressed { return await endUnaddressed(refused: true, generation: generation) }
                         if unreadableRepairUsed {
                             // The one new round for an unreadable step is spent: stop here, before anything
                             // after this line runs.
@@ -5477,7 +5482,7 @@ public actor SessionCoordinator {
                 launchDetachedTeardownIfActive(generation: generation)
                 await emitTiming(stage: .turnFinished, detail: cancellationFinishDetail(generation: generation))
                 return
-            } catch VersaillesError.invalidInput where !unreadableLines.isEmpty && !isUnaddressed {
+            } catch VersaillesError.invalidInput where !unreadableLines.isEmpty {
                 // So many unreadable lines in a row that the parser gave the answer up: it ends there, and none of what came between
                 // them is worth keeping.
                 guard !Task.isCancelled, activeTurnGeneration == generation else { return }
@@ -5536,8 +5541,8 @@ public actor SessionCoordinator {
             // Release the consumed stream promptly before starting the next iteration.
             currentStream = nil
             answer?.stop()
-            // Not for it, or an answer with nothing in it.
-            if isUnaddressed { return await endUnaddressed(refused: true, generation: generation) }
+            // Not for it, or an answer with nothing in it. One that could not be read says neither: asked for again, as any other, and unseen.
+            if isUnaddressed, unreadableLines.isEmpty || timeSource.now() >= turnDeadline { return await endUnaddressed(refused: true, generation: generation) }
 
             // The same key over and over: what was asked is done, and the model does not see it. Nothing to tell the person.
             if !sawTerminal, !shouldReplan, unreadableLines.isEmpty,
@@ -5555,7 +5560,7 @@ public actor SessionCoordinator {
                     consecutiveNoProgress = 0
                 }
                 unreadableRepairUsed = true
-                pendingPlannerNote = unreadWholeAnswer ? PlannerRoundPolicy.unreadableAnswerNote(lines: unreadableLines)
+                pendingPlannerNote = unreadWholeAnswer ? PlannerRoundPolicy.unreadableAnswerNote(lines: unreadableLines, inDoubt: isUnaddressed)
                     : PlannerRoundPolicy.unreadableStepNote(lines: unreadableLines, kept: heldAfterUnreadable)
                 pendingKeptSteps = heldAfterUnreadable
                 shouldReplan = true
@@ -5896,6 +5901,8 @@ public actor SessionCoordinator {
                 executedSteps: executedSteps, turnDeadline: turnDeadline
             )
             if earlyRound?.turn == generation { nextContext.earlyRound = earlyRound?.call }
+            // As in their first round: nobody looked at what is beside the window in front.
+            if isUnaddressed { (nextContext.isInDoubt, nextContext.screenImage, nextContext.screenImageFrameInPoints, nextContext.pictureCheck) = (true, nil, nil, nil) }
             defer { closeEarlyRound(nextIteration, turn: generation) }
 
             do {
@@ -5907,6 +5914,7 @@ public actor SessionCoordinator {
                         currentStream = AsyncThrowingStream { $0.yield(end); $0.finish() }
                         continue
                     }
+                    if isUnaddressed { return await endUnaddressed(refused: false, generation: generation) }
                     if keptSteps != nil {
                         // No model to ask for the unreadable step: the kept steps do not run without it.
                         launchDetachedTeardownIfActive(generation: generation)
@@ -5947,12 +5955,13 @@ public actor SessionCoordinator {
                     currentStream = nextStream
                 }
                 streamScreenTextInPrompt = nextStreamScreenTextInPrompt
-                await transition(to: .thinking, detail: nil, expectedGeneration: generation)
+                if !isUnaddressed { await transition(to: .thinking, detail: nil, expectedGeneration: generation) }
             } catch is CancellationError {
                 launchDetachedTeardownIfActive(generation: generation)
                 return
             } catch {
                 guard !Task.isCancelled, activeTurnGeneration == generation else { return }
+                if isUnaddressed { return await endUnaddressed(refused: false, generation: generation) }
                 launchDetachedTeardownIfActive(generation: generation)
                 if replanReason != nil {
                     await presentFailure(appText("Não consegui recuperar o plano depois dessa falha.", "I couldn't recover the plan after that failure."), generation: generation)

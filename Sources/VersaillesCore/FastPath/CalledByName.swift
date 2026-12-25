@@ -34,14 +34,15 @@ public enum CalledByName {
         let next = words.count > 1 ? words[1] : ""
 
         if isAboutTheScreenOrTheMac(words) || asksAboutSomebody(words, paused: paused, asks: asks) { return .request }
-        if opensWish(words) || opensQuestion(words, paused: paused, asks: asks) || opensCommandWithoutVerb(words, paused: paused) {
+        let isFor = first == "para" && !asks && saysForWhom(rest)
+        if !isFor, opensWish(words) || opensQuestion(words, paused: paused, asks: asks) || opensCommandWithoutVerb(words, paused: paused) {
             return .request
         }
         // "Follow Ana Luz", "like Ana's video": the whole of it asks for an item of the screen. "Curtiu o vídeo da Ana" tells.
         let item = ItemRequest.read(rest).flatMap { $0.isGuess || ItemRequest.heardAsPast.contains(first) ? nil : $0 }
         if isAPageOrder(words) || gives(words) || putsOnASide(words) || item.map({ isOnAPage($0, words) }) == true { return .request }
         if imperatives.contains(first) {
-            guard !asks, tells(words) || isWhatThePlaceDoes(words) else { return .request }
+            guard !asks, tells(words) || isWhatThePlaceDoes(words) else { return isFor ? .unclear : .request }
             // "Set…" and "put…" may still end on a side of the screen: the words heard so far settle nothing.
             return ["set", "put"].contains(first) ? .unclear : .about
         }
@@ -60,6 +61,19 @@ public enum CalledByName {
         if subjectFollowers.contains(first) || isPast(first) { return .about }
         return .unclear
     }
+
+    /// "Para" stops something, and is "for" too. It is "for" where it presents people, a purpose or a year and what comes past the comma tells what the
+    /// name is there: "para muitos, é o mais bonito", "para visitar, é preciso reservar". "Para um pouco que eu já volto", "para a música, é muito alta"
+    /// and "para quem faltou, manda o resumo" ask for something, and so does whatever leaves a doubt.
+    private static func saysForWhom(_ rest: String) -> Bool {
+        let parts = rest.split(separator: ",", maxSplits: 1)
+        guard parts.count == 2, let who = words(String(parts[0])).dropFirst().first, let written = parts[1].split(whereSeparator: \.isWhitespace).first?.lowercased(),
+              let verb = words(written).first else { return false }
+        let isAPurpose = who.count > 3 && ["ar", "er", "ir"].contains { who.hasSuffix($0) }
+        guard isAPurpose || peopleInGeneral.contains(who) || who.count == 4 && who.allSatisfy(\.isNumber) else { return false }
+        return written == "é" || verb == "ha" || subjectVerbs.contains(verb) || isPast(verb)
+    }
+    private static let peopleInGeneral: Set<String> = ["quem", "muitos", "muitas", "alguns", "algumas", "varios", "varias", "todos", "todas", "cada"]
 
     /// "(Versailles,) agora em inglês", "sem emoji", "um por linha": all of it says how a text is to be, with no verb. It is for the assistant only when there
     /// is a text to change, which the words do not tell: `reading` leaves it unclear, and whoever sees the screen decides. "Versailles em inglês"

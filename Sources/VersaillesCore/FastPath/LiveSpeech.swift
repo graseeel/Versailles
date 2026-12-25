@@ -625,6 +625,14 @@ public struct LiveSpeechCoordinator: Sendable {
     /// Clauses that already ran while the person was speaking.
     public var actedCount: Int { acted.count }
 
+    /// Whether `request` is a command of this utterance, handed over before its final.
+    public func handedOver(_ request: LiveSpeechRequest) -> Bool {
+        switch request.kind {
+        case let .immediate(clause), let .clauseTurn(clause): acted.contains { $0.transcriptID == clause.id }
+        case .deferred, .finalTurn, .finalHandled, .corrected, .stop: false
+        }
+    }
+
     /// Whether a request said before this utterance runs or waits its turn, as in an open conversation. The caller says it
     /// before the words and before each poll.
     public var hasRequestRunning = false

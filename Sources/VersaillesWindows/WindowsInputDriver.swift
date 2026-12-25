@@ -228,6 +228,7 @@ public final class WindowsInputDriver: InputDriver, @unchecked Sendable {
         defer { giveBackModifiers() }
         switch primitive {
         case let .moveMouse(to: point):
+            try Self.refuseIfOutOfReach()
             try move(to: point)
         case let .mouseDown(button, at: point):
             try move(to: point)
@@ -238,6 +239,7 @@ public final class WindowsInputDriver: InputDriver, @unchecked Sendable {
             try? move(to: point)
             try send([mouseInput(button, isDown: false)])
         case let .click(button, at: point, count):
+            try Self.refuseIfOutOfReach()
             guard count >= 1 else { throw VersaillesError.invalidInput("click count must be at least 1") }
             try move(to: point)
             for index in 1...count {
@@ -249,6 +251,7 @@ public final class WindowsInputDriver: InputDriver, @unchecked Sendable {
                 try send([mouseInput(button, isDown: false)])
             }
         case let .scroll(at: point, dx, dy):
+            try Self.refuseIfOutOfReach()
             try move(to: point)
             // The wheel goes to the window under the cursor: the move has to land first.
             await pause(.milliseconds(16))
@@ -260,6 +263,8 @@ public final class WindowsInputDriver: InputDriver, @unchecked Sendable {
                             flags: DWORD(MOUSEEVENTF_HWHEEL))
         case .press(var combo):
             if combo.key.hasPrefix("volume-") { await beforeVolumeKey() }
+            try Self.refuseIfOutOfReach()
+            if try WindowsWindowPlacement.take(combo) { return }
             if combo.key == "return", combo.modifiers.isEmpty, try Self.insert("\r", into: Self.focusedWindow()) { return }
             if combo.key == "w", combo.modifiers == [.command], let front = foregroundWindow() {
                 let program = executableStem(ofPath: processExecutablePath(pid: front.pid) ?? "")
@@ -277,6 +282,7 @@ public final class WindowsInputDriver: InputDriver, @unchecked Sendable {
             hands.withLock { $0.lifted.formUnion(own.intersection(modifiers.down())) }
             try send(inputs, with: Set(inputs.flatMap { Self.sides[$0.ki.wVk] ?? [] }))
         case let .typeText(text):
+            try Self.refuseIfOutOfReach()
             if try Self.insert(text, into: Self.focusedWindow()) { return }
             for block in UnicodeTypingChunker.chunk(text) {
                 try Task.checkCancellation()
@@ -392,13 +398,37 @@ public final class WindowsInputDriver: InputDriver, @unchecked Sendable {
         return GetGUIThreadInfo(GetWindowThreadProcessId(GetForegroundWindow(), nil), &info) ? info.hwndFocus : nil
     }
 
-    /// The editor of Windows 11's Notepad drops and repeats letters sent as fast keys, and still loses some at 15 ms each.
-    /// It takes the text itself, at the caret, and answers once it has it. False for any other window: it gets keys.
+    /// An app opened as administrator, or a Windows password or permission window, throws away keys and clicks without a word.
+    static func refuseIfOutOfReach() throws {
+        guard let front = foregroundWindow() else { return }
+        let program = executableStem(ofPath: processExecutablePath(pid: front.pid) ?? "").lowercased()
+        if ["consent", "credentialuibroker", "logonui", "lockapp"].contains(program) {
+            throw VersaillesError.invalidInput("Windows is asking for a password or a permission, and only the person can answer")
+        }
+        if Self.isElevated(front.pid), !Self.isElevated(Int32(bitPattern: GetCurrentProcessId())) {
+            throw VersaillesError.invalidInput("That program was opened as administrator, and this one cannot reach it")
+        }
+    }
+
+    static func isElevated(_ pid: Int32) -> Bool {
+        guard pid > 0, let process = OpenProcess(DWORD(PROCESS_QUERY_LIMITED_INFORMATION), false, DWORD(bitPattern: pid)) else { return false }
+        defer { _ = CloseHandle(process) }
+        var token: HANDLE?
+        guard OpenProcessToken(process, DWORD(TOKEN_QUERY), &token), let token else { return false }
+        defer { _ = CloseHandle(token) }
+        var elevation = TOKEN_ELEVATION()
+        var size = DWORD(MemoryLayout<TOKEN_ELEVATION>.size)
+        return GetTokenInformation(token, TokenElevation, &elevation, size, &size) && elevation.TokenIsElevated != 0
+    }
+
+    /// Editors of Windows take the text itself, at the caret, even when the field already has some. False for any other
+    /// window: it gets keys.
     static func insert(_ text: String, into window: HWND?) throws -> Bool {
         guard let window else { return false }
         var name = [WCHAR](repeating: 0, count: 64)
         let length = GetClassNameW(window, &name, Int32(name.count))
-        guard String(decoding: name.prefix(Int(length)), as: UTF16.self) == "RichEditD2DPT" else { return false }
+        let kind = String(decoding: name.prefix(Int(length)), as: UTF16.self)
+        guard ["RichEditD2DPT", "RichEdit20W", "RichEdit50W", "Edit"].contains(kind) else { return false }
         let answered = text.withCString(encodedAs: UTF16.self) {
             SendMessageTimeoutW(window, UINT(EM_REPLACESEL), 1, LPARAM(Int(bitPattern: $0)), UINT(SMTO_ABORTIFHUNG), 2_000, nil)
         }
@@ -530,10 +560,13 @@ public final class WindowsInputDriver: InputDriver, @unchecked Sendable {
             "home": (0x24, true), "end": (0x23, true), "page-up": (0x21, true),
             "page-down": (0x22, true), "up": (0x26, true), "down": (0x28, true),
             "left": (0x25, true), "right": (0x27, true),
-            "comma": (0xBC, false), "period": (0xBE, false), "slash": (0xBF, false),
-            "backslash": (0xDC, false), "minus": (0xBD, false), "equal": (0xBB, false),
-            "left-bracket": (0xDB, false), "right-bracket": (0xDD, false),
-            "semicolon": (0xBA, false), "quote": (0xDE, false), "grave": (0xC0, false),
+            "comma": (Self.punctuation(",", fallback: 0xBC), false), "period": (Self.punctuation(".", fallback: 0xBE), false),
+            "slash": (Self.punctuation("/", fallback: 0xBF), false),
+            "backslash": (Self.punctuation("\\", fallback: 0xDC), false), "minus": (Self.punctuation("-", fallback: 0xBD), false),
+            "equal": (Self.punctuation("=", fallback: 0xBB), false),
+            "left-bracket": (Self.punctuation("[", fallback: 0xDB), false), "right-bracket": (Self.punctuation("]", fallback: 0xDD), false),
+            "semicolon": (Self.punctuation(";", fallback: 0xBA), false), "quote": (Self.punctuation("'", fallback: 0xDE), false),
+            "grave": (Self.punctuation("`", fallback: 0xC0), false),
             "media-play-pause": (0xB3, true), "media-next": (0xB0, true), "media-previous": (0xB1, true),
             "volume-up": (0xAF, true), "volume-down": (0xAE, true), "volume-mute": (0xAD, true),
             "print-screen": (0x2C, true), "show-desktop": (0x44, false), "start-menu": (0x5B, true),
@@ -557,6 +590,14 @@ public final class WindowsInputDriver: InputDriver, @unchecked Sendable {
         // key (e.g. f13 before this table covered it) must fail loudly
         // instead of silently injecting some other character.
         throw VersaillesError.invalidInput("No Windows virtual key for canonical key: \(canonicalKey)")
+    }
+
+    /// The key that types `character` on the keyboard of the window in front. The American codes stay when Windows cannot say.
+    static func punctuation(_ character: Character, fallback: UInt32) -> UInt32 {
+        let thread = GetWindowThreadProcessId(GetForegroundWindow(), nil)
+        let scan = VkKeyScanExW(WCHAR(character.unicodeScalars.first?.value ?? 0), GetKeyboardLayout(thread))
+        guard scan != -1 else { return fallback }
+        return UInt32(scan & 0xFF)
     }
 }
 

@@ -43,22 +43,32 @@ var targets: [Target] = [
 
 #if os(Windows)
 // The parts of the Mac layer that touch no Apple framework, or guard the ones that do: one copy of each rule.
-let shared = [
+// One file a line, in alphabetical order.
+let sharedVoice: [String] = [
     "VersaillesMac/AppShell/HeardVoice.swift",
-    "VersaillesMac/AppShell/SessionGateEnrichment.swift",
-    "VersaillesMac/AppShell/WebPageContext.swift",
     "VersaillesMac/Audio/ListeningVolume.swift",
     "VersaillesMac/Speech/PersonalWords.swift",
+]
+let sharedScreen: [String] = [
+    "VersaillesMac/AppShell/SessionGateEnrichment.swift",
+    "VersaillesMac/AppShell/WebPageContext.swift",
     "VersaillesMac/System/BrowserHistorySites.swift",
 ]
+let sharedShell: [String] = [
+]
+let shared = sharedVoice + sharedScreen + sharedShell
 // Everything else under Sources, folder by folder, so that SwiftPM does not warn about each file.
 func inside(_ folder: String) -> [String] {
     ((try? FileManager.default.contentsOfDirectory(atPath: Context.packageDirectory + "/Sources/" + folder)) ?? [])
         .map { folder.isEmpty ? $0 : folder + "/" + $0 }
 }
-let sharedFolders = Set(shared.map { $0.split(separator: "/").dropLast().joined(separator: "/") })
-let notShared = (inside("") + inside("VersaillesMac") + sharedFolders.sorted().flatMap(inside)).filter {
-    $0 != "VersaillesWindows" && $0 != "VersaillesMac" && !sharedFolders.contains($0) && !shared.contains($0)
+// The folder of each shared file, and the ones above it.
+let sharedFolders = Set(shared.flatMap { file in
+    let folders = file.split(separator: "/").dropLast()
+    return folders.indices.map { folders[...$0].joined(separator: "/") }
+})
+let notShared = (inside("") + sharedFolders.sorted().flatMap(inside)).filter {
+    $0 != "VersaillesWindows" && !sharedFolders.contains($0) && !shared.contains($0)
 }
 targets += [
     .target(

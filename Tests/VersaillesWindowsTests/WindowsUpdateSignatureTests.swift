@@ -100,6 +100,16 @@ import WinSDK
         #expect(try install.readyVersion() == nil, "and again after it is thrown away")
     }
 
+    /// The user folder on another disk through a shortcut, a full disk, no permission: the app closed without a word.
+    @Test func withNoFolderForUpdatesTheAppStillOpens() {
+        func start(_ arguments: String...) -> Int32? {
+            WindowsUpdateHandoff.runIfRequested(arguments: ["Versailles.exe"] + arguments) { throw UpdateRefusal.swappedFolder }
+        }
+        #expect(start() == nil)
+        #expect(start("--hidden") == nil)
+        #expect(start(WindowsUpdateHandoff.follow, "12") == 1, "an update without its folder does not go on")
+    }
+
     @Test func aWrongNameOrAnOlderVersionIsRefused() throws {
         let folder = WindowsUpdateFolder(root: FileManager.default.temporaryDirectory.appending(path: "upd-" + UUID().uuidString))
         defer { try? FileManager.default.removeItem(at: folder.root) }

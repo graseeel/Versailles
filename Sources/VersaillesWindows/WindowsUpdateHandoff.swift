@@ -31,12 +31,17 @@ public enum WindowsUpdateHandoff {
 
     /// Runs and gives the exit code when this start is part of an update; nil for an ordinary one.
     public static func runIfRequested(arguments: [String] = CommandLine.arguments) -> Int32? {
+        runIfRequested(arguments: arguments, folder: WindowsUpdateFolder.standard)
+    }
+
+    static func runIfRequested(arguments: [String], folder standard: () throws -> WindowsUpdateFolder) -> Int32? {
         if arguments.dropFirst().first == probe {
             print(WindowsSettings.installedVersion() ?? "dev")
             return 0
         }
-        guard let folder = try? WindowsUpdateFolder.standard() else { return 1 }
         guard arguments.count >= 3, arguments[1] == follow, let parent = DWORD(arguments[2]) else { return nil }
+        // Only an update needs it. With no folder an ordinary start goes on, and `UpdateModel.live` turns the updates off.
+        guard let folder = try? standard() else { return 1 }
         guard let exchange = folder.exchange, let current = AppVersionNumber(exchange.from),
               let destination = AppVersionNumber(exchange.to) else { return 1 }
         let installer = folder.ready.appending(path: UpdateFeed.fileName(of: destination, on: .windows))

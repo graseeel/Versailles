@@ -101,6 +101,28 @@ struct WordsInDoubtTests {
         #expect(model.images.isEmpty)
     }
 
+    @Test("nor when an answer that could not be read is asked for again")
+    func whatIsBesideItStaysHereTheSecondTime() async {
+        let model = PausePlanner([.text("drag @e1 @e1\n"), .text("not-for-me\n")]), observer = FakeObserver()
+        await observer.setObservation(ObservationUpdate(
+            snapshot: LoopTestFixtures.snapshot(),
+            image: ImagePayload(data: Data([1]), mimeType: "image/png", pixelWidth: 10, pixelHeight: 10), generation: 1))
+        let router = Self.patientRouter(model)
+        let harness = LoopTestHarness(observer: observer, router: FakeTurnRouter(
+            routeHandler: { try await router.route(transcript: $0, context: $1) },
+            continueHandler: {
+                #expect($1.isInDoubt, "it has no longer to answer than the first had")
+                return try await router.continuePlanner(transcript: $0, context: $1)
+            }))
+        var said = LoopTestFixtures.transcript("mais uma também")
+        (said.origin, said.soundWhileSaid, said.goesOn) = (.openMicrophone, false, .perhaps)
+        await harness.coordinator.runTurn(transcript: said)
+        #expect(model.starts == 2 && model.images.isEmpty)
+        // It is told that nothing could be read, and may still say that they are for somebody else.
+        #expect(model.prompts.last?.contains("could be read") == true && model.prompts.last?.contains("WHOM <user> IS FOR") == true)
+        #expect(model.prompts.last?.contains("Words that are not for you are still not-for-me.") == true)
+    }
+
     /// "Versailles, the coffee is over, open the site": a video says such things too, and only silence tells that somebody called.
     @Test("a remark after the name, and the order only then, is no call over the sound of this Mac", arguments: [
         (true, nil, false), (true, .room, true), (true, .silence, true), (false, nil, true),

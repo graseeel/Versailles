@@ -89,6 +89,52 @@ struct PaymentAndIdentityDataBlockTests {
         #expect(!name.reasons.contains(.paymentOrIdentityData))
     }
 
+    /// "dd/mm/aaaa" holds the mask of a card's expiry, and is the hint of every date in a Brazilian form.
+    @Test("the hint of a whole date is no card expiry, by the value and by the keys", arguments: [
+        (nil, "dd/mm/aaaa"), (nil, "DD/MM/AAAA"), (nil, "dd-mm-aaaa"), (nil, "dd / mm / yyyy"), (nil, "dd/mm/aa"),
+        (nil, "jj/mm/aaaa"), (nil, "tt/mm/yyyy"), (nil, "gg/mm/aaaa"), ("Data de nascimento dd/mm/aaaa", nil), ("Data de nascimento", "dd/mm/aaaa"),
+        ("Check-in (dd/mm/yyyy)", nil), ("Data da viagem", "Ex.: dd/mm/aaaa"), ("Início e fim", "dd/mm/aaaa - dd/mm/aaaa"),
+    ] as [(String?, String?)])
+    func aDateIsNoCardExpiry(_ label: String?, _ placeholder: String?) throws {
+        for app in [safari, notes] {
+            let element = field(label, placeholder: placeholder, app: app)
+            for action in [typing("14/08/1990"), .typeText(text: "14/08/1990", into: .element(element.id)), .setValue(element.id, value: "14/08/1990"), .press(try KeyCombo(key: "1"))] {
+                let result = evaluate(action, context(element, app: app), request: "coloca 14 de agosto de 1990 na data")
+                #expect(!result.reasons.contains(.paymentOrIdentityData) && result.verdict != .block, "\(label ?? "") \(placeholder ?? "") \(action)")
+            }
+        }
+    }
+
+    /// Only the day before the month tells a date. Whatever else stands there leaves the mask what it is.
+    @Test("the mask of a card's expiry is still one, whatever stands before it", arguments: [
+        (nil, "MM/AA"), (nil, "MM / YY"), (nil, "mm/aaaa"), (nil, "mm-yyyy"), ("Validade MM/AA", nil), ("Validade (MM/AAAA)", nil), ("Card expiry mm/yy", nil), ("Expira em", "MM/AA"),
+        ("Cartão/MM/AA", nil), ("Validade - MM/AA", nil), ("Código / MM/AA", nil), ("01/MM/AA", nil), ("Add/MM/YY", nil), ("CVV, MM/AA", nil), ("Data", "mm/aa"), ("Nº do cartão dd MM/AA", nil),
+        ("dd/mm/aaaa", "MM/AA"), ("MM/AA", "dd/mm/aaaa"), ("Nascimento dd/mm/aaaa, validade MM/AA", nil), ("dd/mm/aaaa MM/AA", nil),
+    ] as [(String?, String?)])
+    func aCardExpiryIsStillOne(_ label: String?, _ placeholder: String?) {
+        for flows in [[], [.checkout], [.banking]] as [Set<SensitiveFlow>] {
+            let element = field(label, placeholder: placeholder, app: safari)
+            for action in [typing("12/28"), .typeText(text: "1228", into: .element(element.id)), .setValue(element.id, value: "12/28")] {
+                let result = evaluate(action, context(element, app: safari, flows: flows), request: "coloca 12/28")
+                #expect(result.verdict == .block && result.reasons.contains(.paymentOrIdentityData), "\(label ?? "") \(placeholder ?? "") \(action) \(flows)")
+            }
+        }
+    }
+
+    @Test("a validity asked as a whole date is still blocked where something is paid", arguments: ["Validade dd/mm/aaaa", "Vencimento (dd/mm/aaaa)", "Expiry dd/mm/yyyy"])
+    func aValidityAsAWholeDate(_ label: String) {
+        let element = field(label, app: safari)
+        for flow in [SensitiveFlow.checkout, .banking] {
+            for action in [typing("12/08/2028"), .setValue(element.id, value: "12/08/2028")] {
+                let result = evaluate(action, context(element, app: safari, flows: [flow]))
+                #expect(result.verdict == .block && result.reasons.contains(.paymentOrIdentityData), "\(label) \(flow)")
+            }
+        }
+        // In front of a card the word "cartão" is enough by itself, with any hint.
+        let card = field("Validade do cartão", placeholder: "dd/mm/aaaa", app: safari)
+        #expect(evaluate(.setValue(card.id, value: "12/08/2028"), context(card, app: safari)).verdict == .block)
+    }
+
     @Test func bareValidityLabelsCountOnlyInAPaymentFlow() {
         let validity = field("Validade", app: safari)
         #expect(evaluate(typing("12/28"), context(validity, app: safari, flows: [.checkout])).verdict == .block)

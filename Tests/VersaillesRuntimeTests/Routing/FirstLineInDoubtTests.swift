@@ -82,4 +82,24 @@ struct FirstLineInDoubtTests {
         }
         #expect(late?.limit == .seconds(seconds))
     }
+
+    @Test("asked again while nobody knows it yet, the model has the same three seconds, and as any request once it took the words", arguments: [(true, 3), (false, 8)])
+    func theSecondTime(_ isInDoubt: Bool, _ seconds: Int) async {
+        let clock = ManualWaitClock()
+        let model = ScriptedTextModel(rounds: [[.hang]], sleep: { try await clock.sleep(for: $0) })
+        var engine = TurnRouterEngine(fastPath: FastPathEngine(), generator: model)
+        engine.textModelWaitClock = clock.waitClock
+        let router = engine
+        var said = LoopTestFixtures.transcript("alinha o parágrafo pela esquerda"), context = RoutingContext(snapshot: LoopTestFixtures.snapshot(), iteration: 1)
+        (said.origin, said.goesOn, context.isInDoubt) = (.openMicrophone, .perhaps, isInDoubt)
+        let words = said, round = context
+        let late = await clock.run(isQuiet: { true }) { () -> TextModelTimedOut? in
+            do {
+                guard let steps = try await router.continuePlanner(transcript: words, context: round) else { return nil }
+                for try await _ in steps {}
+                return nil
+            } catch { return error as? TextModelTimedOut }
+        }
+        #expect(late?.limit == .seconds(seconds))
+    }
 }

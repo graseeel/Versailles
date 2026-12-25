@@ -18,10 +18,12 @@ actor SpokenTestCapture {
     func start(locale: String, onWords: @escaping @Sendable (String) -> Void) async throws {
         await pipeline.setManualEndpointing(true)
         let format = AudioFormat(sampleRate: 16_000, channelCount: 1, encoding: .pcmInt16)
-        readerTask = Task { [pipeline] in
+        let events = await pipeline.events
+        let errors = await pipeline.errors
+        readerTask = Task { [weak self, events, errors] in
             await withTaskGroup(of: Void.self) { group in
                 group.addTask { [weak self] in
-                    for await event in pipeline.events {
+                    for await event in events {
                         if case let .transcript(transcript) = event {
                             await self?.recordTranscript(transcript)
                             onWords(transcript.text)
@@ -30,7 +32,7 @@ actor SpokenTestCapture {
                     }
                 }
                 group.addTask { [weak self] in
-                    for await error in pipeline.errors {
+                    for await error in errors {
                         await self?.recordError(error)
                         break
                     }
@@ -141,7 +143,7 @@ extension WindowsSessionAssembly {
         let (transcript, error) = await capture.finish()
         let text = transcript?.text.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
         if let transcript, !text.isEmpty {
-            let grammar = stateLock.withLock { fastPath } ?? FastPathEngine(applications: catalog)
+            let grammar = stateLock.withLock { fastPath } ?? makeFastPath(over: catalog)
             if CalculatorDemoResult.opensCalculator(transcript, fastPath: grammar, applications: catalog, on: .windows) {
                 return .calculator(await openCalculator())
             }

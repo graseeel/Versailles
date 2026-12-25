@@ -213,8 +213,9 @@ extension WindowsSettings {
         await flow.setLocale(welcomeLocale)
         _ = await flow.refreshPermissions()
         welcomeState.recommendation = await flow.evaluateSpeechRecommendation()
+        let flowStep = await flow.currentState().currentStep
         if welcomeState.state.currentStep.order >= OnboardingStep.providers.order
-            || (await flow.currentState()).currentStep.order >= OnboardingStep.providers.order {
+            || flowStep.order >= OnboardingStep.providers.order {
             _ = await flow.refreshDecisionKeyStatus()
         }
         welcomeState.state = await flow.currentState()
@@ -317,7 +318,7 @@ extension WindowsSettings {
         switch step {
         case .welcome:
             await flow.acknowledgeWelcome()
-            try? await flow.advance()
+            _ = try? await flow.advance()
         case .permissions:
             _ = await flow.refreshPermissions()
             guard await flow.isStepSatisfied(.permissions) else {
@@ -325,7 +326,7 @@ extension WindowsSettings {
                 welcomeState.notice = text("Libere as permissões obrigatórias antes de continuar.", "Allow the required permissions before continuing.")
                 return
             }
-            try? await flow.advance()
+            _ = try? await flow.advance()
         case .voice:
             // Decision 1: on low-memory PCs (< 5.5 GiB), Save Voice uses online voice if enabled; otherwise unavailable.
             let chosen: SpeechEngineOption? = hasUsableLocalVoice ? .parakeetLocal : hasUsableOnlineVoice ? .cloudBYOK : nil
@@ -336,7 +337,7 @@ extension WindowsSettings {
             }
             do {
                 try await flow.selectSpeechEngine(chosen)
-                try await flow.advance()
+                _ = try await flow.advance()
             } catch {
                 welcomeState.noticeTone = .bad
                 welcomeState.notice = text("Não foi possível salvar a voz. Escolha outra ou clique em Pular por enquanto.",
@@ -352,7 +353,7 @@ extension WindowsSettings {
                 return
             }
             await closeProviders()
-            try? await flow.advance()
+            _ = try? await flow.advance()
             if shortcut.inForce == nil { startShortcut() }
         case .shortcutAndDemo where !welcomeState.showingDemo:
             guard shortcut.inForce != nil else {
@@ -366,7 +367,7 @@ extension WindowsSettings {
         case .shortcutAndDemo:
             guard welcomeState.state.demoCompleted else { return }
             endSpokenTest()
-            try? await flow.advance()
+            _ = try? await flow.advance()
             await finishWelcomeStep(autoClose: true)
             return
         case .completed:
@@ -409,14 +410,14 @@ extension WindowsSettings {
 
         switch step {
         case .voice:
-            try? await flow.skipCurrentStep()
+            _ = try? await flow.skipCurrentStep()
         case .providers:
             await closeProviders()
-            try? await flow.skipCurrentStep()
+            _ = try? await flow.skipCurrentStep()
             _ = outside.sessionPartsChanged()
         case .shortcutAndDemo where welcomeState.showingDemo:
             endSpokenTest()
-            try? await flow.skipDemo()
+            _ = try? await flow.skipDemo()
             welcomeState.noticeTone = .plain
             welcomeState.notice = text(
                 "Teste pulado. Você pode refazê-lo em Configurações, na aba Atalho.",

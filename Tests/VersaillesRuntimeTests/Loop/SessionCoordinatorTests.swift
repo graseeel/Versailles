@@ -773,14 +773,14 @@ struct SessionCoordinatorTests {
     func requestOverASpokenFailure() async {
         // The clock never moves: the failure is read until something stops it.
         let voice = FakeVoiceIO(speakDelay: .seconds(60), waitClock: ManualTimeSource().source)
-        let step = LoopTestFixtures.step(.click(target: .element(ElementID(rawValue: "e1")), button: .left, count: 1))
-        let executor = FakeStepExecutor(customHandler: {
-            ActionExecutionResult(step: $0, outcome: .failed(reason: "gone"), duration: .zero, effectApplied: false)
-        })
-        let harness = LoopTestHarness(router: FakeTurnRouter { _, _ in .local(steps: [step]) }, executor: executor, voice: voice)
+        // Nothing was done, so the session never left its thinking.
+        let harness = LoopTestHarness(router: FakeTurnRouter { _, _ in
+            .planner(stream: makePlannedStream([.control(.cannot("Não encontrei esse botão."))]))
+        }, voice: voice)
 
         await harness.coordinator.handleTranscript(LoopTestFixtures.transcript("clica no botão"))
         #expect(await waitUntil { await harness.coordinator.isReadingAloud })
+        #expect(await harness.coordinator.state == .thinking)
         let before = await harness.overlay.states
         #expect(before.last?.0 == .error)
 

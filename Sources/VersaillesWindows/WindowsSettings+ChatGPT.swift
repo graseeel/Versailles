@@ -7,6 +7,7 @@ struct ChatGPTPageState: Equatable, Sendable {
     var phase = ChatGPTSignInModel.Phase.loading
     var message: String?
     var retryNewAccount = false
+    var showsAnotherAccount = false
     var showPlanNotice = false
     /// What the control said the last time it was on screen: a new saying may show the plan notice, which is shown once.
     var seen: String?
@@ -64,8 +65,10 @@ extension WindowsSettings {
 
     func readChatGPT() async {
         guard let model = chatGPTModel else { return }
-        let now = await MainActor.run { (phase: model.phase, message: model.message, retry: model.retryNewAccount) }
-        (chatGPT.phase, chatGPT.message, chatGPT.retryNewAccount) = (now.phase, now.message, now.retry)
+        let now = await MainActor.run {
+            (phase: model.phase, message: model.message, retry: model.retryNewAccount, another: model.showsAnotherAccount)
+        }
+        (chatGPT.phase, chatGPT.message, chatGPT.retryNewAccount, chatGPT.showsAnotherAccount) = (now.phase, now.message, now.retry, now.another)
         let seen = showsChatGPT ? "\(now.phase) \(now.message ?? "")" : nil
         guard seen != chatGPT.seen else { return }
         chatGPT.seen = seen

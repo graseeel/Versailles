@@ -57,6 +57,26 @@ struct WindowsWakeRecognizerTests {
         #expect(!WindowsPermissionsProvider.microphoneMayOpen(denied: false, hasMicrophone: false))
         #expect(WindowsPermissionsProvider.microphoneMayOpen(denied: false, hasMicrophone: true))
     }
+
+    @Test(.timeLimit(.minutes(1))) func aCancelledDownloadEndsInsteadOfPollingForever() async throws {
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString, isDirectory: true)
+        defer { try? FileManager.default.removeItem(at: root) }
+        let models = WindowsVoiceModels(root: root, settings: UUID().uuidString, models: [.huge])
+        let downloading = Task {
+            try await WindowsWakeRecognizer.download(locale: "pt-BR", models: models, progress: { _ in })
+        }
+        while await models.phase == .idle { try await Task.sleep(for: .milliseconds(5)) }
+        downloading.cancel()
+        await models.perform(.cancel)
+        do {
+            try await downloading.value
+            Issue.record("a download that installed nothing returned as if it had succeeded")
+        } catch is CancellationError {
+            // The person cancelled: this is a finished task, not an endless polling loop.
+        } catch {
+            // The model ended without installing: the wake listening says why and can be asked again.
+        }
+    }
 }
 
 private struct FakeTranscriber: ParakeetTranscribing {

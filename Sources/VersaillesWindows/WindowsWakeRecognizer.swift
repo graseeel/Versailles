@@ -80,6 +80,7 @@ public struct WindowsWakeRecognizer: WakeRecognizer {
                     progress(1)
                     return
                 }
+                throw VersaillesError.providerUnavailable(appText("O modelo de voz ainda não foi baixado", "The speech model is still missing"))
             case .failed:
                 throw VersaillesError.providerUnavailable(appText("O modelo de voz ainda não foi baixado", "The speech model is still missing"))
             case .removing:

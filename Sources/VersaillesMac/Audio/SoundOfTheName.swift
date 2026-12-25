@@ -1,10 +1,14 @@
+#if canImport(Accelerate)
 import Accelerate
 import CryptoKit
+#else
+import PortableAccelerate
+#endif
 import Foundation
 import VersaillesRuntime
 
 /// The small network that knows the sound of "Versailles", and no words: 1.5 s of a sentence's start go in, 0...1 comes out.
-/// Trained beforehand (`docs/pesquisa/som-do-nome.md`); here it is only arithmetic, on this Mac, with Accelerate.
+/// Trained beforehand (`docs/pesquisa/som-do-nome.md`); here it is only arithmetic, on this computer.
 ///
 /// Nothing runs without a voice, and the weights are in memory only between ``load()`` and ``unload()``.
 public final class SoundOfTheName: NameSoundScoring, @unchecked Sendable {
@@ -27,10 +31,17 @@ public final class SoundOfTheName: NameSoundScoring, @unchecked Sendable {
 
     public func load() -> Bool {
         lock.withLock {
-            if network == nil, let data = try? Data(contentsOf: file),
-               SHA256.hash(data: data).map({ String(format: "%02x", $0) }).joined() == Self.digest { network = Network(data) }
+            if network == nil, let data = try? Data(contentsOf: file), digest(of: data) == Self.digest { network = Network(data) }
             return network != nil
         }
+    }
+
+    private func digest(of data: Data) -> String? {
+        #if canImport(CryptoKit)
+        SHA256.hash(data: data).map { String(format: "%02x", $0) }.joined()
+        #else
+        WindowsVoiceModels.sha256(file)
+        #endif
     }
 
     public func unload() { lock.withLock { network = nil } }

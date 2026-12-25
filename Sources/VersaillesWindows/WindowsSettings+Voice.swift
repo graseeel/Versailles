@@ -14,6 +14,8 @@ struct VoicePageState {
     var asked: String?
     /// The voice over the internet as it is saved, and what was refused about it.
     var online: ConfiguredProvider?, refused: (model: String?, why: String)?
+    /// The spoken-reply provider over the internet as it is saved, and what was refused about it.
+    var onlineReply: ConfiguredProvider?, refusedReply: (model: String?, voice: String?, why: String)?
     var leftWordsOut = false
     /// The last reason why the voice did not work that Settings opened at.
     var told: VoiceTrouble?
@@ -51,6 +53,9 @@ extension WindowsSettings {
         switch id {
         case "speech.enabled": await changeSpeech(on: on)
         case "speech.model": await changeSpeech(model: value)
+        case "tts.enabled": await changeSpeechReply(on: on)
+        case "tts.model": await changeSpeechReply(model: value)
+        case "tts.voice": await changeSpeechReply(voice: value)
         case "speech.language":
             guard let language = SpeechLanguage(rawValue: value) else { return .quiet }
             defaults.set(language.rawValue, forKey: SpeechLanguage.defaultsKey)
@@ -74,7 +79,7 @@ extension WindowsSettings {
         return .shown
     }
 
-    func closeVoice() { (hearing.asked, hearing.refused, hearing.leftWordsOut) = (nil, nil, false) }
+    func closeVoice() { (hearing.asked, hearing.refused, hearing.refusedReply, hearing.leftWordsOut) = (nil, nil, nil, false) }
 
     /// `ask` only asks. `remove` is the answer, and counts only for the voice that was asked about.
     private func takeVoiceModel(_ id: String) async -> Taken {
@@ -112,6 +117,8 @@ extension WindowsSettings {
 
     /// There is where to send the sound to.
     var canHearOnline: Bool { hearing.online?.baseURL != nil || lender.map(WindowsProviderForm.lends) ?? false }
+    /// There is where to send reply text to synthesize speech.
+    private var canSpeakOnline: Bool { hearing.onlineReply?.baseURL != nil || lender.map(WindowsProviderForm.lends) ?? false }
 
     private func changeSpeech(on: Bool? = nil, model: String? = nil) async {
         guard canHearOnline, let before = try? store.load() else { return }
@@ -124,6 +131,24 @@ extension WindowsSettings {
         }
         await readProvider()
         await refreshWelcomeAfterVoiceChange()
+    }
+
+    private func changeSpeechReply(on: Bool? = nil, model: String? = nil, voice: String? = nil) async {
+        guard canSpeakOnline, let before = try? store.load() else { return }
+        do {
+            try store.save(WindowsProviderForm.speechReply(on: on, model: model, voice: voice, in: before))
+            hearing.refusedReply = nil
+            _ = outside.sessionPartsChanged()
+        } catch let problem as WindowsProviderForm.Problem {
+            let why = problem == .voice
+                ? text("Esse nome de voz não é aceito. Use letras minúsculas, números e . _ -, sem espaços.",
+                       "That voice name is not accepted. Use lowercase letters, numbers, and . _ -, with no spaces.")
+                : badModel
+            hearing.refusedReply = (model, voice, why)
+        } catch {
+            hearing.refusedReply = (model, voice, notSaved)
+        }
+        await readProvider()
     }
 
     private func keep(words typed: String) {
@@ -186,7 +211,7 @@ extension WindowsSettings {
             .group(text("Respostas", "Replies")),
             .row(text("Modo silencioso", "Silent mode"), text("Desativa as respostas faladas.", "Turns off spoken replies.")),
             .toggle("replies.silent", SilentReplies.isOn(in: defaults)),
-        ]
+        ] + speechReplyLines
     }
 
     private func time(_ seconds: Int) -> String {
@@ -270,5 +295,21 @@ extension WindowsSettings {
             .text("speech.model", value: hearing.refused?.model ?? hearing.online?.model ?? "", width: 150, hint: WindowsProviderForm.speechModel),
             .toggle("speech.enabled", hearing.online?.enabled ?? false),
         ] + (hearing.refused.map { [.row(""), .status(.bad, $0.why)] } ?? [])
+    }
+
+    private var speechReplyLines: [SettingsLine] {
+        let title = text("Usar seu provedor para falar", "Use your provider to speak")
+        guard canSpeakOnline else {
+            return [.row(title, lender == nil
+                ? text("Salve antes um provedor, na seção Provedores.", "Save a provider first, in the Providers section.")
+                : text("O Versailles não sabe mandar áudio para o seu provedor.", "Versailles does not know how to send audio to your provider."))]
+        }
+        return [
+            .row(title, text("Quando o modo silencioso está desligado, envia o texto da resposta ao provedor.",
+                             "When silent mode is off, sends the reply text to your provider.")),
+            .text("tts.model", value: hearing.refusedReply?.model ?? hearing.onlineReply?.model ?? "", width: 150, hint: WindowsProviderForm.speechReplyModel),
+            .text("tts.voice", value: hearing.refusedReply?.voice ?? hearing.onlineReply?.options["voice"] ?? "", width: 110, hint: WindowsProviderForm.speechReplyVoice),
+            .toggle("tts.enabled", hearing.onlineReply?.enabled ?? false),
+        ] + (hearing.refusedReply.map { [.row(""), .status(.bad, $0.why)] } ?? [])
     }
 }

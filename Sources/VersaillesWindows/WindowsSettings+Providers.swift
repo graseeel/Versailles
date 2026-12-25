@@ -247,6 +247,7 @@ extension WindowsSettings {
             return
         }
         hearing.online = provider.hasSavedFile ? WindowsProviderForm.speech(in: provider.configuration) : nil
+        hearing.onlineReply = provider.hasSavedFile ? WindowsProviderForm.speechReply(in: provider.configuration) : nil
         await inspectProviders()
         refreshConnectionStatuses()
         readLocalOnly()

@@ -7,7 +7,11 @@ import VersaillesRuntime
 
 extension WindowsSessionAssembly {
     /// The router of one session: the grammar, the models that answer (`+Providers`) and what only the screen knows (`+Screen`).
-    func makeRouter(registry: ProviderRegistry, keepFastPath: Bool = true) async -> any TurnRouter {
+    func makeRouter(registry: ProviderRegistry) async -> any TurnRouter {
+        await makeRouterWithFastPath(registry: registry, keepFastPath: true).router
+    }
+
+    func makeRouterWithFastPath(registry: ProviderRegistry, keepFastPath: Bool) async -> (router: any TurnRouter, fastPath: FastPathEngine) {
         let applications = namedApplications()
         let fastPath = makeFastPath(over: applications)
         if keepFastPath { stateLock.withLock { self.fastPath = fastPath } }
@@ -45,6 +49,6 @@ extension WindowsSessionAssembly {
         engine.onOrdinalGiveUp = { report in WindowsTrace.log(report.logLine) }
         engine.onStageText = { stage, text in ShortcutTrace.transcripts.record(stage, text) }
         // The session, and its router with it, goes from one request to the next.
-        return InvokedRouter(engine: engine, agent: agentIdentity(), isOfOnePress: false, log: { WindowsTrace.log($0) })
+        return (InvokedRouter(engine: engine, agent: agentIdentity(), isOfOnePress: false, log: { WindowsTrace.log($0) }), fastPath)
     }
 }

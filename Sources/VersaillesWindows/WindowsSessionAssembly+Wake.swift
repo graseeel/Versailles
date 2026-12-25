@@ -347,7 +347,7 @@ extension WindowsSessionAssembly {
             guard let self else { return }
             let previous = self.installJudgedSession(current, called: built.called, fastPath: built.fastPath)
             if let previous { Task { await previous.stop(quietly: true) } }
-            Task { await self.follow(current, over: stream) }
+            Task { await self.follow(current, afterForwardingFrom: stream) }
             self.hear(current)
             wake?.controller?.wordsInDoubtTaken()
         }, stop: { await current.stop(quietly: true) })

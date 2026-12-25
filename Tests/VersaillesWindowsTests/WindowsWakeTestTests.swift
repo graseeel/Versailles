@@ -114,6 +114,11 @@ private final class WakeTestState: @unchecked Sendable {
 
         state.setSnapshot(WindowsWakeTestSnapshot(downloadProgress: 0.5))
         while await !page.lines.contains(.progress(50)), !Task.isCancelled { try await Task.sleep(for: .milliseconds(20)) }
+        // The window draws a bar only right under the words of its row.
+        let downloading = WakeSettingsText.downloading(0.5, preferredLanguages: ["pt-BR"], on: .windows)
+        let lines = await page.lines
+        let bar = try #require(lines.firstIndex(of: .progress(50)))
+        #expect(lines[bar - 1] == .row(downloading))
         #expect(await !page.lines.contains(.button("wake.retry", "Tentar de novo")))
 
         state.setSnapshot(WindowsWakeTestSnapshot(unavailability: .microphonePermission))

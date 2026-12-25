@@ -392,8 +392,7 @@ extension WindowsSettings {
     private var wakeTroubleLines: [SettingsLine] {
         let wake = hearing.wakeTest
         if let progress = wake.downloadProgress {
-            return [.row(""), .status(.plain, WakeSettingsText.downloading(progress, preferredLanguages: languages, on: .windows)),
-                    .progress(Int(progress * 100))]
+            return [.row(WakeSettingsText.downloading(progress, preferredLanguages: languages, on: .windows)), .progress(Int(progress * 100))]
         }
         if let problem = wake.downloadProblem {
             return [.row(""), .status(.bad, WakeSettingsText.downloadProblem(problem, preferredLanguages: languages, on: .windows)),

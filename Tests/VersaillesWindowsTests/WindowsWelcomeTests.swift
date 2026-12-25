@@ -144,6 +144,14 @@ import WinSDK
         #expect(footerButton("welcome.skip", in: lines) == nil)
         #expect(footerButton("welcome.close", in: lines)?.enabled == true)
         #expect(lines.contains { if case .scene(.completion, _, _) = $0 { true } else { false } })
+        let completionDetail = lines.compactMap { line -> String? in
+            if case let .setup(7, _, _, _, _, _, detail) = line { detail } else { nil }
+        }.first ?? ""
+        if language == "pt-BR" {
+            #expect(completionDetail.contains("relógio") && completionDetail.contains("^") && completionDetail.contains("arrast"))
+        } else {
+            #expect(completionDetail.contains("clock") && completionDetail.contains("^") && completionDetail.contains("drag"))
+        }
         await checkCleanCopy("step 7")
     }
 

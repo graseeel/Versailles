@@ -310,6 +310,11 @@ extension WindowsPillTests {
         try await shot("10-resposta", pill)
         await overlay.show(state: .interrupted, detail: say("Qual arquivo você quer que eu abra?", "Which file do you want me to open?"))
         try await shot("11-pergunta", pill)
+        // Why the microphone closed by itself.
+        await overlay.show(state: .interrupted, detail: SpokenMessages.heardNoRequest(preferredLanguages: [say("pt-BR", "en-US")]))
+        try await shot("11b-ninguem-falou", pill)
+        await overlay.show(state: .interrupted, detail: SpokenMessages.transcriptionSilent(preferredLanguages: [say("pt-BR", "en-US")]))
+        try await shot("11c-sem-transcricao", pill)
         await overlay.hide()
         try await Task.sleep(for: .milliseconds(600))
 

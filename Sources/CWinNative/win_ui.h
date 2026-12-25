@@ -16,6 +16,8 @@ void fire(int actionId, const char* payload = "");
 const wchar_t* say(const wchar_t* portuguese, const wchar_t* english);
 // A window nobody sees, to receive messages.
 HWND hiddenWindow(const wchar_t* className, WNDPROC procedure);
+// Shows a window of this process in front and with the keyboard, retrying when Windows initially keeps it behind.
+void activate(HWND window);
 
 // The bar where the person speaks or types.
 void showBar();

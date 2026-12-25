@@ -421,20 +421,46 @@ struct RequestIntent {
         guard others.allSatisfy({ $0.isDisjoint(with: said) }), !Self.saysAll(said) else { return nil }
         // "Joga no lixo" is to delete it, and "apaga a do lixo" says where it is.
         if ActionVerbs.delete.contains(verb), !Self.trashWords.union(["bin"]).isDisjoint(with: said) { return nil }
-        var name = Self.telling(said).filter { !Self.courtesies.contains($0) && !Self.goingAway.contains($0) && !Self.selected.contains($0) && !Self.called.contains($0) }
+        guard !hasAnotherThing(after: own[0]) else { return nil }
+        var name = Self.naming(what: said)
         var called = name.first.flatMap(AskedDeletion.Kind.called)
         if called != nil { name.removeFirst() } else if name.count > 1, let last = name.last.flatMap(AskedDeletion.Kind.called) {
             // "The groceries note".
             called = last
             name.removeLast()
         }
-        guard name.isEmpty else { return .init(kind: called, name: name, said: said) }
+        // "Ela" is what was just spoken of.
+        let isPointedAt = !Self.pointing.subtracting(["ele", "ela", "it"]).isDisjoint(with: said)
+        guard name.isEmpty else { return .init(kind: called, name: name, said: said, points: isPointedAt) }
         // "Aquela" is some other one, seen or spoken of before.
         guard Set(["aquele", "aquela", "aquilo"]).isDisjoint(with: said) else { return nil }
         // "Apaga uma nota", "delete a note": any of them. In Portuguese that "a" is "the".
         let isAnyOne = said.contains { ["um", "uma", "algum", "alguma", "an", "some", "any"].contains($0) } || said.contains("a") && Self.inEnglish.contains(verb)
         let points = !Self.pointing.isDisjoint(with: said) || !Self.selected.isDisjoint(with: said)
-        return points || called != nil && !isAnyOne ? .init(kind: called, name: [], said: said) : nil
+        return points || called != nil && !isAnyOne ? .init(kind: called, name: [], said: said, points: isPointedAt) : nil
+    }
+
+    /// "Essa nota e a do mercado" are two, and so are "a nota do mercado e a do dentista": what comes after the thing has an article of its own, or
+    /// names one when the thing had no name. "Pão e leite" is one name, and "essa nota aí do mercado" one note.
+    private func hasAnotherThing(after verb: Int) -> Bool {
+        var thing: [String]?
+        for index in clauses.indices.dropFirst(verb) {
+            let said = index == verb ? Array(clauses[index].afterHead) : clauses[index].tokens, own = Self.naming(what: said)
+            guard let first = thing else {
+                if !own.isEmpty || !Self.pointing.isDisjoint(with: said) { thing = own }
+                continue
+            }
+            guard !own.isEmpty, let opening = said.first, !Self.endingTheObject.contains(opening) else { continue }
+            if Self.determiners.contains(opening) { return true }
+            // "E-mail" is two words, and comes in two clauses.
+            if first.isEmpty { thing = own } else if first.allSatisfy({ AskedDeletion.Kind.called($0) != nil }) { return true }
+        }
+        return false
+    }
+
+    /// The words of an order that say what it is about.
+    private static func naming(what said: [String]) -> [String] {
+        telling(said).filter { !courtesies.contains($0) && !goingAway.contains($0) && !selected.contains($0) && !called.contains($0) }
     }
 
     /// The words ask to delete all there is: "apaga tudo", "apaga todas as notas". Not all of what they point at ("tudo isso", "all of these").

@@ -32,6 +32,23 @@ struct AXMenuCommandTests {
         AXMenuCommand.press(titles: titles, in: bar, isPastDeadline: { pastDeadline })
     }
 
+    @Test("whoever was told that nothing was pressed is right, and stays right") func pressOrTimeout() {
+        let late = AXMenuCommand.PressOrTimeout()
+        #expect(late.timeIsUp() == .notPressed)
+        #expect(!late.press())
+        let first = AXMenuCommand.PressOrTimeout()
+        #expect(first.press())
+        #expect(first.timeIsUp() == .unconfirmed)
+    }
+
+    @Test("a command found once the time was up is not pressed") func foundTooLate() {
+        let bar = FakeBar([[], [.init(title: "Apagar")]]), turn = AXMenuCommand.PressOrTimeout()
+        _ = turn.timeIsUp()
+        let search = AXMenuCommand.press(titles: ["apagar"], in: bar, isPastDeadline: { false }, mayPress: turn.press)
+        #expect(search.result == .notPressed && search.reason == .timedOut)
+        #expect(bar.pressed.isEmpty)
+    }
+
     @Test func pressesTheItemByItsPortugueseTitle() {
         let bar = FakeBar([
             [.init(title: "Sobre este Mac")],

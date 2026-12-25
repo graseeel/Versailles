@@ -566,6 +566,9 @@ public struct ActionStep: Hashable, Codable, Sendable {
     /// The words name another text than the one the assistant wrote there: "traduz a lista", of a poem. Set by the loop, never decoded, as
     /// above. It only adds a question.
     public var isOfAnotherText: Bool = false
+    /// The item this step deletes, to be looked at again right before it goes: another one there, or another one chosen, and nothing is sent.
+    /// Set by the loop, never decoded, as above. It only refuses.
+    public var deletedItem: AskedDeletion.Item?
 
     /// What this step takes out of a field, and what it puts in its place: a whole text of the assistant's, or the one stretch that changes
     /// in a text of the person's (`TextChange.difference`). Nil when it takes nothing away, as when a correction found nothing wrong.

@@ -155,18 +155,20 @@ std::string runtimeIdString(IUIAutomationElement* element, bool cached = false) 
     SAFEARRAY* array = value.parray;
     value.parray = nullptr;
     VariantClear(&value);
+    // The identifier comes from another program: one dimension, a sane count, read from the first element.
     long lower = 0;
     long upper = -1;
-    SafeArrayGetLBound(array, 1, &lower);
-    SafeArrayGetUBound(array, 1, &upper);
     std::string out;
-    LONG* data = nullptr;
-    if (SUCCEEDED(SafeArrayAccessData(array, reinterpret_cast<void**>(&data))) && data) {
-        for (long i = lower; i <= upper; ++i) {
-            if (!out.empty()) out += ",";
-            out += std::to_string(data[i]);
+    if (SafeArrayGetDim(array) == 1 && SUCCEEDED(SafeArrayGetLBound(array, 1, &lower))
+        && SUCCEEDED(SafeArrayGetUBound(array, 1, &upper)) && upper >= lower && upper - lower < 4096) {
+        LONG* data = nullptr;
+        if (SUCCEEDED(SafeArrayAccessData(array, reinterpret_cast<void**>(&data))) && data) {
+            for (long i = 0; i <= upper - lower; ++i) {
+                if (!out.empty()) out += ",";
+                out += std::to_string(data[i]);
+            }
+            SafeArrayUnaccessData(array);
         }
-        SafeArrayUnaccessData(array);
     }
     SafeArrayDestroy(array);
     return out;
@@ -497,15 +499,26 @@ bool cachedRect(IUIAutomationElement* element, RECT& out) {
     SAFEARRAY* array = value.parray;
     value.parray = nullptr;
     VariantClear(&value);
+    // The measures come from another program: exactly four, finite, and inside the range a RECT can hold.
     bool ok = false;
-    DOUBLE* data = nullptr;
-    if (SUCCEEDED(SafeArrayAccessData(array, reinterpret_cast<void**>(&data))) && data) {
-        out.left = static_cast<LONG>(std::floor(data[0]));
-        out.top = static_cast<LONG>(std::floor(data[1]));
-        out.right = out.left + static_cast<LONG>(std::floor(data[2]));
-        out.bottom = out.top + static_cast<LONG>(std::floor(data[3]));
-        ok = true;
-        SafeArrayUnaccessData(array);
+    long lower = 0, upper = -1;
+    if (SafeArrayGetDim(array) == 1 && SUCCEEDED(SafeArrayGetLBound(array, 1, &lower))
+        && SUCCEEDED(SafeArrayGetUBound(array, 1, &upper)) && upper - lower == 3) {
+        DOUBLE* data = nullptr;
+        if (SUCCEEDED(SafeArrayAccessData(array, reinterpret_cast<void**>(&data))) && data) {
+            const double left = data[0], top = data[1], width = data[2], height = data[3];
+            const double limit = 1000000.0;
+            if (std::isfinite(left) && std::isfinite(top) && std::isfinite(width) && std::isfinite(height)
+                && width >= 0 && height >= 0 && std::abs(left) <= limit && std::abs(top) <= limit
+                && width <= 2 * limit && height <= 2 * limit) {
+                out.left = static_cast<LONG>(std::floor(left));
+                out.top = static_cast<LONG>(std::floor(top));
+                out.right = static_cast<LONG>(std::floor(left + width));
+                out.bottom = static_cast<LONG>(std::floor(top + height));
+                ok = true;
+            }
+            SafeArrayUnaccessData(array);
+        }
     }
     SafeArrayDestroy(array);
     return ok;
@@ -1881,6 +1894,9 @@ char* versailles_uia_page_address(uintptr_t hwnd) {
     }
 }
 
+// How many password fields were written, or -1 when they could not be checked: a program that does not answer, a
+// read that fails, or a field with no usable position. Zero is a checked window with no password fields. The three
+// answers differ in what the caller may show: only a complete read may leave the window unpainted.
 int versailles_uia_password_rects(uintptr_t hwnd, double* rects, int capacity) {
     try {
         IUIAutomation* uia = sharedUIA();
@@ -1891,18 +1907,22 @@ int versailles_uia_password_rects(uintptr_t hwnd, double* rects, int capacity) {
         VARIANT yes;
         yes.vt = VT_BOOL;
         yes.boolVal = VARIANT_TRUE;
-        // Windows answers for a program that stopped answering only after a long wait.
-        if (IsHungAppWindow(reinterpret_cast<HWND>(hwnd)) || !windowElement(uia, hwnd, root)
+        // Windows answers for a program that stopped answering only after a long wait: one that hung is not asked,
+        // it is reported unchecked and covered whole, without holding the picture up.
+        if (!uia || !rects || capacity < 0 || IsHungAppWindow(reinterpret_cast<HWND>(hwnd)) || !windowElement(uia, hwnd, root)
             || FAILED(uia->CreateCacheRequest(cache.out())) || FAILED(cache->AddProperty(UIA_BoundingRectanglePropertyId))
-            || FAILED(uia->CreatePropertyCondition(UIA_IsPasswordPropertyId, yes, isPassword.out()))) return 0;
+            || FAILED(uia->CreatePropertyCondition(UIA_IsPasswordPropertyId, yes, isPassword.out()))) return -1;
         const auto turn = rowsTurn(root.get());
-        if (FAILED(root->FindAllBuildCache(TreeScope_Descendants, isPassword.get(), cache.get(), fields.out())) || !fields) return 0;
+        if (FAILED(root->FindAllBuildCache(TreeScope_Descendants, isPassword.get(), cache.get(), fields.out())) || !fields) return -1;
         int length = 0, count = 0;
-        fields->get_Length(&length);
+        if (FAILED(fields->get_Length(&length)) || length < 0) return -1;
         for (int i = 0; i < length && count < capacity; ++i) {
             ComPtr<IUIAutomationElement> field;
             RECT rect{};
-            if (FAILED(fields->GetElement(i, field.out())) || !cachedRect(field.get(), rect) || rect.right <= rect.left || rect.bottom <= rect.top) continue;
+            // A field whose position cannot be trusted makes the whole read unchecked: skipping it could leave a
+            // secret showing.
+            if (FAILED(fields->GetElement(i, field.out())) || !field || !cachedRect(field.get(), rect)
+                || rect.right <= rect.left || rect.bottom <= rect.top) return -1;
             double* out = rects + 4 * count++;
             out[0] = rect.left;
             out[1] = rect.top;
@@ -1911,7 +1931,7 @@ int versailles_uia_password_rects(uintptr_t hwnd, double* rects, int capacity) {
         }
         return count;
     } catch (...) {
-        return 0;
+        return -1;
     }
 }
 

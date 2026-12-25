@@ -37,6 +37,8 @@ final class WindowsWakeState {
     private(set) var windowIsOpen = false
     var windowEnds: ContinuousClock.Instant?
     private var isSpoken = false
+    /// To tell one that began while the listening for the window after the one before was on its way.
+    private var requestsStarted = 0
     private var isWatching = false
 
     /// `windowChanged`: what is shown of it.
@@ -89,6 +91,7 @@ final class WindowsWakeState {
         earlyCall.taken()
         inDoubt.leave()
         guard let controller else { return }
+        requestsStarted += 1
         isSpoken = opensMicrophone
         controller.requestStarted(opensMicrophone: opensMicrophone)
     }
@@ -106,6 +109,10 @@ final class WindowsWakeState {
             updateKeyWatching(true)
             controller.apply(lent)
             watchForTrouble()
+            // Told of the end before anybody listens, the controller opens no window.
+            let request = requestsStarted
+            await controller.settled()
+            guard request == requestsStarted else { return }
         }
         controller.requestEnded(madeRequest: goesOn)
         if goesOn, isSpoken, chosen.followUpEnabled, !hears { await tellHow() }

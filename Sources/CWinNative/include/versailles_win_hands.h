@@ -6,6 +6,8 @@
 #ifndef VERSAILLES_WIN_HANDS_H
 #define VERSAILLES_WIN_HANDS_H
 
+#include <stdint.h>
+
 #ifdef __cplusplus
 extern "C" {
 #endif
@@ -29,6 +31,11 @@ int versailles_win_window_is_in_another_desktop(void* window);
 int versailles_win_explorer_has_no_bin(void* window);
 // The same of one file or folder: a USB stick, a folder of the network, and a disk told to keep nothing.
 int versailles_win_path_has_no_bin(const char* path_utf8);
+// The classic menu bar of a window, as UTF-8 JSON (release with versailles_win_free), or NULL when it has none.
+// Each top menu has its direct items: title, enabled, command id, and the Ctrl+letter of its accelerator, if any.
+char* versailles_win_menu_bar(void* window);
+// Posts WM_COMMAND with this item id to the window. 0 sent, 1 no window, 2 refused before sending, 3 unclear after sending.
+int versailles_win_press_menu_command(void* window, uint32_t command);
 
 #ifdef __cplusplus
 }

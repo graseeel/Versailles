@@ -3,6 +3,7 @@ import Testing
 import VersaillesCore
 import VersaillesPlatform
 import CWinNative
+import VersaillesRuntime
 import WinSDK
 @testable import VersaillesWindows
 
@@ -231,6 +232,24 @@ extension WindowsPillTests {
         #expect(place.left < 40 && place.right <= mid + 40, "left \(place.left) right \(place.right) mid \(mid)")
         try await apps.perform(.hideApp, in: own)
         #expect(await window.settles { IsIconic(window.window) })
+    }
+
+    @Test(.enabled(if: TouchedWindow.hasScreen, "there is no desktop to touch"))
+    func theClassicMenuIsReadWithoutOpeningIt() async throws {
+        let opened = try await apps.open(application: "Notepad")
+        defer {
+            for window in applicationWindows() where window.pid == opened.pid {
+                PostMessageW(window.handle, UINT(WM_CLOSE), 0, 0)
+            }
+        }
+        let window = try #require(largestVisibleWindow(pid: opened.pid))
+        #expect(await WindowsApplicationController.bringForward(window.handle))
+        let menus = try #require(WindowsMenuCommand.readClassic(opened))
+        let items = menus.flatMap { $0.items }
+        let new = try #require(items.first { ["novo", "new"].contains(ScreenIntentResolver.normalizedName($0.title)) })
+        #expect(new.enabled)
+        #expect(new.command > 0)
+        #expect(new.accelerator?.contains("N") == true)
     }
 
     /// "Volta pro Bloco de Notas" and "fecha o Bloco de Notas" used to open another window and leave the work behind.

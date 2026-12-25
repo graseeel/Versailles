@@ -11,6 +11,10 @@
 #include <atomic>
 #include <chrono>
 #include <cmath>
+#include <cstdlib>
+#include <cstring>
+#include <string>
+#include <vector>
 
 namespace {
 
@@ -164,6 +168,91 @@ DWORD WINAPI hookThreadProc(LPVOID param) {
     return 0;
 }
 
+std::string menuUtf8(const wchar_t* text) {
+    if (!text) return "";
+    const int needed = WideCharToMultiByte(CP_UTF8, 0, text, -1, nullptr, 0, nullptr, nullptr);
+    if (needed <= 1) return "";
+    std::vector<char> buffer(static_cast<size_t>(needed), '\0');
+    if (WideCharToMultiByte(CP_UTF8, 0, text, -1, buffer.data(), needed, nullptr, nullptr) <= 0) return "";
+    return std::string(buffer.data());
+}
+
+std::string menuJson(const std::string& text) {
+    std::string out = "\"";
+    for (const unsigned char c : text) {
+        switch (c) {
+            case '\"': out += "\\\""; break;
+            case '\\': out += "\\\\"; break;
+            case '\n': out += "\\n"; break;
+            case '\r': out += "\\r"; break;
+            case '\t': out += "\\t"; break;
+            default:
+                if (c < 0x20) {
+                    char escaped[7];
+                    snprintf(escaped, sizeof(escaped), "\\u%04x", c);
+                    out += escaped;
+                } else {
+                    out += static_cast<char>(c);
+                }
+        }
+    }
+    return out + "\"";
+}
+
+struct MenuItemJSON {
+    std::wstring title;
+    std::wstring accelerator;
+    UINT command = 0;
+    bool enabled = false;
+    HMENU submenu = nullptr;
+};
+
+std::vector<MenuItemJSON> menuItems(HMENU menu) {
+    std::vector<MenuItemJSON> items;
+    const int count = GetMenuItemCount(menu);
+    for (int index = 0; index < count; ++index) {
+        wchar_t text[512] = {};
+        MENUITEMINFOW info{};
+        info.cbSize = sizeof(info);
+        info.fMask = MIIM_ID | MIIM_STATE | MIIM_SUBMENU | MIIM_STRING;
+        info.dwTypeData = text;
+        info.cch = ARRAYSIZE(text);
+        if (!GetMenuItemInfoW(menu, index, TRUE, &info)) continue;
+        MenuItemJSON item;
+        const std::wstring all = text;
+        const size_t tab = all.find(L'\t');
+        item.title = all.substr(0, tab);
+        if (tab != std::wstring::npos) item.accelerator = all.substr(tab + 1);
+        item.command = info.wID;
+        item.enabled = (info.fState & (MFS_DISABLED | MFS_GRAYED)) == 0;
+        item.submenu = info.hSubMenu;
+        items.push_back(item);
+    }
+    return items;
+}
+
+std::string menuItemsJson(HMENU menu, int depth = 0) {
+    std::string out = "[";
+    bool first = true;
+    for (const auto& item : menuItems(menu)) {
+        if (!first) out += ",";
+        first = false;
+        out += "{\"title\":" + menuJson(menuUtf8(item.title.c_str()));
+        out += ",\"enabled\":" + std::string(item.enabled ? "true" : "false");
+        out += ",\"command\":" + std::to_string(item.command);
+        if (!item.accelerator.empty()) out += ",\"accelerator\":" + menuJson(menuUtf8(item.accelerator.c_str()));
+        if (item.submenu && depth < 8) out += ",\"items\":" + menuItemsJson(item.submenu, depth + 1);
+        out += "}";
+    }
+    return out + "]";
+}
+
+char* menuJsonCopy(const std::string& text) {
+    char* copy = static_cast<char*>(std::malloc(text.size() + 1));
+    if (copy) std::memcpy(copy, text.c_str(), text.size() + 1);
+    return copy;
+}
+
 } // namespace
 
 extern "C" {
@@ -212,6 +301,40 @@ void versailles_win_hooks_stop(void* handle) {
 
 int versailles_win_hooks_held_modifiers(void) {
     return g_keyboardHooks.load() > 0 ? g_heldModifiers.load() : -1;
+}
+
+char* versailles_win_menu_bar(void* window) {
+    try {
+        const HWND hwnd = static_cast<HWND>(window);
+        if (!hwnd || !IsWindow(hwnd)) return nullptr;
+        const HMENU bar = GetMenu(hwnd);
+        if (!bar) return nullptr;
+        std::string out = "[";
+        const int count = GetMenuItemCount(bar);
+        for (int index = 0; index < count; ++index) {
+            wchar_t title[512] = {};
+            MENUITEMINFOW info{};
+            info.cbSize = sizeof(info);
+            info.fMask = MIIM_SUBMENU | MIIM_STRING;
+            info.dwTypeData = title;
+            info.cch = ARRAYSIZE(title);
+            if (!GetMenuItemInfoW(bar, index, TRUE, &info)) continue;
+            if (index > 0) out += ",";
+            out += "{\"title\":" + menuJson(menuUtf8(title));
+            if (info.hSubMenu) out += ",\"items\":" + menuItemsJson(info.hSubMenu);
+            out += "}";
+        }
+        return menuJsonCopy(out + "]");
+    } catch (...) {
+        return nullptr;
+    }
+}
+
+int versailles_win_press_menu_command(void* window, uint32_t command) {
+    const HWND hwnd = static_cast<HWND>(window);
+    if (!hwnd || !IsWindow(hwnd)) return 1;
+    if (command == 0 || command >= 0xFFFF) return 2;
+    return PostMessageW(hwnd, WM_COMMAND, MAKEWPARAM(command, 0), 0) ? 0 : 3;
 }
 
 } // extern "C"

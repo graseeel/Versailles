@@ -15,7 +15,7 @@ struct LaidOutTextTests {
         ("Põe um embaixo do outro.", "pt-BR", list, "Lista de compras:\narroz\nfeijão\nleite"), ("um por linha", "pt-BR", "arroz, feijão e leite", "arroz\nfeijão\nleite"),
         ("Coloca em ordem alfabética.", "pt-BR", "Compras:\n- leite\n- arroz\n- café", "Compras:\n- arroz\n- café\n- leite"), ("numera os itens", "pt-BR", "Compras:\nleite\narroz", "Compras:\n1. leite\n2. arroz"),
         ("Tudo em maiúscula.", "pt-BR", "Reunião na sexta às dez.", "REUNIÃO NA SEXTA ÀS DEZ."), ("junta tudo numa linha só", "pt-BR", "leite\narroz\ncafé", "leite, arroz, café"),
-        ("Put one under the other.", "en-US", "To buy: rice, beans, and milk.", "To buy:\nrice\nbeans\nmilk"), ("sort it alphabetically", "en-US", "milk\nbeans\nrice", "beans\nmilk\nrice"),
+        ("Put one under the other.", "en-US", "To buy: rice, beans, and milk.", "To buy:\nrice\nbeans\nmilk"), ("sort it alphabetically", "en-US", "- milk\n- beans\n- rice", "- beans\n- milk\n- rice"),
     ])
     func isLaidOutAtOnce(_ said: String, _ locale: String, _ text: String, _ wanted: String) async {
         let editor = EditorOnScreen(text, corrections: .none), desk = Desk(editor, plans: Self.shut)

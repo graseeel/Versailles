@@ -2945,8 +2945,8 @@ public actor SessionCoordinator {
                 for (asked, text) in readings
                 where await write(asked, about: text, transcript: transcript, turnID: turnID, turnDeadline: turnDeadline,
                                   executedSteps: &executedSteps, generation: generation) { return }
-                // "Versailles, agora em inglês", with no text to change: the name was only talked about.
-                if transcript.origin == .wakePhrase, CalledByName.saysOnlyHow(transcript.text, paused: true) {
+                // "Versailles, agora em inglês", with no text to change, nor a draft in view: the name was only talked about.
+                if transcript.origin == .wakePhrase, CalledByName.saysOnlyHow(transcript.text, paused: true), WritingPlan.drafts(on: currentObservation).isEmpty {
                     diagnose("set aside reason=noTextToChange")
                     await dependencies.router.cancelSpeculation()
                     return await endUnaddressed(refused: false, generation: generation)
@@ -9223,7 +9223,9 @@ public actor SessionCoordinator {
     private func whatIsAskedOfTheirText(_ transcript: Transcript) -> WritingRequest? {
         guard mayBeAboutAText(transcript) else { return nil }
         let engine = FastPathEngine(appResolver: applicationResolver)
-        guard let asked = engine.writing(in: transcript.text, afterText: true) else { return engine.addition(in: transcript.text) }
+        guard let asked = engine.writing(in: transcript.text, afterText: true) else {
+            return engine.addition(in: transcript.text, after: turnEarlier.last.flatMap { $0.text == nil ? nil : $0.said })
+        }
         return (asked.isOfAText || asked.isOfAPart && asked.swapped != nil) && (asked.kind == .remake || asked.kind == .goOn) ? asked : nil
     }
 
@@ -9273,10 +9275,12 @@ public actor SessionCoordinator {
         let toChange = asked.kind == .remake && !asked.isOfAPart ? text?.belowItsTitle ?? text : text
         var plan = WritingPlan(asked, about: toChange, on: currentObservation), isTheirs = false
         if let field, let there, let snapshot = currentObservation?.snapshot, let own = WritingPlan(asked, over: there, after: text, in: field, on: snapshot) {
-            (plan, isTheirs) = (own, true)
+            // One more thing in a list the assistant wrote, which stays its own.
+            if case .type(_, .replacing) = own { isTheirs = false } else { isTheirs = true }
+            plan = own
         }
         // What is there is no list: "bota macarrão no final" is done as any other request.
-        if asked.added != nil, !isTheirs || plan == .asUsual { return false }
+        if asked.added != nil, plan == .asUsual { return false }
         // In that shape already.
         if case let .type(new, place) = plan, let old = place.givesWay, TextChange.difference(from: old, to: new) == nil {
             await dependencies.router.cancelSpeculation()
@@ -9361,7 +9365,7 @@ public actor SessionCoordinator {
     private func askToChange(
         _ asked: WritingRequest, transcript: Transcript, turnDeadline: ContinuousClock.Instant, executedSteps: inout Int, generation: UInt64
     ) async -> Bool {
-        guard asked.kind == .remake, asked.isOfAText, asked.layout == nil, let snapshot = currentObservation?.snapshot else { return false }
+        guard asked.kind == .remake, asked.isOfAText, let snapshot = currentObservation?.snapshot else { return false }
         let mayBeOfAPage = asked.mayBeOf == .page
         var hint = WritingPlan.hint()
         if asked.isOfAPart {
@@ -9372,9 +9376,10 @@ public actor SessionCoordinator {
             guard asked.isWhole, WritingPlan.editor(on: currentObservation, named: nil).map(WritingPlan.isEmpty) != false else { return false }
             if let draft = WritingPlan.onlyDraft(on: currentObservation), !(mayBeOfAPage && WritingPlan.hasMoreToRead(snapshot, besides: draft)) {
                 // One with a secret in it is read by no model.
-                guard let there = await dependencies.executor.text(in: draft), asked.fits(there.whole, askedAs: ""), WritingPlan.isFreeToLeave(there.whole) else { return false }
+                guard let there = await dependencies.executor.text(in: draft), asked.fits(there.whole, askedAs: ""), asked.layout?.fits(there.whole) != false,
+                      WritingPlan.isFreeToLeave(there.whole) else { return false }
                 hint = WritingPlan.hint(toChange: there.whole, in: draft)
-            } else if mayBeOfAPage {
+            } else if mayBeOfAPage || asked.layout != nil {
                 return false
             }
         }

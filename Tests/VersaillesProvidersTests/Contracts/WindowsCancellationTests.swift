@@ -170,22 +170,42 @@ func windowsCancellationRacesCompletion() async throws {
     #expect(server.recordedRequests.first?.headers["user-agent"] == "test")
 }
 
-/// Explicit opt-in for the Windows machine. Never sends app data.
-@Test(.enabled(if: ProcessInfo.processInfo.environment["VERSAILLES_TEST_PUBLIC_STREAM"] == "1"))
-func windowsPublicStream() async throws {
-    let url = try #require(URL(string: "https://speed.cloudflare.com/__down?bytes=131072"))
-    let transport = URLSessionTransport(keepAlive: nil)
+/// Explicit opt-in for the Windows machine. Never sends app data, not even its name.
+@Test(.enabled(if: ProcessInfo.processInfo.environment["VERSAILLES_TEST_PUBLIC_STREAM"] == "1"), arguments: [
+    ("https://speed.cloudflare.com/__down?bytes=131072", 131_072, Duration.zero),
+    // One byte every half second for three seconds: the first one cannot wait for the last.
+    ("https://httpbin.org/drip?duration=3&numbytes=6&delay=0", 6, .seconds(1.5)),
+])
+func windowsPublicStream(address: String, bytes: Int, spread: Duration) async throws {
+    let url = try #require(URL(string: address))
+    let request = HTTPRequest(url: url, headers: ["User-Agent": "test"], timeout: .seconds(15))
     var count = 0
     var total = 0
     let start = ContinuousClock.now
     var first: Duration?
-    for try await piece in transport.stream(HTTPRequest(url: url, timeout: .seconds(15))) {
+    for try await piece in URLSessionTransport(keepAlive: nil).stream(request) {
         first = first ?? start.duration(to: .now)
         count += 1
         total += piece.count
     }
-    #expect(total == 131_072)
+    let all = start.duration(to: .now)
+    print("Public stream: \(count) pieces, \(total) bytes, first after \(first ?? all), all after \(all)")
+    #expect(total == bytes)
     #expect(count > 1)
-    print("Public stream: \(count) chunks, \(total) bytes, first after \(first ?? .zero), all after \(start.duration(to: .now))")
+    #expect(all - (first ?? all) >= spread)
+}
+
+/// A picture or a voice is more than the 64 KB that HTTP/2 lets go before the server answers. Foundation never finished
+/// sending it on a connection just opened.
+@Test(.enabled(if: ProcessInfo.processInfo.environment["VERSAILLES_TEST_PUBLIC_STREAM"] == "1"))
+func windowsSendsALargeBodyOverHTTP2OnAColdConnection() async throws {
+    let request = HTTPRequest(url: try #require(URL(string: "https://httpbin.org/post")), method: "POST",
+                              headers: ["User-Agent": "test", "Content-Type": "text/plain"],
+                              body: Data(repeating: 65, count: 200_000), timeout: .seconds(20))
+    let start = ContinuousClock.now
+    let response = try await URLSessionTransport(keepAlive: nil).send(request)
+    print("Public body: 200000 bytes answered \(response.statusCode) after \(start.duration(to: .now))")
+    #expect(response.statusCode == 200)
+    #expect(response.body.count > 200_000, "the server repeats what it got")
 }
 #endif

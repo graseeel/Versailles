@@ -122,6 +122,14 @@ final class CalledVoiceIO: VoiceIO, @unchecked Sendable {
     /// The question that was on the screen when `heard` came. Asked once.
     func question(of heard: Transcript) -> UUID? { lock.withLock { saidTo.removeValue(forKey: heard.id) } }
     var listensFor: Reason { lock.withLock { reason } }
+    /// How long after the microphone opened the sound of the computer goes down; nil, it stays as it is. Only for who holds the shortcut,
+    /// which by then is no tap, and for who called by name: any other microphone waits with nobody speaking most of the time.
+    var lowersTheSound: Duration? {
+        lock.withLock {
+            guard case let .request(held) = reason else { return nil }
+            return held ? ShortcutHold.tapLimit : origin == .wakePhrase ? .zero : nil
+        }
+    }
 
     var isConversing: Bool { lock.withLock { conversing } }
     var isOpen: Bool { lock.withLock { open } }

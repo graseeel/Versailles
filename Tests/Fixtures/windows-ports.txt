@@ -67,10 +67,6 @@ OpenTabsReading: T48
 TabSearchSurface: T48
 
 [5 sound]
-The microphone goes through the music filter: V39d
-SessionCoordinator.Dependencies.measureVoice: V37
-Transcript.measured: V40
-VoiceInTheRoom: V40
 
 [6 recognizer]
 SpeechPrewarming: V49

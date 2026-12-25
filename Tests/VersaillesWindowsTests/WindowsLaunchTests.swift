@@ -179,4 +179,19 @@ import WinSDK
         }
         #expect(script.contains("{localappdata}\\{#MyAppName}'") && script.contains("#define MyAppName \"Versailles\""))
     }
+
+    @Test func theInstallerGoesStraightToInstallAndKeepsTheLicenseInTheApp() throws {
+        let project = URL(fileURLWithPath: #filePath).deletingLastPathComponent().deletingLastPathComponent().deletingLastPathComponent()
+        let script = try String(contentsOf: project.appendingPathComponent("scripts/installer.iss"), encoding: .utf8)
+        #expect(!script.contains("LicenseFile="))
+        #expect(script.contains("PageID = wpWelcome"))
+        #expect(script.contains("PageID = wpLicense"))
+        #expect(script.contains("PageID = wpSelectDir"))
+        #expect(script.contains("PageID = wpSelectProgramGroup"))
+        #expect(script.contains("PageID = wpSelectTasks"))
+        #expect(script.contains("DefaultDirName={localappdata}\\Programs\\{#MyAppName}"))
+        #expect(script.contains("Name: \"{autoprograms}\\{#MyAppName}\""))
+        let package = try String(contentsOf: project.appendingPathComponent("scripts/package-windows.ps1"), encoding: .utf8)
+        #expect(package.contains("Copy-Item (Join-Path $RepoRoot \"LICENSE\") (Join-Path $StageDir \"LICENSE\") -Force"))
+    }
 }

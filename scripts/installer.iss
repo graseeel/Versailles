@@ -48,7 +48,6 @@ OutputBaseFilename=Versailles-Setup-{#MyAppVersion}
 SetupIconFile={#RepoRoot}\Resources\AppIcon\AppIcon.ico
 UninstallDisplayIcon={app}\AppIcon.ico
 UninstallDisplayName={#MyAppName}
-LicenseFile={#RepoRoot}\LICENSE
 Compression={#MyCompression}
 SolidCompression=yes
 WizardStyle=modern
@@ -190,10 +189,11 @@ begin
   Result := ClosedTheApp or (ExpandConstant('{param:reopen|}') = '1');
 end;
 
-{ An update does not ask again what was answered. }
+{ The defaults are already right: install goes straight to the page with "Install". An update does not ask again either. }
 function ShouldSkipPage(PageID: Integer): Boolean;
 begin
-  Result := IsUpdate and ((PageID = wpLicense) or (PageID = wpSelectDir) or (PageID = wpSelectTasks));
+  Result := (PageID = wpWelcome) or (PageID = wpLicense) or (PageID = wpSelectDir)
+    or (PageID = wpSelectProgramGroup) or (PageID = wpSelectTasks);
 end;
 
 function UpdateReadyMemo(Space, NewLine, MemoUserInfoInfo, MemoDirInfo, MemoTypeInfo, MemoComponentsInfo, MemoGroupInfo, MemoTasksInfo: String): String;
@@ -222,8 +222,8 @@ end;
 
 procedure CurPageChanged(CurPageID: Integer);
 begin
-  { This is the first page of an update: there is no "Back" to click. }
-  if (CurPageID = wpReady) and IsUpdate then
+  { This is the first page: there is no "Back" to click. }
+  if CurPageID = wpReady then
     WizardForm.ReadyLabel.Caption := SetupMessage(msgReadyLabel2b);
   { Stopped halfway, an update would leave files of two versions, and neither opens. It takes seconds. }
   if (CurPageID = wpInstalling) and IsUpdate then

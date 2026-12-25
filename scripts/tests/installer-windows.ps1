@@ -52,6 +52,7 @@ public static class Win {
     [DllImport("user32.dll")] static extern bool PostMessageW(IntPtr window, uint message, IntPtr w, IntPtr l);
     [DllImport("user32.dll")] static extern bool IsWindowVisible(IntPtr window);
     [DllImport("user32.dll")] static extern bool IsWindowEnabled(IntPtr window);
+    [DllImport("user32.dll")] static extern IntPtr GetForegroundWindow();
     [DllImport("user32.dll")] static extern int GetDlgCtrlID(IntPtr window);
     [DllImport("user32.dll")] static extern IntPtr GetParent(IntPtr window);
     [DllImport("user32.dll", CharSet = CharSet.Unicode)] static extern IntPtr FindWindowW(string kind, string title);
@@ -67,6 +68,7 @@ public static class Win {
     public static IntPtr[] Shown(string kind) { return Of(each => EnumWindows(each, IntPtr.Zero), kind).ToArray(); }
     public static IntPtr[] Inside(IntPtr window, string kind) { return Of(each => EnumChildWindows(window, each, IntPtr.Zero), kind).ToArray(); }
     public static bool Exists(string kind) { return FindWindowW(kind, null) != IntPtr.Zero; }
+    public static bool IsFront(IntPtr window) { return window != IntPtr.Zero && GetForegroundWindow() == window; }
     public static string Text(IntPtr window) {
         var text = new StringBuilder(8192); IntPtr result;
         SendMessageTimeoutW(window, 0x000D, (IntPtr)8192, text, 2, 1000, out result);
@@ -118,6 +120,7 @@ function Get-App { Get-Process Versailles -ErrorAction SilentlyContinue | Where-
 function Test-IsOpen { [Win]::Exists("VersaillesTray") }
 function Get-Version { (Get-Content "$App\version.txt").Trim() }
 function Get-OnTheScreen { (@("VersaillesInvocationBar", "VersaillesSettingsWindow") | Where-Object { [Win]::Shown($_).Count }) -join " " }
+function Test-IsInFront([string]$kind) { [Win]::IsFront([Win]::Shown($kind) | Select-Object -First 1) }
 function Wait-ForTheApp { [bool](Wait-For { Test-IsOpen }) }
 # It decides what to show right after it opens.
 function Test-ShowsNothing { Start-Sleep -Milliseconds 1500; (Test-IsOpen) -and -not (Get-OnTheScreen) }
@@ -216,13 +219,16 @@ try {
     Start-Setup 1 "/LANG=brazilianportuguese /TASKS=desktopicon,autostart" | Out-Null
     $pages = @(Step-Through "install")
     Say "       pages: $($pages.Count)"
-    Check "opens at the end and shows what is missing" ((Wait-For { (Get-OnTheScreen) -eq "VersaillesSettingsWindow" }))
+    Check "goes straight to Install, with no license or choices" ($pages.Count -eq 1 -and $pages[0] -notmatch "license|licença|I accept|Eu aceito")
+    Check "opens at the end and shows what is missing, in front" ((Wait-For { (Get-OnTheScreen) -eq "VersaillesSettingsWindow" -and (Test-IsInFront "VersaillesSettingsWindow") }))
     Check "starts with Windows without showing itself" ((Get-StartWithWindows) -eq "`"$Exe`" --quiet")
     Check "has its two icons" ((Test-Path $Icon) -and (Test-Path $MenuIcon))
     Close-App
     New-Settings
     Start-Process $Exe
     Check "set up, opened by its icon, shows the bar" ((Wait-For { (Get-OnTheScreen) -eq "VersaillesInvocationBar" }))
+    Start-Process $Exe
+    Check "a second click brings Settings in front" ((Wait-For { (Test-IsInFront "VersaillesSettingsWindow") }))
     Close-App
     Start-Process $Exe "--quiet"
     Check "opened with Windows, shows nothing" ((Wait-ForTheApp) -and (Test-ShowsNothing))

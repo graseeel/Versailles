@@ -225,7 +225,8 @@ extension TurnRouterEngine: ScreenlessRouting {
            !fastPath.evaluate(transcript: transcript, sessionOpen: context.sessionOpen, snapshot: nil, lastActionLine: nil).stop { return .tree }
         guard need == .wholeScreen else { return need }
         if AskedDeletion.thing(in: transcript.text) != nil { return .tree }
-        if OrdinalReference.parse(transcript.text) != nil || OrdinalReference.position(inTheList: transcript.text) != nil || OrdinalReference.number(alone: transcript.text) != nil || fastPath.webSearchQuery(in: transcript) != nil
+        if OrdinalReference.parse(transcript.text) != nil || OrdinalReference.position(inTheList: transcript.text) != nil || OrdinalReference.number(alone: transcript.text) != nil
+            || ShownByName.Offer.place(askedFor: transcript.text) != nil || fastPath.webSearchQuery(in: transcript) != nil
             || fastPath.longDictation(in: transcript) != nil { return .tree }
         let decision = fastPath.evaluate(
             transcript: transcript, sessionOpen: context.sessionOpen, snapshot: nil,

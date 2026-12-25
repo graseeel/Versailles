@@ -10,6 +10,15 @@ import VersaillesRuntime
 enum ShortcutTrace {
     static func log(_ message: String, level: LogLevel = .info, category: String = "") { WindowsTrace.log(message) }
 
+    /// The error's type and, for `VersaillesError`, its case name. Never its associated text.
+    static func describe(_ error: any Error) -> String {
+        if let error = error as? VersaillesError {
+            let mirror = Mirror(reflecting: error)
+            return "VersaillesError.\(mirror.children.first?.label ?? String(describing: error))"
+        }
+        return String(describing: type(of: error))
+    }
+
     /// Off unless `Versailles.debug.logTranscripts` is set on this computer.
     static let transcripts = TranscriptDebugLog(
         isEnabled: { UserDefaults.standard.bool(forKey: TranscriptDebugLog.defaultsKey) },

@@ -207,6 +207,8 @@ struct UiEngine {
     bool invocationHears = false;     // opened to speak or type: it shows the listening, not the pill
     bool invocationListening = false; // the microphone is open for it
     HFONT invocationFont = nullptr;
+    UINT pillDpi = 0;
+    UINT invocationDpi = 0;
     LiveWordsState liveWords;
 
     // Its buttons
@@ -251,6 +253,10 @@ void postCommand(UiEngine* engine, std::function<void()> command) {
 // ---------------------------------------------------------------------------
 
 UINT dpiForWindow(HWND hwnd) {
+    if (g_engine && hwnd) {
+        if ((hwnd == g_engine->pillHwnd || hwnd == g_engine->microphoneHwnd) && g_engine->pillDpi) return g_engine->pillDpi;
+        if ((hwnd == g_engine->invocationHwnd || hwnd == g_engine->invocationEdit) && g_engine->invocationDpi) return g_engine->invocationDpi;
+    }
     if (hwnd) {
         UINT dpi = GetDpiForWindow(hwnd);
         if (dpi != 0) return dpi;
@@ -1957,6 +1963,25 @@ void createInvocationBar(UiEngine* e) {
 
 LRESULT CALLBACK invocationBarProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lParam) {
     UiEngine* eng = reinterpret_cast<UiEngine*>(GetWindowLongPtrW(hwnd, GWLP_USERDATA));
+    if (msg == WM_DPICHANGED && eng) {
+        eng->invocationDpi = HIWORD(wParam);
+        HFONT nextFont = makeFont(hwnd, 16, FW_NORMAL);
+        if (nextFont) {
+            SendMessageW(eng->invocationEdit, WM_SETFONT, reinterpret_cast<WPARAM>(nextFont), TRUE);
+            for (int id : {ID_INV_SEND, ID_INV_VOICE, ID_INV_CLOSE}) {
+                if (HWND btn = GetDlgItem(hwnd, id)) SendMessageW(btn, WM_SETFONT, reinterpret_cast<WPARAM>(nextFont), TRUE);
+            }
+            if (eng->invocationFont) DeleteObject(eng->invocationFont);
+            eng->invocationFont = nextFont;
+        }
+        if (eng->invocationShown) {
+            ShowWindow(hwnd, SW_HIDE);
+            positionInvocationBar(hwnd);
+            ShowWindow(hwnd, SW_SHOW);
+            RedrawWindow(hwnd, nullptr, nullptr, RDW_INVALIDATE | RDW_ALLCHILDREN);
+        }
+        return 0;
+    }
     if (msg == WM_TIMER && wParam == IDT_INVOCATION_VOICE) {
         InvalidateRect(GetDlgItem(hwnd, ID_INV_VOICE), nullptr, FALSE);
         if (eng && eng->liveWords.newest && eng->liveWords.animating(dobra::seconds(), dobra::reducedMotion())) {
@@ -2168,6 +2193,12 @@ LRESULT CALLBACK pillProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lParam) {
     case WM_CAPTURECHANGED:
         if (e) e->pillPressed = 0;
         return 0;
+    case WM_DPICHANGED:
+        if (e) {
+            e->pillDpi = HIWORD(wParam);
+            renderPill(e);
+        }
+        return 0;
     case WM_TIMER:
         if (wParam == IDT_INPUT_BACK && e) {
             KillTimer(hwnd, IDT_INPUT_BACK);
@@ -2222,6 +2253,12 @@ LRESULT CALLBACK microphoneProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lPara
         if (!e) return 0;
         hideMicrophone(e);
         fireAction(e, 1, "");
+        return 0;
+    case WM_DPICHANGED:
+        if (e) {
+            e->pillDpi = HIWORD(wParam);
+            renderMicrophone(e);
+        }
         return 0;
     case WM_TIMER:
         if (e) renderMicrophone(e);

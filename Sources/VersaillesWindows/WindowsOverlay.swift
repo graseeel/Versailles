@@ -741,8 +741,8 @@ public final class WindowsPointerGuide: PointerGuide, @unchecked Sendable {
             return GetCursorPos(&pt) ? Point(x: Double(pt.x), y: Double(pt.y)) : nil
         }
         self.isReducedMotion = {
-            var animated: BOOL = true
-            return SystemParametersInfoW(UINT(SPI_GETCLIENTAREAANIMATION), 0, &animated, 0) && !animated
+            var animated: WindowsBool = true
+            return SystemParametersInfoW(UINT(SPI_GETCLIENTAREAANIMATION), 0, &animated, 0) && !animated.boolValue
         }
         self.onUpdate = nil
     }

@@ -94,3 +94,22 @@ int versailles_win_sha256(const char* path_utf8, char hex[65]) {
     hex[64] = 0;
     return 1;
 }
+
+int versailles_win_sha256_bytes(const uint8_t* data, size_t size, char hex[65]) {
+    if (!hex || (size > 0 && !data)) return 0;
+    BCRYPT_HASH_HANDLE hash = nullptr;
+    bool ok = BCRYPT_SUCCESS(BCryptCreateHash(BCRYPT_SHA256_ALG_HANDLE, &hash, nullptr, 0, nullptr, 0, 0));
+    if (ok && size > 0) {
+        ok = BCRYPT_SUCCESS(BCryptHashData(hash, const_cast<PUCHAR>(data), static_cast<ULONG>(size), 0));
+    }
+    UCHAR digest[32]{};
+    ok = ok && BCRYPT_SUCCESS(BCryptFinishHash(hash, digest, sizeof(digest), 0));
+    if (hash) BCryptDestroyHash(hash);
+    if (!ok) return 0;
+    for (int i = 0; i < 32; ++i) {
+        hex[i * 2] = "0123456789abcdef"[digest[i] >> 4];
+        hex[i * 2 + 1] = "0123456789abcdef"[digest[i] & 15];
+    }
+    hex[64] = 0;
+    return 1;
+}

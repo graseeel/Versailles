@@ -14,9 +14,12 @@
 #include <shlwapi.h>
 #include <shobjidl.h>
 #include <mmdeviceapi.h>
+#include <audioclient.h>
 #include <audiopolicy.h>
 #include <endpointvolume.h>
 
+#include <algorithm>
+#include <cwctype>
 #include <cstdlib>
 #include <cstring>
 #include <string>
@@ -30,6 +33,23 @@ const GUID kClsidMMDeviceEnumerator = {
 const PROPERTYKEY kFormFactor = {
     {0x1DA5D803, 0xD492, 0x4EDD, {0x8C, 0x23, 0xE0, 0xC0, 0xFF, 0xEE, 0x7F, 0x0E}}, 0
 };
+// DEVPKEY_Device_EnumeratorName: identifies bus (USB, BTHENUM, HDAUDIO, etc.) without reading the device name.
+const PROPERTYKEY kEnumeratorName = {
+    {0xA45C254E, 0xDF1C, 0x4EFD, {0x80, 0x20, 0x67, 0xD1, 0x46, 0xA8, 0x50, 0xE0}}, 24
+};
+
+int classifyMicrophoneKind(const std::wstring& enumerator, UINT32 formFactor) {
+    std::wstring upper = enumerator;
+    for (wchar_t& ch : upper) ch = static_cast<wchar_t>(std::towupper(ch));
+    if (upper.find(L"BTH") != std::wstring::npos) return 2; // bluetooth
+    if (upper.find(L"USB") != std::wstring::npos) return 3; // usb
+    if (upper.find(L"HDAUDIO") != std::wstring::npos
+        || upper.find(L"INTELAUDIO") != std::wstring::npos
+        || upper.find(L"ACP") != std::wstring::npos
+        || upper.find(L"SNDW") != std::wstring::npos) return 1; // built-in
+    if (formFactor == Microphone || formFactor == DigitalAudioDisplayDevice) return 1;
+    return 0;
+}
 
 char* utf8Copy(const wchar_t* text) {
     if (!text || !*text) return nullptr;
@@ -194,6 +214,69 @@ char* versailles_win_output_to_lower(void) {
     char* copy = utf8Copy(id);
     CoTaskMemFree(id);
     return copy;
+}
+
+int versailles_win_default_microphone_info(
+    char* id_utf8,
+    int id_capacity,
+    int* out_kind,
+    int* out_sample_rate,
+    int* out_channels,
+    int* out_muted
+) {
+    useCOM();
+    ComPtr<IMMDeviceEnumerator> devices;
+    ComPtr<IMMDevice> device;
+    if (!enumerator(devices)) return 0;
+    if (FAILED(devices->GetDefaultAudioEndpoint(eCapture, eCommunications, device.out())) || !device) {
+        if (FAILED(devices->GetDefaultAudioEndpoint(eCapture, eConsole, device.out())) || !device) return 0;
+    }
+    if (id_utf8 && id_capacity > 0) {
+        id_utf8[0] = 0;
+        TaskText id;
+        if (SUCCEEDED(device->GetId(&id.text)) && id.text) {
+            WideCharToMultiByte(CP_UTF8, 0, id.text, -1, id_utf8, id_capacity, nullptr, nullptr);
+            id_utf8[id_capacity - 1] = 0;
+        }
+    }
+    if (out_kind) {
+        *out_kind = 0;
+        ComPtr<IPropertyStore> properties;
+        if (SUCCEEDED(device->OpenPropertyStore(STGM_READ, properties.out())) && properties) {
+            UINT32 formFactor = 0;
+            std::wstring bus;
+            PROPVARIANT prop;
+            PropVariantInit(&prop);
+            if (SUCCEEDED(properties->GetValue(kFormFactor, &prop)) && prop.vt == VT_UI4) formFactor = prop.ulVal;
+            PropVariantClear(&prop);
+            PropVariantInit(&prop);
+            if (SUCCEEDED(properties->GetValue(kEnumeratorName, &prop)) && prop.vt == VT_LPWSTR && prop.pwszVal) bus = prop.pwszVal;
+            PropVariantClear(&prop);
+            *out_kind = classifyMicrophoneKind(bus, formFactor);
+        }
+    }
+    if (out_sample_rate || out_channels) {
+        if (out_sample_rate) *out_sample_rate = 0;
+        if (out_channels) *out_channels = 0;
+        ComPtr<IAudioClient> client;
+        WAVEFORMATEX* mix = nullptr;
+        if (SUCCEEDED(device->Activate(__uuidof(IAudioClient), CLSCTX_ALL, nullptr, ppv(client))) && client
+            && SUCCEEDED(client->GetMixFormat(&mix)) && mix) {
+            if (out_sample_rate) *out_sample_rate = static_cast<int>(mix->nSamplesPerSec);
+            if (out_channels) *out_channels = static_cast<int>(mix->nChannels);
+            CoTaskMemFree(mix);
+        }
+    }
+    if (out_muted) {
+        *out_muted = 0;
+        ComPtr<IAudioEndpointVolume> volume;
+        BOOL isMuted = FALSE;
+        if (SUCCEEDED(device->Activate(__uuidof(IAudioEndpointVolume), CLSCTX_ALL, nullptr, ppv(volume))) && volume
+            && SUCCEEDED(volume->GetMute(&isMuted))) {
+            *out_muted = isMuted ? 1 : 0;
+        }
+    }
+    return 1;
 }
 
 float versailles_win_output_volume(const char* device_id_utf8) {

@@ -50,6 +50,29 @@ struct WindowsVirtualKeyTests {
         }
     }
 
+    @Test("punctuation is the key of this keyboard, with the shift it needs")
+    func punctuationOfThisKeyboard() {
+        let plain = WindowsInputDriver.decodePunctuation(0xBF, fallback: 0xBA)
+        #expect(plain.key == 0xBF && !plain.shift)
+        let shifted = WindowsInputDriver.decodePunctuation(0x100 | 0xBF, fallback: 0xBA)
+        #expect(shifted.key == 0xBF && shifted.shift, "a sign that sits shifted on its key must be pressed with Shift")
+        let unknown = WindowsInputDriver.decodePunctuation(-1, fallback: 0xBA)
+        #expect(unknown.key == 0xBA && !unknown.shift)
+        let stroke = try? WindowsInputDriver.keyStroke(for: "slash")
+        #expect(stroke != nil)
+        if let stroke { #expect(stroke.key == WindowsInputDriver.punctuation("/", fallback: 0xBF).0) }
+    }
+
+    @Test("an administrator window is refused, one our own height is not")
+    func reach() {
+        #expect(WindowsInputDriver.reachRefusal(program: "consent", frontElevated: false, selfElevated: false) != nil)
+        #expect(WindowsInputDriver.reachRefusal(program: "CredentialUIBroker", frontElevated: false, selfElevated: false) != nil)
+        #expect(WindowsInputDriver.reachRefusal(program: "logonui", frontElevated: false, selfElevated: false) != nil)
+        #expect(WindowsInputDriver.reachRefusal(program: "taskmgr", frontElevated: true, selfElevated: false) != nil)
+        #expect(WindowsInputDriver.reachRefusal(program: "taskmgr", frontElevated: true, selfElevated: true) == nil)
+        #expect(WindowsInputDriver.reachRefusal(program: "notepad", frontElevated: false, selfElevated: false) == nil)
+    }
+
     @Test("agentTag is non-zero so injected input is identifiable")
     func agentTag() {
         #expect(WindowsInputDriver().agentTag != 0)

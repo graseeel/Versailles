@@ -215,20 +215,29 @@ public extension HTTPTransport {
     func warmUp(host: String, port: Int) async {}
 }
 
-/// A URLSession-backed transport that reuses one session so HTTP/2 connections can stay warm.
+/// Reuses one session so HTTP/2 connections can stay warm. Windows uses WinHTTP for safe cancellation.
 ///
 /// With a `KeepAlivePolicy` (the default), every https host it talks to keeps its connection open while the app
 /// is in use and for `linger` after (one key-less HEAD when the connection has been quiet for `interval`); then
 /// nothing more is sent. `nil` turns that off.
 public final class URLSessionTransport: HTTPTransport, @unchecked Sendable {
-    private let session: URLSession
+    #if os(Windows)
+    private typealias Session = WindowsHTTPSession
+    #else
+    private typealias Session = URLSession
     private let streamDelegate: HTTPStreamDelegate
+    #endif
+    private let session: Session
     let keepAlive: ConnectionKeepAlive?
 
     public init(configuration: URLSessionConfiguration = .default, keepAlive policy: KeepAlivePolicy? = .standard) {
+        #if os(Windows)
+        let session = WindowsHTTPSession(timeout: configuration.timeoutIntervalForRequest)
+        #else
         let delegate = HTTPStreamDelegate()
         self.streamDelegate = delegate
         let session = URLSession(configuration: configuration, delegate: delegate, delegateQueue: nil)
+        #endif
         self.session = session
         keepAlive = policy.map { policy in
             ConnectionKeepAlive(policy: policy, ping: { endpoint in
@@ -250,7 +259,9 @@ public final class URLSessionTransport: HTTPTransport, @unchecked Sendable {
 
     public func send(_ request: HTTPRequest) async throws -> HTTPResponse {
         noteUse(request.url)
-        await Self.openFirst(for: request, session: session)
+        #if os(Windows)
+        return try await session.send(request)
+        #else
         let urlRequest = makeURLRequest(request)
         let (data, response) = try await session.data(for: urlRequest)
         guard let httpResponse = response as? HTTPURLResponse else {
@@ -270,13 +281,17 @@ public final class URLSessionTransport: HTTPTransport, @unchecked Sendable {
             headers: Self.headers(from: httpResponse),
             body: data
         )
+        #endif
     }
 
     public func stream(_ request: HTTPRequest) -> AsyncThrowingStream<Data, Error> {
         noteUse(request.url)
-        if HTTPConnectionScope.requiresFreshConnection {
-            return freshStream(request)
-        }
+        let fresh = HTTPConnectionScope.requiresFreshConnection
+        if fresh { freshSessionsLock.withLock { freshSessions += 1 } }
+        #if os(Windows)
+        return session.stream(request, fresh: fresh)
+        #else
+        if fresh { return freshStream(request) }
         return AsyncThrowingStream<Data, Error> { continuation in
             let task = self.session.dataTask(with: self.makeURLRequest(request))
             self.streamDelegate.register(continuation, for: task.taskIdentifier)
@@ -284,27 +299,9 @@ public final class URLSessionTransport: HTTPTransport, @unchecked Sendable {
                 task.cancel()
                 self.streamDelegate.unregister(task.taskIdentifier)
             }
-            guard Self.mustOpenFirst(request) else { return task.resume() }
-            Task { [session = self.session] in
-                await Self.openFirst(for: request, session: session)
-                task.resume()
-            }
+            task.resume()
         }
-    }
-
-    /// Foundation on Windows never finishes sending a body over HTTP/2's first 64 KB window when it opens the
-    /// connection: a request with a picture or a voice in it waits until its timeout. On a connection already open it goes.
-    static func mustOpenFirst(_ request: HTTPRequest) -> Bool {
-        #if os(Windows)
-        request.url.scheme?.lowercased() == "https" && (request.body?.count ?? 0) > 60_000
-        #else
-        false
         #endif
-    }
-
-    private static func openFirst(for request: HTTPRequest, session: URLSession) async {
-        guard mustOpenFirst(request), let host = request.url.host else { return }
-        await head(session: session, host: host, port: request.url.port ?? 443)
     }
 
     /// How many requests went out on a session of their own (`HTTPConnectionScope`), for the tests.
@@ -312,12 +309,12 @@ public final class URLSessionTransport: HTTPTransport, @unchecked Sendable {
     private let freshSessionsLock = NSLock()
     private var freshSessions = 0
 
+    #if !os(Windows)
     /// One request on a session made for it: a session keeps its own connections, so this one cannot land on
     /// the warm connection of `session`. Same configuration (proxy, timeouts) and the same redirect rules
     /// through a delegate of its own (task identifiers are per session). The session is let go once its one
     /// task ends.
     private func freshStream(_ request: HTTPRequest) -> AsyncThrowingStream<Data, Error> {
-        freshSessionsLock.withLock { freshSessions += 1 }
         let configuration: URLSessionConfiguration = session.configuration.copy() as? URLSessionConfiguration
             ?? .default
         let delegate = HTTPStreamDelegate()
@@ -330,17 +327,11 @@ public final class URLSessionTransport: HTTPTransport, @unchecked Sendable {
                 task.cancel()
                 delegate.unregister(task.taskIdentifier)
             }
-            guard Self.mustOpenFirst(request) else {
-                task.resume()
-                return freshSession.finishTasksAndInvalidate()
-            }
-            Task {
-                await Self.openFirst(for: request, session: freshSession)
-                task.resume()
-                freshSession.finishTasksAndInvalidate()
-            }
+            task.resume()
+            freshSession.finishTasksAndInvalidate()
         }
     }
+    #endif
 
     /// Establishes transport connectivity without credentials, a request body, or model usage. The pill opening
     /// counts as a use: the connection is then kept for the keep-alive's `linger`.
@@ -351,19 +342,24 @@ public final class URLSessionTransport: HTTPTransport, @unchecked Sendable {
     }
 
     /// One HEAD with no credentials and no body; its answer does not matter, only the connection it leaves open.
-    static func head(session: URLSession, host: String, port: Int) async {
+    private static func head(session: Session, host: String, port: Int) async {
         guard !host.isEmpty else { return }
         var components = URLComponents()
         components.scheme = "https"
         components.host = host
         components.port = port
         guard let url = components.url else { return }
+        #if os(Windows)
+        _ = try? await session.send(HTTPRequest(url: url, method: "HEAD", timeout: .seconds(3)))
+        #else
         var request = URLRequest(url: url)
         request.httpMethod = "HEAD"
         request.timeoutInterval = 3
         _ = try? await session.data(for: request)
+        #endif
     }
 
+    #if !os(Windows)
     private func makeURLRequest(_ request: HTTPRequest) -> URLRequest {
         var urlRequest = URLRequest(url: request.url)
         urlRequest.httpMethod = request.method
@@ -396,6 +392,7 @@ public final class URLSessionTransport: HTTPTransport, @unchecked Sendable {
         let components = duration.components
         return Double(components.seconds) + Double(components.attoseconds) / 1_000_000_000_000_000_000
     }
+    #endif
 }
 
 /// Multiplexes URLSession data-task callbacks into independent async streams.

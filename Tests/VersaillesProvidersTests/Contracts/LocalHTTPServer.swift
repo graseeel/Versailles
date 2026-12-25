@@ -267,6 +267,29 @@ final class LocalHTTPServer: @unchecked Sendable {
         record(path: path, headers: Self.parseHeaders(request))
 
         let plainPath = path.split(separator: "?", maxSplits: 1).first.map(String.init) ?? path
+        #if os(Windows)
+        if path == "/again" || path == "/pause" {
+            // Bound a regression where the client waits for another chunk or opens a second connection.
+            var timeout: UInt32 = 3000
+            _ = withUnsafeBytes(of: &timeout) { bytes in
+                setsockopt(client, SOL_SOCKET, SO_RCVTIMEO, bytes.baseAddress?.assumingMemoryBound(to: CChar.self),
+                           Int32(bytes.count))
+            }
+            if path == "/pause" {
+                guard sendHeaders(to: client), sendChunk("first", to: client) else { return }
+                var byte: UInt8 = 0
+                let received = recvBytes(client, &byte, 1)
+                if received == 0 || (received < 0 && WSAGetLastError() == 10054) { signal() }
+                return
+            }
+            let headers = "HTTP/1.1 200 OK\r\nContent-Length: 3\r\nCache-Control: max-age=60\r\nSet-Cookie: test=one\r\n\r\n"
+            guard sendAll(Data((headers + "one").utf8), to: client),
+                  let next = receiveRequest(from: client), next.hasPrefix("GET /again ") else { return }
+            record(path: path, headers: Self.parseHeaders(next))
+            sendFixedResponse(status: 200, reason: "OK", body: "two", to: client)
+            return
+        }
+        #endif
         if let canned = locked({ cannedResponses[plainPath] }) {
             sendFixedResponse(
                 status: canned.status, reason: "Scripted", body: canned.body,
@@ -278,6 +301,17 @@ final class LocalHTTPServer: @unchecked Sendable {
             sendRedirect(location: redirectLocation ?? "/ok", to: client)
         } else if path.hasPrefix("/redirect-https") {
             sendRedirect(location: "https://127.0.0.1:\(port)/ok", to: client)
+        } else if path == "/slow" {
+            // Six pieces over three seconds, never quiet for more than half a second.
+            guard sendHeaders(to: client) else { return }
+            for piece in 1...6 {
+                Thread.sleep(forTimeInterval: 0.5)
+                guard sendChunk(String(piece), to: client) else { return }
+            }
+            _ = sendAll(Data("0\r\n\r\n".utf8), to: client)
+        } else if path == "/size" {
+            let count = request.components(separatedBy: "\r\n\r\n").last?.utf8.count ?? 0
+            sendFixedResponse(status: 200, reason: "OK", body: String(count), to: client)
         } else if path == "/challenge" {
             sendFixedResponse(status: 401, reason: "Unauthorized", body: "no",
                               headers: ["WWW-Authenticate": "Basic realm=\"test\""], to: client)
@@ -304,7 +338,7 @@ final class LocalHTTPServer: @unchecked Sendable {
     private func receiveRequest(from client: SocketFD) -> String? {
         var data = Data()
         var buffer = [UInt8](repeating: 0, count: 4096)
-        while data.count < 65_536 {
+        while data.count < 256_000 {
             #if os(Windows)
             let received = recvBytes(client, &buffer, buffer.count)
             #else

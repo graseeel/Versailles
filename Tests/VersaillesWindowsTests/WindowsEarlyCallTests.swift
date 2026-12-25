@@ -1,8 +1,23 @@
+import Foundation
 import Testing
+import VersaillesCore
 import VersaillesPlatform
+import VersaillesProviders
 import VersaillesRuntime
 import VersaillesTestSupport
 @testable import VersaillesWindows
+
+/// A model that never answers: the request goes on thinking until it is stopped.
+private struct SilentModel: HTTPTransport {
+    func send(_: HTTPRequest) async throws -> HTTPResponse {
+        try await Task.sleep(for: .seconds(3600))
+        throw CancellationError()
+    }
+    func stream(_: HTTPRequest) -> AsyncThrowingStream<Data, Error> { AsyncThrowingStream { _ in } }
+}
+
+/// Not async: it keeps the thread it is called on, the screen's.
+private func waits(_ semaphore: DispatchSemaphore) -> Bool { semaphore.wait(timeout: .now() + 3) == .success }
 
 @Suite("the pill shown as soon as the name is heard")
 struct WindowsEarlyCallTests {
@@ -50,6 +65,30 @@ struct WindowsEarlyCallTests {
         controller.callHeard("abra a calculadora")
         await assembly.interrupt()
         #expect(!controller.open(call))
+        await assembly.stop()
+    }
+
+    @Test(.timeLimit(.minutes(1))) @MainActor func theStopReachesTheRequestWithoutWaitingForTheScreen() async throws {
+        let bench = try await SessionBench([.jev(), .anthropic()], over: SilentModel(),
+                                           presence: { SessionPresence(observe: { _ in {} }, read: { .init(locked: false, onScreen: true) }) })
+        let assembly = bench.assembly
+        let request = Task.detached { await assembly.submitText("resuma o que está na tela") }
+        var seen: [AgentState] = []
+        for _ in 0..<1000 where seen.last != .thinking {
+            if let state = await assembly.currentSession()?.state, seen.last != state { seen.append(state) }
+            try await Task.sleep(for: .milliseconds(10))
+        }
+        try #require(seen.last == .thinking, "\(seen)")
+        let busy = try #require(assembly.currentSession())
+        let stopped = DispatchSemaphore(value: 0)
+        let stop = Task.detached { await assembly.interrupt() }
+        Task.detached {
+            while await busy.state == .thinking { try? await Task.sleep(for: .milliseconds(5)) }
+            stopped.signal()
+        }
+        #expect(waits(stopped))
+        await stop.value
+        await request.value
         await assembly.stop()
     }
 }

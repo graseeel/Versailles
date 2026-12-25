@@ -1033,7 +1033,7 @@ func speak(_ arguments: [String]) async throws -> Int {
     guard !text.isEmpty else {
         throw CLIError(description: "speak requires text")
     }
-    let provider = WindowsSapiTextToSpeechProvider()
+    let provider = WindowsTextToSpeechProvider()
     let output = WindowsAudioOutput()
     let stream = provider.synthesize(text, voice: nil, locale: locale)
     try await output.play(stream)

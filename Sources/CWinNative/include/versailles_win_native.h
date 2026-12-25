@@ -1,12 +1,12 @@
 // versailles_win_native.h - Windows-native shims for input hooks, WIC
-// image encoding, WASAPI audio, and SAPI speech synthesis.
+// image encoding, and WASAPI audio.
 //
 // All functions are extern "C" and safe to call from Swift via the
 // CWinNative Clang target. Buffers returned to the caller are malloc'd
 // and must be released with versailles_win_free.
 //
 // Return-code conventions:
-//   versailles_win_encode_image / versailles_win_sapi_synthesize: 0 = ok.
+//   versailles_win_encode_image: 0 = ok.
 //   versailles_win_audio_output_write: returns the number of int16 samples
 //   consumed from the input, or -1 if the stream was stopped or a WASAPI
 //   error aborted the write before completion.
@@ -25,6 +25,7 @@
 #include "versailles_win_keys.h"
 #include "versailles_win_loopback.h"
 #include "versailles_win_settings.h"
+#include "versailles_win_speech.h"
 #include "versailles_win_tray.h"
 
 #ifdef __cplusplus
@@ -125,19 +126,6 @@ int versailles_win_audio_output_write(void* handle, const int16_t* samples, size
 void versailles_win_audio_output_drain(void* handle);
 void versailles_win_audio_output_stop(void* handle);
 void versailles_win_audio_output_close(void* handle);
-
-// --- SAPI text-to-speech ---------------------------------------------------
-// Synthesizes text_utf8 with the voice best matching locale_utf8 (BCP-47,
-// e.g. "en-US"; NULL/empty picks the default voice). On success returns 0
-// and sets *out_samples (malloc'd int16 PCM), *out_sample_count, and
-// *out_sample_rate (typically 24000). Release with versailles_win_free.
-int versailles_win_sapi_synthesize(
-    const char* text_utf8,
-    const char* locale_utf8,
-    int16_t** out_samples,
-    size_t* out_sample_count,
-    int* out_sample_rate
-);
 
 // --- Parakeet: speech to text on this computer ------------------------------
 // folder_utf8 holds the model and the sherpa-onnx engine. NULL when it cannot be loaded. Takes 2-3 s.

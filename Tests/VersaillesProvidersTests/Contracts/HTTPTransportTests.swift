@@ -27,6 +27,25 @@ import VersaillesTestSupport
     #expect(transport.recordedRequests().first?.method == "POST")
 }
 
+@Test func mockHTTPTransportStreamsScriptedChunks() async throws {
+    let url = URL(string: "https://example.com/stream")!
+    let transport = MockHTTPTransport(routes: [
+        MockHTTPRoute(
+            url: url,
+            response: HTTPResponse(statusCode: 200),
+            streamChunks: [Data("data: one\n".utf8), Data("data: two\n".utf8)]
+        ),
+    ])
+
+    var chunks: [String] = []
+    for try await chunk in transport.stream(HTTPRequest(url: url)) {
+        chunks.append(String(data: chunk, encoding: .utf8) ?? "")
+    }
+
+    #expect(chunks == ["data: one\n", "data: two\n"])
+    #expect(transport.recordedRequests().count == 1)
+}
+
 @Test func httpRequestAndResponseDescriptionsAndDumpsRedactSensitiveMaterial() {
     let secretHeader = "headersecretvalue123"
     let secretCookie = "cookiesecretvalue123"

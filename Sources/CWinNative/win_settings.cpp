@@ -46,6 +46,7 @@ constexpr int kRing = 4;       // around a control, for the mark of the keyboard
 constexpr int kBar = 14;       // where the scroll bar is, inside the window's edge
 constexpr int kTabsTop = 10, kTabsHeight = 40, kPageTop = 56;
 constexpr UINT kLevel = WM_APP + 1; // posted from any thread
+constexpr UINT kHeld = WM_APP + 2;
 
 // ---------------------------------------------------------------------------
 // The description
@@ -335,6 +336,7 @@ struct Window {
     std::string waiting; // an update that came in the middle of a click or of a choice
     HWND focused = nullptr, hovered = nullptr;
     bool ours = false;         // it is this file that changes the controls, not the person
+    bool userKeyFocus = false;
     HWND tips = nullptr;       // the names of the buttons without words, for the mouse
     HWND recorder = nullptr;   // while it records
     UINT held = 0, pressed = 0; // the modifiers down now, and all since it began
@@ -1700,6 +1702,7 @@ void rebuild(std::vector<Page>& pages) {
     }
     if (isField(focus)) SendMessageW(focused, EM_GETSEL, reinterpret_cast<WPARAM>(&from), reinterpret_cast<LPARAM>(&to));
     g->ours = true;
+    g->userKeyFocus = false;
     SendMessageW(g->page, WM_SETREDRAW, FALSE, 0);
     removeControls();
     const int scroll = g->scroll;
@@ -1772,6 +1775,7 @@ void syncMode(bool nextSetup, std::vector<Page>& pages) {
     if (!modeChanged && !firstLoad) return;
 
     g->ours = true;
+    g->userKeyFocus = false;
     removeControls();
     g->setupMode = nextSetup;
     g->shown = 0;
@@ -2188,6 +2192,13 @@ LRESULT CALLBACK mainProc(HWND window, UINT message, WPARAM w, LPARAM l) {
             InvalidateRect(g->page, &bar, FALSE);
         }
         return 0;
+    case kHeld: {
+        POINT pt;
+        const HWND under = GetCursorPos(&pt) ? WindowFromPoint(pt) : nullptr;
+        if (under && (under == window || IsChild(window, under))) return 1;
+        const Item* item = g->userKeyFocus ? itemOf(GetFocus()) : nullptr;
+        return item && isButton(*item) ? 1 : 0;
+    }
     case WM_CLOSE: close(); return 0;
     case WM_DESTROY:
         levels = nullptr;
@@ -2284,7 +2295,12 @@ void close() {
 }
 
 bool dialogMessage(MSG* message) {
-    return g && (isLate(*message) || IsDialogMessageW(g->main, message));
+    if (!g) return false;
+    if (message->message == WM_KEYDOWN && (message->hwnd == g->main || IsChild(g->main, message->hwnd))
+        && (message->wParam == VK_TAB || message->wParam == VK_LEFT || message->wParam == VK_RIGHT || message->wParam == VK_UP || message->wParam == VK_DOWN)) {
+        g->userKeyFocus = true;
+    }
+    return isLate(*message) || IsDialogMessageW(g->main, message);
 }
 
 bool tookHotkey(UINT modifiers, UINT key) {
@@ -2302,6 +2318,12 @@ extern "C" void versailles_win_settings_level(int32_t percent) {
 extern "C" int32_t versailles_win_screen_reader_active(void) {
     BOOL active = FALSE;
     return SystemParametersInfoW(SPI_GETSCREENREADER, 0, &active, 0) && active ? 1 : 0;
+}
+
+extern "C" int32_t versailles_win_settings_held_by_person(void) {
+    const HWND window = settings::levels;
+    DWORD_PTR held = 0;
+    return window && SendMessageTimeoutW(window, settings::kHeld, 0, 0, SMTO_ABORTIFHUNG | SMTO_NORMAL, 250, &held) && held ? 1 : 0;
 }
 
 extern "C" char* versailles_win_save_file(const char* default_name, const char* filter_name, const char* filter_spec, const char* default_ext) {

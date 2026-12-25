@@ -453,6 +453,11 @@ import WinSDK
     }
 
     @Test func stepSevenAutoClosesOnlyWithoutScreenReader() async throws {
+        // Default delay on Windows gives time to read the tray-icon hint.
+        let defaultBench = try Bench()
+        defer { defaultBench.end() }
+        #expect(await defaultBench.settings.outside.autoCloseDelay == .seconds(8))
+
         // Without screen reader: closes automatically after delay
         let closed = Asked()
         let bench1 = try Bench {
@@ -460,6 +465,7 @@ import WinSDK
             $0.computer = { Self.pc(memoryGiB: 16) }
             $0.openCalculator = { .succeeded }
             $0.isScreenReaderActive = { false }
+            $0.isSettingsHeldByPerson = { false }
             $0.autoCloseDelay = .milliseconds(30)
             $0.close = { closed.note("closed") }
         }
@@ -478,6 +484,7 @@ import WinSDK
             $0.computer = { Self.pc(memoryGiB: 16) }
             $0.openCalculator = { .succeeded }
             $0.isScreenReaderActive = { true }
+            $0.isSettingsHeldByPerson = { false }
             $0.autoCloseDelay = .milliseconds(30)
             $0.close = { closed.note("closed") }
         }
@@ -489,6 +496,61 @@ import WinSDK
         await bench2.take("welcome.next\t")
         #expect(await bench2.settings.welcomeState.autoCloseTask == nil)
         #expect(closed.take() == [])
+    }
+
+    @Test func stepSevenWaitsWhileHeldByPersonAndClosesImmediatelyWhenAsked() async throws {
+        final class HoldState: @unchecked Sendable {
+            private let lock = NSLock()
+            private var held = true
+            var isHeld: Bool { lock.withLock { held } }
+            func release() { lock.withLock { held = false } }
+        }
+        let hold = HoldState(), closed = Asked()
+        let bench = try Bench {
+            $0.microphone = { .unknown }
+            $0.computer = { Self.pc(memoryGiB: 16) }
+            $0.openCalculator = { .succeeded }
+            $0.isScreenReaderActive = { false }
+            $0.isSettingsHeldByPerson = { hold.isHeld }
+            $0.autoCloseDelay = .milliseconds(30)
+            $0.close = { closed.note("closed") }
+        }
+        defer { bench.end() }
+        await bench.settings.start()
+        await bench.settings.show(welcome: true)
+        await bench.take("welcome.next\t", "welcome.next\t", "welcome.skip\t", "welcome.skip\t", "welcome.next\t", "welcome.demo\t")
+        await bench.settings.welcomeState.demoTask?.value
+        await bench.take("welcome.next\t")
+
+        // Stays open past the delay while the pointer or keyboard focus holds the window.
+        try await Task.sleep(for: .milliseconds(90))
+        #expect(closed.take() == [])
+
+        // Closes once the person moves away.
+        hold.release()
+        await bench.settings.welcomeState.autoCloseTask?.value
+        #expect(closed.take() == ["closed"])
+
+        // Clicking Close finishes immediately without waiting for the 8 s timer.
+        let immediate = Asked()
+        let benchNow = try Bench {
+            $0.microphone = { .unknown }
+            $0.computer = { Self.pc(memoryGiB: 16) }
+            $0.openCalculator = { .succeeded }
+            $0.isScreenReaderActive = { false }
+            $0.isSettingsHeldByPerson = { false }
+            $0.autoCloseDelay = .seconds(8)
+            $0.close = { immediate.note("closed") }
+        }
+        defer { benchNow.end() }
+        await benchNow.settings.start()
+        await benchNow.settings.show(welcome: true)
+        await benchNow.take("welcome.next\t", "welcome.next\t", "welcome.skip\t", "welcome.skip\t", "welcome.next\t", "welcome.demo\t")
+        await benchNow.settings.welcomeState.demoTask?.value
+        await benchNow.take("welcome.next\t")
+        #expect(footerButton("welcome.close", in: await benchNow.settings.lines)?.enabled == true)
+        await benchNow.take("welcome.close\t")
+        #expect(immediate.take() == ["closed"])
     }
 
     @Test func spokenCalculatorGrammarMatchesOnlyCalculatorOnWindows() {
@@ -675,6 +737,62 @@ extension WindowsPillTests {
             #expect(!expected.isEmpty, "\(language) \(name)")
             #expect(Set(expected).isSubset(of: reached), "\(language) \(name): Tab missed controls")
         }
+    }
+
+    @Test func stepSevenReportsPointerAndKeyboardHoldOnRealWindow() async throws {
+        let snapshots = try await welcomeSnapshots("pt-BR")
+        let step7 = try #require(snapshots.first { $0.name == "7-completed" }?.lines)
+        let host = WindowsUIHost()
+        defer { host.stop() }
+        var savedCursor = POINT()
+        let hadCursor = GetCursorPos(&savedCursor)
+        defer { if hadCursor { SetCursorPos(savedCursor.x, savedCursor.y) } }
+
+        host.openSettings(SettingsLine.encode(step7), section: nil, hidden: false)
+        while ContinuousClock().measure({ _ = host.invocationGivesWay() }) >= .seconds(1) {}
+        let window = try #require(ownWindow("VersaillesSettingsWindow"))
+        var rect = RECT()
+        GetWindowRect(window, &rect)
+
+        // Move pointer well outside the centered window: programmatic initial focus must NOT hold it open.
+        let outX: Int32 = rect.left > 10 ? 0 : rect.right + 10
+        let outY: Int32 = rect.top > 10 ? 0 : rect.bottom + 10
+        SetCursorPos(outX, outY)
+        #expect(versailles_win_settings_held_by_person() == 0)
+
+        // Pointer over the window holds it open.
+        SetCursorPos((rect.left + rect.right) / 2, (rect.top + rect.bottom) / 2)
+        #expect(versailles_win_settings_held_by_person() == 1)
+
+        // Pointer leaves again: not held.
+        SetCursorPos(outX, outY)
+        #expect(versailles_win_settings_held_by_person() == 0)
+
+        // Person moves keyboard focus onto the Close button via Tab: held.
+        var info = GUITHREADINFO()
+        info.cbSize = DWORD(MemoryLayout<GUITHREADINFO>.size)
+        GetGUIThreadInfo(GetWindowThreadProcessId(window, nil), &info)
+        let focusTarget = info.hwndFocus ?? window
+        PostMessageW(focusTarget, UINT(WM_KEYDOWN), WPARAM(VK_TAB), 1)
+        while ContinuousClock().measure({ _ = host.invocationGivesWay() }) >= .seconds(1) {}
+        #expect(versailles_win_settings_held_by_person() == 1)
+
+        // Close button is visible and enabled on the real window.
+        var closeButton: HWND?
+        var child: HWND?
+        while true {
+            child = "BUTTON".withCString(encodedAs: UTF16.self) { FindWindowExW(window, child, $0, nil) }
+            guard let child else { break }
+            var buf = [WCHAR](repeating: 0, count: 64)
+            SendMessageW(child, UINT(WM_GETTEXT), WPARAM(buf.count), buf.withUnsafeMutableBufferPointer { LPARAM(Int(bitPattern: $0.baseAddress)) })
+            if String(decoding: buf.prefix { $0 != 0 }, as: UTF16.self) == "Fechar" {
+                closeButton = child
+                break
+            }
+        }
+        let close = try #require(closeButton)
+        #expect(IsWindowEnabled(close))
+        #expect(GetWindowLongW(close, GWL_STYLE) & WS_VISIBLE != 0)
     }
 
     @Test(.enabled(if: ProcessInfo.processInfo.environment["VERSAILLES_SETTINGS_PICTURES"] != nil), arguments: ["pt-BR", "en-US"])

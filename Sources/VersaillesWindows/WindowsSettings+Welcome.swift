@@ -448,15 +448,23 @@ extension WindowsSettings {
         await persistWelcomeIfAllowed()
         await refreshWelcomeState()
         _ = outside.sessionPartsChanged()
-        // Same as the Mac: step 7 closes itself after 2.15 s unless a notice is shown or a screen reader is active.
+        // Longer than the Mac's 2.15 s so the person can read the tray-icon hint, and waits while the pointer or keyboard focus holds the window.
         guard autoClose, welcomeState.notice == nil, !outside.isScreenReaderActive() else { return }
         let delay = outside.autoCloseDelay
+        let poll = min(delay, .milliseconds(500))
         welcomeState.autoCloseTask?.cancel()
         welcomeState.autoCloseTask = Task { [weak self] in
             do { try await Task.sleep(for: delay) } catch { return }
+            while !Task.isCancelled, let self, await self.isHoldingCompletedWelcomeOpen() {
+                do { try await Task.sleep(for: poll) } catch { return }
+            }
             guard !Task.isCancelled, let self else { return }
             await self.autoCloseCompletedWelcome()
         }
+    }
+
+    private func isHoldingCompletedWelcomeOpen() -> Bool {
+        welcome && welcomeState.state.currentStep == .completed && welcomeState.notice == nil && outside.isSettingsHeldByPerson()
     }
 
     private func autoCloseCompletedWelcome() {

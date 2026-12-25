@@ -4,7 +4,7 @@
 
 **Como o app usa.** A nota só diz que o nome foi dito. Vira chamada se o que sobra, sem as primeiras 1 a 3 palavras, é um pedido: algo feito na hora, uma ordem clara ou uma pergunta. "Versailles fica na França" tem nota alta e não abre nada. Essa chamada vale menos do que o nome escrito: enviar, pagar, apagar e encerrar app continuam perguntando. As regras e os limites estão em `NameInTheSound.swift`; a conta, em `SoundOfTheName.swift`.
 
-**Privacidade e custo.** Tudo roda neste Mac. Nada é gravado, e o som fica na memória só até a nota sair. Parado, nada roda. Os pesos entram na memória quando a escuta pelo nome liga e saem quando ela desliga.
+**Privacidade e custo.** Tudo roda no computador da pessoa, no Mac e no Windows. Nada é gravado, e o som fica na memória só até a nota sair. Parado, nada roda. Os pesos entram na memória quando a escuta pelo nome liga e saem quando ela desliga.
 
 | | |
 |---|---|

@@ -49,6 +49,7 @@ var targets: [Target] = [
 let sharedVoice: [String] = [
     "VersaillesMac/AppShell/HeardVoice.swift",
     "VersaillesMac/Audio/ListeningVolume.swift",
+    "VersaillesMac/Audio/SoundOfTheName.swift",
     "VersaillesMac/Speech/PersonalWords.swift",
 ]
 let sharedScreen: [String] = [
@@ -60,18 +61,22 @@ let sharedShell: [String] = [
     "VersaillesMac/AppShell/HumanOverlay.swift",
 ]
 let shared = sharedVoice + sharedScreen + sharedShell
-// Everything else under Sources, folder by folder, so that SwiftPM does not warn about each file.
-func inside(_ folder: String) -> [String] {
-    ((try? FileManager.default.contentsOfDirectory(atPath: Context.packageDirectory + "/Sources/" + folder)) ?? [])
-        .map { folder.isEmpty ? $0 : folder + "/" + $0 }
-}
-// The folder of each shared file, and the ones above it.
-let sharedFolders = Set(shared.flatMap { file in
-    let folders = file.split(separator: "/").dropLast()
-    return folders.indices.map { folders[...$0].joined(separator: "/") }
-})
-let notShared = (inside("") + sharedFolders.sorted().flatMap(inside)).filter {
-    $0 != "VersaillesWindows" && !sharedFolders.contains($0) && !shared.contains($0)
+// The Mac's tests of those files, which run here too: one copy of each test.
+let sharedTests: [String] = [
+    "VersaillesMacTests/Audio/SoundOfTheNameTests.swift",
+]
+// Everything else under Sources or Tests, folder by folder, so that SwiftPM does not warn about each file.
+func allBut(_ own: String, _ files: [String], in root: String) -> [String] {
+    func inside(_ folder: String) -> [String] {
+        ((try? FileManager.default.contentsOfDirectory(atPath: Context.packageDirectory + "/" + root + "/" + folder)) ?? [])
+            .map { folder.isEmpty ? $0 : folder + "/" + $0 }
+    }
+    // The folder of each shared file, and the ones above it.
+    let folders = Set(files.flatMap { file in
+        let parts = file.split(separator: "/").dropLast()
+        return parts.indices.map { parts[...$0].joined(separator: "/") }
+    })
+    return (inside("") + folders.sorted().flatMap(inside)).filter { $0 != own && !folders.contains($0) && !files.contains($0) }
 }
 targets += [
     .target(
@@ -103,7 +108,7 @@ targets += [
             .linkedLibrary("wtsapi32"),
         ]
     ),
-    .target(name: "VersaillesWindows", dependencies: ["VersaillesCore", "VersaillesPlatform", "VersaillesProviders", "VersaillesRuntime", "PortableAccelerate", "CWinUIA", "CWinNative"], path: "Sources", exclude: notShared, sources: ["VersaillesWindows"] + shared),
+    .target(name: "VersaillesWindows", dependencies: ["VersaillesCore", "VersaillesPlatform", "VersaillesProviders", "VersaillesRuntime", "PortableAccelerate", "CWinUIA", "CWinNative"], path: "Sources", exclude: allBut("VersaillesWindows", shared, in: "Sources"), sources: ["VersaillesWindows"] + shared),
     .executableTarget(name: "versailles-win", dependencies: ["VersaillesCore", "VersaillesPlatform", "VersaillesProviders", "VersaillesRuntime", "VersaillesWindows"], path: "Sources/versailles-win"),
     .executableTarget(name: "VersaillesWinApp", dependencies: ["VersaillesCore", "VersaillesPlatform", "VersaillesProviders", "VersaillesRuntime", "VersaillesWindows"], path: "Sources/VersaillesWinApp"),
     .testTarget(
@@ -116,7 +121,9 @@ targets += [
             "VersaillesRuntime",
             "VersaillesTestSupport",
         ],
-        path: "Tests/VersaillesWindowsTests"
+        path: "Tests",
+        exclude: allBut("VersaillesWindowsTests", sharedTests, in: "Tests"),
+        sources: ["VersaillesWindowsTests"] + sharedTests
     ),
 ]
 #endif

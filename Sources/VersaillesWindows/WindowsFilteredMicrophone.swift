@@ -11,7 +11,6 @@ final class WindowsFilteredMicrophone: AudioInput, @unchecked Sendable {
     private let base: any AudioInput
     private let filter: MusicFilter
     private let lock = NSLock()
-    private var lane: MicrophoneLane?
     private var pump: Task<Void, Never>?
     private var levels: [UUID: AsyncStream<Float>.Continuation] = [:]
     private let readsAReply: @Sendable () -> Bool
@@ -48,8 +47,8 @@ final class WindowsFilteredMicrophone: AudioInput, @unchecked Sendable {
             guard let self else { return }
             pass(gathered(chunk, level), to: continuation)
         }
-        lock.withLock { self.lane = lane }
         let pump = Task {
+            var failure: (any Error)?
             do {
                 for try await chunk in incoming {
                     let frames = chunk.data.count / MemoryLayout<Int16>.size
@@ -57,13 +56,12 @@ final class WindowsFilteredMicrophone: AudioInput, @unchecked Sendable {
                     let first = Double(chunk.hostTimeNanos) / 1e9 - Double(frames) / rate
                     lane.take(chunk, level: ChunkRMSLevel.level(of: chunk), at: first)
                 }
-                lane.close()
-                pass(lock.withLock { takeWaiting() }, to: continuation)
-                continuation.finish()
             } catch {
-                lane.close()
-                continuation.finish(throwing: error)
+                failure = error
             }
+            lane.close()
+            pass(lock.withLock { takeWaiting() }, to: continuation)
+            continuation.finish(throwing: failure)
         }
         lock.withLock { self.pump = pump }
         continuation.onTermination = { [weak self] _ in
@@ -98,14 +96,13 @@ final class WindowsFilteredMicrophone: AudioInput, @unchecked Sendable {
         microphone.yield(piece.chunk)
     }
 
+    /// The microphone gives what it still had as it closes. That goes out too: it may be the end of what the person said.
     func stop() async {
-        let (lane, pump) = lock.withLock { () -> (MicrophoneLane?, Task<Void, Never>?) in
-            defer { self.lane = nil; self.pump = nil }
-            return (self.lane, self.pump)
+        let pump = lock.withLock { () -> Task<Void, Never>? in
+            defer { self.pump = nil }
+            return self.pump
         }
-        pump?.cancel()
-        lane?.close()
-        lock.withLock { waiting = nil }
         await base.stop()
+        await pump?.value
     }
 }

@@ -21,14 +21,17 @@ enum SpokenArithmetic {
     /// The last thing a sum did, and to what. "E em 12 vezes?", after "em 10 vezes", is said in its place: it starts at the price, as that one
     /// did, and not at one payment of it.
     struct Step: Hashable, Sendable {
-        /// "Dividido por 3", "em 3 vezes", "metade", "15% de", "com 15% de desconto", "com 15% de gorjeta", "com 2% de juros".
-        enum Kind: Hashable, Sendable { case share, instalment, part, percentage, discount, increase, interest }
-        /// None after a + or a ×. More than one when all there is to tell is what the model was asked.
+        /// "Dividido por 3", "em 3 vezes", "metade", "15% de", "com 15% de desconto", "com 15% de gorjeta", "com 2% de juros",
+        /// "vezes 5", and a price that the model told, of one of something.
+        enum Kind: Hashable, Sendable { case share, instalment, part, percentage, discount, increase, interest, product, price }
+        /// None after a +. More than one when all there is to tell is what the model was asked.
         var kinds: Set<Kind> = []
         /// Nil when the model worked it out, and only told what it came to.
         var from: SpokenAmount?
         /// What was done before it, and has something on top.
         var earlier: Set<Kind> = []
+        /// A percentage said with its name, "10% de gorjeta", and not only added, "mais 10%".
+        var isNamed = false
 
         static let divisions: Set<Kind> = [.share, .instalment], percentages: Set<Kind> = [.percentage, .discount, .increase, .interest]
     }
@@ -74,7 +77,7 @@ enum SpokenArithmetic {
             // "10-12%" on its own is from ten to twelve.
             guard !isForEach, isAsked || written.contains(where: \.isLetter) || request.contains("=") || !request.contains(where: "-–".contains) else { return nil }
             return percentage(percent, sign, of: base, shown: base, isQuestion: isQuestion, commaIsDecimal: commaIsDecimal,
-                              last: Step(kinds: [kind(of: sign, in: text)], from: base))
+                              last: Step(kinds: [kind(of: sign, in: text)], from: base, isNamed: isNamed(text)))
         }
         // "por cento de" and the like become one sign each; the rest must be amounts and signs, nothing else.
         for (words, sign) in signs { text = text.replacingOccurrences(of: words, with: sign, options: .regularExpression) }
@@ -96,6 +99,9 @@ enum SpokenArithmetic {
         guard isAsked || !onlyWritten || request.contains("=") else { return nil }
         // A percentage of something is said alone, never inside a longer sum.
         guard !operators.contains("%") || operators.count == 1 && amounts[0].unit == nil else { return nil }
+        // "50 mais 30 dividido por 2", said, may divide all of it. Written, "50 + 30 / 2" divides only the last.
+        if operators.last == "÷", operators.count > 1, operators.dropLast().allSatisfy({ "+−".contains($0) }), request.contains(where: \.isLetter),
+           !request.contains(where: "/÷".contains) { return nil }
         // "3 vezes 600 mais 100 pra cada um": a hundred, or a hundred for each.
         guard !isForEach || operators.allSatisfy({ $0 == "÷" }), !leavesAnotherUnit(amounts, operators), let value = evaluate(amounts, operators) else { return nil }
         return result("", amounts, operators, value: value, isQuestion: isQuestion, commaIsDecimal: commaIsDecimal, last: step(of: amounts, operators))
@@ -105,7 +111,7 @@ enum SpokenArithmetic {
     private static func step(of amounts: [SpokenAmount], _ operators: [Character], after last: Step = Step()) -> Step {
         let earlier = last.earlier.union(last.kinds)
         if operators == ["%"] { return Step(kinds: [.percentage], from: amounts[1], earlier: earlier) }
-        guard operators.contains("÷") else { return Step(earlier: earlier) }
+        guard operators.contains("÷") else { return Step(kinds: operators.contains("×") ? [.product] : [], earlier: earlier) }
         guard operators.last == "÷", amounts.last?.unit == nil, !operators.contains(where: { "+−".contains($0) }), !operators.dropLast().contains("÷"),
               let from = operators.count == 1 ? amounts[0] : evaluate(Array(amounts.dropLast()), operators.dropLast()) else {
             return Step(earlier: earlier.union([.share]))
@@ -178,7 +184,10 @@ enum SpokenArithmetic {
         return text.range(of: interest, options: .regularExpression) != nil ? .interest : .increase
     }
 
+    private static func isNamed(_ text: String) -> Bool { text.range(of: "\\b(?:\(names))\\b", options: .regularExpression) != nil }
+
     private static let interest = #"\b(?:juros|interest)\b"#
+    private static let names = "desconto|abatimento|acrescimo|aumento|juros|gorjeta|imposto|discount|off|tip|tax|increase|interest"
 
     /// What the groups of `pattern` caught, when it is all of `text`.
     private static func groups(of pattern: String, in text: String) -> [String]? {
@@ -262,7 +271,7 @@ enum SpokenArithmetic {
         // Looked for before the "em" is taken for the "e" that a recognizer writes so.
         var whole = folded(request).replacingOccurrences(of: pause, with: "", options: .regularExpression)
         let isJoined = whole.range(of: joined, options: .regularExpression) != nil
-        let pointsBack = has(pointing) || whole.range(of: #"\banother\b"#, options: .regularExpression) != nil
+        let isAnother = whole.range(of: #"\banother\b"#, options: .regularExpression) != nil, pointsBack = isAnother || has(pointing)
         trimEndings(of: &whole)
 
         // The value it goes on from is shown rounded and counted exact.
@@ -279,6 +288,13 @@ enum SpokenArithmetic {
             if way == .instead, last.kinds == [kind] { return last.from.map { ($0, Step(kinds: [kind], from: $0, earlier: last.earlier)) } }
             guard way == .next || (way == .instead ? done : last.kinds).isDisjoint(with: alike) else { return nil }
             return (base, Step(kinds: [kind], from: base, earlier: done))
+        }
+        /// "Mais 5%", after "com 10% de gorjeta" or "15% de 80", is 15% of it and 20% of 80, or 5% of what those came to. One discount comes on
+        /// top of the other, and so does "mais 10%" after "mais 10%". "Mais 5%", after a discount, may be more of it, and "menos 5% de desconto", less.
+        func mayBeMoreOfTheLast(_ kind: Step.Kind, saysWhat: Bool, isLess: Bool) -> Bool {
+            if last.kinds.contains(.percentage) { return true }
+            if last.kinds.contains(.discount) { return saysWhat ? kind == .discount && isLess : kind != .discount }
+            return last.isNamed && (!saysWhat || last.kinds.contains(kind))
         }
         func told(_ start: (from: SpokenAmount, left: Step), _ sign: Character, by: Decimal) -> Next? {
             guard sign == "×" || start.from.unit?.turns(with: by) != true else { return .inDoubt }
@@ -316,25 +332,35 @@ enum SpokenArithmetic {
 
         for (pattern, sign) in percentages {
             guard let said = matches(pattern)?.first, let percent = read(said), percent.unit == nil, percent.value > 0 else { continue }
-            // "Mais 15% de desconto" is one more, and "com 15% de desconto" is another in its place. "Mais 5%", after a discount, may be more of it.
-            let isAdded = has(adding), saysWhat = has("\(discount)|\(addition)")
-            let way: Way = pointsBack || isAdded && saysWhat ? .next : isAdded ? (isJoined || sign == "+" && last.kinds.contains(.discount) ? .either : .next)
-                : has("^(?:da|poe|bota|coloca) ") ? .either : .instead
-            guard !isForEach,
-                  let start = begin(kind(of: sign, in: text), way, alike: [.discount, .increase, .interest]) else { return .inDoubt }
+            // "Mais 15% de desconto" is one more, and "com 15% de desconto" is another in its place.
+            let isAdded = has(adding), saysWhat = has("\(discount)|\(addition)"), kind = kind(of: sign, in: text)
+            let isLess = has("^(?:com |with )?(?:menos|minus)\\b"), way: Way
+            if isAdded || isAnother, !has(pointing), mayBeMoreOfTheLast(kind, saysWhat: saysWhat, isLess: isLess) {
+                way = .either
+            } else if isAdded || pointsBack {
+                way = isJoined && !saysWhat && !pointsBack ? .either : .next
+            } else {
+                way = has("^(?:da|poe|bota|coloca) ") ? .either : .instead
+            }
+            guard !isForEach, var start = begin(kind, way, alike: way == .either ? Step.percentages : [.discount, .increase, .interest]) else { return .inDoubt }
+            start.left.isNamed = isNamed(text)
             return percentage(percent, sign, of: start.from, shown: shown(start.from), isQuestion: true, commaIsDecimal: commaIsDecimal, last: start.left).map { .sum($0) }
         }
         // "E com 15%?", "e 20%?": another number for the last percentage, and nothing with none.
         if !done.isDisjoint(with: Step.percentages), let said = matches("(com |with )?(?:(?:a|an|um|uns|o) )?(.+?)( ?(?:%|por cento|percent))?"),
            let percent = read(said[1]), percent.unit == nil, percent.value > 0, !said[0].isEmpty || !said[2].isEmpty {
             guard !isForEach, !said[2].isEmpty, last.kinds.count == 1, let kind = last.kinds.first, Step.percentages.contains(kind), kind != .percentage || said[0].isEmpty,
-                  let start = begin(kind, .instead, alike: Step.percentages) else { return .inDoubt }
+                  var start = begin(kind, .instead, alike: Step.percentages) else { return .inDoubt }
+            start.left.isNamed = last.isNamed
             return percentage(percent, kind == .percentage ? "%" : kind == .discount ? "−" : "+", of: start.from, shown: shown(start.from), isQuestion: true,
                               commaIsDecimal: commaIsDecimal, last: start.left).map { .sum($0) }
         }
         // "E por 4?" after any sum; "e pra 5?" and "and by 4?" only after another number of shares. "E por 4500?" is a price somebody offers.
         let byOthers = last.kinds.contains(.share) ? matches("(?:pra|para|entre|by|between|among|into) (.+?)\(people)") : nil
-        if let said = (matches("por (.+?)\(people)") ?? byOthers)?.first, let parts = split(said, .share, .instead, most: 100) { return parts }
+        if let said = (matches("por (.+?)\(people)") ?? byOthers)?.first, let parts = split(said, .share, .instead, most: 100) {
+            // "E por 50?", after "60 reais vezes 5", may be another price, and "e por 4?", after the price of one, four of them.
+            return last.kinds.isDisjoint(with: [.product, .price]) || has(" \(sharers)$") ? parts : .inDoubt
+        }
 
         if let late = matches(#"(.+) a (mais|menos)"#) { text = "\(late[1]) \(late[0])" }
         text = text.replacingOccurrences(of: reference, with: "", options: .regularExpression)
@@ -356,6 +382,8 @@ enum SpokenArithmetic {
         var amounts: [SpokenAmount] = [], isInDoubt = isForEach && operators != ["÷"]
         // "E dividido por 4?", after a division: of the result, or in its place.
         if operators[0] == "÷", dividing == .either, !last.kinds.isDisjoint(with: Step.divisions.union([.part])) { isInDoubt = true }
+        // "E vezes 95?", after "20 vezes 90": of 20, or of all of it. A small number is how many times the whole.
+        if operators == ["×"], isJoined, last.kinds.contains(.product), let times = read(words[0].joined(separator: " ")), times.value >= 10 { isInDoubt = true }
         for (index, (sign, said)) in zip(operators, words).enumerated() {
             // Eight digits or more with nothing between them are a phone or a code read out loud.
             guard !said.contains(where: { $0.count >= 8 && $0.allSatisfy(\.isNumber) }) else { return nil }
@@ -367,9 +395,10 @@ enum SpokenArithmetic {
             }) else { return nil }
             if !isOfThousands, mayBeThousands(spoken, commaIsDecimal: commaIsDecimal) { isInDoubt = true }
             if amount.unit == nil, isAdded {
-                // "Mais um", after three shares, is one more person as much as one more real. "Menos 20", after hours, is of minutes.
-                let isAfterAShare = index == 0 ? !last.kinds.isDisjoint(with: Step.divisions) : operators[index - 1] == "÷"
-                if isAfterAShare && amount.value <= 3 || base.unit?.leavesOut(amount.value, of: base.value) == true { isInDoubt = true }
+                // "Mais um", after three shares, is one more person as much as one more real; after five of something, one more of them.
+                // "Menos 20", after hours, is of minutes.
+                let isAfterSoMany = index == 0 ? !last.kinds.isDisjoint(with: Step.divisions.union([.product, .price])) : "×÷".contains(operators[index - 1])
+                if isAfterSoMany && amount.value <= 3 || base.unit?.leavesOut(amount.value, of: base.value) == true { isInDoubt = true }
                 // "Menos 20", after reais, is 20 reais.
                 amount.unit = base.unit
             }
@@ -396,16 +425,19 @@ enum SpokenArithmetic {
         if said.range(of: ofAHundred, options: .regularExpression) != nil { kinds.formUnion(Step.percentages.subtracting([.interest])) }
         if said.range(of: interest, options: .regularExpression) != nil { kinds.insert(.interest) }
         let words = said.split(separator: " ").map(String.init), numbers = words.indices.filter { isANumber(words[$0], commaIsDecimal: commaIsDecimal) }
-        var isDivided = said.range(of: sharing, options: .regularExpression) != nil
+        var isDivided = said.range(of: sharing, options: .regularExpression) != nil, isAPrice = said.range(of: priced, options: .regularExpression) != nil
         if let first = numbers.first, let end = numbers.last {
             let span = words[first...end]
             if span.allSatisfy({ isANumber($0, commaIsDecimal: commaIsDecimal) || ["e", "and"].contains($0) }) {
                 if first > 0, countedBy.contains(words[first - 1]) { isDivided = true }
-            } else if answer(span.joined(separator: " "), locale: locale).map({ $0.last.kinds.union($0.last.earlier).isDisjoint(with: Step.divisions) }) != true {
+            } else if let sum = answer(span.joined(separator: " "), locale: locale)?.last, sum.kinds.union(sum.earlier).isDisjoint(with: Step.divisions) {
+                kinds.formUnion(sum.kinds.intersection([.product]))
+                isAPrice = false
+            } else {
                 isDivided = true
             }
         }
-        if isDivided { kinds.formUnion(Step.divisions) }
+        if isDivided { kinds.formUnion(Step.divisions) } else if isAPrice { kinds.insert(.price) }
         return Step(kinds: kinds)
     }
 
@@ -503,7 +535,8 @@ enum SpokenArithmetic {
     /// "E em 12?", "e se for em 6?".
     private static let inAsMany = asked + "(?:em|in) (.+?)(?: (?:partes|parts))?"
     private static let asked = "(?:(?:e|ou|mas|agora|entao|se|eu|and|or|so|ok|ta|what|how|about|if|now|then) )*(?:(?:quanto (?:que )?(?:da|fica|sai|e)|(?:da|fica|sai) quanto) )?(?:(?:for|fosse) )?"
-    private static let people = "(?: (?:pessoas|people|partes|parts|amigos|friends))?"
+    private static let sharers = "(?:pessoas|people|partes|parts|amigos|friends)"
+    private static let people = "(?: \(sharers))?"
     /// "2:30" is of a clock, and "24/12 mais 5", not asked as a sum, of a calendar.
     private static let ofAClock = #"\b(?:[01]?\d|2[0-3]):[0-5]\d\b"#
     private static let ofACalendar = #"^(?:0?[1-9]|[12]\d|3[01])/(?:0?[1-9]|[12]\d|3[01]) (?:[-+−–]|mais|menos|plus|minus) \d+$"#
@@ -686,7 +719,9 @@ enum SpokenArithmetic {
     private static func isACount(_ amount: SpokenAmount) -> Bool { amount.unit == nil && amount.value >= 2 && amount.value == rounded(amount.value, places: 0) }
 
     /// Whether a × or a ÷ by a bare number may leave something else than the unit that is there: "2 quilos vezes 40" may be a price, "8 horas
-    /// vezes 50" what somebody earns, and "120 minutos dividido por 60" are hours.
+    /// vezes 50" what somebody earns, and "120 minutos dividido por 60" are hours. A number that is not whole turns it into another: "100 dólares
+    /// vezes 5,42" are reais, "542 reais dividido por 5,42" are dollars, and "10 milhas vezes 1,6" are kilometers. Reais times 2,5 are the price
+    /// of two kilos and a half.
     private static func leavesAnotherUnit(_ amounts: [SpokenAmount], _ operators: [Character]) -> Bool {
         var unit = amounts[0].unit
         for (index, sign) in operators.enumerated() {
@@ -695,8 +730,11 @@ enum SpokenArithmetic {
                 unit = after.unit
                 continue
             }
-            if let counted = unit ?? (sign == "×" ? after.unit : nil), unit == nil || after.unit == nil, counted.money == nil,
-               sign == "×" && counted.isPaidBy || counted.turns(with: unit == nil ? before.value : after.value) { return true }
+            if let counted = unit ?? (sign == "×" ? after.unit : nil), unit == nil || after.unit == nil {
+                let number = unit == nil ? before.value : after.value
+                if number != rounded(number, places: 0), sign == "÷" || counted.money != "R$" { return true }
+                if counted.money == nil, sign == "×" && counted.isPaidBy || counted.turns(with: number) { return true }
+            }
             unit = unit ?? after.unit
         }
         return false

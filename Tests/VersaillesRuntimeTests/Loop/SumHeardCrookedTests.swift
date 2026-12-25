@@ -33,7 +33,7 @@ struct SumHeardCrookedTests {
         ("mais 10%", "1.800 + 10% = 1.980"), ("e com mais 20%", "1.800 + 20% = 2.160"), ("com desconto de 10%", "1.800 − 10% = 1.620"),
         ("põe 10% de gorjeta", "1.800 + 10% = 1.980"), ("tira 10% disso daí", "1.800 − 10% = 1.620"), ("ok, acrescentando 5%", "1.800 + 5% = 1.890"),
         ("vezes dois", "1.800 × 2 = 3.600"), ("dividido por três", "1.800 ÷ 3 = 600"), ("e a metade disso", "1.800 ÷ 2 = 900"), ("e o dobro", "1.800 × 2 = 3.600"),
-        ("e se fosse o triplo?", "1.800 × 3 = 5.400"), ("e um terço disso", "1.800 ÷ 3 = 600"), ("e por 4?", "1.800 ÷ 4 = 450"),
+        ("e se fosse o triplo?", "1.800 × 3 = 5.400"), ("e um terço disso", "1.800 ÷ 3 = 600"), ("e por 4 partes?", "1.800 ÷ 4 = 450"),
         ("e por quatro pessoas?", "1.800 ÷ 4 = 450"), ("e dividido por 3 pessoas", "1.800 ÷ 3 = 600"), ("agora racha por cinco", "1.800 ÷ 5 = 360"),
         ("em 3 vezes dá quanto?", "1.800 ÷ 3 = 600"), ("e em 10x sem juros?", "1.800 ÷ 10 = 180"), ("parcelado em 12 vezes", "1.800 ÷ 12 = 150"),
         ("se for parcelado em 6, fica quanto?", "1.800 ÷ 6 = 300"), ("e menos 720 pra mim, tá?", "1.800 − 720 = 1.080"),

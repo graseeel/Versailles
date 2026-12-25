@@ -294,6 +294,21 @@ extension WindowsPillTests {
         #expect(await !Apps.place(fixed.window, onTheRight: true))
     }
 
+    /// "Aperta control h" and "esconde esse app" are not the same: the first types, and the window stays where it is.
+    @Test func controlHIsTypedAndHidesNothing() async throws {
+        let window = TouchedWindow(isSizable: true), handle: HWND = try #require(window.window)
+        defer { window.close() }
+        #expect(await WindowsApplicationController.bringForward(handle))
+        for line in ["ctrl+h", "ctrl+m"] {
+            guard case let .press(combo)? = Action(line: "press \(line)", on: .windows) else { throw VersaillesError.invalidInput(line) }
+            try await driver.execute(.press(combo))
+        }
+        func pressed() -> Set<WPARAM> { Set(window.heard.filter { $0.message == UINT(WM_KEYDOWN) }.map(\.wide)) }
+        #expect(await window.settles { pressed().isSuperset(of: [0x11, 0x48, 0x4D]) }, "\(pressed())")
+        #expect(!IsIconic(handle) && IsWindowVisible(handle))
+        #expect(await WindowsWindowPlacement.minimize([handle]) && IsIconic(handle))
+    }
+
     /// The whole of it over another program, as a step does it.
     @Test func anotherProgramIsMinimizedFilledAndHidden() async throws {
         _ = apps.readAgain()
@@ -350,7 +365,7 @@ extension WindowsPillTests {
         let large = TouchedWindow(isSizable: true), small = TouchedWindow()
         defer { small.close(); large.close() }
         let own = Int32(bitPattern: GetCurrentProcessId())
-        #expect(await WindowsApplicationController.maximize(large.window))
+        #expect(await WindowsWindowPlacement.maximize(large.window))
         for window in [small, large, small] {
             let handle: HWND = try #require(window.window)
             #expect(await WindowsApplicationController.bringForward(handle))

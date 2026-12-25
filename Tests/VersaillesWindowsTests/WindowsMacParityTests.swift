@@ -66,6 +66,14 @@ import VersaillesPlatform
         }
     }
 
+    /// The history of a browser, Replace in an editor: whoever asks for the key gets the key, and only "hide" hides.
+    @Test(arguments: [("ctrl+h", 0x48), ("ctrl+m", 0x4D), ("ctrl+left", 0x25)] as [(String, WORD)])
+    func aKeyThatIsAskedForStaysThatKey(_ line: String, _ key: WORD) throws {
+        guard case let .press(combo)? = Action(line: "press \(line)", on: .windows) else { throw VersaillesError.invalidInput(line) }
+        #expect(combo.windowsCommand == nil)
+        #expect(try WindowsInputDriver.pressInputs(combo, agentTag: 0).map(\.ki.wVk) == [0x11, key, key, 0x11])
+    }
+
     /// Windows, D: down in that order and up in the other, so that the Start menu does not open.
     @Test(arguments: [
         (.showDesktop, [0x5B, 0x44, 0x44, 0x5B]), (.printScreen, [0x5B, 0x2C, 0x2C, 0x5B]), (.startMenu, [0x5B, 0x5B]),

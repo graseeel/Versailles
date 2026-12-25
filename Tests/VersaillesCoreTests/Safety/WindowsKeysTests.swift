@@ -299,6 +299,7 @@ struct WindowsKeysTests {
 
     @Test("the person says the keys by the names on the keyboard", arguments: [
         ("aperta control d", "ctrl+d"), ("aperta control d", "cmd+d"), ("press control d", "cmd+d"), ("aperta alt f4", "cmd+q"), ("aperta alt f4", "option+f4"),
+        ("aperta control h", "ctrl+h"), ("press control h", "cmd+h"),
         ("aperta control home", "cmd+up"), ("aperta shift delete", "cmd+option+delete"), ("aperta command v", "cmd+v"), ("aperta control v", "cmd+v"),
         ("aperta delete", "forward-delete"), ("aperta delete", "cmd+delete"), ("aperta backspace", "delete"), ("aperta control backspace", "ctrl+delete"),
     ])

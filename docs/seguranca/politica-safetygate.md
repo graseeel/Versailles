@@ -399,8 +399,14 @@ As regras são as mesmas; o que muda é o nome das coisas. Antes de julgar, a tr
 | `Alt+S` e `Ctrl+Enter` | e-mail e conversa | enviar |
 | `Alt+F4` e `Ctrl+F4` | qualquer lugar | encerrar o app; fechar a aba ou a janela |
 | Backspace, `Enter` e `Alt+Enter` | num item do Explorador | voltar, abrir e ver as propriedades |
+| `F2` | num item do Explorador | renomear, como o `Enter` do Finder |
+| `Alt+P` | num item do Explorador | mostrar ou esconder o painel do arquivo, como a `Cmd+Y` |
 | uma letra, com `Alt` ou sozinha | diálogo, instalador, menu aberto, janela que formata | um botão que ninguém sabe qual é: vale o que a janela faz |
 
+- **O que o Mac faz com uma tecla e o Windows não** tem nome próprio (`WindowsCommand`). Esconder o app, minimizar, encher a tela e pôr em cada metade são feitos na janela, sem tecla nenhuma, e um `Ctrl+H` pedido continua sendo `Ctrl+H`. Vão com a tecla do Windows só as que têm nome: janelas abertas, área de trabalho ao lado, busca, foto de um pedaço da tela, painel de emoji, mostrar a área de trabalho, foto da tela e menu Iniciar. Cada uma pergunta pelo menos quando a do Mac pergunta. **Bloquear a tela** pergunta sempre.
+- **Desligar, reiniciar, hibernar, suspender, sair da conta e bloquear perguntam sempre** (`ComputerPower`), mesmo com as palavras exatas da pessoa e com todas as perguntas desligadas: o menu Iniciar faz na hora, sem a pergunta que o Mac tem. Vale para o clique, o `Enter`, o espaço e a letra do menu; para o `OK` e o `Enter` da janela “Desligar o Windows”; e, em outro programa, para o botão que diz o computador, “agora” ou “atualizar e”. Abrir o menu de energia, escolher na lista, cancelar e “Desligar o Bluetooth” não contam. Um sim por voz precisa do atalho.
+- **Pendrive e pasta da rede não têm Lixeira**, nem o disco em que ela foi desligada: ali apagar é `permanentDelete`, e a pergunta diz “para sempre”. Guardam o que se apaga o Explorador, o Outlook, o To Do, as Notas Autoadesivas, o OneNote e o Fotos; o WhatsApp, o Telegram e o Vincular ao Celular não.
+- **Um clique num arquivo só escolhe.** O que abre é o segundo.
 - **O item é conferido de novo na hora da tecla**, como no Mac, com `Del` e também com `Ctrl+D`: se outro item foi escolhido depois da pergunta, nada é apagado. A tecla que joga um arquivo fora é a `Del`; no Windows, `Ctrl+Backspace` apaga uma palavra.
 - **Nada é apertado nem escrito** no Controle de Conta de Usuário, no pedido de senha ou de PIN, na tela bloqueada, no SmartScreen, na Segurança do Windows, no “Abrir Arquivo - Aviso de Segurança” e em qualquer diálogo de um programa do próprio Windows que peça senha ou permissão. A janela de um programa que o Windows não deixa ler conta como uma dessas.
 - **Instalador** é o programa que se chama assim (`msiexec`, `setup`, `unins000`, um `.tmp`), ou o que roda de Downloads ou da pasta temporária e diz na janela que instala.

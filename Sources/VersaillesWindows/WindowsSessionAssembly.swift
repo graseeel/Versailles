@@ -182,7 +182,7 @@ public final class WindowsSessionAssembly: @unchecked Sendable {
         sessionLock.withLock { session }
     }
 
-    private func makeSession() async -> SessionCoordinator {
+    func makeSession() async -> SessionCoordinator {
         // The first request may be for an app of the Store.
         await stateLock.withLock { screenState.readingApplications }?.value
         let registry = await buildRegistry()

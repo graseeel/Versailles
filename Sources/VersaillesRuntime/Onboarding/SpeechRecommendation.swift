@@ -160,6 +160,9 @@ public struct SpeechRecommendation: Hashable, Codable, Sendable {
         return "\(whole)\(separator)\(fraction) GB"
     }
 
+    /// The memory a computer is sold with, for the texts: it shows a little less than that, and the least asked for is half a GB below.
+    public static func formatMinimumMemoryGB(_ memoryGiB: Double) -> String { "\(Int(memoryGiB.rounded(.up))) GB" }
+
     /// Convenience overload that measures the Parakeet model directory inside `modelsDirectory`.
     public static func recommend(
         for hardware: HardwareInfo,

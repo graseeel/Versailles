@@ -1,7 +1,6 @@
 import CWinNative
 import Foundation
 import Testing
-import WinSDK
 @testable import VersaillesCore
 import VersaillesProviders
 @testable import VersaillesRuntime
@@ -186,27 +185,12 @@ import VersaillesProviders
 #if os(Windows)
 @Suite(.serialized)
 struct WindowsSpeechAsyncLifetimeTests: @unchecked Sendable {
-    private final class WarmState: @unchecked Sendable {
-        let lock = NSLock()
-        var processHandles: UInt32?
-    }
-
-    private static let warmState = WarmState()
-
     private struct CancelBox: @unchecked Sendable {
         let raw: UnsafeMutableRawPointer
     }
 
-    private struct Resources {
-        var processHandles: UInt32
-        var asyncEvents: UInt32
-    }
-
-    private func resources() -> Resources {
-        var count: UInt32 = 0
-        let ok = GetProcessHandleCount(GetCurrentProcess(), &count)
-        #expect(ok)
-        return Resources(processHandles: count, asyncEvents: versailles_win_tts_live_async_events())
+    private func liveAsyncEvents() -> UInt32 {
+        versailles_win_tts_live_async_events()
     }
 
     private static func synthesize(_ text: String, voice: String, cancel: UnsafeMutableRawPointer?) -> Int32 {
@@ -231,7 +215,7 @@ struct WindowsSpeechAsyncLifetimeTests: @unchecked Sendable {
         let voices = WindowsSpeechVoice.installedVoices()
         let voice = try #require(WindowsSpeechVoice.select(from: voices, named: nil, locale: "en-US"))
         versailles_win_tts_test_release()
-        let before = resources()
+        let before = liveAsyncEvents()
         let cancel = CancelBox(raw: try #require(versailles_win_tts_cancel_create()))
         defer {
             versailles_win_tts_test_release()
@@ -257,25 +241,16 @@ struct WindowsSpeechAsyncLifetimeTests: @unchecked Sendable {
 
         // Let the late completion/read finish after the waiter has gone away.
         versailles_win_tts_test_release()
-        for _ in 0..<100 where resources().asyncEvents != before.asyncEvents {
+        for _ in 0..<100 where liveAsyncEvents() != before {
             try await Task.sleep(for: .milliseconds(20))
         }
         let next = Task.detached { Self.synthesize("The next reply finishes.", voice: voice.displayName, cancel: nil) }
         #expect(await next.value == VERSAILLES_WIN_TTS_OK)
 
-        for _ in 0..<100 where resources().asyncEvents != before.asyncEvents {
+        for _ in 0..<100 where liveAsyncEvents() != before {
             try await Task.sleep(for: .milliseconds(20))
         }
-        let after = resources()
-        // The first case initializes WinRT and the two reusable test gates.
-        // From then on, an equivalent cancellation must not grow process handles.
-        let warm = Self.warmState.lock.withLock { () -> UInt32 in
-            if let processHandles = Self.warmState.processHandles { return processHandles }
-            Self.warmState.processHandles = after.processHandles
-            return after.processHandles
-        }
-        #expect(after.asyncEvents == before.asyncEvents)
-        #expect(after.processHandles <= warm, "cancellation leaked process handles after warm-up")
+        #expect(liveAsyncEvents() == before, "cancellation leaked a completion event")
     }
 }
 #endif

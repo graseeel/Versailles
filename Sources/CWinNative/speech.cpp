@@ -52,7 +52,7 @@ using VoiceList = __FIVectorView_1_Windows__CMedia__CSpeechSynthesis__CVoiceInfo
 
 constexpr UINT64 kMaxWavBytes = 64ull * 1024ull * 1024ull;
 constexpr UINT32 kReadChunkBytes = 65536u;
-constexpr DWORD kAsyncTimeoutMs = 5000u;
+constexpr DWORD kAsyncTimeoutMs = 30000u;
 
 const GUID kWavSubformatPCM = {
     0x00000001, 0x0000, 0x0010, {0x80, 0x00, 0x00, 0xaa, 0x00, 0x38, 0x9b, 0x71}

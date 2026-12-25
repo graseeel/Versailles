@@ -205,12 +205,11 @@ final class WindowsParakeet: @unchecked Sendable {
     }
 
     /// Reloads the model when the shortcut is pressed after an idle unload and waits until it is ready.
-    func prepareForListening() async -> Bool {
+    func prepareForListening() async {
         await withCheckedContinuation { continuation in
             queue.async { [self] in
-                let loaded = loadIfNeededOnQueue() != nil
-                if loaded { scheduleUnloadIfNeeded() }
-                continuation.resume(returning: loaded)
+                if self.loadIfNeededOnQueue() != nil { self.scheduleUnloadIfNeeded() }
+                continuation.resume()
             }
         }
     }

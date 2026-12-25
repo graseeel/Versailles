@@ -91,27 +91,35 @@ struct WindowPillHearingTests {
         #expect(bench.face == .ready)
     }
 
-    /// In silence only the second that passes draws. Watched for four seconds, in a window as the app's.
+    /// In silence only the second that passes draws. Counted against the time that really passed while waiting for
+    /// them: a busy machine takes longer to bring each redraw, and brings no more of them.
     @Test func inSilenceOnlyTheCountdownDraws() async throws {
-        final class Count { var redraws = 0 }
+        final class Count { var redraws: [ContinuousClock.Instant] = [] }
         let count = Count(), shown = OpenMicrophoneIndicator.Shown()
         var view = OpenMicrophoneIndicator.Countdown(until: .now + .seconds(60), total: 60, pointer: .init(), shown: shown)
-        view.redrawn = { count.redraws += 1 }
+        view.redrawn = { count.redraws.append(.now) }
         let panel = OverlayPanel()
         panel.display(view, in: CGRect(x: 40, y: 40, width: 460, height: 120))
         defer { panel.dismiss() }
         try await Task.sleep(for: .milliseconds(500))
-        count.redraws = 0
+        count.redraws = []
         var before = rusage(), after = rusage()
         getrusage(RUSAGE_SELF, &before)
-        try await Task.sleep(for: .seconds(4))
+        let began = ContinuousClock.now
+        await waitWhile { count.redraws.count < 3 }
+        let stamps = count.redraws, elapsed = began.duration(to: .now)
         getrusage(RUSAGE_SELF, &after)
-        #expect((3...6).contains(count.redraws), "\(count.redraws) redraws in 4 s")
+        let parts = elapsed.components
+        let seconds = Double(parts.seconds) + Double(parts.attoseconds) / 1e18
+        #expect(Double(stamps.count) <= seconds + 1, "\(stamps.count) redraws in \(seconds) s")
+        for (one, next) in zip(stamps, stamps.dropFirst()) {
+            #expect(one.duration(to: next) >= .milliseconds(500), "redraws no closer than a second")
+        }
         if ProcessInfo.processInfo.environment["VERSAILLES_SETTINGS_SNAPSHOTS"] != nil {
-            func seconds(_ usage: rusage) -> Double {
+            func cpuSeconds(_ usage: rusage) -> Double {
                 Double(usage.ru_utime.tv_sec + usage.ru_stime.tv_sec) + Double(usage.ru_utime.tv_usec + usage.ru_stime.tv_usec) / 1e6
             }
-            print("CUSTO redesenhos=\(count.redraws) cpu=\(String(format: "%.1f", (seconds(after) - seconds(before)) * 1000)) ms em 4 s")
+            print("CUSTO redesenhos=\(stamps.count) cpu=\(String(format: "%.1f", (cpuSeconds(after) - cpuSeconds(before)) * 1000)) ms em \(String(format: "%.1f", seconds)) s")
         }
     }
 

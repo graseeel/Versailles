@@ -530,8 +530,8 @@ struct SharedMicrophoneTests {
         await listener.close(leavingItFor: .nextRequest)
         let next = Ear(try await shared.requests.start(configuration))
         device.hear(480, 560)
-        #expect(await eventually { next.heard.last == all(400, 560).last })
-        #expect(next.heard == all(400, 560))
+        // The whole of it, not only its last sample: the tail's piece can land after the new sound's.
+        #expect(await eventually { next.heard == all(400, 560) })
         await shared.requests.stop()
     }
 

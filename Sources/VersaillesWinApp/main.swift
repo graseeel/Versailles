@@ -37,11 +37,18 @@ if GetLastError() == ERROR_ALREADY_EXISTS {
 let host = WindowsUIHost(enableShell: true)
 let assembly = agentTest?.assembly(host) ?? WindowsSessionAssembly(uiHost: host, includeConsoleHostsAsOwn: false)
 let settings = WindowsSettings(assembly: assembly, host: host)
+let tray = WindowsTray(host: host)
 
 // Microphone level drives the pill's listening animation.
 Task {
     for await level in assembly.microphone.level {
         host.setAudioLevel(level)
+    }
+}
+
+Task {
+    for await event in await assembly.eventBus.subscribe() {
+        if case let .stateChanged(state) = event { tray.show(state) }
     }
 }
 
@@ -58,10 +65,14 @@ host.onAction = { action in
     // (nil) so the switch below owns the session interrupt.
     assembly.uiOverlay?.handleAction(action)
     switch action {
-    case .hotkeyPressed:
+    case .listenRequested where !assembly.hearsSpeech:
+        settings.open(section: .voice)
+    case .hotkeyPressed, .listenRequested:
         let listens = assembly.hearsSpeech
         host.showInvocation(focusVoice: listens)
         if listens { Task { await assembly.listenForTheBar() } }
+    case .typeRequested:
+        host.showInvocation(focusVoice: false)
     case .invocationOpened:
         assembly.personCalled()
     case .invocationListeningStopped:

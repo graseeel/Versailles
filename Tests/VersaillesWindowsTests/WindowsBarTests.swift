@@ -53,15 +53,22 @@ extension WindowsPillTests {
         #expect(bar.controls("BUTTON").map(bar.text) == names)
     }
 
-    /// The bar came saying that it listened, and the microphone was never opened.
-    @Test func speakingFromTheMenuIsWhatTheShortcutDoes() {
+    /// The icon by the clock, with the mouse and with the keyboard, which did nothing.
+    @Test func theIconAndItsMenuSayWhatWasChosen() {
         let bar = HiddenBar()
         defer { bar.host.stop() }
-        func choose(_ item: Int32) -> [WindowsUIAction] {
-            SendMessageW(ownWindow("VersaillesTray"), UINT(WM_COMMAND), WPARAM(item), 0)
-            return bar.heard()
+        let window = ownWindow("VersaillesTray")
+        for choice in WindowsTray.Choice.allCases {
+            SendMessageW(window, UINT(WM_COMMAND), WPARAM(choice.rawValue), 0)
+            #expect(bar.heard() == [choice.action])
         }
-        #expect(choose(1002) == [.hotkeyPressed])
-        #expect((1003...1006).map(choose) == [[.openSettings], [.openOnboarding], [.stopRequested], [.quitRequested]])
+        _ = WindowsTray(host: bar.host, version: nil, languages: ["pt-BR"])
+        // What was told waits in line in the other window: with this, it is done.
+        SendMessageW(ownWindow("VersaillesUIHost"), UINT(WM_APP) + 1, 0, 0)
+        let (mouse, keyboard) = (LPARAM(WM_USER), LPARAM(WM_USER + 1))
+        for event in [mouse, keyboard] {
+            SendMessageW(window, UINT(WM_APP) + 2, 0, event)
+            #expect(bar.heard() == [.typeRequested])
+        }
     }
 }

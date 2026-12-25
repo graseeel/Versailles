@@ -158,9 +158,6 @@ FailureLogStore.removeAllFiles(): A86
 VoiceInputSettings.reduceNoise: A64
 
 [11 life of the app]
-AppVersionNumber: A88
-UpdateFeed: A88
-UpdateSettings: A88
 
 [12 failure log and report]
 FailureLogStore.record(): A86

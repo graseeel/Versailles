@@ -229,13 +229,21 @@ extension WindowsSessionAssembly {
         onLevel: @escaping @Sendable (Int) -> Void,
         onEnded: @escaping @Sendable (Bool) -> Void
     ) async -> MicrophoneTestStartResult {
+        // A stop that comes from here on, while anything below is still waited for, keeps the microphone closed.
+        let entry = stateLock.withLock { voiceState.microphoneTestGeneration }
         if await isBusyForVoiceTest() { return .busy }
-        await stopMicrophoneTest()
-        if await isBusyForVoiceTest() { return .busy }
-        let generation = stateLock.withLock { () -> UInt64 in
+        let claimed = stateLock.withLock { () -> (earlier: MicrophoneTestCapture?, generation: UInt64)? in
+            guard voiceState.microphoneTestGeneration == entry else { return nil }
             voiceState.microphoneTestGeneration &+= 1
-            return voiceState.microphoneTestGeneration
+            defer { voiceState.microphoneTestCapture = nil }
+            return (voiceState.microphoneTestCapture, voiceState.microphoneTestGeneration)
         }
+        guard let (earlier, generation) = claimed else { return .failed }
+        if let earlier {
+            await earlier.stop(notifyEnded: false)
+            await voiceTestListens(false)
+        }
+        if await isBusyForVoiceTest() { return .busy }
         let capture = MicrophoneTestCapture(input: listening.requests, limit: limit)
         let registered = stateLock.withLock { () -> Bool in
             guard voiceState.microphoneTestGeneration == generation else { return false }
@@ -303,17 +311,25 @@ extension WindowsSessionAssembly {
         onWords: @escaping @Sendable (String) -> Void,
         onCancelled: @escaping @Sendable () -> Void = {}
     ) async -> String? {
+        // Leaving from here on, while anything below is still waited for, keeps the microphone closed.
+        let entry = stateLock.withLock { voiceState.spokenTestGeneration }
         if await isBusyForVoiceTest() {
             return appText("O Versailles já está ouvindo.", "Versailles is already listening.")
         }
         await stopMicrophoneTest()
-        await cancelSpokenTestListening()
+        let claimed = stateLock.withLock { () -> (earlier: SpokenTestCapture?, generation: UInt64)? in
+            guard voiceState.spokenTestGeneration == entry else { return nil }
+            voiceState.spokenTestGeneration &+= 1
+            defer { voiceState.spokenTestCapture = nil }
+            return (voiceState.spokenTestCapture, voiceState.spokenTestGeneration)
+        }
+        guard let (earlier, generation) = claimed else { return nil }
+        if let earlier {
+            await earlier.cancel()
+            await voiceTestListens(false)
+        }
         if await isBusyForVoiceTest() {
             return appText("O Versailles já está ouvindo.", "Versailles is already listening.")
-        }
-        let generation = stateLock.withLock { () -> UInt64 in
-            voiceState.spokenTestGeneration &+= 1
-            return voiceState.spokenTestGeneration
         }
         await ensureSession()
         guard stateLock.withLock({ voiceState.spokenTestGeneration == generation }) else { return nil }

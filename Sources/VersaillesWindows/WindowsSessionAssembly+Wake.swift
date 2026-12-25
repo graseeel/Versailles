@@ -233,6 +233,11 @@ extension WindowsSessionAssembly {
         controller.open = { [weak self, weak wake] (call: WakeActivation) in
             // Closed while it was being said: the person said no.
             if wake?.earlyCall.refuses(call) == true { return false }
+            if call.goesOn == .perhaps {
+                guard let self, let wake, let ticket = wake.inDoubt.begin() else { return false }
+                Task { @MainActor in await self.judgeWordsInDoubt(call, ticket: ticket, wake: wake) }
+                return true
+            }
             Task { @MainActor in await self?.openWakeCall(call) }
             return true
         }
@@ -253,6 +258,15 @@ extension WindowsSessionAssembly {
         wake.tellHow = { [weak self] in
             if let session = self?.currentSession() { await self?.tellHowToSpeakAgain(session) }
         }
+        wake.tellNotListening = { [weak self, weak wake] in
+            guard let self, let wake else { return }
+            Task { @MainActor in
+                guard await self.wakeIsAtRest(),
+                      let reason = wake.notListening.reason(wake.status.unavailability, isSolvingItself: wake.status.downloadProgress != nil),
+                      self.uiOverlay?.showNotice(WakeSettingsText.notListeningTitle(), WakeSettingsText.notListeningDetail(reason)) == true else { return }
+                wake.notListening.wasSaid(reason)
+            }
+        }
         let pill = OpenWindowPill(status: wake.status, name: { WakeSettings.load().phrases.first },
                                   voice: { [weak self] in self?.uiHost?.setAudioLevel(Float($0)) }) { [weak self] shown in
             guard let shown else { self?.uiOverlay?.hideOpenMicrophone(); return }
@@ -272,9 +286,15 @@ extension WindowsSessionAssembly {
                                              question: self.recentRequest.question())
             }
         }
+        controller.mayGoOn = { [weak self] (request: String) in
+            guard let self, self.hasTextModel else { return false }
+            return self.recentRequest.conversation.mayGoOn(request, locale: WakeSettings.recognizerLocale())
+        }
+        controller.takenBack = { [weak wake] in wake?.inDoubt.takeBack() == true }
         controller.measure = { call in await VoiceInTheRoom.measure(inTheWindow: call) }
         controller.measureBySound = { call in VoiceInTheRoom.measureBySound(inTheWindow: call) }
-        controller.personLeft = { [weak self] in
+        controller.personLeft = { [weak self, weak wake] in
+            wake?.inDoubt.leave()
             self?.recentRequest.conversation.forget()
             Task { await self?.leaveConversation() }
         }
@@ -307,7 +327,60 @@ extension WindowsSessionAssembly {
     }
 
     @MainActor
+    func judgeWordsInDoubt(_ call: WakeActivation, ticket: WordsInDoubt.Ticket, wake: WindowsWakeState) async {
+        guard let request = call.request?.trimmingCharacters(in: .whitespacesAndNewlines), !request.isEmpty,
+              !wake.isLate(call), !(await requests.isRunning),
+              await (currentSession()?.state ?? .idle) == .idle else {
+            wake.inDoubt.end(ticket)
+            return
+        }
+        await wake.inDoubt.gone()
+        let judgedEvents = EventBus()
+        let built = await makeJudgedSession(events: judgedEvents) { [weak wake] in
+            guard let wake else { return false }
+            return await wake.inDoubt.take(ticket) { await wake.controller?.nobodyCalls() == true }
+        }
+        let current = built.coordinator
+        let stream = await judgedEvents.subscribe()
+        await current.start(monitorVoice: false)
+        let isWanted = wake.inDoubt.judge(ticket, taken: { [weak self, weak wake] in
+            guard let self else { return }
+            let previous = self.installJudgedSession(current, called: built.called, fastPath: built.fastPath)
+            if let previous { Task { await previous.stop(quietly: true) } }
+            Task { await self.follow(current, over: stream) }
+            self.hear(current)
+            wake?.controller?.wordsInDoubtTaken()
+        }, stop: { await current.stop(quietly: true) })
+        guard isWanted else { return }
+        let now = Date()
+        var transcript = Transcript(
+            id: UUID(), text: request, isFinal: true, locale: Self.speechLocale(),
+            startedAt: now, updatedAt: now, providerID: "windows-wake",
+            origin: call.origin, soundWhileSaid: call.soundWhileSaid,
+            isJudgedRequest: call.isJudgedRequest, wordTimes: call.wordTimes)
+        transcript.measured = call.measured
+        transcript.goesOn = call.goesOn
+        await current.runTurn(transcript: transcript)
+        guard currentSession() === current else {
+            wake.inDoubt.end(ticket)
+            return
+        }
+        if await requests.isRunning {
+            await requests.cameBack(goesOn: true)
+        } else {
+            await wake.requestEnded(goesOn: true)
+        }
+    }
+
+    @MainActor
     func openWakeCall(_ call: WakeActivation) async -> Bool {
+        if call.goesOn == .perhaps {
+            let wake = wakeOnMain
+            guard let ticket = wake.inDoubt.begin() else { return false }
+            let previous = currentSession()
+            await judgeWordsInDoubt(call, ticket: ticket, wake: wake)
+            return currentSession() !== previous
+        }
         await ensureSession()
         let requests = requests, isRunning = await requests.isRunning
         guard let session = currentSession(), await session.state == .idle, !isRunning, !wakeOnMain.isLate(call) else {

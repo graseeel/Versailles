@@ -151,8 +151,9 @@ struct WindowsSessionWakeTests {
         await assembly.stop()
     }
 
-    @MainActor private func makeAssembly(_ microphone: AgentTestAudioInput) -> WindowsSessionAssembly {
+    @MainActor private func makeAssembly(_ microphone: AgentTestAudioInput, overlay: (any Overlay)? = nil) -> WindowsSessionAssembly {
         WindowsSessionAssembly(
+            overlay: overlay,
             secrets: InMemorySecretStore(),
             configurationStore: ConfigurationStore(fileURL: FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)),
             microphone: microphone, voicesFolder: folderWithNoVoices(), presence: { SessionPresence(observe: { _ in {} }, read: { .init(locked: false, onScreen: true) }) })
@@ -240,6 +241,142 @@ struct WindowsSessionWakeTests {
         clock.advance(by: .seconds(61))
         await waitWhile { assembly.wakeOnMainForTest.windowIsOpen }
         #expect(assembly.recentRequest.line() == nil)
+    }
+
+    @Test @MainActor func wordsInDoubtRejectedByModelStayQuietAndLeaveTheSessionAlone() async throws {
+        let overlay = FakeOverlay()
+        let router = PlannedRouter(steps: [.control(.notForIt)])
+        let assembly = makeAssembly(AgentTestAudioInput(recording: AgentTestWAV(samples: [Int16](repeating: 0, count: 1_600))), overlay: overlay)
+        defer { assembly.stopWake() }
+        var hooks = WindowsSessionAssembly.TestHooks()
+        (hooks.router, hooks.observer, hooks.silent) = (router, NotepadInFront(), true)
+        hooks.recognizer = WindowsParakeetProvider(hear: { _ in "" }, reserve: nil)
+        assembly.use(hooks)
+        assembly.applyWakeNow(WakeSettings(isEnabled: true, phrases: ["Versailles"], followUpEnabled: true, followUpSeconds: 60,
+                                           preferredLanguages: ["pt-BR"]))
+        await assembly.start()
+        let original = try #require(assembly.currentSession())
+
+        var call = WakeActivation(source: .followUp, phrase: nil, request: "que barulho foi esse")
+        call.goesOn = .perhaps
+        let taken = await assembly.openWakeCall(call)
+        #expect(!taken)
+        #expect(assembly.currentSession() === original)
+        #expect(!assembly.wakeOnMainForTest.inDoubt.areJudged)
+        #expect(await router.heard?.goesOn == .perhaps)
+        #expect(overlay.recordedStates().allSatisfy { $0.state != .thinking })
+        await assembly.stop()
+    }
+
+    @Test @MainActor func wordsInDoubtAcceptedByModelTakeOverTheSession() async throws {
+        let router = PlannedRouter(steps: [.control(.answer(PlannerAnswer(text: "Foi o Brasil.")))])
+        let assembly = makeAssembly(AgentTestAudioInput(recording: AgentTestWAV(samples: [Int16](repeating: 0, count: 1_600))))
+        defer { assembly.stopWake() }
+        var hooks = WindowsSessionAssembly.TestHooks()
+        (hooks.router, hooks.observer, hooks.silent) = (router, NotepadInFront(), true)
+        hooks.recognizer = WindowsParakeetProvider(hear: { _ in "" }, reserve: nil)
+        assembly.use(hooks)
+        assembly.applyWakeNow(WakeSettings(isEnabled: true, phrases: ["Versailles"], followUpEnabled: true, followUpSeconds: 60,
+                                           preferredLanguages: ["pt-BR"]))
+        await assembly.start()
+        let original = try #require(assembly.currentSession())
+
+        var call = WakeActivation(source: .followUp, phrase: nil, request: "e quem ganhou?")
+        call.goesOn = .perhaps
+        let taken = await assembly.openWakeCall(call)
+        #expect(taken)
+        #expect(assembly.currentSession() !== original)
+        #expect(!assembly.wakeOnMainForTest.inDoubt.areJudged)
+        await waitWhile { assembly.wakeStateForTest().busy }
+        #expect(!assembly.wakeStateForTest().busy)
+        await assembly.stop()
+    }
+
+    @Test @MainActor func wordsInDoubtTakenBackWhileJudgingAreDropped() async throws {
+        let router = PlannedRouter(steps: [.control(.answer(PlannerAnswer(text: "Foi o Brasil.")))], hold: true)
+        let assembly = makeAssembly(AgentTestAudioInput(recording: AgentTestWAV(samples: [Int16](repeating: 0, count: 1_600))))
+        defer { assembly.stopWake() }
+        var hooks = WindowsSessionAssembly.TestHooks()
+        (hooks.router, hooks.observer, hooks.silent) = (router, NotepadInFront(), true)
+        hooks.recognizer = WindowsParakeetProvider(hear: { _ in "" }, reserve: nil)
+        assembly.use(hooks)
+        assembly.applyWakeNow(WakeSettings(isEnabled: true, phrases: ["Versailles"], followUpEnabled: true, followUpSeconds: 60,
+                                           preferredLanguages: ["pt-BR"]))
+        await assembly.start()
+        let original = try #require(assembly.currentSession())
+        let wake = assembly.wakeOnMainForTest
+        let ticket = try #require(wake.inDoubt.begin())
+        var call = WakeActivation(source: .followUp, phrase: nil, request: "e quem ganhou?")
+        call.goesOn = .perhaps
+        let judging = Task { @MainActor in
+            await assembly.judgeWordsInDoubt(call, ticket: ticket, wake: wake)
+        }
+        await waitWhile { await router.heard == nil }
+        #expect(wake.controller?.takenBack() == true)
+        #expect(!wake.inDoubt.areJudged)
+        await router.release()
+        await judging.value
+        #expect(assembly.currentSession() === original)
+        await assembly.stop()
+    }
+
+    @Test @MainActor func mayGoOnRequiresAnEnabledGeneratorModel() async throws {
+        let assembly = makeAssembly(AgentTestAudioInput(recording: AgentTestWAV(samples: [Int16](repeating: 0, count: 1_600))))
+        defer { assembly.stopWake() }
+        var hooks = WindowsSessionAssembly.TestHooks()
+        hooks.recognizer = WindowsParakeetProvider(hear: { _ in "" }, reserve: nil)
+        hooks.configuration = ProvidersConfiguration(providers: [])
+        assembly.use(hooks)
+        assembly.applyWakeNow(WakeSettings(isEnabled: true, phrases: ["Versailles"], followUpEnabled: true, followUpSeconds: 60,
+                                           preferredLanguages: ["pt-BR"]))
+        await waitWhile { assembly.wakeOnMainForTest.controller == nil }
+        assembly.recentRequest.conversation.note(.init(said: "qual a capital da França", outcome: .answered("Paris.")), at: .now)
+        #expect(assembly.wakeOnMainForTest.controller?.mayGoOn("e da Espanha?") == false)
+
+        hooks.configuration = ProvidersConfiguration(providers: [
+            ConfiguredProvider(id: ProviderID(rawValue: "gen"), type: .openAICompatible,
+                               capabilities: [.textGeneration, .streamingOutput], priority: 1, model: "gpt-4o-mini")
+        ])
+        assembly.use(hooks)
+        #expect(assembly.wakeOnMainForTest.controller?.mayGoOn("e da Espanha?") == true)
+    }
+}
+
+private actor PlannedRouter: TurnRouter {
+    private let steps: [PlannedStep]
+    private let hold: Bool
+    private var gate: CheckedContinuation<Void, Never>?
+    private(set) var heard: Transcript?
+
+    init(steps: [PlannedStep], hold: Bool = false) {
+        self.steps = steps
+        self.hold = hold
+    }
+
+    func release() {
+        gate?.resume()
+        gate = nil
+    }
+
+    func route(transcript: Transcript, context: RoutingContext) async throws -> TurnRoute {
+        heard = transcript
+        let steps = self.steps
+        let hold = self.hold
+        let (stream, continuation) = AsyncThrowingStream.makeStream(of: PlannedStep.self)
+        Task {
+            if hold {
+                await withCheckedContinuation { continuation in
+                    wait(continuation)
+                }
+            }
+            for step in steps { continuation.yield(step) }
+            continuation.finish()
+        }
+        return .planner(stream: stream)
+    }
+
+    private func wait(_ continuation: CheckedContinuation<Void, Never>) {
+        gate = continuation
     }
 }
 

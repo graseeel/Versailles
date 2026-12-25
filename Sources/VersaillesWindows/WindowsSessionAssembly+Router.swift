@@ -7,10 +7,10 @@ import VersaillesRuntime
 
 extension WindowsSessionAssembly {
     /// The router of one session: the grammar, the models that answer (`+Providers`) and what only the screen knows (`+Screen`).
-    func makeRouter(registry: ProviderRegistry) async -> any TurnRouter {
+    func makeRouter(registry: ProviderRegistry, keepFastPath: Bool = true) async -> any TurnRouter {
         let applications = namedApplications()
         let fastPath = makeFastPath(over: applications)
-        stateLock.withLock { self.fastPath = fastPath }
+        if keepFastPath { stateLock.withLock { self.fastPath = fastPath } }
         let models = await models(in: registry)
         // Internal switch, off by default: with no text model the Jev steps
         // the request over options built from the screen.

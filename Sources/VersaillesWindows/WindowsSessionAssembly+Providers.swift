@@ -43,6 +43,13 @@ extension WindowsSessionAssembly {
         return configuration.providers.contains { $0.enabled }
     }
 
+    /// True when a text model may be asked, matching `ShellModel.hasTextModel` on the Mac.
+    var hasTextModel: Bool {
+        guard !isLocalMode else { return false }
+        let configuration = stateLock.withLock { test.configuration } ?? (try? configurationStore.load()) ?? ProvidersConfiguration()
+        return configuration.providers.contains { $0.effectiveKind == .generator && $0.enabled }
+    }
+
     func buildRegistry() async -> ProviderRegistry {
         let factory = ProviderFactory(secretStore: secrets, transport: transport, platformFactories: .decisions)
         var configuration = stateLock.withLock { test.configuration } ?? (try? configurationStore.load()) ?? ProvidersConfiguration()

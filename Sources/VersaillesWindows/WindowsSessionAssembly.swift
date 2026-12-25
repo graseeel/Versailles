@@ -267,31 +267,71 @@ public final class WindowsSessionAssembly: @unchecked Sendable {
     }
 
     func makeSession() async -> SessionCoordinator {
+        await buildCoordinator(events: eventBus, install: true).coordinator
+    }
+
+    func makeJudgedSession(
+        events: EventBus,
+        mayTakeWordsInDoubt: @escaping @Sendable () async -> Bool
+    ) async -> (coordinator: SessionCoordinator, called: CalledVoiceIO, fastPath: FastPathEngine?) {
+        await buildCoordinator(events: events, mayTakeWordsInDoubt: mayTakeWordsInDoubt, install: false)
+    }
+
+    func installJudgedSession(_ current: SessionCoordinator, called: CalledVoiceIO, fastPath: FastPathEngine?) -> SessionCoordinator? {
+        let previous = sessionLock.withLock { () -> SessionCoordinator? in
+            let previous = session
+            session = current
+            return previous
+        }
+        stateLock.withLock {
+            voiceState.called = called
+            if let fastPath { self.fastPath = fastPath }
+        }
+        return previous
+    }
+
+    private func buildCoordinator(
+        events: EventBus,
+        mayTakeWordsInDoubt: (@Sendable () async -> Bool)? = nil,
+        install: Bool
+    ) async -> (coordinator: SessionCoordinator, called: CalledVoiceIO, fastPath: FastPathEngine?) {
         // The first request may be for an app of the Store.
         await stateLock.withLock { screenState.readingApplications }?.value
         let registry = await buildRegistry()
         let hooks = stateLock.withLock { test }
         let router: any TurnRouter
-        if let hooked = hooks.router { router = hooked } else { router = await makeRouter(registry: hooks.registry ?? registry) }
+        let keptFastPath: FastPathEngine?
+        if let hooked = hooks.router {
+            router = hooked
+            keptFastPath = nil
+        } else {
+            router = await makeRouter(registry: hooks.registry ?? registry, keepFastPath: install)
+            keptFastPath = stateLock.withLock { self.fastPath }
+        }
         let executor: any StepExecutor = hooks.executor ?? makeExecutor()
+        let called = await makeVoice(registry: registry, install: install)
         var dependencies = SessionCoordinator.Dependencies(
             router: router,
             gate: makeGate(),
             executor: executor,
             observer: hooks.observer ?? detailedObserver,
-            voice: await makeVoice(registry: registry),
+            voice: called,
             overlay: overlayWhileSpeaking(),
             journal: journal,
-            eventBus: eventBus,
+            eventBus: events,
             userActivity: filteredActivity(),
             diagnostics: { WindowsTrace.log($0) },
             recentRequest: recentRequest,
+            mayTakeWordsInDoubt: mayTakeWordsInDoubt,
             confirmPresent: { [weak self] in await self?.confirmSessionPresent() ?? true }
         )
         connectScreen(to: &dependencies)
         connectVoice(to: &dependencies)
-        return SessionCoordinator(dependencies: dependencies, configuration: sessionConfiguration(), applicationResolver: namedApplications(),
-                                  system: .windows)
+        let coordinator = SessionCoordinator(
+            dependencies: dependencies, configuration: sessionConfiguration(), applicationResolver: namedApplications(),
+            system: .windows
+        )
+        return (coordinator, called, keptFastPath)
     }
 
     func sessionConfiguration() -> SessionCoordinatorConfiguration {

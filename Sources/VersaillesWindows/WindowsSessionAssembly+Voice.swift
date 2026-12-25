@@ -134,7 +134,7 @@ extension WindowsSessionAssembly {
                 names: { WakePhraseDetector(settings: .load()) }, diagnostics: { WindowsTrace.log($0) },
                 hostTime: { WindowsAudioInput.hostTimeNanos() }, onCommand: { [tail] in tail.begin() })
         }
-        // PORT: `mayTakeWordsInDoubt`, together with the words in doubt of `CalledVoiceIO`.
+        // PORT: `mayTakeWordsInDoubt` is passed per judged session in `WindowsSessionAssembly+Wake.swift`.
     }
 
     /// The same `VoiceTrouble` Settings already keeps: why the voice failed, in the words of the pill.
@@ -195,12 +195,12 @@ extension WindowsSessionAssembly {
         }
     }
 
-    func makeVoice(registry: ProviderRegistry, voiceMemory: MicrophoneVoiceMemory? = nil) async -> CalledVoiceIO {
+    func makeVoice(registry: ProviderRegistry, voiceMemory: MicrophoneVoiceMemory? = nil, install: Bool = true) async -> CalledVoiceIO {
         let test = stateLock.withLock { self.test }
         let elsewhere = await registry.speechToTextProvider()
         let local = localSpeechToText(reserve: elsewhere)
         let speechToText = test.recognizer ?? local?.request ?? (test.hearsOnThisComputer ? nil : elsewhere) ?? UnavailableSpeechToTextProvider()
-        VoiceInTheRoom.compareWords(with: speechToText)
+        if install { VoiceInTheRoom.compareWords(with: speechToText) }
         // For the test as for the app: whoever may ask the internet hears only the request.
         let onlyHere: (any OnDeviceSpeechRecognizing)? = test.recognizer == nil ? local?.waiting : (test.recognizer as? WindowsParakeetProvider)?.onlyHere
         let here = WindowsParakeetProvider.knows(Self.speechLocale()) ? onlyHere : nil
@@ -240,11 +240,13 @@ extension WindowsSessionAssembly {
             }, showSoundHint: { [weak self] hint in
                 _ = self?.uiOverlay?.showNotice("", hint)
             })
-        stateLock.withLock {
-            voiceState.called = called
-            voiceState.canListen = !(speechToText is UnavailableSpeechToTextProvider)
-            voiceState.hearsHere = here != nil
-            voiceState.speechToText = speechToText is UnavailableSpeechToTextProvider ? nil : speechToText
+        if install {
+            stateLock.withLock {
+                voiceState.called = called
+                voiceState.canListen = !(speechToText is UnavailableSpeechToTextProvider)
+                voiceState.hearsHere = here != nil
+                voiceState.speechToText = speechToText is UnavailableSpeechToTextProvider ? nil : speechToText
+            }
         }
         return called
     }
@@ -323,9 +325,9 @@ extension WindowsSessionAssembly {
     }
 
     /// Goes on listening after each request of `coordinator`, for what the person says next.
-    func follow(_ coordinator: SessionCoordinator) async {
+    func follow(_ coordinator: SessionCoordinator, over stream: AsyncStream<AgentEvent>? = nil) async {
         voice.volume.recover()
-        let events = await eventBus.subscribe()
+        let events: AsyncStream<AgentEvent> = if let stream { stream } else { await eventBus.subscribe() }
         let (before, called) = stateLock.withLock { (voiceState.following, voiceState.called) }
         before?.cancel()
         noteSession(.stateChanged(.idle))

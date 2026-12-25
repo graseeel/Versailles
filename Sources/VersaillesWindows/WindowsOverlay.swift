@@ -123,6 +123,8 @@ public final class WindowsUIHost: @unchecked Sendable {
     }
     private var fieldHandler: (@Sendable (InvocationField) -> Void)?
     private var shortcut: WindowsGlobalShortcut?
+    /// Only for the test that a refused replacement leaves the previous listener working.
+    var shortcutForTest: WindowsGlobalShortcut? { shortcut }
     private var presenceListeners: [Foundation.UUID: @Sendable (SessionPresence.Signal) -> Void] = [:]
 
     /// - Parameter enableShell: with the tray icon. Everything else exists either way.
@@ -485,12 +487,18 @@ public final class WindowsUIHost: @unchecked Sendable {
     func setShortcut(_ shortcut: WindowsShortcut, name: String) -> Bool {
         guard let handle = lock.withLock({ handle }), let listener = self.shortcut else { return false }
         let context = Unmanaged.passUnretained(listener).toOpaque()
-        if let physical = shortcut.physicalModifiers {
-            listener.use(chord: shortcut)
-            return versailles_win_ui_set_modifier_chord(handle, UInt32(physical.rawValue), name, WindowsGlobalShortcut.callback, context) != 0
+        let accepted: versailles_win_shortcut_accepted_callback = { context in
+            guard let context else { return }
+            let listener = Unmanaged<WindowsGlobalShortcut>.fromOpaque(context).takeUnretainedValue()
+            // Only on the keys thread, after Windows accepted: a refused shortcut leaves the previous listener alone.
+            listener.use(chord: shortcut.physicalModifiers == nil ? nil : shortcut)
         }
-        listener.use(chord: nil)
-        return versailles_win_ui_set_hotkey(handle, shortcut.modifiers, shortcut.key, name, WindowsGlobalShortcut.callback, context) != 0
+        if let physical = shortcut.physicalModifiers {
+            return versailles_win_ui_set_modifier_chord(handle, UInt32(physical.rawValue), name, WindowsGlobalShortcut.callback,
+                                                        context, accepted, context) != 0
+        }
+        return versailles_win_ui_set_hotkey(handle, shortcut.modifiers, shortcut.key, name, WindowsGlobalShortcut.callback,
+                                            context, accepted, context) != 0
     }
 }
 

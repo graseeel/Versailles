@@ -44,6 +44,7 @@ void notifyPresence(int signal) {
 constexpr UINT WM_APP_SHORTCUT = WM_APP + 1;  // wParam: when it went down, lParam: WM_HOTKEY
 constexpr UINT WM_APP_UNHOOK = WM_APP + 2;
 constexpr UINT WM_APP_MODE = WM_APP + 3;      // wParam: modifier chord, lParam: physical mask
+constexpr UINT WM_APP_ACCEPTED = WM_APP + 4;  // lParam: accepted callback, wParam: its context
 constexpr UINT_PTR TIMER_LOOK = 1;
 constexpr UINT LOOK_MS = 250;
 
@@ -190,6 +191,12 @@ LRESULT CALLBACK heldProc(HWND window, UINT message, WPARAM wParam, LPARAM lPara
     case WM_APP_MODE:
         selectModeOnKeysThread(*keys, wParam != 0, static_cast<unsigned int>(lParam));
         return 0;
+    case WM_APP_ACCEPTED:
+        if (lParam) {
+            const auto accepted = reinterpret_cast<versailles_win_shortcut_accepted_callback>(lParam);
+            accepted(reinterpret_cast<void*>(wParam));
+        }
+        return 0;
     case WM_DESTROY:
         if (keys->hook) UnhookWindowsHookEx(keys->hook);
         keys->hookInstalled = false;
@@ -246,6 +253,11 @@ bool prepare(versailles_win_keys_callback callback, void* context) {
 void selectMode(bool modifierChord, unsigned int chordMask) {
     if (!held) return;
     SendMessageW(held->window, WM_APP_MODE, modifierChord ? 1 : 0, chordMask);
+}
+
+void accepted(versailles_win_shortcut_accepted_callback callback, void* context) {
+    if (!held || !callback) return;
+    SendMessageW(held->window, WM_APP_ACCEPTED, reinterpret_cast<WPARAM>(context), reinterpret_cast<LPARAM>(callback));
 }
 
 void selectModeOnKeysThread(Keys& keys, bool modifierChord, unsigned int chordMask) {
@@ -381,11 +393,13 @@ const std::wstring& name() { return hotkeyName; }
 extern "C" {
 
 int versailles_win_ui_set_hotkey(void* handle, unsigned int modifiers, unsigned int vk, const char* name_utf8,
-                                versailles_win_keys_callback callback, void* context) {
+                                versailles_win_keys_callback callback, void* context,
+                                versailles_win_shortcut_accepted_callback accepted_callback, void* accepted_context) {
     if (!handle || !window || !vk || !callback) return 0;
     auto answer = std::make_shared<std::promise<int>>();
     auto done = answer->get_future();
-    ui::post(handle, [modifiers, vk, name = wideFromUtf8(name_utf8 ? name_utf8 : ""), answer, callback, context] {
+    ui::post(handle, [modifiers, vk, name = wideFromUtf8(name_utf8 ? name_utf8 : ""), answer, callback, context,
+                      accepted_callback, accepted_context] {
         if (!prepare(callback, context)) return answer->set_value(0);
         if (vk != registeredHotkeyVk || modifiers != registeredHotkeyMods || registeredChordMask) {
             const int next = hotkeyId == HOTKEY_ID ? HOTKEY_ID + 1 : HOTKEY_ID;
@@ -398,6 +412,7 @@ int versailles_win_ui_set_hotkey(void* handle, unsigned int modifiers, unsigned 
             selectMode(false, 0);
         }
         hotkeyName = name;
+        accepted(accepted_callback, accepted_context);
         ui::redrawBar();
         answer->set_value(1);
     });
@@ -405,16 +420,21 @@ int versailles_win_ui_set_hotkey(void* handle, unsigned int modifiers, unsigned 
 }
 
 int versailles_win_ui_set_modifier_chord(void* handle, unsigned int physical_modifiers, const char* name_utf8,
-                                         versailles_win_keys_callback callback, void* context) {
+                                         versailles_win_keys_callback callback, void* context,
+                                         versailles_win_shortcut_accepted_callback accepted_callback, void* accepted_context) {
     if (!handle || !window || !physical_modifiers || !callback) return 0;
     auto answer = std::make_shared<std::promise<int>>();
     auto done = answer->get_future();
-    ui::post(handle, [physical_modifiers, name = wideFromUtf8(name_utf8 ? name_utf8 : ""), answer, callback, context] {
+    ui::post(handle, [physical_modifiers, name = wideFromUtf8(name_utf8 ? name_utf8 : ""), answer, callback, context,
+                      accepted_callback, accepted_context] {
         if (!prepare(callback, context)) return answer->set_value(0);
         if (physical_modifiers != registeredChordMask || registeredHotkeyVk) {
+            const bool wasChord = held && held->isModifierChord;
+            const unsigned int previousMask = held ? held->chordTarget : 0;
             selectMode(true, physical_modifiers);
             if (!held || !held->hookInstalled) {
-                selectMode(false, 0);
+                // A failed replacement changes nothing: restore the mode that was working before.
+                selectMode(wasChord, previousMask);
                 return answer->set_value(0);
             }
             if (registeredHotkeyVk) UnregisterHotKey(window, hotkeyId);
@@ -422,6 +442,7 @@ int versailles_win_ui_set_modifier_chord(void* handle, unsigned int physical_mod
             registeredChordMask = physical_modifiers;
         }
         hotkeyName = name;
+        accepted(accepted_callback, accepted_context);
         ui::redrawBar();
         answer->set_value(1);
     });

@@ -55,6 +55,26 @@ extension WindowsPillTests {
         #expect(host.setShortcut(one, name: "Um") && !isFree(one) && isFree(two))
     }
 
+    @Test func aRefusedShortcutLeavesThePreviousChordListenerWorking() throws {
+        let host = WindowsUIHost()
+        defer { host.stop() }
+        let first = WindowsShortcut(chord: [.leftControl, .leftAlt])
+        let second = WindowsShortcut(chord: [.rightControl, .rightAlt])
+        #expect(host.setShortcut(first, name: "Primeiro"))
+        let listener = try #require(host.shortcutForTest)
+        #expect(listener.activeShortcut == first)
+
+        // Another program owns this ordinary hot key, so Windows refuses the replacement.
+        let taken = WindowsShortcut(modifiers: 7, key: UInt32(VK_F23))
+        #expect(RegisterHotKey(nil, 2, taken.modifiers, taken.key))
+        defer { UnregisterHotKey(nil, 2) }
+        #expect(!host.setShortcut(taken, name: "Recusado"))
+        #expect(listener.activeShortcut == first, "a refused shortcut must not replace the chord listener")
+
+        #expect(host.setShortcut(second, name: "Segundo"))
+        #expect(listener.activeShortcut == second, "an accepted chord changes the listener on the keys thread")
+    }
+
     @Test func theShortcutPressedWhileAnotherIsRecordedIsAnAnswer() throws {
         let settings = HiddenSettings([.window(title: "Janela de teste"), .page(.shortcut, title: "Atalho"), .row("Trocar"), .recorder("record", "Gravar", recording: "Pressione")])
         defer { settings.host.stop() }

@@ -26,14 +26,18 @@ enum {
 // Returns 0 to hear nothing more until the shortcut goes down again, 1 to go on, and 2 to go on and keep this key from every
 // program.
 typedef int (*versailles_win_keys_callback)(int event, unsigned int key, uintptr_t detail, uint64_t at, void* context);
+// Called on the keys thread only after Windows accepted the new shortcut. The listener changes here, never before an answer.
+typedef void (*versailles_win_shortcut_accepted_callback)(void* context);
 
 // The keys that open the bar (MOD_*, VK_*), and the name the bar shows. 0 when another program has them: the ones before stay.
 int versailles_win_ui_set_hotkey(void* handle, unsigned int modifiers, unsigned int vk, const char* name_utf8,
-                                versailles_win_keys_callback callback, void* context);
+                                versailles_win_keys_callback callback, void* context,
+                                versailles_win_shortcut_accepted_callback accepted, void* accepted_context);
 // A chord made only of physical modifier keys (the WindowsModifierFlags mask), with no RegisterHotKey.
 // The hook that discovers the press stays on only in this mode; the timer and the other-key watch start when it is armed.
 int versailles_win_ui_set_modifier_chord(void* handle, unsigned int physical_modifiers, const char* name_utf8,
-                                         versailles_win_keys_callback callback, void* context);
+                                         versailles_win_keys_callback callback, void* context,
+                                         versailles_win_shortcut_accepted_callback accepted, void* accepted_context);
 
 // Session presence signals delivered by the hidden keys window (lock, unlock, sleep, wake, display, user switch).
 enum {

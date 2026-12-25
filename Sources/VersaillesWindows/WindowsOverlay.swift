@@ -357,6 +357,17 @@ public final class WindowsUIHost: @unchecked Sendable {
         withHandle { versailles_win_ui_invocation_set_status($0, status) }
     }
 
+    /// Optional hint under the typing field teaching hold-to-talk (A29); `nil` or empty removes it.
+    public func invocationSetTalkHint(_ hint: String?) {
+        withHandle { versailles_win_ui_invocation_set_talk_hint($0, hint) }
+    }
+
+    /// Computes and applies the `TalkHint` line for `shortcut`, using the shared `VersaillesRuntime.TalkHint` rule.
+    public func applyTalkHint(shortcut: String?, defaults: UserDefaults = .standard,
+                              preferredLanguages: [String] = Locale.preferredLanguages) {
+        invocationSetTalkHint(TalkHint.line(shortcut: shortcut, defaults: defaults, preferredLanguages: preferredLanguages))
+    }
+
     /// The theme of the bar, the pill and the answer.
     public func setTheme(_ theme: PillTheme) {
         withHandle { versailles_win_ui_set_theme($0, theme == .liquidGlass ? 0 : theme == .dark ? 1 : 2) }

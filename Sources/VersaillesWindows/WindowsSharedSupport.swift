@@ -106,6 +106,7 @@ public struct CoreAudioPlaybackProbe: MediaPlaybackProbing {
     public func isAnySoundPlaying() async -> Bool? { Self.anotherProcessIsAudible() }
 
     /// Discord and live wallpapers keep a stream open that sends nothing anyone can hear: that is no sound.
+    // PORT: a muted output still counts as sound here, and on the Mac it no longer does (`MediaPlaybackProbing.isAnySoundPlaying`).
     public static func anotherProcessIsAudible() -> Bool? { processes(capturing: false, audibleOnly: true).map { !$0.isEmpty } }
 
     /// The same answer: whether the sound goes to headphones is not looked at here.

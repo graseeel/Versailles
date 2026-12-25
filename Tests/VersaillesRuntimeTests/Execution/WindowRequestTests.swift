@@ -1,3 +1,5 @@
+// These are macOS's own keys and menu. On Windows the request is still the model's (`WindowRequest.actions`).
+#if !os(Windows)
 import Foundation
 import Testing
 import VersaillesCore
@@ -176,3 +178,4 @@ struct WindowRequestTests {
         #expect(try await press(Self.left, menu: nil).keys == [.press(KeyCombo(key: "left", modifiers: [.control, .function]))])
     }
 }
+#endif

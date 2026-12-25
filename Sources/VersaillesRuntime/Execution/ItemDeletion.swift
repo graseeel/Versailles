@@ -608,6 +608,9 @@ extension TurnRouterEngine {
     func itemDeletionStep(
         _ transcript: Transcript, on snapshot: AccessibilitySnapshot?, calling chosenName: String? = nil, knowsItsName: Bool = false, generation: UInt64?
     ) -> ActionStep? {
+        // PORT: in Windows Del (`forward-delete`) deletes an item, and Delete is Backspace, which goes back a folder in the Explorer. What its
+        // applications list, and whether they keep what is deleted, is not in `AskedDeletion` either. Until then it is the model's, as before.
+        guard !plannerPromptBuilder.configuration.isWindows else { return nil }
         guard let snapshot, let deletion = ItemDeletion(transcript.text, on: snapshot, calling: chosenName), !knowsItsName || !deletion.needsItsName,
               let action = deletion.next(on: snapshot)?.action ?? deletion.choosing else { return nil }
         var step = ActionStep(

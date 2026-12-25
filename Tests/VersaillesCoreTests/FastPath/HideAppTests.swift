@@ -1,3 +1,5 @@
+// Windows has no key that hides an app, and there the request is the model's (`CommandGrammar.hideCommand`).
+#if !os(Windows)
 import Foundation
 import Testing
 @testable import VersaillesCore
@@ -47,3 +49,4 @@ struct HideAppTests {
         #expect(decide("hide Fotos").actions.isEmpty)
     }
 }
+#endif

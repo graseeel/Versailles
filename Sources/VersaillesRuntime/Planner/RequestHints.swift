@@ -7,8 +7,10 @@ import VersaillesCore
 ///
 /// Fixed words and the clock, chosen by the verbs of the person's own words: never what they said, nor anything of the screen.
 enum RequestHints {
-    /// `isInAField`: whether a field that takes text has the focus on the screen.
-    static func note(for request: String, isInAField: Bool = true, now: Date, calendar: Calendar) -> String? {
+    /// `isInAField`: whether a field that takes text has the focus on the screen. `isWindows`: what is so only on a Mac is left out.
+    // PORT: what a Windows computer has instead: the application that keeps a reminder, a timer, an alarm and the person's own things. (To
+    // rename a file it is F2, which the fixed text tells; Return opens the file.)
+    static func note(for request: String, isInAField: Bool = true, isWindows: Bool = false, now: Date, calendar: Calendar) -> String? {
         let words = words(request)
         var hints: [String] = []
         if keepsAnAddress(words) { hints.append(keepingTheAddress) } else if copies(words) { hints.append(copying) }
@@ -16,6 +18,8 @@ enum RequestHints {
         if callsToAnEvent(request, words) { hints.append(inviting) }
         let later = later(words), isEvent = later == nil && asksForAnEventInTime(words)
         switch later {
+        case .reminder(inTime: true) where isWindows: hints.append(clock(now, calendar))
+        case .some where isWindows: break
         case .reminder(inTime: true): hints.append(clock(now, calendar) + inReminders + reminding + (saysAnotherDay(words) ? "" : dayAsked(words, now, calendar) ?? ""))
         case .reminder(inTime: false): hints.append(inReminders + "Never say you cannot.")
         case .timer: hints.append("This is a timer" + inTheClock)
@@ -26,12 +30,12 @@ enum RequestHints {
             if correctsTheTime(request, words) { hints.append(lastOneCounts) }
         } else {
             let isTheirs = UncertainAnswer.isOfThePerson(request), isToBeTold = isToBeTold(request), isKnownHere = isToBeTold && !isTheirs && lookedUp.isDisjoint(with: words.filter { !courtesy.contains($0) }.dropFirst())
-            if isTheirs, isToBeTold { hints.append(theirThings) }
+            if isTheirs, isToBeTold, !isWindows { hints.append(theirThings) }
             if asksWhatTimeOrDay(words) { hints.append(clock(now, calendar) + (isKnownHere ? tellingTheTime(words, now, calendar) : "")) }
             if !isTheirs, asksTheWay(words) { hints.append(directions) }
         }
         if later == nil, !isEvent, asksForAText(request, words), let asSaid = datesAsSaid(in: request, now: now, calendar: calendar) { hints.append(asSaid) }
-        if renamesAFile(words) { hints.append(renaming) }
+        if renamesAFile(words), !isWindows { hints.append(renaming) }
         if scrolls(words) { hints.append(scrolling) }
         if writesAtTheStart(words) { hints.append(atTheStart) }
         if WritingRequest.keepsAnAnswer(request) {

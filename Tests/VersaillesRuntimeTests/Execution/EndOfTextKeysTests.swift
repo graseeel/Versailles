@@ -18,6 +18,16 @@ struct EndOfTextKeysTests {
         return await executor.executeStep(step, approvedTarget: target, approvedDropTarget: nil, approvedApplication: app).outcome
     }
 
+    #if os(Windows)
+    /// There Control with Home or End goes to the start or the end of the text, and with Shift selects up to it.
+    @Test(arguments: ["home", "end"], [[.command], [.command, .shift], [.control]] as [Set<Modifier>])
+    func inATextTheyAreAsTheyCame(_ key: String, _ modifiers: Set<Modifier>) async throws {
+        let editor = EditorOnScreen(Self.list, corrections: .none), combo = try KeyCombo(key: key, modifiers: modifiers)
+        #expect(await Self.press(combo, in: editor.app, by: editor, editor) == .success)
+        let line = try Action.press(combo).line
+        #expect(editor.sent.map { "press " + $0 } == [line])
+    }
+    #else
     /// The model asks for the end of the text with the keys of another system, in a document that was just opened.
     @Test(arguments: ["cmd+end", "ctrl+end"]) func whatIsTypedNextGoesToTheEnd(_ keys: String) async {
         let note = "Fui à feira e esqueci a lista.", editor = EditorOnScreen(note, corrections: .none), desk = Desk(editor, plans: ["press \(keys)\ntype \"macarrão\" focused\ndone"])
@@ -61,6 +71,7 @@ struct EndOfTextKeysTests {
         let pressed = driver.recordedPrimitives().compactMap { primitive -> KeyCombo? in if case let .press(combo) = primitive { combo } else { nil } }
         #expect(pressed == [expected])
     }
+    #endif
 
     /// Nobody knows where the focus is, or the Finder is there, where the arrow opens what is selected: the field that had it before says nothing.
     @Test func withNoAnswerItGoesAsItCame() async throws {

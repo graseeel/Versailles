@@ -43,12 +43,28 @@ import VersaillesProviders
         #expect(try await pressed("press ctrl+v", isWindows: false) == [Action(line: "press ctrl+v")])
     }
 
+    private func prompt(_ request: String = "Envie a mensagem", isWindows: Bool) -> String {
+        PlannerPromptBuilder(configuration: PlannerPromptConfiguration(isWindows: isWindows))
+            .makeRequest(transcript: Fixtures.transcript(request), snapshot: Fixtures.snapshot())
+            .messages.flatMap(\.content).compactMap { if case let .text(text) = $0 { text } else { nil } }.joined()
+    }
+
+    /// The notes that go with some requests name keys too.
+    @Test(arguments: [("copia o título", "press cmd+c", "press ctrl+c"), ("escreve oi no começo do texto", "press cmd+up", "press ctrl+home")])
+    func theNotesNameTheKeysOfThisComputer(_ request: String, _ onTheMac: String, _ onWindows: String) {
+        #expect(prompt(request, isWindows: false).contains(onTheMac))
+        #expect(prompt(request, isWindows: true).contains(onWindows))
+        #expect(!prompt(request, isWindows: true).contains("cmd+"))
+    }
+
+    /// There Return opens a file, and there is no Reminders app.
+    @Test(arguments: [("renomeia esse arquivo para contas", "To rename a file"), ("me lembra de ligar pra Ana amanhã às 9", "Reminders app")])
+    func whatIsSoOnlyOnAMacIsNotTold(_ request: String, _ told: String) {
+        #expect(prompt(request, isWindows: false).contains(told))
+        #expect(!prompt(request, isWindows: true).contains(told))
+    }
+
     @Test func theModelIsToldWhichComputerItIs() {
-        func prompt(isWindows: Bool) -> String {
-            PlannerPromptBuilder(configuration: PlannerPromptConfiguration(isWindows: isWindows))
-                .makeRequest(transcript: Fixtures.transcript(), snapshot: Fixtures.snapshot())
-                .messages.flatMap(\.content).compactMap { if case let .text(text) = $0 { text } else { nil } }.joined()
-        }
         #expect(prompt(isWindows: true).contains("runs Windows"))
         #expect(!prompt(isWindows: true).contains("cmd+"))
         #expect(!prompt(isWindows: false).contains("Windows"))

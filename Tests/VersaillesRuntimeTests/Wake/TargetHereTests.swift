@@ -148,7 +148,14 @@ struct TargetHereTests {
         #expect(await !isHere(said, on: Self.mail))
     }
 
-    @Test("what an app does with a key of its own is still about it", arguments: ["fecha o Notas", "esconde o Notas", "abre o Notas e cria uma nota"])
+    /// Windows has no key that hides an app: there these words are left to the model.
+    #if os(Windows)
+    private static let hiding: [String] = [], hides = false
+    #else
+    private static let hiding = ["esconde o Notas"], hides = true
+    #endif
+
+    @Test("what an app does with a key of its own is still about it", arguments: ["fecha o Notas", "abre o Notas e cria uma nota"] + hiding)
     func theKeysOfAnApp(said: String) async {
         #expect(await isHere(said, on: Self.browser))
     }
@@ -162,7 +169,7 @@ struct TargetHereTests {
         return AccessibilitySnapshot(app: front, windowTitle: "Cadastro", elements: [field], capturedAt: .distantPast, focusedElement: field.id)
     }
 
-    @Test("no other app comes in front of a field somebody is filling in", arguments: ["abre o Notas", "open Notes", "vai pro Notas", "esconde o Notas"])
+    @Test("no other app comes in front of a field somebody is filling in", arguments: ["abre o Notas", "open Notes", "vai pro Notas"] + hiding)
     func inTheMiddleOfAField(said: String) async {
         #expect(await !isHere(said, on: Self.writing("Rua das Flores, 1")))
         #expect(await !isHere(said, on: Self.writing("Oi, Ana. Sobre amanhã", in: .textArea, called: "Mensagem")))
@@ -276,7 +283,7 @@ struct TargetHereTests {
     }
 
     @Test("an app is here when it is running, and nothing is read to know it", arguments: [
-        ("abre o Notas", true), ("open Notes", true), ("fecha o Notas", true), ("esconde o Notas", true), ("hide Notes", true),
+        ("abre o Notas", true), ("open Notes", true), ("fecha o Notas", true), ("esconde o Notas", hides), ("hide Notes", hides),
         ("abre o Calendário", false), ("open the calendar", false), ("abre o Notas e escreve oi", false), ("open Notes and type hi", false),
     ])
     func anApp(said: String, isRunning: Bool) async {

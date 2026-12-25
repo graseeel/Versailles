@@ -33,7 +33,6 @@ TabSearchSurface: T48
 [5 sound]
 
 [6 recognizer]
-SpeechPrewarming: V49
 
 [7 microphone, shortcut and speech]
 VoicePipeline.Dependencies.voiceHeard: V14

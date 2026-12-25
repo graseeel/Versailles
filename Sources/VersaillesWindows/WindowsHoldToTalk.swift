@@ -40,6 +40,7 @@ public final class WindowsHoldToTalk: @unchecked Sendable {
     private let microphone: SharedMicrophone
     private let tail: MicrophoneTail
     private let configuration: @Sendable () -> AudioInputConfiguration
+    private let prepare: @Sendable () async -> Void
     private let situation: @Sendable () -> Situation
     private let act: @Sendable (ShortcutHold.Action) -> Void
     private let lock = NSLock()
@@ -53,8 +54,9 @@ public final class WindowsHoldToTalk: @unchecked Sendable {
     /// `tail`: the one of `microphone`. `situation` is asked, and `act` told, on the thread of the keys: neither may wait.
     public init(microphone: SharedMicrophone, tail: MicrophoneTail,
                 configuration: @escaping @Sendable () -> AudioInputConfiguration = { WindowsHoldToTalk.inputOfARequest },
+                prepare: @escaping @Sendable () async -> Void = {},
                 situation: @escaping @Sendable () -> Situation, act: @escaping @Sendable (ShortcutHold.Action) -> Void) {
-        (self.microphone, self.tail, self.configuration) = (microphone, tail, configuration)
+        (self.microphone, self.tail, self.configuration, self.prepare) = (microphone, tail, configuration, prepare)
         (self.situation, self.act) = (situation, act)
     }
 
@@ -78,6 +80,8 @@ public final class WindowsHoldToTalk: @unchecked Sendable {
                                         requestWaits: there.requestWaits, answerWaits: there.answerWaits)
                 if action == .open {
                     tail.beginAtThePress(at: moment)
+                    let prepare = self.prepare
+                    Task { await prepare() }
                     opening = Task { [microphone, configuration, closing] in
                         await closing?.value
                         await microphone.openAhead(configuration())
@@ -155,7 +159,8 @@ extension WindowsUIHost {
     public func followShortcut(for assembly: WindowsSessionAssembly,
                                situation: @escaping @Sendable () -> WindowsHoldToTalk.Situation,
                                act: @escaping @Sendable (ShortcutHold.Action) -> Void) -> WindowsHoldToTalk {
-        let hold = WindowsHoldToTalk(microphone: assembly.listening, tail: assembly.tail, situation: situation, act: act)
+        let hold = WindowsHoldToTalk(microphone: assembly.listening, tail: assembly.tail,
+                                     prepare: { await assembly.prepareVoiceForListening() }, situation: situation, act: act)
         onShortcut = { hold.shortcut($0, at: $1) }
         return hold
     }

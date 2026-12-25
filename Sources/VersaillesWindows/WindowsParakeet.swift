@@ -517,7 +517,7 @@ extension WindowsParakeetProvider: PlayedSpeechReading {
 
 /// Parakeet first (with the Mac's `ParakeetSpeechSession` for live partials and word times); the recognizer set up in
 /// Settings, when there is one, takes the same audio only when Parakeet fails or does not know the language.
-struct WindowsParakeetProvider: SpeechToTextProvider {
+struct WindowsParakeetProvider: SpeechToTextProvider, SpeechPrewarming {
     let id = ProviderID(rawValue: "windows-parakeet")
     let kind = ProviderKind.speechToText
     let displayName = "Parakeet (local)"
@@ -543,6 +543,10 @@ struct WindowsParakeetProvider: SpeechToTextProvider {
     }
 
     func supportedLocales() async -> [String] { await reserve?.supportedLocales() ?? Self.languages.sorted() }
+
+    func prepareForListening(locale _: String) async {
+        await (inference as? WindowsParakeet)?.waitUntilLoaded()
+    }
 
     func makeSession(locale: String, format: AudioFormat) async throws -> any SpeechToTextSession {
         guard Self.languages.contains(String(locale.prefix(2)).lowercased()) else {

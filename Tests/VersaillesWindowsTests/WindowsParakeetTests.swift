@@ -152,6 +152,17 @@ import VersaillesRuntime
         #expect(await counter.counts == [1_600])
     }
 
+    @Test func shortcutPrewarmingLoadsTheLocalModelThroughTheProvider() async {
+        let state = FakeNativeState()
+        let engine = WindowsParakeet(folder: URL(fileURLWithPath: "C:\\fake-v49-prewarm"), hooks: state.hooks)
+        let provider = WindowsParakeetProvider(inference: engine, reserve: nil)
+        #expect((provider as any SpeechToTextProvider) is any SpeechPrewarming)
+        await (provider as any SpeechPrewarming).prepareForListening(locale: "pt-BR")
+        #expect(state.loads == 1 && engine.isLoaded)
+        await (provider as any SpeechPrewarming).prepareForListening(locale: "pt-BR")
+        #expect(state.loads == 1, "a model already in memory is not loaded again")
+    }
+
     @Test func idleUnloadReleasesModelAndReloadsOnNextUse() async throws {
         let state = FakeNativeState()
         let engine = WindowsParakeet(

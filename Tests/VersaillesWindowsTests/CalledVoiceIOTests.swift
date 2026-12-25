@@ -299,21 +299,35 @@ struct OpenConversationTests {
     }
 
     @Test("stopped by the person, or not asked for as a conversation, the microphone does not stay open",
-          arguments: [true, false])
-    func closesForGood(stopped: Bool) async throws {
+          arguments: [InterruptSource.escapeKey, .shortcut, .ui, .safety, nil])
+    func closesForGood(stopped: InterruptSource?) async throws {
         let (source, voice) = try await pressed()
         // The shortcut, and not "Ativar escuta".
-        if !stopped { voice.press() }
+        if stopped == nil { voice.press() }
         let log = Log(), open = conversation(voice, log, window: .seconds(60))
         await open.handle(.stateChanged(.thinking))
-        if stopped {
-            await open.handle(.interrupted(.escapeKey))
+        if let stopped {
+            await open.handle(.interrupted(stopped))
             await open.handle(.stateChanged(.interrupted))
         }
         await open.handle(.stateChanged(.idle))
         try await Task.sleep(for: .milliseconds(200))
         #expect(log.all.isEmpty && !source.open)
         #expect(!voice.isConversing)
+    }
+
+    @Test("\"para\" and a hand on the mouse end the request, and the conversation goes on",
+          .timeLimit(.minutes(1)), arguments: [InterruptSource.voice, .userMouse, .userKeyboard])
+    func aStoppedRequestIsNotTheEnd(source stop: InterruptSource) async throws {
+        let (source, voice) = try await pressed()
+        await voice.stopListening()
+        let log = Log(), open = conversation(voice, log, window: .seconds(60))
+        for event in [AgentEvent.stateChanged(.thinking), .interrupted(stop), .stateChanged(.interrupted), .stateChanged(.idle)] {
+            await open.handle(event)
+        }
+        while !source.open { try await Task.sleep(for: .milliseconds(5)) }
+        #expect(log.all == ["listen"] && voice.isConversing)
+        await open.end()
     }
 
     @Test("a typed request opens no microphone")

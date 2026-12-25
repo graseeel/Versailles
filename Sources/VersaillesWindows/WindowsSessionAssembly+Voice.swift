@@ -88,6 +88,7 @@ extension WindowsSessionAssembly {
         var hearsHere = false
         /// The request of the person that runs, whatever the session.
         var requests: RequestUnderWay?
+        var conversation: OpenConversation?
         /// "Sim", "não" and "para" are understood on this computer.
         var hearsAnswers = false
         /// "Testar se ele me ouve" runs, for the thread of the keys.
@@ -372,6 +373,7 @@ extension WindowsSessionAssembly {
         stateLock.withLock {
             voiceState.following = following
             voiceState.forwarding = forwarding
+            voiceState.conversation = conversation
         }
     }
 
@@ -383,7 +385,9 @@ extension WindowsSessionAssembly {
         called.answers(.init(pending: { await coordinator.pendingQuestion }, isAnswer: { await coordinator.isAnswer($0) }))
         let hearing = Task { [weak self] in
             for await event in called.events {
-                if case let .transcript(words) = event, words.isFinal, called.wasTaken(words) {
+                if case let .transcript(words) = event, words.isFinal, called.isConversing, StopPhrases.endsTheConversation(words.text) {
+                    await self?.endConversation(by: .voice)
+                } else if case let .transcript(words) = event, words.isFinal, called.wasTaken(words) {
                     // It ran while it was said (`WindowsLiveSpeech`).
                 } else if case let .transcript(words) = event, words.isFinal, let question = called.question(of: words) {
                     // The question may be gone when they get here: an answer is then nobody's, and no request.
@@ -391,6 +395,9 @@ extension WindowsSessionAssembly {
                 } else if case let .transcript(words) = event, words.isFinal, called.wasOverAReply(words), StopPhrases.stopsTheAssistant(words.text) {
                     // Said to the voice that was reading, and not to the music that plays.
                     await coordinator.interrupt(source: .voice)
+                } else if case let .transcript(words) = event, words.isFinal, StopPhrases.stopsTheAssistant(words.text),
+                          await self?.isBetweenRequests(coordinator) == true {
+                    // Nothing runs, so there is nothing to stop, and the conversation listens on.
                 } else {
                     await coordinator.handleVoiceEvent(event)
                 }
@@ -444,6 +451,19 @@ extension WindowsSessionAssembly {
     public func endOpenWindow() async {
         recentRequest.forget()
         await leaveConversation()
+    }
+
+    /// The person ends it, by word or by key. As on the Mac, what runs stops with it.
+    func endConversation(by source: InterruptSource) async {
+        await endOpenWindow()
+        await stateLock.withLock { voiceState.called }?.live?.leave()
+        await currentSession()?.interrupt(source: source)
+    }
+
+    /// "Ativar escuta" waits for the next request.
+    private func isBetweenRequests(_ coordinator: SessionCoordinator) async -> Bool {
+        guard isConversing, await stateLock.withLock({ voiceState.conversation })?.goesOn == true else { return false }
+        return await coordinator.state == .listening
     }
 
     /// The recognizer on this computer knows the person's language: it may hear what nobody asked to be heard.

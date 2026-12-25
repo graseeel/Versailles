@@ -37,8 +37,7 @@ final class WindowsLiveSpeech {
     private var stopsItself = false
     private var correction: String?
     private var keepsTheMicrophone = false
-    /// How many conversations had ended as this sentence began. One more, and the person left. Nil once they said to stop, which ends
-    /// the conversation and not what comes after it.
+    /// How many conversations had ended as this sentence began. One more, and the person left.
     private var endings: Int?
     private(set) var resuming: Task<Void, Never>?
     private(set) var finalCharacters = 0
@@ -161,6 +160,11 @@ final class WindowsLiveSpeech {
     }
 
     private func end(_ final: Transcript, saidTo question: UUID?) async -> Bool {
+        // It ends the conversation, whatever its first words stopped already.
+        if voice?.isConversing == true, StopPhrases.endsTheConversation(final.text) {
+            giveUp()
+            return false
+        }
         let acted = hasActed
         guard acted || live.hasRequestRunning else {
             // What ran of it was taken back: all of it is the session's, once it listens again.
@@ -348,7 +352,7 @@ extension WindowsLiveSpeech: InvocationLiveSpeechHost {
     }
 
     func stopSaid() {
-        (stopsItself, owesTheEnd, pillStays, endings) = (true, true, true, nil)
+        (stopsItself, owesTheEnd, pillStays) = (true, true, true)
         show(InvocationLiveSpeech.stoppedDetail)
         // Nothing of it reaches a turn, which would end an open "Which one: …?".
         Task { [session] in await session.dropWhichOne() }

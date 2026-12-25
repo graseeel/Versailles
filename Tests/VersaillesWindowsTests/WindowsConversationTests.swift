@@ -150,4 +150,26 @@ extension WindowsPillTests {
         #expect(await talk.hands.steps == 1)
         await talk.over()
     }
+    /// "Ativar escuta": "para" is about what runs, and only "pare de ouvir" is about the conversation.
+    @Test(.timeLimit(.minutes(1))) @MainActor func paraStopsTheRequestAndPareDeOuvirTheConversation() async throws {
+        let talk = try await Conversation(), isPortuguese = talk.isPortuguese
+        let stop = isPortuguese ? "para" : "stop", end = isPortuguese ? "pare de ouvir" : "stop listening"
+        await talk.assembly.startListening()
+        await talk.say(talk.request, until: talk.isAsked)
+        await talk.say(stop) { await !talk.session.hasPendingConfirmation }
+        await talk.say(until: talk.isListening)
+        // With nothing running it does nothing.
+        let opened = talk.recording.openedSpans.count, long = talk.recording.positionMs + 5_000
+        await talk.say(stop) { talk.recording.positionMs >= long }
+        #expect(await talk.isListening() && talk.recording.openedSpans.count == opened)
+        await talk.say(end, until: talk.isClosed)
+        #expect(!talk.assembly.isConversing)
+        // In the middle of a request it ends both.
+        await talk.assembly.startListening()
+        await talk.say(talk.request, until: talk.isAsked)
+        await talk.say(end) { await !talk.session.hasPendingConfirmation }
+        await talk.say(until: talk.isClosed)
+        #expect(await talk.hands.steps == 0 && !talk.assembly.isConversing)
+        await talk.over()
+    }
 }

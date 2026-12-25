@@ -29,8 +29,9 @@ actor OpenConversation {
     /// What went wrong stays on the pill this long first.
     private let reading: Duration
     private var waiting: Task<Void, Never>?
-    private var goesOn = false
-    private var stopped = false
+    /// The microphone is open for the next request, or about to be, with nothing running.
+    private(set) var goesOn = false
+    private var stop: InterruptSource?
     private var toRead = false
 
     init(voice: CalledVoiceIO, session: Session, window: @escaping @Sendable () -> Duration,
@@ -45,7 +46,7 @@ actor OpenConversation {
 
     func handle(_ event: AgentEvent) {
         switch event {
-        case .interrupted: stopped = true
+        case let .interrupted(source): stop = source
         case let .stateChanged(state): changed(to: state)
         default: break
         }
@@ -65,18 +66,19 @@ actor OpenConversation {
         goesOn = false
         switch state {
         case .interrupted:
-            // The person stopped it, and with it the conversation. A step refused on the way only explains itself.
-            if stopped { voice.endConversation() }
-            toRead = true
+            // As on the Mac, "para" and a hand on the mouse or the keyboard are only about the request. A step refused on the way only
+            // explains itself.
+            if let stop, ![.voice, .userMouse, .userKeyboard].contains(stop) { voice.endConversation() }
+            toRead = stop != .voice
         case .error:
             toRead = true
         case .idle:
             let isRead = toRead
-            (stopped, toRead) = (false, false)
+            (stop, toRead) = (nil, false)
             waiting = Task { await goOn(after: isRead ? reading : pause, inItsPlace: isRead) }
         default:
             // Interrupted by a new request: that one goes on.
-            (stopped, toRead) = (false, false)
+            (stop, toRead) = (nil, false)
         }
     }
 

@@ -258,14 +258,29 @@ struct WindowsBargeInRecordingTests {
         await bench.end()
     }
 
-    /// "Para" alone also pauses what plays, and here it was said to the voice.
-    @Test func aStopSaidOverTheReplyIsForTheVoiceAndNotForTheMusic() async throws {
-        let bench = try await Bench(echo: 0.2, said: [("faber-versai", "para")], playing: true)
+    /// "Para" alone also pauses what plays, and here it was said to the voice. As on the Mac, "Ativar escuta" listens on after it, and a
+    /// microphone opened for one request closes.
+    @Test(arguments: [true, false]) func aStopSaidOverTheReplyIsForTheVoiceAndNotForTheMusic(conversation: Bool) async throws {
+        let bench = try await Bench(echo: 0.2, said: [("faber-versai", "para")], conversation: conversation, playing: true)
+        let events = await bench.assembly.eventBus.subscribe(), stopped = Locked(false)
+        let watching = Task { for await event in events { if case .interrupted(.voice) = event { stopped.value = true } } }
+        defer { watching.cancel() }
         try await bench.isSpokenOver()
         bench.clock.goOn(until: .milliseconds(12_000))
-        await pollWhile { bench.voice.isOpen }
-        #expect(!bench.voice.isOpen && !bench.voice.isConversing)
-        await pollWhile { await bench.session.state != .idle }
+        await pollWhile { !stopped.value }
+        #expect(stopped.value, "nobody heard it")
+        if conversation {
+            await pollWhile { await bench.session.state == .listening }
+            await pollWhile { await bench.session.state != .listening }
+            await pollWhile { !bench.voice.isOpen }
+            #expect(await bench.session.state == .listening, "it does not listen on")
+            #expect(bench.voice.isOpen, "the pill says that it listens, with the microphone closed")
+        } else {
+            await pollWhile { bench.voice.isOpen }
+            #expect(!bench.voice.isOpen)
+            await pollWhile { await bench.session.state != .idle }
+        }
+        #expect(bench.voice.isConversing == conversation)
         #expect(await bench.hands.steps == 0, "it paused the music")
         #expect(bench.router.asked.value == [Self.request])
         await bench.end()

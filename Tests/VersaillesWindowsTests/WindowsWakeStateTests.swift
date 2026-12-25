@@ -158,6 +158,23 @@ struct WindowsWakeStateTests {
         #expect(told.value == 0)
     }
 
+    @Test("after a request the person stopped the window comes with the name on, as on the Mac, and not with it off", arguments: [true, false])
+    func afterAStop(name: Bool) async throws {
+        wake.apply(settings(name: name))
+        wake.requestStarted(opensMicrophone: true)
+        await settle()
+        await wake.requestEnded(goesOn: true, wasStopped: true)
+        await settle()
+        guard name else {
+            #expect(!audio.log.value.contains("open") && wake.controller?.isIdle == true && shown.value.allSatisfy { !$0 })
+            return
+        }
+        await waitWhile { clock.pending(atLeast: .milliseconds(350)) == 0 }
+        clock.advance(by: .milliseconds(400))
+        await windowOpens()
+        #expect(shown.value.last == true && audio.isOpen)
+    }
+
     @Test("the test of the name is refused with the name off, and what is said in the window after a request is still a request")
     func noTestWithTheNameOff() async throws {
         wake.apply(settings())

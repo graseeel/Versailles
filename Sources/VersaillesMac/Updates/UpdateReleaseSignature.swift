@@ -5,13 +5,14 @@ import CryptoKit
 import CWinNative
 #endif
 
-/// Who publishes a Windows version: ECDSA P-256 over the `.sha256` file. Empty until the day of publishing: then the app
-/// only says that a version is out, and never installs.
+/// Who publishes a Windows version: ECDSA P-256 over the `.sha256` file. The Mac does not use it: there Apple's signature
+/// says who published.
 enum UpdateReleaseSignature {
-    /// Uncompressed X||Y, 64 bytes. Empty: no key yet.
-    static let publicKey: [UInt8] = []
+    /// Uncompressed X||Y, 64 bytes, on one line: `scripts/update-public-key.sh` reads it from here. Its private pair is only
+    /// with who publishes, never here. An app already installed accepts no other, so changing it leaves those without updates.
+    static let publicKey: [UInt8] = key(from: "e4f80d515da7b815b610bbd7cbe0b3273b7d41ccd6db0d22a0a06baf323c08e92ce1dd9a5dafb1bdce5cfee1ea0bfeac77f3070c4264b70628a86fd052a810ea") ?? []
 
-    /// Test keys, and a key read from a file beside a local feed. Never a private key.
+    /// A public key as text: the one above, or the one of a test. Never a private key.
     static func key(from text: String) -> [UInt8]? {
         let hex = text.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
         guard hex.utf8.count == 128, hex.utf8.allSatisfy({ (48...57).contains($0) || (97...102).contains($0) }) else { return nil }

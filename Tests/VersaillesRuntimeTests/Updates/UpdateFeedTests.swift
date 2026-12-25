@@ -97,6 +97,24 @@ struct UpdateFeedTests {
         #expect(UpdateFeed.fileName(of: try #require(AppVersionNumber("0.2.2")), on: .mac) == "Versailles-0.2.2.dmg")
     }
 
+    /// The Mac never sees a signed list, so the key of the Windows updates says nothing about it.
+    @Test func eachSystemTakesItsOwnFromTheSameRelease() throws {
+        let setup = "Versailles-Setup-0.2.2.exe"
+        let others = ["Versailles-0.2.2.dmg.sha256", setup, setup + ".sha256", setup + ".sha256.sig"].map {
+            #", {"name": "\#($0)", "size": 34, "browser_download_url": "\#(Self.files)/v0.2.2/\#($0)"}"#
+        }.joined()
+        for digest in ["sha256:" + Self.digest, nil] {
+            let release = feed(digest: digest, assets: others)
+            let mac = try #require(try UpdateFeed.offer(from: release, source: .gitHub, on: .mac)?.image)
+            #expect(mac.name == "Versailles-0.2.2.dmg" && mac.size == 12)
+            #expect(try mac.digest == (digest == nil ? .listed(at: #require(URL(string: mac.url.absoluteString + ".sha256")))
+                                                    : .sha256(Self.digest)))
+            let windows = try #require(try UpdateFeed.offer(from: release, source: .gitHub, on: .windows)?.image)
+            #expect(windows.name == setup && windows.size == 34)
+            guard case .signed = windows.digest else { Issue.record("not signed"); continue }
+        }
+    }
+
     /// The person was told of a new version and found nothing to install in it.
     @Test func aReleaseOnlyForTheMacIsNoVersionForWindows() throws {
         let noFiles = Data(#"{"tag_name": "v0.2.2"}"#.utf8), empty = Data(#"{"tag_name": "v0.2.2", "assets": []}"#.utf8)

@@ -20,9 +20,81 @@ import WinSDK
         return made
     }()
 
-    @Test func anEmptyKeyNeverAcceptsASignature() {
-        #expect(!UpdateReleaseSignature.verify(message: Data("abc".utf8), signature: Data(repeating: 1, count: 64), publicKey: []))
-        #expect(UpdateReleaseSignature.publicKey.isEmpty)
+    @Test func theAppHasAKeyAndAnEmptyOneNeverAcceptsASignature() throws {
+        #expect(UpdateReleaseSignature.publicKey.count == 64)
+        let key = try PassingKey(), message = Data("abc".utf8), signature = try key.sign(message)
+        #expect(UpdateReleaseSignature.verify(message: message, signature: signature, publicKey: key.publicKey))
+        #expect(!UpdateReleaseSignature.verify(message: message, signature: signature, publicKey: []))
+        #expect(!UpdateReleaseSignature.verify(message: message, signature: signature), "the one of the app is not a test key")
+    }
+
+    @Test func onlyTheInstalledAppReplacesItself() {
+        let app = URL(fileURLWithPath: #"C:\Programs\Versailles"#), copy = URL(fileURLWithPath: #"C:\Downloads\Versailles"#)
+        #expect(WindowsUpdateInstall.canReplace(app, installed: app))
+        #expect(!WindowsUpdateInstall.canReplace(copy, installed: app))
+        #expect(!WindowsUpdateInstall.canReplace(copy, installed: nil), "never installed")
+        #expect(!WindowsUpdateInstall.canReplace(app, publicKey: [], installed: app))
+    }
+
+    /// What is wrong with a release, all the way from the list of versions to what the person reads.
+    enum Release: CaseIterable {
+        case good, signedByAnother, digestChanged, installerChanged, unsigned
+    }
+
+    @MainActor @Test(arguments: Release.allCases, [true, false])
+    func onlyWhatWasSignedByWhoPublishesIsBrought(_ release: Release, installed: Bool) async throws {
+        let root = FileManager.default.temporaryDirectory.appending(path: "release-" + UUID().uuidString)
+        let suite = "VersaillesTests-" + UUID().uuidString, defaults = try #require(UserDefaults(suiteName: suite))
+        defer {
+            try? FileManager.default.removeItem(at: root)
+            defaults.removePersistentDomain(forName: suite)
+        }
+        let folder = WindowsUpdateFolder(root: root.appending(path: "Updates")), files = root.appending(path: "files")
+        try FileManager.default.createDirectory(at: files, withIntermediateDirectories: true)
+        let current = try #require(AppVersionNumber("0.0.2")), next = try #require(AppVersionNumber("0.0.3"))
+        let name = UpdateFeed.fileName(of: next, on: .windows)
+        let setup = files.appending(path: name), list = files.appending(path: name + ".sha256")
+        func publish(_ content: String) throws -> Data {
+            try Data(content.utf8).write(to: setup)
+            let text = Data("\(try #require(WindowsVoiceModels.sha256(setup)))  \(name)\n".utf8)
+            try text.write(to: list)
+            return text
+        }
+        let key = try PassingKey(), signature = try key.sign(publish("installer"))
+        if release == .digestChanged { _ = try publish("INSTALLER") }
+        if release == .installerChanged { try Data("INSTALLER".utf8).write(to: setup) }
+        try signature.write(to: files.appending(path: name + ".sha256.sig"))
+        let assets = [name, name + ".sha256"] + (release == .unsigned ? [] : [name + ".sha256.sig"])
+        let feed = files.appending(path: "feed.json")
+        try Data("""
+        {"tag_name": "v0.0.3", "assets": [\(assets.map {
+            #"{"name": "\#($0)", "size": 9, "browser_download_url": "\#(files.appending(path: $0).absoluteString)"}"#
+        }.joined(separator: ","))]}
+        """.utf8).write(to: feed)
+
+        // The key of the app is another one for whoever does not have its pair.
+        let expected = release == .signedByAnother ? UpdateReleaseSignature.publicKey : key.publicKey
+        let source = try #require(UpdateSource(localFeed: feed.absoluteString))
+        var work = UpdateModel.Work.live(app: root, current: current, source: source, folder: folder, publicKey: expected)
+        work.hasPower = { true }
+        let model = UpdateModel(current: current, canReplace: WindowsUpdateInstall.canReplace(root, publicKey: expected, installed: installed ? root : nil),
+                                settings: UpdateSettings(defaults: defaults), work: work)
+        var pages: [URL] = []
+        model.openPage = { pages.append($0) }
+        await model.look(asked: true)
+
+        let isBrought = release == .good && installed
+        #expect(model.phase == (isBrought ? .ready(next) : .available(next)))
+        #expect(FileManager.default.fileExists(atPath: folder.installer(named: name).path) == isBrought)
+        let refusal: UpdateRefusal? = switch release {
+        case _ where !installed: nil
+        case .good, .unsigned: nil
+        case .signedByAnother, .digestChanged: .brokenSignature
+        case .installerChanged: .wrongDigest
+        }
+        #expect(model.lastRefusal == refusal)
+        model.openChanges(of: next)
+        #expect(pages == [UpdateSource.page(of: next)])
     }
 
     @Test func refusalWordsAreShortInBothLanguages() {
@@ -36,7 +108,7 @@ import WinSDK
         #expect(english.refusal(.swapFailed) == "Couldn't return to the previous version. Don't try this version again.")
     }
 
-    /// Made once with `openssl dgst -sha256 -sign`, as in `scripts/sign-windows-update-example.sh`. Its private key was thrown away.
+    /// Made once with `openssl dgst -sha256 -sign`, as in `scripts/sign-windows-update.sh`. Its private key was thrown away.
     @Test func opensslSignatureIsCheckedByWindows() throws {
         let message = Data("3cd492e850ae757a18f455783b25fe60f15354d84c1002fe987a15b18531c5c6  Versailles-Setup-0.2.2.exe\n".utf8)
         let publicKey = try #require(UpdateReleaseSignature.key(from: """

@@ -176,6 +176,13 @@ public enum ElementRole: String, CaseIterable, Hashable, Codable, Sendable {
     }
 }
 
+extension ElementRole {
+    /// Pressed by a click, whether or not the application names the press.
+    public var isPressed: Bool {
+        [.button, .link, .checkbox, .radio, .menuItem, .tab, .popUpButton].contains(self)
+    }
+}
+
 /// One element in an accessibility snapshot.
 public struct ScreenElement: Hashable, Codable, Sendable {
     /// Set by the reader on the buttons of a video's floating (picture-in-picture) window, which are not part of
@@ -255,6 +262,8 @@ public struct AccessibilitySnapshot: Hashable, Codable, Sendable {
     /// Which web page this is (`PageAddress`), when the application says. Only to tell one page from another: the
     /// address itself is not kept, and no model is shown this.
     public var pageFingerprint: UInt64?
+    /// Which window this is, when the reader can tell: only to know one from another while the application runs. No model is shown this.
+    public var windowIdentity: UInt64?
     /// True when everything the page shows is here (`truncated` says otherwise) and something outside it is not: the
     /// last of a list or of a row of tabs may be another one.
     public var offscreenLeftOut: Bool?
@@ -297,6 +306,10 @@ public enum PageAddress {
 }
 
 extension ScreenElement {
+    /// Whether a click presses it: it offers the press, or it is a control that is pressed. For its first two seconds a
+    /// browser shows buttons and links with no action at all, and they take the click of the mouse.
+    public var isPressable: Bool { actions.contains("AXPress") || role.isPressed }
+
     /// Whether a click on it does nothing because it is disabled: a greyed button, a menu item, a field. Rows, cells,
     /// texts, images and groups of a sidebar, a list or a file tree often say they are disabled and still take the click.
     public var refusesClicks: Bool {

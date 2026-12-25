@@ -112,7 +112,7 @@ final class FakeWakeHandler: WakeActivationHandler, @unchecked Sendable {
 /// Waits (briefly) for asynchronous work to reach a condition.
 private func eventually(_ condition: () async -> Bool, timeout: Duration = SignalWait.limit) async -> Bool {
     let deadline = ContinuousClock.now + timeout
-    while ContinuousClock.now < deadline {
+    while ContinuousClock.now < deadline, !Task.isCancelled {
         if await condition() { return true }
         try? await Task.sleep(for: .milliseconds(2))
     }

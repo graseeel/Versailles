@@ -144,6 +144,7 @@ ASK          := "ask" WS QUOTED_QUESTION
 - A pergunta precisa ser não vazia depois de descontados espaços e quebras nas bordas. Não pode haver texto antes ou depois da string citada.
 - `done` significa: “não há mais passos neste turno”.
 - `ask` significa: “falta informação que só o usuário pode dar”. A pergunta deve estar no idioma/localidade do usuário. No ciclo, ela vira pergunta falada/visível e reabre a escuta, conforme `ciclo.md`.
+- `not-for-me` significa: “essas palavras não eram para o app”. Só existe na resposta a uma fala sem o nome, dita logo depois de uma troca (`GoingOn.perhaps`, [`contratos.md`](contratos.md) §6.1), porque só esse pedido a oferece. Em qualquer outro, é uma linha que não diz nada. A primeira linha dessa resposta tem 3 s para chegar inteira (`TextModelWaitLimits.firstLineInDoubt`), sem nova tentativa.
 
 Exemplos válidos:
 

@@ -225,7 +225,8 @@ struct MultiStepLocalWritingTests {
         afterAction: @escaping @Sendable (Action, ObservationUpdate) -> ObservationUpdate,
         activationComesForward: Bool? = nil,
         activationNext: ObservationUpdate? = nil,
-        menuProbe: (any NewItemMenuProbing)? = nil
+        menuProbe: (any NewItemMenuProbing)? = nil,
+        time: TextModelWaitClock = .continuous
     ) async -> Harness {
         let observer = ScriptedObserver(initial: initial, afterAction: afterAction)
         let activation = activationComesForward.map {
@@ -246,7 +247,7 @@ struct MultiStepLocalWritingTests {
                 interruptedDisplayDuration: .milliseconds(50), confirmationTimeout: .milliseconds(200),
                 speakReplies: false
             ),
-            applicationResolver: NotesCatalog()
+            applicationResolver: NotesCatalog(), timeSource: time
         )
         return Harness(
             coordinator: coordinator, observer: observer, executor: executor,
@@ -513,13 +514,15 @@ struct MultiStepLocalWritingTests {
                 default:
                     current
                 }
-            }
+            },
+            time: ManualTimeSource().movedByShortWaits
         )
         await h.coordinator.runTurn(transcript: typed("abre o Notas, cria uma nota com o título Proposta e escreve um texto"))
         #expect(h.diagnostics.all.contains("direct write skipped reason=focusNotMultilineText app=com.apple.Notes"), "\(h.diagnostics.all)")
         #expect(typedText(await h.executor.executedSteps).isEmpty)
-        // Normal planner fallback runs instead of typing directly into the single-line field.
+        // No page of a new note opened: what was written for it is shown, and typed nowhere.
         #expect(!generator.recordedRequests().isEmpty)
+        #expect(await h.overlay.answers.last?.text.hasSuffix("Proposta\nLeite") == true)
     }
 
     @Test func commandNMenuProbeGuardsMismatchAllowsSynonymsAndNoNounLogsTimeoutAndCachesByPID() async throws {
@@ -575,13 +578,14 @@ struct MultiStepLocalWritingTests {
             #expect(!generator.recordedRequests().isEmpty)
         }
 
-        // 3. No noun ("Novo") proceeds with Cmd+N and caches by PID across turns.
+        // 3. No noun ("Novo") proceeds with Cmd+N in an app nobody knows, and caches by PID across turns.
         do {
+            let editor = AppRef(bundleID: "com.example.editor", name: "Editor", pid: 4242)
             let probe = FakeMenuProbe(answer: "Novo")
             let (router, _) = engineRouter()
             let h = await harness(
                 router: router,
-                initial: observation(app: notes, front: .external(notes), elements: [], generation: 1),
+                initial: observation(app: editor, front: .external(editor), elements: [], generation: 1),
                 afterAction: { _, current in current },
                 menuProbe: probe
             )
@@ -700,8 +704,8 @@ struct MultiStepLocalWritingTests {
         #expect(executed.first?.action == .openApplication(name: "Notas"))
         #expect(executed.dropFirst().first?.action == .press(cmdN))
         #expect(executed.first?.origin == .fastPath && executed.dropFirst().first?.origin == .fastPath)
-        // The wait was for Notes, by event.
-        #expect(await h.activation?.waits == [notes])
+        // The wait was for Notes, by event, and it is looked at once more before each piece of the text.
+        #expect(await h.activation?.waits.allSatisfy { $0 == notes } == true)
         // The list went in as it streamed, through the normal typing action.
         #expect(typedText(executed) == "Lista de compras\nLeite\nPão\nOvos\n")
         #expect(executed.dropFirst(2).allSatisfy { $0.origin == .planner })

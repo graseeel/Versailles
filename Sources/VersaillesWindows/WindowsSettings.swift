@@ -186,6 +186,10 @@ public actor WindowsSettings {
         case "typing": TypingMode(rawValue: value).map { TypingSettings(mode: $0).save(to: defaults) }
         case "visibility": ActionVisibility(rawValue: value).map { ActionVisibilitySettings(visibility: $0).save(to: defaults) }
         case "confirm.restore": confirmations.save(.default)
+        case "confirm.withoutShortcut":
+            var preferences = confirmations.load()
+            preferences.asksWithoutShortcut = on
+            confirmations.save(preferences)
         case let id where id.hasPrefix("confirm."): ask(on, before: ConfirmationCategory(rawValue: String(id.dropFirst("confirm.".count))))
         case "theme":
             guard let theme = PillTheme(rawValue: value) else { return }
@@ -602,6 +606,11 @@ extension WindowsSettings {
         ] + ConfirmationCategory.allCases.flatMap { category -> [SettingsLine] in
             [.row(here(Shared.title(category, locale: locale)), here(Shared.example(category, locale: locale))),
              .toggle("confirm.\(category.rawValue)", preferences.asks(before: category))]
+                // Asked about already while the line above is on.
+                + (category != .sendOrPublish || preferences.asks(before: category) ? [] : [
+                    .row(Shared.withoutShortcutTitle(locale: locale), Shared.withoutShortcutDetails(isCovered: false, locale: locale)),
+                    .toggle("confirm.withoutShortcut", preferences.asksWithoutShortcut),
+                ])
         } + [
             .group(Shared.blockedTitle(locale: locale)),
             .row(Shared.blockedDetails(locale: locale), Shared.blockedFooter(locale: locale)),

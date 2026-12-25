@@ -29,6 +29,12 @@ struct AnswerLayoutTests {
         }
     }
 
+    /// A text to be copied is shown in its own lines, and no word goes from one of them to the next.
+    @Test func aTextInLinesKeepsThem() {
+        #expect(AnswerLayout("pão de queijo\nleite\ncafé", isComplete: true).lines == ["pão de queijo", "leite", "café"])
+        #expect(AnswerLayout("Oi, Ana!\n\nTudo bem?", isComplete: true).lines == ["Oi, Ana!", "", "Tudo bem?"])
+    }
+
     @Test func itGrowsToFiveLinesAndThenScrolls() {
         let short = AnswerLayout("Camberra.", isComplete: true)
         #expect(short.size.height == 56 && !short.scrolls)

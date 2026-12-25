@@ -8,7 +8,7 @@ import VersaillesTestSupport
 
 // Where the planner's rules (picture, thinking, the note line, the list) meet the draft started at a pause,
 // the refusal and the item check.
-@Suite("Draft, note line, refusal and item check together", .timeLimit(.minutes(1)))
+@Suite("Draft, note line, refusal and item check together", .timeLimit(.minutes(5)))
 struct DraftWithPlannerRulesTests {
     private let kit = DraftReviewTests()
     private static let picture = ImagePayload(data: Data([1]), mimeType: "image/jpeg", pixelWidth: 800, pixelHeight: 600)

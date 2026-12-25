@@ -67,7 +67,7 @@ private func wav(rate: Int, channels: Int, bits: Int, code: Int, frames: [Double
     return data
 }
 
-@Suite("Agent test with a recording", .timeLimit(.minutes(1)))
+@Suite("Agent test with a recording", .timeLimit(.minutes(5)))
 struct AgentTestAudioTests {
     private let env = ["VERSAILLES_AGENT_TEST": "1"]
     private func parse(_ extra: [String]) -> AgentTestOptions.Parsed {

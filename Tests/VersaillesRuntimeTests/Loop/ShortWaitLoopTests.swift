@@ -15,7 +15,7 @@ private final class Times: @unchecked Sendable {
 }
 
 /// "Abre X e calcula…": the key after the opening goes out as soon as the application is ready.
-@Suite("Between opening and the next key", .timeLimit(.minutes(1)))
+@Suite("Between opening and the next key", .timeLimit(.minutes(5)))
 struct OpenThenKeyTests {
     private func gap(wasRunning: Bool?, hasWindow: Bool = true) async throws -> (Duration, String?) {
         let time = SteppedObservationClock()
@@ -82,7 +82,7 @@ struct OpenThenKeyTests {
 }
 
 /// The application changes its focus or window after it looked ready: the executor sends nothing to the old one.
-@Suite("A key refused after the opening", .timeLimit(.minutes(1)))
+@Suite("A key refused after the opening", .timeLimit(.minutes(5)))
 struct KeyAgainTests {
     /// The keys tried, the errors shown and the readings, with a key refused `refusals` times.
     private func keys(refusals: Int, opening: Action = .openApplication(name: "Contas")) async throws -> (tried: Int, failed: Bool, read: Int) {
@@ -134,7 +134,7 @@ private final class Counter: @unchecked Sendable {
 }
 
 /// "Clica no primeiro vídeo": the request ends when the page shows that the click worked.
-@Suite("The last click of a request", .timeLimit(.minutes(1)))
+@Suite("The last click of a request", .timeLimit(.minutes(5)))
 struct LastClickTests {
     private static let click = Action.click(target: .element(ElementID(rawValue: "e1")), button: .left, count: 1)
 

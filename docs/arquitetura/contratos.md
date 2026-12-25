@@ -81,7 +81,7 @@ Elementos de interface:
   - `frame: Rect?`, `isEnabled`, `isFocused`, `isSelected`;
   - `actions: [String]` (ex.: `AXPress`);
   - `parent: ElementID?`, `depth: Int`, `app: AppRef?`.
-- `AccessibilitySnapshot`: `app: AppRef`, `windowTitle: String?`, `elements: [ScreenElement]`, `capturedAt: Date`, `truncated: Bool`, `focusedElement: ElementID?`, `pageFingerprint: UInt64?` (código do endereço da página web, para saber se é outra; o endereço não é guardado).
+- `AccessibilitySnapshot`: `app: AppRef`, `windowTitle: String?`, `elements: [ScreenElement]`, `capturedAt: Date`, `truncated: Bool`, `focusedElement: ElementID?`, `pageFingerprint: UInt64?` (código do endereço da página web, para saber se é outra; o endereço não é guardado), `windowIdentity: UInt64?` (número que só distingue uma janela da outra enquanto o app dela roda; `nil` quando o leitor não sabe).
 
 Mídia:
 - `ImagePayload`: `data: Data`, `mimeType: String`, `pixelWidth: Int`, `pixelHeight: Int`.
@@ -120,7 +120,7 @@ Conversa e estado:
 - `Transcript`: `id: UUID` (do enunciado), `text`, `isFinal`, `locale: String`, `confidence: Double?`, `startedAt: Date`, `updatedAt: Date`, `providerID: String`.
 - `AgentState`: `idle`, `listening`, `thinking`, `acting`, `awaitingConfirmation`, `interrupted`, `error`. São os mesmos estados da pílula da interface.
 - `InterruptSource`: `voice`, `text`, `escapeKey`, `userMouse`, `userKeyboard`, `ui`, `safety`.
-- `ConfirmationRequest`: `id`, `summary: String`, `risk`, `step: ActionStep`, `expiresAt: Date`.
+- `ConfirmationRequest`: `id`, `summary: String`, `shown: String?`, `risk`, `step: ActionStep`, `expiresAt: Date`. `shown` (24/12/2026) é a pergunta com o que foi lido da tela, só para desenhar (`onScreen`); nunca é codificado, falado nem registrado.
 - `Permission`: `screenRecording`, `accessibility`, `microphone`, `speechRecognition`, `inputMonitoring`.
 - `PermissionStatus`: `granted`, `denied`, `notDetermined`, `restricted`, `unknown`.
   - `granted`: a permissão está utilizável.
@@ -156,7 +156,7 @@ Formato texto, uma ação por linha, à moda do Freefall:
 - `click 640,380 right x2`
 - `type "voos para Lisboa" @e7`
 - `press cmd+t`
-- `scroll @e3 0,-400`
+- `scroll @e3 0,-400` (`dy` negativo desce). Na leitura também vale a palavra, que é a que o modelo aprende quando o pedido é de rolar: `scroll @e3 down`, `up`, `top` ou `bottom`
 - `open "Safari"`
 - `open-url https://…`
 - `wait 300`
@@ -224,7 +224,7 @@ Geração de texto (o planejador escreve linhas canônicas e não usa tool calli
 - `GenerationRequest`: `messages`, `modelOverride: String?`, `maxOutputTokens: Int?`, `temperature: Double?`, `reasoningEffort: String?`, `stopSequences: [String]`.
 - `GenerationEvent`:
   - `.textDelta(String)`;
-  - `.finished(GenerationUsage)`, onde `GenerationUsage` tem `model`, `inputTokens?`, `outputTokens?`, `timeToFirstToken: Duration?` e `total: Duration`.
+  - `.finished(GenerationUsage)`, onde `GenerationUsage` tem `model`, `inputTokens?`, `outputTokens?`, `timeToFirstToken: Duration?`, `total: Duration` e `wasCut?` (§10).
 - O protocolo `GeneratorProvider: Provider` tem `func generate(_ request: GenerationRequest) -> AsyncThrowingStream<GenerationEvent, Error>`. Cancelar a task que consome o stream cancela a requisição HTTP.
 
 Voz:
@@ -279,12 +279,16 @@ Configuração e registro:
   - `snapshot(_ query: AccessibilityQuery) async throws -> AccessibilitySnapshot`;
   - `element(at: Point) async throws -> ScreenElement?`;
   - `element(at: Point, in app: AppRef) async throws -> ScreenElement?` (aditivo, 19/12/2026): hit test endereçado só a `app`. Quem conhece o app alvo deve preferir esta forma. A implementação padrão filtra o resultado de `element(at:)` pelo dono;
+  - `surroundings(of approved: ScreenElement) async -> AccessibilitySnapshot?` (aditivo, 24/12/2026): o que está em volta de um elemento da última leitura, lido agora: o diálogo dele, o formulário ou o que está ao lado, com quem os segura até a janela. O elemento mantém o id. `nil` se ele não é mais o aprovado, se esse pedaço não veio inteiro em 100 ms ou se o leitor não sabe ler (o padrão).
   - `pin(_ approved: ScreenElement) async throws -> ScreenElement` (20/12/2026): prende um elemento já aprovado ao seu handle vivo, sem reler a árvore. Aceita também o elemento devolvido por um `pin` anterior: confere o mesmo handle e mantém o id;
   - `pin(_ approved: ScreenElement, at point: Point) async throws -> ScreenElement` (aditivo, 20/12/2026): o mesmo, e confere que um clique em `point` ainda chega nesse elemento. Se outro estiver na frente, lança `ApprovedElementError.covered`. A implementação padrão combina `pin` com `element(at:)`. No leitor do Mac, “outro na frente” inclui a janela de outro app que a lista de janelas põe primeiro no ponto, fora as nossas, a barra de menus e a camada transparente do Dock (20/12/2026);
   - `perform(_ actionName: String, on: ElementID) async throws`. Depois de enviada a ação, só “ação não suportada” é recusa do app (`VersaillesError.invalidInput`). Sem resposta a tempo é `VersaillesError.timeout`. Qualquer outro erro, como “elemento inválido” ou a falha genérica, lança `AccessibilityActionError.unconfirmed(id, action:)`: a ação pode ter acontecido. Erros antes do envio seguem como antes. No leitor do Mac, a ação espera até 400 ms, e as leituras continuam com 80 ms (20/12/2026);
   - `setValue(_ value: String, on: ElementID) async throws`;
   - `focus(_ element: ElementID) async throws`;
   - `changes(for app: AppRef?) -> AsyncStream<AccessibilityChange>`.
+  - `address(of approved: ScreenElement) async -> URL?` (aditivo, 23/12/2026): o endereço de um link da última leitura, pedido agora e só a ele. `nil` se ele não é mais o aprovado, se não tem endereço ou se o leitor não sabe ler (o padrão).
+  - `selection(in approved: ScreenElement) async -> ElementSelection?` (aditivo, 24/12/2026): o que está selecionado num texto (`.text`) ou numa lista (`.items`, com quantos são, também os fora da vista, e o nome do primeiro), pedido agora e só a ele. `nil` em campo de senha ou mascarado, se ele não é mais o aprovado, se não diz ou se o leitor não sabe ler (o padrão).
+  - `textFields(around approved: ScreenElement) async -> [ScreenElement]?` (aditivo, 24/12/2026): todos os campos de texto da página em volta do elemento, ou da janela, à vista ou não. `nil` se alguma parte não respondeu a tempo ou se o leitor não sabe ler (o padrão).
   - `AccessibilityQuery`: `app: AppRef?` (nil = frente), `maxElements`, `maxDepth`, `interactiveOnly: Bool`, `includeOffscreen: Bool`, `roles: Set<ElementRole>?`. O elemento com o foco do teclado vem sempre no snapshot, mesmo fora dos filtros e limites, menos com `maxElements` 0 (20/12/2026).
   - **Agir só sobre o elemento aprovado.** Um `ElementID` é só a ordem de leitura de um snapshot e pode nomear outro controle na leitura seguinte. Por isso:
     - `pin` relê só aquele elemento e o compara com o aprovado (`ElementIdentity`: papel, subpapel, título, rótulo, aplicativo, posição e tamanho aproximados; `placeholder` e `help` quando não há título nem rótulo; e o valor, em textos sem nome). `ElementIdentity.mismatch(approved:live:approvedValueIsRedacted:)` aceita um valor aprovado que o observador ocultou. Se o elemento sumiu ou mudou, lança `ApprovedElementError.vanished` ou `.changed`, e nada é enviado à tela;
@@ -292,6 +296,7 @@ Configuração e registro:
     - a implementação padrão do protocolo recusa com `VersaillesError.unsupported`;
     - no `VersaillesRuntime`, `StepExecutor.executeStep(_ step: ActionStep, approvedTarget: ScreenElement?) async -> ActionExecutionResult` recebe o mesmo elemento que o gate avaliou: o referenciado ou, para entrada de teclado, o focado. Um passo que referencia um elemento sem trazê-lo é recusado. Com `targetChanged == true` no resultado, o coordenador observa e decide de novo, no máximo uma vez;
     - `StepExecutor.executeStep(_:approvedTarget:approvedDropTarget:approvedApplication:)` (aditivo, 20/12/2026) traz também o elemento no destino de um arraste e o app que estava na frente quando o gate avaliou o passo. A implementação padrão chama a forma curta;
+    - `StepExecutor.isSelected(_:) async -> Bool?` (aditivo, 24/12/2026): se o item está selecionado agora ou, num campo de texto, se há texto selecionado nele. `nil` quando o app não diz (o padrão). Só é perguntado antes de uma tecla de apagar num pedido que não escolheu item nenhum;
     - **teclado:** digitar, colar (Cmd+V) e apertar teclas sem Cmd nem Ctrl exigem um elemento aprovado com foco. Os demais atalhos com Cmd ou Ctrl exigem só que o app da frente seja o aprovado; com foco desconhecido, continuam com risco alto e pedem confirmação. A última conferência antes de cada tecla, ou grupo de teclas, é que o app do elemento aprovado continua na frente; se outro app veio para a frente, o passo para ali, sem trazê-lo de volta e sem repetir o que já foi enviado (20/12/2026). Quebra de linha e Tab saem como teclas próprias (Return e Tab), e o foco é conferido antes do trecho seguinte. Num texto multilinha, como uma nota, o Tab vira texto e o foco fica. Os outros caracteres de controle (U+0000 a U+001F e U+007F) são recusados em `typeText`, pelo gate (`SafetyReason.controlCharacter`, bloqueio absoluto) e pelo executor, e nada é digitado (20/12/2026);
     - **clique por acessibilidade:** um `AXPress` que expira, ou que recebe `AccessibilityActionError.unconfirmed`, não vira clique físico. O passo falha com `effectApplied == true` e a nova leitura da tela decide. O clique físico só substitui um `AXPress` que o app recusou (“ação não suportada”) ou que falhou antes do envio (decisão de 20/12/2026). O mesmo vale para `performElementAction`, que nunca repete a ação (20/12/2026);
     - **recusa antes da pergunta:** o que já se sabe que será recusado é recusado antes de pedir confirmação, com mensagem em português.
@@ -339,9 +344,31 @@ Configuração e registro:
 ### 6.1 Memória curta da conversa (23/12/2026)
 
 - `RecentConversation` (Runtime): as 3 últimas trocas, só na memória, por até 2 minutos depois da última. Acaba quando o app fecha, a tela é bloqueada ou o chamado por voz é desligado. Vai junto do `RecentRequest`, que continua com a regra dele (repetir uma ação, 10 segundos).
-- `RoutingContext.earlier` e `RouterSessionContext.earlier`: essas trocas, para o planejador. O pedido ao modelo ganha um bloco `<earlier>` próprio, antes de `<user>` e depois do texto fixo. Sem troca recente, ou quando o pedido diz tudo por si ("abre a pasta de downloads"), ele é o mesmo de antes, byte a byte.
+- `RoutingContext.earlier` e `RouterSessionContext.earlier`: essas trocas, para o planejador. O pedido ao modelo ganha um bloco `<earlier>` próprio, antes de `<user>` e depois do texto fixo. Sem troca recente, ou quando o pedido diz tudo por si ("abre a pasta de downloads"), ele é o mesmo de antes, byte a byte. A exceção é a fala sem o nome dita até 25 s depois da última troca: essa leva o bloco sempre, mesmo dizendo tudo por si.
 - Uma pergunta que se apoia na anterior ("e qual é a moeda de lá?") nunca vira busca só com as palavras soltas (`UncertainAnswer.searchPage(for:after:)`). A busca junta as palavras da pessoa nas duas perguntas, nunca as da resposta nem as da tela, com as mesmas recusas de antes. Sem uma pergunta anterior que diga o assunto, não há busca de reserva.
+- `RecentConversation.Text`: o texto que a troca deixou, inteiro, digitado ou só mostrado, com o app em que foi digitado e como foi pedido (poema, lista). Vale 2 minutos a partir dele, mesmo que a conversa continue; sem o nome e sem o atalho, o que não diz o texto nem o lugar ("continua", "menor") só é dele nos primeiros 20 s (`exchanges(for:now:with:)`), e depois termina em silêncio se a tela não tem outra coisa a que sirva (`isForSomebodyThere`). Com o valor de uma senha, de um cartão ou de um documento no texto, nada da conversa fica; a palavra sozinha não conta. O modelo só recebe o texto inteiro quando o pedido é sobre ele; nos outros, vai o começo.
+- `Transcript.goesOn` (Core) e `WakeActivation.goesOn` (Runtime), do tipo `GoingOn` (24/12/2026): a fala não tem o nome e veio logo depois de uma troca. `surely`: é para o app. `perhaps`: o filtro da janela aberta recusou, e só o modelo diz se é com ele. Nunca é gravado. Para a trava, `Transcript.speaker(soundPlaying:)` de uma fala em dúvida é no máximo `overheard`, com qualquer escolha dos Ajustes: enviar, publicar e o resto que não se desfaz perguntam sempre, mesmo depois de o modelo aceitar.
+- `RecentConversation.mayGoOn(_:locale:now:)` e `WakeController.mayGoOn` (Mac): se uma fala recusada pode ir ao modelo. Regras em [`fastpath.md`](fastpath.md) §1.
+- `PlannerControl.notForIt`: a linha `not-for-me`. Só vale na resposta a um pedido que a ofereceu e antes do primeiro passo. A oferta vai num bloco depois do pedido; o texto fixo não muda. A sessão termina sem mostrar, falar nem guardar nada (`noteNotForIt()` só conta).
+- Página de banco ou de pagamento: o que foi pedido, feito ou respondido ali não é guardado, e leva as trocas anteriores junto. Conta e hora continuam, porque não vêm de página nenhuma. Vale o que a trava já olhou em cada passo; a página só é olhada outra vez para uma resposta que veio de uma leitura mais nova. Num pedido que não fez nada, ela é olhada depois do fim do turno, que não espera por isso. Se outra troca foi guardada antes de a olhada acabar, esta fica de fora: a última continua a última. A pergunta "Qual: …?" feita ali não é da conversa e continua esperando a resposta (`forgetWhatWasSaid()`). Só o fim da conversa (`forget()`) a leva junto. Uma troca que ainda esperava essa olhada quando um lugar privado apagou as anteriores (`forgetExchanges()`) não volta (`timesCleared`).
+- A dúvida corre ao lado do app, e nunca no lugar dele (24/12/2026):
+  - `WordsInDoubt` (Mac): o lugar da fala em dúvida, uma por vez, com sessão e modelo de pílula só dela. Quem chama pelo nome, aperta o atalho ou digita encontra o app livre: `leave()` larga a dúvida, e `gone()` espera ela soltar a tela.
+  - `WakeController.open` devolve `true` para uma fala em dúvida quando o modelo vai ser perguntado, e nada abre: a escuta do nome segue com o mesmo microfone e o prazo que a janela já tinha. Se o modelo aceita, `wordsInDoubtTaken()` começa o pedido, como depois de qualquer chamada.
+  - `SessionCoordinator.Dependencies.mayTakeWordsInDoubt` é perguntado uma vez, quando o modelo aceita e antes de algo aparecer ou rodar. No app, é `WakeController.nobodyCalls()`: em silêncio responde na hora; com uma voz sendo ouvida, ou uma frase sendo lida outra vez pelo segundo reconhecedor, espera até 1 s para saber se é uma chamada, que vai primeiro. Se nesse tempo nada foi escrito da voz, ou o que foi escrito é uma desistência, a resposta é não.
+  - Antes dessa pergunta a sessão confere se a janela da frente ainda é a que o modelo viu: `Observer.glance()` traz `windowIdentity`, e `Observer.isStillSelected(_:)` pergunta só à aba que estava na frente se ela ainda é a escolhida (`nil`: não dá para saber, e vale o título). É a única leitura a mais, e só existe para uma fala em dúvida que o modelo aceitou.
+  - `WakeController.takenBack` larga a dúvida quando alguém só desiste ("deixa pra lá"), por `WordsInDoubt.takeBack()`. Devolve `false` sem nada sendo julgado.
+  - Só então a pílula abre, já com as palavras (`thinking`), e abre o microfone que ouve "pare".
+  - `SessionCoordinator.stop(quietly: true)` encerra uma sessão que só julgou: não mexe na pílula, na voz nem no microfone, que já podem ser de outro, e só volta depois de soltar a tela.
 - Nada disso autoriza nada: a trava de segurança e a confirmação só leem o pedido de agora.
+
+### 6.2 Som que ninguém ouve (24/12/2026)
+
+Saída de som aberta não é som: uma aba esquecida pode abrir a saída a cada minuto e não tocar nada.
+
+- `MediaPlaybackProbing.isAnySoundPlaying()` diz se há algo que se possa ouvir. É `false` com a saída em uso muda ou no volume zero, quando o aparelho diz isso com certeza, e enquanto a captura do som do Mac ouve só silêncio. Sem captura e sem essa certeza, vale a saída aberta.
+- `MeasuredVoice.silence`: a captura cobriu a fala inteira e os 3 s antes dela, e tudo o que ouviu ficou abaixo de −80 dBFS. Antes de a captura começar, vale ter visto todas as saídas fechadas. Na caixa interna do Mac basta olhar desde esse instante: o que tocou antes já acabou. Um som de até 1 s, que já acabou e pega no máximo um terço da voz das palavras, não muda isso. O começo da captura, que ninguém ouviu, pode pegar até metade, se durou no máximo 0,6 s e depois dele só veio silêncio. Cada palavra conta com no máximo 0,5 s de voz, porque o tempo dela pode trazer a pausa de antes e o silêncio de depois. Na dúvida não há medida, e vale como som tocando.
+- Também é dúvida o que a captura pode não ouvir: quem toca usa o microfone ao mesmo tempo (uma ligação), quem toca é um serviço do sistema e não um app, ou a saída está aberta há mais de 10 s e nunca deu som. Com a tela sendo mantida acesa (um filme), é dúvida desde o começo se a saída ainda não deu som, e depois de 10 s se já deu.
+- `Transcript.wasSaidInSilence` (Core): nada tocava enquanto as palavras foram ditas, ou foi medido que só tocava silêncio. É o que a gramática local lê em "próxima", em "nova janela" e nos pedidos ouvidos errado. Não é o contrário de `soundWhileSaid == true`: `nil` é ninguém ter olhado.
 
 ## 7. VersaillesTestSupport
 
@@ -383,16 +410,103 @@ As fixtures ficam em `Tests/Fixtures/`. Inclua pelo menos um snapshot AX realist
 - `ItemRequest` e `ScreenIntent.item(ItemRequest)` (Core): uma ação sobre um item da tela, resolvida por quem tem a tela. Ver [`fastpath.md`](fastpath.md) §3.8.
 - `RoutingContext.pointer` e `RouterSessionContext.pointer` (Runtime): onde está o mouse, em pontos globais. Só é lido num pedido sobre um item; nos outros é `nil`.
 - `ConfirmationQuestion.text(for:named:isPerson:opens:)` (Core): a pergunta sobre um item, com o autor e o texto. Muda só as palavras; quem decide se pergunta é o SafetyGate.
-- `ActionStep.opensAReply` (Core): o clique só abre onde se escreve o comentário. O roteador marca, e a trava desmarca se a tela mostra um diálogo ou um texto escrito num campo. Nunca é decodificado.
-- `ActionStep.finishesWhatWasApproved` (Core): o passo termina o mesmo ato a que a pessoa acabou de dizer sim (o "Repostar" do menu). O ciclo marca. Nunca é decodificado.
+- `PaidFollow` (Core): se um botão que segue também cobra (`charges`), o preço escrito nele (`price(on:)`) e se um diálogo vende o que o botão dele assina (`isSold(_:by:)`). Ver [`fastpath.md`](fastpath.md) §3.8.
+- `ItemRequest.rationale` (Core): o `rationale` do passo que aperta o botão de um item, por onde a trava o reconhece.
+- `ConfirmationQuestion.shownName(of:)` (Core): o nome de um botão como a pergunta o mostra. O preço fica, mesmo que o nome seja cortado ou que só a ajuda o diga.
+- `ScreenIntentReport.Outcome.charges` (Runtime): o único botão para o pedido é pago, ou pode ser, e não foi apertado.
+- `ItemRequest.subscribes` (Core): o pedido de seguir foi feito com o verbo de assinar ("se inscreve", "subscribe"). Numa página que também tem "Seguir", só ele procura "Inscrever-se". Ver [`fastpath.md`](fastpath.md) §3.8.
+- A pergunta de um item (`ConfirmationQuestion.text(for:…)`) não toma o lugar da pergunta da trava quando esta vê pagamento ou compra.
+- `ActionStep.opensAReply` (Core): o clique só abre onde se escreve o comentário. O roteador marca, e a trava desmarca se a tela mostra um diálogo ou um texto escrito num campo, ou se foi lida pela metade (`truncated`). Nesse último caso o ciclo relê a tela uma vez antes de perguntar. Se ela vem cortada de novo e nada à vista segura o clique, a pergunta já é a do comentário inteiro, com o autor e o texto (`ItemFlow.question(ofAll:)`). Nunca é decodificado.
+- `ActionStep.finishesWhatWasApproved` (Core): o passo termina o mesmo ato a que a pessoa acabou de dizer sim: o "Repostar" do menu, ou o envio do comentário, quando a pergunta respondida já era a dele inteiro. O ciclo marca. Nunca é decodificado.
 - `ItemRequest.lacksText` e `ItemRequest.isGuess` (Core): comentário sem texto, e verbo que só vale se a tela confirmar.
+- `FastPathEngine.stopsFollowing(_:isTyped:)` e `ItemRequest.isFollow(takenBackBy:)` (Core): o pedido de deixar de seguir que começa com a palavra da parada ("para de seguir a Ana Luz"), e se ele desfaz o "seguir" que está em andamento. Aí a frase é uma parada. O nome se reconhece pela maiúscula; digitado, e sem nada para parar (`isTyped`), pode vir sem ela.
+- `ActionStep.mayBeAnotherItem` (Core): o que outras pessoas vão ver pode ser sobre um item que não é o pedido. A página foi lida pela metade, ou o modelo escolheu o item de alguém que não é quem foi dito. O roteador ou o ciclo marca, e a trava pergunta. Só acrescenta pergunta. Nunca é decodificado.
+- `ItemRequest.mention(of:in:isTyped:)` e `ItemRequest.Which.name` (Core): de quem uma frase diz que é o item, quando ela pede mais de uma coisa ou usa palavras que só o modelo lê. Serve só para comparar com o item que o modelo escolheu. Ver [`fastpath.md`](fastpath.md) §3.8.
+- `ItemRequest.saidBack(in:)` e `ItemRequest.SaidBack` (Core): como uma resposta repete o ato da pergunta. `act` é o ato ("pode repostar"), `verb` é só o verbo, que também é conversa ("segue"), e `item` diz de qual item. Ver [`fastpath.md`](fastpath.md) §3.8.
+- `SessionCoordinator.isAnswer(_:)` (Runtime): se uma fala só pode ser resposta à pergunta que está na tela, contando o ato dela.
 - `SpokenName.written(in:)` (Core): o nome do app como se escreve, num texto ditado para outras pessoas.
 - `ItemAnswer` (Core): o que foi dito em resposta a "Qual: …?". Diz qual item, nunca o que fazer. `loosely` é um nome sem marca de dono ou "esse" sozinho.
 - `InvocationTurnCoordinating.dropWhichOne()` (Mac): "para" numa conversa sem nada rodando. A pergunta deixa de esperar.
 - `ItemQuestion` (Runtime): a pergunta em aberto e o pedido dela. `RecentRequest.question(now:)` devolve a que ainda vale, e `isAnswered(by:)` diz se uma fala do microfone aberto a responde.
+- `RecentRequest.isAnswered(byName:now:)` (Runtime): se o que veio depois do nome do app responde à pergunta em aberto. Uma vírgula na frente diz que houve pausa depois do nome.
 - `RecentRequest.forgetLine()` (Runtime): a janela aberta acabou sozinha. Esquece só a última ação. `forget()`, quando a pessoa encerra a conversa, esquece também a pergunta.
 - `HeardVoice.isForTheAssistant(…question:)` e `isForTheConversation(…question:)` (Mac): a pergunta em aberto, se houver.
-- `RequestSpeaker.lessTrusted(_:)` (Core): quem conta quando um pede e outro responde, a "Qual: …?" ou a uma pergunta do modelo (`SessionCoordinator.OpenQuestion.speaker`), na ordem `person`, `caller`, `anyone`, `loudspeaker`.
+- `RequestSpeaker.lessTrusted(_:)` (Core): quem conta quando um pede e outro responde, a "Qual: …?" ou a uma pergunta do modelo (`SessionCoordinator.OpenQuestion.speaker`), na ordem `person`, `caller`, `anyone`, `overheard`, `loudspeaker`.
+- `RequestSpeaker.overheard` (Core): microfone aberto sem ninguém saber se havia som, ou resposta solta. Pergunta tudo o que `anyone` pergunta, também com o ajuste desligado.
+- `ConfirmationPreferences.asksWithoutShortcut` (Runtime) e `SafetyGate.evaluate(…asksWithoutShortcut:)` (Core), os dois `true` por padrão: publicar e enviar perguntam quando a fala veio sem o atalho. No JSON, o campo só é gravado quando `false`. O que vale, para a trava e na tela, é `asksWhenSaidWithoutShortcut`: com “Enviar ou publicar” ligado, é sempre `true`.
+- `SendingPlace` (Core) e `TargetContext.mayDoMoreThanSend` (Core, `true` quando ninguém olhou): o que está em volta do botão pode cobrar, excluir ou aceitar termos. O `SafetyStepGate` só calcula com o ajuste desligado e para um passo que envia.
+- `PageLink` (Core), `TargetContext.opensAnotherPage` (Core), `StepGateContextEnrichment.linkAddress` e `StepGateContext.linkAddress` (Runtime): o link que diz publicar e só abre outra página.
+- `StepSurroundings` e `TargetContext.surroundings` (Core): o que a tela mostra em volta do alvo. Três fatos soltam um passo sem mal (`onlyOpens`, `movesAPlayer`, `isInADocument`), e a trava só acredita neles de quem está perto do Mac, numa tela sem suspeita. Os outros escolhem as palavras da pergunta, ou só deixam a trava mais severa: `hasSomethingToSend` (há texto, anexo, opção marcada ou alguém escolhido junto do botão), `OutgoingMessage.hasAttachment` e `hasMoreFields`. Tem texto da tela, então nunca é codificado.
+- `OpeningButton.mayOpen(_:)` (Core): o nome começa por um verbo que abre onde se escreve. O `RequestLedger` conta esse clique como abrir, ou como envio quando há algo para enviar.
+- `AttachmentButton` (Core): o botão de tirar ou trocar uma foto, um GIF, um arquivo, uma gravação ou uma enquete, que mostra que algo vai junto.
+- `PlainPassword` (Core, antes no Runtime): a senha e o código que só as palavras contam. Serve à conversa curta e à pergunta da pílula.
+- `Observer.watchFields(_:title:)` (Runtime): um jeito de perguntar depois se aqueles campos, e o título da janela, ainda têm o que tinham. Só eles são lidos. `nil` quando o observador não sabe, e o passo segue como antes.
+- `OpeningButton`, `ScreenTree` e `DocumentPage` (Core): o botão que pode só abrir alguma coisa, quem está dentro de quem numa leitura, e o texto que é um documento e não uma caixa de mensagem.
+- `ConfirmationQuestion.shown(for:context:reasons:)` e `SafetyEvaluation.shown` (Core): a pergunta com o que foi lido da tela, só para a pílula. `nil` quando é igual à outra.
+- `ClipboardAssessment.hasLineBreak` (Core): o texto a colar tem quebra de linha, que algumas conversas tomam pela tecla que envia. `true` quando ninguém olhou.
+- `StepReread` (Runtime), `StepGateContextEnrichment.again` e `StepGateContext.again`: o que foi perguntado ao app só para este passo, porque a leitura da tela não diz.
+- `StepGateContextEnrichment.hintedFlows` (Runtime): os `sensitiveFlows` que só uma palavra no nome da página sugere. A trava pergunta por eles como pelos outros, e nada do que foi dito antes é esquecido por causa deles.
+- `ElementRole.isPressed` e `ScreenElement.isPressable` (Core): o que um clique aciona, mesmo que o app não ofereça `AXPress`.
+- `WakeController.callBegan` (Mac): uma vez por chamada mostrada, antes do primeiro `callHeard`. Serve para adiantar o que o pedido vai precisar.
+- `WakeController.callHeld` (Mac): logo depois de `callEnded`, quando a outra voz ainda lê a frase e talvez só falte entender o pedido. A pílula espera, e em seguida vem `open` ou outro `callEnded`.
+- `WakeActivation.isNotUnderstood` (Runtime): a pessoa chamou, e nenhuma das duas vozes escreveu o que ela pediu. Vem sem pedido e com `isByTheSound`: o que for dito depois não vale mais do que isso. `InvocationPanelModel.askAgain()` (Mac) troca "Pode falar" pela linha que pede de novo.
+- `WakeEvent.requestIsTyped` e `WakeListener.requestIsTyped()` (Runtime): o campo de digitar do app está aberto. A escuta volta só para o nome, sem janela. A janela que o campo interrompeu espera ele fechar.
+- `WakeController.requestIsTyped()` e `callGivenUp()` (Mac): o mesmo aviso, vindo do app; e a chamada aceita no lugar do campo que acabou não abrindo nada.
+- `InvocationPanelModel.givesWay(to:isAnswer:)` (Mac): se o campo de digitar dá lugar a uma chamada pelo nome. Com texto escrito, nunca.
+- `NextOpening.replaceTyping(…gaveUp:)` (Mac): avisa que nada vai abrir no lugar do campo.
+- `AXAccessibilityReader.prepareApplicationInFront()` (Mac): liga a árvore do app da frente antes da primeira leitura. Não lê nada.
+- `WritingRequest` e `FastPathEngine.writing(in:afterText:)` (Core): o que se pede de um texto. Ver [`fastpath.md`](fastpath.md) §3.4.
+- `OpenMicrophoneFilter.isSaidToSomebody(_:)` (Core): as palavras são sobre um texto e para alguém da sala.
+- `TextPlacement`, `TextSelection` e `ActionStep.textPlacement` (Core): onde o texto digitado entra no campo em foco, em relação ao que já está lá. Só o que o próprio app digitou, ou o que a pessoa pediu para mudar (`instead`), pode dar lugar a outro texto. O ciclo marca. Nunca é decodificado.
+- `AccessibilityReader.place(_:in:)` (Platform): põe o cursor ou a seleção no lugar e confere de volta. `nil` quando não há certeza do que ficou selecionado: aí o executor vai para o fim do texto e escreve abaixo. O número da posição não basta: o leitor confere as palavras ao lado do cursor. Quando nada vai ser digitado, a seleção que havia volta.
+- `RoutingContext.plannerHint` (Runtime): o que o ciclo sabe do pedido e a lista da tela não diz. Vai no mesmo bloco do `plannerNote`, sem ligar o raciocínio nem a imagem, porque nada deu errado.
+- `ActionExecutionResult.foundItsText` (Runtime): se o texto que servia de referência ainda estava no campo. `typedFrom`: onde o texto começa no campo, quando dá para saber.
+- `DirectTextWriting.directTextStream(instruction:rewriting:goingOn:locale:)` (Runtime): o texto refeito, ou só o que vem depois dele. `nil` em quem não sabe fazer isso.
+- `KeyOnAButton` (Core), `TargetContext.returnButton` e `TargetContext.dialogOnlyTells` (Core): o botão que uma tecla aperta. `SafetyGate.evaluate` julga a tecla e o clique nele e devolve a resposta mais severa. `KeyOnAButton.clickBeforeTyping` é o clique que vem antes de um texto mandado para um ponto ou um elemento, julgado do mesmo jeito; `nil` num campo de texto. `ComposerNeighborhood.mayHaveAButton(_:)` diz se vale procurar um botão para o Return num campo.
+- `SendingPlace.letsSomebodyIn(_:)` (Core) e `UnreadParts` (Runtime): dizem ao `TargetContext.mayDoMoreThanSend` que o diálogo dá acesso a alguém e que uma parte junto do botão não foi lida. Se a leitura da tela foi cortada, ou se algo fora da vista ficou sem ler, o `SafetyStepGate` relê o que está em volta do botão com `SafetyStepGate.init(…readAround:)` (`nil` por padrão, que pergunta quando faltou algo à vista). Para o botão de um campo, relê com qualquer voz.
+- `TypedText` (Core): procura num campo um texto que o app digitou, como ele ficou depois das correções do sistema (maiúscula, aspas curvas, travessão, reticências, ponto no lugar de dois espaços, uma palavra corrigida). Uma linha mudada por alguém já é outro texto. `whole(of:with:in:)` junta o pedaço novo ao texto de antes quando não há nada de outra pessoa entre os dois.
+- `TextPlacement.instead(of:only:)` (Core): o lugar do texto **da pessoa**, que ela pediu para mudar: o que ela selecionou, ou tudo o que o campo tem. Só o trecho que muda é selecionado. Com outro texto lá, nada é digitado.
+- `TextPlacement.atTop`, `.afterSelected`, `.apart` e `.cursor(_:)` (Core): na primeira linha; logo depois do que está selecionado; onde está o cursor, sem colar nas palavras ao lado nem cortar uma delas; e só o cursor, de volta ao lugar. `TextSelection.after`: o que separa o texto novo do que vem depois.
+- `TextPlacement.isOfAnother(_:from:in:cursor:)` (Core): se poucas palavras que o app digitou, achadas num campo, são de outra nota: estão em outro lugar, e o cursor não está logo depois delas.
+- `TextIntent` e `TextChange` (Core): o que o pedido manda fazer com um texto, lido pelo verbo (apagar, encurtar, encurtar só uma parte, traduzir, mudar o jeito, corrigir, acrescentar, dar título), o que uma versão nova deixa de fora, linha a linha ou frase a frase, e o único trecho que muda entre as duas (`difference(from:to:)`, que mantém as aspas, os travessões e as reticências do texto). `fit(_:over:for:said:)`: se o texto novo é a nova versão do velho, outro texto ou uma perda. `isMostly(_:in:)`: se quase todo um texto ainda está em outro, em qualquer ordem.
+- `WritingRequest.isOfAPart`, `part` e `addsATitle` (Core): o pedido muda só uma parte do texto, como ele a chama, e se é um título que ainda não está lá.
+- `WordsToWrite` (Core): as palavras a escrever, tiradas das que foram ditas. `withoutTheOrder(_:asked:)`: o mesmo para o que um modelo digita.
+- `ExistingTextProtection.place(for:over:asked:)` (Runtime): onde entra o que o planejador escreve num campo que já tem texto. `lossReason`, `returnReason` e `refusalReason` chegam ao planejador na nota da rodada seguinte.
+- `WritingPlan.hint(toChange:in:)` (Runtime): a dica do momento para mudar um texto. O texto do campo só vai num pedido sobre ele, e nunca com senha, cartão ou documento.
+- `AccessibilityReader.selectedRange(in:holding:)` (Platform): o que está selecionado num campo, sem mexer nele. `nil` quando o app não diz, ou diz outras palavras.
+- `StepExecutor.textLeft(of:with:in:allowing:)` e `text(in:)` (Runtime): o que ficou no campo do texto que o app digitou, e tudo o que o campo tem com a seleção (`TextLeft`, `FieldText`). Só na memória, para um pedido sobre aquele texto. `nil` para senha e para campo que não dá para ler.
+- `StepExecutor.selectAgain(_:in:)` (Runtime): seleciona de novo, num campo, o que estava selecionado quando ele foi lido (`FieldText`), para o que foi perguntado e não foi feito. Não faz nada se o campo já tem outro texto. Sem implementação, nada muda.
+- `DirectTextWriting.directTextStream(instruction:revising:isAgain:locale:)` (Runtime): o texto da pessoa inteiro, só com a mudança pedida. `isAgain`: a resposta anterior deixou parte de fora.
+- `RecentConversation.Text.start`, `isMoreOfTheLast`, `isOfThePerson` e `isAdded` (Runtime): onde o texto começa no campo, se continua o de antes, se é da pessoa, só com a mudança que ela pediu, e se o modelo o pôs dentro de um texto que já estava lá.
+- `RecentConversation.Text.hasTitle` e `belowItsTitle` (Runtime): a primeira linha é o título com que a nota foi pedida, e o que está abaixo dele. Refazer o texto troca só o que está abaixo; quem pede pelo título muda o título.
+- `GenerationUsage.wasCut` (Providers): se o texto parou antes do fim, pelo motivo que o provedor informa (`length`, `MAX_TOKENS`, `max_tokens`…). No Gemini, só `STOP` é o fim. `nil` quando ele não informa: só aí a conta de tokens decide, e só para o texto que toma o lugar de outro. `ChatGPTSubscriptionError.cutResponse` diz o mesmo de um provedor que informa o corte como falha.
+- `DirectTextCut` (Runtime): o erro que termina um texto incompleto, depois de tudo o que veio dele.
+- `StepGate.lineBreaks(typedBy:context:)` e `LineBreakRule` (Runtime): o que é uma quebra de linha num campo, antes de haver um texto para julgar. `isPlain`: Return ali só quebra a linha. `isAsked`: um texto com quebra não é simplesmente digitado, então a pergunta espera o texto inteiro. Não libera nem registra nada. Sem implementação, nenhuma quebra é simples.
+- `RiskClassifier.returnOnlyBreaksTheLine(in:policy:)` (Core): a mesma conta da tecla Return apertada ali, sem lista própria.
+- `ActionStep.mayBreakTheLine` (Core): o texto pode começar em linha nova. O ciclo marca com `isPlain`; sem a marca, o executor põe um espaço. No texto da pessoa (`instead`), diz se as quebras do trecho que muda podem ser a tecla Return; sem a marca, são Shift+Return, e só num texto que já tem linhas. Nunca é decodificado.
+- `ActionStep.typed` (Core): a ação como ela sai. No texto da pessoa, só o trecho que muda, com cada quebra de linha como um espaço, porque nenhuma delas é um Return que possa enviar. É o que a trava conta, pergunta e registra; o texto novo inteiro continua julgado pelo que diz.
+- `TextPlacement.back(to:in:)` (Core): seleciona de novo o que estava selecionado, quando uma mudança não chega a ser digitada.
+- `ActionExecutionResult.stoppedHalfway` (Runtime): um texto deu lugar a outro, e o novo não pôde ser digitado até o fim, porque o foco ou o app da frente mudou.
+- `ExistingTextProtection.lineBreakReason` (Runtime): o motivo de uma mudança recusada porque a quebra de linha dela só entraria por uma tecla que pode enviar. Nada foi tocado.
+- `ActionStep.replacement` e `ActionStep.replacedText` (Core): o que o passo tira do campo e o que põe no lugar. É o texto inteiro, ou só o trecho que muda no texto da pessoa. Para a trava, é trocar o que o campo guarda. A pílula mostra os dois (`ConfirmationQuestion.shown`); a voz e o que fica guardado só citam o que entra (`text`), porque o que sai foi lido da tela.
+- `ActionStep.takesOnlyItsOwnText` (Core): tudo o que o passo tira do campo é texto que o próprio app escreveu, e o campo ainda o tem. O ciclo marca pelas marcas do texto lembrado (`isOfThePerson`, `isDictated`); nunca é decodificado. No passo que o modelo planeja, a fala também precisa alcançar esse texto (`RecentConversation.mayChange`). Sem a marca, a trava trata o que sai como da pessoa. Só vale para quem fala com o app (`RequestSpeaker.anyone`).
+- `SensitiveFlow.plainReturn` junto de `.messaging` (Core): o corpo de um e-mail, num app do sistema que se declara de trabalho. O que se escreve vai para pessoas, mas Return só quebra a linha.
+- `Transcript.isJudgedRequest` numa conversa em silêncio: `true` nas falas depois da primeira, que a janela aberta julgou. A primeira é da pessoa que apertou o atalho.
+- `ItemApplication` e `ItemApplications` (Core): a tabela dos apps que fazem nota, documento, arquivo, planilha e apresentação. Ver [`fastpath.md`](fastpath.md) §3.9.
+- `NewItemButton.makes(_:label:isMail:)` (Core): se o rótulo de um botão é de criar aquele tipo de item. Lê a frase inteira, e nunca o site.
+- `TextPlace` e `FastPathEngine.textPlace(in:)` (Core): um texto que tem o lugar dito ("nas notas", "no Word", "num documento"), com o título, se houver.
+- `WritingRequest.pointsAtTheScreen(_:)` (Core): se o texto pedido depende do que está na tela ou guardado em outro lugar.
+- `FastPathApplicationResolving.defaultMailApplication()` (Core): o app que a pessoa escolheu para e-mail. `nil` quando o sistema não diz. Nada das mensagens é lido.
+- `OpenApplicationsListing` (Runtime) e `SessionCoordinator.Dependencies.openApplications`: os apps abertos, o usado por último primeiro. Sem ele, só contam os instalados.
+- `SessionCoordinatorConfiguration.launchedApplicationFrontTimeout` (Runtime): a espera por um app que estava fechado.
+- `RouterSessionContext.plannerHint` (Runtime): o `RoutingContext.plannerHint` também na primeira rodada. Um rascunho feito sem ele não serve.
+- `RecentConversation.Text.start`, `isMoreOfTheLast` e `isOfThePerson` (Runtime): onde o texto começa no campo, se continua o de antes e se é da pessoa, só com a mudança que ela pediu.
+- `ScrollWay` (Core): para onde vai uma rolagem dita em palavra (`down`, `up`, `top`, `bottom`) e quantos pontos ela anda. A linha canônica continua em números.
+- `StepScene.targetFrame` (Core): onde estava o elemento do passo, para reconhecer o mesmo controle quando o nome dele muda com o estado (uma caixa marcada).
+- `SessionCoordinator.Dependencies.clipboardChanges` (Runtime): quantas vezes algo foi copiado, nunca o quê. Serve para saber se um `cmd+c` copiou mesmo. Sem ele, ninguém duvida da cópia.
+- `MenuCommandPressing.pressMenuItem(titledAnyOf:inSubmenuTitledAnyOf:in:timeout:)` (Runtime): o mesmo para um item de um submenu ("Mover e Redimensionar" → "Esquerda"). Quem não implementa responde `notPressed`.
+- `ActionExecutor(menuCommand:)` (Runtime): põe a janela na metade da tela pelo item do menu Janela quando o passo é a tecla do macOS para isso (`WindowHalf`). Sem ele, a tecla é enviada.
+- `RoutingMetrics.pressedMenuItem` (Runtime): um item de menu já fez o pedido, ou o começo dele. Sem passos a dar, não há o que explicar.
 - `SearchSite.isTold` (Core): se o modelo fica sabendo da página de busca do site. Com `false`, só os comandos locais a usam, e o texto fixo do pedido não cresce.
 - `SystemNames` (Core, só dentro do pacote): como a pessoa chama o computador, o sistema e o navegador dele, para os textos que todos os sistemas mostram.
 - Linux: nenhum protocolo novo. `VersaillesLinux` cumpre os de `VersaillesPlatform` e compartilha com o Windows a sessão, a voz e os Ajustes. Ver [`linux.md`](linux.md).

@@ -98,6 +98,9 @@ public struct CommandGrammar: Sendable {
             return .noMatch(.incompleteUtterance)
         }
 
+        // "Avança" on a screen with a button that goes on is that button, not the browser's way forward.
+        if Self.forwardPhrases.contains(joined), let snapshot, let step = Self.stepForward(on: snapshot) { return step }
+
         // --- navigation phrases (exact / contains-key-phrase)
         if let action = navigationAction(normalized: normalized, words: words) { return .local([action]) }
 
@@ -129,6 +132,8 @@ public struct CommandGrammar: Sendable {
         if joined == "fecha tudo" || joined == "close everything" || joined == "close all" {
             return .noMatch(.openEndedTask)
         }
+        // --- hide a named app
+        if let result = hideCommand(words: words, snapshot: snapshot) { return result }
         // --- close or quit a named app, a window or a tab
         if let result = closeCommand(words: words, original: originalRemainder, snapshot: snapshot) { return result }
         // --- close something else (a thing on the screen) -> decision
@@ -363,6 +368,76 @@ public struct CommandGrammar: Sendable {
 
     // MARK: - navigation
 
+    private static let forwardPhrases: Set<String> = ["avanca", "avance", "go forward"]
+    private static let goingOn: Set<String> = ["avancar", "continuar", "prosseguir", "continue", "proceed"]
+    private static let nextWords: Set<String> = ["proximo", "proxima", "seguinte", "next"]
+    private static let steps: Set<String> = ["passo", "etapa", "pergunta", "questao", "step", "stage", "question"]
+
+    /// What going forward is on a screen with buttons that go on. The only one there, in view and with nothing else in its
+    /// name, gets the same click as when it is asked for by name. Which of two, what "Continuar com Google" is for, and one
+    /// the person does not see are for the model. Nil with no such button.
+    private static func stepForward(on screen: AccessibilitySnapshot) -> CommandMatch? {
+        let found = stepsForward(on: screen)
+        guard let step = found.first else { return nil }
+        guard found.count == 1, onlyGoesOn(step), VisibleWindow(screen).shows(step) else { return .decision(.unresolvedTarget) }
+        return .local([.click(target: .element(step.id), button: .left, count: 1)])
+    }
+
+    /// The buttons that go on ("Continuar", "Próximo passo", "Next") and that the person sees. The arrows of a browser and of
+    /// the file manager are in their toolbars and do not count; in a browser only the page's own do. With a player in view
+    /// none does: its "next" is another video, which nobody asked for. Where there is something to fill in, the form's own
+    /// step counts as a link that only says "Próximo" and as a button out of sight too: going forward in the browser
+    /// instead may lose what was filled in.
+    private static func stepsForward(on screen: AccessibilitySnapshot) -> [ScreenElement] {
+        let window = VisibleWindow(screen)
+        let isBrowser = KnownApplications.isBrowser(screen.app.bundleID)
+        func isOfThePage(_ element: ScreenElement) -> Bool {
+            let holders = window.holders(of: element).map(\.rawRole)
+            return !holders.contains("AXToolbar") && (!isBrowser || holders.contains("AXWebArea"))
+        }
+        let isAForm = window.elements.contains { isToFillIn($0) && isOfThePage($0) }
+        let found = window.elements.filter { element in
+            guard element.isEnabled, isAStepForward(element, inAForm: isAForm), isOfThePage(element) else { return false }
+            return window.shows(element) || isAForm && element.role == .button && hasASize(element)
+        }
+        return found.isEmpty || PlayerOnScreen.isPlainlyThere(among: window.elements.filter(window.shows)) ? [] : found
+    }
+
+    /// A field the person writes in; a search field is none.
+    private static func isToFillIn(_ element: ScreenElement) -> Bool {
+        element.isEnabled && [.textField, .textArea, .comboBox].contains(element.role) && !SafetyTextAnalysis.isSearchField(element)
+    }
+
+    private static func hasASize(_ element: ScreenElement) -> Bool {
+        element.frame.map { $0.size.width > 0 && $0.size.height > 0 } ?? false
+    }
+
+    /// A name with a key ("Próximo (SHIFT+n)") is a command of a player or of a reader.
+    private static func isAStepForward(_ element: ScreenElement, inAForm: Bool) -> Bool {
+        guard element.role == .button || element.role == .link else { return false }
+        let names = [element.title, element.label].compactMap { $0 }
+        let isLink = element.role == .link && !inAForm
+        return names.allSatisfy { ShortcutHint.removed(from: $0) == $0 }
+            && names.contains { goesOn(TextNormalizer.words(TextNormalizer.normalize($0)), isLink: isLink) }
+    }
+
+    /// "Próximo post" and "Next article" are somewhere else to go, and so is a link that only says "Próximo" outside a form:
+    /// the next page of a list. "Continue lendo", "Continue reading" stay in the same text.
+    private static func goesOn(_ name: [String], isLink: Bool) -> Bool {
+        guard let first = name.first, name.count <= 3 else { return false }
+        if nextWords.contains(first) { return name.count == 1 ? !isLink : steps.contains(name[1]) }
+        return goingOn.contains(first) && !(name.count > 1 && ["ndo", "ing"].contains(where: name[1].hasSuffix))
+    }
+
+    /// Whether every name of it says that it goes on and nothing else: "Continuar", "Próximo passo". Any other word ("Continuar
+    /// assinatura", "Continue anyway") says what it goes on with.
+    private static func onlyGoesOn(_ element: ScreenElement) -> Bool {
+        [element.title, element.label].compactMap { $0 }.map { TextNormalizer.words(TextNormalizer.normalize($0)) }.allSatisfy { name in
+            guard let first = name.first else { return true }
+            return (goingOn.contains(first) || nextWords.contains(first)) && (name.count == 1 || name.count == 2 && steps.contains(name[1]))
+        }
+    }
+
     private func navigationAction(normalized: String, words: [String]) -> Action? {
         let joined = normalized
         // New/close tab, back/forward, page, zoom, reload (checked before generic open/close).
@@ -560,6 +635,12 @@ public struct CommandGrammar: Sendable {
         // "abre o navegador": the system's default browser, never one picked by name (L8).
         if Self.browserObjects.contains(object), let browser = appResolver?.defaultBrowser() {
             return .local([.openApplication(name: browser.displayName)])
+        }
+
+        // "Abre ele", "open the biggest one", "abre a Wikipédia sobre isso": what is meant is on the screen or was just
+        // said. Only an app or a site really called so opens ("abre o Melhor Frete"); the rest is the model's.
+        if Self.pointsAtSomething(rest, afterThe: words.prefix(objectStart).contains("the")), wholeNameOpening(rest) == nil {
+            return .decision(.unresolvedTarget)
         }
 
         // An injected installed-app catalog resolves locally. The display name
@@ -764,6 +845,30 @@ public struct CommandGrammar: Sendable {
         return rest
     }
 
+
+    // MARK: - what is only pointed at
+
+    /// "Ele", "o mais recente", "the biggest one", "sobre isso", "the Wikipedia page": no name of an app.
+    private static func pointsAtSomething(_ object: [String], afterThe: Bool) -> Bool {
+        guard let first = object.first, let last = object.last else { return false }
+        if pointingWords.contains(first) || comparisons.contains(first) || object.contains("mais") { return true }
+        if object.dropFirst().dropLast().contains(where: aboutWords.contains) { return true }
+        // "The red one" gets here as "the red 1": the normalizer writes numbers in digits.
+        if afterThe, superlatives.contains(first) || object.count > 1 && ["1", "one", "ones"].contains(last) { return true }
+        return object.count > 1 && last == "page"
+    }
+
+    private static let pointingWords: Set<String> = [
+        "ele", "ela", "eles", "elas", "isso", "isto", "aquilo", "esse", "essa", "esses", "essas", "este", "esta", "estes",
+        "estas", "aquele", "aquela", "aqueles", "aquelas", "it", "them", "him", "her", "this", "that", "these", "those",
+    ]
+    private static let comparisons: Set<String> = ["maior", "menor", "melhor", "pior"]
+    /// Only after "the": "Best Buy" is a name.
+    private static let superlatives: Set<String> = [
+        "most", "latest", "newest", "oldest", "biggest", "smallest", "largest", "cheapest", "longest", "shortest", "earliest",
+        "highest", "lowest", "best", "worst",
+    ]
+    private static let aboutWords: Set<String> = ["sobre", "about"]
 
     // MARK: - an application that is not installed
 
@@ -1059,6 +1164,11 @@ public struct CommandGrammar: Sendable {
     private func typeAction(normalized: String, words: [String], originalRemainder: String?) -> CommandMatch? {
         let typeVerbs: Set<String> = ["digita", "digite", "escreve", "escreva", "type", "write"]
         guard let first = words.first, typeVerbs.contains(first) else { return nil }
+        // "Escreva nas notas", "escreve aqui um poema", "escreve outra versão", "escreve mais": where it goes and what to write are not
+        // the text. "Escreve: mais" says that it is.
+        if originalRemainder.map(WritingRequest.isMarkedAsText) != true, WritingRequest.isNoDictation(words, isPlace: {
+            appResolver?.resolveExactApplication(named: $0) != nil || appResolver?.knownSite(named: $0) != nil
+        }) { return .noMatch(.openEndedTask) }
 
         // Named-field targeting ("digita X no campo de busca", "escreve '...' no campo de notas"):
         // the FastPath does not aim -> decision.
@@ -1101,7 +1211,7 @@ public struct CommandGrammar: Sendable {
                     return .noMatch(.openEndedTask)
                 }
                 if lower.split(separator: " ").count <= Self.longestDictation {
-                    return .local([.typeText(text: tail, into: nil)])
+                    return .local([.typeText(text: WordsToWrite.written(tail), into: nil)])
                 }
                 return .noMatch(.openEndedTask)
             }
@@ -1144,11 +1254,15 @@ public struct CommandGrammar: Sendable {
         }
 
         guard let snapshot else { return .decision(.noMatch) }
+        // With no press to ask for, the mouse presses it, and needs to know where it is.
+        func canBePressed(_ element: ScreenElement) -> Bool {
+            element.actions.contains("AXPress") || (element.isPressable && element.frame != nil)
+        }
         // Exact label match first (title/label normalized equality); placeholder
         // only breaks an otherwise-absent tie — a control whose label differs
         // ("Salvar rascunho") must not shadow the exact "Salvar".
         let titleOrLabelMatches = snapshot.elements.filter { element in
-            guard element.isEnabled, element.actions.contains("AXPress") else { return false }
+            guard element.isEnabled, canBePressed(element) else { return false }
             let candidates = [element.title, element.label]
                 .compactMap { $0 }
                 .map { TextNormalizer.normalize($0) }
@@ -1159,7 +1273,7 @@ public struct CommandGrammar: Sendable {
             matches = titleOrLabelMatches
         } else {
             matches = snapshot.elements.filter { element in
-                guard element.isEnabled, element.actions.contains("AXPress") else { return false }
+                guard element.isEnabled, canBePressed(element) else { return false }
                 let ph = element.placeholder.map { TextNormalizer.normalize($0) }
                 return ph == label
             }

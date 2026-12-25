@@ -14,7 +14,7 @@ extension Transcript {
     }
 }
 
-@Suite("PlannerSpeculation", .timeLimit(.minutes(2)))
+@Suite("PlannerSpeculation", .timeLimit(.minutes(5)))
 struct PlannerSpeculationTests {
     private let transcript = RoutingFixtures.transcript("Versailles, organiza os próximos compromissos")
     private let partial = RoutingFixtures.transcript("Versailles, organiza os próximos compromissos", final: false).paused

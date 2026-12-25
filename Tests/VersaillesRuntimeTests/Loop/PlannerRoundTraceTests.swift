@@ -129,6 +129,8 @@ struct ReplayedTurn {
     var typedTexts: [String]
     /// What the pill showed as an error, in order.
     var shownErrors: [String]
+    /// What was said to the person, in order: a question, an answer, a failure.
+    var spoken: [String] = []
 }
 
 /// A text model that answers each round from a script, through the real line parser, and keeps an account.
@@ -166,24 +168,40 @@ final class TimedPlannerModel: @unchecked Sendable {
     private let screen: (@Sendable (Int?) -> AccessibilitySnapshot)?
     /// Runs with each executed step, before the screen after it is read.
     private let onStep: (@Sendable (ActionStep) -> Void)?
+    /// How many times something was copied. A copy is waited for, so with it the test's time runs.
+    private let clipboardChanges: (@Sendable () -> Int)?
+    /// How much of the picture each step changed; nil when nobody measures it.
+    private let changeRatio: Double?
+    /// The test's time runs by itself: the turn waits for something that may not come.
+    private let timeRuns: Bool
     private let lock = NSLock()
     private var log: [Call] = []
     private var notes: [String?] = []
+    private var effects: [[StepScene.Effect?]] = []
 
     init(
         rounds: [[String]],
         failingVerbs: Set<String> = [],
         screen: (@Sendable (Int?) -> AccessibilitySnapshot)? = nil,
-        onStep: (@Sendable (ActionStep) -> Void)? = nil
+        onStep: (@Sendable (ActionStep) -> Void)? = nil,
+        clipboardChanges: (@Sendable () -> Int)? = nil,
+        changeRatio: Double? = nil,
+        timeRuns: Bool = false
     ) {
         self.rounds = rounds
         self.failingVerbs = failingVerbs
         self.screen = screen
         self.onStep = onStep
+        self.clipboardChanges = clipboardChanges
+        self.changeRatio = changeRatio
+        self.timeRuns = timeRuns || clipboardChanges != nil
     }
 
     /// The loop's note (`RoutingContext.plannerNote`) each call was asked with, in order.
     var plannerNotes: [String?] { lock.withLock { notes } }
+
+    /// What the history said of each step done before each call.
+    var historyEffects: [[StepScene.Effect?]] { lock.withLock { effects } }
 
     var account: Account {
         lock.withLock {
@@ -203,12 +221,13 @@ final class TimedPlannerModel: @unchecked Sendable {
 
     /// Runs one turn of `request` on the real coordinator, with a screen that changes after every step.
     func run(_ request: String, name: String = #function) async -> ReplayedTurn {
-        let screen = screen
+        let screen = screen, changeRatio = changeRatio
         let observer = FakeObserver(
             snapshot: screen?(nil) ?? LoopTestFixtures.snapshot(),
             reobserveHandler: { _, index in
                 ObservationUpdate(
                     snapshot: screen?(index) ?? LoopTestFixtures.snapshot(),
+                    changeRatio: changeRatio,
                     elementsInvalidated: true,
                     generation: UInt64(index + 2)
                 )
@@ -236,11 +255,20 @@ final class TimedPlannerModel: @unchecked Sendable {
                 context.iteration < rounds.count ? answer(round: context.iteration, context: context) : nil
             }
         )
-        let harness = LoopTestHarness(observer: observer, router: router, executor: executor)
+        let harness = LoopTestHarness(observer: observer, router: router, executor: executor, clipboardChanges: clipboardChanges)
+        let clock = !timeRuns ? nil : Task {
+            while !Task.isCancelled {
+                try? await Task.sleep(for: .milliseconds(2))
+                harness.time.advance(by: .milliseconds(50))
+            }
+        }
         await harness.coordinator.runTurn(transcript: LoopTestFixtures.transcript(request))
-        _ = await waitUntil { await harness.coordinator.state == .idle }
+        // After a question the microphone opens for its answer.
+        _ = await waitUntil { await [.idle, .listening].contains(harness.coordinator.state) }
+        clock?.cancel()
         let executed = await harness.executor.executedSteps
         let shownErrors = await harness.overlay.states.filter { $0.0 == .error }.compactMap(\.1)
+        let spoken = await harness.voice.spokenTexts
         await harness.coordinator.stop()
 
         let typed = executed.compactMap { step -> String? in
@@ -250,7 +278,8 @@ final class TimedPlannerModel: @unchecked Sendable {
         let turn = ReplayedTurn(
             executedVerbs: executed.map { LoopDiagnostics.verb(of: $0.action) },
             typedTexts: typed,
-            shownErrors: shownErrors
+            shownErrors: shownErrors,
+            spoken: spoken
         )
         let summary = account
         print(
@@ -262,7 +291,10 @@ final class TimedPlannerModel: @unchecked Sendable {
 
     /// One call: the round's lines go through the real parser; the loop reads the steps one at a time.
     private func answer(round: Int, context: RoutingContext) -> AsyncThrowingStream<PlannedStep, Error> {
-        lock.withLock { notes.append(context.plannerNote) }
+        lock.withLock {
+            notes.append(context.plannerNote)
+            effects.append(context.history.map { $0.scene?.effect })
+        }
         var core = PlannerStreamCore(
             snapshot: context.snapshot ?? LoopTestFixtures.snapshot(),
             snapshotGeneration: context.snapshotGeneration ?? 0,

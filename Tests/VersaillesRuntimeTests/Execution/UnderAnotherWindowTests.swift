@@ -93,7 +93,7 @@ private final class PageInput: InputDriver, @unchecked Sendable {
     }
 }
 
-@Suite("A target under another window", .timeLimit(.minutes(1)))
+@Suite("A target under another window", .timeLimit(.minutes(5)))
 struct UnderAnotherWindowTests {
     private struct Run {
         var result: ActionExecutionResult

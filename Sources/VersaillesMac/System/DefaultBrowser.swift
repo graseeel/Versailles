@@ -3,8 +3,13 @@ import VersaillesCore
 
 /// The system's default web browser, as Launch Services knows it: the app that opens an https address.
 enum DefaultBrowser {
-    @Sendable static func current() -> FastPathApplication? {
-        guard let probe = URL(string: "https://example.com"),
+    @Sendable static func current() -> FastPathApplication? { application(opening: "https://example.com") }
+
+    /// The one the person chose for e-mail: it opens a mailto address. None of their messages or accounts is read.
+    @Sendable static func mail() -> FastPathApplication? { application(opening: "mailto:someone@example.com") }
+
+    private static func application(opening address: String) -> FastPathApplication? {
+        guard let probe = URL(string: address),
               let appURL = NSWorkspace.shared.urlForApplication(toOpen: probe),
               let bundle = Bundle(url: appURL),
               let bundleID = bundle.bundleIdentifier else { return nil }

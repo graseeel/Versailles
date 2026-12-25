@@ -5,7 +5,7 @@ import VersaillesCore
 /// menu for a repost, the field and then the button that publishes for a comment. The loop runs the steps, each behind the
 /// safety gate; here is only which one comes next. At most one press sends anything.
 struct ItemFlow {
-    static let rationale = "item button"
+    static let rationale = ItemRequest.rationale
     /// How long each step may take to show on the screen.
     static let wait: Duration = .seconds(2)
     static let pollInterval: Duration = .milliseconds(80)
@@ -79,9 +79,11 @@ struct ItemFlow {
             stage = .publishing
             return .run(Self.press(button))
         case (.comment, _):
-            // A field that only lost the focus still has the words: they were not sent.
+            // A field that only lost the focus still has the words: they were not sent. Neither a page read halfway nor one without
+            // the item says that they were.
             let written = Self.folded(request.text ?? "")
-            return screen.elements.contains { Self.isWritten(in: $0) && Self.folded($0.value ?? "") == written } ? .wait : .done
+            let isStillThere = screen.elements.contains { Self.isWritten(in: $0) && Self.folded($0.value ?? "") == written }
+            return isStillThere || screen.truncated || tree.again(item, for: .comment) == nil ? .wait : .done
         case (_, .opening):
             if tree.again(item, for: request.action)?.isDone == !request.undoes { return .done }
             if isOldMenuOpen {
@@ -94,6 +96,49 @@ struct ItemFlow {
         default:
             return tree.again(item, for: request.action)?.isDone == !request.undoes ? .done : .wait
         }
+    }
+
+    // MARK: - After the answer
+
+    enum Asked {
+        case press(ScreenElement)
+        case alreadyDone
+        case gone
+    }
+
+    /// The button the question was about, on a `screen` read after the yes: a question may wait for half a minute, and by then the list has
+    /// moved and somebody else's post may be where this one was.
+    mutating func buttonAskedAbout(on screen: AccessibilitySnapshot) -> Asked {
+        guard screen.app.pid == app.pid else { return .gone }
+        let tree = ItemButtonFinder(screen)
+        switch stage {
+        case .opening:
+            guard let same = tree.still(item, for: request.action), let flow = ItemFlow(request, button: same.button.id, on: screen) else { return .gone }
+            // What the button charges is part of what the yes was for.
+            guard Self.price(on: same.button) == Self.price(on: item.button) else { return .gone }
+            // Done by hand meanwhile, pressing it would take it back.
+            guard same.isDone == item.isDone else { return same.isDone == !request.undoes ? .alreadyDone : .gone }
+            self = flow
+            return .press(same.button)
+        case .choosing:
+            return choice(on: screen, tree).map(Asked.press) ?? .gone
+        case .writing, .publishing:
+            // The answer may have taken the focus: the field is the one with the words.
+            let written = Self.folded(request.text ?? ""), holder = tree.again(item, for: .comment)?.holder
+            let fields = screen.elements.filter { field in
+                guard Self.isWritten(in: field), field.isEnabled, Self.folded(field.value ?? "") == written else { return false }
+                return tree.isInDialog(field.id) ? !hadDialog : holder.map { tree.holds($0, field.id) } == true
+            }
+            guard fields.count == 1 else { return .gone }
+            return publishButton(beside: fields[0], on: screen, tree).map(Asked.press) ?? .gone
+        }
+    }
+
+    /// All that is on a button with a price. Without one, its numbers are only counts, which change by themselves.
+    private static func price(on button: ScreenElement) -> String? {
+        // "Inscrever-se · 9,90" names no currency.
+        [button.label, button.title, button.value].compactMap { $0 }.first { $0.unicodeScalars.contains { $0.properties.generalCategory == .currencySymbol } }
+            ?? PaidFollow.price(on: button)
     }
 
     // MARK: - What it opened
@@ -117,9 +162,12 @@ struct ItemFlow {
     }
 
     private func publishButton(beside field: ScreenElement, on screen: AccessibilitySnapshot, _ tree: ItemButtonFinder) -> ScreenElement? {
-        let own = tree.again(item, for: .comment)?.button.id
-        for around in tree.groups(around: field.id) {
-            let buttons = around.filter { $0.role == .button && $0.id != own && ItemButtonWords.publishes($0) }
+        let own = tree.again(item, for: .comment)
+        for around in tree.groups(around: field.id, upTo: own?.holder) {
+            // With another text written in there, the button may be the one that sends it.
+            let isAlone = !around.contains { $0.id != field.id && Self.isWritten(in: $0) && !Self.isEmpty($0) && $0.value != field.value }
+            guard isAlone else { return nil }
+            let buttons = around.filter { $0.role == .button && $0.id != own?.button.id && ItemButtonWords.publishes($0) }
             guard !buttons.isEmpty else { continue }
             // Two that would send, or one not ready: not this one.
             return buttons.count == 1 && buttons[0].isEnabled ? buttons[0] : nil
@@ -144,16 +192,35 @@ struct ItemFlow {
 
     private func shown(_ portuguese: Bool) -> String { request.item(named: item.name, isPerson: item.isPerson, portuguese: portuguese) }
 
-    /// The question of the step about to run, when the gate asks one. Writing asks as any writing does.
-    func question(preferredLanguages: [String] = Locale.preferredLanguages) -> String? {
+    /// The question of the step about to run, when the gate asks one. Writing asks as any writing does. `ofAll`: about all that was
+    /// asked, with the text, and not only about the press that opens where to write it.
+    func question(ofAll: Bool = false, preferredLanguages: [String] = Locale.preferredLanguages) -> String? {
         guard stage != .writing else { return nil }
         return ConfirmationQuestion.text(
-            for: request, named: item.name, isPerson: item.isPerson, opens: stage == .opening && request.action == .comment,
+            for: request, named: item.name, isPerson: item.isPerson, opens: stage == .opening && request.action == .comment && !ofAll,
             preferredLanguages: preferredLanguages)
+    }
+
+    /// What `question` asks to do, to know it said back.
+    func act(askedAs question: String) -> ItemAct {
+        ItemAct(request: request, item: item, isAsked: [self.question(), self.question(ofAll: true)].contains(question))
     }
 
     func doneMessage(preferredLanguages: [String] = Locale.preferredLanguages) -> String {
         SpokenMessages.itemDone(request, shown(SpokenMessages.isPortuguese(preferredLanguages)), preferredLanguages: preferredLanguages)
+    }
+
+    func alreadyDoneMessage(preferredLanguages: [String] = Locale.preferredLanguages) -> String {
+        SpokenMessages.itemAlreadySo(request, shown(SpokenMessages.isPortuguese(preferredLanguages)), preferredLanguages: preferredLanguages)
+    }
+
+    /// The yes came, and what it was for is not there to press.
+    func goneMessage(preferredLanguages: [String] = Locale.preferredLanguages) -> String {
+        switch (request.action, stage) {
+        case (_, .opening): SpokenMessages.chosenItemGone(preferredLanguages: preferredLanguages)
+        case (.comment, _): SpokenMessages.replyNotPublished(preferredLanguages: preferredLanguages)
+        default: unfinishedMessage(preferredLanguages: preferredLanguages)
+        }
     }
 
     /// How far it went, when what was waited for did not show.
@@ -195,11 +262,14 @@ extension TurnRouterEngine {
                 id: UUID(), action: action, rationale: ItemFlow.rationale, origin: .fastPath,
                 provenance: Self.provenance(for: action, snapshot: snapshot, snapshotGeneration: context.snapshotGeneration))
             step.opensAReply = request.action == .comment
+            step.mayBeAnotherItem = context.chosenItem == nil && finder.mayBeAnother(request, pointer: context.pointer)
             return .steps([step], metrics: metrics, route: .local)
         case let .alreadyDone(item):
             report(.alreadyDone)
             let name = request.item(named: item.name, isPerson: item.isPerson, portuguese: SpokenMessages.isPortuguese())
-            let said = PlannerAnswer(text: SpokenMessages.itemAlreadySo(request, name), readsScreen: false)
+            // Of a page read halfway, the one meant may be another, by the same person: whose this one is tells.
+            let isInDoubt = context.chosenItem == nil && finder.mayBeAnother(request, pointer: context.pointer)
+            let said = PlannerAnswer(text: isInDoubt ? SpokenMessages.itemSeenAlreadySo(request, name) : SpokenMessages.itemAlreadySo(request, name), readsScreen: false)
             return .planned(Self.stream(of: [.control(.answer(said))]), metrics: metrics)
         case let .several(items):
             report(.which, candidates: items.count)
@@ -209,6 +279,10 @@ extension TurnRouterEngine {
                 // No other one is chosen in its place, by this Mac or by a model.
                 report(.alreadyDone)
                 return .unableToDecide(message: SpokenMessages.chosenItemGone(), metrics: metrics)
+            }
+            if let button = finder.charging(request, pointer: context.pointer) {
+                report(.charges)
+                return .unableToDecide(message: SpokenMessages.itemCharges(button, isKnown: finder.isPaid(button)), metrics: metrics)
             }
             report(.planner)
             return nil

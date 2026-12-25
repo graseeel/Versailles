@@ -49,7 +49,7 @@ public enum SubscriptionButton {
     private static let ending = CharacterSet(charactersIn: " .!→›»>\u{A0}")
     private static let verbs = ActionVerbs.forms(["assinar"]).union(["subscribe"])
     private static let plans: Set<String> = ["plano", "planos", "plan", "plans"]
-    private static let channels: Set<String> = ["newsletter", "canal", "channel"]
+    static let channels: Set<String> = ["newsletter", "canal", "channel"]
     private static let joining: Set<String> = ["o", "a", "os", "as", "do", "da", "de", "nosso", "nossa", "esse", "essa", "este", "esta", "the", "to", "our", "this"]
     /// Beside "plano" they name none: it pays again, at once, in some way, or does a second thing.
     private static let notAName: Set<String> = [
@@ -103,15 +103,31 @@ public enum SubscriptionButton {
         return SafetyTextAnalysis.containsAnyTerm(text, goingOn) || matches(text, endOfACard) || matches(text, chargedToday)
     }
 
+    /// Whether `text` is only the card that will be charged: "Visa •••• 4242", "Mastercard final 4242". People tell of a card in
+    /// longer sentences, and "Final 2026" is a match.
+    static func isACard(_ text: String) -> Bool {
+        let name = SafetyTextAnalysis.normalized(text), words = RequestIntent.words(name)
+        guard words.count <= cardWords else { return false }
+        return matches(text, hiddenNumber) || matches(name, endOfACard) && (isAWayToPay(text) || !words.contains { matches($0, #"^(19|20)\d\d$"#) })
+    }
+    private static let cardWords = 6
+
     /// Whether an option to choose is a way to pay.
     public static func isAWayToPay(_ option: String) -> Bool {
         !waysToPay.isDisjoint(with: RequestIntent.words(SafetyTextAnalysis.normalized(option)))
     }
 
+    /// Whether a text or a button is little more than a way to pay: "Pix", "Cartão de crédito", "Pay with card". In a sentence the
+    /// same word may be about anything.
+    public static func isOnlyAWayToPay(_ text: String) -> Bool {
+        isAWayToPay(text) && RequestIntent.words(SafetyTextAnalysis.normalized(text)).count <= 3
+    }
+
     private static func matches(_ text: String, _ pattern: String) -> Bool { text.range(of: pattern, options: .regularExpression) != nil }
 
-    /// "•••• 4242", "1234 1234 1234 1234".
-    private static let hiddenNumber = #"[•●∙·*]{2,}\s*\d{4}|\d{4}[ -]\d{4}[ -]\d{4}[ -]\d{4}"#
+    /// "•••• 4242", "....4242", "… 4242", "XXXX-XXXX-XXXX-4242", "1234 1234 1234 1234". Dots also end a sentence: after them only
+    /// four digits count, not "… 10000 pessoas".
+    private static let hiddenNumber = #"[•●∙·*]{2,}[-\s]*\d{4}|(?:\.{3,}|…|\b[xX]{2,})[-\s]*\d{4}(?!\d)|\d{4}[ -]\d{4}[ -]\d{4}[ -]\d{4}"#
     /// "Final 4242", "terminado em 4242", "ending in 4242".
     private static let endOfACard = #"\b(final|finais|terminad[oa]|termina|ending|ends|digitos|digits)( em| in| with)?:? *\d{4}\b"#
     private static let chargedToday = #"\b(cobra(d[oa]s?|nca|r|mos|remos)|charged?|total|pag(ar?|ue|o))\b.{0,40}\b(hoje|today)\b|\b(hoje|today)\b.{0,40}\b(cobra(d[oa]s?|nca|r|mos|remos)|charged?|total)\b"#
@@ -120,5 +136,5 @@ public enum SubscriptionButton {
         "metodo de pagamento", "metodos de pagamento", "meio de pagamento", "meios de pagamento", "payment method", "payment methods", "resumo do pedido", "resumo da compra",
         "order summary",
     ]
-    private static let waysToPay: Set<String> = ["pix", "boleto", "cartao", "card", "paypal", "credito", "debito", "credit", "debit"]
+    static let waysToPay: Set<String> = ["pix", "boleto", "cartao", "card", "paypal", "credito", "debito", "credit", "debit"]
 }

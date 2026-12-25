@@ -89,7 +89,7 @@ enum ChatGPTSubscriptionSupport {
         case .signInRequired, .planUseNotGranted: return .rejectedKey
         case .usageLimitReached: return .rateLimited
         case .temporarilyUnavailable: return .serverError
-        case .incompleteResponse: return .decoding
+        case .incompleteResponse, .cutResponse: return .decoding
         case .planNotEligible, .requestRejected: return .requestRejected
         case .storageFailed: return .secretStoreError
         }

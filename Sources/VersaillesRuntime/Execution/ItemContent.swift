@@ -25,6 +25,23 @@ struct ItemContent: Hashable, Sendable {
         return label == other.label && own(self) == own(other)
     }
 
+    /// Whether this is `before` after its button was pressed. Its words are still there, but for the numbers, for those of the `button`,
+    /// which a row may say too, and for the few the page writes again, whatever it has added: the field of a reply, "Você repostou",
+    /// "Curtido por você e outras pessoas".
+    func goesOn(from before: ItemContent, pressing button: Set<String>) -> Bool {
+        let all = Self.said(before.texts.joined() + before.label), own = all.subtracting(button)
+        let then = own.isEmpty ? all : own
+        return then.subtracting(Self.said(texts.joined() + label)).count * 4 <= then.count
+    }
+
+    /// Whether a whole text of `before` is still there, and says more than its `name`. Of a post of few words, what the page takes back may
+    /// be most of them: "Nenhum comentário ainda".
+    func keepsAText(of before: ItemContent, besides name: [String]) -> Bool {
+        before.texts.contains { Self.said($0).subtracting(name).count > 2 && texts.contains($0) }
+    }
+
+    private static func said(_ words: [String]) -> Set<String> { Set(words.filter { $0.contains(where: \.isLetter) }) }
+
     // MARK: - What changes by itself
 
     /// The time comes right after the "@" of the author, or between two marks.

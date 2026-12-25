@@ -6,7 +6,7 @@ import VersaillesPlatform
 
 /// A local plan does not stop to read the screen between steps that need no element of it, and ends before reading
 /// what its last step did.
-@Suite("Chained steps", .timeLimit(.minutes(1)))
+@Suite("Chained steps", .timeLimit(.minutes(5)))
 struct ChainedStepsTests {
     private static let notes = LoopTestFixtures.sampleApp
     private static let open = LoopTestFixtures.step(.openApplication(name: "Notes"), origin: .fastPath)

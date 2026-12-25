@@ -15,13 +15,15 @@ public struct ConfirmationRequestFactory: Sendable {
         now: Date,
         id: UUID = UUID()
     ) -> ConfirmationRequest {
-        ConfirmationRequest(
+        var request = ConfirmationRequest(
             id: id,
             summary: evaluation.summary,
             risk: evaluation.risk,
             step: step,
             expiresAt: now.addingTimeInterval(timeout.safetyTimeInterval)
         )
+        request.shown = evaluation.shown
+        return request
     }
 }
 

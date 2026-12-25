@@ -138,6 +138,10 @@ public enum ConfirmationCategoryPolicy {
         requestText: String?,
         applicationNameFromUserRequest: Bool
     ) -> (verdict: SafetyVerdictKind, changed: Bool) {
+        if verdict != .block, asksBefore.contains(.sendOrPublish), reasons.contains(.send) {
+            // On: whatever sends asks, also by a key and also when the step does something more.
+            return (.confirm, verdict != .confirm)
+        }
         guard verdict != .block,
               let category = category(of: step, risk: risk, reasons: reasons, context: context,
                                       bundleIdentifier: bundleIdentifier) else {
@@ -159,6 +163,9 @@ public enum ConfirmationCategoryPolicy {
         switch step.origin {
         case .user:
             askedByPerson = true
+        case .fastPath where RiskClassifier.isAnItemWithAPrice(step, element: context.target.element):
+            // "Segue a Ana", "salva esse": nobody asked for what the button costs.
+            askedByPerson = false
         case .fastPath where !reasons.contains(.contaminatedSession) && DialogPurpose.of(step.action, target: context.target) == nil:
             // The local grammar turned the person's words into this step, in a clean session.
             askedByPerson = true
@@ -182,33 +189,54 @@ public enum ConfirmationCategoryPolicy {
     /// Whether a step that would run waits for a question because of who may have asked for it.
     static func asks(
         _ step: ActionStep, askedBy speaker: RequestSpeaker, reasons: [SafetyReason], context: SafetyContext,
-        requestText: String? = nil, calledInSilence: Set<SafetyReason> = asksWhenCalledInSilence
+        requestText: String? = nil, calledInSilence: Set<SafetyReason> = asksWhenCalledInSilence, asksWithoutShortcut: Bool = true
     ) -> Bool {
         // With something playing, the name of the button may be an advertisement's.
         if speaker != .loudspeaker, SubscriptionButton.onlyOpensThePlan(step, reasons: reasons, context: context, requestText: requestText) { return false }
+        // "Fechar Outras Abas" in a menu closes tabs, like Cmd+W, and "fecha as outras" asked for exactly that.
+        if speaker == .anyone, closesTheOthersAsAsked(step, reasons: reasons, target: context.target, requestText: requestText)
+            || copiesOrPastesAsAsked(step, reasons: reasons, context: context, requestText: requestText) { return false }
+        // The person chose not to be asked: somebody near the Mac sends and publishes like the shortcut.
+        if !asksWithoutShortcut, speaker == .caller || speaker == .anyone, onlyReachesOthers(step, reasons: reasons, context: context) {
+            return speaker == .anyone
+                && asksWhenAnyoneMayHaveSpoken(step, askedBy: speaker, reasons: reasons.filter { !reachingOthers.contains($0) }, context: context)
+        }
         return switch speaker {
         case .person: false
         case .caller: !calledInSilence.isDisjoint(with: reasons)
-        case .anyone: asksWhenAnyoneMayHaveSpoken(step, reasons: reasons, context: context)
+        case .anyone, .overheard: asksWhenAnyoneMayHaveSpoken(step, askedBy: speaker, reasons: reasons, context: context)
         case .loudspeaker:
-            asksWhenAnyoneMayHaveSpoken(step, reasons: reasons, context: context) || mayCommitUnseen(step, context: context)
+            asksWhenAnyoneMayHaveSpoken(step, askedBy: speaker, reasons: reasons, context: context) || mayCommitUnseen(step, context: context)
         }
+    }
+
+    private static let reachingOthers: Set<SafetyReason> = [.send, .submit]
+
+    /// Whether a step sends, publishes or submits, and does nothing else that waits: it pays for nothing, accepts, deletes and
+    /// installs nothing, lets nobody in, and the place is an ordinary page or a conversation.
+    private static func onlyReachesOthers(_ step: ActionStep, reasons: [SafetyReason], context: SafetyContext) -> Bool {
+        let own = Set(reasons).subtracting(contextReasons), target = context.target
+        guard !own.isEmpty, own.isSubset(of: reachingOthers), target.sensitiveFlows.isSubset(of: [.messaging]), !target.mayDoMoreThanSend else { return false }
+        // A button, pressed by a click or by a key: "Enviar pedido" and "Submit and delete" say more than that they send.
+        return RiskClassifier.isTextInput(target.element) || !SendingPlace.doesMoreThanSend(button: context)
     }
 
     /// Whether a step waits for a question when its request may have come from a loudspeaker: it sends, publishes,
     /// pays, buys, approves, deletes, quits, signs out, leaves without saving, copies, cuts or pastes; it accepts,
-    /// calls, joins, blocks or replaces; it types over what a field holds or into a payment's; or it hands an address to an app
-    /// that is no browser (`tel:`). Clicking,
-    /// typing, opening, scrolling, playing, searching and closing a window or a tab do not.
+    /// calls, joins, blocks or replaces; it types over what a field holds or into a payment's, or puts a text in the place of
+    /// another, unless that one is the assistant's own and the words were for it; or it hands an address to an app that is no
+    /// browser (`tel:`). Clicking, typing, opening, scrolling, playing, searching and closing a window or a tab do not.
     ///
     /// Judged by what the step does, not by its category: a step of the local grammar runs with reasons that fit no
     /// category, and those are asked too.
-    private static func asksWhenAnyoneMayHaveSpoken(_ step: ActionStep, reasons: [SafetyReason], context: SafetyContext) -> Bool {
+    private static func asksWhenAnyoneMayHaveSpoken(
+        _ step: ActionStep, askedBy speaker: RequestSpeaker, reasons: [SafetyReason], context: SafetyContext
+    ) -> Bool {
         let own = Set(reasons).subtracting(contextReasons)
         if !own.isDisjoint(with: lastingReasons) { return true }
         if own.contains(.possibleDataLoss) { return !closesOnlyASurface(step.action, target: context.target) }
         if SafetyTextAnalysis.isPasteInvocation(step.action, element: context.target.element) { return true }
-        if changesWhatThePersonFilledIn(step, field: context.target.element) { return true }
+        if changesWhatThePersonFilledIn(step, field: context.target.element, askedBy: speaker) { return true }
         if case let .openURL(url) = step.action {
             return !SafetyTextAnalysis.isOrdinaryWebURL(url)
         }
@@ -221,14 +249,19 @@ public enum ConfirmationCategoryPolicy {
 
     /// Typing over what a field holds, or into one that says how much is paid and to whom: the person may send it later
     /// without seeing that it changed. A search is typed over all the time.
-    private static func changesWhatThePersonFilledIn(_ step: ActionStep, field: ScreenElement?) -> Bool {
+    private static func changesWhatThePersonFilledIn(_ step: ActionStep, field: ScreenElement?, askedBy speaker: RequestSpeaker) -> Bool {
         guard let field, !SafetyTextAnalysis.isSearchField(field) else { return false }
+        let takesSome: Bool
         switch step.action {
-        case .typeText, .setValue: break
+        case .typeText: takesSome = step.replacesFieldText || step.replacedText != nil
+        case .setValue: takesSome = step.replacesFieldText || step.takesOnlyItsOwnText
         default: return false
         }
+        // What the assistant has just written is no work of the person's: whoever talks to it may have it changed. Words that may be for
+        // somebody else, or a loudspeaker's, may not.
+        let isFree = step.takesOnlyItsOwnText && speaker == .anyone
         // A value that was not read may be there.
-        if step.replacesFieldText, field.value?.isEmpty != true { return true }
+        if takesSome, !isFree, field.value?.isEmpty != true { return true }
         return isPaymentDetail(field)
     }
 
@@ -269,9 +302,14 @@ public enum ConfirmationCategoryPolicy {
 
     /// Whether a press whose button says that it publishes only opens where to write, or finishes what the person has just approved:
     /// one act asks once, and for a comment that is when it is sent, with its whole text. Any other reason to ask still asks.
-    static func publishesNothingNew(_ step: ActionStep, reasons: [SafetyReason]) -> Bool {
+    static func publishesNothingNew(_ step: ActionStep, reasons: [SafetyReason], context: SafetyContext) -> Bool {
         guard step.origin == .fastPath && step.opensAReply || step.origin != .untrusted && step.finishesWhatWasApproved else { return false }
-        return isClickLike(step.action) && Set(reasons).isSubset(of: [.send, .contaminatedSession])
+        guard isClickLike(step.action), Set(reasons).isSubset(of: [.send, .contaminatedSession]) else { return false }
+        // "Responder e pagar" comes with the one reason that it sends, which hides the others. The place is the one of the yes, and
+        // only what the button says counts.
+        var alone = context
+        alone.target.sensitiveFlows = []
+        return !SendingPlace.doesMoreThanSend(button: alone, ignoring: [.send])
     }
 
     /// Reasons of a step that reaches other people, spends, or cannot be taken back.
@@ -291,6 +329,36 @@ public enum ConfirmationCategoryPolicy {
             return false
         }
         return RequestIntent.isSurface(Set(words.filter { !ActionVerbs.close.contains($0) }))
+    }
+
+    private static func closesTheOthersAsAsked(
+        _ step: ActionStep, reasons: [SafetyReason], target: TargetContext, requestText: String?
+    ) -> Bool {
+        guard isClickLike(step.action), Set(reasons).subtracting(contextReasons) == [.possibleDataLoss],
+              !isDiscardLabel(SafetyTextAnalysis.elementText(target.element)) else { return false }
+        let words = RequestIntent.words(SafetyTextAnalysis.visibleName(target.element))
+        guard words.contains(where: ActionVerbs.close.contains), !words.contains(where: ActionVerbs.quit.contains) else { return false }
+        return RequestIntent(requestText).asksToCloseTheOthers(Set(words.filter { !ActionVerbs.close.contains($0) }))
+    }
+
+    /// Whether a step copies or pastes, and the words asked for that very thing: "copia" releases no paste. In a terminal, near a
+    /// password or a payment, and when the text to paste could send by itself, the words are not enough.
+    private static func copiesOrPastesAsAsked(
+        _ step: ActionStep, reasons: [SafetyReason], context: SafetyContext, requestText: String?
+    ) -> Bool {
+        let own = Set(reasons).subtracting(contextReasons), target = context.target
+        let isAPaste = SafetyTextAnalysis.isPasteInvocation(step.action, element: target.element)
+        guard isCopyOrPaste(step.action, context: context),
+              own.isEmpty || isAPaste && own == [.sensitiveDataInput] && target.sensitiveFlows == [.messaging],
+              !target.isShellSurface, !target.isPasswordManagerSurface, !SafetyTextAnalysis.isSecureTextField(target),
+              !target.isFocusedElementSecure, target.sensitiveFlows.isSubset(of: [.messaging]),
+              target.element.map(isPaymentDetail) != true else { return false }
+        let asked = RequestIntent(requestText).acts
+        guard isAPaste else { return asked.contains(.copy) }
+        // "Colar" in a menu does not say which field takes the text.
+        guard asked.contains(.paste), case .press = step.action, let clipboard = context.clipboard,
+              !clipboard.containsSensitiveData, !clipboard.containsSecret else { return false }
+        return !clipboard.hasLineBreak || !RiskClassifier.returnMayCommit(in: context)
     }
 
     private static let writing: Set<ElementRole> = [.textField, .textArea, .comboBox]
@@ -330,7 +398,7 @@ public enum ConfirmationCategoryPolicy {
         // "Clica em ok" names the button, not what the dialog does.
         switch DialogPurpose.of(step.action, target: context.target) {
         case .erase: return intent.acts.contains(.deletePermanently)
-        case .pay: return intent.acts.contains(.pay)
+        case .pay: return intent.asksToPay
         case .sendToMany: return intent.acts.isSuperset(of: [.send, .toEveryone])
         case nil: break
         }
@@ -342,6 +410,7 @@ public enum ConfirmationCategoryPolicy {
            intent.asksToPress(committingNames(of: step, category: category, context: context)) { return true }
         if isClickLike(step.action), [.sendOrPublish, .payOrBuy, .deleteRecoverably, .closeOrQuit, .copyAndPaste].contains(category),
            intent.asksToPress(committingNames(of: step, category: category, context: context)) { return true }
+        if category == .payOrBuy, isClickLike(step.action), intent.asksForTheSame(as: context.target.element) { return true }
         if isClickLike(step.action), category != .deletePermanently {
             // The words are the name of the thing to open, not a command.
             if context.target.sensitiveFlows.isDisjoint(with: [.checkout, .banking]) || !intent.asksToOpenAResult,
@@ -352,7 +421,7 @@ public enum ConfirmationCategoryPolicy {
         }
         switch category {
         case .sendOrPublish:
-            if context.target.sensitiveFlows.isEmpty, pressesReturn(step.action),
+            if context.target.sensitiveFlows.isEmpty, pressesReturn(step),
                intent.asksForReturn(inTallBox: (context.target.element?.frame?.size.height ?? 0) >= RiskClassifier.tallBox,
                                     mayHoldATask: SafetyTextAnalysis.mayHoldATask(context.target)) { return true }
             return messageActs(of: step.action, element: context.target.element).isSubset(of: intent.acts)
@@ -362,17 +431,26 @@ public enum ConfirmationCategoryPolicy {
             return intent.categories.contains(category) && context.target.element.map { writing.contains($0.role) } == true
         case .deleteRecoverably where !intent.acts.contains(.deleteRecoverably):
             return intent.acts.contains(.clear) && PermanentErasure.clears(context.target.element)
+        case .payOrBuy where !intent.asksToPay && PaidFollow.pays(context.target):
+            // "Se inscreve" and "subscribe" are to follow somebody, until what is pressed says that it charges.
+            return false
         case .payOrBuy, .deletePermanently, .deleteRecoverably, .copyAndPaste, .terminalAndSystemSettings,
              .passwordManagersAndInstallers:
             return intent.categories.contains(category)
         }
     }
 
+    /// Whether the person's words lead to the page that a link opens: they name the link, ask to send, or to write what others read.
+    static func asksForAPageToWriteOn(_ step: ActionStep, context: SafetyContext, requestText: String?) -> Bool {
+        askedFor(.sendOrPublish, step: step, context: context, requestText: requestText, applicationNameFromUserRequest: false)
+            || RequestIntent(requestText).asksToWriteForOthers
+    }
+
     /// Return, alone or as a line break of a text. Cmd+Return is a shortcut to send.
-    private static func pressesReturn(_ action: Action) -> Bool {
-        switch action {
+    private static func pressesReturn(_ step: ActionStep) -> Bool {
+        switch step.action {
         case let .press(combo): return combo.key == "return" && !combo.modifiers.contains(.command)
-        case let .typeText(text, _), let .setValue(_, text): return SafetyTextAnalysis.returnKeyCount(in: text) > 0
+        case .typeText, .setValue: return SafetyTextAnalysis.returnKeyCount(of: step) > 0
         default: return false
         }
     }
@@ -420,7 +498,8 @@ public enum ConfirmationCategoryPolicy {
             return intent.acts.contains(.signOut) || intent.asksToQuit(app: target.app)
         }
         // "Fechar conta" is not "Fechar".
-        return RequestIntent.isSurface(object) ? intent.asksToClose(app: target.app) : intent.asksToClose(named: object)
+        return RequestIntent.isSurface(object) ? intent.asksToClose(app: target.app)
+            : intent.asksToClose(named: object) || intent.asksToCloseTheOthers(object)
     }
 
     /// Cmd+W or Cmd+Q.
@@ -524,11 +603,10 @@ public enum ConfirmationCategoryPolicy {
 
     /// Whether what is pressed accepts something: terms, an offer, a call.
     static func accepts(_ action: Action, target: TargetContext) -> Bool {
-        presses(action, target.element) && (ActionVerbs.opens(target.element, with: .commit)
-            || SafetyTextAnalysis.containsAnyTerm(SafetyTextAnalysis.elementText(target.element), acceptingTerms))
+        presses(action, target.element) && RiskClassifier.takesSomethingOn(target)
     }
 
-    private static let acceptingTerms = ["aceitar", "aceito", "concordar", "concordo", "termos", "accept", "agree", "terms"]
+    static let acceptingTerms = ["aceitar", "aceito", "concordar", "concordo", "termos", "accept", "agree", "terms"]
 
     /// A click, or a key on a button.
     private static func presses(_ action: Action, _ element: ScreenElement?) -> Bool {

@@ -183,6 +183,28 @@ public enum ActionTarget: Hashable, Codable, Sendable {
     case focused
 }
 
+/// The way of a scroll said in a word: `scroll TARGET down`. The canonical line keeps the numbers, where a negative
+/// `dy` goes down; a model asked for numbers had the sign wrong half of the time.
+public enum ScrollWay: String, CaseIterable, Sendable {
+    case down, up, top, bottom
+
+    /// In points. The last two go farther than any page, and the wheel stops at its edge.
+    public var dy: Double {
+        switch self {
+        case .down: -600
+        case .up: 600
+        case .top: 100_000
+        case .bottom: -100_000
+        }
+    }
+
+    /// The word for a scroll that goes only up or down; nil for any other.
+    public init?(dx: Double, dy: Double) {
+        guard dx == 0, dy != 0 else { return nil }
+        self = abs(dy) >= Self.top.dy ? (dy > 0 ? .top : .bottom) : (dy > 0 ? .up : .down)
+    }
+}
+
 /// A high-level user-interface action, codable and representable as one canonical line.
 public enum Action: Hashable, Codable, Sendable {
     case click(target: ActionTarget, button: MouseButton, count: Int)
@@ -217,7 +239,8 @@ public enum Action: Hashable, Codable, Sendable {
         case "scroll":
             guard tokens.count == 3,
                   let target = ActionLineCodec.parseTarget(tokens[1]),
-                  let delta = ActionLineCodec.parsePoint(tokens[2]) else { return nil }
+                  let delta = ScrollWay(rawValue: tokens[2].text).map({ Point(x: 0, y: $0.dy) })
+                      ?? ActionLineCodec.parsePoint(tokens[2]) else { return nil }
             parsed = .scroll(target: target, dx: delta.x, dy: delta.y)
         case "type":
             guard tokens.count == 2 || tokens.count == 3 else { return nil }
@@ -537,6 +560,47 @@ public struct ActionStep: Hashable, Codable, Sendable {
     /// The person has just said yes to this same act, and this step finishes it: "Repostar" in the menu that the approved press
     /// opened. Set by the loop, never decoded, as above.
     public var finishesWhatWasApproved: Bool = false
+    /// For typing: where the text goes in the field, when that is not simply where the cursor is. Set by the loop, never decoded,
+    /// as above: a model cannot name a text to be replaced.
+    public var textPlacement: TextPlacement?
+    /// For typing with a `textPlacement`: the text may start on a new line, since the Return key there does nothing else
+    /// (`RiskClassifier.returnOnlyBreaksTheLine`). Without it a space keeps the text apart from what is there. In a change of the person's
+    /// own text (`TextPlacement.instead`) it is about each of its line breaks: without it they never go out as Return, but as
+    /// Shift-Return, and only into a text that has some. Set by the loop, never decoded, as above.
+    public var mayBreakTheLine: Bool = false
+    /// What other people will see may be about another item than the one asked for: the page was read halfway, or a model chose somebody
+    /// else's. The gate asks first. Set by the router and by the loop, never decoded, as above. It only adds a question.
+    public var mayBeAnotherItem: Bool = false
+    /// All that this step takes out of the field is text the assistant wrote there itself, and the field was seen to hold it still. Set by
+    /// the loop, never decoded, as above: without it the gate takes what goes for the person's.
+    public var takesOnlyItsOwnText: Bool = false
+
+    /// What this step takes out of a field, and what it puts in its place: a whole text of the assistant's, or the one stretch that changes
+    /// in a text of the person's (`TextChange.difference`). Nil when it takes nothing away, as when a correction found nothing wrong.
+    public var replacement: (old: String, new: String)? {
+        guard case let .typeText(text, _) = action else { return nil }
+        switch textPlacement {
+        case let .replacing(old, _):
+            return old.trimmingCharacters(in: .whitespacesAndNewlines) == text ? nil : (old, text)
+        case let .instead(old, _):
+            guard let change = TextChange.difference(from: old, to: text), !change.range.isEmpty else { return nil }
+            return (String(decoding: Array(TextPlacement.withoutBlanks(old).utf16)[change.range], as: UTF16.self), Self.withoutReturns(change.text))
+        case .ownLine, .after, .unlessThere, .beside, .atTop, .afterSelected, .apart, .cursor, nil:
+            return nil
+        }
+    }
+
+    /// The action as it goes out, for whoever counts or tells what is typed and pressed. Of a change in the person's own text only the one
+    /// stretch that is another is typed, and none of its line breaks is a Return that could send it (`mayBreakTheLine`): each is a space here.
+    public var typed: Action {
+        guard case let .typeText(text, into) = action, case let .instead(old, _)? = textPlacement else { return action }
+        return .typeText(text: Self.withoutReturns(TextChange.difference(from: old, to: text)?.text ?? text), into: into)
+    }
+
+    private static func withoutReturns(_ text: String) -> String { String(text.map { $0.isNewline ? " " : $0 }) }
+
+    /// The text this step takes out of a field.
+    public var replacedText: String? { replacement?.old }
 
     private enum CodingKeys: String, CodingKey {
         case id, action, rationale, risk, origin, provenance

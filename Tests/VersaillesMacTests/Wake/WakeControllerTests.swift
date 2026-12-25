@@ -85,6 +85,7 @@ struct WakeControllerTests {
         controller.apply(WakeSettings(isEnabled: false))
         #expect(controller.isIdle, "no listener, observer, timer or task, not even for a moment")
         controller.requestStarted(opensMicrophone: true)
+        controller.requestIsTyped()
         controller.requestEnded(madeRequest: true)
         controller.refresh()
         #expect(controller.isIdle)
@@ -338,9 +339,27 @@ struct WakeControllerTests {
         await controller.settleForTesting()
     }
 
+    @Test func aCallShownBeginsOnceHoweverManyWordsFollow() async {
+        var began = 0, heard = 0
+        controller.callBegan = { began += 1 }
+        controller.callHeard = { _ in heard += 1 }
+        await bench.turnOn()
+        #expect(began == 0, "nothing before the name")
+        for request in [nil, "abre", "abre o YouTube"] {
+            controller.calling(WakeActivation(source: .wakePhrase, phrase: "Versailles", request: request, soundWhileSaid: false))
+        }
+        #expect(began == 1 && heard == 3)
+        controller.notCalling()
+        controller.calling(WakeActivation(source: .wakePhrase, phrase: "Versailles", request: nil, soundWhileSaid: false))
+        #expect(began == 2)
+        controller.shutdown()
+        await controller.settleForTesting()
+    }
+
     @Test func theTestHearsAndDoesNothing() async {
         var shown = 0
         controller.callHeard = { _ in shown += 1 }
+        controller.callBegan = { shown += 1 }
         bench.status.isTesting = true
         await bench.turnOn()
         let call = WakeActivation(source: .wakePhrase, phrase: "Versailles", request: "abre o YouTube", soundWhileSaid: false)
@@ -454,6 +473,81 @@ struct WakeControllerTests {
         #expect(bench.opened.isEmpty)
         await controller.called(WakeActivation(source: .followUp, phrase: "Versailles", request: "o jogo de ontem"))
         #expect(bench.opened.count == 1, "with the name it is a call, whatever the words")
+        controller.shutdown()
+        await controller.settleForTesting()
+    }
+
+    /// "Line it up" right after something was done says nothing of whom it is for: only the model can tell.
+    @Test("what may go on with the last request opens marked, in silence or said by somebody near", arguments: [
+        (false as Bool?, nil as MeasuredVoice?, true), (true, .room, true), (nil, .silence, true),
+        (true, nil, false), (nil, nil, false), (true, .loudspeaker, false), (true, .partly, false),
+    ])
+    func whatMayGoOn(playing: Bool?, measured: MeasuredVoice?, opens: Bool) async {
+        let inFront = Locked(false)
+        var asked: [String] = []
+        controller.isForTheAssistant = { _, _ in false }
+        controller.isNamedInFront = { _ in inFront.value }
+        controller.mayGoOn = { asked.append($0); return $0 == "alinha pela esquerda" }
+        controller.measure = { _ in measured }
+        bench.playing.value = playing
+        await bench.turnOn()
+        func say(_ request: String) async { await controller.called(WakeActivation(source: .followUp, phrase: nil, request: request, soundWhileSaid: playing)) }
+        await say("alinha pela esquerda")
+        #expect(bench.opened.map(\.goesOn) == (opens ? [.perhaps] : []))
+        #expect(bench.opened.allSatisfy { !$0.isJudgedRequest && $0.origin == .openMicrophone }, "nobody judged that it is for the assistant")
+        await say("o jogo de ontem foi bom")
+        #expect(bench.opened.count == (opens ? 1 : 0), "and what may not is set aside, as it was")
+        // A name on the screen says it without a model.
+        inFront.value = true
+        asked = []
+        await say("alinha pela esquerda")
+        #expect(bench.opened.count == (opens ? 2 : 0) && (!opens || bench.opened.last?.goesOn == nil && bench.opened.last?.isJudgedRequest == true))
+        #expect(playing != false || asked.isEmpty)
+        controller.shutdown()
+        await controller.settleForTesting()
+    }
+
+    /// Refused by the filter with nothing running: what may take back what was done goes to the model, and a stop to nobody.
+    @Test("right after something done, only what is more than a stop goes on", arguments: [
+        ("pode cancelar", true), ("chega mais", true), ("can you cancel it", true),
+        ("para", false), ("chega", false), ("cancela", false), ("stop", false), ("cancel", false), ("that's enough", false),
+    ])
+    func aStopSaidAloneOpensNothing(_ said: String, opens: Bool) async {
+        let conversation = RecentConversation()
+        conversation.note(.init(said: "marca o dentista na sexta", outcome: .did(["press cmd+n"])), at: .now)
+        controller.isForTheAssistant = { _, _ in false }
+        controller.mayGoOn = { conversation.mayGoOn($0, locale: "pt-BR") }
+        await bench.turnOn()
+        await controller.called(WakeActivation(source: .followUp, phrase: nil, request: said, soundWhileSaid: false))
+        #expect(bench.opened.map(\.goesOn) == (opens ? [.perhaps] : []))
+        controller.shutdown()
+        await controller.settleForTesting()
+    }
+
+    /// The model took words in doubt with a call by name already on its way, and the app is busy with them.
+    @Test func aCallThatComesRightAfterThemDoesNotEndThem() async throws {
+        await bench.turnOn()
+        controller.wordsInDoubtTaken()
+        bench.accepts = false
+        await controller.called(WakeActivation(source: .wakePhrase, phrase: "Versailles", request: "abre o Mail"))
+        #expect(bench.opened.isEmpty)
+        try #require(controller.requestRunning)
+        // Their own end brings the listening back, with the window that follows a request.
+        controller.requestEnded(madeRequest: true)
+        await bench.afterSpeech()
+        await waitWhile { bench.windows.last != true }
+        #expect(!controller.requestRunning && bench.windows.last == true)
+        controller.shutdown()
+        await controller.settleForTesting()
+    }
+
+    @Test func aCallByNameAndWhatPassesTheFilterAreNotInDoubt() async {
+        controller.isForTheAssistant = { request, _ in request == "abre as Notas" }
+        controller.mayGoOn = { _ in true }
+        await bench.turnOn()
+        await controller.called(WakeActivation(source: .followUp, phrase: nil, request: "abre as Notas"))
+        await controller.called(WakeActivation(source: .followUp, phrase: "Versailles", request: "alinha pela esquerda"))
+        #expect(bench.opened.count == 2 && bench.opened.allSatisfy { $0.goesOn == nil })
         controller.shutdown()
         await controller.settleForTesting()
     }
@@ -672,6 +766,104 @@ struct WakeControllerTests {
         await waitWhile { !bench.audio.isOpen }
         #expect(bench.audio.isOpen, "listening for the name again")
         #expect(bench.windows.isEmpty, "nothing was asked: no minute of open microphone")
+        controller.shutdown()
+        await controller.settleForTesting()
+    }
+
+    // MARK: The typing field, which waits for minutes (`CallOverTheTypingFieldTests` has the calls)
+
+    /// Time passes until it is so.
+    private func until(_ condition: () -> Bool) async {
+        await waitWhile {
+            bench.clock.advance(by: .milliseconds(20))
+            return !condition()
+        }
+    }
+
+    private func openTheTypingField() async {
+        controller.requestStarted(opensMicrophone: true)
+        controller.requestMicrophoneNotNeeded()
+        controller.requestIsTyped()
+        await until { !controller.requestRunning }
+        await controller.settleForTesting()
+    }
+
+    @Test func theWindowTheTypingFieldInterruptedComesBackWithItsEnd() async {
+        await bench.turnOn()
+        controller.requestStarted(opensMicrophone: false)
+        controller.requestEnded(madeRequest: true)
+        await until { bench.windows == [true] }
+        await openTheTypingField()
+        #expect(bench.audio.isOpen && bench.windows == [true, false], "the name calls, and the indicator is not over the field")
+        controller.requestEnded(madeRequest: false)
+        await until { bench.windows.count > 2 }
+        #expect(bench.windows == [true, false, true])
+        controller.shutdown()
+        await controller.settleForTesting()
+    }
+
+    /// The shortcut held over the field: it closes, and the listening opens in its place at once.
+    @Test func theWindowDoesNotShowBetweenTheFieldAndWhatTakesItsPlace() async {
+        await bench.turnOn()
+        controller.requestStarted(opensMicrophone: false)
+        controller.requestEnded(madeRequest: true)
+        await until { bench.windows == [true] }
+        await openTheTypingField()
+        controller.requestEnded(madeRequest: false)
+        controller.requestStarted(opensMicrophone: true)
+        bench.requestMicrophone.continuation.yield()
+        await until { !bench.audio.isOpen }
+        #expect(controller.requestRunning && bench.windows == [true, false])
+        controller.shutdown()
+        await controller.settleForTesting()
+    }
+
+    /// A question read aloud, with the field open for its answer, and closed over it.
+    @Test func withTheTypingFieldOpenItNeverHearsItselfEither() async {
+        await bench.turnOn()
+        bench.speaking.value = true
+        controller.requestStarted(opensMicrophone: false)
+        controller.requestIsTyped()
+        for _ in 0..<5 {
+            await waitWhile { bench.clock.pending() == 0 }
+            bench.clock.advance(by: .milliseconds(100))
+        }
+        #expect(!bench.audio.isOpen && controller.requestRunning)
+        controller.requestEnded(madeRequest: true)
+        #expect(controller.requestRunning, "the voice goes on, and so does the wait for its end")
+        bench.speaking.value = false
+        await until { bench.windows == [true] }
+        #expect(bench.audio.isOpen && !controller.requestRunning)
+        controller.shutdown()
+        await controller.settleForTesting()
+    }
+
+    /// The listening was back already: words said as the field closes are for who listens next, as with nothing open.
+    @Test func whatIsSaidAsTheFieldClosesIsNotLost() async {
+        let tail = bench.joinMicrophones()
+        await bench.turnOn()
+        await openTheTypingField()
+        for tenths in UInt64(51)...70 { _ = tail.take(sound(endingAt: tenths), level: 0.1, from: .wake, keeps: true) }
+        bench.time.value = 7_000_000_000
+        controller.requestEnded(madeRequest: false)
+        tail.opening(.request)
+        let heard = tail.take(sound(endingAt: 71), level: 0.1, from: .request, keeps: false)
+        #expect(heard.first.map { Double($0.start) / 1e9 < 6 } == true)
+        controller.shutdown()
+        await controller.settleForTesting()
+    }
+
+    /// "Pare" is listened to from the moment the request runs, and "para" said in the room before that stops nothing.
+    @Test func whatTheRoomSaidBeforeTheTextWasSentIsNobodys() async {
+        let tail = bench.joinMicrophones()
+        await bench.turnOn()
+        await openTheTypingField()
+        for tenths in UInt64(51)...70 { _ = tail.take(sound(endingAt: tenths), level: 0.1, from: .wake, keeps: true) }
+        bench.time.value = 7_000_000_000
+        controller.requestStarted(opensMicrophone: false)
+        tail.opening(.request, toStop: true)
+        let heard = tail.take(sound(endingAt: 71), level: 0.1, from: .request, keeps: false)
+        #expect(heard.first.map { Double($0.start) / 1e9 } == 7)
         controller.shutdown()
         await controller.settleForTesting()
     }

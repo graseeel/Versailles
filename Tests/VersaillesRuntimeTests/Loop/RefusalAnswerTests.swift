@@ -89,7 +89,7 @@ struct RefusalAnswerTests {
     /// Waits for the confirmation request to reach the overlay, or for the turn to end. The state alone is not
     /// enough: it says `awaitingConfirmation` a moment before the overlay is asked.
     private static func questionOrEnd(_ overlay: LoopFakeOverlay, _ finished: Counter) async {
-        _ = await waitUntil(timeout: .seconds(10)) {
+        _ = await waitUntil {
             if finished.value > 0 { return true }
             return await !overlay.confirmationRequests.isEmpty
         }

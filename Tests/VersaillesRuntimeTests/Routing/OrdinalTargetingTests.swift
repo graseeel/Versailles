@@ -55,8 +55,10 @@ enum OrdinalFixtures {
     }
 
     /// A plain list of results: a big title link, a small source link under it, and a sidebar of related links.
-    static func resultList(count: Int = 5, adFirst: Bool = false, adMarker: AdMarker = .staticText) -> AccessibilitySnapshot {
-        var elements = chrome()
+    static func resultList(
+        count: Int = 5, adFirst: Bool = false, adMarker: AdMarker = .staticText, siteSearch: Bool = true
+    ) -> AccessibilitySnapshot {
+        var elements = chrome(siteSearchPlaceholder: siteSearch ? "Pesquisar receitas" : nil)
         var y = 160.0
         if adFirst {
             switch adMarker {
@@ -387,6 +389,21 @@ struct LocalScreenTargetWiringTests {
         #expect(options.count == 9)
         #expect(options.allSatisfy { $0.label.hasPrefix("link ") })
         #expect(options.first?.action == .click(target: .element(OrdinalFixtures.id("g1")), button: .left, count: 1))
+    }
+
+    /// As a browser shows them before its whole tree is built.
+    @Test func buttonsAndLinksWithNoPressAreOfferedToBeClicked() {
+        let snapshot = AccessibilitySnapshot(
+            app: AppRef(bundleID: "org.example.browser", name: "Browser", pid: 1),
+            elements: [ScreenElement(id: ElementID(rawValue: "b"), role: .button, rawRole: "AXButton", title: "Continue"),
+                       ScreenElement(id: ElementID(rawValue: "l"), role: .link, rawRole: "AXLink", title: "Details"),
+                       ScreenElement(id: ElementID(rawValue: "t"), role: .staticText, rawRole: "AXStaticText", title: "Words")],
+            capturedAt: Date(timeIntervalSince1970: 1))
+        let options = JevOnlyOptionBuilder().build(
+            clause: "click continue", snapshot: snapshot, metadata: nil, typedText: nil, fieldsOnly: false)
+        #expect(options.map(\.action) == ["b", "l"].map {
+            .click(target: .element(ElementID(rawValue: $0)), button: .left, count: 1)
+        })
     }
 }
 

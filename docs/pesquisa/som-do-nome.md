@@ -52,7 +52,13 @@ Só com a nota no limite e até 12 palavras no texto:
 
 Uma palavra solta só vale como pedido se for um comando: "mute" vale, "me" não.
 
-Um "não" nunca é cortado, nem quando é a primeira palavra: "Não fecha o Safari", com o nome fora do texto, não fecha. Também não é pedido o que vem depois de quem faz a ação ("ela fecha a loja"), nem "de novo" ou "again", que terminam frases comuns. Depois do corte, só "para", "pare" e "stop" sozinhos mandam parar, e "pausa" pausa o que toca, sempre com 0,903.
+Um "não" nunca é cortado, nem quando é a primeira palavra: "Não fecha o Safari", com o nome fora do texto, não fecha. Uma parada também não: "para de aumentar o volume" nunca vira "aumentar o volume". E os dois valem com um resto do nome antes: "First, I não desce a página" não desce. Também não é pedido o que vem depois de quem faz a ação ("ela fecha a loja"), nem "de novo" ou "again", que terminam frases comuns. Depois do corte, só "para", "pare" e "stop" sozinhos mandam parar, e "pausa" pausa o que toca, sempre com 0,903.
+
+**Com duas vozes.** Quando outro reconhecedor lê a mesma frase, vale o que ele escreveu. Se ele não achou pedido, o do primeiro fica de pé quando os dois escreveram as mesmas palavras, ou quase os mesmos sons num pedido feito na hora ou de até três palavras: "abre as notas" e "Vê Sales. Abri as notas". Numa frase longa isso não prova nada. Também não vale se o segundo ouviu um "não", uma parada, quem faz a ação, o nome de outra pessoa ou um verbo no passado.
+
+**Chamou, e nenhuma das duas entendeu o pedido.** A pílula que já estava na tela fica aberta e pede só o pedido de novo, em vez de sumir (`SecondHearing.isACallMisheard`). Para isso a nota tem de passar de 0,930, e os dois textos têm de ter até três palavras depois do nome, sem falar dele ("Versailles é lindo"), sem negar e sem chamar outra pessoa. O que for dito nela vale tanto quanto depois do nome achado só pelo som. Com som saindo do Mac, só quando a medida diz que as duas leituras são de alguém na sala.
+
+O nome só conta como escrito enquanto está no texto. Às vezes o reconhecedor escreve "Versalhes" no começo e, no fim da frase, troca por "Vê Sales, tira o som". Aí volta a valer o som.
 
 **Outros nomes.** Para o som, alguns nomes de gente parecem "Versailles": "Rafael, abre o YouTube" passava em 14 de 30 falas. Por isso o texto pode vetar. Se as palavras tiradas, sem "oi", "ei" ou "hey", são só um ou dois nomes de gente ou tratamentos ("Rafael", "mãe", "João Pedro"), ou se uma delas é o nome de outro assistente ("Siri", "Alexa"), não é chamada. Vale também com mais palavras depois do nome: "mãe do céu, que horas são".
 

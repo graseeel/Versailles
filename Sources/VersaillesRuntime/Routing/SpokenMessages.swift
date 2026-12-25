@@ -320,6 +320,11 @@ public enum SpokenMessages: Sendable {
         if let error = error as? ClaudeCodeError {
             return error.message(preferredLanguages: preferredLanguages)
         }
+        if error is DirectTextCut {
+            return pt
+                ? "O texto novo parou antes do fim, e nada mudou. Tente de novo."
+                : "The new text stopped before its end, and nothing was changed. Try again."
+        }
         if let refusal = OpenCodeRefusal(error) {
             return openCodeRefusal(refusal, preferredLanguages: preferredLanguages)
         }
@@ -421,6 +426,81 @@ public enum SpokenMessages: Sendable {
     /// system's language.
     public static func writing(preferredLanguages: [String] = Locale.preferredLanguages) -> String {
         isPortuguese(preferredLanguages) ? "Escrevendo" : "Writing"
+    }
+
+    /// "Escreva nas notas", with the text there as it was written.
+    static func alreadyWritten(preferredLanguages: [String] = Locale.preferredLanguages) -> String {
+        isPortuguese(preferredLanguages) ? "Já está escrito aqui." : "It is already written here."
+    }
+
+    /// "Escreve mais", with no text to go on with.
+    static func writeMoreAboutWhat(preferredLanguages: [String] = Locale.preferredLanguages) -> String {
+        isPortuguese(preferredLanguages) ? "Escrever mais sobre o quê?" : "Write more about what?"
+    }
+
+    /// "Escreve de novo", with no text there.
+    static func noTextToRewrite(preferredLanguages: [String] = Locale.preferredLanguages) -> String {
+        isPortuguese(preferredLanguages)
+            ? "Não achei nenhum texto para reescrever. Clique no texto e peça de novo."
+            : "I found no text to rewrite. Click the text and ask again."
+    }
+
+    static func textTooLongToChange(preferredLanguages: [String] = Locale.preferredLanguages) -> String {
+        isPortuguese(preferredLanguages)
+            ? "Esse texto é grande demais para eu mudar de uma vez. Selecione um trecho e peça de novo."
+            : "That text is too long for me to change at once. Select a part of it and ask again."
+    }
+
+    /// The new version left out part of what the person wrote, twice.
+    static func newTextLeftSomeOut(preferredLanguages: [String] = Locale.preferredLanguages) -> String {
+        isPortuguese(preferredLanguages)
+            ? "A nova versão perdia parte do seu texto, então não mexi nele. Tente pedir de outro jeito."
+            : "The new version left out part of your text, so I did not change it. Try asking another way."
+    }
+
+    /// The Return meant for a field of a bar would have fallen in the text.
+    static func returnNotSent(preferredLanguages: [String] = Locale.preferredLanguages) -> String {
+        isPortuguese(preferredLanguages)
+            ? "Não apertei Return: o cursor já tinha voltado para o texto, e ele seria apagado."
+            : "I didn't press Return: the cursor was already back in the text, which would have been erased."
+    }
+
+    /// The new version is the text there is: there was nothing to correct, or the part they named is not in it.
+    static func nothingToChange(preferredLanguages: [String] = Locale.preferredLanguages) -> String {
+        isPortuguese(preferredLanguages) ? "Não achei nada para mudar no texto." : "I found nothing to change in the text."
+    }
+
+    /// What the new text was to take the place of is not there as it was read.
+    static func textChangedMeanwhile(preferredLanguages: [String] = Locale.preferredLanguages) -> String {
+        isPortuguese(preferredLanguages)
+            ? "O texto mudou enquanto eu escrevia, então não mexi nele. Peça de novo."
+            : "The text changed while I was writing, so I left it as it is. Ask again."
+    }
+
+    /// The screen changed while a text was typed over, so half of the new one is there. `isSpoken`: a voice does not read the sign of the key.
+    static func stoppedHalfway(isSpoken: Bool = false, preferredLanguages: [String] = Locale.preferredLanguages) -> String {
+        #if os(Windows) || os(Linux)
+        let undo = isSpoken ? "Control Z" : "Ctrl+Z"
+        #else
+        let undo = isSpoken ? "Command Z" : "⌘Z"
+        #endif
+        return isPortuguese(preferredLanguages)
+            ? "Parei no meio da troca. \(undo) traz o texto de antes."
+            : "I stopped halfway through. \(undo) brings the old text back."
+    }
+
+    /// Said beside the new text, which is on the pill: in that box its line break could send it.
+    static func newTextToCopy(preferredLanguages: [String] = Locale.preferredLanguages) -> String {
+        isPortuguese(preferredLanguages)
+            ? "Não mexi no seu texto: ali, pular linha poderia enviar. O novo está aqui para você copiar."
+            : "I left your text as it is: a new line there could send it. The new one is here for you to copy."
+    }
+
+    /// The model ran out of room in a text that is new. What it wrote stays.
+    static func textStoppedShort(preferredLanguages: [String] = Locale.preferredLanguages) -> String {
+        isPortuguese(preferredLanguages)
+            ? "O texto parou antes do fim. Diga “continua” para eu seguir dali."
+            : "The text stopped before its end. Say “continue” and I'll go on from there."
     }
 
     public static func directWriteStopped(preferredLanguages: [String] = Locale.preferredLanguages) -> String {
@@ -583,6 +663,13 @@ public enum SpokenMessages: Sendable {
             : "I couldn't keep the text in the field: it ended up empty or unchanged."
     }
 
+    /// A window asked to one side of the screen, where neither the application nor this macOS has the command.
+    static func windowNotPlaced(_ half: WindowHalf, preferredLanguages: [String] = Locale.preferredLanguages) -> String {
+        isPortuguese(preferredLanguages)
+            ? "Não deu pra pôr a janela na \(half == .left ? "esquerda" : "direita"): este app ou esta versão do macOS não tem esse comando no menu Janela."
+            : "I couldn't put the window on the \(half == .left ? "left" : "right"): this app or this version of macOS has no such command in the Window menu."
+    }
+
     // MARK: - One item of the screen
 
     /// "Curti o post de Débora Lima." `item` is `ItemRequest.item(named:…)`.
@@ -598,6 +685,17 @@ public enum SpokenMessages: Sendable {
         case (.comment, _): pt ? "Publiquei sua resposta: \(item)." : "Posted your reply to \(item)."
         case (.follow, false): pt ? "Agora você segue \(item)." : "You now follow \(item)."
         case (.follow, true): pt ? "Você deixou de seguir \(item)." : "You no longer follow \(item)."
+        }
+    }
+
+    /// Whether `text` only lets the person know that there was nothing to do, or nowhere to do it: it answers no question.
+    static func isNotice(_ text: String) -> Bool {
+        if [alreadyPlaying(), alreadySo(), noCaptions(), notFoundOnTheScreen()].contains(text) { return true }
+        return ItemRequest.Action.allCases.contains { action in
+            [false, true].contains { undoes in
+                let around = itemAlreadySo(ItemRequest(action: action, undoes: undoes), "\n").components(separatedBy: "\n")
+                return around.count == 1 ? text == around[0] : text.hasPrefix(around[0]) && text.hasSuffix(around[1])
+            }
         }
     }
 
@@ -617,6 +715,12 @@ public enum SpokenMessages: Sendable {
         }
     }
 
+    /// The same, when part of the page was not read: only what other people see is in doubt then (`ItemButtonFinder.mayBeAnother`).
+    static func itemSeenAlreadySo(_ request: ItemRequest, _ item: String, preferredLanguages: [String] = Locale.preferredLanguages) -> String {
+        if isPortuguese(preferredLanguages) { return "Você \(request.undoes ? "não" : "já") repostou \(item). Pode haver outro." }
+        return "\(request.undoes ? "You haven't reposted" : "You already reposted") \(item). There may be another one."
+    }
+
     /// Several items fit as well: nothing is pressed until the person says which.
     static func chooseItem(_ names: [(name: String, isPerson: Bool)], preferredLanguages: [String] = Locale.preferredLanguages) -> String {
         let pt = isPortuguese(preferredLanguages)
@@ -634,6 +738,20 @@ public enum SpokenMessages: Sendable {
     /// The person said which one, and it is not on the screen any more, or has nothing to press.
     static func chosenItemGone(preferredLanguages: [String] = Locale.preferredLanguages) -> String {
         isPortuguese(preferredLanguages) ? "Esse não está mais na tela. Não fiz nada." : "That one is no longer on the screen. I did nothing."
+    }
+
+    /// The only button that would do it charges for it, so it was not pressed. `button` is shown with its price. Not `isKnown`: it only may,
+    /// as "Subscribe" on a page where others say "Follow".
+    static func itemCharges(_ button: ScreenElement, isKnown: Bool = true, preferredLanguages: [String] = Locale.preferredLanguages) -> String {
+        let name = PrivacyRedactor().redactText(ConfirmationQuestion.shownName(of: button) ?? "").text
+        guard isKnown else {
+            return isPortuguese(preferredLanguages)
+                ? "Só achei “\(name)”, que pode ser pago, então não cliquei. Se quiser mesmo, diga “clica em” e o nome dele."
+                : "I only found “\(name)”, which may be paid, so I didn't click it. If you do want it, say “click” and its name."
+        }
+        return isPortuguese(preferredLanguages)
+            ? "O botão “\(name)” é pago, então não cliquei. Se quiser mesmo, diga “clica em” e o nome dele."
+            : "The “\(name)” button is paid, so I didn't click it. If you do want it, say “click” and its name."
     }
 
     /// The button was pressed and the screen has not changed in the time it usually takes.

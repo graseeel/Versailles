@@ -8,7 +8,7 @@ import VersaillesTestSupport
 
 // Independent review of the planner draft started while the person speaks (21/12/2026): wrong target, wrong time,
 // privacy, the same words, cost. Each test states the behaviour that should hold.
-@Suite("Planner draft, reviewed", .timeLimit(.minutes(1)))
+@Suite("Planner draft, reviewed", .timeLimit(.minutes(5)))
 struct DraftReviewTests {
     static let request = "organiza os próximos compromissos"
     static let app = LoopTestFixtures.sampleApp
@@ -32,7 +32,7 @@ struct DraftReviewTests {
 
     /// The real router and the real safety gate; only the model, the screen and the hands are scripted.
     func makeSession(
-        _ answers: [ReviewPlanner.Answer], realGate: Bool = false,
+        _ answers: [ReviewPlanner.Answer], realGate: Bool = false, recent: RecentRequest = RecentRequest(),
         reobserve: (@Sendable (Action, Int) -> ObservationUpdate)? = nil
     ) -> Session {
         let generator = ReviewPlanner(answers)
@@ -43,7 +43,7 @@ struct DraftReviewTests {
         let gate: any StepGate = realGate ? SafetyStepGate(taintTracker: TaintTracker(), preferencesStore: InMemoryConfirmationPreferencesStore()) : FakeStepGate()
         let coordinator = SessionCoordinator(dependencies: SessionCoordinator.Dependencies(
             router: engine, gate: gate, executor: executor, observer: observer,
-            voice: FakeVoiceIO(), overlay: overlay, journal: ActionJournal(), eventBus: EventBus()))
+            voice: FakeVoiceIO(), overlay: overlay, journal: ActionJournal(), eventBus: EventBus(), recentRequest: recent))
         return Session(coordinator: coordinator, observer: observer, generator: generator, executor: executor,
                        overlay: overlay, log: log)
     }

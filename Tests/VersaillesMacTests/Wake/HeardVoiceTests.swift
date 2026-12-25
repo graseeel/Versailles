@@ -16,12 +16,12 @@ struct HeardVoiceTests {
         func interrupt() async {}
     }
 
-    @Test(arguments: [RequestOrigin.wakePhrase, .openMicrophone])
-    func thePanelRunsItOnceWithoutAMicrophone(origin: RequestOrigin) async {
+    @Test(arguments: [(RequestOrigin.wakePhrase, nil as GoingOn?), (.openMicrophone, nil), (.openMicrophone, .perhaps)])
+    func thePanelRunsItOnceWithoutAMicrophone(origin: RequestOrigin, goesOn: GoingOn?) async {
         let coordinator = Coordinator(), model = InvocationPanelModel()
         var presented = 0
         let controller = InvocationPanelController(
-            model: model, voice: HeardVoice(request: "abre o YouTube", origin: origin, locale: "pt-BR"),
+            model: model, voice: HeardVoice(request: "abre o YouTube", origin: origin, locale: "pt-BR", goesOn: goesOn),
             coordinator: coordinator, idleTimeout: UnexercisedClocks.idleTimeout, audioLimit: .seconds(60),
             watchdogSleep: UnexercisedClocks.watchdogSleep,
             present: { presented += 1 }, dismiss: {}, announce: { _ in },
@@ -31,6 +31,7 @@ struct HeardVoiceTests {
         try? await Task.sleep(for: .milliseconds(30))
         #expect(await coordinator.transcripts.map(\.text) == ["abre o YouTube"])
         #expect(await coordinator.transcripts.first?.origin == origin)
+        #expect(await coordinator.transcripts.first?.goesOn == goesOn)
         #expect(presented == 1)
         await controller.shutdown()
     }
@@ -69,6 +70,28 @@ struct HeardVoiceTests {
         }
         for talk in ["o jogo de ontem foi bom demais", "ela chegou tarde de novo"] {
             #expect(!HeardVoice.isForTheAssistant(talk, fastPath: fast, locale: "pt-BR", soundPlaying: false), "\(talk)")
+        }
+    }
+
+    /// With nothing running, whoever is there is asked to cancel, however it is asked. What names a thing is a request, and the
+    /// name calls.
+    @Test(arguments: [true, false, nil] as [Bool?])
+    func whatStopsNothingIsSaidToSomebodyThere(playing: Bool?) {
+        let fast = FastPathEngine(), names = WakePhraseDetector(phrases: ["Versailles"])
+        func isForTheConversation(_ text: String) -> Bool {
+            HeardVoice.isForTheConversation(text, fastPath: fast, locale: "pt-BR", soundPlaying: playing, names: names)
+        }
+        for text in ["Pode cancelar.", "Você pode cancelar isso pra mim?", "Pode cancelar o pedido.", "Can you cancel it?", "Could you cancel that, please?"] {
+            #expect(!HeardVoice.isForTheAssistant(text, fastPath: fast, locale: "pt-BR", soundPlaying: playing), "\(text)")
+            #expect(!isForTheConversation(text), "\(text)")
+            #expect(isForTheConversation("Versailles, \(text)"), "\(text)")
+        }
+        for text in ["Chega, não quero mais.", "Chega um momento em que a gente cansa.", "Chega de conversa.", "Enough, I got it."] {
+            #expect(!isForTheConversation(text), "\(text)")
+        }
+        for text in ["Chega.", "Já chega.", "Enough."] { #expect(isForTheConversation(text), "\(text)") }
+        for text in ["Pode cancelar a reunião das três.", "Can you cancel my appointment", "Pode cancelar, Versailles."] {
+            #expect(HeardVoice.isForTheAssistant(text, fastPath: fast, locale: "pt-BR", soundPlaying: false), "\(text)")
         }
     }
 

@@ -30,6 +30,13 @@ struct ItemButtonFinder {
         var content = ItemContent()
         /// It is an item like the others, and its button is off or not there: it takes its place, and is never pressed.
         var isLacking = false
+        /// Its button follows and charges for it, or may: it takes its place too, and is never pressed.
+        var charges = false
+
+        /// Whether it is by who was said, spelled so or only sounding like it.
+        func isCalled(_ name: [String]) -> Bool {
+            name.allSatisfy { opening.contains($0) || handle.contains($0) } || ItemButtonFinder.sounds(name, like: self)
+        }
     }
 
     enum Found: Hashable {
@@ -47,7 +54,7 @@ struct ItemButtonFinder {
     /// The element that holds each one, by its parent or by the order and the depth.
     private let holders: [Int?]
     private let children: [[Int]]
-    private let readings: [Int: ItemButtonWords.Reading]
+    private var readings: [Int: ItemButtonWords.Reading]
     /// What of the page, or of the window, is visible.
     private let area: Rect?
 
@@ -55,46 +62,77 @@ struct ItemButtonFinder {
         self.snapshot = snapshot
         let elements = snapshot.elements
         self.elements = elements
-        let indexes = Dictionary(elements.indices.map { (elements[$0].id, $0) }, uniquingKeysWith: { first, _ in first })
-        var open: [Int] = [], children = Array(repeating: [Int](), count: elements.count)
-        let holders: [Int?] = elements.indices.map { index in
-            while let last = open.last, elements[last].depth >= elements[index].depth { open.removeLast() }
-            defer { open.append(index) }
-            let holder = elements[index].parent.flatMap { indexes[$0] } ?? (elements[index].depth > 0 ? open.last : nil)
-            // A tree that names itself as its own parent is no tree.
-            return holder == index ? nil : holder
-        }
+        let holders = Self.holders(of: elements)
+        var children = Array(repeating: [Int](), count: elements.count)
         for (index, holder) in holders.enumerated() { if let holder { children[holder].append(index) } }
         self.holders = holders
         self.children = children
         let hasPage = elements.contains { $0.rawRole == "AXWebArea" }
         var readings: [Int: ItemButtonWords.Reading] = [:]
         for (index, element) in elements.enumerated() where Self.pressed.contains(element.role) && element.isEnabled {
-            guard let reading = ItemButtonWords.reading(of: element),
+            guard let reading = ItemButtonWords.reading(of: element), case let around = Self.chain(from: index, holders),
                   // The browser's own "Add to bookmarks" keeps the page, not an item of it.
-                  !hasPage || Self.chain(from: index, holders).contains(where: { elements[$0].rawRole == "AXWebArea" }) else { continue }
+                  !hasPage || around.contains(where: { elements[$0].rawRole == "AXWebArea" }),
+                  // "Seguindo" in the menu of a site opens whom the person follows, and says nothing of whoever the page is about.
+                  reading != .init(action: .follow, says: .undoes) || !around.contains(where: { elements[$0].subrole == "AXLandmarkNavigation" })
+            else { continue }
             readings[index] = reading
         }
+        // "Inscrever-se" in the sheet that shows the price. A dialog with a list of people has one for each, and sells nothing.
+        let inDialog = readings.keys.filter { index in
+            readings[index]?.action == .follow && Self.chain(from: index, holders).contains { Self.isDialog(elements[$0]) }
+        }
+        if inDialog.count == 1, let index = inDialog.first, readings[index]?.says == .offers, let dialog = DialogText.around(elements[index], in: snapshot),
+           PaidFollow.isSold(elements[index], by: dialog) { readings[index]?.says = .charges }
         self.readings = readings
         area = Self.visibleArea(elements, holders)
     }
 
     /// The pointer is where the person points at, when it is over the page; nil when nobody asked where it is.
     func find(_ request: ItemRequest, pointer: Point? = nil) -> Found {
-        let items = withLacking(items(for: request.action), for: request.action)
-        let fitting: [Item]
-        switch request.which {
-        case .this: fitting = this(among: items, request: request, pointer: pointer)
-        case let .of(words): fitting = named(words, among: items, byOpening: true, for: request.action)
-        case let .about(words): fitting = named(words, among: items, byOpening: false, for: request.action)
-        case let .position(position): fitting = placed(position, among: items)
-        }
+        let fitting = page(for: request).fitting(request, pointer: pointer)
         guard let item = fitting.first else { return .none }
         guard fitting.count == 1 else { return .several(ItemQuestion.named(fitting)) }
         return found(item, for: request)
     }
 
+    /// The button that would do what was asked, when it charges for it or may: `find` settles nothing with it, and it is only told about.
+    func charging(_ request: ItemRequest, pointer: Point? = nil) -> ScreenElement? {
+        page(for: request).fitting(request, pointer: pointer).first.flatMap { $0.charges && $0.isDone == false && !request.undoes ? $0.button : nil }
+    }
+
+    /// Whether what `button` says, or the dialog it is in, tells that it charges. "Subscribe" beside "Follow" only may.
+    func isPaid(_ button: ScreenElement) -> Bool { index(of: button.id).map { readings[$0]?.says == .charges } ?? false }
+
+    /// Whether no model has to read the screen for `request`: there is a button to press, or something to ask or to tell.
+    func settles(_ request: ItemRequest, pointer: Point? = nil) -> Bool {
+        find(request, pointer: pointer) != .none || charging(request, pointer: pointer) != nil
+    }
+
+    private func fitting(_ request: ItemRequest, pointer: Point?) -> [Item] {
+        let items = withLacking(items(for: request.action), for: request.action)
+        let fitting: [Item]
+        switch request.which {
+        case .this: fitting = this(among: items, request: request, pointer: pointer)
+        case let .of(words) where request.action == .follow: fitting = whoIsCalled(words, among: items)
+        case let .of(words): fitting = named(words, among: items, byOpening: true, for: request.action)
+        case let .about(words): fitting = named(words, among: items, byOpening: false, for: request.action)
+        case let .position(position): fitting = placed(position, among: items)
+        }
+        let free = fitting.filter { !$0.charges }
+        guard free.count < fitting.count else { return fitting }
+        if free.isEmpty { return [fitting[0]] }
+        // "Seguindo" answers by itself, and nobody stops following by paying, when it is all about one account. Any other may be of
+        // somebody else, who is not followed for being free: the model tells them apart, and the gate asks before what charges.
+        guard free.count == 1 else { return request.undoes ? free : [] }
+        return (request.undoes || free[0].isDone == true) && isOfOneAccount(fitting) ? free : []
+    }
+
+    /// Whether `items` are called the same, as the header of a profile and what it sells in another place of the page.
+    private func isOfOneAccount(_ items: [Item]) -> Bool { !items[0].name.isEmpty && items.allSatisfy { $0.name == items[0].name } }
+
     private func found(_ item: Item, for request: ItemRequest) -> Found {
+        if item.charges, !request.undoes { return .none }
         // The second post is the second even when it cannot be reposted: the third is not what was asked.
         if item.isLacking { return .none }
         if request.action == .comment { return .press(item) }
@@ -104,19 +142,84 @@ struct ItemButtonFinder {
         return isDone == request.undoes ? .press(item) : .alreadyDone(item)
     }
 
-    /// The item of `button`, on this reading, for the same action.
-    func item(of button: ElementID, for action: ItemRequest.Action) -> Item? { items(for: action).first { $0.button.id == button } }
-
-    /// `item` on this reading, by what it is and not by its number, which a new reading gives anew.
-    func again(_ item: Item, for action: ItemRequest.Action) -> Item? {
-        let now = items(for: action, behindDialogs: true)
-        let same = now.filter { $0.name == item.name && $0.opening == item.opening }
-        if same.count == 1 { return same[0] }
-        // Two by the same person, or a label with other words than before: the one in the same place.
-        guard let center = item.button.frame?.center else { return nil }
-        return (same.isEmpty ? now : same).first { other in
-            other.button.frame.map { abs($0.center.x - center.x) < 12 && abs($0.center.y - center.y) < 12 } == true
+    /// Whether the item meant may be one that a page read halfway left out: it is read from the top, and below the last item it got
+    /// to there is room in sight for another. Only for what other people will read, and not when the page, the place asked for or
+    /// the pointer says which one it is.
+    func mayBeAnother(_ request: ItemRequest, pointer: Point? = nil) -> Bool {
+        guard snapshot.truncated, request.action.publishes, !request.lacksText else { return false }
+        switch find(request, pointer: pointer) {
+        case let .press(item), let .alreadyDone(item):
+            if case .position = request.which { return false }
+            if isTheSubject(item, of: request.action) || pointer.map({ item.frame?.contains($0) == true }) == true { return false }
+        case .several, .none: break
         }
+        guard let area, let last = withLacking(items(for: request.action), for: request.action).last?.frame else { return true }
+        return area.maxY - last.maxY > 0.15 * area.size.height
+    }
+
+    /// Whether `item`, which a model chose for "o post da Joana", is somebody else's and says nothing of what was said either. "O post da
+    /// receita" is one with that word in it, and one that only thanks Joana is not hers. `request`: the words as they were heard or typed.
+    func isAnothers(_ item: Item, than said: [String], in request: String?) -> Bool {
+        // "Da Débora no Instagram", "da Débora de ontem": what comes after the name is not part of it.
+        let owner = said.prefix { !Self.pastTheName.contains($0) }.filter { !Self.days.contains($0) }
+        // "O post de hoje" is nobody's.
+        if owner.isEmpty || item.isCalled(owner) { return false }
+        // The page's own button may stand alone, and the title says first whose page it is.
+        if item.holder == nil {
+            let page = ItemButtonWords.words(snapshot.windowTitle ?? "").drop { $0.allSatisfy(\.isNumber) }
+            if owner.count <= page.count, zip(owner, page).allSatisfy(Self.isSame) { return false }
+        }
+        // Not the label of the item: it puts the author and the time before the words, and where they begin cannot be told.
+        let around = item.holder.flatMap(index(of:)) ?? index(of: item.button.id).flatMap(contentAround)
+        let texts = around.map { self.texts(in: $0) } ?? []
+        // "O post da receita da Débora" says both what is in it and whose it is.
+        return !owner.allSatisfy { word in
+            item.isCalled([word]) || item.common.contains(word)
+                || item.words.contains(word) && !WrittenName.isName(word, in: texts, request: request)
+        }
+    }
+
+    private static let pastTheName: Set<String> = ["no", "na", "nos", "nas", "em", "sobre", "com", "in", "on", "at", "about", "with"]
+    private static let days: Set<String> = ["hoje", "ontem", "agora", "today", "yesterday", "now"]
+
+    /// The item of `button`, on this reading, for the same action.
+    func item(of button: ElementID, for action: ItemRequest.Action) -> Item? {
+        guard let index = index(of: button) else { return nil }
+        let page = page(for: elements[index])
+        return page.items(for: action).first { $0.button.id == button } ?? page.outside(for: action).first { $0.button.id == button }
+    }
+
+    /// The button of an item that is at `point`. What was hit there may be the picture or the words inside of it.
+    func button(at point: Point, hitting hit: ElementID?, for action: ItemRequest.Action) -> ScreenElement? {
+        let buttons = itemsAndThePage(for: action).map(\.button)
+        if let hit, let index = index(of: hit) {
+            let around = Set([hit] + chain(index).map { elements[$0].id })
+            return buttons.first { around.contains($0.id) }
+        }
+        return buttons.first { $0.frame?.contains(point) == true }
+    }
+
+    /// `item` on this reading, by what it is and not by its number, which a new reading gives anew. The list may have moved: what
+    /// only took its place says something else.
+    func again(_ item: Item, for action: ItemRequest.Action) -> Item? {
+        let label = [item.button.label, item.button.title].compactMap { $0 }.joined(separator: " ")
+        let ofTheButton = Set(ItemButtonWords.words(label)).subtracting(ItemButtonWords.named(by: item.button))
+        let all = page(for: item.button, behindDialogs: true).candidates(for: item, action, behindDialogs: true)
+        let now = all.filter { $0.content.goesOn(from: item.content, pressing: ofTheButton) }
+        func isCalledTheSame(_ other: Item) -> Bool { other.name == item.name && other.opening == item.opening }
+        let same = now.filter(isCalledTheSame)
+        if same.count == 1 { return same[0] }
+        let unchanged = same.filter { $0.content == item.content }
+        if unchanged.count == 1 { return unchanged[0] }
+        // Two by the same person, or a label with other words than before: the one in the same place.
+        let there = item.button.frame.flatMap { place in
+            (same.isEmpty ? now : same).first { other in
+                other.button.frame.map { abs($0.center.x - place.center.x) < 12 && abs($0.center.y - place.center.y) < 12 } == true
+            }
+        }
+        // Little may be left of a post of few words. By the same name, one whole text of it tells.
+        let alike = all.filter { isCalledTheSame($0) && $0.content.keepsAText(of: item.content, besides: item.opening) }
+        return there ?? (alike.count == 1 ? alike[0] : nil)
     }
 
     /// What to do with the one the person chose when asked which (`ItemQuestion`). `none`: it is not there any more.
@@ -125,7 +228,7 @@ struct ItemButtonFinder {
     /// `item` of an earlier reading, only when it is the very same: another post by the same person is not, nor is what took
     /// its place.
     func still(_ item: Item, for action: ItemRequest.Action) -> Item? {
-        let theirs = items(for: action).filter { $0.name == item.name && $0.opening == item.opening }
+        let theirs = page(for: item.button).candidates(for: item, action).filter { $0.name == item.name && $0.opening == item.opening }
         func isInPlace(_ other: Item) -> Bool {
             guard let place = item.frame, let now = other.frame else { return false }
             return abs(now.minX - place.minX) < 12 && abs(now.minY - place.minY) < 12
@@ -134,6 +237,49 @@ struct ItemButtonFinder {
         if same.count == 1 { return same[0] }
         let there = (same.isEmpty ? theirs.filter { $0.content.isLoosely(item.content) } : same).filter(isInPlace)
         return there.count == 1 ? there[0] : nil
+    }
+
+    /// Every item that `item` of another reading may be. One in no list may have got a list beside it since, as the page shows whom else to
+    /// follow after the press.
+    private func candidates(for item: Item, _ action: ItemRequest.Action, behindDialogs: Bool = false) -> [Item] {
+        let listed = items(for: action, behindDialogs: behindDialogs)
+        let own = outside(for: action, behindDialogs: behindDialogs)
+        // Where both have it, as it was read before.
+        return item.holder == nil ? Self.joined(own, listed) : Self.joined(listed, own)
+    }
+
+    /// `items`, and those of `others` with another button.
+    private static func joined(_ items: [Item], _ others: [Item]) -> [Item] {
+        items + others.filter { other in !items.contains { $0.button.id == other.button.id } }
+    }
+
+    // MARK: - To follow is not to subscribe
+
+    /// This page for `request`, and for whoever pressed `button`, on this reading or on another.
+    private func page(for request: ItemRequest) -> ItemButtonFinder { request.action == .follow && !request.subscribes ? whereFollowingIsApart() : self }
+    private func page(for button: ScreenElement, behindDialogs: Bool = false) -> ItemButtonFinder {
+        ItemButtonWords.onlyFollows(button) ? whereFollowingIsApart(behindDialogs: behindDialogs) : self
+    }
+
+    /// Where a button says only "Seguir" or "Seguindo", "Subscribe" and "Inscrever-se" do something else, often paid with no price on them.
+    /// They keep their place, and are never what "segue" presses nor what tells who is followed. With no such button, that is how the page
+    /// calls following.
+    private func whereFollowingIsApart(behindDialogs: Bool = false) -> ItemButtonFinder {
+        let buttons = buttons(for: .follow, behindDialogs: behindDialogs), title = ItemButtonWords.words(snapshot.windowTitle ?? "")
+        let isApart = buttons.contains { index in
+            let element = elements[index]
+            guard ItemButtonWords.onlyFollows(element) else { return false }
+            // A link may open a list of people ("Following") or go to another site: only "Follow", or with the name in the title.
+            if element.role == .link { return readings[index]?.says == .offers && ItemButtonWords.named(by: element).allSatisfy(title.contains) }
+            // "Following" is also a tab.
+            return element.role != .radio && !ItemButtonWords.followsElsewhere(element)
+        }
+        guard isApart else { return self }
+        var page = self
+        for index in buttons where !ItemButtonWords.onlyFollows(elements[index]) && readings[index]?.says != .charges {
+            page.readings[index]?.says = readings[index]?.says == .undoes ? .subscribed : .mayCharge
+        }
+        return page
     }
 
     // MARK: - Items
@@ -148,8 +294,30 @@ struct ItemButtonFinder {
         }
         // "Responder" beside a field sends what is written in it: it opens nothing, and that text may be a draft.
         if action == .comment { buttons = buttons.filter { !sendsAField($0, among: buttons) } }
-        return buttons
+        return withoutPaidNeighbors(buttons)
     }
+
+    /// `buttons` without those that charge right beside another one, about the same person: whoever sells also has "Seguir" or
+    /// "Seguindo" there, and of two prices one is enough to tell.
+    private func withoutPaidNeighbors(_ buttons: [Int]) -> [Int] {
+        let paid = buttons.filter(isOfASubscription)
+        guard !paid.isEmpty, buttons.count > 1 else { return buttons }
+        var kept = buttons.filter { !paid.contains($0) }
+        for button in paid {
+            let place = declaredItem(of: button)
+            let isBeside = kept.contains { other in
+                let own = repeatedGroup(of: button, beside: [other])
+                // Each with something to read of its own is about somebody else.
+                guard declaredItem(of: other) == place, own == nil || repeatedGroup(of: other, beside: [button]) == nil else { return false }
+                // So may be one further down than the price, after a name: with no list and no card, only the order of the page tells.
+                return place != nil || other < button || readings[button]?.says != .charges || !hasText(after: button, before: other, besides: own)
+            }
+            if !isBeside { kept.append(button) }
+        }
+        return kept.sorted()
+    }
+
+    private func isOfASubscription(_ button: Int) -> Bool { readings[button].map { [.charges, .mayCharge, .subscribed].contains($0.says) } == true }
 
     /// `items` and, in the order of the screen, those like them with no such button to press.
     private func withLacking(_ items: [Item], for action: ItemRequest.Action) -> [Item] {
@@ -185,7 +353,7 @@ struct ItemButtonFinder {
         guard !buttons.isEmpty else { return [] }
 
         let declared = Dictionary(uniqueKeysWithValues: buttons.map { ($0, declaredItem(of: $0)) })
-        var byHolder: [Int: [Int]] = [:], items: [Item] = []
+        var byHolder: [Int: [Int]] = [:], items: [Item] = [], loose: [Int] = []
         for button in buttons {
             let own = declared[button] ?? nil
             let rivals = buttons.filter { $0 != button && (declared[$0] ?? nil) == own }
@@ -193,6 +361,7 @@ struct ItemButtonFinder {
             guard let holder else {
                 // Beside each other with nothing around: whose each one is cannot be told.
                 if buttons.count == 1 { items.append(item(button: button, holder: contentAround(button), isAlone: true, onlyNames: onlyNames)) }
+                if buttons.count > 1 { loose.append(button) }
                 continue
             }
             byHolder[holder, default: []].append(button)
@@ -204,18 +373,24 @@ struct ItemButtonFinder {
             guard let one else { continue }
             items.append(item(button: one, holder: holder, isAlone: false, onlyNames: onlyNames))
         }
+        // Beside one that charges they take their place all the same: the only other one there may be of somebody else.
+        if !items.isEmpty, !onlyNames, declared.values.allSatisfy({ $0 == nil }), buttons.contains(where: { readings[$0]?.says == .charges }) {
+            items += loose.map { item(button: $0, holder: contentAround($0), isAlone: true, onlyNames: onlyNames) }
+        }
         let order = Dictionary(uniqueKeysWithValues: buttons.enumerated().map { (elements[$1].id, $0) })
         return items.sorted { order[$0.button.id, default: 0] < order[$1.button.id, default: 0] }
     }
 
     /// Those in no item while others are in one: the page's own button beside its comments, or beside whom else to follow.
-    private func outside(for action: ItemRequest.Action) -> [Item] {
-        let buttons = buttons(for: action)
+    private func outside(for action: ItemRequest.Action, behindDialogs: Bool = false) -> [Item] {
+        let buttons = buttons(for: action, behindDialogs: behindDialogs)
         guard buttons.count > 1 else { return [] }
         let loose = buttons.filter { declaredItem(of: $0) == nil }
         guard loose.count < buttons.count else { return [] }
         return loose.map { item(button: $0, holder: contentAround($0), isAlone: true, onlyNames: false) }
     }
+
+    private func itemsAndThePage(for action: ItemRequest.Action) -> [Item] { items(for: action) + outside(for: action) }
 
     /// The nearest thing around `button` that says it is an item and has something to read besides its buttons.
     private func declaredItem(of button: Int) -> Int? {
@@ -264,7 +439,8 @@ struct ItemButtonFinder {
         let own = holder.flatMap { index in [elements[index].label, elements[index].title].compactMap { $0 }.first { !$0.isEmpty } }
         let named = ItemButtonWords.named(by: element)
         let (title, isPerson) = Self.title(own: own, texts: texts)
-        let name = title.isEmpty && !named.isEmpty ? named.joined(separator: " ") : title
+        // After the verb of one that charges comes the price.
+        let name = title.isEmpty && reading?.says != .charges ? named.joined(separator: " ") : title
         let isPressed: Bool? = switch element.value?.lowercased() {
         case "1", "true": true
         case "0", "false": false
@@ -274,15 +450,17 @@ struct ItemButtonFinder {
         case .undoes: true
         case .names: isPressed
         case .offers: isPressed ?? false
-        case nil: nil
+        case .charges, .mayCharge: false
+        case .subscribed, nil: nil
         }
+        let owner = reading?.action == .follow ? owner(called: named) : []
         return Item(
             holder: isAlone ? nil : holder.map { elements[$0].id }, button: element, isDone: isDone,
             name: PrivacyRedactor().redactText(name).text, isPerson: isPerson || reading?.action == .follow,
-            opening: ItemButtonWords.words(title) + named, words: onlyNames ? [] : ItemButtonWords.words(([own ?? ""] + texts).joined(separator: " ")) + named,
+            opening: ItemButtonWords.words(title) + named + owner, words: onlyNames ? [] : ItemButtonWords.words(([own ?? ""] + texts).joined(separator: " ")) + named,
             frame: holder.flatMap { elements[$0].frame } ?? element.frame,
             handle: Self.handle(in: own), common: onlyNames ? [] : Self.common(in: [own ?? ""] + texts),
-            content: onlyNames ? ItemContent() : ItemContent(label: own, texts: texts))
+            content: onlyNames ? ItemContent() : ItemContent(label: own, texts: texts), charges: isOfASubscription(button))
     }
 
     private static func handle(in own: String?) -> [String] {
@@ -290,11 +468,24 @@ struct ItemButtonFinder {
         return ItemButtonWords.words(String(own[own.index(after: at)...].prefix { !$0.isWhitespace }))
     }
 
+    /// "@joana" names somebody in small letters, too.
     private static func common(in texts: [String]) -> Set<String> {
-        Set(texts.flatMap { $0.split { !$0.isLetter && !$0.isNumber } }.filter { $0.first?.isUppercase == false }.flatMap { ItemButtonWords.words(String($0)) })
+        Set(texts.flatMap { $0.split { !$0.isLetter && !$0.isNumber && $0 != "@" } }.filter { $0.first?.isUppercase == false && !$0.contains("@") }
+            .flatMap { ItemButtonWords.words(String($0)) })
     }
 
     private func hasText(_ holder: Int) -> Bool { !texts(in: holder, upTo: 1).isEmpty }
+
+    /// Whether something to read comes after `button` and before `other`, in no control and not in `own`.
+    private func hasText(after button: Int, before other: Int, besides own: Int?) -> Bool {
+        ((button + 1)..<other).contains { index in
+            let element = elements[index]
+            guard readings[index] == nil, element.role == .link || element.role != .group && !Self.pressed.contains(element.role),
+                  [element.label, element.title, element.role == .staticText ? element.value : nil].contains(where: { $0?.contains(where: \.isLetter) == true })
+            else { return false }
+            return !chain(index).contains { $0 == own || Self.pressed.contains(elements[$0].role) && elements[$0].role != .link || readings[$0] != nil }
+        }
+    }
 
     /// What is written in `holder`, but for its controls: links count, being often the author or the title.
     private func texts(in holder: Int, upTo most: Int = .max) -> [String] {
@@ -337,18 +528,25 @@ struct ItemButtonFinder {
         } else {
             // In the page of a person all are by who the title names: the page is about none of them.
             let outside = outside(for: request.action)
-            let subjects = (items + outside).filter { isTheSubject($0, of: request.action) }
-            if subjects.count == 1 { return subjects }
+            if let subject = Self.only(Self.joined(items, outside).filter { isTheSubject($0, of: request.action) }) { return [subject] }
             // The page has a button of its own, and nothing says that it is not the one meant.
             if !outside.isEmpty { return [] }
             if isBesideTheSubject(items, of: request.action) { return [] }
         }
+        // Even the only one read has to be in sight, as beside others. The page's own button is about all of it, however far down it is.
+        if items.count == 1, items[0].holder != nil || snapshot.truncated, let area, partInSight(of: items[0], area) <= 0.15 { return [] }
         if items.count == 1 { return items }
+        let free = items.filter { !$0.charges }
+        // What a page also sells has a place of its own on it, which may be under the pointer. The title says who the page is about, and
+        // "Seguindo" in another place may be of anybody.
+        if free.count < items.count {
+            if let own = Self.only(items.filter(isNamedInTheTitle)) { return [own] }
+            if free.count == 1, free[0].isDone == true, isOfOneAccount(items) { return free }
+        }
         guard let area else { return items }
         let places = ListInSight(items.map(\.button), in: snapshot)?.places
         let shown = items.enumerated().compactMap { index, item -> (item: Item, part: Double)? in
-            guard let frame = item.frame, let seen = frame.intersection(area), frame.size.height > 0 else { return nil }
-            var part = seen.size.height / frame.size.height
+            var part = partInSight(of: item, area)
             if case .hidden? = places?[index], part > 0.99 { part = 0.9 }
             return part > 0.15 ? (item, part) : nil
         }
@@ -361,8 +559,14 @@ struct ItemButtonFinder {
         }
         // Being in the middle is a guess, and what other people will read is not sent on a guess.
         let near = shown.sorted { distance($0.item, to: area.center) < distance($1.item, to: area.center) }
-        guard !request.action.publishes, isClearlyNearest(near.map(\.item), area: area) else { return near.map(\.item) }
+        guard !request.action.publishes, free.count == items.count, isClearlyNearest(near.map(\.item), area: area) else { return near.map(\.item) }
         return [near[0].item]
+    }
+
+    /// From 0 to 1. One taller than the page is all in sight when it fills it.
+    private func partInSight(of item: Item, _ area: Rect) -> Double {
+        guard let frame = item.frame, let seen = frame.intersection(area), frame.size.height > 0 else { return 0 }
+        return seen.size.height / min(frame.size.height, area.size.height)
     }
 
     private func isClearlyNearest(_ items: [Item], area: Rect) -> Bool {
@@ -412,6 +616,44 @@ struct ItemButtonFinder {
         }
     }
 
+    /// Whoever `words` call, to follow them. The page's own button comes first when they are all of the name of who it is about: another
+    /// one by that name may be in the list beside it.
+    private func whoIsCalled(_ words: [String], among items: [Item]) -> [Item] {
+        let own = outside(for: .follow)
+        guard !own.isEmpty else { return named(words, among: items, byOpening: true, for: .follow) }
+        let all = Self.joined(items, own).sorted { index(of: $0.button.id) ?? 0 < index(of: $1.button.id) ?? 0 }
+        let owner = Self.only(all.filter { item in own.contains { $0.button.id == item.button.id } && isWhole(words, of: item) })
+        return owner.map { [$0] } ?? named(words, among: all, byOpening: true, for: .follow)
+    }
+
+    /// Whether `words` are a name of whom `item` follows from the first to the last, and not a part others may share.
+    private func isWhole(_ words: [String], of item: Item) -> Bool {
+        let account = ItemButtonWords.named(by: item.button)
+        return [ItemButtonWords.words(item.name), account, owner(called: account), item.handle].contains { name in
+            !words.isEmpty && name.filter { !Self.joining.contains($0) } == words
+        }
+    }
+    private static let joining: Set<String> = ["o", "a", "os", "as", "do", "da", "de", "dos", "das", "the", "of"]
+
+    /// The name the title of the page writes before the account of who it is about: "Ana Luz (@analuz) / Mural".
+    private func owner(called account: [String]) -> [String] {
+        let title = ItemButtonWords.words(snapshot.windowTitle ?? "")
+        guard !account.isEmpty, let place = title.indices.first(where: { title[$0...].starts(with: account) }) else { return [] }
+        return title[..<place].filter { $0.contains(where: \.isLetter) }
+    }
+
+    /// Whether the title of the page has the whole name of whom `item` is about.
+    private func isNamedInTheTitle(_ item: Item) -> Bool {
+        let name = ItemButtonWords.words(item.name), title = ItemButtonWords.words(snapshot.windowTitle ?? "")
+        return !name.isEmpty && name.allSatisfy(title.contains)
+    }
+
+    /// The only one of `items`, or the only one of them that charges nothing.
+    private static func only(_ items: [Item]) -> Item? {
+        let free = items.filter { !$0.charges }, kept = free.isEmpty ? items : free
+        return kept.count == 1 ? kept[0] : nil
+    }
+
     /// The items with all of `words`: whose they are first, then what they say.
     private func named(_ words: [String], among items: [Item], byOpening: Bool, for action: ItemRequest.Action) -> [Item] {
         func has(_ said: [String]) -> Bool { !words.isEmpty && words.allSatisfy(said.contains) }
@@ -437,12 +679,13 @@ struct ItemButtonFinder {
 
     /// Whether `words` are the name of who wrote `item`, said and not spelled.
     static func sounds(_ words: [String], like item: Item) -> Bool {
-        func same(_ said: String, _ written: String) -> Bool { said == written || AppNameMatcher.isSamePersonName(said, written) }
         guard !words.isEmpty else { return false }
-        if item.isPerson { return words.allSatisfy { word in item.opening.contains { same(word, $0) } } }
+        if item.isPerson { return words.allSatisfy { word in item.opening.contains { isSame(word, $0) } } }
         // The first text may be the post itself, which thanks or quotes somebody: a name only when it opens it.
-        return words.count <= item.opening.count && zip(words, item.opening).allSatisfy(same)
+        return words.count <= item.opening.count && zip(words, item.opening).allSatisfy(isSame)
     }
+
+    private static func isSame(_ said: String, _ written: String) -> Bool { said == written || AppNameMatcher.isSamePersonName(said, written) }
 
     /// By place, among those the person can see. "O último" of a list that goes on is not known.
     private func placed(_ position: Int, among items: [Item]) -> [Item] {
@@ -484,19 +727,27 @@ struct ItemButtonFinder {
         index(of: id).map { chain($0).contains { elements[$0].id == holder } } ?? false
     }
 
-    /// What is in each thing around `id`, from the nearest to the dialog or the item it is in.
-    func groups(around id: ElementID) -> [[ScreenElement]] {
+    /// What is in each thing around `id`, from the nearest to the dialog it is in or to `item`; none when it is in neither.
+    func groups(around id: ElementID, upTo item: ElementID?) -> [[ScreenElement]] {
         guard let index = index(of: id) else { return [] }
-        var groups: [[ScreenElement]] = []
-        for holder in chain(index) {
-            guard elements[holder].rawRole != "AXWebArea" else { break }
-            groups.append(descendants(of: holder).map { elements[$0] })
-            if Self.isDialog(elements[holder]) || elements[holder].subrole == "AXDocumentArticle" { break }
-        }
-        return groups
+        let around = chain(index)
+        guard let last = around.firstIndex(where: { Self.isDialog(elements[$0]) || elements[$0].id == item }) else { return [] }
+        return around[...last].map { holder in descendants(of: holder).map { elements[$0] } }
     }
 
     private func chain(_ index: Int) -> [Int] { Self.chain(from: index, holders) }
+
+    static func holders(of elements: [ScreenElement]) -> [Int?] {
+        let indexes = Dictionary(elements.indices.map { (elements[$0].id, $0) }, uniquingKeysWith: { first, _ in first })
+        var open: [Int] = []
+        return elements.indices.map { index in
+            while let last = open.last, elements[last].depth >= elements[index].depth { open.removeLast() }
+            defer { open.append(index) }
+            let holder = elements[index].parent.flatMap { indexes[$0] } ?? (elements[index].depth > 0 ? open.last : nil)
+            // A tree that names itself as its own parent is no tree.
+            return holder == index ? nil : holder
+        }
+    }
 
     static func chain(from index: Int, _ holders: [Int?]) -> [Int] {
         var chain: [Int] = [], next = holders[index]
@@ -508,7 +759,7 @@ struct ItemButtonFinder {
     }
 
     /// The part of the page inside what scrolls and the window: some browsers give the page its whole length.
-    private static func visibleArea(_ elements: [ScreenElement], _ holders: [Int?]) -> Rect? {
+    static func visibleArea(_ elements: [ScreenElement], _ holders: [Int?]) -> Rect? {
         guard let page = elements.firstIndex(where: { $0.rawRole == "AXWebArea" }) else {
             return elements.first { $0.rawRole == "AXWindow" }?.frame
         }
@@ -527,5 +778,5 @@ struct ItemButtonFinder {
     }
 
     /// A menu's own items are never taken for the button that opens it.
-    private static let pressed: Set<ElementRole> = [.button, .checkbox, .popUpButton, .radio, .link]
+    static let pressed: Set<ElementRole> = [.button, .checkbox, .popUpButton, .radio, .link]
 }

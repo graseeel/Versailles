@@ -32,6 +32,9 @@ public final class FakeAccessibilityReader: AccessibilityReader, @unchecked Send
         var selectable: Set<ElementID> = []
         var queries: [AccessibilityQuery] = []
         var announcesChanges: Bool?
+        var selections: [ElementID: ElementSelection] = [:]
+        var textFields: [ScreenElement]?
+        var askedAgain: [ElementID] = []
     }
 
     private let state: LockedState<State>
@@ -105,6 +108,35 @@ public final class FakeAccessibilityReader: AccessibilityReader, @unchecked Send
 
     public func observesChanges(of app: AppRef) -> Bool? {
         state.withValue { $0.announcesChanges }
+    }
+
+    /// What `selection(in:)` answers for `element`; nil by default, as a reader that cannot ask.
+    public func setSelection(_ selection: ElementSelection?, in element: ElementID) {
+        state.withValue { $0.selections[element] = selection }
+    }
+
+    /// What `textFields(around:)` answers; nil by default, as a reader that could not read them all.
+    public func setTextFields(_ fields: [ScreenElement]?) {
+        state.withValue { $0.textFields = fields }
+    }
+
+    /// The elements asked for their selection or for the fields around them, in order.
+    public func elementsAskedAgain() -> [ElementID] {
+        state.withValue { $0.askedAgain }
+    }
+
+    public func selection(in approved: ScreenElement) async -> ElementSelection? {
+        state.withValue { value in
+            value.askedAgain.append(approved.id)
+            return value.selections[approved.id]
+        }
+    }
+
+    public func textFields(around approved: ScreenElement) async -> [ScreenElement]? {
+        state.withValue { value in
+            value.askedAgain.append(approved.id)
+            return value.textFields
+        }
     }
 
     /// Emits a scripted accessibility change to subscribers.

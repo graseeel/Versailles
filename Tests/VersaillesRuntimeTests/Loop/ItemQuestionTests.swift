@@ -57,7 +57,7 @@ struct ItemQuestionTests {
     }
 
     @Test func whoCountsIsTheLessTrusted() throws {
-        let order: [RequestSpeaker] = [.person, .caller, .anyone, .loudspeaker]
+        let order: [RequestSpeaker] = [.person, .caller, .anyone, .overheard, .loudspeaker]
         for (first, asking) in order.enumerated() {
             for (second, answering) in order.enumerated() {
                 let asked = try question(by: asking)
@@ -128,7 +128,7 @@ struct ItemQuestionTests {
             heard.origin = origin
             return ItemAnswered(question: asked, reply: try #require(asked.reply(to: text, isOpen: origin == .openMicrophone)), heard: heard).speaker(.person)
         }
-        #expect(try counts(.openMicrophone) == (isLoose ? .anyone : .person), "\(text)")
+        #expect(try counts(.openMicrophone) == (isLoose ? .overheard : .person), "\(text)")
         #expect(try counts(.shortcut) == .person, "\(text)")
     }
 
@@ -162,6 +162,21 @@ struct ItemQuestionTests {
         #expect(recent.question(now: now) == nil)
         recent.ask(try question(), at: now)
         recent.conversation.forget()
+        // Counted for good, and not only while there was something said.
+        #expect(recent.conversation.exchanges(now: now).isEmpty)
+        #expect(recent.question(now: now) == nil)
+    }
+
+    /// A page of money lets nothing said on it be kept, by a request still running either. What it asked is still to be answered.
+    @Test func aPageThatKeepsNothingLeavesTheQuestion() throws {
+        let recent = RecentRequest(), now = ContinuousClock.now, conversation = recent.conversation, begun = conversation.timesForgotten
+        conversation.note(.init(said: "Abre as notas", outcome: .did(["open \"Notas\""])), at: now)
+        recent.ask(try question(), at: now)
+        conversation.forgetWhatWasSaid()
+        conversation.note(.init(said: "Paga 350 para a Lia", outcome: .notDone), at: now, begun: begun)
+        #expect(conversation.exchanges(now: now).isEmpty)
+        #expect(recent.question(now: now) != nil)
+        conversation.forget()
         #expect(recent.question(now: now) == nil)
     }
 

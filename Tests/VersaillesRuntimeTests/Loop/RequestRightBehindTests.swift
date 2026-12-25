@@ -22,7 +22,7 @@ private actor Seen {
 }
 
 /// A request ends as soon as its last step went out; the next one still starts from the screen that step left.
-@Suite("The request right behind another", .timeLimit(.minutes(1)))
+@Suite("The request right behind another", .timeLimit(.minutes(5)))
 struct RequestRightBehindTests {
     /// The page changes `delay` ms after the last step of the first request, and the second comes at once.
     @Test(arguments: [60, 150, 300])

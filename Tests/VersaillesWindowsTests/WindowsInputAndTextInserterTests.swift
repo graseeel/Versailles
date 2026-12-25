@@ -6,9 +6,13 @@ import VersaillesCore
 @Suite("The wheel on Windows")
 struct WindowsWheelTests {
     @Test("It goes about as far as was asked, the way of the Mac", arguments: [
-        (-400, -480), (400, 480), (-50, -60), (0, 0), (-1e9, -32_767), (1e9, 32_767), (.nan, 0), (.infinity, 0),
-    ] as [(Double, Int32)])
-    func wheel(_ points: Double, _ told: Int32) { #expect(WindowsInputDriver.wheel(points) == told) }
+        (-400, [-480]), (400, [480]), (-50, [-60]), (0, []), (.nan, []), (.infinity, []),
+        (ScrollWay.bottom.dy, [-32_767, -32_767, -32_767, -21_699]), (ScrollWay.top.dy, [32_767, 32_767, 32_767, 21_699]),
+    ] as [(Double, [Int32])])
+    func wheel(_ points: Double, _ told: [Int32]) { #expect(WindowsInputDriver.wheel(points) == told) }
+
+    @Test("However far it is told to go, it ends")
+    func wheelEnds() { #expect(WindowsInputDriver.wheel(-1e300).map(Int.init).reduce(0, +) == -1_000_000) }
 }
 
 @Suite("WindowsInputDriver.virtualKey")

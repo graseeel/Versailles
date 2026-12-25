@@ -11,7 +11,7 @@ import VersaillesRuntime
 @MainActor
 struct ConfirmationHintTests {
     private func render(_ hint: String?, invitation: String? = nil, words: String? = nil,
-                        question: String = "Enviar para Ana?") throws -> NSBitmapImageRep {
+                        question: String = "Enviar para Ana?", width: CGFloat = 528) throws -> NSBitmapImageRep {
         let signals = PillSignals()
         signals.confirmationHint = hint
         signals.invitation = invitation
@@ -19,10 +19,10 @@ struct ConfirmationHintTests {
         let view = DobraButtons(controls: .confirmation(question), signals: signals, initiallyVisible: true) { _ in }
             .environment(\.pillThemeOverride, .dark)
             .environment(\.pillReduceTransparencyOverride, true)
-            .frame(width: 528, height: 36)
+            .frame(width: width, height: 36)
             .background(Color.black)
         let host = NSHostingView(rootView: view)
-        host.frame = CGRect(x: 0, y: 0, width: 528, height: 36)
+        host.frame = CGRect(x: 0, y: 0, width: width, height: 36)
         host.layoutSubtreeIfNeeded()
         let rep = try #require(host.bitmapImageRepForCachingDisplay(in: host.bounds))
         host.cacheDisplay(in: host.bounds, to: rep)
@@ -79,11 +79,60 @@ struct ConfirmationHintTests {
         }
     }
 
+    /// What is under the two lines is only seen by scrolling: there, another name is drawn the same.
+    @Test("who gets a message and how many items go are in sight, however long the text is", arguments: ["pt-BR", "en-US"])
+    func whatMattersIsInSight(language: String) throws {
+        /// The widest pill, without its mark.
+        func isInSight(_ one: String, _ other: String) throws -> Bool {
+            try render(nil, question: one, width: 572).tiffRepresentation != render(nil, question: other, width: 572).tiffRepresentation
+        }
+        func asked(_ action: Action, _ reasons: [SafetyReason], _ change: (inout StepSurroundings) -> Void) -> String {
+            var target = TargetContext(app: AppRef(bundleID: "com.apple.finder", name: "Finder", pid: 1))
+            change(&target.surroundings)
+            let context = SafetyContext(target: target, now: .distantPast)
+            return ConfirmationQuestion.shown(for: action, context: context, reasons: reasons, preferredLanguages: [language])
+                ?? ConfirmationQuestion.text(for: action, context: context, reasons: reasons, preferredLanguages: [language])
+        }
+        let long = "Oi, tudo bem? Amanhã a reunião vai ser às dez, na sala do fundo, e cada um leva a sua planilha impressa."
+        for text in [long, "OI! VOU ATRASAR DEZ MINUTOS.", String(repeating: "k", count: 30), String(repeating: "k", count: 90), String(repeating: "😂", count: 30)] {
+            let questions = try ["Pedro", "Paulo"].map { person in
+                asked(.press(try KeyCombo(key: "return")), [.send]) { $0.outgoing = .init(text: text, recipient: person) }
+            }
+            #expect(try isInSight(questions[0], questions[1]), "\(questions[0])")
+        }
+        for name in ["relatorio_de_vendas_consolidado_dezembro_2026.xlsx", "Contrato de prestação de serviços assinado pelas partes.pdf"] {
+            let questions = try [5, 8].map { count in
+                asked(.press(try KeyCombo(key: "delete", modifiers: [.command])), []) { $0.selectedItems = .init(count: count, firstName: name) }
+            }
+            #expect(try isInSight(questions[0], questions[1]), "\(questions[0])")
+        }
+        #expect(try !isInSight("Enviar “\(long)” para Pedro em Conversa?", "Enviar “\(long)” para Paulo em Conversa?"), "the text first hides it")
+    }
+
     @Test("what the person says, and how to answer after a yes that did not count, take its place")
     func theInvitationGivesWay() throws {
         let invitation = Self.invitations[0]
         #expect(try render("Clique no botão", invitation: invitation).tiffRepresentation == render("Clique no botão").tiffRepresentation)
         #expect(try render(nil, invitation: invitation, words: "pode man").tiffRepresentation == render(nil, words: "pode man").tiffRepresentation)
+    }
+
+    @Test("the question is drawn with the text of the screen in it, redacted like any other")
+    func theTextOfTheScreenIsDrawn() async {
+        let plain = "Enviar o texto escrito em Conversa?"
+        for (shown, drawn) in [
+            ("Enviar “Vou sim” para Pedro em Conversa?", "Enviar “Vou sim” para Pedro em Conversa?"),
+            ("Enviar “é o token=example ” para Pedro em Conversa?", "Enviar “é o token=<redacted> ” para Pedro em Conversa?"), (nil, plain),
+        ] as [(String?, String)] {
+            let overlay = NotchOverlay(reduceMotion: { true })
+            var question = ConfirmationRequest(id: UUID(), summary: plain, risk: .medium,
+                                               step: ActionStep(id: UUID(), action: .wait(milliseconds: 1), origin: .planner), expiresAt: .distantFuture)
+            question.shown = shown
+            let asking = Task { await overlay.requestConfirmation(question) }
+            await waitWhile(every: .milliseconds(10)) { !overlay.isAsking }
+            #expect(overlay.presentedSummary == drawn)
+            asking.cancel()
+            _ = await asking.value
+        }
     }
 
     @Test func theOverlaysInFrontPassItOn() async {

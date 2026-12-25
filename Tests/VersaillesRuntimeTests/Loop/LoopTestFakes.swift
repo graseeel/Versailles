@@ -170,8 +170,12 @@ actor FakeObserver: Observer {
     }
 
     func endActiveObservation() async {
+        await endHold?.enterAndWait()
         endCount += 1
     }
+    private var endHold: LoopLatch?
+    /// Letting go of the screen takes until `latch` opens.
+    func holdEnd(on latch: LoopLatch) { endHold = latch }
 
     /// What `readiness` answers, made from the application asked about; nil: this observer cannot tell.
     private var readinessAnswer: (@Sendable (AppRef) -> StepReadiness)?
@@ -202,15 +206,41 @@ actor FakeObserver: Observer {
         return changeAnswer?.sign
     }
 
+    /// Whether `watchFields` can tell. It then compares what the fields held with the observation of the moment.
+    private var watchesFields = false
+    private(set) var fieldsWatched: [[ElementID]] = []
+    func answerFields() { watchesFields = true }
+    func watchFields(_ fields: [ScreenElement], title: Bool) async -> (@Sendable () async -> Bool)? {
+        fieldsWatched.append(fields.map(\.id))
+        guard watchesFields else { return nil }
+        let before = currentUpdate.snapshot
+        return { await self.hasChanged(fields, title: title, since: before) }
+    }
+    private func hasChanged(_ fields: [ScreenElement], title: Bool, since before: AccessibilitySnapshot) -> Bool {
+        let now = currentUpdate.snapshot
+        func value(_ field: ScreenElement, in screen: AccessibilitySnapshot) -> String? { screen.elements.first { $0.id == field.id }?.value }
+        return title && now.windowTitle != before.windowTitle || fields.contains { value($0, in: now) != value($0, in: before) }
+    }
+
     /// What `glance` answers; nil: the screen has to be read in full.
     private var glanceAnswer: ObservationUpdate?
     func answerGlance(_ update: ObservationUpdate) { glanceAnswer = update }
     private var glanceHold: LoopLatch?
     /// The application is busy: `glance` answers when the latch opens.
     func holdGlance(on latch: LoopLatch) { glanceHold = latch }
+    private(set) var glancesAsked = 0
     func glance() async -> ObservationUpdate? {
+        glancesAsked += 1
         await glanceHold?.enterAndWait()
         return glanceAnswer
+    }
+    /// Whether a tab is still the selected one; nil: this observer cannot tell.
+    private var selectedAnswer: Bool?
+    private(set) var tabsAsked: [ElementID] = []
+    func answerSelected(_ isSelected: Bool?) { selectedAnswer = isSelected }
+    func isStillSelected(_ tab: ScreenElement) async -> Bool? {
+        tabsAsked.append(tab.id)
+        return selectedAnswer
     }
     /// What the system knows of the front, asked when `glance` does not answer in time.
     private var frontAnswer: ObservationUpdate?
@@ -675,7 +705,7 @@ actor EventCollector {
         predicate: @Sendable ([AgentEvent]) -> Bool
     ) async -> Bool {
         let deadline = ContinuousClock().now.advanced(by: timeout)
-        while ContinuousClock().now < deadline {
+        while ContinuousClock().now < deadline, !Task.isCancelled {
             if predicate(events) { return true }
             try? await Task.sleep(for: .milliseconds(10))
         }
@@ -752,7 +782,9 @@ struct LoopTestHarness {
         diagnostics: (@Sendable (String) -> Void)? = nil,
         mediaPlayback: (any MediaPlaybackProbing)? = nil,
         newItemMenuProbe: (any NewItemMenuProbing)? = nil,
-        recentRequest: RecentRequest = RecentRequest()
+        recentRequest: RecentRequest = RecentRequest(),
+        gateContextEnrichmentProvider: (any StepGateContextEnrichmentProvider)? = nil,
+        clipboardChanges: (@Sendable () -> Int)? = nil
     ) {
         let (activityStream, activityContinuation) = AsyncStream.makeStream(
             of: UserInputEvent.self,
@@ -781,10 +813,12 @@ struct LoopTestHarness {
                 journal: journal,
                 eventBus: eventBus,
                 userActivity: activityStream,
+                gateContextEnrichmentProvider: gateContextEnrichmentProvider,
                 diagnostics: diagnostics,
                 newItemMenuProbe: newItemMenuProbe,
                 mediaPlayback: mediaPlayback,
-                recentRequest: recentRequest
+                recentRequest: recentRequest,
+                clipboardChanges: clipboardChanges
             ),
             configuration: configuration,
             timeSource: time.source
@@ -806,7 +840,7 @@ func waitUntil(
     _ condition: @Sendable () async -> Bool
 ) async -> Bool {
     let deadline = ContinuousClock().now.advanced(by: timeout)
-    while ContinuousClock().now < deadline {
+    while ContinuousClock().now < deadline, !Task.isCancelled {
         if await condition() { return true }
         try? await Task.sleep(for: .milliseconds(10))
     }
@@ -840,7 +874,7 @@ actor LoopLatch {
     }
 
     func waitUntilEntered() async -> Bool {
-        await waitUntil(timeout: .seconds(30).ceilingOnCI) { await self.hasEntered }
+        await waitUntil { await self.hasEntered }
     }
 
     var hasEntered: Bool { isEntered }
@@ -915,11 +949,11 @@ final class ManualTimeSource: @unchecked Sendable {
         due.forEach { $0.continuation.resume() }
     }
 
-    /// Moves time to the earliest wake-up. False when nobody is sleeping.
+    /// Moves time to the earliest wake-up. False when nobody is sleeping, or nobody who wakes `within` that long.
     @discardableResult
-    func advanceToNextWake() -> Bool {
+    func advanceToNextWake(within span: Duration? = nil) -> Bool {
         let next = lock.withLock { sleepers.map(\.wake).min().map { $0 - offset } }
-        guard let next else { return false }
+        guard let next, span.map({ next <= $0 }) ?? true else { return false }
         advance(by: max(next, .zero))
         return true
     }
@@ -937,11 +971,12 @@ final class ManualTimeSource: @unchecked Sendable {
 
     /// Lets time run, one wake-up at a time, until `condition` holds: the way a test lets a limit pass once
     /// everything that had to happen before it has. False when `timeout` of real time went by first.
-    func advanceUntil(timeout: Duration = SignalWait.limit, _ condition: @Sendable () async -> Bool) async -> Bool {
+    /// `within`: wakes nothing due later than that. For a limit that may not be running yet, so a longer one is not let pass instead.
+    func advanceUntil(within span: Duration? = nil, timeout: Duration = SignalWait.limit, _ condition: @Sendable () async -> Bool) async -> Bool {
         let deadline = ContinuousClock.now.advanced(by: timeout)
-        while ContinuousClock.now < deadline {
+        while ContinuousClock.now < deadline, !Task.isCancelled {
             if await condition() { return true }
-            if !advanceToNextWake() { try? await Task.sleep(for: .milliseconds(1)) }
+            if !advanceToNextWake(within: span) { try? await Task.sleep(for: .milliseconds(1)) }
         }
         return await condition()
     }

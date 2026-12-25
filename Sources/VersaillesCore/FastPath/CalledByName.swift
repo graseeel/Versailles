@@ -37,10 +37,16 @@ public enum CalledByName {
         if opensWish(words) || opensQuestion(words, paused: paused, asks: asks) || opensCommandWithoutVerb(words, paused: paused) {
             return .request
         }
-        if isAPageOrder(words) || gives(words) { return .request }
+        // "Follow Ana Luz", "like Ana's video": the whole of it asks for an item of the screen. "Curtiu o vídeo da Ana" tells.
+        let item = ItemRequest.read(rest).flatMap { $0.isGuess || ItemRequest.heardAsPast.contains(first) ? nil : $0 }
+        if isAPageOrder(words) || gives(words) || putsOnASide(words) || item.map({ isOnAPage($0, words) }) == true { return .request }
         if imperatives.contains(first) {
-            return !asks && (tells(words) || isWhatThePlaceDoes(words)) ? .about : .request
+            guard !asks, tells(words) || isWhatThePlaceDoes(words) else { return .request }
+            // "Set…" and "put…" may still end on a side of the screen: the words heard so far settle nothing.
+            return ["set", "put"].contains(first) ? .unclear : .about
         }
+        // "Se inscreve na Copa do Mundo" is what a team does.
+        if item != nil, first != "se" { return .request }
         // "Versailles, aceita", and nothing else. "Versailles, assina acordo com patrocinador novo" is news.
         if paused, words.count == 1, pageOrders.contains(first) { return .request }
         if paused, asks { return .request }
@@ -172,6 +178,15 @@ public enum CalledByName {
         return OpenMicrophoneFilter.namesAPage(rest)
     }
 
+    /// "Salva o post do museu": the page is in what the item is, and not in the name of whose it is ("se inscreve na Lista da
+    /// Unesco"). "Guarda a imagem da rainha" may be what the palace does.
+    private static func isOnAPage(_ item: ItemRequest, _ words: [String]) -> Bool {
+        guard [.post, .comment, .account].contains(item.thing) else { return false }
+        var name: [String] = []
+        if case let .of(own) = item.which { name = own }
+        return OpenMicrophoneFilter.namesAPage(words.filter { !name.contains($0) })
+    }
+
     /// "Dá um like", "dá zoom", "dá play", "dá enter": what "dar" gives on a screen and nowhere else.
     static func gives(_ words: [String]) -> Bool {
         guard let verb = words.first, ["da", "de", "dar"].contains(verb) else { return false }
@@ -180,7 +195,7 @@ public enum CalledByName {
     }
 
     /// Nothing named, only pointed at: "curte isso aqui", "bookmark this one".
-    private static func isOnlyPointedAt(_ rest: [String]) -> Bool {
+    static func isOnlyPointedAt(_ rest: [String]) -> Bool {
         guard let first = rest.first, pointing.contains(first) else { return false }
         return rest.dropFirst().allSatisfy(besidePointing.contains)
     }
@@ -377,10 +392,25 @@ public enum CalledByName {
         word.first?.isNumber == true || times.contains(word)
     }
 
+    /// "Put Safari on the left", "set Notes on the right half of the screen": a window sent to a side. A statement about
+    /// the past does not end there.
+    private static func putsOnASide(_ words: [String]) -> Bool {
+        guard let verb = words.first, ["set", "put"].contains(verb) else { return false }
+        var rest = words[...]
+        if rest.last == "please" || rest.last == "now" { rest = rest.dropLast() }
+        if rest.suffix(3) == ["of", "the", "screen"] { rest = rest.dropLast(3) }
+        if rest.last == "side" || rest.last == "half" { rest = rest.dropLast() }
+        guard rest.count > 4, rest.last == "left" || rest.last == "right" else { return false }
+        return rest.dropLast().suffix(2) == ["on", "the"]
+    }
+
     /// English verbs whose past is written like the order: "Versailles set the standard", "put France on the map".
     private static func isOldPast(_ verb: String, _ next: String, _ words: [String]) -> Bool {
         guard ["set", "put", "let", "cut", "hit"].contains(verb) else { return false }
         if verb == "let" { return next != "me" }
+        // "Put Safari on the left": where a window goes, and nothing that is told.
+        let end = words.last == "please" ? words.dropLast() : words[...]
+        if verb == "put", ["left", "right"].contains(end.last ?? "") || end.suffix(3).elementsEqual(["side", "by", "side"]) { return false }
         return !["a", "an", "my", "it", "this", "that"].contains(next) && !words.contains("to")
     }
 

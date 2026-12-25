@@ -9,9 +9,15 @@ import VersaillesCore
 /// Chromium (Chrome, Edge, Brave, Arc…) and the apps built on it (Electron: Slack, Discord, VS Code…; CEF:
 /// Spotify…) build their web content tree only once an assistive technology asks for it. VoiceOver does that
 /// by itself; any other client sees a window with almost nothing in it. Chromium answers two attributes set on
-/// the application element with the public `AXUIElementSetAttributeValue`: `AXManualAccessibility` (Chromium
-/// and Electron's own switch, for clients other than VoiceOver) and, failing that, `AXEnhancedUserInterface`
-/// (the attribute VoiceOver itself sets). No private API is used.
+/// the application element with the public `AXUIElementSetAttributeValue`: `AXManualAccessibility` (Electron's own
+/// switch, for clients other than VoiceOver) and, failing that, `AXEnhancedUserInterface` (the attribute VoiceOver
+/// itself sets, the one browsers take). No private API is used.
+///
+/// Measured on a browser nobody had read: `AXEnhancedUserInterface` answers "not implemented" and is taken all the
+/// same, as its value then says, and the page comes 2 s later. Reading the role of the application element brings a
+/// light tree in 80 ms: the same elements, with no `AXPress` and no placeholder. So a browser gets both, and the
+/// handles read from the light tree stay good when the whole one takes its place. Another program that sets the
+/// attribute to false (window managers do, to move a window) takes the page away, so its value is read again.
 ///
 /// Detection is generic, from the application bundle: an embedded `Electron Framework` or `Chromium Embedded
 /// Framework`, or a `… Helper (Renderer).app`, Chromium's renderer helper, beside the frameworks or inside one
@@ -50,6 +56,18 @@ final class WebEngineAccessibility: @unchecked Sendable {
         case justEnabled(attribute: String)
     }
 
+    private struct Record {
+        var activation: Activation
+        /// The value of the attribute read 1 once it was set, so a 0 later means that somebody took it back. Electron
+        /// reads 0 even when it is on.
+        var showsItsValue = false
+        /// The size of the tree before it was switched on, until a wait for it gets to its end: a wait given up
+        /// half way, or still going on for somebody else, leaves the application to be waited for.
+        var unfilledFrom: Int?
+        /// Windows that showed no page after a second try, oldest first.
+        var windowsWithNoPage: [AccessibilityHandle] = []
+    }
+
     struct Environment: Sendable {
         var processStart: @Sendable (pid_t) -> UInt64?
         var bundleURL: @Sendable (pid_t) -> URL?
@@ -61,6 +79,10 @@ final class WebEngineAccessibility: @unchecked Sendable {
         var sleep: @Sendable (Duration) async -> Void
         /// Whether the focused window already shows a page with something in it.
         var showsPage: @Sendable (pid_t) -> Bool = { _ in false }
+        /// Reads the role of the application element, which is what wakes the light tree of a browser.
+        var readRole: @Sendable (pid_t) -> Void = { _ in }
+        /// Whether a boolean attribute of the application element reads true; nil when it does not answer.
+        var isOn: @Sendable (pid_t, String) -> Bool? = { _, _ in false }
 
         static let live = Environment(
             processStart: { WebEngineAccessibility.processStartMicroseconds($0) },
@@ -73,7 +95,12 @@ final class WebEngineAccessibility: @unchecked Sendable {
             },
             treeSize: { WebEngineAccessibility.focusedWindowTreeSize(pid: $0) },
             sleep: { try? await Task.sleep(for: $0) },
-            showsPage: { WebEngineAccessibility.focusedWindowShowsPage(pid: $0) }
+            showsPage: { WebEngineAccessibility.focusedWindowShowsPage(pid: $0) },
+            readRole: { _ = WebEngineAccessibility.applicationAttribute("AXRole", of: $0) },
+            isOn: { pid, attribute in
+                let answer = WebEngineAccessibility.applicationAttribute(attribute, of: pid)
+                return answer.error == .cannotComplete ? nil : (answer.value as? NSNumber)?.boolValue ?? false
+            }
         )
     }
 
@@ -88,10 +115,12 @@ final class WebEngineAccessibility: @unchecked Sendable {
     static let treeSizeProbeLimit = 200
     /// Processes remembered; the oldest is forgotten beyond this.
     static let cacheLimit = 64
+    /// Windows with no page remembered for each process.
+    static let windowLimit = 16
 
     private let environment: Environment
     private let lock = NSLock()
-    private var activations: [ProcessKey: Activation] = [:]
+    private var records: [ProcessKey: Record] = [:]
     private var order: [ProcessKey] = []
     /// Processes already given the one `AXManualAccessibility` try for a sparse tree.
     private var sparseTries: Set<ProcessKey> = []
@@ -102,30 +131,96 @@ final class WebEngineAccessibility: @unchecked Sendable {
 
     /// The activation recorded for `pid`, if this process was already seen.
     func activation(for pid: pid_t) -> Activation? {
-        let key = ProcessKey(pid: pid, startedAt: environment.processStart(pid))
-        return lock.withLock { activations[key] }
+        let key = key(of: pid)
+        return lock.withLock { records[key]?.activation }
     }
 
-    /// Switches the tree of `app` on before a reading, once per process. When it was just switched on, waits
-    /// up to `settleLimit` for the tree to grow, and returns what was set.
-    func prepare(_ app: AppRef) async -> Preparation {
-        let key = ProcessKey(pid: app.pid, startedAt: environment.processStart(app.pid))
-        if lock.withLock({ activations[key] }) != nil { return .unchanged }
+    /// Switches the tree of `app` on before a reading, once per process. When it was just switched on, waits up to
+    /// `settleLimit` for it, and returns what was set.
+    ///
+    /// Once on, a browser costs one request: is the value still there. The short check of the window and the focus
+    /// (`isShortCheck`), made many times in a row, does not ask.
+    func prepare(_ app: AppRef, isShortCheck: Bool = false) async -> Preparation {
+        let key = key(of: app.pid)
+        if let record = lock.withLock({ records[key] }) {
+            return isShortCheck ? .unchanged : await keepOn(record, key)
+        }
 
         let engine = environment.bundleURL(app.pid).map(environment.engine) ?? .other
         guard engine == .chromium else {
-            remember(.notNeeded, for: key)
+            remember(Record(activation: .notNeeded), for: key)
             return .unchanged
         }
         // Switched on before Versailles started, or by another assistive technology: the tree is there, it will not
         // grow, and waiting for it to grow would spend the whole limit.
         let isBuilt = environment.showsPage(app.pid)
         let before = isBuilt ? 0 : environment.treeSize(app.pid)
-        let activation = enable(pid: app.pid, attributes: [Self.manualAttribute, Self.enhancedAttribute])
-        remember(activation, for: key)
-        guard case let .enabled(attribute) = activation, !isBuilt else { return .unchanged }
-        await settle(pid: app.pid, from: before)
+        // Too busy to say whether it took it: the next reading asks again.
+        guard var record = enable(pid: app.pid, attributes: [Self.manualAttribute, Self.enhancedAttribute]) else { return .unchanged }
+        guard case let .enabled(attribute) = record.activation, !isBuilt else {
+            remember(record, for: key)
+            return .unchanged
+        }
+        record.unfilledFrom = before
+        remember(record, for: key)
+        await fill(key, attribute, from: before)
         return .justEnabled(attribute: attribute)
+    }
+
+    /// An application already asked: waits with whoever still waits for its tree, and asks again for one that was
+    /// taken back.
+    private func keepOn(_ record: Record, _ key: ProcessKey) async -> Preparation {
+        guard case let .enabled(attribute) = record.activation else { return .unchanged }
+        if let before = record.unfilledFrom {
+            if environment.showsPage(key.pid) {
+                update(key) { $0.unfilledFrom = nil }
+            } else {
+                await fill(key, attribute, from: before)
+            }
+            return .justEnabled(attribute: attribute)
+        }
+        // No answer is no reason to ask again: an application that is busy keeps what it had.
+        guard record.showsItsValue, environment.isOn(key.pid, attribute) == false else { return .unchanged }
+        environment.readRole(key.pid)
+        _ = environment.setTrue(key.pid, attribute)
+        // Not taken this time: nothing to wait for, and the next reading asks again.
+        guard environment.isOn(key.pid, attribute) == true else { return .unchanged }
+        update(key) { $0.unfilledFrom = 0 }
+        await fill(key, attribute, from: 0)
+        return .justEnabled(attribute: attribute)
+    }
+
+    /// A reading of `window` came back with no page, in a browser that is on: wakes it once more and waits up to
+    /// `settleLimit`. True when the page is there now, and the caller reads again.
+    ///
+    /// Some windows have no page and never will (settings, a list of downloads). One that shows none after this is
+    /// remembered and not waited for again, until a reading finds a page in it (`pageWasRead`).
+    func retryForPage(_ app: AppRef, window: AXUIElement) async -> Bool {
+        let key = key(of: app.pid), window = AccessibilityHandle(window)
+        let isWorthIt = lock.withLock { () -> Bool in
+            guard let record = records[key], record.activation == .enabled(attribute: Self.enhancedAttribute) else { return false }
+            return !record.windowsWithNoPage.contains(window)
+        }
+        guard isWorthIt else { return false }
+        environment.readRole(app.pid)
+        switch await waitForPage(app.pid) {
+        case .came: return true
+        case .givenUp: return false
+        case .never:
+            update(key) { record in
+                record.windowsWithNoPage.append(window)
+                if record.windowsWithNoPage.count > Self.windowLimit { record.windowsWithNoPage.removeFirst() }
+            }
+            return false
+        }
+    }
+
+    /// A page was read in `window`: should it be missing one day, it is worth waiting for.
+    func pageWasRead(_ app: AppRef, window: AXUIElement) {
+        let window = AccessibilityHandle(window)
+        let mayHoldIt = lock.withLock { records.contains { $0.key.pid == app.pid && $0.value.windowsWithNoPage.contains(window) } }
+        guard mayHoldIt else { return }
+        update(key(of: app.pid)) { $0.windowsWithNoPage.removeAll { $0 == window } }
     }
 
     /// The second way of detecting: a tree that came back nearly empty for a window. Tries
@@ -133,50 +228,108 @@ final class WebEngineAccessibility: @unchecked Sendable {
     /// reads the tree again.
     func retryIfSparse(_ app: AppRef, elementCount: Int, hasWindow: Bool) async -> Bool {
         guard hasWindow, elementCount <= Self.sparseTreeSize else { return false }
-        let key = ProcessKey(pid: app.pid, startedAt: environment.processStart(app.pid))
+        let key = key(of: app.pid)
         let shouldTry = lock.withLock { () -> Bool in
-            if case .enabled? = activations[key] { return false }
+            if case .enabled? = records[key]?.activation { return false }
             return sparseTries.insert(key).inserted
         }
         guard shouldTry else { return false }
         let before = environment.treeSize(app.pid)
-        let activation = enable(pid: app.pid, attributes: [Self.manualAttribute])
-        guard case .enabled = activation else { return false }
-        remember(activation, for: key)
-        await settle(pid: app.pid, from: before)
+        guard var record = enable(pid: app.pid, attributes: [Self.manualAttribute]),
+              case let .enabled(attribute) = record.activation else { return false }
+        record.unfilledFrom = before
+        remember(record, for: key)
+        await fill(key, attribute, from: before)
         return true
     }
 
-    private func enable(pid: pid_t, attributes: [String]) -> Activation {
-        for attribute in attributes where environment.setTrue(pid, attribute) == .success {
-            return .enabled(attribute: attribute)
+    private func key(of pid: pid_t) -> ProcessKey {
+        ProcessKey(pid: pid, startedAt: environment.processStart(pid))
+    }
+
+    /// Nil when the application did not say whether it took the last attribute.
+    private func enable(pid: pid_t, attributes: [String]) -> Record? {
+        for attribute in attributes {
+            guard attribute == Self.enhancedAttribute else {
+                if environment.setTrue(pid, attribute) == .success { return Record(activation: .enabled(attribute: attribute)) }
+                continue
+            }
+            // Only browsers get here, Electron took the other one. The light tree serves until the whole one comes.
+            environment.readRole(pid)
+            let answer = environment.setTrue(pid, attribute)
+            // Its error says nothing: the value does.
+            let isOn = environment.isOn(pid, attribute)
+            if answer == .success || isOn == true {
+                return Record(activation: .enabled(attribute: attribute), showsItsValue: isOn == true)
+            }
+            if isOn == nil { return nil }
         }
-        return .refused
+        return Record(activation: .refused)
+    }
+
+    /// Waits for the tree just switched on, and notes that nobody has to wait for it again. Not when the task was
+    /// cancelled on the way: its sleeps return at once, and nothing was waited for.
+    private func fill(_ key: ProcessKey, _ attribute: String, from before: Int) async {
+        let isOver = attribute == Self.enhancedAttribute
+            ? await waitForPage(key.pid) != .givenUp : await settle(pid: key.pid, from: before)
+        if isOver { update(key) { $0.unfilledFrom = nil } }
+    }
+
+    private enum PageWait { case came, never, givenUp }
+
+    /// Waits for the page itself, within `settleLimit`: the window around it is there from the start, so the size of
+    /// the tree says nothing.
+    private func waitForPage(_ pid: pid_t) async -> PageWait {
+        var waited = Duration.zero
+        while waited < Self.settleLimit {
+            await environment.sleep(Self.settleSlice)
+            if Task.isCancelled { return .givenUp }
+            waited += Self.settleSlice
+            if environment.showsPage(pid) { return .came }
+        }
+        return .never
     }
 
     /// Waits for the tree to grow past `before`, then for one more slice in which it stops growing, within
-    /// `settleLimit`. Only right after switching the tree on, never otherwise.
-    private func settle(pid: pid_t, from before: Int) async {
+    /// `settleLimit`. Only right after switching the tree on, never otherwise. False when the task was cancelled.
+    private func settle(pid: pid_t, from before: Int) async -> Bool {
         var waited = Duration.zero
         var last = before
         while waited < Self.settleLimit {
             await environment.sleep(Self.settleSlice)
+            if Task.isCancelled { return false }
             waited += Self.settleSlice
             let size = environment.treeSize(pid)
-            if size > before, size == last { return }
+            if size > before, size == last { return true }
             last = size
+        }
+        return true
+    }
+
+    private func update(_ key: ProcessKey, _ change: (inout Record) -> Void) {
+        lock.withLock {
+            guard var record = records[key] else { return }
+            change(&record)
+            records[key] = record
         }
     }
 
-    private func remember(_ activation: Activation, for key: ProcessKey) {
+    private func remember(_ record: Record, for key: ProcessKey) {
         lock.withLock {
-            if activations.updateValue(activation, forKey: key) == nil { order.append(key) }
+            if records.updateValue(record, forKey: key) == nil { order.append(key) }
             while order.count > Self.cacheLimit {
                 let oldest = order.removeFirst()
-                activations.removeValue(forKey: oldest)
+                records.removeValue(forKey: oldest)
                 sparseTries.remove(oldest)
             }
         }
+    }
+
+    private static func applicationAttribute(_ name: String, of pid: pid_t) -> (value: CFTypeRef?, error: AXError) {
+        let application = AXUIElementCreateApplication(pid)
+        // As short as the requests of a reading: every reading of a browser makes this one.
+        _ = AXUIElementSetMessagingTimeout(application, 0.08)
+        return AccessibilityRequests.live.attribute(application, name)
     }
 
     // MARK: Detection

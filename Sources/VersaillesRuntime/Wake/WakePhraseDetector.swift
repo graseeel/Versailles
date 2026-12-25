@@ -238,6 +238,8 @@ public struct WakePhraseDetector: Sendable {
                     let end = endOfRepeatedName(after: first, in: tokens, text: text, isFinal: isFinal)
                     let request = request(after: end, in: tokens, text: text)
                     var reading = reading(of: request, tokens: tokens, phraseEnd: end, text: text)
+                    // "Versailles dois mais dois": all of it is a question that this Mac answers.
+                    if reading == .unclear, isFinal, let request, NameInTheSound.isAnsweredHere(request) { reading = .request }
                     if reading != .request, let request, let isOrder {
                         let isPaused = Self.isPaused(text[tokens[end - 1].range.upperBound..<tokens[end].range.lowerBound])
                         if isOrder(isPaused ? ", " + request : request) { reading = .request } else if !isFinal, tokens.count - end <= Self.wordsOfAnOrder { reading = .unclear }
@@ -268,6 +270,9 @@ public struct WakePhraseDetector: Sendable {
         }
         return couldStillMatch && !isFinal ? .pending : .noMatch
     }
+
+    /// Whether `words`, said right after the name with no pause, are an order though they do not open as one.
+    func isAnOrder(_ words: String) -> Bool { isOrder?(words) == true }
 
     /// "Abriu o" may still be "abriu o Notas": how many words after the name are waited for before it counts as a mention.
     private static let wordsOfAnOrder = 3

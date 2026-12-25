@@ -124,6 +124,7 @@ public struct TurnRouterEngine: TurnRouting, Sendable {
         self.decisionProvider = decisionProvider
         self.generator = generator
         self.plannerPromptBuilder = plannerPromptBuilder
+        self.plannerPromptBuilder.fastPath = fastPath
         self.planParser = planParser
         self.decisionBatchBuilder = decisionBatchBuilder
     }
@@ -155,6 +156,17 @@ public struct TurnRouterEngine: TurnRouting, Sendable {
         context: RouterSessionContext,
         speculated: PreparedRoute?
     ) async throws -> RouteDecision {
+        // Nobody knows whom these words are for: nothing is done, searched for or drafted from them before the model takes them.
+        if transcript.goesOn == .perhaps {
+            var metrics = RoutingMetrics()
+            guard generator != nil, snapshot != nil else { return .ignored(metrics: metrics) }
+            metrics.usedPlannerFallback = true
+            return try await plannerDecision(
+                transcript: transcript, snapshot: snapshot, screenImage: screenImage,
+                screenImageFrameInPoints: screenImageFrameInPoints ?? context.screenImageFrameInPoints,
+                context: context, prefetched: nil, metrics: &metrics, started: .now, clock: ContinuousClock()
+            )
+        }
         let draft = plannerSpeculationEnabled && generator != nil
             ? await plannerSpeculation.claim(
                 for: transcript, prepared: speculated, snapshot: snapshot,
@@ -162,7 +174,7 @@ public struct TurnRouterEngine: TurnRouting, Sendable {
                 generation: context.snapshotGeneration,
                 historyCount: context.actionHistory.count,
                 report: onSpeculation,
-                asksAlike: { [self] in asksAlike($0, final: transcript, on: snapshot) && plannerPromptBuilder.tells(context.earlier, for: transcript.text, in: $0) }
+                asksAlike: { [self] in asksAlike($0, final: transcript, on: snapshot) && plannerPromptBuilder.tells(context.earlier, for: transcript, in: $0, on: snapshot) }
             )
             : nil
         // A draft this final has no use for (the grammar, the screen or the decision model closed it) is cancelled
@@ -188,6 +200,11 @@ public struct TurnRouterEngine: TurnRouting, Sendable {
         metrics.fastPathDuration = fastPathStarted.duration(to: clock.now)
         // Every request is taken in, whatever answers it: a position said alone points at the one before.
         let listed = lastList.take(for: transcript.text, opened: fast.actions)
+
+        if fast.route != .ignore, !fast.stop,
+           let decision = await windowDecision(transcript, on: snapshot, generation: context.snapshotGeneration, metrics: metrics, started: started) {
+            return decision
+        }
 
         // A name that sounds like an installed app but is none for sure is answered with a question. It never
         // goes to the screen, where something carrying a similar name (a tab, a contact) could be clicked.
@@ -536,17 +553,46 @@ public struct TurnRouterEngine: TurnRouting, Sendable {
         app?.bundleID?.lowercased().contains("calculator") == true
     }
 
+    /// The steps that place or hide a window (`WindowRequest`).
+    func windowSteps(_ transcript: Transcript, on snapshot: AccessibilitySnapshot?, generation: UInt64? = nil) -> [ActionStep]? {
+        citedApplications.flatMap { WindowRequest.actions(for: transcript.text, front: snapshot?.app, applications: $0) }?.map { action in
+            ActionStep(id: UUID(), action: action, origin: .fastPath,
+                       provenance: Self.provenance(for: action, snapshot: snapshot, snapshotGeneration: generation))
+        }
+    }
+
+    /// The item of the menu is pressed here for the window in front, as for full screen: a key would wait for a click whenever
+    /// nobody can tell what has the focus, which no window needs. An application that has to come to the front is a step.
+    private func windowDecision(_ transcript: Transcript, on snapshot: AccessibilitySnapshot?, generation: UInt64?, metrics: RoutingMetrics,
+                                started: ContinuousClock.Instant) async -> RouteDecision? {
+        guard var steps = windowSteps(transcript, on: snapshot, generation: generation) else { return nil }
+        var metrics = metrics, missing: WindowHalf?
+        if let menuCommand, let app = snapshot?.app, case let .press(keys)? = steps.first?.action, let half = WindowHalf(keys) {
+            metrics.pressedMenuItem = await half.place(app, by: menuCommand)
+            if metrics.pressedMenuItem { steps.removeFirst() } else { missing = half }
+        }
+        metrics.totalDuration = started.duration(to: ContinuousClock.now)
+        guard let missing else { return .steps(steps, metrics: metrics, route: .local) }
+        let told = PlannerAnswer(text: SpokenMessages.windowNotPlaced(missing), readsScreen: false)
+        return .planned(Self.stream(of: [.control(.answer(told))]), metrics: metrics)
+    }
+
     /// The steps of a request that needs no model: an ordinal the screen settles, or a search that names no site.
     func localScreenSteps(
         _ transcript: Transcript, on snapshot: AccessibilitySnapshot?, generation: UInt64?
     ) -> [ActionStep]? {
-        if let query = fastPath.webSearchQuery(in: transcript),
-           case let .page(page) = WebSearchRouting.place(for: query, utterance: transcript.text, on: snapshot) {
-            let action = Action.openURL(page)
-            return [ActionStep(
-                id: UUID(), action: action, rationale: SearchSites.browserSearchRationale, origin: .fastPath,
-                provenance: Self.provenance(for: action, snapshot: snapshot, snapshotGeneration: generation)
-            )]
+        if let query = fastPath.webSearchQuery(in: transcript) {
+            switch WebSearchRouting.place(
+                for: query, utterance: transcript.text, asksForTheWeb: fastPath.asksForTheWeb(transcript), on: snapshot) {
+            case let .page(page)?:
+                let action = Action.openURL(page)
+                return [ActionStep(
+                    id: UUID(), action: action, rationale: SearchSites.browserSearchRationale, origin: .fastPath,
+                    provenance: Self.provenance(for: action, snapshot: snapshot, snapshotGeneration: generation)
+                )]
+            case .screenDecides?: return nil
+            case .inFront?, nil: break
+            }
         }
         return dictationSteps(transcript, on: snapshot, generation: generation)
             ?? decisionBatchBuilder.localSteps(transcript: transcript, snapshot: snapshot, snapshotGeneration: generation)
@@ -591,7 +637,8 @@ public struct TurnRouterEngine: TurnRouting, Sendable {
         var head = transcript
         head.text = split.head
         guard let query = fastPath.webSearchQuery(in: head),
-              case let .page(page) = WebSearchRouting.place(for: query, utterance: head.text, on: snapshot) else { return nil }
+              case let .page(page) = WebSearchRouting.place(
+                for: query, utterance: head.text, asksForTheWeb: fastPath.asksForTheWeb(head), on: snapshot) else { return nil }
         return page
     }
 
@@ -914,7 +961,7 @@ public struct TurnRouterEngine: TurnRouting, Sendable {
     ) async throws -> RouteDecision {
         // A plain web search ("pesquisa X") needs no screen: with the window in front unreadable, it opens in the
         // browser. Nothing is typed anywhere; the step is the page's address only.
-        if snapshot?.elements.isEmpty != false, let page = SearchSites.webSearchPage(forUtterance: transcript.text) {
+        if snapshot?.elements.isEmpty != false, transcript.goesOn != .perhaps, let page = SearchSites.webSearchPage(forUtterance: transcript.text) {
             let action = Action.openURL(page)
             let step = ActionStep(
                 id: UUID(), action: action, rationale: SearchSites.browserSearchRationale, origin: .fastPath,
@@ -944,7 +991,8 @@ public struct TurnRouterEngine: TurnRouting, Sendable {
             metrics.totalDuration = started.duration(to: clock.now)
             return .planned(Self.stream(of: steps), metrics: metrics)
         }
-        if let draft, let stream = draft.take(for: transcript.text, on: snapshot, onCut: { [onSpeculation] in
+        // What was asked while the person spoke does not know what the loop has to tell now, and is asked again.
+        if context.plannerHint == nil, let draft, let stream = draft.take(for: transcript.text, on: snapshot, onCut: { [onSpeculation] in
             onSpeculation?(.cut($0))
         }) {
             onSpeculation?(.reused(saved: draft.headStart))
@@ -959,7 +1007,7 @@ public struct TurnRouterEngine: TurnRouting, Sendable {
         // A request prepared while the person spoke may carry an earlier image, or one that may no longer leave the
         // Mac, and the frame here is this one's: an `X,Y` read from one and placed by the other would land elsewhere,
         // so the request is built again.
-        if let prefetched, PlannerScreenImage.image(in: prefetched) == image, plannerPromptBuilder.tells(context.earlier, for: transcript.text, in: prefetched) {
+        if context.plannerHint == nil, let prefetched, PlannerScreenImage.image(in: prefetched) == image, plannerPromptBuilder.tells(context.earlier, for: transcript, in: prefetched, on: snapshot) {
             generationRequest = prefetched
         } else {
             if prefetched != nil { metrics.reusedSpeculation = false }
@@ -969,6 +1017,7 @@ public struct TurnRouterEngine: TurnRouting, Sendable {
                 snapshot: snapshot,
                 screenImage: image,
                 actionHistory: context.actionHistory,
+                hint: context.plannerHint,
                 canTurnThinkingOff: generator?.canTurnThinkingOff ?? false,
                 citedApplications: cited(in: transcript, on: snapshot),
                 earlier: context.earlier
@@ -1121,11 +1170,13 @@ public struct TurnRouterEngine: TurnRouting, Sendable {
         // the gate), never as clean evidence.
         let parser = planParser.answering(generationRequest, imageFrameInPoints: screenImageFrameInPoints)
         let stream = parser.parse(
-            guardedGeneration(generator, generationRequest, round: 0),
+            guardedGeneration(generator, generationRequest, round: 0, isInDoubt: transcript.goesOn == .perhaps),
             snapshot: snapshot,
             snapshotGeneration: snapshotGeneration ?? 0
         )
         metrics.totalDuration = started.duration(to: clock.now)
+        // A talk of the room is never what is searched for.
+        if transcript.goesOn == .perhaps { return .planned(stream, metrics: metrics) }
         return .planned(UncertainAnswer.searched(stream, for: transcript.text, earlier: earlier, generation: snapshotGeneration ?? 0), metrics: metrics)
     }
 
@@ -1134,14 +1185,15 @@ public struct TurnRouterEngine: TurnRouting, Sendable {
     func guardedGeneration(
         _ generator: any GeneratorProvider,
         _ request: GenerationRequest,
-        round: Int
+        round: Int,
+        isInDoubt: Bool = false
     ) -> AsyncThrowingStream<GenerationEvent, Error> {
         // The new try after a late answer goes to the next text model in the list, or to the same one on a new
         // connection (`TextModelRetry`); the log line names the one that was asked.
         let (stream, called) = TextModelRetry.generate(generator, request)
         return TextModelWait.guarding(
             stream,
-            limits: textModelWait.forAttempt(newTry: TextModelRetry.isSecondAttempt),
+            limits: isInDoubt ? textModelWait.inDoubt : textModelWait.forAttempt(newTry: TextModelRetry.isSecondAttempt),
             providerID: called.id.rawValue,
             providerName: called.displayName,
             round: round,
@@ -1454,7 +1506,7 @@ extension TurnRouterEngine: TurnRouter, EarlyRoundPlanning {
         let image = await sendable(picture, context.pictureCheck)
         return plannerPromptBuilder.makeRequest(
             transcript: transcript, snapshot: snapshot, screenImage: image, actionHistory: context.history,
-            note: context.plannerNote, canTurnThinkingOff: generator.canTurnThinkingOff,
+            note: context.plannerNote, hint: context.plannerHint, canTurnThinkingOff: generator.canTurnThinkingOff,
             citedApplications: cited(in: transcript, on: snapshot), earlier: context.earlier
         )
     }
@@ -1467,6 +1519,8 @@ extension TurnRouterEngine: TurnRouter, EarlyRoundPlanning {
     /// side by side, and the draft is cancelled when the decision model closes the request. Without the mark nothing
     /// is paid for.
     public func speculate(transcript partial: Transcript, context: RoutingContext) async -> PreparedRoute? {
+        // What may be for somebody else reaches the model once, whole.
+        guard partial.goesOn != .perhaps else { return nil }
         // With the shortcut the person is asking the assistant: read as the final will be, so that a request the
         // grammar does not know is drafted instead of taken for someone else's conversation. "hum" and "ok" are still
         // nothing. Only the reading: nothing runs before the real final.
@@ -1571,6 +1625,7 @@ extension TurnRouterEngine: TurnRouter, EarlyRoundPlanning {
             guard transcript.mentionedApplications.isEmpty,
                   evaluate(partial: transcript, context: context).actions.isEmpty,
                   localScreenSteps(transcript, on: snapshot, generation: context.snapshotGeneration) == nil,
+                  windowSteps(transcript, on: snapshot) == nil,
                   !typesIntoAField(transcript, evaluate(partial: transcript, context: context), on: snapshot),
                   !snapshot.elements.isEmpty || SearchSites.webSearchPage(forUtterance: transcript.text) == nil else {
                 return .localRoute
@@ -1657,6 +1712,8 @@ public struct ScreenIntentReport: Hashable, Sendable {
         case slider
         /// The screen already showed the asked state.
         case alreadyDone
+        /// The only button for it charges, so it was not pressed.
+        case charges
         /// Asked the person which one, among this many that fit as well.
         case which
         /// Handed to the decision model, with this many candidate controls.

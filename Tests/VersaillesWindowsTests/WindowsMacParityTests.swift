@@ -53,6 +53,16 @@ import VersaillesPlatform
         }
     }
 
+    @Test("minimizing and hiding are not Ctrl+M and Ctrl+H, and those the model writes are not them")
+    func theWindowIsPutAway() throws {
+        for key in ["m", "h"] {
+            #expect(WindowsInputDriver.putsAway(try KeyCombo(key: key, modifiers: [.command])))
+            #expect(!WindowsInputDriver.putsAway(try KeyCombo(key: key, modifiers: [.control]).fromWindows))
+            #expect(!WindowsInputDriver.putsAway(try KeyCombo(key: key, modifiers: [.command, .shift])))
+        }
+        #expect(!WindowsInputDriver.putsAway(try KeyCombo(key: "n", modifiers: [.command])))
+    }
+
     @Test func everyCanonicalKeyHasAVirtualKey() {
         for key in KeyName.allCases.map(\.rawValue) { #expect(throws: Never.self) { try WindowsInputDriver.virtualKey(for: key) } }
     }

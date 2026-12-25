@@ -36,7 +36,8 @@ public enum SensitiveFlow: String, Sendable, Hashable, Codable {
     case notice
 
     /// Not a risk: Return in the focused field sends nothing, because the application is the system's own or says that it
-    /// edits documents, and it is no conversation. `TargetContext` keeps it as `returnSendsNothing`.
+    /// edits documents, and it is no conversation. `TargetContext` keeps it as `returnSendsNothing`. Beside `.messaging`, the field is
+    /// the text of an e-mail: a line break in it is still asked about, as what other people will read.
     case plainReturn
 
     /// The facts about the surface that travel with the flows and make nothing sensitive.
@@ -80,9 +81,19 @@ public struct TargetContext: Sendable, Hashable, Codable {
     public var isInsidePage = false
     /// What the dialog or the sheet around the target says, or the one open in front when the step is a key.
     public var dialogText: String?
+    /// That dialog only tells something: it asks nothing, and "OK" is all there is to press.
+    public var dialogOnlyTells = false
+    /// The button that Return in the field in focus stands for, when that button does more than send (`ComposerNeighborhood`).
+    public var returnButton: ScreenElement?
     /// The screen may be taking a payment: a field for a card, the card it charges, how it is paid. Only looked for around a button
     /// that subscribes to a plan (`SubscriptionButton`), and true when nobody looked or when part of the screen is missing.
     public var mayTakeAPayment = true
+    /// The target is a link whose own address is another page (`PageLink`): pressing it goes there and sends nothing.
+    public var opensAnotherPage = false
+    /// What is around the target may make sending pay, erase or accept something (`SendingPlace`). True when nobody looked.
+    public var mayDoMoreThanSend = true
+    /// What the screen shows around the target. Text of the screen is in it, so it is not encoded.
+    public var surroundings = StepSurroundings()
 
     /// Return in the text of this application only breaks the line: one of the system's own applications (its
     /// conversations are known and carry the `.messaging` flow), or one that declares that it edits documents.
@@ -133,7 +144,8 @@ public struct TargetContext: Sendable, Hashable, Codable {
         case isSecureTextField, isSystemSecurityDialog, isOwnConfirmationUI
         case isShellSurface, isSystemSettingsSurface, isPasswordManagerSurface
         case isFocusedElementSecure, focusedElementFrame, isWebPage, editsDocuments, isInsideNotice, returnSendsNothing
-        case wasOpenedByThisRequest, followsSensitiveApplication, dialogText, isInsidePage, mayTakeAPayment
+        case wasOpenedByThisRequest, followsSensitiveApplication, dialogText, isInsidePage, mayTakeAPayment, opensAnotherPage, mayDoMoreThanSend
+        case returnButton, dialogOnlyTells
     }
 
     public init(from decoder: Decoder) throws {
@@ -161,6 +173,10 @@ public struct TargetContext: Sendable, Hashable, Codable {
         self.isInsidePage = try container.decodeIfPresent(Bool.self, forKey: .isInsidePage) ?? false
         self.dialogText = try container.decodeIfPresent(String.self, forKey: .dialogText)
         self.mayTakeAPayment = try container.decodeIfPresent(Bool.self, forKey: .mayTakeAPayment) ?? true
+        self.opensAnotherPage = try container.decodeIfPresent(Bool.self, forKey: .opensAnotherPage) ?? false
+        self.mayDoMoreThanSend = try container.decodeIfPresent(Bool.self, forKey: .mayDoMoreThanSend) ?? true
+        self.returnButton = try container.decodeIfPresent(ScreenElement.self, forKey: .returnButton)
+        self.dialogOnlyTells = try container.decodeIfPresent(Bool.self, forKey: .dialogOnlyTells) ?? false
     }
 }
 
@@ -174,6 +190,8 @@ public struct ClipboardAssessment: Sendable, Hashable, Codable {
     /// The clipboard holds a card number, a security code, a card expiry or a CPF
     /// (`PaymentAndIdentityData.containsBlockedValue`): pasting it is blocked forever.
     public var containsPaymentOrIdentityData: Bool
+    /// The text has a line break, which some conversations take for the key that sends. True when nobody looked.
+    public var hasLineBreak: Bool
 
     public init(
         isEmpty: Bool,
@@ -181,8 +199,10 @@ public struct ClipboardAssessment: Sendable, Hashable, Codable {
         containsSecret: Bool = false,
         containsSensitiveData: Bool = false,
         containsShellSyntax: Bool = false,
-        containsPaymentOrIdentityData: Bool = false
+        containsPaymentOrIdentityData: Bool = false,
+        hasLineBreak: Bool = true
     ) {
+        self.hasLineBreak = hasLineBreak
         self.containsPaymentOrIdentityData = containsPaymentOrIdentityData
         self.isEmpty = isEmpty
         self.textLength = textLength
@@ -193,7 +213,7 @@ public struct ClipboardAssessment: Sendable, Hashable, Codable {
 
     private enum CodingKeys: String, CodingKey {
         case isEmpty, textLength, containsSecret, containsSensitiveData, containsShellSyntax
-        case containsPaymentOrIdentityData
+        case containsPaymentOrIdentityData, hasLineBreak
     }
 
     /// Reads an assessment written before `containsPaymentOrIdentityData` existed as "no such data".
@@ -206,6 +226,7 @@ public struct ClipboardAssessment: Sendable, Hashable, Codable {
         self.containsShellSyntax = try container.decode(Bool.self, forKey: .containsShellSyntax)
         self.containsPaymentOrIdentityData =
             try container.decodeIfPresent(Bool.self, forKey: .containsPaymentOrIdentityData) ?? false
+        self.hasLineBreak = try container.decodeIfPresent(Bool.self, forKey: .hasLineBreak) ?? true
     }
 }
 

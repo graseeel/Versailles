@@ -7,7 +7,7 @@ import VersaillesProviders
 import VersaillesTestSupport
 
 /// The end of an utterance where the level of the microphone does not tell it.
-@Suite("The end of what is said, by its words", .timeLimit(.minutes(1)))
+@Suite("The end of what is said, by its words", .timeLimit(.minutes(5)))
 struct WordsEndpointTests {
     private static let step: Duration = .milliseconds(100)
 

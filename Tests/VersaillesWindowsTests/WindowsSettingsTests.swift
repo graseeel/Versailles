@@ -139,6 +139,7 @@ private extension SettingsLine {
         for category in ConfirmationCategory.allCases {
             read["confirm.\(category.rawValue)"] = { UserDefaultsConfirmationPreferencesStore(defaults: $0.defaults).load().asks(before: category) ? "1" : "0" }
         }
+        read["confirm.withoutShortcut"] = { UserDefaultsConfirmationPreferencesStore(defaults: $0.defaults).load().asksWithoutShortcut ? "1" : "0" }
         return read
     }()
 
@@ -157,6 +158,11 @@ private extension SettingsLine {
             await bench.settings.take("\(id)\t\(value)")
             let (after, has) = (await bench.settings.lines, Self.read.mapValues { $0(bench) })
             #expect(has == had.merging([id: value]) { $1 }, "\(id)")
+            // Asked about every time, there is nothing left to choose for what is said without the shortcut.
+            if id == "confirm.sendOrPublish" {
+                #expect(after.count == before.count - 2 && !after.contains { $0.id == "confirm.withoutShortcut" })
+                continue
+            }
             #expect(before.count == after.count && zip(before, after).allSatisfy { $0 == $1 || $0.id == id }, "\(id)")
         }
         #expect(changed == Set(Self.read.keys), "the table has what the window has")

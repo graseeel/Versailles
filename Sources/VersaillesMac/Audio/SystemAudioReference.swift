@@ -121,8 +121,10 @@ final class ReferenceRing: @unchecked Sendable {
 /// spoken reply is echo in the microphone too. Every failure is reported and leaves the microphone as it is.
 final class SystemAudioReference: @unchecked Sendable {
     struct Capture: Sendable {
-        /// Without its permission this capture opens all the same and gives only zeros.
+        /// Without its permission this capture opens all the same and gives only zeros: they are no proof of silence.
         var givesZerosWhenRefused = false
+        /// Others gave sound since the permission was asked: a refusal is no longer what zeros say.
+        var gaveSoundBefore = false
         var close: @Sendable () -> Void
     }
 
@@ -151,20 +153,29 @@ final class SystemAudioReference: @unchecked Sendable {
     }
 
     let ring = ReferenceRing()
+    /// When what it gave was silence, for the words said meanwhile.
+    let silence = PlayedSilence()
     private let driver: Driver
+    private let wordsAhead: @Sendable () -> Double
     private let lock = NSLock()
     private var generation = 0
     private var capture: Capture?
     /// Whether this capture gave anything but zeros.
     private var heard = false
 
-    init(driver: Driver) { self.driver = driver }
+    /// `wordsAhead`: what to add to the moments of the audio for the clock of `Transcript.wordTimes`.
+    init(driver: Driver, wordsAhead: @escaping @Sendable () -> Double = { 0 }) {
+        self.driver = driver
+        self.wordsAhead = wordsAhead
+    }
 
     var mayCapture: Bool { driver.mayCapture() }
     var whyNot: String { driver.whyNot() }
 
     /// Zeros so far, from a capture that gives them when it was not allowed. With nothing playing they mean nothing.
-    var maybeRefused: Bool { lock.withLock { capture?.givesZerosWhenRefused == true && !heard } }
+    var maybeRefused: Bool {
+        lock.withLock { capture?.givesZerosWhenRefused == true && capture?.gaveSoundBefore == false && !heard }
+    }
 
     /// This capture gave some sound already.
     var hasHeard: Bool { lock.withLock { heard } }
@@ -181,6 +192,7 @@ final class SystemAudioReference: @unchecked Sendable {
         let current = lock.withLock { () -> Int in
             generation += 1
             heard = false
+            silence.captureBegan()
             return generation
         }
         ring.clear()
@@ -192,8 +204,14 @@ final class SystemAudioReference: @unchecked Sendable {
                     guard let self, isCurrent(current), let (audio, time) = converter.convert(buffer, at: time)
                     else { return }
                     guard let samples = audio.floatChannelData else { return }
+                    let frames = Int(audio.frameLength), start = time + wordsAhead()
+                    let loudest = PlayedSilence.loudest([UnsafePointer(samples[0]), UnsafePointer(samples[1])], frames: frames)
                     listen(to: audio, of: current)
-                    ring.write(left: samples[0], right: samples[1], frames: Int(audio.frameLength), at: time)
+                    lock.withLock {
+                        guard generation == current else { return }
+                        silence.captured(loudest, from: start, to: start + Double(frames) / ReferenceRing.sampleRate)
+                    }
+                    ring.write(left: samples[0], right: samples[1], frames: frames, at: time)
                     onEvent(.audio)
                 }, { [weak self] reason in
                     guard let self, isCurrent(current) else { return }
@@ -202,6 +220,7 @@ final class SystemAudioReference: @unchecked Sendable {
                 let kept = lock.withLock { () -> Bool in
                     guard generation == current else { return false }
                     capture = opened
+                    if !opened.givesZerosWhenRefused { silence.zerosAreSilence() }
                     return true
                 }
                 // Given up while it was opening.
@@ -290,10 +309,7 @@ extension SystemAudioReference.Driver {
             mayCapture: { permission.mayCapture },
             whyNot: { permission.whyNot },
             prepare: {},
-            open: { onAudio, onStop in
-                guard permission.mayCapture else { throw VersaillesError.permissionDenied(.screenRecording) }
-                return try await SystemAudioTap.capture(onAudio: onAudio, onStop: onStop)
-            },
+            open: { onAudio, onStop in try await permission.capture(onAudio: onAudio, onStop: onStop) },
             refused: { permission.refused() })
     }
 }

@@ -82,8 +82,7 @@ public struct ItemQuestion: Sendable {
     /// The one by `name`; when nobody has it, the one whose name sounds the same, by the rule of a whole request ("David" for
     /// "Davi"). `isLoose`: only the first name or all of it, since any other word of a name is also a word of a talk.
     private func one(called name: [String], isLoose: Bool) -> ItemButtonFinder.Item? {
-        // With no author, what opens a post is its text. A product and an email are called by theirs.
-        let named = items.filter { $0.isPerson || [.product, .email].contains(request.thing) }.filter { item in
+        let named = items.filter { Self.hasAName($0, in: request) }.filter { item in
             guard isLoose else { return true }
             let own = ItemButtonWords.words(item.name).filter { !["o", "a", "os", "as", "do", "da", "de", "dos", "das", "the", "of"].contains($0) }
             guard name.count == 1, let first = own.first else { return name.count == own.count }
@@ -96,8 +95,27 @@ public struct ItemQuestion: Sendable {
         return theirs.count == 1 ? theirs[0] : nil
     }
 
+    /// With no author, what opens a post is its text. A product and an email are called by theirs.
+    private static func hasAName(_ item: ItemButtonFinder.Item, in request: ItemRequest) -> Bool {
+        item.isPerson || [.product, .email].contains(request.thing)
+    }
+
+    /// Whether `item` is called what `request` says, and does not only have the word in its text.
+    static func names(_ item: ItemButtonFinder.Item, in request: ItemRequest) -> Bool {
+        request.which.name.map { hasAName(item, in: request) && item.isCalled($0) } == true
+    }
+
     /// Whether words heard by the open microphone, with no name, answer it.
     public func isAnswered(by text: String) -> Bool { reply(to: text, isOpen: true) != nil }
+
+    /// Whether words said after the name answer it. A comma opens them when there was a pause after it. With none, "Versailles não…",
+    /// "Versailles de cima…" and "Versailles este ano…" go on about the name.
+    func isAnswered(byName words: String) -> Bool {
+        guard reply(to: words, isOpen: false) != nil else { return false }
+        if words.hasPrefix(",") { return true }
+        if case .loosely? = ItemAnswer.read(words, for: request.action, isOpen: false) { return false }
+        return CalledByName.reading(of: words, paused: false) != .about
+    }
 
     /// Whether `screen` is still the page of the question.
     func isAbout(_ screen: AccessibilitySnapshot) -> Bool {
@@ -124,6 +142,8 @@ struct ItemAnswered: Sendable {
     let reply: ItemQuestion.Reply
     /// As it was heard: a request like any other when the page is no longer the one asked about.
     let heard: Transcript
+    /// The assistant's name came before it, so it is for nobody else in the room.
+    var isNamed = false
 
     /// The request asked about, as said by who answered. Who counts for the safety gate is `speaker(_:)`.
     var transcript: Transcript {
@@ -134,10 +154,10 @@ struct ItemAnswered: Sendable {
     }
 
     /// `answering`: who may have said the answer. A name alone or "esse", in an open microphone, may have been said to anybody:
-    /// what other people will see is then asked about.
+    /// what other people will see is then asked about, whatever was chosen in Ajustes. The assistant's name before it changes nothing of that.
     func speaker(_ answering: RequestSpeaker) -> RequestSpeaker {
         let asked = answering.lessTrusted(question.speaker)
-        guard heard.origin == .openMicrophone, case .loosely? = ItemAnswer.read(heard.text, for: question.request.action, isOpen: true) else { return asked }
-        return asked.lessTrusted(.anyone)
+        guard heard.origin == .openMicrophone, case .loosely? = ItemAnswer.read(heard.text, for: question.request.action, isOpen: false) else { return asked }
+        return asked.lessTrusted(.overheard)
     }
 }

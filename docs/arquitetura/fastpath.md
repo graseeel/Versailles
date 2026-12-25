@@ -76,9 +76,31 @@ Não-endereçado (conversa paralela, TV, terceiros), sinais que o corpus exercit
 
 - o verbo só se diz de uma tela ("clica", "digita", "descurte"), ou é um verbo do dia a dia dito de algo de uma página ("curte este post", "escolhe a segunda opção"; "curte a praia" e "escolhe logo" não);
 - quem é chamado no fim não faz parte do pedido: "fecha a porta, pessoal" chama alguém, "plano pessoal" e "a mais cara" não;
+- é um comentário ditado num item claro ("comenta nesse post: você arrasou"): o que vem depois do item é para quem lê o comentário e não diz com quem se fala. "Comenta nesse post, gente" chama alguém;
+- pede para deixar de seguir e mais nada: "para de seguir a Ana Luz". "Para de seguir ela" se diz a quem está na sala;
 - a regra de texto recusou, mas o que foi dito está escrito em algo que se clica na janela da frente (`NamedInFront`). A tela só é lida neste Mac, em silêncio ou com a voz medida como de alguém na sala, por no máximo 250 ms; depois disso vale a regra de texto.
 
 Os verbos novos ficam em `CalledByName.pageOrders`, fora de `imperatives`, que o portão de segurança também lê.
+
+**Logo depois de uma troca (24/12/2026, `RecentConversation.mayGoOn`).** "Alinha à direita" e "que horas abre?" não dizem para quem são, e dependem do que acabou de ser feito. Por isso uma fala recusada acima ainda vai ao modelo, com a última troca e o que há na janela da frente, quando:
+
+- veio até 25 s depois do fim da última troca (ação, pergunta ou resposta) e tem até 10 palavras;
+- o Mac estava em silêncio, ou a voz foi medida como de alguém na sala;
+- não é claramente para alguém de lá (`OpenMicrophoneFilter.isForTheRoom`): parente, coisa da casa, corpo, "você", "a gente", quem é chamado, recado para "ele" ou "ela". Depois de uma troca sobre mensagem ou e-mail, o recado é para o app escrever;
+- não é uma parada sozinha ("para", "chega", "cancela isso", "pode parar", `StopPhrases.onlyStops`): sem nada rodando não há o que parar, e isso nunca vira turno do modelo. "Pode cancelar" e "chega mais" dizem mais que isso, e vão;
+- não tem segredo nem nome de documento ou de conta do banco ("CPF", "minha identidade", "driver's license", "SSN", "agência e conta"), com o número em algarismos ou por extenso;
+- não é só conversa ("valeu", "ah, oi!", "nossa, que incrível!"), e não é um som, um "sim" ou um "não" solto, a não ser depois de uma pergunta;
+- na frente não há gerenciador de senhas, campo de senha em foco, Terminal, nem página de banco ou de compra. Isso quem vê é a sessão, antes de chamar o modelo: termina em silêncio e esquece a última troca. Um pedido que acaba num desses lugares também não deixa troca para continuar.
+
+O modelo tem uma saída a mais, `not-for-me`, que termina em silêncio. Também terminam em silêncio a conversa fiada, o "não sei" e o "não consigo" dele, e uma resposta falada a quem não perguntou nada. Para essas falas não há gramática local, resposta pronta, rascunho, busca na web nem movimento do mouse. Duas recusas seguidas do modelo fecham esse modo até a próxima troca.
+
+Ele tem 3 s para a primeira linha (`TextModelWaitLimits.firstLineInDoubt`); passou, silêncio. Falha de rede, resposta que não veio e alguém que chamou no meio não contam como recusa.
+
+Até o modelo aceitar, nada aparece, e uma resposta que já estava na tela fica como está. A escuta do nome continua: "Versailles, abre o Safari", ou o atalho, larga a dúvida e é atendido na hora ([`contratos.md`](contratos.md) §6.1). "Deixa pra lá", "esquece" e "mudei de ideia" também a largam (`RequestRefusal.isRefusal`); sem dúvida nenhuma no modelo, são palavras como as outras.
+
+A imagem da tela não vai junto: ela mostra também o que está ao lado da janela da frente. Vai só a lista de elementos dessa janela. Depois que o modelo aceita, as rodadas seguintes levam a imagem, como em qualquer pedido.
+
+Como nada mostra que a fala está sendo julgada, a pessoa segue trabalhando. Quando o modelo aceita, a janela da frente é olhada uma vez, e se não é mais a mesma (outro app, outra janela, outra aba) a fala é largada em silêncio. Vale a identidade da janela e da aba; só sem elas vale o título, sem a contagem e sem a hora que ele traz (`FrontWindow`).
 
 ## 2. Parar e pausar (pt-BR e en)
 
@@ -96,8 +118,23 @@ Notas:
 
 - **"never mind"** em inglês é ambíguo (pode ser "esquece o que eu disse" = cancelar o pedido, ou só encerrar a conversa). Tratamos como **parar** quando há trabalho em curso e como fechar a sessão quando não há — nunca como comando novo.
 - **"espera"** sozinho para e pausa; "espera, abre o Safari" (pausa + comando novo) é tratado como parar o anterior e **ignorar** o resto do enunciado neste turno — o comando novo, se a pessoa ainda quiser, ela repete. Parar é atômico: não se executa metade de um enunciado de parada.
+- **"Para de seguir a Ana Luz"** e "stop following this account" não param nada: pedem para deixar de seguir (§3.8), em qualquer origem. "Para de seguir" sozinho, "para de rolar" e "para de me seguir" param. Se o que está em andamento é seguir aquela mesma pessoa, a frase é a parada dele. O nome se reconhece pela maiúscula. Digitado sem ela ("para de seguir a ana luz"), só é pedido quando não há nada para parar: "para de seguir os links" se escreve igual.
 - A parada **fecha a sessão** (§1.2)? Não por padrão: parar o trabalho não é o mesmo que dispensar o agente. "para" interrompe a ação e mantém a sessão aberta (a pessoa pode dizer "continua" ou repetir); "chega" / "pode parar" / "stop" com o agente ocioso fecha a sessão. O match de parada emite `AgentEvent.interrupted(.voice)` (`contratos.md` §4) e o ciclo decide o destino da sessão.
 - **Falsos positivos a evitar** (o corpus inclui): "para onde fica o café?" (para = preposição), "espera ele responder" (espera = aguarda alguém, dirigido a terceiro), citação ("ele disse 'para!'") — nenhuma dessas é parada. A regra exige posição de verbo no início do enunciado (ou após o marcador de turno) e, idealmente, que o agente esteja trabalhando; com o agente ocioso e sem sessão, "para" só fecha a sessão se já houver sessão aberta.
+
+**"Pode cancelar" e o que vem depois de "chega" (24/12/2026, `StopPhrases`).** As mesmas palavras param um pedido ou pedem algo, conforme haja um pedido entregue, rodando ou na fila:
+
+| Fala | Com um pedido em andamento | Sem nada em andamento |
+|---|---|---|
+| "pode cancelar", "você pode cancelar isso?", "can you cancel it?" | para | pedido, com o nome ou o atalho (pode haver um "Cancelar" na tela); nada, sem o nome ou logo depois do último passo |
+| "chega de rolar", "chega mais perto", "enough of the ads" | para | pedido, com o nome ou o atalho; nada, na sala |
+| "chega, para a música", "enough, stop the music" | para e faz o resto | faz o resto |
+| "chega, já entendi", "enough, I got it" | para | nada |
+
+- Depois de "chega", só pede algo o que abre com verbo de ordem, "mais" com um lugar ou "de" com uma coisa. `LeadWords` só tira "chega" e "enough" antes de uma ordem: "chega de tela cheia" nunca vira "tela cheia".
+- "Cancela a reunião das três" diz o que cancelar: é um pedido, na vez dele.
+- O nome, antes ou depois, conta como chamada e não muda a tabela: "Versailles, pode cancelar" e "pode cancelar, Versailles" param o que está em andamento.
+- Na fala ao vivo (`LiveSpeechCoordinator`), a parada passa na frente da fila na pausa, no meio e no fim da fala, e o que vem depois dela é feito. Na conversa aberta cada frase é lida sozinha, e o painel diz que há algo em andamento (`hasRequestRunning`).
 
 **Convenção das paradas no corpus** (19/12/2026): paradas têm `"route": "local"` e `"expected": []` — não mais `"ignore"`/`null`. A parada é uma decisão **local** (nenhum modelo, nenhuma rede) e `stop=true` já carrega toda a semântica da interrupção; a lista vazia diz apenas que não há **linha canônica** a executar — interromper é o efeito, via `AgentEvent.interrupted(.voice)` (`contratos.md` §4), que o ciclo emite a partir do sinal `stop`. Isso mantém um invariante simples para os testes: `route == "local"` ⇔ decidido localmente, e `expected == actions.map(\.line)` — vazio nas paradas, uma linha nos comandos. A parada fecha a sessão ou não conforme a nota de sessão acima; isso é decisão do ciclo, não da rota.
 
@@ -119,6 +156,8 @@ open Spotify             → open "Spotify"
 
 - O objeto é resolvido pela tabela de apelidos (§4); sem apelido conhecido, o FastPath usa o nome falado como está (`open "nome falado"`) **somente** se houver um app instalado correspondente — a conferência com os apps instalados é do `ApplicationController.open` (`contratos.md` §6); se não existir, o FastPath **não** adivinha: `decision`.
 - Sem wake word e sem sessão, "abre o Safari" dito a outra pessoa é conversa paralela — §1.3 decide antes da gramática.
+- "Abre o maior", "open the red one" apontam algo da tela → `decision`. Um app ou um site conhecido que se chama assim inteiro ("abre o Melhor Frete") abre na hora.
+- "Esconde o Terminal" traz o app e aperta `cmd+h`, se ele está aberto. Com outro app na frente, uma aba, um painel ou um título de seção à vista com esse nome pode ser o que a pessoa quer: quem decide é o modelo. "Esconde o app Terminal" é sempre o app.
 
 ### 3.2 Abrir site ou URL
 
@@ -130,6 +169,7 @@ open https://exemplo.com/news → open-url https://exemplo.com/news
 
 - Domínio falado sem esquema ganha `https://`. URL com esquema já presente é preservada.
 - "o site da/do/de X", "a página da/do X", "the X website", "X's site": site pelo nome (lista de sites e histórico), nunca o app de mesmo nome. Sem endereço conhecido ("abre o site do banco") → `planner`, com a tela, nunca a escolha de um item; o FastPath não inventa URL.
+- Pesquisa sem site (`SearchSites`, `WebSearchRouting`): "pesquisa", "googla", "search for" e "look up" abrem a busca na hora, em qualquer página. "Procura", "busca" e "find" também se dizem do que está na frente: numa página com campo de busca à vista, decide o modelo. "Nesta página", "neste site" e "nesta loja" ficam na página.
 
 ### 3.3 Navegação de página (scroll, abas, voltar, zoom)
 
@@ -162,6 +202,7 @@ Comandos cujo alvo a fala nomeia (nunca vão para a escolha de um item da tela):
 | vai para o fim, o final da página / desce até o fim / go to the bottom | `press cmd+down` |
 | abre a pasta Downloads / Documentos / Mesa / Aplicativos / open the X folder | abre o Finder e usa o atalho do menu Ir (`⌥⌘L`, `⇧⌘O`, `⇧⌘D`, `⇧⌘A`); Imagens e outras pastas → `planner` |
 
+- "Avança" e "go forward" são `press cmd+]`, a não ser que a pessoa veja um botão que continua ("Continuar", "Próximo passo", "Next"). Se só um conta, está à vista e o nome dele é só isso, é o clique nele, o mesmo passo de "clica em continuar", que o portão julga do mesmo jeito. Com dois, com um nome que diz mais ("Continuar com Google") ou com o botão de um formulário fora da vista, decide o modelo. Depois que o modelo leu alguma tela, num pagamento ou numa conversa o portão pode perguntar em "avança" o que não pergunta em "clica em continuar": só a segunda diz o nome do botão. Não contam o que está fora da parte visível, a barra do navegador, nome com tecla ("Próximo (SHIFT+n)"), "Próximo post", link que só diz "Próximo" e nada quando há um tocador à vista (`VisibleWindow`, `PlayerOnScreen`).
 - No Finder (ou sem saber qual é o app da frente), topo e fim são `press home` e `press end`: ali Cmd+↓ abriria o item selecionado.
 - "fecha o aviso / a mensagem / o menu / isso" continua sendo da tela (`decision`).
 - Com "fecha"/"close", só um nome que o catálogo resolve fecha um app; o nome "de ouvido" vale apenas com "sai", "encerra" e "quit" (e para voltar), e só para um app rodando.
@@ -177,6 +218,21 @@ escreve olá mundo        → type "olá mundo"
 
 - Combinação falada ("cmd t", "command shift p") é parseada pela gramática de teclas: modificadores conhecidos (`cmd/command/comando`, `shift`, `option/alt`, `control/ctrl`, `fn/function`) + uma tecla. Sem modificador e sem tecla conhecida → `decision`.
 - `digita/escreve "…"` preserva o texto **literal** entre aspas (ou o restante da frase) na linha `type "…"`; aspas internas são escapadas no formato canônico (`\"`), conforme a ida-e-volta de §3.1. Sem destino (`@e7`), o texto vai para o elemento focado — o `typeText(text, into:)` de §3 aceita `into: nil`. Pedir para digitar **num campo nomeado** ("digita x no campo de busca") exige mira → `decision` (o provedor escolhe o elemento; o FastPath não mira).
+- **Pedido sobre um texto** (`WritingRequest`, lido por `FastPathEngine.writing(in:afterText:)`): "escreva nas notas", "põe isso aqui" e "escreve outra versão" dizem onde ou o que escrever. Nunca são digitados como estão → `planner`.
+  - São quatro tipos: texto novo (`compose`), pôr num lugar o texto que já existe (`put`), refazer (`remake`) e continuar (`goOn`).
+  - As palavras são de classes fechadas, e a frase inteira tem de caber nelas: "escreve nas notas de rodapé" e "escreva aqui jaz o rei" continuam ditado.
+  - O que se diz de qualquer coisa ("maior", "continua", "põe aqui") só é lido assim quando a troca de antes deixou um texto (`afterText`).
+  - Quando o pedido nomeia um texto que já existe ("o texto da página"), a leitura diz qual (`pointed`) e o que conta dele (`told`). Quando não nomeia, diz se as palavras também são de um vídeo ou de uma página (`mayBeOf`). "Não escreve isso" não é pedido; "não, mais curto" é.
+  - `isWhole` é falso quando as palavras não bastam para escrever: o que elas pedem tem de ser lido antes ("uma lista dos e-mails", "com os dados da página"), ou pedem mais que escrever ("… e envia").
+  - Uma ordem sobre o texto nunca vira o texto (`isOrderToWrite`): "escreve mais", "escreve de novo", "escreve melhor", "write it again" e, em inglês, "type more" e "type it again". Continuam ditado "digita mais", "escreve mais amor" e o que vem depois de dois-pontos ou entre aspas ("escreve: mais").
+  - `isOfAText`: as palavras só se dizem de um texto, então valem para o que a pessoa tem no campo mesmo sem um texto do app antes. "Maior" e "mais claro" também se dizem da letra e da tela, e ficam de fora.
+  - O que está errado num texto vale pelo texto: "corrige os erros", "revisa a ortografia do resumo", "fix the typos" e "proofread it" são lidos como "corrige o texto", ou como o texto que vem depois. "Arruma", "ajeita" e "conserta" só com um texto nomeado: "arruma a mesa" fica de fora.
+  - `isOfAPart`: "troca o título pra Maré", "apaga a última linha", "tira o emoji", "troca amanhã por sexta", "não é equipe, é fornecedores" mudam uma parte e mais nada. As palavras do título e as que trocam são dadas, então podem ser "reunião" ou "agenda"; com outra ordem depois ("… e depois salva"), o pedido não é inteiro. "Apaga a luz", "a linha do tempo" e "título em negrito" ficam de fora. "Não, melhor amanhã cedo" só vale logo depois de um texto.
+  - "O próximo parágrafo" e "the second stanza", com um verbo de escrever ou fazer, continuam o texto. "Refaz o primeiro parágrafo" refaz.
+  - "E faz", "re faz" e "re do", sozinhos e logo depois de um texto, são "refaz" ouvido errado (`meant`).
+  - O que fazer com o pedido é com o ciclo ([`ciclo.md`](ciclo.md) §2).
+- **O que se dita e o que se escreve** (`WordsToWrite`). "Escreve que eu ligo mais tarde" digita "Eu ligo mais tarde"; "que pena", "que horas são?" e "that story" ficam inteiros. Sinal dito pelo nome vira o sinal ("vírgula", "ponto final", "nova linha", "question mark"), numa lista fechada. "Dois pontos", "colon" e "period" também são coisas: só valem entre pausas. Aspas, só em par. "Uma vírgula", "nova linha de produtos" e o que está entre aspas ficam como foram ditos.
+- O nome do app num texto ditado sai como se escreve ("enviado do Versalhes" → "enviado do Versailles"). O lugar continua: "Palácio de Versalhes" (`SpokenName.written(in:)`).
 
 ### 3.5 Clicar em "rótulo" no snapshot AX atual
 
@@ -186,7 +242,7 @@ clica no botão Salvar    → click @e7
 click on Send            → click @e12
 ```
 
-- A correspondência é **textual e local**: o rótulo falado é normalizado (§4) e comparado com `title`/`label`/`placeholder` de cada `ScreenElement` do `AccessibilitySnapshot` atual (`contratos.md` §3). Só elementos **clicáveis** (`AXPress` nas ações, `isEnabled`) contam.
+- A correspondência é **textual e local**: o rótulo falado é normalizado (§4) e comparado com `title`/`label`/`placeholder` de cada `ScreenElement` do `AccessibilitySnapshot` atual (`contratos.md` §3). Só elementos **clicáveis** contam: habilitados (`isEnabled`) e com `AXPress` nas ações, ou um controle que se clica (`ScreenElement.isPressable`: botão, link, caixa de marcar, aba…) com posição conhecida. Um navegador que acabou de acordar mostra os botões sem `AXPress` por uns 2 s.
 - **Exatamente uma** correspondência → `click @eN`. **Zero** → `decision` (o provedor escolhe por semântica, §5). **Duas ou mais** (ex.: dois "OK", um no alerta e um atrás dele) → `decision` — o FastPath nunca desempata por ordem no snapshot.
 - Correspondência "normalizada" = igualdade após §4 (minúsculas, sem acentos, espaços colapsados, artigo removido). Correspondência parcial/fuzzy ("clica no enviar" para "Send") **não** é local: vai para `decision`.
 - Variante sem "em": "clica em Voltar" e "clica Voltar" são a mesma regra. Clicar "no botão de fechar da janela" (descrição em vez de rótulo) é mira por descrição → `decision`.
@@ -224,21 +280,69 @@ Mapeamento dos cliques locais do corpus: nas fixtures pt, `Enviar=e12`, `Salvar=
 - **Sem nome de site.** O `ItemButtonFinder` (Runtime) junta cada botão ao item em que ele está: o artigo, a linha ou o item de lista mais próximo, ou o menor grupo que se repete ao lado de outros com o mesmo botão.
 - **"Esse"**, nesta ordem: o item de que a página trata, o único inteiro à vista, o que está sob o mouse, o que está no meio. O meio não vale para repostar nem comentar.
 - **Dúvida** vira pergunta ("Qual: o de Ana Luz ou o de Bento Reis?"), com os nomes na ordem da tela. Sem botão, o pedido vai ao modelo.
+- **À vista.** "Esse" aparece mais de 15% na página, mesmo quando é o único item lido. O botão da própria página (seguir o canal, dar estrela no repositório) vale fora da vista, se a página foi lida inteira.
+- **Página lida pela metade** (`truncated`). Repostar e comentar leem a tela mais uma vez quando o item pedido pode estar no que faltou (`ItemButtonFinder.mayBeAnother`): abaixo do último item lido sobra lugar à vista, e nem a posição dita, nem o mouse, nem o assunto da página dizem qual é. Se a leitura sai cortada de novo, o app pergunta uma vez antes de publicar, também quando quem escolhe o botão é o modelo. Num comentário em que já o primeiro clique pergunta, a pergunta mostra o autor e o texto, e o sim vale para publicar aquele texto naquele item. Com um rascunho ou um diálogo à vista, abrir e publicar são duas perguntas. Página lida inteira não ganha pergunta nem leitura.
+- **O item que o modelo escolheu.** Se a pessoa disse um nome e o botão que o modelo quer apertar é do item de outra pessoa, o app pergunta de quem é antes: "Repostar o post de Bento Reis?". Vale para o que outras pessoas veem (`ItemRequest.Action.isSeenByOthers`): repostar, comentar, responder e seguir. Curtir e salvar não perguntam.
+  - Não pergunta quando o nome confere, escrito igual ou pelo som, nem quando a palavra dita está no texto do item: "o post da receita" é o que fala de receita (`ItemButtonFinder.isAnothers`). Um nome que o texto só cita ou agradece não faz do post um post dela (`WrittenName`).
+  - "Esse post", "o segundo post", "o post que fala de bolo" e "o post de hoje" não dizem de quem é e seguem como antes.
+  - Vale também na frase que só o modelo lê: "curte e reposta o post da Ana", "dá RT no último post da Ana", "comenta que lindo no post da Ana" (`ItemRequest.mention`). Aí só pergunta se o autor do item é conhecido. O texto ditado não conta: "comenta que amei a foto da Ana" não diz onde comentar.
+  - O clique do modelo por posição na imagem passa pela mesma pergunta, com o item que está debaixo do ponto. Rolar a página com o mouse em cima do botão não pergunta.
+- **O sim vale para o item da pergunta.** Depois do sim, a tela é lida de novo e o botão apertado é o do mesmo item nessa leitura (`ItemFlow.buttonAskedAbout`), mesmo que a página tenha rolado ou a contagem tenha mudado. Se o item saiu da tela, se o botão agora mostra outro preço ou se o texto da resposta mudou, nada é clicado e o app diz o que houve. Pedido sem pergunta não ganha essa leitura.
+- **O sim nas palavras do pedido.** Com "Repostar o post de Bento Reis?" na tela, "pode repostar", "dá RT" e "yes, retweet it" respondem (`ItemRequest.saidBack`, `ItemAct`). Nunca viram um pedido sobre o post que estiver na frente, nem quando o tempo acaba enquanto a pessoa fala. Quem pode aprovar assim está em [`politica-safetygate.md`](../seguranca/politica-safetygate.md) §6.3.
+  - "Reposta esse post" pode ser o da pergunta ou outro: a pergunta fica na tela, com a dica de como responder.
+  - Quando é o modelo que aperta o botão de repostar ou comentar para esse mesmo pedido, a pergunta também diz de quem é o item, e responde-se do mesmo jeito. No de seguir, só quando é outra pessoa. Se o botão de seguir pode cobrar, fica a pergunta da trava, com o que está escrito nele.
+  - Se a pergunta só diz o botão, como na escolha de um menu, valem as respostas de qualquer pergunta, e o ato dito não começa outro pedido: ela fica na tela.
+  - "Não, o da Ana" recusa e faz o mesmo com o da Ana, como se ela tivesse sido escolhida em "Qual deles?": conta o menos confiável entre quem pediu e quem respondeu, e a trava pergunta de novo.
+  - Sem "do", "da", "by" ou "'s", a palavra depois do "não" só escolhe outro item se for o nome de quem o escreveu: "não, Ana" escolhe, "não, foguete" não. "Não, o do foguete" escolhe.
+  - "Não, obrigado", "não reposta", "não, outro" e "no, thanks" só recusam (`ItemAct.isRefused`).
+  - Quem pediu pelo nome do app corrige do mesmo jeito: "Versailles, não, o da Ana", "Versailles, não reposta" (`ItemAct.isCorrected`). "Versailles, não, o jogo acabou" não faz nada, e a pergunta fica.
+  - Fala que ninguém sabe para quem é (`GoingOn.perhaps`) não escolhe outro item.
+- **O que foi publicado.** O botão que envia a resposta é o do campo dela, dentro do item ou do diálogo, e só quando não há outro texto escrito ali. O app só diz que respondeu quando leu a página inteira, o item continua nela e o texto saiu do campo. Senão, diz que não viu acontecer.
+- **O mesmo item depois do clique** é o que ainda diz o que dizia (`ItemContent.goesOn`), e não o que ficou no lugar dele. O que a página acrescenta ("Você repostou"), troca no botão ou tira ("Nenhum comentário ainda") não faz dele outro.
 - **A resposta curta** continua o pedido: "o do Bento", "Bento", "o segundo", "o último", "o de cima", "o do meio", "o de baixo", "esse" com o mouse em cima, "Bento's", "the top one". O `ItemAnswer` (Core) lê a frase inteira, e o nome tem de ser de um dos itens da pergunta, igual ou, se ninguém tem o nome igual, pelo som ("o do David" para "Davi", com a regra do pedido inteiro): "o do vizinho" e "o Bento chegou" não escolhem nada.
-  - A pergunta (`ItemQuestion`, guardada no `RecentRequest`) vale 30 s e uma resposta, só na memória. Some com outro pedido, com "cancela", "deixa" ou "nenhum", quando a pessoa encerra a conversa e quando a tela é bloqueada. Se a janela aberta apenas acaba, ela continua valendo para o atalho.
+  - A pergunta (`ItemQuestion`, guardada no `RecentRequest`) vale 30 s e uma resposta, só na memória. Some com outro pedido, com "cancela", "deixa" ou "nenhum", quando a pessoa encerra a conversa e quando a tela é bloqueada. Se a janela aberta apenas acaba, ela continua valendo para o atalho. Numa página de banco ou de pagamento ela vale do mesmo jeito, embora nada do que foi dito ali fique guardado.
   - A resposta só diz **qual**. O que fazer e o texto são os do pedido guardado, e `Transcript.origin`, `conversation` e `measured` são os da resposta. Para a trava, conta o menos confiável entre quem pediu e quem respondeu (`RequestSpeaker.lessTrusted`): pedir em duas vezes nunca é mais fácil do que pedir de uma vez.
   - **Conversa não responde.** Agradecimento, elogio, saudação (`SmallTalk.isTalk`) e pausa nunca são o nome de um autor, mesmo que ele se chame "Bom Dia Brasil". O nome é o do autor: palavra do texto do post não serve. Produto e e-mail são chamados pelo título.
-  - **Nome solto** no microfone aberto ("Caio", "a luz", sem "do", "by" ou "'s") só vale se for o primeiro nome ou o nome inteiro. Ele e "esse" sozinho contam para a trava como `.anyone`, no máximo: repostar, comentar e seguir perguntam uma vez.
+  - **Nome solto** no microfone aberto ("Caio", "a luz", sem "do", "by" ou "'s") só vale se for o primeiro nome ou o nome inteiro. Ele e "esse" sozinho contam para a trava como `.overheard`, no máximo: repostar, comentar e seguir perguntam uma vez, também com o ajuste desligado.
   - **"Para", "pare", "pausa" e "stop"** encerram a pergunta e fazem o que fariam sem ela.
+  - **Com o nome do app antes** ("Versailles, o do Caio") vale o mesmo, também com a janela já fechada. Sem pausa depois do nome, um nome solto não responde ("Versailles Caio"). Dizer o nome do app não aumenta a confiança em quem falou.
+  - **Quem digitou** fica com o campo aberto para responder.
   - No microfone aberto, ela passa em silêncio ou com a voz medida como de alguém na sala. Com som sem medida, não.
   - A tela é lida outra vez. Em outro app ou outra página, a pergunta não vale mais. Na mesma página, o item tem de ser o mesmo (`ItemButtonFinder.still`): o mesmo autor e o texto idêntico, com os números, sem a hora do post e as contagens da barra (`ItemContent`). Se nenhum é idêntico, vale o que está no mesmo lugar e só difere no que a página escreve, como "Mostrar mais". Se saiu, o app diz isso e não escolhe outro.
-- **Já feito** não é clicado de novo, porque desfaria.
+- **O botão da própria página** (o do cabeçalho de um perfil, o do vídeo) não está em lista nenhuma, e ao lado costuma haver uma: quem mais seguir, os comentários. Ele é achado de novo a cada leitura, mesmo que a lista apareça ou suma com o clique. Dito o nome inteiro, vale o dono da página, mesmo que outra pessoa com esse nome esteja na lista. Um pedaço do nome que serve aos dois vira pergunta.
+- **Já feito** não é clicado de novo, porque desfaria. "1.234 seguindo" e "Seguindo 1.234" são contagens, e o "Seguindo" do menu do site (`AXLandmarkNavigation`) é uma página: nenhum deles diz que a pessoa já segue. "Seguindo @360" e "Following 50 Cent" são nomes. Numa página lida pela metade, o app diz de quem é o que ele viu: "Você já repostou o post de Ana Luz. Pode haver outro."
+- **Seguir não paga** (`PaidFollow`, Core). O botão que segue e cobra não é clicado: tem valor ("Subscribe · $4.99/month"), outro verbo de pagar ("Inscrever-se e pagar") ou um meio de pagar ("Subscribe with PayPal"). Conta o rótulo inteiro, com o que vem depois de "·", o título, o valor e a ajuda. Conta também "Inscrever-se" sozinho num diálogo que mostra um preço por mês.
+  - Se é o único, a pílula diz que é pago, com o rótulo, e nenhum modelo é chamado. "Clica em…" e o nome dele continua valendo, com as regras de pagar.
+  - Ao lado de "Seguir", vale o grátis. Ao lado de "Seguindo", a resposta é que a pessoa já segue. Um grátis e um pago em partes diferentes da página, ou com um texto entre eles, podem ser de duas pessoas. Só contam como de uma quando dizem o mesmo nome, ou quando o título da página diz de quem ela é. Senão, o modelo lê.
+  - Quem é seguido pode ter nome de preço ou de meio de pagar: "Follow 50 Cent", "Follow PayPal" e "Seguir · 1.234 seguidores" continuam um clique.
+- **Seguir não é assinar.** Se a página tem um botão que diz só "Seguir" ou "Seguindo", "segue" nunca aperta "Subscribe" nem "Inscrever-se", mesmo sem preço no rótulo: costuma ser uma assinatura.
+  - Eles guardam o lugar: "segue o segundo perfil" não pula para o terceiro. Se o de quem foi pedido só diz "Subscribe", a pílula mostra o rótulo e avisa que pode ser pago.
+  - "Inscrito" não diz que a pessoa já segue, e "deixa de seguir" não cancela a inscrição.
+  - Sem nenhum botão que diga só "Seguir", "Inscrever-se" é como a página chama o seguir, e continua um clique. Não contam como botão de seguir a aba "Seguindo", o link que abre a lista de quem se segue e "Follow us on…".
+  - Quem diz "se inscreve" ou "subscribe" quer o outro botão (`ItemRequest.subscribes`).
 - **Texto do comentário:** só o que foi ditado: o que vem depois do item ("comenta nesse post, que lindo"), depois de dois-pontos, entre aspas ou depois de "dizendo", "escrevendo", "com", "saying". "Comenta que eu adorei", "comenta elogiando a foto" e "comenta uma piada" pedem um texto novo e vão ao modelo.
 - **"Comenta nesse post" e uma pausa:** `SpokenSentence.isComplete` é falso, e a escuta espera o resto. Se nada vier, a resposta é uma dica de como pedir.
 - **Nome do app no comentário:** `SpokenName.written(in:)` corrige "usando Versalhes" e deixa "fui a Versalhes".
 - **Palavras trocadas pelo reconhecedor:** "o posto do Davi", "curtiu o primeiro post", "retweita". "Discute esse post" só é descurtir se o item já está curtido (`isGuess`).
+- **Chamado pelo nome**, o pedido abre nas duas línguas: "follow Ana Luz", "like Ana's video", "se inscreve nesse canal". Um palpite (`isGuess`) ou o passado ("curtiu o vídeo da Ana") não abrem: o nome do app é também o de um lugar, e isso pode ser notícia.
 - **"Salva", "salva isso" e "salva o arquivo"** não são de item.
 - **Microfone aberto com som no Mac:** `onlyMovesTheScreen` é falso para item. Vídeo pede curtida o tempo todo.
+
+### 3.9 Um item novo e o app que o faz
+
+"Cria uma nota com o título X e escreve um poema", com qualquer app na frente. O ⌘N só serve no app que faz aquele tipo de item, então o ciclo decide o lugar antes de apertar. O `ItemApplications` (Core) é a única tabela: quais apps fazem nota, documento, arquivo de texto, planilha e apresentação, por identificador, na ordem em que são tentados. App novo é uma linha nova.
+
+- **Na frente mesmo**, se a tabela ou o menu do ⌘N diz que ele faz o tipo. Um app que ninguém conhece, com um menu que não diz nada, recebe o ⌘N como sempre.
+- **Na página da frente**, se ela mostra um botão que cria aquele tipo ("Nova nota", "New page"). O `NewItemButton` lê o rótulo inteiro, com palavras de listas fechadas, e nunca o site. Vai ao modelo, com o recado de fazer ali. Página suspeita não conta.
+- **Em outro app** (`NewItemPlace`, Runtime), nesta ordem: um já aberto que faz o tipo, o usado por último primeiro (150 ms ao todo para ler os menus); o do macOS ou da Apple; outro da tabela que esteja instalado. Ele é aberto por um passo local, com a trava de sempre, e o resto do pedido segue igual ao de "abre as Notas e cria uma nota".
+- **E-mail** vai para o app de e-mail padrão. **Mensagem** continua com o modelo. **Janela e aba** são sempre do app da frente.
+- **Só o modelo decide** quando o pedido nomeia outro app, tem o nome de um arquivo ("teste.txt") ou precisa ler a tela antes. O recado (`missingItemNote`) diz qual app faz o item. `cannot`, só quando nenhum faz.
+
+O lugar dito vale: "escreve um poema nas notas", "faz uma lista no bloco de notas", "anota nas notas: comprar pão", "write a poem in Notes" (`TextPlace`, lido por `FastPathEngine.textPlace(in:)`). É um item novo, a não ser que o cursor já esteja num texto daquele app. "Na nota", "nessa nota" e "aqui" são o que está aberto, e "nas notas da reunião" é uma que já existe: nenhum dos dois é lido assim.
+
+O título é o que vem depois de "chamada", "com o título", "com título", "intitulada", "de nome", "titled", "called" ou "named". Ele pode ter um "e" ("Pão e leite") e acaba onde começa outro passo ou o nome do lugar.
+
+O que garante que a nota de antes não muda está em [`ciclo.md`](ciclo.md) §2.
 
 ## 4. Normalização
 
@@ -275,13 +379,13 @@ Quando a gramática não reconhece uma frase curta, o pedido é lido de novo pel
 | Onde | O que lê | Exemplo |
 |---|---|---|
 | `HeardOrder` | O mesmo som com outra grafia, e "abre"/"fecha" com o nome exato de um app | "Abriu notas" → abre o Notas |
-| `NearOrder` | Som próximo, até seis palavras, só o que se desfaz | "Cola para baixo" → rola; "Fecha saba" → fecha essa aba |
+| `NearOrder` | Som próximo, até seis palavras, só o que se desfaz | "Cola para baixo" → rola; "Fecha saba" e "Fechaba" → fecha essa aba |
 | `MisheardVerb` | O verbo de rolar ou de pular, com o resto exato | "Uma dez segundos" → pula dez segundos |
 | `PlayerRequest.isHeardWrong` | O que só vale com um tocador na tela | "Ela é cheia" → tela cheia |
 
 O que é de aba só vale com um navegador na frente (`FastPathApplicationResolving.frontBundleID`). Volume, enviar, apagar, comprar e sair nunca são deduzidos pelo som. Com som tocando, só depois de a voz ter sido medida como da pessoa.
 
-"Fecha essa" se diz também de uma gaveta: só fecha a aba com o nome na fala ou com o atalho segurado. "Vai para o Mail", com maiúscula e o app instalado, é o app, mesmo com um vídeo em tela cheia.
+"Fecha essa" se diz também de uma gaveta: só fecha a aba com o nome na fala ou com o atalho segurado. "Fechá-la", "nova alba" e "novada" também, e "essa" com uma palavra só parecida com "aba" ("fecha essa, Ana"). "Vai para o Mail", com maiúscula e o app instalado, é o app, mesmo com um vídeo em tela cheia.
 
 O imperativo formal ("minimize a janela", "atualize a página") é o mesmo pedido (`FormalOrder`). "Volta a página" e "avança uma página" são ⌘[ e ⌘] com um navegador ou o Finder na frente; num documento seguem para o modelo (`PageHistory`).
 
@@ -313,6 +417,8 @@ O FastPath decide localmente só o que é **certo**. Todo o resto escala exatame
 | Pergunta/conversa dirigida ao agente ("conta uma piada") | `planner` | Resposta em linguagem natural é do gerador (que pode responder sem agir). |
 | Fala claramente para terceiros, TV, citação | `ignore` | §1.3. Nenhuma rede. |
 | Fragmento trivial em sessão ("um", "é", "hmm") | `ignore` | Custo zero, sessão continua (§1.2). |
+| Ordem com uma negação ou uma parada antes, na mesma oração ("acho que não rola para baixo", "chega de tela cheia") | `planner` se chamado; senão `ignore` | A gramática faz as últimas palavras de algumas frases, e o que vem antes pode pedir o contrário (`DeniedOrder`). Com vírgula ou ponto depois do "não", vale a ordem. "Rola para baixo de novo" também: antes do "de" já há uma ordem inteira, e nada a para. |
+| Ordem com o "não" logo depois, sem pausa e sem pergunta ("rola para baixo não", "faz isso não") | o da mesma ordem com o "não" antes | Em português ele também nega no fim. `restored` o põe antes do verbo, onde todos que leem o pedido o procuram. Só quando a ordem é feita na hora e não leva palavras da pessoa: "escreve que hoje não", "vai para a aba agora não" e o nome de um app que termina assim ficam inteiros. Com vírgula ou "?" vale a ordem, e em inglês nada muda. |
 | Digitar texto livre longo / compor mensagem | `planner` | `type "…"` local só vale para texto curto ditado literalmente (§3.4). |
 
 **Contas, horas e data** não vão ao modelo. A gramática continua mandando essas frases para `planner`, e o roteador responde antes de chamar alguém: `SpokenArithmetic` (contas) e `SpokenClock` (horas e data, aqui ou em uma cidade ou país). O pedido inteiro tem de ser a pergunta. Cidades vêm dos fusos do sistema (`VVV`, no idioma do pedido e em inglês) e países do `zone.tab`, só quando todos os fusos do país mostram a mesma hora. Lugar desconhecido, nome que vale para duas horas diferentes ou país com várias seguem para o modelo.
@@ -409,8 +515,11 @@ Arquivos principais (todos portáteis, só `Foundation`):
 | `Normalizer.swift` | §4 (acentos, números por extenso) |
 | `CommandGrammar.swift`, `AppCommands.swift`, `TabCommands.swift`, `MediaCommands.swift`, `SearchSites.swift`, `WebAddress.swift` | §3 (apps, abas, mídia e volume, sites e buscas, teclas, digitar, clicar, desfazer/repetir) |
 | `CompoundRequest.swift`, `NewItemRequest.swift`, `WriteIntoNewItem.swift` | pedidos com mais de um passo |
+| `ItemApplications.swift`, `TextPlace.swift` | §3.9 (qual app faz um item novo; o texto que tem o lugar dito) |
+| `WritingRequest.swift` | §3.4 (pedidos sobre um texto: escrever, pôr num lugar, refazer, continuar) |
 | `LiveSpeech.swift` | execução trecho a trecho enquanto a pessoa fala |
-| `StopPhrases.swift` | §2 (listas pt-BR/en + posição de verbo) |
+| `StopPhrases.swift`, `LeadWords.swift` | §2 (listas pt-BR/en + posição de verbo) e as palavras com que se começa a falar |
+| `VisibleWindow.swift`, `Model/PlayerOnScreen.swift` | o que a pessoa vê da janela da frente, e se há um tocador nela |
 | `Addressing.swift`, `CalledByName.swift`, `OpenMicrophoneFilter.swift` | §1 (wake word e variantes, conversa paralela, escuta pelo nome) |
 
 Testes: `Tests/VersaillesCoreTests/FastPath/` alimentado por `fastpath-corpus.jsonl` (este documento) como fixture — cada linha vira um caso: `addressed`, `stop`, `route` conferem; `expected` confere com `actions.map(\.line)` — **inclusive nas paradas**: `route=local`, `expected=[]`, `stop=true` (paradas são decisão local sem linha canônica, §2). O harness monta o contexto de cada linha a partir de `context` (`sessionOpen`, `snapshot` → fixture §3.7, `lastAction`); linha sem `context` usa os defaults (`false`, `nil`, `nil`). Sem rede, sem snapshot real.

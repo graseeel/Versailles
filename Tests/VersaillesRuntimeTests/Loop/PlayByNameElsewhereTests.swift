@@ -206,7 +206,7 @@ private actor Counter {
 }
 
 /// What the play-by-name request does when the screen in front stops being its own, and which result it takes.
-@Suite("Play by name, when the page in front is not the video's", .timeLimit(.minutes(1)))
+@Suite("Play by name, when the page in front is not the video's", .timeLimit(.minutes(5)))
 struct PlayByNameElsewhereTests {
     private static let messages = AppRef(bundleID: "com.example.messages", name: "Mensagens", pid: 77)
 

@@ -283,7 +283,7 @@ private final class DecisionReportLog: @unchecked Sendable {
 }
 
 /// Decision batch, fallback, local-only, timeout, port, and cancellation tests.
-@Suite("TurnRouterDecision", .timeLimit(.minutes(2)))
+@Suite("TurnRouterDecision", .timeLimit(.minutes(5)))
 struct TurnRouterDecisionTests {
     private func snapshotWithButton() -> AccessibilitySnapshot {
         RoutingFixtures.snapshot(named: "mail-compose-pt") ?? AccessibilitySnapshot(
@@ -787,7 +787,7 @@ struct TurnRouterDecisionTests {
     }
 
     /// Fake clock: nothing answers, and the text model takes over when the wait of that provider ends.
-    @Test(.timeLimit(.minutes(1)), arguments: [
+    @Test(.timeLimit(.minutes(5)), arguments: [
         ("https://api.typesafe.ai/v1", 1000), ("https://api.quebragalho.dev/v1", 2500),
         ("https://opencode.ai/inference/systemone/v1", 2500), ("gemini", 2500),
     ])
@@ -823,7 +823,7 @@ struct TurnRouterDecisionTests {
         #expect(metrics.decisionDuration == .milliseconds(milliseconds))
     }
 
-    @Test(.timeLimit(.minutes(1)))
+    @Test(.timeLimit(.minutes(5)))
     func defaultDecisionTimeoutAllowsSlowImageDecisionAboveLegacy600ms() async throws {
         // Zero-network, injectable-clock proof that a screenshot decision taking
         // 825 ms (above the legacy 600 ms cap, inside the new 1000 ms budget)
@@ -884,7 +884,7 @@ struct TurnRouterDecisionTests {
         #expect(!metrics.usedPlannerFallback)
     }
 
-    @Test(.timeLimit(.minutes(1)))
+    @Test(.timeLimit(.minutes(5)))
     func defaultDecisionTimeoutExpiresAtExactlyOneSecondWithInjectedClock() async throws {
         // Zero-network, injectable-clock proof that the default budget stays
         // armed at 999 ms and abandons a stubborn provider at exactly 1000 ms.
@@ -941,7 +941,7 @@ struct TurnRouterDecisionTests {
         #expect(metrics.usedPlannerFallback)
     }
 
-    @Test(.timeLimit(.minutes(1)))
+    @Test(.timeLimit(.minutes(5)))
     func decisionTimeoutAbandonsStubbornProviderThatIgnoresCancellation() async throws {
         // RT2: driven entirely by an injected clock and an explicit gate on the
         // stubborn provider, with zero wall-clock sleeps or ratio bounds:

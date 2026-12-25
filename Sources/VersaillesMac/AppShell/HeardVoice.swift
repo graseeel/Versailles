@@ -14,14 +14,15 @@ public struct HeardVoice: InvocationVoiceControlling {
     private let sound: AsyncStream<Float>.Continuation
 
     /// `soundWhileSaid`: whether this Mac played sound while the words were said. `isJudgedRequest`: they had no name and
-    /// passed `isForTheAssistant` as in silence. `measured`: what the microphone says of them.
+    /// passed `isForTheAssistant` as in silence. `measured`: what the microphone says of them. `goesOn`: as `Transcript.goesOn`.
     public init(request: String, origin: RequestOrigin, locale: String, soundWhileSaid: Bool? = nil, isJudgedRequest: Bool = false,
-                measured: MeasuredVoice? = nil) {
+                measured: MeasuredVoice? = nil, goesOn: GoingOn? = nil) {
         let now = Date()
         var transcript = Transcript(id: UUID(), text: request, isFinal: true, locale: locale,
                                 startedAt: now, updatedAt: now, providerID: "apple-speech", origin: origin,
                                 soundWhileSaid: soundWhileSaid, isJudgedRequest: isJudgedRequest)
         transcript.measured = measured
+        transcript.goesOn = goesOn
         self.transcript = transcript
         (events, speak) = AsyncStream.makeStream()
         (level, sound) = AsyncStream.makeStream()
@@ -35,7 +36,8 @@ public struct HeardVoice: InvocationVoiceControlling {
     }
 
     /// Whether words heard in the open window, without the assistant's name, are for it. Decided on this Mac, before
-    /// anything opens or leaves it: talk with somebody else in the room goes nowhere (`OpenMicrophoneFilter`).
+    /// anything opens or leaves it: talk with somebody else in the room goes nowhere (`OpenMicrophoneFilter`). A few short words
+    /// said right after an exchange are the exception (`RecentConversation.mayGoOn`).
     ///
     /// `soundPlaying`: another process of this Mac is playing sound (nil: it cannot tell, read as playing). The words may
     /// then come from the loudspeaker, and only what does no harm passes: media, volume, scrolling, stopping, going
@@ -50,6 +52,8 @@ public struct HeardVoice: InvocationVoiceControlling {
     ) -> Bool {
         if soundPlaying == false, question?.isAnswered(by: request) == true { return true }
         if soundPlaying == false, let goesOn = conversation?.goesOn(request, locale: locale) { return goesOn }
+        // "Você pode cancelar isso?", "chega, não quero mais": with nothing running, they are for somebody there.
+        if StopPhrases.isTalkAtRest(normalized: TextNormalizer.normalize(request)) { return false }
         let now = Date()
         let heard = Transcript(id: UUID(), text: request, isFinal: true, locale: locale,
                                startedAt: now, updatedAt: now, providerID: "apple-speech", origin: .openMicrophone,

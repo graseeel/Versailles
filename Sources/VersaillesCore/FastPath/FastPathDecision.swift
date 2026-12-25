@@ -19,6 +19,8 @@ public enum FastPathReason: String, Sendable, Hashable, Codable, CaseIterable {
     case multipleMatches
     case noReferent
     case compositeCommand
+    /// The last words are an order, and the ones right before them deny or stop it ("acho que não rola para baixo").
+    case deniedOrder
     case unresolvedTarget
     case incompleteUtterance
     case trivialFragment

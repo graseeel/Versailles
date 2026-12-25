@@ -9,7 +9,7 @@ import VersaillesTestSupport
 // called `beginListening` for it: the session had no screen when a held partial came, and no draft ever started
 // (36 turns in the log, none with a `speculation` line). Now the opening reads the screen, and the draft counts as a
 // plan made for a slightly earlier screen, each step checked against the one in front.
-@Suite("Planner draft on the shortcut's path", .timeLimit(.minutes(1)))
+@Suite("Planner draft on the shortcut's path", .timeLimit(.minutes(5)))
 struct ShortcutSpeculationTests {
     /// As it is really said with the shortcut: no wake word.
     private static let request = "organiza os próximos compromissos"

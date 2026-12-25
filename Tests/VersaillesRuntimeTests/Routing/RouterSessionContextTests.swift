@@ -20,6 +20,7 @@ struct RouterSessionContextTests {
         full.pointer = Point(x: 3, y: 4)
         full.chosenItem = ItemButtonFinder(PostScreens.feed()).items(for: .like).first
         full.earlier = [.init(said: "abre o Safari", outcome: .did(["open \"Safari\""]))]
+        full.plannerHint = "App fact"
 
         let blank = Mirror(reflecting: RouterSessionContext(RoutingContext())).children
         let filled = Mirror(reflecting: RouterSessionContext(full)).children

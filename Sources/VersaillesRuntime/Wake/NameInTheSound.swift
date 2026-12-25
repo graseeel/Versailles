@@ -52,10 +52,27 @@ public enum NameInTheSound {
         return UnwrittenName.opening.contains { $0 <= words.count && GivenNames.areCalled(in: words.prefix($0)) }
     }
 
-    /// Whether both say the same words.
-    public static func saysTheSame(_ one: String, _ other: String) -> Bool {
-        WakeText.tokens(in: one).map(\.normalized) == WakeText.tokens(in: other).map(\.normalized)
+    /// Whether `text` is how another recognizer wrote `request` with the name before it: what is left of it after the name, or
+    /// after nothing, sounds like the request. "Vê Sales. Abri as notas" is "abre as notas".
+    ///
+    /// Never when it says something else in the words that sound different: a "não" or a stop that the request does not have, who
+    /// does it ("ela fecha a loja"), somebody else's name, or a verb in the past.
+    static func sounds(_ text: String, like request: String) -> Bool {
+        let tokens = WakeText.tokens(in: text), words = tokens.map(\.normalized), asked = WakeText.tokens(in: request).map(\.normalized)
+        guard !tokens.isEmpty, tokens.count <= UnwrittenName.mostWords else { return false }
+        let rests = (0...UnwrittenName.opening.upperBound).filter { $0 < tokens.count }.map { String(text[tokens[$0].range.lowerBound...]) }
+        let distances = rests.map { WordSounds.distance($0, request) }
+        guard let nearest = distances.min(), nearest <= likeness, let start = distances.firstIndex(of: nearest) else { return false }
+        if words.contains(where: DeniedOrder.isDenial), !asked.contains(where: DeniedOrder.isDenial) { return false }
+        var leftOut = DeniedOrder.Before()
+        words[..<start].forEach { leftOut.add($0) }
+        if leftOut.stop(Array(words[start...])) || start > 0 && saysWhoDoesIt(tokens[start - 1]) { return false }
+        if words[..<start].indices.contains(where: { GivenNames.areCalled(in: words[...$0]) }) { return false }
+        return !CalledByName.tellsAboutTheName(rests[start]) || CalledByName.tellsAboutTheName(request)
     }
+
+    /// How far apart two recognizers may write the same short request, in what `WordSounds` tells.
+    static let likeness = 0.3
 
     // MARK: The request
 
@@ -71,7 +88,8 @@ public enum NameInTheSound {
     ///    follows that word is asked too, that goes. "Sai da conta" and "vai para a segunda aba" stay whole.
     ///
     /// Nothing is asked when the words left out call somebody else (`GivenNames`), with or without more words after that name
-    /// ("mãe do céu, que horas são"), or when they end in who does what follows ("ela fecha a loja").
+    /// ("mãe do céu, que horas são"), or when they end in who does what follows ("ela fecha a loja"). What a word before it denies
+    /// or stops is never asked by itself: "não fecha a loja", "para de tocar a música".
     ///
     /// `score`: how much the sound is that of the name. `wordTimes` and `voiceBegan`: when each word and the voice began, on one
     /// clock; without them every cut may be the end of the name. `isWhole`: false for what was written so far, where a question
@@ -91,7 +109,7 @@ public enum NameInTheSound {
             let said = TextNormalizer.normalize(rest)
             // "O Safari travou de novo", "my phone died again": how a sentence ends, and as an order it repeats the last one.
             if repeats.contains(WakeText.tokens(in: rest).map(\.normalized).joined(separator: " ")) { return false }
-            return !StopPhrases.isStop(normalized: said, config: .default)
+            return !StopPhrases.isStop(normalized: said, config: .default) && !StopPhrases.isRequestAtRest(normalized: said, config: .default)
                 || mayGoToTheModel && StopPhrases.isBarePause(normalized: said, config: .default)
         }
         // The time, the date and a sum are told by this Mac, with no model.
@@ -109,7 +127,22 @@ public enum NameInTheSound {
         }
         let starts = cuts(tokens), rests = starts.map { String(text[$0...]) }
         func mayStart(_ at: Int) -> Bool { time(of: starts[at], in: text, wordTimes, since: voiceBegan).map(lengths.contains) ?? true }
-        func isCut(_ at: Int) -> Bool { mayFollow(rests[at]) && !saysWhoDoesIt(tokens[at]) }
+        // "Scroll down, stop the video, scroll up" goes to the model whole. Of what is left without its first words, the grammar
+        // would do the last order and lose the others.
+        func isLeftOfMore(_ at: Int) -> Bool {
+            var before = DeniedOrder.Before()
+            for index in tokens.indices {
+                let start = tokens[index].range.lowerBound
+                if start > starts[at], before.stop(tokens[index...].map(\.normalized)), isDoneNow(String(text[start...])),
+                   !isOrderNow(String(text[starts[at]..<start])) { return true }
+                before.add(tokens[index].normalized)
+            }
+            return false
+        }
+        func isOrderNow(_ words: String) -> Bool {
+            isDoneNow(words) && !StopPhrases.isStop(normalized: TextNormalizer.normalize(words), config: .default)
+        }
+        func isCut(_ at: Int) -> Bool { mayFollow(rests[at]) && !saysWhoDoesIt(tokens[at]) && !(isDoneNow(rests[at]) && isLeftOfMore(at)) }
         guard var cut = rests.indices.first(where: { isDoneNow(rests[$0]) && isCut($0) })
                 ?? rests.indices.first(where: { isAsked(rests[$0]) && isCut($0) && mayStart($0) }) else { return nil }
         // The end of the name goes too. What is done at once is not left for what only the model would do.
@@ -166,17 +199,19 @@ public enum NameInTheSound {
     private static let lengths = 0.4...1.3
 
     /// A sum, or the time or the date where the person is. Of another place only a slower look tells whether this Mac knows it.
-    private static func isAnsweredHere(_ request: String) -> Bool {
+    static func isAnsweredHere(_ request: String) -> Bool {
         if let question = ClockQuestion.read(request) { return question.place == nil }
         return ["pt-BR", "en-US"].contains { SpokenArithmetic.answer(request, locale: $0) != nil }
     }
 
     /// Where `text` goes on without its first word, its first two and its first three.
     private static func cuts(_ tokens: [WakeToken]) -> [String.Index] {
-        var starts: [String.Index] = []
+        var starts: [String.Index] = [], leftOut = DeniedOrder.Before()
         for count in UnwrittenName.opening where count < tokens.count {
+            let last = tokens[count - 1].normalized
+            leftOut.add(last)
             // "Nessa não fecha o Safari" does not ask to close it, and neither does "Não fecha o Safari", with the name left out.
-            if denials.contains(tokens[count - 1].normalized) { break }
+            if DeniedOrder.isDenial(last) || leftOut.stop(tokens[count...].map(\.normalized)) { break }
             starts.append(tokens[count].range.lowerBound)
         }
         return starts
@@ -191,10 +226,6 @@ public enum NameInTheSound {
         let word = before.last?.isWhitespace == false ? words - 1 : words
         return (Double(wordTimes[word]) - Double(voiceBegan)) / 1e9
     }
-
-    private static let denials: Set<String> = [
-        "nao", "nunca", "nem", "sem", "not", "never", "without", "dont", "don't", "didn't", "doesn't", "can't", "won't",
-    ]
 }
 
 /// The 1.5 s of a sentence that the model hears, from three starts, taken from the sound as it arrives. In memory, and only until they are heard.

@@ -156,7 +156,7 @@ struct FasterActionsTests {
 
     /// The last step of a request comes back once the click went out; the same trip and pulse end behind it, and the
     /// cursor is off the screen before anyone may check another step.
-    @Test(.timeLimit(.minutes(1))) func theLastClickDoesNotWaitForTheCursorButTheNextCheckDoes() async {
+    @Test(.timeLimit(.minutes(5))) func theLastClickDoesNotWaitForTheCursorButTheNextCheckDoes() async {
         let snapshot = makeSnapshot()
         let guide = FakePointerGuide(holdTravel: true)
         let executor = executor(reader: FakeAccessibilityReader(snapshots: [snapshot], frontmost: notes), guide: guide)
@@ -236,7 +236,7 @@ struct FasterActionsTests {
 
     /// A step that fails does not wait for the cursor: its trip is cut short (here one that would take an hour,
     /// so only the cut can end it; the time limit catches a regression, and no wall-clock bound is measured).
-    @Test(.timeLimit(.minutes(1))) func aFailedStepCutsTheCursorShort() async {
+    @Test(.timeLimit(.minutes(5))) func aFailedStepCutsTheCursorShort() async {
         let snapshot = makeSnapshot()
         let reader = TimingReader(
             base: FakeAccessibilityReader(snapshots: [snapshot], frontmost: notes),

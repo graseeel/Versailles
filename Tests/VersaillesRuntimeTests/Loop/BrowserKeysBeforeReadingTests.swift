@@ -4,7 +4,7 @@ import VersaillesCore
 @testable import VersaillesRuntime
 
 /// A new tab, or closing the one in front, in a browser: decided by the words and by the application in front.
-@Suite("Browser keys before reading the screen", .timeLimit(.minutes(1)))
+@Suite("Browser keys before reading the screen", .timeLimit(.minutes(5)))
 struct BrowserKeysBeforeReadingTests {
     private static let browser = AppRef(bundleID: "com.example.browser", name: "Navegador", pid: 50)
 

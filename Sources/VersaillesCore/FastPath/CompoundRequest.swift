@@ -144,12 +144,15 @@ enum CompoundRequest {
     /// Field test, 21/12/2026: with Notes in front, "cria uma nota chamada Tarefas para mim" went to the model
     /// (five calls), which typed the title without "para mim".
     static func titledNewItem(
-        words: [String], original: String?
+        words: [String], original: String?,
+        maker: (_ name: String, _ kind: NewItemKind) -> FastPathApplication? = { _, _ in nil }
     ) -> (action: Action, kind: NewItemKind, remainder: String, directWriteTitle: String)? {
         guard !words.isEmpty else { return nil }
         let alignment = OriginalAlignment(words: words, original: original)
-        let clauseEnd = nextBoundary(after: 0, words: words, alignment: alignment)
+        let clauseEnd = itemClauseEnd(after: 0, words: words, alignment: alignment)
         guard let item = NewItemRequest.match(words[0..<clauseEnd]), let title = item.title, item.kind != .tab,
+              // A place after the title is not of it (`newItemThenRest`).
+              placeEnding(title, of: item.kind, in: words, maker: maker) == nil,
               let combo = item.shortcut else { return nil }
         guard let built = titledRemainder(
             title: title, english: item.titleInEnglish, restStart: skippingConnectors(from: clauseEnd, in: words),
@@ -159,7 +162,9 @@ enum CompoundRequest {
     }
 
     /// Words that place a request in an app: "no TextEdit, …", "… no TextEdit", "in TextEdit, …".
-    static let locatives: Set<String> = ["no", "na", "em", "in", "on"]
+    static let locatives: Set<String> = ["no", "na", "nos", "nas", "em", "in", "on"]
+    /// Words between one of those and the name of the place: "nas minhas notas", "in my notes".
+    static let placeDeterminers: Set<String> = ["o", "a", "os", "as", "the", "meu", "minha", "meus", "minhas", "my"]
 
     /// A request that asks for a new item and then something in it, with the app said as a place instead of
     /// opened: "no TextEdit, cria um documento novo e escreve …", "cria um documento novo no TextEdit e escreve
@@ -171,9 +176,13 @@ enum CompoundRequest {
     /// only writes, the text is written straight into the new item. With no app named, the new item is made
     /// in the app in front only when the rest only writes, as for a new item with a title. A tab never takes
     /// writing. Nil when the request is not this.
+    ///
+    /// `maker`: the application a name says, when it makes that kind of item. Only such a one ends a title: in "uma nota
+    /// chamada Novidades no Word" the last words are of the title, since that application makes no notes.
     static func newItemThenRest(
         words: [String],
         original: String?,
+        maker: (_ name: String, _ kind: NewItemKind) -> FastPathApplication? = { _, _ in nil },
         parse: (_ normalizedPrefix: String, _ originalPrefix: String?) -> CommandMatch
     ) -> (actions: [Action], itemKinds: [NewItemKind?], remainder: String?, directWriteTitle: String?)? {
         guard words.count >= 3 else { return nil }
@@ -181,6 +190,7 @@ enum CompoundRequest {
         func opening(_ range: Range<Int>) -> Action? {
             guard !range.isEmpty, range.count <= 4 else { return nil }
             let name = words[range].joined(separator: " ")
+            if let kind = ItemApplications.kind(keptIn: name), let app = maker(name, kind) { return .openApplication(name: app.displayName) }
             let originalName = alignment.originalText(wordRange: range)
             guard case let .local(actions) = parse("abre " + name, originalName.map { "abre " + $0 }),
                   actions.count == 1, case .openApplication = actions[0] else { return nil }
@@ -195,7 +205,7 @@ enum CompoundRequest {
             for end in 2...min(words.count - 1, 5) where isBoundary(at: end, words: words, alignment: alignment)
                 || NewItemRequest.creatingVerbs.contains(words[end]) || NewItemRequest.openingVerbs.contains(words[end]) {
                 var nameStart = 1
-                if ["o", "a", "the"].contains(words[nameStart]), end > 2 { nameStart += 1 }
+                if placeDeterminers.contains(words[nameStart]), end > 2 { nameStart += 1 }
                 if let action = opening(nameStart..<end) {
                     open = action
                     start = skippingConnectors(from: end, in: words)
@@ -206,19 +216,27 @@ enum CompoundRequest {
         }
         guard start < words.count else { return nil }
 
-        let clauseEnd = nextBoundary(after: start, words: words, alignment: alignment)
+        let clauseEnd = itemClauseEnd(after: start, words: words, alignment: alignment)
         var item = NewItemRequest.match(words[start..<clauseEnd])
-        // "cria um documento novo no TextEdit": the place closes the clause.
+        // "cria um documento novo no TextEdit", "… no TextEdit com o título Ideias": the place closes the clause, or comes
+        // before the title.
         if item == nil, open == nil {
             for index in (start + 2)..<max(start + 2, clauseEnd) where locatives.contains(words[index]) {
                 var nameStart = index + 1
-                if nameStart < clauseEnd, ["o", "a", "the"].contains(words[nameStart]) { nameStart += 1 }
-                guard let candidate = NewItemRequest.match(words[start..<index]), candidate.title == nil,
-                      let action = opening(nameStart..<clauseEnd) else { continue }
+                if nameStart < clauseEnd, placeDeterminers.contains(words[nameStart]) { nameStart += 1 }
+                let titled = nameStart < clauseEnd ? NewItemRequest.title(in: words, within: (nameStart + 1)..<max(nameStart + 1, clauseEnd)) : nil
+                guard var candidate = NewItemRequest.match(words[start..<index]), candidate.title == nil,
+                      let action = opening(nameStart..<max(nameStart, titled?.start ?? clauseEnd)) else { continue }
+                if let titled { (candidate.title, candidate.titleInEnglish) = (titled.title, titled.english) }
                 item = candidate
                 open = action
                 break
             }
+        }
+        // "… com o título Ideias nas notas": the place after the title.
+        if let titled = item, let title = titled.title, open == nil, let place = placeEnding(title, of: titled.kind, in: words, maker: maker) {
+            item?.title = title.lowerBound..<place.start
+            open = .openApplication(name: place.application.displayName)
         }
         guard let item, item.kind != .tab, let combo = item.shortcut else { return nil }
 
@@ -243,6 +261,25 @@ enum CompoundRequest {
         guard !trimmed.isEmpty else { return open == nil ? nil : (actions, kinds, nil, nil) }
         if open == nil, DirectWriteRequest.instruction(fromRemainder: trimmed) == nil { return nil }
         return (actions, kinds, trimmed, nil)
+    }
+
+    /// "Cria uma nota com um poema sobre o mar", "create a note called Sea with a poem about it": the same request with the
+    /// writing said as a step, "cria uma nota e escreve um poema sobre o mar", which the rest of this grammar reads. Nil when
+    /// the item comes with no text to be written, or with one that has to be read somewhere first ("um resumo desta página").
+    static func sayingTheWriting(words: [String], original: String?) -> (words: [String], original: String?)? {
+        guard words.count >= 6, let first = words.first,
+              NewItemRequest.creatingVerbs.contains(first) || NewItemRequest.openingVerbs.contains(first) || locatives.contains(first) else { return nil }
+        for index in 2..<(words.count - 2) where ["com", "with", "e", "and"].contains(words[index]) {
+            let text = Array(words[(index + 1)...]), head = words[..<index]
+            guard WrittenComposition.isComposition(text.joined(separator: " ")),
+                  let kind = NewItemRequest.requestedKind(in: head.joined(separator: " ")), ItemApplications.pagesOfText.contains(kind),
+                  WritingRequest.read(["escreve"] + text, afterText: false)?.isWhole == true else { continue }
+            let step = ["with", "and"].contains(words[index]) ? ["and", "write"] : ["e", "escreve"]
+            let alignment = OriginalAlignment(words: words, original: original)
+            let said = [alignment.originalText(wordRange: 0..<index), alignment.originalText(wordRange: (index + 1)..<words.count)].compactMap { $0 }
+            return (head + step + text, said.count == 2 ? said.joined(separator: " " + step.joined(separator: " ") + " ") : nil)
+        }
+        return nil
     }
 
     /// The local first step and the rest of a compound request that starts with an app opening, when the
@@ -285,6 +322,37 @@ enum CompoundRequest {
         let trimmed = rest.trimmingCharacters(in: CharacterSet(charactersIn: " ,;.").union(.whitespacesAndNewlines))
         guard let remainder = DirectWriteRequest.instruction(fromRemainder: trimmed + " " + titlePhrase) else { return nil }
         return (remainder, cleanedTitle)
+    }
+
+    /// The words at the end of a title that say the application it goes in, and where they start: "Ideias | nas notas".
+    private static func placeEnding(
+        _ title: Range<Int>, of kind: NewItemKind, in words: [String], maker: (_ name: String, _ kind: NewItemKind) -> FastPathApplication?
+    ) -> (start: Int, application: FastPathApplication)? {
+        for start in title.dropFirst() where locatives.contains(words[start]) {
+            var name = words[(start + 1)..<title.upperBound]
+            if name.count > 1, let first = name.first, placeDeterminers.contains(first) { name = name.dropFirst() }
+            guard !name.isEmpty, name.count <= 4, let application = maker(name.joined(separator: " "), kind) else { continue }
+            return (start, application)
+        }
+        return nil
+    }
+
+    /// The end of the clause that starts at `start`, with the "e" of a title inside it: "Pão e leite" is one title, and "e
+    /// escreve uma lista" another step. What follows is a step when it opens with an order or asks for a text.
+    private static func itemClauseEnd(after start: Int, words: [String], alignment: OriginalAlignment) -> Int {
+        var end = nextBoundary(after: start, words: words, alignment: alignment)
+        while end + 1 < words.count, ["e", "and"].contains(words[end]), !alignment.tokenEndsClause(atWord: end - 1),
+              NewItemRequest.match(words[start..<end])?.title != nil, !opensAStep(words[(end + 1)...]) {
+            end = nextBoundary(after: end, words: words, alignment: alignment)
+        }
+        return end
+    }
+
+    private static func opensAStep(_ words: ArraySlice<String>) -> Bool {
+        guard let first = words.first else { return true }
+        let isAnOrder = CalledByName.imperatives.contains(first) || DirectWriteRequest.writeVerbs.contains(first) || connectors.contains(first)
+            || DirectWriteRequest.followUpWords.contains(first) || HeardOrder.isInfinitive(first)
+        return isAnOrder || WrittenComposition.isComposition(words.joined(separator: " "))
     }
 
     /// The end (exclusive) of the clause that starts at `start`: the next boundary, or the end of the request.

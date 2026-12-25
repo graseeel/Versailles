@@ -651,6 +651,82 @@ struct ApprovedTargetCoordinatorTests {
     }
 }
 
+/// A text sent to a place of its own is preceded by a click there, and the gate answers for that click too.
+extension ApprovedTargetCoordinatorTests {
+    private static let gate = SafetyStepGate(preferencesStore: InMemoryConfirmationPreferencesStore())
+    private static let places: [ActionTarget] = [.point(archiveFrame.center), .element(ElementID(rawValue: "e1"))]
+
+    /// The focus is refused, so the click is made at the element too.
+    private static func reader(_ name: String) -> LiveTreeAccessibilityReader {
+        let reader = liveReader()
+        reader.withState {
+            $0.nodes[0].element.title = name
+            $0.focusError = .invalidInput("not settable")
+        }
+        return reader
+    }
+
+    @Test(arguments: places)
+    func nothingIsClickedBeforeTheAnswer(_ place: ActionTarget) async {
+        for isApproved in [true, false] {
+            let harness = Harness(reader: Self.reader("Comprar"), router: Self.oneStep(.typeText(text: "oi", into: place))) { await Self.gate.evaluate(step: $0, context: $1) }
+            await harness.overlay.setConfirmationBehavior(isApproved ? .approve() : .deny())
+
+            await harness.run()
+
+            let asked = await harness.overlay.confirmationRequests
+            #expect(asked.count == 1 && asked.first?.summary.contains("Comprar") == true, "\(asked.map(\.summary))")
+            #expect(harness.input.recordedPrimitives() == (isApproved ? [.click(button: .left, at: archiveFrame.center, count: 1)] : []))
+        }
+    }
+
+    /// The person said yes to one button, and another one is there when the click goes.
+    @Test(arguments: places)
+    func whatIsThereNowIsWhatWasApproved(_ place: ActionTarget) async {
+        for isCovered in [true, false] {
+            let reader = Self.reader("Comprar")
+            let harness = Harness(reader: reader, router: Self.oneStep(.typeText(text: "oi", into: place))) { step, context in
+                let answer = await Self.gate.evaluate(step: step, context: context)
+                reader.withState { state in
+                    if isCovered { state.nodes.append(dialog) } else { state.nodes[0].element.title = "Apagar tudo" }
+                }
+                return answer
+            }
+
+            await harness.run()
+
+            #expect(await harness.overlay.confirmationRequests.count == 1)
+            #expect(harness.input.recordedPrimitives().isEmpty)
+        }
+    }
+
+    @Test func aTextFieldIsClickedAndWrittenWithNoQuestion() async {
+        for place in [ActionTarget.point(subjectFrame.center), .element(ElementID(rawValue: "e3"))] {
+            let harness = Harness(reader: Self.reader("Comprar"), router: Self.oneStep(.typeText(text: "oi", into: place))) { await Self.gate.evaluate(step: $0, context: $1) }
+
+            await harness.run()
+
+            #expect(await harness.overlay.confirmationRequests.isEmpty)
+            #expect(harness.input.recordedPrimitives().first == .click(button: .left, at: subjectFrame.center, count: 1))
+        }
+    }
+
+    /// Where nobody knows what there is, nothing is clicked and nobody is asked.
+    @Test func anUnknownPlaceIsRefusedWithNoQuestion() async {
+        for origin in [ActionOrigin.planner, .fastPath] {
+            let step = LoopTestFixtures.step(.typeText(text: "oi", into: .point(Point(x: 900, y: 900))), origin: origin)
+            let harness = Harness(reader: liveReader(), router: FakeTurnRouter { _, context in context.replanReason == nil ? .local(steps: [step], spokenReply: nil) : .ignore }) {
+                await Self.gate.evaluate(step: $0, context: $1)
+            }
+
+            await harness.run()
+
+            #expect(await harness.overlay.confirmationRequests.isEmpty)
+            #expect(harness.input.recordedPrimitives().isEmpty)
+        }
+    }
+}
+
 private final class Changes: @unchecked Sendable {
     private let lock = NSLock()
     private var value = 0

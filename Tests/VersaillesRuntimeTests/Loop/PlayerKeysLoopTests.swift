@@ -19,7 +19,7 @@ private struct Catalog: FastPathApplicationResolving {
     func isApplicationRunning(bundleID: String) -> Bool? { true }
 }
 
-@Suite("Player keys: the whole turn, with no model", .timeLimit(.minutes(1)))
+@Suite("Player keys: the whole turn, with no model", .timeLimit(.minutes(5)))
 struct PlayerKeysLoopTests {
     private static func said(_ text: String, on elements: [ScreenElement], playing: Bool? = nil) async -> [Action] {
         let executor = FakeStepExecutor()

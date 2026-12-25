@@ -20,6 +20,8 @@ public enum ChatGPTSubscriptionError: Error, Hashable, Sendable {
     case temporarilyUnavailable
     /// The stream ended without `response.completed`.
     case incompleteResponse
+    /// The model says that it stopped before the end, for lack of room or because the rest was held back.
+    case cutResponse
     /// OpenAI refused this exact request, so repeating it cannot help.
     case requestRejected(status: Int, reason: String? = nil)
     /// The secret store could not be read or written.
@@ -46,7 +48,7 @@ public enum ChatGPTSubscriptionError: Error, Hashable, Sendable {
             return localizedText("Você chegou ao limite de uso do ChatGPT. Confira o limite do plano e o deste app nos ajustes de uso do ChatGPT.", "You've reached your ChatGPT usage limit. Check the limits for your plan and for this app in ChatGPT's usage settings.")
         case .temporarilyUnavailable:
             return localizedText("O ChatGPT está indisponível agora. Tente de novo em instantes.", "ChatGPT is unavailable right now. Try again in a moment.")
-        case .incompleteResponse:
+        case .incompleteResponse, .cutResponse:
             return localizedText("O ChatGPT interrompeu a resposta antes do fim. Tente de novo.", "ChatGPT stopped the answer before the end. Try again.")
         case let .requestRejected(status, reason):
             if let reason {

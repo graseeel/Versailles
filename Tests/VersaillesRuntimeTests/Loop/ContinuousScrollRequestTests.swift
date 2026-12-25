@@ -153,21 +153,21 @@ enum ContinuousTestPages {
 /// Moves manual time half a second at a time, only while the loop is asleep between steps.
 enum ContinuousTestTime {
     /// The turn watchdog always sleeps; a second sleeper is the loop waiting for its next step.
+    /// `realTimeout` nil: for something that has to happen, on a machine however slow; the suite's time limit ends the wait.
     static func pump(
         _ time: ManualTimeSource,
         sleepers: Int = 2,
         step: Duration = .milliseconds(500),
-        realTimeout: Duration = SignalWait.limit,
+        realTimeout: Duration? = SignalWait.limit,
         until condition: @Sendable () async -> Bool
     ) async -> Bool {
-        let deadline = ContinuousClock.now.advanced(by: realTimeout)
-        while ContinuousClock.now < deadline {
+        let deadline = realTimeout.map { ContinuousClock.now.advanced(by: $0) }
+        while !Task.isCancelled, deadline.map({ ContinuousClock.now < $0 }) ?? true {
             if await condition() { return true }
-            if time.sleeperCount >= sleepers {
-                time.advance(by: step)
-            } else {
-                try? await Task.sleep(for: .milliseconds(1))
-            }
+            if time.sleeperCount >= sleepers { time.advance(by: step) }
+            // On every turn, moved or not: what was just woken, and whatever is awaited, needs the thread this loop is on. With more
+            // sleepers than the two it looks for, a loop that only moved time never let go of it.
+            try? await Task.sleep(for: .milliseconds(1))
         }
         return await condition()
     }

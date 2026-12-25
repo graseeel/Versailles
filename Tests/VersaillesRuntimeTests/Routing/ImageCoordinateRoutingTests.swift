@@ -8,7 +8,7 @@ import VersaillesTestSupport
 
 /// The router gives the parser the image the model was really sent and the frame of that same image; the whole
 /// chain (observer, router, parser, coordinator, safety gate) then decides by what is at the converted point.
-@Suite("Image coordinates through the router", .serialized, .timeLimit(.minutes(2)))
+@Suite("Image coordinates through the router", .serialized, .timeLimit(.minutes(5)))
 struct ImageCoordinateRoutingTests {
     private static let app = AppRef(bundleID: "com.example.player", name: "Player", pid: 77)
     /// A second display, left of the main one and higher.

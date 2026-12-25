@@ -424,6 +424,7 @@ public struct AnthropicGenerator: GeneratorProvider, Sendable {
             return .init(events: [.toolCallCompleted(completed)], isDone: false)
 
         case "message_delta":
+            if let reason = (json["delta"] as? [String: Any])?["stop_reason"] as? String { state.stopReason = reason }
             if let usage = json["usage"] as? [String: Any] {
                 if let inputTokens = GeneratorSupport.intValue(usage["input_tokens"]) {
                     state.inputTokens = inputTokens

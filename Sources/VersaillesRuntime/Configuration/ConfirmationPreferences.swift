@@ -11,22 +11,29 @@ import VersaillesCore
 /// own rules whatever is chosen here.
 public struct ConfirmationPreferences: Codable, Equatable, Sendable {
     public var asksBefore: Set<ConfirmationCategory>
+    /// Whether sending and publishing wait when the request was said without the shortcut, which anybody near the Mac can do.
+    public var asksWithoutShortcut: Bool
 
     /// Product decision of 20/12/2026 23h15: only permanent deletion and password managers or installers ask.
     public static let `default` = ConfirmationPreferences(
         asksBefore: [.deletePermanently, .passwordManagersAndInstallers]
     )
 
-    public init(asksBefore: Set<ConfirmationCategory>) {
+    public init(asksBefore: Set<ConfirmationCategory>, asksWithoutShortcut: Bool = true) {
         self.asksBefore = asksBefore
+        self.asksWithoutShortcut = asksWithoutShortcut
     }
+
+    /// What counts for a request said without the shortcut, for the gate and in Ajustes. "Enviar ou publicar" asks before every
+    /// send: with it on, this one is on too, and what was chosen for it waits.
+    public var asksWhenSaidWithoutShortcut: Bool { asksWithoutShortcut || asks(before: .sendOrPublish) }
 
     public func asks(before category: ConfirmationCategory) -> Bool {
         asksBefore.contains(category)
     }
 
     private enum CodingKeys: String, CodingKey {
-        case asksBefore
+        case asksBefore, asksWithoutShortcut
     }
 
     /// A name this version does not know (written by a newer one) is skipped, not a reason to lose the rest.
@@ -37,12 +44,15 @@ public struct ConfirmationPreferences: Codable, Equatable, Sendable {
         // Names that are all unknown (a typo, a renamed category) are not "ask about nothing";
         // they read as the default. An explicit empty list stays a valid choice.
         self.asksBefore = !names.isEmpty && known.isEmpty ? ConfirmationPreferences.default.asksBefore : known
+        // What was saved before this choice existed, or is not understood, asks.
+        self.asksWithoutShortcut = (try? container.decodeIfPresent(Bool.self, forKey: .asksWithoutShortcut)) ?? true
     }
 
-    /// Encodes the names sorted, so the stored JSON is stable.
+    /// Encodes the names sorted, so the stored JSON is stable, and the other choice only when it was made.
     public func encode(to encoder: any Encoder) throws {
         var container = encoder.container(keyedBy: CodingKeys.self)
         try container.encode(asksBefore.map(\.rawValue).sorted(), forKey: .asksBefore)
+        if !asksWithoutShortcut { try container.encode(false, forKey: .asksWithoutShortcut) }
     }
 }
 
@@ -147,6 +157,21 @@ public enum ConfirmationPreferencesStrings: Sendable {
             return "Estas escolhas valem para ações que você pediu."
         case .en:
             return "These choices apply to actions you requested."
+        }
+    }
+
+    /// The line right below "Enviar ou publicar", which it narrows.
+    public static func withoutShortcutTitle(locale: OnboardingLocale) -> String {
+        title(.sendOrPublish, locale: locale) + (locale == .ptBR ? ", quando eu falar sem o atalho" : ", when I speak without the shortcut")
+    }
+
+    /// - Parameter isCovered: The line above is on, so this one cannot be changed.
+    public static func withoutShortcutDetails(isCovered: Bool, locale: OnboardingLocale) -> String {
+        switch (isCovered, locale) {
+        case (true, .ptBR): return "Já incluído em “\(title(.sendOrPublish, locale: locale))”."
+        case (true, .en): return "Already covered by the line above."
+        case (false, .ptBR): return "Desligado, qualquer pessoa perto do \(SystemNames.computer) pode publicar ou enviar por você."
+        case (false, .en): return "When this is off, anyone near the \(SystemNames.computer) can post or send for you."
         }
     }
 

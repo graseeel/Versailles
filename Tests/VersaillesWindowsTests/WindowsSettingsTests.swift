@@ -822,7 +822,7 @@ private extension SettingsLine {
         #expect(await bench.status == .status(.plain, "Testando…"))
         #expect(await provider.isAsked() == "modelo-x")
         await bench.take("provider.save\t") // a second click, while it waits
-        let test = await bench.settings.test
+        let test = await bench.settings.provider.test
         provider.answer.yield(false)
         await test?.value
         #expect(shown.take().last?.contains("Não funciona") == true)
@@ -836,12 +836,12 @@ private extension SettingsLine {
         defer { bench.end() }
         await bench.take("provider.save\t")
         _ = await provider.isAsked()
-        let test = await bench.settings.test
+        let test = await bench.settings.provider.test
         await bench.take(change)
         provider.answer.yield(true)
         await test?.value
         #expect(!shown.take().contains { $0.contains("unciona") })
-        #expect(await bench.settings.test == nil)
+        #expect(await bench.settings.provider.test == nil)
     }
 }
 

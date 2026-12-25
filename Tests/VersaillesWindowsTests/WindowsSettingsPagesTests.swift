@@ -89,7 +89,7 @@ extension WindowsPillTests {
             for model in WindowsVoiceModel.all { try bench.voice.pretendToHave(model) }
             await bench.take("provider.type\tOpenCode", "provider.model\texemplo/modelo-de-nome-bem-comprido", "provider.key\tchave-inventada", "provider.decides\t1",
                              "provider.save\t", "speech.enabled\t1", "words\tExemplo, Versailles", "shortcut.record\t3,75")
-            await bench.settings.test?.value
+            await bench.settings.provider.test?.value
         }
         await bench.settings.show(welcome: !full)
         return (bench, await bench.settings.lines)

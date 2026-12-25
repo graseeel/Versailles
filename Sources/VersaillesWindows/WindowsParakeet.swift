@@ -7,11 +7,77 @@ import VersaillesRuntime
 /// A Parakeet model on this computer (`WindowsVoiceModel`): what is said never leaves it. It takes 800 MB to 1.2 GB of
 /// memory and 1–3 s to load, so one engine serves every session.
 final class WindowsParakeet: @unchecked Sendable {
+    struct NativeResult: Sendable {
+        var text: String
+        var confidence: Double?
+        var wordMarks: [Int]
+        var wordMinLogProbs: [Float]?
+    }
+
+    struct Hooks: Sendable {
+        var load: @Sendable (_ path: String, _ threads: Int32) -> UnsafeMutableRawPointer?
+        var lastFault: @Sendable () -> UInt32
+        var unload: @Sendable (UnsafeMutableRawPointer?) -> Void
+        var read: @Sendable (_ handle: UnsafeMutableRawPointer, _ samples: [Float], _ sampleRate: Int32) -> NativeResult?
+
+        static let live = Hooks(
+            load: { versailles_win_parakeet_load($0, $1) },
+            lastFault: { versailles_win_parakeet_last_fault() },
+            unload: { versailles_win_parakeet_unload($0) },
+            read: { current, samples, sampleRate in
+                var textPtr: UnsafeMutablePointer<CChar>?
+                var confidence: Double = -1
+                var marksPtr: UnsafeMutablePointer<Float>?
+                var markCount: Int32 = 0
+                var minLogsPtr: UnsafeMutablePointer<Float>?
+                guard versailles_win_parakeet_read(current, samples, Int32(samples.count), sampleRate,
+                                                   &textPtr, &confidence, &marksPtr, &markCount, &minLogsPtr) == 1,
+                      let textPtr else {
+                    return nil
+                }
+                defer {
+                    versailles_win_free(textPtr)
+                    if let marksPtr { versailles_win_free(marksPtr) }
+                    if let minLogsPtr { versailles_win_free(minLogsPtr) }
+                }
+                let text = String(cString: textPtr).trimmingCharacters(in: .whitespacesAndNewlines)
+                let marks: [Int]
+                if let marksPtr, markCount > 0, sampleRate > 0 {
+                    let rate = Double(sampleRate)
+                    marks = UnsafeBufferPointer(start: marksPtr, count: Int(markCount)).map { seconds in
+                        min(samples.count, max(0, Int((Double(seconds) * rate).rounded())))
+                    }
+                } else {
+                    marks = []
+                }
+                let minLogs: [Float]? = minLogsPtr.flatMap { pointer in
+                    guard markCount > 1 else { return nil }
+                    return Array(UnsafeBufferPointer(start: pointer, count: Int(markCount - 1)))
+                }
+                return NativeResult(
+                    text: text,
+                    confidence: confidence >= 0 ? confidence : nil,
+                    wordMarks: marks,
+                    wordMinLogProbs: minLogs
+                )
+            }
+        )
+    }
+
     let folder: URL
+    private let threads: Int32
+    private let idleTimeout: Duration
+    private let keepLoaded: @Sendable () -> Bool
+    private let personalWords: @Sendable () -> PersonalWords
+    private let verify: (@Sendable () -> Bool)?
+    private let onLoadFailed: (@Sendable () -> Void)?
+    private let hooks: Hooks
     private let queue = DispatchQueue(label: "versailles.parakeet", qos: .userInitiated)
     private let lock = NSLock()
     private var handle: UnsafeMutableRawPointer?
     private var failedToLoad = false
+    private var pendingReads = 0
+    private var idleTask: Task<Void, Never>?
 
     private final class LoadGate: @unchecked Sendable {
         private let lock = NSLock()
@@ -87,47 +153,119 @@ final class WindowsParakeet: @unchecked Sendable {
     }
 
     var didFailToLoad: Bool { lock.withLock { failedToLoad } }
+    var isLoaded: Bool { lock.withLock { handle != nil } }
+    var hasUnloadScheduled: Bool { lock.withLock { idleTask != nil } }
 
     /// Measured on Windows: 8 threads was slowest at every duration; 2–4 wins (1 s: 74 ms / 113 ms, 12 s: 639 ms / 520 ms).
     static func threadCount(cores: Int = ProcessInfo.processInfo.processorCount) -> Int32 {
         Int32(min(4, max(2, cores / 2)))
     }
 
-    /// Starts loading at once, out of the way.
-    init(folder: URL, threads: Int32 = WindowsParakeet.threadCount(), verify: (@Sendable () -> Bool)? = nil, onLoadFailed: (@Sendable () -> Void)? = nil) {
+    /// Starts loading at once, out of the way. Releases the ~700 MB model after `idleTimeout` unless `keepLoaded()` is true.
+    init(
+        folder: URL,
+        threads: Int32 = WindowsParakeet.threadCount(),
+        idleTimeout: Duration = .seconds(60),
+        keepLoaded: @escaping @Sendable () -> Bool = { VoiceModelResidency.keepVoiceModelLoaded() },
+        personalWords: @escaping @Sendable () -> PersonalWords = { .load() },
+        verify: (@Sendable () -> Bool)? = nil,
+        onLoadFailed: (@Sendable () -> Void)? = nil,
+        hooks: Hooks = .live
+    ) {
         self.folder = folder
-        let key = Self.folderKey(folder)
+        self.threads = threads
+        self.idleTimeout = idleTimeout
+        self.keepLoaded = keepLoaded
+        self.personalWords = personalWords
+        self.verify = verify
+        self.onLoadFailed = onLoadFailed
+        self.hooks = hooks
         queue.async { [weak self] in
-            guard Self.enterLoad(key: key) else { return }
-            defer { Self.leaveLoad(key: key) }
-            let started = Date()
-            if let verify, !verify() {
-                let notify = self.map { instance in
-                    instance.lock.withLock { instance.failedToLoad = true }
-                    return !Self.isRemovalBlocked(key: key)
-                } ?? false
-                WindowsTrace.log("parakeet: model files failed verification")
-                if notify { onLoadFailed?() }
-                return
+            guard let self else { return }
+            if self.loadIfNeededOnQueue() != nil {
+                self.scheduleUnloadIfNeeded()
             }
-            let path = folder.path.replacingOccurrences(of: "/", with: "\\")
-            // Half of an eight-core machine: with more, short sentences took no less time.
-            guard let loaded = versailles_win_parakeet_load(path, threads) else {
-                let notify = self.map { instance in
-                    instance.lock.withLock { instance.failedToLoad = true }
-                    return !Self.isRemovalBlocked(key: key)
-                } ?? false
-                WindowsTrace.log("parakeet: could not load the model")
-                if notify { onLoadFailed?() }
-                return
-            }
-            guard let self, !Self.isRemovalBlocked(key: key) else { return versailles_win_parakeet_unload(loaded) }
-            lock.withLock { self.handle = loaded }
-            WindowsTrace.log("parakeet: ready in \(Int(Date().timeIntervalSince(started) * 1000)) ms")
         }
     }
 
-    deinit { versailles_win_parakeet_unload(handle) }
+    deinit {
+        idleTask?.cancel()
+        hooks.unload(handle)
+    }
+
+    /// Applies a change to "Keep voice always ready" immediately (cancels or arms the one-shot idle unload).
+    func residencyChanged() {
+        scheduleUnloadIfNeeded()
+    }
+
+    /// Reloads the model in the background when the shortcut is pressed after an idle unload.
+    func prepareForListening() {
+        queue.async { [weak self] in
+            guard let self else { return }
+            if self.loadIfNeededOnQueue() != nil {
+                self.scheduleUnloadIfNeeded()
+            }
+        }
+    }
+
+    private func scheduleUnloadIfNeeded() {
+        lock.withLock {
+            idleTask?.cancel()
+            idleTask = nil
+            guard handle != nil, !keepLoaded() else { return }
+            let timeout = idleTimeout
+            idleTask = Task { [weak self] in
+                do { try await Task.sleep(for: timeout) } catch { return }
+                self?.unloadIfIdle()
+            }
+        }
+    }
+
+    private func unloadIfIdle() {
+        queue.async { [weak self] in
+            guard let self else { return }
+            let released = self.lock.withLock { () -> UnsafeMutableRawPointer? in
+                self.idleTask = nil
+                guard !self.keepLoaded(), self.pendingReads == 0, let current = self.handle else { return nil }
+                self.handle = nil
+                return current
+            }
+            guard let released else { return }
+            self.hooks.unload(released)
+            WindowsTrace.log("parakeet: released memory after idle")
+        }
+    }
+
+    /// Runs only on `queue`. Reloads after an idle unload; never retries after a real load failure.
+    private func loadIfNeededOnQueue() -> UnsafeMutableRawPointer? {
+        if let current = lock.withLock({ handle }) { return current }
+        if lock.withLock({ failedToLoad }) { return nil }
+        let key = Self.folderKey(folder)
+        guard Self.enterLoad(key: key) else { return nil }
+        defer { Self.leaveLoad(key: key) }
+        let started = Date()
+        if let verify, !verify() {
+            lock.withLock { failedToLoad = true }
+            WindowsTrace.log("parakeet: model files failed verification")
+            if !Self.isRemovalBlocked(key: key) { onLoadFailed?() }
+            return nil
+        }
+        let path = folder.path.replacingOccurrences(of: "/", with: "\\")
+        guard let loaded = hooks.load(path, threads) else {
+            let fault = hooks.lastFault()
+            lock.withLock { failedToLoad = true }
+            WindowsTrace.log(String(format: "parakeet: could not load the model fault=0x%08x", fault))
+            if !Self.isRemovalBlocked(key: key) { onLoadFailed?() }
+            return nil
+        }
+        guard !Self.isRemovalBlocked(key: key) else {
+            hooks.unload(loaded)
+            return nil
+        }
+        lock.withLock { handle = loaded }
+        WindowsTrace.log("parakeet: ready in \(Int(Date().timeIntervalSince(started) * 1000)) ms")
+        return loaded
+    }
 
     /// Waits for the initial load attempt to finish.
     func waitUntilLoaded() async -> Bool {
@@ -150,44 +288,37 @@ final class WindowsParakeet: @unchecked Sendable {
 
     private func read(_ samples: [Float], sampleRate: Int32) async throws -> ParakeetReading {
         guard !samples.isEmpty else { return ParakeetReading(text: "") }
+        let words = personalWords()
+        lock.withLock {
+            pendingReads += 1
+            idleTask?.cancel()
+            idleTask = nil
+        }
         return try await withCheckedThrowingContinuation { continuation in
             queue.async { [self] in
-                guard let current = lock.withLock({ handle }) else {
+                defer {
+                    lock.withLock { pendingReads -= 1 }
+                    scheduleUnloadIfNeeded()
+                }
+                guard let current = loadIfNeededOnQueue() else {
                     return continuation.resume(throwing: VersaillesError.providerUnavailable(
                         appText("Não deu para carregar esta voz. Abra Configurações › Voz e clique em Baixar de novo.",
                                 "Could not load this voice. Open Settings › Voice and click Download again.")
                     ))
                 }
-                var textPtr: UnsafeMutablePointer<CChar>?
-                var confidence: Double = -1
-                var marksPtr: UnsafeMutablePointer<Float>?
-                var markCount: Int32 = 0
-                guard versailles_win_parakeet_read(current, samples, Int32(samples.count), sampleRate,
-                                                   &textPtr, &confidence, &marksPtr, &markCount) == 1,
-                      let textPtr else {
+                guard let result = hooks.read(current, samples, sampleRate) else {
                     return continuation.resume(throwing: VersaillesError.providerUnavailable(
                         appText("A voz não conseguiu ler o áudio. Tente baixar de novo em Configurações › Voz.",
                                 "The voice could not read the audio. Try downloading it again in Settings › Voice.")
                     ))
                 }
-                defer {
-                    versailles_win_free(textPtr)
-                    if let marksPtr { versailles_win_free(marksPtr) }
-                }
-                let text = String(cString: textPtr).trimmingCharacters(in: .whitespacesAndNewlines)
-                let marks: [Int]
-                if let marksPtr, markCount > 0, sampleRate > 0 {
-                    let rate = Double(sampleRate)
-                    marks = UnsafeBufferPointer(start: marksPtr, count: Int(markCount)).map { seconds in
-                        min(samples.count, max(0, Int((Double(seconds) * rate).rounded())))
-                    }
-                } else {
-                    marks = []
-                }
+                let text = words.isEmpty
+                    ? result.text
+                    : PersonalWordsSoundFixer.fix(result.text, words: words, wordMinLogProbs: result.wordMinLogProbs)
                 continuation.resume(returning: ParakeetReading(
                     text: text,
-                    confidence: confidence >= 0 ? confidence : nil,
-                    wordMarks: marks
+                    confidence: result.confidence,
+                    wordMarks: result.wordMarks
                 ))
             }
         }
@@ -213,6 +344,108 @@ extension WindowsParakeet: ParakeetTranscribing {
 
     func read(_ samples: [Float]) async throws -> ParakeetReading {
         try await read(samples, sampleRate: 16_000)
+    }
+}
+
+/// Offline personal-words post-processor (V47) using the Mac's shared `SoundKey`.
+/// sherpa-onnx greedy decoding takes no hotwords list, so uncertain 1–3 word stretches that sound closely like an entry
+/// in `PersonalWords` are replaced after decoding while preserving surrounding punctuation.
+enum PersonalWordsSoundFixer {
+    private static let doubt: Float = -0.25
+    private static let longestStretch = 3
+    private static let tieMargin = 0.05
+
+    private struct Token {
+        let range: Range<String.Index>
+        let normalized: String
+    }
+
+    static func fix(_ text: String, words: PersonalWords, wordMinLogProbs: [Float]? = nil) -> String {
+        guard !words.isEmpty, !text.isEmpty else { return text }
+        let entries = words.words.compactMap { word -> (text: String, words: [String], key: SoundKey, minSimilarity: Double)? in
+            let parts = SoundKey.words(word)
+            let key = SoundKey(words: parts)
+            guard !parts.isEmpty, key.sounds.count > 1 else { return nil }
+            let threshold = max(0.75, 0.6 + 0.2 * max(0, 4 - key.weight))
+            return (word, parts, key, threshold)
+        }
+        guard !entries.isEmpty else { return text }
+
+        let tokens = wordTokens(in: text)
+        guard !tokens.isEmpty else { return text }
+        let useLogProbs = wordMinLogProbs?.count == tokens.count
+
+        struct Match { let tokenRange: Range<Int>; let charRange: Range<String.Index>; let replacement: String; let score: Double }
+        var candidates: [Match] = []
+        for first in tokens.indices {
+            for last in first..<min(tokens.count, first + longestStretch) {
+                let tokenRange = first..<(last + 1)
+                if useLogProbs, let logs = wordMinLogProbs {
+                    let worst = tokenRange.map { logs[$0] }.min() ?? 0
+                    guard worst < doubt else { continue }
+                }
+                let heardWords = tokenRange.map { tokens[$0].normalized }
+                if entries.contains(where: { $0.words.elementsEqual(heardWords) }) { continue }
+                let key = SoundKey(words: heardWords)
+                guard key.sounds.count > 1 else { continue }
+                var best: (text: String, score: Double)?
+                var tied = false
+                for entry in entries {
+                    let similarity = entry.key.similarity(to: key)
+                    guard similarity >= entry.minSimilarity else { continue }
+                    if let current = best {
+                        if similarity > current.score + tieMargin {
+                            best = (entry.text, similarity)
+                            tied = false
+                        } else if abs(similarity - current.score) <= tieMargin {
+                            tied = true
+                        }
+                    } else {
+                        best = (entry.text, similarity)
+                    }
+                }
+                if let best, !tied {
+                    let charRange = tokens[first].range.lowerBound..<tokens[last].range.upperBound
+                    candidates.append(Match(tokenRange: tokenRange, charRange: charRange, replacement: best.text, score: best.score))
+                }
+            }
+        }
+        guard !candidates.isEmpty else { return text }
+
+        var chosen: [Match] = []
+        var taken: [Range<Int>] = []
+        for candidate in candidates.sorted(by: { ($0.score, $0.tokenRange.count) > ($1.score, $1.tokenRange.count) }) {
+            guard !taken.contains(where: { $0.overlaps(candidate.tokenRange) }) else { continue }
+            taken.append(candidate.tokenRange)
+            chosen.append(candidate)
+        }
+        var output = text
+        for match in chosen.sorted(by: { $0.charRange.lowerBound > $1.charRange.lowerBound }) {
+            output.replaceSubrange(match.charRange, with: match.replacement)
+        }
+        return output
+    }
+
+    private static func wordTokens(in text: String) -> [Token] {
+        var tokens: [Token] = []
+        var start: String.Index?
+        var index = text.startIndex
+        while index < text.endIndex {
+            let char = text[index]
+            if char.isLetter || char.isNumber {
+                if start == nil { start = index }
+            } else if let begin = start {
+                let normalized = SoundKey.words(String(text[begin..<index])).joined()
+                if !normalized.isEmpty { tokens.append(Token(range: begin..<index, normalized: normalized)) }
+                start = nil
+            }
+            index = text.index(after: index)
+        }
+        if let begin = start {
+            let normalized = SoundKey.words(String(text[begin..<text.endIndex])).joined()
+            if !normalized.isEmpty { tokens.append(Token(range: begin..<text.endIndex, normalized: normalized)) }
+        }
+        return tokens
     }
 }
 

@@ -124,10 +124,13 @@ int versailles_win_sapi_synthesize(
 // --- Parakeet: speech to text on this computer ------------------------------
 // folder_utf8 holds the model and the sherpa-onnx engine. NULL when it cannot be loaded. Takes 2-3 s.
 void* versailles_win_parakeet_load(const char* folder_utf8, int threads);
+// Exception code from the last failed load (e.g. 0xC000001D when an instruction like AVX is missing), or 0.
+uint32_t versailles_win_parakeet_last_fault(void);
 // The words in mono samples from -1 to 1, or NULL when it failed. One call at a time. Release with versailles_win_free.
 char* versailles_win_parakeet_transcribe(void* handle, const float* samples, int count, int sample_rate);
-// Same as transcribe, plus mean token confidence (0..1, or -1 when unknown) and word marks in seconds (start of each
-// word, then end of the last word). Release *out_text and *out_word_marks with versailles_win_free. 1 = ok, 0 = failed.
+// Same as transcribe, plus mean token confidence (0..1, or -1 when unknown), word marks in seconds (start of each
+// word, then end of the last word), and optional per-word minimum token log-probability (count = max(0, mark_count - 1)).
+// Release *out_text, *out_word_marks and *out_word_min_log_probs with versailles_win_free. 1 = ok, 0 = failed.
 int versailles_win_parakeet_read(
     void* handle,
     const float* samples,
@@ -136,9 +139,13 @@ int versailles_win_parakeet_read(
     char** out_text,
     double* out_confidence,
     float** out_word_marks,
-    int* out_mark_count
+    int* out_mark_count,
+    float** out_word_min_log_probs
 );
 void versailles_win_parakeet_unload(void* handle);
+// Comma-separated ISO language codes reported by Windows ELS language detection for text_utf8, or NULL on failure/empty.
+// Release with versailles_win_free.
+char* versailles_win_detect_language(const char* text_utf8);
 
 // --- Downloads --------------------------------------------------------------
 // Runs a program of Windows' own System32 (curl.exe, tar.exe) in folder_utf8, with no window. It ends with this

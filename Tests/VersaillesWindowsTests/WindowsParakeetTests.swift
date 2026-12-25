@@ -152,9 +152,138 @@ import VersaillesRuntime
         #expect(await counter.counts == [1_600])
     }
 
+    @Test func idleUnloadReleasesModelAndReloadsOnNextUse() async throws {
+        let state = FakeNativeState()
+        let engine = WindowsParakeet(
+            folder: URL(fileURLWithPath: "C:\\fake-v49"),
+            idleTimeout: .milliseconds(60),
+            keepLoaded: { false },
+            hooks: state.hooks
+        )
+        #expect(await engine.waitUntilLoaded())
+        #expect(state.loads == 1 && state.unloads == 0 && engine.isLoaded && engine.hasUnloadScheduled)
+        await pollWhile(every: .milliseconds(10)) { state.unloads < 1 }
+        #expect(state.unloads == 1 && !engine.isLoaded && !engine.hasUnloadScheduled)
+        let text = try await engine.words(in: [Self.loudChunk(frames: 1_600, endNanos: 100_000_000)])
+        #expect(text == "olá" && state.loads == 2 && engine.isLoaded && engine.hasUnloadScheduled)
+    }
+
+    @Test func keepLoadedPreventsIdleUnloadAndResidencyChangeAppliesImmediately() async throws {
+        let state = FakeNativeState()
+        state.keep = true
+        let engine = WindowsParakeet(
+            folder: URL(fileURLWithPath: "C:\\fake-v49-keep"),
+            idleTimeout: .milliseconds(60),
+            keepLoaded: { state.keep },
+            hooks: state.hooks
+        )
+        #expect(await engine.waitUntilLoaded())
+        #expect(!engine.hasUnloadScheduled)
+        try await Task.sleep(for: .milliseconds(150))
+        #expect(state.unloads == 0 && engine.isLoaded)
+
+        // Turning it off arms the one-shot unload.
+        state.keep = false
+        engine.residencyChanged()
+        #expect(engine.hasUnloadScheduled)
+        await pollWhile(every: .milliseconds(10)) { state.unloads < 1 }
+        #expect(state.unloads == 1 && !engine.isLoaded)
+
+        // Reload, arm unload, then turn keepLoaded back on to cancel it.
+        _ = try await engine.words(in: [Self.loudChunk(frames: 1_600, endNanos: 100_000_000)])
+        #expect(engine.hasUnloadScheduled)
+        state.keep = true
+        engine.residencyChanged()
+        #expect(!engine.hasUnloadScheduled)
+        try await Task.sleep(for: .milliseconds(150))
+        #expect(state.unloads == 1 && engine.isLoaded)
+    }
+
+    @Test func personalWordsSoundFixerReplacesMisheardUncertainNamesOnly() {
+        let list = PersonalWords(["Discord", "GitHub", "Supabase"])
+        // Uncertain mishearing -> fixed, preserving punctuation.
+        #expect(PersonalWordsSoundFixer.fix("abre o discorde, por favor.", words: list, wordMinLogProbs: [-0.01, -0.02, -0.60, -0.01, -0.01])
+                == "abre o Discord, por favor.")
+        // Confident similar word ("discorda") -> untouched.
+        #expect(PersonalWordsSoundFixer.fix("ela discorda disso", words: list, wordMinLogProbs: [-0.01, -0.01, -0.01])
+                == "ela discorda disso")
+        // Split proper name -> joined and fixed when uncertain.
+        #expect(PersonalWordsSoundFixer.fix("vai pro git hub", words: list, wordMinLogProbs: [-0.01, -0.01, -0.4, -0.3])
+                == "vai pro GitHub")
+        // Short common word must not turn into a personal name.
+        #expect(PersonalWordsSoundFixer.fix("aumenta o som", words: PersonalWords(["Zoom"])) == "aumenta o som")
+        // Tie between two personal words -> untouched.
+        let tied = PersonalWords(["Marla", "Marli"])
+        #expect(PersonalWordsSoundFixer.fix("liga pra marle", words: tied, wordMinLogProbs: [-0.01, -0.01, -0.8]) == "liga pra marle")
+    }
+
+    @Test func heardLanguageUsesWindowsDetectorConservatively() {
+        let brazilian = HeardLanguage.spoken(preferredLanguages: ["pt-BR"], locale: "pt-BR")
+        // Unambiguously foreign phrases (none of Windows ELS candidates match pt/en).
+        #expect(HeardLanguage.isForeign("Va bene così", spoken: brazilian))
+        #expect(HeardLanguage.isForeign("Да, конечно", spoken: brazilian))
+        #expect(HeardLanguage.isForeign("Ναι", spoken: brazilian))
+        #expect(HeardLanguage.isForeign("Versailles, c'est pas vrai", spoken: brazilian))
+        // Real Portuguese/English orders and foreign titles must never be discarded.
+        #expect(!HeardLanguage.isForeign("Role a página para baixo.", spoken: brazilian))
+        #expect(!HeardLanguage.isForeign("Toca La Vie en Rose", spoken: brazilian))
+        #expect(!HeardLanguage.isForeign("Scroll the page down", spoken: brazilian))
+        #expect(!HeardLanguage.isForeign("Abre o Spotify", spoken: brazilian))
+        #expect(!HeardLanguage.isForeign("Escreve merci beaucoup pour tout", spoken: brazilian))
+        // Language enabled by the person is accepted.
+        let withItalian = HeardLanguage.spoken(preferredLanguages: ["pt-BR", "it-IT"], locale: "pt-BR")
+        #expect(!HeardLanguage.isForeign("Va bene così", spoken: withItalian))
+    }
+
+    @Test func wordsEndpointSeesPausesFromWindowsParakeetProvider() async throws {
+        // Complete utterance gets marked pause via ParakeetSpeechSession; WordsEndpoint uses marksPauses=true.
+        let engine = FakeTranscriber(reading: ParakeetReading(text: "abre as notas", confidence: 0.9, wordMarks: [0, 3_200, 8_000]))
+        let provider = WindowsParakeetProvider(inference: engine, reserve: nil)
+        let session = try await provider.makeSession(locale: "pt-BR", format: Self.format)
+        #expect(session.marksPauses)
+        var it = session.transcripts.makeAsyncIterator()
+        try await session.append(Self.chunk([Int16](repeating: 30, count: 1_600)))
+        try await session.append(Self.loudChunk(frames: 8_000, endNanos: 500_000_000))
+        try await session.append(Self.chunk([Int16](repeating: 30, count: 3_200)))
+        let pausePartial = try #require(try await it.next())
+        #expect(!pausePartial.isFinal && pausePartial.endsSegment)
+        await session.cancel()
+    }
+
     private static func loudChunk(frames: Int, endNanos: UInt64) -> AudioChunk {
         let samples = (0..<frames).map { Int16(9_000 * sin(Double($0) * 2 * .pi * 220 / 16_000)) }
         return AudioChunk(format: format, data: samples.withUnsafeBufferPointer { Data(buffer: $0) }, hostTimeNanos: endNanos)
+    }
+}
+
+private final class FakeNativeState: @unchecked Sendable {
+    private let lock = NSLock()
+    private var _loads = 0
+    private var _unloads = 0
+    private var _keep = false
+    private let token = UnsafeMutableRawPointer(bitPattern: 0x1234)!
+
+    var loads: Int { lock.withLock { _loads } }
+    var unloads: Int { lock.withLock { _unloads } }
+    var keep: Bool {
+        get { lock.withLock { _keep } }
+        set { lock.withLock { _keep = newValue } }
+    }
+
+    var hooks: WindowsParakeet.Hooks {
+        WindowsParakeet.Hooks(
+            load: { [self] _, _ in
+                lock.withLock { _loads += 1 }
+                return token
+            },
+            lastFault: { 0 },
+            unload: { [self] handle in
+                if handle != nil { lock.withLock { _unloads += 1 } }
+            },
+            read: { _, samples, _ in
+                WindowsParakeet.NativeResult(text: "olá", confidence: 0.9, wordMarks: [0, samples.count], wordMinLogProbs: [-0.01])
+            }
+        )
     }
 }
 

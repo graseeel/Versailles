@@ -65,8 +65,11 @@ let sharedVoice: [String] = [
     "VersaillesMac/Audio/VoiceEvidence.swift",
     "VersaillesMac/Audio/VoiceInTheRoom.swift",
     "VersaillesMac/Screen/MacLockedState.swift",
+    "VersaillesMac/Speech/HeardLanguage.swift",
+    "VersaillesMac/Speech/Parakeet/ParakeetPersonalWords.swift",
     "VersaillesMac/Speech/Parakeet/ParakeetSpeechLevels.swift",
     "VersaillesMac/Speech/Parakeet/ParakeetSpeechProvider.swift",
+    "VersaillesMac/Speech/Parakeet/VoiceModelResidency.swift",
     "VersaillesMac/Speech/PersonalWords.swift",
     "VersaillesMac/Speech/UtteranceClock.swift",
 ]
@@ -149,6 +152,7 @@ targets += [
             .linkedLibrary("shlwapi"),
             .linkedLibrary("winsqlite3"),
             .linkedLibrary("wtsapi32"),
+            .linkedLibrary("elscore"),
         ]
     ),
     .target(name: "VersaillesWindows", dependencies: ["VersaillesCore", "VersaillesPlatform", "VersaillesProviders", "VersaillesRuntime", "PortableAccelerate", "CWinUIA", "CWinNative"], path: "Sources", exclude: allBut("VersaillesWindows", shared, in: "Sources"), sources: ["VersaillesWindows"] + shared),

@@ -252,8 +252,9 @@ asks for a password, and is off while the screen is locked.
 `Ctrl+Alt+Space` opens the bar, until you record another shortcut. The pill,
 the questions and the icon by the clock are drawn by the extension and are left
 out of the pictures sent to providers. Keys go to the system keyring. Speech is
-recognized on the computer, with the models of Settings › Voice; answers are
-read by eSpeak NG, which sounds robotic.
+recognized on the computer, with the models of Settings › Voice. The natural
+voice of the answers, in Portuguese and English, is a download there too
+(169 MB); without it, and in other languages, eSpeak NG reads them.
 
 It shares the session, the grammar, the safety gate and Settings with the
 Windows app, so what is in "What it shares with the Mac app" works here too.
@@ -298,7 +299,7 @@ the shell with `VERSAILLES_SHELL_TRUSTS=<folder of the build>/` (the last slash 
 
 ## Not there yet
 
-- Linux. Parts of the code are portable, but there is no app.
+- Linux beyond Ubuntu 26.04 with GNOME.
 - A TV, another device or people talking nearby can still confuse it. It only
   removes sound that comes from this Mac.
 - The MCP server (`versailles-mcp`) is only a placeholder.

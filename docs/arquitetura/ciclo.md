@@ -90,7 +90,7 @@ Tudo o que compõe protocolos de plataforma fica no alvo portátil `VersaillesRu
      - **Nunca na nota de antes.** Antes da primeira letra, o campo em foco tem de ser o do item novo: no app que recebeu o ⌘N, e vazio ou só com o que este pedido digitou. A tela é lida de novo por até 1,5 s. Se isso não se confirma, nada é digitado: o texto vai inteiro para a pílula, que diz que o item não abriu. Vale também para o que o modelo quiser digitar num pedido de nota nova (`openItemWriteRefusal`).
      - **Um documento** pode abrir numa escolha de modelos. Aí quem segue é o modelo, que vê a tela.
      - **Outro app na frente** no meio do caminho encerra o pedido com um aviso. Nada é digitado nele, e o nosso não volta por cima. Isso é visto antes de cada pedaço do texto.
-     - **Trechos com o atalho apertado:** "cria uma nota" pode rodar antes de a pessoa dizer o resto. O que o trecho criou ou abriu fica guardado para o resto da mesma fala (`SpokenPart`), e só para ela.
+     - **Trechos com o atalho apertado:** "cria uma nota" pode rodar antes de a pessoa dizer o resto. O que o trecho criou ou abriu fica guardado para o resto da mesma fala (`SpokenPart`), e só para ela. Se a pessoa se cala por 20 s, o trecho seguinte é outro pedido. Só o silêncio dela conta: nem o tempo que o Mac levou para criar, nem o que ela levou falando.
 4. **Cada passo**, em ordem:
    1. Validação: `Action.validate()`, e cada `@eN` precisa existir no snapshot vigente.
    2. `SafetyGate` decide entre três saídas:

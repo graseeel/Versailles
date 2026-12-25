@@ -168,6 +168,40 @@ import VersaillesTestSupport
         }
         #expect(reset, "step 6 should leave .listening cleanly when a real request takes over")
     }
+
+    /// The test's microphone, still on its way, opened in the middle of the request and closed the request's as it went. So did the one
+    /// of a test the person had just left.
+    @Test(.timeLimit(.minutes(1)), arguments: [false, true], [false, true])
+    func aRequestThatBeginsWhileATestOpensTheMicrophoneIsHeard(isSpokenTest: Bool, personLeft: Bool) async throws {
+        let bench = try await ContentionBench(enableWake: true)
+        defer { bench.end() }
+        let gate = bench.microphone.holdTheNextOpening()
+        let test = Task {
+            if isSpokenTest { _ = await bench.assembly.beginSpokenTestListening(onWords: { _ in }) } else { await bench.take("voice.micTest\t") }
+        }
+        while bench.microphone.startAttempts == 0, !Task.isCancelled { try await Task.sleep(for: .milliseconds(5)) }
+        if personLeft {
+            let assembly = bench.assembly
+            func leavings() -> UInt64 {
+                assembly.stateLock.withLock { assembly.voiceState.microphoneTestGeneration &+ assembly.voiceState.spokenTestGeneration }
+            }
+            let before = leavings()
+            Task { if isSpokenTest { await assembly.cancelSpokenTestListening() } else { await assembly.stopMicrophoneTest() } }
+            while leavings() == before, !Task.isCancelled { try await Task.sleep(for: .milliseconds(5)) }
+        }
+
+        let request = Task { await bench.assembly.listenForTheBar() }
+        while await !bench.assembly.requests.isRunning, !Task.isCancelled { try await Task.sleep(for: .milliseconds(5)) }
+        gate.finish()
+        await test.value
+
+        #expect(await request.value, "the request must open the microphone")
+        #expect(bench.microphone.isOpen, "the test on its way out must not close the request's microphone")
+        #expect(bench.microphone.starts == 2 && bench.microphone.stops == 1)
+        #expect(await bench.assembly.currentSession()?.state == .listening)
+        #expect(await bench.assembly.wakeStateForTest().busy, "the end of the test is not the end of the request")
+        #expect(await !bench.settings.lines.contains { if case .status(.bad, _) = $0 { true } else { false } })
+    }
 }
 
 private struct ContentionBench {
@@ -252,20 +286,29 @@ private final class ExclusiveAudioInput: AudioInput, @unchecked Sendable {
     private var openCount = 0
     private var closeCount = 0
     private var activeChunks: AsyncThrowingStream<AudioChunk, Error>.Continuation?
+    private var openingGate: AsyncStream<Void>?
 
+    /// The next `start` opens nothing until what comes back is finished.
+    func holdTheNextOpening() -> AsyncStream<Void>.Continuation {
+        let gate = AsyncStream<Void>.makeStream()
+        lock.withLock { openingGate = gate.stream }
+        return gate.continuation
+    }
     var isOpen: Bool { lock.withLock { open } }
     var startAttempts: Int { lock.withLock { attemptCount } }
     var starts: Int { lock.withLock { openCount } }
     var stops: Int { lock.withLock { closeCount } }
 
     func start(_ config: AudioInputConfiguration) async throws -> AsyncThrowingStream<AudioChunk, Error> {
-        let alreadyOpen = lock.withLock { () -> Bool in
+        let (alreadyOpen, gate) = lock.withLock { () -> (Bool, AsyncStream<Void>?) in
             attemptCount += 1
-            return open
+            defer { openingGate = nil }
+            return (open, openingGate)
         }
         if alreadyOpen {
             throw VersaillesError.system(operation: "audio.input.start", code: 2)
         }
+        if let gate { for await _ in gate {} }
         let (stream, continuation) = AsyncThrowingStream<AudioChunk, Error>.makeStream()
         lock.withLock {
             open = true

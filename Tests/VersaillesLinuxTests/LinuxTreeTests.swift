@@ -48,6 +48,13 @@ struct LinuxTreeTests {
         #expect((field.role, field.value, field.title) == (.textField, "hello", nil))
         let area = element(node(61, AccessibleStates(.enabled, .editable, .multiLine), text: "a\nb"))
         #expect(area.role == .textArea)
+        let paragraph = element(node(73, AccessibleStates(.enabled, .editable, .focusable), text: "Dear all"))
+        #expect((paragraph.role, paragraph.value, paragraph.title) == (.textArea, "Dear all", nil), "its name must not change while it is typed in")
+        #expect(paragraph.label?.isEmpty == false, "what is in a field without a name is kept from the model")
+        #expect(element(node(73, text: "Dear all")).role == .staticText)
+        let writer = element(node(94, AccessibleStates(.enabled, .editable, .managesDescendants), text: "Dear all\nSee you"))
+        #expect((writer.role, writer.value) == (.textArea, "Dear all\nSee you"), "a document is one field, whatever paragraph is written in")
+        #expect(AccessibleKind.of(role: 73, states: AccessibleStates(.editable, .focusable), parentRole: 94).role == .staticText)
         let label = element(node(29, name: "Total"))
         #expect((label.role, label.title, label.value) == (.staticText, "Total", nil))
     }

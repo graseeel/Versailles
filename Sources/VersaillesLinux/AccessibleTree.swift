@@ -1,5 +1,6 @@
 import Foundation
 import VersaillesCore
+import VersaillesRuntime
 
 /// One object a program shows to assistive technologies: the program's name on their bus, and the object's path in it.
 struct Accessible: Hashable, Sendable {
@@ -71,6 +72,8 @@ struct AccessibleStates: Sendable, Equatable {
 
     init(_ states: AccessibleState...) { for state in states { bits |= 1 << state.rawValue } }
 
+    mutating func set(_ state: AccessibleState, _ on: Bool) { bits = on ? bits | 1 << state.rawValue : bits & ~(1 << state.rawValue) }
+
     func contains(_ state: AccessibleState) -> Bool { bits & (1 << state.rawValue) != 0 }
 }
 
@@ -84,13 +87,18 @@ struct AccessibleKind: Equatable, Sendable {
         (self.rawRole, self.role, self.subrole) = (rawRole, role, subrole)
     }
 
-    static let application = 75, frame = 23, window = 69, webDocument = 95, passwordText = 40, menuBar = 34, terminal = 60, cell = 56
+    static let application = 75, frame = 23, window = 69, webDocument = 95, passwordText = 40, menuBar = 34, terminal = 60, cell = 56, document = 94
     /// Roles whose words are only in their text, not in their name.
     static let wordsInText: Set<Int> = [29, 73, 81, 83, 85, 109, 116, 122, 123, 32, 56, 88, 105, 108]
     static let withRange: Set<Int> = [42, 48, 51, 52, 103]
 
     static func of(role: Int, states: AccessibleStates = AccessibleStates(), isRoot: Bool = false, parentRole: Int? = nil) -> AccessibleKind {
         let isEditable = states.contains(.editable)
+        // A part of a page that takes text, or of a table of Writer. As plain words its name would be what is in it, and would
+        // change with the first letter typed. What is straight in a document is the text of that one field.
+        if isEditable, states.contains(.focusable), [73, 81, 83, 85].contains(role), parentRole != document {
+            return AccessibleKind("AXTextArea", .textArea)
+        }
         switch role {
         case frame, window, 28: return AccessibleKind("AXWindow", .window)
         // A window of its own, or a box drawn inside a page.
@@ -99,7 +107,7 @@ struct AccessibleKind: Equatable, Sendable {
         case passwordText: return AccessibleKind("AXTextField", .textField, "AXSecureTextField")
         case terminal: return AccessibleKind("AXTextArea", .textArea)
         case 61, 76, 77, 79, 82, 94, 96:
-            if isEditable { return states.contains(.multiLine) ? AccessibleKind("AXTextArea", .textArea) : AccessibleKind("AXTextField", .textField) }
+            if isEditable { return states.contains(.multiLine) || role == document ? AccessibleKind("AXTextArea", .textArea) : AccessibleKind("AXTextField", .textField) }
             return role == 79 ? AccessibleKind("AXTextField", .textField) : role == 61 ? AccessibleKind("AXStaticText", .staticText)
                 : AccessibleKind("AXGroup", .group)
         case 43, 62: return AccessibleKind("AXButton", .button)
@@ -187,8 +195,11 @@ struct AccessibleNode: Sendable {
         if states.contains(.focusable) { names.append("AXFocus") }
         let value: String? = isSecret ? nil : isToggle ? (states.contains(.checked) ? "1" : "0")
             : isField ? text : role == AccessibleKind.cell && title != words ? words : range.map { String($0[0]) }
+        // What is in a field nobody named is not shown to the model.
+        let label = title != nil || kind.role != .textArea ? nil : role == AccessibleKind.document ? appText("Documento", "Document")
+            : [73, 81, 83].contains(role) ? appText("Parágrafo", "Paragraph") : nil
         var element = ScreenElement(
-            id: object.id, role: kind.role, rawRole: kind.rawRole, subrole: kind.subrole, title: title, label: nil, value: value,
+            id: object.id, role: kind.role, rawRole: kind.rawRole, subrole: kind.subrole, title: title, label: label, value: value,
             placeholder: placeholder, help: description.isEmpty || description == title ? nil : description, frame: frame,
             isEnabled: states.contains(.sensitive) || states.contains(.enabled), isFocused: states.contains(.focused),
             isSelected: states.contains(.selected) || (role == 62 && (states.contains(.pressed) || states.contains(.checked))),

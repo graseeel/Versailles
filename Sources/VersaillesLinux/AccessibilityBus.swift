@@ -91,8 +91,16 @@ final class AccessibilityBus: Sendable {
     /// Nil when the object is not there any more.
     func states(of object: Accessible) async -> AccessibleStates? {
         guard let answer = try? await ask(object, Interface.accessible, "GetState")[0] else { return nil }
-        let states = AccessibleStates(answer)
+        var states = AccessibleStates(answer)
+        // For the person a document of Writer is one field, but there each paragraph has the keyboard by itself.
+        if states.contains(.managesDescendants), states.contains(.editable), await role(of: object) == AccessibleKind.document {
+            states.set(.focused, await paragraph(of: object) { await self.states(of: $0)?.contains(.focused) == true } != nil)
+        }
         return states.contains(.defunct) ? nil : states
+    }
+
+    private func paragraph(of document: Accessible, where isIt: @escaping @Sendable (Accessible) async -> Bool) async -> Accessible? {
+        await together(await children(of: document)) { ($0, await isIt($0)) }.first(where: \.1)?.0
     }
 
     func parent(of object: Accessible) async -> Accessible? { Accessible(await property(object, Interface.accessible, "Parent")) }
@@ -148,11 +156,13 @@ final class AccessibilityBus: Sendable {
     // MARK: One object
 
     /// The first half says whether the object matters; the second, what it says.
-    private func outline(_ object: Accessible, parent: Int?, depth: Int) async -> AccessibleNode? {
-        async let role = role(of: object)
+    /// - Parameter hiddenToo: no leaves what does not show at its states, for the menus of a large program have hundreds.
+    private func outline(_ object: Accessible, parent: Int?, depth: Int, hiddenToo: Bool = true) async -> AccessibleNode? {
+        guard let states = await states(of: object) else { return nil }
+        guard hiddenToo || states.contains(.showing) else { return AccessibleNode(object: object, role: 0, states: states, parent: parent, depth: depth) }
         async let extents = extents(of: object)
         async let interfaces = try? ask(object, Interface.accessible, "GetInterfaces")[0]
-        guard let states = await states(of: object), let role = await role else { return nil }
+        guard let role = await role(of: object) else { return nil }
         var node = AccessibleNode(object: object, role: role, states: states)
         node.interfaces = Set((await interfaces?.list ?? []).compactMap(\.text))
         node.extents = await extents
@@ -170,7 +180,8 @@ final class AccessibilityBus: Sendable {
         async let range = outline.offers(Interface.value) && AccessibleKind.withRange.contains(outline.role) ? range(of: object) : nil
         // What is in a password field is not asked for, not even to be thrown away.
         async let text = !outline.isSecret && outline.offers(Interface.text) && (isField || AccessibleKind.wordsInText.contains(outline.role))
-            ? text(of: object, limit: wholeText ? -1 : 20_000) : nil
+            ? text(of: object, limit: wholeText ? -1 : 20_000)
+            : outline.role == AccessibleKind.document && outline.states.contains(.editable) ? words(in: object) : nil
         async let placeholder = isField ? placeholder(of: object) : nil
         var node = outline
         node.name = await name
@@ -180,6 +191,11 @@ final class AccessibilityBus: Sendable {
         node.text = await text
         node.placeholder = await placeholder
         return node
+    }
+
+    /// The paragraphs of a document that show, which are all that Writer tells of.
+    private func words(in document: Accessible) async -> String {
+        await together(await children(of: document)) { await self.text(of: $0) }.compactMap { $0 }.joined(separator: "\n")
     }
 
     func node(_ object: Accessible, wholeText: Bool = false) async -> AccessibleNode? {
@@ -217,11 +233,12 @@ final class AccessibilityBus: Sendable {
             for start in stride(from: 0, to: asked.count, by: Self.atOnce) {
                 guard left > 0 || leftInPage > 0, !Task.isCancelled else { tree.truncated = true; break }
                 let part = Array(asked[start..<min(asked.count, start + Self.atOnce)])
-                let read = await together(part) { await self.outline($0.1, parent: $0.0, depth: depth) }
+                let read = await together(part) { await self.outline($0.1, parent: $0.0, depth: depth, hiddenToo: includeOffscreen) }
                 for case var node? in read {
                     let scale = pages[node.parent!] ?? (node.role != AccessibleKind.webDocument ? nil
                         : isEnlarged ? Self.scale(ofPage: node.extents, in: nodes[node.parent!].extents) : 1)
                     let page = scale != nil
+                    if nodes[node.parent!].role == AccessibleKind.document { node.states.set(.focused, false) }
                     if let scale { node.extents = node.extents?.divided(by: scale) }
                     if !includeOffscreen, isOffscreen(node, in: area) {
                         tree.leftOutOffscreen = tree.leftOutOffscreen || (page && node.states.contains(.visible))
@@ -539,7 +556,15 @@ final class AccessibilityBus: Sendable {
     }
 
     func perform(_ index: Int, on object: Accessible) async -> Outcome { await act(object, Interface.action, "DoAction", [.int(Int32(index))]) }
-    func takeKeyboard(_ object: Accessible) async -> Outcome { await act(object, Interface.component, "GrabFocus", []) }
+    func takeKeyboard(_ object: Accessible) async -> Outcome {
+        guard await role(of: object) == AccessibleKind.document, await states(of: object)?.contains(.editable) == true else {
+            return await act(object, Interface.component, "GrabFocus", [])
+        }
+        // Back to where the person was writing.
+        let used = await paragraph(of: object) { await self.property($0, Interface.text, "CaretOffset")?.number ?? -1 >= 0 }
+        guard let used = if let used { used } else { await children(of: object).last } else { return .notSent }
+        return await states(of: used)?.contains(.focused) == true ? .done : await act(used, Interface.component, "GrabFocus", [])
+    }
     func write(_ text: String, into object: Accessible) async -> Outcome { await act(object, Interface.editable, "SetTextContents", [.text(text)]) }
 
     func set(_ value: Double, on object: Accessible) async -> Outcome {

@@ -152,7 +152,7 @@ public final class LinuxAccessibilityReader: AccessibilityReader, @unchecked Sen
         guard let node = await node, let home = await home else { return nil }
         let page = state.isEnlarged ? await bus.page(around: object)?.scale ?? 1 : 1
         let above = await bus.parent(of: object)
-        let parentRole = node.role == 33 ? await above.asyncFlatMap { await self.bus.role(of: $0) } : nil
+        let parentRole = [33, 73, 81, 83].contains(node.role) ? await above.asyncFlatMap { await self.bus.role(of: $0) } : nil
         var element = node.element(
             kind: .of(role: node.role, states: node.states, isRoot: object == home.object, parentRole: parentRole),
             frame: node.extents.map { home.layout.onScreen($0.divided(by: page)) }, parent: parent ?? above?.id, app: home.window.appRef)

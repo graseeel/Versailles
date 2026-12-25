@@ -26,4 +26,13 @@ struct FailureReportVoiceTests {
     @Test func withoutItTheReportIsAsItWas() throws {
         #expect(try !package(nil).preview().contains("voice"))
     }
+
+    @Test func windowsOmitsAppleModelCleanly() throws {
+        let preview = try package(FailureReportVoice(
+            recognizerFailures: 1, noise: 0.002, microphone: .usb, sampleRate: 16_000, channels: 1
+        )).preview()
+        #expect(!preview.contains("appleModel"))
+        #expect(preview.contains("\"recognizerFailures\" : 1"))
+        #expect(preview.contains("\"microphone\" : \"usb\""))
+    }
 }

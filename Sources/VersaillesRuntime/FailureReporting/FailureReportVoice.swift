@@ -11,7 +11,8 @@ public struct FailureReportVoice: Hashable, Codable, Sendable {
         case builtIn, bluetooth, usb, other
     }
 
-    public let appleModel: AppleModel
+    /// Nil on Windows, which has no Apple speech model.
+    public let appleModel: AppleModel?
     /// Failures in a row of the recognizer that waits for the name.
     public let recognizerFailures: Int
     /// Levels of the voice gate, 0...1. Nil with the listening off.
@@ -22,7 +23,7 @@ public struct FailureReportVoice: Hashable, Codable, Sendable {
     public let sampleRate: Int?
     public let channels: Int?
 
-    public init(appleModel: AppleModel, recognizerFailures: Int, noise: Float? = nil, minimum: Float? = nil,
+    public init(appleModel: AppleModel? = nil, recognizerFailures: Int, noise: Float? = nil, minimum: Float? = nil,
                 loudestVoice: Float? = nil, microphone: Microphone? = nil, sampleRate: Double? = nil, channels: Int? = nil) {
         self.appleModel = appleModel
         self.recognizerFailures = min(9_999, max(0, recognizerFailures))

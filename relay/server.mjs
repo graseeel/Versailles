@@ -54,7 +54,8 @@ const isReport = shape({
   errors: (value) => Array.isArray(value) && value.length <= 20 && value.every(isEntry),
 }, {
   comment: text(8_000),
-  voice: shape({ appleModel: oneOf("reserved", "ready", "missing", "unsupported"), recognizerFailures: count(9_999) }, {
+  voice: shape({ recognizerFailures: count(9_999) }, {
+    appleModel: oneOf("reserved", "ready", "missing", "unsupported"),
     noise: level, minimum: level, loudestVoice: level,
     microphone: oneOf("builtIn", "bluetooth", "usb", "other"), sampleRate: count(1_000_000), channels: count(999),
   }),
@@ -70,6 +71,7 @@ const isReport = shape({
 const MASKS = [
   [/-----BEGIN [A-Z ]{0,40}PRIVATE KEY-----.*?(?:-----END [A-Z ]{0,40}PRIVATE KEY-----|$)/gs, "<chave>"],
   [/[\p{L}\p{N}._%+'-]{1,64}@[\p{L}\p{N}.-]{1,255}/gu, "<e-mail>"],
+  [/[A-Za-z]:(?:[/\\]|%2F)Users(?:[/\\]|%2F)[^/\\"'<>|\r\n]{1,64}?(?:[/\\]|%2F)[^\s"']*/gi, "/Users/<pessoa>"],
   [/(?:(?:[/\\]|%2F)(?:Users|home)(?:[/\\]|%2F)|_Users_)[^\s"']*/gi, "/Users/<pessoa>"],
   [/\bBearer\s+[^\s"',;]+/gi, "Bearer <chave>"],
   [/((?:senha|password|passwd|chave|segredo|secret|token|api[ _-]?key)["']?(?:\s{0,3}[:=]\s{0,3}|\s{1,3}(?:é|is)\s{1,3}))("[^"]*"|'[^']*'|[^\s,;]+)/gi, "$1<chave>"],

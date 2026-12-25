@@ -8,7 +8,7 @@ import VersaillesPlatform
 /// Each `SecretRef` maps to a generic credential named
 /// `"<service>/<ref.name>"`; the blob holds the UTF-8 secret. Secret values
 /// never appear in errors or descriptions.
-public struct WindowsCredentialStore: SecretStore, Sendable {
+public struct WindowsCredentialStore: SecretStore, WindowsKeyRemoving, Sendable {
     /// Credential target prefix; keeps Versailles secrets grouped and
     /// distinguishable from other Credential Manager entries.
     public let service: String

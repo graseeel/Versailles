@@ -25,8 +25,18 @@ public enum WindowsUIAction: Sendable, Equatable {
     case openSettings
     /// Tray "Assistente inicial…".
     case openOnboarding
-    /// Tray "Sair", or the installer and the end of the session of Windows.
+    /// Tray "Sair".
     case quitRequested
+    /// Tray: look, restart, or open the page of a new version.
+    case updateRequested
+    /// Tray: the line that says it was updated.
+    case updateSeen
+    /// The installer, the uninstaller, or the end of the session of Windows.
+    case closedFromOutside
+    /// The session was unlocked: a good moment to look for a new version.
+    case personReturned
+    /// A second launch: show the app.
+    case showRequested
     /// Invocation bar cancelled with Esc.
     case invocationCancelled
     /// The bar that was listening is typed into or closed.
@@ -161,7 +171,7 @@ public final class WindowsUIHost: @unchecked Sendable {
         case 4: action = .hotkeyPressed
         case 5: action = .invocationTextSubmitted(text)
         case 6: action = .invocationVoiceToggle
-        case 9: action = .quitRequested
+        case 9: action = .closedFromOutside
         case 12: action = .invocationCancelled
         case 13: action = .invocationListeningStopped
         case 14: action = .invocationOpened
@@ -174,6 +184,8 @@ public final class WindowsUIHost: @unchecked Sendable {
             guard let pointer = WindowsUIAction.AnswerPointer(rawValue: text) else { return }
             action = .answer(pointer)
         case 19: action = .retryRequested
+        case 20: action = .personReturned
+        case 21: action = .showRequested
         default: return
         }
         let heard = lock.withLock { () -> (@Sendable (WindowsUIAction) -> Void)? in

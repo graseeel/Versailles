@@ -23,9 +23,9 @@ namespace {
 
 constexpr wchar_t WINDOW_CLASS[] = L"VersaillesTray";
 constexpr UINT WM_APP_TRAY = WM_APP + 2;
-constexpr UINT ID_SETTINGS = 1003; // `WindowsTray.Choice.settings`
 constexpr int ACTION_CLOSE = 9;
 constexpr int ACTION_CHOSEN = 17;
+constexpr int ACTION_SHOW = 21; // a second launch: show the app, as Settings
 
 struct Item {
     UINT id = 0; // 0: a divider
@@ -220,6 +220,8 @@ std::vector<Item> itemsIn(const std::string& menu) {
     return items;
 }
 
+void itemChosen(UINT id);
+
 void showMenu(int x, int y) {
     HMENU menu = CreatePopupMenu();
     for (const Item& item : items) {
@@ -228,11 +230,14 @@ void showMenu(int x, int y) {
         if (item.kind == "main") SetMenuDefaultItem(menu, item.id, FALSE);
     }
     SetForegroundWindow(window);
-    TrackPopupMenuEx(menu, TPM_RIGHTBUTTON | TPM_BOTTOMALIGN | (GetSystemMetrics(SM_MENUDROPALIGNMENT) ? TPM_RIGHTALIGN : TPM_LEFTALIGN),
-                     x, y, window, nullptr);
+    // The choice comes back here: a WM_COMMAND from another program is not a click of the person.
+    const UINT chosen = TrackPopupMenuEx(
+        menu, TPM_RETURNCMD | TPM_RIGHTBUTTON | TPM_BOTTOMALIGN | (GetSystemMetrics(SM_MENUDROPALIGNMENT) ? TPM_RIGHTALIGN : TPM_LEFTALIGN),
+        x, y, window, nullptr);
     // Without it the next click outside would not close the menu.
     PostMessageW(window, WM_NULL, 0, 0);
     DestroyMenu(menu);
+    if (chosen) itemChosen(chosen);
 }
 
 void itemChosen(UINT id) { ui::fire(ACTION_CHOSEN, std::to_string(id).c_str()); }
@@ -243,12 +248,30 @@ void iconChosen() {
     }
 }
 
+UINT showMessage() {
+    static const UINT message = RegisterWindowMessageW(L"Versailles.Show");
+    return message;
+}
+
+UINT closeMessage() {
+    static const UINT message = RegisterWindowMessageW(L"Versailles.Close");
+    return message;
+}
+
 LRESULT CALLBACK trayProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lParam) {
     // Windows' own bar was made again, after Explorer stopped or started late: every icon has to be put back.
     static const UINT barMadeAgain = RegisterWindowMessageW(L"TaskbarCreated");
     if (msg == barMadeAgain) {
         added = false;
         showIcon();
+        return 0;
+    }
+    if (msg == showMessage()) {
+        ui::fire(ACTION_SHOW);
+        return 0;
+    }
+    if (msg == closeMessage()) {
+        ui::fire(ACTION_CLOSE);
         return 0;
     }
     switch (msg) {
@@ -264,7 +287,7 @@ LRESULT CALLBACK trayProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lParam) {
         }
         return 0;
     case WM_COMMAND:
-        itemChosen(LOWORD(wParam));
+        // Another program can send this. Only the menu, by what TrackPopupMenuEx returns, chooses an item.
         return 0;
     case WM_SETTINGCHANGE: // the color of the bar
     case WM_DISPLAYCHANGE:
@@ -272,8 +295,8 @@ LRESULT CALLBACK trayProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lParam) {
         if (added) showIcon();
         break;
     case WM_CLOSE:
-        // Asked from outside, as the installer does. Left to Windows, this window would go and the app would stay, with
-        // nothing on the screen to close it by.
+        // Left to Windows, this window would go and the app would stay, with nothing on the screen to close it by.
+        // The installer uses Versailles.Close; this still ends a close asked of the window itself.
         ui::fire(ACTION_CLOSE);
         return 0;
     case WM_ENDSESSION:
@@ -327,7 +350,7 @@ void versailles_win_ui_open_running(void) {
     DWORD pid = 0;
     if (!running || !GetWindowThreadProcessId(running, &pid)) return;
     AllowSetForegroundWindow(pid);
-    PostMessageW(running, WM_COMMAND, ID_SETTINGS, 0);
+    PostMessageW(running, showMessage(), 0, 0);
 }
 
 void versailles_win_ui_set_tray(void* handle, int state_code, const char* tip_utf8, const char* menu_utf8) {

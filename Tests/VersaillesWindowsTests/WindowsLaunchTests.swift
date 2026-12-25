@@ -148,12 +148,28 @@ import WinSDK
         try others.removeAll()
     }
 
+    /// While the app is open the keys stay: another program must not empty them from outside.
+    @Test func keysStayWhileVersaillesIsOpen() throws {
+        final class Keys: WindowsKeyRemoving, @unchecked Sendable {
+            var removals = 0
+            func removeAll() throws { removals += 1 }
+        }
+        let mine = Keys()
+        let held = try #require(launch().takePlace())
+        #expect(launch("--forget-keys").errand(keys: mine) == 1)
+        #expect(mine.removals == 0)
+        CloseHandle(held)
+        #expect(launch("--forget-keys").errand(keys: mine) == 0)
+        #expect(mine.removals == 1)
+    }
+
     /// It knows the app only by these.
     @Test func theInstallerUsesTheSameNames() throws {
         let project = URL(fileURLWithPath: #filePath).deletingLastPathComponent().deletingLastPathComponent().deletingLastPathComponent()
         let script = try String(contentsOf: project.appendingPathComponent("scripts/installer.iss"), encoding: .utf8)
         #expect(script.contains("RunningMutex = '\(WindowsLaunch.place)';"))
         #expect(script.contains("RunningWindow = '\(WindowsLaunch.window)';"))
+        #expect(script.contains("RegisterWindowMessage('Versailles.Close')"))
         #expect(script.contains("\"\"{app}\\{#MyAppExeName}\"\" \(WindowsLaunch.quiet)\""))
         #expect(script.contains("'\(WindowsLaunch.forgetKeys)'"))
         // What it deletes when the person says so.

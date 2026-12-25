@@ -286,20 +286,20 @@ final class ScreenPixels {
 }
 
 /// Which way the last picture was taken.
-enum CaptureWay: String, Sendable {
+public enum CaptureWay: String, Sendable {
     case graphics
     case gdi
 }
 
 /// Where the time of the last picture went, in milliseconds.
-struct CaptureTiming: Sendable {
-    var way: CaptureWay
-    var windows: Double
-    var capture: Double
-    var paint: Double
-    var reduce: Double
-    var encode: Double
-    var total: Double { windows + capture + paint + reduce + encode }
+public struct CaptureTiming: Sendable {
+    public var way: CaptureWay
+    public var windows: Double
+    public var capture: Double
+    public var paint: Double
+    public var reduce: Double
+    public var encode: Double
+    public var total: Double { windows + capture + paint + reduce + encode }
 }
 
 /// Pictures of the screen. Points are pixels: the frame has the size of the display, and `scale` is how many of them each pixel
@@ -310,11 +310,11 @@ public final class WindowsScreenSource: ScreenSource, @unchecked Sendable {
     private var nextFrameID: UInt64 = 1
     private let away: @Sendable () -> ScreenOutOfReach?
     /// Nil: Graphics Capture when it answers, otherwise BitBlt.
-    var forcedWay: CaptureWay?
+    public var forcedWay: CaptureWay?
     /// Called after the picture and before the second list of windows, so a test can move a password window.
     var afterThePicture: (() -> Void)?
-    private(set) var lastWay: CaptureWay = .gdi
-    private(set) var lastTiming = CaptureTiming(way: .gdi, windows: 0, capture: 0, paint: 0, reduce: 0, encode: 0)
+    public private(set) var lastWay: CaptureWay = .gdi
+    public private(set) var lastTiming = CaptureTiming(way: .gdi, windows: 0, capture: 0, paint: 0, reduce: 0, encode: 0)
 
     public convenience init() { self.init(outOfReach: ScreenOutOfReach.now) }
     init(outOfReach: @escaping @Sendable () -> ScreenOutOfReach?) { away = outOfReach }

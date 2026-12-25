@@ -870,6 +870,7 @@ public actor SessionCoordinator {
             diagnose("listening skipped: session is not present")
             return
         }
+        guard !hasStopped else { return }
         // New turn opens: fence off any detached terminal cleanup still in flight from a
         // previous turn so its late steps never reach the shared ports (L-R5-3).
         invalidateTerminalCleanups()
@@ -924,10 +925,7 @@ public actor SessionCoordinator {
 
         let targetLocale = locale ?? configuration.defaultLocale
         do {
-            try await dependencies.voice.startListening(
-                locale: targetLocale,
-                format: configuration.defaultAudioFormat
-            )
+            try await openMicrophone(locale: targetLocale)
         } catch is CancellationError {
             await transition(to: .idle, detail: nil, expectedGeneration: generation)
         } catch {
@@ -940,6 +938,13 @@ public actor SessionCoordinator {
                 expectedGeneration: generation
             )
         }
+    }
+
+    /// ``stop()`` closes only a microphone that is open: one on its way would open after it, with nobody left to close it.
+    private func openMicrophone(locale: String) async throws {
+        guard !hasStopped else { throw CancellationError() }
+        try await dependencies.voice.startListening(locale: locale, format: configuration.defaultAudioFormat)
+        if hasStopped { await dependencies.voice.stopListening() }
     }
 
     /// Goes on listening after a request ended, unless another one started meanwhile. False when it did not.
@@ -5758,10 +5763,7 @@ public actor SessionCoordinator {
                     await transition(to: .listening, detail: askedQuestion, expectedGeneration: generation)
                     guard canContinueGeneration(generation) else { return }
                     do {
-                        try await dependencies.voice.startListening(
-                            locale: configuration.defaultLocale,
-                            format: configuration.defaultAudioFormat
-                        )
+                        try await openMicrophone(locale: configuration.defaultLocale)
                     } catch {
                         guard canContinueGeneration(generation) else { return }
                         await publishFailure(error, detail: appText("Não consegui retomar a escuta.", "I couldn't start listening again."), expectedGeneration: generation)
@@ -9883,7 +9885,7 @@ public actor SessionCoordinator {
         await transition(to: .listening, detail: question, expectedGeneration: generation)
         guard canContinueGeneration(generation) else { return }
         do {
-            try await dependencies.voice.startListening(locale: configuration.defaultLocale, format: configuration.defaultAudioFormat)
+            try await openMicrophone(locale: configuration.defaultLocale)
         } catch {
             guard canContinueGeneration(generation) else { return }
             await publishFailure(error, detail: appText("Não consegui retomar a escuta.", "I couldn't start listening again."), expectedGeneration: generation)

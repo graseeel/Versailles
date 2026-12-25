@@ -97,6 +97,8 @@ extension WindowsSessionAssembly {
         var shortcut: String?
         /// Whoever counts how long the microphone waits.
         var hearsForTheBar: (@Sendable (VoiceEvent) -> Void)?
+        /// Whoever closes what waits for a request when the person clicks in another app.
+        var clickedElsewhere: (@Sendable () -> Void)?
         /// Ends the answer being said, before the session that asked goes.
         var settlesTheAnswer: (@Sendable () async -> Void)?
 
@@ -587,6 +589,7 @@ extension WindowsSessionAssembly {
 
     /// What the microphone of the request was last opened for.
     var listensFor: CalledVoiceIO.Reason { stateLock.withLock { voiceState.called }?.listensFor ?? .conversation }
+    func whenClickedElsewhere(_ clicked: @escaping @Sendable () -> Void) { stateLock.withLock { voiceState.clickedElsewhere = clicked } }
     func hearsForTheBar(_ heard: @escaping @Sendable (VoiceEvent) -> Void) { stateLock.withLock { voiceState.hearsForTheBar = heard } }
 
     // MARK: - An answer with the shortcut held

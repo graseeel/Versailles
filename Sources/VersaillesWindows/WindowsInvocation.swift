@@ -44,6 +44,7 @@ public final class WindowsInvocation: @unchecked Sendable {
         let unused = UnusedInvocation(clock: clock, sleep: sleep) { [weak self] in self?.nobodyUsedIt($0) }
         self.unused.withLock { $0 = unused }
         assembly.hearsForTheBar { [unused] in unused.hears($0) }
+        assembly.whenClickedElsewhere { [weak self] in self?.clickedElsewhere() }
         assembly.settlesTheAnswer { [weak self] in await self?.settleAnswer() }
         host.onInvocationField = { [weak self] in self?.fieldChanged($0) }
         let followed = host.followShortcut(for: assembly, situation: { [weak self] in
@@ -159,6 +160,14 @@ public final class WindowsInvocation: @unchecked Sendable {
         limits?.ends()
         host.hideInvocation()
         Task { await assembly.closeTheRequest() }
+    }
+
+    /// As on the Mac: what waits for a request goes at once, with what was typed. "Ativar escuta" stays, and so does a request under way.
+    private func clickedElsewhere() {
+        let now = now.withLock { $0 }
+        let hearsARequest = if case .request = assembly.listensFor { now.state == .listening } else { false }
+        guard now.field != .gone || hearsARequest, !assembly.isConversing else { return }
+        close()
     }
 
     private func nobodyUsedIt(_ ending: UnusedInvocation.Ending) {

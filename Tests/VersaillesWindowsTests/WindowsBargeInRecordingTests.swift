@@ -181,7 +181,9 @@ struct WindowsBargeInRecordingTests {
             voice = CalledVoiceIO(VoicePipeline(dependencies: .init(
                 audioInput: room, speechToText: OnlyTheRequestLeaves(asked: ears, waiting: ears), textToSpeech: reads,
                 audioOutput: AssistantSpeakers(speakers, tail: tail)
-            ), configuration: .default, clock: room), isRequest: { [weak assembly] in assembly?.isForTheConversation($0, soundPlaying: $1) == true })
+            ), configuration: .default, clock: room), isRequest: { [weak assembly] in assembly?.isForTheConversation($0, soundPlaying: $1) == true },
+               // A busy computer tells of it when the turn of the reply is long over.
+               heard: { if $0 == .bargeInDetected { try? await Task.sleep(for: .milliseconds(500)) } })
             let painting = #"c:\teste\pintura.exe"#
             let catalog = InstalledAppsCatalog(initialApps: [InstalledApp(displayName: "Pintura", bundleID: painting, path: painting)])
             assembly.stateLock.withLock { [assembly, voice] in

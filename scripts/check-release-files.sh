@@ -5,8 +5,9 @@
 # Usage:
 #   scripts/check-release-files.sh <folder> <version>
 #
-# Fails when one of the five files is missing, a digest is not the one of its file, or the signature was not made with the
-# pair of the public key in the code.
+# Fails when one of the five files is missing, a digest is not the one of its file, the signature was not made with the
+# pair of the public key in the code, or VERSAILLES_REPORT_URL is not set: a version to publish needs the report
+# address, and the Windows installer has to be built with the same one (package-windows.ps1 -ForRelease).
 set -eu
 
 SCRIPTS=$(CDPATH= cd -- "$(dirname -- "$0")" && pwd)
@@ -28,6 +29,9 @@ for file in "$MAC" "$MAC.sha256" "$WINDOWS" "$WINDOWS.sha256" "$WINDOWS.sha256.s
     if [ -f "$file" ] && [ -s "$file" ]; then found=0; else found=1; fi
     report "$found" "$file is here"
 done
+
+if [ -n "${VERSAILLES_REPORT_URL:-}" ]; then found=0; else found=1; fi
+report "$found" "VERSAILLES_REPORT_URL is set (rebuild the Windows installer with -ForRelease -ReportUrl when it was built without the address)"
 
 for file in "$MAC" "$WINDOWS"; do
     [ -f "$file" ] && [ -f "$file.sha256" ] || continue

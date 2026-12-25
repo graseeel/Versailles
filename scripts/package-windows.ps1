@@ -11,10 +11,12 @@
 #
 # -ReportUrl, or VERSAILLES_REPORT_URL when set, is the HTTPS address that receives "Report a
 # problem", as in scripts\package-app.sh. Without it the app only offers to copy or save the report.
+# -ForRelease (a version to publish) stops the packaging when no address was given; test builds omit it.
 [CmdletBinding()]
 param(
     [string]$Version = "",
     [string]$ReportUrl = "",
+    [switch]$ForRelease,
     [switch]$SkipBuild,
     [string]$StageDir = "",
     [string]$OutDir = "",
@@ -47,6 +49,9 @@ if ([string]::IsNullOrWhiteSpace($ReportUrl) -and $env:VERSAILLES_REPORT_URL) {
     $ReportUrl = $env:VERSAILLES_REPORT_URL
 }
 $ReportUrl = $ReportUrl.Trim()
+if ($ForRelease -and $ReportUrl -eq "") {
+    throw "[package-windows] ERROR: a release package needs a report address. Pass -ReportUrl or set VERSAILLES_REPORT_URL (omit -ForRelease for a test build); nothing was built."
+}
 if ($ReportUrl -ne "") {
     $valid = $false
     if ($ReportUrl -notmatch '\s') {

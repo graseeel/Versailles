@@ -254,6 +254,8 @@ struct WindowsReportSettingsTests {
         let project = URL(fileURLWithPath: #filePath).deletingLastPathComponent().deletingLastPathComponent().deletingLastPathComponent()
         let package = try String(contentsOf: project.appendingPathComponent("scripts/package-windows.ps1"), encoding: .utf8)
         #expect(package.contains("[string]$ReportUrl"))
+        #expect(package.contains("[switch]$ForRelease"))
+        #expect(package.contains("a release package needs a report address"))
         #expect(package.contains("$env:VERSAILLES_REPORT_URL"))
         #expect(package.contains("report_url.txt"))
         #expect(package.contains("UserInfo"))

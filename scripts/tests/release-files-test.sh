@@ -66,7 +66,7 @@ code = os.waitstatus_to_exitcode(os.waitpid(child, 0)[1]) if hasattr(os, "waitst
 sys.exit(code)
 PY
 sign() { HOME="$WORK/home" python3 "$WORK/person.py" "$1" sh "$REPO/scripts/sign-windows-update.sh" "$2"; }
-files() { sh "$REPO/scripts/check-release-files.sh" "$DIST" 9.8.7; }
+files() { VERSAILLES_REPORT_URL="https://reports.example.test/failures" sh "$REPO/scripts/check-release-files.sh" "$DIST" 9.8.7; }
 
 DIST="$WORK/folder with space"
 SETUP="$DIST/Versailles-Setup-9.8.7.exe"
@@ -135,6 +135,10 @@ signed_by "$WORK/other.pem"
 check "signed with another key" 1 "FAILED  Versailles-Setup-9.8.7.exe.sha256.sig was made" files
 signed_by "$WORK/plain.pem"
 check "all five" 0 "can be published" files
+check "without the report address in the environment" 1 "FAILED  VERSAILLES_REPORT_URL" \
+    env -u VERSAILLES_REPORT_URL sh "$REPO/scripts/check-release-files.sh" "$DIST" 9.8.7
+check "with an empty report address in the environment" 1 "FAILED  VERSAILLES_REPORT_URL" \
+    env VERSAILLES_REPORT_URL= sh "$REPO/scripts/check-release-files.sh" "$DIST" 9.8.7
 check "the same folder, another version" 1 "do NOT publish 9.8.8" sh "$REPO/scripts/check-release-files.sh" "$DIST" 9.8.8
 check "a version that is not one" 2 "X.Y.Z" sh "$REPO/scripts/check-release-files.sh" "$DIST" v9.8.7
 check "the key of the app does not accept this one" 1 "FAILED  Versailles-Setup-9.8.7.exe.sha256.sig was made" \

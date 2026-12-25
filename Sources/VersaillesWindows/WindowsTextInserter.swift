@@ -1,4 +1,5 @@
 import Foundation
+import WinSDK
 import VersaillesCore
 import VersaillesPlatform
 
@@ -52,11 +53,24 @@ public final class WindowsTextInserter: TextInserter, @unchecked Sendable {
         if ElementIdentity.mismatch(approved: field, live: live) != nil {
             throw TextInsertionError.focusChanged
         }
-        // A non-empty field means a value write would overwrite existing
-        // text; refuse so the caller falls back to keystrokes instead.
-        guard (live.value ?? "").isEmpty else {
+        let before = live.value ?? ""
+        if before.isEmpty {
+            try await reader.setValue(text, on: live.id)
+        } else if try WindowsInputDriver.insert(text, into: Self.focusedWindow()) {
+            // The editor took it at the caret.
+        } else {
             throw TextInsertionError.notApplied("focused field already contains text")
         }
-        try await reader.setValue(text, on: live.id)
+        for _ in 0..<5 {
+            if let now = await reader.focusedElement()?.value, now != before { return }
+            try await Task.sleep(for: .milliseconds(20))
+        }
+        throw VersaillesError.providerUnavailable("The text was sent but the field did not show it")
+    }
+
+    private static func focusedWindow() -> HWND? {
+        var info = GUITHREADINFO()
+        info.cbSize = DWORD(MemoryLayout<GUITHREADINFO>.size)
+        return GetGUIThreadInfo(GetWindowThreadProcessId(GetForegroundWindow(), nil), &info) ? info.hwndFocus : nil
     }
 }

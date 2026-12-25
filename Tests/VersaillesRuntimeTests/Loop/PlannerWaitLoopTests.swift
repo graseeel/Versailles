@@ -168,7 +168,7 @@ struct PlannerWaitLoopTests {
             let directory = root.appendingPathComponent("Sources/VersaillesRuntime/\(folder)")
             for name in try FileManager.default.subpathsOfDirectory(atPath: directory.path) where name.hasSuffix(".swift") {
                 let source = try String(contentsOf: directory.appendingPathComponent(name), encoding: .utf8)
-                for line in source.split(separator: "\n") {
+                for line in source.split(whereSeparator: \.isNewline) {
                     let code = line.trimmingCharacters(in: .whitespaces)
                     let sleeps = ["Task.sleep", "Thread.sleep", "usleep(", "asyncAfter"].contains { code.contains($0) }
                     if sleeps, !code.hasPrefix("//") { found.append("\(name): \(code)") }

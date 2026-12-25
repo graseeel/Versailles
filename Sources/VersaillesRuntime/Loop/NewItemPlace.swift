@@ -9,7 +9,7 @@ public protocol OpenApplicationsListing: Sendable {
 
 public enum OpenApplicationsOrder {
     /// `running`, each by its window nearest to the front, which tells the one used last. Those with no window on the screen come after.
-    public static func lastUsedFirst(_ running: [AppRef], windowOwners: [pid_t]) -> [AppRef] {
+    public static func lastUsedFirst(_ running: [AppRef], windowOwners: [Int32]) -> [AppRef] {
         let place = Dictionary(windowOwners.enumerated().map { ($1, $0) }, uniquingKeysWith: min)
         return running.enumerated().sorted { (place[$0.element.pid] ?? .max, $0.offset) < (place[$1.element.pid] ?? .max, $1.offset) }.map(\.element)
     }
@@ -30,8 +30,8 @@ struct NewItemPlace: Sendable {
     /// none. `front` is the one that does not. `titles`: how the menus read so far call their new item, by process; they come
     /// back with the ones read here.
     func choose(
-        _ kind: NewItemKind, isMail: Bool = false, besides front: AppRef, knowing titles: [pid_t: String] = [:]
-    ) async -> (application: FastPathApplication?, titles: [pid_t: String]) {
+        _ kind: NewItemKind, isMail: Bool = false, besides front: AppRef, knowing titles: [Int32: String] = [:]
+    ) async -> (application: FastPathApplication?, titles: [Int32: String]) {
         var titles = titles
         guard kind != .message else {
             // An e-mail is written in the application the person chose for it. When that is a browser, its shortcut makes windows.

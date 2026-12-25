@@ -134,6 +134,8 @@ struct ClaudeCodeProcessPoolTests {
     }
 }
 
+// POSIX paths, login shell and `/bin/sh` children; `ClaudeCodeWindowsProcessTests` covers Windows.
+#if !os(Windows)
 @Suite("Claude Code discovery", .timeLimit(.minutes(5)))
 struct ClaudeCodeDiscoveryTests {
     static let home = "/Users/tester"
@@ -307,3 +309,4 @@ struct ClaudeCodeTestExecutableTests {
         #expect(slow == nil)
     }
 }
+#endif

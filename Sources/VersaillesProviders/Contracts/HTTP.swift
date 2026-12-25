@@ -250,6 +250,7 @@ public final class URLSessionTransport: HTTPTransport, @unchecked Sendable {
 
     public func send(_ request: HTTPRequest) async throws -> HTTPResponse {
         noteUse(request.url)
+        await Self.openFirst(for: request, session: session)
         let urlRequest = makeURLRequest(request)
         let (data, response) = try await session.data(for: urlRequest)
         guard let httpResponse = response as? HTTPURLResponse else {
@@ -283,8 +284,27 @@ public final class URLSessionTransport: HTTPTransport, @unchecked Sendable {
                 task.cancel()
                 self.streamDelegate.unregister(task.taskIdentifier)
             }
-            task.resume()
+            guard Self.mustOpenFirst(request) else { return task.resume() }
+            Task { [session = self.session] in
+                await Self.openFirst(for: request, session: session)
+                task.resume()
+            }
         }
+    }
+
+    /// Foundation on Windows never finishes sending a body over HTTP/2's first 64 KB window when it opens the
+    /// connection: a request with a picture or a voice in it waits until its timeout. On a connection already open it goes.
+    static func mustOpenFirst(_ request: HTTPRequest) -> Bool {
+        #if os(Windows)
+        request.url.scheme?.lowercased() == "https" && (request.body?.count ?? 0) > 60_000
+        #else
+        false
+        #endif
+    }
+
+    private static func openFirst(for request: HTTPRequest, session: URLSession) async {
+        guard mustOpenFirst(request), let host = request.url.host else { return }
+        await head(session: session, host: host, port: request.url.port ?? 443)
     }
 
     /// How many requests went out on a session of their own (`HTTPConnectionScope`), for the tests.
@@ -310,8 +330,15 @@ public final class URLSessionTransport: HTTPTransport, @unchecked Sendable {
                 task.cancel()
                 delegate.unregister(task.taskIdentifier)
             }
-            task.resume()
-            freshSession.finishTasksAndInvalidate()
+            guard Self.mustOpenFirst(request) else {
+                task.resume()
+                return freshSession.finishTasksAndInvalidate()
+            }
+            Task {
+                await Self.openFirst(for: request, session: freshSession)
+                task.resume()
+                freshSession.finishTasksAndInvalidate()
+            }
         }
     }
 

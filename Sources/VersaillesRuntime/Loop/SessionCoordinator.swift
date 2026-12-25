@@ -582,7 +582,7 @@ public actor SessionCoordinator {
     /// What the planner is told when the app has no item of the requested kind (see `itemPlace`).
     private var turnMissingItemNotice: String?
     /// Cached Command-N menu item titles keyed by application PID.
-    private var commandNMenuTitleCache: [pid_t: String] = [:]
+    private var commandNMenuTitleCache: [Int32: String] = [:]
     /// What this turn typed into fields the planner sees only by their length; the planner is told.
     private var typedIntoHiddenFields = HiddenFieldTyping()
     /// Where each step of this turn was taken, by step, for the planner's next rounds. In memory, this turn only.
@@ -896,6 +896,23 @@ public actor SessionCoordinator {
             guard canContinueGeneration(generation) else { return }
             await publishFailure(error, detail: appText("Não consegui iniciar a escuta.", "I couldn't start listening."), expectedGeneration: generation)
         }
+    }
+
+    /// Goes on listening after a request ended, unless another one started meanwhile. False when it did not.
+    public func listenAgain() async -> Bool {
+        guard state == .idle, !hasStopped else { return false }
+        await beginListening()
+        return state == .listening
+    }
+
+    /// Nobody said anything else: the microphone closes, and nothing is told to be interrupted.
+    public func endListening() async {
+        guard state == .listening else { return }
+        let generation = activeTurnGeneration
+        await dependencies.voice.stopListening()
+        guard activeTurnGeneration == generation, state == .listening else { return }
+        launchDetachedTeardownIfActive(generation: generation)
+        await transition(to: .idle, detail: nil, expectedGeneration: generation)
     }
 
     /// The panel opened for speech with its own microphone, so `beginListening` never runs: reads the screen and

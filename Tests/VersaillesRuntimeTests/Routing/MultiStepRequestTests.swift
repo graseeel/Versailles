@@ -221,10 +221,10 @@ struct MultiStepRequestTests {
     }
 
     @Test func theSearchPagesComeFromTheSitesTableWithNoSiteWrittenInThePrompt() {
-        // Every row of the table is in the prompt, as its own search page.
+        // Every row of the table it is told about is in the prompt, as its own search page, and no other row.
         let system = systemText(PlannerPromptBuilder())
         for site in SearchSites.standard {
-            #expect(system.contains(PlannerPromptBuilder.searchTemplate(site) ?? "missing"))
+            #expect(system.contains(PlannerPromptBuilder.searchTemplate(site) ?? "missing") == site.isTold)
         }
         #expect(system.contains("https://www.youtube.com/results?search_query=TERMS"))
         #expect(system.contains("https://lista.mercadolivre.com.br/TERMS-WITH-HYPHENS"))

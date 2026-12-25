@@ -126,7 +126,7 @@ extension CommandGrammar {
         switch named {
         case let .one(app):
             // The file manager does not quit: Cmd+Q does nothing there, so the words are read as before.
-            guard app.bundleID != Self.fileManagerBundleID else { return nil }
+            guard !KnownApplications.isFileManager(app.bundleID) else { return nil }
             switch appResolver?.isApplicationRunning(bundleID: app.bundleID) {
             case true?:
                 guard let combo = try? KeyCombo(key: "q", modifiers: [.command]) else { return nil }
@@ -249,6 +249,10 @@ extension CommandGrammar {
             return nil
         }
         let spoken = name.joined(separator: " ")
+        #if os(Windows)
+        // The file manager has no such shortcuts there: the folder itself is what opens.
+        if let opened = config.systemFolders[spoken] { return .local([.openApplication(name: opened)]) }
+        #endif
         guard let folder = Self.folderShortcuts.first(where: { $0.names.contains(spoken) }),
               let combo = try? KeyCombo(key: folder.key, modifiers: folder.modifiers) else {
             return .noMatch(.openEndedTask)

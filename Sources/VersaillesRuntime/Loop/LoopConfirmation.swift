@@ -24,9 +24,15 @@ public enum ConfirmationMatcher: Sendable {
         "allow", "allowed", "go ahead", "proceed",
     ])
 
+    #if os(Windows)
+    private static let buttonPhrases = theButtonsWord.union(["confirmo sim", "eu confirmo", "sim eu confirmo"])
+    #else
+    private static let buttonPhrases = theButtonsWord
+    #endif
+
     /// The word on the button. It approves whatever a voice may approve, without saying what: it is what the person
     /// would press. Nobody says it by chance, as they do "sim" and "pode", and the recognizer does not make it up.
-    private static let buttonPhrases: Set<String> = [
+    private static let theButtonsWord: Set<String> = [
         "confirmar", "confirma", "confirmo", "pode confirmar", "sim confirmar", "sim confirma", "sim confirmo",
         "confirm", "yes confirm",
     ]
@@ -156,8 +162,12 @@ public enum ConfirmationMatcher: Sendable {
             }
             return " "
         }
-        return String(cleaned)
-            .split(whereSeparator: \.isWhitespace)
-            .joined(separator: " ")
+        let words = String(cleaned).split(whereSeparator: \.isWhitespace)
+        #if os(Windows)
+        // "Confirmo, confirmo": said again by who was not heard.
+        return words.reduce(into: [Substring]()) { said, word in if said.last != word { said.append(word) } }.joined(separator: " ")
+        #else
+        return words.joined(separator: " ")
+        #endif
     }
 }

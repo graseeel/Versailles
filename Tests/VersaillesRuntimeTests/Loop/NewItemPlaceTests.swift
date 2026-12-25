@@ -108,7 +108,7 @@ struct NewItemPlaceTests {
 
     // MARK: - The time it takes
 
-    private static func choose(_ mac: ItemMac, _ apps: [ItemMac.App], knowing titles: [pid_t: String] = [:]) async -> (app: String?, titles: [pid_t: String]) {
+    private static func choose(_ mac: ItemMac, _ apps: [ItemMac.App], knowing titles: [Int32: String] = [:]) async -> (app: String?, titles: [Int32: String]) {
         let chosen = await NewItemPlace(resolver: ItemMacCatalog(apps), listing: mac, probe: mac, timeSource: mac.clock)
             .choose(.note, besides: ItemMac.browser.ref, knowing: titles)
         return (chosen.application?.displayName, chosen.titles)
@@ -116,7 +116,7 @@ struct NewItemPlaceTests {
 
     @Test("All the menus together have a hundred and fifty milliseconds")
     func onlyAMoment() async {
-        let strangers = (0..<4).map { ItemMac.App("Estranho \($0)", "com.example.stranger\($0)", pid: pid_t(700 + $0), menu: "Nova Playlist") }
+        let strangers = (0..<4).map { ItemMac.App("Estranho \($0)", "com.example.stranger\($0)", pid: Int32(700 + $0), menu: "Nova Playlist") }
         let apps = [ItemMac.browser] + strangers + [ItemMac.writer, ItemMac.closed(ItemMac.notes)], mac = ItemMac(front: "Ardia", apps)
         mac.menuTakes = .milliseconds(60)
         #expect(await Self.choose(mac, apps).app == "Notas", "the one whose menu was not reached does not count")

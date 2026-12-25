@@ -20,8 +20,21 @@ public enum KnownApplications {
         "co.zeit.hyper", "co.hypercare.hyper",
     ]
 
+    #if os(Windows)
+    /// Windows entries are executable base names (the Windows platform layer
+    /// reports those as app names, e.g. "powershell", "WindowsTerminal").
+    public static let terminalNames = terminalNamesEverywhere.union([
+        "windowsterminal", "windowsterminalpreview", "powershell", "pwsh", "cmd", "conhost", "openconsole",
+        "wt", "wsl", "bash", "mintty",
+        // The Start menu and its search run what is typed in them.
+        "searchhost", "searchapp", "startmenuexperiencehost",
+    ])
+    #else
+    public static let terminalNames = terminalNamesEverywhere
+    #endif
+
     /// Display or process names of the same terminals, for an app not resolved to a bundle identifier.
-    public static let terminalNames: Set<String> = [
+    private static let terminalNamesEverywhere: Set<String> = [
         "terminal", "iterm2", "iterm", "warp", "alacritty", "kitty", "wezterm", "hyper", "ghostty",
     ]
 
@@ -30,16 +43,38 @@ public enum KnownApplications {
         "com.apple.scripteditor2", "com.apple.automator", "com.apple.shortcuts",
     ]
 
+    /// Executable base names (Windows) that run scripts or automations.
+    public static let scriptRunnerExecutableNames: Set<String> = [
+        "wscript", "cscript", "mshta", "rundll32",
+    ]
+
     public static func isTerminal(_ bundleIdentifier: String?) -> Bool {
         guard let id = bundleIdentifier?.lowercased() else { return false }
-        return terminalBundleIdentifiers.contains(id)
+        return terminalBundleIdentifiers.contains(id) || isExecutable(id, in: terminalNames)
     }
 
     /// A terminal or an app that runs scripts or automations.
     public static func runsCommands(_ bundleIdentifier: String?) -> Bool {
         guard let id = bundleIdentifier?.lowercased() else { return false }
-        return terminalBundleIdentifiers.contains(id) || scriptRunnerBundleIdentifiers.contains(id)
+        return isTerminal(id)
+            || scriptRunnerBundleIdentifiers.contains(id)
+            || isExecutable(id, in: scriptRunnerExecutableNames)
     }
+
+    /// Whether `identifier`, in lowercase, is of one of these executables. On Windows what reaches the gate is a resolved path
+    /// (`C:\Windows\System32\WindowsPowerShell\v1.0\powershell.exe`), and its stem ("powershell") is the name. Never on another
+    /// system: an identifier there is no path, and an app called "Control" is not the control panel.
+    static func isExecutable(_ identifier: String, in names: Set<String>) -> Bool {
+        #if os(Windows)
+        let last = identifier.split(separator: "/").last.flatMap { $0.split(separator: "\\").last } ?? ""
+        return names.contains(String(last.hasSuffix(".exe") ? last.dropLast(4) : last))
+        #else
+        return false
+        #endif
+    }
+
+    /// Executable base names (Windows) of the tools that change machine-wide settings.
+    public static let systemToolExecutableNames: Set<String> = ["systemsettings", "regedit", "mmc", "control"]
 
     // MARK: Password managers
 
@@ -74,12 +109,25 @@ public enum KnownApplications {
         "com.vivaldi.vivaldi", "com.kagi.kagimacos", "app.zen-browser.", "com.duckduckgo.macos.browser",
     ]
 
+    /// The same families on Windows, where the identifier is the path of the executable.
+    public static let browserExecutableNames: Set<String> = [
+        "chrome", "msedge", "firefox", "brave", "opera", "vivaldi", "arc", "chromium", "zen", "librewolf", "waterfox",
+        "duckduckgo", "thorium", "floorp", "iexplore",
+    ]
+
+    /// The system's file manager: the Finder, or the Explorer of Windows. It never quits.
+    public static func isFileManager(_ bundleIdentifier: String?) -> Bool {
+        guard let id = bundleIdentifier?.lowercased() else { return false }
+        return id == "com.apple.finder" || id.hasSuffix(".exe") && isExecutable(id, in: ["explorer"])
+    }
+
     /// A browser by bundle identifier: a known family, or the generic rule that a component of the identifier
     /// is or ends with "browser" (`com.ardia.browser`, `app.zen-browser.zen`, a new one tomorrow). An app
     /// wrongly taken as a browser only makes the gate stricter (its fields count as connected).
     public static func isBrowser(_ bundleIdentifier: String?) -> Bool {
         guard let id = bundleIdentifier?.lowercased(), !id.isEmpty else { return false }
         if browserBundlePrefixes.contains(where: { id.hasPrefix($0) }) { return true }
+        if id.hasSuffix(".exe"), isExecutable(id, in: browserExecutableNames) { return true }
         return id.split(separator: ".").contains { $0.hasSuffix("browser") }
     }
 }

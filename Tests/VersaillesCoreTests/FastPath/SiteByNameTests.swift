@@ -62,6 +62,23 @@ struct SiteByNameTests {
         #expect(decision.clarification == nil, "\(text)")
     }
 
+    #if os(Windows)
+    @Test("a site asked for in the browser", arguments: [
+        "abre a wikipedia no navegador", "abra o site da wikipedia no navegador.", "open wikipedia in the browser",
+    ])
+    func knownSiteInTheBrowser(text: String) { knownSite(text: text) }
+
+    @Test func historySiteInTheBrowser() { historySite(text: "abre o exemplar no meu navegador") }
+
+    @Test("in the browser, with no known address", arguments: ["abre o spotify no navegador", "abre o arquivo relatório no navegador"])
+    func unknownSiteInTheBrowser(text: String) { unknownSite(text: text) }
+
+    @Test("YouTube Music is not YouTube", arguments: ["Abra o YT Music no navegador.", "abre o youtube music", "entra no YouTube Music"])
+    func youTubeMusic(text: String) {
+        #expect(opened(evaluate(text)) == "https://music.youtube.com", "\(text)")
+    }
+    #endif
+
     @Test("without 'site' the installed app still wins, and an address still opens as written")
     func unchanged() {
         #expect(evaluate("abre a wikipedia").actions == [.openApplication(name: "Wikipedia")])

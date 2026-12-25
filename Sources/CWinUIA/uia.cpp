@@ -433,6 +433,8 @@ struct NodeInfo {
     bool valueAvailable = false;
     bool readOnly = false;
     bool multiline = false;
+    // Someone writes in it, whatever it is called.
+    bool takesText = false;
     bool scrollItemAvailable = false;
     RECT rect{};
 };
@@ -622,6 +624,8 @@ NodeInfo readNode(IUIAutomationElement* element, IUIAutomationCacheRequest* cach
     cachedBool(cachedSource, UIA_IsSelectionItemPatternAvailablePropertyId, node.selectionItemAvailable);
     cachedBool(cachedSource, UIA_IsValuePatternAvailablePropertyId, node.valueAvailable);
     if (node.valueAvailable) cachedBool(cachedSource, UIA_ValueIsReadOnlyPropertyId, node.readOnly);
+    cachedBool(cachedSource, UIA_IsTextEditPatternAvailablePropertyId, node.takesText);
+    node.takesText = node.focusable && (node.takesText || (node.valueAvailable && !node.readOnly));
     cachedBool(cachedSource, UIA_IsScrollItemPatternAvailablePropertyId, node.scrollItemAvailable);
     {
         bool passwordRead = cachedBool(cachedSource, UIA_IsPasswordPropertyId, node.password);
@@ -762,6 +766,7 @@ std::string elementJson(const NodeInfo& node) {
     out += ",\"scrolls\":" + std::string(node.scrollAvailable ? "true" : "false");
     out += ",\"multiline\":" + std::string(node.multiline || node.aria.find("multiline=true") != std::string::npos ? "true" : "false");
     if (node.readOnly) out += ",\"read_only\":true";
+    if (node.takesText) out += ",\"takes_text\":true";
     if (node.toggleState >= 0) out += ",\"toggle\":" + std::to_string(node.toggleState);
     if (node.hasRange) {
         out += ",\"range\":[" + std::to_string(node.rangeValue) + "," + std::to_string(node.rangeMin) + "," + std::to_string(node.rangeMax) + "]";
@@ -826,6 +831,7 @@ ComPtr<IUIAutomationCacheRequest> makeCacheRequest(IUIAutomation* uia) {
         UIA_ToggleToggleStatePropertyId, UIA_FrameworkIdPropertyId, UIA_AutomationIdPropertyId, UIA_AriaPropertiesPropertyId,
         UIA_IsDialogPropertyId, UIA_WindowIsModalPropertyId, UIA_IsRangeValuePatternAvailablePropertyId,
         UIA_RangeValueValuePropertyId, UIA_RangeValueMinimumPropertyId, UIA_RangeValueMaximumPropertyId, UIA_ValueIsReadOnlyPropertyId,
+        UIA_IsTextEditPatternAvailablePropertyId,
     };
     for (PROPERTYID id : properties) {
         cache->AddProperty(id);
@@ -1398,8 +1404,9 @@ ComPtr<IUIAutomationCondition> writtenIn(IUIAutomation* uia) {
     const auto kind = either(uia, either(uia, is(UIA_ControlTypePropertyId, VT_I4, UIA_EditControlTypeId), is(UIA_ControlTypePropertyId, VT_I4, UIA_ComboBoxControlTypeId)),
                              is(UIA_ControlTypePropertyId, VT_I4, UIA_DocumentControlTypeId));
     // A part of a page that takes text is told as a group.
-    const auto taking = both(uia, both(uia, is(UIA_IsValuePatternAvailablePropertyId, VT_BOOL, 1), is(UIA_ValueIsReadOnlyPropertyId, VT_BOOL, 0)),
-                             is(UIA_IsKeyboardFocusablePropertyId, VT_BOOL, 1));
+    const auto writable = either(uia, is(UIA_IsTextEditPatternAvailablePropertyId, VT_BOOL, 1),
+                                 both(uia, is(UIA_IsValuePatternAvailablePropertyId, VT_BOOL, 1), is(UIA_ValueIsReadOnlyPropertyId, VT_BOOL, 0)));
+    const auto taking = both(uia, writable, is(UIA_IsKeyboardFocusablePropertyId, VT_BOOL, 1));
     return either(uia, kind, taking);
 }
 

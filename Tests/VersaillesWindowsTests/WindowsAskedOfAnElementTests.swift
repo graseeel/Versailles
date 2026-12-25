@@ -12,7 +12,7 @@ import WinSDK
 struct WindowsAskedOfAnElementTests {
     private static let app = AppRef(bundleID: nil, name: "folha", pid: Int32(GetCurrentProcessId()))
     /// One that may look at the windows of the test.
-    private let reader = WindowsAccessibilityReader(includeConsoleHostsAsOwn: false, ownProcessIDs: [])
+    private let reader = WindowsAccessibilityReader(includeConsoleHostsAsOwn: false, ownProcessIDs: [], longestLookAround: .seconds(60))
 
     /// The elements of a window as a reading brings them.
     private func seen(_ window: HWND?) throws -> [ScreenElement] {
@@ -221,11 +221,12 @@ struct WindowsAskedOfAnElementTests {
         {"truncated":false,"offscreen_left_out":false,"focused_id":null,"elements":[
         \(element("Hyperlink", #""value":"https://exemplo.com/?chave=1""#)),
         \(element("Edit", #""value":"12 KB","read_only":true"#)),
-        \(element("Group", #""value":"um\r\ndois""#))]}
+        \(element("Group", #""value":"um\r\ndois""#)),
+        \(element("Group", #""value":"um rascunho","takes_text":true"#))]}
         """
         let read = WindowsAccessibilityReader.elements(ofReading: json, app: Self.app)
-        #expect(read.map(\.value) == [nil, "12 KB", "um\ndois"])
-        #expect(read.map(\.role) == [.link, .staticText, .group])
+        #expect(read.map(\.value) == [nil, "12 KB", "um\ndois", "um rascunho"])
+        #expect(read.map(\.role) == [.link, .staticText, .group, .textArea])
     }
 
     @Test func eachWindowHasANumberOfItsOwn() async throws {

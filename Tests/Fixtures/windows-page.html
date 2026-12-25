@@ -1,0 +1,23 @@
+<!doctype html>
+<html lang="pt-BR">
+<head><meta charset="utf-8"><title>Praça de teste</title></head>
+<body>
+<h1>Praça de teste</h1>
+<article>
+  <p>Vendo uma bicicleta azul, aro 26.</p>
+  <p><a href="https://exemplo.invalid/anuncio?numero=7">Ver o anúncio</a> <button>Responder</button></p>
+</article>
+<p><label>Recado <textarea rows="3" cols="40">uma linha
+outra linha</textarea></label></p>
+<div contenteditable="true" role="textbox" aria-multiline="true" aria-label="Mensagem">Bom dia, praça</div>
+<div contenteditable="true" title="Rascunho">um rascunho solto</div>
+<p><label>Senha <input type="password" value="nada-de-ler"></label></p>
+<script>
+for (let number = 1; number <= 300; number++) {
+  const line = document.createElement("p")
+  line.textContent = "Parágrafo " + number + " da praça"
+  document.body.append(line)
+}
+</script>
+</body>
+</html>

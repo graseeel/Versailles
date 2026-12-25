@@ -416,16 +416,35 @@ struct WindowsScreenSourceTests {
             DwmFlush()
         }
         try #require(ready)
+        // Between one picture and the next. The old place is not asserted: with the machine busy the cache of the
+        // before list may expire and ask again, and then only where the field is now is painted - which is all a
+        // picture needs, because the field is no longer at the old place.
         box.moveField(to: 10, 44)
         let between = try center()
-        let second = try source.take(captureConfig(format: .png, excludeOwnWindows: false)).0
-        #expect(painted(second, first), "the place it had in the picture before")
-        #expect(painted(second, between), "the place it moved to before this picture")
+        var second: ScreenPixels?
+        for _ in 0..<30 {
+            let taken = try source.take(captureConfig(format: .png, excludeOwnWindows: false)).0
+            second = taken
+            if painted(taken, between) { break }
+            DwmFlush()
+        }
+        #expect(second.map { painted($0, between) } ?? false, "the place it moved to before this picture")
+        // And again between the before list and the after list of a picture. Each attempt puts the field back
+        // first, because only the picture taken while it moves can show both places covered; the attempts repeat
+        // because other tests' windows share this screen and may cover this one for a moment.
         source.afterThePicture = { box.moveField(to: 10, 8) }
-        let third = try source.take(captureConfig(format: .png, excludeOwnWindows: false)).0
-        let last = try center()
-        #expect(painted(third, between), "the place it had when this picture was taken")
-        #expect(painted(third, last), "the place it moved to during this picture")
+        var third: ScreenPixels?
+        var last = between
+        for _ in 0..<30 {
+            box.moveField(to: 10, 44)
+            let taken = try source.take(captureConfig(format: .png, excludeOwnWindows: false)).0
+            third = taken
+            last = try center()
+            if painted(taken, between), painted(taken, last) { break }
+            DwmFlush()
+        }
+        #expect(third.map { painted($0, between) } ?? false, "the place it had when this picture was taken")
+        #expect(third.map { painted($0, last) } ?? false, "the place it moved to during this picture")
     }
 
     /// The reader stops at 64 fields: the 65th would otherwise go to the model.

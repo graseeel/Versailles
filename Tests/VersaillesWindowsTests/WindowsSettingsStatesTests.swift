@@ -54,6 +54,7 @@ extension WindowsPillTests {
             try await state("wake-test", .voice, wakeTest: WindowsWakeTestSnapshot(isTesting: true, canTest: true, test: missed), level: 68, focus: "wake.test"),
             try await state("wake-low", .voice, wakeTest: WindowsWakeTestSnapshot(isTesting: true, canTest: true, test: faint), level: 18, focus: "wake.test"),
             try await state("mic-test", .voice, micTesting: true, level: 64, focus: "voice.micTest", "voice.micTest\t"),
+            try await state("words", .voice, focus: "words", "words\tGitHub, Supabase", "words\tgithub, ---"),
             try await state("none", .permissions, microphone: .unknown),
             try await state("blocked", .permissions, microphone: .denied),
             try await state("held", .confirmations, "confirm.sendOrPublish\t1"),

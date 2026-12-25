@@ -173,8 +173,14 @@ extension SettingsLine {
             let lhs = editsVoiceProvider ? linesOutsideProviders(before) : before
             let rhs = editsVoiceProvider ? linesOutsideProviders(after) : after
             // There is something to restore now, and "Enviar ou publicar" holds the line below it: `WindowsConfirmationsPageTests`.
-            let isAlone = zip(lhs, rhs).allSatisfy { $0 == $1 || [id, "confirm.restore", "privacy.report", "privacy.log.delete"].contains($0.id) }
-            #expect(lhs.count == rhs.count && (isAlone || id == "confirm.sendOrPublish"), "\(id)")
+            if id == "words" {
+                let withoutWord = rhs.filter { $0 != .row(value) && $0.id != "words.remove:\(value)" }
+                let onlyWords = zip(lhs, withoutWord).allSatisfy { $0 == $1 || $0.id == "words" }
+                #expect(lhs.count == withoutWord.count && onlyWords, "\(id)")
+            } else {
+                let isAlone = zip(lhs, rhs).allSatisfy { $0 == $1 || [id, "confirm.restore", "privacy.report", "privacy.log.delete"].contains($0.id) }
+                #expect(lhs.count == rhs.count && (isAlone || id == "confirm.sendOrPublish"), "\(id)")
+            }
             if case let .toggle(_, on, _) = line { await bench.settings.take("\(id)\t\(on ? "1" : "0")") }
         }
         #expect(changed == Set(Self.read.keys), "the table has what the window has")
@@ -469,19 +475,59 @@ extension SettingsLine {
     @Test func theWordsAreCleanedAndWhatDoesNotFitIsSaid() async throws {
         let bench = try Bench()
         defer { bench.end() }
-        let before = await bench.settings.lines.count
+
+        // Adding cleans, splits on commas/newlines, deduplicates, lists newest first and adds remove buttons.
         await bench.take("words\t GitHub ,, Fulana\r\nde Exemplo, github, -")
         #expect(PersonalWords.load(from: bench.defaults).words == ["GitHub", "Fulana", "de Exemplo"])
-        #expect(await bench.settings.lines.count == before)
-        await bench.take("words\tGitHub, \(String(repeating: "a", count: 61))")
-        #expect(PersonalWords.load(from: bench.defaults).words == ["GitHub"])
-        #expect(await bench.settings.lines.contains(.status(.bad, "Nem todas entraram: são até 100 palavras, de até 60 letras.")))
-        await bench.take("words\t\((0...100).map { "palavra\($0)" }.joined(separator: ","))")
-        #expect(PersonalWords.load(from: bench.defaults).words.count == 100)
-        #expect(await bench.settings.lines.count == before + 2)
-        await bench.take("words\t")
-        #expect(PersonalWords.load(from: bench.defaults).isEmpty)
-        #expect(await bench.settings.lines.count == before)
+        var lines = await bench.settings.lines
+        #expect(lines.contains(.icon("words.remove:GitHub", "Remover “GitHub”", .remove)))
+        #expect(lines.contains(.icon("words.remove:Fulana", "Remover “Fulana”", .remove)))
+        #expect(lines.contains(.icon("words.remove:de Exemplo", "Remover “de Exemplo”", .remove)))
+        #expect(lines.contains(.text("words", value: "-", width: 200, hint: "Outra palavra")))
+        #expect(lines.contains(.status(.bad, "Falta uma letra ou um número.")))
+        #expect(bench.asked.take() == ["session"])
+
+        // Adding a word already in the list leaves the saved list untouched, marks it and does not rebuild the session.
+        await bench.take("words\tgithub", "words.add\t")
+        #expect(PersonalWords.load(from: bench.defaults).words == ["GitHub", "Fulana", "de Exemplo"])
+        lines = await bench.settings.lines
+        #expect(lines.contains(.status(.plain, "GitHub já está na lista.")))
+        #expect(lines.contains(.row("GitHub", "Já está na lista.")))
+        #expect(bench.asked.take().isEmpty)
+
+        // A word over the maximum length stays in the draft with its reason.
+        let tooLong = String(repeating: "a", count: PersonalWords.maximumLength + 1)
+        await bench.take("words\t\(tooLong)")
+        #expect(await bench.settings.lines.contains(.text("words", value: tooLong, width: 200, hint: "Outra palavra")))
+        #expect(await bench.settings.lines.contains(.status(.bad, "Comprida demais: use até 60 letras.")))
+
+        // Removing a word updates the list and rebuilds the session.
+        await bench.take("words.remove:Fulana\t")
+        #expect(PersonalWords.load(from: bench.defaults).words == ["GitHub", "de Exemplo"])
+        #expect(await !bench.settings.lines.contains(.icon("words.remove:Fulana", "Remover “Fulana”", .remove)))
+        #expect(bench.asked.take() == ["session"])
+
+        // Filling to the limit hides the field, collapses past 12 with Show All / Show Fewer, and re-enables after remove.
+        await bench.take("words\t\((1...105).map { "palavra\($0)" }.joined(separator: ","))")
+        #expect(PersonalWords.load(from: bench.defaults).words.count == PersonalWords.maximumCount)
+        lines = await bench.settings.lines
+        #expect(lines.contains(.status(.plain, "Lista cheia")))
+        #expect(lines.contains(.button("words.more", "Mostrar todas as 100")))
+        #expect(lines.filter { $0.id?.hasPrefix("words.remove:") == true }.count == WindowsPersonalWordsEditor.shownAtFirst)
+
+        await bench.take("words.more\t")
+        lines = await bench.settings.lines
+        #expect(lines.contains(.button("words.more", "Mostrar menos")))
+        #expect(lines.filter { $0.id?.hasPrefix("words.remove:") == true }.count == PersonalWords.maximumCount)
+
+        await bench.take("words.remove:GitHub\t")
+        #expect(PersonalWords.load(from: bench.defaults).words.count == PersonalWords.maximumCount - 1)
+        #expect(await bench.settings.lines.contains { $0.id == "words" })
+
+        // Closing drops transient notices while keeping saved words.
+        await bench.take("words\t---", "window.closed\t")
+        #expect(await !bench.settings.lines.contains(.status(.bad, "Falta uma letra ou um número.")))
+        #expect(PersonalWords.load(from: bench.defaults).words.count == PersonalWords.maximumCount - 1)
     }
 
     @Test func theWakeChoicesAreSavedAndReachTheAssembly() async throws {

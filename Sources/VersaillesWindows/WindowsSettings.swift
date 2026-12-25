@@ -22,7 +22,8 @@ public actor WindowsSettings {
         var cancelSpokenTestListening: @Sendable () async -> Void = {}
         var beginMicrophoneTest: @Sendable (@Sendable @escaping (Int) -> Void, @Sendable @escaping (Bool) -> Void) async -> MicrophoneTestStartResult = { _, _ in .failed }
         var stopMicrophoneTest: @Sendable () async -> Void = {}
-        var autoCloseDelay: Duration = .milliseconds(2150)
+        var autoCloseDelay: Duration = .seconds(8)
+        var isSettingsHeldByPerson: @Sendable () -> Bool = { versailles_win_settings_held_by_person() != 0 }
         var setTheme: @Sendable (PillTheme) -> Void = { _ in }
         var microphone: @Sendable () async -> PermissionStatus = { .unknown }
         var openMicrophoneSettings: @Sendable () async -> Void = {}

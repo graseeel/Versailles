@@ -93,6 +93,10 @@ struct LinuxTreeTests {
         #expect(AccessibleAction.index(of: "AXPress", among: ["menu.popup", "Click"]) == 1)
         #expect(AccessibleAction.index(of: "AXPress", among: ["clipboard.copy", "selection.delete"]) == nil)
         #expect(AccessibleAction.index(of: "AXShowMenu", among: ["press", "showContextMenu"]) == 1)
+        // The bar of a video in Chrome.
+        #expect(AccessibleAction.index(of: "AXIncrement", among: ["doDefault", "showContextMenu", "decrement", "increment"]) == 3)
+        #expect(AccessibleAction.index(of: "AXDecrement", among: ["doDefault", "showContextMenu", "decrement", "increment"]) == 2)
+        #expect(AccessibleAction.index(of: "AXIncrement", among: ["activate"]) == nil)
         #expect(element(node(43, name: "OK", actions: ["click"])).actions == ["AXPress"])
         let row = element(node(56, name: "Ana", text: "Ana", actions: ["expand or contract", "edit", "activate"]))
         #expect(row.actions.isEmpty, "opening a row is not what one click on it does")

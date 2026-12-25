@@ -44,6 +44,7 @@ var targets: [Target] = [
 #if os(Windows) || os(Linux)
 // The parts of the Mac layer that touch no Apple framework, or guard the ones that do: one copy of each rule.
 let shared = [
+    "VersaillesMac/Accessibility/SettledHitTest.swift",
     "VersaillesMac/AppShell/HeardVoice.swift",
     "VersaillesMac/AppShell/HumanOverlay.swift",
     "VersaillesMac/AppShell/SessionGateEnrichment.swift",
@@ -135,7 +136,7 @@ let sharedWithWindows = [
 let sharedHere = sharedWithWindows + ["CleanSpeech", "EchoCanceller", "NearbyVoice", "PlayedSilence", "VoiceEvidence"].map { "VersaillesMac/Audio/\($0).swift" }
 let sharedTests = ["CalledVoiceIO", "NameListening", "SoundOfTheName", "WindowsAudio", "WindowsInvokedRouter", "WindowsParakeet", "WindowsSettings", "WindowsVoiceModels"].map { "VersaillesWindowsTests/\($0)Tests.swift" }
     + ["CleanSpeech", "EchoCanceller", "NearbyVoice", "VoiceEvidence"].map { "VersaillesMacTests/Audio/\($0)Tests.swift" }
-    + ["VersaillesMacTests/AppShell/HumanOverlayTests.swift"]
+    + ["VersaillesMacTests/Accessibility/SettledHitTestTests.swift", "VersaillesMacTests/AppShell/HumanOverlayTests.swift"]
 if hasDesktopLibraries {
     targets += [
         .systemLibrary(name: "CLinux", path: "Sources/CLinux", pkgConfig: "libsecret-1"),
@@ -156,7 +157,7 @@ if hasDesktopLibraries {
             name: "VersaillesLinuxTests",
             dependencies: ["VersaillesLinux", "VersaillesCore", "VersaillesPlatform", "VersaillesProviders", "VersaillesRuntime", "VersaillesTestSupport"],
             path: "Tests",
-            exclude: ["", "VersaillesWindowsTests", "VersaillesMacTests", "VersaillesMacTests/AppShell", "VersaillesMacTests/Audio"].flatMap { inside($0, of: "Tests") }.filter { path in
+            exclude: ["", "VersaillesWindowsTests", "VersaillesMacTests", "VersaillesMacTests/Accessibility", "VersaillesMacTests/AppShell", "VersaillesMacTests/Audio"].flatMap { inside($0, of: "Tests") }.filter { path in
                 path != "VersaillesLinuxTests" && !sharedTests.contains { $0.hasPrefix(path) }
             },
             // And the tests of what the two systems share.

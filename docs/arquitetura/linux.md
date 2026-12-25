@@ -36,6 +36,7 @@ A leitura da tela é por AT-SPI, o barramento dos leitores de tela, falado diret
 - **Busca de senhas.** `Collection.GetMatches` só é usado no Firefox e nos Chromium. No LibreOffice ele anda por todas as células possíveis e trava o programa; nos outros a árvore é percorrida.
 - **Células** são clicadas com o mouse. Selecionada pelo AT-SPI, a célula fica só marcada, e o texto seguinte iria para a célula onde o cursor estava. O LibreOffice também cria outro objeto para a mesma célula a cada pergunta, por isso ela é reconhecida pelo lugar na tabela.
 - **Documento do Writer** é um campo só, com o texto dos parágrafos que aparecem. No AT-SPI cada parágrafo tem o foco sozinho, e cada Enter cria outro.
+- **Tocador de vídeo do Chrome** (`<video controls>`) responde “vídeo” no lugar de cada um dos seus controles, e a barra guarda um tempo velho enquanto o vídeo toca. A regra é a do Mac, no mesmo arquivo (`SettledHitTest`): nesse tocador a barra conta como descoberta, e um passo para a frente e outro para trás, com as ações do próprio Chrome, dizem onde o vídeo está antes de pular.
 - **Menus fechados** têm a árvore inteira montada em programas grandes; a leitura para no estado do que não aparece.
 
 ## Voz

@@ -157,7 +157,13 @@ enum AccessibleAction {
     static func index(of name: String, among actions: [String]) -> Int? {
         // What GTK 3 offers for the cells of a list opens them, as two clicks do; one click selects.
         if actions.contains("expand or contract") { return nil }
-        let wanted = name == "AXPress" ? presses : name == "AXShowMenu" ? menus : []
+        let wanted: Set<String> = switch name {
+        case "AXPress": presses
+        case "AXShowMenu": menus
+        case "AXIncrement": ["increment"]
+        case "AXDecrement": ["decrement"]
+        default: []
+        }
         return actions.firstIndex { wanted.contains($0.lowercased()) }
     }
 }

@@ -196,6 +196,8 @@ public final class LinuxAccessibilityReader: AccessibilityReader, @unchecked Sen
     /// When the middle of the element is not its own, the middle moves to the nearest place that is.
     private func reachable(_ live: ScreenElement, _ object: Accessible) async -> ScreenElement {
         guard live.role.isControl || live.role == .row, let frame = live.frame, frame.size.width > 0, frame.size.height > 0,
+              // Chrome tells it right, and names a video for all the controls drawn in it.
+              await bus.toolkit(of: object) != "Chromium",
               let state = try? await shell.state(), let home = await window(of: object, in: state) else { return live }
         func isOwn(_ dx: Double, _ dy: Double) async -> Bool {
             let point = home.layout.inWindow(Point(x: frame.center.x + dx, y: frame.center.y + dy))
@@ -215,9 +217,34 @@ public final class LinuxAccessibilityReader: AccessibilityReader, @unchecked Sen
 
     public func pin(_ approved: ScreenElement, at point: Point) async throws -> ScreenElement {
         let live = try await pin(approved)
-        guard let hit = try await element(at: point), let inner = Accessible(hit.id), let outer = Accessible(live.id),
-              await bus.isInside(inner, of: outer) else { throw ApprovedElementError.covered(approved.id) }
+        guard let hit = try await element(at: point), let inner = Accessible(hit.id), let outer = Accessible(live.id) else {
+            throw ApprovedElementError.covered(approved.id)
+        }
+        if await bus.isInside(inner, of: outer) { return live }
+        guard try await isPlayersOwn(live, answering: hit, at: point) else { throw ApprovedElementError.covered(approved.id) }
         return live
+    }
+
+    /// As on the Mac: whether `bar` is of a player that answers for all that is drawn in it, such as the one Chrome gives a page
+    /// (`SettledHitTest.isBlind`). Nothing says then that the bar is covered, and what a click there does is read back from it.
+    private func isPlayersOwn(_ bar: ScreenElement, answering hit: ScreenElement, at point: Point) async throws -> Bool {
+        guard bar.role == .slider, SettledHitTest.isAPlayer(role: hit.rawRole, frame: hit.frame, of: bar.frame),
+              let own = Accessible(bar.id), let player = Accessible(hit.id), await bus.isInside(own, of: player) else { return false }
+        let state = try await shell.state()
+        guard let home = await window(of: own, in: state) else { return false }
+        let scale = state.scale(of: home.window), page = state.isEnlarged ? await bus.page(around: player)?.scale ?? 1 : 1
+        // A player has some twenty elements in it.
+        let tree = await bus.tree(from: player, maxElements: 60, maxDepth: 12, includeOffscreen: true, isEnlarged: state.isEnlarged, onlyPlaces: true)
+        func away(_ place: Point) -> Double { hypot(place.x - point.x, place.y - point.y) }
+        let buttons = tree.nodes.compactMap { node -> Point? in
+            guard AccessibleKind.of(role: node.role, states: node.states).role == .button, let place = node.extents,
+                  place.size.width >= 4, place.size.height >= 4 else { return nil }
+            return home.layout.onScreen(place.divided(by: page)).center
+        }.filter { bar.frame?.contains($0) != true }.sorted { away($0) < away($1) }
+        func holder(at place: Point) async -> Accessible? { await bus.object(at: home.layout.inWindow(place), in: home.object, scale: scale) }
+        return try await SettledHitTest.isBlind(
+            inside: buttons, ask: { _ = await holder(at: $0) }, answersTheHolder: { await holder(at: $0) == player },
+            sleep: { try await Task.sleep(for: $0) })
     }
 
     // MARK: Acting
@@ -242,6 +269,10 @@ public final class LinuxAccessibilityReader: AccessibilityReader, @unchecked Sen
         case "AXFocus": return try await focus(element)
         case "AXSelect": return try await select(element)
         case "AXIncrement", "AXDecrement":
+            // The program's own step starts from where the bar is: the value Chrome tells of a video that plays is an old one.
+            if let index = AccessibleAction.index(of: actionName, among: await bus.actions(of: object)) {
+                return try Self.check(await bus.perform(index, on: object), element, actionName)
+            }
             guard let range = await bus.range(of: object), range[2] > range[1] else { throw AccessibilityActionError.notSent(element, action: actionName) }
             let step = (range[2] - range[1]) / 10 * (actionName == "AXIncrement" ? 1 : -1)
             try Self.check(await bus.set(min(max(range[0] + step, range[1]), range[2]), on: object), element, actionName)

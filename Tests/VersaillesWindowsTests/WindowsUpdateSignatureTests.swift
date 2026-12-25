@@ -36,38 +36,38 @@ import WinSDK
         #expect(english.refusal(.swapFailed) == "Couldn't return to the previous version. Don't try this version again.")
     }
 
+    /// Made once with `openssl dgst -sha256 -sign`, as in `scripts/sign-windows-update-example.sh`. Its private key was thrown away.
     @Test func opensslSignatureIsCheckedByWindows() throws {
-        let folder = FileManager.default.temporaryDirectory.appending(path: "sign-" + UUID().uuidString)
-        try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
-        defer { try? FileManager.default.removeItem(at: folder) }
-        let key = folder.appending(path: "ephemeral.pem"), publicDER = folder.appending(path: "public.der")
-        let message = folder.appending(path: "message.sha256"), signature = folder.appending(path: "message.sig")
-        try Data("0123456789abcdef  Versailles-Setup-0.2.2.exe\n".utf8).write(to: message)
-        let openssl = ProcessInfo.processInfo.environment["PATH"]?.split(separator: ";")
-            .map(String.init)
-            .map { URL(fileURLWithPath: $0).appending(path: "openssl.exe") }
-            .first { FileManager.default.fileExists(atPath: $0.path) }
-        guard let openssl else { throw UpdateRefusal.unreadable }
-        func run(_ arguments: [String]) throws {
-            let process = Process()
-            process.executableURL = openssl
-            process.arguments = arguments
-            process.standardOutput = FileHandle.nullDevice
-            process.standardError = FileHandle.nullDevice
-            try process.run()
-            process.waitUntilExit()
-            guard process.terminationStatus == 0 else { throw UpdateRefusal.unreadable }
+        let message = Data("3cd492e850ae757a18f455783b25fe60f15354d84c1002fe987a15b18531c5c6  Versailles-Setup-0.2.2.exe\n".utf8)
+        let publicKey = try #require(UpdateReleaseSignature.key(from: """
+            c788d789a0d7ee0da21dff2ea63e4b727f8ada8d4c6490a3665a3d2e626a6774\
+            4298a48794639041d5ff122712ffd6708f52e2b53da6d4667f1f59939777a010
+            """))
+        let signature = try #require(Data(base64Encoded: """
+            MEUCIQC41BAa25MuugCeEkJEkvluAzZ2rQTZgJMWKG0bIB+2dwIgRCtE1DTn2pVSY6WcU5Z0OWfAQHfZSBdw81DqwRbf4xU=
+            """))
+        expectOnlyItsOwn(message, signature, publicKey)
+    }
+
+    @Test func aFreshSignatureInTheFormOfOpensslIsCheckedByWindows() throws {
+        let key = try PassingKey()
+        // The first bit of a number changes how DER writes it: some of these have it and some do not.
+        for turn in 0..<16 {
+            let message = Data("\(String(repeating: "a", count: 64))  Versailles-Setup-0.2.\(turn).exe\n".utf8)
+            expectOnlyItsOwn(message, try key.sign(message), key.publicKey)
         }
-        try run(["ecparam", "-name", "prime256v1", "-genkey", "-noout", "-out", key.path])
-        try run(["ec", "-in", key.path, "-pubout", "-outform", "DER", "-out", publicDER.path])
-        try run(["dgst", "-sha256", "-sign", key.path, "-out", signature.path, message.path])
-        let der = try Data(contentsOf: publicDER)
-        guard der.count >= 64 else { throw UpdateRefusal.unreadable }
-        let publicKey = Array(der.suffix(64))
-        let bytes = try Data(contentsOf: message), signed = try Data(contentsOf: signature)
-        #expect(UpdateReleaseSignature.verify(message: bytes, signature: signed, publicKey: publicKey))
-        #expect(!UpdateReleaseSignature.verify(message: Data("trocado".utf8), signature: signed, publicKey: publicKey))
-        #expect(!UpdateReleaseSignature.verify(message: bytes, signature: Data(repeating: 1, count: signed.count), publicKey: publicKey))
+        let message = Data("abc".utf8)
+        #expect(!UpdateReleaseSignature.verify(message: message, signature: try PassingKey().sign(message), publicKey: key.publicKey),
+                "signed by someone else")
+    }
+
+    private func expectOnlyItsOwn(_ message: Data, _ signature: Data, _ publicKey: [UInt8]) {
+        #expect(signature.first == 0x30 && signature.count > 64, "DER, not the raw bytes")
+        #expect(UpdateReleaseSignature.verify(message: message, signature: signature, publicKey: publicKey))
+        #expect(!UpdateReleaseSignature.verify(message: message + Data(" ".utf8), signature: signature, publicKey: publicKey))
+        var changed = signature
+        changed[changed.count - 1] ^= 1
+        #expect(!UpdateReleaseSignature.verify(message: message, signature: changed, publicKey: publicKey))
     }
 
     @Test func opensslDerBecomesTheRawBytesWindowsWants() throws {

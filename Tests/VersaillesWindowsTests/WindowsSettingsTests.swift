@@ -74,6 +74,8 @@ struct Bench {
     func key(_ name: String) async throws -> String? { try await secrets.secret(for: SecretRef(name: name))?.reveal() }
     /// The recognizer the app would find.
     var speech: ConfiguredProvider? { (try? store.load()).flatMap(WindowsProviderForm.speech) }
+    /// The spoken-reply provider the app would find.
+    var speechReply: ConfiguredProvider? { (try? store.load()).flatMap(WindowsProviderForm.speechReply) }
 }
 
 extension SettingsLine {
@@ -113,6 +115,9 @@ extension SettingsLine {
         var read: [String: @Sendable (Bench) -> String] = [
             "speech.enabled": { $0.speech?.enabled == true ? "1" : "0" },
             "speech.model": { $0.speech?.model ?? "" },
+            "tts.enabled": { $0.speechReply?.enabled == true ? "1" : "0" },
+            "tts.model": { $0.speechReply?.model ?? "" },
+            "tts.voice": { $0.speechReply?.options["voice"] ?? "" },
             "speech.language": { SpeechLanguage.current(in: $0.defaults).rawValue },
             "followUp.enabled": { WakeSettings.load(from: $0.defaults).followUpEnabled ? "1" : "0" },
             "followUp.seconds": { String(WakeSettings.load(from: $0.defaults).followUpSeconds) },
@@ -138,21 +143,21 @@ extension SettingsLine {
         defer { bench.end() }
         await bench.settings.show(welcome: false)
         // One that was used before: the first time there is a model to save too.
-        await bench.take("speech.enabled\t1", "speech.enabled\t0")
+        await bench.take("speech.enabled\t1", "speech.enabled\t0", "tts.enabled\t1", "tts.enabled\t0")
         var changed: Set<String> = []
         func linesOutsideProviders(_ lines: [SettingsLine]) -> [SettingsLine] {
             guard let voice = lines.firstIndex(where: { if case .page(.voice, _, _) = $0 { true } else { false } }) else { return lines }
             return Array(lines[voice...])
         }
         for line in await bench.settings.lines {
-            guard let id = line.id, !id.hasPrefix("provider."), let value = line.another else { continue }
+            guard let id = line.id, !id.hasPrefix("provider."), let value = id == "tts.voice" ? "exemplo" : line.another else { continue }
             changed.insert(id)
             let (before, had) = (await bench.settings.lines, Self.read.mapValues { $0(bench) })
             await bench.settings.take("\(id)\t\(value)")
             let (after, has) = (await bench.settings.lines, Self.read.mapValues { $0(bench) })
             #expect(has == had.merging([id: value]) { $1 }, "\(id)")
             // The voice over the internet is also written on the page of the providers.
-            let editsVoiceProvider = id == "speech.enabled" || id == "speech.model"
+            let editsVoiceProvider = ["speech.enabled", "speech.model", "tts.enabled", "tts.model", "tts.voice"].contains(id)
             let lhs = editsVoiceProvider ? linesOutsideProviders(before) : before
             let rhs = editsVoiceProvider ? linesOutsideProviders(after) : after
             // There is something to restore now, and "Enviar ou publicar" holds the line below it: `WindowsConfirmationsPageTests`.
@@ -325,7 +330,9 @@ extension SettingsLine {
         await bench.settings.show()
         let lines = await bench.settings.lines
         #expect(lines.contains(.toggle("voice.alwaysReady", false)))
-        #expect(lines.contains { if case let .note(text) = $0 { text.contains("Parakeet v3") && text.contains("1,8–3,9") } else { false } })
+        #expect(lines.contains { if case let .note(text) = $0 {
+            text.contains("Recomendamos a Parakeet v3") && text.contains("menos de meio segundo") && text.contains("demora mais")
+        } else { false } })
         #expect(!lines.contains { if case let .row(_, detail) = $0 { detail.contains("Só valem na voz pela internet") } else { false } })
         await bench.take("voice.alwaysReady\t1")
         #expect(VoiceModelResidency.keepVoiceModelLoaded(in: bench.defaults))

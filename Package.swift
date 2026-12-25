@@ -78,6 +78,9 @@ let sharedVoice: [String] = [
     "VersaillesMac/Speech/UtteranceClock.swift",
 ]
 let sharedScreen: [String] = [
+    "VersaillesMac/Accessibility/AccessibilityAncestry.swift",
+    "VersaillesMac/Accessibility/AccessibilityNeighborhoodWalk.swift",
+    "VersaillesMac/Accessibility/TextPlacing.swift",
     "VersaillesMac/AppShell/SessionGateEnrichment.swift",
     "VersaillesMac/AppShell/WebPageContext.swift",
     "VersaillesMac/Input/ClickPacing.swift",

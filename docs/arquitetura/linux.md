@@ -27,7 +27,16 @@ A leitura da tela é por AT-SPI, o barramento dos leitores de tela, falado diret
 - O Chrome só monta a árvore da página quando alguém pede os atributos de uma janela (`GetAttributes`). Sem isso, um campo de senha não seria conhecido nem coberto. `AccessibilityBus.wake` faz esse pedido em todo caminho que olha uma janela.
 - O Chrome conta as posições a partir da sombra da janela; a maioria, da borda. `ShellWindow.place` descobre pelo tamanho que o programa informa. Sem isso, a tarja das senhas e os cliques saem deslocados quando a janela não está maximizada.
 - O GTK 4 esquece o recheio das caixas em volta quando diz onde um elemento está. A tarja vai do lugar informado até o verdadeiro, calculado pela sobra de cada caixa (`AccessibilityBus.cover`); às vezes cobre mais que o campo. Limite conhecido: recheio bem maior de um lado que do outro.
-- Com a tela bloqueada a extensão sai, o app esquece a conversa, e os dois se encontram de novo no desbloqueio.
+- Com a tela bloqueada a extensão sai, o app fecha o microfone, desiste da pergunta que esperava resposta e esquece a conversa. Os dois se encontram de novo no desbloqueio.
+
+## O que cada programa conta de um jeito
+
+- **Escala da tela.** O shell trabalha em pontos. O Chrome diz em pixels os lugares da página, e em pontos o resto da janela; os programas de X11 dizem tudo em pixels; o Firefox diz em pontos, mas quer em pixels o ponto que se pergunta a ele (`GetAccessibleAtPoint`). `WindowLayout` e `AccessibilityBus.scale(ofPage:in:)` cuidam disso. Errar aqui põe a tarja da senha no lugar errado.
+- **Listas do GTK 3 e planilhas do LibreOffice** não entregam as linhas como filhos: são tabelas a que se pergunta por ponto ou por linha e coluna (`cellsShown`). Só entra na leitura o que aparece.
+- **Busca de senhas.** `Collection.GetMatches` só é usado no Firefox e nos Chromium. No LibreOffice ele anda por todas as células possíveis e trava o programa; nos outros a árvore é percorrida.
+- **Células** são clicadas com o mouse. Selecionada pelo AT-SPI, a célula fica só marcada, e o texto seguinte iria para a célula onde o cursor estava. O LibreOffice também cria outro objeto para a mesma célula a cada pergunta, por isso ela é reconhecida pelo lugar na tabela.
+- **Documento do Writer** é um campo só, com o texto dos parágrafos que aparecem. No AT-SPI cada parágrafo tem o foco sozinho, e cada Enter cria outro.
+- **Menus fechados** têm a árvore inteira montada em programas grandes; a leitura para no estado do que não aparece.
 
 ## Protocolo da extensão
 
@@ -43,6 +52,5 @@ Com `VERSAILLES_SHELL_TRUSTS=<pasta da compilação>/` (a barra no fim conta) no
 
 ## O que ainda falta
 
-- Planilhas são lidas como um elemento só.
 - A voz das respostas é a do eSpeak NG, robótica.
 - Outras versões do GNOME, KDE e outras distribuições.

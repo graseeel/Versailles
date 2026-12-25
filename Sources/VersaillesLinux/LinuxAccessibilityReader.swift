@@ -163,7 +163,13 @@ public final class LinuxAccessibilityReader: AccessibilityReader, @unchecked Sen
     public func element(at point: Point) async throws -> ScreenElement? {
         let state = try await shell.state()
         guard let window = state.window(at: point), !isOwn(window), let root = await bus.window(for: window) else { return nil }
-        guard let object = await bus.object(at: window.layout(root: root.extents).inWindow(point), in: root.object, scale: state.scale(of: window)) else { return nil }
+        let place = window.layout(root: root.extents).inWindow(point), scale = state.scale(of: window)
+        if await bus.toolkit(of: root.object) == "Chromium" {
+            // Chrome answers with what was there before the page last moved, and only then looks. Asked again, it knows.
+            _ = await bus.object(at: place, in: root.object, scale: scale)
+            try await Task.sleep(for: .milliseconds(20))
+        }
+        guard let object = await bus.object(at: place, in: root.object, scale: scale) else { return nil }
         lock.withLock { homes[root.object] = window.id }
         return await element(object, in: state)
     }

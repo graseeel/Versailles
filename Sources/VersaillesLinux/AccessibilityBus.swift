@@ -364,7 +364,7 @@ final class AccessibilityBus: Sendable {
     }
 
     /// What a program is made with.
-    private func toolkit(of object: Accessible) async -> String {
+    func toolkit(of object: Accessible) async -> String {
         let program = Accessible(program: object.program, path: "/org/a11y/atspi/accessible/root")
         return await property(program, "org.a11y.atspi.Application", "ToolkitName")?.text ?? ""
     }

@@ -42,12 +42,15 @@ private final class ColouredSquare: @unchecked Sendable {
     func close() { PostMessageW(window, UINT(WM_CLOSE), 0, 0) }
 }
 
-/// A window with a password field, magenta around it, for as long as a test lasts.
+/// A window with a password field, for as long as a test lasts. The field has a colour that nothing else on the screen has: a
+/// picture with that colour in it shows the field, wherever it went.
 private final class PasswordFieldWindow: @unchecked Sendable {
     private(set) var window: HWND?
     private(set) var field: HWND?
+    private static let made = LockedCount()
+    private let blue = UInt32(PasswordFieldWindow.made.next() % 200)
 
-    init() {
+    init(_ x: Int32, _ y: Int32) {
         let ready = DispatchSemaphore(value: 0)
         Thread.detachNewThread { [self] in
             wideString("VersaillesTestPassword").withUnsafeBufferPointer { name in
@@ -57,11 +60,18 @@ private final class PasswordFieldWindow: @unchecked Sendable {
                 kind.hbrBackground = CreateSolidBrush(0x00FF_00FF)
                 kind.lpfnWndProc = { window, message, wide, long in
                     if message == UINT(WM_DESTROY) { PostQuitMessage(0) }
+                    if message == UINT(WM_CTLCOLOREDIT), let dc = HDC(bitPattern: UInt(wide)) {
+                        let colour = COLORREF(truncatingIfNeeded: GetWindowLongPtrW(window, GWLP_USERDATA))
+                        SetBkColor(dc, colour)
+                        SetDCBrushColor(dc, colour)
+                        return LRESULT(Int(bitPattern: GetStockObject(DC_BRUSH)))
+                    }
                     return DefWindowProcW(window, message, wide, long)
                 }
                 RegisterClassW(&kind)
                 window = CreateWindowExW(DWORD(WS_EX_TOPMOST | WS_EX_NOACTIVATE | WS_EX_TOOLWINDOW), name.baseAddress, nil,
-                                         DWORD(WS_POPUP) | DWORD(WS_VISIBLE), 40, 40, 220, 80, nil, nil, GetModuleHandleW(nil), nil)
+                                         DWORD(WS_POPUP) | DWORD(WS_VISIBLE), x, y, 220, 80, nil, nil, GetModuleHandleW(nil), nil)
+                SetWindowLongPtrW(window, GWLP_USERDATA, LONG_PTR(blue << 16 | 0xFA03))
                 wideString("Edit").withUnsafeBufferPointer { edit in
                     field = CreateWindowExW(0, edit.baseAddress, wideString("segredo"),
                                             DWORD(WS_CHILD | WS_VISIBLE | ES_PASSWORD | ES_AUTOHSCROLL),
@@ -83,9 +93,23 @@ private final class PasswordFieldWindow: @unchecked Sendable {
     }
 
     /// Only the field moves, inside a window that does not: what scrolling a page does to a field.
-    func moveField(to x: Int32, _ y: Int32) {
-        _ = SetWindowPos(field, nil, x, y, 0, 0, UINT(SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE))
+    func moveField(to y: Int32) {
+        _ = SetWindowPos(field, nil, 10, y, 0, 0, UINT(SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE))
         DwmFlush()
+    }
+
+    /// One point in four each way is looked at: the field is 200 by 28.
+    func shows(in pixels: ScreenPixels) -> Bool {
+        let points = pixels.buffer.bindMemory(to: UInt32.self), width = Int(pixels.width), colour = 0x03_FA00 | blue
+        return stride(from: 0, to: Int(pixels.height), by: 4).contains { y in
+            stride(from: y * width, to: (y + 1) * width, by: 4).contains { points[$0] & 0xFF_FFFF == colour }
+        }
+    }
+
+    var middle: (x: Int, y: Int) {
+        var frame = RECT()
+        _ = GetWindowRect(field, &frame)
+        return (Int(frame.left + frame.right) / 2, Int(frame.top + frame.bottom) / 2)
     }
 }
 
@@ -310,17 +334,22 @@ struct WindowsScreenSourceTests {
         #expect(!captureWindowRefused(app: ordinary))
     }
 
-    /// Before and after lists in the same places paint the fields; lists that moved paint the whole window.
+    /// The fields alone when both lists agree, and the whole window when they do not: in the picture the field may have been
+    /// anywhere between them.
     @Test func fieldsThatMovedBetweenTheListsCoverTheWholeWindow() throws {
-        let source = WindowsScreenSource(outOfReach: { nil })
-        let handle = try #require(HWND(bitPattern: 7))
-        let frame = Rect(x: 10, y: 20, width: 300, height: 200)
-        let here = Rect(x: 20, y: 30, width: 100, height: 20)
-        let there = Rect(x: 20, y: 90, width: 100, height: 20)
-        #expect(source.passwordPaint(before: [handle: [here]], after: [handle: [here]], frames: [handle: frame]) == [here])
-        #expect(source.passwordPaint(before: [handle: [here]], after: [handle: [there]], frames: [handle: frame]) == [frame])
-        #expect(source.passwordPaint(before: [handle: [here]], after: [:], frames: [handle: frame]) == [here])
-        #expect(source.passwordPaint(before: [:], after: [handle: [there]], frames: [handle: frame]) == [there])
+        let window = try #require(HWND(bitPattern: 7))
+        let here = Rect(x: 20, y: 30, width: 100, height: 20), there = Rect(x: 20, y: 90, width: 100, height: 20)
+        let frame = Rect(x: 10, y: 20, width: 300, height: 200), moved = Rect(x: 400, y: 500, width: 300, height: 200)
+        func painted(_ before: (Rect, [Rect])?, _ after: (Rect, [Rect])?) -> [Rect] {
+            func list(_ one: (Rect, [Rect])?) -> [HWND: WindowSecrets] { one.map { [window: WindowSecrets(frame: $0.0, fields: $0.1)] } ?? [:] }
+            return passwordPaint(before: list(before), after: list(after))
+        }
+        #expect(painted((frame, [here, there]), (frame, [there, here])) == [there, here])
+        #expect(painted((frame, []), (moved, [])).isEmpty, "a window with no field may move at will")
+        #expect(painted((frame, [here]), (frame, [there])).contains(frame))
+        #expect(painted((frame, []), (frame, [there])).contains(frame) && painted((frame, [here]), (frame, [])).contains(frame))
+        #expect(painted((frame, [here]), nil).contains(frame) && painted(nil, (frame, [there])).contains(frame))
+        #expect(painted((frame, [here]), (moved, [there])).contains(Rect(x: 10, y: 20, width: 690, height: 680)), "and all the way between")
     }
 
     /// "Could not check" is not "no fields": the window is covered whole, and with no safe frame there is no cover.
@@ -360,20 +389,14 @@ struct WindowsScreenSourceTests {
     /// The field is painted on the picture of the screen, and stays covered after it is made smaller.
     @Test(.enabled(if: hasScreen), arguments: [512, 256])
     func aPasswordFieldIsPaintedAtMoreThanOneScale(maxDimension: Int) throws {
-        let box = PasswordFieldWindow(), source = WindowsScreenSource(outOfReach: { nil })
+        let box = PasswordFieldWindow(240, maxDimension == 512 ? 40 : 140), source = WindowsScreenSource(outOfReach: { nil })
         defer { box.close() }
-        let field = try #require(box.field)
-        var frame = RECT()
-        try #require(GetWindowRect(field, &frame))
-        let middle = (x: Int(frame.left + frame.right) / 2, y: Int(frame.top + frame.bottom) / 2)
-        var pixels: ScreenPixels?
-        for _ in 0..<50 {
-            pixels = try source.take(captureConfig(format: .png, maxDimension: maxDimension, excludeOwnWindows: false)).0
-            if let pixels, isPainted(pixels, middle.x - Int(pixels.frame.left), middle.y - Int(pixels.frame.top)) { break }
-            DwmFlush()
-        }
-        let taken = try #require(pixels)
-        #expect(isPainted(taken, middle.x - Int(taken.frame.left), middle.y - Int(taken.frame.top)))
+        let taken = try pictureThatHadTheField(of: box, source), middle = box.middle
+        #expect(isPainted(taken, middle))
+        // A program behind it that did not answer yet is covered whole, and this window with it.
+        var aroundIsSeen = !isPainted(taken, (middle.x, middle.y + 40))
+        for _ in 0..<50 where !aroundIsSeen { aroundIsSeen = !isPainted(try pictureThatHadTheField(of: box, source), (middle.x, middle.y + 40)) }
+        #expect(aroundIsSeen, "what is around a field that did not move is left alone")
         let small = try taken.reduced(maxDimension: maxDimension)
         let x = (middle.x - Int(taken.frame.left)) * Int(small.width) / Int(taken.width)
         let y = (middle.y - Int(taken.frame.top)) * Int(small.height) / Int(taken.height)
@@ -382,82 +405,74 @@ struct WindowsScreenSourceTests {
         #expect(colour[0] < 40 && colour[1] < 40 && colour[2] < 40, "\(maxDimension): \(colour)")
     }
 
-    /// The window moved after the picture: both places of the field stay covered.
-    @Test(.enabled(if: hasScreen)) func aPasswordFieldThatMovedAfterThePictureIsStillPainted() throws {
-        let box = PasswordFieldWindow(), source = WindowsScreenSource(outOfReach: { nil })
-        defer { box.close() }
-        let field = try #require(box.field)
-        var first = RECT()
-        try #require(GetWindowRect(field, &first))
-        let was = (x: Int(first.left + first.right) / 2, y: Int(first.top + first.bottom) / 2)
-        var ready = false
-        for _ in 0..<50 {
-            let pixels = try source.take(captureConfig(format: .png, excludeOwnWindows: false)).0
-            if isPainted(pixels, was.x - Int(pixels.frame.left), was.y - Int(pixels.frame.top)) { ready = true; break }
-            DwmFlush()
+    /// Takes pictures until one had the field in it before it was painted, because another window may be over it for a moment.
+    /// None of them may show it.
+    private func pictureThatHadTheField(
+        of box: PasswordFieldWindow, _ source: WindowsScreenSource,
+        first: () throws -> Void = {}, before: @escaping () -> Void = {}, after: @escaping () -> Void = {}
+    ) throws -> ScreenPixels {
+        var taken: ScreenPixels?
+        for _ in 0..<50 where taken == nil {
+            (source.beforeThePicture, source.afterThePicture) = (nil, nil)
+            try first()
+            var hadIt = false
+            source.beforeThePicture = before
+            source.afterThePicture = { hadIt = box.shows(in: $0); after() }
+            let pixels = try source.take(captureConfig(format: .png)).0
+            try #require(!box.shows(in: pixels), "the field is in the picture")
+            if hadIt { taken = pixels } else { DwmFlush() }
         }
-        try #require(ready)
-        source.afterThePicture = { box.move(to: 400, 300) }
-        let pixels = try source.take(captureConfig(format: .png, excludeOwnWindows: false)).0
-        var now = RECT()
-        try #require(GetWindowRect(field, &now))
-        let moved = (x: Int(now.left + now.right) / 2, y: Int(now.top + now.bottom) / 2)
-        #expect(isPainted(pixels, was.x - Int(pixels.frame.left), was.y - Int(pixels.frame.top)), "the place it had in the picture")
-        #expect(isPainted(pixels, moved.x - Int(pixels.frame.left), moved.y - Int(pixels.frame.top)), "the place it has now")
+        return try #require(taken, "the field was never on the screen")
     }
 
-    /// The field moved inside a window that did not, between one picture and the next and again between the before
-    /// list and the after list of the next picture: every place it had is covered. The cache may serve the before
-    /// list, never the after one; a still frame says nothing about where the field is inside it.
-    @Test(.enabled(if: hasScreen)) func aPasswordFieldThatMovesInsideAStillWindowIsPainted() throws {
-        let box = PasswordFieldWindow(), source = WindowsScreenSource(outOfReach: { nil })
+    private func isPainted(_ pixels: ScreenPixels, _ point: (x: Int, y: Int)) -> Bool {
+        isPainted(pixels, point.x - Int(pixels.frame.left), point.y - Int(pixels.frame.top))
+    }
+
+    /// The window moved after the picture: both places of the field stay covered.
+    @Test(.enabled(if: hasScreen)) func aPasswordFieldThatMovedAfterThePictureIsStillPainted() throws {
+        let box = PasswordFieldWindow(500, 40), source = WindowsScreenSource(outOfReach: { nil })
         defer { box.close() }
-        let field = try #require(box.field)
-        func center() throws -> (x: Int, y: Int) {
-            var frame = RECT()
-            try #require(GetWindowRect(field, &frame))
-            return (Int(frame.left + frame.right) / 2, Int(frame.top + frame.bottom) / 2)
-        }
-        func painted(_ pixels: ScreenPixels, _ point: (x: Int, y: Int)) -> Bool {
-            isPainted(pixels, point.x - Int(pixels.frame.left), point.y - Int(pixels.frame.top))
-        }
-        let first = try center()
-        var ready = false
-        for _ in 0..<50 {
-            let pixels = try source.take(captureConfig(format: .png, excludeOwnWindows: false)).0
-            if painted(pixels, first) { ready = true; break }
-            DwmFlush()
-        }
-        try #require(ready)
-        // Between one picture and the next. The old place is not asserted: with the machine busy the cache of the
-        // before list may expire and ask again, and then only where the field is now is painted - which is all a
-        // picture needs, because the field is no longer at the old place.
-        box.moveField(to: 10, 44)
-        let between = try center()
-        var second: ScreenPixels?
-        for _ in 0..<30 {
-            let taken = try source.take(captureConfig(format: .png, excludeOwnWindows: false)).0
-            second = taken
-            if painted(taken, between) { break }
-            DwmFlush()
-        }
-        #expect(second.map { painted($0, between) } ?? false, "the place it moved to before this picture")
-        // And again between the before list and the after list of a picture. Each attempt puts the field back
-        // first, because only the picture taken while it moves can show both places covered; the attempts repeat
-        // because other tests' windows share this screen and may cover this one for a moment.
-        source.afterThePicture = { box.moveField(to: 10, 8) }
-        var third: ScreenPixels?
-        var last = between
-        for _ in 0..<30 {
-            box.moveField(to: 10, 44)
-            let taken = try source.take(captureConfig(format: .png, excludeOwnWindows: false)).0
-            third = taken
-            last = try center()
-            if painted(taken, between), painted(taken, last) { break }
-            DwmFlush()
-        }
-        #expect(third.map { painted($0, between) } ?? false, "the place it had when this picture was taken")
-        #expect(third.map { painted($0, last) } ?? false, "the place it moved to during this picture")
+        let was = box.middle
+        let pixels = try pictureThatHadTheField(of: box, source, first: { box.move(to: 500, 40) }, after: { box.move(to: 500, 140) })
+        #expect(isPainted(pixels, was), "the place it had in the picture")
+        #expect(isPainted(pixels, box.middle), "the place it has now")
+    }
+
+    /// The person drags the window: it is in one place in the first list, in another in the picture and in a third in the last list.
+    @Test(.enabled(if: hasScreen), arguments: [false, true])
+    func aPasswordFieldOfAWindowBeingMovedIsPaintedWhereThePictureHasIt(goesOnMoving: Bool) throws {
+        let y: Int32 = goesOnMoving ? 440 : 240
+        let box = PasswordFieldWindow(500, y), source = WindowsScreenSource(outOfReach: { nil })
+        defer { box.close() }
+        _ = try pictureThatHadTheField(of: box, source, first: { box.move(to: 500, y) }, before: { box.move(to: 620, y + 90) },
+                                       after: { if goesOnMoving { box.move(to: 740, y + 180) } })
+    }
+
+    /// The field moved inside a window that did not, before the picture and again after it: a still frame says nothing about
+    /// where the field is inside it.
+    @Test(.enabled(if: hasScreen)) func aPasswordFieldThatMovesInsideAStillWindowIsPainted() throws {
+        let box = PasswordFieldWindow(760, 40), source = WindowsScreenSource(outOfReach: { nil })
+        defer { box.close() }
+        _ = try pictureThatHadTheField(of: box, source)
+        box.moveField(to: 44)
+        let between = box.middle
+        #expect(isPainted(try pictureThatHadTheField(of: box, source), between), "the place it moved to before this picture")
+        let third = try pictureThatHadTheField(of: box, source, first: { box.moveField(to: 44) }, after: { box.moveField(to: 8) })
+        #expect(isPainted(third, between), "the place it had when this picture was taken")
+        #expect(isPainted(third, box.middle), "the place it moved to during this picture")
+    }
+
+    /// Between two pictures the field left and, right after the second, came back: what the first one found cannot stand for
+    /// the list before the second, or both lists agree on a place the picture does not have it in.
+    @Test(.enabled(if: hasScreen)) func aPasswordFieldThatWentAndCameBackIsPainted() throws {
+        let box = PasswordFieldWindow(760, 140), source = WindowsScreenSource(outOfReach: { nil })
+        defer { box.close() }
+        _ = try pictureThatHadTheField(of: box, source, first: {
+            box.moveField(to: 8)
+            _ = try source.take(captureConfig(format: .png))
+            box.moveField(to: 44)
+        }, after: { box.moveField(to: 8) })
     }
 
     /// The reader stops at 64 fields: the 65th would otherwise go to the model.

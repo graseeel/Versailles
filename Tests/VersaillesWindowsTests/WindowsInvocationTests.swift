@@ -28,6 +28,35 @@ private struct CannotDoIt: TurnRouter, StepExecutor {
     func stopMonitoring() {}
 }
 
+/// Each part of a request takes until the test lets it go, while it is thought about or while it is done. It does nothing.
+private actor TakesItsTime: TurnRouter, StepExecutor {
+    enum Place { case thinking, acting }
+    private let place: Place
+    private let (held, release) = AsyncStream<Void>.makeStream()
+    private(set) var asked = 0, isInPlace = false
+
+    init(_ place: Place) { self.place = place }
+
+    nonisolated func letGo() { release.finish() }
+    private func waits(at here: Place) async {
+        guard here == place else { return }
+        isInPlace = true
+        for await _ in held {}
+    }
+
+    func route(transcript: Transcript, context: RoutingContext) async throws -> TurnRoute {
+        asked += 1
+        await waits(at: .thinking)
+        return .local(steps: [ActionStep(id: Foundation.UUID(), action: .wait(milliseconds: 1), origin: .planner)])
+    }
+    func executeStep(_ step: ActionStep, approvedTarget: ScreenElement?) async -> ActionExecutionResult {
+        await waits(at: .acting)
+        return ActionExecutionResult(step: step, outcome: .success, duration: .zero, effectApplied: true)
+    }
+    func resetInterruptState() async {}
+    nonisolated func stopMonitoring() {}
+}
+
 /// The app as it opens, with its real windows and no hands: the shortcut, the bar and what is said with the shortcut held.
 @MainActor private final class AnswerBench {
     let folder = FileManager.default.temporaryDirectory.appendingPathComponent("versailles-win-tests-\(Foundation.UUID().uuidString)", isDirectory: true)
@@ -42,11 +71,13 @@ private struct CannotDoIt: TurnRouter, StepExecutor {
 
     /// `answer`: what the voice on this computer makes of the recording; nil when there is no such voice.
     /// `fails`: what is asked cannot be done, and the reply that says so is read without end.
-    init(answer: String? = nil, playing: Bool = false, fails: Bool = false) throws {
+    /// `saying`: what is said comes a part at a time, to something that takes its time with each.
+    init(answer: String? = nil, playing: Bool = false, fails: Bool = false, saying: (speech: WrittenSpeech, to: TakesItsTime)? = nil) throws {
         try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
         hints = try #require(UserDefaults(suiteName: suite))
         // Silence, a voice (a tone) and silence.
-        let samples = (0..<64_000).map { (3_200..<12_800).contains($0) ? Int16(8_000 * sin(Double($0) * 2 * .pi * 440 / 16_000)) : 0 }
+        let voice = 3_200..<(saying == nil ? 12_800 : 60_000)
+        let samples = (0..<64_000).map { voice.contains($0) ? Int16(8_000 * sin(Double($0) * 2 * .pi * 440 / 16_000)) : 0 }
         recording = AgentTestAudioInput(room: AgentTestRoom(recording: AgentTestWAV(samples: samples), clock: clock, hostTime: WindowsAudioInput.hostTimeNanos))
         assembly = WindowsSessionAssembly(uiHost: host, secrets: InMemorySecretStore(),
                                           configurationStore: ConfigurationStore(fileURL: folder.appendingPathComponent("providers.json")),
@@ -58,6 +89,7 @@ private struct CannotDoIt: TurnRouter, StepExecutor {
         hooks.playback = SoundPlaying(playing)
         hooks.silent = !fails
         if fails { (hooks.router, hooks.executor, hooks.textToSpeech) = (CannotDoIt(), CannotDoIt(), ReadsWithoutEnd()) }
+        if let saying { (hooks.recognizer, hooks.router, hooks.executor) = (saying.speech, saying.to, saying.to) }
         assembly.use(hooks)
         invocation = WindowsInvocation(host, assembly, hints: hints, clock: time, sleep: { [time] in try await time.sleep($0) })
     }
@@ -198,6 +230,36 @@ extension WindowsPillTests {
         #expect(!bench.invocation.situation().isTaken)
         await bench.end()
         bench.assembly.stopWake()
+    }
+
+    /// Escape is one of them. The shortcut comes up later, and by then it ends nothing.
+    @Test("another key in the middle of a held request closes the microphone", .timeLimit(.minutes(1)), arguments: [true, false])
+    @MainActor func anotherKeyInTheMiddleOfAHeldRequest(whileItThinks: Bool) async throws {
+        let part = TakesItsTime(whileItThinks ? .thinking : .acting)
+        let speech = WrittenSpeech(partials: [(0.6, "rola para baixo e"), (2, "rola para baixo e rola para cima e")],
+                                   finals: ["Rola para baixo e rola para cima."], tail: nil)
+        let bench = try AnswerBench(saying: (speech, part))
+        await bench.assembly.start()
+        let assembly = bench.assembly, session = try #require(assembly.currentSession())
+        let called = assembly.stateLock.withLock { assembly.voiceState.called }
+        let voice = try #require(called)
+        bench.host.onShortcut?(.pressed, WindowsAudioInput.hostTimeNanos())
+        await bench.until { voice.isOpen }
+        bench.clock.goOn(until: .seconds(1))
+        await bench.until { await part.isInPlace }
+        let doing: AgentState = whileItThinks ? .thinking : .acting
+        #expect(await session.state == doing)
+        bench.host.onShortcut?(.cancelled, WindowsAudioInput.hostTimeNanos())
+        await bench.until { !voice.isOpen }
+        part.letGo()
+        bench.host.onShortcut?(.released, WindowsAudioInput.hostTimeNanos() + 1_000_000_000)
+        bench.clock.goOn(until: .seconds(3.5))
+        await bench.until { await session.state == .idle }
+        await voice.live?.live.queueTask?.value
+        await voice.live?.resuming?.value
+        #expect(!voice.isOpen && !voice.isMidRequest)
+        #expect(await part.asked == 1, "what is said after it is for nobody")
+        await bench.end()
     }
 
     /// Without the voice on this computer nobody would understand the yes, and none is ever sent out to be understood.

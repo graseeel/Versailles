@@ -8,7 +8,7 @@ import VersaillesTestSupport
 @testable import VersaillesWindows
 
 /// Writes what the test tells it at each moment of the recording, and at the end of each sentence. With no final left, it writes nothing.
-private struct WrittenSpeech: SpeechToTextProvider {
+struct WrittenSpeech: SpeechToTextProvider {
     let id = ProviderID(rawValue: "teste"), kind = ProviderKind.speechToText, displayName = "Teste"
     let capabilities: Set<Capability> = [.speechToText]
     let partials: [(at: Double, text: String)]
@@ -70,17 +70,20 @@ private actor SlowGate: StepGate {
     enum Way { case judges, holds, asks }
     private let way: Way
     private let gate = SafetyStepGate(preferencesStore: InMemoryConfirmationPreferencesStore())
+    private let (held, release) = AsyncStream<Void>.makeStream()
     private(set) var seen = 0
 
     init(_ way: Way) { self.way = way }
+
+    nonisolated func letGo() { release.finish() }
 
     func evaluate(step: ActionStep, context: StepGateContext) async -> StepGateDecision {
         seen += 1
         switch way {
         case .judges: return await gate.evaluate(step: step, context: context)
         case .holds:
-            // Until the request is stopped.
-            for await _ in AsyncStream<Void>(unfolding: { try? await Task.sleep(for: .seconds(3600)) }) { break }
+            // Until the request is stopped, or the test lets it go.
+            for await _ in held {}
             return .allow
         case .asks:
             return .confirm(request: ConfirmationRequest(id: UUID(), summary: "Abrir o programa?", risk: .medium, step: step,
@@ -357,6 +360,56 @@ struct WindowsLiveSpeechTests {
         await bench.voice.finishUtterance()
         await bench.opens(2)
         #expect(bench.opened == [Self.notepad, Self.painting])
+        await bench.end()
+    }
+
+    /// Escape, or any other key: the release that follows does nothing, so nothing else would close the microphone.
+    @Test func whoLeavesInTheMiddleOfAPartIsHeardNoMore() async throws {
+        let bench = try await Bench([(1.5, "abre o bloco de notas e"), (5.5, "abre o bloco de notas e abre a pintura e")],
+                                    finals: [Self.twoOrders], gate: .holds)
+        await bench.press(held: true)
+        await pollWhile { await bench.gate.seen < 1 }
+        #expect(await bench.session.state != .listening)
+        await bench.assembly.closeTheRequest()
+        bench.gate.letGo()
+        await bench.theVoiceCloses()
+        #expect(!bench.voice.isOpen)
+        bench.clock.goOn(until: .seconds(6.5))
+        await bench.settles()
+        await bench.voice.live?.resuming?.value
+        #expect(!bench.voice.isOpen, "nor does it open again")
+        #expect(await bench.gate.seen == 1, "what is said after it is for nobody")
+        #expect(bench.opened == [])
+        await pollWhile { await bench.assembly.requests.isRunning }
+        #expect(await !bench.assembly.requests.isRunning)
+        await bench.end()
+    }
+
+    @Test func whoLeavesBetweenTwoPartsInterruptsNothing() async throws {
+        let bench = try await Bench([(1.5, "abre o bloco de notas e")], finals: [Self.twoOrders])
+        await bench.press(held: true)
+        await bench.opens(1)
+        await bench.isListening()
+        await bench.assembly.closeTheRequest()
+        #expect(!bench.voice.isOpen && !bench.voice.isMidRequest)
+        #expect(!bench.pill.shown.contains { $0.state == .interrupted }, "\(bench.pill.shown)")
+        bench.clock.goOn(until: .seconds(4.5))
+        await bench.settles()
+        #expect(bench.opened == [Self.notepad])
+        await bench.end()
+    }
+
+    /// What was asked goes on, and the microphone does not come back after it.
+    @Test func whoTypesInsteadLetsThePartEnd() async throws {
+        let bench = try await Bench([(1.5, "abre o bloco de notas e")], finals: [Self.twoOrders], gate: .holds)
+        await bench.press(held: true)
+        await pollWhile { await bench.gate.seen < 1 }
+        await bench.assembly.endListening()
+        bench.gate.letGo()
+        await bench.opens(1)
+        await bench.theVoiceCloses()
+        #expect(!bench.voice.isOpen)
+        #expect(bench.opened == [Self.notepad])
         await bench.end()
     }
 

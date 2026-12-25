@@ -122,6 +122,19 @@ final class WindowsLiveSpeech {
         kept = (nil, nil)
     }
 
+    /// The person left in the middle of a request: the part that runs stops, what waits behind it never starts, and the microphone
+    /// closes. The conversation was ended before.
+    func leave() async {
+        // It listens again by now, or found that the person left.
+        await resuming?.value
+        guard owesTheEnd else { return }
+        // With nothing running there is nothing to tell was interrupted.
+        if await session.state == .listening { await session.endListening() } else { await session.interrupt(source: .ui) }
+        // Between two parts the session is at rest, and closes nothing.
+        giveUp()
+        if let voice, voice.isOpen { await voice.stopListening() }
+    }
+
     // MARK: The words
 
     /// The sentence being said already ran in part: its final is no longer somebody else's, nor in another language.

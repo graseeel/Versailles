@@ -50,7 +50,8 @@ struct ShortWordsOfATextTests {
         ("anota macarrão na lista", ["macarrão"], false), ("joga macarrão lá no final", ["macarrão"], false), ("põe macarrão por último", ["macarrão"], false), ("Also add some pasta to the list.", ["pasta"], false), ("add rice to it", ["rice"], false), ("add milk and eggs", ["milk", "eggs"], false),
     ])
     func goesIn(_ said: String, _ items: [String], _ first: Bool) {
-        #expect(engine.addition(in: said)?.added == .init(items: items, isAtTheTop: first) && engine.addition(in: said)?.isOfAPart == true)
+        let asked = engine.addition(in: said), added = asked?.added
+        #expect(added?.items == items && added?.isAtTheTop == first && asked?.isOfAPart == true)
     }
 
     @Test(arguments: [

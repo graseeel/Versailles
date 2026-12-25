@@ -27,6 +27,9 @@ final class CalledVoiceIO: VoiceIO, @unchecked Sendable {
     private let wordsCount: @Sendable () -> Bool
     /// A test run writes down all that the microphone brings, also what goes no further than here.
     private let heard: (@Sendable (VoiceEvent) async -> Void)?
+    /// V41: what to say when sound alone made the conversation set words aside. Once for each conversation.
+    private let soundHint: (@Sendable (_ words: String) -> String?)?
+    private let showSoundHint: (@Sendable (_ hint: String) -> Void)?
     private let lock = NSLock()
     private var opening = Next.answer
     private var held = false
@@ -36,21 +39,26 @@ final class CalledVoiceIO: VoiceIO, @unchecked Sendable {
     private var heardSound = false
     private var conversing = false
     private var asking = false
+    private var gaveSoundHint = false
 
     init(_ base: any WindowsRequestVoice, soundPlaying: @escaping @Sendable () async -> Bool = { false },
          isRequest: @escaping @Sendable (_ words: String, _ soundPlaying: Bool) async -> Bool = { _, _ in true },
          isForeign: @escaping @Sendable (_ words: String) -> Bool = { _ in false },
-         wordsCount: @escaping @Sendable () -> Bool = { true }, heard: (@Sendable (VoiceEvent) async -> Void)? = nil) {
+         wordsCount: @escaping @Sendable () -> Bool = { true }, heard: (@Sendable (VoiceEvent) async -> Void)? = nil,
+         soundHint: (@Sendable (_ words: String) -> String?)? = nil,
+         showSoundHint: (@Sendable (_ hint: String) -> Void)? = nil) {
         self.base = base
         self.soundPlaying = soundPlaying
         self.isRequest = isRequest
         self.isForeign = isForeign
         self.wordsCount = wordsCount
         self.heard = heard
+        self.soundHint = soundHint
+        self.showSoundHint = showSoundHint
     }
 
     /// The person pressed the button: a conversation starts, and the next microphone to open is for their request.
-    func press(held: Bool = false) { lock.withLock { (opening, conversing, self.held) = (.request, true, held) } }
+    func press(held: Bool = false) { lock.withLock { (opening, conversing, self.held, gaveSoundHint) = (.request, true, held, false) } }
     func finishUtterance() async { await base.finishUtterance() }
     /// The next microphone to open goes on with the conversation.
     func goOn() { lock.withLock { opening = .anybody } }
@@ -117,10 +125,18 @@ final class CalledVoiceIO: VoiceIO, @unchecked Sendable {
         let playing = lock.withLock { heardSound } || playsNow
         guard await isRequest(heard.text, playing) else {
             WindowsTrace.log("conversation: not a request, ignored chars=\(heard.text.count) sound=\(playing)")
+            if playing { showHint(for: heard.text) }
             return nil
         }
         transcript.conversation = playing ? .playing : .silence
         return transcript
+    }
+
+    /// Only words set aside over sound get the hint, and only the first ones of a conversation.
+    private func showHint(for words: String) {
+        guard lock.withLock({ !gaveSoundHint }), let hint = soundHint?(words) else { return }
+        lock.withLock { gaveSoundHint = true }
+        showSoundHint?(hint)
     }
 
     var errors: AsyncStream<VersaillesError> {

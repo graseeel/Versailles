@@ -335,7 +335,7 @@ struct TheirTextTests {
         #expect(Self.lines(editor.text) == Self.lines(mine, talk.whole))
         await desk.say(talk.said[2], locale: talk.locale)
         #expect(Self.lines(editor.text) == Self.lines(mine, talk.short))
-        let told = try #require(desk.told(2))
+        let told = try #require(desk.told(desk.model.requests.count - 1))
         #expect(Self.lines(talk.whole).allSatisfy(told.contains) && !told.contains("Lista da casa"))
     }
 
@@ -348,7 +348,8 @@ struct TheirTextTests {
         #expect(Self.lines(editor.text) == Self.lines("Lista da casa", talk.list))
         await desk.say(talk.said[2], locale: talk.locale)
         #expect(Self.lines(editor.text) == Self.lines("Lista da casa", "Toalha"))
-        #expect(try #require(desk.told(2)).contains(talk.list) && desk.told(2)?.contains("Lista da casa") == false)
+        let told = try #require(desk.told(desk.model.requests.count - 1))
+        #expect(told.contains(talk.list) && !told.contains("Lista da casa"))
     }
 
     /// A line of the person's between the two keeps them apart, and so does asking for another text.

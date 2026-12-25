@@ -306,9 +306,9 @@ struct TextAlreadyThereTests {
              texts: ["Towel\nHat\nWater\nBeach chair", "Towel\nWater\nBeach chair", "Towel\nWater"]),
         Talk(locale: "en-US", said: [("Write: I'll call later.", "I'll call later."), ("Make it friendlier.", "I'll call you later! 😊"), ("Shorter.", "Call you later! 😊")],
              texts: ["I'll call you later! 😊", "Call you later! 😊"]),
-        // The planner types what is to be added with no look at where the cursor is.
+        // One more thing in the list it wrote, with no planner.
         Talk(locale: "en-US", said: [("Write a packing list for the beach.", "Towel\nHat\nWater"), ("Add sunscreen.", "Towel\nHat\nWater\nSunscreen"), ("Make it shorter.", "Towel\nSunscreen")],
-             plans: ["type \"Sunscreen\" @e1\ndone"], texts: ["Towel\nHat\nWater", "Towel\nSunscreen"]),
+             texts: ["Towel\nHat\nWater", "Towel\nSunscreen"]),
         Talk(was: "Reunião de segunda\n", said: [("Escreve pauta, dois pontos, orçamento, prazo e equipe.", "Reunião de segunda\npauta: orçamento, prazo e equipe."),
                                                  ("Não é equipe, é fornecedores.", "Reunião de segunda\npauta: orçamento, prazo e fornecedores."),
                                                  ("Acrescenta a data.", "Reunião de segunda\npauta: orçamento, prazo e fornecedores. Dia 10.")],

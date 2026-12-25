@@ -50,9 +50,12 @@ char* versailles_uia_focused_element(void);
 // The page shown in a window, as single-element JSON, or NULL.
 char* versailles_uia_page_address(uintptr_t hwnd);
 // Where the password fields of a window are, wherever in it: x, y, width and height each. How many were written,
-// or -1 when they could not be checked (no answer, a failed read, an unusable position): the caller covers the
-// whole window then. Zero is a complete read that found none.
+// or -1 when they could not be checked (no answer, a page still to come, a failed read, an unusable position): the
+// caller covers the whole window then. Zero is a complete read that found none.
 int versailles_uia_password_rects(uintptr_t hwnd, double* rects, int capacity);
+// For tests: as if no program had been asked for its page. `patience_ms`: how long until one with none is taken to have none,
+// 0 for the usual.
+void versailles_uia_forget_pages(unsigned int patience_ms);
 // The window an element is in, or 0.
 uintptr_t versailles_uia_window_of(const char* runtime_id);
 int versailles_uia_same_window(const char* one_runtime_id, const char* other_runtime_id);

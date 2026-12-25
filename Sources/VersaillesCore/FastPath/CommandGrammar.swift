@@ -33,6 +33,14 @@ public struct CommandGrammar: Sendable {
         self.system = system
     }
 
+    /// The spoken names of this system: on Windows the customary names there ("finder" is the Explorer) over the
+    /// configured ones, unchanged on the Mac.
+    var effectiveAppAliases: [String: String] {
+        system == .windows
+            ? config.appAliases.merging(FastPathConfig.windowsAppAliases) { _, new in new }
+            : config.appAliases
+    }
+
     // MARK: - helpers
 
     private func combo(_ key: String, _ modifiers: [Modifier] = []) -> Action? {
@@ -692,7 +700,7 @@ public struct CommandGrammar: Sendable {
                     let tied = appResolver.tiedApplications(for: object)
                     if tied.count > 1 { return .clarify(.chooseApplication(heard: object, tied)) }
                 }
-                let canonical = config.appAliases[object] ?? fuzzyAlias(object)
+                let canonical = effectiveAppAliases[object] ?? fuzzyAlias(object)
                 if let canonical, let app = appResolver.resolveApplication(named: canonical) {
                     return .local([.openApplication(name: app.displayName)])
                 }
@@ -704,6 +712,14 @@ public struct CommandGrammar: Sendable {
                 if let app = similarApplication(to: object) {
                     return .local([.openApplication(name: app.displayName)])
                 }
+            }
+            // On Windows a customary name whose application is not installed (reminders are Microsoft To Do there,
+            // the calendar is Outlook): say which app is missing, instead of looking for a thing of that name on the
+            // screen. Things stay things: "a música"/"as fotos" with no player or Photos app are left as they were.
+            if isOpen, system == .windows, let canonical = FastPathConfig.windowsAppAliases[object],
+               !Self.windowsThingCanonicals.contains(canonical),
+               appResolver.resolveApplication(named: canonical) == nil {
+                return .clarify(.applicationNotFound(name: canonical))
             }
             // No installed app, but a site of the table by its name ("abre o YouTube"): its home page, locally.
             if let site = SearchSites.site(named: rest) { return .local([.openURL(site.home)]) }
@@ -720,7 +736,7 @@ public struct CommandGrammar: Sendable {
         }
 
         // App alias (exact normalized key), then fuzzy alias for STT errors.
-        if let canonical = config.appAliases[object] {
+        if let canonical = effectiveAppAliases[object] {
             return .local([.openApplication(name: canonical)])
         }
         if let service = SearchSites.service(named: rest) { return .local([.openURL(service)]) }
@@ -825,6 +841,10 @@ public struct CommandGrammar: Sendable {
               ["http", "https"].contains(site.scheme?.lowercased()) else { return nil }
         return site
     }
+
+    /// Canonical names of Windows that are also things a person keeps ("a música", "as fotos"): with no such
+    /// application installed, the words stay the model's, never a missing app.
+    static let windowsThingCanonicals: Set<String> = ["Media Player", "Photos"]
 
     /// Words that name a position or a reference in the thing being talked about ("abre o primeiro e-mail",
     /// "open the last one"), never an application. They are ordinary words of the language, and one of them
@@ -1081,7 +1101,7 @@ public struct CommandGrammar: Sendable {
         // STT-error tolerance for known aliases (edit distance <= 3 on the key).
         var bestDistance = Int.max
         var bestTargets: Set<String> = []
-        for (key, target) in config.appAliases where key.count >= 4 {
+        for (key, target) in effectiveAppAliases where key.count >= 4 {
             let distance = editDistance(object, key)
             guard distance <= 3 else { continue }
             if distance < bestDistance {

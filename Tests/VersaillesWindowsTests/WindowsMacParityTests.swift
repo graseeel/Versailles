@@ -92,6 +92,48 @@ import VersaillesPlatform
         #expect("\(decision)".contains("shell:Downloads"))
     }
 
+    /// The rest of table F3, by their own names and with "pasta", through the controller's folder table.
+    @Test(arguments: [
+        ("abre a lixeira", "shell:RecycleBinFolder"), ("open the recycle bin", "shell:RecycleBinFolder"),
+        ("abre meus vídeos", "shell:My Video"), ("abre a pasta Música", "shell:My Music"),
+        ("abre este computador", "shell:MyComputerFolder"), ("abre o onedrive", "shell:OneDrive"),
+        ("abre a rede", "shell:NetworkPlacesFolder"), ("abre os recentes", "shell:Recent"),
+        ("abre as capturas de tela", "shell:Screenshots"), ("abre meu perfil", "shell:Profile"),
+    ])
+    func windowsFoldersByName(text: String, shell: String) {
+        var config = FastPathConfig.default
+        config.systemFolders = WindowsApplicationController.systemFolders
+        let engine = FastPathEngine(config: config)
+        let said = Transcript(id: UUID(), text: text, isFinal: true, locale: "pt-BR", startedAt: .now,
+                              updatedAt: .now, providerID: FastPathEngine.typedProviderID)
+        let decision = engine.evaluate(transcript: said, sessionOpen: true, snapshot: nil, lastActionLine: nil)
+        #expect(decision.actions == [.openApplication(name: shell)], "\(text): \(decision.actions)")
+    }
+
+    /// The customary names answer to the known applications of Windows, as the catalog reads them.
+    @Test func knownApplicationsAnswerToCustomaryNames() {
+        typealias Resolved = WindowsApplicationController.ResolvedApplication
+        let catalog: [String: Resolved] = [
+            "explorer.exe": Resolved(path: #"C:\Windows\explorer.exe"#, displayName: "explorer", isShortcut: false),
+            "todo.exe": Resolved(path: #"C:\Program Files\WindowsApps\Microsoft.Todo_1.0\Todo.exe"#, displayName: "todo", isShortcut: false),
+            "olk.exe": Resolved(path: #"C:\Program Files\WindowsApps\Microsoft.OutlookForWindows_1.0\olk.exe"#, displayName: "olk", isShortcut: false),
+            "microsoft.notes.exe": Resolved(path: #"C:\Program Files\WindowsApps\Microsoft.MicrosoftStickyNotes_1.0\Microsoft.Notes.exe"#,
+                                             displayName: "microsoft.notes", isShortcut: false),
+            "soundrecorder.exe": Resolved(path: #"C:\Program Files\WindowsApps\Microsoft.WindowsSoundRecorder_1.0\SoundRecorder.exe"#,
+                                           displayName: "soundrecorder", isShortcut: false),
+            "taskmgr.exe": Resolved(path: #"C:\Windows\System32\taskmgr.exe"#, displayName: "taskmgr", isShortcut: false),
+        ]
+        let resolver = InstalledAppResolver(apps: WindowsApplicationController.installedApplications(in: catalog),
+                                            aliases: WindowsApplicationController.aliases)
+        #expect(resolver.resolve(name: "finder")?.displayName == "File Explorer")
+        #expect(resolver.resolve(name: "lembretes")?.displayName == "Microsoft To Do")
+        #expect(resolver.resolve(name: "calendário")?.displayName == "Outlook")
+        #expect(resolver.resolve(name: "notas autoadesivas")?.displayName == "Sticky Notes")
+        #expect(resolver.resolve(name: "gravador de som")?.displayName == "Sound Recorder")
+        #expect(resolver.resolve(name: "gerenciador de tarefas")?.displayName == "Task Manager")
+        #expect(resolver.resolve(name: "lembrete de pagar o aluguel") == nil)
+    }
+
     // MARK: screen
 
     @Test func rolesHaveTheNamesThePortableCodeReads() {

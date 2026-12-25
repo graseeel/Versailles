@@ -2647,7 +2647,6 @@ void createInvocationBar(UiEngine* e) {
     SendMessageW(e->invocationEdit, WM_SETFONT, reinterpret_cast<WPARAM>(editFont), TRUE);
     SendMessageW(e->invocationEdit, EM_SETLIMITTEXT, 0, 0);
     ShowScrollBar(e->invocationEdit, SB_VERT, FALSE);
-    SetWindowSubclass(e->invocationEdit, invocationEditSubclassProc, 1, reinterpret_cast<DWORD_PTR>(e));
 
     const auto button = [&](const wchar_t* name, int id, const RECT& r, int variant) {
         createBarButton(e->invocationHwnd, name, id, r.left, r.top, r.right - r.left, r.bottom - r.top, variant, editFont, wc.hInstance);
@@ -2655,6 +2654,9 @@ void createInvocationBar(UiEngine* e) {
     button(say(L"Enviar", L"Send"), ID_INV_SEND, L.btnSend, kBtnGlassSend);
     button(say(L"Falar", L"Speak"), ID_INV_VOICE, L.btnVoice, kBtnGlassMic);
     button(say(L"Fechar", L"Close"), ID_INV_CLOSE, L.btnClose, kBtnGlassClose);
+    versailles_win_bar_keys_install(reinterpret_cast<uintptr_t>(e->invocationHwnd));
+    // Installed above bar_keys so `@` mention suggestions keep priority on Tab.
+    SetWindowSubclass(e->invocationEdit, invocationEditSubclassProc, 1, reinterpret_cast<DWORD_PTR>(e));
 }
 
 LRESULT CALLBACK invocationBarProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lParam) {

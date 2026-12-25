@@ -75,6 +75,7 @@ struct WindowsSessionPortsTests {
     /// The observer knows this program and its own process: its windows are the assistant's own on this computer too.
     @Test func theObserverKnowsItsOwnWindows() async throws {
         let bench = try await SessionBench([.jev(), .anthropic()])
+        #expect(await bench.assembly.detailedObserver.currentGeneration() == 0, "no screen read yet")
         let configuration = try #require(find(ScreenObserverConfiguration.self, in: bench.assembly.screenObserver))
         #expect(configuration.ownProcessID == ProcessInfo.processInfo.processIdentifier)
         let ownBundle = try #require(processAppRef(pid: ProcessInfo.processInfo.processIdentifier).bundleID)

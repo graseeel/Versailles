@@ -96,6 +96,29 @@ func passwordCover(of window: HWND) throws -> [Rect] {
     return rects
 }
 
+/// A window and the password fields in it, as they were when its program was asked.
+struct WindowSecrets {
+    var frame: Rect
+    var fields: [Rect]
+}
+
+/// What to paint for the password fields of one picture, asked before it and after it. The fields alone only when both lists
+/// name the same places. When they do not, the field may have been anywhere between them in the picture: the window is covered
+/// whole, from where it was to where it is. A window in only one of the lists is one that changed too.
+func passwordPaint(before: [HWND: WindowSecrets], after: [HWND: WindowSecrets]) -> [Rect] {
+    func places(_ secrets: WindowSecrets?) -> Set<[Double]> {
+        Set((secrets?.fields ?? []).map { [$0.minX, $0.minY, $0.maxX, $0.maxY] })
+    }
+    return Set(before.keys).union(after.keys).flatMap { window -> [Rect] in
+        let was = before[window], now = after[window]
+        if places(was) == places(now) { return now?.fields ?? [] }
+        let frames = [was, now].compactMap { $0?.frame }
+        let left = frames.map(\.minX).min() ?? 0, top = frames.map(\.minY).min() ?? 0
+        let whole = Rect(x: left, y: top, width: (frames.map(\.maxX).max() ?? 0) - left, height: (frames.map(\.maxY).max() ?? 0) - top)
+        return [whole] + (was?.fields ?? []) + (now?.fields ?? [])
+    }
+}
+
 /// Whether a one-window picture of this app is refused outright: the same exclusion a whole screen applies,
 /// Versailles' own windows and the password managers.
 func captureWindowRefused(app: AppRef) -> Bool {
@@ -347,23 +370,12 @@ public final class WindowsScreenSource: ScreenSource, @unchecked Sendable {
     private var activity: CaptureActivity = .idle
     private var nextFrameID: UInt64 = 1
 
-    /// Password rects asked of Windows a moment ago, per window. They serve only the list taken before a picture:
-    /// a field can move inside a window whose frame does not (the person scrolls, opens a panel, changes tab), and
-    /// the list taken after the picture therefore always asks again. The fresh answers renew what is kept here.
-    /// Windows that left are forgotten, so a reused handle inherits nothing.
-    private struct PasswordCacheEntry {
-        var frame: Rect
-        var rects: [Rect]
-        var at: ContinuousClock.Instant
-    }
-    private static let passwordCacheTTL: Duration = .seconds(2)
-    private let passwordCacheLock = NSLock()
-    private var passwordCache: [HWND: PasswordCacheEntry] = [:]
     private let away: @Sendable () -> ScreenOutOfReach?
     /// Nil: Graphics Capture when it answers, otherwise BitBlt.
     public var forcedWay: CaptureWay?
-    /// Called after the picture and before the second list of windows, so a test can move a password window.
-    var afterThePicture: (() -> Void)?
+    /// So a test can move a password field between a list and the picture, and see the picture before it is painted.
+    var beforeThePicture: (() -> Void)?
+    var afterThePicture: ((ScreenPixels) -> Void)?
     public private(set) var lastWay: CaptureWay = .gdi
     public private(set) var lastTiming = CaptureTiming(way: .gdi, windows: 0, capture: 0, paint: 0, reduce: 0, encode: 0)
 
@@ -426,77 +438,23 @@ public final class WindowsScreenSource: ScreenSource, @unchecked Sendable {
         try await Task.sleep(nanoseconds: UInt64(min(seconds, 5) * 1_000_000_000))
     }
 
-    /// The password fields of these windows, per window, asked of their programs all at the same time. With the
-    /// cache trusted (the list before a picture) a still window's fresh answer is reused; without it (the list
-    /// after the picture) every window is asked again, because its fields may have moved inside it, and the
-    /// answers renew the cache. A window that could not be checked is covered whole; when even its frame is not
-    /// safe there is no picture.
-    func passwordFieldsByWindow(of windows: [ShownWindow], trustCache: Bool = true) throws -> [HWND: [Rect]] {
-        let now = ContinuousClock.now
-        var byWindow: [HWND: [Rect]] = [:], missing: [ShownWindow] = []
-        passwordCacheLock.withLock {
-            for window in windows {
-                if trustCache, let entry = passwordCache[window.handle], entry.frame == window.frame,
-                   entry.at.duration(to: now) < Self.passwordCacheTTL {
-                    byWindow[window.handle] = entry.rects
-                } else {
-                    missing.append(window)
-                }
-            }
-        }
-        guard !missing.isEmpty else { return byWindow }
-        let asked = missing.map { UInt(bitPattern: $0.handle) }, frames = missing.map(\.frame), askedLock = NSLock()
-        nonisolated(unsafe) var fresh: [(handle: HWND, frame: Rect, rects: [Rect])] = []
+    /// Asked of their programs all at the same time, and never kept from one picture to the next: a field moves inside a
+    /// window that does not. A window that could not be checked is covered whole; when even its frame is not safe there
+    /// is no picture.
+    func passwordFieldsByWindow(of windows: [ShownWindow]) throws -> [HWND: WindowSecrets] {
+        let asked = windows.map { (UInt(bitPattern: $0.handle), $0.frame) }, lock = NSLock()
+        nonisolated(unsafe) var byWindow: [HWND: WindowSecrets] = [:]
         nonisolated(unsafe) var unchecked = false
         DispatchQueue.concurrentPerform(iterations: asked.count) { index in
-            guard let window = HWND(bitPattern: asked[index]) else { return }
-            // The frame Windows gave for this listed window is the safe area when it cannot be checked; a window
-            // whose own frame is not safe makes the picture impossible, and is refused below.
-            let found = passwordRects(of: window) ?? (frames[index].size.width > 0 && frames[index].size.height > 0 ? [frames[index]] : nil)
-            askedLock.withLock {
-                if let found { fresh.append((window, frames[index], found)) } else { unchecked = true }
-            }
-        }
-        let at = ContinuousClock.now
-        passwordCacheLock.withLock {
-            for entry in fresh {
-                passwordCache[entry.handle] = PasswordCacheEntry(frame: entry.frame, rects: entry.rects, at: at)
-                byWindow[entry.handle] = entry.rects
+            let (number, frame) = asked[index]
+            guard let window = HWND(bitPattern: number) else { return }
+            let fields = passwordRects(of: window) ?? (frame.size.width > 0 && frame.size.height > 0 ? [frame] : nil)
+            lock.withLock {
+                if let fields { byWindow[window] = WindowSecrets(frame: frame, fields: fields) } else { unchecked = true }
             }
         }
         if unchecked { throw VersaillesError.system(operation: "capture.passwords", code: 0) }
         return byWindow
-    }
-
-    /// Whether two lists of rects cover the same places, in any order.
-    func samePlaces(_ first: [Rect], _ second: [Rect]) -> Bool {
-        func key(_ rects: [Rect]) -> [(Double, Double, Double, Double)] {
-            rects.map { ($0.minX, $0.minY, $0.size.width, $0.size.height) }.sorted { $0 < $1 }
-        }
-        return key(first).elementsEqual(key(second), by: ==)
-    }
-
-    /// What to paint for the password fields of one picture. A window whose before and after lists are not in the
-    /// same places - it moved, its page scrolled, the before list came from the cache - is covered whole: painting
-    /// only the places either list happened to name could leave a field that moved between them showing.
-    func passwordPaint(before: [HWND: [Rect]], after: [HWND: [Rect]], frames: [HWND: Rect]) -> [Rect] {
-        var rects: [Rect] = []
-        for (handle, found) in before {
-            if let fresh = after[handle] {
-                rects += samePlaces(found, fresh) ? fresh : frames[handle].map { [$0] } ?? fresh
-            } else {
-                rects += found
-            }
-        }
-        for (handle, found) in after where before[handle] == nil {
-            rects += found
-        }
-        return rects
-    }
-
-    /// Windows that left are forgotten: a handle reused by a new window must not inherit its fields.
-    func forgetPasswordFields(notIn handles: Set<HWND>) {
-        passwordCacheLock.withLock { passwordCache = passwordCache.filter { handles.contains($0.key) } }
     }
 
     /// The whole of one display, without what must not be seen. The windows are listed before the picture and after it, as on the
@@ -514,7 +472,6 @@ public final class WindowsScreenSource: ScreenSource, @unchecked Sendable {
         var windowsMs = 0.0, captureMs = 0.0, paintMs = 0.0
         let listed = ContinuousClock.now
         let before = shownWindows()
-        forgetPasswordFields(notIn: Set(before.map(\.handle)))
         let beforeHidden = hidden(among: before, excludeOwnWindows: config.excludeOwnWindows)
         // Only the windows that appear in this display can appear in its picture: asking the others buys nothing.
         let displayRect = Rect(x: Double(display.left), y: Double(display.top), width: Double(display.width), height: Double(display.height))
@@ -524,12 +481,13 @@ public final class WindowsScreenSource: ScreenSource, @unchecked Sendable {
         let own = config.excludeOwnWindows ? before.filter { $0.app.pid == OwnWindows.process }.map(\.handle) : []
         let captureStarted = ContinuousClock.now
         let absent = try OwnWindows.leftOut(own) { absent in
+            beforeThePicture?()
             try pixels.take(preferGraphics: forcedWay != .gdi, graphicsOnly: forcedWay == .graphics)
             lock.withLock { lastWay = pixels.takenWithGraphics ? .graphics : .gdi }
             return absent
         }
         captureMs = Self.ms(captureStarted)
-        afterThePicture?()
+        afterThePicture?(pixels)
         // A picture of the lock, or of nothing.
         if let reason = outOfReach { throw reason }
         let paintStarted = ContinuousClock.now
@@ -539,9 +497,8 @@ public final class WindowsScreenSource: ScreenSource, @unchecked Sendable {
         // A window whose exclusion Windows refused is not absent, and is painted here as before.
         let beforePaint = hidden(among: before, absent: absent, excludeOwnWindows: config.excludeOwnWindows)
         let afterWindows = afterShown.filter { after.toAsk.contains($0.handle) && $0.frame.intersection(displayRect) != nil }
-        let afterSecrets = try passwordFieldsByWindow(of: afterWindows, trustCache: false)
-        let frames = Dictionary((beforeWindows + afterWindows).map { ($0.handle, $0.frame) }, uniquingKeysWith: { first, _ in first })
-        pixels.paint(beforePaint.rects + after.rects + passwordPaint(before: beforeSecrets, after: afterSecrets, frames: frames))
+        let afterSecrets = try passwordFieldsByWindow(of: afterWindows)
+        pixels.paint(beforePaint.rects + after.rects + passwordPaint(before: beforeSecrets, after: afterSecrets))
         if config.showsCursor { pixels.drawCursor() }
         paintMs = Self.ms(paintStarted)
         lock.withLock {
@@ -592,11 +549,13 @@ public final class WindowsScreenSource: ScreenSource, @unchecked Sendable {
         let left = Int32(window.frame.minX.rounded()), top = Int32(window.frame.minY.rounded())
         let pixels = try ScreenPixels(RECT(left: left, top: top, right: left + Int32(window.frame.size.width.rounded()),
                                            bottom: top + Int32(window.frame.size.height.rounded())))
-        // As on a whole screen: the fields are measured before the picture and after it, and both places are covered.
-        let before = try passwordCover(of: window.handle)
-        try pixels.take(window.handle)
         // Of the window itself: what covers it is not in the picture.
-        pixels.paint(before + (try passwordCover(of: window.handle)))
+        func secrets() throws -> [HWND: WindowSecrets] {
+            [window.handle: WindowSecrets(frame: wholeWindowRect(window.handle) ?? window.frame, fields: try passwordCover(of: window.handle))]
+        }
+        let before = try secrets()
+        try pixels.take(window.handle)
+        pixels.paint(passwordPaint(before: before, after: try secrets()))
         return try frame(of: pixels, display: DisplayID(rawValue: UInt32(index + 1)), maxDimension: maxDimension, format: format)
     }
 

@@ -333,20 +333,18 @@ public final class WindowsTextToSpeechProvider: TextToSpeechProvider, @unchecked
         }
         let synthesis = ActiveSynthesis(sentences: sentences, voice: voice, locale: locale, synthesizer: synthesizeSentence)
         register(synthesis)
-        return AsyncThrowingStream(unfolding: { [weak self, synthesis] in
-            do {
-                let chunk = try await synthesis.nextChunk()
-                if chunk == nil {
-                    self?.unregister(synthesis)
-                }
-                return chunk
-            } catch {
-                self?.unregister(synthesis)
-                throw error
+        return AsyncThrowingStream(unfolding: { [weak self, synthesis] () async throws -> AudioChunk? in
+            let chunk = try await withTaskCancellationHandler {
+                try await synthesis.nextChunk()
+            } onCancel: {
+                synthesis.cancel()
             }
-        }, onCancel: { [weak self, synthesis] in
-            synthesis.cancel()
-            self?.unregister(synthesis)
+            if chunk == nil || synthesis.isCancelled {
+                synthesis.cancel()
+                self?.unregister(synthesis)
+                return nil
+            }
+            return chunk
         })
     }
 

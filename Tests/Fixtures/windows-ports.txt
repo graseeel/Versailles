@@ -36,7 +36,6 @@ TargetHere.tabs: T48
 
 [8b the name]
 HeardVoice: V22d
-WakeController.callGivenUp(): V22c
 WakeListener.settle(): V22c
 
 [8c the rest of the voice, for whoever comes first]

@@ -3,7 +3,10 @@ import Foundation
 import Testing
 import WinSDK
 import VersaillesCore
+import VersaillesPlatform
+import VersaillesProviders
 import VersaillesRuntime
+import VersaillesTestSupport
 @testable import VersaillesWindows
 
 /// The bar where the person types, and the menu of the icon by the clock. Neither is ever shown: a control is told what the person did.
@@ -414,5 +417,63 @@ extension WindowsPillTests {
             try? await Task.sleep(for: .milliseconds(25))
         }
         #expect(listening < hHint, "no TalkHint while the bar listens")
+    }
+
+    @Test @MainActor func aWakeCallLeavesTypedTextAloneAndGivesUpTheCall() async throws {
+        final class RecordingRouter: TurnRouter, @unchecked Sendable {
+            private let lock = NSLock()
+            private var transcript: Transcript?
+            var heard: Transcript? { lock.withLock { transcript } }
+            func route(transcript: Transcript, context: RoutingContext) async throws -> TurnRoute {
+                lock.withLock { self.transcript = transcript }
+                return .local(steps: [])
+            }
+        }
+        let bar = HiddenBar()
+        defer { bar.host.stop() }
+        let router = RecordingRouter()
+        let assembly = WindowsSessionAssembly(
+            uiHost: bar.host,
+            secrets: InMemorySecretStore(),
+            configurationStore: ConfigurationStore(fileURL: FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)),
+            microphone: AgentTestAudioInput(recording: AgentTestWAV(samples: [Int16](repeating: 0, count: 1_600))),
+            voicesFolder: folderWithNoVoices(),
+            presence: { SessionPresence(observe: { _ in {} }, read: { .init(locked: false, onScreen: true) }) })
+        defer { assembly.stopWake() }
+        var hooks = WindowsSessionAssembly.TestHooks()
+        (hooks.router, hooks.observer) = (router, NotepadInFront())
+        hooks.recognizer = WindowsParakeetProvider(hear: { _ in "" }, reserve: nil)
+        assembly.use(hooks)
+        assembly.applyWakeNow(WakeSettings(isEnabled: true, phrases: ["Versailles"], preferredLanguages: ["pt-BR"]))
+        await assembly.start()
+        await waitWhile { assembly.wakeOnMainForTest.controller?.listenerForTesting == nil }
+
+        let window = try #require(ownWindow("VersaillesInvocationBar"))
+        let field = try #require(bar.controls("EDIT").first)
+        bar.host.showInvocation(focusVoice: false)
+        await waitWhile { !IsWindowVisible(window) }
+        _ = "rascunho".withCString(encodedAs: UTF16.self) { SetWindowTextW(field, $0) }
+
+        assembly.wakeOnMainForTest.requestStarted(opensMicrophone: false)
+        let refused = await assembly.openWakeCall(WakeActivation(source: .wakePhrase, phrase: "Versailles", request: "abre a Calculadora"))
+        #expect(!refused)
+        #expect(assembly.wakeOnMainForTest.controller?.requestRunning == false)
+        #expect(router.heard == nil)
+        #expect(IsWindowVisible(window))
+        #expect(bar.text(field) == "rascunho")
+
+        assembly.wakeOnMainForTest.requestStarted(opensMicrophone: false)
+        let emptyRefused = await assembly.openWakeCall(WakeActivation(source: .wakePhrase, phrase: "Versailles", request: nil))
+        #expect(!emptyRefused)
+        #expect(assembly.wakeOnMainForTest.controller?.requestRunning == false)
+        #expect(IsWindowVisible(window))
+        #expect(bar.text(field) == "rascunho")
+
+        _ = "".withCString(encodedAs: UTF16.self) { SetWindowTextW(field, $0) }
+        let accepted = await assembly.openWakeCall(WakeActivation(source: .wakePhrase, phrase: "Versailles", request: "abre a Calculadora"))
+        #expect(accepted)
+        #expect(router.heard?.text == "abre a Calculadora")
+        await waitWhile { await !assembly.wakeIsAtRest() }
+        await assembly.stop()
     }
 }

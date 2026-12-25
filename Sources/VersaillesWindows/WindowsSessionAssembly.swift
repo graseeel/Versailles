@@ -318,7 +318,7 @@ public final class WindowsSessionAssembly: @unchecked Sendable {
     /// addressed to the assistant).
     public func submitText(_ text: String) async {
         guard let (transcript, session) = await typed(text) else { return }
-        wakeRequestStarted(opensMicrophone: false)
+        await wakeRequestStarted(opensMicrophone: false)
         watchWakeTurn(session: session)
         await session.runTurn(transcript: transcript)
     }

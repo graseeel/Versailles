@@ -34,8 +34,10 @@ extension WindowsSessionAssembly {
         applyWake(WakeSettings.load().listeningForThisRun())
     }
 
+    /// Done when it returns, and before the microphone opens: what is heard before this moment is taken for somebody else's.
+    @MainActor
     func wakeRequestStarted(opensMicrophone: Bool) {
-        Task { @MainActor in self.wakeOnMain.controller?.requestStarted(opensMicrophone: opensMicrophone) }
+        wakeOnMain.controller?.requestStarted(opensMicrophone: opensMicrophone)
     }
 
     @MainActor

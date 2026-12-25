@@ -130,9 +130,7 @@ WakeRecognizer: V22b
 WakeSettingsText: V32
 
 [8c the rest of the voice, for whoever comes first]
-BackedSpeechToText: V27
 FailureReportVoice: V61
-SecondHearing: V27
 UnwrittenName: V27
 WakeHearing: V20
 WakeVoiceTest: V34

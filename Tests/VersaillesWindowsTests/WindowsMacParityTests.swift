@@ -232,17 +232,12 @@ import VersaillesPlatform
         return false
     }
 
-    /// Windows tells the host window, and so does this test: what was said must not wait for whoever comes next.
+    /// Windows tells the window of the shortcut, and so does this test: what was said must not wait for whoever comes next.
     @Test func lockingTheComputerSaysThatThePersonLeft() async throws {
         let host = WindowsUIHost(), (actions, action) = AsyncStream<WindowsUIAction>.makeStream()
         defer { host.stop() }
         host.onAction = { action.yield($0) }
-        var window: HWND?, pid: DWORD = 0
-        repeat {
-            let next: HWND = try #require("VersaillesUIHost".withCString(encodedAs: UTF16.self) { FindWindowExW(nil, window, $0, nil) })
-            GetWindowThreadProcessId(next, &pid)
-            window = next
-        } while pid != GetCurrentProcessId()
+        let window = try #require(ownWindow("VersaillesKeys"))
         func tell(_ message: Int32, _ what: Int32) { SendMessageW(window, UINT(message), WPARAM(what), 0) }
         tell(WM_WTSSESSION_CHANGE, WTS_SESSION_UNLOCK)
         tell(WM_WTSSESSION_CHANGE, WTS_SESSION_LOCK)

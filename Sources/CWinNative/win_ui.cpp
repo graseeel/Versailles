@@ -1,6 +1,7 @@
-// win_ui.cpp - Native Win32 overlay pill, highlight, pointer guide, system
-// tray, global hotkey and invocation bar for Versailles. The settings window
-// is in win_settings.cpp, on this thread.
+// win_ui.cpp - Native Win32 overlay pill, highlight, pointer guide and
+// invocation bar for Versailles. The settings window (win_settings.cpp), the
+// icon by the clock (win_tray.cpp) and the shortcut (win_keys.cpp) are on
+// this thread too, and reach this file through win_ui.h.
 //
 // Everything runs on a dedicated UI thread. Public entry points marshal
 // work through a mutex-protected command queue woken by WM_APP_DRAIN, so
@@ -11,15 +12,16 @@
 #include "versailles_win_native.h"
 #include "dobra.h"
 #include "utf8.h"
+#include "win_keys.h"
 #include "win_settings.h"
+#include "win_tray.h"
+#include "win_ui.h"
 
 #include <windows.h>
 #include <windowsx.h>
 #include <commctrl.h>
 #include <dwmapi.h>
 #include <gdiplus.h>
-#include <shellapi.h>
-#include <wtsapi32.h>
 
 #include <atomic>
 #include <cmath>
@@ -35,8 +37,6 @@
 #pragma comment(lib, "gdiplus.lib")
 #pragma comment(lib, "dwmapi.lib")
 #pragma comment(lib, "comctl32.lib")
-#pragma comment(lib, "shell32.lib")
-#pragma comment(lib, "wtsapi32.lib")
 
 namespace {
 
@@ -49,7 +49,6 @@ constexpr UINT_PTR IDT_PILL_READ = 5;
 constexpr UINT_PTR IDT_INPUT_BACK = 6;
 constexpr UINT_PTR IDT_ANSWER_GLASS = 7;
 constexpr UINT_PTR IDT_INVOCATION_VOICE = 8;
-constexpr int HOTKEY_ID = 0x565349; // "VSI"
 
 // ---------------------------------------------------------------------------
 // Engine state
@@ -124,14 +123,6 @@ struct UiEngine {
     double ptrX = 0, ptrY = 0;
     int ptrMode = 0;
     double ptrStart = 0;
-
-    // Shell state
-    HICON trayIconHandle = nullptr;
-    bool trayAdded = false;
-    int hotkeyId = HOTKEY_ID;       // or the one after it: the next shortcut is registered before this one goes
-    UINT registeredHotkeyVk = 0;
-    UINT registeredHotkeyMods = 0;
-    std::wstring hotkeyName;
 
     // Invocation bar
     HWND invocationHwnd = nullptr;
@@ -1155,7 +1146,7 @@ void drawInvocation(UiEngine* e, HWND hwnd, Graphics& g) {
         : say(L"Pronto. Fale ou digite.", L"Ready. Speak or type.");
     const REAL width = L.btnVoice.left - 60 * s;
     g.DrawString(title.c_str(), -1, &fonts.title, RectF(54 * s, 11 * s, width, 21 * s), &line, &primary);
-    g.DrawString(e->hotkeyName.c_str(), -1, &fonts.hint, RectF(54 * s, 31 * s, width, 17 * s), &line, &secondary);
+    g.DrawString(keys::name().c_str(), -1, &fonts.hint, RectF(54 * s, 31 * s, width, 17 * s), &line, &secondary);
 
     GraphicsPath field;
     roundRectPath(field, RectF(L.field.left + s / 2, L.field.top + s / 2, L.field.right - L.field.left - s, L.field.bottom - L.field.top - s), 14 * s);
@@ -1318,87 +1309,6 @@ LRESULT CALLBACK invocationBarProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lP
 }
 
 // ---------------------------------------------------------------------------
-// Tray icon + menu
-// ---------------------------------------------------------------------------
-
-HICON createTrayIcon() {
-    Bitmap bitmap(32, 32, PixelFormat32bppARGB);
-    {
-        Graphics g(&bitmap);
-        g.SetSmoothingMode(SmoothingModeAntiAlias);
-        dobra::ribbon(g, 0, 0, 32);
-    }
-    HICON icon = nullptr;
-    bitmap.GetHICON(&icon);
-    return icon;
-}
-
-constexpr UINT WM_APP_TRAY = WM_APP + 2;
-constexpr UINT ID_TRAY_ABRIR = 1001;
-constexpr UINT ID_TRAY_FALAR = 1002;
-constexpr UINT ID_TRAY_CONFIG = 1003;
-constexpr UINT ID_TRAY_ONBOARDING = 1004;
-constexpr UINT ID_TRAY_PARAR = 1005;
-constexpr UINT ID_TRAY_SAIR = 1006;
-
-void addTrayIcon(UiEngine* e) {
-    if (e->trayAdded || !e->hostHwnd) return;
-    if (!e->trayIconHandle) e->trayIconHandle = createTrayIcon();
-    NOTIFYICONDATAW nid{};
-    nid.cbSize = sizeof(nid);
-    nid.hWnd = e->hostHwnd;
-    nid.uID = 1;
-    nid.uFlags = NIF_ICON | NIF_MESSAGE | NIF_TIP;
-    nid.uCallbackMessage = WM_APP_TRAY;
-    nid.hIcon = e->trayIconHandle;
-    wcscpy_s(nid.szTip, L"Versailles");
-    if (Shell_NotifyIconW(NIM_ADD, &nid)) {
-        e->trayAdded = true;
-    }
-}
-
-void removeTrayIcon(UiEngine* e) {
-    if (!e->trayAdded) return;
-    NOTIFYICONDATAW nid{};
-    nid.cbSize = sizeof(nid);
-    nid.hWnd = e->hostHwnd;
-    nid.uID = 1;
-    Shell_NotifyIconW(NIM_DELETE, &nid);
-    e->trayAdded = false;
-}
-
-void showTrayMenu(UiEngine* e) {
-    HMENU menu = CreatePopupMenu();
-    AppendMenuW(menu, MF_STRING, ID_TRAY_ABRIR, say(L"Abrir Versailles", L"Open Versailles"));
-    AppendMenuW(menu, MF_STRING, ID_TRAY_FALAR, say(L"Falar agora", L"Speak now"));
-    AppendMenuW(menu, MF_SEPARATOR, 0, nullptr);
-    AppendMenuW(menu, MF_STRING, ID_TRAY_CONFIG, say(L"Configura\u00e7\u00f5es\u2026", L"Settings\u2026"));
-    AppendMenuW(menu, MF_STRING, ID_TRAY_ONBOARDING, say(L"Assistente inicial\u2026", L"Welcome guide\u2026"));
-    AppendMenuW(menu, MF_SEPARATOR, 0, nullptr);
-    AppendMenuW(menu, MF_STRING, ID_TRAY_PARAR, say(L"Parar agente", L"Stop agent"));
-    AppendMenuW(menu, MF_STRING, ID_TRAY_SAIR, say(L"Sair do Versailles", L"Quit Versailles"));
-
-    POINT pt{};
-    GetCursorPos(&pt);
-    SetForegroundWindow(e->hostHwnd);
-    TrackPopupMenu(menu, 0, pt.x, pt.y, 0, e->hostHwnd, nullptr);
-    // Without it the next click outside would not close the menu.
-    PostMessageW(e->hostHwnd, WM_NULL, 0, 0);
-    DestroyMenu(menu);
-}
-
-void trayItemChosen(UiEngine* e, UINT item) {
-    switch (item) {
-    case ID_TRAY_ABRIR: showInvocationBar(e, 0); break;
-    case ID_TRAY_FALAR: fireAction(e, 4, ""); break;
-    case ID_TRAY_CONFIG: fireAction(e, 7, ""); break;
-    case ID_TRAY_ONBOARDING: fireAction(e, 8, ""); break;
-    case ID_TRAY_PARAR: fireAction(e, 1, ""); break;
-    case ID_TRAY_SAIR: fireAction(e, 9, ""); break;
-    }
-}
-
-// ---------------------------------------------------------------------------
 // Window procedures
 // ---------------------------------------------------------------------------
 
@@ -1555,13 +1465,6 @@ LRESULT CALLBACK overlayProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lParam) 
 
 LRESULT CALLBACK hostProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lParam) {
     UiEngine* e = g_engine;
-    // Windows' own bar was made again, after Explorer stopped or started late: every icon has to be put back.
-    static const UINT barMadeAgain = RegisterWindowMessageW(L"TaskbarCreated");
-    if (msg == barMadeAgain && e && e->enableShell) {
-        removeTrayIcon(e);
-        addTrayIcon(e);
-        return 0;
-    }
     switch (msg) {
     case WM_APP_DRAIN: {
         if (!e) break;
@@ -1573,33 +1476,7 @@ LRESULT CALLBACK hostProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lParam) {
         for (auto& command : commands) command();
         return 0;
     }
-    case WM_APP_TRAY:
-        if (e) {
-            switch (LOWORD(lParam)) {
-            case WM_LBUTTONUP: showInvocationBar(e, 0); break;
-            case WM_RBUTTONUP: showTrayMenu(e); break;
-            }
-        }
-        return 0;
-    case WM_COMMAND:
-        if (e) trayItemChosen(e, LOWORD(wParam));
-        return 0;
-    case WM_HOTKEY:
-        if (!e || settings::tookHotkey(LOWORD(lParam), HIWORD(lParam))) return 0;
-        // As on the Mac, the shortcut also closes what it opened.
-        if (e->invocationShown) closeInvocation(e);
-        else fireAction(e, 4, "");
-        return 0;
-    case WM_WTSSESSION_CHANGE:
-        if (e && (wParam == WTS_SESSION_LOCK || wParam == WTS_CONSOLE_DISCONNECT || wParam == WTS_REMOTE_DISCONNECT)) {
-            fireAction(e, 15, "");
-        }
-        return 0;
-    case WM_POWERBROADCAST:
-        if (e && wParam == PBT_APMSUSPEND) fireAction(e, 15, "");
-        return TRUE;
     case WM_DESTROY:
-        WTSUnRegisterSessionNotification(hwnd);
         PostQuitMessage(0);
         return 0;
     }
@@ -1660,23 +1537,9 @@ DWORD WINAPI uiThreadProc(LPVOID param) {
     icc.dwICC = ICC_STANDARD_CLASSES | ICC_WIN95_CLASSES;
     InitCommonControlsEx(&icc);
 
-    // Hidden host window: receives the command queue, tray and hotkey msgs.
-    WNDCLASSEXW hostClass{};
-    hostClass.cbSize = sizeof(hostClass);
-    hostClass.lpfnWndProc = hostProc;
-    hostClass.hInstance = GetModuleHandleW(nullptr);
-    hostClass.lpszClassName = L"VersaillesUIHost";
-    hostClass.hCursor = LoadCursorW(nullptr, reinterpret_cast<LPCWSTR>(IDC_ARROW));
-    RegisterClassExW(&hostClass);
-    e->hostHwnd = CreateWindowExW(
-        WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE,
-        L"VersaillesUIHost", L"VersaillesUIHost",
-        WS_POPUP,
-        0, 0, 10, 10,
-        nullptr, nullptr, hostClass.hInstance, nullptr
-    );
-    // Windows says when the session is locked: nothing runs while it waits.
-    WTSRegisterSessionNotification(e->hostHwnd, NOTIFY_FOR_THIS_SESSION);
+    // Receives the command queue.
+    e->hostHwnd = ui::hiddenWindow(L"VersaillesUIHost", hostProc);
+    keys::start();
 
     registerOverlayClasses();
 
@@ -1723,7 +1586,7 @@ DWORD WINAPI uiThreadProc(LPVOID param) {
         }
     }
 
-    if (e->enableShell) addTrayIcon(e);
+    tray::start(e->enableShell);
     createInvocationBar(e);
 
     SetEvent(e->readyEvent);
@@ -1737,14 +1600,8 @@ DWORD WINAPI uiThreadProc(LPVOID param) {
 
     // Cleanup (timers die with their windows).
     settings::close();
-    if (e->registeredHotkeyVk) {
-        UnregisterHotKey(e->hostHwnd, e->hotkeyId);
-    }
-    removeTrayIcon(e);
-    if (e->trayIconHandle) {
-        DestroyIcon(e->trayIconHandle);
-        e->trayIconHandle = nullptr;
-    }
+    keys::stop();
+    tray::stop();
     if (e->invocationEdit) {
         RemoveWindowSubclass(e->invocationEdit, invocationEditSubclassProc, 1);
     }
@@ -1765,6 +1622,46 @@ DWORD WINAPI uiThreadProc(LPVOID param) {
 
 } // namespace
 
+// ---------------------------------------------------------------------------
+// For the other native files (win_ui.h)
+// ---------------------------------------------------------------------------
+
+namespace ui {
+
+void post(void* handle, std::function<void()> command) { postCommand(static_cast<UiEngine*>(handle), std::move(command)); }
+
+void fire(int actionId, const char* payload) { fireAction(g_engine, actionId, payload); }
+
+const wchar_t* say(const wchar_t* portuguese, const wchar_t* english) { return ::say(portuguese, english); }
+
+HWND hiddenWindow(const wchar_t* className, WNDPROC procedure) {
+    WNDCLASSEXW wc{};
+    wc.cbSize = sizeof(wc);
+    wc.lpfnWndProc = procedure;
+    wc.hInstance = GetModuleHandleW(nullptr);
+    wc.lpszClassName = className;
+    wc.hCursor = LoadCursorW(nullptr, reinterpret_cast<LPCWSTR>(IDC_ARROW));
+    RegisterClassExW(&wc);
+    return CreateWindowExW(WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE, className, className, WS_POPUP,
+                           0, 0, 10, 10, nullptr, nullptr, wc.hInstance, nullptr);
+}
+
+void showBar() {
+    if (g_engine) showInvocationBar(g_engine, 0);
+}
+
+bool closeBar() {
+    if (!g_engine || !g_engine->invocationShown) return false;
+    closeInvocation(g_engine);
+    return true;
+}
+
+void redrawBar() {
+    if (g_engine && g_engine->invocationHwnd) InvalidateRect(g_engine->invocationHwnd, nullptr, FALSE);
+}
+
+} // namespace ui
+
 extern "C" {
 
 void* versailles_win_ui_start(int enable_shell, int portuguese, versailles_win_ui_action_callback callback, void* context) {
@@ -1783,14 +1680,6 @@ void* versailles_win_ui_start(int enable_shell, int portuguese, versailles_win_u
     CloseHandle(e->readyEvent);
     e->readyEvent = nullptr;
     return e;
-}
-
-void versailles_win_ui_open_running(void) {
-    const HWND running = FindWindowW(L"VersaillesUIHost", nullptr);
-    DWORD pid = 0;
-    if (!running || !GetWindowThreadProcessId(running, &pid)) return;
-    AllowSetForegroundWindow(pid);
-    PostMessageW(running, WM_COMMAND, ID_TRAY_CONFIG, 0);
 }
 
 void versailles_win_ui_stop(void* handle) {
@@ -2049,8 +1938,7 @@ void versailles_win_ui_open_settings(void* handle, const char* description_utf8,
     if (!e) return;
     postCommand(e, [e, description = std::string(description_utf8 ? description_utf8 : ""),
                     section = std::string(section_utf8 ? section_utf8 : ""), hidden] {
-        if (!e->trayIconHandle) e->trayIconHandle = createTrayIcon();
-        settings::open(description, section, hidden != 0, e->trayIconHandle, [e](const std::string& change) { fireAction(e, 16, change.c_str()); });
+        settings::open(description, section, hidden != 0, tray::icon(), [e](const std::string& change) { fireAction(e, 16, change.c_str()); });
     });
 }
 
@@ -2058,27 +1946,6 @@ void versailles_win_ui_update_settings(void* handle, const char* description_utf
     UiEngine* e = static_cast<UiEngine*>(handle);
     if (!e) return;
     postCommand(e, [description = std::string(description_utf8 ? description_utf8 : "")] { settings::update(description); });
-}
-
-int versailles_win_ui_set_hotkey(void* handle, unsigned int modifiers, unsigned int vk, const char* name_utf8) {
-    UiEngine* e = static_cast<UiEngine*>(handle);
-    if (!e || !e->hostHwnd || !vk) return 0;
-    auto answer = std::make_shared<std::promise<int>>();
-    auto done = answer->get_future();
-    postCommand(e, [e, modifiers, vk, name = wideFromUtf8(name_utf8 ? name_utf8 : ""), answer] {
-        if (vk != e->registeredHotkeyVk || modifiers != e->registeredHotkeyMods) {
-            const int next = e->hotkeyId == HOTKEY_ID ? HOTKEY_ID + 1 : HOTKEY_ID;
-            if (!RegisterHotKey(e->hostHwnd, next, modifiers, vk)) return answer->set_value(0);
-            if (e->registeredHotkeyVk) UnregisterHotKey(e->hostHwnd, e->hotkeyId);
-            e->hotkeyId = next;
-            e->registeredHotkeyMods = modifiers;
-            e->registeredHotkeyVk = vk;
-        }
-        e->hotkeyName = name;
-        if (e->invocationHwnd) InvalidateRect(e->invocationHwnd, nullptr, FALSE);
-        answer->set_value(1);
-    });
-    return done.wait_for(std::chrono::seconds(3)) == std::future_status::ready ? done.get() : 0;
 }
 
 } // extern "C"

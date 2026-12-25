@@ -22,7 +22,7 @@ struct WindowsUpdateInstall: Sendable {
         self.verify = verify
     }
 
-    private static var record: String {
+    static var record: String {
         #if DEBUG
         if let test = ProcessInfo.processInfo.environment["VERSAILLES_INSTALL_RECORD"] { return test }
         #endif
@@ -30,7 +30,7 @@ struct WindowsUpdateInstall: Sendable {
     }
 
     /// Where the installer says that it put the app. It reads this same value to choose where the next version goes.
-    static func installedApp() -> URL? {
+    static func installedApp(by record: String = record) -> URL? {
         let key = wideString(record), name = wideString("Inno Setup: App Path")
         var size = DWORD(0)
         guard RegGetValueW(HKEY_CURRENT_USER, key, name, DWORD(RRF_RT_REG_SZ), nil, nil, &size) == ERROR_SUCCESS else { return nil }
@@ -167,7 +167,7 @@ struct WindowsUpdateInstall: Sendable {
                 throw error
             }
             if FileManager.default.fileExists(atPath: damaged.path) { try FileManager.default.removeItem(at: damaged) }
-            writeDisplayVersion(exchange.from)
+            Self.writeDisplayVersion(exchange.from, of: app)
             try folder.refuse(exchange.to)
             try folder.write(nil)
             try folder.discardReady()
@@ -185,8 +185,10 @@ struct WindowsUpdateInstall: Sendable {
         try folder.clearConfirmed()
     }
 
-    private func writeDisplayVersion(_ version: String) {
-        Self.record.withCString(encodedAs: UTF16.self) { path in
+    /// Only in the record of this app: another one may be installed, and this is not its version.
+    static func writeDisplayVersion(_ version: String, of app: URL, in record: String = record) {
+        guard let installed = installedApp(by: record), isSamePlace(installed, app) else { return }
+        record.withCString(encodedAs: UTF16.self) { path in
             var handle: HKEY?
             guard RegOpenKeyExW(HKEY_CURRENT_USER, path, 0, REGSAM(KEY_SET_VALUE), &handle) == ERROR_SUCCESS, let handle
             else { return }

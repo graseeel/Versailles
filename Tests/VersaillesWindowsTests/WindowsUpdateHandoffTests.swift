@@ -89,6 +89,18 @@ import WinSDK
         #expect(ending == .putBack && runs == 0)
     }
 
+    /// Putting a folder back used to write its version in the record of whichever Versailles was installed.
+    @Test func theVersionPutBackIsWrittenOnlyInTheRecordOfItsApp() throws {
+        let bench = try Bench(running: "0.0.3", kept: "0.0.2")
+        defer { bench.end() }
+        try bench.record(bench.folderOfThePerson())
+        WindowsUpdateInstall.writeDisplayVersion("0.0.2", of: bench.app, in: bench.record)
+        #expect(bench.recordedVersion == nil)
+        try bench.record(bench.app)
+        WindowsUpdateInstall.writeDisplayVersion("0.0.2", of: bench.app, in: bench.record)
+        #expect(bench.recordedVersion == "0.0.2")
+    }
+
     // MARK: - The app itself, started from the copy
 
     /// Beside the tests, in the folder of the build.
@@ -218,6 +230,13 @@ import WinSDK
             let path = wideString(app.path.replacingOccurrences(of: "/", with: "\\"))
             try #require(RegSetKeyValueW(HKEY_CURRENT_USER, wideString(record), wideString("Inno Setup: App Path"), DWORD(REG_SZ), path,
                                          DWORD(path.count * MemoryLayout<WCHAR>.size)) == ERROR_SUCCESS)
+        }
+
+        var recordedVersion: String? {
+            var value = [WCHAR](repeating: 0, count: 64), size = DWORD(128)
+            guard RegGetValueW(HKEY_CURRENT_USER, wideString(record), wideString("DisplayVersion"), DWORD(RRF_RT_REG_SZ), nil, &value,
+                               &size) == ERROR_SUCCESS else { return nil }
+            return String(decoding: value.prefix { $0 != 0 }, as: UTF16.self)
         }
 
         private var copy: URL { folder.previous.appending(path: "Versailles.exe") }

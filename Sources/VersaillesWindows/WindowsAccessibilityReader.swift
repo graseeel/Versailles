@@ -42,6 +42,7 @@ public final class WindowsAccessibilityReader: AccessibilityReader, @unchecked S
         var dialog: Bool
         var scrolls: Bool
         var multiline: Bool
+        var readOnly: Bool?
         var toggle: Int?
         /// Value, minimum and maximum.
         var range: [Double]?
@@ -50,6 +51,7 @@ public final class WindowsAccessibilityReader: AccessibilityReader, @unchecked S
             case id, name, role, rect, enabled, focusable, focused, offscreen, password, value, depth, parent, pid
             case help, label, description, selected, actions, framework, web, dialog, scrolls, multiline, toggle, range
             case automationID = "automation_id"
+            case readOnly = "read_only"
             case className = "class_name"
         }
     }
@@ -69,6 +71,7 @@ public final class WindowsAccessibilityReader: AccessibilityReader, @unchecked S
 
     private let ownPID = ProcessInfo.processInfo.processIdentifier
     private let watches = ChangeWatches()
+    private let sweeps = PageSweeps()
     private let includeConsoleHostsAsOwn: Bool
 
     /// Every pid whose windows count as the agent's own UI: this process,
@@ -82,11 +85,16 @@ public final class WindowsAccessibilityReader: AccessibilityReader, @unchecked S
     /// own-console protection.
     public let ownProcessIDs: Set<Int32>
 
-    public init(includeConsoleHostsAsOwn: Bool = true) {
-        self.includeConsoleHostsAsOwn = includeConsoleHostsAsOwn
-        self.ownProcessIDs = includeConsoleHostsAsOwn
+    public convenience init(includeConsoleHostsAsOwn: Bool = true) {
+        self.init(includeConsoleHostsAsOwn: includeConsoleHostsAsOwn, ownProcessIDs: includeConsoleHostsAsOwn
             ? Self.computeOwnProcessIDs()
-            : [ProcessInfo.processInfo.processIdentifier]
+            : [ProcessInfo.processInfo.processIdentifier])
+    }
+
+    /// `ownProcessIDs` none: a test reads windows of its own.
+    init(includeConsoleHostsAsOwn: Bool, ownProcessIDs: Set<Int32>) {
+        self.includeConsoleHostsAsOwn = includeConsoleHostsAsOwn
+        self.ownProcessIDs = ownProcessIDs
     }
 
     private static func computeOwnProcessIDs() -> Set<Int32> {
@@ -165,13 +173,17 @@ public final class WindowsAccessibilityReader: AccessibilityReader, @unchecked S
         if let rootWindow {
             // An open menu, or the list under a box, is a window apart: read with the one it is over.
             let handles = ([rootWindow] + screen.popups(over: rootWindow)).map { uintptr_t($0.handle) }
+            if let sweep = query.sweep {
+                return try goOn(with: sweep, of: handles, query: query, title: rootWindow.title, window: rootWindow)
+            }
             jsonText = Self.string(from: versailles_uia_snapshot_for_windows(
                 handles, Int32(handles.count),
                 Int32(clamping: max(1, query.maxElements)),
                 Int32(clamping: max(0, query.maxShownInPage ?? 0)),
                 Int32(clamping: max(0, query.maxDepth)),
                 query.interactiveOnly ? 1 : 0,
-                query.includeOffscreen ? 1 : 0
+                query.includeOffscreen ? 1 : 0,
+                (query.controlsOnly ? VERSAILLES_UIA_CONTROLS_ONLY : 0) | (query.record == .nothing ? VERSAILLES_UIA_ONLY_LOOKED_AT : 0)
             ))
         } else {
             jsonText = Self.string(from: versailles_uia_snapshot_desktop(
@@ -216,6 +228,45 @@ public final class WindowsAccessibilityReader: AccessibilityReader, @unchecked S
             focusedElement: decoded.focusedId.map(ElementID.init(rawValue:))
         )
         snapshot.offscreenLeftOut = decoded.offscreenLeftOut
+        snapshot.pageFingerprint = Self.page(in: decoded.elements)
+        snapshot.windowIdentity = rootWindow.map { UInt64($0.handle) }
+        return snapshot
+    }
+
+    /// Which page a reading has: the first one, which holds the others.
+    private static func page(in elements: [ElementJSON]) -> UInt64? {
+        elements.first(where: \.web)?.value.flatMap(URL.init(string:)).map(PageAddress.fingerprint(of:))
+    }
+
+    /// One more part of a reading of everything, seen or not, with all that the parts before it brought. It stops at once when it is
+    /// called off: somebody waits for the application.
+    private func goOn(
+        with id: Foundation.UUID, of handles: [uintptr_t], query: AccessibilityQuery, title: String, window: TopLevelWindow
+    ) throws -> AccessibilitySnapshot {
+        guard let sweep = sweeps.take(id) ?? PageSweep(of: handles) else { throw VersaillesError.system(operation: "uia.sweep", code: 0) }
+        let until = ContinuousClock.now + .milliseconds(300), wanted = sweep.elements.count + max(1, query.maxElements)
+        while !sweep.isOver, sweep.elements.count < wanted, ContinuousClock.now < until, !Task.isCancelled {
+            guard let text = Self.string(from: versailles_uia_sweep_next(sweep.handle, Int32(clamping: wanted - sweep.elements.count), 50)),
+                  let part = try? JSONDecoder().decode(SnapshotJSON.self, from: Data(text.utf8)) else { break }
+            // Something that did not answer leaves nothing more to come, and the page is not said to be whole.
+            sweep.isStuck = part.truncated && part.elements.isEmpty
+            sweep.isOver = !part.truncated || sweep.isStuck
+            sweep.page = sweep.page ?? Self.page(in: part.elements)
+            var apps: [Int: AppRef] = [:]
+            for element in part.elements {
+                let app = apps[element.pid] ?? processAppRef(pid: Int32(element.pid))
+                apps[element.pid] = app
+                let parent = element.parent.flatMap { sweep.elements.indices.contains($0) ? sweep.elements[$0].id : nil }
+                // Numbered apart from the ones steps point at.
+                sweep.elements.append(Self.buildElement(element, id: ElementID(rawValue: "sweep-\(sweep.elements.count + 1)"), parent: parent) { _ in app })
+            }
+        }
+        if !sweep.isOver { sweeps.keep(sweep, as: id) }
+        var snapshot = AccessibilitySnapshot(
+            app: query.app ?? processAppRef(pid: window.pid, fallbackName: title), windowTitle: title, elements: sweep.elements,
+            capturedAt: Date(), truncated: !sweep.isOver || sweep.isStuck)
+        snapshot.pageFingerprint = sweep.page
+        snapshot.windowIdentity = UInt64(window.handle)
         return snapshot
     }
 
@@ -228,7 +279,14 @@ public final class WindowsAccessibilityReader: AccessibilityReader, @unchecked S
     }
 
     static func elements(ofReading json: String, app: AppRef) -> [ScreenElement] {
-        (try? JSONDecoder().decode(SnapshotJSON.self, from: Data(json.utf8))).map { elements(of: $0) { _ in app } } ?? []
+        elementsInSight(ofReading: json, app: app)?.map(\.element) ?? []
+    }
+
+    /// With whether each one is out of sight; nil when it is no reading.
+    static func elementsInSight(ofReading json: String, app: AppRef) -> [(element: ScreenElement, isHidden: Bool)]? {
+        (try? JSONDecoder().decode(SnapshotJSON.self, from: Data(json.utf8))).map { reading in
+            zip(elements(of: reading) { _ in app }, reading.elements).map { ($0, $1.offscreen) }
+        }
     }
 
     public func element(at point: Point) async throws -> ScreenElement? {
@@ -251,18 +309,20 @@ public final class WindowsAccessibilityReader: AccessibilityReader, @unchecked S
         return hit
     }
 
-    public func pin(_ approved: ScreenElement) async throws -> ScreenElement {
-        guard let text = Self.string(from: versailles_uia_element_by_runtime_id(approved.id.rawValue)),
-             let data = text.data(using: .utf8),
-             let decoded = try? JSONDecoder().decode(ElementJSON.self, from: data) else {
-            throw ApprovedElementError.vanished(approved.id)
-        }
-        let live = Self.named(Self.buildElement(decoded, id: approved.id, parent: approved.parent, appForPid: { pid in
+    /// `approved` as it is now, by its number alone.
+    func liveElement(_ approved: ScreenElement) -> ScreenElement? {
+        guard let decoded = Self.decode(versailles_uia_element_by_runtime_id(approved.id.rawValue)) else { return nil }
+        return Self.named(Self.buildElement(decoded, id: approved.id, parent: approved.parent, appForPid: { pid in
             processAppRef(pid: Int32(pid))
         }), as: approved) {
             Self.string(from: versailles_uia_snapshot_of_element(approved.id.rawValue, Int32(ListRowName.maximumDescendants) + 1, 6))
         }
-        if let attribute = ElementIdentity.mismatch(approved: approved, live: live) {
+    }
+
+    public func pin(_ approved: ScreenElement) async throws -> ScreenElement {
+        guard let live = liveElement(approved) else { throw ApprovedElementError.vanished(approved.id) }
+        // Private values are hidden from whoever approves.
+        if let attribute = ElementIdentity.mismatch(approved: approved, live: live, approvedValueIsRedacted: true) {
             throw ApprovedElementError.changed(approved.id, attribute: attribute)
         }
         return live
@@ -301,6 +361,9 @@ public final class WindowsAccessibilityReader: AccessibilityReader, @unchecked S
     }
 
     public func setValue(_ value: String, on element: ElementID) async throws {
+        // The control of Windows itself ends its lines with two letters, and shows one alone as nothing.
+        let isPlain = value.utf8.contains(0x0A) && Self.decode(versailles_uia_element_by_runtime_id(element.rawValue))?.className == "Edit"
+        let value = isPlain ? ProgramLines.plain(value).replacingOccurrences(of: "\n", with: "\r\n") : value
         switch versailles_uia_set_value(element.rawValue, value) {
         case 0:
             return
@@ -325,7 +388,7 @@ public final class WindowsAccessibilityReader: AccessibilityReader, @unchecked S
         guard let live = Self.decode(versailles_uia_element_by_runtime_id(element.id.rawValue)) else {
             throw ApprovedElementError.vanished(element.id)
         }
-        return .reading(rawRole: Self.rawRole(of: live), subrole: Self.subrole(of: live), value: live.value,
+        return .reading(rawRole: Self.rawRole(of: live), subrole: Self.subrole(of: live), value: live.value.map(ProgramLines.plain),
                         isFocused: live.focused)
     }
 
@@ -358,16 +421,6 @@ public final class WindowsAccessibilityReader: AccessibilityReader, @unchecked S
         }
         return window.frame
     }
-
-    // What the Mac's reader answers and this one does not yet. The defaults of `AccessibilityReader` stand in: whoever asks goes on
-    // as if there were nothing to know.
-    // PORT: `surroundings(of:)`, the dialog, the form or what is beside the element of a step, read again when the screen was cut.
-    // PORT: `address(of:)`, where a link goes, for one whose name says that it publishes.
-    // PORT: `selection(in:)`, what is selected in a text or a list, before a step that would delete it or type over it.
-    // PORT: `textFields(around:)`, whether something is written in the fields around a button that answers or closes.
-    // PORT: `place(_:in:)`, the cursor or the selection at a place of the text ("no começo", "troca essa frase").
-    // PORT: `selectedRange(in:holding:)`, the words that are selected, and where the cursor is to put it back.
-    // PORT: `windowCover(over:)` and `windowCover(overFrontWindowOf:)`, what another application has over a control.
 
     /// The address and the title of the page a browser shows, for the safety gate. Never part of a snapshot. Under a dialog, the
     /// one of the window it belongs to.
@@ -450,9 +503,9 @@ public final class WindowsAccessibilityReader: AccessibilityReader, @unchecked S
         let hint = text(element.help), description = text(element.description)
         let isField = ["Edit", "ComboBox", "Document"].contains(element.role) && !element.web
         let example = isField && hint != description ? hint : nil
-        // The page's address is private and is not text on the screen: it is read apart (`page(of:)`).
-        let value = element.password || element.web ? nil
-            : range.map { String($0[0]) } ?? element.toggle.map(String.init) ?? element.value
+        // An address is private and is not text on the screen: the page's and a link's are read apart (`page(of:)`, `address(of:)`).
+        let value = element.password || element.web || element.role == "Hyperlink" ? nil
+            : range.map { String($0[0]) } ?? element.toggle.map(String.init) ?? element.value.map(ProgramLines.plain)
         var built = ScreenElement(
             id: id,
             role: role(of: element),
@@ -482,7 +535,9 @@ public final class WindowsAccessibilityReader: AccessibilityReader, @unchecked S
     private static func text(_ given: String?) -> String? { given?.isEmpty == false ? given : nil }
 
     private static func rawRole(of element: ElementJSON) -> String {
-        rawRole(controlType: element.role, isPage: element.web, isMultiline: element.multiline, scrolls: element.scrolls)
+        // What no one can write in is a text: the columns of a list of files are told as fields.
+        if element.role == "Edit", element.readOnly == true, !element.focusable, !element.password { return "AXStaticText" }
+        return rawRole(controlType: element.role, isPage: element.web, isMultiline: element.multiline, scrolls: element.scrolls)
     }
 
     /// The macOS name of what a UI Automation control type is.
@@ -534,6 +589,7 @@ public final class WindowsAccessibilityReader: AccessibilityReader, @unchecked S
         case "AXWebArea": .other
         case "AXTextArea": .textArea
         case "AXScrollArea": .scrollArea
+        case "AXStaticText": .staticText
         default: role(forControlTypeName: element.role)
         }
     }
@@ -573,10 +629,42 @@ public final class WindowsAccessibilityReader: AccessibilityReader, @unchecked S
         string(from: json).flatMap { try? JSONDecoder().decode(ElementJSON.self, from: Data($0.utf8)) }
     }
 
-    fileprivate static func string(from pointer: UnsafeMutablePointer<CChar>?) -> String? {
+    static func string(from pointer: UnsafeMutablePointer<CChar>?) -> String? {
         guard let pointer else { return nil }
         defer { versailles_uia_free(pointer) }
         return String(cString: pointer)
+    }
+}
+
+/// A reading of everything in a window, seen or not, that goes on a part at a time (`AccessibilityQuery.sweep`).
+private final class PageSweep: @unchecked Sendable {
+    let handle: UnsafeMutableRawPointer
+    var elements: [ScreenElement] = []
+    var page: UInt64?
+    var isOver = false, isStuck = false
+
+    init?(of windows: [uintptr_t]) {
+        guard let handle = versailles_uia_sweep_start(windows, Int32(windows.count)) else { return nil }
+        self.handle = handle
+    }
+
+    deinit { versailles_uia_sweep_end(handle) }
+}
+
+/// The ones cut short, the last ones asked for. One that is being read is not here: nobody else goes on with it meanwhile.
+private final class PageSweeps: @unchecked Sendable {
+    private let lock = NSLock()
+    private var kept: [(id: Foundation.UUID, sweep: PageSweep)] = []
+
+    func take(_ id: Foundation.UUID) -> PageSweep? {
+        lock.withLock { kept.firstIndex { $0.id == id }.map { kept.remove(at: $0).sweep } }
+    }
+
+    func keep(_ sweep: PageSweep, as id: Foundation.UUID) {
+        lock.withLock {
+            kept.append((id, sweep))
+            if kept.count > 3 { kept.removeFirst() }
+        }
     }
 }
 

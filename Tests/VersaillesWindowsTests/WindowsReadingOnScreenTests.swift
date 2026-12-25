@@ -6,67 +6,6 @@ import VersaillesPlatform
 import WinSDK
 @testable import VersaillesWindows
 
-/// Windows of this process, out of the screen, on a thread of their own that answers for them.
-private final class Stage: @unchecked Sendable {
-    private(set) var made: [HWND] = []
-
-    init(_ make: @escaping @Sendable () -> [HWND?]) {
-        let ready = DispatchSemaphore(value: 0)
-        Thread.detachNewThread { [self] in
-            registerStageClass()
-            made = make().compactMap { $0 }
-            ready.signal()
-            var message = MSG()
-            while GetMessageW(&message, nil, 0, 0) { DispatchMessageW(&message) }
-        }
-        ready.wait()
-    }
-
-    deinit { for window in made { PostMessageW(window, UINT(WM_CLOSE), 0, 0) } }
-}
-
-/// A real window, not a STATIC: UI Automation tells a STATIC as text, and then nothing inside it is read.
-private func registerStageClass() {
-    "VersaillesStage".withWide { name in
-        var kind = WNDCLASSW()
-        kind.lpszClassName = name
-        kind.hInstance = GetModuleHandleW(nil)
-        kind.lpfnWndProc = { window, message, wide, long in
-            if message == UINT(WM_DESTROY) { PostQuitMessage(0) }
-            return DefWindowProcW(window, message, wide, long)
-        }
-        RegisterClassW(&kind)
-    }
-}
-
-/// `accessory`: as a menu is made, which nobody works in.
-private func top(_ title: String = "", accessory: Bool = false, shown: Bool = true, owner: HWND? = nil) -> HWND? {
-    let style = accessory ? DWORD(WS_POPUP) : DWORD(WS_OVERLAPPEDWINDOW)
-    let window = title.withWide { title in
-        "VersaillesStage".withWide {
-            CreateWindowExW(accessory ? DWORD(WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE) : 0, $0, title, style, -9000, -9000, 300, 200,
-                            owner, nil, GetModuleHandleW(nil), nil)
-        }
-    }
-    if shown { ShowWindow(window, SW_SHOWNOACTIVATE) }
-    return window
-}
-
-private func child(_ kind: String, _ text: String, of parent: HWND?, _ style: Int32 = 0) -> HWND? {
-    let window = kind.withWide {
-        CreateWindowExW(0, $0, nil, DWORD(WS_CHILD | WS_VISIBLE | style), 0, 0, 120, 40, parent, nil, GetModuleHandleW(nil), nil)
-    }
-    guard let window else { return nil }
-    // An EDIT keeps only some tens of thousands of letters unless it is told otherwise, before the text is put in.
-    if kind == "EDIT" { _ = SendMessageW(window, UINT(EM_SETLIMITTEXT), 0, 0) }
-    text.withWide { _ = SetWindowTextW(window, $0) }
-    return window
-}
-
-private extension String {
-    func withWide<T>(_ body: (UnsafePointer<WCHAR>) -> T) -> T { withCString(encodedAs: UTF16.self, body) }
-}
-
 private struct Told: Decodable {
     struct Element: Decodable {
         var id: String
@@ -78,9 +17,9 @@ private struct Told: Decodable {
     var elements: [Element]
 }
 
-private func read(_ windows: HWND?..., depth: Int32 = 8) throws -> [Told.Element] {
+private func read(_ windows: HWND?..., depth: Int32 = 8, options: Int32 = 0) throws -> [Told.Element] {
     let handles = windows.map { UInt(bitPattern: $0) }
-    let text = try #require(versailles_uia_snapshot_for_windows(handles, Int32(handles.count), 200, 0, depth, 0, 1))
+    let text = try #require(versailles_uia_snapshot_for_windows(handles, Int32(handles.count), 200, 0, depth, 0, 1, options))
     defer { versailles_uia_free(text) }
     return try JSONDecoder().decode(Told.self, from: Data(String(cString: text).utf8)).elements
 }
@@ -90,10 +29,10 @@ struct WindowsReadingOnScreenTests {
     /// An open menu hangs from the desktop, and only the window was read.
     @Test func whatOpensInAWindowApartIsReadWithTheOneItIsOverAndOnlyOnce() throws {
         let stage = Stage {
-            let main = top("Folha de teste"), apart = top(accessory: true), tied = top(accessory: true, owner: main)
-            _ = child("BUTTON", "Guardar", of: main)
-            _ = child("BUTTON", "Propriedades", of: apart)
-            _ = child("BUTTON", "Enviar para", of: tied)
+            let main = Stage.top("Folha de teste"), apart = Stage.top(accessory: true), tied = Stage.top(accessory: true, owner: main)
+            _ = Stage.child("BUTTON", "Guardar", of: main)
+            _ = Stage.child("BUTTON", "Propriedades", of: apart)
+            _ = Stage.child("BUTTON", "Enviar para", of: tied)
             return [main, apart, tied]
         }
         let (main, apart, tied) = (stage.made[0], stage.made[1], stage.made[2])
@@ -113,8 +52,8 @@ struct WindowsReadingOnScreenTests {
     @Test func aTextIsReadWhole() throws {
         let text = (1...120).map { "Parágrafo \($0): a ação começa amanhã de manhã." }.joined(separator: "\r\n")
         let stage = Stage {
-            let main = top()
-            return [main, child("EDIT", text, of: main, ES_MULTILINE | ES_AUTOVSCROLL)]
+            let main = Stage.top()
+            return [main, Stage.child("EDIT", text, of: main, ES_MULTILINE | ES_AUTOVSCROLL)]
         }
         #expect(try read(stage.made[0]).first { $0.role == "Edit" || $0.role == "Document" }?.value == text)
     }
@@ -124,8 +63,8 @@ struct WindowsReadingOnScreenTests {
         for (edge, kept) in [("😀", 0), ("a\u{301}", 0), ("bc", 1)] {
             let text = String(repeating: "a", count: 99_999) + edge + "fim"
             let stage = Stage {
-                let main = top()
-                return [main, child("EDIT", text, of: main, ES_MULTILINE)]
+                let main = Stage.top()
+                return [main, Stage.child("EDIT", text, of: main, ES_MULTILINE)]
             }
             let value = try #require(try read(stage.made[0]).first { $0.value != nil }?.value)
             #expect(value.utf16.count == 99_998 + (edge == "a\u{301}" ? 0 : 1) + kept || value.utf16.count == 99_999 + kept)
@@ -136,8 +75,8 @@ struct WindowsReadingOnScreenTests {
     /// The answer an action gives is asked of the very element, in a moment.
     @Test func anElementSaysThatItChangedAndNeverWhatIsTypedInIt() throws {
         let stage = Stage {
-            let main = top("Antes")
-            return [main, child("BUTTON", "Lembrar", of: main, BS_AUTOCHECKBOX), child("EDIT", "", of: main)]
+            let main = Stage.top("Antes")
+            return [main, Stage.child("BUTTON", "Lembrar", of: main, BS_AUTOCHECKBOX), Stage.child("EDIT", "", of: main)]
         }
         let elements = try read(stage.made[0])
         func held(_ role: String) throws -> UnsafeMutableRawPointer {
@@ -183,7 +122,7 @@ private func heardChange(_ kind: Int32, _ pid: Int32, _ runtimeId: UnsafePointer
 struct WindowsAnnouncementTests {
     /// Every button of a dialog, and every menu, counted as a new window: the step then waited all it could.
     @Test func onlyAWindowSomeoneWorksInCountsAsOne() async throws {
-        let stage = Stage { [top("Folha de teste", shown: false), top(accessory: true, shown: false)] }
+        let stage = Stage { [Stage.top("Folha de teste", shown: false), Stage.top(accessory: true, shown: false)] }
         let (main, menu) = (stage.made[0], stage.made[1]), heard = Heard()
         let started = versailles_uia_events_start(Int32(GetCurrentProcessId()), heardChange, Unmanaged.passUnretained(heard).toOpaque())
         let watcher = try #require(started)

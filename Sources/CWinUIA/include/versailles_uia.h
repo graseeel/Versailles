@@ -22,7 +22,7 @@ extern "C" {
 //    "help":string,"label":string?,"description":string?,
 //    "selected":bool,"framework":string,
 //    "automation_id":string,"web":bool,"dialog":bool,"scrolls":bool,
-//    "multiline":bool,"toggle":int?,"range":[value,min,max]?,
+//    "multiline":bool,"read_only":bool?,"toggle":int?,"range":[value,min,max]?,
 //    "actions":[string]}]}
 // "web" is the root of a page; its value is the page's address.
 // max_in_page: elements read of pages, beside max_elements for the window
@@ -36,7 +36,11 @@ char* versailles_uia_snapshot_for_window(uintptr_t hwnd, int max_elements, int m
 // `hwnds`: the window, and then what the same program shows over it in windows apart, such as an open menu, the front one first.
 // Those are told among what the window holds, before the rest of it; one that is there already is not told twice.
 char* versailles_uia_snapshot_for_windows(const uintptr_t* hwnds, int count, int max_elements, int max_in_page, int max_depth,
-                                          int interactive_only, int include_offscreen);
+                                          int interactive_only, int include_offscreen, int options);
+// For `options`. Of a page, only what is pressed, dragged or written in, asked for all at once.
+#define VERSAILLES_UIA_CONTROLS_ONLY 1
+// No step will point at what is read: it takes the place of nothing that one may.
+#define VERSAILLES_UIA_ONLY_LOOKED_AT 2
 // An element and what shows inside it.
 char* versailles_uia_snapshot_of_element(const char* runtime_id, int max_elements, int max_depth);
 char* versailles_uia_snapshot_desktop(int max_elements, int max_in_page, int max_depth, int interactive_only, int include_offscreen);
@@ -47,6 +51,8 @@ char* versailles_uia_focused_element(void);
 char* versailles_uia_page_address(uintptr_t hwnd);
 // Where the password fields of a window are, wherever in it: x, y, width and height each. How many were written.
 int versailles_uia_password_rects(uintptr_t hwnd, double* rects, int capacity);
+// The window an element is in, or 0.
+uintptr_t versailles_uia_window_of(const char* runtime_id);
 int versailles_uia_same_window(const char* one_runtime_id, const char* other_runtime_id);
 int versailles_uia_is_descendant_of(const char* ancestor_runtime_id, const char* descendant_runtime_id);
 
@@ -56,6 +62,30 @@ int versailles_uia_is_descendant_of(const char* ancestor_runtime_id, const char*
 void* versailles_uia_hold(const char* runtime_id);
 char* versailles_uia_signs(void* held);
 void versailles_uia_let_go(void* held);
+
+// Everything in some windows, seen or not, read in parts: each call goes on from where the last one stopped, for up to that long and
+// that many. "parent" counts from the first part. "truncated" while there is more, and to the end when something did not answer.
+void* versailles_uia_sweep_start(const uintptr_t* hwnds, int count);
+char* versailles_uia_sweep_next(void* sweep, int max_elements, int milliseconds);
+void versailles_uia_sweep_end(void* sweep);
+
+// Asked of an element that was read, right before a step: NULL when it is not known any more, and when a part of the answer is missing.
+// Where a link goes, as it is, not JSON.
+char* versailles_uia_link_address(const char* runtime_id);
+// What a text holds and what is selected in it: {"text":string,"selected":string,"start":int,"end":int}, in UTF-16 units of "text",
+// with the ends of lines as the program has them. NULL for a password.
+char* versailles_uia_writing(const char* runtime_id);
+// Selects from `start` to `end` in it. 0 the program took it, which may show only a moment later; 1 not known; 2 it cannot; 3 it failed.
+int versailles_uia_select_text(const char* runtime_id, int start, int end);
+// What is selected in a list, the ones out of sight too: {"count":int,"first":runtime-id|null}.
+char* versailles_uia_selected_items(const char* runtime_id);
+// These three as the JSON of a reading. Every field someone writes in, of the page that holds the element or else of its window, in
+// sight or not, with the pages inside it among them; NULL when there are more than `most`.
+char* versailles_uia_text_fields(const char* runtime_id, int most);
+// The element first and then what holds it, up to its window.
+char* versailles_uia_holders(const char* runtime_id);
+// What is right inside it, in sight or not.
+char* versailles_uia_inside(const char* runtime_id);
 
 // What changes in a program. kind: 0=treeChanged, 1=focusChanged, 2=valueChanged, 3=windowCreated and 4=windowClosed (only windows
 // someone works in: a menu or a hint is 0), 5=applicationActivated, 6=applicationDeactivated. Several of the kinds 0 to 2 that come

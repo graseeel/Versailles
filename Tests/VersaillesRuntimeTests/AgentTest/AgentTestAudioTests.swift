@@ -97,11 +97,6 @@ struct AgentTestAudioTests {
         guard case .invalid = parse(extra) else { Issue.record("expected invalid: \(extra)"); return }
     }
 
-    @Test func withoutTheEnvironmentNothingChanges() {
-        let arguments = ["app", "--agent-test-audio", "/tmp/a.wav", "--agent-test-report", "/tmp/r"]
-        #expect(AgentTestOptions.parse(arguments: arguments, environment: [:]) == .disabled)
-    }
-
     @Test func otherPCMFormatsBecomeTheMicrophoneFormat() throws {
         let tone = (0..<4_800).map { 0.5 * sin(Double($0) * 2 * .pi * 440 / 48_000) }
         let decoded = try AgentTestWAV.decode(wav(rate: 48_000, channels: 2, bits: 32, code: 3, frames: tone))

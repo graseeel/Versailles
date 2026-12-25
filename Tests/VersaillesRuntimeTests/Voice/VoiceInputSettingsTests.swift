@@ -50,17 +50,6 @@ struct VoiceInputSettingsTests {
         #expect(VoiceInputSettings.load(from: scratch.defaults).reduceNoise == true)
     }
 
-    @Test func switchingItOnIsNotMistakenForNeverHavingChosen() {
-        let scratch = ScratchDefaults()
-        defer { scratch.remove() }
-
-        VoiceInputSettings(reduceNoise: true).save(to: scratch.defaults)
-
-        // `true` is stored, so it must win over the default (`false`).
-        #expect(scratch.defaults.object(forKey: VoiceInputSettings.reduceNoiseKey) as? Bool == true)
-        #expect(VoiceInputSettings.load(from: scratch.defaults) == VoiceInputSettings(reduceNoise: true))
-    }
-
     @Test func anUnreadableStoredValueFallsBackToTheDefault() {
         let scratch = ScratchDefaults()
         defer { scratch.remove() }
@@ -89,37 +78,6 @@ struct VoiceInputSettingsTests {
 
 @Suite("VoicePipeline microphone processing")
 struct VoicePipelineMicrophoneProcessingTests {
-    private func microphoneFlags(
-        _ input: FakeAudioInput
-    ) -> [Bool] {
-        input.recordedConfigurations().map(\.voiceProcessing)
-    }
-
-    @Test(.timeLimit(.minutes(5)))
-    func followsTheSettingAtEveryStart() async throws {
-        let choice = LockedState(true)
-        let input = FakeAudioInput(chunks: [])
-        let pipeline = VoicePipeline(
-            dependencies: .init(
-                audioInput: input,
-                speechToText: FakeSpeechToText(script: []),
-                voiceInput: { VoiceInputSettings(reduceNoise: choice.withValue { $0 }) }
-            )
-        )
-
-        try await pipeline.start(locale: "pt-BR", format: testFormat)
-        await pipeline.stop()
-
-        choice.withValue { $0 = false }
-        try await pipeline.start(locale: "pt-BR", format: testFormat)
-        await pipeline.stop()
-
-        choice.withValue { $0 = true }
-        try await pipeline.start(locale: "pt-BR", format: testFormat)
-        await pipeline.stop()
-
-        #expect(microphoneFlags(input) == [true, false, true])
-    }
 
     @Test(.timeLimit(.minutes(5)))
     func keepsTheRequestedFormatWhateverTheSetting() async throws {

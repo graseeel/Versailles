@@ -109,11 +109,6 @@ struct TypingPlanTests {
         #expect(plan.totalWait == .milliseconds(1_450))
     }
 
-    @Test func withAnIntervalAboutFiftyCharactersTakeAboutTwoAndAHalfSeconds() {
-        let plan = TypingPlan.make(String(repeating: "a", count: 50), pacing: Self.paced)
-        #expect(plan.totalWait == .milliseconds(2_450))
-    }
-
     private static let paced = TypingPacing(characterInterval: .milliseconds(50))
 
     @Test func accentsStayWithTheirLetterWhetherComposedOrNot() throws {

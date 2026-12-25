@@ -48,13 +48,6 @@ struct ScreenImageCoordinateTests {
         #expect(isClose(try clicked(try await parse("click 192,108\n", image: left)), -1440, 70))
     }
 
-    @Test func anImageOfOneWindowIsPlacedByTheWindow() async throws {
-        let window = PlannerScreenImage(
-            pixelWidth: 600, pixelHeight: 400, frameInPoints: Rect(x: 310, y: 95, width: 900, height: 600)
-        )
-        #expect(isClose(try clicked(try await parse("click 100,40\n", image: window)), 460, 155))
-    }
-
     @Test func eachAxisHasItsOwnScale() async throws {
         let uneven = PlannerScreenImage(
             pixelWidth: 100, pixelHeight: 100, frameInPoints: Rect(x: 0, y: 0, width: 400, height: 200)

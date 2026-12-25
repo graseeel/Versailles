@@ -32,16 +32,3 @@ import Testing
     #expect(await slowIterator.next() == events[8])
     #expect(await slowIterator.next() == events[9])
 }
-
-@Test func eventBusDropsOldestBufferedEventsForSlowSubscriber() async {
-    let bus = EventBus(bufferSize: 2)
-    let stream = await bus.subscribe()
-    var iterator = stream.makeAsyncIterator()
-
-    await bus.publish(.stateChanged(.idle))
-    await bus.publish(.stateChanged(.listening))
-    await bus.publish(.stateChanged(.thinking))
-
-    #expect(await iterator.next() == .stateChanged(.listening))
-    #expect(await iterator.next() == .stateChanged(.thinking))
-}

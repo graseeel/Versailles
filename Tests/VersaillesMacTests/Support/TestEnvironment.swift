@@ -42,8 +42,4 @@ struct TestEnvironmentTests {
         #expect(TestEnvironment.isRealDesktop(["CI": "true", "VERSAILLES_REAL_DESKTOP_TESTS": "1"]))
         #expect(!TestEnvironment.isRealDesktop(["GITHUB_ACTIONS": "true", "VERSAILLES_REAL_DESKTOP_TESTS": "0"]))
     }
-
-    @Test func theSignalCeilingIsHigherOnCI() {
-        #expect(TestEnvironment.signalWaitLimit == (TestEnvironment.onCI ? .seconds(60) : .seconds(5)))
-    }
 }

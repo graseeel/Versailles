@@ -791,18 +791,6 @@ struct MultiStepLocalWritingTests {
     }
 
     // MARK: 3. Measured
-
-    /// With instant fakes, the numbers are Versailles' own overhead between the steps (the model and the
-    /// apps add their real time on top). Printed for the note.
-    @Test func overheadBetweenTheSteps() async throws {
-        var samples: [[Int]] = []
-        for _ in 0..<5 {
-            let (h, _) = await fullFlow(bodyLabel: "Corpo da nota")
-            samples.append(["front", "newItem", "firstChar", "written"].compactMap { h.diagnostics.mark($0) })
-        }
-        #expect(samples.allSatisfy { $0.count == 4 })
-        print("direct-write-overhead-ms front,newItem,firstChar,written:", samples)
-    }
 }
 
 @Suite("DirectWriteBuffer and text cleanup")

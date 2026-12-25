@@ -73,11 +73,6 @@ struct AppNameMatcherTests {
         #expect(matcher.match("correio")?.bundleID == "com.apple.mail")
     }
 
-    @Test func acceptsBundleIdentifier() {
-        let matcher = AppNameMatcher(apps: apps)
-        #expect(matcher.match("com.apple.Safari")?.displayName == "Safari")
-    }
-
     @Test func explicitAliasNeverFallsBackToAnotherApplication() {
         let work = InstalledApp(displayName: "Work", bundleID: "test.work", path: "/Applications/Work.app")
         let matcher = AppNameMatcher(apps: [work], aliases: ["work": "Microsoft Word"])

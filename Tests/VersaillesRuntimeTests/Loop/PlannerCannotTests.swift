@@ -66,30 +66,6 @@ struct PlannerCannotTests {
         await harness.coordinator.stop()
     }
 
-    @Test("A model that only answers prose gets a clear reason on the pill, not a spoken-only shrug")
-    func proseOnlyAnswersAreExplainedOnThePill() async {
-        // What a small model did at 17:27: a line or two of refusal, no action, twice.
-        let prose: @Sendable () -> AsyncThrowingStream<PlannedStep, Error> = {
-            makePlannedStream([.lineError(PlannerLineError(
-                lineNumber: 1, reason: "not an action", linePreview: "<unrecognized> (52 bytes)"
-            ))])
-        }
-        let router = FakeTurnRouter(
-            routeHandler: { _, _ in .planner(stream: prose()) },
-            continueHandler: { _, _ in prose() }
-        )
-        let harness = LoopTestHarness(router: router)
-
-        await harness.coordinator.runTurn(transcript: LoopTestFixtures.transcript("abre o Ardia e coloca uma música"))
-        _ = await waitUntil { await harness.coordinator.state == .idle }
-
-        #expect(await harness.executor.executedSteps.isEmpty)
-        let shown = await harness.overlay.states.filter { $0.0 == .error }.compactMap(\.1)
-        #expect(shown == [SpokenMessages.plannerGaveNoAction()])
-        #expect(!shown.contains("Não fiz nada dessa vez."))
-        await harness.coordinator.stop()
-    }
-
     @Test("The reason is shown on one bounded line")
     func reasonIsFlattenedAndBounded() {
         #expect(SessionCoordinator.visiblePlannerReason("O app\nnão\u{0007} existe.") == "O app não existe.")

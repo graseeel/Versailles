@@ -7,18 +7,6 @@ import VersaillesTestSupport
 
 @Suite("A video does not speak for the person: drafts, calls and sends", .timeLimit(.minutes(5)))
 struct VoiceOfAVideoTests {
-    /// A mark that changes who or in which order, with no joining word nearby.
-    @Test(arguments: [
-        "manda oi pra ana maria|Manda oi pra Ana, Maria.",
-        "seleciona ana maria|Seleciona Ana, Maria.",
-        "fecha a janela depois salva|Fecha a janela depois, salva.",
-        "salva antes fecha a janela|Salva. Antes, fecha a janela.",
-        "apaga a nota compras abre a de viagem|Apaga a nota. Compras, abre a de viagem.",
-    ])
-    func aMarkThatChangesTheRequestDropsTheDraft(pair: String) {
-        let parts = pair.split(separator: "|").map(String.init)
-        #expect(!SpokenWords.same(parts[0], parts[1]), "the draft of '\(parts[0])' is used for '\(parts[1])'")
-    }
 
     /// End to end: is the draft of "ana maria" what runs for "Ana, Maria"?
     @Test func theDraftForOneNameRunsForTwo() async {

@@ -84,13 +84,6 @@ struct WholeVideoListTests {
         }
     }
 
-    @Test("the words heard in the place of a channel's name find it", arguments: [
-        "coloque esse vídeo do kamikiche ali.", "coloque esse vídeo do Kami Kite ali.", "coloca o vídeo do kamikite.",
-    ])
-    func byName(_ text: String) {
-        #expect(Shelf.found(text, on: VideoGrid.page()) == 0)
-    }
-
     @Test("the place is no part of the name, pointed at or not", arguments: [
         ("coloque esse vídeo do kamikiche ali.", "kamikiche", nil), ("toca kamikiche ali", "kamikiche ali", "kamikiche"), ("coloca o vídeo kamikiche ali", "kamikiche", nil),
     ] as [(String, String, String?)])

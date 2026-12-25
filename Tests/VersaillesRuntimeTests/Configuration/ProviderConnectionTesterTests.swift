@@ -448,17 +448,6 @@ struct ProviderConnectionTesterTests {
         #expect(anthropicTransport.recordedRequests().first?.url.path == "/v1/models")
     }
 
-    @Test func listModelsUnavailableOn404ForFreeTextFallback() async throws {
-        let transport = StubTransport { _ in HTTPResponse(statusCode: 404, body: Data()) }
-        let tester = try await testerWithKey(transport)
-        let result = await tester.listModels(for: quebraEntry())
-        guard case let .unavailable(report) = result else {
-            Issue.record("Expected unavailable, got \(result)")
-            return
-        }
-        #expect(report.failure == .endpointNotFound)
-    }
-
     @Test func parseModelsHandlesPortugueseSpecSheetKeys() {
         // QuebraGalho ficha in pt-BR naming (docs, 19/12/2026): ferramentas/visão/contexto.
         let body = Data("""

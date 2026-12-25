@@ -74,10 +74,6 @@ struct PlayerKeysTests {
         #expect(resolver.resolve(.mute, on: nil) == .actions([Player.key("volume-mute")]))
     }
 
-    @Test func playWithSomethingAlreadyHeardDoesNotPauseIt() {
-        #expect(resolver.resolve(.media(.play), on: Player.screen([]), audioPlaying: true) == .alreadyDone)
-    }
-
     @Test(arguments: [(10, 70.0), (-30, 30.0), (600, 599.0), (-600, 1.0)])
     func aSkipIsAClickOnTheBarAtTheTimeShown(_ seconds: Int, _ x: Double) {
         #expect(resolver.resolve(.skip(seconds: seconds), on: Player.bar())

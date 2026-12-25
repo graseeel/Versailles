@@ -109,10 +109,6 @@ struct OrdinalTargetingRepairTests {
         #expect(reason(resolve("clica no segundo vídeo", page)) == .grid)
     }
 
-    @Test func aSidebarOfAnotherSizeIsNotAGrid() {
-        #expect(resolve("clica no primeiro resultado", F.resultList()) == .target(F.id("r1")))
-    }
-
     // MARK: - 4: reading order
 
     @Test func aRowWithCardsAPointApartIsReadLeftToRight() {

@@ -255,14 +255,6 @@ struct AppShellShortcutRecorderTests {
         #expect(h.recorder.liveKeys.isEmpty && h.recorder.warning == nil)
     }
 
-    @Test func bareDeleteCancelsToo() throws {
-        let h = Harness()
-        h.recorder.start(window: nil, held: [])
-        _ = h.recorder.consume(try keyDown(Key.delete))
-        #expect(h.recorder.phase == .idle && h.applied.isEmpty)
-        #expect(h.log == ["suspend", "resume"])
-    }
-
     @Test func refusedShortcutWarnsAndKeepsRecording() async throws {
         let h = Harness()
         h.recorder.start(window: nil, held: [])

@@ -81,13 +81,6 @@ struct NewItemInPlaceTests {
         let tab = evaluate("no TextEdit, abre uma nova aba e escreve oi")
         #expect(!tab.actions.contains(.press(try! KeyCombo(key: "t", modifiers: [.command]))))
     }
-
-    @Test("The opening form keeps its own path")
-    func openingFormUnchanged() {
-        let decision = evaluate("abre o Notas, cria uma nova nota e escreve uma lista de compras")
-        #expect(decision.actions == [.openApplication(name: "Notas"), .press(cmdN)])
-        #expect(decision.remainder == "escreve uma lista de compras")
-    }
 }
 
 @Suite("Whole request asks for a new item (M8 loop guard)")

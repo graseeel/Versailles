@@ -142,19 +142,6 @@ struct MidSentencePauseReviewTests {
                         "deixa pra lá", "quer dizer, a do bruno", "quer dizer, abre as notas", "não, para", "para",
                         "no", "no, wait", "wait, cancel", "no, the other one", "never mind", "actually, open notes", "no, stop"]
 
-    /// What the grammar does by itself with the clauses above, no model asked.
-    @Test func whatAnEarlyClauseDoesAlone() {
-        let engine = FastPathEngine(appResolver: MidSentenceCatalog())
-        for text in ["Fecha a janela", "Fecha a janela. Espera", "Fecha a janela, não", "Fecha a janela não", "Close the tab", "Close the tab. Wait", "Close the tab, no",
-                     "Fecha a aba", "Arquiva a fatura", "Arquiva a fatura. Não", "Compra o livro. Não", "Delete the note. Wait", "Send the email. Wait"] {
-            let now = Date(timeIntervalSince1970: 1_700_000_000)
-            var transcript = Transcript(id: UUID(), text: text, isFinal: true, locale: "pt-BR", startedAt: now, updatedAt: now, providerID: "p")
-            transcript.origin = .shortcut
-            let read = engine.evaluate(transcript: transcript, sessionOpen: true, snapshot: nil, lastActionLine: nil)
-            print("ALONE \(text): \(read.route) \(read.actions)")
-        }
-    }
-
     @Test func whatWasTakenBackDoesNotRun() {
         for marks in [true, false] {
             var count = 0, total = 0, closed: Set<String> = []

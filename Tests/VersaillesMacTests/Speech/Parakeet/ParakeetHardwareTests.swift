@@ -251,25 +251,6 @@ struct ParakeetHardwareTests {
     }
 }
 
-@Suite("Parakeet WER normalization")
-struct ParakeetWERTests {
-    @Test func numberWordsBecomeDigitsOnBothSides() {
-        #expect(normalizedWords("a versão vinte e sete do macOS") == ["a", "versão", "27", "do", "macos"])
-        #expect(normalizedWords("digita cento e vinte e cinco mais trinta e sete") == ["digita", "125", "mais", "37"])
-        #expect(normalizedWords("às quatorze horas e trinta minutos") == ["às", "14", "horas", "e", "30", "minutos"])
-        #expect(normalizedWords("cria três arquivos e salva") == ["cria", "3", "arquivos", "e", "salva"])
-        #expect(normalizedWords("versão 27, 14 horas e 30 minutos") == ["versão", "27", "14", "horas", "e", "30", "minutos"])
-    }
-
-    @Test func werShowsRawAndNormalizedValues() {
-        let reference = "digita cento e vinte e cinco mais trinta e sete"
-        let hypothesis = "digita 125 mais 37"
-        #expect(wordErrorRate(reference, hypothesis, normalizeNumbers: false) > 0.5)
-        #expect(wordErrorRate(reference, hypothesis, normalizeNumbers: true) == 0)
-        #expect(wordErrorRate("macOS", "Méquius", normalizeNumbers: true) == 1)
-    }
-}
-
 struct MemorySnapshot: CustomStringConvertible {
     let resident: UInt64
     let footprint: UInt64

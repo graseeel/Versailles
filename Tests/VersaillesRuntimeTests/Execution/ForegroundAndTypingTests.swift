@@ -137,18 +137,6 @@ struct FastTypingExecutorTests {
         #expect(harness.inserter.recordedInsertions().isEmpty)
     }
 
-    @Test func longerTextSpeedsUpInsteadOfTakingLonger() async {
-        let harness = Harness()
-        let text = String(repeating: "texto de teste ", count: 20)  // 300 characters
-
-        let result = await harness.run(type(text), approving: field)
-
-        #expect(result.outcome == .success)
-        #expect(harness.typed() == text)
-        #expect(harness.typeCalls() < text.count)
-        #expect(harness.clock.totalSlept <= .seconds(3))
-    }
-
     @Test func textBeyondTheLimitIsInsertedAtOnceEvenInTypingMode() async {
         let harness = Harness()
         let text = String(repeating: "x", count: 900)

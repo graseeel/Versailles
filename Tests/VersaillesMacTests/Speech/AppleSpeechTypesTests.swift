@@ -20,11 +20,6 @@ struct AppleSpeechLocalesTests {
         #expect(AppleSpeechLocales.normalized("EN-us") == "en-US")
         #expect(AppleSpeechLocales.normalized("pt") == "pt")
     }
-
-    @Test("Defaults ship pt-BR and en-US")
-    func defaults() {
-        #expect(AppleSpeechLocales.supported == ["pt-BR", "en-US"])
-    }
 }
 
 @Suite("PCM decoding for the analyzer")

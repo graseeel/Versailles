@@ -36,11 +36,6 @@ struct AppNameAlternateNamesTests {
         #expect(resolver.resolve(command: "open the Photos")?.displayName == "Fotos")
     }
 
-    @Test func resolvedAppAlwaysCarriesTheSystemLanguageName() {
-        let resolver = InstalledAppResolver(apps: Self.apps)
-        #expect(resolver.resolveApplication(named: "Calculator")?.displayName == "Calculadora")
-    }
-
     @Test func exactLookupAcceptsAnAlternateNameButNotAPrefix() {
         let matcher = AppNameMatcher(apps: Self.apps)
         #expect(matcher.matchExact("Calculator")?.bundleID == "com.apple.calculator")

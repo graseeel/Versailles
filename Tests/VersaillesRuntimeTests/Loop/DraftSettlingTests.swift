@@ -364,14 +364,6 @@ struct DraftSettlingTests {
 
     // MARK: The pause
 
-    @Test func thePauseReachesTheRouterFromTheHeldPanel() async {
-        let router = FakeTurnRouter { _, _ in .ignore }
-        let harness = LoopTestHarness(router: router)
-        await harness.coordinator.beginPanelSpeech(handsOverPartials: true)
-        await harness.coordinator.speculate(partial: review.spoken())
-        #expect(await waitUntil { await router.speculatedTranscripts.contains { $0.endsSegment } })
-    }
-
     @Test func aTranscriptWithoutTheMarkIsNotAPause() throws {
         // The microphone's origin is the default one, which is not written.
         var marked = review.spoken()

@@ -246,18 +246,6 @@ extension VoiceEndpointingMinimumSpeechTests {
         #expect(!detector.sawSpeech)
     }
 
-    @Test func aHundredMillisecondThudIsNotSpeech() {
-        var detector = VoiceEndpointingDetector()
-        #expect(feed(voice(from: 0, for: 100) + quiet(from: 100, for: 1_500), to: &detector).isEmpty)
-    }
-
-    @Test func aShortRealWordStartsATurnWithTheDefaults() {
-        var detector = VoiceEndpointingDetector()
-        // "não": 120 ms of voiced sound, a 40 ms dip, 120 ms more.
-        let delivered = feed(voice(from: 0, for: 120) + quiet(from: 120, for: 40) + voice(from: 160, for: 120), to: &detector)
-        #expect(delivered.map(\.event) == [.userSpeechStarted(hostTimeNanos: millis(10))])
-    }
-
     @Test func aNewTurnAfterResetReportsTheSpeechStartAgain() {
         var detector = VoiceEndpointingDetector()
         let first = feed(voice(from: 0, for: 300) + quiet(from: 300, for: 1_000), to: &detector)

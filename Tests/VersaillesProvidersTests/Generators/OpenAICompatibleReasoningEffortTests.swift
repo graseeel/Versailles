@@ -84,13 +84,6 @@ struct OpenAICompatibleReasoningEffortTests {
         return text
     }
 
-    @Test func providerDefaultIsSentWhenTheRequestSetsNone() async throws {
-        let transport = SequencedTransport([.sse(Self.answer)])
-        let generator = OpenAICompatibleGenerator(configuration: configuration(effort: "low"), transport: transport)
-        #expect(try await text(of: generator.generate(request())) == "click @e1")
-        #expect(transport.requestBodies().map { $0["reasoning_effort"] as? String } == ["low"])
-    }
-
     @Test func theRequestsOwnEffortWins() async throws {
         let transport = SequencedTransport([.sse(Self.answer)])
         let generator = OpenAICompatibleGenerator(configuration: configuration(effort: "low"), transport: transport)

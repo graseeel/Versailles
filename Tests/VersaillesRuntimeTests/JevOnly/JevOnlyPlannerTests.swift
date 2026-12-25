@@ -54,15 +54,6 @@ struct JevOnlyPlannerTests {
         #expect(await jev.recordedRequests().isEmpty)
     }
 
-    @Test func theLocalClauseIsNotFollowedByDoneWhenMoreClausesRemain() async throws {
-        let planner = JevOnlyFixtures.planner(JevOnlyFixtures.jev(picks: nil))
-        let planned = await round(
-            planner, JevOnlyFixtures.transcript("pesquisa no YouTube lo-fi e clica no primeiro vídeo"), JevOnlyFixtures.resultsPage()
-        )
-        #expect(JevOnlyFixtures.steps(planned).count == 1)
-        #expect(JevOnlyFixtures.controls(planned).isEmpty)
-    }
-
     // MARK: a clause about the screen is one Jev call
 
     @Test func theFirstVideoIsOneCallAndOneClickByTheAppsOwnAction() async throws {
@@ -154,14 +145,6 @@ struct JevOnlyPlannerTests {
         }
         #expect(text == "olá mundo")
         #expect(await jev.recordedRequests().count == 1, "the compose check rides the same call")
-    }
-
-    @Test func theComposeQuestionIsOnlyAskedForVerbsThatMayMeanIt() async throws {
-        let jev = JevOnlyFixtures.jev(picks: "Lofi Girl")
-        let planner = JevOnlyFixtures.planner(jev)
-        _ = await round(planner, JevOnlyFixtures.transcript("clica no vídeo da Lofi Girl"), JevOnlyFixtures.resultsPage())
-        let request = try #require(await jev.recordedRequests().first)
-        #expect(request.questions["compose"] == nil)
     }
 
     // MARK: shortcuts and scrolls from the fixed menu

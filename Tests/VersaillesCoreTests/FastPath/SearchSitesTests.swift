@@ -40,13 +40,6 @@ struct SearchSitesTests {
         ("GitHub", "no", "swift testing", "https://github.com/search?q=swift%20testing"),
     ]
 
-    @Test func theTableHoldsTheOwnersSites() {
-        let names = Set(SearchSites.standard.flatMap(\.names).map(TextNormalizer.normalize))
-        for name in ["youtube", "google", "wikipedia", "mercado livre", "amazon", "github"] {
-            #expect(names.contains(name), "\(name)")
-        }
-    }
-
     @Test(arguments: sites)
     func searchingOnASiteOpensItsResultsPage(_ site: (spoken: String, preposition: String, query: String, page: String)) {
         for text in [

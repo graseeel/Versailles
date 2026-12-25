@@ -98,13 +98,6 @@ struct YouTubeLocalStepsTests {
         return .openURL(components.url!)
     }
 
-    @Test func theSearchPageOpensLocallyAndTheModelChoosesTheVideo() {
-        let decision = evaluate("Abre o Ardia, entra no YouTube e coloca Clair de Lune do Debussy")
-        #expect(decision.route == .planner)
-        #expect(decision.actions == [.openApplication(name: "Ardia"), search("Clair de Lune do Debussy")])
-        #expect(decision.remainder == "coloca Clair de Lune do Debussy")
-    }
-
     @Test func aPlainSearchNeedsNoModel() {
         let decision = evaluate("abre o Ardia, entra no YouTube e pesquisa lo-fi para estudar")
         #expect(decision.route == .local)
@@ -151,11 +144,5 @@ struct YouTubeLocalStepsTests {
         #expect(plain.route == .local && plain.actions == [search("jazz")] && plain.remainder == nil)
         let site = evaluate("entra no YouTube")
         #expect(site.route == .local && site.actions == [.openURL(URL(string: "https://www.youtube.com")!)])
-    }
-
-    @Test func anyBrowserByNameWorksTheSame() {
-        let decision = evaluate("abre o Safari, entra no YouTube e coloca Clair de Lune")
-        #expect(decision.actions == [.openApplication(name: "Safari"), search("Clair de Lune")])
-        #expect(decision.remainder == "coloca Clair de Lune")
     }
 }

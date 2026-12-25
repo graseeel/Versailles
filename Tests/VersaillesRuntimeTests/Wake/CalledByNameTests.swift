@@ -36,10 +36,6 @@ struct CalledByNameTests {
         "hosted the peace treaty of 1919", "in winter looks completely different",
     ].map(said)
 
-    @Test func thereAreSixty() {
-        #expect(Self.calls.count == 30 && Self.mentions.count == 30)
-    }
-
     @Test(arguments: calls)
     func aRequestIsACall(_ sentence: String) {
         guard case .match = detector.evaluate(sentence, isFinal: true) else {

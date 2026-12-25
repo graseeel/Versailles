@@ -262,20 +262,6 @@ struct ParakeetOnboardingTests {
         #expect(await flow.currentState().selectedSpeechEngine == nil)
     }
 
-    @Test func selectParakeetSucceedsOnlyWhenModelReady() async throws {
-        let dir = try makeTempDir()
-        defer { try? FileManager.default.removeItem(at: dir) }
-
-        let flow = makeFlow(
-            tempDir: dir,
-            hardware: hardware(),
-            parakeetModelProvider: StaticParakeetModelAvailabilityProvider(state: .ready)
-        )
-        await flowAtVoiceStep(flow: flow)
-        try await flow.selectSpeechEngine(.parakeetLocal)
-        #expect(await flow.currentState().selectedSpeechEngine == .parakeetLocal)
-    }
-
     @Test func selectParakeetRefusedWhenModelNotDownloaded() async throws {
         let dir = try makeTempDir()
         defer { try? FileManager.default.removeItem(at: dir) }

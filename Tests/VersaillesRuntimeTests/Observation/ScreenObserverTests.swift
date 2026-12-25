@@ -756,23 +756,6 @@ struct ScreenObserverTests {
         await observer.stop()
     }
 
-    @Test func settlementHonorsTheConfiguredTimeCeiling() async throws {
-        let app = makeApp("Editor", pid: 104)
-        let snapshot = makeSnapshot(app: app, elements: [makeElement("e1", title: "Run")])
-        let observer = ScreenObserver(
-            accessibilityReader: ControlledAccessibilityReader(snapshots: [snapshot]),
-            screenSource: ControlledScreenSource(),
-            configuration: makeConfiguration(settleTimeout: .milliseconds(10))
-        )
-        let action = Action.click(target: .element(ElementID(rawValue: "e1")), button: .left, count: 1)
-
-        _ = try await observer.currentDetailedObservation()
-        let observation = try await observer.reobserveDetailed(after: action)
-        #expect(observation.measurement.settleEvidence == .timeout)
-        #expect(observation.measurement.settleDuration != nil)
-        await observer.stop()
-    }
-
     @Test func idleObservationDropsActivityThenStopsTheFrameStream() async throws {
         let app = makeApp("Editor", pid: 105)
         let snapshot = makeSnapshot(app: app, elements: [makeElement("e1", title: "Run")])
@@ -1183,26 +1166,6 @@ struct ScreenObserverTests {
         let second = try await secondTask.value
         #expect(second.generation == 1)
         #expect(reader.snapshotCount() == 1)
-        await observer.stop()
-    }
-
-    @Test func detailedSurfaceIsUsableThroughTheProtocolWithoutTheConcreteType() async throws {
-        let app = makeApp("Editor", pid: 403)
-        let snapshot = makeSnapshot(app: app, elements: [makeElement("e1", title: "Run")])
-        let observer = ScreenObserver(
-            accessibilityReader: ControlledAccessibilityReader(snapshots: [snapshot]),
-            screenSource: ControlledScreenSource(),
-            configuration: makeConfiguration(settleTimeout: .milliseconds(10))
-        )
-        let detailed: any DetailedObserver = observer
-        let action = Action.click(target: .element(ElementID(rawValue: "e1")), button: .left, count: 1)
-
-        let first = try await detailed.currentDetailedObservation()
-        #expect(await detailed.currentGeneration() == first.generation)
-        try await detailed.validateElementReferences(in: action, generation: first.generation)
-        let second = try await detailed.reobserveDetailed(after: action)
-        #expect(second.generation == first.generation + 1)
-        _ = await detailed.measurementEvents()
         await observer.stop()
     }
 

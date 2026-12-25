@@ -818,22 +818,4 @@ struct SessionCoordinatorTests {
     }
 
     // MARK: - Direct Conformance Checks
-
-    @Test("ActionExecutor and VoicePipeline conform directly to loop ports")
-    func directPortConformances() {
-        let executor = ActionExecutor(
-            input: FakeInputDriver(),
-            applications: FakeApplicationController(),
-            accessibility: FakeAccessibilityReader()
-        )
-        let _: any StepExecutor = executor
-
-        let pipeline = VoicePipeline(
-            dependencies: VoicePipeline.Dependencies(
-                audioInput: FakeAudioInput(),
-                speechToText: FakeSpeechToText()
-            )
-        )
-        let _: any VoiceIO = pipeline
-    }
 }

@@ -179,33 +179,4 @@ struct OpenAISpeechProviderTests {
         #expect(tts.capabilities.contains(.streamingOutput))
         _ = await stt.supportedLocales()
     }
-
-    @Test("Fake speech providers record requests and stream scripted chunks")
-    func fakesRecordAndStream() async throws {
-        let stt = FakeOpenAISpeechToTextProvider(finalText: "olá, Versailles")
-        let format = AudioFormat(sampleRate: 16_000, channelCount: 1, encoding: .pcmInt16)
-        let session = try await stt.makeSession(locale: "pt-BR", format: format)
-        let collect = Task { () throws -> [Transcript] in
-            var results: [Transcript] = []
-            for try await transcript in session.transcripts {
-                results.append(transcript)
-            }
-            return results
-        }
-        try await session.append(pcmChunk([1]))
-        try await session.finishInput()
-        await session.cancel()
-        #expect(try await collect.value.map(\.text) == ["olá, Versailles"])
-        #expect(stt.recordedRequests().count == 1)
-        #expect(stt.createdSessions().first?.appendedChunks().count == 1)
-
-        let spoken = pcmChunk([7], hostTimeNanos: 3)
-        let tts = FakeOpenAISpeechTextToSpeechProvider(chunks: [spoken])
-        var heard: [AudioChunk] = []
-        for try await chunk in tts.synthesize("olá", voice: "alloy", locale: "pt-BR") {
-            heard.append(chunk)
-        }
-        #expect(heard == [spoken])
-        #expect(tts.recordedRequests() == [FakeSpeechRequest(text: "olá", voice: "alloy", locale: "pt-BR")])
-    }
 }

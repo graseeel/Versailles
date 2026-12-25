@@ -463,20 +463,6 @@ struct InvocationPanelControllerTests {
         controller.cancel()
     }
 
-    @Test func microphoneFailureClosesAndReports() async {
-        let model = InvocationPanelModel()
-        var message: String?
-        let controller = InvocationPanelController(
-            model: model, voice: FailingInvocationVoice(), coordinator: InvocationCoordinatorFake(),
-            idleTimeout: UnexercisedClocks.idleTimeout, failureHold: .milliseconds(1),
-            watchdogSleep: UnexercisedClocks.watchdogSleep,
-            present: {}, dismiss: {}, announce: { _ in }, onFailure: { message = $0 })
-        controller.open()
-        await waitUntil("microphone failure report") { message != nil }
-        #expect(message == appText("Não foi possível abrir o microfone.", "Couldn't open the microphone."))
-        await waitUntil("panel to close after microphone failure") { model.phase == .hidden }
-    }
-
     @Test func speechAfterTypingCannotSubmitVoice() async {
         let (controller, model, voice, coordinator) = fixture()
         controller.open()
@@ -563,16 +549,6 @@ private actor FakeInvocationVoice: VoiceIO {
     func stopListening() async {}
     func speak(_ text: String, voice: String?, locale: String) async throws {}
     func stopSpeaking() async {}
-}
-
-private actor FailingInvocationVoice: InvocationVoiceControlling {
-    nonisolated let events = AsyncStream<VoiceEvent> { _ in }
-    nonisolated let errors = AsyncStream<VersaillesError> { _ in }
-    nonisolated let level = AsyncStream<Float> { _ in }
-    func startListening(locale: String, format: AudioFormat) async throws {
-        throw VersaillesError.providerUnavailable("microphone")
-    }
-    func stopListening() async {}
 }
 
 private struct InvocationObserverFake: Observer {

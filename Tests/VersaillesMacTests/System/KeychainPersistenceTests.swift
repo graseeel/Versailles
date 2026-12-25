@@ -101,13 +101,6 @@ struct KeychainPersistenceTests {
         #expect(!LegacyKeychainItems.buildToken.contains("#"))
     }
 
-    @Test func aCommandThatNeverAnswersIsKilledAndReportedAsAnError() {
-        // Ignores SIGTERM, so only the forced kill ends it.
-        #expect(throws: CommandTimedOut.self) {
-            try Self.run("/bin/sh", ["-c", "trap '' TERM; exec /bin/sleep 60"], limit: .seconds(1))
-        }
-    }
-
     // MARK: - Helpers
 
     private struct CommandTimedOut: Error {

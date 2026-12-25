@@ -187,6 +187,8 @@ struct UiEngine {
     double microphoneBegan = 0;
     bool microphoneHovered = false;
     int micTotal = 0;            // whole window in seconds, for the countdown ring
+    bool micIsOfTheSession = false;
+    bool sessionListensToo = false; // under the notice of a window that is still to close
     double micDeadline = 0;      // dobra::seconds() when the open window expires (0 = no countdown)
     int micFace = 0;             // 0 = ready, 1 = words, 2 = explanation
     std::wstring micText;
@@ -1530,6 +1532,7 @@ void renderMicrophone(UiEngine* e) {
         std::lock_guard<std::mutex> lock(e->pillRectMutex);
         y = e->pillScreenRect.bottom + static_cast<int>(12 * s);
     }
+    if (RECT bar{}; e->invocationShown && GetWindowRect(e->invocationHwnd, &bar)) y = max(y, static_cast<int>(bar.bottom + 12 * s));
     Graphics g(surface.memDC);
     g.SetSmoothingMode(SmoothingModeAntiAlias);
     g.SetTextRenderingHint(TextRenderingHintAntiAlias);
@@ -1605,7 +1608,7 @@ void showMicrophone(UiEngine* e) {
 
 void hideMicrophone(UiEngine* e) {
     if (!e->microphoneShown) return;
-    e->microphoneShown = e->microphoneHovered = false;
+    e->microphoneShown = e->microphoneHovered = e->sessionListensToo = false;
     e->micTotal = 0;
     e->micDeadline = 0;
     e->micFace = 0;
@@ -1615,6 +1618,12 @@ void hideMicrophone(UiEngine* e) {
     ShowWindow(e->microphoneHwnd, SW_HIDE);
     std::lock_guard<std::mutex> lock(e->pillRectMutex);
     e->microphoneScreenRect = RECT{};
+}
+
+// The window after a request listens with a microphone of its own, that no state of the session opens or closes: its notice leaves
+// only with it (`overlay_microphone`), or for the pill of a request that begins, which closes it.
+bool isWindowOpen(const UiEngine* e) {
+    return e->micTotal > 0 && !e->micIsOfTheSession;
 }
 
 // Whether the pill and the microphone let the mouse (and lookups by point) reach what is under them.
@@ -1638,6 +1647,8 @@ void stopInvocationListening(UiEngine* e);
 void syncInvocationLayout(UiEngine* e);
 
 void showState(UiEngine* e, int state, const std::string& title, const std::string& detail, int holdMs) {
+    const bool isNotice = state == 0 && holdMs > 0;
+    if (!isNotice) e->sessionListensToo = false;
     // Only `overlay_confirm` puts a question on the screen, as on the Mac.
     if (state == 4 || (state == 0 && e->pillHolding)) return;
     if (e->invocationShown && e->invocationHears) {
@@ -1662,9 +1673,13 @@ void showState(UiEngine* e, int state, const std::string& title, const std::stri
         hideInvocationBar(e);
     }
     // The open microphone already says that it listens, with the time left (OpenMicrophonePill).
-    if (state == 1 && e->microphoneShown && e->micTotal > 0) return;
+    if (state == 1 && e->microphoneShown && e->micTotal > 0) {
+        e->sessionListensToo = true;
+        return;
+    }
+    const bool leavesMicrophone = isNotice || (isWindowOpen(e) && (state == 0 || state >= 6));
     if (state != 1) {
-        hideMicrophone(e);
+        if (!leavesMicrophone) hideMicrophone(e);
         e->liveWords.clear();
     } else if (e->pillState != 1) {
         e->liveWords.clear();
@@ -1689,9 +1704,10 @@ void showState(UiEngine* e, int state, const std::string& title, const std::stri
         showMicrophone(e);
         return;
     }
-    hideMicrophone(e);
+    if (!leavesMicrophone) hideMicrophone(e);
     closeAnswer(e);
     showPill(e);
+    renderMicrophone(e);
     // The session ends right after a failure or a notice: its words stay for as long as on the Mac.
     e->pillHolding = holdMs > 0;
     if (holdMs > 0 || state == 0) SetTimer(e->pillHwnd, IDT_PILL_READ, holdMs > 0 ? holdMs : 1500, nullptr);
@@ -3310,7 +3326,9 @@ int versailles_win_ui_overlay_notice(void* handle, const char* title_utf8, const
     auto shown = std::make_shared<std::promise<int>>();
     std::future<int> answer = shown->get_future();
     postCommand(e, [e, shown, title = std::string(title_utf8 ? title_utf8 : ""), text = std::string(text_utf8 ? text_utf8 : ""), hold_ms] {
-        const bool free = e->pillHwnd && !e->pillOnScreen && !e->invocationShown;
+        // The mark of a session that listens says so with the words of the pill's state.
+        const bool isMarked = e->microphoneShown && e->micTotal == 0;
+        const bool free = e->pillHwnd && !e->pillOnScreen && !e->invocationShown && !isMarked;
         if (free) showState(e, 0, title, text, hold_ms);
         shown->set_value(free ? 1 : 0);
     });
@@ -3406,17 +3424,20 @@ void versailles_win_ui_overlay_live_words(void* handle, const char* words_utf8) 
     });
 }
 
-void versailles_win_ui_overlay_microphone(void* handle, int remaining_s, int total_s, int face, const char* text_utf8) {
+void versailles_win_ui_overlay_microphone(void* handle, int remaining_s, int total_s, int face, const char* text_utf8, int is_of_the_session) {
     UiEngine* e = static_cast<UiEngine*>(handle);
     if (!e) return;
-    postCommand(e, [e, remaining_s, total_s, face, text = std::string(text_utf8 ? text_utf8 : "")] {
+    postCommand(e, [e, remaining_s, total_s, face, is_of_the_session, text = std::string(text_utf8 ? text_utf8 : "")] {
         if (!e->microphoneHwnd) return;
         if (remaining_s <= 0 && total_s <= 0) {
+            const bool goesOn = e->sessionListensToo;
             hideMicrophone(e);
+            if (goesOn) showState(e, 1, "", "", 0);
             return;
         }
         const double now = dobra::seconds();
         e->micTotal = max(1, total_s);
+        e->micIsOfTheSession = is_of_the_session != 0;
         e->micDeadline = now + max(0, remaining_s);
         e->micFace = face;
         e->micText = wideFromUtf8(text);
@@ -3527,7 +3548,8 @@ void versailles_win_ui_overlay_hide(void* handle) {
     UiEngine* e = static_cast<UiEngine*>(handle);
     if (!e) return;
     postCommand(e, [e] {
-        hideMicrophone(e);
+        e->sessionListensToo = false;
+        if (!isWindowOpen(e)) hideMicrophone(e);
         // What went wrong and a whole answer stay for as long as they take to read, as on the Mac.
         if (e->pillHolding || e->answerComplete) return;
         if (!waitsForTheAction(e, [e] { hidePill(e); })) hidePill(e);

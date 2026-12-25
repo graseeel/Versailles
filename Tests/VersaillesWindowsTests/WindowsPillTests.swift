@@ -37,6 +37,11 @@ private struct ShownPill {
         await windowSays("VersaillesPill", isIt)
     }
 
+    static func settles(_ isIt: () -> Bool) async -> Bool {
+        for _ in 0..<200 where !isIt() { try? await Task.sleep(for: .milliseconds(50)) }
+        return isIt()
+    }
+
     static func windowSays(_ className: String, _ isIt: (String) -> Bool) async -> String {
         var said = ""
         for _ in 0..<200 {
@@ -629,5 +634,90 @@ extension WindowsPillTests {
         #expect(abs(Int(px & 0xFF) - Int(expected & 0xFF)) <= 4)
         #expect(abs(Int((px >> 8) & 0xFF) - Int((expected >> 8) & 0xFF)) <= 4)
         #expect(abs(Int((px >> 16) & 0xFF) - Int((expected >> 16) & 0xFF)) <= 4)
+    }
+}
+
+extension WindowsPillTests {
+    private func isShown(_ name: String) -> Bool { ownWindow(name).map { IsWindowVisible($0) } ?? false }
+    private func frame(_ name: String) -> RECT {
+        var frame = RECT()
+        GetWindowRect(ownWindow(name), &frame)
+        return frame
+    }
+
+    /// The window after a request has a microphone of its own: it goes on while the session is made again, fails or says something.
+    @Test func theNoticeStaysForAsLongAsTheMicrophoneOfTheWindowIsOpen() async throws {
+        let pill = ShownPill()
+        defer { pill.host.stop() }
+        /// What was asked of the windows before this was done.
+        func done() { _ = pill.host.invocationGivesWay() }
+        pill.overlay.showOpenMicrophone(remaining: 50, total: 60)
+        done()
+        try #require(isShown("VersaillesMicrophone"))
+
+        await pill.overlay.hide()
+        done()
+        #expect(isShown("VersaillesMicrophone"), "a session made again")
+        for state in [AgentState.error, .interrupted, .idle] {
+            await pill.overlay.show(state: state, detail: "Sem microfone")
+            done()
+            #expect(isShown("VersaillesMicrophone"), "\(state)")
+        }
+        // Each in its own place: the glass of both has 30 points of margin.
+        await pill.overlay.show(state: .error, detail: "Sem microfone")
+        done()
+        try await Task.sleep(for: .milliseconds(700))
+        let margin = LONG(GetDpiForWindow(ownWindow("VersaillesPill"))) * 30 / 96
+        #expect(isShown("VersaillesPill") && frame("VersaillesMicrophone").top + margin >= frame("VersaillesPill").bottom - margin)
+        await pill.overlay.hide()
+        done()
+        #expect(isShown("VersaillesMicrophone"), "what went wrong was read")
+
+        pill.overlay.hideOpenMicrophone()
+        done()
+        #expect(!isShown("VersaillesMicrophone"))
+    }
+
+    /// "Ativar escuta" chosen while the window is still open: it listens already as the notice of the window goes.
+    @Test func aSessionThatListensIsShownOnceTheWindowCloses() async throws {
+        let pill = ShownPill()
+        defer { pill.host.stop() }
+        pill.overlay.showOpenMicrophone(remaining: 50, total: 60)
+        await pill.overlay.show(state: .listening, detail: nil)
+        _ = pill.host.invocationGivesWay()
+        #expect(isShown("VersaillesMicrophone") && !isShown("VersaillesPill"), "one notice for the microphone")
+        pill.overlay.hideOpenMicrophone()
+        _ = pill.host.invocationGivesWay()
+        #expect(!isShown("VersaillesMicrophone") && isShown("VersaillesPill"))
+        // Over, nothing says that it listens.
+        await pill.overlay.hide()
+        pill.overlay.showOpenMicrophone(remaining: 50, total: 60)
+        pill.overlay.hideOpenMicrophone()
+        #expect(await ShownPill.settles { !isShown("VersaillesMicrophone") && !isShown("VersaillesPill") })
+    }
+
+    /// The bar stays to type in when the microphone could not open for it, and the window goes on under it.
+    @Test func theNoticeIsUnderTheBar() async throws {
+        let pill = ShownPill()
+        defer { pill.host.stop() }
+        pill.host.showInvocation(focusVoice: true)
+        pill.overlay.showOpenMicrophone(remaining: 50, total: 60)
+        _ = await ShownPill.windowSays("VersaillesMicrophone") { $0.contains("Microfone aberto") }
+        let margin = LONG(GetDpiForWindow(ownWindow("VersaillesMicrophone"))) * 30 / 96
+        #expect(isShown("VersaillesInvocationBar") && isShown("VersaillesMicrophone"))
+        #expect(frame("VersaillesMicrophone").top + margin >= frame("VersaillesInvocationBar").bottom)
+    }
+
+    /// A notice of the app itself, as a new version, comes while "Ativar escuta" listens.
+    @Test func aNoticeOfTheAppLeavesTheNoticeOfTheMicrophone() async throws {
+        let pill = ShownPill()
+        defer { pill.host.stop() }
+        #expect(await WindowsSessionAssembly.listenInOpenWindow(pill.overlay, seconds: 60) { true })
+        #expect(pill.overlay.showNotice("Versão nova", "Reinicie quando puder."))
+        #expect(isShown("VersaillesMicrophone"))
+        // This microphone is the session's, and closes with it.
+        await pill.overlay.show(state: .error, detail: "Sem microfone")
+        _ = pill.host.invocationGivesWay()
+        #expect(!isShown("VersaillesMicrophone"))
     }
 }

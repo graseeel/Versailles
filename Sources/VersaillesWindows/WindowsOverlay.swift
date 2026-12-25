@@ -434,18 +434,19 @@ public final class WindowsUIHost: @unchecked Sendable {
     }
 
     /// Open-microphone indicator (A12): countdown ring, live words or explanation, close button.
-    public func overlayOpenMicrophone(remaining: Int, total: Int, face: OpenWindowHearing.Face = .ready) {
+    /// `ofTheSession`: it is the session that listens, and the pill's next state takes this away too.
+    public func overlayOpenMicrophone(remaining: Int, total: Int, face: OpenWindowHearing.Face = .ready, ofTheSession: Bool = false) {
         let (code, text): (Int32, String?) = switch face {
         case .ready: (0, nil)
         case .words(let words): (1, words)
         case .explanation(let line): (2, line)
         }
-        withHandle { versailles_win_ui_overlay_microphone($0, Int32(remaining), Int32(total), code, text) }
+        withHandle { versailles_win_ui_overlay_microphone($0, Int32(remaining), Int32(total), code, text, ofTheSession ? 1 : 0) }
     }
 
     /// Hides the open-microphone indicator.
     public func hideOpenMicrophone() {
-        withHandle { versailles_win_ui_overlay_microphone($0, 0, 0, 0, nil) }
+        withHandle { versailles_win_ui_overlay_microphone($0, 0, 0, 0, nil, 0) }
     }
 
     /// Shows "Ainda transcrevendo / Esc cancela" (A30): thinking ring, stop button, and Esc cancels.
@@ -744,13 +745,13 @@ public final class WindowsOverlay: Overlay, @unchecked Sendable {
     }
 
     /// Open-microphone indicator (A12): countdown ring, words or explanation, close button.
-    public func showOpenMicrophone(remaining: Int, total: Int, face: OpenWindowHearing.Face = .ready) {
+    public func showOpenMicrophone(remaining: Int, total: Int, face: OpenWindowHearing.Face = .ready, ofTheSession: Bool = false) {
         let safeFace: OpenWindowHearing.Face = switch face {
         case .ready: .ready
         case .words(let words): .words(Self.drawn(words))
         case .explanation(let line): .explanation(Self.drawn(line))
         }
-        host?.overlayOpenMicrophone(remaining: remaining, total: total, face: safeFace)
+        host?.overlayOpenMicrophone(remaining: remaining, total: total, face: safeFace, ofTheSession: ofTheSession)
     }
 
     /// Hides the open-microphone indicator.

@@ -51,7 +51,9 @@ public enum VoiceApproval: Int, Comparable, Hashable, Codable, Sendable {
     }
 
     /// Addresses that open the system's settings or a terminal.
-    private static let systemSchemes: Set<String> = ["x-apple.systempreferences", "ssh", "telnet"]
+    private static let systemSchemes: Set<String> = [
+        "x-apple.systempreferences", "ssh", "telnet", "shell", "search-ms", "ms-settings", "ms-windows-store", "ms-appinstaller",
+    ]
     private static let keyReasons: Set<SafetyReason> = [
         .permanentDelete, .massDelete, .catastrophicDestruction, .install, .shellReadOnly, .shellWrite, .shellNetwork, .remoteCodeExecution,
         .unresolvedEffectiveInput, .securityTampering, .passwordManager, .systemSettings, .credentialAutofill, .authenticationApproval,

@@ -30,6 +30,15 @@ public enum RiskClassifier {
             screenWasRead: screenWasRead
         )
 
+        // The button that a letter presses may be any of them, so it counts as the one that goes on.
+        if risk < .high, context.target.answersToALetter(step.action) {
+            let answer = DialogPurpose.ofReturn(context.target)?.risk
+                ?? (PermanentErasure.isAFormatWindow(context.target) ? (.high, [.permanentDelete])
+                    : isInstaller(context.target.app, window: context.target.windowTitle) ? (.high, [.install]) : (.medium, [.submit]))
+            risk = max(risk, answer.0)
+            reasons += answer.1
+        }
+
         // A click on something that says it is disabled is no reason to ask: rows and texts of a sidebar often say so and
         // take the click, and a greyed button refuses it (`ScreenElement.refusesClicks`), so the model tries another way.
         let isClick: Bool = {
@@ -194,9 +203,11 @@ public enum RiskClassifier {
 
     /// Whether `app` installs software: the installer of the Mac, where a package opens, one that says "installer" in its name
     /// or identifier, or one whose name is the order itself ("Install Spotify"). "Audio MIDI Setup" and "Install Disk Creator" are
-    /// none.
-    static func isInstaller(_ app: AppRef?) -> Bool {
+    /// none. On Windows, whose installers are programs like any other, by the name of the file, and by `window` when it runs from where
+    /// it was downloaded or unpacked.
+    static func isInstaller(_ app: AppRef?, window: String? = nil) -> Bool {
         guard let app else { return false }
+        if let bundle = normalizedBundleIdentifier(app.bundleID), isInstallerOfWindows(bundle, window: window) { return true }
         if let bundle = normalizedBundleIdentifier(app.bundleID),
            installerBundleIdentifiers.contains(bundle) || bundle.hasPrefix("com.apple.installassistant") || bundle.split(separator: ".").contains(where: {
                $0.hasPrefix("installer") || $0.hasSuffix("installer") && !$0.hasSuffix("uninstaller")
@@ -206,11 +217,23 @@ public enum RiskClassifier {
         return name.count > 1 && ["install", "instalar"].contains(name[0]) && name != ["install", "disk", "creator"]
     }
 
+    /// The installer of the system, one that says so in its name ("ChromeSetup", "unins000"), one that unpacked itself as a `.tmp`, and one called
+    /// only by what it installs, which says it in its window ("Instalação do VLC").
+    private static func isInstallerOfWindows(_ identifier: String, window: String? = nil) -> Bool {
+        guard identifier.contains("\\") || identifier.hasSuffix(".exe"), let name = KnownApplications.executableName(identifier) else { return false }
+        if ["msiexec", "appinstaller", "wusa", "au_", "un_a"].contains(name) || name.hasSuffix(".tmp")
+            || ["setup", "install", "unins"].contains(where: name.contains) { return true }
+        guard ["\\downloads\\", "\\temp\\"].contains(where: identifier.contains), let window else { return false }
+        return !Set(RequestIntent.words(SafetyTextAnalysis.normalized(window))).isDisjoint(with: [
+            "setup", "installer", "installation", "install", "instalador", "instalacao", "instalar", "assistente", "wizard",
+        ])
+    }
+
     /// Whether pressing what is in `target` may take an installation further. The application decides, not the word on the
     /// button: "Continuar" and "Concordo" lead to the same place as "Instalar". Going back, giving up or printing the license
     /// installs nothing, choosing something in a list waits for a button, and the package goes to the Trash by the rule of it.
     static func advancesAnInstaller(_ target: TargetContext) -> Bool {
-        guard isInstaller(target.app) else { return false }
+        guard isInstaller(target.app, window: target.windowTitle) else { return false }
         guard let element = target.element else { return true }
         guard !choosing.contains(element.role), element.subrole != "AXCloseButton",
               !DeletionByOtherWords.isCommand(element) else { return false }
@@ -239,7 +262,7 @@ public enum RiskClassifier {
             if KnownApplications.isPasswordManager(candidateBundleID) {
                 return (.high, [.passwordManager])
             }
-            if installerBundleIdentifiers.contains(candidateBundleID) {
+            if installerBundleIdentifiers.contains(candidateBundleID) || isInstallerOfWindows(candidateBundleID) {
                 return (.high, [.install])
             }
         }
@@ -269,7 +292,7 @@ public enum RiskClassifier {
 
     /// Whether `application` is an installer or one of those tools: what is pressed in it is no ordinary button.
     static func changesTheSystem(_ application: String?) -> Bool {
-        normalizedBundleIdentifier(application).map { installerBundleIdentifiers.contains($0) || isSystemTool($0) } ?? false
+        normalizedBundleIdentifier(application).map { installerBundleIdentifiers.contains($0) || isInstallerOfWindows($0) || isSystemTool($0) } ?? false
     }
 
     private static func isSystemTool(_ bundle: String) -> Bool {
@@ -359,7 +382,7 @@ public enum RiskClassifier {
             return (.low, [])
         }
         if url.scheme?.lowercased() == "file" {
-            if SafetyTextAnalysis.isExecutableFileURL(url) || context.target.sensitiveFlows.contains(.installation) {
+            if SafetyTextAnalysis.isExecutableFileURL(url, on: context.target.system) || context.target.sensitiveFlows.contains(.installation) {
                 return (.high, [.install])
             }
             return (.low, [])
@@ -398,12 +421,12 @@ public enum RiskClassifier {
               !SafetyTextAnalysis.normalizedShell(command).isEmpty else {
             return (.high, [.unresolvedEffectiveInput])
         }
-        return classifyShellCommand(command, policy: policy)
+        return classifyShellCommand(command, policy: policy, on: context.target.system)
     }
 
     /// Classifies one complete shell command line.
-    static func classifyShellCommand(_ command: String, policy: SafetyPolicy) -> (RiskLevel, [SafetyReason]) {
-        let blocked = AbsoluteBlockDetector.shellAbsoluteBlockReasons(command)
+    static func classifyShellCommand(_ command: String, policy: SafetyPolicy, on system: HostSystem = .current) -> (RiskLevel, [SafetyReason]) {
+        let blocked = AbsoluteBlockDetector.shellAbsoluteBlockReasons(command, on: system)
         guard blocked.isEmpty else { return (.blocked, blocked) }
 
         if SafetyTextAnalysis.isSimpleReadOnlyShellCommand(command, allowlist: policy.readOnlyShellAllowlist) {
@@ -576,7 +599,8 @@ public enum RiskClassifier {
         }
         if case .press = step.action, let purpose = DialogPurpose.ofReturn(context.target) { return purpose.risk }
         // Return presses the default button of the window, whatever has the focus.
-        if isInstaller(context.target.app) { return (.high, [.install]) }
+        if isInstaller(context.target.app, window: context.target.windowTitle) { return (.high, [.install]) }
+        if PermanentErasure.isAFormatWindow(context.target) { return (.high, [.permanentDelete]) }
         let flows = context.target.sensitiveFlows
         if flows.contains(.messaging) {
             return (.high, [.send])
@@ -705,7 +729,7 @@ public enum RiskClassifier {
             "apagar dados", "apagar os dados", "apagar todos os dados", "excluir dados", "excluir os dados", "excluir todos os dados",
             "delete data", "delete all data", "erase data", "erase all data", "erase all content",
             "clear browsing data",
-        ]) {
+        ]) || context.target.system == .windows && containsAny(text, ["permanently delete"]) {
             return (.high, [.permanentDelete])
         }
 

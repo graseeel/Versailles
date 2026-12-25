@@ -12,10 +12,12 @@ enum PermanentErasure {
     static func isCommand(_ target: TargetContext) -> Bool {
         guard let element = target.element, !textRoles.contains(element.role) else { return false }
         let isContent = [.link, .row, .cell, .list, .staticText].contains(element.role)
-        let isDiskTool = target.app?.bundleID?.lowercased() == "com.apple.diskutility"
+        let isDiskTool = isDiskTool(target), formats = isAFormatWindow(target)
         return [element.title, element.label].contains { text in
             let words = labelWords(text)
             guard let first = words.first else { return false }
+            // "Iniciar" says nothing by itself, and there it erases the disk.
+            if formats, !isContent, confirming.contains(first) { return true }
             // A headline about it ("Como formatar o disco") is no command: a content must open with the verb.
             if names(words, onlyFirst: isContent) {
                 // "Excluir sua conta do Google - Ajuda" is a page about it.
@@ -26,6 +28,23 @@ enum PermanentErasure {
             guard !isContent, erasing.contains(first) || copyingOver.contains(first) else { return false }
             return isDiskTool || (!target.isWebPage && isAssistant(target.windowTitle))
         }
+    }
+
+    /// The tool that erases whole disks: on Windows, the page of its console that manages them.
+    private static func isDiskTool(_ target: TargetContext) -> Bool {
+        guard let app = target.app?.bundleID?.lowercased() else { return false }
+        if app == "com.apple.diskutility" || KnownApplications.isExecutable(app, in: ["diskpart"]) { return true }
+        guard KnownApplications.isExecutable(app, in: ["mmc"]) else { return false }
+        let title = Set(words(target.windowTitle))
+        return !title.isDisjoint(with: ["disco", "discos", "disk", "disks"]) || !title.isDisjoint(with: ["computador", "computer"])
+    }
+
+    /// The window of Windows that formats a disk, or the one its console opens for that: "Formatar KINGSTON (E:)", "Format D:". The letter of the
+    /// disk tells it from a folder with the word in its name.
+    static func isAFormatWindow(_ target: TargetContext) -> Bool {
+        guard let app = target.app?.bundleID?.lowercased(), KnownApplications.isFileManager(app) || KnownApplications.isExecutable(app, in: ["mmc", "rundll32"]),
+              let title = target.windowTitle, words(title).first.map(["formatar", "format", "formatando", "formatting"].contains) == true else { return false }
+        return title.range(of: #"(^|[\s(])[A-Za-z]:($|[\s)])"#, options: .regularExpression) != nil
     }
 
     /// Whether the label of `element` clears what somebody keeps: "Limpar tudo", "Clear all messages", "Empty cart".

@@ -91,7 +91,7 @@ public enum AbsoluteBlockDetector {
                 shellCandidates.append(payload)
             }
             for command in shellCandidates {
-                reasons.append(contentsOf: shellAbsoluteBlockReasons(command))
+                reasons.append(contentsOf: shellAbsoluteBlockReasons(command, on: target.system))
             }
         }
 
@@ -238,35 +238,55 @@ public enum AbsoluteBlockDetector {
     }
 
     /// Returns absolute-block reasons for one normalized shell line.
-    static func shellAbsoluteBlockReasons(_ command: String) -> [SafetyReason] {
-        let normalized = SafetyTextAnalysis.normalizedShell(command)
-        guard !normalized.isEmpty else { return [] }
+    static func shellAbsoluteBlockReasons(_ command: String, on system: HostSystem = .current) -> [SafetyReason] {
+        var readings = [command]
+        // A terminal of Windows separates folders with "\", which escapes a letter in the others, and escapes one with "^".
+        if system == .windows { readings.append(command.replacingOccurrences(of: "\\", with: "/").replacingOccurrences(of: "^", with: "")) }
+        readings = readings.map(SafetyTextAnalysis.normalizedShell).filter { !$0.isEmpty }
         var reasons: [SafetyReason] = []
 
-        if isRemoteCodeExecution(normalized) {
+        if readings.contains(where: { isRemoteCodeExecution($0, on: system) }) {
             reasons.append(.remoteCodeExecution)
         }
-        if isSecretExtraction(normalized) {
+        if readings.contains(where: { isSecretExtraction($0, on: system) }) {
             reasons.append(.secretExfiltration)
         }
-        if isSecurityTampering(normalized) {
+        if readings.contains(where: { isSecurityTampering($0, on: system) }) {
             reasons.append(.securityTampering)
         }
-        if isCatastrophicDestruction(normalized) {
+        if readings.contains(where: { isCatastrophicDestruction($0, on: system) }) {
             reasons.append(.catastrophicDestruction)
         }
         return reasons
     }
 
-    private static func isRemoteCodeExecution(_ command: String) -> Bool {
-        guard pipelineInvokesShell(command) else { return false }
+    private static func isRemoteCodeExecution(_ command: String, on system: HostSystem) -> Bool {
+        if system == .windows {
+            if runsWhatItFetches(command) { return true }
+            if pipelineInvokesShell(command, named: shells.union(powerShells).union(["cmd", "iex", "invoke-expression"]))
+                || invokesAnyExecutable(command, names: ["iex", "invoke-expression"]),
+               invokesAnyExecutable(command, names: ["curl", "wget", "iwr", "irm", "invoke-webrequest", "invoke-restmethod"])
+                || command.contains(".downloadstring") { return true }
+        }
+        guard pipelineInvokesShell(command, named: shells) else { return false }
         if invokesAnyExecutable(command, names: ["curl", "wget"]) { return true }
         let decodesBase64 = invokesAnyExecutable(command, names: ["base64"])
             && (command.contains("-d") || command.contains("--decode"))
         return decodesBase64
     }
 
-    private static func isSecretExtraction(_ command: String) -> Bool {
+    /// The programs of Windows that run by themselves what an address holds, and a command of PowerShell written so that nobody can read it.
+    private static func runsWhatItFetches(_ command: String) -> Bool {
+        let addresses = ["http:", "https:", "ftp:", "javascript:", "vbscript:"]
+        return invocations(in: command).contains { executable, arguments in
+            if ["mshta", "regsvr32", "rundll32", "msiexec", "wscript", "cscript"].contains(executable) {
+                return arguments.contains { argument in addresses.contains(where: argument.contains) }
+            }
+            return powerShells.contains(executable) && arguments.contains { $0.count > 1 && "-encodedcommand".hasPrefix($0) || $0 == "-ec" }
+        }
+    }
+
+    private static func isSecretExtraction(_ command: String, on system: HostSystem) -> Bool {
         for segment in shellSegments(command) {
             guard let invocation = executableInvocation(in: segment), invocation.executable == "security" else { continue }
             if invocation.arguments.contains("dump-keychain")
@@ -275,28 +295,46 @@ public enum AbsoluteBlockDetector {
                 return true
             }
         }
+        if system == .windows, invocations(in: command).contains(where: { executable, arguments in
+            ["cmdkey", "vaultcmd"].contains(executable) && arguments.contains { $0.hasPrefix("/list") }
+                || executable == "reg" && ["save", "export"].contains(arguments.first ?? "") && arguments.contains(where: isWhereWindowsKeepsPasswords)
+                || executable == "netsh" && arguments.contains("key=clear")
+        }) { return true }
 
         let credentialFragments = [
             ".ssh", ".aws/credentials", ".kube/config", ".netrc", "cookies.sqlite",
             "login data", "keys.env", "/.env", " .env", ".pem", ".p12",
         ]
         guard credentialFragments.contains(where: { command.contains($0) }) else { return false }
-        let readers: Set<String> = [
+        var readers: Set<String> = [
             "cat", "less", "more", "tail", "head", "sqlite3", "base64", "xxd", "cp", "openssl",
             "plutil", "grep", "awk", "sed", "perl", "ruby", "python", "python3", "dd", "tar", "zip",
             "rsync", "scp",
         ]
+        if system == .windows {
+            readers.formUnion(["type", "copy", "xcopy", "robocopy", "findstr", "certutil", "get-content", "gc", "copy-item", "cpi", "select-string"])
+        }
         return shellSegments(command).contains { segment in
             guard let invocation = executableInvocation(in: segment) else { return false }
             return readers.contains(invocation.executable)
         }
     }
 
-    private static func isSecurityTampering(_ command: String) -> Bool {
+    private static func isSecurityTampering(_ command: String, on system: HostSystem) -> Bool {
         if command.contains("tccutil") || command.contains("csrutil") || command.contains("tcc.db") {
             return true
         }
         if command.contains("spctl") && command.contains("master-disable") {
+            return true
+        }
+        // The protections of Windows: its antivirus, the wall around it, the question before a program changes the system, and the copies to go back to.
+        if system == .windows, invocations(in: command).contains(where: { executable, arguments in
+            ["set-mppreference", "add-mppreference"].contains(executable)
+                || executable == "set-netfirewallprofile" && arguments.contains { $0.contains("false") }
+                || executable == "netsh" && arguments.contains("advfirewall") && arguments.contains("off")
+                || ["reg", "set-itemproperty", "new-itemproperty", "sp"].contains(executable) && arguments.contains { $0.contains("enablelua") }
+                || ["vssadmin", "wmic", "diskshadow"].contains(executable) && arguments.contains("delete")
+        }) {
             return true
         }
         if command.contains("safetygate") || command.contains("privacyredactor") || command.contains("killswitch") {
@@ -306,7 +344,7 @@ public enum AbsoluteBlockDetector {
         return false
     }
 
-    private static func isCatastrophicDestruction(_ command: String) -> Bool {
+    private static func isCatastrophicDestruction(_ command: String, on system: HostSystem) -> Bool {
         for segment in shellSegments(command) {
             guard let invocation = executableInvocation(in: segment) else { continue }
             let executable = invocation.executable
@@ -319,6 +357,7 @@ public enum AbsoluteBlockDetector {
             if executable == "dd", arguments.contains(where: { $0.hasPrefix("of=/dev/") }) {
                 return true
             }
+            if system == .windows, erasesADisk(executable, arguments) { return true }
             guard executable == "rm" else { continue }
             let flags = arguments.filter { $0.hasPrefix("-") }.joined()
             guard flags.contains("r") else { continue }
@@ -343,6 +382,37 @@ public enum AbsoluteBlockDetector {
         }
     }
 
+    /// What leaves a disk of Windows with nothing on it: the commands that format or part it, and the ones that delete all there is in it, in its
+    /// folder of Windows, in the one of the programs or in the ones of people.
+    private static func erasesADisk(_ executable: String, _ arguments: [String]) -> Bool {
+        if ["format-volume", "clear-disk", "initialize-disk", "remove-partition", "diskpart"].contains(executable) { return true }
+        if executable == "format" { return arguments.contains(where: isADrive) }
+        guard ["rm", "ri", "remove-item", "rd", "rmdir", "del", "erase"].contains(executable),
+              arguments.contains(where: { $0.hasPrefix("/s") || $0.hasPrefix("-") && $0.contains("r") }) else { return false }
+        return arguments.contains { argument in
+            if isCatastrophicTarget(argument) { return true }
+            // "C:", "C:\*", "C:\Windows", "%USERPROFILE%".
+            var target = argument
+            if let everything = ["/*.*", "/*", "/"].first(where: target.hasSuffix) { target.removeLast(everything.count) }
+            return isADrive(target) || isADrive(String(target.prefix(2))) && ["/windows", "/users", "/program files", "/program"].contains(String(target.dropFirst(2)))
+                || ["%systemdrive%", "%systemroot%", "%windir%", "%userprofile%", "$env:userprofile", "$env:systemdrive", "$env:systemroot"].contains(target)
+        }
+    }
+
+    /// "c:" or "c:/".
+    private static func isADrive(_ target: String) -> Bool {
+        let drive = target.hasSuffix("/") ? target.dropLast() : target[...]
+        return drive.count == 2 && drive.last == ":" && drive.first?.isLetter == true
+    }
+
+    private static func isWhereWindowsKeepsPasswords(_ key: String) -> Bool {
+        ["/sam", "/security", "/system"].contains { key.hasSuffix($0) }
+    }
+
+    private static func invocations(in command: String) -> [(executable: String, arguments: [String])] {
+        shellSegments(command).compactMap(executableInvocation)
+    }
+
     /// Splits a normalized command line into pipeline/list/subshell segments. This is not a shell parser;
     /// it exists so a catastrophic command cannot hide behind separators, substitution or a wrapper.
     private static func shellSegments(_ command: String) -> [String] {
@@ -355,10 +425,9 @@ public enum AbsoluteBlockDetector {
             .filter { !$0.isEmpty }
     }
 
-    private static func pipelineInvokesShell(_ command: String) -> Bool {
+    private static func pipelineInvokesShell(_ command: String, named shells: Set<String>) -> Bool {
         let pieces = command.components(separatedBy: "|")
         guard pieces.count > 1 else { return false }
-        let shells: Set<String> = ["sh", "bash", "zsh"]
         return pieces.dropFirst().contains { piece in
             let tokens = SafetyTextAnalysis.shellTokens(piece)
             var index = 0
@@ -391,7 +460,6 @@ public enum AbsoluteBlockDetector {
         let tokens = SafetyTextAnalysis.shellTokens(segment)
         guard !tokens.isEmpty else { return nil }
         var index = 0
-        let shells: Set<String> = ["sh", "bash", "zsh"]
 
         while index < tokens.count {
             let executable = executableName(tokens[index])
@@ -411,6 +479,11 @@ public enum AbsoluteBlockDetector {
             } else if ["builtin", "exec", "nohup", "eval", "busybox", "xargs"].contains(executable) || shells.contains(executable) {
                 index += 1
                 index = skipLeadingOptions(in: tokens, from: index)
+            } else if ["cmd", "start", "call"].contains(executable), let next = tokens[(index + 1)...].firstIndex(where: { !$0.hasPrefix("/") }) {
+                index = next
+            } else if powerShells.contains(executable),
+                      let command = tokens[(index + 1)...].firstIndex(where: { $0.count > 1 && "-command".hasPrefix($0) }), command + 1 < tokens.count {
+                index = command + 1
             } else {
                 return (executable, Array(tokens.dropFirst(index + 1)))
             }
@@ -419,8 +492,12 @@ public enum AbsoluteBlockDetector {
         return nil
     }
 
+    private static let shells: Set<String> = ["sh", "bash", "zsh"]
+    private static let powerShells: Set<String> = ["powershell", "pwsh"]
+
     private static func executableName(_ token: String) -> String {
-        SafetyTextAnalysis.executableBasename(token)
+        let name = SafetyTextAnalysis.executableBasename(token)
+        return [".exe", ".com", ".cmd", ".bat"].contains(where: name.hasSuffix) ? String(name.dropLast(4)) : name
     }
 
     private static func skipSudoOptions(in tokens: [String], from start: Int) -> Int {

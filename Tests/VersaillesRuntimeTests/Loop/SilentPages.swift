@@ -25,6 +25,12 @@ final class SilentPages: @unchecked Sendable {
         var isDead = false
         /// Something else is shown first, with a button to skip it and none to pause.
         var hasAnAdvertisement = false
+        /// Another video, beside it, plays by itself.
+        var hasAnotherBeside = false
+        /// The seconds the page takes to draw its player.
+        var isDrawnAfter = 0
+        /// The videos of the posts show no buttons, wherever the pointer is.
+        var hidesControls = false
     }
 
     static let app = AppRef(bundleID: "com.example.browser", name: "Navegador", pid: 7)
@@ -42,6 +48,7 @@ final class SilentPages: @unchecked Sendable {
     private let player: Player
     private var page: Page
     private var playing: (since: ContinuousClock.Instant, post: Int?)?
+    private var opened: ContinuousClock.Instant?
     private var generation: UInt64 = 1
 
     init(_ page: Page, _ player: Player = Player(), time: ManualTimeSource, playing post: Int? = nil) {
@@ -73,6 +80,7 @@ final class SilentPages: @unchecked Sendable {
         guard !player.isDead else { return }
         if let video = Self.videos.first(where: { $0.id == id }) {
             page = .player(video.title)
+            opened = time.source.now()
             playing = player.playsAtOnce ? (time.source.now(), nil) : nil
         } else if let post = Self.people.firstIndex(where: { "p" + $0.0 == id }) {
             playing = playing?.post == post ? nil : (time.source.now(), post)
@@ -105,6 +113,11 @@ final class SilentPages: @unchecked Sendable {
         case let .player(name):
             if player.opensHere { elements += Self.cards() } else { (title, address) = (name + " - Teste vídeos", 2) }
             elements.append(Self.element("e30", .staticText, name, Rect(x: 100, y: 660, width: 800, height: 40)))
+            guard opened.map({ $0.duration(to: time.source.now()) >= .seconds(player.isDrawnAfter) }) ?? true else { break }
+            if player.hasAnotherBeside {
+                elements.append(Self.element("e38", .group, "Player de vídeo", Rect(x: 100, y: 140, width: 800, height: 450)))
+                elements.append(Self.element("e39", .button, "Pausar", Rect(x: 1_000, y: 260, width: 30, height: 26)))
+            }
             if player.hasAnAdvertisement {
                 elements.append(Self.element("e36", .staticText, "Anúncio 0:0\(max(0, 9 - second))", Rect(x: 120, y: 540, width: 120, height: 20)))
                 elements.append(Self.element("e37", .button, "Pular anúncio", Rect(x: 760, y: 530, width: 130, height: 36)))
@@ -119,6 +132,10 @@ final class SilentPages: @unchecked Sendable {
                 elements.append(Self.element("a" + person.0, .group, person.1, Rect(x: 300, y: top, width: 500, height: 250), raw: "AXGroup", subrole: "AXDocumentArticle"))
                 elements.append(Self.element("n" + person.0, .link, person.1, Rect(x: 310, y: top + 5, width: 120, height: 20), parent: "a" + person.0))
                 elements.append(Self.element("t" + person.0, .staticText, person.2, Rect(x: 310, y: top + 30, width: 400, height: 20), parent: "a" + person.0))
+                if player.hidesControls {
+                    elements.append(Self.element("v" + person.0, .group, "Player de vídeo", Rect(x: 310, y: top + 55, width: 320, height: 180), parent: "a" + person.0))
+                    continue
+                }
                 let isOn = playing?.post == index
                 elements += controls("p" + person.0, playing: isOn, at: Rect(x: 310, y: top + 55, width: 480, height: 160), parent: "a" + person.0)
             }
@@ -210,10 +227,10 @@ extension SilentPages {
     static let elsewhere = step(.openURL(URL(string: "https://www.example.com/search?q=Teste+v%C3%ADdeos")!))
 
     /// `answers`: what the model writes each time it is asked; the last one again and again. `asks`: the steps a person is asked about.
-    /// `shown`: the video the application finds by its name and presses by itself, before any model.
+    /// `shown`: the video the application finds by its name and presses by itself, before any model. `after`: what was said and answered just before.
     static func run(
         _ request: String, on page: Page, _ player: Player = Player(), answers: [[PlannedStep]], sound: Bool? = false, playing post: Int? = nil, shown: String? = nil,
-        asks: @escaping @Sendable (ActionStep) -> Bool = { _ in false }
+        after: RecentConversation.Exchange? = nil, asks: @escaping @Sendable (ActionStep) -> Bool = { _ in false }
     ) async -> SilentTurn {
         let time = ManualTimeSource(), pages = SilentPages(page, player, time: time, playing: post), notes = Notes()
         let router = FakeTurnRouter(
@@ -233,13 +250,20 @@ extension SilentPages {
             guard asks(step) else { return .allow }
             return .confirm(request: ConfirmationRequest(id: UUID(), summary: "Clicar?", risk: .medium, step: step, expiresAt: Date().addingTimeInterval(600)))
         }
+        let recent = RecentRequest()
+        if let after { recent.conversation.note(after, at: time.source.now()) }
         let harness = LoopTestHarness(
             time: time, observer: FakeObserver(snapshot: pages.reading().snapshot, reobserveHandler: { _, _ in pages.reading() }), router: router, gate: gate,
-            executor: executor, overlay: LoopFakeOverlay(confirmationBehavior: .deny()), diagnostics: { notes.add($0) }, mediaPlayback: Sound(sound))
+            executor: executor, overlay: LoopFakeOverlay(confirmationBehavior: .deny()), diagnostics: { notes.add($0) }, mediaPlayback: Sound(sound),
+            recentRequest: recent)
+        // Time goes on only to the next wait of the request, once nothing else is left to run: a slow machine changes nothing.
         let clock = Task {
+            var wake: Duration?, turns = 0
             while !Task.isCancelled {
                 try? await Task.sleep(for: .milliseconds(1))
-                time.advance(by: .milliseconds(20))
+                let next = time.nextWake
+                (wake, turns) = (next, next == wake ? turns + 1 : 0)
+                if turns >= 8, time.advanceToNextWake(within: .seconds(5)) { (wake, turns) = (nil, 0) }
             }
         }
         let began = time.source.now()

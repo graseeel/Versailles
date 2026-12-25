@@ -82,7 +82,8 @@ struct UiEngine {
     std::string confirmRisk;
     std::string confirmHint;
     std::string confirmInvitation;
-    double confirmDeadline = 0; // dobra::seconds()
+    double confirmReady = 0;    // dobra::seconds(): nobody has read it before
+    double confirmDeadline = 0; // the same clock
     std::atomic<float> audioLevel{0.0f};
     std::mutex pillRectMutex;
     RECT pillScreenRect{};
@@ -91,6 +92,7 @@ struct UiEngine {
     RECT pillDenyRectLocal{};
     RECT pillStopRectLocal{};
     int pillHoverButton = 0; // 0=none, 1=stop, 2=approve, 3=deny
+    int pillPressed = 0;     // the button of the question that the person's hand holds down
     std::atomic<bool> pillVisible{false};
     bool pillOnScreen = false;  // also while it leaves
     int pillDrawnState = 0;
@@ -670,7 +672,7 @@ void renderPill(UiEngine* e) {
         // The visible card where it comes to rest, without its shadow.
         e->pillScreenRect = {x + left, y + top, x + left + layout.width, y + top + layout.height};
         // Nothing can be pressed before it can be read.
-        const bool ready = !motion.closing && frame.content >= 0.99;
+        const bool ready = !motion.closing && frame.content >= 0.99 && (e->pillState != 4 || now >= e->confirmReady);
         const auto local = [&](const RECT& rc) {
             return ready ? RECT{left + rc.left, top + rc.top, left + rc.right, top + rc.bottom} : RECT{};
         };
@@ -1327,6 +1329,21 @@ LRESULT CALLBACK invocationBarProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lP
 // Window procedures
 // ---------------------------------------------------------------------------
 
+// The message under way came from a mouse, a finger or a pen of this computer. What a program makes up says that it was
+// injected, or says nothing.
+bool fromTheHand() {
+    INPUT_MESSAGE_SOURCE source{};
+    return GetCurrentInputMessageSource(&source) && source.originId == IMO_HARDWARE;
+}
+
+// As `pillHoverButton`.
+int pillButtonAt(UiEngine* e, LPARAM at) {
+    const POINT point{GET_X_LPARAM(at), GET_Y_LPARAM(at)};
+    std::lock_guard<std::mutex> lock(e->pillRectMutex);
+    return PtInRect(&e->pillApproveRectLocal, point) ? 2 : PtInRect(&e->pillDenyRectLocal, point) ? 3
+        : PtInRect(&e->pillStopRectLocal, point) ? 1 : 0;
+}
+
 LRESULT CALLBACK pillProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lParam) {
     UiEngine* e = g_engine;
     switch (msg) {
@@ -1334,17 +1351,8 @@ LRESULT CALLBACK pillProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lParam) {
         return MA_NOACTIVATE;
     case WM_MOUSEMOVE: {
         if (!e) break;
-        int x = GET_X_LPARAM(lParam), y = GET_Y_LPARAM(lParam);
-        int hit = 0;
-        {
-            std::lock_guard<std::mutex> lock(e->pillRectMutex);
-            auto inside = [&](const RECT& rc) {
-                return rc.left > 0 && x >= rc.left && x < rc.right && y >= rc.top && y < rc.bottom;
-            };
-            if (inside(e->pillApproveRectLocal)) hit = 2;
-            else if (inside(e->pillDenyRectLocal)) hit = 3;
-            else if (inside(e->pillStopRectLocal)) hit = 1;
-        }
+        const int hit = pillButtonAt(e, lParam);
+        if (hit != e->pillPressed) e->pillPressed = 0;
         if (hit != e->pillHoverButton) {
             e->pillHoverButton = hit;
             renderPill(e);
@@ -1367,31 +1375,37 @@ LRESULT CALLBACK pillProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lParam) {
         break;
     case WM_LBUTTONDOWN: {
         if (!e) break;
-        int x = GET_X_LPARAM(lParam), y = GET_Y_LPARAM(lParam);
-        {
-            std::lock_guard<std::mutex> lock(e->pillRectMutex);
-            auto inside = [&](const RECT& rc) {
-                return rc.left > 0 && x >= rc.left && x < rc.right && y >= rc.top && y < rc.bottom;
-            };
-            if (inside(e->pillApproveRectLocal)) {
-                fireAction(e, 2, e->confirmId.c_str());
-                postCommand(e, [e] { hidePill(e); });
-                return 0;
+        const int button = pillButtonAt(e, lParam);
+        if (button >= 2) {
+            // As on the Mac, only the person's hand answers a question: pressed and released on the same button.
+            if (fromTheHand()) {
+                e->pillPressed = button;
+                SetCapture(hwnd);
             }
-            if (inside(e->pillDenyRectLocal)) {
-                fireAction(e, 3, e->confirmId.c_str());
-                postCommand(e, [e] { hidePill(e); });
-                return 0;
-            }
-            if (inside(e->pillStopRectLocal) && e->pillState < 6) {
-                fireAction(e, 1, "");
-                return 0;
-            }
+        } else if (button == 1 && e->pillState < 6) {
+            fireAction(e, 1, "");
+        } else if (e->pillState >= 6) {
+            hidePill(e); // a click takes a failure or a notice away before its time
         }
-        // A click takes a failure or a notice away before its time.
-        if (e->pillState >= 6) hidePill(e);
         return 0;
     }
+    case WM_LBUTTONUP: {
+        if (!e || !e->pillPressed) return 0;
+        const int button = e->pillPressed;
+        e->pillPressed = 0;
+        ReleaseCapture();
+        if (!fromTheHand() || pillButtonAt(e, lParam) != button) return 0;
+        const std::string answered = e->confirmId;
+        fireAction(e, button, answered.c_str());
+        // The next question may already be there.
+        postCommand(e, [e, answered] {
+            if (e->confirmId == answered) hidePill(e);
+        });
+        return 0;
+    }
+    case WM_CAPTURECHANGED:
+        if (e) e->pillPressed = 0;
+        return 0;
     case WM_TIMER:
         if (wParam == IDT_INPUT_BACK && e) {
             KillTimer(hwnd, IDT_INPUT_BACK);
@@ -1854,6 +1868,9 @@ void versailles_win_ui_overlay_confirm(void* handle, const char* request_id_utf8
         e->pillHolding = false;
         KillTimer(e->pillHwnd, IDT_PILL_READ);
         hideAnswer(e);
+        // A press on what was there before answers nothing, and as on the Mac neither does a click that was on its way.
+        e->pillPressed = 0;
+        e->confirmReady = dobra::seconds() + 0.85;
         e->confirmDeadline = dobra::seconds() + (timeout_seconds > 0 ? timeout_seconds : 30);
         e->pillState = 4;
         showPill(e);

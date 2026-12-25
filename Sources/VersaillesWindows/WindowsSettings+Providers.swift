@@ -97,6 +97,8 @@ extension WindowsSettings {
             await enableGeminiForWriting()
         case "provider.localOnly":
             await setLocalOnly(value == "1")
+        case "provider.edit.otherUse":
+            await turnOnOtherUse()
         case "provider.edit.enabled":
             editCurrent { $0.entry.enabled = value == "1" }
         case "provider.edit.model":
@@ -165,6 +167,8 @@ extension WindowsSettings {
             }
         case "provider.new.save":
             await submitNew()
+        case "provider.new.testKey":
+            await testOpenCodeKeyForNew()
         default:
             if let suffix = id.dropPrefix("provider.edit:") {
                 await openProviderEditor(ProviderID(rawValue: suffix))
@@ -479,17 +483,35 @@ extension WindowsSettings {
     }
 
     private func turnOnDecision(of service: SharedKeyService) async {
+        if let error = await turnOn(.decision, of: service) {
+            provider.notice = .init(tone: .bad, message: error)
+        } else {
+            provider.notice = .init(tone: .ok, message: text("Configurações do provedor salvas.", "Provider settings saved."))
+        }
+    }
+
+    /// Saves the other use of this entry's shared key, with a model the account has.
+    private func turnOnOtherUse() async {
+        guard case let .edit(state) = provider.mode,
+              let service = state.entry.sharedKeyService,
+              let use = SharedKeyService.Use.allCases.first(where: { $0.group == state.entry.functionGroup }) else { return }
+        let error = await turnOn(use.other, of: service, withKeyOf: state.original)
+        if case var .edit(current) = provider.mode, current.original.id == state.entry.id {
+            current.feedback = .init(tone: error == nil ? .ok : .bad,
+                                     message: error ?? text("Configurações do provedor salvas.", "Provider settings saved."))
+            provider.mode = .edit(current)
+        }
+    }
+
+    /// The entry of one use of a shared key, saved with the key already kept. Nil error message on success.
+    private func turnOn(_ use: SharedKeyService.Use, of service: SharedKeyService, withKeyOf chosen: ConfiguredProvider? = nil) async -> String? {
         do {
-            let entry = try await editing.working(.decision, of: service)
-            if let error = await saveEntries([entry], key: nil) {
-                provider.notice = .init(tone: .bad, message: error)
-            } else {
-                provider.notice = .init(tone: .ok, message: text("Configurações do provedor salvas.", "Provider settings saved."))
-            }
+            let entry = try await editing.working(use, of: service, withKeyOf: chosen)
+            return await saveEntries([entry], key: nil)
         } catch let error as UnsuitableModel {
-            provider.notice = .init(tone: .bad, message: error.message(preferredLanguages: languages))
+            return error.message(preferredLanguages: languages)
         } catch {
-            provider.notice = .init(tone: .bad, message: notSaved)
+            return notSaved
         }
     }
 
@@ -706,6 +728,41 @@ extension WindowsSettings {
             provider.mode = .addKind(current)
             showChanges()
         }
+    }
+
+    /// Proves an OpenCode key at no cost, then sets the plan and the models by what the account has.
+    private func testOpenCodeKeyForNew() async {
+        guard case var .addKind(state) = provider.mode, var shared = state.shared,
+              shared.service == .openCode, !state.saving else { return }
+        let secret = shared.secret
+        if secret != nil && shared.key.count < OnboardingFlow.minimumAPIKeyLength {
+            state.feedback = .init(tone: .bad, message: shortKeyMessage)
+            provider.mode = .addKind(state)
+            return
+        }
+        state.saving = true
+        provider.mode = .addKind(state)
+        let probe = shared.entry(for: shared.uses[0], in: editing)
+        let (report, account) = await editing.openCodeTester(for: probe, key: secret).checkOpenCodeKey(probe)
+        guard case var .addKind(current) = provider.mode, current.kind == state.kind else { return }
+        current.saving = false
+        if report.isSuccess {
+            shared.take(account)
+            do {
+                if let models = await editing.openCodeModels(for: shared.entry(for: shared.uses[0], in: editing), key: secret) {
+                    try shared.take(models, in: editing)
+                }
+                shared.asked(about: shared.key, found: account != nil)
+                current.shared = shared
+                current.feedback = .init(tone: .ok, message: report.messagePtBR)
+            } catch let error as UnsuitableModel {
+                current.shared = shared
+                current.feedback = .init(tone: .bad, message: error.message(preferredLanguages: languages))
+            }
+        } else {
+            current.feedback = .init(tone: .bad, message: report.messagePtBR)
+        }
+        provider.mode = .addKind(current)
     }
 
     private func submitNew() async {
@@ -1117,6 +1174,24 @@ extension WindowsSettings {
                     ]
                 }
             }
+            if state.key.isEmpty, let service = entry.sharedKeyService,
+               let use = SharedKeyService.Use.allCases.first(where: { $0.group == entry.functionGroup }) {
+                let other = use.other
+                let alsoTitle = other == .decision
+                    ? text("Usar esta chave também para decidir", "Use this key for deciding too")
+                    : text("Usar esta chave também para escrever", "Use this key for writing too")
+                let sharedNote = other == .decision
+                    ? text("A mesma chave também serve para decidir.", "The same key also works for deciding.")
+                    : text("A mesma chave também serve para escrever.", "The same key also works for writing.")
+                if provider.configuration.missingUses(of: service).contains(other) {
+                    lines += [
+                        .row(other == .decision ? text("Usar para decidir", "Use for deciding") : text("Usar para escrever", "Use for writing"), ""),
+                        .button("provider.edit.otherUse", alsoTitle),
+                    ]
+                } else {
+                    lines.append(.note(sharedNote))
+                }
+            }
         }
 
         if let plan = entry.openCodePlan {
@@ -1234,7 +1309,8 @@ extension WindowsSettings {
             if shared.needsKey {
                 lines += [
                     .row(text("Chave de API", "API key"),
-                         text("Fica guardada no Gerenciador de Credenciais do Windows.", "Kept in the Windows Credential Manager.")),
+                         text("A chave só vai para \(shared.service.host). Fica guardada no Gerenciador de Credenciais do Windows.",
+                              "The key only goes to \(shared.service.host). Kept in the Windows Credential Manager.")),
                     .secret("provider.new.key", typed: !shared.key.isEmpty, hint: text("Cole sua chave de API", "Paste your API key")),
                 ]
                 if shared.keySaved {
@@ -1281,6 +1357,10 @@ extension WindowsSettings {
             }
             lines.append(.row(""))
             if let feedback = state.feedback { lines.append(.status(feedback.tone, feedback.message)) }
+            if shared.service == .openCode {
+                lines.append(.button("provider.new.testKey", text("Testar chave", "Test Key"),
+                                     enabled: !(shared.needsKey && shared.key.isEmpty) && !state.saving))
+            }
             lines.append(.button("provider.new.save", text("Salvar provedor", "Save Provider"), .main, enabled: shared.canSave && !state.saving))
             return lines
         }

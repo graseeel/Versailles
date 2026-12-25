@@ -33,7 +33,13 @@ private final class FakeNetwork: URLProtocol {
     private static let answers = OSAllocatedUnfairLock<[String: Answer]>(initialState: [:])
     private static let seen = OSAllocatedUnfairLock<[URLRequest]>(initialState: [])
 
-    static func set(_ url: String, _ answer: Answer) { answers.withLock { $0[url] = answer } }
+    private static let firsts = OSAllocatedUnfairLock<[String: @Sendable () -> Void]>(initialState: [:])
+
+    /// `first` runs when the address is asked for, before any byte of the answer.
+    static func set(_ url: String, _ answer: Answer, first: (@Sendable () -> Void)? = nil) {
+        answers.withLock { $0[url] = answer }
+        if let first { firsts.withLock { $0[url] = first } }
+    }
     static func requests(containing part: String) -> [URLRequest] {
         seen.withLock { $0.filter { $0.url?.absoluteString.contains(part) == true } }
     }
@@ -49,6 +55,7 @@ private final class FakeNetwork: URLProtocol {
             client?.urlProtocol(self, didFailWithError: URLError(.notConnectedToInternet))
             return
         }
+        Self.firsts.withLock { $0[url.absoluteString] }?()
         switch answer {
         case let .data(data, status, length):
             let headers = ["Content-Length": String(length ?? data.count)]
@@ -225,6 +232,18 @@ struct UpdateTransferTests {
         await #expect(throws: UpdateTransferError.foreignAddress) { try await download(image(), with: transfer) }
     }
 
+    #if canImport(CryptoKit)
+    /// An image may be as large as the limit allows: its digest is taken as it arrives, and the file is not read back.
+    @Test func theDigestIsTakenFromWhatArrivesAndNotFromTheFileReadBack() async throws {
+        let file = FileManager.default.temporaryDirectory.appending(path: "gone-" + id)
+        defer { try? FileManager.default.removeItem(at: file) }
+        FakeNetwork.set(address, .data(content)) { try? FileManager.default.removeItem(at: file) }
+        try await transfer.download(image(), to: file)
+        #expect(!FileManager.default.fileExists(atPath: file.path), "gone before the first byte: nothing could read it back")
+    }
+    #endif
+
+    #if !canImport(CryptoKit)
     @Test func sha256StreamsFilesAndReportsReadErrors() throws {
         let folder = FileManager.default.temporaryDirectory.appending(path: "digest-" + id)
         try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
@@ -245,4 +264,5 @@ struct UpdateTransferTests {
             }
         }
     }
+    #endif
 }

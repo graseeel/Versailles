@@ -1,12 +1,23 @@
-import CryptoKit
 import Foundation
+#if canImport(CryptoKit)
+import CryptoKit
+#endif
+#if canImport(FoundationNetworking)
+import FoundationNetworking
+#endif
+#if canImport(os)
 import os
+#endif
 import Testing
 import VersaillesRuntime
+#if canImport(VersaillesMac)
 @testable import VersaillesMac
+#else
+@testable import VersaillesWindows
+#endif
 
 /// Answers in place of the network. Each test has its own path, so they run side by side.
-private final class FakeNetwork: URLProtocol, @unchecked Sendable {
+private final class FakeNetwork: URLProtocol {
     enum Answer: Sendable { case data(Data, status: Int = 200, length: Int? = nil), redirect(String) }
 
     private static let answers = OSAllocatedUnfairLock<[String: Answer]>(initialState: [:])
@@ -22,7 +33,8 @@ private final class FakeNetwork: URLProtocol, @unchecked Sendable {
     override func stopLoading() {}
 
     override func startLoading() {
-        Self.seen.withLock { $0.append(request) }
+        let asked = request
+        Self.seen.withLock { $0.append(asked) }
         guard let url = request.url, let answer = Self.answers.withLock({ $0[url.absoluteString] }) else {
             client?.urlProtocol(self, didFailWithError: URLError(.notConnectedToInternet))
             return
@@ -50,7 +62,7 @@ struct UpdateTransferTests {
     private var storage: String { "https://objects.githubusercontent.com/\(id)" }
     private var transfer: UpdateTransfer { UpdateTransfer(source: .gitHub, protocols: [FakeNetwork.self]) }
 
-    private func sha256(_ data: Data) -> String { SHA256.hash(data: data).map { String(format: "%02x", $0) }.joined() }
+    private func sha256(_ data: Data) -> String { UpdateDigest.sha256(data) }
 
     private func image(size: Int? = nil, digest: UpdateOffer.Image.Digest? = nil, at url: String? = nil) -> UpdateOffer.Image {
         .init(name: "Versailles-0.2.2.dmg", url: URL(string: url ?? address)!, size: size ?? content.count,
@@ -63,6 +75,23 @@ struct UpdateTransferTests {
         try await (transfer ?? self.transfer).download(image, to: file)
         return try Data(contentsOf: file)
     }
+
+    #if canImport(CryptoKit)
+    @Test func aFreshP256KeyAcceptsOnlyItsOwnSignature() throws {
+        let privateKey = P256.Signing.PrivateKey()
+        let publicBytes = privateKey.publicKey.x963Representation.dropFirst()
+        let message = Data("Versailles-Setup-0.2.2.exe.sha256\n".utf8)
+        let signature = try privateKey.signature(for: message)
+        #expect(UpdateReleaseSignature.verify(message: message, signature: signature.rawRepresentation,
+                                              publicKey: Array(publicBytes)))
+        #expect(UpdateReleaseSignature.verify(message: message, signature: signature.derRepresentation,
+                                              publicKey: Array(publicBytes)))
+        #expect(!UpdateReleaseSignature.verify(message: Data("trocado".utf8), signature: signature.rawRepresentation,
+                                               publicKey: Array(publicBytes)))
+        #expect(!UpdateReleaseSignature.verify(message: message, signature: signature.rawRepresentation,
+                                               publicKey: Array(P256.Signing.PrivateKey().publicKey.x963Representation.dropFirst())))
+    }
+    #endif
 
     @Test func bringsTheImageThroughGitHubsStorageAndSaysNothingOfThePerson() async throws {
         FakeNetwork.set(address, .redirect(storage))

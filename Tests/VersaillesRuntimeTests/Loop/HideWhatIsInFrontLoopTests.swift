@@ -50,6 +50,7 @@ struct HideWhatIsInFrontLoopTests {
         await observer.setObservation(screen(panel: panel))
         await observer.answerTree(screen(panel: panel))
         await observer.answerGlance(screen(panel: nil))
+        // The session is of the system the grammar and the expected keys are of: the one the test runs on.
         let harness = LoopTestHarness(
             observer: observer,
             router: FakeTurnRouter(
@@ -61,7 +62,8 @@ struct HideWhatIsInFrontLoopTests {
                 continueHandler: { _, _ in makePlannedStream([.control(.done)]) },
                 need: { engine.screenNeed($0, context: $1) },
                 decidesAlone: { engine.needsNoModel($0, on: $1, context: $2) }),
-            executor: FakeStepExecutor())
+            executor: FakeStepExecutor(),
+            system: .current)
         await harness.coordinator.runTurn(transcript: LoopTestFixtures.asked(text))
         let result = (await harness.executor.executedSteps.map(\.action), await observer.currentCount)
         await harness.coordinator.stop()

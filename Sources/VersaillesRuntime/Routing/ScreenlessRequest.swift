@@ -264,7 +264,8 @@ extension TurnRouterEngine: ScreenlessRouting {
             guard let intent = asked, decision.actions.isEmpty else { return !decision.actions.isEmpty && !typesIntoNoField(decision, on: snapshot, context: RouterSessionContext(context)) }
             if case let .item(request) = intent { return request.lacksText || context.chosenItem != nil || ItemButtonFinder(snapshot).settles(request, pointer: context.pointer) }
             // As `screenIntentDecision` asks it.
-            switch ScreenIntentResolver().resolve(
+            let system: HostSystem = plannerPromptBuilder.configuration.isWindows ? .windows : .mac
+            switch ScreenIntentResolver(on: system).resolve(
                 intent, on: snapshot, audioPlaying: context.audioPlaying,
                 namesWhatIsHeard: fastPath.namesWhatIsHeard(transcript), namesWhatIsSeen: fastPath.namesWhatIsSeen(transcript),
                 namesTheMedia: fastPath.namesTheMedia(transcript)) {
@@ -347,7 +348,8 @@ extension TurnRouterEngine: ScreenlessRouting {
         if intent == .media(.pause), fastPath.namesWhatIsSeen(transcript), context.audioPlaying == true,
            !snapshot.elements.contains(where: { VideosOnScreen.does($0, .mute) }) { return false }
         // As `screenIntentDecision` asks it.
-        switch ScreenIntentResolver().resolve(
+        let system: HostSystem = plannerPromptBuilder.configuration.isWindows ? .windows : .mac
+        switch ScreenIntentResolver(on: system).resolve(
             intent, on: snapshot, audioPlaying: context.audioPlaying,
             namesWhatIsHeard: fastPath.namesWhatIsHeard(transcript), namesWhatIsSeen: fastPath.namesWhatIsSeen(transcript),
             namesTheMedia: fastPath.namesTheMedia(transcript)) {

@@ -1948,7 +1948,8 @@ extension TurnRouterEngine {
             return searched
         }
 
-        switch ScreenIntentResolver().resolve(intent, on: snapshot, audioPlaying: context.audioPlaying,
+        let system: HostSystem = plannerPromptBuilder.configuration.isWindows ? .windows : .mac
+        switch ScreenIntentResolver(on: system).resolve(intent, on: snapshot, audioPlaying: context.audioPlaying,
                                               namesWhatIsHeard: FastPathEngine().namesWhatIsHeard(transcript),
                                               namesWhatIsSeen: FastPathEngine().namesWhatIsSeen(transcript),
                                               namesTheMedia: FastPathEngine().namesTheMedia(transcript),

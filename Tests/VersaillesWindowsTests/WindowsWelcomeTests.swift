@@ -103,8 +103,8 @@ import WinSDK
         #expect(footerButton("welcome.next", in: lines)?.enabled == false)
         await checkCleanCopy("step 4")
 
-        await bench.take("provider.type\tOpenCode", "provider.model\tglm-5", "provider.key\tchave-de-teste-valida", "provider.decides\t1", "provider.save\t")
-        await bench.settings.provider.test?.value
+        await bench.take("provider.edit:jev\t", "provider.edit.key\tchave-de-teste-valida", "provider.edit.save\t")
+        await bench.settings.provider.activeTask?.value
         lines = await bench.settings.lines
         #expect(footerButton("welcome.next", in: lines)?.enabled == true)
 

@@ -309,7 +309,14 @@ extension WindowsSettings {
         // Never overwrite an unreadable onboarding.json.
         let existing: OnboardingState
         do {
-            existing = try onboardingStore.loadIfPresent() ?? OnboardingState()
+            if let saved = try onboardingStore.loadIfPresent() {
+                existing = saved
+            } else if welcome {
+                existing = welcomeState.state
+            } else {
+                // An existing user editing Providers in Settings without onboarding.json must never fall back into welcome.
+                existing = OnboardingState(currentStep: .completed)
+            }
         } catch {
             return
         }

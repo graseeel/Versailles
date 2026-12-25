@@ -14,6 +14,13 @@ struct WindowInfo {
 
     var appRef: AppRef { processAppRef(pid: pid, fallbackName: title) }
 
+    /// One of another desktop, or a Store app put to sleep, is as visible as the others.
+    var isOnTheScreen: Bool {
+        var cloaked: DWORD = 0
+        _ = DwmGetWindowAttribute(handle, DWORD(DWMWA_CLOAKED.rawValue), &cloaked, DWORD(MemoryLayout<DWORD>.size))
+        return isVisible && cloaked == 0 && !IsIconic(handle)
+    }
+
     /// The name the taskbar groups it by. Nil for the windows of most programs, which go by their file.
     var appID: String? { nativeString(versailles_win_window_app_id(handle)) }
 

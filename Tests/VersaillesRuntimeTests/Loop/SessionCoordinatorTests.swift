@@ -784,7 +784,8 @@ struct SessionCoordinatorTests {
         await harness.coordinator.handleTranscript(LoopTestFixtures.transcript("clica no outro"))
         #expect(await waitUntil { await harness.overlay.states.dropFirst(before.count).contains { $0.0 == .thinking && $0.1 == nil } })
         await harness.coordinator.stop()
-        #expect(await !harness.coordinator.isReadingAloud)
+        // The voice lets go a moment after it is told to.
+        #expect(await waitUntil { await !harness.coordinator.isReadingAloud })
     }
 
     @Test("Barge-in with unrelated utterance cancels pending confirmation and runs new turn")

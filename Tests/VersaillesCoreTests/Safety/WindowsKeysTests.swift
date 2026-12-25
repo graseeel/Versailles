@@ -237,6 +237,40 @@ struct WindowsKeysTests {
         }
     }
 
+    // MARK: A letter that answers
+
+    /// "Sim" is answered by an S, and "Excluir" in an open menu by an E.
+    @Test("a letter alone answers a dialog and picks from a menu")
+    func letters() throws {
+        func dialog(_ text: String, _ role: ElementRole? = .button, on system: HostSystem = .windows, _ change: (inout TargetContext) -> Void = { _ in }) -> TargetContext {
+            Desk.target(Desk.shop, role.map { Desk.element("Cancelar", $0, in: Desk.shop) }, on: system) {
+                $0.dialogText = text
+                change(&$0)
+            }
+        }
+        let save = "Deseja salvar as alterações?", type = Action.typeText(text: "sim", into: .focused)
+        for action in [Action.press(try Desk.key("s")), .press(try Desk.key("option+s")), type] {
+            let evaluation = Desk.evaluation(action, at: dialog(save))
+            #expect(evaluation.verdict == .confirm && evaluation.reasons.contains(.submit), "\(action)")
+            #expect(Desk.evaluation(action, at: dialog("Excluir permanentemente este arquivo?")).reasons.contains(.permanentDelete), "\(action)")
+        }
+        #expect(try Desk.press("s", at: dialog(save, on: .mac)).verdict == .allow)
+        // The name of the file is written, and the list goes to the file that starts with it; Alt still presses the button.
+        for role in [ElementRole.textField, .list, .row] {
+            #expect(try !Desk.press("s", at: dialog(save, role)).reasons.contains(.submit), "\(role)")
+            #expect(try Desk.press("option+s", at: dialog(save, role)).reasons.contains(.submit), "\(role)")
+        }
+        let menu = Desk.target(Desk.files, Desk.element("Abrir", .menuItem, in: Desk.files))
+        #expect(try Desk.press("e", at: menu).reasons.contains(.submit))
+        #expect(try Desk.press("down", at: menu).verdict == .allow)
+        // There is nothing but the OK of what only tells something.
+        for (onlyTells, verdict) in [(true, SafetyVerdictKind.allow), (false, .confirm)] {
+            #expect(try Desk.press("s", at: dialog("Sem conexão com a internet") { $0.dialogOnlyTells = onlyTells }).verdict == verdict, "\(onlyTells)")
+        }
+        // A page takes its letters for itself.
+        #expect(try Desk.press("s", at: dialog(save) { ($0.isWebPage, $0.isInsidePage) = (true, true) }).verdict == .allow)
+    }
+
     // MARK: The words
 
     @Test("the question says what the key does, and shows the one that is pressed")

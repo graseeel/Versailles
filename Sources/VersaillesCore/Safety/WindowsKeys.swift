@@ -124,6 +124,28 @@ extension TargetContext {
     /// Whether the person said the keys of `combo`, by the names they have on their keyboard.
     func isDictated(_ combo: KeyCombo, by intent: RequestIntent) -> Bool { intent.dictates(pressed ?? combo, on: system) }
 
+    /// On Windows a letter by itself presses the button of a dialog or of an installer that has it underlined, or picks the command of an open
+    /// menu; with Alt, from inside a field too. Nothing that was read says which one it is. In a list the letter goes to the name that starts with it.
+    func answersToALetter(_ action: Action) -> Bool {
+        guard system == .windows, !isInsidePage else { return false }
+        let holdsAlt: Bool
+        switch action {
+        case let .press(combo):
+            guard combo.key.count == 1, combo.modifiers.isSubset(of: [.shift, .option]) else { return false }
+            holdsAlt = combo.modifiers.contains(.option)
+        case let .typeText(text, _):
+            guard text.contains(where: { $0.isLetter || $0.isNumber }) else { return false }
+            holdsAlt = false
+        default:
+            return false
+        }
+        if [.menu, .menuItem, .menuBar].contains(element?.role) { return true }
+        // One that only tells something has nothing but its OK.
+        guard dialogText != nil && !dialogOnlyTells || isInsideNotice || RiskClassifier.isInstaller(app, window: windowTitle) || PermanentErasure.isAFormatWindow(self)
+        else { return false }
+        return holdsAlt || !RiskClassifier.isTextInput(element) && ![.list, .row, .cell].contains(element?.role)
+    }
+
     /// An item of a list that may be deleted by itself: not a line of a page, nor a cell of a spreadsheet, where Ctrl+D copies the one above.
     fileprivate var isAnItemOfAList: Bool {
         [.row, .cell].contains(element?.role) && !isWebPage && !surroundings.isACellOfATable

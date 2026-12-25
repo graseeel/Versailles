@@ -84,7 +84,7 @@ public enum ConfirmationCategoryPolicy {
             if flows == [.messaging] { return .sendOrPublish }
             return nil
         }
-        if own == [.install], isClickLike(action) || RiskClassifier.isInstaller(context.target.app) { return .passwordManagersAndInstallers }
+        if own == [.install], isClickLike(action) || RiskClassifier.isInstaller(context.target.app, window: context.target.windowTitle) { return .passwordManagersAndInstallers }
         if own == [.systemSettings], isClickLike(action), context.target.isSystemSettingsSurface { return .terminalAndSystemSettings }
         if own == [.possibleDataLoss] {
             if case let .press(combo) = action, combo.modifiers.isEmpty,
@@ -424,7 +424,7 @@ public enum ConfirmationCategoryPolicy {
         if case let .press(combo) = step.action, [.closeOrQuit, .copyAndPaste, .passwordManagersAndInstallers].contains(category),
            context.target.isDictated(combo, by: intent) { return true }
         // With the question for installers turned off, "clica em continuar" is enough there.
-        if isClickLike(step.action), category == .passwordManagersAndInstallers, RiskClassifier.isInstaller(context.target.app),
+        if isClickLike(step.action), category == .passwordManagersAndInstallers, RiskClassifier.isInstaller(context.target.app, window: context.target.windowTitle),
            intent.asksToPress(committingNames(of: step, category: category, context: context)) { return true }
         if isClickLike(step.action), [.sendOrPublish, .payOrBuy, .deleteRecoverably, .closeOrQuit, .copyAndPaste].contains(category),
            intent.asksToPress(committingNames(of: step, category: category, context: context)) { return true }

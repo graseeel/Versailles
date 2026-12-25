@@ -83,11 +83,12 @@ struct LiveWordsState {
     float scale = 0;
     bool newest = false;
     double noticedAt = 0;
+    double drawnAt = 0;
 
     void clear() {
         text.clear();
         words.clear();
-        shift = shiftFrom = shiftAt = 0;
+        shift = shiftFrom = shiftAt = drawnAt = 0;
         newest = false;
     }
 
@@ -99,10 +100,10 @@ struct LiveWordsState {
 
     bool animating(double now, bool reduced) const {
         const double shiftDur = reduced ? 0.12 : 0.24;
-        if (std::abs(shift - shiftFrom) > 0.01 && now - shiftAt < shiftDur) return true;
+        if (std::abs(shift - shiftFrom) > 0.01 && drawnAt < shiftAt + shiftDur) return true;
         if (reduced) return false;
         for (const LiveWord& w : words) {
-            if (now - w.arrivedAt < 0.16) return true;
+            if (drawnAt < w.arrivedAt + 0.16) return true;
         }
         return false;
     }
@@ -672,7 +673,7 @@ void drawPillFace(UiEngine* e, Graphics& g, const RectF& card, const PillLayout&
         drawWrappedText(g, L.message, fonts.title, primary, RectF(textX, y, L.textW, L.messageH + 1));
         if (!L.hint.empty()) drawWrappedText(g, L.hint, fonts.hint, secondary, RectF(textX, y + L.messageH, L.textW, L.hintH + 1));
     } else if (state == 1 && e->liveWords.newest && !e->liveWords.words.empty()) {
-        drawLiveWords(g, e->liveWords, RectF(textX, card.Y + (card.Height - 28 * s) / 2, L.textW, 28 * s), s, now);
+        drawLiveWords(g, e->liveWords, RectF(textX, card.Y + (card.Height - 28 * s) / 2, max(40.0f * s, L.textW - 6 * s), 28 * s), s, now);
     } else {
         const std::wstring title = pillStateTitle(e), detail = wideFromUtf8(e->pillDetail);
         const REAL titleH = detail.empty() ? card.Height : 20 * s;
@@ -780,7 +781,8 @@ void updateLiveWords(LiveWordsState& live, const std::wstring& incoming, double 
         placed.push_back({i, spoken[i], x, reduced ? now - 1 : arrived});
         x += static_cast<double>(font.width(g, spoken[i]) / s) + LiveWordsState::kGap;
     }
-    const double end = max(0.0, x - LiveWordsState::kGap);
+    // Leave room for GDI+ right glyph overhang so the last letter is never clipped at the right edge.
+    const double end = max(0.0, x + 2.0);
     if (availablePt > 0) {
         newShift = end <= availablePt ? min(newShift, max(0.0, end - availablePt * 0.4)) : max(newShift, end - availablePt);
     }
@@ -845,6 +847,7 @@ void drawLiveWords(Graphics& g, LiveWordsState& live, const RectF& area, REAL s,
             strip.UnlockBits(&data);
         }
     }
+    live.drawnAt = now;
     g.DrawImage(&strip, static_cast<INT>(std::floor(area.X + 0.5)), static_cast<INT>(std::floor(area.Y + 0.5)), w, h);
 }
 

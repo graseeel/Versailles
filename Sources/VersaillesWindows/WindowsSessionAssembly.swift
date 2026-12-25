@@ -354,6 +354,7 @@ public final class WindowsSessionAssembly: @unchecked Sendable {
 
     /// Immediately interrupts the active turn or listening state.
     public func interrupt() async {
+        await closeEarlyCall()
         await currentSession()?.interrupt(source: .ui)
         await endTheWindow()
     }
